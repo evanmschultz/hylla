@@ -389,19 +389,26 @@ func readModulePath(goModPath string) (string, error) {
 // UiDev runs `wails dev` inside ui/. Hot-reload Wails+Astro loop: launches the
 // Astro dev server on http://localhost:4348 (per ui/frontend/astro.config.mjs +
 // ui/wails.json frontend:dev:serverUrl), builds the Go host with the `wails`
-// build tag, runs the Wails AssetServer on http://localhost:34115 with
+// build tag, runs the Wails AssetServer on http://localhost:34917 with
 // window.go.main.App.* IPC bindings injected against the live Go backend,
-// opens a native WebView window pointing at 34115 with live-reload wired to
+// opens a native WebView window pointing at 34917 with live-reload wired to
 // both sides. Invoke as `mage uiDev` from the project root.
 //
-// Playwright / FE QA target: http://localhost:34115 (NOT 4348 — the bare
+// Port choice: 34917 is the Hylla-specific Wails AssetServer port (set via
+// the `-devserver localhost:34917` CLI flag below). Wails' factory default is
+// 34115, which collides with every other Wails app on the same machine —
+// notably the dev's Tillsyn desktop app, which keeps the default. Hylla picks
+// 34917 to coexist with any other locally-running Wails app indefinitely
+// (Wails-family 34xxx range, 917 suffix not used by any common dev tool).
+//
+// Playwright / FE QA target: http://localhost:34917 (NOT 4348 — the bare
 // Astro standalone has no window.go bindings and silently produces empty-
 // state false-PASSES). See docs/wails-e2e-playwright-best-practices-2026-05-22.md.
 //
 // Requires the wails v2 CLI on $PATH and pnpm. Run `go mod tidy` +
 // `cd ui/frontend && pnpm install` before first invocation.
 func UiDev() error {
-	cmd := exec.Command("wails", "dev")
+	cmd := exec.Command("wails", "dev", "-devserver", "localhost:34917")
 	cmd.Dir = "ui"
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -423,6 +430,46 @@ func UiBuild() error {
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("wails build: %w", err)
+	}
+	return nil
+}
+
+// Integration runs the rebuild's opt-in real-integration tests against live
+// container dependencies (currently the DGraph standalone container spun up
+// by testcontainers-go in internal/adapters/storage/dgraph). The target is
+// kept OFF the default `mage check` pipeline per CLAUDE.md § "Build
+// Verification" — integration tests need Docker, take longer than the unit
+// suite, and only become required when storage / live-provider behavior
+// changes.
+//
+// Requirements:
+//
+//  1. Docker daemon must be running and reachable by the current user.
+//     testcontainers-go uses the Docker socket to spin up the
+//     dgraph/standalone container; without Docker the test setup fails fast
+//     rather than hanging.
+//  2. The HYLLA_INTEGRATION=1 environment variable is set automatically by
+//     this target. Tests guard on it so a stray `go test -tags=integration`
+//     invocation outside this target still short-circuits if Docker is
+//     unavailable (the env var is the second-layer gate).
+//
+// Invocation:
+//
+//	mage integration
+//
+// Build tag: -tags=integration selects every *_test.go that begins with
+// //go:build integration. Race detector is on; timeout is bumped to 10m to
+// accommodate container startup on cold-Docker hosts.
+//
+// Per droplet_11_6 AC A8: the target is documented as Docker-required and
+// passes HYLLA_INTEGRATION=1 to the child go-test process.
+func Integration() error {
+	cmd := exec.Command("go", "test", "-race", "-tags=integration", "-timeout=10m", "./...")
+	cmd.Env = append(os.Environ(), "HYLLA_INTEGRATION=1")
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("go test -tags=integration: %w", err)
 	}
 	return nil
 }

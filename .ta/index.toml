@@ -656,13 +656,13 @@ updated = 2026-05-21T22:52:32.789819Z
 created = 2026-05-21T17:22:21.443531Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-21T22:52:32.800984Z
+updated = 2026-05-22T23:08:19.855525Z
 
 [drop_011.drop.droplet_11_4]
 created = 2026-05-21T17:22:21.453514Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-21T22:52:32.811786Z
+updated = 2026-05-22T22:02:34.277379Z
 
 [drop_011.drop.droplet_11_5]
 created = 2026-05-21T17:22:21.463557Z
@@ -806,19 +806,19 @@ updated = 2026-05-21T23:29:16.720253Z
 created = 2026-05-22T03:12:20.854599Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-22T03:12:20.854599Z
+updated = 2026-05-23T04:47:42.047404Z
 
 [drop_017.drop.droplet_17_2]
 created = 2026-05-22T03:12:20.865661Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-22T03:12:20.865661Z
+updated = 2026-05-23T04:47:42.05907Z
 
 [drop_017.drop.droplet_17_3]
 created = 2026-05-22T03:12:20.876269Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-22T03:12:20.876269Z
+updated = 2026-05-22T22:21:57.604413Z
 
 [drop_017.drop.root]
 created = 2026-05-22T03:12:20.837905Z
@@ -828,6 +828,30 @@ updated = 2026-05-22T03:12:20.837905Z
 
 [drop_018]
 [drop_018.drop]
+[drop_018.drop.droplet_18_1_shell]
+created = 2026-05-22T06:44:00.520107Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-22T06:44:00.520107Z
+
+[drop_018.drop.droplet_18_2_artifacts_search]
+created = 2026-05-22T06:44:00.535288Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-22T06:44:00.535288Z
+
+[drop_018.drop.droplet_18_3_graphs_ingestion]
+created = 2026-05-22T06:44:00.548951Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-22T06:44:00.548951Z
+
+[drop_018.drop.droplet_18_4_dashboard_settings]
+created = 2026-05-22T06:44:00.561286Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-22T06:44:00.561286Z
+
 [drop_018.drop.root]
 created = 2026-05-22T03:12:20.88633Z
 db_name = 'cascade'
@@ -856,13 +880,13 @@ updated = 2026-05-21T18:09:40.820477Z
 created = 2026-05-21T00:20:01.235944Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-21T18:09:40.880925Z
+updated = 2026-05-23T04:47:42.084178Z
 
 [ta-fe-qa-proof]
 created = 2026-05-21T00:20:01.246539Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-21T18:09:40.851238Z
+updated = 2026-05-23T04:47:42.072727Z
 
 [ta-go-builder]
 created = 2026-05-20T22:22:45.400151Z

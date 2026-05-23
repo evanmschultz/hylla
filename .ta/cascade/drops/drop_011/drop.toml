@@ -201,10 +201,13 @@ A1: `edge.go` declares exactly two exported methods on `*Adapter`: `WriteEdge` a
 A2: First executable line of `WriteEdge` is `if err := a.checkOpen(); err != nil { return err }`; edge validation occurs after the guard.
 A3: First executable line of `DeleteArtifact` is `if err := a.checkOpen(); err != nil { return err }`; ref validation/lookup occurs after the guard.
 A4: `WriteEdge` wraps validation errors with `dgraph: WriteEdge: validate:` and issues no mutation on validation failure.
-A5: `WriteEdge` performs forward-only check on `edge_version_start` before mutation.
-A6: `edgeToJSON` encodes nil metadata maps as empty string, not `null`, and sets `dgraph.type` to `Edge`.
+A5 (R3 STRENGTHENED 2026-05-22): `WriteEdge` performs forward-only check on `edge_version_start` BEFORE mutation. Implementation: pre-mutate `QueryWithVars` SCOPED by `eq(artifact_id, $aid) AND eq(branch, $br)` filter sourced from `edge.ArtifactRef`. Rewinding writes (incoming version_start < current) return an error containing 'forward-only violation'. Tests MUST use the fake-txn pattern to ASSERT (a) QueryWithVars was invoked at least once before any Mutate call (queryCallsAtFirstMutate counter), (b) the DQL query STRING contains BOTH `eq(artifact_id` and `eq(branch` filter clauses (use strings.Contains on the captured DQL).
+A6 (R3 STRENGTHENED 2026-05-22): `edgeToJSON` encodes nil metadata maps as empty string (not `null`), sets `dgraph.type` to `Edge`, AND populates `artifact_id` + `branch` in the persisted JSON payload from `edge.ArtifactRef` directly (NO lookup query needed — Edge now carries its own scope per A11). R1 build called `edgeToJSON(core.ArtifactRef{}, edge)` passing zero-value; R2 attempted lookup-by-source-node which was scope-ambiguous across branches; R3 just reads `edge.ArtifactRef`. Tests MUST assert the persisted payload has non-empty `artifact_id` and `branch` matching the input edge's ArtifactRef.
 A7: `DeleteArtifact` returns `ports.ErrArtifactNotFound` so `errors.Is(err, ports.ErrArtifactNotFound)` succeeds on absent artifact.
-A8: Tests cover the closed guard before validation and the validation matrix without Docker; live mutation/delete tests may skip unless `HYLLA_INTEGRATION=1`.
+A8 (R3 STRENGTHENED 2026-05-22): Tests cover the closed guard before validation, the validation matrix without Docker, the scoped-DQL filter assertion (A5), the artifact_id+branch non-empty payload assertion (A6), the ErrArtifactNotFound sentinel (A7), the cross-branch-no-poisoning assertion (writing edges in branch X must not see forward-only violations from branch Y's existing edges with the same source/target/relation tuple), and metadata-as-empty-string encoding (A6). Live mutation/delete tests may skip unless `HYLLA_INTEGRATION=1`.
+A9: No `ports.BatchWriteError` or `ports.BatchWriteFailure` shape remains in this droplet.
+A10: Test helpers must reuse existing `makeValidEdge` from edge_test.go (do NOT define a separate `validEdge` symbol); `makeValidEdge` MUST populate Edge.ArtifactRef with a deterministic default scope (e.g. `ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}`).
+A11 (R3 NEW 2026-05-22): `ports.Edge` struct at `internal/ports/storage.go` gets a new field `ArtifactRef core.ArtifactRef` (symmetric with NodeCore.ArtifactRef at line 50). `Edge.Validate()` updated to require `ArtifactRef.ArtifactID` AND `ArtifactRef.Branch` non-empty per [[fail-loud-always]] (covers prior CE-1: empty branch now rejected at validation, not silently persisted). FakeStorage (`internal/ports/storage_fake.go`) updated if it has Edge methods. `internal/ports/storage_test.go` updated if it constructs Edge instances. All call-sites under `internal/adapters/storage/dgraph/` (batch.go's fan-out, edge_test.go's makeValidEdge, batch_test.go's test fixtures, integration_test.go's edge writes) MUST populate Edge.ArtifactRef.
 """
 blockers = ["drop_011.drop.droplet_11_2"]
 created_at = "2026-05-21T00:00:00Z"
@@ -231,12 +234,13 @@ acceptance_criteria = """
 A1: `batch.go` declares exactly two exported methods: `WriteNodes` and `WriteEdges`.
 A2: First executable line of each method is `if err := a.checkOpen(); err != nil { return err }`, before empty-slice and validation handling.
 A3: Each method validates every item before issuing any write; first validation failure returns with zero writes.
-A4: Concurrent fan-out uses `errgroup.WithContext(ctx)` and `g.SetLimit(a.cfg.PoolSize)` after validation passes.
+A4: Concurrent fan-out uses stdlib `sync.WaitGroup` + buffered semaphore channel sized `a.cfg.PoolSize` (NOT errgroup — per dev decision 2026-05-22: errgroup's cancel-on-first-error semantics contradict our partial-failure batch.Result[T] contract; stdlib pattern is the idiomatic fit + avoids a new dep). Per-item errors land in `*batch.Result[T].Failed`; no cancel-on-error cascade. Each goroutine respects `ctx.Done()` internally and reports ctx-cancelled items as failures with the ctx error.
 A5: `WriteNodes` partial failure returns `*batch.Result[ports.Node]` as the error, with populated `Succeeded` and `Failed` slices.
 A6: `WriteEdges` partial failure returns `*batch.Result[ports.Edge]` as the error, with populated `Succeeded` and `Failed` slices.
 A7: Tests assert `errors.As(err, &target)` round-trips for `var target *batch.Result[ports.Edge]` on edge partial failure.
 A8: Tests also cover `errors.As` for `*batch.Result[ports.Node]`, empty batches, all-or-nothing validation, and closed guard before validation.
 A9: No `ports.BatchWriteError` or `ports.BatchWriteFailure` shape remains in this droplet.
+A10: Test helpers must reuse existing `makeValidEdge` from 11_3's edge_test.go (do NOT define a separate `validEdge` symbol — prior dispatch's compile break).
 """
 blockers = ["drop_011.drop.droplet_11_3"]
 created_at = "2026-05-21T00:00:00Z"
@@ -245,7 +249,7 @@ Author batch write surface `WriteNodes` and `WriteEdges`. Evidence: root CE-5 sa
 
 Files: `internal/adapters/storage/dgraph/batch.go` (new, not yet in tree) and `internal/adapters/storage/dgraph/batch_test.go` (new, not yet in tree). Method signatures: `func (a *Adapter) WriteNodes(ctx context.Context, nodes []ports.Node) error`; `func (a *Adapter) WriteEdges(ctx context.Context, edges []ports.Edge) error`.
 
-Required behavior: both methods start with `if err := a.checkOpen(); err != nil { return err }`. Empty slices return nil after the guard. Validate all items before any write. After validation succeeds, fan out concurrently using `errgroup.WithContext(ctx)` and `g.SetLimit(a.cfg.PoolSize)`, delegating to `a.WriteNode`/`a.WriteEdge` to avoid duplicated write logic. Accumulate successes and failures under synchronization. On partial failure, construct `&batch.Result[ports.Node]{Succeeded: ..., Failed: []batch.Failure[ports.Node]{...}}` or `&batch.Result[ports.Edge]{Succeeded: ..., Failed: []batch.Failure[ports.Edge]{...}}` and return it as `error`.
+Required behavior: both methods start with `if err := a.checkOpen(); err != nil { return err }`. Empty slices return nil after the guard. Validate all items before any write. After validation succeeds, fan out concurrently using stdlib `sync.WaitGroup` + a buffered semaphore channel sized `a.cfg.PoolSize` (per dev decision 2026-05-22: errgroup was dropped because its cancel-on-first-error semantics contradict our partial-failure `batch.Result[T]` contract; stdlib pattern is the idiomatic fit and avoids the `golang.org/x/sync` dep). Each goroutine respects `ctx.Done()` internally. Accumulate successes and failures under a mutex. On partial failure, construct `&batch.Result[ports.Node]{Succeeded: ..., Failed: []batch.Failure[ports.Node]{...}}` or `&batch.Result[ports.Edge]{Succeeded: ..., Failed: []batch.Failure[ports.Edge]{...}}` and return it as `error`.
 
 Atomicity verification: one production file and one test file, two public methods and one small accumulator pattern. This is 1-2 small blocks; split if implementation grows past the builder budget.
 """

@@ -52,11 +52,11 @@ updated_at = "2026-05-22T01:30:00Z"
 [droplet_17_1]
 acceptance_criteria = """
 A1: `ui/frontend/playwright.config.ts` doc comment (lines ~3-6) replaced with a pointer to `docs/wails-e2e-playwright-best-practices-2026-05-22.md` explaining the Wails-first methodology.
-A2: `use.baseURL` is `'http://localhost:34115'` (NOT 4348).
+A2: `use.baseURL` is `'http://localhost:34917'` (NOT 34115, NOT 4348). Hylla pins port 34917 via `wails dev -devserver localhost:34917` in `magefile.go UiDev` so it coexists with other locally-running Wails apps that use the factory default 34115 (notably the dev's Tillsyn desktop app). Adjusted 2026-05-22 by orch post-build when the Tillsyn collision surfaced; methodology unchanged, port override only.
 A3: `webServer.command` is `'mage uiDev'` (NOT `'pnpm dev'`).
-A4: `webServer.cwd` is `'..'` (mage runs from repo root; config lives at ui/frontend/).
-A5: `webServer.url` is `'http://localhost:34115/'`.
-A6: `webServer.timeout` is `60 * 1000` (60 seconds) to accommodate `wails dev` cold start.
+A4: `webServer.cwd` is `'../..'` (Playwright resolves cwd relative to the config file's directory; config lives at `ui/frontend/`, so `../..` lands at repo root where `magefile.go` lives). Original AC said `'..'` which resolves to `ui/` — wrong, magefile is at repo root. Corrected 2026-05-22 by orch post-build (plan-QA bug, would have been caught pre-build).
+A5: `webServer.url` is `'http://localhost:34917/'`.
+A6: `webServer.timeout` is `180 * 1000` (180 seconds) to accommodate `wails dev` cold start — compile Go host + frontend bindgen + start astro dev + bind AssetServer all serially. Originally 60s; lifted to 180s when the live-backend cold-start budget proved larger than the methodology doc's nominal 60s.
 A7: `webServer.reuseExistingServer` is `!process.env.CI`.
 A8: No references to port 4348 remain anywhere in the file.
 A9: No `pnpm dev` reference remains.
@@ -83,7 +83,6 @@ state = "todo"
 structural_type = "droplet"
 title = "playwright.config.ts — baseURL 34115 + webServer mage uiDev + 60s timeout"
 updated_at = "2026-05-22T01:30:00Z"
-
 [droplet_17_2]
 acceptance_criteria = """
 A1: `stubWailsBridge` function (lines ~8-18) DELETED.
@@ -94,7 +93,8 @@ A5: Each test that previously called `stubWailsBridge` ADDS a visible-error guar
 A6: All 6 routes (Dashboard + 5 others) retain their heading + sidebar selection assertions.
 A7: No `window.go` reference is set/stubbed by tests anywhere.
 A8: No references to port 4348 remain.
-A9: Test file works against the real `mage uiDev` backend at localhost:34115 (verified externally after all 3 droplets close).
+A9: Test file works against the real `mage uiDev` backend at localhost:34917 (Hylla-pinned port via `wails dev -devserver localhost:34917`; verified externally after all 3 droplets close).
+A10 (R2 STRENGTHENED 2026-05-22 per QA falsif CE-3): Visible-error guard pattern MUST be retry-aware. Bare `toHaveCount(0)` is NON-RETRYING per current Playwright docs — it retries only until the count first matches, so late-rendering error pills will false-pass. R1 build used bare `toHaveCount(0)` — R2 MUST replace each instance with `await expect(page.locator('[role="alert"], [data-tone="error"]')).toBeHidden({ timeout: 2000 })` (gives 2 seconds for late async renders to surface before asserting). Apply to all 6 tests (dashboard + 5 routes via for-loop).
 """
 blockers = []
 created_at = "2026-05-22T01:30:00Z"
@@ -120,17 +120,17 @@ state = "todo"
 structural_type = "droplet"
 title = "smoke.spec.ts — delete stubWailsBridge + add App.Ping IPC + visible-error guard"
 updated_at = "2026-05-22T01:30:00Z"
-
 [droplet_17_3]
 acceptance_criteria = """
 A1: `ui/frontend/package.json` `devDependencies` includes `@axe-core/playwright` at version `^4.10.2` (the latest stable as of 2026-05-21) and `axe-core` at `^4.10.3` (the latest stable as of 2026-05-21). Note: builder edits package.json directly; orch runs `pnpm install` post-dispatch to update `pnpm-lock.yaml`.
 A2: `ui/frontend/tests/a11y.spec.ts` (NEW file) is added under the existing test path so Playwright's default discovery picks it up.
 A3: The spec contains 1 axe-core check against the dashboard route ('/').
 A4: Pre-flight: navigate to '/', wait for `domcontentloaded`, wait for the visible heading 'Hylla' on `main h1` (to ensure the page is fully rendered before axe runs).
-A5: Severity filter: `AxeBuilder.withTags(['wcag2a', 'wcag2aa']).analyze()` then assert that the violations array has 0 entries with impact === 'serious' OR 'critical' (test fails if any). Moderate + minor violations are reported (e.g. via `console.log` or test annotations) but do NOT fail.
-A6: Spec uses `@axe-core/playwright`'s `AxeBuilder` API (`import { AxeBuilder } from '@axe-core/playwright';`).
+A5: Severity filter: `AxeBuilder.withTags(['wcag2a', 'wcag2aa']).analyze()` then assert that the violations array has 0 entries with impact === 'serious' OR 'critical' (test fails if any). Moderate + minor violations are reported (e.g. via `console.log` or test annotations) but do NOT fail. [SUPERSEDED BY A9.]
+A6: Spec uses `@axe-core/playwright`'s `AxeBuilder` API (`import { AxeBuilder } from '@axe-core/playwright';` — default-import shape).
 A7: Spec includes a Godoc-style comment at top explaining the severity filter rationale + the methodology doc reference.
 A8: No build tags. No `//go:build`. No mock of `window.go`.
+A9 (R2 STRENGTHENED 2026-05-22 per QA falsif CE-4): Axe severity filter MUST fail on ANY violation with `wcag2a` or `wcag2aa` tag, INDEPENDENT of `impact` severity. Per current axe docs, `impact` severity is independent of WCAG tag selection — R1's `impact: serious|critical` filter allowed `impact: moderate` WCAG A/AA defects to pass the build. R2 MUST tighten: failing assertion is `expect(violations).toHaveLength(0)` where `violations = result.violations` (any WCAG2A/AA violation fails). Optional: keep an info-log enumeration of all violations for triage visibility but DO NOT use impact as the gate. Top Godoc comment MUST explain the impact-vs-tag dimension + strict-gate rationale.
 """
 blockers = []
 created_at = "2026-05-22T01:30:00Z"

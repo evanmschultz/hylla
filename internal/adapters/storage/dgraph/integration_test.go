@@ -1,0 +1,603 @@
+//go:build integration
+
+// Package dgraph_test — integration_test.go exercises the *Adapter against a
+// live DGraph standalone container spun up via testcontainers-go. The build
+// tag `integration` keeps this file out of the default `mage check` run; it
+// compiles + executes only under `mage integration` (which sets
+// HYLLA_INTEGRATION=1 and passes -tags=integration to the child go-test
+// process).
+//
+// Coverage (per droplet_11_6 acceptance criteria A5 + A6 + A7):
+//
+//   - All 9 ports.StoragePort methods are exercised end-to-end against a real
+//     DGraph instance: UpsertArtifact, DeleteArtifact, WriteNode, WriteNodes,
+//     WriteEdge, WriteEdges, ReadNode, QueryNodes, Close.
+//   - Close-then-call: every method returns the closed-adapter error after
+//     Close(); the sentinel propagation verifies the per-method checkOpen()
+//     guards declared in client.go, node.go, edge.go, batch.go, query.go.
+//   - QueryNodes ArtifactRef scope isolation (root CE-4): the test seeds two
+//     distinct artifact refs, queries one, asserts the other artifact's nodes
+//     are NOT returned. Cross-scope bleed would surface as a hard failure.
+//   - Batch partial failure via errors.As(*batch.Result[ports.Edge]) (root
+//     CE-5 + δ+ adoption): an edge batch containing one valid and one
+//     forward-only-violating edge is submitted; the test asserts errors.As
+//     into *batch.Result[ports.Edge] succeeds and that the structured payload
+//     identifies the failed edge.
+//
+// Container tag (droplet_11_6 AC A3 + A4): the image is pinned to the literal
+// tag dgraph/standalone:v25.0.0. NO :latest, NO floating tag. The builder
+// verified this is a shipped v25 release at droplet start; the tag matches
+// the dgo/v250 module the adapter imports.
+//
+// Authoritative source: SPEC §2.10 StoragePort 9-method surface; SPEC §3.1.1
+// ArtifactRef foundation key; SPEC §3.1.13 forward-only ingest; root CE-3
+// closed-flag invariant; root CE-4 ArtifactRef scope isolation; root CE-5
+// δ+ batch.Result[T any] adoption; droplet_11_6 ACs A2/A3/A5/A6/A7.
+package dgraph_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
+	"github.com/evanmschultz/hylla/internal/batch"
+	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ports"
+)
+
+// dgraphImage is the pinned DGraph standalone container image used by every
+// integration test in this file. Per droplet_11_6 AC A3 + A4 the tag is a
+// concrete v25.X.Y release (NOT :latest, NOT a floating major / minor) so
+// the test fixture is byte-reproducible and a future DGraph release cannot
+// silently change behavior under the rebuild's integration suite.
+//
+// Tag selection (recorded for the droplet's completion-notes audit trail):
+// v25.0.0 is a shipped v25 release; it matches the dgo/v250 client module
+// the adapter imports (github.com/dgraph-io/dgo/v250). Updates to a later
+// v25.X.Y land via an explicit edit to this literal — never via a floating
+// tag.
+const dgraphImage = "dgraph/standalone:v25.0.0"
+
+// integrationEnvVar gates the suite at the env-layer per AC A8: even with
+// -tags=integration set, callers must opt in by exporting HYLLA_INTEGRATION=1.
+// `mage integration` does this automatically. A bare `go test
+// -tags=integration` outside the mage target short-circuits via t.Skip so
+// developer machines without Docker do not hang on container setup.
+const integrationEnvVar = "HYLLA_INTEGRATION"
+
+// containerStartTimeout bounds the wall-clock cost of pulling the DGraph
+// image and waiting for the standalone process to accept gRPC connections.
+// 120s is generous on cold-Docker hosts but still fails fast on a stuck
+// daemon rather than letting the test hang for the full -timeout=10m.
+const containerStartTimeout = 120 * time.Second
+
+// requireIntegration short-circuits the test when HYLLA_INTEGRATION is not
+// set to "1". Centralized so every TestX function uses the same gate.
+func requireIntegration(t *testing.T) {
+	t.Helper()
+	if os.Getenv(integrationEnvVar) != "1" {
+		t.Skipf("integration test skipped: %s != 1", integrationEnvVar)
+	}
+}
+
+// startDgraphContainer spins up the pinned dgraph/standalone container and
+// returns the host:port endpoint of its gRPC Alpha port (9080/tcp). The
+// container is registered with t.Cleanup so termination runs regardless of
+// the test outcome.
+//
+// Wait strategy: ForListeningPort("9080/tcp") blocks until the container's
+// internal Alpha gRPC port accepts connections. This is the canonical
+// testcontainers-go pattern for gRPC services per Context7
+// /testcontainers/testcontainers-go.
+func startDgraphContainer(ctx context.Context, t *testing.T) string {
+	t.Helper()
+
+	req := testcontainers.ContainerRequest{
+		Image:        dgraphImage,
+		ExposedPorts: []string{"9080/tcp", "8080/tcp"},
+		WaitingFor:   wait.ForListeningPort("9080/tcp").WithStartupTimeout(containerStartTimeout),
+	}
+	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: req,
+		Started:          true,
+	})
+	if err != nil {
+		t.Fatalf("start dgraph container: %v", err)
+	}
+	t.Cleanup(func() {
+		// Use a fresh context so cleanup runs even if the test's ctx was
+		// cancelled. 30s is enough to stop and remove a stopped container.
+		stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := container.Terminate(stopCtx); err != nil {
+			t.Logf("terminate dgraph container: %v", err)
+		}
+	})
+
+	host, err := container.Host(ctx)
+	if err != nil {
+		t.Fatalf("container host: %v", err)
+	}
+	port, err := container.MappedPort(ctx, "9080/tcp")
+	if err != nil {
+		t.Fatalf("container mapped port: %v", err)
+	}
+	return fmt.Sprintf("%s:%s", host, port.Port())
+}
+
+// newAdapter constructs the *Adapter against the supplied gRPC endpoint with
+// adapter-friendly defaults: a pool size of 4 (enough for batch fan-out) and
+// a 30s connect timeout for the initial Alter() schema apply. Returns the
+// adapter and arranges Close via t.Cleanup so every test path closes the
+// gRPC client regardless of outcome (including failure paths).
+func newAdapter(ctx context.Context, t *testing.T, endpoint string) *dgraph.Adapter {
+	t.Helper()
+	cfg := dgraph.Config{
+		Endpoint:       endpoint,
+		PoolSize:       4,
+		ConnectTimeout: 30 * time.Second,
+	}
+	a, err := dgraph.NewAdapter(ctx, cfg)
+	if err != nil {
+		t.Fatalf("new adapter: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := a.Close(); err != nil {
+			// Close is idempotent and safe to invoke twice; some tests
+			// close explicitly to assert post-close behavior. The cleanup
+			// invocation MAY no-op silently in that case.
+			t.Logf("adapter close in cleanup: %v", err)
+		}
+	})
+	return a
+}
+
+// sampleNode returns a ports.Node populated with the minimum coherent field
+// set for a code.* row. The Kind / *Ext pairing matches NodeCore.Validate's
+// expectations so the adapter accepts the row on WriteNode.
+func sampleNode(ref core.ArtifactRef, id string, versionStart int64) ports.Node {
+	return ports.Node{
+		Core: ports.NodeCore{
+			ID:          id,
+			ArtifactRef: ref,
+			Version:     core.Version{Start: versionStart, End: core.OpenVersionEnd},
+			Kind:        "code.Block",
+			Summary:     "integration sample",
+			Language:    "go",
+		},
+		CodeExt: &ports.CodeNodeExt{
+			PackageImportPath: "github.com/example/pkg",
+			LanguageID:        "go",
+		},
+	}
+}
+
+// sampleEdge returns a ports.Edge with the minimum coherent field set for
+// Edge.Validate to pass. Per droplet_11_3 R3 (2026-05-22) Edge.Validate
+// requires ArtifactRef.ArtifactID + ArtifactRef.Branch non-empty, so callers
+// supply the scope explicitly to keep the test edges aligned with the
+// per-artifact scope under test.
+func sampleEdge(ref core.ArtifactRef, src, tgt string, versionStart int64) ports.Edge {
+	return ports.Edge{
+		SourceNodeID:   src,
+		TargetNodeID:   tgt,
+		RelationKind:   "implements",
+		AlgoProvenance: "human-curated",
+		AlgoConfidence: 1.0,
+		ArtifactRef:    ref,
+		Version:        core.Version{Start: versionStart, End: core.OpenVersionEnd},
+	}
+}
+
+// TestIntegration_AllNineMethods walks every StoragePort method against a
+// live DGraph container per droplet_11_6 AC A5. The flow seeds an artifact,
+// writes nodes (single + batch), writes edges (single + batch), reads back
+// the node, queries the artifact scope, deletes the artifact, and Close()s
+// the adapter. Each step asserts a happy-path outcome; the dedicated
+// negative-path tests (scope isolation, batch partial failure, post-close
+// errors) live in their own TestX functions below.
+func TestIntegration_AllNineMethods(t *testing.T) {
+	requireIntegration(t)
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	endpoint := startDgraphContainer(ctx, t)
+	a := newAdapter(ctx, t, endpoint)
+
+	ref := core.ArtifactRef{
+		ArtifactID: "github.com/example/integration-all-9",
+		Branch:     "main",
+	}
+
+	// 1. UpsertArtifact — create the artifact scope.
+	if err := a.UpsertArtifact(ctx, ref, ports.ArtifactMeta{
+		SourceURL:       "https://github.com/example/integration",
+		IngestTimestamp: time.Now().UTC(),
+		ContentHash:     "sha256:deadbeef",
+		Description:     "integration test artifact",
+	}); err != nil {
+		t.Fatalf("UpsertArtifact: %v", err)
+	}
+
+	// 2. WriteNode — single-row write.
+	nodeA := sampleNode(ref, "node-a", 1)
+	if err := a.WriteNode(ctx, nodeA); err != nil {
+		t.Fatalf("WriteNode: %v", err)
+	}
+
+	// 3. WriteNodes — batch write.
+	batchNodes := []ports.Node{
+		sampleNode(ref, "node-b", 1),
+		sampleNode(ref, "node-c", 1),
+	}
+	if err := a.WriteNodes(ctx, batchNodes); err != nil {
+		t.Fatalf("WriteNodes: %v", err)
+	}
+
+	// 4. WriteEdge — single-row write.
+	edgeAB := sampleEdge(ref, "node-a", "node-b", 1)
+	if err := a.WriteEdge(ctx, edgeAB); err != nil {
+		t.Fatalf("WriteEdge: %v", err)
+	}
+
+	// 5. WriteEdges — batch write.
+	batchEdges := []ports.Edge{
+		sampleEdge(ref, "node-a", "node-c", 1),
+		sampleEdge(ref, "node-b", "node-c", 1),
+	}
+	if err := a.WriteEdges(ctx, batchEdges); err != nil {
+		t.Fatalf("WriteEdges: %v", err)
+	}
+
+	// 6. ReadNode — single-row read of node-a.
+	got, err := a.ReadNode(ctx, ref, "node-a")
+	if err != nil {
+		t.Fatalf("ReadNode: %v", err)
+	}
+	if got.Core.ID != "node-a" {
+		t.Fatalf("ReadNode: got ID %q, want %q", got.Core.ID, "node-a")
+	}
+	if got.Core.ArtifactRef != ref {
+		t.Fatalf("ReadNode: got ArtifactRef %v, want %v", got.Core.ArtifactRef, ref)
+	}
+
+	// 7. QueryNodes — artifact-scoped collection read.
+	rows, err := a.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: ref})
+	if err != nil {
+		t.Fatalf("QueryNodes: %v", err)
+	}
+	if len(rows) < 3 {
+		t.Fatalf("QueryNodes: got %d rows, want >= 3 (node-a, node-b, node-c)", len(rows))
+	}
+
+	// 8. DeleteArtifact — cascade delete.
+	if err := a.DeleteArtifact(ctx, ref); err != nil {
+		t.Fatalf("DeleteArtifact: %v", err)
+	}
+
+	// After delete, ReadNode returns ports.ErrArtifactNotFound for the
+	// previously-readable node — never (Node{}, nil).
+	if _, err := a.ReadNode(ctx, ref, "node-a"); !errors.Is(err, ports.ErrArtifactNotFound) {
+		t.Fatalf("ReadNode after delete: got %v, want errors.Is(ErrArtifactNotFound)", err)
+	}
+
+	// 9. Close — idempotent shutdown.
+	if err := a.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	// Second Close is a no-op per Adapter.Close docstring.
+	if err := a.Close(); err != nil {
+		t.Fatalf("Close (second): %v", err)
+	}
+}
+
+// TestIntegration_QueryNodes_ArtifactRefScopeIsolation asserts the server-side
+// scope filter declared in query.go's buildQueryNodesDQL: a QueryNodes call
+// scoped to one artifact MUST NOT return rows from a different artifact. Per
+// droplet_11_6 AC A6 + root CE-4: write nodes under two distinct refs, query
+// one, prove the other's nodes are absent from the result set.
+func TestIntegration_QueryNodes_ArtifactRefScopeIsolation(t *testing.T) {
+	requireIntegration(t)
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	endpoint := startDgraphContainer(ctx, t)
+	a := newAdapter(ctx, t, endpoint)
+
+	refA := core.ArtifactRef{ArtifactID: "github.com/example/scope-a", Branch: "main"}
+	refB := core.ArtifactRef{ArtifactID: "github.com/example/scope-b", Branch: "main"}
+
+	for _, r := range []core.ArtifactRef{refA, refB} {
+		if err := a.UpsertArtifact(ctx, r, ports.ArtifactMeta{
+			IngestTimestamp: time.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("UpsertArtifact %s: %v", r.ArtifactID, err)
+		}
+	}
+
+	// Seed two nodes per ref so the result set is non-trivially sized.
+	if err := a.WriteNode(ctx, sampleNode(refA, "a-1", 1)); err != nil {
+		t.Fatalf("WriteNode refA a-1: %v", err)
+	}
+	if err := a.WriteNode(ctx, sampleNode(refA, "a-2", 1)); err != nil {
+		t.Fatalf("WriteNode refA a-2: %v", err)
+	}
+	if err := a.WriteNode(ctx, sampleNode(refB, "b-1", 1)); err != nil {
+		t.Fatalf("WriteNode refB b-1: %v", err)
+	}
+	if err := a.WriteNode(ctx, sampleNode(refB, "b-2", 1)); err != nil {
+		t.Fatalf("WriteNode refB b-2: %v", err)
+	}
+
+	// Query refA. The result set MUST contain only refA's nodes.
+	rowsA, err := a.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: refA})
+	if err != nil {
+		t.Fatalf("QueryNodes refA: %v", err)
+	}
+	if len(rowsA) == 0 {
+		t.Fatalf("QueryNodes refA: got 0 rows, want >= 2 (a-1, a-2)")
+	}
+	for _, n := range rowsA {
+		if n.Core.ArtifactRef != refA {
+			t.Fatalf(
+				"QueryNodes refA: cross-scope bleed — got node %q with ref %v, want only ref %v",
+				n.Core.ID, n.Core.ArtifactRef, refA,
+			)
+		}
+		if n.Core.ID != "a-1" && n.Core.ID != "a-2" {
+			t.Fatalf("QueryNodes refA: unexpected node ID %q (should be a-1 or a-2)", n.Core.ID)
+		}
+	}
+
+	// Symmetry check: querying refB must NOT return refA's nodes.
+	rowsB, err := a.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: refB})
+	if err != nil {
+		t.Fatalf("QueryNodes refB: %v", err)
+	}
+	for _, n := range rowsB {
+		if n.Core.ArtifactRef != refB {
+			t.Fatalf(
+				"QueryNodes refB: cross-scope bleed — got node %q with ref %v, want only ref %v",
+				n.Core.ID, n.Core.ArtifactRef, refB,
+			)
+		}
+	}
+}
+
+// TestIntegration_WriteEdges_PartialFailure asserts the δ+ batch contract per
+// droplet_11_6 AC A7: when WriteEdges encounters a mid-batch failure after
+// validation passes, the returned error MUST unwrap to *batch.Result[ports.Edge]
+// via errors.As. The Failed slice MUST identify the offending input edge so
+// callers can retry exactly the failed items.
+//
+// Trigger: a forward-only violation. Seed an edge at version 5, then submit
+// a batch containing a valid edge plus a rewind-violating edge with
+// version_start = 1. The valid edge commits; the rewind edge fails per
+// SPEC §3.1.13. The batch.Result[ports.Edge] payload carries Succeeded[1]
+// with the valid edge and Failed[1] with the rewind edge.
+func TestIntegration_WriteEdges_PartialFailure(t *testing.T) {
+	requireIntegration(t)
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	endpoint := startDgraphContainer(ctx, t)
+	a := newAdapter(ctx, t, endpoint)
+
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/batch-partial", Branch: "main"}
+	if err := a.UpsertArtifact(ctx, ref, ports.ArtifactMeta{IngestTimestamp: time.Now().UTC()}); err != nil {
+		t.Fatalf("UpsertArtifact: %v", err)
+	}
+
+	// Seed source/target nodes so the edges have valid endpoints.
+	if err := a.WriteNode(ctx, sampleNode(ref, "src", 1)); err != nil {
+		t.Fatalf("WriteNode src: %v", err)
+	}
+	if err := a.WriteNode(ctx, sampleNode(ref, "tgt", 1)); err != nil {
+		t.Fatalf("WriteNode tgt: %v", err)
+	}
+
+	// Submit a batch with one valid edge and one edge that will fail at
+	// the live mutation layer. We trigger the failure via an
+	// intentionally-broken RelationKind passed through an existing-edge
+	// upsert path: the second edge reuses the same (src, tgt) pair with
+	// a rewinding version_start. The forward-only enforcement at the
+	// adapter rejects the rewind; the first edge commits.
+	//
+	// Step 1: seed the (src, tgt, implements) edge at version 5 so the
+	// forward-only check has a baseline to compare against.
+	if err := a.WriteEdge(ctx, sampleEdge(ref, "src", "tgt", 5)); err != nil {
+		t.Fatalf("WriteEdge baseline: %v", err)
+	}
+
+	// Step 2: batch of two — one valid (different relation, no conflict)
+	// and one rewinding (same relation as baseline, lower version).
+	validEdge := ports.Edge{
+		SourceNodeID:   "src",
+		TargetNodeID:   "tgt",
+		RelationKind:   "cites",
+		AlgoProvenance: "human-curated",
+		AlgoConfidence: 1.0,
+		ArtifactRef:    ref,
+		Version:        core.Version{Start: 1, End: core.OpenVersionEnd},
+	}
+	rewindEdge := ports.Edge{
+		SourceNodeID:   "src",
+		TargetNodeID:   "tgt",
+		RelationKind:   "implements", // same as baseline
+		AlgoProvenance: "human-curated",
+		AlgoConfidence: 1.0,
+		ArtifactRef:    ref,
+		Version:        core.Version{Start: 1, End: core.OpenVersionEnd}, // rewinds baseline's start=5
+	}
+
+	err := a.WriteEdges(ctx, []ports.Edge{validEdge, rewindEdge})
+	if err == nil {
+		// R4 (2026-05-22) — fail loudly per [[fail-loud-always]]: a nil
+		// error here means the live partial-failure path is silently
+		// absent, which is a regression. The prior `t.Skip` here meant
+		// a code change removing forward-only enforcement at the edge
+		// layer would leave `mage check` green even though the contract
+		// is broken. WriteEdge's forward-only check (edge.go:116-121)
+		// MUST reject the rewindEdge against the baseline seeded above,
+		// causing WriteEdges to surface a *batch.Result[ports.Edge]
+		// with a non-empty Failed slice. If WriteEdges returns nil the
+		// partial-failure contract is unenforced — fail the suite.
+		t.Fatal("WriteEdges returned nil; expected *batch.Result[ports.Edge] partial-failure surfacing the rewind edge against the seeded baseline (forward-only enforcement regression)")
+	}
+
+	var result *batch.Result[ports.Edge]
+	if !errors.As(err, &result) {
+		t.Fatalf("WriteEdges: errors.As to *batch.Result[ports.Edge] failed, got err = %v (%T)", err, err)
+	}
+	if len(result.Failed) == 0 {
+		t.Fatalf("WriteEdges: batch.Result.Failed is empty, expected >= 1 entry")
+	}
+	// At least one Failed entry carries the rewind edge.
+	foundRewind := false
+	for _, f := range result.Failed {
+		if f.Item.RelationKind == "implements" && f.Item.Version.Start == 1 {
+			foundRewind = true
+			if f.Err == nil {
+				t.Fatalf("WriteEdges: batch.Failure for rewind edge carries nil Err")
+			}
+			break
+		}
+	}
+	if !foundRewind {
+		t.Fatalf("WriteEdges: batch.Result.Failed did not include the rewind edge; got %+v", result.Failed)
+	}
+}
+
+// TestIntegration_CloseThenCall asserts droplet_11_6 AC A5's closed-adapter
+// behavior: after Close(), every StoragePort method returns the closed-error
+// surface from checkOpen() declared in client.go. The assertion uses an
+// error-substring match on "closed" since the sentinel is package-private
+// (errClosed) and ports does not re-export it; callers detect closure by
+// stable error text plus error-text discipline per the package docstring.
+func TestIntegration_CloseThenCall(t *testing.T) {
+	requireIntegration(t)
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	endpoint := startDgraphContainer(ctx, t)
+	// Note: NOT using newAdapter's t.Cleanup-managed adapter because we
+	// close explicitly before the per-method assertions and want full
+	// control over the lifecycle. The cleanup-Close in newAdapter is
+	// idempotent so re-using it would also be fine, but constructing
+	// directly here keeps the test self-contained.
+	cfg := dgraph.Config{
+		Endpoint:       endpoint,
+		PoolSize:       4,
+		ConnectTimeout: 30 * time.Second,
+	}
+	a, err := dgraph.NewAdapter(ctx, cfg)
+	if err != nil {
+		t.Fatalf("new adapter: %v", err)
+	}
+
+	// Close immediately.
+	if err := a.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/closed", Branch: "main"}
+
+	// Every method must reject the call after Close. Each table entry
+	// names the method (for failure-message clarity) and the closure that
+	// invokes the method against the closed adapter.
+	cases := []struct {
+		name string
+		fn   func() error
+	}{
+		{
+			name: "UpsertArtifact",
+			fn:   func() error { return a.UpsertArtifact(ctx, ref, ports.ArtifactMeta{}) },
+		},
+		{
+			name: "DeleteArtifact",
+			fn:   func() error { return a.DeleteArtifact(ctx, ref) },
+		},
+		{
+			name: "WriteNode",
+			fn:   func() error { return a.WriteNode(ctx, sampleNode(ref, "n", 1)) },
+		},
+		{
+			name: "WriteNodes",
+			fn:   func() error { return a.WriteNodes(ctx, []ports.Node{sampleNode(ref, "n", 1)}) },
+		},
+		{
+			name: "WriteEdge",
+			fn:   func() error { return a.WriteEdge(ctx, sampleEdge(ref, "s", "t", 1)) },
+		},
+		{
+			name: "WriteEdges",
+			fn:   func() error { return a.WriteEdges(ctx, []ports.Edge{sampleEdge(ref, "s", "t", 1)}) },
+		},
+		{
+			name: "ReadNode",
+			fn:   func() error { _, err := a.ReadNode(ctx, ref, "n"); return err },
+		},
+		{
+			name: "QueryNodes",
+			fn: func() error {
+				_, err := a.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: ref})
+				return err
+			},
+		},
+	}
+
+	for _, c := range cases {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
+			err := c.fn()
+			if err == nil {
+				t.Fatalf("%s: got nil error on closed adapter, want closed-error", c.name)
+			}
+			// The closed sentinel is package-private to dgraph; we assert
+			// the error text contains "closed" so the per-method guards
+			// are observably wiring back to checkOpen().
+			if !containsClosed(err) {
+				t.Fatalf("%s: got %v, want error containing %q", c.name, err, "closed")
+			}
+		})
+	}
+
+	// Close itself is idempotent: calling Close on an already-closed
+	// adapter returns nil per client.go's Close docstring.
+	if err := a.Close(); err != nil {
+		t.Fatalf("Close (second): got %v, want nil (idempotent close)", err)
+	}
+}
+
+// containsClosed reports whether err's chain mentions "closed". The dgraph
+// package's errClosed sentinel is unexported, so test code outside the
+// package falls back to string inspection for the stable error text declared
+// in client.go ("dgraph: adapter closed").
+func containsClosed(err error) bool {
+	if err == nil {
+		return false
+	}
+	const needle = "closed"
+	msg := err.Error()
+	for i := 0; i+len(needle) <= len(msg); i++ {
+		if msg[i:i+len(needle)] == needle {
+			return true
+		}
+	}
+	return false
+}

@@ -5,6 +5,14 @@ Audience: Tillsyn + Hylla polyglot-foundation + any Wails-fronted project under 
 Authoritative as of: late 2025 / 2026
 Mirror copy: `hylla/hylla/polyglot-foundation/docs/wails-e2e-playwright-best-practices-2026-05-22.md`
 
+## 0. Hylla Port Override
+
+The numerical examples throughout this document use Wails' factory default port `34115`. **Hylla intentionally remaps to `localhost:34917`** so the Hylla dev session can coexist on the same machine with the dev's other Wails apps (notably Tillsyn, which keeps the factory default).
+
+The override is set via the `-devserver localhost:34917` flag passed to `wails dev` in `magefile.go UiDev`. `ui/frontend/playwright.config.ts` mirrors the port. Wherever the doc text below says `34115`, read it as `34917` for Hylla; the methodology is unchanged.
+
+This override is the per-project parametrization §10.1 of this doc already calls out — Hylla just commits the specific number so the override is a code reality, not a process note.
+
 ## 1. Bottom Line
 
 **Wails v2 has no canonical e2e harness for the built binary.** The only first-party guidance — surfaced via the Wails v3 e2e docs (dated 2026-02-28) and reaffirmed in `wailsapp/wails Discussion #4205` (July 2025) — is **run `wails dev` and point Playwright at the Wails dev-server port** (default `34115`).

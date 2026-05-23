@@ -1,0 +1,387 @@
+// Package dgraph — query.go declares the read surface of the DGraph
+// StoragePort implementation: ReadNode (single-node lookup) and QueryNodes
+// (artifact-scoped collection query with optional kind/limit/cursor).
+//
+// Both methods MUST call checkOpen() as their FIRST executable line per the
+// closed-flag contract documented in client.go (drop_011 droplet 11_1 +
+// CE-3 absorption). Both methods apply server-side scope filtering:
+//
+//   - ReadNode filters by artifact_id, branch, node_id, and
+//     version_end == core.OpenVersionEnd (current row only). On miss it
+//     returns ports.ErrArtifactNotFound (SPEC §2.10 fail-loud: never
+//     nil-with-zero-value on a lookup miss).
+//   - QueryNodes filters by eq(artifact_id, $aid) AND eq(branch, $br)
+//     server-side per SPEC §3.1.1 foundation-key + CE-4 absorption directive
+//     plus version_end clamp and optional kind/limit/cursor. Empty
+//     ArtifactID is a validation error per [[fail-loud-always]] — no
+//     silent coercion to a project-wide scan.
+//
+// The decode helpers (jsonToNode, parseCursor, encodeCursor) are kept
+// package-private and pure so unit tests can exercise the construction
+// path without a live DGraph (the live cross-scope assertion is covered
+// by droplet 11_6 integration tests; here we lock the DQL shape by
+// construction so server-side enforcement is guaranteed before any
+// container ever runs).
+//
+// Authoritative source: SPEC §2.10 (StoragePort), §3.1.1 (ArtifactRef
+// foundation key), §3.1.2 (version_start/version_end), §4.1 (predicates),
+// §4.7 (storage shape).
+package dgraph
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ports"
+)
+
+// defaultQueryLimit caps QueryNodes when the caller passes Limit <= 0. Picked
+// as a conservative default that exercises pagination without exhausting
+// memory on a large artifact; callers that want all rows must page via
+// cursor.
+const defaultQueryLimit = 100
+
+// ReadNode fetches a single current-version node from the store. Server-side
+// filters: artifact_id, branch, node_id, and version_end == core.OpenVersionEnd
+// (current row only) per SPEC §3.1.2. Returns ports.ErrArtifactNotFound when
+// the node is absent (SPEC §2.10 fail-loud: never nil-with-zero on a miss).
+//
+// The first executable line is the checkOpen guard per AC A2; validation runs
+// only on an open adapter so callers always observe errClosed first on a
+// post-Close call.
+func (a *Adapter) ReadNode(ctx context.Context, ref core.ArtifactRef, id string) (ports.Node, error) {
+	if err := a.checkOpen(); err != nil {
+		return ports.Node{}, err
+	}
+	if ref.ArtifactID == "" {
+		return ports.Node{}, fmt.Errorf("dgraph: ReadNode: ArtifactID must be non-empty")
+	}
+	if ref.Branch == "" {
+		return ports.Node{}, fmt.Errorf("dgraph: ReadNode: Branch must be non-empty")
+	}
+	if id == "" {
+		return ports.Node{}, fmt.Errorf("dgraph: ReadNode: id must be non-empty")
+	}
+	// Nil-client guard — symmetric with WriteEdge / DeleteArtifact per the
+	// QA-falsification CE-1 finding (2026-05-22). A zero-value *Adapter{}
+	// constructed via struct literal (test paths, lifecycle bugs) passes
+	// checkOpen but has a.client == nil; without this guard the next line's
+	// a.client.NewReadOnlyTxn() panics rather than failing loud.
+	if a.client == nil {
+		return ports.Node{}, fmt.Errorf("dgraph: ReadNode: %w", errClientNotInitialized)
+	}
+
+	const dql = `
+query readNode($aid: string, $br: string, $nid: string, $vend: int) {
+  rows(func: eq(artifact_id, $aid)) @filter(eq(branch, $br) AND eq(node_id, $nid) AND eq(version_end, $vend)) {
+    artifact_id
+    branch
+    node_id
+    kind
+    version_start
+    version_end
+    summary
+    content
+    docstring
+    language
+    enrichment_algo_provenance
+    enrichment_algo_version
+    enrichment_status
+    enrichment_review_due
+    created_at
+    updated_at
+    package_import_path
+    language_id
+    uri
+    heading_level
+    slug
+    domain
+    doi
+    publication_year
+  }
+}`
+	vars := map[string]string{
+		"$aid":  ref.ArtifactID,
+		"$br":   ref.Branch,
+		"$nid":  id,
+		"$vend": strconv.FormatInt(core.OpenVersionEnd, 10),
+	}
+
+	txn := a.client.NewReadOnlyTxn()
+	defer txn.Discard(ctx)
+
+	resp, err := txn.QueryWithVars(ctx, dql, vars)
+	if err != nil {
+		return ports.Node{}, fmt.Errorf("dgraph: ReadNode: query: %w", err)
+	}
+
+	var envelope struct {
+		Rows []jsonRow `json:"rows"`
+	}
+	if err := json.Unmarshal(resp.Json, &envelope); err != nil {
+		return ports.Node{}, fmt.Errorf("dgraph: ReadNode: decode: %w", err)
+	}
+	if len(envelope.Rows) == 0 {
+		return ports.Node{}, ports.ErrArtifactNotFound
+	}
+	return jsonToNode(envelope.Rows[0]), nil
+}
+
+// QueryNodes returns the artifact-scoped current-version nodes matching the
+// optional kind / limit / cursor criteria. The server-side scope filter
+// eq(artifact_id, $aid) AND eq(branch, $br) is built into the DQL via
+// buildQueryNodesDQL per SPEC §3.1.1 + CE-4 absorption — never client-side.
+//
+// Empty q.ArtifactRef.ArtifactID is a validation error per
+// [[fail-loud-always]] — there is no silent coercion to a project-wide scan.
+// Empty q.ArtifactRef.Branch is permitted (matches stored empty-branch rows).
+//
+// The first executable line is the checkOpen guard per AC A3.
+func (a *Adapter) QueryNodes(ctx context.Context, q ports.NodeQuery) ([]ports.Node, error) {
+	if err := a.checkOpen(); err != nil {
+		return nil, err
+	}
+	if q.ArtifactRef.ArtifactID == "" {
+		return nil, fmt.Errorf("dgraph: QueryNodes: ArtifactRef.ArtifactID must be non-empty")
+	}
+	// Validate cursor up-front so a garbage cursor surfaces as a clean
+	// validation error rather than a deeper decode failure.
+	if _, err := parseCursor(q.Cursor); err != nil {
+		return nil, fmt.Errorf("dgraph: QueryNodes: cursor: %w", err)
+	}
+	// Nil-client guard — symmetric with ReadNode + WriteEdge / DeleteArtifact
+	// per the QA-falsification CE-1 finding (2026-05-22). A zero-value
+	// *Adapter{} passes checkOpen but has a.client == nil; without this guard
+	// the next line's a.client.NewReadOnlyTxn() panics rather than failing
+	// loud.
+	if a.client == nil {
+		return nil, fmt.Errorf("dgraph: QueryNodes: %w", errClientNotInitialized)
+	}
+
+	dql, vars := buildQueryNodesDQL(q)
+
+	txn := a.client.NewReadOnlyTxn()
+	defer txn.Discard(ctx)
+
+	resp, err := txn.QueryWithVars(ctx, dql, vars)
+	if err != nil {
+		return nil, fmt.Errorf("dgraph: QueryNodes: query: %w", err)
+	}
+
+	var envelope struct {
+		Rows []jsonRow `json:"rows"`
+	}
+	if err := json.Unmarshal(resp.Json, &envelope); err != nil {
+		return nil, fmt.Errorf("dgraph: QueryNodes: decode: %w", err)
+	}
+
+	out := make([]ports.Node, 0, len(envelope.Rows))
+	for _, r := range envelope.Rows {
+		out = append(out, jsonToNode(r))
+	}
+	return out, nil
+}
+
+// buildQueryNodesDQL constructs the DQL query + variable bindings for
+// QueryNodes. Returns the DQL body and a map suitable for QueryWithVars.
+//
+// Invariants (locked by query_test.go):
+//
+//   - eq(artifact_id, $aid) AND eq(branch, $br) ALWAYS present — the
+//     scope-gate filter from SPEC §3.1.1 is not optional. Empty branch
+//     binds to the empty string literal.
+//   - eq(version_end, <OpenVersionEnd>) ALWAYS present — historical rows
+//     never bleed into a default-scoped query.
+//   - eq(kind, $kind) present iff q.Kind != "".
+//   - first: <Limit-or-default> always present, default 100.
+//   - offset: <parsed cursor> present iff cursor parses to > 0.
+//
+// The helper is pure so tests assert the DQL shape without a live server.
+func buildQueryNodesDQL(q ports.NodeQuery) (string, map[string]string) {
+	vars := map[string]string{
+		"$aid": q.ArtifactRef.ArtifactID,
+		"$br":  q.ArtifactRef.Branch,
+	}
+
+	filters := []string{
+		"eq(branch, $br)",
+		fmt.Sprintf("eq(version_end, %d)", core.OpenVersionEnd),
+	}
+	if q.Kind != "" {
+		filters = append(filters, "eq(kind, $kind)")
+		vars["$kind"] = q.Kind
+	}
+
+	limit := q.Limit
+	if limit <= 0 {
+		limit = defaultQueryLimit
+	}
+
+	// parseCursor already ran in QueryNodes; we re-parse here so the
+	// helper stays usable standalone in tests. Errors fall back to no
+	// offset (the caller's QueryNodes path already rejected malformed
+	// cursors before reaching this point).
+	offset, _ := parseCursor(q.Cursor)
+
+	pagination := fmt.Sprintf("first: %d", limit)
+	if offset > 0 {
+		pagination += fmt.Sprintf(", offset: %d", offset)
+	}
+
+	var b strings.Builder
+	b.WriteString("query queryNodes($aid: string, $br: string")
+	if q.Kind != "" {
+		b.WriteString(", $kind: string")
+	}
+	b.WriteString(") {\n")
+	fmt.Fprintf(&b, "  rows(func: eq(artifact_id, $aid), %s) @filter(%s) {\n",
+		pagination, strings.Join(filters, " AND "))
+	b.WriteString("    artifact_id\n")
+	b.WriteString("    branch\n")
+	b.WriteString("    node_id\n")
+	b.WriteString("    kind\n")
+	b.WriteString("    version_start\n")
+	b.WriteString("    version_end\n")
+	b.WriteString("    summary\n")
+	b.WriteString("    content\n")
+	b.WriteString("    docstring\n")
+	b.WriteString("    language\n")
+	b.WriteString("    enrichment_algo_provenance\n")
+	b.WriteString("    enrichment_algo_version\n")
+	b.WriteString("    enrichment_status\n")
+	b.WriteString("    enrichment_review_due\n")
+	b.WriteString("    created_at\n")
+	b.WriteString("    updated_at\n")
+	b.WriteString("    package_import_path\n")
+	b.WriteString("    language_id\n")
+	b.WriteString("    uri\n")
+	b.WriteString("    heading_level\n")
+	b.WriteString("    slug\n")
+	b.WriteString("    domain\n")
+	b.WriteString("    doi\n")
+	b.WriteString("    publication_year\n")
+	b.WriteString("  }\n")
+	b.WriteString("}\n")
+	return b.String(), vars
+}
+
+// parseCursor decodes the opaque pagination cursor in ports.NodeQuery.Cursor.
+// The empty string parses to offset 0 (start from beginning) per the
+// NodeQuery.Cursor docstring. Any other value MUST be the base-10 encoding
+// of a non-negative integer offset; malformed input is a fail-loud error
+// surfaced as a validation failure from QueryNodes (AC A10).
+func parseCursor(c string) (int, error) {
+	if c == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(c)
+	if err != nil {
+		return 0, fmt.Errorf("invalid cursor %q: %w", c, err)
+	}
+	if n < 0 {
+		return 0, fmt.Errorf("invalid cursor %q: negative offset", c)
+	}
+	return n, nil
+}
+
+// encodeCursor is the inverse of parseCursor — callers receive the opaque
+// string from a prior QueryNodes response and pass it back on the next call
+// without inspecting it themselves. The base-10 encoding is intentional: a
+// future schema change (e.g. switching to UID-after pagination) can swap the
+// representation without changing the caller-facing API.
+func encodeCursor(offset int) string {
+	return strconv.Itoa(offset)
+}
+
+// jsonRow is the wire shape of a single Node row returned by the DGraph
+// schema declared in schema.dql. Fields match the schema's predicate names
+// (snake_case) per the //go:embed contract; jsonToNode maps them to the
+// ports.Node camelCase / extension-pointer shape.
+type jsonRow struct {
+	ArtifactID               string `json:"artifact_id"`
+	Branch                   string `json:"branch"`
+	NodeID                   string `json:"node_id"`
+	Kind                     string `json:"kind"`
+	VersionStart             int64  `json:"version_start"`
+	VersionEnd               int64  `json:"version_end"`
+	Summary                  string `json:"summary"`
+	Content                  string `json:"content"`
+	Docstring                string `json:"docstring"`
+	Language                 string `json:"language"`
+	EnrichmentAlgoProvenance string `json:"enrichment_algo_provenance"`
+	EnrichmentAlgoVersion    string `json:"enrichment_algo_version"`
+	EnrichmentStatus         string `json:"enrichment_status"`
+	EnrichmentReviewDue      bool   `json:"enrichment_review_due"`
+	CreatedAt                string `json:"created_at"`
+	UpdatedAt                string `json:"updated_at"`
+
+	// Extension predicates — populated based on the Kind prefix; jsonToNode
+	// dispatches the right *Ext pointer on the resulting ports.Node.
+	PackageImportPath string `json:"package_import_path,omitempty"`
+	LanguageID        string `json:"language_id,omitempty"`
+	URI               string `json:"uri,omitempty"`
+	HeadingLevel      int    `json:"heading_level,omitempty"`
+	Slug              string `json:"slug,omitempty"`
+	Domain            string `json:"domain,omitempty"`
+	DOI               string `json:"doi,omitempty"`
+	PublicationYear   int    `json:"publication_year,omitempty"`
+}
+
+// jsonToNode maps a single DGraph JSON row to a ports.Node, dispatching the
+// kind-prefix-matching *Ext pointer per SPEC §2.10 fail-loud invariants. The
+// Kind prefix dispatch mirrors NodeCore.Validate exactly so a row produced
+// by a WriteNode round-trips cleanly through ReadNode / QueryNodes.
+//
+// Created / Updated timestamp parsing is intentionally NOT performed here:
+// the DGraph @index(hour) datetime returns RFC3339 strings, and the rebuild
+// has not yet committed to a single time.Time parse policy across all storage
+// reads. The Core.CreatedAt / Core.UpdatedAt fields stay at the zero time.Time
+// in this droplet's surface; later drops (the read-side service layer) will
+// commit to RFC3339 parsing once the broader policy lands.
+func jsonToNode(r jsonRow) ports.Node {
+	n := ports.Node{
+		Core: ports.NodeCore{
+			ID:                       r.NodeID,
+			ArtifactRef:              core.ArtifactRef{ArtifactID: r.ArtifactID, Branch: r.Branch},
+			Version:                  core.Version{Start: r.VersionStart, End: r.VersionEnd},
+			Kind:                     r.Kind,
+			Summary:                  r.Summary,
+			Content:                  r.Content,
+			Docstring:                r.Docstring,
+			Language:                 r.Language,
+			EnrichmentAlgoProvenance: r.EnrichmentAlgoProvenance,
+			EnrichmentAlgoVersion:    r.EnrichmentAlgoVersion,
+			EnrichmentStatus:         r.EnrichmentStatus,
+			EnrichmentReviewDue:      r.EnrichmentReviewDue,
+			// CreatedAt / UpdatedAt deferred; see helper doc above.
+		},
+	}
+
+	switch {
+	case strings.HasPrefix(r.Kind, "code."):
+		n.CodeExt = &ports.CodeNodeExt{
+			PackageImportPath: r.PackageImportPath,
+			LanguageID:        r.LanguageID,
+		}
+	case strings.HasPrefix(r.Kind, "doc."):
+		n.DocExt = &ports.DocNodeExt{
+			URI:          r.URI,
+			HeadingLevel: r.HeadingLevel,
+		}
+	case strings.HasPrefix(r.Kind, "concept."):
+		n.ConceptExt = &ports.ConceptNodeExt{
+			Slug:   r.Slug,
+			Domain: r.Domain,
+		}
+	case strings.HasPrefix(r.Kind, "paper."):
+		n.PaperExt = &ports.PaperNodeExt{
+			DOI:             r.DOI,
+			PublicationYear: r.PublicationYear,
+		}
+	}
+	return n
+}

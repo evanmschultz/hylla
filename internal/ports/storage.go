@@ -312,7 +312,8 @@ type Node struct {
 // forward-only and rejects rewinding writes with a structured error.
 //
 // Authoritative source: SPEC §2.10. Supporting refs: §4.1 edge contract,
-// §3.1.2 version_start/version_end, §3.1.13 forward-only ingest.
+// §3.1.1 ArtifactRef as foundation key, §3.1.2 version_start/version_end,
+// §3.1.13 forward-only ingest.
 type Edge struct {
 	// SourceNodeID is the ID of the source node in this directed edge.
 	// Must be non-empty; validated by Edge.Validate().
@@ -348,6 +349,21 @@ type Edge struct {
 	// ad-hoc edge metadata. Per §4.1.
 	Metadata map[string]any
 
+	// ArtifactRef identifies the artifact (codebase, paper, or mixed-content
+	// corpus) and branch that scopes this edge. Symmetric with
+	// NodeCore.ArtifactRef per the §3.1.1 foundation-key invariant: every
+	// edge row in DGraph carries an explicit (artifact_id, branch) scope so
+	// queries can filter rows across artifact boundaries without ambiguity
+	// (node_ids may be globally unique by path-construction, but DGraph
+	// rows for the same node_id in different (artifact_id, branch) tuples
+	// require explicit scope filters in queries).
+	//
+	// Validation: both ArtifactRef.ArtifactID and ArtifactRef.Branch MUST
+	// be non-empty per the [[fail-loud-always]] discipline. Edge.Validate()
+	// rejects edges missing either field — silent persistence of unscoped
+	// edges would violate SPEC §3.1.1 + §1.1.16 scope-gate invariants.
+	ArtifactRef core.ArtifactRef
+
 	// Version is the caller-supplied version window for this edge. Same
 	// caller-supplied semantics as NodeCore.Version. Adapter enforces
 	// §3.1.13 forward-only and rejects rewinding writes.
@@ -357,19 +373,35 @@ type Edge struct {
 // Validate checks the Edge invariants that port implementations MUST enforce
 // before any write operation.
 //
-// Rules per SPEC §2.10 fail-loud invariants (§4.1 edge contract):
+// Rules per SPEC §2.10 fail-loud invariants (§4.1 edge contract, §3.1.1
+// ArtifactRef foundation key):
+//   - ArtifactRef.ArtifactID must be non-empty.
+//   - ArtifactRef.Branch must be non-empty.
 //   - SourceNodeID must be non-empty.
 //   - TargetNodeID must be non-empty.
 //   - RelationKind must be non-empty.
 //   - AlgoProvenance must be non-empty.
 //   - AlgoConfidence must be in [0.0, 1.0].
 //
+// The ArtifactRef checks fire FIRST because an unscoped edge is meaningless —
+// every downstream invariant (forward-only ordering, scope-gate filtering) is
+// defined relative to an (artifact_id, branch) tuple. Rejecting empty scope at
+// the head of validation closes the prior R2 gap where empty Branch silently
+// persisted into DGraph rows.
+//
 // Callers: both FakeStorage (DROP_7) and the DGraph adapter (DROP_11) MUST
 // call edge.Validate() before any WriteEdge / WriteEdges operation. Validation
 // failure is an explicit error — never silently coerce.
 //
-// Authoritative source: SPEC §2.10 "Fail-loud invariants" section.
+// Authoritative source: SPEC §2.10 "Fail-loud invariants" section; §3.1.1
+// ArtifactRef as foundation key.
 func (e *Edge) Validate() error {
+	if e.ArtifactRef.ArtifactID == "" {
+		return fmt.Errorf("storage: Edge.Validate: ArtifactRef.ArtifactID must be non-empty")
+	}
+	if e.ArtifactRef.Branch == "" {
+		return fmt.Errorf("storage: Edge.Validate: ArtifactRef.Branch must be non-empty")
+	}
 	if e.SourceNodeID == "" {
 		return fmt.Errorf("storage: Edge.Validate: SourceNodeID must be non-empty")
 	}

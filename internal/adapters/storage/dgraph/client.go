@@ -157,6 +157,13 @@ type Adapter struct {
 	conn   *grpc.ClientConn
 	client *dgo.Dgraph
 	closed atomic.Bool
+
+	// txnFactory is an optional hook used by unit tests to inject a fake
+	// dgraphTxn so the WriteNode / UpsertArtifact / WriteEdge code paths can
+	// be exercised without a live DGraph. nil in production; defaults to
+	// a.client.NewTxn() via Adapter.newTxn. Per droplet_11_2 + the
+	// hexagonal-testability invariant from CLAUDE.md.
+	txnFactory func() dgraphTxn
 }
 
 // NewAdapter constructs a DGraph adapter:

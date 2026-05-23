@@ -1,0 +1,321 @@
+package dgraph
+
+// This file declares the WriteNode and UpsertArtifact StoragePort method
+// implementations on *Adapter, per droplet_11_2 of DROP_11.
+//
+// Both methods follow the SPEC §2.10 fail-loud invariant order:
+//
+//	1. checkOpen() — guard against post-close use (root CE-3 invariant).
+//	2. Validate the input — fail-loud on invariant violations.
+//	3. (WriteNode only) Forward-only check against the §3.1.13 invariant.
+//	4. Marshal payload + issue the DGraph mutation through the dgo client.
+//
+// Live mutation paths require a real DGraph (testcontainers in droplet 11_6).
+// Validation-failure and closed-adapter guard paths are exercised here without
+// Docker so the validation contract stays under unit-test coverage.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/dgraph-io/dgo/v250/protos/api"
+	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ports"
+)
+
+// nodeDoc is the JSON shape the adapter marshals into DGraph for a single node.
+// Field names match the predicates declared in schema.dql so DGraph maps each
+// JSON key onto the corresponding indexed predicate without translation. The
+// dgraph.type tag attaches the node to the schema's `type Node` declaration.
+type nodeDoc struct {
+	DType []string `json:"dgraph.type"`
+
+	ArtifactID string `json:"artifact_id"`
+	Branch     string `json:"branch"`
+	NodeID     string `json:"node_id"`
+	Kind       string `json:"kind"`
+
+	VersionStart int64 `json:"version_start"`
+	VersionEnd   int64 `json:"version_end"`
+
+	Summary   string `json:"summary,omitempty"`
+	Content   string `json:"content,omitempty"`
+	Docstring string `json:"docstring,omitempty"`
+	Language  string `json:"language,omitempty"`
+
+	EnrichmentAlgoProvenance string `json:"enrichment_algo_provenance,omitempty"`
+	EnrichmentAlgoVersion    string `json:"enrichment_algo_version,omitempty"`
+	EnrichmentStatus         string `json:"enrichment_status,omitempty"`
+	EnrichmentReviewDue      bool   `json:"enrichment_review_due,omitempty"`
+
+	CreatedAt string `json:"created_at,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+
+	// Extension predicates — only one *Ext family is populated per node.
+	PackageImportPath string `json:"package_import_path,omitempty"`
+	LanguageID        string `json:"language_id,omitempty"`
+	URI               string `json:"uri,omitempty"`
+	HeadingLevel      int    `json:"heading_level,omitempty"`
+	Slug              string `json:"slug,omitempty"`
+	Domain            string `json:"domain,omitempty"`
+	DOI               string `json:"doi,omitempty"`
+	PublicationYear   int    `json:"publication_year,omitempty"`
+}
+
+// artifactDoc is the JSON shape the adapter marshals into DGraph for an artifact
+// metadata row. Field names align with schema.dql's Artifact type. The uid is
+// set to a stable upsert variable (`uid(v)`) so the conditional mutation either
+// updates the existing row or inserts a fresh one keyed by (artifact_id, branch).
+type artifactDoc struct {
+	UID   string   `json:"uid"`
+	DType []string `json:"dgraph.type"`
+
+	ArtifactID string `json:"artifact_id"`
+	Branch     string `json:"branch"`
+
+	SourceURL           string `json:"source_url,omitempty"`
+	IngestTimestamp     string `json:"ingest_timestamp,omitempty"`
+	ContentHash         string `json:"content_hash,omitempty"`
+	ArtifactDescription string `json:"artifact_description,omitempty"`
+}
+
+// WriteNode writes a single node to the DGraph store.
+//
+// Execution order (per SPEC §2.10 fail-loud invariants):
+//
+//  1. a.checkOpen() — guard against use after Close. Returns errClosed verbatim
+//     without wrapping (caller uses errors.Is to detect).
+//  2. node.Core.Validate(&node) — wrapped as "dgraph: WriteNode: validate: %w".
+//     No mutation is issued on validation failure.
+//  3. forward-only version check — issues a small DQL query for the current
+//     version_start of the (artifact_id, branch, node_id) triple. A subsequent
+//     write whose Version.Start would rewind the row is rejected with a
+//     "forward-only violation" error per §3.1.13.
+//  4. Marshal nodeDoc to JSON and commit via a fresh transaction:
+//     `a.client.NewTxn(); defer txn.Discard(ctx); api.Mutation{SetJson: pb, CommitNow: true}`.
+//
+// The forward-only query and mutation share the same transaction so a racing
+// writer cannot slip a row between the check and the set.
+func (a *Adapter) WriteNode(ctx context.Context, node ports.Node) error {
+	if err := a.checkOpen(); err != nil {
+		return err
+	}
+	if err := node.Core.Validate(&node); err != nil {
+		return fmt.Errorf("dgraph: WriteNode: validate: %w", err)
+	}
+
+	txn := a.newTxn()
+	defer txn.Discard(ctx)
+
+	if err := a.enforceForwardOnly(ctx, txn, node.Core); err != nil {
+		return fmt.Errorf("dgraph: WriteNode: %w", err)
+	}
+
+	pb, err := json.Marshal(buildNodeDoc(node))
+	if err != nil {
+		return fmt.Errorf("dgraph: WriteNode: marshal: %w", err)
+	}
+
+	if _, err := txn.Mutate(ctx, &api.Mutation{SetJson: pb, CommitNow: true}); err != nil {
+		return fmt.Errorf("dgraph: WriteNode: mutate: %w", err)
+	}
+	return nil
+}
+
+// UpsertArtifact creates or updates the artifact metadata row keyed by
+// (artifact_id, branch) per SPEC §3.1.1 ArtifactRef foundation key.
+//
+// Execution order:
+//
+//  1. a.checkOpen() — guard against use after Close.
+//  2. Validate ref.ArtifactID != "". Empty ArtifactID is a fail-loud error per
+//     §2.10 invariants; the adapter never silently coerces a missing ID into a
+//     default. Wrapped as "dgraph: UpsertArtifact: validate: ...".
+//  3. Issue a DGraph upsert: query binds variable `v` to any existing
+//     Artifact row whose artifact_id + branch match, then a conditional set
+//     mutation writes the new metadata under that uid (insert when v is empty,
+//     update otherwise). The mutation runs via txn.Do(ctx, &api.Request{...})
+//     with CommitNow: true.
+//
+// The upsert query + mutation share the same Request so the (artifact_id,
+// branch) lookup and the write are atomic against concurrent writers.
+func (a *Adapter) UpsertArtifact(ctx context.Context, ref core.ArtifactRef, meta ports.ArtifactMeta) error {
+	if err := a.checkOpen(); err != nil {
+		return err
+	}
+	if ref.ArtifactID == "" {
+		return fmt.Errorf("dgraph: UpsertArtifact: validate: ArtifactRef.ArtifactID must be non-empty")
+	}
+
+	req, err := buildUpsertRequest(ref, meta)
+	if err != nil {
+		return fmt.Errorf("dgraph: UpsertArtifact: %w", err)
+	}
+
+	txn := a.newTxn()
+	defer txn.Discard(ctx)
+
+	if _, err := txn.Do(ctx, req); err != nil {
+		return fmt.Errorf("dgraph: UpsertArtifact: do: %w", err)
+	}
+	return nil
+}
+
+// buildUpsertRequest constructs the api.Request that drives the artifact
+// upsert: a DQL query binds variable `v` to any existing Artifact row matching
+// (artifact_id, branch), and the JSON set-mutation targets `uid(v)` so the
+// row is either updated in place or inserted fresh. Pure function — no client,
+// no network — so the request shape can be unit-tested independently.
+func buildUpsertRequest(ref core.ArtifactRef, meta ports.ArtifactMeta) (*api.Request, error) {
+	query := `query withRef($aid: string, $br: string) {
+  v as var(func: eq(artifact_id, $aid)) @filter(eq(branch, $br) AND type(Artifact))
+}`
+
+	doc := artifactDoc{
+		UID:                 "uid(v)",
+		DType:               []string{"Artifact"},
+		ArtifactID:          ref.ArtifactID,
+		Branch:              ref.Branch,
+		SourceURL:           meta.SourceURL,
+		ContentHash:         meta.ContentHash,
+		ArtifactDescription: meta.Description,
+	}
+	if !meta.IngestTimestamp.IsZero() {
+		doc.IngestTimestamp = meta.IngestTimestamp.UTC().Format("2006-01-02T15:04:05Z07:00")
+	}
+
+	pb, err := json.Marshal(doc)
+	if err != nil {
+		return nil, fmt.Errorf("marshal: %w", err)
+	}
+
+	return &api.Request{
+		Query:     query,
+		Vars:      map[string]string{"$aid": ref.ArtifactID, "$br": ref.Branch},
+		Mutations: []*api.Mutation{{SetJson: pb}},
+		CommitNow: true,
+	}, nil
+}
+
+// enforceForwardOnly queries the current version_start for the
+// (artifact_id, branch, node_id) triple and returns a "forward-only violation"
+// error when the incoming Version.Start would rewind the row. Per SPEC
+// §3.1.13: writes must be monotonically increasing in version_start; the
+// adapter rejects rewinding writes rather than silently overwriting them.
+//
+// When no existing row matches the triple the query returns an empty result
+// and the write proceeds as a fresh insert.
+func (a *Adapter) enforceForwardOnly(ctx context.Context, txn dgraphTxn, nc ports.NodeCore) error {
+	query := `query forwardOnly($aid: string, $br: string, $nid: string) {
+  rows(func: eq(artifact_id, $aid)) @filter(eq(branch, $br) AND eq(node_id, $nid) AND type(Node)) {
+    version_start
+  }
+}`
+	resp, err := txn.QueryWithVars(ctx, query, map[string]string{
+		"$aid": nc.ArtifactRef.ArtifactID,
+		"$br":  nc.ArtifactRef.Branch,
+		"$nid": nc.ID,
+	})
+	if err != nil {
+		return fmt.Errorf("query forward-only: %w", err)
+	}
+
+	var parsed struct {
+		Rows []struct {
+			VersionStart int64 `json:"version_start"`
+		} `json:"rows"`
+	}
+	if len(resp.Json) > 0 {
+		if err := json.Unmarshal(resp.Json, &parsed); err != nil {
+			return fmt.Errorf("parse forward-only response: %w", err)
+		}
+	}
+	for _, row := range parsed.Rows {
+		if nc.Version.Start < row.VersionStart {
+			return fmt.Errorf(
+				"forward-only violation: incoming version_start %d < current %d for %s/%s",
+				nc.Version.Start, row.VersionStart, nc.ArtifactRef.String(), nc.ID,
+			)
+		}
+	}
+	return nil
+}
+
+// dgraphTxn is the minimal sub-interface of *dgo.Txn that the WriteNode +
+// UpsertArtifact paths rely on. Declared here so the adapter can swap the
+// concrete factory (Adapter.newTxn) in unit tests without touching the
+// production *dgo.Txn type. *dgo.Txn satisfies this interface directly via
+// its public methods.
+type dgraphTxn interface {
+	// QueryWithVars runs a DQL query with named string substitutions and
+	// returns the JSON-encoded response. Used by enforceForwardOnly.
+	QueryWithVars(ctx context.Context, q string, vars map[string]string) (*api.Response, error)
+
+	// Mutate commits a single api.Mutation (typically with CommitNow: true)
+	// and returns the assigned-uids response.
+	Mutate(ctx context.Context, mu *api.Mutation) (*api.Response, error)
+
+	// Do executes a combined query+mutation request — the canonical DGraph
+	// upsert shape. Returns the response carrying any assigned uids.
+	Do(ctx context.Context, req *api.Request) (*api.Response, error)
+
+	// Discard rolls back the transaction. Always called via defer; the dgo
+	// implementation is idempotent and safe to invoke after CommitNow.
+	Discard(ctx context.Context) error
+}
+
+// newTxn constructs a dgraphTxn for the current Adapter, defaulting to the
+// dgo client's NewTxn. Tests override Adapter.txnFactory to inject a fake
+// implementation so the live-mutation paths can be exercised without Docker.
+func (a *Adapter) newTxn() dgraphTxn {
+	if a.txnFactory != nil {
+		return a.txnFactory()
+	}
+	return a.client.NewTxn()
+}
+
+// buildNodeDoc projects a ports.Node into the JSON shape DGraph expects per
+// schema.dql. Extension fields are populated from whichever *Ext pointer is
+// non-nil; NodeCore.Validate already ensured exactly one matches the Kind
+// prefix, so we can branch on non-nil pointers safely.
+func buildNodeDoc(n ports.Node) nodeDoc {
+	doc := nodeDoc{
+		DType:                    []string{"Node"},
+		ArtifactID:               n.Core.ArtifactRef.ArtifactID,
+		Branch:                   n.Core.ArtifactRef.Branch,
+		NodeID:                   n.Core.ID,
+		Kind:                     n.Core.Kind,
+		VersionStart:             n.Core.Version.Start,
+		VersionEnd:               n.Core.Version.End,
+		Summary:                  n.Core.Summary,
+		Content:                  n.Core.Content,
+		Docstring:                n.Core.Docstring,
+		Language:                 n.Core.Language,
+		EnrichmentAlgoProvenance: n.Core.EnrichmentAlgoProvenance,
+		EnrichmentAlgoVersion:    n.Core.EnrichmentAlgoVersion,
+		EnrichmentStatus:         n.Core.EnrichmentStatus,
+		EnrichmentReviewDue:      n.Core.EnrichmentReviewDue,
+	}
+	if !n.Core.CreatedAt.IsZero() {
+		doc.CreatedAt = n.Core.CreatedAt.UTC().Format("2006-01-02T15:04:05Z07:00")
+	}
+	if !n.Core.UpdatedAt.IsZero() {
+		doc.UpdatedAt = n.Core.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z07:00")
+	}
+	switch {
+	case n.CodeExt != nil:
+		doc.PackageImportPath = n.CodeExt.PackageImportPath
+		doc.LanguageID = n.CodeExt.LanguageID
+	case n.DocExt != nil:
+		doc.URI = n.DocExt.URI
+		doc.HeadingLevel = n.DocExt.HeadingLevel
+	case n.ConceptExt != nil:
+		doc.Slug = n.ConceptExt.Slug
+		doc.Domain = n.ConceptExt.Domain
+	case n.PaperExt != nil:
+		doc.DOI = n.PaperExt.DOI
+		doc.PublicationYear = n.PaperExt.PublicationYear
+	}
+	return doc
+}

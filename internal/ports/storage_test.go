@@ -57,6 +57,12 @@ func validDocNode(artifactID string) ports.Node {
 }
 
 // validEdge returns a well-formed Edge suitable for use in write-method tests.
+// Per droplet_11_3 R3 (2026-05-22) the Edge struct gained an ArtifactRef field
+// that Edge.Validate requires to be fully populated (both ArtifactID and
+// Branch non-empty). Tests that exercise the validation-pass path must
+// populate it; tests asserting a validation-fail path on a different field can
+// still pre-populate ArtifactRef to isolate the specific invariant under
+// test.
 func validEdge() ports.Edge {
 	return ports.Edge{
 		SourceNodeID:   "node-1",
@@ -64,7 +70,11 @@ func validEdge() ports.Edge {
 		RelationKind:   "implements",
 		AlgoProvenance: "embedding-cosine@v0.3.1",
 		AlgoConfidence: 0.92,
-		Version:        core.Version{Start: 1, End: core.OpenVersionEnd},
+		ArtifactRef: core.ArtifactRef{
+			ArtifactID: "github.com/example/repo",
+			Branch:     "main",
+		},
+		Version: core.Version{Start: 1, End: core.OpenVersionEnd},
 	}
 }
 
@@ -578,6 +588,44 @@ func TestFakeStorage_WriteEdge(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			// R3 (2026-05-22, droplet_11_3 A11): empty ArtifactRef.ArtifactID
+			// is the FIRST invariant Edge.Validate checks per the [[fail-loud-always]]
+			// discipline. An unscoped edge cannot be persisted to DGraph
+			// without violating §3.1.1 foundation-key.
+			name: "empty ArtifactRef ArtifactID rejected",
+			edge: ports.Edge{
+				SourceNodeID:   "node-1",
+				TargetNodeID:   "node-2",
+				RelationKind:   "implements",
+				AlgoProvenance: "embedding-cosine@v0.3.1",
+				AlgoConfidence: 0.8,
+				ArtifactRef: core.ArtifactRef{
+					ArtifactID: "",
+					Branch:     "main",
+				},
+			},
+			wantErr: true,
+		},
+		{
+			// R3 (2026-05-22, droplet_11_3 A11): empty ArtifactRef.Branch is
+			// rejected per the [[fail-loud-always]] discipline — DGraph rows
+			// scoped to (artifact_id, "") would silently shadow valid rows
+			// from the canonical branch.
+			name: "empty ArtifactRef Branch rejected",
+			edge: ports.Edge{
+				SourceNodeID:   "node-1",
+				TargetNodeID:   "node-2",
+				RelationKind:   "implements",
+				AlgoProvenance: "embedding-cosine@v0.3.1",
+				AlgoConfidence: 0.8,
+				ArtifactRef: core.ArtifactRef{
+					ArtifactID: "github.com/example/repo",
+					Branch:     "",
+				},
+			},
+			wantErr: true,
+		},
+		{
 			name: "empty SourceNodeID rejected",
 			edge: ports.Edge{
 				SourceNodeID:   "",
@@ -585,6 +633,10 @@ func TestFakeStorage_WriteEdge(t *testing.T) {
 				RelationKind:   "implements",
 				AlgoProvenance: "embedding-cosine@v0.3.1",
 				AlgoConfidence: 0.8,
+				ArtifactRef: core.ArtifactRef{
+					ArtifactID: "github.com/example/repo",
+					Branch:     "main",
+				},
 			},
 			wantErr: true,
 		},
@@ -596,6 +648,10 @@ func TestFakeStorage_WriteEdge(t *testing.T) {
 				RelationKind:   "",
 				AlgoProvenance: "embedding-cosine@v0.3.1",
 				AlgoConfidence: 0.8,
+				ArtifactRef: core.ArtifactRef{
+					ArtifactID: "github.com/example/repo",
+					Branch:     "main",
+				},
 			},
 			wantErr: true,
 		},
@@ -607,6 +663,10 @@ func TestFakeStorage_WriteEdge(t *testing.T) {
 				RelationKind:   "implements",
 				AlgoProvenance: "embedding-cosine@v0.3.1",
 				AlgoConfidence: 1.5, // outside [0.0, 1.0]
+				ArtifactRef: core.ArtifactRef{
+					ArtifactID: "github.com/example/repo",
+					Branch:     "main",
+				},
 			},
 			wantErr: true,
 		},
@@ -618,6 +678,10 @@ func TestFakeStorage_WriteEdge(t *testing.T) {
 				RelationKind:   "implements",
 				AlgoProvenance: "",
 				AlgoConfidence: 0.8,
+				ArtifactRef: core.ArtifactRef{
+					ArtifactID: "github.com/example/repo",
+					Branch:     "main",
+				},
 			},
 			wantErr: true,
 		},
@@ -631,6 +695,10 @@ func TestFakeStorage_WriteEdge(t *testing.T) {
 				RelationKind:   "implements",
 				AlgoProvenance: "embedding-cosine@v0.3.1",
 				AlgoConfidence: 0.8,
+				ArtifactRef: core.ArtifactRef{
+					ArtifactID: "github.com/example/repo",
+					Branch:     "main",
+				},
 			},
 			wantErr: true,
 		},
