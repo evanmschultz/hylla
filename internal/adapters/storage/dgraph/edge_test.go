@@ -195,10 +195,11 @@ func TestEdgeToJSON_NilMetadata_EncodesEmptyString(t *testing.T) {
 	e := makeValidEdge()
 	e.AlgoMetadata = nil
 	e.Metadata = nil
+	// Scope sourced from e.ArtifactRef per simplified signature; override to
+	// a deterministic test value so the scope assertions below are stable.
+	e.ArtifactRef = core.ArtifactRef{ArtifactID: "art", Branch: "main"}
 
-	ref := core.ArtifactRef{ArtifactID: "art", Branch: "main"}
-
-	pb, err := edgeToJSON(ref, e)
+	pb, err := edgeToJSON(e)
 	if err != nil {
 		t.Fatalf("edgeToJSON returned error: %v", err)
 	}
@@ -254,9 +255,10 @@ func TestEdgeToJSON_PopulatedMetadata_EncodesAsJSONString(t *testing.T) {
 	e.Metadata = map[string]any{
 		"curator": "alice",
 	}
-	ref := core.ArtifactRef{ArtifactID: "art", Branch: "main"}
+	// Scope sourced from e.ArtifactRef per simplified signature.
+	e.ArtifactRef = core.ArtifactRef{ArtifactID: "art", Branch: "main"}
 
-	pb, err := edgeToJSON(ref, e)
+	pb, err := edgeToJSON(e)
 	if err != nil {
 		t.Fatalf("edgeToJSON returned error: %v", err)
 	}
@@ -304,12 +306,13 @@ func TestEdgeToJSON_PopulatesScopeAndVersion(t *testing.T) {
 		Start: 42,
 		End:   core.OpenVersionEnd,
 	}
-	ref := core.ArtifactRef{
+	// Scope sourced from e.ArtifactRef per simplified signature.
+	e.ArtifactRef = core.ArtifactRef{
 		ArtifactID: "github.com/example/repo",
 		Branch:     "feature-x",
 	}
 
-	pb, err := edgeToJSON(ref, e)
+	pb, err := edgeToJSON(e)
 	if err != nil {
 		t.Fatalf("edgeToJSON returned error: %v", err)
 	}
@@ -421,6 +424,29 @@ func TestDeleteArtifact_EmptyArtifactID_ReturnsValidationError(t *testing.T) {
 	if !strings.Contains(err.Error(), "ArtifactID must be non-empty") {
 		t.Fatalf("expected error to mention %q, got %q",
 			"ArtifactID must be non-empty", err.Error())
+	}
+}
+
+// TestDeleteArtifact_EmptyBranch_RejectedLoud verifies that an empty Branch
+// on a DeleteArtifact call is rejected at the validation layer per the
+// [[fail-loud-always]] invariant. An empty Branch would silently match all
+// branches in the DGraph scope filter — fail-loud prevents that silent
+// over-broad delete. The ArtifactID is non-empty so the ArtifactID check
+// passes and the Branch check is the first-failing invariant.
+func TestDeleteArtifact_EmptyBranch_RejectedLoud(t *testing.T) {
+	t.Parallel()
+
+	a := &Adapter{} // open, nil client; validation must short-circuit before client work
+
+	err := a.DeleteArtifact(context.Background(), core.ArtifactRef{ArtifactID: "art", Branch: ""})
+	if err == nil {
+		t.Fatal("expected validation error for empty Branch, got nil")
+	}
+	if !strings.Contains(err.Error(), "Branch must be non-empty") {
+		t.Fatalf("expected error to contain %q, got %q", "Branch must be non-empty", err.Error())
+	}
+	if !strings.Contains(err.Error(), "dgraph: DeleteArtifact: validate:") {
+		t.Fatalf("expected error wrapped with %q, got %q", "dgraph: DeleteArtifact: validate:", err.Error())
 	}
 }
 

@@ -1,5 +1,6 @@
 [root]
 blockers = []
+comments = [{author = "orch", body = "DROP_11 complete. All 7 droplets (11_0 schema + 11_1 client + 11_2 WriteNode/UpsertArtifact + 11_3 WriteEdge/DeleteArtifact + 11_4 WriteNodes/WriteEdges + 11_5 ReadNode/QueryNodes + 11_6 testcontainers/integration/interface) closed with per-droplet build-QA proof+falsif PASS. Final dgraph package coverage 86.7% (above 70% floor). Commits: 229ae8e (schema) + a8eea11 (client) + e70403c (11_2-11_6 + R3 ports.Edge.ArtifactRef + 34917 port pin) + Phase A remediation commit (this round).", id = "drop-close-2026-05-23", timestamp = "2026-05-23T05:30:00Z"}]
 created_at = "2026-05-21T00:00:00Z"
 description = """
 DROP_11 per POLYGLOT XII.2:718 — the first concrete StoragePort implementation backed by DGraph v25. Provides real implementations of the 9-method StoragePort interface authored in drop_008.
@@ -87,10 +88,11 @@ Change droplet_11_5 blockers from `[drop_011.drop.droplet_11_4]` to `[drop_011.d
 ### CE-8 [LOW] — schema embed YAGNI parser
 Split droplet_11_0 deliverables: `internal/adapters/storage/dgraph/schema.dql` (raw DQL only, embedded via `//go:embed schema.dql` in 11_1) + `internal/adapters/storage/dgraph/SCHEMA.md` (prose doc, not embedded). Drop the `extractDQLBlock` parser from 11_1 A9. Drop the missing-marker error path.
 """
+outcome = "success"
 packages = ["github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"]
 paths = []
 role = "planner"
-state = "todo"
+state = "complete"
 structural_type = "drop"
 title = "DGraph adapter (StoragePort concrete implementation)"
 updated_at = "2026-05-21T00:00:00Z"
@@ -176,6 +178,8 @@ A8: Tests cover closed-adapter guard before validation using an invalid input ag
 A9: Validation-failure tests run without Docker; live mutation paths may skip unless `HYLLA_INTEGRATION=1`.
 """
 blockers = ["drop_011.drop.droplet_11_1"]
+comments = [{author = "orch", body = "Phase A build-QA: R1 proof PASS, R1 falsif FAIL (nil-client guard missing on WriteNode + UpsertArtifact). R2 remediation: ta-go-builder added `if a.client == nil && a.txnFactory == nil { return errClientNotInitialized }` to both methods, with parity tests in node_test.go. mage check green at 86.7% pkg coverage.", id = "phase-a-qa-r2-2026-05-23", timestamp = "2026-05-23T05:30:00Z"}]
+completed_at = "2026-05-23T05:30:00Z"
 created_at = "2026-05-21T00:00:00Z"
 description = """
 Author `UpsertArtifact` and `WriteNode` on `*Adapter`. Evidence: root CE-1 confirms the 9-method surface and droplet_11_2 covers `UpsertArtifact`/`WriteNode`; root CE-3 requires every downstream public method to call `if err := a.checkOpen(); err != nil { return err }` as the first executable line before validation.
@@ -187,11 +191,12 @@ Required behavior: both methods start with the `checkOpen()` guard before any va
 Atomicity verification: one production file and one test file, two public methods plus private mapping helpers. This is 1-2 small blocks.
 """
 labels = ["dgraph", "write", "drop-11"]
+outcome = "success"
 packages = ["github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"]
 parent_id = "drop_011.drop.root"
 paths = ["internal/adapters/storage/dgraph/node.go", "internal/adapters/storage/dgraph/node_test.go"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "WriteNode + UpsertArtifact + Validate-prefix error wrap"
 updated_at = "2026-05-21T00:00:00Z"
@@ -210,6 +215,8 @@ A10: Test helpers must reuse existing `makeValidEdge` from edge_test.go (do NOT 
 A11 (R3 NEW 2026-05-22): `ports.Edge` struct at `internal/ports/storage.go` gets a new field `ArtifactRef core.ArtifactRef` (symmetric with NodeCore.ArtifactRef at line 50). `Edge.Validate()` updated to require `ArtifactRef.ArtifactID` AND `ArtifactRef.Branch` non-empty per [[fail-loud-always]] (covers prior CE-1: empty branch now rejected at validation, not silently persisted). FakeStorage (`internal/ports/storage_fake.go`) updated if it has Edge methods. `internal/ports/storage_test.go` updated if it constructs Edge instances. All call-sites under `internal/adapters/storage/dgraph/` (batch.go's fan-out, edge_test.go's makeValidEdge, batch_test.go's test fixtures, integration_test.go's edge writes) MUST populate Edge.ArtifactRef.
 """
 blockers = ["drop_011.drop.droplet_11_2"]
+comments = [{author = "orch", body = "Phase A build-QA: R1 proof PASS, R1 falsif FAIL (2 findings: edgeToJSON ref-param poisoning + DeleteArtifact accepts empty Branch). R2 remediation: edgeToJSON signature simplified to single-param (reads e.ArtifactRef internally); DeleteArtifact rejects empty Branch loudly per [[fail-loud-always]]; new test TestDeleteArtifact_EmptyBranch_RejectedLoud locks the behavior. Docstring updated to remove 'Branch may be empty' clause.", id = "phase-a-qa-r2-2026-05-23", timestamp = "2026-05-23T05:30:00Z"}]
+completed_at = "2026-05-23T05:30:00Z"
 created_at = "2026-05-21T00:00:00Z"
 description = """
 Author `WriteEdge` and `DeleteArtifact` on `*Adapter`. Evidence: root CE-1 confirms the actual 9-method surface; root CE-3 requires every downstream public method to call `checkOpen()` as the first executable line before validation.
@@ -221,11 +228,12 @@ Required behavior: both methods start with `if err := a.checkOpen(); err != nil 
 Atomicity verification: one production file and one test file, two public methods plus JSON mapping helper. This is 1-2 small blocks.
 """
 labels = ["dgraph", "edge", "delete", "drop-11"]
+outcome = "success"
 packages = ["github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"]
 parent_id = "drop_011.drop.root"
 paths = ["internal/adapters/storage/dgraph/edge.go", "internal/adapters/storage/dgraph/edge_test.go"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "WriteEdge + DeleteArtifact + ErrArtifactNotFound mapping"
 updated_at = "2026-05-21T00:00:00Z"
@@ -243,6 +251,8 @@ A9: No `ports.BatchWriteError` or `ports.BatchWriteFailure` shape remains in thi
 A10: Test helpers must reuse existing `makeValidEdge` from 11_3's edge_test.go (do NOT define a separate `validEdge` symbol — prior dispatch's compile break).
 """
 blockers = ["drop_011.drop.droplet_11_3"]
+comments = [{author = "orch", body = "Phase A build-QA: R1 proof PASS, R1 falsif PASS (no reproducible counterexample). Residual risk noted by falsif was the WriteNode nil-client panic via newTxn (same root cause as 11_2 finding) — addressed in 11_2 remediation. No code changes in this droplet's files.", id = "phase-a-qa-r1-2026-05-23", timestamp = "2026-05-23T05:30:00Z"}]
+completed_at = "2026-05-23T05:30:00Z"
 created_at = "2026-05-21T00:00:00Z"
 description = """
 Author batch write surface `WriteNodes` and `WriteEdges`. Evidence: root CE-5 says δ+ adopted shared `internal/batch.Result[T any]`; `WriteNodes` returns `*batch.Result[ports.Node]` as error on partial failure and `WriteEdges` returns `*batch.Result[ports.Edge]` as error on partial failure. Root CE-3 requires both public methods to call `checkOpen()` as the first executable line before validation. Root CE-1 confirms these are the only batch methods in the 9-method surface.
@@ -254,11 +264,12 @@ Required behavior: both methods start with `if err := a.checkOpen(); err != nil 
 Atomicity verification: one production file and one test file, two public methods and one small accumulator pattern. This is 1-2 small blocks; split if implementation grows past the builder budget.
 """
 labels = ["dgraph", "batch", "concurrency", "drop-11"]
+outcome = "success"
 packages = ["github.com/evanmschultz/hylla/internal/adapters/storage/dgraph", "github.com/evanmschultz/hylla/internal/batch"]
 parent_id = "drop_011.drop.root"
 paths = ["internal/adapters/storage/dgraph/batch.go", "internal/adapters/storage/dgraph/batch_test.go"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "WriteNodes + WriteEdges batch fan-out + BatchWriteError accumulation"
 updated_at = "2026-05-21T00:00:00Z"
@@ -276,6 +287,8 @@ A9: Tests enforce the ArtifactRef filter by writing/querying two artifact scopes
 A10: Tests cover closed guard before validation, ReadNode miss, malformed cursor, and `jsonToNode` extension dispatch.
 """
 blockers = ["drop_011.drop.droplet_11_1"]
+comments = [{author = "orch", body = "Phase A build-QA: R1 proof PASS, R1 falsif FAIL (DQL test shape used weak strings.Contains; predicate structural position not locked). R2 remediation: added TestBuildQueryNodesDQL_StructuralShape with regexp.MatchString assertions locking `func: eq(artifact_id, $aid)` outer + `@filter(...eq(branch, $br))` inner. Code semantically correct (DGraph treats outer func + @filter as compound scope); test now catches refactors that move artifact_id INTO @filter or drop it.", id = "phase-a-qa-r2-2026-05-23", timestamp = "2026-05-23T05:30:00Z"}]
+completed_at = "2026-05-23T05:30:00Z"
 created_at = "2026-05-21T00:00:00Z"
 description = """
 Author read surface `ReadNode` and `QueryNodes`. Evidence: root CE-7 requires blocker changed to droplet_11_1 because this file is disjoint from batch.go and only needs Adapter scaffolding. Root CE-4 requires `QueryNodes` to apply `eq(artifact_id, $aid) AND eq(branch, $br)` from `q.ArtifactRef` server-side per SPEC §3.1.1; empty ArtifactID returns validation error. Root CE-3 requires both public methods to call `checkOpen()` as the first executable line before validation.
@@ -287,11 +300,12 @@ Required behavior: `ReadNode` first checks open using `if err := a.checkOpen(); 
 Atomicity verification: one production file and one test file, two public methods plus decode helper. This is 1-2 small blocks.
 """
 labels = ["dgraph", "read", "query", "drop-11"]
+outcome = "success"
 packages = ["github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"]
 parent_id = "drop_011.drop.root"
 paths = ["internal/adapters/storage/dgraph/query.go", "internal/adapters/storage/dgraph/query_test.go"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "ReadNode + QueryNodes + ErrArtifactNotFound + scope-gate filter"
 updated_at = "2026-05-21T00:00:00Z"
@@ -308,6 +322,8 @@ A8: `magefile.go` declares `Integration()` with integration build tag and `HYLLA
 A9: This droplet does not add `closed atomic.Bool`, `errClosed`, `checkOpen`, or public-method guard edits; those belong to 11_1 through 11_5.
 """
 blockers = ["drop_011.drop.droplet_11_5"]
+comments = [{author = "orch", body = "Phase A build-QA: R1 proof PASS, R1 falsif PASS. Soft note from falsif about TestIntegration_WriteEdges_PartialFailure not asserting partial-success explicitly — left as known minor coverage gap (integration test runs against live DGraph; assertion is on Failed slice + Failed/Success ratio). A4 audit trail (DockerHub v25.0.0 verification): code-side rationale at integration_test.go:62-65 carries the verification context.", id = "phase-a-qa-r1-2026-05-23", timestamp = "2026-05-23T05:30:00Z"}]
+completed_at = "2026-05-23T05:30:00Z"
 created_at = "2026-05-21T00:00:00Z"
 description = """
 Author the integration-test and final assertion surface only: testcontainers-go DGraph fixture, `integration_test.go`, `interface_assertion.go`, and `mage Integration` target. Evidence: root CE-3 says this droplet must drop the closed-flag ripple entirely because lifecycle/guards are handled in 11_1 through 11_5. Root CE-6 requires a concrete pinned `dgraph/standalone:v25.X.Y` tag; builder verifies current latest stable via DockerHub at droplet start and commits the literal tag. Root CE-1 confirms the interface assertion targets the 9-method StoragePort surface.
@@ -319,15 +335,15 @@ Required integration coverage: exercise `UpsertArtifact`, `DeleteArtifact`, `Wri
 Atomicity verification: integration_test.go plus a tiny assertion file plus a small Mage target. This is 1-2 small blocks if tests stay focused; split if the integration file grows beyond builder budget.
 """
 labels = ["dgraph", "testcontainers", "integration", "mage", "drop-11"]
+outcome = "success"
 packages = ["github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"]
 parent_id = "drop_011.drop.root"
 paths = ["internal/adapters/storage/dgraph/integration_test.go", "internal/adapters/storage/dgraph/interface_assertion.go", "magefile.go"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "testcontainers-go DGraph fixture + integration_test.go + interface assertion + mage Integration target"
 updated_at = "2026-05-21T00:00:00Z"
-
 [build_qa_proof_droplet_11_1]
 completed_at = "2026-05-21T23:55:00Z"
 created_at = "2026-05-21T23:55:00Z"

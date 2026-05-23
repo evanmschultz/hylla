@@ -104,6 +104,9 @@ func (a *Adapter) WriteNode(ctx context.Context, node ports.Node) error {
 	if err := node.Core.Validate(&node); err != nil {
 		return fmt.Errorf("dgraph: WriteNode: validate: %w", err)
 	}
+	if a.client == nil && a.txnFactory == nil {
+		return fmt.Errorf("dgraph: WriteNode: %w", errClientNotInitialized)
+	}
 
 	txn := a.newTxn()
 	defer txn.Discard(ctx)
@@ -146,6 +149,9 @@ func (a *Adapter) UpsertArtifact(ctx context.Context, ref core.ArtifactRef, meta
 	}
 	if ref.ArtifactID == "" {
 		return fmt.Errorf("dgraph: UpsertArtifact: validate: ArtifactRef.ArtifactID must be non-empty")
+	}
+	if a.client == nil && a.txnFactory == nil {
+		return fmt.Errorf("dgraph: UpsertArtifact: %w", errClientNotInitialized)
 	}
 
 	req, err := buildUpsertRequest(ref, meta)

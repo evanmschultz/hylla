@@ -120,7 +120,7 @@ func (a *Adapter) WriteEdge(ctx context.Context, edge ports.Edge) error {
 		)
 	}
 
-	payload, err := edgeToJSON(edge.ArtifactRef, edge)
+	payload, err := edgeToJSON(edge)
 	if err != nil {
 		return fmt.Errorf("dgraph: WriteEdge: encode: %w", err)
 	}
@@ -192,23 +192,26 @@ func (a *Adapter) lookupEdgeScope(ctx context.Context, txn dgraphTxn, e ports.Ed
 // DeleteArtifact removes the artifact identified by ref along with all
 // associated nodes and edges scoped to (artifact_id, branch). Per AC A3 the
 // FIRST executable statement is a.checkOpen(). Per the [[fail-loud-always]]
-// invariant an empty ArtifactID is rejected with a wrapped validation error
-// rather than silently coerced. Per AC A7 an absent artifact returns an
-// error where errors.Is(err, ports.ErrArtifactNotFound) succeeds — never
-// (nil) on a lookup miss.
+// invariant both ArtifactID and Branch must be non-empty — an absent or empty
+// value is rejected with a wrapped validation error rather than silently
+// coerced. Per AC A7 an absent artifact returns an error where
+// errors.Is(err, ports.ErrArtifactNotFound) succeeds — never (nil) on a
+// lookup miss.
 //
 // Order of operations:
 //
 //  1. a.checkOpen() — closed-adapter fast-path; returns errClosed via the
 //     sentinel from client.go.
 //  2. Validate ref.ArtifactID != "". Empty ArtifactID is a fail-loud error;
-//     wrap as `dgraph: DeleteArtifact: validate: ...`. Branch may be empty
-//     (matches core.ArtifactRef.String elision semantics).
-//  3. nil-client guard — same partial-init contract as WriteEdge.
-//  4. Lookup matching UIDs in the (artifact_id, branch) scope. If empty,
+//     wrap as `dgraph: DeleteArtifact: validate: ...`.
+//  3. Validate ref.Branch != "". Empty Branch is a fail-loud error per
+//     [[fail-loud-always]]; an empty Branch would silently match all branches
+//     in the DGraph scope filter.
+//  4. nil-client guard — same partial-init contract as WriteEdge.
+//  5. Lookup matching UIDs in the (artifact_id, branch) scope. If empty,
 //     return wrapDeleteArtifactNotFound() so callers detect via
 //     errors.Is(err, ports.ErrArtifactNotFound).
-//  5. Cascade delete the bound UIDs via the standard dgo upsert-delete
+//  6. Cascade delete the bound UIDs via the standard dgo upsert-delete
 //     mutation pattern (txn.Do with Query + Mutations[DeleteJson] + CommitNow).
 //
 // Live round-trip lookup + cascade delete are integration-tested in droplet
@@ -225,6 +228,9 @@ func (a *Adapter) DeleteArtifact(ctx context.Context, ref core.ArtifactRef) erro
 	}
 	if ref.ArtifactID == "" {
 		return fmt.Errorf("dgraph: DeleteArtifact: validate: ArtifactID must be non-empty")
+	}
+	if ref.Branch == "" {
+		return fmt.Errorf("dgraph: DeleteArtifact: validate: Branch must be non-empty")
 	}
 	if a.client == nil && a.txnFactory == nil {
 		return fmt.Errorf("dgraph: DeleteArtifact: %w", errClientNotInitialized)
@@ -269,22 +275,21 @@ type edgeJSONPayload struct {
 	EdgeVersionEnd   int64    `json:"edge_version_end"`
 }
 
-// edgeToJSON marshals an Edge plus its enclosing ArtifactRef scope into the
-// SetJson payload DGraph expects. Per AC A6:
+// edgeToJSON marshals an Edge into the SetJson payload DGraph expects.
+// Per AC A6:
 //
 //   - dgraph.type is set to "Edge" so type-filtered queries match the row.
 //   - nil AlgoMetadata and nil Metadata maps encode as the empty string ("")
 //     rather than JSON null; populated maps are serialized as JSON-encoded
 //     strings so they fit the schema's string-typed metadata predicates.
-//   - artifact_id and branch carry the supplied ArtifactRef scope; supplying
-//     an empty ref produces empty-string scope predicates (the integration
-//     path in droplet 11_6 supplies the real scope from a source-node
-//     lookup).
+//   - artifact_id and branch are sourced directly from e.ArtifactRef
+//     (Edge.Validate has already enforced both non-empty per the R3
+//     [[fail-loud-always]] rule — no separate ref parameter needed).
 //
 // Forward-only enforcement is server-side in droplet_11_0's schema.dql + the
 // upsert mutation issued from WriteEdge; this client-side helper does not
 // gate version order.
-func edgeToJSON(ref core.ArtifactRef, e ports.Edge) ([]byte, error) {
+func edgeToJSON(e ports.Edge) ([]byte, error) {
 	algoMeta, err := encodeMetadataString(e.AlgoMetadata)
 	if err != nil {
 		return nil, fmt.Errorf("algo_metadata: %w", err)
@@ -296,8 +301,8 @@ func edgeToJSON(ref core.ArtifactRef, e ports.Edge) ([]byte, error) {
 
 	payload := edgeJSONPayload{
 		DgraphType:       []string{"Edge"},
-		ArtifactID:       ref.ArtifactID,
-		Branch:           ref.Branch,
+		ArtifactID:       e.ArtifactRef.ArtifactID,
+		Branch:           e.ArtifactRef.Branch,
 		SourceNodeID:     e.SourceNodeID,
 		TargetNodeID:     e.TargetNodeID,
 		RelationKind:     e.RelationKind,

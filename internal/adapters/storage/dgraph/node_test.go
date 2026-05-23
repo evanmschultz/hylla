@@ -218,6 +218,51 @@ func TestUpsertArtifact_OpenAdapter_ValidRef_RequiresIntegration(t *testing.T) {
 	}
 }
 
+// TestWriteNode_NilClient_FailsLoud verifies the nil-client guard in WriteNode:
+// a zero-value *Adapter{} — open (not closed), valid input that passes
+// NodeCore.Validate — must return an error wrapping errClientNotInitialized
+// rather than panicking on a.newTxn() which would nil-deref a.client.
+//
+// The guard fires AFTER checkOpen and AFTER validation, so both must succeed
+// first; the nil-client check is the third executed line per the SPEC §2.10
+// fail-loud ordering invariant.
+func TestWriteNode_NilClient_FailsLoud(t *testing.T) {
+	t.Parallel()
+
+	a := &Adapter{} // open, nil client, nil txnFactory
+	err := a.WriteNode(context.Background(), makeValidNode())
+	if err == nil {
+		t.Fatal("expected error from WriteNode against nil client, got nil")
+	}
+	if !errors.Is(err, errClientNotInitialized) {
+		t.Fatalf("expected errors.Is(err, errClientNotInitialized); got %v", err)
+	}
+	if !strings.Contains(err.Error(), "dgraph: WriteNode:") {
+		t.Fatalf("expected error wrapped with %q, got %q", "dgraph: WriteNode:", err.Error())
+	}
+}
+
+// TestUpsertArtifact_NilClient_FailsLoud verifies the nil-client guard in
+// UpsertArtifact: a zero-value *Adapter{} with a valid non-empty ArtifactID
+// must return errClientNotInitialized rather than panicking on the underlying
+// txn.Do call. Mirror of TestWriteNode_NilClient_FailsLoud for the upsert path.
+func TestUpsertArtifact_NilClient_FailsLoud(t *testing.T) {
+	t.Parallel()
+
+	a := &Adapter{} // open, nil client, nil txnFactory
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
+	err := a.UpsertArtifact(context.Background(), ref, makeValidArtifactMeta())
+	if err == nil {
+		t.Fatal("expected error from UpsertArtifact against nil client, got nil")
+	}
+	if !errors.Is(err, errClientNotInitialized) {
+		t.Fatalf("expected errors.Is(err, errClientNotInitialized); got %v", err)
+	}
+	if !strings.Contains(err.Error(), "dgraph: UpsertArtifact:") {
+		t.Fatalf("expected error wrapped with %q, got %q", "dgraph: UpsertArtifact:", err.Error())
+	}
+}
+
 // TestBuildNodeDoc_TableDriven exercises buildNodeDoc across all four Ext
 // families plus the no-extension fallback. Each case asserts the projected
 // nodeDoc carries the right dgraph.type, the universal predicate values, and

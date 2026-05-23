@@ -6,7 +6,8 @@ import { test, expect } from '@playwright/test';
 // Live-backend invariant: this suite runs against the Hylla Wails dev
 // AssetServer at http://localhost:34917 where window.go.main.App.* IPC
 // bindings are injected against the live Go host. Pointing Playwright at the
-// bare Astro standalone (localhost:4348) is forbidden — bindings are absent
+// bare Astro standalone (the `frontend:dev:serverUrl` port from `ui/wails.json`)
+// is forbidden — `window.go.main.App.*` IPC bindings are absent there
 // and the suite false-passes on static heading checks. See
 // docs/wails-e2e-playwright-best-practices-2026-05-22.md §2 + §11.2.
 //

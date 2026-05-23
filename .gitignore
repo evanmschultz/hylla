@@ -28,6 +28,11 @@ go.work.sum
 # IDE specific files
 .idea/
 .vscode/
+
+# pnpm content-addressable store — should never live at repo root; only
+# inside ui/frontend/node_modules. A stray .pnpm-store/ at the repo root
+# is a cross-project cache spill from running pnpm from the wrong cwd.
+.pnpm-store/
 *.swp
 *.swo
 *~

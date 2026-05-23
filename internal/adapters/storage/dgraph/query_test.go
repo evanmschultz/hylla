@@ -3,6 +3,7 @@ package dgraph
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -562,5 +563,59 @@ func TestEncodeCursor_RoundTrip(t *testing.T) {
 		if got != n {
 			t.Fatalf("round-trip n=%d: got %d", n, got)
 		}
+	}
+}
+
+// TestBuildQueryNodesDQL_StructuralShape locks the DQL structural position of
+// the primary predicates so a future refactor that moves artifact_id INTO the
+// @filter block (or drops the outer func: selector) is caught immediately.
+//
+// The invariant: buildQueryNodesDQL MUST generate a query where:
+//   - eq(artifact_id, $aid) appears in the outer func: selector (NOT inside
+//     the @filter block), per the DGraph pattern that uses func: for the
+//     primary index scan and @filter for secondary refinement.
+//   - eq(branch, $br) appears inside the @filter clause.
+//   - eq(version_end, ...) appears inside the @filter clause.
+//
+// regexp.MatchString is used rather than strings.Contains so the structural
+// position (func: vs @filter block) can be asserted, not just the presence of
+// the substring. Without this test, a refactor that moved artifact_id into
+// @filter would still pass the existing strings.Contains assertions while
+// producing a semantically different DQL query that may not use the DGraph
+// index optimally.
+func TestBuildQueryNodesDQL_StructuralShape(t *testing.T) {
+	t.Parallel()
+
+	q := ports.NodeQuery{
+		ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/foo/bar", Branch: "main"},
+	}
+	dql, _ := buildQueryNodesDQL(q)
+
+	// artifact_id must appear in the func: outer selector — the line containing
+	// "func:" must also contain "eq(artifact_id". A match of the combined
+	// pattern proves the predicate drives the primary index scan.
+	outerFuncPattern := regexp.MustCompile(`func:\s*eq\(artifact_id,\s*\$aid\)`)
+	if !outerFuncPattern.MatchString(dql) {
+		t.Fatalf("DQL artifact_id not in outer func: selector — structural regression detected.\nGot:\n%s", dql)
+	}
+
+	// @filter must contain eq(branch, $br) — the scope refinement runs as a
+	// secondary server-side filter per SPEC §3.1.1. The pattern uses .* (not
+	// [^)]*) because the @filter clause contains nested parentheses from other
+	// eq() calls on the same line.
+	filterBranchPattern := regexp.MustCompile(`@filter\(.*eq\(branch,\s*\$br\)`)
+	if !filterBranchPattern.MatchString(dql) {
+		t.Fatalf("DQL branch not inside @filter — structural regression detected.\nGot:\n%s", dql)
+	}
+
+	// @filter must contain eq(version_end, ...) — current-version clamping per
+	// SPEC §3.1.2 is part of the server-side filter, not client-side post-
+	// processing. The literal value is not asserted here (that's covered by
+	// TestBuildQueryNodesDQL_CurrentVersionFilter); this assertion locks the
+	// structural position so a future move of the clamping to a client-side
+	// pass is caught.
+	filterVersionEndPattern := regexp.MustCompile(`@filter\(.*eq\(version_end,`)
+	if !filterVersionEndPattern.MatchString(dql) {
+		t.Fatalf("DQL version_end not inside @filter — structural regression detected.\nGot:\n%s", dql)
 	}
 }

@@ -13,6 +13,15 @@ The override is set via the `-devserver localhost:34917` flag passed to `wails d
 
 This override is the per-project parametrization §10.1 of this doc already calls out — Hylla just commits the specific number so the override is a code reality, not a process note.
 
+### Invocation cwd
+
+`pnpm test:e2e` MUST be run from `ui/frontend/` — there is no root-level `package.json`, so running from the repo root errors out with `ERR_PNPM_NO_SCRIPT_OR_SERVER`. Either:
+
+- `cd ui/frontend && pnpm test:e2e`, or
+- `pnpm --dir ui/frontend test:e2e` from anywhere
+
+Playwright's `webServer.cwd: '../..'` in the config IS resolved relative to the config file's directory (so `mage uiDev` runs from repo root even when Playwright is invoked from `ui/frontend/`). The `cwd` constraint is on the `pnpm` invocation itself, not on Playwright's internal resolution. A future `mage testE2e` wrapper in `magefile.go` would close this gap by encapsulating the `cd` so devs can run gates exclusively via `mage`.
+
 ## 1. Bottom Line
 
 **Wails v2 has no canonical e2e harness for the built binary.** The only first-party guidance — surfaced via the Wails v3 e2e docs (dated 2026-02-28) and reaffirmed in `wailsapp/wails Discussion #4205` (July 2025) — is **run `wails dev` and point Playwright at the Wails dev-server port** (default `34115`).

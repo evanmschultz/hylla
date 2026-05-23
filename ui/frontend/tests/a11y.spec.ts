@@ -26,31 +26,42 @@
  *
  *   R2 removes the impact gate entirely. The assertion is
  *   `expect(results.violations).toHaveLength(0)` after
- *   `.withTags(['wcag2a', 'wcag2aa']).analyze()`. ANY wcag2a/wcag2aa
- *   violation fails the build regardless of impact severity. This is the
- *   correct strict gate for the project's stated WCAG 2.1 AA target.
+ *   `.withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze()`.
+ *   ANY violation in those tag families fails the build regardless of impact
+ *   severity. This is the correct strict gate for the project's stated WCAG
+ *   2.1 AA target.
  *
  *   For triage visibility, all violations are enumerated via `console.log`
  *   BEFORE the assertion so the log fires even when the assertion fails.
  *
- * Tags: `wcag2a` + `wcag2aa` — the standard rule sets aligned with the
- * project's stated WCAG 2.1 AA accessibility target.
+ * Tags: `wcag2a` + `wcag2aa` (WCAG 2.0 Level A/AA) and `wcag21a` + `wcag21aa`
+ * (WCAG 2.1 Level A/AA) — both tag families together cover the full WCAG 2.1
+ * AA rule set. `wcag2a`/`wcag2aa` alone only trigger WCAG 2.0 rules; the
+ * `wcag21a`/`wcag21aa` tags activate the additional WCAG 2.1-specific rules
+ * (e.g. SC 1.3.4 Orientation, SC 2.5.3 Label in Name) that are absent from
+ * the WCAG 2.0 tag family. Omitting them silently allows WCAG 2.1-only
+ * violations to pass the build.
  */
 
 import { expect, test } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
 test.describe('a11y — dashboard route', () => {
-  test('dashboard ("/") has zero wcag2a/wcag2aa axe violations', async ({ page }) => {
+  test('dashboard ("/") has zero wcag2a/wcag2aa/wcag21a/wcag21aa axe violations', async ({ page }) => {
     await page.goto('/', { waitUntil: 'domcontentloaded' });
 
     // Pre-flight: ensure the page has actually rendered before axe runs.
     // A bare DOMContentLoaded fires before Solid hydrates; waiting on the
     // visible Hylla heading guarantees the dashboard chrome is present.
-    await expect(page.locator('main h1')).toContainText('Hylla');
+    // Both assertions are required: toContainText() checks text content but
+    // passes on hidden elements; toBeVisible() ensures the heading is
+    // actually rendered in the viewport (not display:none / visibility:hidden).
+    const heading = page.locator('main h1');
+    await expect(heading).toContainText('Hylla');
+    await expect(heading).toBeVisible();
 
     const results = await new AxeBuilder({ page })
-      .withTags(['wcag2a', 'wcag2aa'])
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
       .analyze();
 
     if (results.violations.length > 0) {
@@ -59,7 +70,7 @@ test.describe('a11y — dashboard route', () => {
       // debugging context only — it is NOT used as a gate (see Godoc).
       // eslint-disable-next-line no-console
       console.log(
-        `[a11y] wcag2a/wcag2aa violations on "/": ${results.violations.length}`,
+        `[a11y] wcag2a/wcag2aa/wcag21a/wcag21aa violations on "/": ${results.violations.length}`,
         results.violations.map((v) => ({
           id: v.id,
           impact: v.impact,
@@ -71,7 +82,7 @@ test.describe('a11y — dashboard route', () => {
 
     expect(
       results.violations,
-      `axe-core reported ${results.violations.length} wcag2a/wcag2aa violation(s) ` +
+      `axe-core reported ${results.violations.length} wcag2a/wcag2aa/wcag21a/wcag21aa violation(s) ` +
         `(strict gate — impact severity is NOT a filter): ` +
         JSON.stringify(
           results.violations.map((v) => ({
