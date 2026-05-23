@@ -24,14 +24,14 @@ This is planner-only research. File-disjoint from DROP_11 (DGraph adapter). Per 
 - POLYGLOT XII.2:723 (per-format recommendation intent).
 """
 drop_number = 12.0
+implementation_notes_agent = "2026-05-22 planner decomposition added `drop_012.drop.segment_impl_doc_adapters` plus droplets `drop_012.drop.droplet_12_1` through `drop_012.drop.droplet_12_4`. Planning decisions: no universal doc-parser interface yet; shared `internal/ports` doc-result contract first; Markdown and HTML adapters are concrete pure-parser packages; CSS adapter carries an explicit parser-module unknown that the builder must confirm or fail loud on."
 packages = []
 paths = []
 role = "planner"
-state = "todo"
+state = "in_progress"
 structural_type = "drop"
 title = "drop_012: doc adapter research spike (SPEC §11.10 DROP_12)"
-updated_at = "2026-05-21T22:35:00Z"
-
+updated_at = "2026-05-22T18:30:00Z"
 [planner_recommendations]
 completed_at = "2026-05-21T22:50:00Z"
 created_at = "2026-05-21T22:50:00Z"
@@ -64,3 +64,180 @@ state = "complete"
 structural_type = "segment"
 title = "doc adapter format recommendations"
 updated_at = "2026-05-21T22:50:00Z"
+
+[segment_impl_doc_adapters]
+blockers = ["drop_012.drop.planner_recommendations"]
+created_at = "2026-05-22T18:30:00Z"
+description = """
+Implementation planning segment grounded in verified current-tree seams.
+
+Evidence:
+- `internal/ports/parser.go:16` defines `ParserPort`; `ParseFiles` is at `internal/ports/parser.go:22`; `ParsedFile` is at `internal/ports/types.go:105`. Live references only land in `internal/ports/*` and `internal/ports/ports_test.go`, so there is no existing non-test consumer to bind a universal doc-parser interface to.
+- `internal/ports/lsp.go:16` defines `LSPPort`; `Definition` is at `internal/ports/types.go:150`; `Reference` is at `internal/ports/types.go:220`. Live references are likewise confined to `internal/ports/*` and tests, so there is no current edge-resolution helper to reuse.
+- `internal/ports/storage.go:221` defines `DocNodeExt`, and `internal/ports/storage.go:293` wires `Node.DocExt`. `DocNodeExt` is already exercised by the verified DGraph encode/decode coverage (`TestBuildNodeDoc_TableDriven`, `TestJsonToNode_ExtensionDispatch`) surfaced by Hylla.
+- Hylla package summaries show adapter precedents at `internal/adapters/log/{noop,slog}` and `internal/adapters/storage/dgraph`: concrete adapter packages keep parser/library details private and ship with package-local tests.
+- Context7 confirmed Goldmark’s AST/config surface via `/yuin/goldmark` (`extension.GFM`, `parser.WithAutoHeadingID()`, `parser.WithAttribute()`). Context7 resolved HTML semantics via `/w3c/html`. Context7 did not resolve a Go CSS parser module, so that remains an explicit unknown.
+
+Decisions:
+- Do not author a universal doc-parser interface first. That would be YAGNI against the verified absence of any non-test parser/LSP consumer.
+- Do author one small shared doc-result contract in `internal/ports` so all three adapters emit the same `doc.*` node and unresolved-edge-candidate shape.
+- Defer code-symbol resolution helper work. In this pass adapters emit unresolved doc-reference candidates only; they do not persist fully resolved `ports.Edge` values because no verified helper/consumer exists.
+- Defer ingestion-pipeline wiring. No current service consumes `ParserPort` or `LSPPort`, so the buildable scope is adapter-local parsing plus shared result contracts.
+
+Atomicity rule for governed droplets: every child below this segment is scoped to 1-2 small code blocks including tests.
+"""
+labels = ["drop-12", "doc-adapter", "implementation", "planner"]
+parent_id = "drop_012.drop.root"
+role = "planner"
+state = "todo"
+structural_type = "segment"
+title = "DROP_12 implementation decomposition for doc adapters"
+updated_at = "2026-05-22T18:30:00Z"
+
+[droplet_12_1]
+blockers = ["drop_012.drop.planner_recommendations"]
+created_at = "2026-05-22T18:30:00Z"
+description = """
+Evidence-first build task for a shared doc-adapter result contract.
+
+Verified current-tree anchors:
+- `ParserPort` at `internal/ports/parser.go:16`, `ParseFiles` at `internal/ports/parser.go:22`, and `ParsedFile` at `internal/ports/types.go:105` are code-parser oriented and currently have no non-test consumers.
+- `DocNodeExt` at `internal/ports/storage.go:221` and `Node.DocExt` at `internal/ports/storage.go:293` already define the storage-side doc node seam.
+- `LSPPort` at `internal/ports/lsp.go:16`, `Definition` at `internal/ports/types.go:150`, and `Reference` at `internal/ports/types.go:220` prove there is already a language-neutral notion of unresolved symbol/path references, but no consumer-side doc helper exists yet.
+
+Build task:
+- Create `internal/ports/doc.go` and `internal/ports/doc_test.go`.
+- New, not yet in tree: `ports.DocParseResult`, `ports.DocReferenceCandidate`, `ports.DocReferenceKind`, `DocReferenceCandidate.Validate`, and `DocParseResult.Validate`.
+- `doc.go`: define a minimal shared doc-adapter output contract. `DocParseResult` should carry `[]Node` plus unresolved doc-reference candidates. `DocReferenceCandidate` should be rich enough for Markdown/HTML/CSS to report unresolved relative-path, fragment-anchor, symbol-mention, fenced-code, selector, and import/url evidence without pretending that a final `ports.Edge` already exists. `DocParseResult.Validate` must fail loud by calling `node.Core.Validate(&node)` for each emitted node and by validating each candidate’s required fields.
+- `doc_test.go`: table-driven tests only. Cover valid `doc.document` / `doc.section` node results against the existing `DocNodeExt` contract, invalid empty-source-node candidates, invalid candidates with no target/evidence axis, and a happy-path mixed result.
+
+Acceptance criteria:
+- A1: The new contract lives in `internal/ports/doc.go`; it does not mutate `ParsedFile` at `internal/ports/types.go:105` or `ParserPort` at `internal/ports/parser.go:16`.
+- A2: `DocParseResult.Validate` enforces the existing doc-node composition contract anchored by `internal/ports/storage.go:221` and `internal/ports/storage.go:293`.
+- A3: Candidate types model unresolved references only; no final `ports.Edge` construction is introduced in this droplet.
+- A4: Test strategy is pure unit tests with no testcontainers and no mocks; direct struct construction is sufficient because this package is a contract-only seam.
+- A5: Verification command for the builder loop: `mage checkPkg ./internal/ports`.
+- A6: Atomicity verified: one small contract/validation file plus one small test file, including tests.
+"""
+irreducible = true
+labels = ["drop-12", "doc-adapter", "ports-contract"]
+packages = ["github.com/evanmschultz/hylla/internal/ports"]
+parent_id = "drop_012.drop.segment_impl_doc_adapters"
+paths = ["internal/ports/doc.go", "internal/ports/doc_test.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "DROP_12.1 shared doc parse result contract in internal/ports"
+updated_at = "2026-05-22T18:30:00Z"
+
+[droplet_12_2]
+blockers = ["drop_012.drop.droplet_12_1"]
+created_at = "2026-05-22T18:30:00Z"
+description = """
+Concrete Markdown adapter droplet following the verified spike recommendation.
+
+Verified evidence:
+- Context7 `/yuin/goldmark` confirms the Go-native AST/config surface needed here: `extension.GFM`, `parser.WithAutoHeadingID()`, and `parser.WithAttribute()`.
+- The shared output contract from `drop_012.drop.droplet_12_1` is the blocker; emitted nodes must satisfy `DocNodeExt` at `internal/ports/storage.go:221` and `Node.DocExt` at `internal/ports/storage.go:293`.
+- No existing non-test parser consumer is in tree (`ParserPort` at `internal/ports/parser.go:16` only references tests), so this adapter should stay package-local and pure.
+
+Build task:
+- Create `internal/adapters/doc/markdown/adapter.go` and `internal/adapters/doc/markdown/adapter_test.go`.
+- New, not yet in tree: `markdown.Adapter`, `markdown.New`, `Adapter.Parse`.
+- `adapter.go`: package `markdown`; construct a pure adapter backed by Goldmark. `Parse(path string, src []byte) (ports.DocParseResult, error)` should fail loud on empty or non-absolute paths, parse Markdown with GFM + auto heading IDs + heading attributes enabled, emit a `doc.document` root node plus `doc.section` nodes for headings, and emit unresolved doc-reference candidates for repo-relative Markdown links and explicit symbol/code-fence evidence. Keep Goldmark AST handling private to this package.
+- `adapter_test.go`: table-driven tests using real Goldmark parsing and inline fixtures, not mocks. Cover at minimum: empty file, one heading with auto/generated or explicit ID, nested headings preserving heading depth in `DocNodeExt.HeadingLevel`, a repo-relative link candidate, and a fenced-code/symbol candidate that remains unresolved but is surfaced in the result.
+
+Acceptance criteria:
+- A1: The package path is exactly `internal/adapters/doc/markdown/`; the package import path is `github.com/evanmschultz/hylla/internal/adapters/doc/markdown`.
+- A2: `Adapter.Parse` returns `ports.DocParseResult` and the result passes `DocParseResult.Validate` from droplet `drop_012.drop.droplet_12_1`.
+- A3: Goldmark configuration uses the Context7-verified AST/parser surface rather than regex or custom Markdown parsing.
+- A4: Test strategy uses real parser behavior with inline fixtures; no testcontainers and no mocks are justified because the boundary is a pure parser adapter with no external system.
+- A5: Verification command for the builder loop: `mage checkPkg ./internal/adapters/doc/markdown`.
+- A6: Atomicity verified: one small adapter file plus one small test file, including tests.
+"""
+irreducible = true
+labels = ["drop-12", "doc-adapter", "markdown", "goldmark"]
+packages = ["github.com/evanmschultz/hylla/internal/adapters/doc/markdown"]
+parent_id = "drop_012.drop.segment_impl_doc_adapters"
+paths = ["internal/adapters/doc/markdown/adapter.go", "internal/adapters/doc/markdown/adapter_test.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "DROP_12.2 Markdown doc adapter via Goldmark"
+updated_at = "2026-05-22T18:30:00Z"
+
+[droplet_12_3]
+blockers = ["drop_012.drop.droplet_12_1"]
+created_at = "2026-05-22T18:30:00Z"
+description = """
+Concrete HTML adapter droplet following the verified spike recommendation.
+
+Verified evidence:
+- The recommendation spike selected tolerant tree parsing for HTML and used Context7 `/w3c/html` for sectioning/heading/anchor semantics.
+- `DocNodeExt` already exists at `internal/ports/storage.go:221`, and `Node.DocExt` is wired at `internal/ports/storage.go:293`, so the adapter can emit `doc.*` nodes without changing storage contracts first.
+- Adapter precedent exists in `internal/adapters/log/slog`: the path can be `/html/` while the package name avoids import shadowing, so this droplet should use package name `htmladapter` and keep parser imports aliased locally.
+
+Build task:
+- Create `internal/adapters/doc/html/adapter.go` and `internal/adapters/doc/html/adapter_test.go`.
+- New, not yet in tree: `htmladapter.Adapter`, `htmladapter.New`, `Adapter.Parse`.
+- `adapter.go`: package `htmladapter`; implement `Parse(path string, src []byte) (ports.DocParseResult, error)` as a pure tolerant-tree parser over HTML bytes. Emit a `doc.document` root node plus `doc.section` nodes for heading elements and stable `id`-bearing structural elements, ignore `script`/`style` text for section content, and emit unresolved candidates for repo-relative `<a href>` links, same-document fragments, and `<pre><code>` evidence blocks.
+- `adapter_test.go`: table-driven tests using real parser behavior and inline fixtures, not mocks. Cover at minimum: malformed-but-parseable HTML, heading extraction with depth, an element with stable `id`, a repo-relative link candidate, and proof that `script`/`style` content does not pollute section text.
+
+Acceptance criteria:
+- A1: The package path is exactly `internal/adapters/doc/html/`; the package import path is `github.com/evanmschultz/hylla/internal/adapters/doc/html`; the package name is `htmladapter` to avoid parser-import shadowing.
+- A2: `Adapter.Parse` returns `ports.DocParseResult` and the result passes `DocParseResult.Validate` from droplet `drop_012.drop.droplet_12_1`.
+- A3: The implementation uses a tolerant tree parser and explicit HTML semantics, not regex.
+- A4: Test strategy uses real parser behavior with inline fixtures; no testcontainers and no mocks are justified because the boundary is a pure parser adapter with no external system.
+- A5: Verification command for the builder loop: `mage checkPkg ./internal/adapters/doc/html`.
+- A6: Atomicity verified: one small adapter file plus one small test file, including tests.
+"""
+irreducible = true
+labels = ["drop-12", "doc-adapter", "html"]
+packages = ["github.com/evanmschultz/hylla/internal/adapters/doc/html"]
+parent_id = "drop_012.drop.segment_impl_doc_adapters"
+paths = ["internal/adapters/doc/html/adapter.go", "internal/adapters/doc/html/adapter_test.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "DROP_12.3 HTML doc adapter via tolerant tree parsing"
+updated_at = "2026-05-22T18:30:00Z"
+
+[droplet_12_4]
+blocked_reason = "Exact Go CSS parser module is not yet verified by Context7 in the current evidence set. Builder must confirm it before coding or stop and surface the blocker."
+blockers = ["drop_012.drop.droplet_12_1"]
+created_at = "2026-05-22T18:30:00Z"
+description = """
+Concrete CSS adapter droplet with the parser-module unknown surfaced explicitly rather than fabricated.
+
+Verified evidence:
+- The spike requires a dedicated CSS parser and explicitly rejected regex.
+- Context7 did not resolve a Go CSS parser module in this planning pass, so the exact import path is still unknown.
+- The shared doc result contract from `drop_012.drop.droplet_12_1` is sufficient for this adapter to emit `doc.*` nodes plus unresolved selector/import/url candidates once the parser module is confirmed.
+- No existing non-test consumer of `ParserPort` or `LSPPort` exists, so there is still no justification for a larger pipeline/helper abstraction inside this droplet.
+
+Build task:
+- Create `internal/adapters/doc/css/adapter.go` and `internal/adapters/doc/css/adapter_test.go`.
+- New, not yet in tree: `css.Adapter`, `css.New`, `Adapter.Parse`.
+- `adapter.go`: package `css`; implement `Parse(path string, src []byte) (ports.DocParseResult, error)` using a real Go CSS parser module confirmed by the builder at implementation time. Emit a `doc.document` root node plus `doc.section`-style nodes for top-level rules / at-rules, and emit unresolved candidates for `@import` / `url(...)` references and selector evidence (`#id`, `.class`, `[data-*]`) that later code-symbol resolution can consume.
+- `adapter_test.go`: table-driven tests using the real CSS parser library once confirmed. Cover at minimum: grouped selectors, one nested at-rule (`@media` or `@supports`), one `@import` or `url(...)` candidate, and one selector-based unresolved candidate.
+
+Acceptance criteria:
+- A1: The package path is exactly `internal/adapters/doc/css/`; the package import path is `github.com/evanmschultz/hylla/internal/adapters/doc/css`.
+- A2: Before writing code, the builder must confirm an exact Go CSS parser module with Context7 or equivalent primary-source docs; if that cannot be done, the builder must fail loud and route the unresolved dependency back instead of guessing.
+- A3: `Adapter.Parse` returns `ports.DocParseResult` and the result passes `DocParseResult.Validate` from droplet `drop_012.drop.droplet_12_1`.
+- A4: Test strategy uses real parser behavior with inline fixtures; no testcontainers and no mocks are justified because the intended boundary is a pure parser adapter with no external system.
+- A5: Verification command for the builder loop: `mage checkPkg ./internal/adapters/doc/css`.
+- A6: Atomicity verified: one small adapter file plus one small test file, including tests.
+
+Planner note: this droplet remains buildable only if the parser module is confirmed at build time. The unknown is explicit and load-bearing.
+"""
+irreducible = true
+labels = ["drop-12", "doc-adapter", "css", "parser-unknown"]
+packages = ["github.com/evanmschultz/hylla/internal/adapters/doc/css"]
+parent_id = "drop_012.drop.segment_impl_doc_adapters"
+paths = ["internal/adapters/doc/css/adapter.go", "internal/adapters/doc/css/adapter_test.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "DROP_12.4 CSS doc adapter with explicit parser-selection unknown"
+updated_at = "2026-05-22T18:30:00Z"

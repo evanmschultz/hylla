@@ -1,5 +1,6 @@
 [root]
 blockers = ["drop_017.drop.root"]
+comments = [{author = "orch", body = "Phase B progress: droplet_18_1_shell (responsive shell at 375/768/1280) closed via ta-fe-builder. Remaining droplets sequential per blocker chain: 18_2 (artifacts + search routes) blocked on 18_1 (now unblocked); 18_3 (graphs + ingestion) blocked on 18_2; 18_4 (dashboard + settings) blocked on 18_3. Drop root stays state=todo until all 4 droplets close.", id = "phase-b-progress-2026-05-23", timestamp = "2026-05-23T05:45:00Z"}]
 created_at = "2026-05-22T01:30:00Z"
 description = """
 Responsive design plan + execution for Hylla's 6 FE routes (Dashboard, Artifacts, Graphs, Search, Ingestion, Settings) across 375px / 768px / 1280px viewports. Hylla is Wails-first today but designed for later web reuse (same Astro+Solid tree), so responsive must work even though desktop Wails min-width is wider.
@@ -42,7 +43,6 @@ state = "todo"
 structural_type = "drop"
 title = "Responsive design — 6-route mobile-adaptable across 375/768/1280 viewports"
 updated_at = "2026-05-22T01:30:00Z"
-
 [droplet_18_1_shell]
 acceptance_criteria = """
 A1: Only `ui/frontend/src/layouts/StilLayout.astro` changes.
@@ -50,30 +50,32 @@ A2: Shell-level breakpoint changes are CSS-first: `@layer` over `@hylla/stil`, m
 A3: The shell remains navigable and visually stable at 375px, 768px, and 1280px with no clipped primary content or inaccessible chrome.
 A4: Any responsive state styling uses CSS selectors such as `:has()` with a non-`:has()` fallback where focus/error affordances matter.
 A5: If existing mobile chrome primitives are used, they remain semantic button-based controls and do not add new client state for layout.
-A6: The verification contract explicitly names live-backend Playwright at `http://localhost:34115` and records the missing FE Mage wrapper as a gap, not as in-scope work.
+A6: The verification contract explicitly names live-backend Playwright at `http://localhost:34917` (the Hylla-pinned Wails AssetServer port set via `wails dev -devserver localhost:34917` in magefile.go UiDev) and records the missing FE Mage wrapper as a gap, not as in-scope work.
 A7: Atomicity holds: 1 file and at most 2 small edit blocks.
 """
 blockers = ["drop_017.drop.root"]
+comments = [{author = "orch", body = "Phase B build complete. ta-fe-builder (sonnet) modified ui/frontend/src/layouts/StilLayout.astro with 2 edit blocks: (1) import @hylla/stil BottomTabs + add to template at mobile breakpoint; (2) split former 880px single-rule into tablet (max-width: 880px, sidebar narrowed 160-200px) + mobile (max-width: 640px, sidebar hidden + BottomTabs visible + padding-bottom for tab strip). CSS-first, zero JS, no client:* directives. Orch-side verification: pnpm test:e2e 7/7 PASS in 1.9s (no smoke regression). Atomicity A7 satisfied. FE mage wrapper gap noted — same as drop_017's; deferred.", id = "phase-b-build-2026-05-23", timestamp = "2026-05-23T05:45:00Z"}]
+completed_at = "2026-05-23T05:45:00Z"
 created_at = "2026-05-22T01:30:00Z"
 description = """
 Implement the shared responsive shell in `ui/frontend/src/layouts/StilLayout.astro` only. This is the first build slice because every route inherits its chrome, spacing, and viewport constraints from the shell. Use `@hylla/stil` as the authority and layer Hylla-local overrides with `@layer`; reserve media queries for shell-level transitions only; prepare child regions for route-level adaptation with container hooks; and use `:has()` only where it replaces JS state styling. Do not introduce JS viewport logic, `client:media`, resize listeners, or any other hydration driven by screen width.
 
 Expected behavior across 375px, 768px, and 1280px: the navigation chrome, top bar, main content wrap, and any mobile-command affordances remain readable, keyboard reachable, and non-overlapping. Reuse existing shell/mobile primitives if they already exist; if the shell cannot be completed without broadening into component files, stop and surface that as a follow-on blocker rather than expanding this droplet.
 
-QA gate contract: after `drop_017` closes, QA must run honest Playwright against the real Wails backend at `http://localhost:34115` with `mage uiDev` as the server process. This droplet does not change Playwright config itself. FE `mage testFunc` / `mage testPkg` coverage is not evidenced in current TA records; builders should record that gap instead of inventing a new test runner path.
+QA gate contract: after `drop_017` closes (now closed at 2026-05-23T05:30:00Z via commit 02157f5), QA must run honest Playwright against the real Wails backend at `http://localhost:34917` with `mage uiDev` as the server process. Note: pnpm test:e2e must be invoked from `ui/frontend/` (no root package.json); see docs/wails-e2e-playwright-best-practices-2026-05-22.md §0 for cwd context. This droplet does not change Playwright config itself. FE `mage testFunc` / `mage testPkg` coverage is not evidenced in current TA records; builders should record that gap instead of inventing a new test runner path.
 
 Atomicity verification: one layout file, 1-2 small code blocks total.
 """
 labels = ["fe", "responsive", "shell", "stil", "wails", "playwright-required", "drop-18"]
+outcome = "success"
 packages = ["ui/frontend"]
 parent_id = "drop_018.drop.root"
 paths = ["ui/frontend/src/layouts/StilLayout.astro"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "Responsive shell chrome at 375/768/1280 with Stil-first CSS"
 updated_at = "2026-05-22T01:30:00Z"
-
 [droplet_18_2_artifacts_search]
 acceptance_criteria = """
 A1: Only `ui/frontend/src/pages/artifacts.astro` and `ui/frontend/src/pages/search.astro` change.

@@ -684,6 +684,30 @@ updated = 2026-05-23T05:24:07.156406Z
 
 [drop_012]
 [drop_012.drop]
+[drop_012.drop.droplet_12_1]
+created = 2026-05-23T05:37:54.499875Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-23T05:37:54.499875Z
+
+[drop_012.drop.droplet_12_2]
+created = 2026-05-23T05:38:42.971027Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-23T05:38:42.971027Z
+
+[drop_012.drop.droplet_12_3]
+created = 2026-05-23T05:38:42.987416Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-23T05:38:42.987416Z
+
+[drop_012.drop.droplet_12_4]
+created = 2026-05-23T05:38:43.000623Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-23T05:38:43.000623Z
+
 [drop_012.drop.planner_recommendations]
 created = 2026-05-21T23:05:56.195917Z
 db_name = 'cascade'
@@ -694,7 +718,13 @@ updated = 2026-05-21T23:08:35.345635Z
 created = 2026-05-21T22:58:48.51105Z
 db_name = 'cascade'
 type = 'drop'
-updated = 2026-05-21T22:58:48.51105Z
+updated = 2026-05-23T05:38:50.037141Z
+
+[drop_012.drop.segment_impl_doc_adapters]
+created = 2026-05-23T05:37:54.486078Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-05-23T05:37:54.486078Z
 
 [drop_013]
 [drop_013.drop]
@@ -702,7 +732,7 @@ updated = 2026-05-21T22:58:48.51105Z
 created = 2026-05-21T23:08:00.761224Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-21T23:08:00.761224Z
+updated = 2026-05-23T05:40:21.206596Z
 
 [drop_013.drop.droplet_13_1]
 created = 2026-05-21T23:08:00.774847Z
@@ -714,13 +744,13 @@ updated = 2026-05-21T23:27:40.076774Z
 created = 2026-05-21T23:08:00.789084Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-21T23:08:00.789084Z
+updated = 2026-05-23T05:40:21.221672Z
 
 [drop_013.drop.root]
 created = 2026-05-21T22:58:48.521993Z
 db_name = 'cascade'
 type = 'drop'
-updated = 2026-05-21T23:27:40.086881Z
+updated = 2026-05-23T05:40:21.248608Z
 
 [drop_014]
 [drop_014.drop]
@@ -832,7 +862,7 @@ updated = 2026-05-23T05:24:07.168441Z
 created = 2026-05-22T06:44:00.520107Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-22T06:44:00.520107Z
+updated = 2026-05-23T05:40:21.236525Z
 
 [drop_018.drop.droplet_18_2_artifacts_search]
 created = 2026-05-22T06:44:00.535288Z
@@ -856,7 +886,7 @@ updated = 2026-05-22T06:44:00.561286Z
 created = 2026-05-22T03:12:20.88633Z
 db_name = 'cascade'
 type = 'drop'
-updated = 2026-05-22T03:12:20.88633Z
+updated = 2026-05-23T05:40:21.262519Z
 
 [ta-closeout]
 created = 2026-05-20T22:22:45.400151Z

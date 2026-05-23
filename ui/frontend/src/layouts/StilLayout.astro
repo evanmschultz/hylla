@@ -27,6 +27,7 @@ import "@hylla/stil/src/styles/reset.css";
 import "@hylla/stil/src/styles/tokens.css";
 import "@hylla/stil/src/styles/global.css";
 
+import BottomTabs from "@hylla/stil/src/components/BottomTabs.astro";
 import Sidebar from "@hylla/stil/src/components/Sidebar.astro";
 import Topbar from "@hylla/stil/src/components/Topbar.astro";
 
@@ -104,6 +105,12 @@ const sidebarItems: ReadonlyArray<SidebarItem> = baseItems.map((item) => ({
             <slot />
           </main>
         </div>
+        {/* Mobile-only bottom navigation — app-bottom-tabs is display:none by
+            default in global.css and switches to display:flex at ≤640px via
+            global.css's mobile media query. No JS or client state required.
+            Slice to mutable array so the ReadonlyArray type satisfies
+            BottomTabs' mutable TabItem[] prop signature. */}
+        <BottomTabs items={sidebarItems.map(({ icon, label, selected }) => ({ icon, label, selected }))} />
       </div>
     ) : (
       <main class="stil-shell-main stil-shell-main--bare">
@@ -150,12 +157,40 @@ const sidebarItems: ReadonlyArray<SidebarItem> = baseItems.map((item) => ({
     min-height: 100vh;
   }
 
+  /* ─── Tablet (641px–880px) ───────────────────────────────────────────
+   * Sidebar narrows but stays visible so navigation remains reachable.
+   * Label text reflows to a smaller width; sidebar width is clamped to
+   * avoid squeezing below 160px (the minimum legible label width). */
   @media (max-width: 880px) {
+    .stil-shell {
+      grid-template-columns: minmax(160px, 200px) 1fr;
+    }
+  }
+
+  /* ─── Mobile (≤640px) ────────────────────────────────────────────────
+   * Sidebar hides entirely; bottom navigation (BottomTabs) takes over.
+   * global.css switches .app-bottom-tabs to display:flex at this
+   * breakpoint automatically — no additional display rule needed here.
+   *
+   * Padding-bottom on .stil-shell-main reserves space beneath the fixed
+   * tab bar (--bottom-tabs-height 56px + --sheet-handle-height 18px +
+   * safe-area-inset-bottom). This prevents content from being occluded
+   * by the tab strip. */
+  @media (max-width: 640px) {
     .stil-shell {
       grid-template-columns: 1fr;
     }
+
     .stil-shell-sidebar {
       display: none;
+    }
+
+    .stil-shell-main {
+      padding-bottom: calc(
+        var(--bottom-tabs-height, 56px) +
+        var(--sheet-handle-height, 18px) +
+        env(safe-area-inset-bottom, 0px)
+      );
     }
   }
 </style>
