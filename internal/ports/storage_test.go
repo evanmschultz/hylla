@@ -857,6 +857,93 @@ func TestFakeStorage_ReadNode(t *testing.T) {
 	})
 }
 
+// TestFakeStorage_ReadArtifact verifies ReadArtifact always records the call,
+// returns ReadArtifactResult on success, and returns the configured error
+// (including the ErrArtifactNotFound sentinel) on failure.
+func TestFakeStorage_ReadArtifact(t *testing.T) {
+	ctx := context.Background()
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
+
+	t.Run("success returns ReadArtifactResult and records call", func(t *testing.T) {
+		want := ports.ArtifactMeta{
+			SourceURL:   "https://github.com/example/repo",
+			ContentHash: "deadbeef",
+			Description: "test artifact",
+		}
+		f := ports.NewFakeStorage()
+		f.ReadArtifactResult = want
+		var sp ports.StoragePort = f
+		got, err := sp.ReadArtifact(ctx, ref)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.SourceURL != want.SourceURL {
+			t.Errorf("SourceURL = %q, want %q", got.SourceURL, want.SourceURL)
+		}
+		if got.ContentHash != want.ContentHash {
+			t.Errorf("ContentHash = %q, want %q", got.ContentHash, want.ContentHash)
+		}
+		if len(f.ReadArtifactCalls) != 1 {
+			t.Fatalf("ReadArtifactCalls: got %d, want 1", len(f.ReadArtifactCalls))
+		}
+		if f.ReadArtifactCalls[0].Ref != ref {
+			t.Errorf("ReadArtifactCalls[0].Ref = %+v, want %+v", f.ReadArtifactCalls[0].Ref, ref)
+		}
+	})
+
+	t.Run("ErrArtifactNotFound sentinel returned and unwrappable", func(t *testing.T) {
+		f := ports.NewFakeStorage()
+		f.ReadArtifactErr = ports.ErrArtifactNotFound
+		var sp ports.StoragePort = f
+		got, err := sp.ReadArtifact(ctx, ref)
+		if !errors.Is(err, ports.ErrArtifactNotFound) {
+			t.Fatalf("got err %v, want errors.Is(err, ErrArtifactNotFound) == true", err)
+		}
+		if got != (ports.ArtifactMeta{}) {
+			t.Errorf("got non-zero ArtifactMeta on ErrArtifactNotFound: %+v", got)
+		}
+		// Call is still recorded even on error.
+		if len(f.ReadArtifactCalls) != 1 {
+			t.Errorf("ReadArtifactCalls: got %d, want 1", len(f.ReadArtifactCalls))
+		}
+	})
+
+	t.Run("injected non-sentinel error returned and call recorded", func(t *testing.T) {
+		sentinel := errors.New("storage unavailable")
+		f := ports.NewFakeStorage()
+		f.ReadArtifactErr = sentinel
+		var sp ports.StoragePort = f
+		got, err := sp.ReadArtifact(ctx, ref)
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("got err %v, want %v", err, sentinel)
+		}
+		if got != (ports.ArtifactMeta{}) {
+			t.Errorf("got non-zero ArtifactMeta on error: %+v", got)
+		}
+		// Call is still recorded even on error.
+		if len(f.ReadArtifactCalls) != 1 {
+			t.Errorf("ReadArtifactCalls: got %d, want 1", len(f.ReadArtifactCalls))
+		}
+	})
+
+	t.Run("call recording captures correct ref", func(t *testing.T) {
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		altRef := core.ArtifactRef{ArtifactID: "github.com/other/repo", Branch: "dev"}
+		_, _ = sp.ReadArtifact(ctx, ref)
+		_, _ = sp.ReadArtifact(ctx, altRef)
+		if len(f.ReadArtifactCalls) != 2 {
+			t.Fatalf("ReadArtifactCalls: got %d, want 2", len(f.ReadArtifactCalls))
+		}
+		if f.ReadArtifactCalls[0].Ref != ref {
+			t.Errorf("ReadArtifactCalls[0].Ref = %+v, want %+v", f.ReadArtifactCalls[0].Ref, ref)
+		}
+		if f.ReadArtifactCalls[1].Ref != altRef {
+			t.Errorf("ReadArtifactCalls[1].Ref = %+v, want %+v", f.ReadArtifactCalls[1].Ref, altRef)
+		}
+	})
+}
+
 // TestFakeStorage_QueryNodes verifies QueryNodes records the query and returns
 // configured results or errors.
 func TestFakeStorage_QueryNodes(t *testing.T) {

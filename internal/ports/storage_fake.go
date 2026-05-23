@@ -29,6 +29,13 @@ type ReadNodeCall struct {
 	ID string
 }
 
+// ReadArtifactCall records a single ReadArtifact invocation on FakeStorage.
+// It captures the ArtifactRef passed by the caller.
+type ReadArtifactCall struct {
+	// Ref is the ArtifactRef passed to ReadArtifact.
+	Ref core.ArtifactRef
+}
+
 // FakeStorage is a configurable test double for StoragePort. It is safe to use
 // in package ports (not ports_test) so that service-layer test packages can
 // import it directly without a circular dependency. Tests set per-method
@@ -93,6 +100,15 @@ type FakeStorage struct {
 	// sentinel-error path; errors.Is(err, ErrArtifactNotFound) will return true.
 	ReadNodeErr error
 
+	// ReadArtifactResult is returned by ReadArtifact when ReadArtifactErr is nil.
+	ReadArtifactResult ArtifactMeta
+
+	// ReadArtifactErr is returned by ReadArtifact. If non-nil, ReadArtifact
+	// returns (ArtifactMeta{}, ReadArtifactErr). Set to ErrArtifactNotFound to
+	// exercise the sentinel-error path; errors.Is(err, ErrArtifactNotFound) will
+	// return true.
+	ReadArtifactErr error
+
 	// QueryNodesResult is returned by QueryNodes when QueryNodesErr is nil.
 	QueryNodesResult []Node
 
@@ -132,6 +148,10 @@ type FakeStorage struct {
 	// ReadNodeCalls records every ReadNode invocation in order. The call is
 	// always recorded regardless of whether ReadNodeErr is set.
 	ReadNodeCalls []ReadNodeCall
+
+	// ReadArtifactCalls records every ReadArtifact invocation in order. The call
+	// is always recorded regardless of whether ReadArtifactErr is set.
+	ReadArtifactCalls []ReadArtifactCall
 
 	// QueryNodesCalls records every QueryNodes invocation in order. The call is
 	// always recorded regardless of whether QueryNodesErr is set.
@@ -253,6 +273,21 @@ func (f *FakeStorage) ReadNode(_ context.Context, ref core.ArtifactRef, id strin
 		return Node{}, f.ReadNodeErr
 	}
 	return f.ReadNodeResult, nil
+}
+
+// ReadArtifact implements StoragePort. It always records the call, then returns
+// (ReadArtifactResult, nil) when ReadArtifactErr is nil, or
+// (ArtifactMeta{}, ReadArtifactErr) when ReadArtifactErr is non-nil. Set
+// ReadArtifactErr = ErrArtifactNotFound to exercise the sentinel-error path;
+// callers can use errors.Is(err, ErrArtifactNotFound).
+func (f *FakeStorage) ReadArtifact(_ context.Context, ref core.ArtifactRef) (ArtifactMeta, error) {
+	f.mu.Lock()
+	f.ReadArtifactCalls = append(f.ReadArtifactCalls, ReadArtifactCall{Ref: ref})
+	f.mu.Unlock()
+	if f.ReadArtifactErr != nil {
+		return ArtifactMeta{}, f.ReadArtifactErr
+	}
+	return f.ReadArtifactResult, nil
 }
 
 // QueryNodes implements StoragePort. It records the query and returns

@@ -164,6 +164,14 @@ type Adapter struct {
 	// a.client.NewTxn() via Adapter.newTxn. Per droplet_11_2 + the
 	// hexagonal-testability invariant from CLAUDE.md.
 	txnFactory func() dgraphTxn
+
+	// readTxnFactory is an optional hook used by unit tests to inject a fake
+	// dgraphTxn so the ReadArtifact (and future read-side) code paths can be
+	// exercised without a live DGraph. nil in production; defaults to
+	// a.client.NewReadOnlyTxn() via Adapter.newReadTxn. Symmetric with
+	// txnFactory (write-side). Per droplet_16_2 + the hexagonal-testability
+	// invariant from CLAUDE.md.
+	readTxnFactory func() dgraphTxn
 }
 
 // NewAdapter constructs a DGraph adapter:

@@ -134,6 +134,8 @@ title = "DROP_12.1 shared doc parse result contract in internal/ports"
 updated_at = "2026-05-22T18:30:00Z"
 [droplet_12_2]
 blockers = ["drop_012.drop.droplet_12_1"]
+comments = [{author = "orch", body = "Phase D build complete. ta-go-builder (sonnet) created internal/adapters/doc/markdown/{adapter.go,adapter_test.go} using goldmark v1.8.2 with extension.GFM + parser.WithAutoHeadingID + parser.WithAttribute. 12 tests covering empty source / relative path fail-loud / heading depth / repo-relative link candidates / fenced-code candidates. mage checkPkg dgraph/markdown = 90.9% coverage. Orchestrator added goldmark dep via `go get github.com/yuin/goldmark@latest && go mod tidy` after policy adjustment.", id = "phase-d-build-2026-05-23", timestamp = "2026-05-23T06:30:00Z"}]
+completed_at = "2026-05-23T06:30:00Z"
 created_at = "2026-05-22T18:30:00Z"
 description = """
 Concrete Markdown adapter droplet following the verified spike recommendation.
@@ -159,17 +161,19 @@ Acceptance criteria:
 """
 irreducible = true
 labels = ["drop-12", "doc-adapter", "markdown", "goldmark"]
+outcome = "success"
 packages = ["github.com/evanmschultz/hylla/internal/adapters/doc/markdown"]
 parent_id = "drop_012.drop.segment_impl_doc_adapters"
 paths = ["internal/adapters/doc/markdown/adapter.go", "internal/adapters/doc/markdown/adapter_test.go"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "DROP_12.2 Markdown doc adapter via Goldmark"
 updated_at = "2026-05-22T18:30:00Z"
-
 [droplet_12_3]
 blockers = ["drop_012.drop.droplet_12_1"]
+comments = [{author = "orch", body = "Phase D build complete. ta-go-builder (sonnet) created internal/adapters/doc/html/{adapter.go,adapter_test.go} using golang.org/x/net/html tolerant tree parser (package name htmladapter to avoid shadowing). Minor AC deviation: New(artifactRef core.ArtifactRef) instead of zero-arg — required for NodeCore.Validate ArtifactID invariant. 11 table-driven + 4 standalone tests. 85.7% coverage. No new dep — golang.org/x/net already indirect.", id = "phase-d-build-2026-05-23", timestamp = "2026-05-23T06:30:00Z"}]
+completed_at = "2026-05-23T06:30:00Z"
 created_at = "2026-05-22T18:30:00Z"
 description = """
 Concrete HTML adapter droplet following the verified spike recommendation.
@@ -195,15 +199,15 @@ Acceptance criteria:
 """
 irreducible = true
 labels = ["drop-12", "doc-adapter", "html"]
+outcome = "success"
 packages = ["github.com/evanmschultz/hylla/internal/adapters/doc/html"]
 parent_id = "drop_012.drop.segment_impl_doc_adapters"
 paths = ["internal/adapters/doc/html/adapter.go", "internal/adapters/doc/html/adapter_test.go"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "DROP_12.3 HTML doc adapter via tolerant tree parsing"
 updated_at = "2026-05-22T18:30:00Z"
-
 [droplet_12_4]
 blocked_reason = "Exact Go CSS parser module is not yet verified by Context7 in the current evidence set. Builder must confirm it before coding or stop and surface the blocker."
 blockers = ["drop_012.drop.droplet_12_1"]

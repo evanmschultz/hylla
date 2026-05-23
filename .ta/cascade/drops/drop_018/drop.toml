@@ -118,10 +118,12 @@ A2: `/graphs` adapts to 375px, 768px, and 1280px without clipped primary content
 A3: `/ingestion` keeps run/status content readable across the same three widths using CSS-only layout adaptation.
 A4: Route-local adaptation prefers Grid/Flex plus `@container`; shared-style overrides stay route-local and do not reopen shell files.
 A5: Semantic order, focus order, and visible focus remain intact across all three target widths.
-A6: The verification contract explicitly requires live-backend Playwright at `http://localhost:34115` and records the FE Mage wrapper gap rather than solving it here.
+A6: The verification contract explicitly requires live-backend Playwright at `http://localhost:34917` (Hylla-pinned Wails AssetServer port via `wails dev -devserver localhost:34917` in magefile.go UiDev) and records the FE Mage wrapper gap rather than solving it here.
 A7: Atomicity holds: 2 files and 2 small edit blocks total.
 """
 blockers = ["drop_017.drop.root", "drop_018.drop.droplet_18_1_shell", "drop_018.drop.droplet_18_2_artifacts_search"]
+comments = [{author = "orch", body = "Phase D build complete. ta-fe-builder (sonnet) added 2 @media blocks to each of graphs.astro + ingestion.astro mirroring the artifacts/search pattern from drop_018 18_2. CSS-only, no JS. pnpm test:e2e 7/7 PASS in 1.8s post-edit.", id = "phase-d-build-2026-05-23", timestamp = "2026-05-23T06:30:00Z"}]
+completed_at = "2026-05-23T06:30:00Z"
 created_at = "2026-05-22T01:30:00Z"
 description = """
 Implement responsive route-local layout updates in `ui/frontend/src/pages/graphs.astro` and `ui/frontend/src/pages/ingestion.astro` only. This slice follows Artifacts/Search by the required route priority. Use CSS-first adaptation: Grid/Flex for macro placement, `@container` for card/panel behavior, and `@layer` only if route-local overrides must sit cleanly over shared Stil defaults already present in the page files. Do not add viewport JS or layout state.
@@ -135,15 +137,15 @@ QA gate contract: after `drop_017` closes, QA runs the honest Playwright viewpor
 Atomicity verification: two page files, one small route block per file.
 """
 labels = ["fe", "responsive", "graphs", "ingestion", "wails", "playwright-required", "drop-18"]
+outcome = "success"
 packages = ["ui/frontend"]
 parent_id = "drop_018.drop.root"
 paths = ["ui/frontend/src/pages/graphs.astro", "ui/frontend/src/pages/ingestion.astro"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "Graphs and Ingestion routes adapt with container-aware CSS"
 updated_at = "2026-05-22T01:30:00Z"
-
 [droplet_18_4_dashboard_settings]
 acceptance_criteria = """
 A1: Only `ui/frontend/src/pages/index.astro` and `ui/frontend/src/pages/settings.astro` change.

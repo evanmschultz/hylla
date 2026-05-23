@@ -481,9 +481,9 @@ type NodeQuery struct {
 }
 
 // StoragePort is the hexagonal boundary between Hylla's service layer and any
-// storage backend. It declares exactly 9 methods covering the artifact
+// storage backend. It declares exactly 10 methods covering the artifact
 // lifecycle, node writes (single + batch), edge writes (single + batch), node
-// reads, and adapter lifecycle cleanup.
+// and artifact reads, and adapter lifecycle cleanup.
 //
 // The first concrete implementation, the DGraph adapter, lands in
 // internal/adapters/storage/dgraph/ at DROP_11. DROP_7 ships this interface
@@ -556,6 +556,13 @@ type StoragePort interface {
 	// read. Returns ErrArtifactNotFound when the node is absent — never
 	// (Node{}, nil). Grounded in §3.1.2 + §4.7 per SPEC §2.10.
 	ReadNode(ctx context.Context, ref core.ArtifactRef, id string) (Node, error)
+
+	// ReadArtifact reads the metadata record for the artifact identified by
+	// ref. Returns (ArtifactMeta, nil) when the artifact exists and
+	// (ArtifactMeta{}, ErrArtifactNotFound) when it is absent — never
+	// (ArtifactMeta{}, nil) on a miss per the §2.10 fail-loud invariant.
+	// Grounded in §3.1.1 (ArtifactRef as foundation key) per SPEC §2.10.
+	ReadArtifact(ctx context.Context, ref core.ArtifactRef) (ArtifactMeta, error)
 
 	// QueryNodes returns nodes matching the given query criteria scoped to
 	// the artifact ref. Adapters apply scope_binding.kinds_allow /
