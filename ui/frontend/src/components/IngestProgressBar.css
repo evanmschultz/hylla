@@ -1,0 +1,199 @@
+/**
+ * IngestProgressBar.css — component styles for IngestProgressBar.tsx.
+ *
+ * Class names are intentionally un-scoped so they remain stable when the
+ * component is used both as a SolidJS island in Astro pages and in
+ * Playwright fixture pages.
+ *
+ * CSS layers: `@layer components` so host pages can override without
+ * specificity battles. All values use design tokens from @hylla/stil via
+ * CSS custom properties (loaded by StilLayout or the host page).
+ */
+
+@layer components {
+  /* ── Local state tokens ──────────────────────────────────────────────── */
+  .ipb-root {
+    --ipb-fill-color:        var(--text-tertiary, #6e7280);
+    --ipb-track-bg:          color-mix(in srgb, var(--text-primary, #1c1e28) 8%, transparent);
+    --ipb-label-color:       var(--text-primary, #1c1e28);
+    --ipb-secondary-color:   var(--text-secondary, #545862);
+    --ipb-status-icon-color: var(--text-tertiary, #6e7280);
+    --ipb-radius:            var(--radius-pill, 9999px);
+    --ipb-track-height:      8px;
+    --ipb-max-width:         560px;
+    --ipb-transition:        width var(--duration-base, 180ms) var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+  }
+
+  /* State-specific fill colours — state drives colour AND paired text/icon */
+  .ipb-root[data-state="pending"] {
+    --ipb-fill-color: var(--text-tertiary, #6e7280);
+  }
+  .ipb-root[data-state="running"] {
+    --ipb-fill-color: var(--accent, #dd9f57);
+  }
+  .ipb-root[data-state="complete"] {
+    /* Semantic green — not in tokens; defined locally with light/dark parity */
+    --ipb-fill-color: #3d9e65;
+    --ipb-status-icon-color: #3d9e65;
+  }
+  .ipb-root[data-state="error"] {
+    /* Semantic red — not in tokens; defined locally */
+    --ipb-fill-color: #c94c3a;
+    --ipb-status-icon-color: #c94c3a;
+  }
+
+  /* Dark theme overrides for semantic colours */
+  @media (prefers-color-scheme: dark) {
+    .ipb-root[data-state="complete"] {
+      --ipb-fill-color: #4db87a;
+      --ipb-status-icon-color: #4db87a;
+    }
+    .ipb-root[data-state="error"] {
+      --ipb-fill-color: #e06555;
+      --ipb-status-icon-color: #e06555;
+    }
+  }
+
+  /* ── Layout ──────────────────────────────────────────────────────────── */
+  .ipb-root {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2, 0.5rem);
+    max-width: var(--ipb-max-width);
+    width: 100%;
+    font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+  }
+
+  /* ── Header row (label + count) ─────────────────────────────────────── */
+  .ipb-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-2, 0.5rem);
+    min-width: 0;
+  }
+
+  .ipb-label {
+    font-size: var(--text-sm, 0.875rem);
+    font-weight: var(--weight-medium, 500);
+    color: var(--ipb-label-color);
+    line-height: var(--leading-snug, 1.35);
+    /* Allow label to shrink/wrap before count is forced off-screen */
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: break-word;
+  }
+
+  .ipb-count {
+    font-size: var(--text-xs, 0.75rem);
+    color: var(--ipb-secondary-color);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    flex: 0 0 auto;
+  }
+
+  /* ── Track + fill ────────────────────────────────────────────────────── */
+  .ipb-track {
+    position: relative;
+    width: 100%;
+    height: var(--ipb-track-height);
+    background: var(--ipb-track-bg);
+    border-radius: var(--ipb-radius);
+    overflow: hidden;
+  }
+
+  /* Pending: show an animated shimmer instead of a static fill */
+  .ipb-root[data-state="pending"] .ipb-track::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      var(--ipb-fill-color) 50%,
+      transparent 100%
+    );
+    opacity: 0.4;
+    animation: ipb-shimmer 1.6s ease-in-out infinite;
+    transform: translateX(-100%);
+  }
+
+  @keyframes ipb-shimmer {
+    to { transform: translateX(200%); }
+  }
+
+  /* Respect prefers-reduced-motion */
+  @media (prefers-reduced-motion: reduce) {
+    .ipb-root[data-state="pending"] .ipb-track::after {
+      animation: none;
+      opacity: 0.25;
+      transform: none;
+    }
+  }
+
+  .ipb-fill {
+    height: 100%;
+    background: var(--ipb-fill-color);
+    border-radius: var(--ipb-radius);
+    transition: var(--ipb-transition);
+    min-width: 0;
+  }
+
+  /* Pending state: fill is hidden (shimmer via ::after carries the visual) */
+  .ipb-root[data-state="pending"] .ipb-fill {
+    width: 0% !important;
+  }
+
+  /* ── Status row (icon + text + percent) ─────────────────────────────── */
+  .ipb-status {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1, 0.25rem);
+  }
+
+  .ipb-status-icon {
+    font-size: var(--text-xs, 0.75rem);
+    color: var(--ipb-status-icon-color);
+    line-height: 1;
+    flex: 0 0 auto;
+    /* Ensure non-colour indicator is always visible */
+    font-style: normal;
+  }
+
+  .ipb-status-text {
+    font-size: var(--text-xs, 0.75rem);
+    color: var(--ipb-secondary-color);
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .ipb-percent {
+    font-size: var(--text-xs, 0.75rem);
+    color: var(--ipb-secondary-color);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    flex: 0 0 auto;
+    margin-left: auto;
+  }
+
+  /* ── Responsive: 375px (mobile) ─────────────────────────────────────── */
+  /* At 375px the label + count row stacks to avoid overflow.
+   * The sidebar is hidden at ≤640px in StilLayout, so content fills ~327px
+   * minus shell padding. Stacking is safer than truncation. */
+  @container (max-width: 380px) {
+    .ipb-header {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: var(--space-1, 0.25rem);
+    }
+  }
+
+  /* Fallback media query for contexts without a container query ancestor */
+  @media (max-width: 420px) {
+    .ipb-header {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: var(--space-1, 0.25rem);
+    }
+  }
+}

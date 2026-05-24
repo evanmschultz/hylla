@@ -74,4 +74,32 @@ import StilLayout from "../layouts/StilLayout.astro";
     font-size: 0.9em;
     color: var(--text-primary);
   }
+
+  /* ─── Tablet (641px–880px) ─────────────────────────────────────────────
+   * Sidebar narrows at this range. Scale hero heading down one step so the
+   * title stays proportional in the reduced content column. */
+  @media (max-width: 880px) {
+    .hero-title {
+      font-size: var(--text-2xl, 1.75rem);
+    }
+  }
+
+  /* ─── Mobile (≤640px) ──────────────────────────────────────────────────
+   * Sidebar is hidden; content fills the full viewport minus shell padding
+   * (~327px at 375px). Scale heading down and tighten card padding so the
+   * empty-state reads comfortably in the narrow column. No new client
+   * state or hydration directives — CSS only. */
+  @media (max-width: 640px) {
+    .hero-title {
+      font-size: var(--text-xl, 1.375rem);
+    }
+
+    .hero-tagline {
+      font-size: var(--text-sm, 0.875rem);
+    }
+
+    .empty-card {
+      padding: var(--space-4, 1rem);
+    }
+  }
 </style>

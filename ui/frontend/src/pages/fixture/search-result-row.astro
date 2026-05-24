@@ -1,0 +1,101 @@
+---
+/**
+ * Fixture page — SearchResultRow component mount harness.
+ *
+ * Renders three SearchResultRow instances against the live Wails AssetServer
+ * at http://localhost:34917/fixture/search-result-row. This surface is
+ * Playwright's target for SearchResultRow.pw.spec.ts — it provides three
+ * labeled, data-testid anchored states:
+ *
+ *   data-testid="row-default"   — standard result (not selected)
+ *   data-testid="row-selected"  — selected state (is-selected class applied)
+ *   data-testid="row-nosummary" — result without optional summary field
+ *
+ * Uses StilLayout (bare chrome) so the same token surface is active in the
+ * test environment. No Wails IPC bindings are called — component is purely
+ * prop-driven per A3.
+ */
+
+import StilLayout from "../../layouts/StilLayout.astro";
+import SearchResultRow from "../../components/SearchResultRow.tsx";
+---
+
+<StilLayout title="Fixture — SearchResultRow" chrome="bare">
+  <section class="fixture-section" aria-label="SearchResultRow fixture">
+    <h1 class="fixture-heading">SearchResultRow — Component Fixture</h1>
+
+    <!--
+      Each state renders inside its own <ul role="list"> so the <li>
+      produced by SearchResultRow is always a valid list child. The
+      data-testid lives on the <ul> wrapper — Playwright locates child
+      elements inside it.
+    -->
+
+    <!-- Default state: not selected, with summary -->
+    <ul class="fixture-list" role="list" data-testid="row-default">
+      <SearchResultRow
+        client:load
+        id="result-001"
+        title="internal/dgraph/adapter.go:Adapter.Search"
+        source="github.com/evanmschultz/hylla@polyglot-foundation"
+        kind="function"
+        score={0.87}
+        summary="Search executes a hybrid keyword + vector query against DGraph."
+        selected={false}
+      />
+    </ul>
+
+    <!-- Selected state: same result, selected=true -->
+    <ul class="fixture-list" role="list" data-testid="row-selected">
+      <SearchResultRow
+        client:load
+        id="result-002"
+        title="internal/dgraph/adapter.go:Adapter.Search"
+        source="github.com/evanmschultz/hylla@polyglot-foundation"
+        kind="function"
+        score={0.87}
+        summary="Search executes a hybrid keyword + vector query against DGraph."
+        selected={true}
+      />
+    </ul>
+
+    <!-- No-summary state: optional summary omitted -->
+    <ul class="fixture-list" role="list" data-testid="row-nosummary">
+      <SearchResultRow
+        client:load
+        id="result-003"
+        title="internal/adapters/storage/dgraph/schema.go"
+        source="github.com/evanmschultz/hylla@polyglot-foundation"
+        kind="file"
+        score={0.61}
+      />
+    </ul>
+  </section>
+</StilLayout>
+
+<style>
+  .fixture-section {
+    padding: var(--space-6, 1.5rem);
+    max-width: 900px;
+  }
+
+  .fixture-heading {
+    font-family: var(--font-serif, ui-serif, Georgia, serif);
+    font-size: var(--text-xl, 1.375rem);
+    font-weight: var(--weight-regular, 400);
+    color: var(--text-primary);
+    margin: 0 0 var(--space-5, 1.25rem) 0;
+  }
+
+  .fixture-list {
+    list-style: none;
+    margin: 0 0 var(--space-4, 1rem) 0;
+    padding: var(--space-3, 0.75rem);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2, 0.5rem);
+    border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
+    border-radius: var(--radius-3, 8px);
+    background: var(--bg-surface);
+  }
+</style>

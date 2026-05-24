@@ -1,0 +1,60 @@
+/**
+ * go-stub.ts — Vitest helper that stubs the Wails-injected window.go bridge.
+ *
+ * Usage: call `installGoStub()` in a `beforeEach` / `beforeAll` block.
+ * Call `removeGoStub()` in the matching `afterEach` / `afterAll` if needed.
+ *
+ * Surface stubbed: `window.go.main.App` — scoped strictly to the methods
+ * declared in `ui/frontend/src/types/wails.d.ts` (Milestone 1.5):
+ *   - Ping(): Promise<string>   — returns the sentinel "pong from hylla wails host"
+ *
+ * This stub intentionally covers ONLY Ping. When later drops add real product
+ * methods (artifacts, graphs, search, ingestion), extend this stub to match
+ * the updated wails.d.ts declaration rather than guessing the shape.
+ *
+ * Wails port reference: live backend binds at http://localhost:34917 (set via
+ * `wails dev -devserver localhost:34917` in magefile.go UiDev). Component
+ * tests NEVER contact that port; the stub replaces the bridge entirely.
+ *
+ * Complement vs replace: this stub enables isolated component tests only.
+ * Live-backend Playwright at http://localhost:34917 remains the mandatory
+ * integration gate (see ui/frontend/tests/smoke.spec.ts + a11y.spec.ts).
+ */
+
+/// <reference types="vitest/globals" />
+
+/** Minimal stub matching the window.go.main.App surface (Milestone 1.5). */
+export const goStub = {
+  main: {
+    App: {
+      /** Returns the deterministic Ping sentinel from ui/main.go App.Ping(). */
+      Ping: vi.fn((): Promise<string> =>
+        Promise.resolve('pong from hylla wails host'),
+      ),
+    },
+  },
+} as const;
+
+/**
+ * installGoStub stubs window.go with the minimal Wails bridge shape.
+ * Call in beforeEach or beforeAll.
+ */
+export function installGoStub(): void {
+  vi.stubGlobal('go', goStub);
+}
+
+/**
+ * removeGoStub restores window.go to its pre-stub state.
+ * Call in afterEach or afterAll when test isolation requires cleanup.
+ */
+export function removeGoStub(): void {
+  vi.unstubAllGlobals();
+}
+
+/**
+ * resetGoStub clears call history on all stub functions without removing them.
+ * Call in beforeEach when a describe block installs the stub in beforeAll.
+ */
+export function resetGoStub(): void {
+  vi.clearAllMocks();
+}

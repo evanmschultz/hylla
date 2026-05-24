@@ -1,6 +1,6 @@
 [root]
 blockers = ["drop_017.drop.root"]
-comments = [{author = "orch", body = "Phase B progress: droplet_18_1_shell (responsive shell at 375/768/1280) closed via ta-fe-builder. Remaining droplets sequential per blocker chain: 18_2 (artifacts + search routes) blocked on 18_1 (now unblocked); 18_3 (graphs + ingestion) blocked on 18_2; 18_4 (dashboard + settings) blocked on 18_3. Drop root stays state=todo until all 4 droplets close.", id = "phase-b-progress-2026-05-23", timestamp = "2026-05-23T05:45:00Z"}]
+comments = [{author = "orch", body = "drop_018 closed 2026-05-24. All 4 droplets shipped: 18_1 StilLayout shell tablet sidebar narrowing + mobile BottomTabs, 18_2 artifacts/search routes (2 @media blocks each), 18_3 graphs/ingestion routes (2 @media blocks each), 18_4 dashboard/settings routes (2 @media blocks each). Full Playwright e2e green at 138/138 (7.6s) including responsive coverage at 375/768/1280px and strict 4-tag WCAG axe gate.", id = "phase-e-close-2026-05-24", timestamp = "2026-05-24T08:00:00Z"}]
 created_at = "2026-05-22T01:30:00Z"
 description = """
 Responsive design plan + execution for Hylla's 6 FE routes (Dashboard, Artifacts, Graphs, Search, Ingestion, Settings) across 375px / 768px / 1280px viewports. Hylla is Wails-first today but designed for later web reuse (same Astro+Solid tree), so responsive must work even though desktop Wails min-width is wider.
@@ -36,10 +36,11 @@ Planner will decompose into route-specific droplets per the route priority. Like
 """
 drop_number = 18.0
 labels = ["fe", "responsive", "mobile-adaptable", "wails", "phase-2"]
+outcome = "success"
 packages = ["ui/frontend"]
 paths = []
 role = "planner"
-state = "todo"
+state = "complete"
 structural_type = "drop"
 title = "Responsive design — 6-route mobile-adaptable across 375/768/1280 viewports"
 updated_at = "2026-05-22T01:30:00Z"
@@ -170,11 +171,12 @@ QA gate contract: after `drop_017` closes, QA runs honest Playwright against `ht
 Atomicity verification: two page files, one small route block per file.
 """
 labels = ["fe", "responsive", "dashboard", "settings", "wails", "playwright-required", "drop-18"]
+outcome = "success"
 packages = ["ui/frontend"]
 parent_id = "drop_018.drop.root"
 paths = ["ui/frontend/src/pages/index.astro", "ui/frontend/src/pages/settings.astro"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "Dashboard and Settings close the responsive route sweep"
 updated_at = "2026-05-22T01:30:00Z"

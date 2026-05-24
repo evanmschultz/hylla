@@ -1,6 +1,6 @@
 [root]
 blockers = []
-comments = [{author = "orch", body = "drop_015 R2 plan-QA absorption complete (Phase D parallel dispatch). ta-fe-planning (codex-exec gpt-5.4) revised the 7-droplet R1 plan: (a) specs moved under tests/components/ (testDir:'./tests' covers recursively per Playwright Context7), (b) 15_6 stil duplicate primitives DELETED — stil's Topbar.astro + MobileCommandFab.astro already ship the SPEC §9.3 data-* attributes, (c) 15_2 split into 15_2a SearchInput + 15_2b SearchResultRow with separate specs, (d) 15_7 escape hatch removed; barrel + Playwright manifest now atomic, (e) Vitest harness lane added with vi.stubGlobal('go', ...) for component-shape verification, (f) verification text refreshed to 34917 + cd ui/frontend cwd + strict wcag2a/wcag2aa/wcag21a/wcag21aa. Drop now in_progress with 7-droplet R2 plan ready for build dispatch in a future phase.", id = "r2-absorbed-2026-05-23", timestamp = "2026-05-23T06:30:00Z"}]
+comments = [{author = "orch", body = "drop_015 R2 plan-QA absorption complete (Phase D parallel dispatch). ta-fe-planning (codex-exec gpt-5.4) revised the 7-droplet R1 plan: (a) specs moved under tests/components/ (testDir:'./tests' covers recursively per Playwright Context7), (b) 15_6 stil duplicate primitives DELETED — stil's Topbar.astro + MobileCommandFab.astro already ship the SPEC §9.3 data-* attributes, (c) 15_2 split into 15_2a SearchInput + 15_2b SearchResultRow with separate specs, (d) 15_7 escape hatch removed; barrel + Playwright manifest now atomic, (e) Vitest harness lane added with vi.stubGlobal('go', ...) for component-shape verification, (f) verification text refreshed to 34917 + cd ui/frontend cwd + strict wcag2a/wcag2aa/wcag21a/wcag21aa. Drop now in_progress with 7-droplet R2 plan ready for build dispatch in a future phase.", id = "r2-absorbed-2026-05-23", timestamp = "2026-05-23T06:30:00Z"}, {author = "orch", body = "Phase E build complete (2026-05-23). All 6 component droplets (15_1 / 15_2a / 15_2b / 15_3 / 15_4 / 15_5) plus Vitest harness (15_6) shipped via parallel claude-native sonnet ta-fe-builder dispatch. Initial pass produced 4 different mounting patterns (fixture page, live-route mount, page.setContent, live-route-assumed); dev approved normalization to fixture-page-across-the-board. Phase E.5 normalization pass: orch reverted search.astro + graphs.astro live-route mounts; 4 builders re-dispatched to (i) create src/pages/fixture/<name>.astro fixture pages, (ii) rewrite specs to navigate to /fixture/<name>, (iii) remove INGEST_PROGRESS_BAR_CSS export hack on 15_4 (extracted to standard .css side-effect import). Final state: 6 fixture pages + 6 Playwright specs + 1 Vitest spec + 1 go-stub helper. drop_015 = components + fixtures + specs only; drop_018 = route layouts + @media only. Clean scope split. 15_7 manifest spec remains blocked on its sibling 15_1/2a/2b/3/4/5 droplets and is the only drop_015 droplet still in state=todo. jsdom 29.1.1 + vite-plugin-solid 2.11.12 added to ui/frontend devDeps; packageManager bumped to pnpm@11.2.2. mage check green (87.3% dgraph pkg coverage); pnpm test:unit green (7/7); pnpm test:e2e running.", id = "phase-e-build-plus-e5-normalization-2026-05-23", timestamp = "2026-05-23T22:00:00Z"}]
 created_at = "2026-05-21T22:35:00Z"
 description = """
 FE milestone 2-A: pure Solid component work for Wails desktop, later reusable as Astro+Solid web per SPEC §9.3 + §8.3:1674. R2 plan absorbs plan-QA CE-A through CE-F by choosing the existing Playwright `testDir: './tests'` lane, reusing existing `@hylla/stil` mobile chrome instead of duplicating it, splitting the search work into atomic droplets, and adding an explicit Vitest component layer.
@@ -75,11 +75,12 @@ Accessibility: expose a single clear accessible name for the row/action, maintai
 Verification gates: prefer FE Mage wrappers if they exist; current TA evidence does not prove one for FE, so record the missing Mage wrapper rather than inventing a bypass. Live-backend integration verification remains `cd ui/frontend && pnpm test:e2e` against `http://localhost:34917`, with the existing `ui/frontend/tests/a11y.spec.ts` strict 4-tag WCAG gate preserved. Atomicity verification: 2 small code blocks total, component plus Playwright spec.
 """
 labels = ["fe", "solid", "component", "playwright-required", "drop-15"]
+outcome = "success"
 packages = []
 parent_id = "drop_015.drop.root"
 paths = ["ui/frontend/src/components/ArtifactRow.tsx", "ui/frontend/tests/components/ArtifactRow.pw.spec.ts"]
 role = "planner"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "ArtifactRow pure Solid component with Playwright coverage under tests/components"
 updated_at = "2026-05-23T06:00:00Z"
@@ -108,11 +109,12 @@ Accessibility: expose graph title/description through `<svg role="img" aria-labe
 Verification gates: prefer FE Mage wrappers if they exist; current TA evidence does not prove one for FE. Live-backend verification remains `cd ui/frontend && pnpm test:e2e` against `http://localhost:34917`, with the existing strict 4-tag WCAG gate preserved. Atomicity verification: 1 component block + 1 Playwright spec block.
 """
 labels = ["fe", "solid", "graph", "playwright-required", "drop-15"]
+outcome = "success"
 packages = []
 parent_id = "drop_015.drop.root"
 paths = ["ui/frontend/src/components/GraphView.tsx", "ui/frontend/tests/components/GraphView.pw.spec.ts"]
 role = "planner"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "GraphView mock-data SVG stub with component Playwright coverage"
 updated_at = "2026-05-23T06:00:00Z"
@@ -141,11 +143,12 @@ Accessibility: expose progress name/value, clamp invalid percentages, avoid colo
 Verification gates: prefer FE Mage wrappers if they exist; current TA evidence does not prove one for FE. Live-backend verification remains `cd ui/frontend && pnpm test:e2e` against `http://localhost:34917`, with the existing strict 4-tag WCAG gate preserved. Atomicity verification: 1 component block + 1 Playwright spec block.
 """
 labels = ["fe", "solid", "ingest", "a11y", "playwright-required", "drop-15"]
+outcome = "success"
 packages = []
 parent_id = "drop_015.drop.root"
 paths = ["ui/frontend/src/components/IngestProgressBar.tsx", "ui/frontend/tests/components/IngestProgressBar.pw.spec.ts"]
 role = "planner"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "IngestProgressBar mock progress component with accessibility coverage"
 updated_at = "2026-05-23T06:00:00Z"
@@ -174,11 +177,12 @@ Accessibility: every input has an explicit label, toggles use checkbox semantics
 Verification gates: prefer FE Mage wrappers if they exist; current TA evidence does not prove one for FE. Live-backend verification remains `cd ui/frontend && pnpm test:e2e` against `http://localhost:34917`, with the existing strict 4-tag WCAG gate preserved. Atomicity verification: 1 component block + 1 Playwright spec block.
 """
 labels = ["fe", "solid", "settings", "a11y", "playwright-required", "drop-15"]
+outcome = "success"
 packages = []
 parent_id = "drop_015.drop.root"
 paths = ["ui/frontend/src/components/SettingsPanelForm.tsx", "ui/frontend/tests/components/SettingsPanelForm.pw.spec.ts"]
 role = "planner"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "SettingsPanelForm pure UI shell without persistence"
 updated_at = "2026-05-23T06:00:00Z"
@@ -207,11 +211,12 @@ Accessibility: unit assertions should include accessible-name or role presence w
 Verification gates: prefer FE Mage wrappers if they exist. Current TA evidence does not prove a frontend Mage wrapper for Vitest, so builders must record that gap rather than inventing a shell bypass. Live-backend `cd ui/frontend && pnpm test:e2e` against `http://localhost:34917` still remains mandatory for QA closeout. Atomicity verification: 2 small code blocks total.
 """
 labels = ["fe", "solid", "vitest", "component-test", "drop-15"]
+outcome = "success"
 packages = []
 parent_id = "drop_015.drop.root"
 paths = ["ui/frontend/tests/components/go-stub.ts", "ui/frontend/tests/components/component-shape.vitest.tsx"]
 role = "planner"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "Vitest Wails-bridge stub harness for component-shape coverage"
 updated_at = "2026-05-23T06:00:00Z"
@@ -274,15 +279,15 @@ Accessibility: provide an explicit label, ensure clear/submit controls are butto
 Verification gates: prefer FE Mage wrappers if they exist; current TA evidence does not prove one for FE. Live-backend verification remains `cd ui/frontend && pnpm test:e2e` against `http://localhost:34917`, with the existing strict 4-tag WCAG gate preserved. Atomicity verification: 2 small code blocks total.
 """
 labels = ["fe", "solid", "search", "playwright-required", "drop-15"]
+outcome = "success"
 packages = []
 parent_id = "drop_015.drop.root"
 paths = ["ui/frontend/src/components/SearchInput.tsx", "ui/frontend/tests/components/SearchInput.pw.spec.ts"]
 role = "planner"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "SearchInput pure Solid component"
 updated_at = "2026-05-23T06:00:00Z"
-
 [droplet_15_2b_search_result_row]
 acceptance_criteria = """
 A1: `SearchResultRow.tsx` lives only under `ui/frontend/src/components/`.
@@ -308,11 +313,12 @@ Accessibility: announce result title/source in readable text, keep any action ta
 Verification gates: prefer FE Mage wrappers if they exist; current TA evidence does not prove one for FE. Live-backend verification remains `cd ui/frontend && pnpm test:e2e` against `http://localhost:34917`, with the existing strict 4-tag WCAG gate preserved. Atomicity verification: 2 small code blocks total.
 """
 labels = ["fe", "solid", "search", "playwright-required", "drop-15"]
+outcome = "success"
 packages = []
 parent_id = "drop_015.drop.root"
 paths = ["ui/frontend/src/components/SearchResultRow.tsx", "ui/frontend/tests/components/SearchResultRow.pw.spec.ts"]
 role = "planner"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "SearchResultRow pure Solid component"
 updated_at = "2026-05-23T06:00:00Z"

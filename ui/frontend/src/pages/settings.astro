@@ -84,4 +84,28 @@ import StilLayout from "../layouts/StilLayout.astro";
     margin: 0;
     line-height: var(--leading-relaxed, 1.6);
   }
+
+  /* ─── Tablet (641px–880px) ─────────────────────────────────────────────
+   * Sidebar narrows at this range. Scale page heading down one step so the
+   * title stays proportional in the reduced content column. */
+  @media (max-width: 880px) {
+    .page-title {
+      font-size: var(--text-2xl, 1.75rem);
+    }
+  }
+
+  /* ─── Mobile (≤640px) ──────────────────────────────────────────────────
+   * Sidebar is hidden; content fills the full viewport minus shell padding.
+   * Scale heading and tighten section card padding for comfortable reading
+   * at 375px. Heading/label hierarchy and keyboard focus order are
+   * unaffected — no structural changes, CSS only. */
+  @media (max-width: 640px) {
+    .page-title {
+      font-size: var(--text-xl, 1.375rem);
+    }
+
+    .setting-section {
+      padding: var(--space-4, 1rem);
+    }
+  }
 </style>

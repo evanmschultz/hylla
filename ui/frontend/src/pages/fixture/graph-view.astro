@@ -1,0 +1,59 @@
+---
+/**
+ * Fixture page — GraphView component mount harness.
+ *
+ * Renders GraphView against the live Wails AssetServer at
+ * http://localhost:34917/fixture/graph-view. This surface is Playwright's
+ * target for GraphView.pw.spec.ts — it provides one labeled, data-testid
+ * anchored state:
+ *
+ *   data-testid="default"  — mock graph render (inline data, no IPC)
+ *
+ * GraphView carries all mock data internally (zero props) so one state is
+ * sufficient to cover all deterministic node/edge assertions.
+ *
+ * Uses StilLayout (bare chrome) so the same token surface is active in the
+ * test environment. No Wails IPC bindings are called — GraphView is a
+ * pure SVG stub with no data fetching per drop_015 spec.
+ */
+
+import StilLayout from "../../layouts/StilLayout.astro";
+import GraphView from "../../components/GraphView.tsx";
+---
+
+<StilLayout title="Fixture — GraphView" chrome="bare">
+  <section class="fixture-section" aria-label="GraphView fixture">
+    <h1 class="fixture-heading">GraphView — Component Fixture</h1>
+
+    <!--
+      Single state: GraphView renders its own inline mock data with no props.
+      The data-testid wrapper gives Playwright a stable locator for the
+      hydration sentinel check ([data-graph-view] lives inside).
+    -->
+    <div class="fixture-graph" data-testid="default">
+      <GraphView client:load />
+    </div>
+  </section>
+</StilLayout>
+
+<style>
+  .fixture-section {
+    padding: var(--space-6, 1.5rem);
+    max-width: 900px;
+  }
+
+  .fixture-heading {
+    font-family: var(--font-serif, ui-serif, Georgia, serif);
+    font-size: var(--text-xl, 1.375rem);
+    font-weight: var(--weight-regular, 400);
+    color: var(--text-primary);
+    margin: 0 0 var(--space-5, 1.25rem) 0;
+  }
+
+  .fixture-graph {
+    border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
+    border-radius: var(--radius-3, 8px);
+    padding: var(--space-3, 0.75rem);
+    background: var(--bg-surface);
+  }
+</style>
