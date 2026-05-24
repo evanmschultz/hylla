@@ -14,6 +14,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // TestConfigValidate_TableDriven exercises Config.Validate across the matrix
@@ -446,6 +449,164 @@ func TestNewAdapter_UnreachableEndpoint_AlterTimeoutWraps(t *testing.T) {
 	}
 	if elapsed > 2*time.Second {
 		t.Fatalf("NewAdapter took %v on unreachable endpoint; expected <2s — possible timeout regression", elapsed)
+	}
+}
+
+// TestIsDgraphNotReady_TableDriven verifies that isDgraphNotReady returns true
+// only for gRPC code Unknown + the canonical DGraph "not ready" message, and
+// false for all other conditions (non-gRPC errors, wrong gRPC code, wrong
+// message). Table-driven per CLAUDE.md testing rules.
+func TestIsDgraphNotReady_TableDriven(t *testing.T) {
+	t.Parallel()
+
+	dgraphNotReadyErr := status.Error(codes.Unknown, "Please retry again, server is not ready to accept requests")
+	unknownOtherErr := status.Error(codes.Unknown, "some other unknown error")
+	unavailableErr := status.Error(codes.Unavailable, "server is not ready to accept requests")
+	plainErr := errors.New("server is not ready to accept requests")
+
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{
+			name: "DGraph not-ready gRPC error returns true",
+			err:  dgraphNotReadyErr,
+			want: true,
+		},
+		{
+			name: "gRPC Unknown with different message returns false",
+			err:  unknownOtherErr,
+			want: false,
+		},
+		{
+			name: "gRPC Unavailable with not-ready message returns false",
+			err:  unavailableErr,
+			want: false,
+		},
+		{
+			name: "plain error with not-ready text returns false",
+			err:  plainErr,
+			want: false,
+		},
+		{
+			name: "nil error returns false",
+			err:  nil,
+			want: false,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got := isDgraphNotReady(c.err)
+			if got != c.want {
+				t.Fatalf("isDgraphNotReady(%v) = %v, want %v", c.err, got, c.want)
+			}
+		})
+	}
+}
+
+// TestApplySchemaWithRetry_SuccessOnFirstCall verifies that applySchemaWithRetry
+// returns nil immediately when alterFn succeeds on the first invocation.
+func TestApplySchemaWithRetry_SuccessOnFirstCall(t *testing.T) {
+	t.Parallel()
+
+	calls := 0
+	alterFn := func(_ context.Context) error {
+		calls++
+		return nil
+	}
+
+	ctx := context.Background()
+	if err := applySchemaWithRetry(ctx, alterFn); err != nil {
+		t.Fatalf("expected nil, got %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected alterFn called exactly 1 time, got %d", calls)
+	}
+}
+
+// TestApplySchemaWithRetry_RetriesOnNotReady verifies that applySchemaWithRetry
+// retries when alterFn returns the DGraph "not ready" error and then succeeds
+// on a subsequent attempt.
+func TestApplySchemaWithRetry_RetriesOnNotReady(t *testing.T) {
+	t.Parallel()
+
+	notReadyErr := status.Error(codes.Unknown, "Please retry again, server is not ready to accept requests")
+	calls := 0
+	// Fail twice with "not ready", succeed on the third call.
+	alterFn := func(_ context.Context) error {
+		calls++
+		if calls < 3 {
+			return notReadyErr
+		}
+		return nil
+	}
+
+	// Use a generous timeout; the retry backoff starts at 500ms but our fake
+	// alterFn is instant, so the dominant cost is the two backoff sleeps.
+	// To keep the test fast, we don't actually wait the full backoff — we just
+	// need context to not expire before 3 calls. 10s is safe.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if err := applySchemaWithRetry(ctx, alterFn); err != nil {
+		t.Fatalf("expected nil after retries, got %v", err)
+	}
+	if calls != 3 {
+		t.Fatalf("expected 3 alterFn calls, got %d", calls)
+	}
+}
+
+// TestApplySchemaWithRetry_PropagatesPermanentError verifies that
+// applySchemaWithRetry does NOT retry on non-"not-ready" errors and returns
+// the error immediately (fast fail, no backoff delay).
+func TestApplySchemaWithRetry_PropagatesPermanentError(t *testing.T) {
+	t.Parallel()
+
+	permanentErr := status.Error(codes.InvalidArgument, "bad schema DQL")
+	calls := 0
+	alterFn := func(_ context.Context) error {
+		calls++
+		return permanentErr
+	}
+
+	ctx := context.Background()
+	err := applySchemaWithRetry(ctx, alterFn)
+	if err == nil {
+		t.Fatal("expected non-nil error for permanent failure, got nil")
+	}
+	if calls != 1 {
+		t.Fatalf("expected exactly 1 call on permanent error, got %d (retry must not occur)", calls)
+	}
+}
+
+// TestApplySchemaWithRetry_ContextCancelDuringRetry verifies that
+// applySchemaWithRetry returns promptly when the context is cancelled while
+// it is waiting between retries.
+func TestApplySchemaWithRetry_ContextCancelDuringRetry(t *testing.T) {
+	t.Parallel()
+
+	notReadyErr := status.Error(codes.Unknown, "Please retry again, server is not ready to accept requests")
+	alterFn := func(_ context.Context) error {
+		return notReadyErr
+	}
+
+	// Very short timeout so the context expires during backoff sleep.
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err := applySchemaWithRetry(ctx, alterFn)
+	elapsed := time.Since(start)
+
+	if err == nil {
+		t.Fatal("expected non-nil error when context cancelled, got nil")
+	}
+	// Should return well within 2s regardless of backoff schedule.
+	if elapsed > 2*time.Second {
+		t.Fatalf("applySchemaWithRetry took %v after context cancel; expected <2s", elapsed)
 	}
 }
 

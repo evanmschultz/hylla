@@ -92,17 +92,30 @@ func requireIntegration(t *testing.T) {
 // container is registered with t.Cleanup so termination runs regardless of
 // the test outcome.
 //
-// Wait strategy: ForListeningPort("9080/tcp") blocks until the container's
-// internal Alpha gRPC port accepts connections. This is the canonical
-// testcontainers-go pattern for gRPC services per Context7
-// /testcontainers/testcontainers-go.
+// Wait strategy: two-layer defense via wait.ForAll:
+//
+//  1. wait.ForListeningPort("9080/tcp") — blocks until the Alpha gRPC port
+//     accepts TCP connections.
+//  2. wait.ForHTTP("/health").WithPort("8080/tcp") — polls DGraph's HTTP
+//     health endpoint until it returns HTTP 200. DGraph standalone exposes
+//     /health on port 8080; the endpoint returns 200 only when the Alpha
+//     node has completed its zero-coordination handshake and is fully ready
+//     to accept Alter() and Mutate() calls.
+//
+// Port-open alone (the previous strategy) was insufficient: DGraph opens
+// 9080 before alpha-zero coordination completes, so the Alter() schema-apply
+// in NewAdapter raced the readiness window and produced the gRPC error
+// "server is not ready to accept requests" on every test run.
 func startDgraphContainer(ctx context.Context, t *testing.T) string {
 	t.Helper()
 
 	req := testcontainers.ContainerRequest{
 		Image:        dgraphImage,
 		ExposedPorts: []string{"9080/tcp", "8080/tcp"},
-		WaitingFor:   wait.ForListeningPort("9080/tcp").WithStartupTimeout(containerStartTimeout),
+		WaitingFor: wait.ForAll(
+			wait.ForListeningPort("9080/tcp").WithStartupTimeout(containerStartTimeout),
+			wait.ForHTTP("/health").WithPort("8080/tcp").WithStartupTimeout(containerStartTimeout),
+		).WithDeadline(containerStartTimeout),
 	}
 	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: req,

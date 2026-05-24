@@ -24,14 +24,17 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/dgraph-io/dgo/v250"
 	"github.com/dgraph-io/dgo/v250/protos/api"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 // schemaDQL is the authoritative DGraph schema payload applied at adapter
@@ -211,7 +214,10 @@ func NewAdapter(ctx context.Context, cfg Config) (*Adapter, error) {
 
 	alterCtx, cancel := context.WithTimeout(ctx, cfg.ConnectTimeout)
 	defer cancel()
-	if err := dgraphClient.Alter(alterCtx, &api.Operation{Schema: schemaDQL}); err != nil {
+	alterFn := func(ctx context.Context) error {
+		return dgraphClient.Alter(ctx, &api.Operation{Schema: schemaDQL})
+	}
+	if err := applySchemaWithRetry(alterCtx, alterFn); err != nil {
 		// Close the partial connection so the caller does not get a leaked
 		// socket alongside the error. The conn.Close error (if any) is
 		// intentionally discarded — the original Alter failure is the
@@ -225,6 +231,78 @@ func NewAdapter(ctx context.Context, cfg Config) (*Adapter, error) {
 		conn:   conn,
 		client: dgraphClient,
 	}, nil
+}
+
+// applySchemaWithRetry invokes alterFn, retrying on DGraph's transient
+// "server is not ready" condition until the context expires or a non-retryable
+// error is returned.
+//
+// Retry policy: exponential backoff starting at 500ms, doubling each attempt,
+// capped at 5s per interval, with unlimited retries until ctx expires. The
+// caller (NewAdapter) bounds total wall-clock time via a context.WithTimeout
+// derived from cfg.ConnectTimeout, so the loop is always finite.
+//
+// Detection: DGraph standalone (v25) returns gRPC code Unknown with the
+// message substring "not ready to accept requests" while the Alpha node is
+// still completing its zero-coordination handshake. This is a documented
+// transient condition (DGraph docs: Alter / schema apply must be retried on
+// early startup). No other gRPC codes are retried — permanent failures
+// (e.g. InvalidArgument for bad schema DQL, or PermissionDenied) propagate
+// immediately so the caller gets fast failure without waiting for ConnectTimeout.
+//
+// alterFn receives the same ctx so it is bounded by the caller's deadline and
+// can be cancelled via ctx.Done().
+func applySchemaWithRetry(ctx context.Context, alterFn func(context.Context) error) error {
+	const (
+		initialBackoff = 500 * time.Millisecond
+		maxBackoff     = 5 * time.Second
+		backoffFactor  = 2.0
+	)
+
+	backoff := initialBackoff
+	for {
+		err := alterFn(ctx)
+		if err == nil {
+			return nil
+		}
+		// Propagate immediately if the context deadline was hit or cancelled —
+		// the caller's ConnectTimeout has expired; further retries are futile.
+		if ctx.Err() != nil {
+			return err
+		}
+		// Only retry on DGraph's transient "not ready" condition. All other
+		// errors (bad schema, auth failure, etc.) are permanent and returned
+		// immediately per the [[fail-loud-always]] principle.
+		if !isDgraphNotReady(err) {
+			return err
+		}
+
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(backoff):
+		}
+
+		backoff = time.Duration(float64(backoff) * backoffFactor)
+		if backoff > maxBackoff {
+			backoff = maxBackoff
+		}
+	}
+}
+
+// isDgraphNotReady reports whether err is DGraph's transient startup condition:
+// gRPC code Unknown with the message "not ready to accept requests". The string
+// check is intentionally scoped to this narrow condition; broader Unknown errors
+// (e.g. network unreachable) are not retried.
+func isDgraphNotReady(err error) bool {
+	s, ok := status.FromError(err)
+	if !ok {
+		return false
+	}
+	if s.Code() != codes.Unknown {
+		return false
+	}
+	return strings.Contains(s.Message(), "not ready to accept requests")
 }
 
 // buildTransportCredentials returns the grpc transport credentials matching

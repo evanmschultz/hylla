@@ -16,9 +16,9 @@
 //   - A3: A read for an absent artifact ref returns an error satisfying
 //     errors.Is(err, ports.ErrArtifactNotFound).
 //   - A4: Scope isolation — write artifact A only; reading artifact B must miss.
-//   - A5: Concurrent ReadArtifact calls are issued via t.Parallel subtests +
+//   - A5: Concurrent ReadArtifact calls are issued via 8 raw goroutines +
 //     sync.WaitGroup against a single shared adapter to exercise the
-//     goroutine-safety of the dgo client pool.
+//     goroutine-safety of the dgo client pool under -race.
 //   - A6: One end-to-end smoke path wires the live *Adapter through
 //     artifact.New(storage).Get so the service facade is proven against real
 //     DGraph without a separate service-package integration harness.
@@ -30,6 +30,7 @@ package dgraph_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -172,13 +173,15 @@ func TestIntegration_ReadArtifact_ScopeIsolation(t *testing.T) {
 
 // TestIntegration_ReadArtifact_Concurrent covers AC A5: concurrent ReadArtifact
 // calls issued against a single shared *Adapter must all succeed and return the
-// correct ArtifactMeta. The test fans out concurrently-safe goroutines (the dgo
-// client pool is goroutine-safe) and uses t.Parallel subtests so the Go race
-// detector exercises concurrent access under -race.
+// correct ArtifactMeta. The test fans out 8 raw goroutines (the dgo client pool
+// is goroutine-safe) and uses sync.WaitGroup so the parent test blocks until all
+// goroutines finish — the Go race detector exercises concurrent access under -race.
 //
-// Fan-out shape: 8 parallel subtests each call ReadArtifact and assert the
-// result independently. A sync.WaitGroup coordinates completion before the
-// parent test returns.
+// Note: t.Run + t.Parallel is intentionally NOT used here. Parallel subtests
+// pause until the parent test returns; if the parent holds a context with
+// defer cancel(), that cancel fires before the subtests resume, causing
+// context.Canceled on every call. Raw goroutines + wg.Wait() is the correct
+// shape for intra-test goroutine fan-out.
 func TestIntegration_ReadArtifact_Concurrent(t *testing.T) {
 	requireIntegration(t)
 	t.Parallel()
@@ -208,32 +211,31 @@ func TestIntegration_ReadArtifact_Concurrent(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(fanOut)
 
+	errs := make(chan error, fanOut)
 	for i := 0; i < fanOut; i++ {
 		i := i
-		t.Run(string(rune('0'+i)), func(t *testing.T) {
-			t.Parallel()
+		go func() {
 			defer wg.Done()
-
 			got, err := a.ReadArtifact(ctx, ref)
 			if err != nil {
-				t.Errorf("ReadArtifact goroutine %d: %v", i, err)
+				errs <- fmt.Errorf("goroutine %d: %w", i, err)
 				return
 			}
 			if got.SourceURL != meta.SourceURL {
-				t.Errorf("goroutine %d: SourceURL = %q, want %q", i, got.SourceURL, meta.SourceURL)
+				errs <- fmt.Errorf("goroutine %d: SourceURL = %q, want %q", i, got.SourceURL, meta.SourceURL)
+				return
 			}
 			if got.ContentHash != meta.ContentHash {
-				t.Errorf("goroutine %d: ContentHash = %q, want %q", i, got.ContentHash, meta.ContentHash)
+				errs <- fmt.Errorf("goroutine %d: ContentHash = %q, want %q", i, got.ContentHash, meta.ContentHash)
+				return
 			}
-		})
+		}()
 	}
-
-	// Wait for all subtests to launch their goroutines (t.Parallel subtests run
-	// after the parent returns, so we synchronise via WaitGroup in a goroutine
-	// that does not block the parent from returning).
-	go func() {
-		wg.Wait()
-	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
 }
 
 // TestIntegration_ArtifactService_Smoke covers AC A6: one live smoke path wires
