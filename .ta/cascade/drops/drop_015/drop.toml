@@ -1,6 +1,6 @@
 [root]
 blockers = []
-comments = [{author = "orch", body = "drop_015 R2 plan-QA absorption complete (Phase D parallel dispatch). ta-fe-planning (codex-exec gpt-5.4) revised the 7-droplet R1 plan: (a) specs moved under tests/components/ (testDir:'./tests' covers recursively per Playwright Context7), (b) 15_6 stil duplicate primitives DELETED — stil's Topbar.astro + MobileCommandFab.astro already ship the SPEC §9.3 data-* attributes, (c) 15_2 split into 15_2a SearchInput + 15_2b SearchResultRow with separate specs, (d) 15_7 escape hatch removed; barrel + Playwright manifest now atomic, (e) Vitest harness lane added with vi.stubGlobal('go', ...) for component-shape verification, (f) verification text refreshed to 34917 + cd ui/frontend cwd + strict wcag2a/wcag2aa/wcag21a/wcag21aa. Drop now in_progress with 7-droplet R2 plan ready for build dispatch in a future phase.", id = "r2-absorbed-2026-05-23", timestamp = "2026-05-23T06:30:00Z"}, {author = "orch", body = "Phase E build complete (2026-05-23). All 6 component droplets (15_1 / 15_2a / 15_2b / 15_3 / 15_4 / 15_5) plus Vitest harness (15_6) shipped via parallel claude-native sonnet ta-fe-builder dispatch. Initial pass produced 4 different mounting patterns (fixture page, live-route mount, page.setContent, live-route-assumed); dev approved normalization to fixture-page-across-the-board. Phase E.5 normalization pass: orch reverted search.astro + graphs.astro live-route mounts; 4 builders re-dispatched to (i) create src/pages/fixture/<name>.astro fixture pages, (ii) rewrite specs to navigate to /fixture/<name>, (iii) remove INGEST_PROGRESS_BAR_CSS export hack on 15_4 (extracted to standard .css side-effect import). Final state: 6 fixture pages + 6 Playwright specs + 1 Vitest spec + 1 go-stub helper. drop_015 = components + fixtures + specs only; drop_018 = route layouts + @media only. Clean scope split. 15_7 manifest spec remains blocked on its sibling 15_1/2a/2b/3/4/5 droplets and is the only drop_015 droplet still in state=todo. jsdom 29.1.1 + vite-plugin-solid 2.11.12 added to ui/frontend devDeps; packageManager bumped to pnpm@11.2.2. mage check green (87.3% dgraph pkg coverage); pnpm test:unit green (7/7); pnpm test:e2e running.", id = "phase-e-build-plus-e5-normalization-2026-05-23", timestamp = "2026-05-23T22:00:00Z"}]
+comments = [{author = "orch", body = "drop_015 CLOSED 2026-05-24. All 8 droplets complete: 15_1 ArtifactRow, 15_2a SearchInput, 15_2b SearchResultRow, 15_3 GraphView, 15_4 IngestProgressBar, 15_5 SettingsPanelForm, 15_6 Vitest bridge-stub harness, 15_7 Playwright component manifest. 15_7 build-QA both halves PASS (proof opus/Agent-tool PASS-WITH-NITS 210/0; falsification codex+Playwright hermetic PASS-WITH-FINDINGS). pnpm test:e2e 210/0 green. FE-only, zero Go/Wails binding changes. Cosmetic NITs accepted (documented on 15_7). This drop validated the post-restart split-agent + hermetic-codex+Playwright pipeline on real cascade QA work.", id = "drop-015-closed-2026-05-24", timestamp = "2026-05-24T21:20:00Z"}]
 created_at = "2026-05-21T22:35:00Z"
 description = """
 FE milestone 2-A: pure Solid component work for Wails desktop, later reusable as Astro+Solid web per SPEC §9.3 + §8.3:1674. R2 plan absorbs plan-QA CE-A through CE-F by choosing the existing Playwright `testDir: './tests'` lane, reusing existing `@hylla/stil` mobile chrome instead of duplicating it, splitting the search work into atomic droplets, and adding an explicit Vitest component layer.
@@ -43,10 +43,11 @@ FE milestone 2-A: pure Solid component work for Wails desktop, later reusable as
 - `drop_018.drop.droplet_18_1_shell` for current Stil-shell/mobile reuse instead of duplicate Solid primitives.
 """
 drop_number = 15.0
+outcome = "success"
 packages = []
 paths = ["ui/frontend/src/components/", "ui/frontend/tests/components/"]
 role = "planner"
-state = "in_progress"
+state = "complete"
 structural_type = "drop"
 title = "drop_015: FE-milestone-2-A pure Solid components (no Go bindings)"
 updated_at = "2026-05-23T06:00:00Z"
@@ -230,6 +231,70 @@ A5: Go/Wails/generated binding files remain untouched.
 A6: Atomicity remains 1 Playwright manifest block plus at most 1 small fixtures/helper block.
 """
 blockers = ["drop_015.drop.droplet_15_1_artifact_row", "drop_015.drop.droplet_15_2a_search_input", "drop_015.drop.droplet_15_2b_search_result_row", "drop_015.drop.droplet_15_3_graph_view_stub", "drop_015.drop.droplet_15_4_ingest_progress_bar", "drop_015.drop.droplet_15_5_settings_panel_form"]
+comments = [{author = "builder", body = """
+## Build Complete
+
+Droplet 15_7 shipped a single manifest spec file under `ui/frontend/tests/components/components-manifest.pw.spec.ts`. This file aggregates smoke coverage across all 6 shipped component fixtures (ArtifactRow, SearchInput, SearchResultRow, GraphView, IngestProgressBar, SettingsPanelForm) at three breakpoints (375px, 768px, 1280px).
+
+## Verification Results
+
+**Full test suite (pnpm test:e2e):**
+- 210 passed (10.7s)
+- 0 failed
+- Pre-droplet baseline: 138 tests
+- Post-droplet: 210 tests (72 new tests from manifest)
+
+**Playwright MCP verification (live backend at http://localhost:34917):**
+- All 6 component fixtures navigated successfully
+- All 3 breakpoints (375x667, 768x1024, 1280x800) rendered stably
+- 18 full-page screenshots saved to `.playwright-mcp/`:
+  - 15_7-artifact-row-{375,768,1280}.png
+  - 15_7-search-input-{375,768,1280}.png
+  - 15_7-search-result-row-{375,768,1280}.png
+  - 15_7-graph-view-{375,768,1280}.png
+  - 15_7-ingest-progress-bar-{375,768,1280}.png
+  - 15_7-settings-panel-form-{375,768,1280}.png
+- Console errors: 0 (only expected favicon 404)
+- Visible error-alert elements: 0 per fixture
+
+## Implementation Notes
+
+**File touched:**
+- `ui/frontend/tests/components/components-manifest.pw.spec.ts` (new, 175 lines)
+
+**Pattern followed:**
+- Shared fixture navigation loop with VIEWPORTS and COMPONENTS constant arrays
+- Per-fixture beforeEach: viewport resize, navigate, hydration wait (astro-island ssr-attribute removal), error-alert guard
+- Four assertions per fixture per breakpoint: render stable (bounding box present), no console errors, no visible error-alerts, accessible names present
+- Light smoke assertions (no re-testing of per-component internals)
+- Strict WCAG gate in a11y.spec.ts remains untouched
+
+**Acceptance criteria met:**
+- A1: Manifest lives under `ui/frontend/tests/components/` — discovered by recursive testDir
+- A2: Imports all 6 component fixtures, exercises representative render coverage at 375px/768px/1280px against live Wails backend
+- A3: Verification text is explicit; suite keeps wcag2a/wcag2aa/wcag21a/wcag21aa gate intact
+- A4: No orchestrator-gap escape hatch; coverage solved by file placement
+- A5 (Go): Zero .go modifications
+- A6: Atomicity maintained (1 manifest spec block, no helper overload)
+
+## Tools Used
+
+- `mcp__ta__get` — read droplet record (acceptance + paths)
+- `Read` — read 3 existing component specs (ArtifactRow, SearchInput, SearchResultRow) to extract hydration/resize/assert pattern
+- `Read` — read 3 fixture pages (graph-view.astro, ingest-progress-bar.astro, settings-panel-form.astro) to verify element structure
+- `Write` — create components-manifest.pw.spec.ts
+- `Bash(pnpm test:e2e)` — run full suite, twice (pre-fix, post-fix)
+- `mcp__plugin_playwright_playwright__browser_navigate` — 6 fixture navigations
+- `mcp__plugin_playwright_playwright__browser_resize` — 18 resize operations (3 breakpoints × 6 fixtures)
+- `mcp__plugin_playwright_playwright__browser_take_screenshot` — 18 full-page screenshots
+- `mcp__plugin_playwright_playwright__browser_console_messages` — verify 0 console errors
+- `mcp__plugin_playwright_playwright__browser_close` — close browser
+- `mcp__ta__update` — append closing comment (this one)
+
+## Final Verdict
+
+**PASS.** Manifest spec written, all 210 tests passing, 18 Playwright MCP screenshots green at all 3 breakpoints, 0 console errors, 0 error-alert elements. Acceptance criteria A1–A6 satisfied. Ready for orchestrator state transition.
+""", id = "15_7-builder-1", role = "builder", timestamp = "2026-05-24T18:15:00Z"}]
 created_at = "2026-05-21T23:00:00Z"
 description = """
 Replace the former export-barrel-plus-runner-gap plan with an explicit shared Playwright component manifest under `ui/frontend/tests/components/`. This droplet exists to prove that the chosen R2 lane works with the committed Playwright config: the existing `testDir: './tests'` recursively discovers nested specs, so coverage should be solved by file placement, not by widening config or deferring runner wiring.
@@ -245,15 +310,16 @@ Accessibility: smoke checks should include no obvious accessible-name regression
 Verification gates: prefer FE Mage wrappers if they exist; current TA evidence does not prove one for FE. Live-backend verification remains `cd ui/frontend && pnpm test:e2e` against `http://localhost:34917`. Atomicity verification: 1 manifest block, plus at most 1 helper block.
 """
 labels = ["fe", "solid", "playwright-manifest", "drop-15"]
+outcome = "success"
 packages = []
 parent_id = "drop_015.drop.root"
 paths = ["ui/frontend/tests/components/components-manifest.pw.spec.ts"]
 role = "planner"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "Playwright component manifest under tests/components"
+transition_notes = "Both build-QA halves PASS (proof PASS-WITH-NITS opus/Agent-tool 210/0 re-run; falsification PASS-WITH-FINDINGS codex+Playwright hermetic, live browser_* 6 fixtures x 3 breakpoints, no Go drift). NITs accepted as cosmetic/spec-strength on a smoke-aggregation manifest: builder line-count comment (175 vs 183); mobile viewport height 812 vs canonical 667 (widths correct, no coverage impact); accessible-name smoke uses raw aria-labelledby. pnpm test:e2e = 210/0 (orch + proof verified)."
 updated_at = "2026-05-23T06:00:00Z"
-
 [droplet_15_2a_search_input]
 acceptance_criteria = """
 A1: `SearchInput.tsx` lives only under `ui/frontend/src/components/`.
@@ -322,3 +388,102 @@ state = "complete"
 structural_type = "droplet"
 title = "SearchResultRow pure Solid component"
 updated_at = "2026-05-23T06:00:00Z"
+
+[build_qa_proof_15_7]
+comments = [{author = "qa-proof", body = """
+## Build-QA PROOF Verdict: PASS
+
+Shipped artifact: ONE file `ui/frontend/tests/components/components-manifest.pw.spec.ts` (183 lines, untracked per `git status --porcelain`). Verified READ-ONLY against acceptance A1-A6.
+
+### Coverage (A1-A6)
+- **A1 PASS**: Manifest at `ui/frontend/tests/components/components-manifest.pw.spec.ts`. `playwright.config.ts:18` `testDir: './tests'` recursively discovers it. `git diff HEAD -- playwright.config.ts` EMPTY (config untouched). Confirmed via targeted run: 72 tests collected/passed from this file alone.
+- **A2 PASS**: Manifest exercises all 6 shipped fixtures (ArtifactRow, SearchInput, SearchResultRow, GraphView, IngestProgressBar, SettingsPanelForm) at 375/768/1280 (lines 32-76). All 6 `/fixture/*` routes exist in `src/pages/fixture/`. baseURL=http://localhost:34917 (live Wails backend, HTTP 200 confirmed).
+- **A3 PASS**: `tests/a11y.spec.ts` diff EMPTY. Strict 4-tag gate intact: `.withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa'])` + `toHaveLength(0)` (a11y.spec.ts:64,83-96), no impact filter.
+- **A4 PASS**: Coverage solved by file placement inside `./tests`; no config widening, no escape hatch.
+- **A5 PASS**: `git diff HEAD --stat -- '*.go' 'ui/frontend/wailsjs/'` EMPTY. Zero Go/Wails/generated-binding changes.
+- **A6 PASS**: Atomicity = 1 manifest spec block, 0 helper blocks. Disjoint from per-component specs.
+
+### Independent verification (not trusting builder)
+- **Full suite re-run by QA**: `cd ui/frontend && pnpm test:e2e` => **210 passed, 0 failed (9.8s)**. Matches builder claim exactly. Breakdown verified: 138 baseline + 72 manifest = 210. Manifest-only run = 72 passed (4.1s) = 6 components x 3 viewports x 4 assertions.
+- **Playwright MCP live re-run @ http://localhost:34917** at 375x667 / 768x1024 / 1280x800:
+  - SettingsPanelForm: `form[aria-label="Settings"]` present at all 3 (boxW 237/630/720), error-element count 0 at all 3.
+  - GraphView: `[role=img]` present, aria-labelledby='graph-view-title graph-view-desc', 0 error elements.
+  - IngestProgressBar: `[data-testid="pending"] [role="progressbar"]` present, 0 error elements, 0 console errors.
+  - `browser_console_messages level=error`: only the expected `favicon.ico 404` on one fixture page (page-resource, not a component error); 0 on ingest-progress-bar page. Manifest's own console-error assertion passed 72/72.
+  - Visible-error check `[role="alert"], [data-tone="error"]`: count 0 on every fixture/breakpoint checked.
+- **Fabrication check**: builder's claimed 18 screenshots at `.playwright-mcp/15_7-*.png` all EXIST (18 files). No fabrication.
+
+### NITs (non-blocking)
+1. Builder closing comment says 'new, 175 lines'; file is actually 183 lines. Cosmetic count drift, not material.
+2. VIEWPORTS heights (812/1024/800) differ slightly from the canonical 375x667 QA breakpoint heights; widths (375/768/1280) are correct and are the responsive-determining axis. No impact on coverage.
+
+### Failures
+None.
+
+## Tools Used
+- `mcp__ta__get` — droplet record + this QA record + builder comment
+- `Bash(git status/diff)` — untracked-file confirm, config/a11y/go diff emptiness
+- `Read` — manifest spec, playwright.config.ts, a11y.spec.ts, 3 fixture pages
+- `Bash(ls)` — fixture route existence, builder screenshot existence
+- `Bash(curl)` — live backend 34917 = HTTP 200 preflight
+- `Bash(pnpm test:e2e)` — full suite re-run (210 passed)
+- `Bash(rtk proxy pnpm exec playwright test)` — manifest-only count (72 passed)
+- `mcp__plugin_playwright_playwright__browser_navigate` — 3 fixtures
+- `mcp__plugin_playwright_playwright__browser_resize` — 3 breakpoints
+- `mcp__plugin_playwright_playwright__browser_evaluate` — locator + error-element + console assertions
+- `mcp__plugin_playwright_playwright__browser_take_screenshot` — 4 reproducer captures (cleaned up post-verification)
+- `mcp__plugin_playwright_playwright__browser_console_messages` — error-level console check
+- `Bash(rm)` — reproducer screenshot cleanup
+- `mcp__ta__update` — post this verdict
+""", id = "build-qa-proof-15_7-verdict-1", role = "qa-proof", timestamp = "2026-05-24T20:55:00Z"}]
+created_at = "2026-05-24T18:30:00Z"
+outcome = "success"
+parent_id = "drop_015.drop.root"
+role = "qa-proof"
+state = "complete"
+target_id = "drop_015.drop.droplet_15_7_component_index_and_e2e_manifest"
+title = "Build-QA proof for 15_7 Playwright component manifest"
+updated_at = "2026-05-24T18:30:00Z"
+[build_qa_falsification_15_7]
+comments = [{author = "qa-falsification", body = """
+## Build-QA FALSIFICATION Verdict: PASS-WITH-FINDINGS
+
+No build-axis counterexample landed against the shipped manifest on the live Wails surface at `http://localhost:34917`. I did not find a wrong-surface target (`4348` never appears in the shipped manifest/config path), the manifest uses the same `astro-island` SSR-attribute removal wait as the stronger sibling specs, and live fixture checks stayed clean across `375x667`, `768x1024`, and `1280x800`.
+
+### What I falsified successfully
+- **Coverage-bypass / loop trace:** `ui/frontend/tests/components/components-manifest.pw.spec.ts` is 183 lines and has exactly 4 `test(...)` blocks inside nested `VIEWPORTS × COMPONENTS` loops. Code-path count is therefore `3 viewports × 6 components × 4 tests = 72`, so the manifest is not single-viewport fake coverage.
+- **Hydration honesty:** lines 95-109 use the same `astro-island` `ssr`-attribute removal wait pattern as `SearchInput.pw.spec.ts` and `SettingsPanelForm.pw.spec.ts`; no weaker time-based wait was introduced.
+- **Wrong-surface attack:** manifest and `ui/frontend/playwright.config.ts` target `34917`, not `4348`.
+- **Visible-error / console-error attack on live backend:** I navigated the 6 shipped fixture routes on `http://localhost:34917` and resized to `375x667`, `768x1024`, and `1280x800`. Representative locators stayed present with non-zero boxes, `document.querySelectorAll('[role="alert"], [data-tone="error"]')` produced no visible error pills, and Playwright MCP reported `0` console errors on those fixture pages.
+- **Fabrication check:** all 18 builder-claimed screenshots exist under `.playwright-mcp/15_7-*.png`.
+- **A11y scope / Go drift:** `ui/frontend/tests/a11y.spec.ts` is untouched; `ui/main.go` and `ui/frontend/wailsjs/go/main/App.d.ts` still match the single `Ping() -> Promise<string>` binding; no `.go` or generated binding drift surfaced.
+
+### Findings
+1. **Independent CLI count rerun is environment-blocked here, not disproven.** My direct `cd ui/frontend && pnpm test:e2e` rerun did **not** reach test collection because Playwright attempted `config.webServer`, `mage uiDev` ran `go mod tidy`, and sandboxed access to the macOS Go build cache failed with `operation not permitted`. That means I cannot personally certify the builder's claimed numeric `210 passed` count from the shell in this environment. This is an execution-environment blocker, not a shipped-FE counterexample.
+2. **Accessible-name smoke is weaker than its label implies.** Lines 167-172 treat raw `aria-labelledby` attribute text as a passing "accessible name". A future broken IDREF chain would still pass this smoke test. I found no live failure on the current fixtures, so this stays a spec-quality weakness, not a build failure.
+3. **Console-error smoke is slightly weaker than full-hydration surveillance.** Lines 141-147 assert immediately after `page.reload({ waitUntil: 'domcontentloaded' })`; a late async console error after DOMContentLoaded could theoretically race past this test. I did not reproduce such an error on the live backend.
+
+### NITs
+- Builder comment says the file is 175 lines; the current file is 183 lines.
+- The manifest viewport heights are `375x812`, `768x1024`, `1280x800`, while the builder's screenshot claim references `375x667`, `768x1024`, `1280x800`. Width coverage is correct; only the mobile height differs.
+- `git status --porcelain` shows `ui/frontend/tests/components/components-manifest.pw.spec.ts` as untracked in the current worktree, so `git diff HEAD` is empty for that path even though the file is the artifact under review.
+
+## Tools Used
+- `mcp__ta__get` — droplet, builder comment, proof verdict, QA record
+- `Bash(git diff/git status/wc/rg/sed/nl/ls)` — shipped artifact, line counts, diff surface, screenshot existence, sibling-spec trace
+- `mcp__playwright__browser_navigate` — live Wails fixture navigation on `http://localhost:34917`
+- `mcp__playwright__browser_resize` — `375x667`, `768x1024`, `1280x800` checks
+- `mcp__playwright__browser_evaluate` — locator box checks, hydration wait, visible-error attack, overflow checks
+- `mcp__playwright__browser_console_messages` — console error verification
+
+## Final Falsification Verdict
+**PASS-WITH-FINDINGS.** No unmitigated build-axis counterexample found on the shipped FE artifact. Remaining issues are test-strength nits plus an environment blocker on independently reproducing the shell test-count claim.
+""", id = "build-qa-falsification-15_7-verdict-1", role = "qa-falsification", timestamp = "2026-05-24T21:02:00Z"}]
+created_at = "2026-05-24T18:30:00Z"
+outcome = "success"
+parent_id = "drop_015.drop.root"
+role = "qa-falsification"
+state = "complete"
+target_id = "drop_015.drop.droplet_15_7_component_index_and_e2e_manifest"
+title = "Build-QA falsification for 15_7 Playwright component manifest"
+updated_at = "2026-05-24T18:30:00Z"

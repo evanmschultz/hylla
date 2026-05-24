@@ -111,6 +111,12 @@ db_name = 'agents_md'
 type = 'section'
 updated = 2026-05-20T22:24:19.780793Z
 
+[CLAUDE.playwright-is-mandatory-for-ui-work]
+created = 2026-05-24T20:33:56.744752Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-05-24T20:33:56.744752Z
+
 [CLAUDE.qa-discipline]
 created = 2026-05-20T22:24:19.770605Z
 db_name = 'agents_md'
@@ -774,6 +780,18 @@ updated = 2026-05-21T23:34:03.089967Z
 
 [drop_015]
 [drop_015.drop]
+[drop_015.drop.build_qa_falsification_15_7]
+created = 2026-05-24T18:42:13.671856Z
+db_name = 'cascade'
+type = 'qa_falsification'
+updated = 2026-05-24T21:14:30.25505Z
+
+[drop_015.drop.build_qa_proof_15_7]
+created = 2026-05-24T18:42:13.656668Z
+db_name = 'cascade'
+type = 'qa_proof'
+updated = 2026-05-24T21:14:30.241558Z
+
 [drop_015.drop.droplet_15_1_artifact_row]
 created = 2026-05-21T23:07:15.257096Z
 db_name = 'cascade'
@@ -820,13 +838,13 @@ updated = 2026-05-24T07:02:59.920157Z
 created = 2026-05-21T23:08:26.310766Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-05-23T06:16:50.815512Z
+updated = 2026-05-24T21:14:30.268726Z
 
 [drop_015.drop.root]
 created = 2026-05-21T22:58:48.547981Z
 db_name = 'cascade'
 type = 'drop'
-updated = 2026-05-24T05:02:45.457975Z
+updated = 2026-05-24T21:14:53.140679Z
 
 [drop_016]
 [drop_016.drop]
@@ -930,17 +948,41 @@ db_name = 'claude_agents'
 type = 'agent'
 updated = 2026-05-21T17:44:38.677308Z
 
+[ta-fe-build-qa-falsification]
+created = 2026-05-24T19:09:53.933388Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-24T19:14:13.921062Z
+
+[ta-fe-build-qa-proof]
+created = 2026-05-24T19:09:53.922552Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-24T19:14:13.908985Z
+
 [ta-fe-builder]
 created = 2026-05-21T00:20:01.207721Z
 db_name = 'claude_agents'
 type = 'agent'
 updated = 2026-05-21T17:44:38.733132Z
 
+[ta-fe-plan-qa-falsification]
+created = 2026-05-24T19:09:53.907467Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-24T19:14:13.89715Z
+
+[ta-fe-plan-qa-proof]
+created = 2026-05-24T19:09:53.891009Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-24T19:14:13.885085Z
+
 [ta-fe-planning]
 created = 2026-05-21T00:20:01.221418Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-21T18:09:40.820477Z
+updated = 2026-05-24T19:14:13.859536Z
 
 [ta-fe-qa-falsification]
 created = 2026-05-21T00:20:01.235944Z
@@ -954,17 +996,41 @@ db_name = 'claude_agents'
 type = 'agent'
 updated = 2026-05-23T04:47:42.072727Z
 
+[ta-go-build-qa-falsification]
+created = 2026-05-24T19:09:53.975581Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-24T19:14:13.970095Z
+
+[ta-go-build-qa-proof]
+created = 2026-05-24T19:09:53.965312Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-24T19:14:13.958066Z
+
 [ta-go-builder]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'claude_agents'
 type = 'agent'
 updated = 2026-05-21T18:00:06.827363Z
 
+[ta-go-plan-qa-falsification]
+created = 2026-05-24T19:09:53.954321Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-24T19:14:13.945388Z
+
+[ta-go-plan-qa-proof]
+created = 2026-05-24T19:09:53.943291Z
+db_name = 'claude_agents'
+type = 'agent'
+updated = 2026-05-24T19:14:13.933097Z
+
 [ta-go-planning]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-21T17:44:38.701153Z
+updated = 2026-05-24T19:14:13.87276Z
 
 [ta-go-qa-falsification]
 created = 2026-05-20T22:22:45.400151Z
