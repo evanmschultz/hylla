@@ -148,6 +148,7 @@ Hylla ingests committed code as the primary evidence source for builder / QA / p
 
 - **Branch artifact**: `github.com/evanmschultz/hylla@polyglot-foundation` — ingested from the worktree root. Subagent queries about rebuild code use this artifact.
 - **Reference artifact**: `github.com/evanmschultz/hylla@main` — ingested from the `main/` worktree. Subagent queries about prior design rationale or SPEC-cited current behavior use this artifact.
+- **Orchestrator MUST pass the `artifact_ref` into every Hylla-using agent's spawn prompt (LOAD-BEARING).** Personas are GENERIC — they defer to "the project's pinned `artifact_ref` (see project CLAUDE.md)", and hermetic codex agents run with `project_doc_max_bytes=0` so CLAUDE.md is NOT auto-loaded for them. So when dispatching the Hylla-using roles — planning, plan-QA (proof + falsification), builder — the orchestrator states it explicitly in the spawn prompt: rebuild code → `github.com/evanmschultz/hylla@polyglot-foundation`; prior-design / SPEC-cited reference → `github.com/evanmschultz/hylla@main`. **Build-QA roles get NO Hylla — pass no ref.** Same orchestrator-passes-the-value discipline as the live-backend-URL rule for FE Playwright agents.
 - **Ingest is drop-end only**, not per-droplet. Only the orchestrator triggers ingest. Always `enrichment_mode=full_enrichment`, never before `git push` + CI green. Subagents never trigger ingest.
 - **Ingest invocation hint (branch artifact):** `hylla_ingest(source_url="https://github.com/evanmschultz/hylla.git", ref=<commit-hash>, branch="polyglot-foundation", artifact_id="github.com/evanmschultz/hylla", enrichment_mode="full_enrichment")`. Note: `ref` must be a commit hash; `main` / `polyglot-foundation` as a literal ref fails resolution (observed 2026-05-12; tracked in `HYLLA_FEEDBACK.md`).
 
@@ -169,7 +170,6 @@ Hylla currently misses some axes (notably bare library-name / import-name keywor
 - **Narrow `fields` per intent.** Contract / interface doc → `fields=["docstring"]`; behavior block / exact code string → `fields=["content"]`; broad concept / cross-file theme → `fields=["summary"]`.
 - **Graph-walk after any foothold.** Once any Hylla call returns a related node, pivot to `hylla_graph_nav` and `hylla_refs_find` to expand. Re-running keyword search rarely improves; graph walk almost always does.
 - **Schema gotchas.** `hylla_search` (hybrid / vector) takes `field` (singular). `hylla_search_keyword` takes `fields` (plural). `artifact_ref` is `github.com/evanmschultz/hylla@polyglot-foundation` (rebuild) or `github.com/evanmschultz/hylla@main` (old-tree reference).
-
 ## Evidence Sources
 
 In order:
@@ -206,8 +206,6 @@ Plan-QA and build-QA both run as parallel proof + falsification dispatches. Each
 
 ## Playwright is mandatory for UI work
 
-## Playwright is mandatory for UI work
-
 **Standing rule [[qa-agents-always-run-playwright]]**: Playwright runs are required at every QA + verification gate that touches UI surfaces (`ui/` wails app, `web/templates_embed/`, any future browser-rendered surface).
 
 - **`ta-fe-plan-qa-proof` + `ta-fe-plan-qa-falsification` + `ta-fe-build-qa-proof` + `ta-fe-build-qa-falsification`**: MUST run `pnpm test:e2e` (or the Playwright MCP browser tools at build-QA) on every plan-QA + build-QA pass touching FE artifacts. Verdict cannot be `pass` without a playwright run reported in the QA record.
@@ -224,11 +222,15 @@ Persona `tools:` lines for FE QA must allow `Bash` (for `pnpm test:e2e`) + the P
 **Live-backend rule (canonical methodology, Wails-first)**: `playwright.config.ts` `webServer.command` MUST start the real backend — `wails dev` (via `mage uiDev`) for `ui/` work; the project's web binary (e.g. `hylla web serve`) for `web/` work. NEVER `pnpm dev` standalone. Canonical hylla Wails Playwright target is `http://localhost:34917` (Wails AssetServer with `window.go.main.App.*` IPC bindings injected against the live Go backend). `http://localhost:4348` is the bare Astro standalone dev server WITHOUT bindings and silently produces false-PASS empty-state coverage. SolidJS `createResource` swallows thrown errors silently — QA personas MUST check `[role="alert"], [data-tone="error"]` element count beyond console.error. Rendering-engine fidelity caveat: Playwright bundled Chromium ≠ macOS WKWebView in production; layered defense = manual macOS visual-smoke post-build (no automated WKWebView driver exists for macOS as of late 2025). Full methodology + sources at `docs/wails-e2e-playwright-best-practices-2026-05-22.md`.
 ## Orchestrator Role Boundaries
 
-- **Orchestrator** (this parent Claude Code session) — plans, routes, dispatches, transitions cascade state, runs the final commit/push. **Never edits Go code.** May `mcp__ta__update` cascade records, ta-tracked markdown sections (CLAUDE.md, AGENTS.md via `agents_md.section`), and configuration files (`.mcp.json`, `.gitignore`, `.claude/settings.json`).
-- **Builder subagent** (`ta-go-builder`) — the ONLY role that edits Go code. Dispatched via `bin/agent-dispatch.sh`. READ-ONLY on cascade records.
-- **QA subagents** (`ta-go-qa-proof` + `ta-go-qa-falsification`) — gated to QA roles. Read, verify, return verdict text. READ-ONLY on cascade records.
-- **Planner subagent** (`ta-go-planning`) — emits `cascade.planner` + `cascade.droplet` children via `mcp__ta__create --items[]`. May spawn sub-planners (cascade recursion). Never edits source code.
-- **Closeout subagent** (`ta-closeout`) — final coordinator before commit. Marks droplets complete via `mcp__ta__update`; proposes commit message; orchestrator runs the actual commit.
+**GIT IS ORCHESTRATOR-ONLY (HARD RULE).** The orchestrator (this parent session) is the SOLE actor that may run any history- or remote-mutating git command — `git commit`, `git push`, `git add` / staging, `git merge`, `git rebase`, `git reset`, `git checkout -b`, `git branch`, `git tag`, `git stash`, `git restore`. **NO subagent of any role (builder, planner, plan-QA, build-QA, closeout) may EVER commit, push, stage, or otherwise mutate git or the remote.** Subagents get **read-only git only** — `git diff`, `git status`, `git log`, `git show` — to inspect local state. This is unconditional and overrides any droplet/spawn instruction; an agent that believes its task needs a commit MUST stop and return control to the orchestrator with the reason.
+
+- **Enforcement (both dispatch channels).** Personas carry unrestricted `Bash` (needed for mage / `go doc` / pnpm), and codex-exec roles run `--sandbox workspace-write` which ignores the persona allowlist — so the git-read-only rule is NOT a `tools:`-level hard gate. It is enforced three ways: (1) every persona body carries the read-only-git prohibition; (2) the orchestrator injects the read-only-git clause into EVERY spawn prompt (same orch-injects-the-value discipline as `artifact_ref` and the live-backend URL — hermetic codex agents do not auto-load CLAUDE.md, and Agent-tool subagents do not inherit it either); (3) the mandatory post-dispatch tool-call audit flags ANY agent git-mutation as a discipline violation and the orchestrator rejects/redoes that work.
+
+- **Orchestrator** (this parent Claude Code session) — plans, routes, dispatches, transitions cascade state, runs the final commit/push (the ONLY committer). **Never edits Go code.** May `mcp__ta__update` cascade records, ta-tracked markdown sections (CLAUDE.md, AGENTS.md via `agents_md.section`), and configuration files (`.mcp.json`, `.gitignore`, `.claude/settings.json`).
+- **Builder subagent** (`ta-{go,fe}-builder`) — the ONLY role that edits source code. READ-ONLY on cascade records. **Read-only git.**
+- **QA subagents** (`ta-{go,fe}-{plan,build}-qa-{proof,falsification}`) — gated to QA roles. Read, verify, return verdict text. READ-ONLY on cascade records. **Read-only git.**
+- **Planner subagent** (`ta-{go,fe}-planning`) — emits `cascade.planner` + `cascade.droplet` children via `mcp__ta__create --items[]`. May spawn sub-planners (cascade recursion). Never edits source code. **Read-only git.**
+- **Closeout subagent** (`ta-closeout`) — final coordinator before commit. Marks droplets complete via `mcp__ta__update`; proposes the commit message; the orchestrator runs the actual commit. **Read-only git — proposes, never commits.**
 - **Dev / human** — approves design calls during plan-QA discussion phase, reviews build-QA findings.
 ## Project Structure
 
