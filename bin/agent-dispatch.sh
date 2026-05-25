@@ -175,6 +175,21 @@ if [[ -n "${GATE_JSON}" ]]; then
   while IFS= read -r line; do [[ -n "$line" ]] && GATE_WRITABLE_DIRS+=("$line"); done < <(printf '%s' "${GATE_JSON}" | python3 -c "import sys,json;d=json.loads(sys.stdin.read() or '{}');print(chr(10).join(x for x in d.get('writable_dirs',[]) if isinstance(x,str)))")
 fi
 
+# --- Per-run audit capture (veracity + sand reference corpus) --------------
+# The bin/sh model must persist the FULL trace of every dispatch so (a) an
+# orchestrator can AUDIT that an agent's self-report matches what actually ran
+# (no silent off-scope action), and (b) sand has real reference data to build
+# from. Per tier we capture the backend's stdout (the response +, for codex,
+# the tool-call stream) and stderr (codex execpolicy "Rejected(...)" lines,
+# diagnostics) to .claude/agent-runs/ (gitignored — transient artifacts). The
+# `-p`/ollama JSON envelope's permission_denials + tool_use and the codex
+# stream are the ground truth the orchestrator checks claims against. (Built-in
+# Agent-tool gate decisions live separately in .claude/hooks/ta_gate_debug.log,
+# since that channel does not route through this dispatcher.)
+AUDIT_DIR="${REPO_ROOT}/.claude/agent-runs"
+mkdir -p "${AUDIT_DIR}" 2>/dev/null || true
+AUDIT_BASE="${AUDIT_DIR}/$(date +%Y%m%d-%H%M%S)-${ROLE}-$$"
+
 ANTI_RECURSION='
 
 ---
@@ -580,28 +595,40 @@ while IFS='|' read -r backend model opts wait_max slots; do
   # is part of a compound conditional).
   DISPATCH_OK=1
   DISPATCH_EXIT=0
+  # Capture this tier's stdout (response/stream) + stderr (tool stream, codex
+  # execpolicy rejections) to the per-run audit files, then pass both through to
+  # the dispatcher's real stdout/stderr so the orchestrator still receives them.
+  TIER_OUT="${AUDIT_BASE}.tier${TIER_NUM}.${backend}.out"
+  TIER_ERR="${AUDIT_BASE}.tier${TIER_NUM}.${backend}.err"
   case "$backend" in
     ollama-local|ollama-cloud)
-      dispatch_ollama "$model" && DISPATCH_EXIT=0 || DISPATCH_EXIT=$?
+      dispatch_ollama "$model" > "${TIER_OUT}" 2> "${TIER_ERR}" && DISPATCH_EXIT=0 || DISPATCH_EXIT=$?
       ;;
     codex-exec)
-      dispatch_codex "$model" "$opts" && DISPATCH_EXIT=0 || DISPATCH_EXIT=$?
+      dispatch_codex "$model" "$opts" > "${TIER_OUT}" 2> "${TIER_ERR}" && DISPATCH_EXIT=0 || DISPATCH_EXIT=$?
       ;;
     claude-native)
-      dispatch_claude_native "$model" && DISPATCH_EXIT=0 || DISPATCH_EXIT=$?
+      dispatch_claude_native "$model" > "${TIER_OUT}" 2> "${TIER_ERR}" && DISPATCH_EXIT=0 || DISPATCH_EXIT=$?
       ;;
   esac
+  [[ -s "${TIER_OUT}" ]] && cat "${TIER_OUT}"
+  [[ -s "${TIER_ERR}" ]] && cat "${TIER_ERR}" >&2
   [[ "${DISPATCH_EXIT}" -ne 0 ]] && DISPATCH_OK=0
 
   release_ollama_slot "${HELD_LOCK}"
   HELD_LOCK=""
 
   if [[ "${DISPATCH_OK}" -eq 1 ]]; then
+    printf '{"run":"%s","role":"%s","backend":"%s","model":"%s","tier":%d,"exit":0,"served_by":"%s:%s","cwd":"%s","gate":%s,"ts":"%s","stdout":"%s","stderr":"%s"}\n' \
+      "$(basename "${AUDIT_BASE}")" "${ROLE}" "${backend}" "${model}" "${TIER_NUM}" "${backend}" "${model}" "${CWD}" \
+      "${GATE_JSON:-null}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      "$(basename "${TIER_OUT}")" "$(basename "${TIER_ERR}")" > "${AUDIT_BASE}.meta.json" 2>/dev/null || true
     if [[ "${TIER_NUM}" -eq 1 ]]; then
       echo "[disp] served_by=${backend}:${model}" >&2
     else
       echo "[disp] served_by=${backend}:${model} originally_requested=${PRIMARY_BACKEND}:${PRIMARY_MODEL} FALLBACK" >&2
     fi
+    echo "[disp] audit=${AUDIT_BASE}.*" >&2
     exit 0
   fi
 

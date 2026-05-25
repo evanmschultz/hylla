@@ -169,8 +169,56 @@ def _edit_allowed(file_path, allowed, cwd):
     return False
 
 
+_GIT_GLOBAL_OPT_WITH_ARG = {
+    "-C", "--git-dir", "--work-tree", "--namespace", "-c", "--exec-path",
+    "--super-prefix",
+}
+
+
+def _git_subcommand(seg_tokens):
+    """If a shell segment invokes git (possibly path-prefixed, behind env
+    assignments, and behind git global options like -C / -c / --git-dir),
+    return the git subcommand verb; else None. Defeats `git -C dir commit`,
+    `/usr/bin/git commit`, `FOO=1 git commit`, `git --git-dir=x commit`."""
+    n = len(seg_tokens)
+    i = 0
+    while i < n and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", seg_tokens[i]):
+        i += 1  # skip leading VAR=val env assignments
+    while i < n:
+        if seg_tokens[i].rsplit("/", 1)[-1] == "git":
+            j = i + 1
+            while j < n:
+                tk = seg_tokens[j]
+                if tk in _GIT_GLOBAL_OPT_WITH_ARG:
+                    j += 2  # global option consumes its argument
+                    continue
+                if tk.startswith("-"):
+                    j += 1  # other global flag (incl. --git-dir=… inline)
+                    continue
+                return tk  # first non-flag token is the subcommand
+            return None
+        i += 1
+    return None
+
+
 def _bash_forbidden(command, deny_patterns):
     cmd = command or ""
+    # Derive the git verbs the gate forbids (e.g. "git commit" -> "commit") so we
+    # can catch them past intervening global flags, not just as a literal
+    # "git commit" substring (the `git -C dir commit` evasion).
+    git_verbs = set()
+    for pat in deny_patterns:
+        if isinstance(pat, str):
+            m = re.match(r"^git\s+(\S+)$", pat.strip())
+            if m:
+                git_verbs.add(m.group(1))
+    if git_verbs:
+        for seg in re.split(r"[;&|\n]+", cmd):
+            sub = _git_subcommand(seg.split())
+            if sub is not None and sub in git_verbs:
+                return "git " + sub
+    # Generic word-boundary pass for the remaining (non-git) patterns:
+    # "mage install", "go get", "go mod", etc.
     for pat in deny_patterns:
         if not isinstance(pat, str) or not pat.strip():
             continue

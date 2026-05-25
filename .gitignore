@@ -86,6 +86,9 @@ coverage.html
 !.claude/hooks/
 !.claude/hooks/ta_action_gate.py
 .claude/hooks/*.log
+# Per-run dispatch audit trace (full tool-call / stdout / stderr per dispatch) —
+# transient veracity + sand-reference data, never tracked.
+.claude/agent-runs/
 !.claude/agents/
 .claude/agents/*
 !.claude/agents/ta-*.md
