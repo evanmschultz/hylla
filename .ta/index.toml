@@ -564,6 +564,12 @@ db_name = 'cascade'
 type = 'qa_proof'
 updated = 2026-05-21T03:47:37.843239Z
 
+[drop_009.drop.droplet_fe_hero_a11y]
+created = 2026-05-25T08:04:29.198315Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-05-25T08:08:39.629279Z
+
 [drop_009.drop.droplet_fe_shells]
 created = 2026-05-21T02:52:03.102164Z
 db_name = 'cascade'

@@ -266,3 +266,54 @@ state = "complete"
 target_id = "drop_009.drop.droplet_go_strip"
 title = "Go build-QA R1 falsification (droplet_go_strip)"
 updated_at = "2026-05-20T00:00:00Z"
+
+[droplet_fe_hero_a11y]
+acceptance_criteria = """
+- The hero `<section>` carries `aria-labelledby="hero-title"`.
+- The `<h1>` carries `id="hero-title"` (kept its existing class).
+- Page still renders at localhost:34917; the hero landmark's accessible name is "Hylla".
+- Only `ui/frontend/src/pages/index.astro` changed.
+"""
+comments = [{author = "qa-falsification", body = """
+## Build-QA Falsification Verdict
+
+VERDICT=PASS
+
+Observed at http://localhost:34917/: page renders with title `Hylla`; Playwright accessibility snapshot exposes `main > region "Hylla"` containing `heading "Hylla" [level=1]`. DOM check confirms `section.hero` exists, `aria-labelledby="hero-title"`, `h1#hero-title` text is `Hylla`, and the labelled element text resolves to `Hylla`.
+
+Responsive spot checks at 375, 768, and 1280 CSS px kept the named hero region present. Visible-error attack returned 0 elements for `[role="alert"], [data-tone="error"]`.
+
+Console errors: one unrelated resource error: `Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:34917/favicon.ico:0`.
+
+## Tools Used
+- `git diff HEAD`
+- `git status --short`
+- `rg`
+- `sed`
+- `mcp__ta__get`
+- `mcp__ta__schema`
+- `mcp__ta__update`
+- `mcp__playwright__browser_navigate`
+- `mcp__playwright__browser_snapshot`
+- `mcp__playwright__browser_evaluate`
+- `mcp__playwright__browser_resize`
+- `mcp__playwright__browser_console_messages`
+""", id = "build-qa-falsification-fe-hero-a11y-verdict-1", role = "qa-falsification", timestamp = "2026-05-25T08:08:00Z"}]
+completed_at = "2026-05-25T01:10:00Z"
+created_at = "2026-05-25T00:50:00Z"
+created_by_actor = "agent:orchestrator"
+created_by_type = "agent"
+implementation_notes_agent = "Chain E2E: built-in ta-fe-builder (haiku, Agent tool) edited ONLY ui/frontend/src/pages/index.astro (hook-gated to that one file; git status confirmed no other source touched). codex ta-fe-build-qa-falsification (gpt-5.5 effort=low, hermetic, Playwright injected) verified live at 34917: accessibility tree region \"Hylla\" + heading, DOM aria-labelledby resolves, 0 visible errors, 3 breakpoints — VERDICT=PASS. One unrelated pre-existing NIT (favicon 404). Edit left uncommitted (chain-e2e unit; commit is the dev's call)."
+labels = ["fe", "a11y", "chain-e2e-test"]
+objective = "The dashboard hero `<section class=\"hero\">` has no accessible name, while the sibling `.empty-card` below it uses `aria-labelledby`. Give the hero an accessible name the same way: add `id=\"hero-title\"` to the `<h1>` and `aria-labelledby=\"hero-title\"` to the hero `<section>`."
+outcome = "success"
+paths = ["ui/frontend/src/pages/index.astro"]
+role = "builder"
+start_commit = "c8c2219"
+started_at = "2026-05-25T00:51:00Z"
+state = "complete"
+structural_type = "droplet"
+title = "FE a11y: name the dashboard hero section (aria-labelledby)"
+updated_at = "2026-05-25T01:10:00Z"
+updated_by_actor = "agent:orchestrator"
+updated_by_type = "agent"
