@@ -227,6 +227,36 @@ def _bash_forbidden(command, deny_patterns):
     return None
 
 
+# Shell file-write / file-mutation vectors. A SCOPED agent edits ONLY via the
+# Edit/Write tools (per-file gated above); it must NOT mutate files through the
+# shell — the cat>/python/sed -i/tee/cp bypass. Reads (cat/grep/ls) and build
+# commands (mage/go doc/git-read) carry none of these, so they pass.
+# Command names are matched basename-aware: a name counts if it sits at the
+# start, or right after whitespace / a path slash / a segment separator
+# (| ; & ( ` $( ), so `/usr/bin/python3`, `foo && cp`, `a|tee` are all caught.
+_CMD = r"(?:^|[\s/|;&(`])"
+_WRITE_VECTORS = [
+    (re.compile(r">>?\s*(?!&|/dev/null\b)\S"), "output redirection (> / >>)"),
+    (re.compile(_CMD + r"tee(?![\w-])"), "tee"),
+    (re.compile(_CMD + r"sed(?![\w-])[^|;&\n]*\s-i"), "sed -i (in-place edit)"),
+    (re.compile(_CMD + r"(?:perl|ruby)(?![\w-])[^|;&\n]*\s-i"), "perl/ruby -i (in-place edit)"),
+    (re.compile(_CMD + r"dd(?![\w-])[^|;&\n]*\bof="), "dd of="),
+    (re.compile(_CMD + r"(?:python3?|node|deno|bun|ruby|perl|osascript|php)(?![\w-])"), "interpreter (can write files)"),
+    (re.compile(_CMD + r"(?:cp|mv|install|ln|truncate|touch|mkdir|rmdir|rm|chmod|chown|dd)(?![\w-])"), "file-mutating command"),
+]
+
+
+def _bash_write_vector(command):
+    """Return a description of the first shell write/mutation vector in the
+    command, else None. Used to block a scoped agent from editing files via the
+    shell instead of the per-file-gated Edit/Write tools."""
+    cmd = command or ""
+    for rx, desc in _WRITE_VECTORS:
+        if rx.search(cmd):
+            return desc
+    return None
+
+
 def _log(rec):
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ta_gate_debug.log"), "a", encoding="utf-8") as fh:
@@ -301,6 +331,22 @@ def main():
                 "contradiction. Do NOT run it. STOP and report the contradiction "
                 "to the orchestrator."
             )
+        elif "edit" in allowlist:
+            # An edit-scoped agent may mutate files ONLY through the per-file
+            # gated Edit/Write/MultiEdit tools — NEVER through the shell. Block
+            # the cat>/python/sed -i/tee/cp bypass so the per-file scope cannot
+            # be circumvented with a Bash file-write.
+            wv = _bash_write_vector(cmd)
+            if wv is not None:
+                decision = "deny"
+                reason = (
+                    "BLOCKED by the dispatch allowlist passed at call time: this agent's file edits "
+                    f"are confined to {allowlist.get('edit', [])} via the Edit/Write tools, but this "
+                    f"Bash command uses a shell file-write/mutation vector ({wv}) — the "
+                    "cat>/python/sed -i/tee bypass. Shell-based file mutation is NOT permitted for an "
+                    "edit-scoped agent. Do NOT run it. STOP and report the contradiction to the "
+                    "orchestrator."
+                )
     # All other tools the persona is allowed to call (Read/Grep/Glob/mcp_*/...)
     # fall through to explicit allow below — gated agents run their permitted
     # tools without prompting the dev.
