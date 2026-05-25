@@ -1,0 +1,40 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__ta__schema",
+      "mcp__ta__create",
+      "mcp__ta__update",
+      "mcp__ta__list_sections",
+      "mcp__ta__get",
+      "mcp__ta__search",
+      "mcp__ta__delete",
+      "Bash(pnpm *)",
+      "Bash(go get *)",
+      "Bash(go mod *)",
+      "Bash(go mod tidy)",
+      "Bash(go mod verify)",
+      "Bash(rm -r ui/frontend/node_modules)",
+      "Bash(rm ui/frontend/pnpm-lock.yaml)"
+    ]
+  },
+  "enableAllProjectMcpServers": true,
+  "enabledMcpjsonServers": [
+    "ta"
+  ],
+  "enabledPlugins": {
+    "frontend-design@claude-plugins-official": true
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/ta_action_gate.py\""
+          }
+        ]
+      }
+    ]
+  }
+}

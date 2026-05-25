@@ -75,8 +75,17 @@ coverage.html
 /.bare.git/
 
 # Agent ignores
+# NOTE (2026-05-25): the bin/sh + claude agent apparatus (dispatcher, chains,
+# gate hook, settings hook-registration, personas) is INTERIM. It is tracked so
+# git keeps the full history; it will be DELETED once the sand MCP — then the
+# tillsyn MCP — replace it. The planning/spec MDs are tracked for the same
+# reason. Track everything; let git record the eventual removal.
 .claude/*
 !.claude/agent-chains.sh
+!.claude/settings.json
+!.claude/hooks/
+!.claude/hooks/ta_action_gate.py
+.claude/hooks/*.log
 !.claude/agents/
 .claude/agents/*
 !.claude/agents/ta-*.md

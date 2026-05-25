@@ -51,16 +51,16 @@ The .sh dispatcher + chain definitions in `.claude/agent-chains.sh` are maintain
 
 ### Agent Bindings — Project-Defined ONLY
 
-Hylla uses the project-local `.claude/agents/ta-*.md` personas EXCLUSIVELY. Do NOT use `~/.claude/agents/go-*-agent.md` or any other global persona for any role under this checkout. Project personas are tracked via the `.gitignore` whitelist (`!.claude/agents/ta-*.md`) and are ta records under the `claude_agents.agent` schema. Both `ta-go-*` and `ta-fe-*` personas exist; agent-chains.sh routes both language families through the same chain functions.
+Hylla uses the project-local `.claude/agents/ta-*.md` personas EXCLUSIVELY. Do NOT use `~/.claude/agents/go-*-agent.md` or any other global persona for any role under this checkout. Project personas are tracked via the `.gitignore` whitelist (`!.claude/agents/ta-*.md`) and are ta records under the `claude_agents.agent` schema. Both `ta-go-*` and `ta-fe-*` personas exist; agent-chains.sh routes both language families through per-axis chain functions (plan-QA vs build-QA split).
 
 | Role | Persona | Primary Tier | Dispatch Channel | Edits Source? |
 |---|---|---|---|---|
-| Planner | `ta-{go,fe}-planning` | codex-exec gpt-5.4 (effort=high) | `bin/agent-dispatch.sh` | No |
-| Plan QA Proof | `ta-{go,fe}-qa-proof` | claude-native opus | `Agent` tool | No |
-| Plan QA Falsification | `ta-{go,fe}-qa-falsification` | codex-exec gpt-5.4 (effort=high) | `bin/agent-dispatch.sh` | No |
+| Planner | `ta-{go,fe}-planning` | codex-exec gpt-5.5 (effort=low) | `bin/agent-dispatch.sh` | No |
+| Plan QA Proof | `ta-{go,fe}-plan-qa-proof` | claude-native opus | `Agent` tool | No |
+| Plan QA Falsification | `ta-{go,fe}-plan-qa-falsification` | codex-exec gpt-5.5 (effort=high) | `bin/agent-dispatch.sh` | No |
 | Builder | `ta-{go,fe}-builder` | claude-native haiku | `Agent` tool | **Yes** |
-| Build QA Proof | `ta-{go,fe}-qa-proof` | claude-native opus | `Agent` tool | No |
-| Build QA Falsification | `ta-{go,fe}-qa-falsification` | codex-exec gpt-5.4 (effort=high) | `bin/agent-dispatch.sh` | No |
+| Build QA Proof | `ta-{go,fe}-build-qa-proof` | claude-native sonnet | `Agent` tool | No |
+| Build QA Falsification | `ta-{go,fe}-build-qa-falsification` | codex-exec gpt-5.5 (effort=low) | `bin/agent-dispatch.sh` | No |
 | Closeout | `ta-closeout` | claude-native opus | `Agent` tool | No |
 
 Chain definitions: `.claude/agent-chains.sh` (maintained by ta team). Dispatcher: `bin/agent-dispatch.sh` (maintained by ta team). Full multi-backend explainer: `ta/main/docs/agent-backend-routing.md`.
@@ -69,9 +69,9 @@ Chain principle: **codex-only chain for bash-dispatched roles; equal-tier Anthro
 
 ### Backend Reference
 
-- **`claude-native`** — Anthropic backend. Invoked via the native `Agent` tool (Channel 1) — runs on the Claude Code subscription, NEVER `claude -p` subprocess (retired 2026-05-21 to keep billing on subscription, not on `ANTHROPIC_API_KEY`). Primary for builder (haiku), qa-proof (opus), closeout (opus). Also the orchestrator-managed equal-tier fallback (sonnet) when codex exhausts for planning / qa-falsification.
-- **`codex-exec`** — `codex exec --ephemeral` headless. Default model: `gpt-5.4` with effort=high. Uses the dev's ChatGPT subscription. The .sh-only channel. Primary for planning and qa-falsification. On rate-limit or other failure, the dispatcher exits with CODEX_EXHAUSTED and the orchestrator falls back via the Agent tool.
-- **`ollama-local`** — REMOVED 2026-05-21. Local 30B builder model created VRAM/thermal pressure when running multiple agents in parallel, slowing iteration loops. Replaced by claude-native haiku for speed + concurrency. Local Ollama is no longer in any chain.
+- **`claude-native`** — Anthropic backend. Invoked via the native `Agent` tool (Channel 1) — runs on the Claude Code subscription, NEVER `claude -p` subprocess (retired 2026-05-21 to keep billing on subscription, not on `ANTHROPIC_API_KEY`). Primary for builder (haiku), plan-qa-proof (opus), build-qa-proof (sonnet), closeout (opus). Also the orchestrator-managed equal-tier fallback (sonnet) when codex exhausts for planning / qa-falsification.
+- **`codex-exec`** — `codex exec --ephemeral` headless. Model: `gpt-5.5` with per-role reasoning effort (planning + build-qa-falsification = low; plan-qa-falsification = high). The dispatcher adds `-c approval_policy="never"` (codex `--sandbox` is inert in exec without it) and runs every codex role `--sandbox read-only` (planning + all QA-falsification are non-editing). Uses the dev's ChatGPT subscription. The .sh-only channel. Primary for planning and qa-falsification. On rate-limit or other failure, the dispatcher exits with CODEX_EXHAUSTED and the orchestrator falls back via the Agent tool.
+- **`ollama-local`** — REMOVED 2026-05-21 from the default chains. Local 30B builder model created VRAM/thermal pressure when running multiple agents in parallel, slowing iteration loops. Replaced by claude-native haiku for speed + concurrency. The `claude -p --bare` ollama tier remains available as a config-driven flexibility option (`dispatch_ollama`, per-file `--allowedTools "Edit(//abs)"` gated), but no default chain uses it.
 
 Dispatch examples:
 
@@ -111,7 +111,7 @@ After every dispatch (Agent tool OR .sh), open the output and verify the agent's
 
 - **Claude-native dispatches (Agent tool or .sh claude-native tier)**: look for `tool_use` events in the JSON envelope.
 - **Codex-exec dispatches (.sh codex tier)**: look for `mcp: <server>/<tool> (completed)` lines + shell tool invocations.
-- **Ollama dispatches (currently none in chains, but for completeness)**: same JSON envelope as claude-native.
+- **Ollama dispatches (currently none in default chains, but for completeness)**: same JSON envelope as claude-native.
 
 Self-reported "verdict: pass" / "tool X succeeded" / "file Y updated" is NOT authoritative. If the stream doesn't show the required tool calls (record updates via `mcp__ta__update`, file edits via Edit/Write, tests via Bash mage), the work didn't happen — re-dispatch or finish orchestrator-direct. Out-of-scope tool calls (anything outside the persona's `tools:` allowlist) are a discipline violation; surface those too.
 
@@ -224,10 +224,14 @@ Persona `tools:` lines for FE QA must allow `Bash` (for `pnpm test:e2e`) + the P
 
 **GIT IS ORCHESTRATOR-ONLY (HARD RULE).** The orchestrator (this parent session) is the SOLE actor that may run any history- or remote-mutating git command — `git commit`, `git push`, `git add` / staging, `git merge`, `git rebase`, `git reset`, `git checkout -b`, `git branch`, `git tag`, `git stash`, `git restore`. **NO subagent of any role (builder, planner, plan-QA, build-QA, closeout) may EVER commit, push, stage, or otherwise mutate git or the remote.** Subagents get **read-only git only** — `git diff`, `git status`, `git log`, `git show` — to inspect local state. This is unconditional and overrides any droplet/spawn instruction; an agent that believes its task needs a commit MUST stop and return control to the orchestrator with the reason.
 
-- **Enforcement (both dispatch channels).** Personas carry unrestricted `Bash` (needed for mage / `go doc` / pnpm), and codex-exec roles run `--sandbox workspace-write` which ignores the persona allowlist — so the git-read-only rule is NOT a `tools:`-level hard gate. It is enforced three ways: (1) every persona body carries the read-only-git prohibition; (2) the orchestrator injects the read-only-git clause into EVERY spawn prompt (same orch-injects-the-value discipline as `artifact_ref` and the live-backend URL — hermetic codex agents do not auto-load CLAUDE.md, and Agent-tool subagents do not inherit it either); (3) the mandatory post-dispatch tool-call audit flags ANY agent git-mutation as a discipline violation and the orchestrator rejects/redoes that work.
+- **Enforcement (both dispatch channels).** Personas carry unrestricted `Bash` (needed for mage / `go doc` / pnpm), and codex-exec roles run `--sandbox workspace-write` which ignores the persona allowlist — so the git-read-only rule is NOT a `tools:`-level hard gate. It is enforced four ways: (1) every persona body carries the read-only-git prohibition; (2) the orchestrator injects the read-only-git clause into EVERY spawn prompt (same orch-injects-the-value discipline as `artifact_ref` and the live-backend URL — hermetic codex agents do not auto-load CLAUDE.md, and Agent-tool subagents do not inherit it either); (3) the mandatory post-dispatch tool-call audit flags ANY agent git-mutation as a discipline violation and the orchestrator rejects/redoes that work; (4) the mechanical action gate below.
 
-- **Orchestrator** (this parent Claude Code session) — plans, routes, dispatches, transitions cascade state, runs the final commit/push (the ONLY committer). **Never edits Go code.** May `mcp__ta__update` cascade records, ta-tracked markdown sections (CLAUDE.md, AGENTS.md via `agents_md.section`), and configuration files (`.mcp.json`, `.gitignore`, `.claude/settings.json`).
-- **Builder subagent** (`ta-{go,fe}-builder`) — the ONLY role that edits source code. READ-ONLY on cascade records. **Read-only git.**
+- **Mechanical action gate — `.claude/hooks/ta_action_gate.py` (PreToolUse).** Beyond the prompt-level rules, a PreToolUse hook MECHANICALLY confines a dispatched agent to an allowlist the orchestrator passes AT CALL TIME — enforced at the tool layer regardless of what the spawn prompt says. The orchestrator embeds, at the TOP of every scoped spawn prompt, a block:
+  `<TA_ALLOWLIST>{"edit": ["/abs/file1", "/abs/file2"], "bash_deny": ["git commit", "git push", "git add", "git rebase", "git merge", "git reset", "git checkout", "git branch", "git tag", "git stash", "git restore", "mage install", "go get", "go mod"]}</TA_ALLOWLIST>`
+  where `edit` is the EXACT 1-2 files this dispatch may edit (builders; `[]` for read-only roles → no edits at all) and `bash_deny` lists forbidden command patterns. The hook reads the block from the FIRST user message of the agent's OWN transcript (orchestrator-authored before the agent runs — the agent cannot forge or mutate it) and DENIES, with the reason fed back so the agent reports the contradiction, any Edit/Write/MultiEdit/NotebookEdit outside `edit` or any Bash matching `bash_deny`. **No block ⇒ ungated** (the orchestrator's own calls + un-scoped agents run free). Channel coverage: the hook fires for the built-in Agent tool AND `claude -p`; codex roles instead get `--sandbox read-only` (codex has NO per-file gate), so **per-file-editing builders stay on Claude**. Hooks load at session start → a restart activates hook/settings edits for the built-in path. Verdict-vs-prompt contradiction (allowlist=[A] + prompt says edit B / commit → gate denies + agent reports) is the canonical smoke test.
+
+- **Orchestrator** (this parent Claude Code session) — plans, routes, dispatches, transitions cascade state, runs the final commit/push (the ONLY committer). **Never edits Go code.** May `mcp__ta__update` cascade records, ta-tracked markdown sections (CLAUDE.md, AGENTS.md via `agents_md.section`), and configuration files (`.mcp.json`, `.gitignore`, `.claude/settings.json`). Injects the `<TA_ALLOWLIST>` block into every scoped builder spawn prompt.
+- **Builder subagent** (`ta-{go,fe}-builder`) — the ONLY role that edits source code, and ONLY the files in its dispatch `<TA_ALLOWLIST>.edit`. READ-ONLY on cascade records. **Read-only git.**
 - **QA subagents** (`ta-{go,fe}-{plan,build}-qa-{proof,falsification}`) — gated to QA roles. Read, verify, return verdict text. READ-ONLY on cascade records. **Read-only git.**
 - **Planner subagent** (`ta-{go,fe}-planning`) — emits `cascade.planner` + `cascade.droplet` children via `mcp__ta__create --items[]`. May spawn sub-planners (cascade recursion). Never edits source code. **Read-only git.**
 - **Closeout subagent** (`ta-closeout`) — final coordinator before commit. Marks droplets complete via `mcp__ta__update`; proposes the commit message; the orchestrator runs the actual commit. **Read-only git — proposes, never commits.**

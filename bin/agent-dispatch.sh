@@ -39,6 +39,7 @@ PROMPT_STRING=""
 DRY_RUN=0
 MODEL_OVERRIDE=""
 HELD_LOCK=""
+GATE_JSON=""
 
 usage() {
   cat >&2 <<'USAGE'
@@ -98,6 +99,7 @@ while [[ $# -gt 0 ]]; do
     --prompt)       PROMPT_STRING="$2";  shift 2 ;;
     --prompt-file)  PROMPT_FILE="$2";    shift 2 ;;
     --model)        MODEL_OVERRIDE="$2"; shift 2 ;;
+    --gate)         GATE_JSON="$2";      shift 2 ;;
     --dry-run)      DRY_RUN=1;           shift ;;
     -h|--help)      usage ;;
     *)              echo "Unknown arg: $1" >&2; usage ;;
@@ -158,6 +160,19 @@ elif [[ -n "${PROMPT_FILE}" ]]; then
   TASK_PROMPT="$(cat "${PROMPT_FILE}")"
 else
   TASK_PROMPT="$(cat)"
+fi
+
+# --- Gate contract (--gate '{"edit":[...],"writable_dirs":[...],"bash_deny":[...],"network":bool}') ---
+# ONE JSON gate spec → per-backend translation (codex: execpolicy rules + -C; claude -p:
+# --allowedTools(//abs) + --disallowedTools). Empty => ungated. The orchestrator owns the spec;
+# this is the bin/sh proof-of-concept the sand MCP will replace.
+GATE_EDIT_FILES=()
+GATE_BASH_DENY=()
+GATE_WRITABLE_DIRS=()
+if [[ -n "${GATE_JSON}" ]]; then
+  while IFS= read -r line; do [[ -n "$line" ]] && GATE_EDIT_FILES+=("$line"); done < <(printf '%s' "${GATE_JSON}" | python3 -c "import sys,json;d=json.loads(sys.stdin.read() or '{}');print(chr(10).join(x for x in d.get('edit',[]) if isinstance(x,str)))")
+  while IFS= read -r line; do [[ -n "$line" ]] && GATE_BASH_DENY+=("$line"); done < <(printf '%s' "${GATE_JSON}" | python3 -c "import sys,json;d=json.loads(sys.stdin.read() or '{}');print(chr(10).join(x for x in d.get('bash_deny',[]) if isinstance(x,str)))")
+  while IFS= read -r line; do [[ -n "$line" ]] && GATE_WRITABLE_DIRS+=("$line"); done < <(printf '%s' "${GATE_JSON}" | python3 -c "import sys,json;d=json.loads(sys.stdin.read() or '{}');print(chr(10).join(x for x in d.get('writable_dirs',[]) if isinstance(x,str)))")
 fi
 
 ANTI_RECURSION='
@@ -298,7 +313,27 @@ dispatch_ollama() {
   # mcp-config JSON. Ollama is currently REMOVED from the chains, so this path
   # is dormant; today it loads only the project .mcp.json (ta + hylla).
   [[ -f "${REPO_ROOT}/.mcp.json" ]] && cmd+=( --mcp-config "${REPO_ROOT}/.mcp.json" )
-  [[ -n "${TOOLS_LINE}" ]] && cmd+=( --allowedTools "${TOOLS_LINE}" )
+  # GATE (consensus 2026-05-25, hylla T2 / sand E2 / ta R1 / tillsyn C-2): `--bare` disables hooks,
+  # so the gate on this path is `--allowedTools` + `--disallowedTools`. Per-file edit-scope DOES work
+  # with the `//` DOUBLE-SLASH absolute form (single-slash denies everything). Scope the FULL edit-tool
+  # set per file (models pick Edit vs Write vs MultiEdit inconsistently), omit bare `Bash` (else an
+  # agent's `echo > forbidden` bypasses the Edit gate), keep the persona's MCP tools, and deny the
+  # gate's bash_deny patterns. `--bare` gives the clean small-model context for free.
+  if [[ "${#GATE_EDIT_FILES[@]}" -gt 0 || "${#GATE_BASH_DENY[@]}" -gt 0 ]]; then
+    local allow=( Read Glob Grep "Bash(mage *)" "Bash(go doc:*)" "Bash(git diff:*)" "Bash(git status:*)" "Bash(git log:*)" "Bash(git show:*)" )
+    local ef mt
+    for ef in "${GATE_EDIT_FILES[@]:-}"; do
+      [[ -z "${ef}" ]] && continue
+      allow+=( "Edit(//${ef#/})" "Write(//${ef#/})" "MultiEdit(//${ef#/})" )
+    done
+    while IFS= read -r mt; do [[ -n "${mt}" ]] && allow+=( "${mt}" ); done < <(printf '%s' "${TOOLS_LINE}" | tr ',' '\n' | sed 's/^ *//;s/ *$//' | grep '^mcp__' || true)
+    cmd+=( --allowedTools "${allow[@]}" )
+    local deny=() bp
+    for bp in "${GATE_BASH_DENY[@]:-}"; do [[ -n "${bp}" ]] && deny+=( "Bash(${bp}:*)" ); done
+    [[ "${#deny[@]}" -gt 0 ]] && cmd+=( --disallowedTools "${deny[@]}" )
+  else
+    [[ -n "${TOOLS_LINE}" ]] && cmd+=( --allowedTools "${TOOLS_LINE}" )
+  fi
 
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     printf '  ANTHROPIC_BASE_URL=http://localhost:11434 ANTHROPIC_API_KEY=ollama \\\n' >&2
@@ -324,14 +359,23 @@ dispatch_codex() {
 
 ${TASK_PROMPT}"
 
+  # -C confines writes to the gate's writable dir (editing roles) else the project cwd.
+  local codex_cwd="${CWD}"
+  [[ "${#GATE_WRITABLE_DIRS[@]}" -gt 0 ]] && codex_cwd="${GATE_WRITABLE_DIRS[0]}"
+  # NOTE: --ignore-rules REMOVED (2026-05-25 4-way consensus). We WANT our hermetic
+  # CODEX_HOME/rules/default.rules execpolicy to apply — it is the RELIABLE, OS-independent
+  # git/command block (native .git-ro is geometry-/`/tmp`-dependent: sand E5, hylla T3clean vs
+  # T3v3). --ignore-user-config + the hermetic CODEX_HOME still exclude the dev's global rules.
   local cmd=( codex exec
     --ephemeral
     --ignore-user-config
-    --ignore-rules
     --skip-git-repo-check
-    -C "${CWD}"
+    -C "${codex_cwd}"
     -m "${model}"
   )
+  # workspace-write sandbox is INERT in exec without an approval policy (sand E3); `-a` is not a
+  # valid `codex exec` flag (sand E4) — the knob is `-c approval_policy="never"`.
+  cmd+=( -c "approval_policy=\"never\"" )
 
   # Codex MCP injection — HERMETIC (mirrors dispatch_claude_native's
   # "--bare + explicit MCP" pattern). --ignore-user-config (set above) means
@@ -448,6 +492,24 @@ ${TASK_PROMPT}"
   for f in auth.json version.json installation_id models_cache.json; do
     [[ -e "${HOME}/.codex/${f}" ]] && ln -s "${HOME}/.codex/${f}" "${hermetic_home}/${f}"
   done
+  # Execpolicy git/command denylist — the RELIABLE block (CreateProcess-level, geometry/OS-
+  # independent). git mutations ALWAYS forbidden (orchestrator is sole committer); plus the gate's
+  # non-git bash_deny patterns (e.g. "mage install", "go get", "go mod"). Loaded because we do NOT
+  # pass --ignore-rules; the hermetic CODEX_HOME keeps the dev's global rules out.
+  mkdir -p "${hermetic_home}/rules"
+  {
+    local gv
+    for gv in commit push add reset rebase merge checkout branch tag stash restore cherry-pick am clean switch rm mv update-ref gc prune worktree submodule init clone; do
+      printf 'prefix_rule(pattern=["git", "%s"], decision="forbidden")\n' "${gv}"
+    done
+    local pat toks
+    for pat in "${GATE_BASH_DENY[@]:-}"; do
+      [[ -z "${pat}" ]] && continue
+      case "${pat}" in git\ *|git) continue ;; esac
+      toks="$(printf '%s' "${pat}" | python3 -c "import sys;print(', '.join('\"%s\"'%t for t in sys.stdin.read().split()))")"
+      [[ -n "${toks}" ]] && printf 'prefix_rule(pattern=[%s], decision="forbidden")\n' "${toks}"
+    done
+  } > "${hermetic_home}/rules/default.rules"
   CODEX_HOME="${hermetic_home}" "${cmd[@]}" <<<"${full_prompt}" && rc=0 || rc=$?
   rm -rf "${hermetic_home}" 2>/dev/null || true
   return "${rc}"

@@ -103,13 +103,13 @@ updated = 2026-05-21T23:28:46.044295Z
 created = 2026-05-20T22:24:19.742916Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-22T00:57:31.439276Z
+updated = 2026-05-25T05:03:57.075649Z
 
 [CLAUDE.orchestrator-role-boundaries]
 created = 2026-05-20T22:24:19.780793Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-24T22:21:39.62669Z
+updated = 2026-05-24T23:03:15.757635Z
 
 [CLAUDE.playwright-is-mandatory-for-ui-work]
 created = 2026-05-24T20:33:56.744752Z
@@ -946,7 +946,7 @@ updated = 2026-05-24T07:02:59.97419Z
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-21T17:44:38.677308Z
+updated = 2026-05-25T03:48:54.7752Z
 
 [ta-fe-build-qa-falsification]
 created = 2026-05-24T19:09:53.933388Z
