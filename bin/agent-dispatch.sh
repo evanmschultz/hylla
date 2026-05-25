@@ -420,6 +420,13 @@ ${TASK_PROMPT}"
   # prompt) is the agent's ONLY instruction source — fully hermetic.
   cmd+=( -c "project_doc_max_bytes=0" )
 
+  # Disable codex's BUNDLED skills (imagegen / openai-docs / plugin-creator /
+  # skill-creator / skill-installer) so the agent's world is ONLY the persona +
+  # the injected MCP — nothing ambient. (--ignore-user-config skips config.toml
+  # but NOT the runtime-bundled skills; this knob does. Verified 2026-05-25:
+  # SKILLS=NONE under this flag.)
+  cmd+=( -c "skills.bundled.enabled=false" )
+
   local ta_tools_toml="" tool
   for tool in get update list_sections search schema create delete move init; do
     [[ -n "${ta_tools_toml}" ]] && ta_tools_toml+=","

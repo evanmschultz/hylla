@@ -2,6 +2,18 @@
 # .claude/agent-chains.sh — per-role fallback chains.
 # Sourced by bin/agent-dispatch.sh at dispatch time.
 #
+# ROUTING POLICY (hylla/ta/valv bin/sh — THIS system, hard rule):
+#   * Anthropic models (haiku/sonnet/opus) → Claude Code's BUILT-IN Agent tool,
+#     dispatched orchestrator-DIRECT (NOT this .sh). The claude-native rows below
+#     are MODEL HINTS the orchestrator reads; bin/agent-dispatch.sh REFUSES to run
+#     them (dispatch_claude_native) — so no `claude -p` ever fires here.
+#   * codex models (gpt-5.5) → `codex exec` via bin/agent-dispatch.sh (hermetic).
+#   * `claude -p` is NOT used ANYWHERE in this system — no OAuth `-p`, NEVER an
+#     ANTHROPIC_API_KEY. The `-p`/ollama path (dispatch_ollama) is dormant here and
+#     exists only as a sand/tillsyn USER-CONFIG option (their Go MCP, not this .sh).
+#   * On agent-call failure the dispatcher SIGNALS the orchestrator
+#     (`CODEX_EXHAUSTED` on stderr) so it re-dispatches via the Agent tool.
+#
 # Each role maps to a function that emits a pipe-delimited tier table on stdout:
 #
 #   backend | model | opts | wait_max | slots
