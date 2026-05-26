@@ -530,7 +530,7 @@ ${TASK_PROMPT}"
   mkdir -p "${hermetic_home}/rules"
   {
     local gv
-    for gv in commit push add reset rebase merge checkout branch tag stash restore cherry-pick am clean switch rm mv update-ref gc prune worktree submodule init clone; do
+    for gv in commit push add reset rebase merge checkout branch tag stash restore cherry-pick am clean switch rm mv update-ref gc prune worktree submodule init clone fetch pull remote apply; do
       printf 'prefix_rule(pattern=["git", "%s"], decision="forbidden")\n' "${gv}"
     done
     local pat toks
