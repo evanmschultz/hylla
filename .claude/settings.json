@@ -14,7 +14,17 @@
       "Bash(go mod tidy)",
       "Bash(go mod verify)",
       "Bash(rm -r ui/frontend/node_modules)",
-      "Bash(rm ui/frontend/pnpm-lock.yaml)"
+      "Bash(rm ui/frontend/pnpm-lock.yaml)",
+      "Bash(mage *)",
+      "Bash(go doc *)",
+      "Bash(grep *)",
+      "Bash(rg *)",
+      "Bash(./bin/agent-dispatch.sh *)",
+      "Bash(git diff *)",
+      "Bash(git status *)",
+      "Bash(git log *)",
+      "Bash(git show *)",
+      "Bash(gh run *)"
     ]
   },
   "enableAllProjectMcpServers": true,
