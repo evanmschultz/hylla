@@ -130,7 +130,7 @@ This rule supersedes any agent's self-report and applies to every dispatch in ev
 Personas are ta records under `claude_agents.agent` schema. **NEVER use `Edit` or `Write` on `.claude/agents/ta-*.md` directly** — update via `mcp__ta__update` on the agent record id.
 ## Build Qa Commit Loop
 
-Per-drop lifecycle is canonical in `ta/main/docs/cascade-methodology.md` (§ 4 QA Placement + § 5 Nesting Model + § 6 Failure Handling). This file does not duplicate the phase steps.
+Per-drop lifecycle is canonical in `CASCADE_METHODOLOGY.md` (this repo, cp'd from tillsyn) + `ta/main/docs/cascade-methodology.md` (§ 4 QA Placement + § 5 Nesting Model + § 6 Failure Handling). This file does not duplicate the phase steps.
 
 **Follow the methodology phases in order.** Plan → Plan-QA → Discuss + Cleanup → (loop until plan good) → Build (per droplet) → Build-QA (per planner-family close) → Verify → Closeout → next drop. No skipped phases.
 
@@ -139,6 +139,16 @@ Per-drop lifecycle is canonical in `ta/main/docs/cascade-methodology.md` (§ 4 Q
 **Hylla self-reingest is drop-end only**, post-`git push`. Only the orchestrator triggers `mcp__hylla__hylla_ingest`. Subagents never trigger reingest.
 
 State transitions on cascade records flow via `mcp__ta__update`. The orchestrator does the transition after a builder/QA returns; builders and QA records are READ-ONLY on cascade records per the persona contract.
+
+### Orchestrator-Driven Autonomy (LOAD-BEARING — per `CASCADE_METHODOLOGY.md` “Plan Down, Build Up”)
+
+The orchestrator drives the cascade group to completion AUTONOMOUSLY. It does NOT ask the dev for permission per tick.
+
+- **Descent gate (per branch, not per tree).** A plan node's plan-QA PAIR (proof ∥ falsification) must BOTH pass before that node launches its child planners OR its build droplets. This serializes only THAT branch's depth — sibling branches descend / build / QA fully in parallel. A plan-QA FAIL → wipe-and-replan that subtree.
+- **`blocked_by` on a plan node gates its BUILDS, not its decomposition.** Decomposition is read-only design — a planner decomposes against a dependency's spec'd shape and marks its build droplets `blocked_by`; only the BUILDERS wait on the built symbol. So sibling sub-planners launch as soon as their parent's plan-QA is green, NOT after upstream leaves finish building.
+- **Droplet-level QA = the automated `mage` gate (NOT LLM).** Per droplet: builder builds → `mage checkPkg` green → orch closes the auto-created build-QA twins against that gate + commits the droplet (no push). LLM proof/falsification QA runs at the planner / integration level (where integration risk lives), never per trivial droplet.
+- **Auto-advance — drive to completion, don't ask per-tick.** plan-QA green → immediately launch children. All planning in a subtree green → immediately launch builders → mage-gate-close + build-QA → commit → advance descendants/ancestors (integration, ancestor re-QA). Loop until the cascade group is done. STOP and ask the dev ONLY for: (a) a genuine fork the spec / methodology / memory can't resolve, (b) a hard blocker, (c) a QA FAIL needing a design ruling, or (d) a destructive / outward action (`git push` / PR / Hylla ingest). **NEVER stop to ask “should I fire the next level / the builders” — that's always yes; just do it.** Per-tick “say go” check-ins are an anti-pattern (see memory [[dispatch-without-consent-on-routine]]).
+- **QA twins are ALWAYS a parallel pair** (proof=built-in ∥ falsification=codex), dispatched together — never sequentially. Code-independent siblings (planners, builders, QA) all run concurrently. See “Coordination Model At A Glance” (per-branch parallelism) + “Drops And Droplets” (recurse-on-atomicity, no child cap).
 ## Branch Context Polyglot Foundation
 
 This worktree is on the **`polyglot-foundation`** branch — the Hylla rebuild's working trunk. The rebuild is the only tree; Go source lives at worktree root (`cmd/`, `internal/`, `magefile.go`). The old tree was removed in DROP_6.5 (2026-05-18).
