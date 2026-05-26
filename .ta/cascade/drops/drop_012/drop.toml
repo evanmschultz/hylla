@@ -41,10 +41,11 @@ This is planner-only research. File-disjoint from DROP_11 (DGraph adapter). Per 
 """
 drop_number = 12.0
 implementation_notes_agent = "2026-05-22 planner decomposition added `drop_012.drop.segment_impl_doc_adapters` plus droplets `drop_012.drop.droplet_12_1` through `drop_012.drop.droplet_12_4`. Planning decisions: no universal doc-parser interface yet; shared `internal/ports` doc-result contract first; Markdown and HTML adapters are concrete pure-parser packages; CSS adapter carries an explicit parser-module unknown that the builder must confirm or fail loud on."
+outcome = "success"
 packages = []
 paths = []
 role = "planner"
-state = "in_progress"
+state = "complete"
 structural_type = "drop"
 title = "drop_012: doc adapter research spike (SPEC §11.10 DROP_12)"
 updated_at = "2026-05-26T20:18:51Z"
@@ -105,13 +106,13 @@ Decisions:
 Atomicity rule for governed droplets: every child below this segment is scoped to 1-2 small code blocks including tests.
 """
 labels = ["drop-12", "doc-adapter", "implementation", "planner"]
+outcome = "success"
 parent_id = "drop_012.drop.root"
 role = "planner"
-state = "todo"
+state = "complete"
 structural_type = "segment"
 title = "DROP_12 implementation decomposition for doc adapters"
 updated_at = "2026-05-22T18:30:00Z"
-
 [droplet_12_1]
 blockers = ["drop_012.drop.planner_recommendations"]
 comments = [{author = "orch", body = "Phase C build complete. ta-go-builder (sonnet) created internal/ports/doc.go + doc_test.go: DocReferenceKind (6 constants for relative-path/fragment-anchor/symbol-mention/fenced-code/selector/import-url evidence axes), DocReferenceCandidate.Validate(), DocParseResult.Validate() (calls node.Core.Validate per node + candidate validate per candidate). Zero mutations to ParsedFile or ParserPort. Pure unit tests via direct struct construction, no mocks. 100% pkg coverage on internal/ports (held at 100%).", id = "phase-c-build-2026-05-23", timestamp = "2026-05-23T05:55:00Z"}]
@@ -269,6 +270,7 @@ title = "DROP_12.4 CSS doc adapter with explicit parser-selection unknown"
 updated_at = "2026-05-26T00:00:00Z"
 [droplet_12_5]
 blockers = []
+comments = [{author = "orchestrator", body = "Built + integration-close build-QA pair both PASS. Builder applied: cleanImportPath returns \"\" on empty payload (callers retain TargetHint=rawToken so candidate stays valid per ports.DocReferenceCandidate.Validate); TestAdapter_Parse_MalformedCSS asserts exact DocRefSelector SelectorText==\".foo\" for `.foo { color: `; plus a godoc-accuracy nit absorbed (cleanImportPath header no longer claims raw-string fallback). mage checkPkg ./internal/adapters/doc/css green at 86.7% (orchestrator-verified). Build-QA twins: proof=sonnet PASS (ran the green gate, confirmed Validate rule + non-vacuous .foo emission); falsification=codex gpt-5.5 PASS (reading-based attack on empty-url() validity / regression surface / test honesty / edge cases — no counterexample). Both tool-streams audited genuine (cross-agreement on ports/doc.go Validate rule + 4 cleanImportPath call sites). go-discipline nit observed in proof twin: used `go clean -testcache` (raw go); harmless.", id = "build-qa-close-12-5-2026-05-26", timestamp = "2026-05-26T00:00:00Z"}]
 created_at = "2026-05-26T20:18:51Z"
 created_by_actor = "agent:ta-go-planning"
 created_by_type = "agent"
@@ -285,12 +287,13 @@ Absorb the two CSS adapter build-QA nit findings in one atomic pass: make empty 
 ## Verification
 Builder runs `mage checkPkg ./internal/adapters/doc/css`.
 """
+outcome = "success"
 packages = ["github.com/evanmschultz/hylla/internal/adapters/doc/css"]
 parent_id = "drop_012.drop"
 paths = ["internal/adapters/doc/css/adapter.go", "internal/adapters/doc/css/adapter_test.go"]
 priority = "medium"
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "Absorb CSS adapter nit fixes"
 updated_at = "2026-05-26T20:18:51Z"

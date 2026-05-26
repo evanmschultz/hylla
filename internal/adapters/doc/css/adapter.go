@@ -355,8 +355,10 @@ func (b *builder) extractURLsFromDeclaration(sourceNodeID string, tokens []css.T
 	}
 }
 
-// cleanImportPath strips url(...) wrapper and surrounding quotes from a token string.
-// Falls back to the raw string if format is unexpected.
+// cleanImportPath strips the url(...) wrapper and surrounding quotes from a token
+// string and returns the cleaned import path. It returns an empty string when
+// cleanup yields no payload (e.g. an empty url()); callers retain the raw token as
+// TargetHint so the emitted candidate still carries a non-empty evidence axis.
 func cleanImportPath(rawToken string) string {
 	raw := strings.TrimSpace(rawToken)
 
@@ -374,8 +376,8 @@ func cleanImportPath(rawToken string) string {
 	}
 
 	if raw == "" {
-		// Fall back to original if cleanup was too aggressive.
-		return rawToken
+		// Return empty string when cleanup yields no payload.
+		return ""
 	}
 	return raw
 }

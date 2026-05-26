@@ -425,6 +425,18 @@ func TestAdapter_Parse_MalformedCSS(t *testing.T) {
 	if len(result.Nodes) == 0 {
 		t.Error("expected at least the document node for malformed CSS")
 	}
+	// Verify that the tolerant parser emitted a real partial artifact: a
+	// DocRefSelector candidate for ".foo" from the incomplete ruleset.
+	found := false
+	for _, c := range result.Candidates {
+		if c.Kind == ports.DocRefSelector && c.SelectorText == ".foo" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Error("expected DocRefSelector candidate with SelectorText == \".foo\" for partial ruleset .foo { color: ")
+	}
 }
 
 // TestNew_ZeroArtifactRef verifies that New with an empty ArtifactRef does not
