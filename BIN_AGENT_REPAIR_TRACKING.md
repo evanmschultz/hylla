@@ -28,6 +28,7 @@ the 4 rebuttals + `SAND_E2E_PROOF.md` + `AGENT_SANDBOX_SPEC.md`. Authority for m
 | 2 | Strip context7 + gopls from **build-qa** codex (ta-only — leanest set for the reading-based axis) | `bin/agent-dispatch.sh` `dispatch_codex` | DONE — ✅ PROVEN (build-qa codex completed) |
 | 3 | (matrix note) build-qa codex deviates from HYLLA_BIN §3 (no gopls/context7) — reading-based axis | HYLLA_BIN.md | TODO update §3 |
 | 4 | settings.json allow-rules (mage/go doc/grep/rg/dispatcher/read-only git/gh) to stop the approval flood | `.claude/settings.json` | DONE (needs CC restart to load) |
+| 5 | **Gate-hook git-mutation BASELINE**: `ta_action_gate.py` now denies git-mutation verbs (commit/push/add/fetch/pull/rebase/merge/reset/checkout/…) for EVERY scoped agent — hardcoded, **independent of the passed `bash_deny`** (so an orch that forgets git in bash_deny still can't let an agent commit). No over-restriction (read-only git + go doc + mage still allowed). Pairs with codex execpolicy (codex channel). Tested 4 cases ✓; cp'd to ta/sand/valv/tillsyn (md5). **This — not narrowing the persona `tools:` line — is the universal "agents never commit/push" lever.** ta's `tools:`-narrowing (git-read-only Bash on ta-go-planning) is over-restrictive (blocks go doc/mage) → ta should REVERT it. | `.claude/hooks/ta_action_gate.py` | DONE — tested + propagated |
 
 ## 2. Test matrix — prove EVERY channel (fill as tested)
 
