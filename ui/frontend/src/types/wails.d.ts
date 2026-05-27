@@ -9,7 +9,12 @@
 // Real product methods (artifacts, graphs, search, ingestion) land in
 // later drops.
 
-export {};
+export interface ArtifactDTO {
+  sourceURL: string;
+  ingestTimestamp?: string;
+  contentHash: string;
+  description: string;
+}
 
 declare global {
   interface Window {
@@ -17,6 +22,7 @@ declare global {
       main: {
         App: {
           Ping(): Promise<string>;
+          GetArtifact(ref: string): Promise<ArtifactDTO>;
         };
       };
     };

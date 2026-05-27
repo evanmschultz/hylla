@@ -23,6 +23,8 @@
 
 /// <reference types="vitest/globals" />
 
+import type { ArtifactDTO } from '../../src/types/wails';
+
 /** Minimal stub matching the window.go.main.App surface (Milestone 1.5). */
 export const goStub = {
   main: {
@@ -30,6 +32,15 @@ export const goStub = {
       /** Returns the deterministic Ping sentinel from ui/main.go App.Ping(). */
       Ping: vi.fn((): Promise<string> =>
         Promise.resolve('pong from hylla wails host'),
+      ),
+      /** Returns a deterministic ArtifactDTO for seeded ref "github.com/evanmschultz/hylla@polyglot-foundation". */
+      GetArtifact: vi.fn((_ref: string): Promise<ArtifactDTO> =>
+        Promise.resolve({
+          sourceURL: 'https://github.com/evanmschultz/hylla',
+          ingestTimestamp: '2026-05-26T20:00:00Z',
+          contentHash: 'stub-hash',
+          description: 'Stub artifact for ArtifactLiveRow component tests',
+        }),
       ),
     },
   },

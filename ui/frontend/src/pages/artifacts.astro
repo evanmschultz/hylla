@@ -1,23 +1,25 @@
 ---
 // Artifacts — browse the ingested code artifacts.
 //
-// Empty-state shell for milestone 1.5. Real artifact list arrives once
-// DROP_11 wires the DGraph adapter to the wails App bindings.
+// Semantic list shell for DROP_19. ArtifactLiveRow (droplet_19_fe_artifact_live_row)
+// mounts individual artifact rows as <li> children into the .artifact-live-list.
+// The shell provides the heading + list container structure; loading/error/ready
+// state markers are owned by ArtifactLiveRow (per F-R2-1 single-owner rule).
 
 import StilLayout from "../layouts/StilLayout.astro";
+import ArtifactLiveRow from "../components/ArtifactLiveRow.tsx";
 ---
+
+<script src="/wails/runtime.js" is:inline></script>
 
 <StilLayout title="Hylla — Artifacts" topbarTitle="Artifacts" selected="artifacts">
   <section class="page-head">
     <h1 class="page-title">Artifacts</h1>
   </section>
 
-  <section class="empty-card" aria-labelledby="empty-heading">
-    <h2 id="empty-heading" class="empty-title">No artifacts loaded</h2>
-    <p class="empty-body">
-      Artifacts will appear here once DROP_11 lands the DGraph adapter.
-    </p>
-  </section>
+  <ul role="list" class="artifact-live-list">
+    <ArtifactLiveRow client:load />
+  </ul>
 </StilLayout>
 
 <style>
@@ -35,28 +37,10 @@ import StilLayout from "../layouts/StilLayout.astro";
     margin: 0;
   }
 
-  .empty-card {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2, 0.5rem);
-    padding: var(--space-5, 1.25rem);
-    background: var(--bg-surface);
-    border-radius: var(--radius-3, 8px);
-    max-width: 640px;
-  }
-
-  .empty-title {
-    font-family: var(--font-serif, ui-serif, Georgia, serif);
-    font-size: var(--text-xl, 1.25rem);
-    font-weight: var(--weight-regular, 400);
-    color: var(--text-primary);
+  .artifact-live-list {
+    list-style: none;
+    padding: 0;
     margin: 0;
-  }
-
-  .empty-body {
-    color: var(--text-secondary);
-    margin: 0;
-    line-height: var(--leading-relaxed, 1.6);
   }
 
   /* ─── Tablet (641px–880px) ─────────────────────────────────────────────
@@ -70,15 +54,10 @@ import StilLayout from "../layouts/StilLayout.astro";
 
   /* ─── Mobile (≤640px) ──────────────────────────────────────────────────
    * Sidebar is hidden; content fills the full viewport minus shell padding
-   * (~327px at 375px). Scale heading down and tighten card padding so the
-   * empty-state reads comfortably in the narrow column. */
+   * (~327px at 375px). Scale heading down for comfortable reading at 375px. */
   @media (max-width: 640px) {
     .page-title {
       font-size: var(--text-xl, 1.375rem);
-    }
-
-    .empty-card {
-      padding: var(--space-4, 1rem);
     }
   }
 </style>

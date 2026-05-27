@@ -37,5 +37,16 @@ export default defineConfig({
     url: 'http://localhost:34917/',
     reuseExistingServer: !process.env.CI,
     timeout: 180 * 1000,
+    env: {
+      // Default the Wails host's storage seam to the seeded FakeStorage so
+      // Playwright runs don't require Docker/DGraph. Override via shell env if
+      // a future spec deliberately exercises the production DGraph path
+      // (covered separately by `mage integration`). Per the drop_019 storage
+      // seam (newStorage factory in ui/main.go): accepted values are empty/
+      // unset/`dgraph` → DGraph, `fake` → seeded FakeStorage with
+      // ArtifactRef{ArtifactID:"github.com/evanmschultz/hylla", Branch:
+      // "polyglot-foundation"}.
+      HYLLA_UI_STORAGE: process.env.HYLLA_UI_STORAGE || 'fake',
+    },
   },
 });

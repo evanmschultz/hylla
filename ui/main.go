@@ -3,26 +3,49 @@ package main
 import (
 	"context"
 	"embed"
+	"errors"
+	"fmt"
 	"log"
+	"os"
+	"strconv"
+	"strings"
+	"time"
 
+	"github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
+	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ports"
+	"github.com/evanmschultz/hylla/internal/service/artifact"
 	wails "github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 )
 
+// ErrInvalidArtifactRef is returned by GetArtifact when the supplied ref
+// string fails Wails-boundary validation. Callers may use errors.Is to
+// distinguish a malformed ref from a storage-layer miss.
+var ErrInvalidArtifactRef = errors.New("invalid artifact ref")
+
 //go:embed all:frontend/dist
 var assets embed.FS
 
 // App is the Wails application struct bound to the frontend via IPC.
+// It stores the Wails runtime context and the injected artifact service
+// used by IPC bindings.
 // Public methods on App are reachable from JavaScript as window.go.main.App.*
 type App struct {
-	ctx context.Context
+	ctx       context.Context
+	artifacts artifact.Artifact
 }
 
-// NewApp constructs an App with default state. The Wails runtime injects
-// context via OnStartup.
-func NewApp() *App {
-	return &App{}
+// NewApp constructs an App with the given artifact service.
+// It panics if artifacts is nil.
+func NewApp(artifacts artifact.Artifact) *App {
+	if artifacts == nil {
+		panic("NewApp: artifacts service is nil")
+	}
+	return &App{
+		artifacts: artifacts,
+	}
 }
 
 // startup wires the runtime context. Called by Wails when the app starts.
@@ -34,6 +57,44 @@ func (a *App) startup(ctx context.Context) {
 // smoke tests + milestone-1 sanity check.
 func (a *App) Ping() string {
 	return "pong from hylla wails host"
+}
+
+// GetArtifact fetches artifact metadata for ref in core.ArtifactRef.String form
+// and returns an ArtifactDTO for Wails callers.
+//
+// ref must be in "artifactID@branch" format (the canonical
+// core.ArtifactRef.String form). GetArtifact rejects leading/trailing
+// whitespace, missing "@", an empty artifact ID, an empty branch, and
+// multiple "@" characters — all with ErrInvalidArtifactRef. A valid ref is
+// split on the first "@" and delegated to the injected artifact service;
+// service and storage errors are propagated unchanged.
+func (a *App) GetArtifact(ctx context.Context, ref string) (ArtifactDTO, error) {
+	// Reject leading/trailing whitespace before any other check.
+	if strings.TrimSpace(ref) != ref {
+		return ArtifactDTO{}, fmt.Errorf("GetArtifact: %w: leading/trailing whitespace in ref %q", ErrInvalidArtifactRef, ref)
+	}
+	// Reject empty ref.
+	if ref == "" {
+		return ArtifactDTO{}, fmt.Errorf("GetArtifact: %w: ref is empty", ErrInvalidArtifactRef)
+	}
+	artifactID, branch, found := strings.Cut(ref, "@")
+	if !found {
+		return ArtifactDTO{}, fmt.Errorf("GetArtifact: %w: ref %q missing '@'", ErrInvalidArtifactRef, ref)
+	}
+	if artifactID == "" {
+		return ArtifactDTO{}, fmt.Errorf("GetArtifact: %w: ref %q has empty artifact ID", ErrInvalidArtifactRef, ref)
+	}
+	if branch == "" {
+		return ArtifactDTO{}, fmt.Errorf("GetArtifact: %w: ref %q has empty branch", ErrInvalidArtifactRef, ref)
+	}
+	if strings.Contains(branch, "@") {
+		return ArtifactDTO{}, fmt.Errorf("GetArtifact: %w: ref %q contains multiple '@'", ErrInvalidArtifactRef, ref)
+	}
+	meta, err := a.artifacts.Get(ctx, core.ArtifactRef{ArtifactID: artifactID, Branch: branch})
+	if err != nil {
+		return ArtifactDTO{}, err
+	}
+	return dtoFromMeta(meta), nil
 }
 
 // newAppOptions builds the wails options.App struct for the given App
@@ -55,13 +116,84 @@ func newAppOptions(app *App) *options.App {
 	}
 }
 
+// newStorage reads HYLLA_UI_STORAGE and returns the matching ports.StoragePort.
+// An empty or unset value or the literal string "dgraph" returns a production
+// DGraph adapter constructed from HYLLA_DGRAPH_ENDPOINT (default
+// "localhost:9080"), HYLLA_DGRAPH_POOL_SIZE (default 4), and
+// HYLLA_DGRAPH_CONNECT_TIMEOUT_SEC (default 10). Malformed numeric env values
+// (whitespace-only, non-numeric, or parse errors after TrimSpace) call
+// log.Fatal with a descriptive message naming the env var and the invalid
+// value — there is NO silent fallback to the default per [[fail-loud-always]].
+// The literal string "fake" returns a seeded *ports.FakeStorage whose
+// ReadArtifactResult contains a pre-populated ArtifactMeta with deterministic
+// IngestTimestamp for ArtifactRef{ArtifactID: "github.com/evanmschultz/hylla",
+// Branch: "polyglot-foundation"} — matching the FE seeded-ref contract for
+// droplet_19_fe_artifact_live_row. Any other non-empty HYLLA_UI_STORAGE value
+// calls log.Fatal with a descriptive message naming the accepted values; there
+// is no silent fallback per [[fail-loud-always]].
+func newStorage(ctx context.Context) (ports.StoragePort, error) {
+	val := strings.TrimSpace(os.Getenv("HYLLA_UI_STORAGE"))
+	switch val {
+	case "", "dgraph":
+		endpoint := strings.TrimSpace(os.Getenv("HYLLA_DGRAPH_ENDPOINT"))
+		if endpoint == "" {
+			endpoint = "localhost:9080"
+		}
+
+		poolSize := 4
+		if poolRaw := strings.TrimSpace(os.Getenv("HYLLA_DGRAPH_POOL_SIZE")); poolRaw != "" {
+			n, err := strconv.Atoi(poolRaw)
+			if err != nil {
+				log.Fatalf("HYLLA_DGRAPH_POOL_SIZE=%q is not a valid integer: %v", poolRaw, err)
+			}
+			poolSize = n
+		}
+
+		timeoutSec := 10
+		if timeoutRaw := strings.TrimSpace(os.Getenv("HYLLA_DGRAPH_CONNECT_TIMEOUT_SEC")); timeoutRaw != "" {
+			n, err := strconv.Atoi(timeoutRaw)
+			if err != nil {
+				log.Fatalf("HYLLA_DGRAPH_CONNECT_TIMEOUT_SEC=%q is not a valid integer: %v", timeoutRaw, err)
+			}
+			timeoutSec = n
+		}
+
+		cfg := dgraph.Config{
+			Endpoint:       endpoint,
+			PoolSize:       poolSize,
+			ConnectTimeout: time.Duration(timeoutSec) * time.Second,
+		}
+		return dgraph.NewAdapter(ctx, cfg)
+
+	case "fake":
+		seededTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		return &ports.FakeStorage{
+			ReadArtifactResult: ports.ArtifactMeta{
+				SourceURL:       "https://github.com/evanmschultz/hylla",
+				IngestTimestamp: seededTime,
+				ContentHash:     "seeded",
+				Description:     "Hylla polyglot-foundation (seeded dev fixture)",
+			},
+		}, nil
+
+	default:
+		log.Fatalf("HYLLA_UI_STORAGE=%q is not a recognised value; accepted: empty (default DGraph), \"dgraph\", \"fake\"", val)
+		return nil, nil // unreachable; satisfies the compiler
+	}
+}
+
 // run is the production entrypoint extracted from main() so tests can drive
 // every line that does not require launching the wails runtime. main() is a
 // one-statement wrapper that calls log.Fatal on any returned error; run()
 // constructs the App, builds the options, and hands them to runWails (which
 // defaults to wails.Run but can be swapped in tests).
 func run() error {
-	app := NewApp()
+	storage, err := newStorage(context.Background())
+	if err != nil {
+		return fmt.Errorf("storage init: %w", err)
+	}
+	artifacts := artifact.New(storage)
+	app := NewApp(artifacts)
 	return runWails(newAppOptions(app))
 }
 

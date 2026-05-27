@@ -57,10 +57,11 @@ Thumbs.db
 *.log
 /bin/*
 !/bin/agent-dispatch.sh
-/.hylla/config.toml
-/.hylla/graph/
-/.hylla/cache/
-/.hylla/logs/
+# All .hylla/ contents are local-only state for now; only the documented
+# config.example.toml is tracked. Any new file under .hylla/ (logs, runtime
+# state, cache, graph snapshots, generated configs) is ignored by default.
+/.hylla/*
+!/.hylla/config.example.toml
 **/.hylla/runtime/
 /PRIVATE_COSTS_NOTES.md
 /worklogs/
@@ -103,6 +104,7 @@ coverage.html
 /hylla-route-*.png
 /hylla-r2-*.png
 /hylla-r3-*.png
+/drop_*.png
 /.playwright-mcp/
 
 # wails build artifacts

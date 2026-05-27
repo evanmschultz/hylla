@@ -13,6 +13,38 @@ The override is set via the `-devserver localhost:34917` flag passed to `wails d
 
 This override is the per-project parametrization §10.1 of this doc already calls out — Hylla just commits the specific number so the override is a code reality, not a process note.
 
+## 0.5. CORRECTION (drop_019, 2026-05-27) — Wails v2 HTTP-IPC bridge does NOT work from browser
+
+**Earlier claim in this doc (sections below):** "wails dev proxies the Astro frontend at 51428 to 34115 and injects bindings against the live Go backend at 34115. Both data AND IPC fidelity come for free." **This is WRONG for Wails v2.12** (confirmed in Hylla drop_019, 2026-05-27).
+
+**Reality:** The Wails AssetServer at `:34917` (or :34115) serves `/wails/runtime.js` (200), but the runtime's proxy functions internally call `window.WailsInvoke(...)` for IPC. **`window.WailsInvoke` is injected ONLY by the native Wails window** (wails:// scheme, WKWebView on macOS / Edge WebView2 on Windows / WebKitGTK on Linux). HTTP browser access at `http://localhost:34917` loads runtime.js but every IPC call throws `TypeError: window.WailsInvoke is not a function`.
+
+This means:
+- **`window.go.main.App.*` direct calls do NOT work in HTTP-based Playwright** (Chromium hitting :34917 from outside the native window).
+- **The `wailsjs/go/main/App.js` generated helpers also do NOT work** in HTTP browser context — they're thin wrappers around `window.go.main.App.*` which require WailsInvoke.
+- **Playwright tests at :34917 can verify ROUTE + LAYOUT + AXE only**, NOT live IPC behavior.
+
+**Updated methodology for Hylla / Tillsyn / future Wails projects:**
+
+1. **HTTP Playwright at :34917 / :34115** — use for: route loads (200), shell render, axe 4-tag strict gate, responsive 3-breakpoint layout (375/768/1280), no-horizontal-overflow at mobile. **Do NOT assert IPC bridge presence or live binding round-trip.**
+
+2. **Vitest component tests with mocked Wails module** — use for: per-component IPC behavior (loading/success/error states, DTO field coercion, error-boundary semantics). Pattern (per drop_019 ArtifactLiveRow.vitest.tsx):
+   ```ts
+   vi.mock('../../wailsjs/go/main/App'); // intercept generated helper imports
+   beforeEach(() => vi.mocked(GetArtifact).mockImplementation(...));
+   ```
+   This intercepts the module the component imports, bypassing the `window.go` runtime path entirely. Per-test stubs cover success / error / zero-time / etc.
+
+3. **Native window manual smoke** — for end-to-end IPC verification, run `HYLLA_UI_STORAGE=fake mage uiDev` (or project equivalent) and visually confirm the seeded UI in the native Wails window. Optional: capture screenshots for visual regression.
+
+4. **`docs/playwright-live-backend-pattern.md`** — the section discussing "live backend pattern via 34917" should be read with this correction: the pattern works for non-IPC verification only.
+
+**Why this matters:** drop_019's plan-QA twin pair both PASSED the live-Playwright assumption (R1 + R2 + R3), then it broke at build verification when the actual Playwright run timed out / errored on the bridge check. The methodology assumption propagated through the planner + plan-QA + builder spec without anyone testing it against real Wails until the build phase. The cost: several rounds of failed live-Playwright dispatches before the limitation surfaced via direct Playwright MCP probing.
+
+**Follow-up for the broader codebase:** Tillsyn's FE may have the same incorrect assumption baked into its Playwright specs. Audit before next Tillsyn FE work.
+
+(SolidJS v1.9 related finding from drop_019: `createResource` rejection propagates to the nearest `ErrorBoundary`, NOT to the component's own `<Show when={data.error}>` guard. ArtifactLiveRow's error branch is currently dead unless wrapped. Vitest test wraps with an ErrorBoundary to exercise the error path; production code needs the same wrap. Tracked as a drop_019 follow-up.)
+
 ### Invocation cwd
 
 `pnpm test:e2e` MUST be run from `ui/frontend/` — there is no root-level `package.json`, so running from the repo root errors out with `ERR_PNPM_NO_SCRIPT_OR_SERVER`. Either:
