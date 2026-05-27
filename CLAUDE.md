@@ -151,9 +151,13 @@ The orchestrator drives the cascade group to completion AUTONOMOUSLY. It does NO
 - **QA twins are ALWAYS a parallel pair** (proof=built-in ∥ falsification=codex), dispatched together — never sequentially. Code-independent siblings (planners, builders, QA) all run concurrently. See “Coordination Model At A Glance” (per-branch parallelism) + “Drops And Droplets” (recurse-on-atomicity, no child cap).
 ## Branch Context Polyglot Foundation
 
+## Branch Context Polyglot Foundation
+
 This worktree is on the **`polyglot-foundation`** branch — the Hylla rebuild's working trunk. The rebuild is the only tree; Go source lives at worktree root (`cmd/`, `internal/`, `magefile.go`). The old tree was removed in DROP_6.5 (2026-05-18).
 
 Cascade substrate: `.ta/cascade/` (ta records). Visual workflow viewer: `web/` (Astro/Solid). Multi-backend dispatcher: `bin/agent-dispatch.sh` + `.claude/agent-chains.sh`. Project-local personas: `.claude/agents/ta-*.md`.
+
+**Post-PR worktree retirement (LOAD-BEARING).** When `polyglot-foundation` merges into `main` via its PR, BEFORE cleaning/removing the poly worktree from the system: hand-carry ALL machine-local / untracked config + state from the poly worktree into the `hylla/main` worktree. Tracked config (`.claude/settings.json`, `.mcp.json`) travels with the merge; local-only artifacts do NOT — local-scope MCP servers, machine auth, anything gitignored or `*.local.json` — so migrate those into `main` first or they are lost when the poly dir is deleted.
 ## Hylla Self-Ingest Baseline
 
 Hylla ingests committed code as the primary evidence source for builder / QA / planner subagents. Post-DROP_6.5 collapse, there is one artifact for this branch.
