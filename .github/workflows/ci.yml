@@ -102,7 +102,7 @@ jobs:
                   echo "ci-placeholder" > ui/frontend/dist/.placeholder
 
             - name: Run deterministic checks
-              run: mage check
+              run: mage ci
 
     llm-provider-live:
         needs:

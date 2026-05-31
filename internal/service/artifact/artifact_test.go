@@ -42,14 +42,14 @@ func TestArtifact_Get(t *testing.T) {
 	meta := testMeta()
 
 	cases := []struct {
-		name     string
+		name string
 		// setup populates FakeStorage knobs before the call.
-		setup    func(f *ports.FakeStorage)
+		setup func(f *ports.FakeStorage)
 		// wantMeta is the expected ArtifactMeta on the success path. Zero value
 		// on error paths.
 		wantMeta ports.ArtifactMeta
 		// wantErr is the expected error value, or nil on the success path.
-		wantErr  error
+		wantErr error
 	}{
 		{
 			// Success path: the service must forward ReadArtifactResult verbatim

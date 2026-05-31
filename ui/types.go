@@ -29,7 +29,7 @@ type ArtifactDTO struct {
 // dtoFromMeta converts a ports.ArtifactMeta into an ArtifactDTO suitable for
 // Wails/JSON marshaling. Non-zero IngestTimestamp is formatted as RFC3339;
 // zero IngestTimestamp is mapped to an empty string so FE binding can coerce
-// '' to undefined for ArtifactRow's placeholder fallback.
+// ” to undefined for ArtifactRow's placeholder fallback.
 func dtoFromMeta(meta ports.ArtifactMeta) ArtifactDTO {
 	dto := ArtifactDTO{
 		SourceURL:   meta.SourceURL,

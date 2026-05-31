@@ -2,13 +2,17 @@
 
 // Package main defines Mage targets for the Hylla rebuild.
 //
-// DROP_3 ships exactly four targets per PLAN.md droplet 3.1 acceptance bullet
-// 3.1.A2: Build, Check (default), CheckPkg, Fix. Additional surfaces (dev,
-// inspect, install, integration, ui:*, dgraph:*, bootstrap) arrive in later
-// drops when their dependencies land — see SKETCH §2.7 / §6 boundary
-// invariants. Build verification across the rebuild routes through these
-// targets only; raw `go test` / `go build` / `go vet` is forbidden per project
-// CLAUDE.md § "Build Verification".
+// Aligned to the canonical 12-target shape (per tillsyn P6, 2026-05-30) shared
+// across all sibling projects so dispatched agents always know the gate name:
+// Test, TestPkg, TestFunc, Race, RacePkg, Format, FormatFile, FormatCheck, Vet,
+// VetPkg, Tidy, CI (default). poly-specific surfaces preserved: Build, CheckPkg
+// (the richer per-package race+vet+coverage-floor gate, `check-pkg` alias),
+// Integration, UiDev, UiBuild. The historical `check` (→ CI) and `fix` (→
+// Format) invocations survive as aliases. Additional surfaces (dev, inspect,
+// install, dgraph:*, bootstrap) arrive in later drops when their dependencies
+// land — see SKETCH §2.7 / §6 boundary invariants. Build verification routes
+// through these targets only; raw `go test` / `go build` / `go vet` is
+// forbidden per project CLAUDE.md § "Build Verification".
 package main
 
 import (
@@ -24,8 +28,29 @@ import (
 )
 
 // Default is the mage default target invoked when `mage` is run with no
-// argument. Per DROP_3 PLAN.md acceptance 3.1.A5 this is the Check target.
-var Default = Check
+// argument. Per DROP_3 PLAN.md acceptance 3.1.A5 this was the Check target;
+// renamed to CI per the canonical 12-target shape (2026-05-30). The `check`
+// alias preserves the historical invocation.
+var Default = CI
+
+// Aliases preserves the familiar hyphenated/historical task names while keeping
+// the visible target list aligned with the canonical 12-target shape shared
+// across all sibling projects (so dispatched agents always know the gate name).
+var Aliases = map[string]interface{}{
+	"check":        CI,
+	"check-pkg":    CheckPkg,
+	"fix":          Format,
+	"fmt":          Format,
+	"fmt-check":    FormatCheck,
+	"format-check": FormatCheck,
+	"format-file":  FormatFile,
+	"test-func":    TestFunc,
+	"test-pkg":     TestPkg,
+	"race-pkg":     RacePkg,
+	"vet-pkg":      VetPkg,
+	"ui-dev":       UiDev,
+	"ui-build":     UiBuild,
+}
 
 // coverageThreshold is the per-package coverage floor in percent.
 //
@@ -63,24 +88,33 @@ func Build() error {
 	return nil
 }
 
-// Check runs the rebuild's deterministic verification: race-detector tests
-// with atomic coverage profile across every package, go vet across every
-// package, and the per-package coverage floor (70%, applied only to packages
-// with at least one *_test.go file).
+// CI runs the rebuild's deterministic verification gate: FormatCheck (gofumpt
+// -l), go vet across every package, race-detector tests with atomic coverage
+// profile across every package, the per-package coverage floor (70%, applied
+// only to packages with at least one *_test.go file), and Tidy (go mod tidy +
+// drift check).
 //
-// Per DROP_3 PLAN.md acceptance 3.1.A4 + 3.1.A5 this is the mage default
-// target. Per SKETCH §9.5 the per-package, tests-having-only floor matches
-// Go's standard granularity — packages with zero test files are not gated.
-// DROP_3 itself has zero test files (3.2 adds the first ones in internal/core),
-// so the gate is a no-op during 3.1's build-QA run.
-func Check() error {
-	if err := goTest("./..."); err != nil {
+// Renamed from `Check` per the canonical 12-target shape (2026-05-30); the
+// `check` alias preserves the historical invocation. FormatCheck + Tidy are
+// NEW stages added for canonical consistency — they may surface preexisting
+// formatting drift or go.mod drift on first run; see R_SHIP_HANDOFF.md.
+//
+// Per SKETCH §9.5 the per-package, tests-having-only floor matches Go's
+// standard granularity — packages with zero test files are not gated.
+func CI() error {
+	if err := FormatCheck(); err != nil {
 		return err
 	}
 	if err := goVet("./..."); err != nil {
 		return err
 	}
-	return coverageGate("cover.out", ".")
+	if err := goTest("./..."); err != nil {
+		return err
+	}
+	if err := coverageGate("cover.out", "."); err != nil {
+		return err
+	}
+	return tidyCheck()
 }
 
 // CheckPkg runs the same race-detector + go-vet + coverage-gate pipeline as
@@ -130,29 +164,66 @@ func CheckPkg(pkg string) error {
 	return coverageGate("cover.out", target)
 }
 
-// Fix runs the rebuild's formatter. Prefers gofumpt if installed (per project
-// CLAUDE.md § "Tech Stack" → gofumpt-formatted code); falls back to gofmt -w
-// when gofumpt is not on PATH.
+// Format runs the rebuild's formatter in place across the whole tree. Prefers
+// gofumpt if installed (per project CLAUDE.md § "Tech Stack" → gofumpt-formatted
+// code); falls back to gofmt -w when gofumpt is not on PATH.
 //
-// The fallback path is recorded in BUILDER_WORKLOG.md when it fires so the
-// drop's QA round knows which formatter actually ran.
-func Fix() error {
-	if _, err := exec.LookPath("gofumpt"); err == nil {
-		cmd := exec.Command("gofumpt", "-w", ".")
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("gofumpt -w .: %w", err)
-		}
-		return nil
-	}
-	cmd := exec.Command("gofmt", "-w", ".")
+// Renamed from `Fix` per the canonical 12-target shape (2026-05-30); the `fix`
+// and `fmt` aliases preserve the historical/canonical invocations.
+func Format() error {
+	tool, _ := formatTool()
+	cmd := exec.Command(tool, "-w", ".")
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("gofmt -w .: %w", err)
+		return fmt.Errorf("%s -w .: %w", tool, err)
 	}
 	return nil
+}
+
+// FormatFile rewrites ONE file (or directory) in place with gofumpt (gofmt
+// fallback). Builder + build-QA surface — formats only the file(s) just edited.
+func FormatFile(path string) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return fmt.Errorf("formatFile: path required (e.g. mage formatFile internal/core/foo.go)")
+	}
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("formatFile %q: %w", path, err)
+	}
+	tool, _ := formatTool()
+	cmd := exec.Command(tool, "-w", path)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s -w %s: %w", tool, path, err)
+	}
+	return nil
+}
+
+// FormatCheck fails if any Go file is not formatter-clean (gofumpt -l, gofmt -l
+// fallback). Non-empty listing = drift; the offending paths surface on stderr.
+func FormatCheck() error {
+	tool, _ := formatTool()
+	cmd := exec.Command(tool, "-l", ".")
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("%s -l .: %w", tool, err)
+	}
+	if strings.TrimSpace(string(out)) != "" {
+		fmt.Fprint(os.Stderr, string(out))
+		return fmt.Errorf("files are not %s-clean (run `mage format`)", tool)
+	}
+	return nil
+}
+
+// formatTool returns the formatter binary to use — gofumpt when on PATH, else
+// gofmt. The bool reports whether gofumpt (the preferred tool) was found.
+func formatTool() (string, bool) {
+	if _, err := exec.LookPath("gofumpt"); err == nil {
+		return "gofumpt", true
+	}
+	return "gofmt", false
 }
 
 // goTest runs `go test -race -coverprofile=cover.out -covermode=atomic
@@ -177,6 +248,138 @@ func goVet(target string) error {
 		return fmt.Errorf("go vet %s: %w", target, err)
 	}
 	return nil
+}
+
+// --- Canonical 12-target shape (per tillsyn P6 — names identical across every
+// sibling project so dispatched agents always know the gate name). These sit
+// alongside poly's richer Check-lineage gate (now CI) + CheckPkg per-package
+// gate, which keep their coverage-floor machinery. ---
+
+// Test runs `go test -count=1 ./...` (no race, no coverage). Closeout/orch surface.
+func Test() error {
+	return goRun("test", "-count=1", "./...")
+}
+
+// TestPkg runs `go test -count=1 <pkg>` for ONE package (no race). Plan-QA surface.
+func TestPkg(pkg string) error {
+	target, err := normalizePkg(pkg)
+	if err != nil {
+		return fmt.Errorf("testPkg: %w", err)
+	}
+	return goRun("test", "-count=1", target)
+}
+
+// TestFunc runs `go test -run "^<testName>$" -race -count=1 <pkg>` — ONE named
+// test function in ONE package with race detection. Builder + build-QA surface.
+func TestFunc(pkg, testName string) error {
+	target, err := normalizePkg(pkg)
+	if err != nil {
+		return fmt.Errorf("testFunc: %w", err)
+	}
+	testName = strings.TrimSpace(testName)
+	if testName == "" {
+		return fmt.Errorf("testFunc: test function name required (e.g. mage testFunc internal/core TestMyThing)")
+	}
+	return goRun("test", "-run", "^"+testName+"$", "-race", "-count=1", target)
+}
+
+// Race runs `go test -race -count=1 ./...`. Closeout/orch surface.
+func Race() error {
+	return goRun("test", "-race", "-count=1", "./...")
+}
+
+// RacePkg runs `go test -race -count=1 <pkg>` for ONE package. Build-QA surface.
+func RacePkg(pkg string) error {
+	target, err := normalizePkg(pkg)
+	if err != nil {
+		return fmt.Errorf("racePkg: %w", err)
+	}
+	return goRun("test", "-race", "-count=1", target)
+}
+
+// Vet runs `go vet ./...`.
+func Vet() error {
+	return goVet("./...")
+}
+
+// VetPkg runs `go vet <pkg>` for ONE package. Builder + build-QA surface.
+func VetPkg(pkg string) error {
+	target, err := normalizePkg(pkg)
+	if err != nil {
+		return fmt.Errorf("vetPkg: %w", err)
+	}
+	return goVet(target)
+}
+
+// Tidy runs `go mod tidy` and fails if go.mod or go.sum changed.
+func Tidy() error {
+	return tidyCheck()
+}
+
+// goRun runs `go <args>` streaming stdout/stderr to the terminal.
+func goRun(args ...string) error {
+	cmd := exec.Command("go", args...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+// normalizePkg validates a caller-supplied package path and returns the
+// dot-slash relative form. Accepts the bare import-relative form (internal/core)
+// or the dot-slash form (./internal/core); rejects escapes via filepath.IsLocal.
+// Mirrors CheckPkg's guard so the canonical per-package targets share its safety.
+func normalizePkg(pkg string) (string, error) {
+	pkg = strings.TrimSpace(pkg)
+	if pkg == "" {
+		return "", fmt.Errorf("package path required (e.g. internal/core)")
+	}
+	trimmed := strings.TrimPrefix(pkg, "./")
+	if strings.ContainsRune(trimmed, ':') || !filepath.IsLocal(trimmed) {
+		return "", fmt.Errorf("%q is not a local package path (must be a relative path inside the module root)", pkg)
+	}
+	return "./" + trimmed, nil
+}
+
+// tidyCheck runs `go mod tidy` and fails if go.mod or go.sum drifted.
+func tidyCheck() error {
+	before, err := snapshotFiles("go.mod", "go.sum")
+	if err != nil {
+		return err
+	}
+	if err := goRun("mod", "tidy"); err != nil {
+		return err
+	}
+	after, err := snapshotFiles("go.mod", "go.sum")
+	if err != nil {
+		return err
+	}
+	if before != after {
+		return errors.New("go.mod or go.sum changed; commit the tidy result")
+	}
+	return nil
+}
+
+// snapshotFiles concatenates the given files' contents for drift comparison.
+// Missing files (e.g. go.sum on a freshly-tidied module) are treated as empty.
+func snapshotFiles(paths ...string) (string, error) {
+	var b strings.Builder
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return "", fmt.Errorf("snapshot %s: %w", p, err)
+		}
+		b.WriteString(p)
+		b.WriteByte('\n')
+		b.Write(data)
+		b.WriteByte('\n')
+	}
+	return b.String(), nil
 }
 
 // coverageGate parses the cover.out profile and enforces the per-package

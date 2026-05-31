@@ -245,7 +245,8 @@ func TestNewStorage_MalformedPoolSize_Fatals(t *testing.T) {
 	}
 
 	cmd := exec.Command(os.Args[0], "-test.run=TestNewStorage_MalformedPoolSize_Fatals", "-test.v")
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(
+		os.Environ(),
 		"FATAL_SUBPROCESS_TEST=pool_size",
 		"HYLLA_UI_STORAGE=dgraph",
 		"HYLLA_DGRAPH_POOL_SIZE=abc",
@@ -267,7 +268,8 @@ func TestNewStorage_MalformedConnectTimeout_Fatals(t *testing.T) {
 	}
 
 	cmd := exec.Command(os.Args[0], "-test.run=TestNewStorage_MalformedConnectTimeout_Fatals", "-test.v")
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(
+		os.Environ(),
 		"FATAL_SUBPROCESS_TEST=connect_timeout",
 		"HYLLA_UI_STORAGE=dgraph",
 		"HYLLA_DGRAPH_CONNECT_TIMEOUT_SEC=xyz",
@@ -289,7 +291,8 @@ func TestNewStorage_UnknownStorageEnv_Fatals(t *testing.T) {
 	}
 
 	cmd := exec.Command(os.Args[0], "-test.run=TestNewStorage_UnknownStorageEnv_Fatals", "-test.v")
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(
+		os.Environ(),
 		"FATAL_SUBPROCESS_TEST=unknown_storage",
 		"HYLLA_UI_STORAGE=banana",
 	)
