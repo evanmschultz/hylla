@@ -1441,6 +1441,43 @@ Stub nodes may stand in for not-yet-ingested targets. Future ingest of the targe
 
 `tail_symbol: string @index(term) .` is retained as a separate field for `@index(term)` fast token-search (Hylla MCP `id_search_mode: "tail_symbol"`). Per-language derivation (`TailSymbolFor(id)`) moves to per-language adapter contract.
 
+### §6.7.5 Tier-1 locator contract — CST positional + drift hashes (Båge round-trip prerequisite)
+
+Every tree-sitter-parsed **Tier-1 node** (code.\* AND text-format doc.\* — Markdown, TOML, YAML, JSON, LaTeX, Typst, RST, AsciiDoc, Org, XML) MUST carry a **locator bundle**: the byte range + line/column position + content-fingerprint that let a consumer locate, display, drift-check, and round-trip-edit the node's source region **without re-parsing the file**. This is the load-bearing contract for downstream round-trip editors (notably **Båge**, the bidirectional code-graph editor — see `bage/main/HYLLA_NODE_CONTRACT.md`). The fields are **universal-optional**: populated for tree-sitter Tier-1 regions, `nil`/absent for nodes with no byte-addressable file region (concept.\* / paper.\* metadata nodes; OOXML / pandoc doc nodes — §6.6).
+
+**Mental model (shared invariant):** *Files are the source of truth; Hylla nodes are projections + locators. Stable identity = node ID (qualified symbol / structural path), NEVER the byte range. The byte range is a volatile locator, valid only while the file still hashes to the stored `file_content_hash`.* This mirrors the hash-anchored-edit discipline proven by `can1357/oh-my-pi` (researched 2026-05-27): address by stable handle, validate against a whole-file content tag, reject-or-rebase (never silently slide) on drift.
+
+**Per-node locator predicates (universal-optional on the node):**
+
+```
+file_path:    string @index(hash) .   # which file the region lives in (Båge Locator.Path)
+start_byte:   int .                   # region start, UTF-8 byte offset (Båge TextLocator)
+end_byte:     int .                   # region end, UTF-8 byte offset
+start_line:   int .                   # 1-indexed display line
+end_line:     int .
+start_col:    int .                   # 0-indexed UTF-8 byte-column (consumers convert to UTF-16 at the LSP boundary)
+end_col:      int .
+region_hash:  string .                # per-node normalized-content fingerprint (Båge Node.Hash drift check)
+```
+
+**Per-file drift gate (the cheap O(1) staleness token):**
+
+```
+file_content_hash: string @index(hash) .   # whole-file normalized fingerprint; validates ALL byte ranges from that file at once
+```
+
+`file_content_hash` lives on the file/module-level node (or is denormalized onto every node carrying that `file_path`, so a node read alone is self-validating). A consumer hashes the live file and compares: match → every byte range from that file is valid; mismatch → the file drifted, re-ground / re-ingest / reject. This is the graph-layer analogue of oh-my-pi's `¶PATH#TAG` snapshot tag.
+
+**Byte range is authoritative**; line/col are derived conveniences. Tree-sitter provides `start_byte`/`end_byte`/`start_point`/`end_point` for free on every node, so the parser-adapter `StructuralMapper` populates all of them at zero marginal cost.
+
+**Shared normalization rule (LOAD-BEARING — fail-loud-adjacent):** `region_hash` and `file_content_hash` MUST be computed with a single canonical normalization or every drift check is a false positive. The rule (adopted verbatim from oh-my-pi): (1) normalize line endings to LF (strip `\r`); (2) strip a leading BOM; (3) strip trailing horizontal whitespace per line (`/[ \t\r]+(?=\n|$)/ → ""`); (4) hash the normalized bytes with **xxHash** (`github.com/cespare/xxhash`, 64-bit). The exact algorithm + width + normalization are part of the public contract and MUST be documented so a consumer (Båge) replicates them bit-for-bit. The hash is a coarse integrity check backed by re-read on mismatch, NOT a unique locator — collisions degrade to "force re-read," never to corruption.
+
+**`signature` + `visibility` (code-only):** per-code-node `signature: string` (function/method signature for display) and `visibility: string @index(hash)` are promoted from the language-specific `code.GoBlock` (§4.2.2) to a **universal-code** surface — every code adapter maps its language's notion of export/access into the enum `{public, private, protected, internal, package, unknown}`; language-exact nuance (Go capitalization, Rust `pub(crate)`) still lives in the per-language extension type. This makes "is this symbol public?" a cross-language query.
+
+**Falsifiable invariants:** (a) any tree-sitter Tier-1 adapter emitting a code/markup node with a `nil` locator bundle; (b) any adapter computing `region_hash`/`file_content_hash` with a normalization differing from the §6.7.5 rule; (c) any consumer trusting a byte range without first validating `file_content_hash`.
+
+**Sequencing:** the locator predicates + DTO + normalization are a **parser-independent data-contract drop** — provable via a write→store→read round-trip test with no parser involved. Per-language parser-adapter drops (§6.1) then POPULATE the bundle from tree-sitter; the contract is their target, not their prerequisite. **Incremental re-ingest** (refresh only `tree.ChangedRanges` nodes' byte ranges + hashes + the file hash, rather than re-ingesting the whole artifact) is a fast-follow once a round-trip editor exists to drive it — the field contract must exist first so there is a schema to refresh.
+
 ### §6.8 LSP shipping strategy — 3-tier (Hylla-distribution-bundled by default)
 
 The Hylla DISTRIBUTION package bundles LSPs as sibling files in the install package (brew/apt/pacman/scoop/Windows installer). The Hylla GO BINARY stays single + static (per §1.1.12). Hylla manages LSP lifecycle: spawn-on-demand per language, `hylla update lsp:*`, version-compatibility checking, sandbox-per-LSP isolation.

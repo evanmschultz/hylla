@@ -6,67 +6,67 @@ format_version = 3
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [AGENTS.section.build-run]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [AGENTS.section.commits-prs]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [AGENTS.section.core-coding-paradigms-from-claude-md]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [AGENTS.section.dependency-update-policy]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [AGENTS.section.editing-and-git-safety]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [AGENTS.section.fixture-repo-workflow]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [AGENTS.section.project-structure]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [AGENTS.section.security-config]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [AGENTS.section.tech-stack]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [AGENTS.section.testing-guidelines]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE]
 [CLAUDE.section]
@@ -74,115 +74,115 @@ updated = 2026-05-31T07:12:22.938653Z
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE.section.build-verification]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE.section.cascade-methodology-plan-down-build-up]
 created = 2026-05-31T07:12:22.938653Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE.section.coordination-model]
 created = 2026-05-31T07:12:22.938653Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE.section.evidence-sources]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE.section.fixture-repo-workflow]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE.section.git-commit-format]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE.section.go-development-rules]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE.section.hylla-self-ingest-baseline]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE.section.orchestrator-as-hub]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE.section.orchestrator-role-boundaries]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE.section.playwright-is-mandatory-for-ui-work]
 created = 2026-05-31T07:12:22.938653Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE.section.project-structure]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE.section.qa-discipline]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE.section.recovery-after-session-restart]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE.section.safety]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE.section.semi-formal-reasoning]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE.section.skill-and-slash-command-routing]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [CLAUDE.section.tech-stack]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [README]
 [README.section]
@@ -190,106 +190,106 @@ updated = 2026-05-31T07:12:22.938653Z
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'readme'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [README.section.common-commands]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'readme'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [README.section.design-documents]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'readme'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [README.section.prerequisites]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'readme'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [README.section.repository-layout]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'readme'
 type = 'section'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [ta-closeout]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [ta-fe-build-qa-falsification]
 created = 2026-05-24T19:09:53.933388Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [ta-fe-build-qa-proof]
 created = 2026-05-24T19:09:53.922552Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [ta-fe-builder]
 created = 2026-05-21T00:20:01.207721Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [ta-fe-plan-qa-falsification]
 created = 2026-05-24T19:09:53.907467Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [ta-fe-plan-qa-proof]
 created = 2026-05-24T19:09:53.891009Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [ta-fe-planning]
 created = 2026-05-21T00:20:01.221418Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [ta-go-build-qa-falsification]
 created = 2026-05-24T19:09:53.975581Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [ta-go-build-qa-proof]
 created = 2026-05-24T19:09:53.965312Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [ta-go-builder]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [ta-go-plan-qa-falsification]
 created = 2026-05-24T19:09:53.954321Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [ta-go-plan-qa-proof]
 created = 2026-05-24T19:09:53.943291Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
 
 [ta-go-planning]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-05-31T07:12:22.938653Z
+updated = 2026-06-01T22:44:12.927856Z
