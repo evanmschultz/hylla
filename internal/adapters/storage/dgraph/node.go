@@ -52,6 +52,22 @@ type nodeDoc struct {
 	CreatedAt string `json:"created_at,omitempty"`
 	UpdatedAt string `json:"updated_at,omitempty"`
 
+	// Locator predicates — from Position + file context (drop_020).
+	StartByte   int    `json:"start_byte,omitempty"`
+	EndByte     int    `json:"end_byte,omitempty"`
+	StartLine   int    `json:"start_line,omitempty"`
+	EndLine     int    `json:"end_line,omitempty"`
+	StartCol    int    `json:"start_col,omitempty"`
+	EndCol      int    `json:"end_col,omitempty"`
+	FilePath    string `json:"file_path,omitempty"`
+	RegionHash  string `json:"region_hash,omitempty"`
+	FileRawHash string `json:"file_raw_hash,omitempty"`
+	FileNormHash string `json:"file_norm_hash,omitempty"`
+
+	// Code + signature predicates.
+	Signature  string `json:"signature,omitempty"`
+	Visibility string `json:"visibility,omitempty"`
+
 	// Extension predicates — only one *Ext family is populated per node.
 	PackageImportPath string `json:"package_import_path,omitempty"`
 	LanguageID        string `json:"language_id,omitempty"`
@@ -309,12 +325,32 @@ func buildNodeDoc(n ports.Node) nodeDoc {
 	if !n.Core.UpdatedAt.IsZero() {
 		doc.UpdatedAt = n.Core.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z07:00")
 	}
+
+	// Project locator predicates from Position and file context (drop_020).
+	if n.Core.Position != nil {
+		doc.StartByte = n.Core.Position.StartByte
+		doc.EndByte = n.Core.Position.EndByte
+		doc.StartLine = n.Core.Position.StartLine
+		doc.EndLine = n.Core.Position.EndLine
+		doc.StartCol = n.Core.Position.StartCol
+		doc.EndCol = n.Core.Position.EndCol
+	}
+	doc.FilePath = n.Core.FilePath
+	doc.RegionHash = n.Core.RegionHash
+	doc.FileRawHash = n.Core.FileRawHash
+	doc.FileNormHash = n.Core.FileNormHash
+
+	// Project signature + visibility from CodeExt when present.
+	if n.CodeExt != nil {
+		doc.Signature = n.CodeExt.Signature
+		doc.Visibility = n.CodeExt.Visibility
+	}
+
 	switch {
 	case n.CodeExt != nil:
 		doc.PackageImportPath = n.CodeExt.PackageImportPath
 		doc.LanguageID = n.CodeExt.LanguageID
 	case n.DocExt != nil:
-		doc.URI = n.DocExt.URI
 		doc.HeadingLevel = n.DocExt.HeadingLevel
 	case n.ConceptExt != nil:
 		doc.Slug = n.ConceptExt.Slug

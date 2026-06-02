@@ -319,9 +319,8 @@ func TestBuildNodeDoc_TableDriven(t *testing.T) {
 			},
 			assert: func(t *testing.T, d nodeDoc) {
 				t.Helper()
-				if d.URI != "file:///x.md" {
-					t.Errorf("URI = %q", d.URI)
-				}
+				// URI is no longer projected (migrated to FilePath in drop_020).
+				// HeadingLevel remains for doc nodes.
 				if d.HeadingLevel != 2 {
 					t.Errorf("HeadingLevel = %d", d.HeadingLevel)
 				}
@@ -386,6 +385,147 @@ func TestBuildNodeDoc_TableDriven(t *testing.T) {
 			}
 			c.assert(t, d)
 		})
+	}
+}
+
+// TestBuildNodeDoc_LocatorAndSignature_ProjectsPositionAndCodeExt asserts that
+// buildNodeDoc correctly projects the drop_020 locator predicates (Position +
+// hashes + file path) and code-extension fields (Signature + Visibility).
+// Tests both non-nil Position (projects all six byte/line/col fields) and nil
+// Position (omits them). Also asserts that URI is NOT projected (removed in
+// this droplet).
+func TestBuildNodeDoc_LocatorAndSignature_ProjectsPositionAndCodeExt(t *testing.T) {
+	t.Parallel()
+
+	// Case 1: Node with non-nil Position, hashes, signature, and visibility.
+	n := ports.Node{
+		Core: ports.NodeCore{
+			ID:          "func.Hello",
+			ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"},
+			Version:     core.Version{Start: 1, End: core.OpenVersionEnd},
+			Kind:        "code.Block",
+			Position: &core.Position{
+				StartByte: 100,
+				EndByte:   150,
+				StartLine: 5,
+				EndLine:   7,
+				StartCol:  10,
+				EndCol:    20,
+			},
+			FilePath:     "internal/pkg/file.go",
+			RegionHash:   "abc123def456",
+			FileRawHash:  "raw789",
+			FileNormHash: "norm789",
+		},
+		CodeExt: &ports.CodeNodeExt{
+			PackageImportPath: "github.com/example/repo/pkg",
+			LanguageID:        "go",
+			Signature:         "func Hello(x int) string",
+			Visibility:        "public",
+		},
+	}
+	doc := buildNodeDoc(n)
+
+	// Assert Position fields are projected.
+	if doc.StartByte != 100 {
+		t.Errorf("StartByte = %d, want 100", doc.StartByte)
+	}
+	if doc.EndByte != 150 {
+		t.Errorf("EndByte = %d, want 150", doc.EndByte)
+	}
+	if doc.StartLine != 5 {
+		t.Errorf("StartLine = %d, want 5", doc.StartLine)
+	}
+	if doc.EndLine != 7 {
+		t.Errorf("EndLine = %d, want 7", doc.EndLine)
+	}
+	if doc.StartCol != 10 {
+		t.Errorf("StartCol = %d, want 10", doc.StartCol)
+	}
+	if doc.EndCol != 20 {
+		t.Errorf("EndCol = %d, want 20", doc.EndCol)
+	}
+
+	// Assert file context and hashes are projected.
+	if doc.FilePath != "internal/pkg/file.go" {
+		t.Errorf("FilePath = %q, want %q", doc.FilePath, "internal/pkg/file.go")
+	}
+	if doc.RegionHash != "abc123def456" {
+		t.Errorf("RegionHash = %q, want %q", doc.RegionHash, "abc123def456")
+	}
+	if doc.FileRawHash != "raw789" {
+		t.Errorf("FileRawHash = %q, want %q", doc.FileRawHash, "raw789")
+	}
+	if doc.FileNormHash != "norm789" {
+		t.Errorf("FileNormHash = %q, want %q", doc.FileNormHash, "norm789")
+	}
+
+	// Assert Signature + Visibility are projected from CodeExt.
+	if doc.Signature != "func Hello(x int) string" {
+		t.Errorf("Signature = %q, want %q", doc.Signature, "func Hello(x int) string")
+	}
+	if doc.Visibility != "public" {
+		t.Errorf("Visibility = %q, want %q", doc.Visibility, "public")
+	}
+
+	// JSON round-trip: verify field names and that URI is NOT present.
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	rawStr := string(raw)
+
+	for _, field := range []string{"start_byte", "end_byte", "start_line", "end_line", "start_col", "end_col",
+		"file_path", "region_hash", "file_raw_hash", "file_norm_hash", "signature", "visibility"} {
+		if !strings.Contains(rawStr, `"`+field+`"`) {
+			t.Errorf("expected JSON field %q in output: %s", field, raw)
+		}
+	}
+	if strings.Contains(rawStr, `"uri"`) {
+		t.Errorf("URI should not be projected in JSON, got: %s", raw)
+	}
+
+	// Case 2: Node with nil Position (position fields should be omitted).
+	n2 := ports.Node{
+		Core: ports.NodeCore{
+			ID:          "concept.X",
+			ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"},
+			Version:     core.Version{Start: 1, End: core.OpenVersionEnd},
+			Kind:        "concept.Concept",
+			FilePath:    "", // empty when Position is nil
+		},
+		ConceptExt: &ports.ConceptNodeExt{Slug: "test-concept", Domain: "test/domain"},
+	}
+	doc2 := buildNodeDoc(n2)
+
+	// Position fields should be zero when Position is nil.
+	if doc2.StartByte != 0 || doc2.EndByte != 0 || doc2.StartLine != 0 ||
+		doc2.EndLine != 0 || doc2.StartCol != 0 || doc2.EndCol != 0 {
+		t.Errorf("Position fields should be zero when Position is nil: %+v", doc2)
+	}
+
+	// FilePath should still be projectable (even if empty in this case).
+	if doc2.FilePath != "" {
+		t.Errorf("FilePath = %q, want empty", doc2.FilePath)
+	}
+
+	// JSON round-trip: verify position fields are omitted (omitempty).
+	raw2, err := json.Marshal(doc2)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	raw2Str := string(raw2)
+
+	// Position fields should be omitted due to omitempty + zero values.
+	for _, field := range []string{"start_byte", "end_byte", "start_line", "end_line", "start_col", "end_col"} {
+		if strings.Contains(raw2Str, `"`+field+`"`) {
+			t.Errorf("position field %q should be omitted in JSON when Position is nil: %s", field, raw2)
+		}
+	}
+
+	// URI should not be present even for DocExt.
+	if strings.Contains(raw2Str, `"uri"`) {
+		t.Errorf("URI should not be projected in JSON, got: %s", raw2)
 	}
 }
 
