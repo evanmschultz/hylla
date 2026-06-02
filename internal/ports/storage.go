@@ -420,13 +420,26 @@ type Edge struct {
 	// caller-supplied semantics as NodeCore.Version. Adapter enforces
 	// §3.1.13 forward-only and rejects rewinding writes.
 	Version core.Version
+
+	// ConfidenceTier is the categorical edge-derivation tier per SPEC §4.1 +
+	// §6.7.8. Classifies how the edge was derived (EXTRACTED for structural/LSP,
+	// INFERRED for heuristic/cross-file, AMBIGUOUS for unresolvable).
+	// Must be non-empty and one of the three defined constants; validated by
+	// Edge.Validate() per fail-loud discipline.
+	ConfidenceTier ConfidenceTier
+
+	// Provenance carries evidence-site metadata for INFERRED edges per SPEC §4.1.
+	// SourceFile is the file path where the inferred edge reference lives;
+	// SourceRegion describes the byte region within that file. Non-empty for
+	// INFERRED edges; may be empty for EXTRACTED / AMBIGUOUS edges.
+	Provenance EdgeProvenance
 }
 
 // Validate checks the Edge invariants that port implementations MUST enforce
 // before any write operation.
 //
 // Rules per SPEC §2.10 fail-loud invariants (§4.1 edge contract, §3.1.1
-// ArtifactRef foundation key):
+// ArtifactRef foundation key, §6.7.8 confidence tier):
 //   - ArtifactRef.ArtifactID must be non-empty.
 //   - ArtifactRef.Branch must be non-empty.
 //   - SourceNodeID must be non-empty.
@@ -434,6 +447,8 @@ type Edge struct {
 //   - RelationKind must be non-empty.
 //   - AlgoProvenance must be non-empty.
 //   - AlgoConfidence must be in [0.0, 1.0].
+//   - ConfidenceTier must be one of the three defined constants (EXTRACTED,
+//     INFERRED, AMBIGUOUS) — empty or unrecognized values are rejected.
 //
 // The ArtifactRef checks fire FIRST because an unscoped edge is meaningless —
 // every downstream invariant (forward-only ordering, scope-gate filtering) is
@@ -446,7 +461,7 @@ type Edge struct {
 // failure is an explicit error — never silently coerce.
 //
 // Authoritative source: SPEC §2.10 "Fail-loud invariants" section; §3.1.1
-// ArtifactRef as foundation key.
+// ArtifactRef as foundation key; §6.7.8 three-tier edge sourcing.
 func (e *Edge) Validate() error {
 	if e.ArtifactRef.ArtifactID == "" {
 		return fmt.Errorf("storage: Edge.Validate: ArtifactRef.ArtifactID must be non-empty")
@@ -470,6 +485,12 @@ func (e *Edge) Validate() error {
 		return fmt.Errorf(
 			"storage: Edge.Validate: AlgoConfidence %v is outside [0.0, 1.0]",
 			e.AlgoConfidence,
+		)
+	}
+	if !e.ConfidenceTier.IsValid() {
+		return fmt.Errorf(
+			"storage: Edge.Validate: ConfidenceTier %q is not a valid tier (expected EXTRACTED, INFERRED, or AMBIGUOUS)",
+			e.ConfidenceTier,
 		)
 	}
 	return nil

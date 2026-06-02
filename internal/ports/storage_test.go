@@ -60,10 +60,11 @@ func validDocNode(artifactID string) ports.Node {
 // validEdge returns a well-formed Edge suitable for use in write-method tests.
 // Per droplet_11_3 R3 (2026-05-22) the Edge struct gained an ArtifactRef field
 // that Edge.Validate requires to be fully populated (both ArtifactID and
-// Branch non-empty). Tests that exercise the validation-pass path must
-// populate it; tests asserting a validation-fail path on a different field can
-// still pre-populate ArtifactRef to isolate the specific invariant under
-// test.
+// Branch non-empty). Per droplet_45_1b R2, the ConfidenceTier and Provenance
+// fields are required; validEdge populates them with EXTRACTED tier.
+// Tests that exercise the validation-pass path must populate it; tests
+// asserting a validation-fail path on a different field can still pre-populate
+// ArtifactRef and ConfidenceTier to isolate the specific invariant under test.
 func validEdge() ports.Edge {
 	return ports.Edge{
 		SourceNodeID:   "node-1",
@@ -75,7 +76,12 @@ func validEdge() ports.Edge {
 			ArtifactID: "github.com/example/repo",
 			Branch:     "main",
 		},
-		Version: core.Version{Start: 1, End: core.OpenVersionEnd},
+		Version:        core.Version{Start: 1, End: core.OpenVersionEnd},
+		ConfidenceTier: ports.EXTRACTED,
+		Provenance: ports.EdgeProvenance{
+			SourceFile:   "",
+			SourceRegion: "",
+		},
 	}
 }
 
@@ -665,6 +671,7 @@ func TestFakeStorage_WriteEdge(t *testing.T) {
 					ArtifactID: "",
 					Branch:     "main",
 				},
+				ConfidenceTier: ports.EXTRACTED,
 			},
 			wantErr: true,
 		},
@@ -684,6 +691,7 @@ func TestFakeStorage_WriteEdge(t *testing.T) {
 					ArtifactID: "github.com/example/repo",
 					Branch:     "",
 				},
+				ConfidenceTier: ports.EXTRACTED,
 			},
 			wantErr: true,
 		},
@@ -699,6 +707,7 @@ func TestFakeStorage_WriteEdge(t *testing.T) {
 					ArtifactID: "github.com/example/repo",
 					Branch:     "main",
 				},
+				ConfidenceTier: ports.EXTRACTED,
 			},
 			wantErr: true,
 		},
@@ -714,6 +723,7 @@ func TestFakeStorage_WriteEdge(t *testing.T) {
 					ArtifactID: "github.com/example/repo",
 					Branch:     "main",
 				},
+				ConfidenceTier: ports.EXTRACTED,
 			},
 			wantErr: true,
 		},
@@ -729,6 +739,7 @@ func TestFakeStorage_WriteEdge(t *testing.T) {
 					ArtifactID: "github.com/example/repo",
 					Branch:     "main",
 				},
+				ConfidenceTier: ports.EXTRACTED,
 			},
 			wantErr: true,
 		},
@@ -744,6 +755,7 @@ func TestFakeStorage_WriteEdge(t *testing.T) {
 					ArtifactID: "github.com/example/repo",
 					Branch:     "main",
 				},
+				ConfidenceTier: ports.EXTRACTED,
 			},
 			wantErr: true,
 		},
@@ -761,8 +773,140 @@ func TestFakeStorage_WriteEdge(t *testing.T) {
 					ArtifactID: "github.com/example/repo",
 					Branch:     "main",
 				},
+				ConfidenceTier: ports.EXTRACTED,
 			},
 			wantErr: true,
+		},
+		{
+			// droplet_45_1b R2: empty ConfidenceTier (zero value) is rejected
+			// per fail-loud discipline. Must be one of three constants.
+			name: "empty ConfidenceTier rejected",
+			edge: ports.Edge{
+				SourceNodeID:   "node-1",
+				TargetNodeID:   "node-2",
+				RelationKind:   "implements",
+				AlgoProvenance: "embedding-cosine@v0.3.1",
+				AlgoConfidence: 0.8,
+				ArtifactRef: core.ArtifactRef{
+					ArtifactID: "github.com/example/repo",
+					Branch:     "main",
+				},
+				ConfidenceTier: "", // invalid: empty
+			},
+			wantErr: true,
+		},
+		{
+			// droplet_45_1b R2: unknown/garbage ConfidenceTier is rejected
+			// per fail-loud discipline.
+			name: "unknown ConfidenceTier rejected",
+			edge: ports.Edge{
+				SourceNodeID:   "node-1",
+				TargetNodeID:   "node-2",
+				RelationKind:   "implements",
+				AlgoProvenance: "embedding-cosine@v0.3.1",
+				AlgoConfidence: 0.8,
+				ArtifactRef: core.ArtifactRef{
+					ArtifactID: "github.com/example/repo",
+					Branch:     "main",
+				},
+				ConfidenceTier: ports.ConfidenceTier("GARBAGE"),
+			},
+			wantErr: true,
+		},
+		{
+			// droplet_45_1b R3: EXTRACTED tier is valid — per SPEC §6.7.8.
+			name: "EXTRACTED ConfidenceTier accepted",
+			edge: ports.Edge{
+				SourceNodeID:   "node-1",
+				TargetNodeID:   "node-2",
+				RelationKind:   "implements",
+				AlgoProvenance: "embedding-cosine@v0.3.1",
+				AlgoConfidence: 0.8,
+				ArtifactRef: core.ArtifactRef{
+					ArtifactID: "github.com/example/repo",
+					Branch:     "main",
+				},
+				ConfidenceTier: ports.EXTRACTED,
+			},
+			wantErr: false,
+		},
+		{
+			// droplet_45_1b R3: INFERRED tier is valid — per SPEC §6.7.8.
+			// This group (DROP_45) does not produce INFERRED edges, but the tier
+			// is a valid schema value and Validate must accept it.
+			name: "INFERRED ConfidenceTier accepted",
+			edge: ports.Edge{
+				SourceNodeID:   "node-1",
+				TargetNodeID:   "node-2",
+				RelationKind:   "implements",
+				AlgoProvenance: "embedding-cosine@v0.3.1",
+				AlgoConfidence: 0.8,
+				ArtifactRef: core.ArtifactRef{
+					ArtifactID: "github.com/example/repo",
+					Branch:     "main",
+				},
+				ConfidenceTier: ports.INFERRED,
+			},
+			wantErr: false,
+		},
+		{
+			// droplet_45_1b R3: AMBIGUOUS tier is valid — per SPEC §6.7.8.
+			// This group (DROP_45) does not produce AMBIGUOUS edges, but the tier
+			// is a valid schema value and Validate must accept it.
+			name: "AMBIGUOUS ConfidenceTier accepted",
+			edge: ports.Edge{
+				SourceNodeID:   "node-1",
+				TargetNodeID:   "node-2",
+				RelationKind:   "implements",
+				AlgoProvenance: "embedding-cosine@v0.3.1",
+				AlgoConfidence: 0.8,
+				ArtifactRef: core.ArtifactRef{
+					ArtifactID: "github.com/example/repo",
+					Branch:     "main",
+				},
+				ConfidenceTier: ports.AMBIGUOUS,
+			},
+			wantErr: false,
+		},
+		{
+			// droplet_45_1b R5: existing invariants still enforced — empty
+			// SourceNodeID rejects even when ConfidenceTier is valid.
+			name: "empty SourceNodeID still rejected (tier valid)",
+			edge: ports.Edge{
+				SourceNodeID:   "", // invalid
+				TargetNodeID:   "node-2",
+				RelationKind:   "implements",
+				AlgoProvenance: "embedding-cosine@v0.3.1",
+				AlgoConfidence: 0.8,
+				ArtifactRef: core.ArtifactRef{
+					ArtifactID: "github.com/example/repo",
+					Branch:     "main",
+				},
+				ConfidenceTier: ports.EXTRACTED, // valid
+			},
+			wantErr: true,
+		},
+		{
+			// droplet_45_1b R6: provenance fields round-trip — valid edge with
+			// Provenance set.
+			name: "valid edge with Provenance fields",
+			edge: ports.Edge{
+				SourceNodeID:   "node-1",
+				TargetNodeID:   "node-2",
+				RelationKind:   "implements",
+				AlgoProvenance: "embedding-cosine@v0.3.1",
+				AlgoConfidence: 0.8,
+				ArtifactRef: core.ArtifactRef{
+					ArtifactID: "github.com/example/repo",
+					Branch:     "main",
+				},
+				ConfidenceTier: ports.INFERRED,
+				Provenance: ports.EdgeProvenance{
+					SourceFile:   "config.yaml",
+					SourceRegion: "0-150",
+				},
+			},
+			wantErr: false,
 		},
 	}
 
@@ -824,6 +968,11 @@ func TestFakeStorage_WriteEdges(t *testing.T) {
 			RelationKind:   "implements",
 			AlgoProvenance: "test@v1",
 			AlgoConfidence: 0.5,
+			ArtifactRef: core.ArtifactRef{
+				ArtifactID: "github.com/example/repo",
+				Branch:     "main",
+			},
+			ConfidenceTier: ports.EXTRACTED,
 		}
 		edges := []ports.Edge{validEdge(), invalidEdge}
 		err := sp.WriteEdges(ctx, edges)
