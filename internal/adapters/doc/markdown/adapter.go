@@ -88,9 +88,6 @@ func (a *Adapter) Parse(path string, src []byte) (ports.DocParseResult, error) {
 		)
 	}
 
-	// Build a file URI from path for use in DocNodeExt.URI fields.
-	fileURI := "file://" + path
-
 	// Parse the document into a Goldmark AST. We supply a reader over src;
 	// the resulting root node is a *ast.Document.
 	reader := text.NewReader(src)
@@ -113,11 +110,11 @@ func (a *Adapter) Parse(path string, src []byte) (ports.DocParseResult, error) {
 			Kind:        "doc.document",
 			Content:     string(src),
 			Language:    "en",
+			FilePath:    path,
 			CreatedAt:   now,
 			UpdatedAt:   now,
 		},
 		DocExt: &ports.DocNodeExt{
-			URI:          fileURI,
 			HeadingLevel: 0, // not a heading node
 		},
 	}
@@ -157,11 +154,11 @@ func (a *Adapter) Parse(path string, src []byte) (ports.DocParseResult, error) {
 					Kind:        "doc.section",
 					Content:     headingText,
 					Language:    "en",
+					FilePath:    path,
 					CreatedAt:   now,
 					UpdatedAt:   now,
 				},
 				DocExt: &ports.DocNodeExt{
-					URI:          fileURI,
 					HeadingLevel: level,
 				},
 			}

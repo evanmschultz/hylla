@@ -9,7 +9,6 @@
 package markdown_test
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/adapters/doc/markdown"
@@ -260,7 +259,7 @@ func TestParse_FencedCodeBlock_NoLang_NoCandidate(t *testing.T) {
 
 // TestParse_DocDocumentNodeFields verifies the mandatory port-boundary fields
 // on the doc.document root node: ID non-empty, ArtifactRef.ArtifactID == path,
-// Kind == "doc.document", DocExt non-nil, URI set.
+// Kind == "doc.document", DocExt non-nil, FilePath set to path.
 func TestParse_DocDocumentNodeFields(t *testing.T) {
 	a := markdown.New()
 	const path = "/abs/project/readme.md"
@@ -283,8 +282,8 @@ func TestParse_DocDocumentNodeFields(t *testing.T) {
 	if doc.DocExt == nil {
 		t.Fatal("DocExt is nil")
 	}
-	if !strings.HasPrefix(doc.DocExt.URI, "file://") {
-		t.Errorf("URI = %q, want file:// prefix", doc.DocExt.URI)
+	if doc.Core.FilePath != path {
+		t.Errorf("Core.FilePath = %q, want %q", doc.Core.FilePath, path)
 	}
 	if doc.Core.CreatedAt.IsZero() {
 		t.Error("CreatedAt is zero")
