@@ -243,6 +243,26 @@ type CodeNodeExt struct {
 	// (e.g. "go", "python", "typescript"). Mirrors NodeCore.Language for
 	// quick filtering at the extension layer.
 	LanguageID string
+
+	// Signature is the source-extracted signature (declaration) of this code
+	// node, if available. Empty string is permitted — per-language adapters
+	// via Båge's ParserPort will populate this field during round-trip ingest
+	// per SPEC §4.2.2. Format is language-specific; callers must not assume
+	// a normalized shape prior to adapter enrichment. Example: a Go function
+	// might be "func Foo(x int, y string) (int, error)", a Python method
+	// "def bar(self, x: int) -> str:".
+	Signature string
+
+	// Visibility is the access-level visibility of this code node expressed
+	// as a universal-code enum: "public", "private", "protected", "internal",
+	// "package", or "unknown". Empty string is permitted — per-language
+	// adapters will populate during round-trip ingest. The universal enum
+	// abstracts language-specific keywords (Go "exported", Python name-mangling,
+	// TypeScript access modifiers) into a common classification per SPEC
+	// §4.2.2. "unknown" is the default for nodes where visibility cannot be
+	// determined; adapters must not leave empty when they can resolve the
+	// language-native access level.
+	Visibility string
 }
 
 // DocNodeExt carries per-kind extension fields for doc.* nodes per SPEC §4.2.1.

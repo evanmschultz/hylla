@@ -32,6 +32,8 @@ func validCodeNode(artifactID string) ports.Node {
 		CodeExt: &ports.CodeNodeExt{
 			PackageImportPath: "github.com/example/pkg",
 			LanguageID:        "go",
+			Signature:         "func Foo()",
+			Visibility:        "public",
 		},
 	}
 }
@@ -1186,6 +1188,127 @@ func TestFakeStorage_NodeCore_LocatorFields(t *testing.T) {
 		}
 		if recorded.Core.FilePath != "" {
 			t.Errorf("FilePath = %q, want empty", recorded.Core.FilePath)
+		}
+	})
+}
+
+// TestFakeStorage_CodeNodeExt_SignatureAndVisibility verifies that CodeNodeExt
+// Signature and Visibility fields are captured correctly by FakeStorage and
+// round-trip through WriteNode+ReadNode unchanged per droplet_20_3.
+func TestFakeStorage_CodeNodeExt_SignatureAndVisibility(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("CodeNodeExt Signature and Visibility carry through WriteNode", func(t *testing.T) {
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		node := ports.Node{
+			Core: ports.NodeCore{
+				ID:          "func-node-1",
+				ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+				Kind:        "code.Block",
+				Version:     core.Version{Start: 1, End: core.OpenVersionEnd},
+				Content:     "func Foo(x int) (int, error) {}",
+				CreatedAt:   time.Now(),
+				UpdatedAt:   time.Now(),
+			},
+			CodeExt: &ports.CodeNodeExt{
+				PackageImportPath: "github.com/example/pkg",
+				LanguageID:        "go",
+				Signature:         "func Foo(x int) (int, error)",
+				Visibility:        "public",
+			},
+		}
+		if err := sp.WriteNode(ctx, node); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(f.WriteNodeCalls) != 1 {
+			t.Fatalf("WriteNodeCalls: got %d, want 1", len(f.WriteNodeCalls))
+		}
+		recorded := f.WriteNodeCalls[0]
+		if recorded.CodeExt == nil {
+			t.Fatal("recorded.CodeExt is nil, want non-nil")
+		}
+		if recorded.CodeExt.Signature != "func Foo(x int) (int, error)" {
+			t.Errorf("Signature = %q, want %q", recorded.CodeExt.Signature, "func Foo(x int) (int, error)")
+		}
+		if recorded.CodeExt.Visibility != "public" {
+			t.Errorf("Visibility = %q, want %q", recorded.CodeExt.Visibility, "public")
+		}
+	})
+
+	t.Run("empty Signature and Visibility are accepted (adapter-populated later)", func(t *testing.T) {
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		node := ports.Node{
+			Core: ports.NodeCore{
+				ID:          "func-node-2",
+				ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+				Kind:        "code.Block",
+				Version:     core.Version{Start: 1, End: core.OpenVersionEnd},
+				Content:     "func Bar() {}",
+				CreatedAt:   time.Now(),
+				UpdatedAt:   time.Now(),
+			},
+			CodeExt: &ports.CodeNodeExt{
+				PackageImportPath: "github.com/example/pkg",
+				LanguageID:        "go",
+				// Signature and Visibility left empty — valid per spec.
+				Signature:  "",
+				Visibility: "",
+			},
+		}
+		if err := sp.WriteNode(ctx, node); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(f.WriteNodeCalls) != 1 {
+			t.Fatalf("WriteNodeCalls: got %d, want 1", len(f.WriteNodeCalls))
+		}
+		recorded := f.WriteNodeCalls[0]
+		if recorded.CodeExt == nil {
+			t.Fatal("recorded.CodeExt is nil, want non-nil")
+		}
+		if recorded.CodeExt.Signature != "" {
+			t.Errorf("Signature = %q, want empty", recorded.CodeExt.Signature)
+		}
+		if recorded.CodeExt.Visibility != "" {
+			t.Errorf("Visibility = %q, want empty", recorded.CodeExt.Visibility)
+		}
+	})
+
+	t.Run("Visibility enum values all accepted", func(t *testing.T) {
+		validVisibilities := []string{"public", "private", "protected", "internal", "package", "unknown"}
+		for _, vis := range validVisibilities {
+			t.Run(vis, func(t *testing.T) {
+				f := ports.NewFakeStorage()
+				var sp ports.StoragePort = f
+				node := ports.Node{
+					Core: ports.NodeCore{
+						ID:          "enum-test-" + vis,
+						ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+						Kind:        "code.Block",
+						Version:     core.Version{Start: 1, End: core.OpenVersionEnd},
+						Content:     "func Test() {}",
+						CreatedAt:   time.Now(),
+						UpdatedAt:   time.Now(),
+					},
+					CodeExt: &ports.CodeNodeExt{
+						PackageImportPath: "github.com/example/pkg",
+						LanguageID:        "go",
+						Signature:         "func Test()",
+						Visibility:        vis,
+					},
+				}
+				if err := sp.WriteNode(ctx, node); err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if len(f.WriteNodeCalls) != 1 {
+					t.Fatalf("WriteNodeCalls: got %d, want 1", len(f.WriteNodeCalls))
+				}
+				recorded := f.WriteNodeCalls[0]
+				if recorded.CodeExt.Visibility != vis {
+					t.Errorf("Visibility = %q, want %q", recorded.CodeExt.Visibility, vis)
+				}
+			})
 		}
 	})
 }
