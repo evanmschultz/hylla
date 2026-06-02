@@ -51,10 +51,10 @@ func New(artifactRef core.ArtifactRef) *Adapter {
 // surfaced as wrapped errors to the caller. Unlike the HTML adapter's tolerant
 // parser, CSS parsing failures are explicit.
 //
-// path is used as the file URI in DocNodeExt.URI for every emitted node. It
-// is also embedded as the doc.document node's ID. The result is validated via
-// DocParseResult.Validate before return, so callers receive either a
-// verified result or an explicit error.
+// path is stored in NodeCore.FilePath for every emitted node as the absolute
+// filesystem path. It is also embedded as the doc.document node's ID. The
+// result is validated via DocParseResult.Validate before return, so callers
+// receive either a verified result or an explicit error.
 func (a *Adapter) Parse(path string, src []byte) (ports.DocParseResult, error) {
 	if path == "" {
 		return ports.DocParseResult{}, fmt.Errorf("cssadapter: Parse: path must be non-empty")
@@ -66,7 +66,6 @@ func (a *Adapter) Parse(path string, src []byte) (ports.DocParseResult, error) {
 	b := &builder{
 		artifactRef: a.artifactRef,
 		path:        path,
-		uri:         "file://" + path,
 	}
 
 	// Emit the document root node.
@@ -92,7 +91,6 @@ func (a *Adapter) Parse(path string, src []byte) (ports.DocParseResult, error) {
 type builder struct {
 	artifactRef core.ArtifactRef
 	path        string
-	uri         string
 	nodes       []ports.Node
 	candidates  []ports.DocReferenceCandidate
 
@@ -390,9 +388,9 @@ func (b *builder) makeNode(id, kind, content string, headingLevel int) ports.Nod
 			ArtifactRef: b.artifactRef,
 			Kind:        kind,
 			Content:     content,
+			FilePath:    b.path,
 		},
 		DocExt: &ports.DocNodeExt{
-			URI:          b.uri,
 			HeadingLevel: headingLevel,
 		},
 	}

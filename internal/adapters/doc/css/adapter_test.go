@@ -267,17 +267,17 @@ func TestAdapter_Parse(t *testing.T) {
 			},
 		},
 		{
-			// AC: DocExt.URI is set correctly.
-			name: "DocExt URI is set",
+			// AC: NodeCore.FilePath is set correctly.
+			name: "NodeCore FilePath is set",
 			src:  `body { color: blue; }`,
 			check: func(t *testing.T, result ports.DocParseResult) {
 				t.Helper()
 				for _, n := range result.Nodes {
-					if n.DocExt == nil {
-						t.Fatalf("node %q has nil DocExt", n.Core.ID)
+					if n.Core.FilePath == "" {
+						t.Errorf("node %q FilePath is empty", n.Core.ID)
 					}
-					if !strings.HasPrefix(n.DocExt.URI, "file://") {
-						t.Errorf("node %q URI = %q, want file:// prefix", n.Core.ID, n.DocExt.URI)
+					if n.Core.FilePath != "/test/styles.css" {
+						t.Errorf("node %q FilePath = %q, want /test/styles.css", n.Core.ID, n.Core.FilePath)
 					}
 				}
 			},
