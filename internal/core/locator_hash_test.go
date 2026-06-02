@@ -491,14 +491,14 @@ func TestNormalization_Idempotency(t *testing.T) {
 	testCases := [][]byte{
 		[]byte(""),
 		[]byte("hello"),
-		[]byte("\xef\xbb\xbfhello"),                    // single BOM
-		[]byte("\xef\xbb\xbf\xef\xbb\xbfhello"),        // doubled BOM
+		[]byte("\xef\xbb\xbfhello"),             // single BOM
+		[]byte("\xef\xbb\xbf\xef\xbb\xbfhello"), // doubled BOM
 		[]byte("\xef\xbb\xbf\xef\xbb\xbf\xef\xbb\xbftest"), // tripled BOM
-		[]byte("\xef\xbb\xbfline1\r\nline2\r\n"),       // BOM + CRLF
-		[]byte("line1  \nline2  \n"),                   // trailing spaces
-		[]byte("\xef\xbb\xbfline1  \r\nline2  \r\n"),   // BOM + CRLF + trailing spaces
-		[]byte("line1\r\nline2\r\n"),                   // CRLF
-		[]byte("line1\rline2\r"),                       // CR (old Mac style)
+		[]byte("\xef\xbb\xbfline1\r\nline2\r\n"),           // BOM + CRLF
+		[]byte("line1  \nline2  \n"),                       // trailing spaces
+		[]byte("\xef\xbb\xbfline1  \r\nline2  \r\n"),       // BOM + CRLF + trailing spaces
+		[]byte("line1\r\nline2\r\n"),                       // CRLF
+		[]byte("line1\rline2\r"),                           // CR (old Mac style)
 	}
 
 	for _, input := range testCases {
