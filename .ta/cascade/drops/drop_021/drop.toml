@@ -1,0 +1,13 @@
+[root]
+blockers = []
+created_at = "2026-06-02T00:00:00Z"
+description = "Independent fan (greenlit 2026-06-02), parallel to the Båge-GDD group — NO dependency on it. Extends the drop_019 Artifacts-route pattern (live Go binding via window.go.main.App.* IPC over the Wails AssetServer) to the remaining Phase-2 routes (Search / Graphs / Ingestion / Dashboard / Settings — planner confirms the exact set against drop_018/019). Planner decomposes into per-route sub-plans, each: pure-Solid component → live binding → service seam → Playwright e2e at 3 breakpoints against the live Wails backend (http://localhost:34917, NOT bare Astro 4348). CSS-first, zero-JS-by-default, a11y baseline. Ground in drop_019 (the shipped template)."
+drop_number = 21.0
+labels = ["fan-a", "frontend", "wails", "phase-2", "live-binding", "solidjs", "astro"]
+packages = []
+paths = ["ui/frontend/"]
+role = "planner"
+state = "todo"
+structural_type = "drop"
+title = "drop_021: Fan A — Phase-2 FE live-binding routes (parallel, independent of the Båge group)"
+updated_at = "2026-06-02T00:00:00Z"

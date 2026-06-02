@@ -2,16 +2,19 @@
 blockers = ["drop_020.drop.root"]
 created_at = "2026-06-01T00:00:00Z"
 description = """
-PLACEHOLDER (planning deferred). Hylla statically links **Båge** as a Go library (Hylla → Båge, never reverse) and consumes its `ParserPort` (byte-range-located CST + incremental reparse + queries) for byte-addressable-format ingest, INSTEAD of owning a second tree-sitter parser. Authoritative: SPEC §6 intro (parser ownership), §1.1.2, §1.1.12 (CGO permitted).
+Hylla statically links Båge as a Go library (Hylla → Båge, never reverse) and consumes its ParserPort (byte-range-located CST + incremental reparse + queries) for byte-addressable-format ingest, INSTEAD of owning a second tree-sitter parser. Authoritative: SPEC §6 intro, §1.1.2, §1.1.12 (CGO permitted).
 
 ## Scope
-- Wire Hylla's ingest to Båge's `ParserPort`; Hylla keeps `StructuralMapper`/`RefResolver`, Båge owns parse + locator production.
-- Build: `CGO_ENABLED=1`, official `github.com/tree-sitter/go-tree-sitter` binding, cross-compile via `zig cc`; update `magefile.go` (build/check) + CI workflow for a C toolchain.
+- Wire Hylla ingest to Båge ParserPort; Hylla keeps StructuralMapper/RefResolver, Båge owns parse + locator production.
+- Build: CGO_ENABLED=1, official github.com/tree-sitter/go-tree-sitter binding, cross-compile via zig cc; update magefile.go (build/check) + CI for a C toolchain — ALWAYS a mage target, never raw go build.
 
-## Dependency note (LOAD-BEARING)
-**PREREQUISITE for ALL per-language parser-adapter drops (Fan B).** Fan B adapters POPULATE drop_020's `Position` bundle via this port — so the Fan B band (currently planned 026+) must be sequenced BEHIND this drop at planning time. drop_number 040 is an ID, not a sequence position; real ordering is via `blockers`.
+## Build guidance (research 2026-06-02)
+- PIN a verified zig version + a per-grammar parse smoke-test (zig CGO cross-compile historically broke on zig >=0.12 — the #1 build risk; validate empirically).
+- Each grammar compiles its own parser.c (+scanner.c/.cc) statically; C++ scanners need CC="zig cc" AND CXX="zig c++".
+- Concurrency rules the port must honor: Tree is NOT thread-safe; one Parser per goroutine; share a tree across goroutines only via Tree.Clone() (O(1) refcount); Close every Parser/Tree/Clone.
 
-Blocked by drop_020 (the locator contract must exist first).
+## Dependency note
+PREREQUISITE for ALL per-language adapter drops (Fan B = drop_047) + the analyzer contract (drop_046). Part of the Båge-GDD group (foundation drop_044 = SPEC reconciliation, DONE). drop_number is an ID, not sequence — ordering via blockers. Planner to decompose. Blocked by drop_020.
 """
 drop_number = 40.0
 labels = ["bage", "parserport", "cgo", "tree-sitter", "foundation", "prereq-fan-b"]
@@ -21,4 +24,4 @@ role = "planner"
 state = "todo"
 structural_type = "drop"
 title = "drop_040: Båge ParserPort integration — Hylla consumes Båge's tree-sitter parser (static-link, CGO/zig-cc build)"
-updated_at = "2026-06-01T00:00:00Z"
+updated_at = "2026-06-02T00:00:00Z"

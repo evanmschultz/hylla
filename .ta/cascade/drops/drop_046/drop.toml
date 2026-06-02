@@ -1,0 +1,13 @@
+[root]
+blockers = ["drop_040.drop.root", "drop_045.drop.root"]
+created_at = "2026-06-02T00:00:00Z"
+description = "Freeze (once) the per-language adapter contract Fan B (drop_047) + Fan C (drop_048) build against. (1) Structural-extract + per-language check-hook interface (fmt/lint/vet/leak/dead_code/security) returning (finding, reasons[], source_location) — go/analysis Check shape per SPEC §6.12. (2) Per-function CFG linking tier-2 ResourceAcquisition<->ResourceRelease nodes to control-flow exit paths (dev fork #1 = YES) — required for acquire-without-release leak-pairing. (3) Interface-dispatch-to-concrete-implementer resolution via implements/inherits edges (dev fork #2 = YES, RTA precision) — required for dead-code reachability beating degree-only. (4) Shared LSP manager (§6.8) + testcontainers-LSP test harness. Authoritative SPEC §6.1, §6.12, §4.2.2. Planner to decompose. Blocked by drop_040 (ParserPort) + drop_045 (edge model)."
+drop_number = 46.0
+labels = ["analyzer-contract", "cfg", "interface-dispatch", "testcontainers-lsp", "foundation", "prereq-fan-b", "prereq-fan-c"]
+packages = ["github.com/evanmschultz/hylla/internal/lang", "github.com/evanmschultz/hylla/internal/adapters/parser", "github.com/evanmschultz/hylla/internal/ports"]
+paths = ["internal/lang/", "internal/adapters/parser/", "internal/ports/"]
+role = "planner"
+state = "todo"
+structural_type = "drop"
+title = "drop_046: per-language analyzer-adapter contract + per-function CFG + interface-dispatch resolution + testcontainers-LSP harness"
+updated_at = "2026-06-02T00:00:00Z"

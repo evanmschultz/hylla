@@ -1,0 +1,13 @@
+[root]
+blockers = ["drop_020.drop.root"]
+created_at = "2026-06-02T00:00:00Z"
+description = "Foundation for §6.12 heuristics + dependency edges. DGraph edge-predicate set (calls / imports / imports_from / references[+reference_context facet] / contains / defines / inherits / implements) + per-edge confidence facet (EXTRACTED = LSP-resolved / INFERRED = heuristic / AMBIGUOUS) + provenance (source_file/region) + reject-don't-repair ingest validation gate (graphify-informed: validate-then-reject, never silently repair). Authoritative SPEC §4.1, §6.12 (dependencies). LOAD-BEARING: ALL topology/dead-code/leak heuristics + dep-tracking ride this edge model. Planner to decompose. Blocked by drop_020 (node contract)."
+drop_number = 45.0
+labels = ["edge-model", "confidence", "provenance", "graphify-informed", "reject-dont-repair", "foundation"]
+packages = ["github.com/evanmschultz/hylla/internal/ports", "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph", "github.com/evanmschultz/hylla/internal/core"]
+paths = ["internal/ports/", "internal/adapters/storage/dgraph/", "internal/core/"]
+role = "planner"
+state = "todo"
+structural_type = "drop"
+title = "drop_045: edge model + per-edge confidence/provenance facets + reject-don't-repair ingest validation"
+updated_at = "2026-06-02T00:00:00Z"

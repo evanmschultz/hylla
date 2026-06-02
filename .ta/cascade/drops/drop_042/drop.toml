@@ -1,7 +1,27 @@
 [root]
-blockers = ["drop_040.drop.root", "drop_041.drop.root"]
+blockers = ["drop_040.drop.root", "drop_041.drop.root", "drop_045.drop.root"]
 created_at = "2026-06-01T00:00:00Z"
-description = "PLACEHOLDER (planning deferred). Hylla hosts the **coordinator** owning the graph leg + the single MCP edit entrypoint (provisionally `hylla.graph_edit.*`); delegates the file leg to the linked-in Båge library via `Prepare`/`Commit`/`Rollback`. WAL-as-file (NO SQLite, §1.1.13), file-first ordering, handled-vs-crash rollback. Implements mode-3 `file_write_mode=hylla-applied` (SPEC §1.1.3, §6.7.6, §6.11.2 parse-error rollback = Båge `Prepare` failure). This is the home of the former '6–12 months Hylla editor-adapter' work — now Båge's, with Hylla owning only the graph leg + coordinator. Blocked by drop_040 (ParserPort) + drop_041 (incremental re-ingest)."
+description = """
+Hylla hosts the coordinator owning the graph leg + the single MCP edit entrypoint (provisionally hylla.graph_edit.*); delegates the file leg to the linked-in Båge library via Prepare/Commit/Rollback. Authoritative: SPEC §6.7.6 + §6.7.6.1-.4, §3.8, §1.1.3, §6.11.2.
+
+## Model (dev decision 2026-06-02)
+- Edits land in a SHADOW workspace (§3.8 COW) paired 1:1 with a temp git WORKTREE on a temp branch forked from the user's branch — NEVER directly on live. Live receives only the shadow.merge SNAPSHOT when good. git-only for MVP.
+- WAL-as-file (NO SQLite, §1.1.13) + monotonic LSN + 'graph applied through LSN N' checkpoint + post-rename committed marker; file-first ordering; handled-failure restore-from-WAL; crash → LSN-ordered replay + converge.
+
+## Concurrency (§6.7.6.1)
+region_hash = concurrency anchor; resolve node_id→locator UNDER the per-file lock immediately before apply (live state); cross-file parallel, same-file serialize; concurrent same-node edit → region_hash differs → HARD REJECT (never merge). External out-of-band edit caught by file_raw_hash gate immediately before temp→rename.
+
+## Graph-leg CAS (§6.7.6.2, DGraph v25/dgo)
+File-first/graph-last single-shot txn.Do(CommitNow), idempotent set-state (never blind insert), do NOT hold a txn open across the file commit. CAS in the query-block @filter (NOT @if — @if only does len()); false condition is a SILENT no-op → coordinator MUST make it a LOUD CAS-drift error. Add @upsert to region_hash/file_raw_hash/identity predicates (commit-time conflict detection, closes TOCTOU); ErrAborted → retry on fresh txn, bounded. ABA closed by comparing version_start (monotonic, §3.1.2/§3.1.13) alongside region_hash — no new field. Default linearizable reads for reconcile (never BestEffort).
+
+## Enrichment gating (§6.7.6.4)
+Edit re-ingest = structural-only; full enrichment is consumer/user-triggered + batch-level + gated on consumer checks passing first (never auto-fire per edit).
+
+## Merge (§6.7.6.3)
+On good: git-merge temp branch → user branch + shadow.merge → live snapshot; drop shadow + worktree + branch. Merge-conflict = clean-merge-or-reject (hard reject + surface; no auto-rebase MVP).
+
+Home of the former '6-12 months Hylla editor-adapter' work — now Båge's; Hylla owns only the graph leg + coordinator. Planner to decompose. Blocked by drop_040 (ParserPort) + drop_041 (incremental re-ingest) + drop_045 (edge model for shadow-merge edge re-pointing).
+"""
 drop_number = 42.0
 labels = ["bage", "dual-write", "coordinator", "mode-3", "gdd", "wal"]
 packages = ["github.com/evanmschultz/hylla/internal/service", "github.com/evanmschultz/hylla/internal/ports"]
@@ -10,4 +30,4 @@ role = "planner"
 state = "todo"
 structural_type = "drop"
 title = "drop_042: GDD dual-write coordinator — 2-phase Prepare/Commit/Rollback + WAL + mode-3 hylla-applied"
-updated_at = "2026-06-01T00:00:00Z"
+updated_at = "2026-06-02T00:00:00Z"
