@@ -178,11 +178,66 @@ full re-ingest**:
 
 ## 8. Write contract (companion to the read contract in §6.7)
 
-After an edit, Båge returns to the coordinator: `{changed_byte_range, new_raw_hash,
-new_norm_hash, cst_delta}` per affected file, so Hylla **incrementally re-ingests** only the
-changed ranges (tree-sitter `Tree.Edit` + `ChangedRanges`). **SPEC action:** add this write
-contract alongside §6.7; promote incremental re-ingest from "fast-follow" to a dependency of
-the dual-write tool.
+After an edit, Båge returns to the coordinator an `EditResult` per affected file:
+`{changed_start, changed_end, new_region_hash, new_file_raw_hash, new_file_norm_hash,
+new_start_line, new_end_line}`, so Hylla **incrementally re-ingests** only the changed region
+(tree-sitter `Tree.Edit` + `ChangedRanges`). **SPEC action:** add this write contract
+alongside §6.7; promote incremental re-ingest from "fast-follow" to a dependency of the
+dual-write tool.
+
+## 8a. Edit-input model + concurrency (Båge ADR-0003 — load-bearing for the coordinator)
+
+Båge's edit unit is **region-anchored**, mirroring Hylla's per-node locator bundle minus
+graph identity (Båge is ID-blind):
+
+- The coordinator resolves a `node_id` → `Region{file_path, start_byte, end_byte, start_line,
+  end_line, start_col, end_col, region_hash}` + `FileAnchor{file_raw_hash, file_norm_hash}`
+  from Hylla's store, and passes those + `new_text` to Båge. The LLM's MCP payload is the
+  **smallest possible** — `{node_id, new_text}` — because Hylla supplies the hashes; the
+  model only *echoes* a region_hash it was shown (omp-style), never resends old text.
+- **`region_hash` is the concurrency anchor.** A concurrent commit elsewhere in the file
+  shifts a node's offset but not its content, so its region_hash is unchanged; Hylla's
+  incremental re-ingest updates the node's locator to the new offset, so a `node_id` always
+  resolves to the *current* position. If the concurrent edit changed *this* node, its
+  region_hash differs → **conflict → hard reject** (never merge).
+- **Coordinator obligation:** resolve `node_id` → locator **under Båge's per-file lock,
+  immediately before applying** (not earlier), so each edit sees prior concurrent commits.
+  Cross-file edits run parallel; same-file serialize. After each commit Hylla re-ingests the
+  changed region (the EditResult), keeping subsequent resolves current.
+- **Hard errors:** parse failure / configured lint failure / unresolvable region_hash → Båge
+  rejects; the coordinator must surface the rejection, not silently retry onto drifted state.
+
+**Hylla-side implication:** the coordinator's node-ID→locator resolution must be a function it
+can call *per edit under lock* and that reflects the latest re-ingest — i.e. resolution reads
+live graph state, not a snapshot captured at request entry.
+
+## 8b. Edit re-ingest ≠ full enrichment (DO NOT auto-fire the LLM pipeline)
+
+The incremental re-ingest triggered by a Båge `EditResult` is **structural only**. It updates
+the changed node's CST, byte/line ranges, `region_hash`, `file_raw_hash`/`file_norm_hash`, and
+raw `content` — and it **stages the context** a summarizer would need (the bottom-up
+dependency inputs per SPEC §6.3). It MUST NOT, on a per-edit basis, invoke the **full
+enrichment** pipeline (LLM summary cascade / embeddings / concept-extraction, SPEC §1.2.4,
+§4.11, Part IV). Reasons:
+
+- **No third-party LLM call per edit.** A model already doing the edits does not need Hylla to
+  re-summarize on every keystroke-scale change; that would be wasteful and slow, and would
+  enrich half-finished work. The structural re-ingest gives an orch/agent (via MCP) everything
+  needed to request summaries itself if it wants them — without Hylla auto-calling an external API.
+- **Enrichment is a SEPARATE, explicit call.** Full enrichment fires only when **the MCP
+  consumer or the user explicitly asks for it**, and only **after all edits in a batch have
+  landed** — never implicitly per edit.
+- **Gates run BEFORE enrichment.** All consumer-configured checks — lint, vet, tests, `-race`,
+  formatting, resource/memory-leak (tier-2) analysis, and any other configured gate — run and
+  pass *before* full enrichment is allowed to run. Enriching code that hasn't passed its gates
+  is wrong; enrichment is the *last* step, gated on a green batch.
+
+**SPEC action (Hylla):** the incremental-re-ingest path (write-contract consumer) is a
+**structural-update + enrichment-context-staging** operation, explicitly distinct from the
+full-enrichment pipeline. Document that full enrichment is consumer/user-triggered, batch-level
+(all edits landed), and gated on the consumer's configured checks — never auto-fired by an edit
+re-ingest. This aligns with the existing "Hylla never runs tests; test execution is the
+consumer's call" invariant (§1.1.X / VII.5) and the per-kind summary policy (§1.2.4).
 
 ---
 
