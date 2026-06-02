@@ -53,12 +53,15 @@ type nodeDoc struct {
 	UpdatedAt string `json:"updated_at,omitempty"`
 
 	// Locator predicates — from Position + file context (drop_020).
-	StartByte    int    `json:"start_byte,omitempty"`
-	EndByte      int    `json:"end_byte,omitempty"`
-	StartLine    int    `json:"start_line,omitempty"`
-	EndLine      int    `json:"end_line,omitempty"`
-	StartCol     int    `json:"start_col,omitempty"`
-	EndCol       int    `json:"end_col,omitempty"`
+	// Position fields are *int pointers so we can emit explicit presence signals:
+	// a non-nil &core.Position{} round-trips as non-nil (even if all-zero);
+	// nil Position → all six pointers nil → omitted by JSON marshaling.
+	StartByte    *int   `json:"start_byte,omitempty"`
+	EndByte      *int   `json:"end_byte,omitempty"`
+	StartLine    *int   `json:"start_line,omitempty"`
+	EndLine      *int   `json:"end_line,omitempty"`
+	StartCol     *int   `json:"start_col,omitempty"`
+	EndCol       *int   `json:"end_col,omitempty"`
 	FilePath     string `json:"file_path,omitempty"`
 	RegionHash   string `json:"region_hash,omitempty"`
 	FileRawHash  string `json:"file_raw_hash,omitempty"`
@@ -326,13 +329,16 @@ func buildNodeDoc(n ports.Node) nodeDoc {
 	}
 
 	// Project locator predicates from Position and file context (drop_020).
+	// Position presence is signaled by non-nil pointers: when Position != nil,
+	// set each pointer to the corresponding int value (even if all-zero).
+	// When Position is nil, leave all six pointers nil so JSON omits them.
 	if n.Core.Position != nil {
-		doc.StartByte = n.Core.Position.StartByte
-		doc.EndByte = n.Core.Position.EndByte
-		doc.StartLine = n.Core.Position.StartLine
-		doc.EndLine = n.Core.Position.EndLine
-		doc.StartCol = n.Core.Position.StartCol
-		doc.EndCol = n.Core.Position.EndCol
+		doc.StartByte = &n.Core.Position.StartByte
+		doc.EndByte = &n.Core.Position.EndByte
+		doc.StartLine = &n.Core.Position.StartLine
+		doc.EndLine = &n.Core.Position.EndLine
+		doc.StartCol = &n.Core.Position.StartCol
+		doc.EndCol = &n.Core.Position.EndCol
 	}
 	doc.FilePath = n.Core.FilePath
 	doc.RegionHash = n.Core.RegionHash

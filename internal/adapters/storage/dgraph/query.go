@@ -343,12 +343,15 @@ type jsonRow struct {
 
 	// Locator and hash predicates (drop_020) — used to reconstruct
 	// NodeCore.Position, NodeCore.FilePath, and hash fields.
-	StartByte    int    `json:"start_byte,omitempty"`
-	EndByte      int    `json:"end_byte,omitempty"`
-	StartLine    int    `json:"start_line,omitempty"`
-	EndLine      int    `json:"end_line,omitempty"`
-	StartCol     int    `json:"start_col,omitempty"`
-	EndCol       int    `json:"end_col,omitempty"`
+	// Position fields are *int pointers to detect presence: when any pointer
+	// is non-nil, a Position was stored and should be reconstructed as non-nil
+	// (even if all-zero). When all six are nil, Position is nil.
+	StartByte    *int   `json:"start_byte,omitempty"`
+	EndByte      *int   `json:"end_byte,omitempty"`
+	StartLine    *int   `json:"start_line,omitempty"`
+	EndLine      *int   `json:"end_line,omitempty"`
+	StartCol     *int   `json:"start_col,omitempty"`
+	EndCol       *int   `json:"end_col,omitempty"`
 	FilePath     string `json:"file_path,omitempty"`
 	RegionHash   string `json:"region_hash,omitempty"`
 	FileRawHash  string `json:"file_raw_hash,omitempty"`
@@ -365,6 +368,15 @@ type jsonRow struct {
 	Domain            string `json:"domain,omitempty"`
 	DOI               string `json:"doi,omitempty"`
 	PublicationYear   int    `json:"publication_year,omitempty"`
+}
+
+// derefIntOrZero safely dereferences an *int, returning 0 if the pointer is nil.
+// Used by jsonToNode when reconstructing Position fields from pointers.
+func derefIntOrZero(p *int) int {
+	if p == nil {
+		return 0
+	}
+	return *p
 }
 
 // jsonToNode maps a single DGraph JSON row to a ports.Node, dispatching the
@@ -407,17 +419,21 @@ func jsonToNode(r jsonRow) ports.Node {
 		},
 	}
 
-	// Reconstruct Position only if at least one position field is present.
-	// The zero-value position (0,0,0,0,0,0) is semantically distinct from
-	// "no position persisted" (nil), so we only allocate when we have data.
-	if r.StartByte != 0 || r.EndByte != 0 || r.StartLine != 0 || r.EndLine != 0 || r.StartCol != 0 || r.EndCol != 0 {
+	// Reconstruct Position only if at least one of the six position pointers
+	// is non-nil. This preserves the distinction between "no Position" (all
+	// pointers nil) and "all-zero Position" (at least one pointer non-nil,
+	// dereferenced as 0). Pointers are never partially set — either all six
+	// are non-nil (when Position was written) or all six are nil.
+	if r.StartByte != nil || r.EndByte != nil || r.StartLine != nil ||
+		r.EndLine != nil || r.StartCol != nil || r.EndCol != nil {
+		// Safely dereference each pointer, treating nil as 0.
 		n.Core.Position = &core.Position{
-			StartByte: r.StartByte,
-			EndByte:   r.EndByte,
-			StartLine: r.StartLine,
-			EndLine:   r.EndLine,
-			StartCol:  r.StartCol,
-			EndCol:    r.EndCol,
+			StartByte: derefIntOrZero(r.StartByte),
+			EndByte:   derefIntOrZero(r.EndByte),
+			StartLine: derefIntOrZero(r.StartLine),
+			EndLine:   derefIntOrZero(r.EndLine),
+			StartCol:  derefIntOrZero(r.StartCol),
+			EndCol:    derefIntOrZero(r.EndCol),
 		}
 	}
 

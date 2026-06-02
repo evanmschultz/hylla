@@ -11,6 +11,12 @@ import (
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
+// intPtr is a helper for test struct literals; converts an int to *int.
+// Useful for jsonRow position fields which are now *int pointers.
+func intPtr(v int) *int {
+	return &v
+}
+
 // TestReadNode_ClosedGuardFiresFirst verifies the AC A2 invariant: the first
 // executable line of ReadNode is the checkOpen guard. A closed adapter must
 // return errClosed BEFORE any validation runs, so a closed adapter receiving
@@ -383,12 +389,12 @@ func TestJsonToNode_ExtensionDispatch(t *testing.T) {
 				VersionEnd:        core.OpenVersionEnd,
 				PackageImportPath: "github.com/x/y",
 				LanguageID:        "go",
-				StartByte:         100,
-				EndByte:           250,
-				StartLine:         5,
-				EndLine:           10,
-				StartCol:          2,
-				EndCol:            4,
+				StartByte:         intPtr(100),
+				EndByte:           intPtr(250),
+				StartLine:         intPtr(5),
+				EndLine:           intPtr(10),
+				StartCol:          intPtr(2),
+				EndCol:            intPtr(4),
 				FilePath:          "internal/pkg/file.go",
 				RegionHash:        "abc123",
 				FileRawHash:       "raw789",
@@ -666,6 +672,139 @@ func TestEncodeCursor_RoundTrip(t *testing.T) {
 		if got != n {
 			t.Fatalf("round-trip n=%d: got %d", n, got)
 		}
+	}
+}
+
+// TestJsonToNode_PositionPresenceSignaling_AllZeroRoundTrips asserts that
+// jsonToNode correctly decodes a non-nil all-zero Position from *int pointers:
+// when any of the six position pointers are non-nil (even if all dereference
+// to 0), Position is reconstructed as non-nil. This tests the round-trip fix
+// for the drop_020 bug: JSON with explicit 0s → &core.Position{} (not nil).
+func TestJsonToNode_PositionPresenceSignaling_AllZeroRoundTrips(t *testing.T) {
+	t.Parallel()
+
+	zero := 0
+	row := jsonRow{
+		ArtifactID:   "test",
+		Branch:       "main",
+		NodeID:       "n1",
+		Kind:         "code.Block",
+		VersionStart: 1,
+		VersionEnd:   core.OpenVersionEnd,
+		// Six position pointers are all non-nil &0 (presence signal).
+		StartByte: &zero,
+		EndByte:   &zero,
+		StartLine: &zero,
+		EndLine:   &zero,
+		StartCol:  &zero,
+		EndCol:    &zero,
+		FilePath:  "file.go",
+	}
+	node := jsonToNode(row)
+
+	// Position must be reconstructed as non-nil.
+	if node.Core.Position == nil {
+		t.Fatal("Position is nil; expected non-nil when position pointers are non-nil")
+	}
+
+	// All fields must be zero.
+	if node.Core.Position.StartByte != 0 {
+		t.Errorf("StartByte = %d, want 0", node.Core.Position.StartByte)
+	}
+	if node.Core.Position.EndByte != 0 {
+		t.Errorf("EndByte = %d, want 0", node.Core.Position.EndByte)
+	}
+	if node.Core.Position.StartLine != 0 {
+		t.Errorf("StartLine = %d, want 0", node.Core.Position.StartLine)
+	}
+	if node.Core.Position.EndLine != 0 {
+		t.Errorf("EndLine = %d, want 0", node.Core.Position.EndLine)
+	}
+	if node.Core.Position.StartCol != 0 {
+		t.Errorf("StartCol = %d, want 0", node.Core.Position.StartCol)
+	}
+	if node.Core.Position.EndCol != 0 {
+		t.Errorf("EndCol = %d, want 0", node.Core.Position.EndCol)
+	}
+}
+
+// TestJsonToNode_PositionNil_NoPointers asserts that jsonToNode correctly
+// leaves Position nil when all six position pointers are nil (the absence signal).
+// This tests the inverse round-trip: no position pointers → nil Position.
+func TestJsonToNode_PositionNil_NoPointers(t *testing.T) {
+	t.Parallel()
+
+	row := jsonRow{
+		ArtifactID:   "test",
+		Branch:       "main",
+		NodeID:       "n1",
+		Kind:         "code.Block",
+		VersionStart: 1,
+		VersionEnd:   core.OpenVersionEnd,
+		// All six position pointers are nil (no presence signal).
+		FilePath: "file.go",
+	}
+	node := jsonToNode(row)
+
+	// Position must be nil.
+	if node.Core.Position != nil {
+		t.Fatalf("Position is non-nil; expected nil when all position pointers are nil, got %#v", node.Core.Position)
+	}
+
+	// FilePath should still be populated (independent of Position).
+	if node.Core.FilePath != "file.go" {
+		t.Errorf("FilePath = %q, want %q", node.Core.FilePath, "file.go")
+	}
+}
+
+// TestJsonToNode_PositionPartialPointers asserts that jsonToNode treats a
+// partial set of position pointers (e.g., some non-nil, some nil) as a presence
+// signal: if ANY pointer is non-nil, Position is reconstructed. Missing pointers
+// dereference to 0. This defensive check ensures the presence/absence logic is
+// robust even if the write side is asymmetric (should not happen in practice,
+// but the decode side must be safe).
+func TestJsonToNode_PositionPartialPointers(t *testing.T) {
+	t.Parallel()
+
+	five := 5
+	row := jsonRow{
+		ArtifactID:   "test",
+		Branch:       "main",
+		NodeID:       "n1",
+		Kind:         "code.Block",
+		VersionStart: 1,
+		VersionEnd:   core.OpenVersionEnd,
+		// Only StartByte is non-nil; others are nil.
+		// In practice, all should be set together, but defensive decode is ok.
+		StartByte: &five,
+		// EndByte, StartLine, EndLine, StartCol, EndCol: nil
+		FilePath: "file.go",
+	}
+	node := jsonToNode(row)
+
+	// Position must be non-nil (at least one pointer was non-nil).
+	if node.Core.Position == nil {
+		t.Fatal("Position is nil; expected non-nil when at least one position pointer is non-nil")
+	}
+
+	// StartByte must be 5; others must be 0 (deref'd from nil).
+	if node.Core.Position.StartByte != 5 {
+		t.Errorf("StartByte = %d, want 5", node.Core.Position.StartByte)
+	}
+	if node.Core.Position.EndByte != 0 {
+		t.Errorf("EndByte = %d, want 0 (deref'd from nil)", node.Core.Position.EndByte)
+	}
+	if node.Core.Position.StartLine != 0 {
+		t.Errorf("StartLine = %d, want 0 (deref'd from nil)", node.Core.Position.StartLine)
+	}
+	if node.Core.Position.EndLine != 0 {
+		t.Errorf("EndLine = %d, want 0 (deref'd from nil)", node.Core.Position.EndLine)
+	}
+	if node.Core.Position.StartCol != 0 {
+		t.Errorf("StartCol = %d, want 0 (deref'd from nil)", node.Core.Position.StartCol)
+	}
+	if node.Core.Position.EndCol != 0 {
+		t.Errorf("EndCol = %d, want 0 (deref'd from nil)", node.Core.Position.EndCol)
 	}
 }
 

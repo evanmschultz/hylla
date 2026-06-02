@@ -426,24 +426,24 @@ func TestBuildNodeDoc_LocatorAndSignature_ProjectsPositionAndCodeExt(t *testing.
 	}
 	doc := buildNodeDoc(n)
 
-	// Assert Position fields are projected.
-	if doc.StartByte != 100 {
-		t.Errorf("StartByte = %d, want 100", doc.StartByte)
+	// Assert Position fields are projected as non-nil pointers.
+	if doc.StartByte == nil || *doc.StartByte != 100 {
+		t.Errorf("StartByte = %v, want non-nil *100", doc.StartByte)
 	}
-	if doc.EndByte != 150 {
-		t.Errorf("EndByte = %d, want 150", doc.EndByte)
+	if doc.EndByte == nil || *doc.EndByte != 150 {
+		t.Errorf("EndByte = %v, want non-nil *150", doc.EndByte)
 	}
-	if doc.StartLine != 5 {
-		t.Errorf("StartLine = %d, want 5", doc.StartLine)
+	if doc.StartLine == nil || *doc.StartLine != 5 {
+		t.Errorf("StartLine = %v, want non-nil *5", doc.StartLine)
 	}
-	if doc.EndLine != 7 {
-		t.Errorf("EndLine = %d, want 7", doc.EndLine)
+	if doc.EndLine == nil || *doc.EndLine != 7 {
+		t.Errorf("EndLine = %v, want non-nil *7", doc.EndLine)
 	}
-	if doc.StartCol != 10 {
-		t.Errorf("StartCol = %d, want 10", doc.StartCol)
+	if doc.StartCol == nil || *doc.StartCol != 10 {
+		t.Errorf("StartCol = %v, want non-nil *10", doc.StartCol)
 	}
-	if doc.EndCol != 20 {
-		t.Errorf("EndCol = %d, want 20", doc.EndCol)
+	if doc.EndCol == nil || *doc.EndCol != 20 {
+		t.Errorf("EndCol = %v, want non-nil *20", doc.EndCol)
 	}
 
 	// Assert file context and hashes are projected.
@@ -500,10 +500,10 @@ func TestBuildNodeDoc_LocatorAndSignature_ProjectsPositionAndCodeExt(t *testing.
 	}
 	doc2 := buildNodeDoc(n2)
 
-	// Position fields should be zero when Position is nil.
-	if doc2.StartByte != 0 || doc2.EndByte != 0 || doc2.StartLine != 0 ||
-		doc2.EndLine != 0 || doc2.StartCol != 0 || doc2.EndCol != 0 {
-		t.Errorf("Position fields should be zero when Position is nil: %+v", doc2)
+	// Position pointer fields should be nil when Position is nil.
+	if doc2.StartByte != nil || doc2.EndByte != nil || doc2.StartLine != nil ||
+		doc2.EndLine != nil || doc2.StartCol != nil || doc2.EndCol != nil {
+		t.Errorf("Position pointers should be nil when Position is nil: %+v", doc2)
 	}
 
 	// FilePath should still be projectable (even if empty in this case).
@@ -992,6 +992,137 @@ func TestUpsertArtifact_FakeTxn_DoError_Wraps(t *testing.T) {
 	}
 	if txn.discardCalls != 1 {
 		t.Errorf("discardCalls = %d, want 1 (defer)", txn.discardCalls)
+	}
+}
+
+// TestBuildNodeDoc_PositionPresenceSignaling_AllZeroRoundTrips asserts that
+// buildNodeDoc correctly signals Position presence using non-nil *int pointers:
+// a non-nil &core.Position{} (all-zero fields) emits six non-nil int pointers
+// to JSON, allowing faithful round-trip. Tests the specific bug from drop_020:
+// write &core.Position{} → read back &core.Position{} (NOT nil).
+func TestBuildNodeDoc_PositionPresenceSignaling_AllZeroRoundTrips(t *testing.T) {
+	t.Parallel()
+
+	// Case 1: all-zero Position must emit presence signal (non-nil pointers).
+	n := ports.Node{
+		Core: ports.NodeCore{
+			ID:          "func.ZeroPos",
+			ArtifactRef: core.ArtifactRef{ArtifactID: "test", Branch: "main"},
+			Version:     core.Version{Start: 1, End: core.OpenVersionEnd},
+			Kind:        "code.Block",
+			Position:    &core.Position{}, // all-zero, but non-nil
+			FilePath:    "file.go",
+		},
+		CodeExt: &ports.CodeNodeExt{PackageImportPath: "pkg", LanguageID: "go"},
+	}
+	doc := buildNodeDoc(n)
+
+	// All six pointers must be non-nil when Position is non-nil.
+	if doc.StartByte == nil {
+		t.Error("StartByte pointer is nil; expected non-nil for non-nil Position")
+	}
+	if doc.EndByte == nil {
+		t.Error("EndByte pointer is nil; expected non-nil for non-nil Position")
+	}
+	if doc.StartLine == nil {
+		t.Error("StartLine pointer is nil; expected non-nil for non-nil Position")
+	}
+	if doc.EndLine == nil {
+		t.Error("EndLine pointer is nil; expected non-nil for non-nil Position")
+	}
+	if doc.StartCol == nil {
+		t.Error("StartCol pointer is nil; expected non-nil for non-nil Position")
+	}
+	if doc.EndCol == nil {
+		t.Error("EndCol pointer is nil; expected non-nil for non-nil Position")
+	}
+
+	// All dereferenced values must be 0.
+	if doc.StartByte != nil && *doc.StartByte != 0 {
+		t.Errorf("*StartByte = %d, want 0", *doc.StartByte)
+	}
+	if doc.EndByte != nil && *doc.EndByte != 0 {
+		t.Errorf("*EndByte = %d, want 0", *doc.EndByte)
+	}
+	if doc.StartLine != nil && *doc.StartLine != 0 {
+		t.Errorf("*StartLine = %d, want 0", *doc.StartLine)
+	}
+	if doc.EndLine != nil && *doc.EndLine != 0 {
+		t.Errorf("*EndLine = %d, want 0", *doc.EndLine)
+	}
+	if doc.StartCol != nil && *doc.StartCol != 0 {
+		t.Errorf("*StartCol = %d, want 0", *doc.StartCol)
+	}
+	if doc.EndCol != nil && *doc.EndCol != 0 {
+		t.Errorf("*EndCol = %d, want 0", *doc.EndCol)
+	}
+
+	// JSON round-trip: presence signal must persist (fields not omitted).
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	rawStr := string(raw)
+
+	// All six position fields must be present in JSON.
+	for _, field := range []string{"start_byte", "end_byte", "start_line", "end_line", "start_col", "end_col"} {
+		if !strings.Contains(rawStr, `"`+field+`":0`) {
+			t.Errorf("expected JSON field %q with value 0 in output, got: %s", field, raw)
+		}
+	}
+}
+
+// TestBuildNodeDoc_PositionNil_OmitsPresenceSignal asserts that when
+// Core.Position is nil, buildNodeDoc leaves all six position pointers nil
+// so they are omitted by JSON marshaling.
+func TestBuildNodeDoc_PositionNil_OmitsPresenceSignal(t *testing.T) {
+	t.Parallel()
+
+	n := ports.Node{
+		Core: ports.NodeCore{
+			ID:          "func.NoPos",
+			ArtifactRef: core.ArtifactRef{ArtifactID: "test", Branch: "main"},
+			Version:     core.Version{Start: 1, End: core.OpenVersionEnd},
+			Kind:        "code.Block",
+			// Position is nil (zero-value)
+			FilePath: "file.go",
+		},
+		CodeExt: &ports.CodeNodeExt{PackageImportPath: "pkg", LanguageID: "go"},
+	}
+	doc := buildNodeDoc(n)
+
+	// All six pointers must be nil when Position is nil.
+	if doc.StartByte != nil {
+		t.Errorf("StartByte pointer is non-nil; expected nil for nil Position, got %d", *doc.StartByte)
+	}
+	if doc.EndByte != nil {
+		t.Errorf("EndByte pointer is non-nil; expected nil for nil Position, got %d", *doc.EndByte)
+	}
+	if doc.StartLine != nil {
+		t.Errorf("StartLine pointer is non-nil; expected nil for nil Position, got %d", *doc.StartLine)
+	}
+	if doc.EndLine != nil {
+		t.Errorf("EndLine pointer is non-nil; expected nil for nil Position, got %d", *doc.EndLine)
+	}
+	if doc.StartCol != nil {
+		t.Errorf("StartCol pointer is non-nil; expected nil for nil Position, got %d", *doc.StartCol)
+	}
+	if doc.EndCol != nil {
+		t.Errorf("EndCol pointer is non-nil; expected nil for nil Position, got %d", *doc.EndCol)
+	}
+
+	// JSON round-trip: position fields must be omitted (due to nil pointers).
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	rawStr := string(raw)
+
+	// None of the six position fields should be present in JSON.
+	for _, field := range []string{"start_byte", "end_byte", "start_line", "end_line", "start_col", "end_col"} {
+		if strings.Contains(rawStr, `"`+field+`"`) {
+			t.Errorf("position field %q should be omitted in JSON when Position is nil: %s", field, raw)
+		}
 	}
 }
 
