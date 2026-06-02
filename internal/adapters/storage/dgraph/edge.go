@@ -260,6 +260,9 @@ func (a *Adapter) DeleteArtifact(ctx context.Context, ref core.ArtifactRef) erro
 // nested objects so they fit the schema's `string` predicate declaration.
 // Nil maps encode as the empty string ("") per AC A6 — NOT as JSON null,
 // which the string predicate cannot represent.
+//
+// confidence_tier, edge_source_file, and edge_source_region project the new
+// Edge.ConfidenceTier + Edge.Provenance fields per SPEC §4.1 + §6.7.8.
 type edgeJSONPayload struct {
 	DgraphType       []string `json:"dgraph.type"`
 	ArtifactID       string   `json:"artifact_id"`
@@ -273,6 +276,9 @@ type edgeJSONPayload struct {
 	EdgeMetadata     string   `json:"edge_metadata"`
 	EdgeVersionStart int64    `json:"edge_version_start"`
 	EdgeVersionEnd   int64    `json:"edge_version_end"`
+	ConfidenceTier   string   `json:"confidence_tier,omitempty"`
+	EdgeSourceFile   string   `json:"edge_source_file,omitempty"`
+	EdgeSourceRegion string   `json:"edge_source_region,omitempty"`
 }
 
 // edgeToJSON marshals an Edge into the SetJson payload DGraph expects.
@@ -285,6 +291,12 @@ type edgeJSONPayload struct {
 //   - artifact_id and branch are sourced directly from e.ArtifactRef
 //     (Edge.Validate has already enforced both non-empty per the R3
 //     [[fail-loud-always]] rule — no separate ref parameter needed).
+//   - confidence_tier projects e.ConfidenceTier directly as a string; the
+//     schema declares this as an indexed @hash predicate per SPEC §4.1.
+//   - edge_source_file and edge_source_region project e.Provenance fields
+//     (non-empty for INFERRED edges, empty for EXTRACTED/AMBIGUOUS). The
+//     schema declares these as indexed @hash (file) and string (region)
+//     per SPEC §4.1 + §6.7.8.
 //
 // Forward-only enforcement is server-side in droplet_11_0's schema.dql + the
 // upsert mutation issued from WriteEdge; this client-side helper does not
@@ -312,6 +324,9 @@ func edgeToJSON(e ports.Edge) ([]byte, error) {
 		EdgeMetadata:     edgeMeta,
 		EdgeVersionStart: e.Version.Start,
 		EdgeVersionEnd:   e.Version.End,
+		ConfidenceTier:   string(e.ConfidenceTier),
+		EdgeSourceFile:   e.Provenance.SourceFile,
+		EdgeSourceRegion: e.Provenance.SourceRegion,
 	}
 	return json.Marshal(payload)
 }

@@ -348,6 +348,105 @@ func TestEdgeToJSON_PopulatesScopeAndVersion(t *testing.T) {
 	}
 }
 
+// TestEdgeToJSON_ProjectsConfidenceTierAndProvenance verifies that edgeToJSON
+// projects the Edge.ConfidenceTier and Edge.Provenance fields into the JSON
+// payload per SPEC §4.1 + §6.7.8. The test covers three cases:
+//   - EXTRACTED edge with empty provenance (omitempty applies, fields absent)
+//   - INFERRED edge with populated provenance (fields present)
+//   - AMBIGUOUS edge with empty provenance (omitempty applies, fields absent)
+func TestEdgeToJSON_ProjectsConfidenceTierAndProvenance(t *testing.T) {
+	t.Parallel()
+
+	t.Run("EXTRACTED_no_provenance", func(t *testing.T) {
+		t.Parallel()
+		e := makeValidEdge()
+		e.ConfidenceTier = ports.EXTRACTED
+		e.Provenance = ports.EdgeProvenance{} // empty provenance
+		e.ArtifactRef = core.ArtifactRef{ArtifactID: "art", Branch: "main"}
+
+		pb, err := edgeToJSON(e)
+		if err != nil {
+			t.Fatalf("edgeToJSON returned error: %v", err)
+		}
+
+		var decoded map[string]any
+		if err := json.Unmarshal(pb, &decoded); err != nil {
+			t.Fatalf("json.Unmarshal: %v", err)
+		}
+
+		if got := decoded["confidence_tier"]; got != "EXTRACTED" {
+			t.Errorf("confidence_tier = %v, want %q", got, "EXTRACTED")
+		}
+		// omitempty should omit empty provenance fields
+		if _, ok := decoded["edge_source_file"]; ok && decoded["edge_source_file"] != "" {
+			t.Errorf("edge_source_file should be omitted or empty for EXTRACTED edge, got %v", decoded["edge_source_file"])
+		}
+		if _, ok := decoded["edge_source_region"]; ok && decoded["edge_source_region"] != "" {
+			t.Errorf("edge_source_region should be omitted or empty for EXTRACTED edge, got %v", decoded["edge_source_region"])
+		}
+	})
+
+	t.Run("INFERRED_with_provenance", func(t *testing.T) {
+		t.Parallel()
+		e := makeValidEdge()
+		e.ConfidenceTier = ports.INFERRED
+		e.Provenance = ports.EdgeProvenance{
+			SourceFile:   "config/app.yaml",
+			SourceRegion: "42:18-42:35",
+		}
+		e.ArtifactRef = core.ArtifactRef{ArtifactID: "art", Branch: "main"}
+
+		pb, err := edgeToJSON(e)
+		if err != nil {
+			t.Fatalf("edgeToJSON returned error: %v", err)
+		}
+
+		var decoded map[string]any
+		if err := json.Unmarshal(pb, &decoded); err != nil {
+			t.Fatalf("json.Unmarshal: %v", err)
+		}
+
+		if got := decoded["confidence_tier"]; got != "INFERRED" {
+			t.Errorf("confidence_tier = %v, want %q", got, "INFERRED")
+		}
+		if got := decoded["edge_source_file"]; got != "config/app.yaml" {
+			t.Errorf("edge_source_file = %v, want %q", got, "config/app.yaml")
+		}
+		if got := decoded["edge_source_region"]; got != "42:18-42:35" {
+			t.Errorf("edge_source_region = %v, want %q", got, "42:18-42:35")
+		}
+	})
+
+	t.Run("AMBIGUOUS_no_provenance", func(t *testing.T) {
+		t.Parallel()
+		e := makeValidEdge()
+		e.ConfidenceTier = ports.AMBIGUOUS
+		e.Provenance = ports.EdgeProvenance{} // empty provenance
+		e.ArtifactRef = core.ArtifactRef{ArtifactID: "art", Branch: "main"}
+
+		pb, err := edgeToJSON(e)
+		if err != nil {
+			t.Fatalf("edgeToJSON returned error: %v", err)
+		}
+
+		var decoded map[string]any
+		if err := json.Unmarshal(pb, &decoded); err != nil {
+			t.Fatalf("json.Unmarshal: %v", err)
+		}
+
+		if got := decoded["confidence_tier"]; got != "AMBIGUOUS" {
+			t.Errorf("confidence_tier = %v, want %q", got, "AMBIGUOUS")
+		}
+		// omitempty should omit empty provenance fields
+		if _, ok := decoded["edge_source_file"]; ok && decoded["edge_source_file"] != "" {
+			t.Errorf("edge_source_file should be omitted or empty for AMBIGUOUS edge, got %v", decoded["edge_source_file"])
+		}
+		if _, ok := decoded["edge_source_region"]; ok && decoded["edge_source_region"] != "" {
+			t.Errorf("edge_source_region should be omitted or empty for AMBIGUOUS edge, got %v", decoded["edge_source_region"])
+		}
+	})
+}
+
 // TestEncodeMetadataString_EmptyMapReturnsEmptyString verifies the
 // encodeMetadataString helper renders nil and zero-length maps as the empty
 // string per AC A6, without invoking json.Marshal.
