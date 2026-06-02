@@ -649,9 +649,11 @@ Every cross-artifact edge carries:
 - `relation_kind` — semantic class (e.g. `implements`, `cites`, `analogous-to`, `prerequisite-of`, `concept-shared`, `algorithm-instance-of`). Open enumeration; rebuild ships defaults but consumers can register new relation kinds.
 - `algo_provenance` — the algorithm that COMPUTED the edge (e.g. `embedding-cosine@v0.3.1`, `concept-tag-jaccard@v0.1.0`, `human-curated`). Required field; lets queries filter by trust level + reproduce the computation.
 - `confidence` — `[0.0, 1.0]` numeric. Algorithm-emitted edges carry computed confidence; human-curated edges default to `1.0`.
+- `confidence_tier` — categorical edge-derivation tier (per §6.7.8): `EXTRACTED` (tree-sitter structural OR LSP-semantic — exact, high trust), `INFERRED` (LLM/heuristic — used when no LSP is available or across the code↔non-code boundary; carries a lower numeric `confidence`), `AMBIGUOUS` (multiple candidate resolutions or unresolvable). Records *how* the edge was derived so consumers trust-filter by derivation method, complementing the numeric `confidence` and `algo_provenance`. (graphify-informed + the Båge LSP-absence model, §6.7.8.)
 - `metadata` — open key/value bag for human-curated annotation or ad-hoc edge metadata. Algorithm-specific structured params go in `algo_metadata` (§4.3.3), NOT in `metadata`.
 - `provenance.source_attribution` — source citation when the edge was inferred from a specific document, paper, or repo file (per the profit-sharing-data-model axis surfaced by droplet 2.2 / `RESEARCH_VISION_DISTILLATION.md` axis (j) — every concept-edge ultimately traces to a citable source so attribution + future profit-sharing flows have a target).
 - `provenance.copyright_holder` — known copyright holder for cited source content; populated when the source is published material with identifiable author / publisher / org.
+- `provenance.source_file` / `provenance.source_region` — for `INFERRED`/tier-3 edges (a non-code file naming a code symbol — §6.7.8), the file path + byte region locating *where the inferred reference lives*, so a later rename can find and flag the now-stale reference (§6.7.8 stale-tier-3-flagging). Distinct from the §6.7.5 node-locator bundle: those locate a node's *own* source region; these locate the *evidence site* of an inferred edge in a different (often non-code) file.
 - `version_start` / `version_end` — schema-managed temporal fields (per `resources/schema/dgraph_v25.dql:23-39` carry forward); edges close + recreate on update, preserving prior versions.
 
 #### §4.1.1 Enrichment metadata — 6 sibling top-level scalar predicates
@@ -1559,6 +1561,38 @@ Node identity is **path-based and unique** (Go: `path/to/package/<block-name>`; 
 - **Referencing nodes** — identity unchanged; each gets a **new content version** (its call-site text changed). Do NOT re-identify referencers.
 
 The identity transition + locator refresh (`byte_range`, `file_raw_hash`, `file_norm_hash` from Båge's `Prepare` result) land in the **same commit**. This requires **bulk edge re-pointing in a single transaction driven by an external LSP reference set** — a capability the StoragePort write path MUST support (a forward-only §3.1.13 transition expressed as a batch). *Falsifiable: a rename that re-identifies a referencing node, leaves a declaration's edges orphaned across the transition, or splits the identity transition and locator refresh across separate commits.*
+
+### §6.7.8 Graph-build granularity + three-tier edge sourcing + LSP-absence (Båge node-granularity reconciliation)
+
+Reconciles `BAGE_NODE_GRANULARITY_AND_LSP_ABSENCE.md` (2026-06-02). Båge round-trips *every* file a codebase contains (source, config, markup, docs, build files) and gives Hylla a stable region anchor for each; most file types have **no Language Server**, and the absence of an LSP is the **common** case, not the exception. The graph layer is built deliberately around that.
+
+**Block-level node granularity (REQUIRED — floor, not ceiling).** The build MUST create a node at **every named tree-sitter block**, not only functions/methods/types. The minimum construct floor (per language, exact list frozen at each adapter drop):
+- **Declarations** — packages/modules, imports, types/structs/interfaces/enums, consts/vars, functions/methods, fields.
+- **Lifecycle & resource constructs** — `defer`/`with`/`try-finally`/`using`, file open/close, acquire/release, `Close()`/`Drop`/destructor sites (so the graph is navigable for memory open/close + file open/close pairing — §6.12 leak-pairing depends on these as tier-2 nodes per Part I.3 / §4.2.2).
+- **Concurrency constructs** — goroutine/thread/task spawns, lock/unlock, channel ops, `async`/`await`, mutex acquire/release (§6.12 concurrency checks).
+- **Control-flow blocks** where they carry meaning — loops, conditionals guarding a resource, lifetime-bounding scopes.
+- **Config/markup structure** (non-code) — top-level keys/tables (YAML/TOML), elements (XML/HTML), targets (Make/Just), stages/instructions (Dockerfile), headings (Markdown) — so a config value that *names a symbol* can be an edge endpoint.
+
+Rule: if a construct is something an agent might navigate to, reason about, or that participates in a lifecycle/concurrency pair, it gets a node. The CST already exposes these; the build MUST NOT collapse them to function granularity.
+
+**Three-tier edge sourcing — nodes come from tree-sitter; EDGES are sourced in priority order**, each tagged with the §4.1 `confidence_tier` + `algo_provenance` recording *how* it was derived:
+1. **Tree-sitter (structural) → `EXTRACTED`.** Containment, sibling/order, same-file syntactic references the grammar exposes directly. Always available, cheapest, exact.
+2. **LSP (semantic) → `EXTRACTED`, when a server exists.** Cross-file references, call graph, definitions, rename-impact sets — the accurate tier for the LSP-backed languages (§6.5 / §6.8). Use it whenever present.
+3. **LLM/heuristic (inferred) → `INFERRED` (lower `confidence`).** When no LSP exists, or across the **code↔non-code boundary** (a Dockerfile `CMD` invoking a binary, a YAML config naming a handler, a Justfile calling a script, a Markdown doc referencing a function), no server links the string to a code symbol — infer the edge with the LLM (or a high-confidence heuristic name-match), tagged `INFERRED`. Unresolvable / multiple-candidate cases are `AMBIGUOUS`.
+
+**Stale-tier-3-reference flagging on rename (extends §6.7.7).** Because tier-3 (`INFERRED`) references cannot be tracked semantically, a Båge rename's `EditResult` (§6.7.5) tells Hylla which symbol changed; Hylla re-resolves and **flags the now-stale `INFERRED` references** in config/doc files for review — it does **NOT** auto-rewrite them (no semantic tool guarantees the link). The `provenance.source_file`/`source_region` (§4.1) is what makes those references findable. *Falsifiable: a rename that auto-rewrites an `INFERRED` cross-file reference, or that fails to flag a config/doc reference naming the renamed symbol.*
+
+**Re-resolution on edit = incremental structural + TARGETED tier-3 inference, NOT full enrichment.** A Båge commit's `EditResult` re-resolves **only** the affected nodes/edges: re-parse the changed leg, relocate via `region_hash`, recompute tier-1 edges, re-run LSP for tier-2 where a server exists, and mark tier-3 references touching a renamed symbol stale. Any tier-3 *edge inference* here is a **narrow LLM call scoped to the changed symbol's references**, never a corpus re-enrichment. Full enrichment stays the separate, batch-level, all-checks-gated call of §6.7.6.4 / §8b.
+
+**Full file-type surface (Båge round-trip + Hylla nodes).** `LSP-backed` = tier-2 semantic edges available; `grammar` = structural nodes + tier-1/tier-3 edges; `text fallback` = line/byte round-trip with file/section-coarse nodes only.
+- **LSP-backed languages:** Go, Python, TypeScript, TSX, JavaScript, Rust, C, C++, C#, Java, Swift. (Ruby: round-trip + nodes only — ruby-lsp lacks functional rename, so no LSP rename tier.)
+- **Structured non-code (grammar; tier-1 + tier-3 edges):** JSON, YAML, TOML, XML, HTML, CSS, SCSS, Markdown, Dockerfile, Makefile, Justfile, shell scripts, `.ini`/`.env`-class configs.
+- **Text fallback (coarse round-trip):** `.txt`, license files, any extension with no registered grammar — editable + anchorable; nodes are file/section-coarse.
+Coverage bar: every type round-trips losslessly and is exercised by a test (structural round-trip + block-node test where a grammar exists; byte-exact round-trip test where text fallback applies).
+
+**LSP-absence strategy.** (1) Never gate editing on an LSP — Båge's region-anchored model works without one. (2) **Degrade edges, not nodes** — tree-sitter still yields granular nodes for any grammar'd file; only the *semantic edge* tier is missing without an LSP, filled by `INFERRED` edges whose lower `confidence` makes the uncertainty visible rather than silent. (3) Use the rename signal to find blind spots (stale-tier-3-flagging). (4) Reserve full LLM enrichment for the gated batch pass (§6.7.6.4).
+
+*Falsifiable (granularity): a tree-sitter adapter that emits only function/type/method nodes and collapses lifecycle/concurrency/config-markup constructs. Falsifiable (sourcing): an edge persisted without a `confidence_tier`, or an `INFERRED` edge carrying the same trust weight as an `EXTRACTED` one. Falsifiable (surface): a Båge-round-trippable file type with no Hylla node coverage or no round-trip test.*
 
 ### §6.8 LSP shipping strategy — 3-tier (Hylla-distribution-bundled by default)
 
