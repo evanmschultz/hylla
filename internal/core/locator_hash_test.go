@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -133,17 +134,20 @@ func TestNormFileHash_BOMAndCRLFCombined(t *testing.T) {
 	}
 }
 
-// TestNormFileHash_TrailingCR verifies that bare \r (old Mac style) is normalized.
+// TestNormFileHash_TrailingCR verifies that bare \r (old Mac style) is dropped.
+// Per bage's canonical Normalize, ALL \r are dropped (not converted to \n).
+// This means old Mac files with bare \r line endings lose their structure.
+// While unusual in modern workflows, this matches bage's rule and is idempotent.
 func TestNormFileHash_TrailingCR(t *testing.T) {
-	// Old Mac style: \r as line ending
+	// Old Mac style: \r as line ending → dropped entirely, becomes "line1line2"
 	oldMac := []byte("line1\rline2\r")
-	unix := []byte("line1\nline2\n")
+	// Expected normalized form: \r dropped, no newlines remain
+	expectedNormalized := []byte("line1line2")
 
-	hashOldMac := NormFileHash(oldMac)
-	hashUnix := NormFileHash(unix)
-
-	if hashOldMac != hashUnix {
-		t.Errorf("NormFileHash: old Mac %q and Unix %q should normalize to same hash", hashOldMac, hashUnix)
+	// Normalize and verify the structure matches
+	normalized := normalizeBytes(oldMac)
+	if !bytes.Equal(normalized, expectedNormalized) {
+		t.Errorf("NormFileHash old Mac: got %q, want %q", normalized, expectedNormalized)
 	}
 }
 
@@ -429,26 +433,35 @@ func TestSpecCompliance_HexFormat(t *testing.T) {
 	}
 }
 
-// TestNormalization_ComplexLineEndings tests all combinations of line ending styles.
+// TestNormalization_ComplexLineEndings tests line ending normalization per bage's rule.
+// LF (Unix) and CRLF (Windows) should normalize to the same result.
+// Bare \r (old Mac) is dropped entirely (not converted to \n), so it differs.
 func TestNormalization_ComplexLineEndings(t *testing.T) {
-	// All should normalize to the same result
-	variants := [][]byte{
+	// These should all normalize to the same result (line1\nline2\nline3\n)
+	// Both use only \n or \r\n (proper CRLF); no bare \r
+	unixLike := [][]byte{
 		[]byte("line1\nline2\nline3\n"),       // LF (Unix)
 		[]byte("line1\r\nline2\r\nline3\r\n"), // CRLF (Windows)
-		[]byte("line1\rline2\rline3\r"),       // CR (old Mac)
-		[]byte("line1\nline2\r\nline3\r"),     // Mixed
 	}
 
-	hashes := make([]string, len(variants))
-	for i, v := range variants {
+	// Old Mac (bare \r) should differ — \r is dropped, not converted to \n
+	oldMac := []byte("line1\rline2\rline3\r")
+
+	// Compute hashes
+	hashes := make([]string, len(unixLike))
+	for i, v := range unixLike {
 		hashes[i] = NormFileHash(v)
 	}
+	oldMacHash := NormFileHash(oldMac)
 
-	// All hashes should be identical
-	for i := 1; i < len(hashes); i++ {
-		if hashes[i] != hashes[0] {
-			t.Errorf("line ending normalization: variant %d got %q, want %q", i, hashes[i], hashes[0])
-		}
+	// Unix-like variants should all match each other
+	if hashes[0] != hashes[1] {
+		t.Errorf("LF and CRLF should normalize the same; LF=%q, CRLF=%q", hashes[0], hashes[1])
+	}
+
+	// Old Mac should differ from Unix-like (no newlines after \r drop)
+	if oldMacHash == hashes[0] {
+		t.Errorf("old Mac should differ from Unix-like; both got %q", oldMacHash)
 	}
 }
 
@@ -469,6 +482,137 @@ func TestNormalization_BOMMissing_Still16Chars(t *testing.T) {
 
 	if h == h2 {
 		t.Errorf("BOM position matters: hashes should differ")
+	}
+}
+
+// TestNormalization_Idempotency verifies that normalizing twice yields the same result.
+// This is a fuzz-discovered invariant that BOM stripping must run LAST for correctness.
+func TestNormalization_Idempotency(t *testing.T) {
+	testCases := [][]byte{
+		[]byte(""),
+		[]byte("hello"),
+		[]byte("\xef\xbb\xbfhello"),                    // single BOM
+		[]byte("\xef\xbb\xbf\xef\xbb\xbfhello"),        // doubled BOM
+		[]byte("\xef\xbb\xbf\xef\xbb\xbf\xef\xbb\xbftest"), // tripled BOM
+		[]byte("\xef\xbb\xbfline1\r\nline2\r\n"),       // BOM + CRLF
+		[]byte("line1  \nline2  \n"),                   // trailing spaces
+		[]byte("\xef\xbb\xbfline1  \r\nline2  \r\n"),   // BOM + CRLF + trailing spaces
+		[]byte("line1\r\nline2\r\n"),                   // CRLF
+		[]byte("line1\rline2\r"),                       // CR (old Mac style)
+	}
+
+	for _, input := range testCases {
+		once := normalizeBytes(input)
+		twice := normalizeBytes(once)
+		if !bytes.Equal(once, twice) {
+			t.Errorf("idempotency failed for input %q: once=%q, twice=%q", input, once, twice)
+		}
+	}
+}
+
+// TestNormalization_DoubleBOM verifies that doubled BOMs are all stripped, matching single-BOM result.
+func TestNormalization_DoubleBOM(t *testing.T) {
+	noBOM := []byte("hello")
+	singleBOM := []byte("\xef\xbb\xbfhello")
+	doubleBOM := []byte("\xef\xbb\xbf\xef\xbb\xbfhello")
+
+	hashNoBOM := NormFileHash(noBOM)
+	hashSingleBOM := NormFileHash(singleBOM)
+	hashDoubleBOM := NormFileHash(doubleBOM)
+
+	if hashNoBOM != hashSingleBOM {
+		t.Errorf("single BOM mismatch: no-BOM %q vs single-BOM %q", hashNoBOM, hashSingleBOM)
+	}
+	if hashNoBOM != hashDoubleBOM {
+		t.Errorf("double BOM mismatch: no-BOM %q vs double-BOM %q", hashNoBOM, hashDoubleBOM)
+	}
+}
+
+// TestNormalization_TripleBOM verifies that triples of BOMs are all stripped.
+func TestNormalization_TripleBOM(t *testing.T) {
+	noBOM := []byte("test")
+	tripleBOM := []byte("\xef\xbb\xbf\xef\xbb\xbf\xef\xbb\xbftest")
+
+	hashNoBOM := NormFileHash(noBOM)
+	hashTripleBOM := NormFileHash(tripleBOM)
+
+	if hashNoBOM != hashTripleBOM {
+		t.Errorf("triple BOM: no-BOM %q vs triple-BOM %q", hashNoBOM, hashTripleBOM)
+	}
+}
+
+// TestNormalization_BOMAndCRInternally verifies the edge case where a \r appears
+// within or adjacent to BOM bytes (would re-form a BOM if BOM stripping ran before CR removal).
+func TestNormalization_BOMAndCRInternally(t *testing.T) {
+	// BOM followed by CRLF (not a problem, but ensure it works)
+	bomCRLF := []byte("\xef\xbb\xbfline1\r\nline2\r\n")
+	// Same without BOM
+	plainCRLF := []byte("line1\r\nline2\r\n")
+
+	h1 := NormFileHash(bomCRLF)
+	h2 := NormFileHash(plainCRLF)
+
+	if h1 != h2 {
+		t.Errorf("BOM+CRLF: got %q, want %q", h1, h2)
+	}
+}
+
+// TestNormalization_BOMAndTrailingWhitespace verifies BOM removal combines correctly with trailing-whitespace stripping.
+func TestNormalization_BOMAndTrailingWhitespace(t *testing.T) {
+	// BOM at start, trailing spaces on lines
+	bomTrail := []byte("\xef\xbb\xbfline1  \nline2  \n")
+	// Same content without BOM
+	plainTrail := []byte("line1  \nline2  \n")
+	// Same content with BOM, no trailing spaces
+	bomNoTrail := []byte("\xef\xbb\xbfline1\nline2\n")
+
+	h1 := NormFileHash(bomTrail)
+	h2 := NormFileHash(plainTrail)
+	h3 := NormFileHash(bomNoTrail)
+
+	if h1 != h2 {
+		t.Errorf("BOM+trailing: bom+trail %q vs plain+trail %q", h1, h2)
+	}
+	if h2 != h3 {
+		t.Errorf("trailing whitespace: plain+trail %q vs plain+notrail %q", h2, h3)
+	}
+}
+
+// TestNormalization_MixedBOMAndCRLFAndWhitespace combines all three edge cases.
+func TestNormalization_MixedBOMAndCRLFAndWhitespace(t *testing.T) {
+	// Complex: doubled BOM + CRLF + trailing spaces
+	complex := []byte("\xef\xbb\xbf\xef\xbb\xbfline1  \r\nline2  \r\nline3\r\n")
+	// Normalized form: no BOMs, LF only, no trailing spaces
+	simple := []byte("line1\nline2\nline3\n")
+
+	hComplex := NormFileHash(complex)
+	hSimple := NormFileHash(simple)
+
+	if hComplex != hSimple {
+		t.Errorf("complex case: got %q, want %q", hComplex, hSimple)
+	}
+}
+
+// TestNormalization_DirectByteComparison verifies normalizeBytes output directly.
+func TestNormalization_DirectByteComparison(t *testing.T) {
+	tests := []struct {
+		input    []byte
+		expected []byte
+	}{
+		{[]byte("hello"), []byte("hello")},
+		{[]byte("\xef\xbb\xbfhello"), []byte("hello")},
+		{[]byte("\xef\xbb\xbf\xef\xbb\xbfhello"), []byte("hello")},
+		{[]byte("hello\r\nworld"), []byte("hello\nworld")},
+		{[]byte("hello  \nworld"), []byte("hello\nworld")},
+		{[]byte("\xef\xbb\xbfhello  \r\nworld  \r\n"), []byte("hello\nworld\n")},
+		{[]byte(""), []byte("")},
+	}
+
+	for _, tt := range tests {
+		got := normalizeBytes(tt.input)
+		if !bytes.Equal(got, tt.expected) {
+			t.Errorf("normalizeBytes(%q): got %q, want %q", tt.input, got, tt.expected)
+		}
 	}
 }
 

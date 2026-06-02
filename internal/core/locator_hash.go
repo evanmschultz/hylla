@@ -1,7 +1,6 @@
 package core
 
 import (
-	"bytes"
 	"fmt"
 
 	"github.com/cespare/xxhash/v2"
@@ -16,36 +15,57 @@ import (
 type FilePath string
 
 // normalizeBytes applies the shared normalization rule (SPEC §6.7.5, HYLLA_NODE_CONTRACT.md §4)
-// to compute deterministic hashes for region_hash and file_norm_hash. The rule:
+// to compute deterministic hashes for region_hash and file_norm_hash. The rule, in order:
 //
-//  1. Normalize line endings to LF (strip \r).
-//  2. Strip a BOM if present (U+FEFF).
-//  3. Strip trailing horizontal whitespace per line: `[ \t\r]+(?=\n|$)` → "".
+//  1. normalize line endings to LF by dropping every carriage return (\r);
+//  2. strip trailing horizontal whitespace ([ \t\r]) immediately before each LF and at EOF;
+//  3. strip ALL consecutive leading UTF-8 BOMs (0xEF 0xBB 0xBF) — LAST.
 //
-// This matches oh-my-pi's normalization verbatim.
+// The ORDER is load-bearing for idempotency (and region_hash stability): BOM stripping runs
+// last, on the CR-free output, so a \r embedded in a BOM byte run cannot re-form a leading BOM
+// after the strip; and ALL leading BOMs are stripped, not just one. This ensures
+// normalize(normalize(x)) == normalize(x) and matches bage's canonical Normalize.
 func normalizeBytes(b []byte) []byte {
 	if len(b) == 0 {
 		return b
 	}
 
-	// Step 1: strip \r (normalize to LF).
-	b = bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
-	b = bytes.ReplaceAll(b, []byte("\r"), []byte("\n"))
+	// Steps 1 & 2: drop all \r, and buffer any run of horizontal whitespace until
+	// a non-whitespace, non-LF byte proves it was interior. Buffered whitespace
+	// before an LF or at EOF is discarded.
+	out := make([]byte, 0, len(b))
+	pending := make([]byte, 0, 16) // buffered ' '/'\t' that may be interior
+	bom := []byte{0xEF, 0xBB, 0xBF}
 
-	// Step 2: strip BOM if present at the start.
-	if len(b) >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF {
-		b = b[3:]
+	for _, c := range b {
+		switch c {
+		case '\r':
+			// Dropped entirely; also counts toward trailing-ws stripping.
+		case ' ', '\t':
+			pending = append(pending, c)
+		case '\n':
+			// Trailing horizontal whitespace before the newline is discarded.
+			pending = pending[:0]
+			out = append(out, '\n')
+		default:
+			// Interior whitespace is real: flush it verbatim, then the byte.
+			out = append(out, pending...)
+			pending = pending[:0]
+			out = append(out, c)
+		}
+	}
+	// Any whitespace pending at EOF is trailing and discarded.
+
+	// Step 3: strip every consecutive leading UTF-8 BOM — done LAST, after \r removal,
+	// on purpose. A \r embedded inside the BOM byte run (e.g. EF BB \r BF) would otherwise
+	// be removed by the loop above and re-form a leading BOM that an earlier strip had already
+	// walked past, breaking idempotency. Doing it on the CR-free output guarantees the result
+	// never begins with a BOM, so re-normalizing is a fixpoint.
+	for len(out) >= len(bom) && out[0] == bom[0] && out[1] == bom[1] && out[2] == bom[2] {
+		out = out[len(bom):]
 	}
 
-	// Step 3: strip trailing horizontal whitespace per line.
-	lines := bytes.Split(b, []byte("\n"))
-	for i, line := range lines {
-		// Strip trailing [ \t\r] from each line.
-		lines[i] = bytes.TrimRight(line, " \t\r")
-	}
-	b = bytes.Join(lines, []byte("\n"))
-
-	return b
+	return out
 }
 
 // xxHashHex computes the xxHash64 of the given bytes and returns the result
