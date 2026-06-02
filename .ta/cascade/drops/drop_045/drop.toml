@@ -41,11 +41,10 @@ packages = ["./internal/ports"]
 parent_id = "drop_045.drop"
 paths = ["internal/ports/storage.go", "internal/ports/storage_test.go"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "Add Edge confidence-tier/provenance vocabulary"
-updated_at = "2026-06-02T12:00:00-07:00"
-
+updated_at = "2026-06-02T00:00:00Z"
 [droplet_45_1b]
 created_at = "2026-06-02T12:00:00-07:00"
 description = """
@@ -69,11 +68,10 @@ packages = ["./internal/ports"]
 parent_id = "drop_045.drop"
 paths = ["internal/ports/storage.go", "internal/ports/storage_test.go"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "Add Edge tier/provenance fields and reject validation"
-updated_at = "2026-06-02T12:00:00-07:00"
-
+updated_at = "2026-06-02T00:00:00Z"
 [droplet_45_2a]
 created_at = "2026-06-02T12:00:00-07:00"
 description = """
@@ -96,11 +94,10 @@ packages = ["./internal/adapters/storage/dgraph"]
 parent_id = "drop_045.drop"
 paths = ["internal/adapters/storage/dgraph/schema.dql"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "Add DGraph edge tier/provenance predicates"
-updated_at = "2026-06-02T12:00:00-07:00"
-
+updated_at = "2026-06-02T00:00:00Z"
 [droplet_45_2b]
 created_at = "2026-06-02T12:00:00-07:00"
 description = """
@@ -123,11 +120,10 @@ packages = ["./internal/adapters/storage/dgraph"]
 parent_id = "drop_045.drop"
 paths = ["internal/adapters/storage/dgraph/edge.go", "internal/adapters/storage/dgraph/edge_test.go"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "Persist Edge tier/provenance JSON fields"
-updated_at = "2026-06-02T12:00:00-07:00"
-
+updated_at = "2026-06-02T00:00:00Z"
 [planner_45_4]
 created_at = "2026-06-02T12:00:00-07:00"
 description = """
