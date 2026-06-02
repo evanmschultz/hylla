@@ -1312,6 +1312,138 @@ func TestFakeStorage_CodeNodeExt_SignatureAndVisibility(t *testing.T) {
 	})
 }
 
+// TestConfidenceTier verifies the ConfidenceTier string type and its three
+// defined constants (EXTRACTED, INFERRED, AMBIGUOUS) per SPEC §4.1 + §6.7.8.
+// These constants classify edge-derivation tiers for trust filtering and
+// confidence evaluation.
+func TestConfidenceTier(t *testing.T) {
+	cases := []struct {
+		name    string
+		tier    ports.ConfidenceTier
+		wantVal string
+		wantOK  bool
+	}{
+		{
+			name:    "EXTRACTED constant has expected string value",
+			tier:    ports.EXTRACTED,
+			wantVal: "EXTRACTED",
+			wantOK:  true,
+		},
+		{
+			name:    "INFERRED constant has expected string value",
+			tier:    ports.INFERRED,
+			wantVal: "INFERRED",
+			wantOK:  true,
+		},
+		{
+			name:    "AMBIGUOUS constant has expected string value",
+			tier:    ports.AMBIGUOUS,
+			wantVal: "AMBIGUOUS",
+			wantOK:  true,
+		},
+		{
+			name:    "empty string is not a valid tier",
+			tier:    "",
+			wantVal: "",
+			wantOK:  false,
+		},
+		{
+			name:    "unknown string is not a valid tier",
+			tier:    ports.ConfidenceTier("UNKNOWN"),
+			wantVal: "UNKNOWN",
+			wantOK:  false,
+		},
+		{
+			name:    "lowercase 'extracted' is not a valid tier (case-sensitive)",
+			tier:    ports.ConfidenceTier("extracted"),
+			wantVal: "extracted",
+			wantOK:  false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Verify string value.
+			if string(tc.tier) != tc.wantVal {
+				t.Errorf("string value = %q, want %q", string(tc.tier), tc.wantVal)
+			}
+
+			// Verify IsValid() result.
+			ok := tc.tier.IsValid()
+			if ok != tc.wantOK {
+				t.Errorf("IsValid() = %v, want %v", ok, tc.wantOK)
+			}
+		})
+	}
+}
+
+// TestConfidenceTier_IsValid verifies IsValid() method covering all three
+// valid tiers and various invalid inputs.
+func TestConfidenceTier_IsValid(t *testing.T) {
+	cases := []struct {
+		name  string
+		tier  ports.ConfidenceTier
+		valid bool
+	}{
+		{"EXTRACTED valid", ports.EXTRACTED, true},
+		{"INFERRED valid", ports.INFERRED, true},
+		{"AMBIGUOUS valid", ports.AMBIGUOUS, true},
+		{"empty invalid", "", false},
+		{"whitespace invalid", " ", false},
+		{"unknown_value invalid", ports.ConfidenceTier("unknown"), false},
+		{"partial_match_EXTRACT_invalid", ports.ConfidenceTier("EXTRACT"), false},
+		{"partial_match_INFERR_invalid", ports.ConfidenceTier("INFERR"), false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.tier.IsValid() != tc.valid {
+				t.Errorf("IsValid() = %v, want %v", tc.tier.IsValid(), tc.valid)
+			}
+		})
+	}
+}
+
+// TestConfidenceTier_ZeroValue verifies that the zero value of ConfidenceTier
+// (empty string) correctly fails IsValid() per fail-loud discipline.
+func TestConfidenceTier_ZeroValue(t *testing.T) {
+	var zero ports.ConfidenceTier
+	if zero.IsValid() {
+		t.Errorf("zero ConfidenceTier.IsValid() = true, want false (empty string is invalid)")
+	}
+	if string(zero) != "" {
+		t.Errorf("string(zero) = %q, want empty", string(zero))
+	}
+}
+
+// TestEdgeProvenance verifies the EdgeProvenance struct carries provenance
+// metadata for INFERRED edges per SPEC §4.1 + §6.7.8.
+func TestEdgeProvenance(t *testing.T) {
+	prov := ports.EdgeProvenance{
+		SourceFile:   "config.yaml",
+		SourceRegion: "0-150",
+	}
+
+	if prov.SourceFile != "config.yaml" {
+		t.Errorf("SourceFile = %q, want %q", prov.SourceFile, "config.yaml")
+	}
+	if prov.SourceRegion != "0-150" {
+		t.Errorf("SourceRegion = %q, want %q", prov.SourceRegion, "0-150")
+	}
+}
+
+// TestEdgeProvenance_ZeroValue verifies that the zero value of EdgeProvenance
+// has empty SourceFile and SourceRegion.
+func TestEdgeProvenance_ZeroValue(t *testing.T) {
+	var zero ports.EdgeProvenance
+	if zero.SourceFile != "" {
+		t.Errorf("zero.SourceFile = %q, want empty", zero.SourceFile)
+	}
+	if zero.SourceRegion != "" {
+		t.Errorf("zero.SourceRegion = %q, want empty", zero.SourceRegion)
+	}
+}
+
 // TestFakeStorage_BatchResult verifies the canonical *batch.Result payload
 // returned by WriteNodes / WriteEdges per SPEC §2.10 reports counts
 // correctly and exposes Succeeded / Failed via errors.As.

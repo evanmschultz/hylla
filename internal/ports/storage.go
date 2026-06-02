@@ -475,6 +475,74 @@ func (e *Edge) Validate() error {
 	return nil
 }
 
+// ConfidenceTier is a string type representing the categorical edge-derivation
+// tier per SPEC §4.1 + §6.7.8. It classifies how an edge was derived:
+// confidence_tier records *how* the edge was derived so consumers trust-filter
+// by derivation method, complementing the numeric confidence and algo_provenance.
+//
+// Valid values are the three tier constants below: EXTRACTED, INFERRED, AMBIGUOUS.
+//
+// Authoritative source: SPEC §4.1 (edge contract) + §6.7.8 (three-tier edge sourcing).
+type ConfidenceTier string
+
+// Confidence tier constants per SPEC §4.1 + §6.7.8.
+const (
+	// EXTRACTED is the tree-sitter structural OR LSP-semantic tier (exact, high trust).
+	// Covers same-file syntactic references the grammar exposes directly (tree-sitter)
+	// and cross-file semantic references resolved by a language server (LSP).
+	// Tier 1: tree-sitter structural containment, sibling/order, same-file syntactic refs.
+	// Tier 2: LSP semantic cross-file refs, call graph, definitions — when LSP exists.
+	// Always available, cheapest, exact. Per SPEC §6.7.8 three-tier edge sourcing.
+	EXTRACTED ConfidenceTier = "EXTRACTED"
+
+	// INFERRED is the LLM/heuristic tier used when no LSP is available or across
+	// the code↔non-code boundary (e.g., Dockerfile CMD invoking a binary, YAML config
+	// naming a handler, Markdown doc referencing a function). Carries lower numeric
+	// confidence than EXTRACTED. Per SPEC §6.7.8 tier 3: inferred edges when no LSP,
+	// or spanning code↔non-code boundaries.
+	INFERRED ConfidenceTier = "INFERRED"
+
+	// AMBIGUOUS is the tier for edges with multiple candidate resolutions or
+	// unresolvable references. Indicates uncertainty in which target the edge points to.
+	// Per SPEC §6.7.8: "Unresolvable / multiple-candidate cases are AMBIGUOUS".
+	AMBIGUOUS ConfidenceTier = "AMBIGUOUS"
+)
+
+// IsValid returns true if the tier is one of the three defined constants.
+// Empty string or unrecognized values return false.
+func (t ConfidenceTier) IsValid() bool {
+	switch t {
+	case EXTRACTED, INFERRED, AMBIGUOUS:
+		return true
+	default:
+		return false
+	}
+}
+
+// EdgeProvenance carries provenance metadata for INFERRED edges,
+// tracking the evidence site (source file and region) where an inferred
+// reference was found. Per SPEC §4.1: "provenance.source_file / source_region —
+// for INFERRED/tier-3 edges (a non-code file naming a code symbol — §6.7.8),
+// the file path + byte region locating *where the inferred reference lives*,
+// so a later rename can find and flag the now-stale reference".
+//
+// Distinct from the §6.7.5 node-locator bundle: those locate a node's *own*
+// source region; these locate the *evidence site* of an inferred edge in a
+// different (often non-code) file.
+//
+// Authoritative source: SPEC §4.1 edge contract, §6.7.8 stale-tier-3-flagging.
+type EdgeProvenance struct {
+	// SourceFile is the file path where the inferred edge reference lives.
+	// Non-empty for INFERRED edges; empty for EXTRACTED / AMBIGUOUS edges.
+	SourceFile string
+
+	// SourceRegion describes the byte region within SourceFile where the
+	// evidence of the inferred reference is located. Used for drift detection
+	// and stale-reference flagging on rename (SPEC §6.7.8).
+	// Non-empty for INFERRED edges; empty for EXTRACTED / AMBIGUOUS edges.
+	SourceRegion string
+}
+
 // ArtifactMeta carries the metadata attached to an artifact at storage time.
 // It is passed to UpsertArtifact to create or update the artifact's metadata
 // record in the store.
