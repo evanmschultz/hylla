@@ -454,36 +454,6 @@ updated = 2026-06-02T07:12:52.002503Z
 
 [drop_045]
 [drop_045.drop]
-[drop_045.drop.droplet_45_1]
-created = 2026-06-02T07:31:20.641432Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T07:31:20.641432Z
-
-[drop_045.drop.planner_45_2]
-created = 2026-06-02T07:31:20.656569Z
-db_name = 'cascade'
-type = 'segment'
-updated = 2026-06-02T07:31:20.656569Z
-
-[drop_045.drop.planner_45_3]
-created = 2026-06-02T07:31:20.66987Z
-db_name = 'cascade'
-type = 'segment'
-updated = 2026-06-02T07:31:20.66987Z
-
-[drop_045.drop.planner_45_4]
-created = 2026-06-02T07:31:20.68536Z
-db_name = 'cascade'
-type = 'segment'
-updated = 2026-06-02T07:31:20.68536Z
-
-[drop_045.drop.planner_45_5]
-created = 2026-06-02T07:31:20.696398Z
-db_name = 'cascade'
-type = 'segment'
-updated = 2026-06-02T07:31:20.696398Z
-
 [drop_045.drop.root]
 created = 2026-06-02T07:12:52.013354Z
 db_name = 'cascade'
