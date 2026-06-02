@@ -7,7 +7,127 @@ labels = ["fan-a", "frontend", "wails", "phase-2", "live-binding", "solidjs", "a
 packages = []
 paths = ["ui/frontend/"]
 role = "planner"
-state = "todo"
+state = "in_progress"
 structural_type = "drop"
 title = "drop_021: Fan A — Phase-2 FE live-binding routes (parallel, independent of the Båge group)"
+updated_at = "2026-06-02T00:00:00Z"
+
+[planner_21_search]
+blockers = []
+created_at = "2026-06-02T00:00:00Z"
+description = """
+Sub-plan scope: decompose the Search route from static shell to live Wails-bound Solid route, grounded in the shipped Artifacts pattern (`ArtifactLiveRow` + `createResource` + Wails helper import + error branch).
+
+Current evidence: `ui/frontend/src/pages/search.astro` is a static empty-state shell; generated `App.d.ts` exposes only `GetArtifact` and `Ping`; Hylla found committed `internal/service/search.Search`/`New` but no committed `App.Search*` Wails method. Do not duplicate `/artifacts` work.
+
+Measured atomicity: route implementation would require at least 4 production blocks (Go IPC method/DTO or binding regeneration, FE service seam, Solid live component, Astro route hydration) plus e2e tests, likely >80 LOC and >3 files. OVER BUDGET for a droplet; recurse into atomic children.
+
+Sub-planner must produce build droplets no larger than 1-2 small code blocks, <=80 LOC, <=3 prod files, <=3 production symbols. Include a prerequisite child for missing Search Wails binding if not already present when the sub-plan runs.
+
+Acceptance: final Search route calls live `window.go.main.App.*` via generated Wails helper over `http://localhost:34917`, uses Solid `createResource` safely after mount, surfaces errors via `[role="alert"], [data-tone="error"]`, remains CSS-first with Stil tokens, and has Playwright e2e at 375x667, 768x1024, 1280x800. Gate: `cd ui/frontend && pnpm test:e2e -- --grep "search"` against live Wails AssetServer; full suite at QA gates.
+"""
+labels = ["fan-a", "frontend", "route-search", "live-binding", "solidjs", "playwright"]
+packages = ["github.com/evanmschultz/hylla/ui", "hylla-fe"]
+parent_id = "drop_021.drop.root"
+paths = ["ui/frontend/src/pages/search.astro", "ui/frontend/src/components/*Search*", "ui/frontend/tests/*search*", "ui/frontend/tests/**/*Search*", "ui/frontend/wailsjs/go/main/App.d.ts", "ui/frontend/wailsjs/go/main/App.js", "ui/frontend/wailsjs/go/models.ts"]
+role = "planner"
+state = "todo"
+structural_type = "segment"
+title = "Plan Search route live binding"
+updated_at = "2026-06-02T00:00:00Z"
+
+[planner_21_graphs]
+blockers = []
+created_at = "2026-06-02T00:00:00Z"
+description = """
+Sub-plan scope: decompose the Graphs route from static shell to live Wails-bound Solid route, following the shipped Artifacts pattern and existing `GraphView` fixture/component evidence.
+
+Current evidence: `ui/frontend/src/pages/graphs.astro` is a static empty-state shell; `ui/frontend/src/components/GraphView.tsx` exists as a component fixture surface; generated `App.d.ts` exposes only `GetArtifact` and `Ping`; Hylla found committed node/storage graph domain types and service surfaces but no committed `App.Graph*` Wails method. Do not duplicate `/artifacts` work.
+
+Measured atomicity: route implementation would require at least 4 production blocks (Go IPC/DTO or binding regeneration, FE service seam, Solid live graph component/state mapping, Astro route hydration) plus e2e tests, likely >80 LOC and >3 files. OVER BUDGET for a droplet; recurse into atomic children.
+
+Sub-planner must produce build droplets no larger than 1-2 small code blocks, <=80 LOC, <=3 prod files, <=3 production symbols. Include a prerequisite child for missing Graphs Wails binding if not already present when the sub-plan runs.
+
+Acceptance: final Graphs route calls live `window.go.main.App.*` via generated Wails helper over `http://localhost:34917`, uses Solid `createResource` safely after mount, surfaces errors via `[role="alert"], [data-tone="error"]`, remains CSS-first with Stil tokens, and has Playwright e2e at 375x667, 768x1024, 1280x800. Gate: `cd ui/frontend && pnpm test:e2e -- --grep "graphs|graph"` against live Wails AssetServer; full suite at QA gates.
+"""
+labels = ["fan-a", "frontend", "route-graphs", "live-binding", "solidjs", "playwright"]
+packages = ["github.com/evanmschultz/hylla/ui", "hylla-fe"]
+parent_id = "drop_021.drop.root"
+paths = ["ui/frontend/src/pages/graphs.astro", "ui/frontend/src/components/*Graph*", "ui/frontend/tests/*graph*", "ui/frontend/tests/**/*Graph*", "ui/frontend/wailsjs/go/main/App.d.ts", "ui/frontend/wailsjs/go/main/App.js", "ui/frontend/wailsjs/go/models.ts"]
+role = "planner"
+state = "todo"
+structural_type = "segment"
+title = "Plan Graphs route live binding"
+updated_at = "2026-06-02T00:00:00Z"
+
+[planner_21_ingestion]
+blockers = []
+created_at = "2026-06-02T00:00:00Z"
+description = """
+Sub-plan scope: decompose the Ingestion route from static shell to live Wails-bound Solid route, following the shipped Artifacts pattern and existing `IngestProgressBar` fixture/component evidence.
+
+Current evidence: `ui/frontend/src/pages/ingestion.astro` is a static empty-state shell; `ui/frontend/src/components/IngestProgressBar.tsx` exists as a component fixture surface; generated `App.d.ts` exposes only `GetArtifact` and `Ping`; Hylla found committed ingestion/enrichment domain constants but no committed `App.Ingestion*` Wails method. Do not duplicate `/artifacts` work.
+
+Measured atomicity: route implementation would require at least 4 production blocks (Go IPC/DTO or binding regeneration, FE service seam, Solid live ingestion component/state mapping, Astro route hydration) plus e2e tests, likely >80 LOC and >3 files. OVER BUDGET for a droplet; recurse into atomic children.
+
+Sub-planner must produce build droplets no larger than 1-2 small code blocks, <=80 LOC, <=3 prod files, <=3 production symbols. Include a prerequisite child for missing Ingestion Wails binding if not already present when the sub-plan runs.
+
+Acceptance: final Ingestion route calls live `window.go.main.App.*` via generated Wails helper over `http://localhost:34917`, uses Solid `createResource` safely after mount, surfaces errors via `[role="alert"], [data-tone="error"]`, remains CSS-first with Stil tokens, and has Playwright e2e at 375x667, 768x1024, 1280x800. Gate: `cd ui/frontend && pnpm test:e2e -- --grep "ingestion|ingest"` against live Wails AssetServer; full suite at QA gates.
+"""
+labels = ["fan-a", "frontend", "route-ingestion", "live-binding", "solidjs", "playwright"]
+packages = ["github.com/evanmschultz/hylla/ui", "hylla-fe"]
+parent_id = "drop_021.drop.root"
+paths = ["ui/frontend/src/pages/ingestion.astro", "ui/frontend/src/components/*Ingest*", "ui/frontend/tests/*ingest*", "ui/frontend/tests/**/*Ingest*", "ui/frontend/wailsjs/go/main/App.d.ts", "ui/frontend/wailsjs/go/main/App.js", "ui/frontend/wailsjs/go/models.ts"]
+role = "planner"
+state = "todo"
+structural_type = "segment"
+title = "Plan Ingestion route live binding"
+updated_at = "2026-06-02T00:00:00Z"
+
+[planner_21_dashboard]
+blockers = []
+created_at = "2026-06-02T00:00:00Z"
+description = """
+Sub-plan scope: decompose the Dashboard route (`/`, `selected="dashboard"`) to a live Wails-bound Solid route, following the shipped Artifacts pattern.
+
+Current evidence: `StilLayout.astro` route shell declares Dashboard as `/`; `ui/frontend/src/pages/index.astro` is part of the Phase-2 route shell set; generated `App.d.ts` exposes only `GetArtifact` and `Ping`; Hylla found committed artifact/search/node/storage domain surfaces but no committed `App.Dashboard*` Wails method. Do not duplicate `/artifacts` work.
+
+Measured atomicity: route implementation would require at least 4 production blocks (Go IPC/DTO or binding regeneration, FE service seam, Solid dashboard component/state mapping, Astro route hydration) plus e2e tests, likely >80 LOC and >3 files. OVER BUDGET for a droplet; recurse into atomic children.
+
+Sub-planner must produce build droplets no larger than 1-2 small code blocks, <=80 LOC, <=3 prod files, <=3 production symbols. Include a prerequisite child for missing Dashboard Wails binding if not already present when the sub-plan runs.
+
+Acceptance: final Dashboard route calls live `window.go.main.App.*` via generated Wails helper over `http://localhost:34917`, uses Solid `createResource` safely after mount, surfaces errors via `[role="alert"], [data-tone="error"]`, remains CSS-first with Stil tokens, and has Playwright e2e at 375x667, 768x1024, 1280x800. Gate: `cd ui/frontend && pnpm test:e2e -- --grep "dashboard|home"` against live Wails AssetServer; full suite at QA gates.
+"""
+labels = ["fan-a", "frontend", "route-dashboard", "live-binding", "solidjs", "playwright"]
+packages = ["github.com/evanmschultz/hylla/ui", "hylla-fe"]
+parent_id = "drop_021.drop.root"
+paths = ["ui/frontend/src/pages/index.astro", "ui/frontend/src/components/*Dashboard*", "ui/frontend/tests/*dashboard*", "ui/frontend/tests/**/*Dashboard*", "ui/frontend/wailsjs/go/main/App.d.ts", "ui/frontend/wailsjs/go/main/App.js", "ui/frontend/wailsjs/go/models.ts"]
+role = "planner"
+state = "todo"
+structural_type = "segment"
+title = "Plan Dashboard route live binding"
+updated_at = "2026-06-02T00:00:00Z"
+
+[planner_21_settings]
+blockers = []
+created_at = "2026-06-02T00:00:00Z"
+description = """
+Sub-plan scope: decompose the Settings route from static shell to live Wails-bound Solid route, following the shipped Artifacts pattern and existing `SettingsPanelForm` fixture/component evidence.
+
+Current evidence: `ui/frontend/src/pages/settings.astro` is a static section shell; `ui/frontend/src/components/SettingsPanelForm.tsx` exists as a component fixture surface; generated `App.d.ts` exposes only `GetArtifact` and `Ping`; Hylla found no committed `App.Settings*` Wails method. Do not duplicate `/artifacts` work.
+
+Measured atomicity: route implementation would require at least 4 production blocks (Go IPC/DTO or binding regeneration, FE service seam, Solid settings component/form state mapping, Astro route hydration) plus e2e tests, likely >80 LOC and >3 files. OVER BUDGET for a droplet; recurse into atomic children.
+
+Sub-planner must produce build droplets no larger than 1-2 small code blocks, <=80 LOC, <=3 prod files, <=3 production symbols. Include a prerequisite child for missing Settings Wails binding if not already present when the sub-plan runs.
+
+Acceptance: final Settings route calls live `window.go.main.App.*` via generated Wails helper over `http://localhost:34917`, uses Solid `createResource` safely after mount, surfaces errors via `[role="alert"], [data-tone="error"]`, remains CSS-first with Stil tokens, and has Playwright e2e at 375x667, 768x1024, 1280x800. Gate: `cd ui/frontend && pnpm test:e2e -- --grep "settings"` against live Wails AssetServer; full suite at QA gates.
+"""
+labels = ["fan-a", "frontend", "route-settings", "live-binding", "solidjs", "playwright"]
+packages = ["github.com/evanmschultz/hylla/ui", "hylla-fe"]
+parent_id = "drop_021.drop.root"
+paths = ["ui/frontend/src/pages/settings.astro", "ui/frontend/src/components/*Settings*", "ui/frontend/tests/*settings*", "ui/frontend/tests/**/*Settings*", "ui/frontend/wailsjs/go/main/App.d.ts", "ui/frontend/wailsjs/go/main/App.js", "ui/frontend/wailsjs/go/models.ts"]
+role = "planner"
+state = "todo"
+structural_type = "segment"
+title = "Plan Settings route live binding"
 updated_at = "2026-06-02T00:00:00Z"

@@ -10,6 +10,19 @@
     "hylla": {
       "command": "/Users/evanschultz/go/bin/hylla",
       "args": ["mcp"]
+    },
+    "graphify": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--with",
+        "graphifyy",
+        "--with",
+        "mcp",
+        "-m",
+        "graphify.serve",
+        "/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation/graphify-out/graph.json"
+      ]
     }
   }
 }

@@ -352,19 +352,73 @@ updated = 2026-06-02T05:53:07.29445Z
 
 [drop_021]
 [drop_021.drop]
+[drop_021.drop.planner_21_dashboard]
+created = 2026-06-02T07:31:41.396584Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-06-02T07:31:41.396584Z
+
+[drop_021.drop.planner_21_graphs]
+created = 2026-06-02T07:31:41.374506Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-06-02T07:31:41.374506Z
+
+[drop_021.drop.planner_21_ingestion]
+created = 2026-06-02T07:31:41.384594Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-06-02T07:31:41.384594Z
+
+[drop_021.drop.planner_21_search]
+created = 2026-06-02T07:31:41.363577Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-06-02T07:31:41.363577Z
+
+[drop_021.drop.planner_21_settings]
+created = 2026-06-02T07:31:41.407721Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-06-02T07:31:41.407721Z
+
 [drop_021.drop.root]
 created = 2026-06-02T07:12:52.055344Z
 db_name = 'cascade'
 type = 'drop'
-updated = 2026-06-02T07:12:52.055344Z
+updated = 2026-06-02T07:30:16.835263Z
 
 [drop_040]
 [drop_040.drop]
+[drop_040.drop.droplet_40_1]
+created = 2026-06-02T07:31:40.56044Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-06-02T07:31:40.56044Z
+
+[drop_040.drop.planner_40_1]
+created = 2026-06-02T07:31:40.522167Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-06-02T07:31:40.522167Z
+
+[drop_040.drop.planner_40_2]
+created = 2026-06-02T07:31:40.538721Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-06-02T07:31:40.538721Z
+
+[drop_040.drop.planner_40_3]
+created = 2026-06-02T07:31:40.549803Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-06-02T07:31:40.549803Z
+
 [drop_040.drop.root]
 created = 2026-06-02T03:06:29.373407Z
 db_name = 'cascade'
 type = 'drop'
-updated = 2026-06-02T07:13:27.214493Z
+updated = 2026-06-02T07:30:16.810046Z
 
 [drop_041]
 [drop_041.drop]
@@ -400,11 +454,41 @@ updated = 2026-06-02T07:12:52.002503Z
 
 [drop_045]
 [drop_045.drop]
+[drop_045.drop.droplet_45_1]
+created = 2026-06-02T07:31:20.641432Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-06-02T07:31:20.641432Z
+
+[drop_045.drop.planner_45_2]
+created = 2026-06-02T07:31:20.656569Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-06-02T07:31:20.656569Z
+
+[drop_045.drop.planner_45_3]
+created = 2026-06-02T07:31:20.66987Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-06-02T07:31:20.66987Z
+
+[drop_045.drop.planner_45_4]
+created = 2026-06-02T07:31:20.68536Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-06-02T07:31:20.68536Z
+
+[drop_045.drop.planner_45_5]
+created = 2026-06-02T07:31:20.696398Z
+db_name = 'cascade'
+type = 'segment'
+updated = 2026-06-02T07:31:20.696398Z
+
 [drop_045.drop.root]
 created = 2026-06-02T07:12:52.013354Z
 db_name = 'cascade'
 type = 'drop'
-updated = 2026-06-02T07:12:52.013354Z
+updated = 2026-06-02T07:31:46.585629Z
 
 [drop_046]
 [drop_046.drop]

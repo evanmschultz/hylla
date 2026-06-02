@@ -1,5 +1,12 @@
 [root]
 blockers = ["drop_020.drop.root"]
+comments = [{author = "agent:ta-go-planning", body = """
+Created top-level drop_045 plan tree: droplet_45_1 plus planner_45_2 through planner_45_5. Evidence: Hylla artifact overview for github.com/evanmschultz/hylla@polyglot-foundation snapshot 15 at commit ce1358c confirmed committed Go graph; Hylla keyword searches found existing ports.Edge / Edge.Validate / FakeStorage.WriteEdges and DGraph schemaDQL / schema.dql / edgeJSONPayload / edgeToJSON / WriteEdge / WriteEdges surfaces. Read-only git diff showed only .gitignore, .mcp.json, graphify-out, and ui/frontend/wailsjs local changes, not target Go packages. Read-only source inspection confirmed Edge fields and validation in internal/ports/storage.go, schema predicates/type Edge in internal/adapters/storage/dgraph/schema.dql, and DGraph edge write serialization in internal/adapters/storage/dgraph/edge.go.
+
+Hylla Feedback: hybrid hylla_search query `internal ports storage Edge DTO DGraph edge facets confidence provenance` failed because field had to be explicit; worked via hylla_search_keyword with fields summary/docstring/content. Hylla answered committed Go symbol existence after fallback to Read only for exact local line/context verification.
+
+Tools Used: mcp__ta.schema(cascade), mcp__ta.get(drop_045.drop.root), mcp__ta.list_sections(drop_045.drop), mcp__hylla.hylla_artifact_overview, mcp__hylla.hylla_search failed call, mcp__hylla.hylla_search_keyword x3, git status --short && git diff --stat, rg over SPEC/storage/dgraph/core, sed reads for storage.go/schema.dql/edge.go, mcp__ta.create records, mcp__ta.update root comment.
+""", id = "drop-045-planning-audit-2026-06-02", timestamp = "2026-06-02T00:00:00Z"}]
 created_at = "2026-06-02T00:00:00Z"
 description = "Foundation for §6.12 heuristics + dependency edges. DGraph edge-predicate set (calls / imports / imports_from / references[+reference_context facet] / contains / defines / inherits / implements) + per-edge confidence facet (EXTRACTED = LSP-resolved / INFERRED = heuristic / AMBIGUOUS) + provenance (source_file/region) + reject-don't-repair ingest validation gate (graphify-informed: validate-then-reject, never silently repair). Authoritative SPEC §4.1, §6.12 (dependencies). LOAD-BEARING: ALL topology/dead-code/leak heuristics + dep-tracking ride this edge model. Planner to decompose. Blocked by drop_020 (node contract)."
 drop_number = 45.0
@@ -7,7 +14,135 @@ labels = ["edge-model", "confidence", "provenance", "graphify-informed", "reject
 packages = ["github.com/evanmschultz/hylla/internal/ports", "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph", "github.com/evanmschultz/hylla/internal/core"]
 paths = ["internal/ports/", "internal/adapters/storage/dgraph/", "internal/core/"]
 role = "planner"
-state = "todo"
+state = "in_progress"
 structural_type = "drop"
 title = "drop_045: edge model + per-edge confidence/provenance facets + reject-don't-repair ingest validation"
+updated_at = "2026-06-02T00:00:00Z"
+[droplet_45_1]
+acceptance_criteria = "See description."
+blockers = ["drop_020.drop.root"]
+created_at = "2026-06-02T00:00:00Z"
+description = """
+Scope: extend the existing `ports.Edge` family, not create a new edge DTO. Existing verified symbols: `Edge`, `Edge.Validate`, `FakeStorage.WriteEdge`, `FakeStorage.WriteEdges`. New symbols may include a small confidence/provenance vocabulary such as an edge confidence enum/string constants and optional source provenance fields for source_file/region; exact names are builder-chosen unless already present after re-check.
+
+Acceptance criteria:
+- `Edge` can represent SPEC §4.1 `SourceNodeID`, `TargetNodeID`, `RelationKind`, `AlgoProvenance`, `AlgoConfidence`, `AlgoMetadata`, `Metadata`, `Version`, plus drop_045 provenance source_file/region and confidence class values EXTRACTED, INFERRED, AMBIGUOUS.
+- `Edge.Validate` rejects malformed confidence/provenance values fail-loud and does not silently default or repair missing data.
+- Existing fake storage validation behavior remains all-or-nothing for `WriteEdges`.
+- Tests cover valid confidence values and at least one malformed confidence/provenance rejection.
+
+Measurement: estimated 2 production symbols changed/added (`Edge`, `Edge.Validate` plus constants if chosen as one cohesive vocabulary block), <=70 production LOC, 2 files total including tests.
+
+Gate: `mage checkPkg ./internal/ports`.
+
+Blocked_by: `drop_020.drop.root` because the drop root declares node-contract dependency.
+"""
+packages = ["github.com/evanmschultz/hylla/internal/ports"]
+parent_id = "drop_045.drop.root"
+paths = ["internal/ports/storage.go", "internal/ports/storage_test.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "Add edge confidence/provenance vocabulary to ports.Edge"
+updated_at = "2026-06-02T00:00:00Z"
+validation_plan = "Builder runs `mage checkPkg ./internal/ports`."
+
+[planner_45_2]
+blockers = ["drop_045.drop.droplet_45_1"]
+created_at = "2026-06-02T00:00:00Z"
+description = """
+Sub-plan scope: decompose the DGraph persistence side for drop_045 edge fields. Existing verified symbols/files: `schemaDQL`, `schema.dql` `type Edge`, `edgeJSONPayload`, `edgeToJSON`, `WriteEdge`. This sub-plan must split schema predicate additions, JSON payload serialization, and unit coverage into atomic droplets.
+
+Acceptance criteria for this planner child:
+- Add DGraph predicates/facets/fields needed for calls/imports/imports_from/references/reference_context/contains/defines/inherits/implements edges and per-edge confidence/provenance without overloading unrelated metadata.
+- Ensure `edgeToJSON` persists new `ports.Edge` fields and keeps nil metadata behavior intact.
+- Preserve forward-only lookup tuple semantics for `(artifact_id, branch, source_node_id, target_node_id, relation_kind)` unless this sub-plan proves a SPEC-backed change is required.
+- Every resulting droplet states measurement and uses `mage checkPkg ./internal/adapters/storage/dgraph`.
+
+Measurement: planner segment, not a build droplet; expected to produce multiple <=80 LOC build leaves.
+
+Blocked_by: `drop_045.drop.droplet_45_1` because DGraph serialization depends on the ports DTO field/vocabulary shape.
+"""
+packages = ["github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"]
+parent_id = "drop_045.drop.root"
+paths = ["internal/adapters/storage/dgraph/schema.dql", "internal/adapters/storage/dgraph/SCHEMA.md", "internal/adapters/storage/dgraph/edge.go", "internal/adapters/storage/dgraph/edge_test.go"]
+role = "planner"
+state = "todo"
+structural_type = "segment"
+title = "Plan DGraph edge schema and write serialization"
+updated_at = "2026-06-02T00:00:00Z"
+
+[planner_45_3]
+blockers = ["drop_045.drop.droplet_45_1", "drop_045.drop.planner_45_2"]
+created_at = "2026-06-02T00:00:00Z"
+description = """
+Sub-plan scope: decompose reject-don't-repair validation for malformed or contradictory edge inputs. Existing verified behavior: `Edge.Validate` already rejects empty scope/source/target/relation/provenance and out-of-range `AlgoConfidence`; `WriteEdge` validates before txn work; `WriteEdges` validates all items before fan-out and writes zero on validation failure.
+
+Acceptance criteria for this planner child:
+- Identify any contradictory edge cases beyond malformed fields, such as provenance/confidence mismatch, malformed source_file/region provenance, impossible version windows, or relation-specific field requirements.
+- Decompose validation so failures are explicit errors before mutation; no code path silently fills defaults, coerces relation kinds, rewrites endpoints, or drops bad metadata.
+- Preserve existing batch all-or-nothing validation behavior for `WriteEdges`.
+- Resulting build leaves must be small and gated with `mage checkPkg ./internal/ports` or `mage checkPkg ./internal/adapters/storage/dgraph` as appropriate.
+
+Measurement: planner segment, not a build droplet; expected to split ports validation and DGraph validation/error-surface leaves.
+
+Blocked_by: `drop_045.drop.droplet_45_1` for DTO fields and `drop_045.drop.planner_45_2` for persistence shape before final ingest rejection assertions.
+"""
+packages = ["github.com/evanmschultz/hylla/internal/ports", "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"]
+parent_id = "drop_045.drop.root"
+paths = ["internal/ports/storage.go", "internal/ports/storage_test.go", "internal/adapters/storage/dgraph/edge.go", "internal/adapters/storage/dgraph/batch.go", "internal/adapters/storage/dgraph/edge_test.go", "internal/adapters/storage/dgraph/batch_test.go"]
+role = "planner"
+state = "todo"
+structural_type = "segment"
+title = "Plan reject-dont-repair edge ingest validation"
+updated_at = "2026-06-02T00:00:00Z"
+
+[planner_45_4]
+blockers = ["drop_045.drop.droplet_45_1", "drop_045.drop.planner_45_2"]
+created_at = "2026-06-02T00:00:00Z"
+description = """
+Sub-plan scope: decompose read/query exposure needed for SPEC §6.12 heuristics to consume calls/references/implements/inherits and topology edges. Existing verified files: `query.go` currently reads node predicates; edge navigation/read APIs are not established in the inspected `StoragePort` surface, so this planner must first verify whether to add a minimal edge-query DTO/method or defer consumer APIs to later drops.
+
+Acceptance criteria for this planner child:
+- Verify existing query/read edge surface before naming new methods; any new API symbols must be marked new and kept minimal.
+- If adding an edge query DTO/method is in scope, split port contract and DGraph query implementation into separate atomic leaves with explicit blockers.
+- Query filters must be able to support relation_kind, algo_provenance, confidence threshold, artifact scope, and current-version edge rows for §6.12 consumers.
+- Avoid implementing the §6.12 heuristic algorithms themselves; this scope is the edge model/read surface they consume.
+
+Measurement: planner segment, not a build droplet; expected to emit one port/API leaf and one or more DGraph query leaves if API work is required.
+
+Blocked_by: `drop_045.drop.droplet_45_1` and `drop_045.drop.planner_45_2` because consumer reads require the committed DTO and persisted predicates.
+"""
+packages = ["github.com/evanmschultz/hylla/internal/adapters/storage/dgraph", "github.com/evanmschultz/hylla/internal/ports"]
+parent_id = "drop_045.drop.root"
+paths = ["internal/adapters/storage/dgraph/query.go", "internal/adapters/storage/dgraph/query_test.go", "internal/adapters/storage/dgraph/SCHEMA.md", "internal/ports/storage.go"]
+role = "planner"
+state = "todo"
+structural_type = "segment"
+title = "Plan DGraph edge read/query consumer surface"
+updated_at = "2026-06-02T00:00:00Z"
+
+[planner_45_5]
+blockers = ["drop_045.drop.droplet_45_1", "drop_045.drop.planner_45_2", "drop_045.drop.planner_45_4"]
+created_at = "2026-06-02T00:00:00Z"
+description = """
+Sub-plan scope: decide and decompose only the minimal code-core boundary work needed for SPEC §4.2.2 and §6.7 dependency tracking to emit or pass through the required edge kinds. Existing evidence did not identify committed core relation-emission symbols in this pass; this sub-planner must perform family-level Hylla checks before creating leaves.
+
+Acceptance criteria for this planner child:
+- Verify whether code-core already has edge-builder/relation-emitter helpers before planning new helpers.
+- If no helper exists, decompose a minimal boundary that produces `ports.Edge` values for calls/imports/imports_from/references/contains/defines/inherits/implements without implementing full parser/LSP algorithms in this drop.
+- Keep heuristic execution (§6.12 dead-code/topology checks) out of scope except for proving their required edge inputs can be represented and queried.
+- Resulting build leaves must name exact paths/packages and use `mage checkPkg ./internal/core`, `mage checkPkg ./internal/ports`, or `mage checkPkg ./internal/adapters/storage/dgraph`.
+
+Measurement: planner segment, not a build droplet; likely requires recursive decomposition after additional Hylla family searches.
+
+Blocked_by: DTO, persistence, and read/query planner nodes because core emission should target the finalized edge model and consumer surface.
+"""
+packages = ["github.com/evanmschultz/hylla/internal/core", "github.com/evanmschultz/hylla/internal/ports", "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"]
+parent_id = "drop_045.drop.root"
+paths = ["internal/core/", "internal/ports/", "internal/adapters/storage/dgraph/"]
+role = "planner"
+state = "todo"
+structural_type = "segment"
+title = "Plan code-core relation emission boundaries"
 updated_at = "2026-06-02T00:00:00Z"

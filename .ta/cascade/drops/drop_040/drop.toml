@@ -21,7 +21,96 @@ labels = ["bage", "parserport", "cgo", "tree-sitter", "foundation", "prereq-fan-
 packages = ["github.com/evanmschultz/hylla/internal/lang", "github.com/evanmschultz/hylla/internal/adapters/parser"]
 paths = ["internal/lang/", "internal/adapters/parser/", "magefile.go", ".github/workflows/"]
 role = "planner"
-state = "todo"
+state = "in_progress"
 structural_type = "drop"
 title = "drop_040: Båge ParserPort integration — Hylla consumes Båge's tree-sitter parser (static-link, CGO/zig-cc build)"
+updated_at = "2026-06-02T00:00:00Z"
+
+[planner_40_1]
+created_at = "2026-06-02T00:00:00Z"
+description = """
+Decompose the Hylla-side ParserPort consumption work into atomic droplets. Scope includes adapting the existing ports.ParserPort/ParsedFile family to consume Bage's byte-range-located CST contract, creating the minimal internal/adapters/parser seam if still absent, and preserving Hylla-side StructuralMapper/RefResolver ownership. Out of scope: the 12 language adapters from drop_047 and any direct Hylla-owned tree-sitter parser.
+
+Evidence: Hylla artifact github.com/evanmschultz/hylla@polyglot-foundation snapshot 15 shows internal/ports/ParserPort, ParsedFile, FakeParser.ParseFiles. Live tree has no internal/adapters/parser or internal/lang directories, so sub-planning must not assume existing adapter files.
+
+Atomicity: segment, not a droplet. Expected child droplets must each be <=80 LOC, <=3 files, <=2 production code blocks. Sibling droplets touching internal/ports/* or the same package must use blockers.
+
+Acceptance criteria for this segment: child plan records cover contract update, seam adapter skeleton, and one smoke adapter proving the seam without implementing the 12 adapters; every child uses mage checkPkg with bare package paths, not raw go.
+
+Validation plan for child builders: mage checkPkg internal/ports; mage checkPkg internal/adapters/parser; mage checkPkg internal/lang as applicable.
+"""
+packages = ["github.com/evanmschultz/hylla/internal/ports", "github.com/evanmschultz/hylla/internal/adapters/parser", "github.com/evanmschultz/hylla/internal/lang"]
+parent_id = "drop_040.drop.root"
+paths = ["internal/ports/parser.go", "internal/ports/types.go", "internal/adapters/parser/", "internal/lang/"]
+role = "planner"
+state = "todo"
+structural_type = "segment"
+title = "Plan Bage ParserPort consumption seam"
+updated_at = "2026-06-02T00:00:00Z"
+
+[planner_40_2]
+blockers = ["drop_040.drop.planner_40_1"]
+created_at = "2026-06-02T00:00:00Z"
+description = """
+Decompose dependency and smoke-parse proof work after the ParserPort consumption contract is planned. Scope includes linking Bage as a Go library in Hylla direction only, adding official github.com/tree-sitter/go-tree-sitter plus the minimal grammar binding needed for a smoke parse, and ensuring Bage remains the owner of parser/tree lifecycle semantics.
+
+Do not create a droplet that asks builders to run go get, mage install, or raw go. Dependency edits must be explicit go.mod/go.sum source edits or an orchestrator-approved dependency bump path outside the builder droplet if needed.
+
+External API evidence: Context7 /tree-sitter/go-tree-sitter documents NewParser, SetLanguage, Parse, Tree.Edit, Tree.ChangedRanges, Tree.Clone, QueryCursor, and Close requirements. Build guidance requires one Parser per goroutine, Tree.Clone for concurrent reads, and Close on Parser/Tree/Clone.
+
+Atomicity: segment, not a droplet. Expected child droplets must each be <=80 LOC, <=3 files, <=2 production code blocks. Dependency child and smoke-adapter child should be separate because go.mod/go.sum and adapter code are different lock surfaces.
+
+Validation plan for child builders: mage checkPkg internal/adapters/parser; mage checkPkg internal/lang; mage build for dependency/link proof only where the child touches module/build files.
+"""
+packages = ["github.com/evanmschultz/hylla/internal/adapters/parser", "github.com/evanmschultz/hylla/internal/lang"]
+parent_id = "drop_040.drop.root"
+paths = ["go.mod", "go.sum", "internal/adapters/parser/", "internal/lang/"]
+role = "planner"
+state = "todo"
+structural_type = "segment"
+title = "Plan static Bage dependency and tree-sitter grammar smoke path"
+updated_at = "2026-06-02T00:00:00Z"
+
+[planner_40_3]
+created_at = "2026-06-02T00:00:00Z"
+description = """
+Decompose build-toolchain work for CGO-enabled static-link tree-sitter builds. Scope includes mage Build/check wiring for CGO_ENABLED=1, CC/CXX defaults using zig cc / zig c++ when cross-compiling, a pinned verified Zig version in CI, and per-grammar parse smoke validation. Keep CI setup and mage behavior in separate droplets if either exceeds one small code block.
+
+Zig/version unknown is routed in this segment: child builders must empirically pin the Zig version with a per-grammar parse smoke test. Research says zig >=0.12 has historically broken CGO cross-compile scenarios; do not hardcode an unvalidated version. Web evidence confirms zig cc / zig c++ are C/C++ compiler frontends and cgo cross-compile examples use CGO_ENABLED=1 with CC and CXX set to zig commands.
+
+Atomicity: segment, not a droplet. Expected child droplets must each be <=80 LOC, <=3 files, <=2 production code blocks. magefile.go and .github/workflows/* siblings must be ordered if they depend on new mage target names.
+
+Validation plan for child builders: mage build for build-wiring leaves; mage ci only if CI/mage semantics require the full deterministic gate.
+"""
+packages = ["github.com/evanmschultz/hylla"]
+parent_id = "drop_040.drop.root"
+paths = ["magefile.go", ".github/workflows/ci.yml", ".github/workflows/release.yml", "go.mod", "go.sum"]
+role = "planner"
+state = "todo"
+structural_type = "segment"
+title = "Plan CGO and zig-cc build wiring"
+updated_at = "2026-06-02T00:00:00Z"
+
+[droplet_40_1]
+blockers = []
+created_at = "2026-06-02T00:00:00Z"
+description = """
+Update only the ParserPort interface documentation in internal/ports/parser.go so it names Bage ParserPort consumption as the parser ownership model and states that Hylla keeps StructuralMapper/RefResolver while Bage owns parse, byte locators, incremental reparse, queries, and parser/tree lifecycle. Do not change the ParseFiles method signature in this droplet unless a separately planned contract child has already changed ParsedFile.
+
+Acceptance criteria:
+- ParserPort docs no longer imply a Hylla-owned tree-sitter Go adapter is the concrete implementation.
+- Docs state implementations must honor Bage/tree-sitter lifecycle and concurrency constraints: no shared Parser across goroutines, Tree shared for concurrent reads only through Clone, and Close all Parser/Tree/Clone resources.
+- No production behavior changes.
+
+Measurement: 1 production file; 0 new production symbols; 1 small documentation code block; estimated diff <=25 LOC. This is atomic.
+
+Gate: mage checkPkg internal/ports.
+"""
+packages = ["github.com/evanmschultz/hylla/internal/ports"]
+parent_id = "drop_040.drop.root"
+paths = ["internal/ports/parser.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "Refresh ParserPort documentation away from Hylla-owned tree-sitter adapter"
 updated_at = "2026-06-02T00:00:00Z"
