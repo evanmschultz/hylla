@@ -285,21 +285,19 @@ func TestNew_ZeroArtifactRef(t *testing.T) {
 	}
 }
 
-// TestAdapter_Parse_DocURISet verifies that DocExt.URI is set to the expected
-// file:// URI for every emitted node.
-func TestAdapter_Parse_DocURISet(t *testing.T) {
+// TestAdapter_Parse_DocFilePathSet verifies that NodeCore.FilePath is set to
+// the expected file path for every emitted node.
+func TestAdapter_Parse_DocFilePathSet(t *testing.T) {
 	t.Parallel()
 	a := htmladapter.New(testRef)
-	result, err := a.Parse("/docs/guide.html", []byte(`<html><body><h1>Guide</h1></body></html>`))
+	const path = "/docs/guide.html"
+	result, err := a.Parse(path, []byte(`<html><body><h1>Guide</h1></body></html>`))
 	if err != nil {
 		t.Fatalf("Parse error: %v", err)
 	}
 	for _, n := range result.Nodes {
-		if n.DocExt == nil {
-			t.Fatalf("node %q has nil DocExt", n.Core.ID)
-		}
-		if n.DocExt.URI != "file:///docs/guide.html" {
-			t.Errorf("node %q URI = %q, want %q", n.Core.ID, n.DocExt.URI, "file:///docs/guide.html")
+		if n.Core.FilePath != path {
+			t.Errorf("node %q FilePath = %q, want %q", n.Core.ID, n.Core.FilePath, path)
 		}
 	}
 }

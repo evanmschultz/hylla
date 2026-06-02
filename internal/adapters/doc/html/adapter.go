@@ -70,7 +70,6 @@ func (a *Adapter) Parse(path string, src []byte) (ports.DocParseResult, error) {
 	b := &builder{
 		artifactRef: a.artifactRef,
 		path:        path,
-		uri:         "file://" + path,
 	}
 	b.walk(root)
 
@@ -89,7 +88,6 @@ func (a *Adapter) Parse(path string, src []byte) (ports.DocParseResult, error) {
 type builder struct {
 	artifactRef core.ArtifactRef
 	path        string
-	uri         string
 	nodes       []ports.Node
 	candidates  []ports.DocReferenceCandidate
 
@@ -178,9 +176,9 @@ func (b *builder) makeNode(id, kind, content string, headingLevel int) ports.Nod
 			ArtifactRef: b.artifactRef,
 			Kind:        kind,
 			Content:     content,
+			FilePath:    b.path,
 		},
 		DocExt: &ports.DocNodeExt{
-			URI:          b.uri,
 			HeadingLevel: headingLevel,
 		},
 	}
