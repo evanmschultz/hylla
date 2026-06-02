@@ -108,15 +108,47 @@ type NodeCore struct {
 	// UpdatedAt is the wall-clock time at which this node row was most
 	// recently written or updated. Set by the caller at write time.
 	UpdatedAt time.Time
+
+	// Position carries the byte-addressed region of this node's source text,
+	// if any. Nil for nodes without a byte-addressable region (e.g. concept,
+	// paper, OOXML nodes). Per SPEC §6.7.5 locator contract. When non-nil,
+	// FilePath must also be non-empty (validated by Validate()).
+	Position *core.Position
+
+	// FilePath is the file path that contains this node's source region.
+	// Empty string is permitted when Position is nil. When Position is
+	// non-nil, FilePath must be non-empty. Migrated from DocNodeExt.URI
+	// to universal scope per SPEC §6.7.5.
+	FilePath string
+
+	// RegionHash is the normalized-bytes xxHash64 fingerprint of this node's
+	// source region. Used for drift detection (whitespace-only vs real content
+	// changes) alongside FileNormHash. Per SPEC §6.7.5. Empty string is
+	// permitted when Position is nil.
+	RegionHash string
+
+	// FileRawHash is the RAW-bytes xxHash64 of the entire file containing this
+	// node. Authoritative byte-offset-validity gate: if file changes such that
+	// FileRawHash differs, byte offsets in Position are no longer valid.
+	// Per SPEC §6.7.5 two-hash contract. Empty when Position is nil.
+	FileRawHash string
+
+	// FileNormHash is the normalized-bytes xxHash64 of the entire file
+	// containing this node. Used to classify drift: if FileRawHash differs but
+	// FileNormHash is identical, the change is whitespace-only. Per SPEC
+	// §6.7.5 two-hash contract. Empty when Position is nil.
+	FileNormHash string
 }
 
 // Validate checks the NodeCore invariants that port implementations MUST enforce
 // before any write operation. It requires access to the enclosing Node in order
 // to verify the Kind-prefix ↔ extension-pointer match invariant.
 //
-// Rules per SPEC §2.10 fail-loud invariants:
+// Rules per SPEC §2.10 fail-loud invariants and §6.7.5 locator contract:
 //   - Kind must be non-empty.
 //   - ArtifactRef.ArtifactID must be non-empty.
+//   - If Position is non-nil, FilePath must be non-empty (fail-loud: no empty
+//     byte-region anchors without file context).
 //   - The Kind prefix must match exactly one populated *Ext pointer on node:
 //     "code.*" → CodeExt != nil, all others nil.
 //     "doc.*"  → DocExt != nil, all others nil.
@@ -128,13 +160,17 @@ type NodeCore struct {
 // call node.Core.Validate(&node) before any WriteNode / WriteNodes operation.
 // Validation failure is an explicit error — never silently coerce.
 //
-// Authoritative source: SPEC §2.10 "Fail-loud invariants" section.
+// Authoritative source: SPEC §2.10 "Fail-loud invariants" section and §6.7.5
+// locator contract.
 func (c *NodeCore) Validate(node *Node) error {
 	if c.Kind == "" {
 		return fmt.Errorf("storage: NodeCore.Validate: Kind must be non-empty")
 	}
 	if c.ArtifactRef.ArtifactID == "" {
 		return fmt.Errorf("storage: NodeCore.Validate: ArtifactRef.ArtifactID must be non-empty")
+	}
+	if c.Position != nil && c.FilePath == "" {
+		return fmt.Errorf("storage: NodeCore.Validate: Position != nil requires FilePath non-empty")
 	}
 
 	// Determine which prefix family applies and assert the matching *Ext is

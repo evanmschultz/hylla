@@ -451,6 +451,67 @@ func TestFakeStorage_WriteNode_ValidationMatrix(t *testing.T) {
 			},
 			wantErr: false,
 		},
+
+		// ── locator contract (§6.7.5) ────────────────────────────────────
+
+		{
+			// droplet_20_2: Position non-nil with FilePath empty — fail per
+			// §6.7.5. Byte-addressed region requires file context.
+			name: "locator_Position_non_nil_FilePath_empty",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "loc1",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "code.Block",
+					Position: &core.Position{
+						StartByte: 0,
+						EndByte:   10,
+						StartLine: 1,
+						EndLine:   1,
+					},
+					FilePath: "", // Invalid: Position non-nil requires FilePath non-empty.
+				},
+				CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+			},
+			wantErr: true,
+		},
+		{
+			// droplet_20_2: Position non-nil with FilePath set — valid per
+			// §6.7.5. Both conditions satisfied.
+			name: "locator_Position_non_nil_FilePath_non_empty",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "loc2",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "code.Block",
+					Position: &core.Position{
+						StartByte: 0,
+						EndByte:   10,
+						StartLine: 1,
+						EndLine:   1,
+					},
+					FilePath: "main.go",
+				},
+				CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+			},
+			wantErr: false,
+		},
+		{
+			// droplet_20_2: Position nil with FilePath empty — valid per
+			// §6.7.5. Nil Position permits empty FilePath.
+			name: "locator_Position_nil_FilePath_empty",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "loc3",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "concept.Concept",
+					Position:    nil,
+					FilePath:    "",
+				},
+				ConceptExt: &ports.ConceptNodeExt{Slug: "design-pattern"},
+			},
+			wantErr: false,
+		},
 	}
 
 	for _, tc := range cases {
@@ -1033,6 +1094,98 @@ func TestFakeStorage_Close(t *testing.T) {
 		}
 		if f.CloseCalled != 1 {
 			t.Errorf("CloseCalled = %d, want 1", f.CloseCalled)
+		}
+	})
+}
+
+// TestFakeStorage_NodeCore_LocatorFields verifies the Position, FilePath,
+// RegionHash, FileRawHash, and FileNormHash fields are captured correctly
+// by FakeStorage and accessible post-validation per SPEC §6.7.5.
+func TestFakeStorage_NodeCore_LocatorFields(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("locator fields captured in WriteNode with Position set", func(t *testing.T) {
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		node := ports.Node{
+			Core: ports.NodeCore{
+				ID:          "node-with-pos",
+				ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+				Kind:        "code.Block",
+				Position: &core.Position{
+					StartByte: 100,
+					EndByte:   150,
+					StartLine: 5,
+					EndLine:   7,
+					StartCol:  0,
+					EndCol:    10,
+				},
+				FilePath:    "src/main.go",
+				RegionHash:  "abc123xyz",
+				FileRawHash: "raw-hash-xyz",
+				FileNormHash: "norm-hash-xyz",
+			},
+			CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+		}
+		if err := sp.WriteNode(ctx, node); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(f.WriteNodeCalls) != 1 {
+			t.Fatalf("WriteNodeCalls: got %d, want 1", len(f.WriteNodeCalls))
+		}
+		recorded := f.WriteNodeCalls[0]
+		if recorded.Core.Position == nil {
+			t.Error("Position is nil, want non-nil")
+		} else {
+			if recorded.Core.Position.StartByte != 100 {
+				t.Errorf("StartByte = %d, want 100", recorded.Core.Position.StartByte)
+			}
+			if recorded.Core.Position.EndByte != 150 {
+				t.Errorf("EndByte = %d, want 150", recorded.Core.Position.EndByte)
+			}
+		}
+		if recorded.Core.FilePath != "src/main.go" {
+			t.Errorf("FilePath = %q, want %q", recorded.Core.FilePath, "src/main.go")
+		}
+		if recorded.Core.RegionHash != "abc123xyz" {
+			t.Errorf("RegionHash = %q, want %q", recorded.Core.RegionHash, "abc123xyz")
+		}
+		if recorded.Core.FileRawHash != "raw-hash-xyz" {
+			t.Errorf("FileRawHash = %q, want %q", recorded.Core.FileRawHash, "raw-hash-xyz")
+		}
+		if recorded.Core.FileNormHash != "norm-hash-xyz" {
+			t.Errorf("FileNormHash = %q, want %q", recorded.Core.FileNormHash, "norm-hash-xyz")
+		}
+	})
+
+	t.Run("locator fields with nil Position", func(t *testing.T) {
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		node := ports.Node{
+			Core: ports.NodeCore{
+				ID:          "node-no-pos",
+				ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+				Kind:        "concept.Concept",
+				Position:    nil,
+				FilePath:    "",
+				RegionHash:  "",
+				FileRawHash: "",
+				FileNormHash: "",
+			},
+			ConceptExt: &ports.ConceptNodeExt{Slug: "design-pattern"},
+		}
+		if err := sp.WriteNode(ctx, node); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(f.WriteNodeCalls) != 1 {
+			t.Fatalf("WriteNodeCalls: got %d, want 1", len(f.WriteNodeCalls))
+		}
+		recorded := f.WriteNodeCalls[0]
+		if recorded.Core.Position != nil {
+			t.Errorf("Position = %+v, want nil", recorded.Core.Position)
+		}
+		if recorded.Core.FilePath != "" {
+			t.Errorf("FilePath = %q, want empty", recorded.Core.FilePath)
 		}
 	})
 }
