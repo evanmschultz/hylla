@@ -96,7 +96,18 @@ query readNode($aid: string, $br: string, $nid: string, $vend: int) {
     updated_at
     package_import_path
     language_id
-    uri
+    start_byte
+    end_byte
+    start_line
+    end_line
+    start_col
+    end_col
+    file_path
+    region_hash
+    file_raw_hash
+    file_norm_hash
+    signature
+    visibility
     heading_level
     slug
     domain
@@ -258,7 +269,18 @@ func buildQueryNodesDQL(q ports.NodeQuery) (string, map[string]string) {
 	b.WriteString("    updated_at\n")
 	b.WriteString("    package_import_path\n")
 	b.WriteString("    language_id\n")
-	b.WriteString("    uri\n")
+	b.WriteString("    start_byte\n")
+	b.WriteString("    end_byte\n")
+	b.WriteString("    start_line\n")
+	b.WriteString("    end_line\n")
+	b.WriteString("    start_col\n")
+	b.WriteString("    end_col\n")
+	b.WriteString("    file_path\n")
+	b.WriteString("    region_hash\n")
+	b.WriteString("    file_raw_hash\n")
+	b.WriteString("    file_norm_hash\n")
+	b.WriteString("    signature\n")
+	b.WriteString("    visibility\n")
 	b.WriteString("    heading_level\n")
 	b.WriteString("    slug\n")
 	b.WriteString("    domain\n")
