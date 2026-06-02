@@ -341,11 +341,25 @@ type jsonRow struct {
 	CreatedAt                string `json:"created_at"`
 	UpdatedAt                string `json:"updated_at"`
 
+	// Locator and hash predicates (drop_020) — used to reconstruct
+	// NodeCore.Position, NodeCore.FilePath, and hash fields.
+	StartByte   int    `json:"start_byte,omitempty"`
+	EndByte     int    `json:"end_byte,omitempty"`
+	StartLine   int    `json:"start_line,omitempty"`
+	EndLine     int    `json:"end_line,omitempty"`
+	StartCol    int    `json:"start_col,omitempty"`
+	EndCol      int    `json:"end_col,omitempty"`
+	FilePath    string `json:"file_path,omitempty"`
+	RegionHash  string `json:"region_hash,omitempty"`
+	FileRawHash string `json:"file_raw_hash,omitempty"`
+	FileNormHash string `json:"file_norm_hash,omitempty"`
+
 	// Extension predicates — populated based on the Kind prefix; jsonToNode
 	// dispatches the right *Ext pointer on the resulting ports.Node.
 	PackageImportPath string `json:"package_import_path,omitempty"`
 	LanguageID        string `json:"language_id,omitempty"`
-	URI               string `json:"uri,omitempty"`
+	Signature         string `json:"signature,omitempty"`
+	Visibility        string `json:"visibility,omitempty"`
 	HeadingLevel      int    `json:"heading_level,omitempty"`
 	Slug              string `json:"slug,omitempty"`
 	Domain            string `json:"domain,omitempty"`
@@ -357,6 +371,12 @@ type jsonRow struct {
 // kind-prefix-matching *Ext pointer per SPEC §2.10 fail-loud invariants. The
 // Kind prefix dispatch mirrors NodeCore.Validate exactly so a row produced
 // by a WriteNode round-trips cleanly through ReadNode / QueryNodes.
+//
+// Position reconstruction (drop_020): a non-nil *core.Position is allocated
+// and populated ONLY when at least one position field (start_byte, end_byte,
+// start_line, end_line, start_col, end_col) is present in the row; otherwise
+// Position remains nil. FilePath and hash fields are always set when present,
+// independent of Position.
 //
 // Created / Updated timestamp parsing is intentionally NOT performed here:
 // the DGraph @index(hour) datetime returns RFC3339 strings, and the rebuild
@@ -379,8 +399,26 @@ func jsonToNode(r jsonRow) ports.Node {
 			EnrichmentAlgoVersion:    r.EnrichmentAlgoVersion,
 			EnrichmentStatus:         r.EnrichmentStatus,
 			EnrichmentReviewDue:      r.EnrichmentReviewDue,
+			FilePath:                 r.FilePath,
+			RegionHash:               r.RegionHash,
+			FileRawHash:              r.FileRawHash,
+			FileNormHash:             r.FileNormHash,
 			// CreatedAt / UpdatedAt deferred; see helper doc above.
 		},
+	}
+
+	// Reconstruct Position only if at least one position field is present.
+	// The zero-value position (0,0,0,0,0,0) is semantically distinct from
+	// "no position persisted" (nil), so we only allocate when we have data.
+	if r.StartByte != 0 || r.EndByte != 0 || r.StartLine != 0 || r.EndLine != 0 || r.StartCol != 0 || r.EndCol != 0 {
+		n.Core.Position = &core.Position{
+			StartByte: r.StartByte,
+			EndByte:   r.EndByte,
+			StartLine: r.StartLine,
+			EndLine:   r.EndLine,
+			StartCol:  r.StartCol,
+			EndCol:    r.EndCol,
+		}
 	}
 
 	switch {
@@ -388,10 +426,11 @@ func jsonToNode(r jsonRow) ports.Node {
 		n.CodeExt = &ports.CodeNodeExt{
 			PackageImportPath: r.PackageImportPath,
 			LanguageID:        r.LanguageID,
+			Signature:         r.Signature,
+			Visibility:        r.Visibility,
 		}
 	case strings.HasPrefix(r.Kind, "doc."):
 		n.DocExt = &ports.DocNodeExt{
-			URI:          r.URI,
 			HeadingLevel: r.HeadingLevel,
 		}
 	case strings.HasPrefix(r.Kind, "concept."):

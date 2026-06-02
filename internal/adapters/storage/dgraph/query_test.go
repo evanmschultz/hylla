@@ -373,7 +373,77 @@ func TestJsonToNode_ExtensionDispatch(t *testing.T) {
 			},
 		},
 		{
-			name: "doc prefix -> DocExt populated",
+			name: "code node with Position, FilePath, hashes, Signature, Visibility (drop_020)",
+			row: jsonRow{
+				ArtifactID:        "a",
+				Branch:            "main",
+				NodeID:            "n1b",
+				Kind:              "code.Function",
+				VersionStart:      1,
+				VersionEnd:        core.OpenVersionEnd,
+				PackageImportPath: "github.com/x/y",
+				LanguageID:        "go",
+				StartByte:         100,
+				EndByte:           250,
+				StartLine:         5,
+				EndLine:           10,
+				StartCol:          2,
+				EndCol:            4,
+				FilePath:          "internal/pkg/file.go",
+				RegionHash:        "abc123",
+				FileRawHash:       "raw789",
+				FileNormHash:      "norm456",
+				Signature:         "func MyFunc(ctx context.Context)",
+				Visibility:        "public",
+			},
+			wantKind: "code.Function",
+			check: func(t *testing.T, n ports.Node) {
+				if n.CodeExt == nil {
+					t.Fatal("CodeExt is nil for code.Function")
+				}
+				if n.CodeExt.Signature != "func MyFunc(ctx context.Context)" {
+					t.Fatalf("Signature = %q", n.CodeExt.Signature)
+				}
+				if n.CodeExt.Visibility != "public" {
+					t.Fatalf("Visibility = %q", n.CodeExt.Visibility)
+				}
+				if n.Core.FilePath != "internal/pkg/file.go" {
+					t.Fatalf("FilePath = %q, want %q", n.Core.FilePath, "internal/pkg/file.go")
+				}
+				if n.Core.RegionHash != "abc123" {
+					t.Fatalf("RegionHash = %q", n.Core.RegionHash)
+				}
+				if n.Core.FileRawHash != "raw789" {
+					t.Fatalf("FileRawHash = %q", n.Core.FileRawHash)
+				}
+				if n.Core.FileNormHash != "norm456" {
+					t.Fatalf("FileNormHash = %q", n.Core.FileNormHash)
+				}
+				if n.Core.Position == nil {
+					t.Fatal("Position is nil; expected non-nil when position fields present")
+				}
+				if n.Core.Position.StartByte != 100 {
+					t.Fatalf("Position.StartByte = %d, want 100", n.Core.Position.StartByte)
+				}
+				if n.Core.Position.EndByte != 250 {
+					t.Fatalf("Position.EndByte = %d, want 250", n.Core.Position.EndByte)
+				}
+				if n.Core.Position.StartLine != 5 {
+					t.Fatalf("Position.StartLine = %d, want 5", n.Core.Position.StartLine)
+				}
+				if n.Core.Position.EndLine != 10 {
+					t.Fatalf("Position.EndLine = %d, want 10", n.Core.Position.EndLine)
+				}
+				if n.Core.Position.StartCol != 2 {
+					t.Fatalf("Position.StartCol = %d, want 2", n.Core.Position.StartCol)
+				}
+				if n.Core.Position.EndCol != 4 {
+					t.Fatalf("Position.EndCol = %d, want 4", n.Core.Position.EndCol)
+				}
+			},
+		},
+		{
+			name: "doc prefix -> DocExt populated, URI not set (drop_020)",
 			row: jsonRow{
 				ArtifactID:   "a",
 				Branch:       "main",
@@ -381,8 +451,8 @@ func TestJsonToNode_ExtensionDispatch(t *testing.T) {
 				Kind:         "doc.Section",
 				VersionStart: 1,
 				VersionEnd:   core.OpenVersionEnd,
-				URI:          "file:///path/README.md",
 				HeadingLevel: 2,
+				FilePath:     "docs/README.md",
 			},
 			wantKind: "doc.Section",
 			check: func(t *testing.T, n ports.Node) {
@@ -392,11 +462,16 @@ func TestJsonToNode_ExtensionDispatch(t *testing.T) {
 				if n.CodeExt != nil || n.ConceptExt != nil || n.PaperExt != nil {
 					t.Fatal("non-Doc extensions populated for doc.* kind")
 				}
-				if n.DocExt.URI != "file:///path/README.md" {
-					t.Fatalf("URI = %q", n.DocExt.URI)
+				// Verify URI is NOT set (drop_020 stops setting it).
+				if n.DocExt.URI != "" {
+					t.Fatalf("URI should not be set, got %q", n.DocExt.URI)
 				}
 				if n.DocExt.HeadingLevel != 2 {
 					t.Fatalf("HeadingLevel = %d, want 2", n.DocExt.HeadingLevel)
+				}
+				// FilePath is stored on Core, not on DocExt (per drop_020).
+				if n.Core.FilePath != "docs/README.md" {
+					t.Fatalf("Core.FilePath = %q, want %q", n.Core.FilePath, "docs/README.md")
 				}
 			},
 		},
@@ -457,11 +532,43 @@ func TestJsonToNode_ExtensionDispatch(t *testing.T) {
 			},
 		},
 		{
+			name: "code node without Position fields -> Position nil",
+			row: jsonRow{
+				ArtifactID:        "a",
+				Branch:            "main",
+				NodeID:            "n5",
+				Kind:              "code.Type",
+				VersionStart:      1,
+				VersionEnd:        core.OpenVersionEnd,
+				PackageImportPath: "github.com/x/y",
+				LanguageID:        "go",
+				FilePath:          "types.go",
+				Signature:         "type MyType struct{}",
+				// No position fields set; Position should be nil.
+			},
+			wantKind: "code.Type",
+			check: func(t *testing.T, n ports.Node) {
+				if n.CodeExt == nil {
+					t.Fatal("CodeExt is nil for code.Type")
+				}
+				// Position should be nil when no position fields are present.
+				if n.Core.Position != nil {
+					t.Fatalf("Position should be nil when no position fields present, got %#v", n.Core.Position)
+				}
+				if n.Core.FilePath != "types.go" {
+					t.Fatalf("FilePath = %q", n.Core.FilePath)
+				}
+				if n.CodeExt.Signature != "type MyType struct{}" {
+					t.Fatalf("Signature = %q", n.CodeExt.Signature)
+				}
+			},
+		},
+		{
 			name: "unrecognized prefix -> all extensions nil",
 			row: jsonRow{
 				ArtifactID:   "a",
 				Branch:       "main",
-				NodeID:       "n5",
+				NodeID:       "n6",
 				Kind:         "weird.Thing",
 				VersionStart: 1,
 				VersionEnd:   core.OpenVersionEnd,
