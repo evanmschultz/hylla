@@ -1,27 +1,7 @@
 [root]
 blockers = ["drop_040.drop.root", "drop_041.drop.root", "drop_045.drop.root"]
 created_at = "2026-06-01T00:00:00Z"
-description = """
-Hylla hosts the coordinator owning the graph leg + the single MCP edit entrypoint (provisionally hylla.graph_edit.*); delegates the file leg to the linked-in Båge library via Prepare/Commit/Rollback. Authoritative: SPEC §6.7.6 + §6.7.6.1-.4, §3.8, §1.1.3, §6.11.2.
-
-## Model (dev decision 2026-06-02)
-- Edits land in a SHADOW workspace (§3.8 COW) paired 1:1 with a temp git WORKTREE on a temp branch forked from the user's branch — NEVER directly on live. Live receives only the shadow.merge SNAPSHOT when good. git-only for MVP.
-- WAL-as-file (NO SQLite, §1.1.13) + monotonic LSN + 'graph applied through LSN N' checkpoint + post-rename committed marker; file-first ordering; handled-failure restore-from-WAL; crash → LSN-ordered replay + converge.
-
-## Concurrency (§6.7.6.1)
-region_hash = concurrency anchor; resolve node_id→locator UNDER the per-file lock immediately before apply (live state); cross-file parallel, same-file serialize; concurrent same-node edit → region_hash differs → HARD REJECT (never merge). External out-of-band edit caught by file_raw_hash gate immediately before temp→rename.
-
-## Graph-leg CAS (§6.7.6.2, DGraph v25/dgo)
-File-first/graph-last single-shot txn.Do(CommitNow), idempotent set-state (never blind insert), do NOT hold a txn open across the file commit. CAS in the query-block @filter (NOT @if — @if only does len()); false condition is a SILENT no-op → coordinator MUST make it a LOUD CAS-drift error. Add @upsert to region_hash/file_raw_hash/identity predicates (commit-time conflict detection, closes TOCTOU); ErrAborted → retry on fresh txn, bounded. ABA closed by comparing version_start (monotonic, §3.1.2/§3.1.13) alongside region_hash — no new field. Default linearizable reads for reconcile (never BestEffort).
-
-## Enrichment gating (§6.7.6.4)
-Edit re-ingest = structural-only; full enrichment is consumer/user-triggered + batch-level + gated on consumer checks passing first (never auto-fire per edit).
-
-## Merge (§6.7.6.3)
-On good: git-merge temp branch → user branch + shadow.merge → live snapshot; drop shadow + worktree + branch. Merge-conflict = clean-merge-or-reject (hard reject + surface; no auto-rebase MVP).
-
-Home of the former '6-12 months Hylla editor-adapter' work — now Båge's; Hylla owns only the graph leg + coordinator. Planner to decompose. Blocked by drop_040 (ParserPort) + drop_041 (incremental re-ingest) + drop_045 (edge model for shadow-merge edge re-pointing).
-"""
+description = "RE-SCOPED after bage study (2026-06-02). bage owns the ENTIRE FILE leg — Hylla owns the GRAPH leg + coordination. CONSUME from bage `pkg/bage`: `Open(Config)`, `Editor.Prepare/Commit/Rollback/Recover/Apply/Rename`, `Plan`, `EditResult`, `ConflictError`/`ErrConflict`, the WAL + per-file-lock + resolve-under-lock + atomic temp→rename + formatter/linter pipeline — all already implemented in bage's session/wal/region/atomicwrite/format. BUILD in Hylla: (a) the GRAPH leg (DGraph node mutation via the shadow CAS §6.7.6.2); (b) the node_id↔Region/locator translation at the boundary (bage is ID-BLIND — no node IDs); (c) two-leg sequencing (the coordinator sequences bage's file leg + Hylla's graph leg as one all-or-nothing op, file-first §6.7.6); (d) the in-process `StoragePort` bage reads the graph through (HYLLA_NODE_CONTRACT §5); (e) incremental re-ingest off `EditResult.ChangedStart/End` + new hashes (drop_041). Shadow-workspace + git-worktree + git-only-MVP per §6.7.6.1-.4. Authoritative SPEC §6.7.6 + §6.7.8. Blocked by drop_040 (ParserPort) + drop_041 (incremental re-ingest) + drop_045 (edge model)."
 drop_number = 42.0
 labels = ["bage", "dual-write", "coordinator", "mode-3", "gdd", "wal"]
 packages = ["github.com/evanmschultz/hylla/internal/service", "github.com/evanmschultz/hylla/internal/ports"]

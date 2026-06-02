@@ -1,0 +1,18 @@
+[root]
+blockers = ["drop_020.drop.root"]
+created_at = "2026-06-02T00:00:00Z"
+description = """
+MUST-FIX (shipped contract violation found by the 2026-06-02 bage study). Hylla's `internal/core/locator_hash.go normalizeBytes` strips ONE leading BOM at step 2 (before trailing-ws); bage's `normalize` strips ALL consecutive leading BOMs LAST (after CR removal) — the `FuzzNormalizeIdempotent`-protected invariant that `bage/main/HYLLA_NODE_CONTRACT.md §4` says Hylla MUST match bit-for-bit (SPEC §6.7.5 'consumer replicates bit-for-bit'). On a doubled-BOM or BOM+CR file the two sides compute DIFFERENT region_hash/file_norm_hash → false drift/conflict (a silent-wrong — violates fail-loud). xxHash format + raw/norm semantics already MATCH; only BOM order+count diverges.
+
+## Fix (single source of truth — dev decision pending)
+Preferred: bage EXPORTS its normalization via `pkg/bage` (today only `bage.XXHasher` is aliased; `Normalize`/`RawHash`/`NormHash`/`RegionHash`/`HashRegion` are internal-only) — then Hylla DELETES `normalizeBytes`/`xxHashHex`/`RawFileHash`/`NormFileHash`/`RegionHash` from locator_hash.go and computes via bage, so the two can NEVER diverge. CROSS-REPO: needs a small pkg/bage export addition on the bage side (dev/bage-team owns bage). Interim option: patch Hylla's normalizeBytes to match bage's BOM order+all-BOM-strip NOW (stops the bug; keeps two copies that can re-diverge). KEEP core.Position struct + DGraph locator predicates (storage shape stays Hylla's). Blocked by drop_020 (the contract) + the bage pkg/bage export (cross-repo coordination).
+"""
+drop_number = 50.0
+labels = ["drop-020-reconciliation", "bage-consume", "bom-bug", "single-source-hash", "fail-loud", "must-fix"]
+packages = ["github.com/evanmschultz/hylla/internal/core"]
+paths = ["internal/core/locator_hash.go"]
+role = "planner"
+state = "todo"
+structural_type = "drop"
+title = "drop_050: fix drop_020 BOM normalization divergence + switch Hylla hashing to bage single-source"
+updated_at = "2026-06-02T00:00:00Z"

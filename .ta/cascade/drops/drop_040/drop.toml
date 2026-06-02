@@ -2,19 +2,13 @@
 blockers = ["drop_020.drop.root"]
 created_at = "2026-06-01T00:00:00Z"
 description = """
-Hylla statically links Båge as a Go library (Hylla → Båge, never reverse) and consumes its ParserPort (byte-range-located CST + incremental reparse + queries) for byte-addressable-format ingest, INSTEAD of owning a second tree-sitter parser. Authoritative: SPEC §6 intro, §1.1.2, §1.1.12 (CGO permitted).
+SHRUNK after bage consume-vs-build study (2026-06-02). Hylla CONSUMES bage's parser — NOT a second tree-sitter engine. bage's `pkg/bage` exposes `NewParser() ParserPort` + `Tree`/`Node`/`Lang` + `ParseIncremental`/`ChangedRanges`; bage already parses 19 grammars (Go/TS/TSX/JS/Python/Rust/Java/C/C++/C#/Ruby/JSON/HTML/CSS/YAML/TOML/XML/Makefile/Bash) + `LangText` lossless fallback. `Node` carries Kind + StartByte/EndByte + StartPoint/EndPoint — maps 1:1 to core.Position.
 
-## Scope
-- Wire Hylla ingest to Båge ParserPort; Hylla keeps StructuralMapper/RefResolver, Båge owns parse + locator production.
-- Build: CGO_ENABLED=1, official github.com/tree-sitter/go-tree-sitter binding, cross-compile via zig cc; update magefile.go (build/check) + CI for a C toolchain — ALWAYS a mage target, never raw go build.
-
-## Build guidance (research 2026-06-02)
-- PIN a verified zig version + a per-grammar parse smoke-test (zig CGO cross-compile historically broke on zig >=0.12 — the #1 build risk; validate empirically).
-- Each grammar compiles its own parser.c (+scanner.c/.cc) statically; C++ scanners need CC="zig cc" AND CXX="zig c++".
-- Concurrency rules the port must honor: Tree is NOT thread-safe; one Parser per goroutine; share a tree across goroutines only via Tree.Clone() (O(1) refcount); Close every Parser/Tree/Clone.
-
-## Dependency note
-PREREQUISITE for ALL per-language adapter drops (Fan B = drop_047) + the analyzer contract (drop_046). Part of the Båge-GDD group (foundation drop_044 = SPEC reconciliation, DONE). drop_number is an ID, not sequence — ordering via blockers. Planner to decompose. Blocked by drop_020.
+## Scope (re-scoped)
+- CONSUME: import `github.com/hylla-io/bage/pkg/bage`; hold a `bage.ParserPort` (via `bage.NewParser()`) in Hylla's ingest service; use `ParseIncremental`/`ChangedRanges` for drop_041.
+- BUILD: the `bage.Node`→Hylla-node mapping (Kind→type-family, byte/point→core.Position) [the genuinely Hylla part]; the static-link of bage + the CGO/zig-cc build wiring (Hylla's binary links bage's tree-sitter CGO — so CGO_ENABLED=1 + zig cc + per-grammar smoke + zig-version pin STILL apply, on Hylla's build, because it links bage). magefile + CI C-toolchain.
+- Hylla writes NO parser of its own (SPEC §6 intro; bage HYLLA_NODE_CONTRACT §7).
+Authoritative SPEC §6 intro, §1.1.2, §1.1.12, §6.7.8. v1 plan tree (planner_40_1/2/3 + droplet_40_1) is STALE (assumed a Hylla-built seam) → re-plan against bage consumption; droplet_40_1 (ParserPort doc refresh) survives. Blocked by drop_020.
 """
 drop_number = 40.0
 labels = ["bage", "parserport", "cgo", "tree-sitter", "foundation", "prereq-fan-b"]
@@ -25,7 +19,6 @@ state = "in_progress"
 structural_type = "drop"
 title = "drop_040: Båge ParserPort integration — Hylla consumes Båge's tree-sitter parser (static-link, CGO/zig-cc build)"
 updated_at = "2026-06-02T00:00:00Z"
-
 [planner_40_1]
 created_at = "2026-06-02T00:00:00Z"
 description = """
