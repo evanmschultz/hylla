@@ -528,11 +528,17 @@ updated = 2026-06-02T07:12:52.044879Z
 
 [drop_050]
 [drop_050.drop]
+[drop_050.drop.droplet_50_final]
+created = 2026-06-02T09:57:21.172507Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-06-02T10:01:28.728035Z
+
 [drop_050.drop.root]
 created = 2026-06-02T08:09:54.952381Z
 db_name = 'cascade'
 type = 'drop'
-updated = 2026-06-02T08:09:54.952381Z
+updated = 2026-06-02T10:01:28.741442Z
 
 [ta-closeout]
 created = 2026-05-20T22:22:45.400151Z
