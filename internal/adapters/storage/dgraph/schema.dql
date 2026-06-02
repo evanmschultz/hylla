@@ -31,6 +31,27 @@ language_id: string @index(hash) .
 
 # doc.* extension (per SPEC §4.2.1)
 uri: string @index(hash) .
+
+# node-locator-contract predicates (per SPEC §6.7.5, drop_020)
+# Positional metadata for CST-anchored node boundaries and file hashing.
+# Normalization rules for Båge round-trip consistency:
+#   file_raw_hash = xxHash64(RAW file bytes) — authoritative byte-offset gate, NO normalization
+#   file_norm_hash = xxHash64(normalized bytes) — LF + strip-BOM + strip-trailing-horizontal-ws
+#   region_hash = xxHash64(normalized bytes in region [start_byte, end_byte)) — same normalization as file_norm_hash
+# uri is retained here; scheduled for removal in droplet_20_7.
+start_byte: int .
+end_byte: int .
+start_line: int .
+end_line: int .
+start_col: int .
+end_col: int .
+file_path: string @index(hash) .
+region_hash: string .
+file_raw_hash: string @index(hash) .
+file_norm_hash: string @index(hash) .
+signature: string .
+visibility: string @index(hash) .
+
 heading_level: int @index(int) .
 
 # concept.* extension (per SPEC §4.2.1)
@@ -82,6 +103,18 @@ type Node {
   package_import_path
   language_id
   uri
+  start_byte
+  end_byte
+  start_line
+  end_line
+  start_col
+  end_col
+  file_path
+  region_hash
+  file_raw_hash
+  file_norm_hash
+  signature
+  visibility
   heading_level
   slug
   domain

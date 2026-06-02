@@ -38,10 +38,20 @@ The DQL file groups predicates into four families that mirror the
    `ports.DocNodeExt`, `ports.ConceptNodeExt`, `ports.PaperNodeExt`
    (SPEC §4.2.1 + §4.2.2). The Kind prefix to extension pointer pairing is
    procedural (enforced by `NodeCore.Validate(&node)` in the port layer
-   before any write), not a DGraph schema constraint.
-3. **Edge predicates** — the 9 fields carried by every `Edge`, including the
+   before any write), not a DGraph schema constraint. Note: `uri` is retained
+   for backward compatibility and is scheduled for removal in a later droplet.
+3. **Node-locator-contract predicates** — the 12 fields carrying CST-anchored
+   positional metadata and file hashing for parser-independent round-trip
+   support (SPEC §6.7.5, drop_020). Fields include byte/line/column boundaries
+   (`start_byte`, `end_byte`, `start_line`, `end_line`, `start_col`, `end_col`),
+   file path, region/file hashing, symbol signature, and visibility. Hashing
+   normalization: `file_raw_hash` is xxHash64 of raw file bytes (authoritative
+   for byte-offset gating); `file_norm_hash` and `region_hash` are xxHash64 of
+   normalized bytes (LF + strip-BOM + strip-trailing-horizontal-ws) to support
+   Båge round-trip consistency.
+4. **Edge predicates** — the 9 fields carried by every `Edge`, including the
    per-edge version window (SPEC §4.1 edge contract).
-4. **Artifact metadata predicates** — the 4 fields carried by every
+5. **Artifact metadata predicates** — the 4 fields carried by every
    `Artifact` (SPEC §3.1.1 ArtifactRef as foundation key + §2.10
    `ArtifactMeta`).
 
@@ -53,14 +63,16 @@ predicate carries an index "just in case."
 
 - `@index(hash)` on `artifact_id`, `branch`, `node_id`, `kind`, `language`,
   `language_id`, `enrichment_algo_provenance`, `enrichment_algo_version`,
-  `enrichment_status`, `package_import_path`, `domain`, `uri`,
-  `source_node_id`, `target_node_id`, `relation_kind`, `algo_provenance`,
-  `source_url`, `content_hash` — these are the equality-filter primaries.
-  `QueryNodes` filters on (artifact_id, branch, kind); `ReadNode` filters on
-  (artifact_id, branch, node_id); cross-artifact edge walks filter on
-  (relation_kind, algo_provenance); artifact lookups filter on
-  (artifact_id, branch). Hash indexes are cheaper than `exact` for pure
-  equality lookups, which is the only access pattern these predicates carry.
+  `enrichment_status`, `package_import_path`, `domain`, `uri`, `file_path`,
+  `file_raw_hash`, `file_norm_hash`, `visibility`, `source_node_id`,
+  `target_node_id`, `relation_kind`, `algo_provenance`, `source_url`,
+  `content_hash` — these are the equality-filter primaries. `QueryNodes`
+  filters on (artifact_id, branch, kind); `ReadNode` filters on (artifact_id,
+  branch, node_id); cross-artifact edge walks filter on (relation_kind,
+  algo_provenance); artifact lookups filter on (artifact_id, branch);
+  locator-contract lookups filter on (file_path, visibility, file_raw_hash,
+  file_norm_hash). Hash indexes are cheaper than `exact` for pure equality
+  lookups, which is the only access pattern these predicates carry.
 - `@index(exact)` on `slug` and `doi` — these are externally-stable identity
   keys (the slug-stability invariant from SPEC §1.1.18 and the DOI external
   reference convention) and may participate in range or sorted-equality
@@ -80,8 +92,11 @@ predicate carries an index "just in case."
   resolution); finer indexing would inflate index size without serving any
   current query path.
 - No index on `summary`, `content`, `docstring`, `algo_metadata`,
-  `edge_metadata`, `artifact_description` — these are large free-text or
-  JSON-string payloads with no committed equality or range query path.
+  `edge_metadata`, `artifact_description`, `start_byte`, `end_byte`,
+  `start_line`, `end_line`, `start_col`, `end_col`, `region_hash`,
+  `signature` — these are large free-text or JSON-string payloads, or
+  positional metadata that is read as secondary payload after a primary
+  index hit, with no committed primary equality or range query path.
   Indexing them would inflate the schema footprint without serving any
   StoragePort method. Free-text or full-text search over these is reserved
   for a separate retrieval layer (out of scope for the rebuild's MVP graph
