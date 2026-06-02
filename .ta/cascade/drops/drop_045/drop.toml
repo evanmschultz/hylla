@@ -18,3 +18,155 @@ state = "in_progress"
 structural_type = "drop"
 title = "drop_045: edge model + per-edge confidence/provenance facets + reject-don't-repair ingest validation"
 updated_at = "2026-06-02T00:00:00Z"
+
+[droplet_45_1a]
+created_at = "2026-06-02T12:00:00-07:00"
+description = """
+Scope: add the edge derivation vocabulary in the ports package only. Create new exported vocabulary type/consts for confidence tiers `EXTRACTED`, `INFERRED`, `AMBIGUOUS` and a small provenance source-region DTO if needed for `provenance.source_file` / `provenance.source_region`; do not edit `ports.Edge` fields or `Edge.Validate` in this droplet.
+
+Acceptance criteria:
+- New vocabulary is grounded in SPEC §4.1 and §6.7.8 and includes all three schema values: `EXTRACTED`, `INFERRED`, `AMBIGUOUS`.
+- The provenance DTO, if added, represents the inferred-edge evidence site, distinct from node locator fields in SPEC §6.7.5.
+- Tests cover string values and zero-value behavior without requiring any DGraph adapter changes.
+- No LLM/tier-3 inference engine or stale-flagging logic is introduced; this group is EXTRACTED-only for population.
+
+Measurement: 1-2 production symbols, estimated 35-55 production LOC, 2 files. Atomic under the ≤80 LOC / ≤3 files / ≤3 production-symbol gate.
+
+Gate: `mage checkPkg ./internal/ports`.
+
+Blocked_by: none; this is the prerequisite for `drop_045.drop.droplet_45_1b` and downstream DGraph persistence.
+"""
+files = ["SPEC.md", "internal/ports/storage.go", "internal/ports/storage_test.go"]
+packages = ["./internal/ports"]
+parent_id = "drop_045.drop"
+paths = ["internal/ports/storage.go", "internal/ports/storage_test.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "Add Edge confidence-tier/provenance vocabulary"
+updated_at = "2026-06-02T12:00:00-07:00"
+
+[droplet_45_1b]
+created_at = "2026-06-02T12:00:00-07:00"
+description = """
+Scope: extend existing `ports.Edge` and `Edge.Validate` to carry and validate the SPEC §4.1 `confidence_tier` plus `provenance.source_file` / `provenance.source_region` fields. Populate requirements are EXTRACTED-only for this drop: structural/LSP edges must be accepted with `EXTRACTED`; `INFERRED` and `AMBIGUOUS` are schema values but no producer should emit them in this group.
+
+Acceptance criteria:
+- `ports.Edge` gains fields for `ConfidenceTier` and provenance evidence-site fields using the vocabulary from `drop_045.drop.droplet_45_1a`.
+- `Edge.Validate` rejects empty or unknown `ConfidenceTier`; it does not silently default or repair missing tier values.
+- Validation remains fail-loud for existing SourceNodeID, TargetNodeID, RelationKind, AlgoProvenance, AlgoConfidence, ArtifactRef, and Version invariants.
+- Tests cover valid `EXTRACTED`, missing tier, unknown tier, and malformed provenance-region cases if a structured region is added.
+- This droplet must not implement tier-3 inference or stale-reference flagging; those remain deferred to drop_049.
+
+Measurement: 2 production symbols changed (`Edge`, `Edge.Validate`), estimated 50-75 production LOC, 2 files. Atomic under the ≤80 LOC / ≤3 files / ≤3 production-symbol gate.
+
+Gate: `mage checkPkg ./internal/ports`.
+
+Blocked_by: blocked by `drop_045.drop.droplet_45_1a` because the field validation depends on the vocabulary type/consts.
+"""
+files = ["SPEC.md", "internal/ports/storage.go", "internal/ports/storage_test.go"]
+packages = ["./internal/ports"]
+parent_id = "drop_045.drop"
+paths = ["internal/ports/storage.go", "internal/ports/storage_test.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "Add Edge tier/provenance fields and reject validation"
+updated_at = "2026-06-02T12:00:00-07:00"
+
+[droplet_45_2a]
+created_at = "2026-06-02T12:00:00-07:00"
+description = """
+Scope: update the canonical DGraph schema for Edge rows with flat scalar predicates for `confidence_tier`, `provenance_source_file`, and `provenance_source_region` (or the existing project naming pattern if a stronger local convention exists). Prefer `relation_kind` values over adding new per-kind edge predicates; do not introduce calls/imports/reference predicates as separate DGraph edge fields in this droplet.
+
+Acceptance criteria:
+- Schema declares indexed `confidence_tier` suitable for filtering `EXTRACTED`, `INFERRED`, and `AMBIGUOUS` values.
+- Schema declares provenance source-file/source-region predicates for future tier-3 inferred-edge evidence sites.
+- `type Edge` includes the new predicates.
+- Existing `source_node_id`, `target_node_id`, `relation_kind`, `algo_provenance`, `algo_confidence`, metadata, and version predicates remain intact.
+
+Measurement: 1 schema edit cluster, estimated 6-12 schema LOC, 1 file, 0 Go production symbols. Atomic under the ≤80 LOC / ≤3 files gate.
+
+Gate: `mage checkPkg ./internal/adapters/storage/dgraph`.
+
+Blocked_by: blocked by `drop_045.drop.droplet_45_1b` so the schema names match the final DTO field contract.
+"""
+files = ["SPEC.md", "internal/adapters/storage/dgraph/schema.dql"]
+packages = ["./internal/adapters/storage/dgraph"]
+parent_id = "drop_045.drop"
+paths = ["internal/adapters/storage/dgraph/schema.dql"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "Add DGraph edge tier/provenance predicates"
+updated_at = "2026-06-02T12:00:00-07:00"
+
+[droplet_45_2b]
+created_at = "2026-06-02T12:00:00-07:00"
+description = """
+Scope: update DGraph edge JSON persistence only. Extend existing `edgeJSONPayload` and `edgeToJSON` so `ports.Edge.ConfidenceTier` and provenance source fields are emitted to the new schema predicates. Keep relation modeling on `relation_kind`; do not add per-kind edge predicates.
+
+Acceptance criteria:
+- `edgeJSONPayload` includes JSON tags for the schema predicates added by `drop_045.drop.droplet_45_2a`.
+- `edgeToJSON` maps the new `ports.Edge` fields without defaulting missing values; malformed DTOs are still rejected upstream by `Edge.Validate` / `WriteEdge`.
+- Tests assert `EXTRACTED` round-trips in the mutation JSON and provenance fields serialize when present.
+- Existing algo metadata and edge metadata encoding behavior remains unchanged.
+
+Measurement: 2 production symbols changed (`edgeJSONPayload`, `edgeToJSON`), estimated 25-45 production LOC, 2 files. Atomic under the ≤80 LOC / ≤3 files / ≤3 production-symbol gate.
+
+Gate: `mage checkPkg ./internal/adapters/storage/dgraph`.
+
+Blocked_by: blocked by `drop_045.drop.droplet_45_1b` for DTO fields and `drop_045.drop.droplet_45_2a` for schema predicate names.
+"""
+files = ["SPEC.md", "internal/adapters/storage/dgraph/edge.go", "internal/adapters/storage/dgraph/edge_test.go"]
+packages = ["./internal/adapters/storage/dgraph"]
+parent_id = "drop_045.drop"
+paths = ["internal/adapters/storage/dgraph/edge.go", "internal/adapters/storage/dgraph/edge_test.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "Persist Edge tier/provenance JSON fields"
+updated_at = "2026-06-02T12:00:00-07:00"
+
+[planner_45_4]
+created_at = "2026-06-02T12:00:00-07:00"
+description = """
+Sub-plan scope: decompose read/query exposure for `confidence_tier` and provenance fields after persistence lands. This likely crosses DGraph query decoding, service search DTO/filter propagation, and MCP/CLI graph navigation response shapes, so it exceeds one atomic build droplet and needs its own planner pass.
+
+Acceptance criteria for the sub-plan:
+- Keep this drop EXTRACTED-only: expose/filter tiers, but do not implement tier-3 LLM inference or stale-flagging.
+- Prefer `relation_kind` filters/values over new per-kind predicates unless SPEC evidence proves otherwise.
+- Decompose into droplets that each stay ≤80 LOC, ≤3 files, and ≤3 production symbols.
+- Include mage gates per package, using `mage checkPkg ./internal/<pkg>`.
+
+Measurement: segment, not a build droplet. Expected child work spans at least 3 packages and multiple production symbols, so recursive planning is required.
+
+Blocked_by: blocked by `drop_045.drop.droplet_45_2b` because read/query exposure needs persisted field names and JSON mapping.
+"""
+files = ["SPEC.md", "internal/adapters/storage/dgraph", "internal/service/search", "internal/cli"]
+packages = ["./internal/adapters/storage/dgraph", "./internal/service/search", "./internal/cli"]
+parent_id = "drop_045.drop"
+paths = ["internal/adapters/storage/dgraph/*.go", "internal/service/search/*.go", "internal/cli/mcp_*.go"]
+role = "planner"
+state = "todo"
+structural_type = "segment"
+title = "Plan read/query exposure for edge tier filters"
+updated_at = "2026-06-02T12:00:00-07:00"
+
+[qa_proof_45_plan_v2]
+created_at = "2026-06-02T00:00:00Z"
+description = "VERDICT: FAIL-on-one-node (remediated). 4/5 droplets + segment PASS: 45_1a (vocab, in-budget, §4.1:652/§6.7.8-grounded), 45_1b (Edge+Validate, 2 syms, blocked_by 45_1a, reject-don't-repair = fail-loud), 45_2a (schema flat indexed predicates, no JSON blob), 45_2b (edgeJSONPayload+edgeToJSON, blocked_by 45_1b+45_2a), planner_45_4 (correct segment). v1 over-budget split + un-specced-vocab fixes BOTH confirmed real. Atomicity/EXTRACTED-only/acyclic-deps all PASS. SOLE FAIL: droplet_45_3a targeted non-existent package internal/ingest/structural (ls internal/ = adapters/batch/core/ports/service only; zero production ports.Edge{} producers — test files only); un-runnable mage gate. REMEDIATION (orch ruling, both passes concur): DELETED 45_3a as premature (population requirement belongs with the future producer drop_047; Edge.Validate fail-loud in 45_1b is the real EXTRACTED-only enforcement). Remaining tree double-verified clean → plan-QA PASS post-deletion. NIT: root prose reads as per-kind predicate set; droplets correctly model relation_kind open-enum values (§4.1:649) — deferred doc tidy."
+role = "qa-proof"
+state = "complete"
+target_id = "drop_045.drop.root"
+title = "drop_045 v2 plan-QA proof (built-in opus)"
+updated_at = "2026-06-02T00:00:00Z"
+
+[qa_falsification_45_plan_v2]
+created_at = "2026-06-02T00:00:00Z"
+description = "VERDICT: FAIL-on-one-node (remediated) — independently corroborates the proof. Per-droplet measurement: 45_1a (1-2 syms/35-55 LOC/1 prod file), 45_1b (2 syms/50-75 LOC/1 prod file), 45_2a (0 Go/schema cluster/6-12 LOC), 45_2b (2 syms/25-45 LOC), planner_45_4 (correct segment) = all in-budget. v1 over-budget split GENUINE (45_1a new type vs 45_1b edits two existing symbols — distinct clusters). Vocab §4.1/§6.7.8-grounded. EXTRACTED-only held (tier-3 + stale-flagging deferred to drop_049). Acyclic; shared-file siblings (storage.go, dgraph pkg) serialized. SOLE FAIL: droplet_45_3a phantom package internal/ingest/structural + un-runnable gate + false premise (no production edge producers exist). REMEDIATION: DELETED per both passes. Codex falsification dispatch 143'd (verdict-fatal) → ran on built-in opus per [[fallback-always-builtin-never-api]]."
+role = "qa-falsification"
+state = "complete"
+target_id = "drop_045.drop.root"
+title = "drop_045 v2 plan-QA falsification (built-in opus; codex 143'd)"
+updated_at = "2026-06-02T00:00:00Z"
