@@ -48,8 +48,9 @@ The DQL file groups predicates into four families that mirror the
    for byte-offset gating); `file_norm_hash` and `region_hash` are xxHash64 of
    normalized bytes (LF + strip-BOM + strip-trailing-horizontal-ws) to support
    Båge round-trip consistency.
-4. **Edge predicates** — the 9 fields carried by every `Edge`, including the
-   per-edge version window (SPEC §4.1 edge contract).
+4. **Edge predicates** — the 12 fields carried by every `Edge`, including the
+   per-edge version window, confidence tier, and provenance metadata for
+   inferred edges (SPEC §4.1 edge contract, §6.7.8 confidence tier).
 5. **Artifact metadata predicates** — the 4 fields carried by every
    `Artifact` (SPEC §3.1.1 ArtifactRef as foundation key + §2.10
    `ArtifactMeta`).
@@ -64,11 +65,13 @@ predicate carries an index "just in case."
   `language_id`, `enrichment_algo_provenance`, `enrichment_algo_version`,
   `enrichment_status`, `package_import_path`, `domain`, `file_path`,
   `file_raw_hash`, `file_norm_hash`, `visibility`, `source_node_id`,
-  `target_node_id`, `relation_kind`, `algo_provenance`, `source_url`,
-  `content_hash` — these are the equality-filter primaries. `QueryNodes`
-  filters on (artifact_id, branch, kind); `ReadNode` filters on (artifact_id,
-  branch, node_id); cross-artifact edge walks filter on (relation_kind,
-  algo_provenance); artifact lookups filter on (artifact_id, branch);
+  `target_node_id`, `relation_kind`, `algo_provenance`, `confidence_tier`,
+  `edge_source_file`, `source_url`, `content_hash` — these are the
+  equality-filter primaries. `QueryNodes` filters on (artifact_id, branch,
+  kind); `ReadNode` filters on (artifact_id, branch, node_id); cross-artifact
+  edge walks filter on (relation_kind, algo_provenance); edge trust filtering
+  filters on (confidence_tier); inferred-edge evidence lookup filters on
+  (edge_source_file); artifact lookups filter on (artifact_id, branch);
   locator-contract lookups filter on (file_path, visibility, file_raw_hash,
   file_norm_hash). Hash indexes are cheaper than `exact` for pure equality
   lookups, which is the only access pattern these predicates carry.
@@ -91,8 +94,8 @@ predicate carries an index "just in case."
   resolution); finer indexing would inflate index size without serving any
   current query path.
 - No index on `summary`, `content`, `docstring`, `algo_metadata`,
-  `edge_metadata`, `artifact_description`, `start_byte`, `end_byte`,
-  `start_line`, `end_line`, `start_col`, `end_col`, `region_hash`,
+  `edge_metadata`, `edge_source_region`, `artifact_description`, `start_byte`,
+  `end_byte`, `start_line`, `end_line`, `start_col`, `end_col`, `region_hash`,
   `signature` — these are large free-text or JSON-string payloads, or
   positional metadata that is read as secondary payload after a primary
   index hit, with no committed primary equality or range query path.
@@ -122,6 +125,38 @@ Rationale:
 
 This shape mirrors `ports.ArtifactMeta.Description` and the other free-text
 predicates: DGraph stores it, no index, the adapter owns the contents.
+
+## Confidence Tier and Provenance Predicates
+
+`confidence_tier`, `edge_source_file`, and `edge_source_region` capture the
+derivation tier and evidence site for edges, per SPEC §4.1 edge contract and
+§6.7.8 three-tier edge sourcing:
+
+- `confidence_tier` (`string @index(hash)`) — categorical edge-derivation tier
+  (one of "EXTRACTED", "INFERRED", "AMBIGUOUS"). Classifies how the edge was
+  derived: EXTRACTED for tree-sitter structural or LSP semantic edges (exact,
+  high trust); INFERRED for heuristic or cross-code↔non-code edges (lower
+  confidence); AMBIGUOUS for unresolvable or multiple-candidate references.
+  Indexed for consumer-side trust filtering (e.g., "find all EXTRACTED edges").
+
+- `edge_source_file` (`string @index(hash)`) — file path where an inferred edge
+  reference lives. Used with `edge_source_region` to locate the evidence site
+  for INFERRED edges in non-code files (e.g., YAML config naming a handler, or
+  Dockerfile CMD invoking a binary). Distinct from the §6.7.5 node-locator
+  predicates, which locate a node's own source region. Non-empty for INFERRED
+  edges; empty for EXTRACTED / AMBIGUOUS. Indexed for evidence-site lookups
+  when flagging stale references on rename (SPEC §6.7.8).
+
+- `edge_source_region` (`string`) — byte-region description within
+  `edge_source_file` where the evidence of an inferred reference is located.
+  Used for drift detection and stale-reference flagging. Not indexed (read as
+  secondary payload after `edge_source_file` hit).
+
+All three predicates are populated by the adapter from the `ports.Edge` DTO:
+`ConfidenceTier` → `confidence_tier`; `Provenance.SourceFile` →
+`edge_source_file`; `Provenance.SourceRegion` → `edge_source_region`.
+Validation of non-empty `confidence_tier` is enforced by `Edge.Validate()` in
+the port layer before any write (SPEC §2.10 fail-loud invariant).
 
 ## Forward-Only Invariant
 

@@ -337,6 +337,7 @@ func TestWriteEdges_AtomicValidationFailure_ZeroWrites(t *testing.T) {
 				ArtifactID: "github.com/example/repo",
 				Branch:     "main",
 			},
+			ConfidenceTier: ports.EXTRACTED,
 		},
 		makeValidEdgeN("c"),
 	}

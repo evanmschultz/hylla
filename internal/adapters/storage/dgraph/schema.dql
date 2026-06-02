@@ -67,8 +67,11 @@ target_node_id: string @index(hash) .
 relation_kind: string @index(hash) .
 algo_provenance: string @index(hash) .
 algo_confidence: float @index(float) .
+confidence_tier: string @index(hash) .
 algo_metadata: string .
 edge_metadata: string .
+edge_source_file: string @index(hash) .
+edge_source_region: string .
 edge_version_start: int @index(int) .
 edge_version_end: int @index(int) .
 
@@ -127,8 +130,11 @@ type Edge {
   relation_kind
   algo_provenance
   algo_confidence
+  confidence_tier
   algo_metadata
   edge_metadata
+  edge_source_file
+  edge_source_region
   edge_version_start
   edge_version_end
   created_at

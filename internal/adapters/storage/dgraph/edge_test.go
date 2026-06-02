@@ -21,6 +21,10 @@ import (
 // now rejects edges with empty ArtifactID or empty Branch per
 // [[fail-loud-always]], so a baseline that omits ArtifactRef would never
 // reach the post-validate code paths the live-path tests exercise.
+//
+// Per droplet_45_2a, ConfidenceTier is required and must be one of the three
+// defined constants (EXTRACTED, INFERRED, AMBIGUOUS); we default to EXTRACTED
+// for baseline valid edges.
 func makeValidEdge() ports.Edge {
 	return ports.Edge{
 		SourceNodeID:   "src",
@@ -36,6 +40,7 @@ func makeValidEdge() ports.Edge {
 			Start: 1,
 			End:   core.OpenVersionEnd,
 		},
+		ConfidenceTier: ports.EXTRACTED,
 	}
 }
 

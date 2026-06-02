@@ -213,6 +213,10 @@ func sampleNode(ref core.ArtifactRef, id string, versionStart int64) ports.Node 
 // requires ArtifactRef.ArtifactID + ArtifactRef.Branch non-empty, so callers
 // supply the scope explicitly to keep the test edges aligned with the
 // per-artifact scope under test.
+//
+// Per droplet_45_2a, ConfidenceTier is required and must be one of the three
+// defined constants (EXTRACTED, INFERRED, AMBIGUOUS); we default to EXTRACTED
+// for sample edges.
 func sampleEdge(ref core.ArtifactRef, src, tgt string, versionStart int64) ports.Edge {
 	return ports.Edge{
 		SourceNodeID:   src,
@@ -222,6 +226,7 @@ func sampleEdge(ref core.ArtifactRef, src, tgt string, versionStart int64) ports
 		AlgoConfidence: 1.0,
 		ArtifactRef:    ref,
 		Version:        core.Version{Start: versionStart, End: core.OpenVersionEnd},
+		ConfidenceTier: ports.EXTRACTED,
 	}
 }
 
