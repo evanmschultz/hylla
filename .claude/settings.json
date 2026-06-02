@@ -29,7 +29,6 @@
       "Bash(go fmt:*)",
       "Bash(go tool:*)",
       "Bash(go generate:*)",
-      "Bash(go get:*)",
       "Bash(go work:*)",
       "Bash(gofmt:*)",
       "Bash(gofumpt:*)",
