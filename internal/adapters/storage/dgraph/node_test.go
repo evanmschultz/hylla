@@ -475,8 +475,10 @@ func TestBuildNodeDoc_LocatorAndSignature_ProjectsPositionAndCodeExt(t *testing.
 	}
 	rawStr := string(raw)
 
-	for _, field := range []string{"start_byte", "end_byte", "start_line", "end_line", "start_col", "end_col",
-		"file_path", "region_hash", "file_raw_hash", "file_norm_hash", "signature", "visibility"} {
+	for _, field := range []string{
+		"start_byte", "end_byte", "start_line", "end_line", "start_col", "end_col",
+		"file_path", "region_hash", "file_raw_hash", "file_norm_hash", "signature", "visibility",
+	} {
 		if !strings.Contains(rawStr, `"`+field+`"`) {
 			t.Errorf("expected JSON field %q in output: %s", field, raw)
 		}

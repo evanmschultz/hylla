@@ -53,15 +53,15 @@ type nodeDoc struct {
 	UpdatedAt string `json:"updated_at,omitempty"`
 
 	// Locator predicates — from Position + file context (drop_020).
-	StartByte   int    `json:"start_byte,omitempty"`
-	EndByte     int    `json:"end_byte,omitempty"`
-	StartLine   int    `json:"start_line,omitempty"`
-	EndLine     int    `json:"end_line,omitempty"`
-	StartCol    int    `json:"start_col,omitempty"`
-	EndCol      int    `json:"end_col,omitempty"`
-	FilePath    string `json:"file_path,omitempty"`
-	RegionHash  string `json:"region_hash,omitempty"`
-	FileRawHash string `json:"file_raw_hash,omitempty"`
+	StartByte    int    `json:"start_byte,omitempty"`
+	EndByte      int    `json:"end_byte,omitempty"`
+	StartLine    int    `json:"start_line,omitempty"`
+	EndLine      int    `json:"end_line,omitempty"`
+	StartCol     int    `json:"start_col,omitempty"`
+	EndCol       int    `json:"end_col,omitempty"`
+	FilePath     string `json:"file_path,omitempty"`
+	RegionHash   string `json:"region_hash,omitempty"`
+	FileRawHash  string `json:"file_raw_hash,omitempty"`
 	FileNormHash string `json:"file_norm_hash,omitempty"`
 
 	// Code + signature predicates.

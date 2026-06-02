@@ -343,15 +343,15 @@ type jsonRow struct {
 
 	// Locator and hash predicates (drop_020) — used to reconstruct
 	// NodeCore.Position, NodeCore.FilePath, and hash fields.
-	StartByte   int    `json:"start_byte,omitempty"`
-	EndByte     int    `json:"end_byte,omitempty"`
-	StartLine   int    `json:"start_line,omitempty"`
-	EndLine     int    `json:"end_line,omitempty"`
-	StartCol    int    `json:"start_col,omitempty"`
-	EndCol      int    `json:"end_col,omitempty"`
-	FilePath    string `json:"file_path,omitempty"`
-	RegionHash  string `json:"region_hash,omitempty"`
-	FileRawHash string `json:"file_raw_hash,omitempty"`
+	StartByte    int    `json:"start_byte,omitempty"`
+	EndByte      int    `json:"end_byte,omitempty"`
+	StartLine    int    `json:"start_line,omitempty"`
+	EndLine      int    `json:"end_line,omitempty"`
+	StartCol     int    `json:"start_col,omitempty"`
+	EndCol       int    `json:"end_col,omitempty"`
+	FilePath     string `json:"file_path,omitempty"`
+	RegionHash   string `json:"region_hash,omitempty"`
+	FileRawHash  string `json:"file_raw_hash,omitempty"`
 	FileNormHash string `json:"file_norm_hash,omitempty"`
 
 	// Extension predicates — populated based on the Kind prefix; jsonToNode

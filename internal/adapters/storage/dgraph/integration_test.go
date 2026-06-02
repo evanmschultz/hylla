@@ -194,9 +194,9 @@ func sampleNode(ref core.ArtifactRef, id string, versionStart int64) ports.Node 
 				StartCol:  0,
 				EndCol:    8,
 			},
-			FilePath:    "src/main.go",
-			RegionHash:  "deadbeefdeadbeef",
-			FileRawHash: "c0ffeedeadbeef00",
+			FilePath:     "src/main.go",
+			RegionHash:   "deadbeefdeadbeef",
+			FileRawHash:  "c0ffeedeadbeef00",
 			FileNormHash: "cafebabecafebabe",
 		},
 		CodeExt: &ports.CodeNodeExt{
