@@ -734,17 +734,17 @@ All four type families (`doc.*` / `concept.*` / `paper.*` / `code.*`) share the 
 
 Concrete predicates per extension type land in adapter drops (DROP_16+) per §4.2.2.
 
-The full 22-entry shape-enum is per `POLYGLOT_REQUIREMENTS_FOR_TA.md` §4.1. Concrete predicate sets per type (e.g. `paper.Paper.doi: string @index(hash)`, `doc.Section.heading_level: int`, `code.GoBlock.visibility: string @index(hash)`) land in per-format adapter drops.
+The full 22-entry shape-enum is per `POLYGLOT_REQUIREMENTS_FOR_TA.md` §4.1. Concrete predicate sets per type (e.g. `paper.Paper.doi: string @index(hash)`, `doc.Section.heading_level: int`, `code.GoBlock.build_tags: [string]`) land in per-format adapter drops.
 
 #### §4.2.2 code.* type family — language-neutral core + per-language extensions
 
-The current Hylla tree bakes Go-specific fields (`visibility`, `build_goos`, `build_goarch`, `build_tags`, `go_version`, `receiver_type_id`) directly into `code.Block`. The rebuild decomposes this into two layers:
+The current Hylla tree bakes Go-specific fields (`visibility`, `build_goos`, `build_goarch`, `build_tags`, `go_version`, `receiver_type_id`) directly into `code.Block`. The rebuild decomposes this into two layers (with `visibility` + `signature` **promoted to the language-neutral core**, not Go-specific — see §6.7.5):
 
-**Language-neutral core (`code.Block`):** Predicates universal to all code-corpus nodes regardless of language — `summary`, `docstring`, `tail_symbol`, `node_language`, `parent_id`, `enrichment_*` family (§4.1.1), and the structural graph edges (`code.contains @reverse`, `code.depends_on`, `code.depends_on_package`). Any predicate that a Go query, a Python query, and a TypeScript query all need lives here.
+**Language-neutral core (`code.Block`):** Predicates universal to all code-corpus nodes regardless of language — `summary`, `docstring`, `tail_symbol`, `node_language`, `parent_id`, `enrichment_*` family (§4.1.1), `signature` (function/method signature for display), `visibility` (universal-code enum `{public, private, protected, internal, package, unknown}` — promoted from `code.GoBlock` per §6.7.5; each adapter maps its language's export/access notion into it), the §6.7.5 Tier-1 locator bundle (`file_path`, byte/line/col positions, `region_hash`, `file_raw_hash`, `file_norm_hash`), and the structural graph edges (`code.contains @reverse`, `code.depends_on`, `code.depends_on_package`). Any predicate that a Go query, a Python query, and a TypeScript query all need lives here.
 
 **Per-language extension types:** Language-specific predicates are separated into extension types that compose with the core:
 
-- `code.GoBlock` — Go-specific: `visibility`, `build_goos`, `build_goarch`, `build_tags`, `go_version`, `receiver_type_id`.
+- `code.GoBlock` — Go-specific: `build_goos`, `build_goarch`, `build_tags`, `go_version`, `receiver_type_id`. (`visibility` is no longer here — promoted to the universal-code core per §6.7.5; the Go adapter computes Go's capitalization→export rule into the universal enum. Go-exact nuance, if any future need arises, may still extend here.)
 - `code.PythonBlock` — Python-specific predicates (decorators, async marker, etc.); concrete predicate set landed in the Python adapter drop (DROP_16+).
 - `code.TSBlock` — TypeScript-specific predicates (type parameters, access modifiers, declaration kind, etc.); concrete predicate set landed in the TS adapter drop (DROP_16+).
 - Additional per-language extension types follow the same pattern as each language adapter drop lands.
