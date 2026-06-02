@@ -276,10 +276,6 @@ type CodeNodeExt struct {
 //
 // Field set will be expanded in future drops per §4.2.1.
 type DocNodeExt struct {
-	// URI is the LSP-style file URI of the source document that contains
-	// this doc node (e.g. "file:///path/to/README.md").
-	URI string
-
 	// HeadingLevel is the heading depth for doc.Section nodes (1-6 per
 	// Markdown ATX heading levels). Zero for non-heading node kinds.
 	HeadingLevel int

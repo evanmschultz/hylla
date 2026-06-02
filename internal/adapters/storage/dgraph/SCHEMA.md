@@ -38,8 +38,7 @@ The DQL file groups predicates into four families that mirror the
    `ports.DocNodeExt`, `ports.ConceptNodeExt`, `ports.PaperNodeExt`
    (SPEC §4.2.1 + §4.2.2). The Kind prefix to extension pointer pairing is
    procedural (enforced by `NodeCore.Validate(&node)` in the port layer
-   before any write), not a DGraph schema constraint. Note: `uri` is retained
-   for backward compatibility and is scheduled for removal in a later droplet.
+   before any write), not a DGraph schema constraint.
 3. **Node-locator-contract predicates** — the 12 fields carrying CST-anchored
    positional metadata and file hashing for parser-independent round-trip
    support (SPEC §6.7.5, drop_020). Fields include byte/line/column boundaries
@@ -63,7 +62,7 @@ predicate carries an index "just in case."
 
 - `@index(hash)` on `artifact_id`, `branch`, `node_id`, `kind`, `language`,
   `language_id`, `enrichment_algo_provenance`, `enrichment_algo_version`,
-  `enrichment_status`, `package_import_path`, `domain`, `uri`, `file_path`,
+  `enrichment_status`, `package_import_path`, `domain`, `file_path`,
   `file_raw_hash`, `file_norm_hash`, `visibility`, `source_node_id`,
   `target_node_id`, `relation_kind`, `algo_provenance`, `source_url`,
   `content_hash` — these are the equality-filter primaries. `QueryNodes`

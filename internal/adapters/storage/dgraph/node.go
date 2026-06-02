@@ -71,7 +71,6 @@ type nodeDoc struct {
 	// Extension predicates — only one *Ext family is populated per node.
 	PackageImportPath string `json:"package_import_path,omitempty"`
 	LanguageID        string `json:"language_id,omitempty"`
-	URI               string `json:"uri,omitempty"`
 	HeadingLevel      int    `json:"heading_level,omitempty"`
 	Slug              string `json:"slug,omitempty"`
 	Domain            string `json:"domain,omitempty"`

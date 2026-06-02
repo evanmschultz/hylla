@@ -315,7 +315,7 @@ func TestBuildNodeDoc_TableDriven(t *testing.T) {
 			name: "doc extension populated",
 			node: ports.Node{
 				Core:   ports.NodeCore{ID: "h1", ArtifactRef: core.ArtifactRef{ArtifactID: "a"}, Kind: "doc.Section"},
-				DocExt: &ports.DocNodeExt{URI: "file:///x.md", HeadingLevel: 2},
+				DocExt: &ports.DocNodeExt{HeadingLevel: 2},
 			},
 			assert: func(t *testing.T, d nodeDoc) {
 				t.Helper()
@@ -369,7 +369,7 @@ func TestBuildNodeDoc_TableDriven(t *testing.T) {
 			},
 			assert: func(t *testing.T, d nodeDoc) {
 				t.Helper()
-				if d.PackageImportPath != "" || d.URI != "" || d.Slug != "" || d.DOI != "" {
+				if d.PackageImportPath != "" || d.Slug != "" || d.DOI != "" {
 					t.Errorf("unexpected extension field populated: %+v", d)
 				}
 			},

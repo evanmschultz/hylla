@@ -462,10 +462,6 @@ func TestJsonToNode_ExtensionDispatch(t *testing.T) {
 				if n.CodeExt != nil || n.ConceptExt != nil || n.PaperExt != nil {
 					t.Fatal("non-Doc extensions populated for doc.* kind")
 				}
-				// Verify URI is NOT set (drop_020 stops setting it).
-				if n.DocExt.URI != "" {
-					t.Fatalf("URI should not be set, got %q", n.DocExt.URI)
-				}
 				if n.DocExt.HeadingLevel != 2 {
 					t.Fatalf("HeadingLevel = %d, want 2", n.DocExt.HeadingLevel)
 				}

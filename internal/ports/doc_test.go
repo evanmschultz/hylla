@@ -24,7 +24,6 @@ func validDocumentNode(artifactID string) ports.Node {
 			UpdatedAt:   time.Now(),
 		},
 		DocExt: &ports.DocNodeExt{
-			URI:          "file:///README.md",
 			HeadingLevel: 0,
 		},
 	}
@@ -46,7 +45,6 @@ func validSectionNode(artifactID string) ports.Node {
 			UpdatedAt:   time.Now(),
 		},
 		DocExt: &ports.DocNodeExt{
-			URI:          "file:///README.md",
 			HeadingLevel: 2,
 		},
 	}
