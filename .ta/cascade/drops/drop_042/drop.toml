@@ -1,0 +1,13 @@
+[root]
+blockers = ["drop_040.drop.root", "drop_041.drop.root"]
+created_at = "2026-06-01T00:00:00Z"
+description = "PLACEHOLDER (planning deferred). Hylla hosts the **coordinator** owning the graph leg + the single MCP edit entrypoint (provisionally `hylla.graph_edit.*`); delegates the file leg to the linked-in Båge library via `Prepare`/`Commit`/`Rollback`. WAL-as-file (NO SQLite, §1.1.13), file-first ordering, handled-vs-crash rollback. Implements mode-3 `file_write_mode=hylla-applied` (SPEC §1.1.3, §6.7.6, §6.11.2 parse-error rollback = Båge `Prepare` failure). This is the home of the former '6–12 months Hylla editor-adapter' work — now Båge's, with Hylla owning only the graph leg + coordinator. Blocked by drop_040 (ParserPort) + drop_041 (incremental re-ingest)."
+drop_number = 42.0
+labels = ["bage", "dual-write", "coordinator", "mode-3", "gdd", "wal"]
+packages = ["github.com/evanmschultz/hylla/internal/service", "github.com/evanmschultz/hylla/internal/ports"]
+paths = ["internal/service/", "internal/ports/"]
+role = "planner"
+state = "todo"
+structural_type = "drop"
+title = "drop_042: GDD dual-write coordinator — 2-phase Prepare/Commit/Rollback + WAL + mode-3 hylla-applied"
+updated_at = "2026-06-01T00:00:00Z"

@@ -1,0 +1,24 @@
+[root]
+blockers = ["drop_020.drop.root"]
+created_at = "2026-06-01T00:00:00Z"
+description = """
+PLACEHOLDER (planning deferred). Hylla statically links **Båge** as a Go library (Hylla → Båge, never reverse) and consumes its `ParserPort` (byte-range-located CST + incremental reparse + queries) for byte-addressable-format ingest, INSTEAD of owning a second tree-sitter parser. Authoritative: SPEC §6 intro (parser ownership), §1.1.2, §1.1.12 (CGO permitted).
+
+## Scope
+- Wire Hylla's ingest to Båge's `ParserPort`; Hylla keeps `StructuralMapper`/`RefResolver`, Båge owns parse + locator production.
+- Build: `CGO_ENABLED=1`, official `github.com/tree-sitter/go-tree-sitter` binding, cross-compile via `zig cc`; update `magefile.go` (build/check) + CI workflow for a C toolchain.
+
+## Dependency note (LOAD-BEARING)
+**PREREQUISITE for ALL per-language parser-adapter drops (Fan B).** Fan B adapters POPULATE drop_020's `Position` bundle via this port — so the Fan B band (currently planned 026+) must be sequenced BEHIND this drop at planning time. drop_number 040 is an ID, not a sequence position; real ordering is via `blockers`.
+
+Blocked by drop_020 (the locator contract must exist first).
+"""
+drop_number = 40.0
+labels = ["bage", "parserport", "cgo", "tree-sitter", "foundation", "prereq-fan-b"]
+packages = ["github.com/evanmschultz/hylla/internal/lang", "github.com/evanmschultz/hylla/internal/adapters/parser"]
+paths = ["internal/lang/", "internal/adapters/parser/", "magefile.go", ".github/workflows/"]
+role = "planner"
+state = "todo"
+structural_type = "drop"
+title = "drop_040: Båge ParserPort integration — Hylla consumes Båge's tree-sitter parser (static-link, CGO/zig-cc build)"
+updated_at = "2026-06-01T00:00:00Z"

@@ -1,0 +1,13 @@
+[root]
+blockers = ["drop_020.drop.root", "drop_040.drop.root"]
+created_at = "2026-06-01T00:00:00Z"
+description = "PLACEHOLDER (planning deferred). Refresh ONLY changed nodes' (byte ranges + `region_hash`) + the file's `file_raw_hash`/`file_norm_hash` via tree-sitter `Tree.Edit` + `ChangedRanges`, instead of whole-artifact re-ingest. Authoritative: SPEC §6.7.5 sequencing + §6.7.6. **Promoted from fast-follow to a hard DEPENDENCY of the dual-write coordinator (drop_042)** — the coordinator cannot ship without it (every Båge edit returns `{changed_byte_range, new_file_raw_hash, new_file_norm_hash, cst_delta}`). Blocked by drop_020 (schema to refresh) + drop_040 (ParserPort provides incremental reparse)."
+drop_number = 41.0
+labels = ["bage", "incremental-reingest", "round-trip", "coordinator-dependency"]
+packages = ["github.com/evanmschultz/hylla/internal/adapters/storage/dgraph", "github.com/evanmschultz/hylla/internal/adapters/parser"]
+paths = ["internal/adapters/parser/", "internal/adapters/storage/dgraph/"]
+role = "planner"
+state = "todo"
+structural_type = "drop"
+title = "drop_041: incremental re-ingest — tree.ChangedRanges-keyed locator + hash refresh"
+updated_at = "2026-06-01T00:00:00Z"

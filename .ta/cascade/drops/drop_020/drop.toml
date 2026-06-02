@@ -2,65 +2,60 @@
 blockers = []
 created_at = "2026-05-27T08:00:00Z"
 description = """
-Add the Tier-1 locator contract to the node data layer so **Båge** (the bidirectional code-graph round-trip editor at `../../bage/main/`) can locate, display, drift-check, and round-trip-edit source regions from Hylla's graph WITHOUT re-parsing files. Parser-independent data-contract drop — provable via a write→store→read round-trip test with NO tree-sitter involved. Per-language parser-adapter drops (future) POPULATE this bundle; the contract is their target, not their prerequisite.
+Add the Tier-1 locator contract to the node data layer so **Båge** (the bidirectional code-graph round-trip editor at `../../bage/main/`) can locate, display, drift-check, and round-trip-edit source regions from Hylla's graph WITHOUT re-parsing files. Parser-independent data-contract drop — provable via a write→store→read round-trip test with NO tree-sitter. Per-language parser-adapter drops (future) POPULATE this bundle via Båge's `ParserPort`; the contract is their target, not their prerequisite.
 
-## Origin / research grounding
-- Båge design: `bage/main/code_graph_architecture.md` (mirror at repo root `code_graph_architecture.md`) + the cross-repo contract `bage/main/HYLLA_NODE_CONTRACT.md` (authored 2026-05-27).
-- oh-my-pi research (`can1357/oh-my-pi`, 2026-05-27): canonical mechanism = stable handle (line# / node-ID) + whole-file xxHash snapshot tag + exact-fuzz(0) 3-way-merge recovery; reject-or-rebase on drift, never silent-slide. Lesson adopted: stable identity ≠ volatile locator.
-- markitdown research (2026-05-27): one-way docx→md, zero locators — docx/OOXML stays read-only, Position==nil, OUT OF SCOPE here.
-- Specced already (this is the markdown anchor for the drop): SPEC §6.7.5 (Tier-1 locator contract) + GDD §XX.8 (Layer-4 byte-range+hash determinism row).
+## Authoritative spec (post-2026-06-01 Båge reconciliation)
+SPEC §6.7.5 (locator contract) + §6.7.6 (dual-write coordinator) + §6.7.7 (rename) + GDD §XX.8 + `bage/main/HYLLA_NODE_CONTRACT.md`. Origin research: oh-my-pi hash-anchored-edit + markitdown (docx one-way → OOXML read-only, Position==nil).
 
 ## Scope — fields to add
-### NodeCore (universal-OPTIONAL; nil for concept/paper/OOXML/pandoc nodes)
-- New `core.Position` struct: `StartByte, EndByte` (UTF-8 byte offsets, AUTHORITATIVE locator) + `StartLine, EndLine` (1-indexed) + `StartCol, EndCol` (0-indexed UTF-8 byte-col).
-- `NodeCore.Position *core.Position` (nil ⇔ no byte-addressable file region).
-- `NodeCore.FilePath string` (Båge Locator.Path). Migrate `DocNodeExt.uri` → universal `FilePath` per [[always-lean-clean-consistent]].
-- `NodeCore.RegionHash string` (per-node normalized-content fingerprint = Båge Node.Hash drift check).
-- (`parent_id` + `tail_symbol` already core per SPEC §4.2.2/§6.7 — no change.)
+### NodeCore (universal-OPTIONAL; nil for concept/paper/OOXML/pandoc)
+- `core.Position{StartByte,EndByte (UTF-8, AUTHORITATIVE locator), StartLine,EndLine (1-idx), StartCol,EndCol (0-idx UTF-8 byte-col)}`.
+- `NodeCore.Position *core.Position` (nil ⇔ no byte-addressable region).
+- `NodeCore.FilePath string` — migrate `DocNodeExt.uri` → universal.
+- `NodeCore.RegionHash string` — NORMALIZED per-node content fingerprint (NOT a byte-offset gate).
 
-### Per-file drift gate
-- `file_content_hash string @index(hash)` on the file/module-level node (or denormalized onto every node carrying that file_path so a node read is self-validating). The cheap O(1) staleness token that validates ALL byte ranges from a file at once.
+### Per-file drift gate — TWO hashes (2026-06-01; replaces single `file_content_hash`)
+- `file_raw_hash @index(hash)` — xxHash64 of RAW bytes; AUTHORITATIVE byte-offset-validity gate (offsets can't survive normalization).
+- `file_norm_hash @index(hash)` — xxHash64 of normalized bytes; drift CLASSIFIER (whitespace-only vs real).
+- Live on file/module node or denormalized onto every node with that file_path (self-validating read).
 
 ### CodeNodeExt (code-only)
-- `Signature string` (function/method signature for display).
-- `Visibility string` — PROMOTE from language-specific `code.GoBlock` to universal-code enum `{public, private, protected, internal, package, unknown}`; per-language nuance stays in the per-language ext.
+- `Signature string`; `Visibility string` — universal-code enum {public,private,protected,internal,package,unknown} (promote from code.GoBlock; SPEC §4.2.2 amend).
 
-### Shared normalization rule (LOAD-BEARING — fail-loud-adjacent)
-Hashes (region_hash + file_content_hash) MUST use ONE canonical normalization or every drift check is a false positive: (1) LF line endings (strip \\r); (2) strip BOM; (3) strip trailing horizontal ws per line `/[ \\t\\r]+(?=\\n|$)/`; (4) xxHash via `github.com/cespare/xxhash` (64-bit). Algorithm+width+normalization documented on the schema predicate so Båge replicates bit-for-bit.
+### Shared normalization (LOAD-BEARING)
+NORMALIZED hashes (file_norm_hash + region_hash): LF + strip-BOM + strip-trailing-horizontal-ws `/[ \\t\\r]+(?=\\n|$)/`. file_raw_hash = RAW bytes, NO normalization. All xxHash64 via `github.com/cespare/xxhash/v2`. Document on the predicate so Båge replicates bit-for-bit.
 
 ## Three code layers + gate
-1. DTO (`internal/ports/storage.go` + new `internal/core/position.go`): add the fields + `NodeCore.Validate` rules (Position!=nil requires FilePath!="").
-2. Schema (`internal/adapters/storage/dgraph/schema.dql`): add predicates `start_byte/end_byte/start_line/end_line/start_col/end_col` (int), `file_path @index(hash)`, `region_hash`, `file_content_hash @index(hash)`, `signature`, `visibility @index(hash)` + add to the Node type block.
-3. Adapter (`node.go buildNodeDoc` project + `query.go jsonToNode` decode): carry every field through both directions.
-4. Gate: FakeStorage + testcontainers round-trip test — write a Node with populated Position + hashes, read back, assert equality. NO parser. `mage checkPkg` green, coverage ≥ 70%.
+1. DTO (`internal/ports/storage.go` + new `internal/core/position.go`): fields + `NodeCore.Validate` (Position!=nil ⇒ FilePath!="").
+2. Schema (`internal/adapters/storage/dgraph/schema.dql`): predicates start_byte/end_byte/start_line/end_line/start_col/end_col (int), file_path @index(hash), region_hash, file_raw_hash @index(hash), file_norm_hash @index(hash), signature, visibility @index(hash) + Node type block.
+3. Adapter (node.go buildNodeDoc project + query.go jsonToNode decode): carry every field both directions.
+4. Gate: FakeStorage + testcontainers round-trip test — write Node w/ Position + both file hashes + region_hash, read back, assert equality. NO parser. mage checkPkg green, coverage ≥ 70%.
 
 ## Acceptance criteria
-- A1: `core.Position` struct + `NodeCore.{Position, FilePath, RegionHash}` land with godoc + Validate rules.
-- A2: `DocNodeExt.uri` migrated to universal `NodeCore.FilePath` (no orphan `uri`).
-- A3: `CodeNodeExt.{Signature, Visibility}` added; visibility is the universal-code enum; SPEC §4.2.2 amended to move visibility out of `code.GoBlock` into universal-code.
-- A4: schema.dql carries all new predicates + Node type block updated; indexes per query need (file_path/visibility/file_content_hash hash-indexed).
-- A5: DGraph adapter projects + decodes every new field (buildNodeDoc + jsonToNode round-trip).
-- A6: shared normalization helper (`internal/core` or a hashing sub-package) implements the exact LF+BOM+trailing-ws+xxHash rule, with a test vector Båge can replicate.
-- A7: FakeStorage + testcontainers round-trip test proves the full bundle persists + decodes identically. mage check green.
-- A8 (markdown, already done): SPEC §6.7.5 + GDD §XX.8 + bage/main/HYLLA_NODE_CONTRACT.md reflect the shipped contract.
+- A1: core.Position + NodeCore.{Position,FilePath,RegionHash} with godoc + Validate.
+- A2: DocNodeExt.uri migrated to NodeCore.FilePath (no orphan uri).
+- A3: CodeNodeExt.{Signature,Visibility}; visibility = universal-code enum; SPEC §4.2.2 amended.
+- A4: schema.dql carries all predicates incl. file_raw_hash + file_norm_hash (hash-indexed) + Node block.
+- A5: adapter projects + decodes every field (round-trip).
+- A6: shared normalization helper — file_raw_hash over RAW bytes, file_norm_hash + region_hash over normalized bytes, all xxHash64; test vector Båge can replicate.
+- A7: FakeStorage + testcontainers round-trip proves the bundle persists + decodes identically. mage check green.
+- A8 (markdown, done): SPEC §6.7.5–§6.7.7 + GDD §XX.8 + bage contract reflect the shipped two-hash contract.
 
-## Out of scope (Position==nil / not byte-addressable)
-- OOXML (docx/xlsx/pptx), markitdown-ingested docs, pandoc formats (epub/ipynb), concept.*/paper.* nodes. Docx round-trip stays out of scope (dev decision 2026-05-27).
-- Tree-sitter PARSING (future per-language adapter drops POPULATE this; not built here).
-- Incremental re-ingest (fast-follow drop once a round-trip editor drives it; field contract must exist first).
+## Read path (RESOLVED 2026-06-01)
+Integrated Båge reads via in-process `StoragePort` (NOT raw DGraph, NOT MCP) — SPEC §6.7.6. So schema.dql predicate names are INTERNAL, NOT a frozen cross-repo API; only the StoragePort DTO shape is the contract. (The former 'OPEN DECISION' on direct-DGraph-vs-MCP is CLOSED.)
 
-## OPEN DECISION (gates predicate-name freeze, NOT the field work)
-**Does Båge read Hylla's DGraph DIRECTLY or via the Hylla MCP?** Båge doc says 'Consumes: Hylla graph DB (DGraph v25)'. If DIRECT → schema.dql predicate names + index choices ARE a reviewed cross-repo API; freeze with the Båge team before this drop locks them. If via MCP → predicate names stay internal, only hylla_node_full shape matters. The DTO+field work is identical either way; only the naming-review step differs. Resolve before the planner emits the schema droplet. See HYLLA_NODE_CONTRACT.md §5.
+## Out of scope (Position==nil)
+OOXML/markitdown/pandoc/concept.*/paper.*. Docx round-trip out of scope. Tree-sitter PARSING (future adapters via Båge ParserPort populate this). Incremental re-ingest = dependency of the dual-write coordinator drop (separate), not here.
 
 ## Sequencing
-Land BEFORE Phase 2 FE route drops AND before any per-language parser-adapter drop — it's the foundation contract Båge hooks onto. Phase 2 (Search/Graphs/Ingestion/Dashboard/Settings) renumbers to drops 021-025. PAUSED on the same bin/sh-agent-update gate as Phase 2; do NOT dispatch the planner until bin/sh updates land + the open decision above is resolved.
+Land BEFORE Phase 2 FE routes AND before per-language parser-adapter drops. Parser-independent. Downstream Båge-architecture drops depend on this: ParserPort integration, incremental re-ingest, dual-write coordinator, identity bulk-rename. (bin/sh + Båge-read-path + CGO gates all CLEARED 2026-06-01 — ready to plan.)
 """
 drop_number = 20.0
-labels = ["node-shape", "cst", "locator", "bage", "round-trip", "foundation", "parser-independent", "pre-phase-2"]
+labels = ["node-shape", "cst", "locator", "bage", "round-trip", "foundation", "parser-independent", "pre-phase-2", "two-hash", "readpath-resolved"]
 packages = ["github.com/evanmschultz/hylla/internal/ports", "github.com/evanmschultz/hylla/internal/core", "github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"]
 paths = ["internal/ports/storage.go", "internal/core/", "internal/adapters/storage/dgraph/schema.dql", "internal/adapters/storage/dgraph/node.go", "internal/adapters/storage/dgraph/query.go", "SPEC.md", "POLYGLOT_GDD_DESIGN_NOTES.md"]
 role = "planner"
 state = "todo"
 structural_type = "drop"
 title = "drop_020: node-locator-contract — CST positional + drift hashes for Båge round-trip (parser-independent)"
-updated_at = "2026-05-27T08:00:00Z"
+updated_at = "2026-06-01T00:00:00Z"

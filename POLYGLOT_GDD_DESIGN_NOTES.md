@@ -1647,20 +1647,20 @@ Cultural framing per dev 2026-05-13: papers don't get updated that often; struct
 
 Per dev decision 2026-05-27 (Båge round-trip-editor coupling): the XX.7 Layer-3 "line numbers shift — accepted limitation" framing is the right call for **lossy/paper-PDF formats**, but it is NOT acceptable for **code + Tier-1 text formats** (md/toml/yaml/json/latex/etc.) that a round-trip editor (**Båge**, `bage/main/`) must locate and edit precisely. For those formats, every tree-sitter Tier-1 node carries a **locator bundle** instead of relying on volatile line numbers:
 
-- **Per-node:** `file_path`, `start_byte`/`end_byte` (the authoritative locator), `start_line`/`end_line`/`start_col`/`end_col` (derived display + LSP range), `region_hash` (per-node drift check).
-- **Per-file:** `file_content_hash` — the whole-file normalized fingerprint that validates ALL byte ranges from the file at once (the cheap staleness gate).
+- **Per-node:** `file_path`, `start_byte`/`end_byte` (the authoritative locator), `start_line`/`end_line`/`start_col`/`end_col` (derived display + LSP range), `region_hash` (normalized per-node content fingerprint — NOT a byte-offset gate).
+- **Per-file (TWO hashes — dev decision 2026-06-01, replaces the single normalized `file_content_hash`):** `file_raw_hash` (xxHash64 of RAW bytes — the AUTHORITATIVE byte-offset-validity gate; byte offsets cannot survive normalization) + `file_norm_hash` (xxHash64 of normalized bytes — drift CLASSIFIER: raw-mismatch + norm-match ⇒ whitespace-only ⇒ cheap re-resolve; norm-mismatch ⇒ real content drift).
 
-**Key principle (from `can1357/oh-my-pi` hash-anchored-edit research, 2026-05-27):** stable identity = node ID, never the byte range; the byte range is valid only while the file still hashes to `file_content_hash`; on drift, reject-or-rebase (exact-alignment replay against a cached snapshot, `fuzzFactor=0`), never silently slide an edit onto the wrong region. Both Hylla and the consumer hash with the SAME normalization (LF + strip-BOM + strip-trailing-horizontal-ws + xxHash) or every drift check is a false positive.
+**Key principle (from `can1357/oh-my-pi` hash-anchored-edit research, 2026-05-27):** stable identity = node ID, never the byte range; the byte range is valid only while the file still hashes (raw) to `file_raw_hash`; on drift, reject-or-rebase (exact-alignment replay against a cached snapshot, `fuzzFactor=0`), never silently slide an edit onto the wrong region. Both Hylla and the consumer hash with the SAME normalization (LF + strip-BOM + strip-trailing-horizontal-ws + xxHash) or every drift check is a false positive.
 
 This makes line numbers a *display convenience*, not the locator — so the XX.7 "line numbers shift" instability no longer blocks round-trip editing for code/text. Updated determinism row:
 
 | Layer | Determinism | Cross-version stability |
 |---|---|---|
-| Layer 4 (byte-range + xxHash drift gate) | Bit-for-bit deterministic given identical normalized bytes. | **Stable across edits** — node ID is the stable handle; byte range refreshed on incremental re-ingest; `file_content_hash` gates validity. Round-trip-safe. |
+| Layer 4 (byte-range + xxHash drift gate) | Bit-for-bit deterministic given identical bytes. | **Stable across edits** — node ID is the stable handle; byte range refreshed on incremental re-ingest; `file_raw_hash` gates byte-offset validity, `file_norm_hash` classifies drift. Round-trip-safe. |
 
-Authoritative contract: SPEC §6.7.5 (Hylla side) + `bage/main/HYLLA_NODE_CONTRACT.md` (Båge-consumer side). markitdown (researched 2026-05-27) is confirmed one-way docx→md with zero locators — usable for read-only ingest, NOT for write-back; docx/OOXML round-trip stays out of scope and carries `Position == nil`.
+Authoritative contract: SPEC §6.7.5 + §6.7.6 (coordinator) + §6.7.7 (rename) (Hylla side) + `bage/main/HYLLA_NODE_CONTRACT.md` (Båge-consumer side). markitdown (researched 2026-05-27) is confirmed one-way docx→md with zero locators — usable for read-only ingest, NOT for write-back; docx/OOXML round-trip stays out of scope and carries `Position == nil`. **Read path RESOLVED (dev decision 2026-06-01):** integrated Båge reads via an in-process `StoragePort` call (NOT raw DGraph, NOT MCP), so DGraph predicate names stay internal and need not be frozen as a cross-repo API — SPEC §6.7.6.
 
-**Owner:** a parser-independent **node-locator-contract drop** (DTO + schema.dql + adapter project/decode + round-trip test + SPEC §6.7.5 amendment), sequenced BEFORE the per-language parser-adapter drops that populate the bundle. Open dev question: does Båge read Hylla's DGraph directly (then predicate names are a reviewed API) or via the Hylla MCP (then they stay internal)? — see HYLLA_NODE_CONTRACT.md §5.
+**Owner:** a parser-independent **node-locator-contract drop** (DTO + schema.dql + adapter project/decode + round-trip test + SPEC §6.7.5 amendment), sequenced BEFORE the per-language parser-adapter drops that populate the bundle via Båge's `ParserPort`. (Read-path question RESOLVED 2026-06-01 — in-process `StoragePort`; predicate names stay internal; see HYLLA_NODE_CONTRACT.md §5 + SPEC §6.7.6.)
 
 ---
 
