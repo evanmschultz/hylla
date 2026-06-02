@@ -174,7 +174,9 @@ func newAdapter(ctx context.Context, t *testing.T, endpoint string) *dgraph.Adap
 
 // sampleNode returns a ports.Node populated with the minimum coherent field
 // set for a code.* row. The Kind / *Ext pairing matches NodeCore.Validate's
-// expectations so the adapter accepts the row on WriteNode.
+// expectations so the adapter accepts the row on WriteNode. As of drop_020,
+// the returned node also carries the locator bundle: Position, FilePath,
+// region/file hashes, Signature, and Visibility per SPEC §6.7.5.
 func sampleNode(ref core.ArtifactRef, id string, versionStart int64) ports.Node {
 	return ports.Node{
 		Core: ports.NodeCore{
@@ -184,10 +186,24 @@ func sampleNode(ref core.ArtifactRef, id string, versionStart int64) ports.Node 
 			Kind:        "code.Block",
 			Summary:     "integration sample",
 			Language:    "go",
+			Position: &core.Position{
+				StartByte: 10,
+				EndByte:   42,
+				StartLine: 2,
+				EndLine:   4,
+				StartCol:  0,
+				EndCol:    8,
+			},
+			FilePath:    "src/main.go",
+			RegionHash:  "deadbeefdeadbeef",
+			FileRawHash: "c0ffeedeadbeef00",
+			FileNormHash: "cafebabecafebabe",
 		},
 		CodeExt: &ports.CodeNodeExt{
 			PackageImportPath: "github.com/example/pkg",
 			LanguageID:        "go",
+			Signature:         "func SampleFunc() string",
+			Visibility:        "public",
 		},
 	}
 }
@@ -281,6 +297,54 @@ func TestIntegration_AllNineMethods(t *testing.T) {
 	}
 	if got.Core.ArtifactRef != ref {
 		t.Fatalf("ReadNode: got ArtifactRef %v, want %v", got.Core.ArtifactRef, ref)
+	}
+
+	// Locator bundle round-trip (drop_020): assert Position, FilePath, and
+	// all three file hashes survive the WriteNode → ReadNode cycle per SPEC §6.7.5.
+	if got.Core.Position == nil {
+		t.Fatalf("ReadNode: got Position nil, want non-nil")
+	}
+	if got.Core.Position.StartByte != 10 {
+		t.Fatalf("ReadNode: got Position.StartByte %d, want 10", got.Core.Position.StartByte)
+	}
+	if got.Core.Position.EndByte != 42 {
+		t.Fatalf("ReadNode: got Position.EndByte %d, want 42", got.Core.Position.EndByte)
+	}
+	if got.Core.Position.StartLine != 2 {
+		t.Fatalf("ReadNode: got Position.StartLine %d, want 2", got.Core.Position.StartLine)
+	}
+	if got.Core.Position.EndLine != 4 {
+		t.Fatalf("ReadNode: got Position.EndLine %d, want 4", got.Core.Position.EndLine)
+	}
+	if got.Core.Position.StartCol != 0 {
+		t.Fatalf("ReadNode: got Position.StartCol %d, want 0", got.Core.Position.StartCol)
+	}
+	if got.Core.Position.EndCol != 8 {
+		t.Fatalf("ReadNode: got Position.EndCol %d, want 8", got.Core.Position.EndCol)
+	}
+	if got.Core.FilePath != "src/main.go" {
+		t.Fatalf("ReadNode: got FilePath %q, want %q", got.Core.FilePath, "src/main.go")
+	}
+	if got.Core.RegionHash != "deadbeefdeadbeef" {
+		t.Fatalf("ReadNode: got RegionHash %q, want %q", got.Core.RegionHash, "deadbeefdeadbeef")
+	}
+	if got.Core.FileRawHash != "c0ffeedeadbeef00" {
+		t.Fatalf("ReadNode: got FileRawHash %q, want %q", got.Core.FileRawHash, "c0ffeedeadbeef00")
+	}
+	if got.Core.FileNormHash != "cafebabecafebabe" {
+		t.Fatalf("ReadNode: got FileNormHash %q, want %q", got.Core.FileNormHash, "cafebabecafebabe")
+	}
+
+	// CodeNodeExt Signature and Visibility (drop_020): assert they survive
+	// the round-trip as well per SPEC §4.2.2.
+	if got.CodeExt == nil {
+		t.Fatalf("ReadNode: got CodeExt nil, want non-nil")
+	}
+	if got.CodeExt.Signature != "func SampleFunc() string" {
+		t.Fatalf("ReadNode: got Signature %q, want %q", got.CodeExt.Signature, "func SampleFunc() string")
+	}
+	if got.CodeExt.Visibility != "public" {
+		t.Fatalf("ReadNode: got Visibility %q, want %q", got.CodeExt.Visibility, "public")
 	}
 
 	// 7. QueryNodes — artifact-scoped collection read.
