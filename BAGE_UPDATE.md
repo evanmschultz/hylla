@@ -157,3 +157,49 @@ is a finding to reconcile back into the design doc.
 - **Version pinning:** pin `@v0.1.0` (not `@latest`) in Hylla's `go.mod` so a Båge minor bump
   is an explicit Hylla update, not a silent drift. Båge follows semver: feat → MINOR,
   fix → PATCH, pre-1.0 breaking → MINOR.
+
+---
+
+## 5. Forthcoming: file-lifecycle ops (next bage minor — NOT in v0.1.0)
+
+Designed + spec'd (bage `ADR-0004` + `SPEC.md` §10), not yet shipped. This is the **forward
+contract** so Hylla's drops can plan against it; pin `@v0.1.0` until the minor that adds these
+lands (expected `v0.2.0`), then bump deliberately.
+
+### 5.1 The `Op` batch (generalizes the edit engine)
+The transaction unit becomes `[]Op` — a tagged sum `Edit | Create | Delete | Move` — through the
+**same** `Prepare`/`Commit`/`Rollback`/WAL. A heterogeneous batch (e.g. create + edit callers +
+delete) is **one logical change** → Hylla maps it to **one graph mutation**. `Apply`/`rename`
+stay as the Edit-only / rename-only cases.
+
+### 5.2 Per-op contract (what Hylla supplies → what it gets back → graph action)
+- **Create** — Hylla supplies `{path, content}` (+ optional overwrite `raw_hash`); bage anchors on
+  **non-existence** (existing path → hard reject, never clobber), returns whole-file
+  `raw_hash`/`norm_hash` + per-node **outline** → Hylla **ingests N new nodes**.
+- **Delete** — Hylla supplies `{path, expected raw_hash}`; bage hard-rejects on drift, WAL-captures
+  bytes, unlinks → Hylla **closes every node version** in that file (time-travel keeps history).
+- **Move** — Hylla supplies `{src, dst, expected src raw_hash}`; bage = anchored-delete(src) +
+  anchored-create(dst). MVP = relocate only → Hylla **re-identifies the moved file's nodes**
+  (path-based ID change = versioned bulk transition, same shape as §5 symbol-rename). Reference/
+  import breakage → **diagnostics** (5.4), not silent fixup. Opt-in `--fixup` reuses the
+  `rename`→`WorkspaceEdit`→atomic-batch path.
+- **Mixed batch** — `[]Op` commits all-or-nothing → **one** Hylla graph mutation spanning new
+  nodes + closed versions + re-identifications + content-versioned referencers.
+
+### 5.3 "Atomic" + gate boundary (unchanged division, restated)
+- Cross-file atomic = **WAL-backed all-or-nothing on recovery** (no multi-file syscall), **file-first**
+  ordering — the graph leg never leads durable file state.
+- **bage gate = parse floor** (staged bytes must parse) + **Hylla-configured fmt/lint hooks bage
+  executes**. **Hylla owns project compile/run, tests + `-race`, and commit timing; bage never runs
+  the build or tests.** The `Prepare`/`Commit` split hands Hylla the commit-timing lever.
+
+### 5.4 Read + diagnostics
+- **`show`** — returns a file's region + `region_hash` map (addressable-block read view). Standalone/
+  MCP-facing; in integrated mode Hylla's graph is the read side, so this is optional for Hylla.
+- **Diagnostics** — post edit/move, bage surfaces LSP `publishDiagnostics` + parse result in the
+  result envelope; **Hylla decides** what to do (e.g. route a fix, block enrichment).
+
+### 5.5 SPEC-delta impact
+Adds to the `BAGE_INTEGRATION_PLAN_ADJUSTMENT.md` delta set: create→ingest-N, delete→close-versions,
+move→re-identify (extends §5), mixed-op→one-mutation, and confirms the §8b gate/enrichment ordering.
+See that file's file-lifecycle section.

@@ -266,3 +266,43 @@ consumer's call" invariant (§1.1.X / VII.5) and the per-kind summary policy (§
   interaction with the dual-write; coordinator locking story is post-MVP.
 - **MCP edit-tool naming** — the single GDD edit entrypoint (provisionally `graph_edit.*`)
   named deliberately at implementation time.
+
+---
+
+## 11. File-lifecycle ops — create / delete / move / batch (bage ADR-0004 / SPEC §10)
+
+Båge is gaining lifecycle ops (next minor, not in v0.1.0). They extend the dual-write
+coordinator (§1) from "edits only" to a heterogeneous **`[]Op`** batch (`Edit | Create |
+Delete | Move`) committed all-or-nothing. In GDD the **agent edits the graph**; **Hylla
+derives the file work** and drives the batch — the agent never issues create/delete/move
+directly. Each op maps to a graph action in the **same** transition:
+
+- **Create** → the coordinator supplies `{path, content}`; bage anchors on non-existence
+  (hard-reject-on-clobber) and returns whole-file hashes + a per-node **outline** → Hylla
+  **ingests N new nodes**.
+- **Delete** → coordinator supplies `{path, expected raw_hash}`; bage hard-rejects on drift,
+  WAL-captures bytes, unlinks → Hylla **closes every node version** in that file (time-travel
+  keeps history). The version-close is Hylla's; the byte-capture/rollback is bage's.
+- **Move** → coordinator supplies `{src, dst, expected src raw_hash}` → Hylla **re-identifies
+  the moved file's nodes** (path-based ID change). This is the **§5 versioned-bulk-transition
+  machinery, now triggered by a file path change** rather than a symbol rename: re-identify
+  the moved declarations, content-version the referencers, in one commit. Reference/import
+  breakage surfaces as **diagnostics** (the agent/orch then fixes, or opt-in `--fixup` drives
+  an LSP `WorkspaceEdit` through the same atomic batch).
+- **Mixed batch** → one `[]Op` = **one graph mutation** spanning new nodes + closed versions +
+  re-identifications + content-versioned referencers.
+
+### SPEC actions
+
+| SPEC § | Action |
+|---|---|
+| NEW § (dual-write coordinator, from §1) | Accept a heterogeneous `[]Op` (edits **+** create/delete/move), one `Prepare`/`Commit`/`Rollback`. Cross-file atomicity = **WAL-backed all-or-nothing on recovery** (no multi-file syscall) + **file-first** ordering. |
+| §(identity)/time-travel (extends §5) | A **file move** re-identifies that file's nodes via the same versioned-bulk-transition path as symbol rename; state the trigger (path change) explicitly alongside the rename trigger. |
+| §6.3 / §1.2.4 (enrichment ordering, reaffirm §8b) | Lifecycle ops obey the same gate boundary: bage = **parse floor** + Hylla-configured fmt/lint executed on staged bytes; **Hylla owns whole-module compile/run, tests + `-race`, and commit timing; bage never runs the build/tests.** Full enrichment stays consumer/user-triggered, batch-level, gated on green checks — never auto-fired by a create/delete/move re-ingest. |
+| §6.7 write contract (extend §8) | The write-back envelope gains op kind + (for create) the new-file outline and (post edit/move) **diagnostics** (LSP `publishDiagnostics` + parse result); Hylla decides what to do with them. |
+
+### Båge stays graph-agnostic + open
+
+These are locator-addressed primitives. Hylla originates them from a graph mutation
+(integrated); an MCP wrapper originates them directly (standalone). No bage-side ID awareness
+is added. Forward contract detail for consumers is in `BAGE_UPDATE.md` §5.
