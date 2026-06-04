@@ -352,6 +352,24 @@ updated = 2026-06-02T05:53:07.29445Z
 
 [drop_021]
 [drop_021.drop]
+[drop_021.drop.droplet_21_graphs_mock_dto_seam]
+created = 2026-06-03T04:10:33.861645Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-06-04T03:48:24.090253Z
+
+[drop_021.drop.droplet_21_graphs_mock_loader]
+created = 2026-06-04T03:46:36.279428Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-06-04T03:46:36.279428Z
+
+[drop_021.drop.droplet_21_graphs_route_mount]
+created = 2026-06-03T04:10:33.954236Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-06-04T03:47:26.649828Z
+
 [drop_021.drop.planner_21_dashboard]
 created = 2026-06-02T07:31:41.396584Z
 db_name = 'cascade'
@@ -363,6 +381,30 @@ created = 2026-06-02T07:31:41.374506Z
 db_name = 'cascade'
 type = 'segment'
 updated = 2026-06-02T07:31:41.374506Z
+
+[drop_021.drop.planner_21_graphs_e2e]
+created = 2026-06-03T04:10:33.964242Z
+db_name = 'cascade'
+type = 'planner'
+updated = 2026-06-04T03:48:06.283896Z
+
+[drop_021.drop.planner_21_graphs_limiting]
+created = 2026-06-03T04:10:33.942698Z
+db_name = 'cascade'
+type = 'planner'
+updated = 2026-06-04T03:48:06.270869Z
+
+[drop_021.drop.planner_21_graphs_navigation]
+created = 2026-06-03T04:10:33.932164Z
+db_name = 'cascade'
+type = 'planner'
+updated = 2026-06-04T03:48:06.258041Z
+
+[drop_021.drop.planner_21_graphs_rendering]
+created = 2026-06-03T04:10:33.921437Z
+db_name = 'cascade'
+type = 'planner'
+updated = 2026-06-04T03:48:06.244263Z
 
 [drop_021.drop.planner_21_ingestion]
 created = 2026-06-02T07:31:41.384594Z
@@ -394,25 +436,73 @@ updated = 2026-06-02T07:30:16.835263Z
 created = 2026-06-02T07:31:40.56044Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-06-02T07:31:40.56044Z
+updated = 2026-06-03T09:49:52.292306Z
+
+[drop_040.drop.lang_routing_droplet]
+created = 2026-06-03T04:11:13.678387Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-06-04T03:47:15.045033Z
+
+[drop_040.drop.parser_adapter_plan]
+created = 2026-06-03T04:11:13.649525Z
+db_name = 'cascade'
+type = 'planner'
+updated = 2026-06-04T03:47:42.251464Z
 
 [drop_040.drop.planner_40_1]
 created = 2026-06-02T07:31:40.522167Z
 db_name = 'cascade'
 type = 'segment'
-updated = 2026-06-02T07:31:40.522167Z
+updated = 2026-06-03T09:49:52.25645Z
 
 [drop_040.drop.planner_40_2]
 created = 2026-06-02T07:31:40.538721Z
 db_name = 'cascade'
 type = 'segment'
-updated = 2026-06-02T07:31:40.538721Z
+updated = 2026-06-03T09:49:52.269519Z
 
 [drop_040.drop.planner_40_3]
 created = 2026-06-02T07:31:40.549803Z
 db_name = 'cascade'
 type = 'segment'
-updated = 2026-06-02T07:31:40.549803Z
+updated = 2026-06-03T09:49:52.282308Z
+
+[drop_040.drop.position_mapping_droplet]
+created = 2026-06-03T04:11:13.665402Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-06-04T04:47:54.897111Z
+
+[drop_040.drop.release_wiring_grammar_smoke_droplet]
+created = 2026-06-04T04:43:16.520535Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-06-04T04:43:16.520535Z
+
+[drop_040.drop.release_wiring_mage_env_droplet]
+created = 2026-06-04T04:43:16.480891Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-06-04T04:43:16.480891Z
+
+[drop_040.drop.release_wiring_plan]
+created = 2026-06-03T04:11:13.693489Z
+db_name = 'cascade'
+type = 'planner'
+updated = 2026-06-04T03:47:42.267589Z
+
+[drop_040.drop.release_wiring_workflow_matrix_droplet]
+created = 2026-06-04T04:43:16.507315Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-06-04T04:43:16.507315Z
+
+[drop_040.drop.release_wiring_zig_pin_droplet]
+created = 2026-06-04T04:43:16.495053Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-06-04T04:43:16.495053Z
 
 [drop_040.drop.root]
 created = 2026-06-02T03:06:29.373407Z
