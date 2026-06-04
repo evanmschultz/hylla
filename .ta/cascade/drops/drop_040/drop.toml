@@ -244,10 +244,10 @@ role = "planner"
 state = "todo"
 structural_type = "segment"
 title = "Plan Wails release CGO/zig wiring"
+transition_notes = "DEFERRED 2026-06-03 to the desktop-release milestone — off the parser-consume critical path. The `mage ci` test gate already builds bage tree-sitter CGO green on stock ubuntu; this sub-plan (4 droplets: mage_env/zig_pin/workflow_matrix/grammar_smoke) is the cross-platform WAILS DESKTOP RELEASE binary only. Plan-QA-proof PASSED (PASS-with-NIT: Wails-canon native-runner-matrix vs zig-cross — dev confirmed zig cc for the static binary). Build when shipping the desktop app."
 updated_at = "2026-06-03T00:00:00-07:00"
 updated_by_actor = "ta-go-planning"
 updated_by_type = "agent"
-
 [release_wiring_mage_env_droplet]
 acceptance_criteria = """
 - Existing `mage uiBuild` remains a same-host production build wrapper and still runs from `ui/`.
