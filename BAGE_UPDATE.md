@@ -160,11 +160,13 @@ is a finding to reconcile back into the design doc.
 
 ---
 
-## 5. Forthcoming: file-lifecycle ops (next bage minor — NOT in v0.1.0)
+## 5. File-lifecycle ops — SHIPPED in bage v0.2.0
 
-Designed + spec'd (bage `ADR-0004` + `SPEC.md` §10), not yet shipped. This is the **forward
-contract** so Hylla's drops can plan against it; pin `@v0.1.0` until the minor that adds these
-lands (expected `v0.2.0`), then bump deliberately.
+Shipped (bage `ADR-0004` + `SPEC.md` §10), tagged **`v0.2.0`** on `main`. These ops are live
+on the `pkg/bage` facade (`Editor.Create/Delete/Move/ApplyBatch` + the `Op` / `DeleteResult` /
+`MoveResult` / `BatchResult` types + `ErrExists`/`ErrNotFound`) and as `bage` CLI verbs
+(`create`/`delete`/`move`/`show`/`diagnose`). **Bump the pin to `@v0.2.0`** to consume them:
+`go get github.com/hylla-io/bage@v0.2.0`.
 
 ### 5.1 The `Op` batch (generalizes the edit engine)
 The transaction unit becomes `[]Op` — a tagged sum `Edit | Create | Delete | Move` — through the
