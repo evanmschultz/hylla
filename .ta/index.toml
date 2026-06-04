@@ -448,37 +448,43 @@ updated = 2026-06-04T04:57:23.348918Z
 created = 2026-06-04T05:16:09.602385Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-06-04T05:16:09.602385Z
+updated = 2026-06-04T06:00:47.709764Z
 
 [drop_040.drop.parser_adapter_grammar_smoke_doc_droplet]
 created = 2026-06-04T05:16:09.660435Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-06-04T05:16:09.660435Z
+updated = 2026-06-04T06:14:39.123654Z
 
 [drop_040.drop.parser_adapter_outline_mapping_droplet]
 created = 2026-06-04T05:16:09.63344Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-06-04T05:16:09.63344Z
+updated = 2026-06-04T06:08:33.214255Z
 
 [drop_040.drop.parser_adapter_parse_lifecycle_droplet]
 created = 2026-06-04T05:16:09.6197Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-06-04T05:16:09.6197Z
+updated = 2026-06-04T06:04:23.042785Z
 
 [drop_040.drop.parser_adapter_plan]
 created = 2026-06-03T04:11:13.649525Z
 db_name = 'cascade'
 type = 'planner'
-updated = 2026-06-04T03:47:42.251464Z
+updated = 2026-06-04T06:14:44.682643Z
 
 [drop_040.drop.parser_adapter_real_bage_tests_droplet]
 created = 2026-06-04T05:16:09.646386Z
 db_name = 'cascade'
 type = 'droplet'
-updated = 2026-06-04T05:16:09.646386Z
+updated = 2026-06-04T06:10:45.791722Z
+
+[drop_040.drop.parser_adapter_retire_treesitter_droplet]
+created = 2026-06-04T05:51:53.587232Z
+db_name = 'cascade'
+type = 'droplet'
+updated = 2026-06-04T06:12:28.014119Z
 
 [drop_040.drop.planner_40_1]
 created = 2026-06-02T07:31:40.522167Z

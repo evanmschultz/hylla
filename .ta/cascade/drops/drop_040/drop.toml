@@ -114,34 +114,38 @@ transition_notes = "Retired 2026-06-03: ParserPort doc-refresh folds into parser
 updated_at = "2026-06-02T00:00:00Z"
 [parser_adapter_plan]
 acceptance_criteria = """
-- Child plan creates atomic droplets for adapter construction, parse/open lifecycle, outline-to-DTO conversion, focused tests, grammar-smoke-path coverage, and ParserPort documentation refresh where needed.
-- No Hylla-authored tree-sitter parser is planned or introduced.
-- SCSS, Dockerfile, and Swift behavior is documented as text fallback/coarse-node coverage at bage v0.1.0.
-- Verification commands use `mage test-pkg internal/adapters/parser/bage` and relevant `mage test-func internal/adapters/parser/bage <Func>` calls only.
+- Child plan creates atomic droplets for adapter construction, parse/open lifecycle, outline-to-DTO conversion, focused tests, grammar-smoke-path coverage, ParserPort documentation refresh where needed, and retirement of the old Hylla-owned tree-sitter parser path.
+- No Hylla-authored tree-sitter parser is planned or introduced; existing `internal/adapters/parser/treesitter/**` references are removed or confirmed already absent.
+- Goldmark/doc-adapter retirement is out of scope for drop_040 and remains drop_047 scope.
+- SCSS, Dockerfile, and Swift behavior is documented as text fallback/coarse-node coverage at bage v0.2.0.
+- Verification commands use `mage checkPkg internal/adapters/parser/bage`, `mage test-pkg internal/adapters/parser/bage`, and relevant `mage test-func internal/adapters/parser/bage <Func>` calls only.
 """
 blockers = ["drop_040.drop.position_mapping_droplet", "drop_040.drop.lang_routing_droplet"]
 created_at = "2026-06-03T00:00:00-07:00"
 created_by_actor = "ta-go-planning"
 created_by_type = "agent"
 description = """
-Scope: decompose the adapter package that calls `bage.NewParser()` and converts bage parser output into existing Hylla parser DTOs (`ports.ParsedFile`, `ports.Decl`, `ports.Range`, `ports.Position`) plus byte-addressed `core.Position` locator data where this drop consumes the shared position helper. Keep kind-to-code-family classification out of this drop except for pass-through/default plumbing; drop_047 owns per-language type-family mapping.
+Scope: decompose the adapter package that calls Båge parse/open APIs and converts bage parser output into existing Hylla parser DTOs (`ports.ParsedFile`, `ports.Decl`, `ports.Range`, `ports.Position`) plus byte-addressed `core.Position` locator data where this drop consumes the shared position helper. Keep kind-to-code-family classification out of this drop except for pass-through/default plumbing; drop_047 owns per-language type-family mapping.
 
 Folded retired-v1 concerns: include grammar-smoke-path coverage from the retired planner branch and ParserPort documentation refresh from the retired droplet only if the sub-planner finds the current adapter/API docs need it. Do not recreate or reference retired v1 node IDs in children.
 
-Evidence anchors: Hylla was unavailable for this artifact in the current tool environment; local read/go doc evidence confirms `ParserPort` exists at `internal/ports/parser.go` with `ParseFiles(ctx context.Context, paths []string) ([]ParsedFile, error)`. `bage.NewParser()` returns `bage.ParserPort`; `bage.OpenFile(ctx, path)` returns `*OpenedFile`; `bage.Outline(tree *Tree) []Symbol` exposes source-order declaration-like symbols. `bage.LangForPath(path string) Lang` never returns `LangUnknown`; unsupported grammars fall back to `LangText`.
+Second-parser retirement: the bage ParserPort replaces the old Hylla-owned Go tree-sitter adapter path. This plan includes an atomic retirement droplet for `internal/adapters/parser/treesitter/**` references/consumers and ParserPort doc wording. Goldmark/doc-adapter retirement is explicitly out of scope for drop_040 and belongs to drop_047.
 
-Atomicity: OVER BUDGET for one droplet because adapter construction, file lifecycle/Close handling, node/symbol conversion, grammar smoke tests, doc refresh, and focused tests would exceed 3 production symbols or 80 LOC. Sub-planner must split into 1-2 block droplets.
+Evidence anchors: Hylla graph search confirms the committed old package family `internal/adapters/parser/treesitter` and current ports package; local read/go doc evidence confirms `ParserPort` exists at `internal/ports/parser.go` with `ParseFiles(ctx context.Context, paths []string) ([]ParsedFile, error)`. `bage.NewParser()` returns `bage.ParserPort`, but the planned Hylla adapter lifecycle uses `bage.OpenFile(ctx, path)` and `bage.Outline(tree)` rather than storing that facade. `bage.Outline(tree *Tree) []Symbol` exposes source-order declaration-like symbols. `bage.Symbol` exposes `Kind`, `Name`, `StartByte`, `EndByte`, `StartLine`, and `EndLine` only; it does not expose `bage.Node` or per-endpoint columns. `bage.LangForPath(path string) Lang` never returns `LangUnknown`; unsupported grammars fall back to `LangText`.
+
+Atomicity: OVER BUDGET for one droplet because adapter construction, file lifecycle/Close handling, symbol conversion, grammar smoke tests, doc refresh, focused tests, and tree-sitter retirement would exceed 3 production symbols or 80 LOC. The plan splits these into 1-2 block droplets, with explicit blockers where paths/packages overlap.
 """
 objective = "Sub-plan the non-atomic adapter work that makes Hylla consume bage.NewParser() as the concrete ParserPort implementation."
+outcome = "success"
 packages = ["internal/adapters/parser/bage", "internal/ports"]
 parent_id = "drop_040.drop"
-paths = ["internal/adapters/parser/bage/**", "internal/ports/parser.go", "internal/ports/types.go"]
+paths = ["internal/adapters/parser/bage/**", "internal/adapters/parser/treesitter/**", "internal/ports/parser.go", "internal/ports/types.go"]
 priority = "high"
 role = "planner"
-state = "todo"
+state = "complete"
 structural_type = "segment"
 title = "Plan bage ParserPort adapter integration"
-updated_at = "2026-06-03T00:00:00-07:00"
+updated_at = "2026-06-03T23:18:00-07:00"
 updated_by_actor = "ta-go-planning"
 updated_by_type = "agent"
 [position_mapping_droplet]
@@ -388,32 +392,35 @@ validation_plan = "Builder runs the new bare Mage smoke target after the parser 
 blockers = []
 created_at = "2026-06-03T22:25:00-07:00"
 description = """
-Scope: add the minimal Hylla-side adapter identity in package `internal/adapters/parser/bage`: a concrete adapter type and constructor that wraps `bage.NewParser()` and is intended to satisfy `ports.ParserPort`. Do not implement symbol conversion here.
+Scope: add the minimal Hylla-side adapter identity in package `internal/adapters/parser/bage`: a concrete adapter type and constructor intended to satisfy `ports.ParserPort`. Do not implement symbol conversion here.
 
 Acceptance criteria:
 - New constructor returns a `ports.ParserPort` backed by a concrete adapter in this package.
-- The adapter stores the `github.com/hylla-io/bage/pkg/bage` parser facade returned by `bage.NewParser()`; it does not instantiate or import any Hylla-authored tree-sitter parser.
+- Do not store the facade returned by `bage.NewParser()` unless this droplet also introduces a concrete use for it. The planned `ParseFiles` path uses `bage.OpenFile(ctx, path)` plus `bage.Outline(tree)`, so an unused stored facade is dead state and may create a lint/maintenance trap.
+- The constructor does not instantiate or import any Hylla-authored tree-sitter parser.
 - Include a compile-time interface assertion for `ports.ParserPort`.
 - Existing helpers `positionFromNode` and `langForPath` remain unchanged.
 
 ParserPort method surface: prepares the receiver for `ParseFiles(ctx context.Context, paths []string) ([]ports.ParsedFile, error)`; the method body may remain a small fail-loud placeholder only if needed to compile before the parse lifecycle droplet.
 
-Measurement: 2 production symbols (`Parser`, `NewParser`), estimated 25-45 production LOC, 1 production file plus optional focused test file, <=3 files. Atomic under the <=80 LOC / <=3 production-symbol gate.
+Measurement: 2 production symbols (`Parser`, `NewParser`), estimated 20-40 production LOC, 1 production file plus optional focused test file, <=3 files. Atomic under the <=80 LOC / <=3 production-symbol gate.
 
 Gate: `mage checkPkg internal/adapters/parser/bage` and `mage test-pkg internal/adapters/parser/bage`.
 """
 files = ["internal/adapters/parser/bage/parser.go", "internal/adapters/parser/bage/parser_test.go"]
 irreducible = true
 labels = ["drop-040", "bage", "parserport", "adapter"]
+outcome = "success"
 packages = ["internal/adapters/parser/bage"]
 parent_id = "drop_040.drop"
 paths = ["internal/adapters/parser/bage/parser.go"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "Create bage ParserPort adapter constructor"
-updated_at = "2026-06-03T22:25:00-07:00"
-
+updated_at = "2026-06-03T23:15:00-07:00"
+updated_by_actor = "ta-go-planning"
+updated_by_type = "agent"
 [parser_adapter_parse_lifecycle_droplet]
 blockers = ["drop_040.drop.parser_adapter_constructor_droplet"]
 created_at = "2026-06-03T22:25:00-07:00"
@@ -435,27 +442,29 @@ Gate: `mage checkPkg internal/adapters/parser/bage` and `mage test-pkg internal/
 files = ["internal/adapters/parser/bage/parser.go", "internal/adapters/parser/bage/parser_test.go"]
 irreducible = true
 labels = ["drop-040", "bage", "parserport", "parsefiles"]
+outcome = "success"
 packages = ["internal/adapters/parser/bage"]
 parent_id = "drop_040.drop"
 paths = ["internal/adapters/parser/bage/parser.go"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "Implement ParseFiles open/close lifecycle"
 updated_at = "2026-06-03T22:25:00-07:00"
-
 [parser_adapter_outline_mapping_droplet]
 blockers = ["drop_040.drop.parser_adapter_parse_lifecycle_droplet"]
 created_at = "2026-06-03T22:25:00-07:00"
 description = """
-Scope: convert `bage.Outline(opened.Tree)` symbols into Hylla `ports.ParsedFile.Decls` and `ports.Decl` DTOs. Use existing `positionFromNode` for byte/line evidence when a `bage.Node` is available from the parsed tree, and bridge its `core.Position` result into `ports.Range` endpoints locally. Do not add per-language kind-to-type-family mapping; preserve `bage.Symbol.Kind` as the declaration `Kind` until drop_047 owns canonical family mapping.
+Scope: convert `bage.Outline(opened.Tree)` symbols into Hylla `ports.ParsedFile.Decls` and `ports.Decl` DTOs. Do not use `positionFromNode` on this path: `bage.Outline(tree)` returns `[]bage.Symbol`, and `bage.Symbol` carries only flat span fields (`StartByte`, `EndByte`, `StartLine`, `EndLine`) with no `bage.Node`. Do not add per-language kind-to-type-family mapping; preserve `bage.Symbol.Kind` as the declaration `Kind` until drop_047 owns canonical family mapping.
 
 Acceptance criteria:
 - `ParseFiles` populates `ParsedFile.Decls` in source order from `bage.Outline(opened.Tree)`.
 - `Decl.Name` comes from `bage.Symbol.Name`; empty bage names are handled deterministically without panics.
 - `Decl.Kind` preserves the grammar node kind from `bage.Symbol.Kind`; no canonical family mapping table is added.
-- `Decl.BodyRange` and `Decl.NameRange` are valid `ports.Range` values. If bage only exposes symbol-level spans, name range may equal body range and the description/test must document that limitation.
-- Existing `positionFromNode` and `langForPath` helpers are reused where applicable and not reimplemented.
+- Build `ports.Range` and `ports.Position` directly from each `bage.Symbol` flat fields. `bage.Symbol.StartLine` and `EndLine` are 1-based; `ports.Position.Line` is 0-based, so subtract 1 for both endpoints, clamping only if needed to avoid negative lines from malformed input.
+- Because `bage.Symbol` exposes byte offsets but not per-endpoint line columns, set `ports.Position.Column` to `0` for both `Start` and `End` unless the implementation deliberately derives columns from file bytes in this droplet. If byte-to-column derivation is added, it must be local, covered by tests, and stay within this droplet's production-symbol/LOC budget.
+- `Decl.BodyRange` and `Decl.NameRange` are valid `ports.Range` values. If bage only exposes symbol-level spans, `NameRange` may equal `BodyRange` and the test/doc assertion must document that limitation.
+- Existing `positionFromNode` remains available for Node/parse-tree paths, but this Outline mapping path must not claim to reuse it.
 
 ParserPort method surface: completes `ParseFiles` DTO population for declarations.
 
@@ -466,15 +475,17 @@ Gate: `mage checkPkg internal/adapters/parser/bage` and `mage test-pkg internal/
 files = ["internal/adapters/parser/bage/parser.go", "internal/adapters/parser/bage/parser_test.go"]
 irreducible = true
 labels = ["drop-040", "bage", "outline", "dto"]
+outcome = "success"
 packages = ["internal/adapters/parser/bage"]
 parent_id = "drop_040.drop"
 paths = ["internal/adapters/parser/bage/parser.go"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "Map bage Outline symbols to ParsedFile declarations"
-updated_at = "2026-06-03T22:25:00-07:00"
-
+updated_at = "2026-06-03T23:15:00-07:00"
+updated_by_actor = "ta-go-planning"
+updated_by_type = "agent"
 [parser_adapter_real_bage_tests_droplet]
 blockers = ["drop_040.drop.parser_adapter_outline_mapping_droplet"]
 created_at = "2026-06-03T22:25:00-07:00"
@@ -496,25 +507,26 @@ Gate: `mage checkPkg internal/adapters/parser/bage` and `mage test-pkg internal/
 files = ["internal/adapters/parser/bage/parser_test.go"]
 irreducible = true
 labels = ["drop-040", "bage", "tests", "parserport"]
+outcome = "success"
 packages = ["internal/adapters/parser/bage"]
 parent_id = "drop_040.drop"
 paths = ["internal/adapters/parser/bage/parser_test.go"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "Add real bage ParserPort tests"
 updated_at = "2026-06-03T22:25:00-07:00"
-
 [parser_adapter_grammar_smoke_doc_droplet]
-blockers = ["drop_040.drop.parser_adapter_real_bage_tests_droplet"]
+blockers = ["drop_040.drop.parser_adapter_real_bage_tests_droplet", "drop_040.drop.parser_adapter_retire_treesitter_droplet"]
 created_at = "2026-06-03T22:25:00-07:00"
 description = """
-Scope: add a narrow grammar-smoke test that exercises one non-Go native bage grammar through the same `ports.ParserPort` adapter, and refresh `internal/ports/parser.go` documentation only if it still refers to the old tree-sitter Go adapter instead of the bage adapter.
+Scope: add a narrow grammar-smoke test that exercises one non-Go native bage grammar through the same `ports.ParserPort` adapter, and refresh `internal/ports/parser.go` documentation only if it still needs follow-up after the tree-sitter-retirement droplet.
 
 Acceptance criteria:
 - Smoke test uses a real temp file for one representative native bage grammar and asserts a successful round-trip through `ParseFiles` with at least one declaration or the documented bage outline behavior for that grammar.
 - No testcontainers or external language servers are introduced.
 - ParserPort doc, if updated, describes the adapter boundary generically or references the bage adapter; method signature remains unchanged.
+- Do not retire or edit goldmark/doc-adapter paths here; drop_047 owns that work.
 - No per-language kind-to-type-family mapping table is added; drop_047 owns that work.
 
 ParserPort method surface: documentation/test coverage only; no new ParserPort methods.
@@ -526,11 +538,48 @@ Gate: `mage checkPkg internal/adapters/parser/bage` and `mage test-pkg internal/
 files = ["internal/adapters/parser/bage/parser_test.go", "internal/ports/parser.go"]
 irreducible = true
 labels = ["drop-040", "bage", "grammar-smoke", "docs"]
+outcome = "success"
 packages = ["internal/adapters/parser/bage", "internal/ports"]
 parent_id = "drop_040.drop"
 paths = ["internal/adapters/parser/bage/parser_test.go", "internal/ports/parser.go"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "Add grammar smoke coverage and ParserPort doc refresh"
-updated_at = "2026-06-03T22:25:00-07:00"
+updated_at = "2026-06-03T23:18:00-07:00"
+updated_by_actor = "ta-go-planning"
+updated_by_type = "agent"
+[parser_adapter_retire_treesitter_droplet]
+blockers = ["drop_040.drop.parser_adapter_constructor_droplet"]
+created_at = "2026-06-03T23:15:00-07:00"
+created_by_actor = "ta-go-planning"
+created_by_type = "agent"
+description = """
+Scope: retire the old Hylla-owned Go tree-sitter parser adapter path now that the bage `ParserPort` adapter is the planned parser boundary. Keep this limited to the second-tree-sitter path; goldmark/doc-adapter retirement belongs to drop_047 and is explicitly out of scope here.
+
+Acceptance criteria:
+- Verify current references with `git grep -n "internal/adapters/parser/treesitter\\|parser/treesitter\\|tree-sitter Go adapter\\|DROP_16" -- internal SPEC.md BAGE_UPDATE.md POLYGLOT_GDD_DESIGN_NOTES.md` before editing.
+- Remove `internal/adapters/parser/treesitter/**` if it exists in the builder's checkout, or confirm it is already absent and do not recreate it.
+- Re-point any production consumer still importing `internal/adapters/parser/treesitter` to the new `internal/adapters/parser/bage` constructor once that constructor exists.
+- Refresh `internal/ports/parser.go` documentation if it still names the old tree-sitter Go adapter from DROP_16; describe the boundary generically or name the bage adapter instead.
+- Do not touch `internal/adapters/doc/markdown/**`, `github.com/yuin/goldmark`, or other doc-adapter/goldmark paths; that is drop_047 scope.
+- Do not introduce a second tree-sitter parser, raw tree-sitter grammar registry, or mocks.
+
+Measurement: 0-1 production edit cluster plus optional deletion/reference update, expected <=60 LOC net, <=3 files if consumers exist. If git grep finds more than 3 production files or more than 2 consumer wiring sites, stop and create/ask for a sub-plan rather than expanding this droplet.
+
+Gate: `mage checkPkg internal/adapters/parser/bage` and `mage test-pkg internal/adapters/parser/bage`.
+"""
+files = ["internal/adapters/parser/treesitter/**", "internal/ports/parser.go"]
+irreducible = true
+labels = ["drop-040", "bage", "parserport", "retire-treesitter"]
+outcome = "success"
+packages = ["internal/adapters/parser/bage", "internal/ports"]
+parent_id = "drop_040.drop"
+paths = ["internal/adapters/parser/treesitter/**", "internal/ports/parser.go"]
+role = "builder"
+state = "complete"
+structural_type = "droplet"
+title = "Retire old Hylla tree-sitter parser adapter"
+updated_at = "2026-06-03T23:15:00-07:00"
+updated_by_actor = "ta-go-planning"
+updated_by_type = "agent"
