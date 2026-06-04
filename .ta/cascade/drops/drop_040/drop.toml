@@ -383,3 +383,154 @@ updated_at = "2026-06-03T00:00:00-07:00"
 updated_by_actor = "ta-go-planning"
 updated_by_type = "agent"
 validation_plan = "Builder runs the new bare Mage smoke target after the parser adapter smoke tests exist, then runs the release build Mage target. No raw `go test` commands."
+
+[parser_adapter_constructor_droplet]
+blockers = []
+created_at = "2026-06-03T22:25:00-07:00"
+description = """
+Scope: add the minimal Hylla-side adapter identity in package `internal/adapters/parser/bage`: a concrete adapter type and constructor that wraps `bage.NewParser()` and is intended to satisfy `ports.ParserPort`. Do not implement symbol conversion here.
+
+Acceptance criteria:
+- New constructor returns a `ports.ParserPort` backed by a concrete adapter in this package.
+- The adapter stores the `github.com/hylla-io/bage/pkg/bage` parser facade returned by `bage.NewParser()`; it does not instantiate or import any Hylla-authored tree-sitter parser.
+- Include a compile-time interface assertion for `ports.ParserPort`.
+- Existing helpers `positionFromNode` and `langForPath` remain unchanged.
+
+ParserPort method surface: prepares the receiver for `ParseFiles(ctx context.Context, paths []string) ([]ports.ParsedFile, error)`; the method body may remain a small fail-loud placeholder only if needed to compile before the parse lifecycle droplet.
+
+Measurement: 2 production symbols (`Parser`, `NewParser`), estimated 25-45 production LOC, 1 production file plus optional focused test file, <=3 files. Atomic under the <=80 LOC / <=3 production-symbol gate.
+
+Gate: `mage checkPkg internal/adapters/parser/bage` and `mage test-pkg internal/adapters/parser/bage`.
+"""
+files = ["internal/adapters/parser/bage/parser.go", "internal/adapters/parser/bage/parser_test.go"]
+irreducible = true
+labels = ["drop-040", "bage", "parserport", "adapter"]
+packages = ["internal/adapters/parser/bage"]
+parent_id = "drop_040.drop"
+paths = ["internal/adapters/parser/bage/parser.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "Create bage ParserPort adapter constructor"
+updated_at = "2026-06-03T22:25:00-07:00"
+
+[parser_adapter_parse_lifecycle_droplet]
+blockers = ["drop_040.drop.parser_adapter_constructor_droplet"]
+created_at = "2026-06-03T22:25:00-07:00"
+description = """
+Scope: implement the `ParseFiles` lifecycle for the bage adapter: preserve input order, call `bage.OpenFile(ctx, path)` for each path, defer/close each `OpenedFile`, and return an error for the whole call if any open/parse fails. Keep DTO population minimal here; full outline-to-declaration mapping is owned by the next droplet.
+
+Acceptance criteria:
+- `ParseFiles(ctx context.Context, paths []string) ([]ports.ParsedFile, error)` returns exactly one `ports.ParsedFile` per input path and preserves order.
+- Each opened file is closed via `OpenedFile.Close()` on all successful and error paths after open.
+- Each returned file includes at least `Path` and an RFC 3986 `file://` URI built from the filesystem path.
+- No custom tree-sitter parser or per-language grammar table is introduced; use `bage.OpenFile` and the existing `langForPath` helper only where language routing is needed.
+
+ParserPort method surface: implements `ParseFiles` lifecycle, but declaration mapping may be empty until `drop_040.drop.parser_adapter_outline_mapping_droplet`.
+
+Measurement: 1 production symbol changed (`ParseFiles`), estimated 35-60 production LOC, 1 production file plus focused test file, <=3 files. Atomic under the <=80 LOC / <=3 production-symbol gate.
+
+Gate: `mage checkPkg internal/adapters/parser/bage` and `mage test-pkg internal/adapters/parser/bage`.
+"""
+files = ["internal/adapters/parser/bage/parser.go", "internal/adapters/parser/bage/parser_test.go"]
+irreducible = true
+labels = ["drop-040", "bage", "parserport", "parsefiles"]
+packages = ["internal/adapters/parser/bage"]
+parent_id = "drop_040.drop"
+paths = ["internal/adapters/parser/bage/parser.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "Implement ParseFiles open/close lifecycle"
+updated_at = "2026-06-03T22:25:00-07:00"
+
+[parser_adapter_outline_mapping_droplet]
+blockers = ["drop_040.drop.parser_adapter_parse_lifecycle_droplet"]
+created_at = "2026-06-03T22:25:00-07:00"
+description = """
+Scope: convert `bage.Outline(opened.Tree)` symbols into Hylla `ports.ParsedFile.Decls` and `ports.Decl` DTOs. Use existing `positionFromNode` for byte/line evidence when a `bage.Node` is available from the parsed tree, and bridge its `core.Position` result into `ports.Range` endpoints locally. Do not add per-language kind-to-type-family mapping; preserve `bage.Symbol.Kind` as the declaration `Kind` until drop_047 owns canonical family mapping.
+
+Acceptance criteria:
+- `ParseFiles` populates `ParsedFile.Decls` in source order from `bage.Outline(opened.Tree)`.
+- `Decl.Name` comes from `bage.Symbol.Name`; empty bage names are handled deterministically without panics.
+- `Decl.Kind` preserves the grammar node kind from `bage.Symbol.Kind`; no canonical family mapping table is added.
+- `Decl.BodyRange` and `Decl.NameRange` are valid `ports.Range` values. If bage only exposes symbol-level spans, name range may equal body range and the description/test must document that limitation.
+- Existing `positionFromNode` and `langForPath` helpers are reused where applicable and not reimplemented.
+
+ParserPort method surface: completes `ParseFiles` DTO population for declarations.
+
+Measurement: 1-2 production symbols changed/added (`ParseFiles` plus one private conversion helper if needed), estimated 45-75 production LOC, 1 production file plus focused test file, <=3 files. Atomic under the <=80 LOC / <=3 production-symbol gate.
+
+Gate: `mage checkPkg internal/adapters/parser/bage` and `mage test-pkg internal/adapters/parser/bage`.
+"""
+files = ["internal/adapters/parser/bage/parser.go", "internal/adapters/parser/bage/parser_test.go"]
+irreducible = true
+labels = ["drop-040", "bage", "outline", "dto"]
+packages = ["internal/adapters/parser/bage"]
+parent_id = "drop_040.drop"
+paths = ["internal/adapters/parser/bage/parser.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "Map bage Outline symbols to ParsedFile declarations"
+updated_at = "2026-06-03T22:25:00-07:00"
+
+[parser_adapter_real_bage_tests_droplet]
+blockers = ["drop_040.drop.parser_adapter_outline_mapping_droplet"]
+created_at = "2026-06-03T22:25:00-07:00"
+description = """
+Scope: add focused in-process tests for the completed adapter using real temp files and the real bage parser facade. No mocks, no testcontainers, no raw tree-sitter wiring.
+
+Acceptance criteria:
+- Test proves the adapter satisfies `ports.ParserPort` through the public constructor.
+- Test parses a representative Go file from disk and asserts returned `ParsedFile.Path`, `ParsedFile.URI`, source-order declarations, declaration names, preserved bage kinds, and non-zero ranges.
+- Test covers multi-file order preservation with two temp files.
+- Test covers parse/open failure returning an error for the call.
+
+ParserPort method surface: verifies `ParseFiles` end-to-end through the `ports.ParserPort` interface.
+
+Measurement: 0 production symbols, estimated 45-75 test LOC, 1 test file, <=3 files. Atomic under the <=80 LOC / <=3 production-symbol gate.
+
+Gate: `mage checkPkg internal/adapters/parser/bage` and `mage test-pkg internal/adapters/parser/bage`.
+"""
+files = ["internal/adapters/parser/bage/parser_test.go"]
+irreducible = true
+labels = ["drop-040", "bage", "tests", "parserport"]
+packages = ["internal/adapters/parser/bage"]
+parent_id = "drop_040.drop"
+paths = ["internal/adapters/parser/bage/parser_test.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "Add real bage ParserPort tests"
+updated_at = "2026-06-03T22:25:00-07:00"
+
+[parser_adapter_grammar_smoke_doc_droplet]
+blockers = ["drop_040.drop.parser_adapter_real_bage_tests_droplet"]
+created_at = "2026-06-03T22:25:00-07:00"
+description = """
+Scope: add a narrow grammar-smoke test that exercises one non-Go native bage grammar through the same `ports.ParserPort` adapter, and refresh `internal/ports/parser.go` documentation only if it still refers to the old tree-sitter Go adapter instead of the bage adapter.
+
+Acceptance criteria:
+- Smoke test uses a real temp file for one representative native bage grammar and asserts a successful round-trip through `ParseFiles` with at least one declaration or the documented bage outline behavior for that grammar.
+- No testcontainers or external language servers are introduced.
+- ParserPort doc, if updated, describes the adapter boundary generically or references the bage adapter; method signature remains unchanged.
+- No per-language kind-to-type-family mapping table is added; drop_047 owns that work.
+
+ParserPort method surface: documentation/test coverage only; no new ParserPort methods.
+
+Measurement: 0-1 production edit cluster (docs only), estimated 5-15 prod-doc LOC plus 25-45 test LOC, <=2 files, 0 production symbols. Atomic under the <=80 LOC / <=3 production-symbol gate.
+
+Gate: `mage checkPkg internal/adapters/parser/bage` and `mage test-pkg internal/adapters/parser/bage`.
+"""
+files = ["internal/adapters/parser/bage/parser_test.go", "internal/ports/parser.go"]
+irreducible = true
+labels = ["drop-040", "bage", "grammar-smoke", "docs"]
+packages = ["internal/adapters/parser/bage", "internal/ports"]
+parent_id = "drop_040.drop"
+paths = ["internal/adapters/parser/bage/parser_test.go", "internal/ports/parser.go"]
+role = "builder"
+state = "todo"
+structural_type = "droplet"
+title = "Add grammar smoke coverage and ParserPort doc refresh"
+updated_at = "2026-06-03T22:25:00-07:00"

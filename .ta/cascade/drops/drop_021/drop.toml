@@ -156,11 +156,12 @@ Blocked_by: none. This is the shallow prerequisite for the mock loader, renderin
 """
 irreducible = false
 labels = ["fan-a", "frontend", "route-graphs", "mock-data", "solidjs"]
+outcome = "success"
 packages = ["hylla-fe"]
 parent_id = "drop_021.drop"
 paths = ["ui/frontend/src/lib/graph-data.ts"]
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "drop_021 graphs: provisional mock graph DTO and data-source seam"
 updated_at = "2026-06-02T00:00:00Z"
