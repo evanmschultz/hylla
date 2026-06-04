@@ -198,12 +198,13 @@ Measured atomicity: 1 new production helper symbol, estimated 20-45 prod LOC, 2 
 """
 irreducible = true
 objective = "Add a small routing helper that delegates extension/basename selection to `bage.LangForPath` and exposes the selected language for adapter metadata/tests."
+outcome = "success"
 packages = ["internal/adapters/parser/bage"]
 parent_id = "drop_040.drop"
 paths = ["internal/adapters/parser/bage/lang.go", "internal/adapters/parser/bage/lang_test.go"]
 priority = "high"
 role = "builder"
-state = "todo"
+state = "complete"
 structural_type = "droplet"
 title = "Route file paths through bage LangForPath"
 updated_at = "2026-06-03T00:00:00-07:00"
