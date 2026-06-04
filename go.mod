@@ -4,7 +4,7 @@ go 1.26.3
 
 require (
 	github.com/dgraph-io/dgo/v250 v250.0.0
-	github.com/hylla-io/bage v0.1.0
+	github.com/hylla-io/bage v0.2.0
 	github.com/tdewolff/parse/v2 v2.8.12
 	github.com/testcontainers/testcontainers-go v0.42.0
 	github.com/wailsapp/wails/v2 v2.12.0
