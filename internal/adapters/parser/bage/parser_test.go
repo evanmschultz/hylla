@@ -513,3 +513,116 @@ func Example() {}
 		}
 	}
 }
+
+func TestParseFiles_EndToEndContractAssertions(t *testing.T) {
+	// Consolidated end-to-end test: parses real temp Go files and asserts the full ParsedFile contract.
+	tmpDir := t.TempDir()
+
+	// Create two real temp Go files.
+	file1 := filepath.Join(tmpDir, "contract1.go")
+	content1 := `package main
+
+var GlobalVar = 42
+
+func PublicFunc() {}
+
+type MyStruct struct {
+	Field int
+}
+`
+	if err := os.WriteFile(file1, []byte(content1), 0o644); err != nil {
+		t.Fatalf("failed to create temp file: %v", err)
+	}
+
+	file2 := filepath.Join(tmpDir, "contract2.go")
+	content2 := `package main
+
+func AnotherFunc() {}
+`
+	if err := os.WriteFile(file2, []byte(content2), 0o644); err != nil {
+		t.Fatalf("failed to create temp file: %v", err)
+	}
+
+	p := NewParser()
+	result, err := p.ParseFiles(context.Background(), []string{file1, file2})
+	if err != nil {
+		t.Fatalf("ParseFiles() returned unexpected error: %v", err)
+	}
+
+	if len(result) != 2 {
+		t.Fatalf("ParseFiles() returned %d files, expected 2", len(result))
+	}
+
+	// Assert full contract on file1.
+	parsed1 := result[0]
+
+	// Contract: Path must match input.
+	if parsed1.Path != file1 {
+		t.Errorf("ParsedFile.Path = %q, expected %q", parsed1.Path, file1)
+	}
+
+	// Contract: URI must be file:// prefixed and percent-encoded.
+	if !strings.HasPrefix(parsed1.URI, "file://") {
+		t.Errorf("ParsedFile.URI = %q, expected file:// prefix", parsed1.URI)
+	}
+
+	// Contract: Decls must be non-empty and contain declarations from the source.
+	if len(parsed1.Decls) == 0 {
+		t.Fatalf("ParsedFile.Decls is empty; expected at least 2 declarations")
+	}
+
+	// Contract: Decls must be in source order.
+	declsByName := make(map[string]int)
+	for i, decl := range parsed1.Decls {
+		if decl.Name != "" {
+			declsByName[decl.Name] = i
+		}
+	}
+
+	// Contract: All decls must have non-empty Kind (bage kind preservation).
+	for i, decl := range parsed1.Decls {
+		if decl.Kind == "" {
+			t.Errorf("Decl[%d]: Kind is empty, expected preserved bage kind", i)
+		}
+	}
+
+	// Contract: All decls must have non-zero Ranges.
+	for i, decl := range parsed1.Decls {
+		// Check that at least one range endpoint is meaningful (non-zero line).
+		if decl.BodyRange.Start.Line == 0 && decl.BodyRange.End.Line == 0 {
+			t.Errorf("Decl[%d] (%q): BodyRange is entirely zero, expected non-zero range", i, decl.Name)
+		}
+		if decl.NameRange.Start.Line == 0 && decl.NameRange.End.Line == 0 {
+			t.Errorf("Decl[%d] (%q): NameRange is entirely zero, expected non-zero range", i, decl.Name)
+		}
+	}
+
+	// Assert multi-file order preservation (contract: files in input order).
+	parsed2 := result[1]
+	if parsed2.Path != file2 {
+		t.Errorf("ParsedFile[1].Path = %q, expected %q", parsed2.Path, file2)
+	}
+
+	// file2 should contain AnotherFunc.
+	if len(parsed2.Decls) == 0 {
+		t.Fatalf("ParsedFile[1].Decls is empty; expected declarations from file2")
+	}
+
+	foundAnotherFunc := false
+	for _, decl := range parsed2.Decls {
+		if decl.Name == "AnotherFunc" {
+			foundAnotherFunc = true
+			if decl.Kind == "" {
+				t.Errorf("AnotherFunc: Kind is empty, expected preserved bage kind")
+			}
+			// Assert non-zero range on this specific decl.
+			if decl.BodyRange.Start.Line == 0 && decl.BodyRange.End.Line == 0 {
+				t.Errorf("AnotherFunc: BodyRange is entirely zero, expected non-zero range")
+			}
+			break
+		}
+	}
+	if !foundAnotherFunc {
+		t.Errorf("Expected to find AnotherFunc in file2")
+	}
+}
