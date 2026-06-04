@@ -626,3 +626,70 @@ func AnotherFunc() {}
 		t.Errorf("Expected to find AnotherFunc in file2")
 	}
 }
+
+func TestParseFiles_NonGoGrammarPython(t *testing.T) {
+	// Smoke test: verify the adapter parses non-Go native bage grammar (Python).
+	// This proves the adapter is grammar-agnostic, not Go-only.
+	tmpDir := t.TempDir()
+	pyFile := filepath.Join(tmpDir, "example.py")
+	content := `def hello():
+    print("hello from python")
+
+def world():
+    return 42
+
+class MyClass:
+    def method(self):
+        pass
+`
+	if err := os.WriteFile(pyFile, []byte(content), 0o644); err != nil {
+		t.Fatalf("failed to create temp Python file: %v", err)
+	}
+
+	p := NewParser()
+	result, err := p.ParseFiles(context.Background(), []string{pyFile})
+	if err != nil {
+		t.Fatalf("ParseFiles() returned unexpected error: %v", err)
+	}
+
+	if len(result) != 1 {
+		t.Fatalf("ParseFiles() returned %d files, expected 1", len(result))
+	}
+
+	parsed := result[0]
+
+	// Contract: Path must match input.
+	if parsed.Path != pyFile {
+		t.Errorf("ParsedFile.Path = %q, expected %q", parsed.Path, pyFile)
+	}
+
+	// Contract: URI must be file:// prefixed.
+	if !strings.HasPrefix(parsed.URI, "file://") {
+		t.Errorf("ParsedFile.URI = %q, expected file:// prefix", parsed.URI)
+	}
+
+	// Contract: Decls must be non-empty (bage's Python outline yields functions and classes).
+	if len(parsed.Decls) == 0 {
+		t.Fatalf("ParsedFile.Decls is empty for Python file; expected declarations from outline")
+	}
+
+	// Contract: All decls must have non-empty Kind.
+	for i, decl := range parsed.Decls {
+		if decl.Kind == "" {
+			t.Errorf("Decl[%d]: Kind is empty, expected preserved bage kind", i)
+		}
+	}
+
+	// Spot-check: we should find at least the "hello" and "world" functions or "MyClass".
+	declsByName := make(map[string]bool)
+	for _, decl := range parsed.Decls {
+		if decl.Name != "" {
+			declsByName[decl.Name] = true
+		}
+	}
+
+	// At minimum, some declarations should be captured (exact names depend on bage's Python outline).
+	if len(declsByName) == 0 {
+		t.Errorf("No declarations captured from Python file; expected at least some")
+	}
+}
