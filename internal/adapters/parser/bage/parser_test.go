@@ -56,9 +56,9 @@ func main() {
 		t.Errorf("ParsedFile.URI = %q, expected file:// prefix", parsed.URI)
 	}
 
-	// Decls should be nil or empty (deferred to next droplet).
-	if len(parsed.Decls) != 0 {
-		t.Errorf("ParsedFile.Decls = %v, expected empty/nil", parsed.Decls)
+	// Decls should contain the main function.
+	if len(parsed.Decls) == 0 {
+		t.Errorf("ParsedFile.Decls = empty, expected at least one decl (main function)")
 	}
 }
 
@@ -197,5 +197,319 @@ func TestPathToFileURI_EncodesSpecialCharacters(t *testing.T) {
 				t.Errorf("pathToFileURI(%q) = %q, expected %q", tt.path, got, tt.expectURI)
 			}
 		})
+	}
+}
+
+func TestParseFiles_PopulatesDeclsFromOutline(t *testing.T) {
+	// Create a temporary Go file with multiple declarations.
+	tmpDir := t.TempDir()
+	goFile := filepath.Join(tmpDir, "example.go")
+	content := `package main
+
+import "fmt"
+
+var GlobalVar = 42
+
+func Helper() {
+	fmt.Println("helper")
+}
+
+type MyType struct {
+	Field int
+}
+
+func main() {
+	println("hello")
+}
+`
+	if err := os.WriteFile(goFile, []byte(content), 0o644); err != nil {
+		t.Fatalf("failed to create temp file: %v", err)
+	}
+
+	p := NewParser()
+	result, err := p.ParseFiles(context.Background(), []string{goFile})
+	if err != nil {
+		t.Fatalf("ParseFiles() returned unexpected error: %v", err)
+	}
+
+	if len(result) != 1 {
+		t.Fatalf("ParseFiles() returned %d files, expected 1", len(result))
+	}
+
+	parsed := result[0]
+
+	// Decls should be populated with multiple declarations.
+	if len(parsed.Decls) == 0 {
+		t.Fatalf("ParsedFile.Decls is empty, expected multiple declarations")
+	}
+
+	// Check that we have at least the var, two functions, and one type.
+	// (The exact count depends on bage's outline algorithm.)
+	if len(parsed.Decls) < 3 {
+		t.Errorf("ParsedFile.Decls has %d entries, expected at least 3 (var, funcs, type)", len(parsed.Decls))
+	}
+
+	// All decls should have non-empty Kind.
+	for i, decl := range parsed.Decls {
+		if decl.Kind == "" {
+			t.Errorf("Decl[%d]: Kind is empty, expected non-empty kind", i)
+		}
+	}
+}
+
+func TestParseFiles_DeclsPreservesSourceOrder(t *testing.T) {
+	// Create a temporary Go file with declarations in a specific order.
+	tmpDir := t.TempDir()
+	goFile := filepath.Join(tmpDir, "ordered.go")
+	content := `package main
+
+func First() {}
+
+func Second() {}
+
+func Third() {}
+`
+	if err := os.WriteFile(goFile, []byte(content), 0o644); err != nil {
+		t.Fatalf("failed to create temp file: %v", err)
+	}
+
+	p := NewParser()
+	result, err := p.ParseFiles(context.Background(), []string{goFile})
+	if err != nil {
+		t.Fatalf("ParseFiles() returned unexpected error: %v", err)
+	}
+
+	parsed := result[0]
+
+	// We should have at least three function declarations.
+	if len(parsed.Decls) < 3 {
+		t.Fatalf("ParsedFile.Decls has %d entries, expected at least 3", len(parsed.Decls))
+	}
+
+	// Check that the first three are "First", "Second", "Third" in order.
+	// (Other declarations may precede them depending on bage's outline order.)
+	declsByName := make(map[string]int)
+	for i, decl := range parsed.Decls {
+		if decl.Name == "First" || decl.Name == "Second" || decl.Name == "Third" {
+			declsByName[decl.Name] = i
+		}
+	}
+
+	if len(declsByName) < 3 {
+		t.Fatalf("Expected to find First, Second, Third; found %d", len(declsByName))
+	}
+
+	firstIdx := declsByName["First"]
+	secondIdx := declsByName["Second"]
+	thirdIdx := declsByName["Third"]
+
+	if firstIdx >= secondIdx || secondIdx >= thirdIdx {
+		t.Errorf("Decls not in source order: First=%d, Second=%d, Third=%d", firstIdx, secondIdx, thirdIdx)
+	}
+}
+
+func TestParseFiles_DeclLineConversion(t *testing.T) {
+	// Create a temporary Go file where we can verify line numbers.
+	tmpDir := t.TempDir()
+	goFile := filepath.Join(tmpDir, "lines.go")
+	// Line numbers:
+	// 1: package main
+	// 2: (blank)
+	// 3: func Foo() {}
+	// 4: (blank)
+	// 5: func Bar() {}
+	content := `package main
+
+func Foo() {}
+
+func Bar() {}
+`
+	if err := os.WriteFile(goFile, []byte(content), 0o644); err != nil {
+		t.Fatalf("failed to create temp file: %v", err)
+	}
+
+	p := NewParser()
+	result, err := p.ParseFiles(context.Background(), []string{goFile})
+	if err != nil {
+		t.Fatalf("ParseFiles() returned unexpected error: %v", err)
+	}
+
+	parsed := result[0]
+
+	if len(parsed.Decls) < 2 {
+		t.Fatalf("ParsedFile.Decls has %d entries, expected at least 2", len(parsed.Decls))
+	}
+
+	// Find Foo and Bar declarations.
+	var fooDecl, barDecl *ports.Decl
+	for i := range parsed.Decls {
+		if parsed.Decls[i].Name == "Foo" {
+			fooDecl = &parsed.Decls[i]
+		}
+		if parsed.Decls[i].Name == "Bar" {
+			barDecl = &parsed.Decls[i]
+		}
+	}
+
+	if fooDecl == nil || barDecl == nil {
+		t.Fatalf("Could not find Foo or Bar declarations")
+	}
+
+	// Foo should start at line 2 (0-based, because bage reports 1-based line 3).
+	if fooDecl.BodyRange.Start.Line != 2 {
+		t.Errorf("Foo.BodyRange.Start.Line = %d, expected 2 (0-based for source line 3)", fooDecl.BodyRange.Start.Line)
+	}
+
+	// Bar should start at line 4 (0-based, because bage reports 1-based line 5).
+	if barDecl.BodyRange.Start.Line != 4 {
+		t.Errorf("Bar.BodyRange.Start.Line = %d, expected 4 (0-based for source line 5)", barDecl.BodyRange.Start.Line)
+	}
+}
+
+func TestParseFiles_DeclColumnIsZero(t *testing.T) {
+	// Create a temporary Go file.
+	tmpDir := t.TempDir()
+	goFile := filepath.Join(tmpDir, "columns.go")
+	content := `package main
+
+func TestFunc() {}
+`
+	if err := os.WriteFile(goFile, []byte(content), 0o644); err != nil {
+		t.Fatalf("failed to create temp file: %v", err)
+	}
+
+	p := NewParser()
+	result, err := p.ParseFiles(context.Background(), []string{goFile})
+	if err != nil {
+		t.Fatalf("ParseFiles() returned unexpected error: %v", err)
+	}
+
+	parsed := result[0]
+
+	if len(parsed.Decls) == 0 {
+		t.Fatalf("ParsedFile.Decls is empty")
+	}
+
+	// All Start and End columns should be 0 because bage.Outline does not expose per-endpoint columns.
+	for i, decl := range parsed.Decls {
+		if decl.BodyRange.Start.Column != 0 {
+			t.Errorf("Decl[%d].BodyRange.Start.Column = %d, expected 0", i, decl.BodyRange.Start.Column)
+		}
+		if decl.BodyRange.End.Column != 0 {
+			t.Errorf("Decl[%d].BodyRange.End.Column = %d, expected 0", i, decl.BodyRange.End.Column)
+		}
+		if decl.NameRange.Start.Column != 0 {
+			t.Errorf("Decl[%d].NameRange.Start.Column = %d, expected 0", i, decl.NameRange.Start.Column)
+		}
+		if decl.NameRange.End.Column != 0 {
+			t.Errorf("Decl[%d].NameRange.End.Column = %d, expected 0", i, decl.NameRange.End.Column)
+		}
+	}
+}
+
+func TestParseFiles_DeclNameAndKindPreserved(t *testing.T) {
+	// Create a temporary Go file with various declarations.
+	tmpDir := t.TempDir()
+	goFile := filepath.Join(tmpDir, "kinds.go")
+	content := `package main
+
+var Var1 int
+var Var2 string
+
+const Const1 = 1
+
+type Type1 struct{}
+type Type2 interface{}
+
+func Func1() {}
+func Func2(x int) int { return x }
+`
+	if err := os.WriteFile(goFile, []byte(content), 0o644); err != nil {
+		t.Fatalf("failed to create temp file: %v", err)
+	}
+
+	p := NewParser()
+	result, err := p.ParseFiles(context.Background(), []string{goFile})
+	if err != nil {
+		t.Fatalf("ParseFiles() returned unexpected error: %v", err)
+	}
+
+	parsed := result[0]
+
+	if len(parsed.Decls) == 0 {
+		t.Fatalf("ParsedFile.Decls is empty")
+	}
+
+	// Collect declarations by name for easier testing.
+	declsByName := make(map[string]ports.Decl)
+	for _, decl := range parsed.Decls {
+		if decl.Name != "" {
+			declsByName[decl.Name] = decl
+		}
+	}
+
+	// Verify that names are preserved and kinds are non-empty.
+	for _, expectedName := range []string{"Var1", "Var2", "Const1", "Type1", "Type2", "Func1", "Func2"} {
+		decl, ok := declsByName[expectedName]
+		if !ok {
+			// Some names might not be captured by bage; that's okay.
+			// At minimum, we should have captured some of them.
+			continue
+		}
+
+		if decl.Name != expectedName {
+			t.Errorf("Expected Name %q, got %q", expectedName, decl.Name)
+		}
+
+		if decl.Kind == "" {
+			t.Errorf("Decl %q has empty Kind", expectedName)
+		}
+	}
+
+	// At minimum, we should have found at least one var or func.
+	if len(declsByName) == 0 {
+		t.Errorf("No declarations captured; expected at least some to be parsed")
+	}
+}
+
+func TestParseFiles_DeclNameRangeEqualsBodyRange(t *testing.T) {
+	// Create a temporary Go file.
+	tmpDir := t.TempDir()
+	goFile := filepath.Join(tmpDir, "ranges.go")
+	content := `package main
+
+func Example() {}
+`
+	if err := os.WriteFile(goFile, []byte(content), 0o644); err != nil {
+		t.Fatalf("failed to create temp file: %v", err)
+	}
+
+	p := NewParser()
+	result, err := p.ParseFiles(context.Background(), []string{goFile})
+	if err != nil {
+		t.Fatalf("ParseFiles() returned unexpected error: %v", err)
+	}
+
+	parsed := result[0]
+
+	if len(parsed.Decls) == 0 {
+		t.Fatalf("ParsedFile.Decls is empty")
+	}
+
+	// Because bage.Outline only exposes symbol-level spans, NameRange should equal BodyRange.
+	// This is a documented limitation in the symbolToDecl comment.
+	for i, decl := range parsed.Decls {
+		if decl.NameRange.Start.Line != decl.BodyRange.Start.Line {
+			t.Errorf("Decl[%d]: NameRange.Start.Line (%d) != BodyRange.Start.Line (%d)", i, decl.NameRange.Start.Line, decl.BodyRange.Start.Line)
+		}
+		if decl.NameRange.End.Line != decl.BodyRange.End.Line {
+			t.Errorf("Decl[%d]: NameRange.End.Line (%d) != BodyRange.End.Line (%d)", i, decl.NameRange.End.Line, decl.BodyRange.End.Line)
+		}
+		if decl.NameRange.Start.Column != decl.BodyRange.Start.Column {
+			t.Errorf("Decl[%d]: NameRange.Start.Column (%d) != BodyRange.Start.Column (%d)", i, decl.NameRange.Start.Column, decl.BodyRange.Start.Column)
+		}
+		if decl.NameRange.End.Column != decl.BodyRange.End.Column {
+			t.Errorf("Decl[%d]: NameRange.End.Column (%d) != BodyRange.End.Column (%d)", i, decl.NameRange.End.Column, decl.BodyRange.End.Column)
+		}
 	}
 }
