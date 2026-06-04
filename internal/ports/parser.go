@@ -6,10 +6,11 @@ import "context"
 
 // ParserPort is the boundary between the service layer and any language-specific
 // parser adapter. The service layer calls ParseFiles to obtain structural
-// information about a set of source files; the concrete adapter (e.g., the
-// tree-sitter Go adapter from DROP_16) implements this interface. Decoupling
-// through this port means the structural service never imports a language-
-// specific package — it only ever sees the language-neutral ParsedFile DTO.
+// information about a set of source files; concrete adapters (e.g., the
+// bage ParserPort implementation at internal/adapters/parser/bage) implement
+// this interface. Decoupling through this port means the structural service
+// never imports a language-specific package — it only ever sees the
+// language-neutral ParsedFile DTO.
 //
 // All implementations must be safe to call concurrently. Callers are responsible
 // for providing absolute filesystem paths; implementations must not perform path
