@@ -1,17 +1,17 @@
-# Båge Update — How Hylla Consumes Båge v0.1.0 (shipped)
+# Båge Update — How Hylla Consumes Båge v0.2.0 (shipped)
 
 > **Purpose.** The companion design docs (`BAGE_INTEGRATION_PLAN_ADJUSTMENT.md`,
 > `BAGE_NODE_GRANULARITY_AND_LSP_ABSENCE.md`) describe *what* the integration is and *why*.
-> This file is the *operational* update: Båge **v0.1.0 has shipped** as a public Go library,
-> and this is the concrete import path, the exact exported surface Hylla links against, and
-> the migration steps to switch the polyglot-foundation rebuild onto it. Authored 2026-06-02.
-> Status: READY — `github.com/hylla-io/bage@v0.1.0` is public and `go get`-able.
+> This file is the *operational* update: Båge **v0.2.0 has shipped** (v0.1.0 was the first
+> release; v0.2.0 adds the file-lifecycle ops — see §5) as a public Go library. Below: the
+> import path, the exact exported surface Hylla links, and migration steps. Authored
+> 2026-06-02, updated 2026-06-03. Status: READY — `github.com/hylla-io/bage@v0.2.0` is `go get`-able.
 
 ---
 
 ## 0. What shipped
 
-- **Repo:** `github.com/hylla-io/bage` — **PUBLIC**, tagged **`v0.1.0`**.
+- **Repo:** `github.com/hylla-io/bage` — **PUBLIC**, tagged **`v0.2.0`** (latest; v0.1.0 was first).
 - **Library:** `pkg/bage` (the package Hylla links). **CLI:** `cmd/bage` (standalone; Hylla
   does not import it).
 - **Engine:** official `github.com/tree-sitter/go-tree-sitter` CGO bindings (ADR-0002),
@@ -23,12 +23,12 @@
   text-fallback losslessness).
 
 ```sh
-go get github.com/hylla-io/bage@v0.1.0
+go get github.com/hylla-io/bage@v0.2.0
 ```
 
 **Proxy caveat (transient):** `proxy.golang.org` may briefly serve a stale negative cache
 from the repo's private era. If `go get` 404s right after switching, use
-`GOPROXY=direct GOSUMDB=off go get github.com/hylla-io/bage@v0.1.0` once, or retry shortly.
+`GOPROXY=direct GOSUMDB=off go get github.com/hylla-io/bage@v0.2.0` once, or retry shortly.
 
 ---
 
@@ -115,7 +115,7 @@ read-only doc adapters with `Position == nil` (§6).
 
 ## 2. Migration steps (polyglot-foundation rebuild)
 
-1. **Add the dep:** `go get github.com/hylla-io/bage@v0.1.0`; commit to a parked drop's
+1. **Add the dep:** `go get github.com/hylla-io/bage@v0.2.0`; commit to a parked drop's
    `go.mod`/`go.sum`.
 2. **Delete Hylla's hash + normalize copy**; re-point every `region_hash`/`raw_hash`/
    `norm_hash` call site at `bage.RegionHash`/`bage.RawHash`/`bage.NormHash`/`bage.Normalize`
@@ -154,7 +154,7 @@ is a finding to reconcile back into the design doc.
   swift). Rename for those two errors loudly until hardened; byte-range edits work regardless.
 - **No read / no create-file in the CLI** — irrelevant to library consumers (Hylla drives
   `pkg/bage` directly), noted for completeness.
-- **Version pinning:** pin `@v0.1.0` (not `@latest`) in Hylla's `go.mod` so a Båge minor bump
+- **Version pinning:** pin `@v0.2.0` (not `@latest`) in Hylla's `go.mod` so a Båge minor bump
   is an explicit Hylla update, not a silent drift. Båge follows semver: feat → MINOR,
   fix → PATCH, pre-1.0 breaking → MINOR.
 
