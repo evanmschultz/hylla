@@ -6,67 +6,67 @@ format_version = 3
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [AGENTS.section.build-run]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [AGENTS.section.commits-prs]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [AGENTS.section.core-coding-paradigms-from-claude-md]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [AGENTS.section.dependency-update-policy]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [AGENTS.section.editing-and-git-safety]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [AGENTS.section.fixture-repo-workflow]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [AGENTS.section.project-structure]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [AGENTS.section.security-config]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [AGENTS.section.tech-stack]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [AGENTS.section.testing-guidelines]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [CLAUDE]
 [CLAUDE.section]
@@ -74,115 +74,115 @@ updated = 2026-06-01T22:44:12.927856Z
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [CLAUDE.section.build-verification]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [CLAUDE.section.cascade-methodology-plan-down-build-up]
 created = 2026-05-31T07:12:22.938653Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
+
+[CLAUDE.section.code-understanding-graphify]
+created = 2026-06-14T22:14:27.039368Z
+db_name = 'agents_md'
+type = 'section'
+updated = 2026-06-14T22:14:27.039368Z
 
 [CLAUDE.section.coordination-model]
 created = 2026-05-31T07:12:22.938653Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [CLAUDE.section.evidence-sources]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [CLAUDE.section.fixture-repo-workflow]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [CLAUDE.section.git-commit-format]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [CLAUDE.section.go-development-rules]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
-
-[CLAUDE.section.hylla-self-ingest-baseline]
-created = 2026-05-20T22:22:45.400151Z
-db_name = 'agents_md'
-type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [CLAUDE.section.orchestrator-as-hub]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [CLAUDE.section.orchestrator-role-boundaries]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [CLAUDE.section.playwright-is-mandatory-for-ui-work]
 created = 2026-05-31T07:12:22.938653Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [CLAUDE.section.project-structure]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [CLAUDE.section.qa-discipline]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [CLAUDE.section.recovery-after-session-restart]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [CLAUDE.section.safety]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [CLAUDE.section.semi-formal-reasoning]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [CLAUDE.section.skill-and-slash-command-routing]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [CLAUDE.section.tech-stack]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'agents_md'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [README]
 [README.section]
@@ -190,556 +190,106 @@ updated = 2026-06-01T22:44:12.927856Z
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'readme'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [README.section.common-commands]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'readme'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [README.section.design-documents]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'readme'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [README.section.prerequisites]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'readme'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [README.section.repository-layout]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'readme'
 type = 'section'
-updated = 2026-06-01T22:44:12.927856Z
-
-[drop_020]
-[drop_020.drop]
-[drop_020.drop.droplet_20_1a]
-created = 2026-06-02T04:03:14.447496Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T04:13:57.949569Z
-
-[drop_020.drop.droplet_20_1b]
-created = 2026-06-02T04:03:14.457181Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T04:43:46.343913Z
-
-[drop_020.drop.droplet_20_2]
-created = 2026-06-02T04:03:14.467336Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T04:23:29.246661Z
-
-[drop_020.drop.droplet_20_3]
-created = 2026-06-02T04:03:14.477281Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T04:25:43.656213Z
-
-[drop_020.drop.droplet_20_4]
-created = 2026-06-02T04:03:14.497532Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T05:04:46.806186Z
-
-[drop_020.drop.droplet_20_5]
-created = 2026-06-02T04:03:14.508395Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T05:09:28.340538Z
-
-[drop_020.drop.droplet_20_6a]
-created = 2026-06-02T04:03:14.51856Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T05:11:03.147302Z
-
-[drop_020.drop.droplet_20_6b]
-created = 2026-06-02T04:03:14.528433Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T05:19:46.206792Z
-
-[drop_020.drop.droplet_20_7]
-created = 2026-06-02T04:03:14.54832Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T05:27:31.036722Z
-
-[drop_020.drop.droplet_20_8]
-created = 2026-06-02T05:40:31.457163Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T05:51:09.414999Z
-
-[drop_020.drop.droplet_20_m_css]
-created = 2026-06-02T04:52:20.794706Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T05:01:19.901019Z
-
-[drop_020.drop.droplet_20_m_html]
-created = 2026-06-02T04:52:20.783799Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T04:58:17.04119Z
-
-[drop_020.drop.droplet_20_m_markdown]
-created = 2026-06-02T04:52:20.773089Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T04:55:35.702574Z
-
-[drop_020.drop.droplet_20_r_integration]
-created = 2026-06-02T05:21:12.808665Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T05:24:44.928292Z
-
-[drop_020.drop.plan_20_doc_filepath_migrate]
-created = 2026-06-02T04:03:14.48741Z
-db_name = 'cascade'
-type = 'segment'
-updated = 2026-06-02T05:01:19.922016Z
-
-[drop_020.drop.plan_20_roundtrip_gate]
-created = 2026-06-02T04:03:14.538483Z
-db_name = 'cascade'
-type = 'segment'
-updated = 2026-06-02T05:24:44.941739Z
-
-[drop_020.drop.qa_falsification_20_build]
-created = 2026-06-02T05:40:31.447097Z
-db_name = 'cascade'
-type = 'qa_falsification'
-updated = 2026-06-02T05:40:31.447097Z
-
-[drop_020.drop.qa_falsification_20_build_r2]
-created = 2026-06-02T05:53:01.840703Z
-db_name = 'cascade'
-type = 'qa_falsification'
-updated = 2026-06-02T05:53:01.840703Z
-
-[drop_020.drop.qa_falsification_20_plan]
-created = 2026-06-02T04:04:17.525988Z
-db_name = 'cascade'
-type = 'qa_falsification'
-updated = 2026-06-02T04:04:17.525988Z
-
-[drop_020.drop.qa_proof_20_build]
-created = 2026-06-02T05:40:31.437192Z
-db_name = 'cascade'
-type = 'qa_proof'
-updated = 2026-06-02T05:40:31.437192Z
-
-[drop_020.drop.qa_proof_20_plan]
-created = 2026-06-02T04:04:17.515156Z
-db_name = 'cascade'
-type = 'qa_proof'
-updated = 2026-06-02T04:04:17.515156Z
-
-[drop_020.drop.root]
-created = 2026-06-02T03:05:01.775258Z
-db_name = 'cascade'
-type = 'drop'
-updated = 2026-06-02T05:53:07.29445Z
-
-[drop_021]
-[drop_021.drop]
-[drop_021.drop.droplet_21_graphs_mock_dto_seam]
-created = 2026-06-03T04:10:33.861645Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-04T05:40:49.189826Z
-
-[drop_021.drop.droplet_21_graphs_mock_loader]
-created = 2026-06-04T03:46:36.279428Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-04T03:46:36.279428Z
-
-[drop_021.drop.droplet_21_graphs_route_mount]
-created = 2026-06-03T04:10:33.954236Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-04T03:47:26.649828Z
-
-[drop_021.drop.planner_21_dashboard]
-created = 2026-06-02T07:31:41.396584Z
-db_name = 'cascade'
-type = 'segment'
-updated = 2026-06-02T07:31:41.396584Z
-
-[drop_021.drop.planner_21_graphs]
-created = 2026-06-02T07:31:41.374506Z
-db_name = 'cascade'
-type = 'segment'
-updated = 2026-06-02T07:31:41.374506Z
-
-[drop_021.drop.planner_21_graphs_e2e]
-created = 2026-06-03T04:10:33.964242Z
-db_name = 'cascade'
-type = 'planner'
-updated = 2026-06-04T03:48:06.283896Z
-
-[drop_021.drop.planner_21_graphs_limiting]
-created = 2026-06-03T04:10:33.942698Z
-db_name = 'cascade'
-type = 'planner'
-updated = 2026-06-04T03:48:06.270869Z
-
-[drop_021.drop.planner_21_graphs_navigation]
-created = 2026-06-03T04:10:33.932164Z
-db_name = 'cascade'
-type = 'planner'
-updated = 2026-06-04T03:48:06.258041Z
-
-[drop_021.drop.planner_21_graphs_rendering]
-created = 2026-06-03T04:10:33.921437Z
-db_name = 'cascade'
-type = 'planner'
-updated = 2026-06-04T03:48:06.244263Z
-
-[drop_021.drop.planner_21_ingestion]
-created = 2026-06-02T07:31:41.384594Z
-db_name = 'cascade'
-type = 'segment'
-updated = 2026-06-02T07:31:41.384594Z
-
-[drop_021.drop.planner_21_search]
-created = 2026-06-02T07:31:41.363577Z
-db_name = 'cascade'
-type = 'segment'
-updated = 2026-06-02T07:31:41.363577Z
-
-[drop_021.drop.planner_21_settings]
-created = 2026-06-02T07:31:41.407721Z
-db_name = 'cascade'
-type = 'segment'
-updated = 2026-06-02T07:31:41.407721Z
-
-[drop_021.drop.root]
-created = 2026-06-02T07:12:52.055344Z
-db_name = 'cascade'
-type = 'drop'
-updated = 2026-06-02T07:30:16.835263Z
-
-[drop_040]
-[drop_040.drop]
-[drop_040.drop.droplet_40_1]
-created = 2026-06-02T07:31:40.56044Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-03T09:49:52.292306Z
-
-[drop_040.drop.lang_routing_droplet]
-created = 2026-06-03T04:11:13.678387Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-04T04:57:23.348918Z
-
-[drop_040.drop.parser_adapter_constructor_droplet]
-created = 2026-06-04T05:16:09.602385Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-04T06:00:47.709764Z
-
-[drop_040.drop.parser_adapter_grammar_smoke_doc_droplet]
-created = 2026-06-04T05:16:09.660435Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-04T06:14:39.123654Z
-
-[drop_040.drop.parser_adapter_outline_mapping_droplet]
-created = 2026-06-04T05:16:09.63344Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-04T06:08:33.214255Z
-
-[drop_040.drop.parser_adapter_parse_lifecycle_droplet]
-created = 2026-06-04T05:16:09.6197Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-04T06:04:23.042785Z
-
-[drop_040.drop.parser_adapter_plan]
-created = 2026-06-03T04:11:13.649525Z
-db_name = 'cascade'
-type = 'planner'
-updated = 2026-06-04T06:14:44.682643Z
-
-[drop_040.drop.parser_adapter_real_bage_tests_droplet]
-created = 2026-06-04T05:16:09.646386Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-04T06:10:45.791722Z
-
-[drop_040.drop.parser_adapter_retire_treesitter_droplet]
-created = 2026-06-04T05:51:53.587232Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-04T06:12:28.014119Z
-
-[drop_040.drop.planner_40_1]
-created = 2026-06-02T07:31:40.522167Z
-db_name = 'cascade'
-type = 'segment'
-updated = 2026-06-03T09:49:52.25645Z
-
-[drop_040.drop.planner_40_2]
-created = 2026-06-02T07:31:40.538721Z
-db_name = 'cascade'
-type = 'segment'
-updated = 2026-06-03T09:49:52.269519Z
-
-[drop_040.drop.planner_40_3]
-created = 2026-06-02T07:31:40.549803Z
-db_name = 'cascade'
-type = 'segment'
-updated = 2026-06-03T09:49:52.282308Z
-
-[drop_040.drop.position_mapping_droplet]
-created = 2026-06-03T04:11:13.665402Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-04T04:47:54.897111Z
-
-[drop_040.drop.release_wiring_grammar_smoke_droplet]
-created = 2026-06-04T04:43:16.520535Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-04T04:43:16.520535Z
-
-[drop_040.drop.release_wiring_mage_env_droplet]
-created = 2026-06-04T04:43:16.480891Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-04T04:43:16.480891Z
-
-[drop_040.drop.release_wiring_plan]
-created = 2026-06-03T04:11:13.693489Z
-db_name = 'cascade'
-type = 'planner'
-updated = 2026-06-04T06:15:30.011716Z
-
-[drop_040.drop.release_wiring_workflow_matrix_droplet]
-created = 2026-06-04T04:43:16.507315Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-04T04:43:16.507315Z
-
-[drop_040.drop.release_wiring_zig_pin_droplet]
-created = 2026-06-04T04:43:16.495053Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-04T04:43:16.495053Z
-
-[drop_040.drop.root]
-created = 2026-06-02T03:06:29.373407Z
-db_name = 'cascade'
-type = 'drop'
-updated = 2026-06-02T08:09:44.061354Z
-
-[drop_041]
-[drop_041.drop]
-[drop_041.drop.root]
-created = 2026-06-02T03:06:29.385174Z
-db_name = 'cascade'
-type = 'drop'
-updated = 2026-06-02T07:13:27.226918Z
-
-[drop_042]
-[drop_042.drop]
-[drop_042.drop.root]
-created = 2026-06-02T03:06:29.396209Z
-db_name = 'cascade'
-type = 'drop'
-updated = 2026-06-02T08:09:44.071518Z
-
-[drop_043]
-[drop_043.drop]
-[drop_043.drop.root]
-created = 2026-06-02T03:06:29.406154Z
-db_name = 'cascade'
-type = 'drop'
-updated = 2026-06-02T07:13:27.251087Z
-
-[drop_044]
-[drop_044.drop]
-[drop_044.drop.root]
-created = 2026-06-02T07:12:52.002503Z
-db_name = 'cascade'
-type = 'drop'
-updated = 2026-06-02T07:12:52.002503Z
-
-[drop_045]
-[drop_045.drop]
-[drop_045.drop.droplet_45_1a]
-created = 2026-06-02T08:17:59.313497Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T08:30:53.523552Z
-
-[drop_045.drop.droplet_45_1b]
-created = 2026-06-02T08:17:59.326415Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T08:34:15.330794Z
-
-[drop_045.drop.droplet_45_2a]
-created = 2026-06-02T08:17:59.33761Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T08:39:06.735924Z
-
-[drop_045.drop.droplet_45_2b]
-created = 2026-06-02T08:17:59.348563Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T08:42:26.476268Z
-
-[drop_045.drop.planner_45_4]
-created = 2026-06-02T08:17:59.373436Z
-db_name = 'cascade'
-type = 'segment'
-updated = 2026-06-02T08:17:59.373436Z
-
-[drop_045.drop.qa_falsification_45_plan_v2]
-created = 2026-06-02T08:27:11.275147Z
-db_name = 'cascade'
-type = 'qa_falsification'
-updated = 2026-06-02T08:27:11.275147Z
-
-[drop_045.drop.qa_proof_45_plan_v2]
-created = 2026-06-02T08:27:11.264468Z
-db_name = 'cascade'
-type = 'qa_proof'
-updated = 2026-06-02T08:27:11.264468Z
-
-[drop_045.drop.root]
-created = 2026-06-02T07:12:52.013354Z
-db_name = 'cascade'
-type = 'drop'
-updated = 2026-06-02T07:31:46.585629Z
-
-[drop_046]
-[drop_046.drop]
-[drop_046.drop.root]
-created = 2026-06-02T07:12:52.023458Z
-db_name = 'cascade'
-type = 'drop'
-updated = 2026-06-02T08:09:44.082028Z
-
-[drop_047]
-[drop_047.drop]
-[drop_047.drop.root]
-created = 2026-06-02T07:12:52.034441Z
-db_name = 'cascade'
-type = 'drop'
-updated = 2026-06-02T08:09:44.092357Z
-
-[drop_048]
-[drop_048.drop]
-[drop_048.drop.root]
-created = 2026-06-02T07:12:52.044879Z
-db_name = 'cascade'
-type = 'drop'
-updated = 2026-06-02T07:12:52.044879Z
-
-[drop_050]
-[drop_050.drop]
-[drop_050.drop.droplet_50_final]
-created = 2026-06-02T09:57:21.172507Z
-db_name = 'cascade'
-type = 'droplet'
-updated = 2026-06-02T10:01:28.728035Z
-
-[drop_050.drop.root]
-created = 2026-06-02T08:09:54.952381Z
-db_name = 'cascade'
-type = 'drop'
-updated = 2026-06-02T10:01:28.741442Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [ta-closeout]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [ta-fe-build-qa-falsification]
 created = 2026-05-24T19:09:53.933388Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [ta-fe-build-qa-proof]
 created = 2026-05-24T19:09:53.922552Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [ta-fe-builder]
 created = 2026-05-21T00:20:01.207721Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [ta-fe-plan-qa-falsification]
 created = 2026-05-24T19:09:53.907467Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [ta-fe-plan-qa-proof]
 created = 2026-05-24T19:09:53.891009Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [ta-fe-planning]
 created = 2026-05-21T00:20:01.221418Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [ta-go-build-qa-falsification]
 created = 2026-05-24T19:09:53.975581Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [ta-go-build-qa-proof]
 created = 2026-05-24T19:09:53.965312Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [ta-go-builder]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [ta-go-plan-qa-falsification]
 created = 2026-05-24T19:09:53.954321Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [ta-go-plan-qa-proof]
 created = 2026-05-24T19:09:53.943291Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z
 
 [ta-go-planning]
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-06-01T22:44:12.927856Z
+updated = 2026-06-14T22:14:27.039368Z

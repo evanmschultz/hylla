@@ -2,7 +2,7 @@
 
 Primary work checkout at `/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation/`. Real coding/building/testing/committing happens here; the dev launches orchestrators from this directory. Global rules (Section 0 reasoning, output style) live at `~/.claude/CLAUDE.md` — not duplicated here.
 
-Hylla uses **ta** as the coordination substrate: cascade records as TOML under `.ta/cascade/`, edited via `mcp__ta__*`. Multi-backend dispatch via `bin/agent-dispatch.sh` + `.claude/agent-chains.sh`. Project-local personas at `.claude/agents/ta-*.md`. Visual workflow viewer at `web/templates_embed/` (Astro/Solid, port 4347).
+Hylla uses **ta** as the coordination substrate: cascade records as TOML under `.ta/cascade/`, edited via `mcp__ta__*`. **All subagents dispatch via the builtin `Agent` tool** (`ta-*` personas) — no bin/sh, no codex. Project-local personas at `.claude/agents/ta-*.md`. Visual workflow viewer at `web/templates_embed/` (Astro/Solid, port 4347).
 
 ## Coordination Model
 
@@ -19,7 +19,7 @@ Canonical contract: [`CASCADE_METHODOLOGY.md`](CASCADE_METHODOLOGY.md) (this rep
 
 1. **PLAN DOWN, BUILD UP.** Plan top-down (a plan node decomposes into child plans + atomic build droplets); build bottom-up (atoms land first, integration/confluence nodes follow once inputs are green). Every plan node auto-gets a plan-QA pair (proof ∥ falsification).
 2. **RECURSE ON ATOMICITY — NO CHILD CAP.** A **droplet** (`cascade.droplet`, the atomic build leaf) = **1-2 small code blocks incl. tests, ≤80 LOC, ≤3 files**. A *code block* = one new/changed top-level production symbol OR one cohesive same-purpose edit cluster (a new type + a new helper + a different-function rewrite = SEPARATE blocks). A droplet naming **≥3 distinct production symbols** (tests excluded), >80 LOC, or >3 files is OVER BUDGET → emit a `cascade.planner` sub-plan, never an oversize droplet (and never route to a stronger model). **Plan-QA-falsification MEASURES this per droplet and FAILS the plan on any over-budget droplet — never trusting the planner's label; on any amendment re-measures EVERY droplet.** "One coherent concern" is NOT a budget exception. Tree is multi-level + ASYMMETRIC (depth per-branch). Recursing typically yields ~3-4 droplets per leaf planner — a RESULT, not a cap.
-3. **PER-BRANCH PARALLELISM.** Keep every unblocked node of every kind moving at once — sibling sub-planners, plan-QA pairs, builders, build-QA pairs that are code-independent all run concurrently (launch in a single message). QA twins ALWAYS dispatch as a parallel pair (proof=built-in ∥ falsification=codex). The only serializers are `blockers` (shared `paths`/`packages` or must-exist-first symbol) and per-node gates. A shared type/interface sits as a SHALLOW leaf with `blockers` from its deeper consumers.
+3. **PER-BRANCH PARALLELISM.** Keep every unblocked node of every kind moving at once — sibling sub-planners, plan-QA pairs, builders, build-QA pairs that are code-independent all run concurrently (launch in a single message). QA twins ALWAYS dispatch as a parallel pair (proof ∥ falsification, BOTH builtin `Agent` tool). The only serializers are `blockers` (shared `paths`/`packages` or must-exist-first symbol) and per-node gates. A shared type/interface sits as a SHALLOW leaf with `blockers` from its deeper consumers.
 4. **DESCENT GATE (per branch).** A plan node's plan-QA pair must BOTH PASS before it launches child planners OR build droplets — serializes only that branch's depth; siblings descend in parallel. Plan-QA FAIL → wipe-and-replan that subtree. `blockers` on a plan node gates its BUILDS, not its decomposition (sub-planners launch as soon as the parent's plan-QA is green).
 5. **DROPLET-LEVEL QA = the automated `mage` gate (NOT LLM).** Per droplet: builder → `mage checkPkg <pkg>` green → orch closes the build-QA twins against that gate + commits (no push). **Droplets do NOT auto-spawn LLM QA twins** — per `CASCADE_METHODOLOGY.md § "Why No Droplet-Level LLM QA"`, LLM proof/falsification runs at the planner/integration level where integration risk lives. Build-QA twins fire at planner-family close.
 6. **ORCH AUTO-ADVANCE.** Drive the cascade to completion; never ask per tick. plan-QA green → launch children; subtree planning green → launch builders → mage-gate-close + build-QA → commit → advance descendants/ancestors. STOP only for: (a) a genuine fork the spec/methodology/memory can't resolve, (b) a hard blocker, (c) a QA-FAIL needing a design ruling, (d) a destructive/outward action (`git push`/PR/Hylla ingest). Per-tick "say go" is an anti-pattern ([[dispatch-without-consent-on-routine]]).
@@ -30,35 +30,23 @@ Canonical contract: [`CASCADE_METHODOLOGY.md`](CASCADE_METHODOLOGY.md) (this rep
 
 The parent session is the **orchestrator**; every other role (builder, qa-proof, qa-falsification, planning, closeout) is a subagent. **The orchestrator NEVER writes Go code** — every `.go` change goes through a builder. Orch reads code for planning; writes only cascade records (`mcp__ta__update`), CLAUDE.md/AGENTS.md sections (`mcp__ta__update`), and config files (`.mcp.json`, `.gitignore`, `.claude/settings.json`, `.github/workflows/`).
 
-### Dispatch channel split (CRITICAL — pick by the role's primary tier)
+### Dispatch — ALL builtin `Agent` tool (NO bin/sh, NO codex)
 
-- **Channel 1 — `Agent` tool** for `claude-native` roles (haiku/sonnet/opus). `subagent_type=ta-<role>`; the persona's `tools:` frontmatter is the allowlist. Anthropic tokens.
-- **Channel 2 — `bin/agent-dispatch.sh`** for `codex-exec` roles. Walks the fallback chain in `.claude/agent-chains.sh`. Dev's ChatGPT subscription.
-- **DO NOT cross channels.** Agent-tool for a planning/qa-falsification role bypasses codex + burns Anthropic tokens; the .sh for a builder/qa-proof/closeout role adds dispatcher overhead with no upside.
+Every role dispatches via the **`Agent` tool**, `subagent_type=ta-<role>` (claude-native, on the Claude Code subscription). `bin/agent-dispatch.sh` + codex-exec + `.claude/agent-chains.sh` are RETIRED for this ultracode run — do NOT use them; NEVER `claude -p` subprocess either. Use the project-local `.claude/agents/ta-*.md` personas EXCLUSIVELY (both `ta-go-*` + `ta-fe-*`, never `~/.claude/agents/*`); the persona `tools:` frontmatter is the hard allowlist gate. Launch independent siblings in ONE message for concurrency.
 
-The .sh + `.claude/agent-chains.sh` are maintained by the ta team. Orch does NOT edit them — sync from `ta/main/{.claude/agent-chains.sh,bin/agent-dispatch.sh}` on demand; surface logic issues via dev message.
+Per-role model (`Agent` `model` override), FE + Go identical:
 
-### Agent Bindings — project-defined ONLY
+| Role | Persona | Model |
+|---|---|---|
+| Planning | `ta-{go,fe}-planning` | opus |
+| Plan QA Proof | `ta-{go,fe}-plan-qa-proof` | opus |
+| Plan QA Falsification | `ta-{go,fe}-plan-qa-falsification` | opus |
+| Builder | `ta-{go,fe}-builder` | haiku |
+| Build QA Proof | `ta-{go,fe}-build-qa-proof` | sonnet |
+| Build QA Falsification | `ta-{go,fe}-build-qa-falsification` | sonnet |
+| Closeout | `ta-closeout` | opus |
 
-Use the project-local `.claude/agents/ta-*.md` personas EXCLUSIVELY (never `~/.claude/agents/*`). Both `ta-go-*` and `ta-fe-*` exist; agent-chains.sh routes both families through per-axis chain functions.
-
-| Role | Persona | Primary Tier | Dispatch Channel | Edits Source? |
-|---|---|---|---|---|
-| Planner | `ta-{go,fe}-planning` | codex-exec gpt-5.5 (effort=low) | `bin/agent-dispatch.sh` | No |
-| Plan QA Proof | `ta-{go,fe}-plan-qa-proof` | claude-native opus | `Agent` tool | No |
-| Plan QA Falsification | `ta-{go,fe}-plan-qa-falsification` | codex-exec gpt-5.5 (effort=high) | `bin/agent-dispatch.sh` | No |
-| Builder | `ta-{go,fe}-builder` | claude-native haiku | `Agent` tool | **Yes** |
-| Build QA Proof | `ta-{go,fe}-build-qa-proof` | claude-native sonnet | `Agent` tool | No |
-| Build QA Falsification | `ta-{go,fe}-build-qa-falsification` | codex-exec gpt-5.5 (effort=low) | `bin/agent-dispatch.sh` | No |
-| Closeout | `ta-closeout` | claude-native opus | `Agent` tool | No |
-
-Full multi-backend explainer: `ta/main/docs/agent-backend-routing.md`.
-
-- **`claude-native`** — Anthropic via the `Agent` tool on the Claude Code subscription, NEVER `claude -p` subprocess (retired 2026-05-21 to keep billing off `ANTHROPIC_API_KEY`). Primary for builder (haiku), plan-qa-proof + closeout (opus), build-qa-proof (sonnet); also the orch-managed equal-tier fallback (sonnet) when codex exhausts.
-- **`codex-exec`** — `codex exec --ephemeral`, `gpt-5.5`, `--sandbox read-only` (codex roles non-editing), dev's ChatGPT subscription. Effort: planning + build-qa-falsif low, plan-qa-falsif high. On failure the dispatcher exits `[disp] CODEX_EXHAUSTED role=<role>` (stderr) → orch re-dispatches via `Agent` tool `model=sonnet` (opus only on repeated plan-qa-falsif failures — judgment call).
-- **`ollama-local`** — REMOVED 2026-05-21 (30B VRAM/thermal pressure under concurrency); `dispatch_ollama` remains a config option, no default chain uses it.
-
-Channel 1: `Agent(subagent_type="ta-go-builder", prompt="…")`. Channel 2: `echo "<prompt>" | ./bin/agent-dispatch.sh --role ta-go-planning --cwd "$(pwd)"` (`--prompt-file`/`--prompt`/`--dry-run` available). The persona `tools:` line IS the sandbox spec — both channels read it.
+(Planning + plan-qa-falsification + build-qa-falsification were codex; now builtin.) Dispatch: `Agent(subagent_type="ta-go-builder", model="haiku", prompt="…")`.
 
 ### Pre-dispatch persona allowlist check (MANDATORY, Agent-tool channel)
 
@@ -66,7 +54,7 @@ Before any `Agent` dispatch, audit the spawn prompt against the persona's `tools
 
 ### Tool-call audit after EVERY dispatch (MANDATORY)
 
-Open the output, verify claims against the actual tool-call stream — claude-native: `tool_use` events in the JSON envelope; codex-exec: `mcp: <server>/<tool> (completed)` + shell invocations. Self-reported "verdict: pass" / "tool X succeeded" is NOT authoritative; if the stream doesn't show the required calls (record updates via `mcp__ta__update`, edits via Edit/Write, tests via Bash mage), the work didn't happen → re-dispatch or finish orch-direct. Flag out-of-scope tool calls. See [[orch-fabrication-self-check]], [[dispatch-7b-fabrication]].
+Open the output, verify claims against the actual `tool_use` event stream in the JSON envelope. Self-reported "verdict: pass" / "tool X succeeded" is NOT authoritative; if the stream doesn't show the required calls (record updates via `mcp__ta__update`, edits via Edit/Write, tests via Bash mage), the work didn't happen → re-dispatch or finish orch-direct. Flag out-of-scope tool calls. See [[orch-fabrication-self-check]], [[dispatch-7b-fabrication]].
 
 ### Persona contract
 
@@ -79,36 +67,29 @@ Open the output, verify claims against the actual tool-call stream — claude-na
 
 **GIT IS ORCHESTRATOR-ONLY (HARD RULE).** The orchestrator is the SOLE actor that may run any history/remote-mutating git command (`commit`, `push`, `add`/stage, `merge`, `rebase`, `reset`, `checkout -b`, `branch`, `tag`, `stash`, `restore`). NO subagent of any role may EVER mutate git or the remote — subagents get read-only git (`diff`/`status`/`log`/`show`). Unconditional; overrides any spawn instruction. An agent that thinks it needs a commit STOPS and returns control with the reason.
 
-**Enforcement (both channels):** personas carry unrestricted `Bash` (mage/`go doc`/pnpm) and codex roles run a broader sandbox, so git-read-only is NOT a `tools:` gate. Four layers: (1) every persona body carries the prohibition; (2) orch injects the read-only-git clause into EVERY spawn prompt (same orch-injects-the-value discipline as `artifact_ref` + the live-backend URL — hermetic codex agents don't auto-load CLAUDE.md, Agent-tool subagents don't inherit it); (3) the post-dispatch tool-call audit flags any git mutation; (4) the mechanical action gate below.
+**Enforcement:** personas carry unrestricted `Bash` (mage/`go doc`/pnpm), so git-read-only is NOT a `tools:` gate. Four layers: (1) every persona body carries the prohibition; (2) orch injects the read-only-git clause into EVERY spawn prompt (Agent-tool subagents don't auto-load CLAUDE.md — inject the value, same discipline as the live-backend URL); (3) the post-dispatch tool-call audit flags any git mutation; (4) the mechanical action gate below.
 
 **Mechanical action gate — `.claude/hooks/ta_action_gate.py` (PreToolUse).** Confines a dispatched agent to an allowlist the orch passes AT CALL TIME, at the tool layer regardless of the prompt. Orch embeds, at the TOP of every scoped spawn prompt:
 `<TA_ALLOWLIST>{"edit": ["/abs/file1", "/abs/file2"], "bash_deny": ["git commit", "git push", "git add", "git rebase", "git merge", "git reset", "git checkout", "git branch", "git tag", "git stash", "git restore", "mage install", "go get", "go mod"]}</TA_ALLOWLIST>`
-where `edit` is the EXACT 1-2 files this dispatch may edit (`[]` for read-only roles) and `bash_deny` lists forbidden patterns. The hook reads the block from the FIRST user message of the agent's OWN transcript (orch-authored, unforgeable) and DENIES any Edit/Write/MultiEdit/NotebookEdit outside `edit` or any Bash matching `bash_deny`, feeding the reason back so the agent reports the contradiction. **No block ⇒ ungated** (orch's own calls + un-scoped agents run free). Fires for the `Agent` tool + `claude -p`; codex roles instead get `--sandbox read-only` (no per-file gate) — so **per-file-editing builders stay on Claude**. Restart activates hook/settings edits.
+where `edit` is the EXACT 1-2 files this dispatch may edit (`[]` for read-only roles) and `bash_deny` lists forbidden patterns. The hook reads the block from the FIRST user message of the agent's OWN transcript (orch-authored, unforgeable) and DENIES any Edit/Write/MultiEdit/NotebookEdit outside `edit` or any Bash matching `bash_deny`, feeding the reason back so the agent reports the contradiction. **No block ⇒ ungated** (orch's own calls + un-scoped agents run free). Fires for every `Agent`-tool dispatch (all roles are Agent-tool now). Restart activates hook/settings edits.
 
 Roles: **Orchestrator** plans/routes/dispatches/transitions state/runs the final commit (sole committer); never edits Go; may `mcp__ta__update` records + ta-tracked MD sections + config files; injects `<TA_ALLOWLIST>` into every scoped builder spawn. **Builder** = only role that edits source (only its `edit` files), read-only records + git. **QA** = verdict only, read-only records + git. **Planner** = emits `cascade.planner`+`cascade.droplet` via `--items[]`, may spawn sub-planners, never edits source, read-only git. **Closeout** = marks droplets complete, proposes commit message, read-only git. **Dev** approves design calls in plan-QA discussion + reviews build-QA findings.
 
-## Hylla Self-Ingest Baseline
+## Code Understanding (graphify)
 
-Hylla ingests committed code as the primary evidence source for builder/QA/planner subagents.
+The repo is graphified into `graphify-out/graph.json` (~2.6k nodes / 219 communities, 96% EXTRACTED). **Agents understand COMMITTED code via graphify MCP** — exhaust it before LSP/Read fallback:
 
-- **Branch artifact:** `github.com/evanmschultz/hylla@polyglot-foundation` (ingested from worktree root) — rebuild-code queries.
-- **Reference artifact:** `github.com/evanmschultz/hylla@main` — prior-design / SPEC-cited current behavior.
-- **Orch MUST pass the `artifact_ref` into every Hylla-using spawn prompt (LOAD-BEARING).** Personas are GENERIC (they defer to "the project's pinned `artifact_ref`") and hermetic codex agents run `project_doc_max_bytes=0` (no CLAUDE.md auto-load). So when dispatching Hylla-using roles (planning, plan-QA proof+falsif, builder), state it: rebuild → `@polyglot-foundation`; reference → `@main`. **Build-QA roles get NO Hylla — pass no ref.**
-- **Ingest is drop-end only**, post-`git push` + CI green, `enrichment_mode=full_enrichment`, orch-only. Subagents never ingest. Invocation: `hylla_ingest(source_url="https://github.com/evanmschultz/hylla.git", ref=<commit-hash>, branch="polyglot-foundation", artifact_id="github.com/evanmschultz/hylla", enrichment_mode="full_enrichment")`. `ref` must be a commit hash (a literal branch name fails resolution).
-
-### Code understanding rules
-
-1. **All Go code:** Hylla MCP (`hylla_search`/`hylla_node_full`/`hylla_search_keyword`/`hylla_refs_find`/`hylla_graph_nav`) as primary for committed code. Exhaust every Hylla mode (vector → keyword → graph-nav → refs) before falling back to `LSP`/`Read`/`Grep`/`Glob`. Any Hylla miss forcing a fallback → record it under `## Hylla Feedback` in the closing comment so orch aggregates at drop-end.
-2. **Changed since last ingest:** `git diff` (Hylla is stale for those files).
-3. **Non-Go** (markdown, TOML, YAML, magefile, SQL): `Read`/`Grep`/`Glob`/`Bash` — Hylla is Go-only.
-4. **External semantics:** Context7 + `go doc` + `LSP`.
+1. **Committed code + docs, ANY language:** graphify is polyglot/all-content (Go, TS, Astro, markdown, TOML, papers — NOT Go-only). `mcp__graphify__query_graph` (concept/keyword; `mode` bfs=broad / dfs=trace; `token_budget`) → `mcp__graphify__get_node` / `get_neighbors` / `shortest_path` (detail + traversal) → `mcp__graphify__god_nodes` / `get_community` / `graph_stats` (hotspots + structure). Query by concept, not library name. Primary for structure / relationships / concepts across the whole corpus.
+2. **Exact verbatim content of a known file:** `Read` (graphify holds structure + summaries, not byte-exact text); `Grep`/`Glob` to locate.
+3. **Uncommitted / changed-since-last-graphify:** `git diff` + `Read` + `LSP` (graphify is stale for those files).
+4. **External / library semantics:** Context7 + `go doc` + `LSP`. Use `go doc github.com/hylla-io/bage/pkg/bage <Sym>` for ALL bage API — `HYLLA_NODE_CONTRACT.md` is in THIS repo root (no bage-dir hop).
 5. **`LSP`** (gopls): symbol search, refs, diagnostics, rename safety, live/uncommitted defs. Subagents use `LSP`, not raw `gopls`/`grep`.
 
-**Query hygiene:** query by concept not library (`"TUI component model"`, not `"bubbletea"`); one Hylla shot per axis then fall back; skip Hylla for package/import names + non-Go + changed-since-ingest + known-file spot-checks; narrow `fields` per intent (`docstring` for contracts, `content` for exact code, `summary` for concepts); graph-walk (`hylla_graph_nav`/`hylla_refs_find`) after any foothold. Schema: `hylla_search` takes `field` (singular); `hylla_search_keyword` takes `fields` (plural).
+**Orch INJECTS into every planning/QA spawn prompt:** "code understanding = graphify MCP; do NOT call `mcp__hylla__*`." After a drop GROUP closes (CI green), orch refreshes the graph via `/graphify <repo> --update` (orch-only). **Hylla is the PRODUCT being built — never the agents' code-understanding tool.**
 
 ## Evidence Sources
 
-In order: (1) **Hylla** — committed repo-local Go; (2) **`git diff`** — uncommitted / changed-since-ingest; (3) **Context7 + `go doc` + `LSP`** — external/language/tooling semantics.
+In order: (1) **graphify MCP** (`mcp__graphify__*`) — committed repo code via the `graphify-out/` knowledge graph; (2) **`git diff` + Read + LSP** — uncommitted / changed-since-graphify; (3) **Context7 + `go doc` + LSP** — external/language/tooling semantics. Hylla MCP is the PRODUCT being built, NOT an agent code-understanding source.
 
 ## Semi-Formal Reasoning
 
