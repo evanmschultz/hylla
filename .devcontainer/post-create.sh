@@ -37,6 +37,9 @@ corepack enable && corepack prepare pnpm@latest --activate || echo "WARN: corepa
 echo "== Playwright chromium (headless FE structural checks; live-Wails visual QA stays a host/macOS phase) =="
 ( cd "$REPO/ui/frontend" && pnpm exec playwright install --with-deps chromium ) || echo "WARN: playwright install failed — FE e2e may be limited in-container; do macOS visual QA on host"
 
+echo "== Claude Code CLI (run the ultracode job IN-container) =="
+npm install -g @anthropic-ai/claude-code || echo "WARN: claude-code install failed — install by hand: npm i -g @anthropic-ai/claude-code"
+
 echo ""
 echo "== verify =="
 command -v ta        >/dev/null && echo "ta OK"        || echo "ta MISSING"
