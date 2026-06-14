@@ -1,17 +1,19 @@
-# Båge Update — How Hylla Consumes Båge v0.2.0 (shipped)
+# Båge Update — How Hylla Consumes Båge v0.4.0 (shipped)
 
 > **Purpose.** The companion design docs (`BAGE_INTEGRATION_PLAN_ADJUSTMENT.md`,
 > `BAGE_NODE_GRANULARITY_AND_LSP_ABSENCE.md`) describe *what* the integration is and *why*.
-> This file is the *operational* update: Båge **v0.2.0 has shipped** (v0.1.0 was the first
-> release; v0.2.0 adds the file-lifecycle ops — see §5) as a public Go library. Below: the
-> import path, the exact exported surface Hylla links, and migration steps. Authored
-> 2026-06-02, updated 2026-06-03. Status: READY — `github.com/hylla-io/bage@v0.2.0` is `go get`-able.
+> This file is the *operational* update: Båge **v0.4.0 has shipped** as a public Go library.
+> Release line: v0.1.0 (first) → v0.2.0 (file-lifecycle ops, §5) → v0.2.1 (LSP rename
+> readiness fix) → v0.3.0 (structured read + serialization + public error taxonomy, §6) →
+> v0.4.0 (`--format text|json|toon` on *every* verb + the error envelope on edit verbs).
+> Below: the import path, the exact exported surface Hylla links, and migration steps. Authored
+> 2026-06-02, updated 2026-06-14. Status: READY — `github.com/hylla-io/bage@v0.4.0` is `go get`-able.
 
 ---
 
 ## 0. What shipped
 
-- **Repo:** `github.com/hylla-io/bage` — **PUBLIC**, tagged **`v0.2.0`** (latest; v0.1.0 was first).
+- **Repo:** `github.com/hylla-io/bage` — **PUBLIC**, tagged **`v0.4.0`** (latest; line: v0.1.0 → v0.2.0 → v0.2.1 → v0.3.0 → v0.4.0).
 - **Library:** `pkg/bage` (the package Hylla links). **CLI:** `cmd/bage` (standalone; Hylla
   does not import it).
 - **Engine:** official `github.com/tree-sitter/go-tree-sitter` CGO bindings (ADR-0002),
@@ -23,12 +25,12 @@
   text-fallback losslessness).
 
 ```sh
-go get github.com/hylla-io/bage@v0.2.0
+go get github.com/hylla-io/bage@v0.4.0
 ```
 
 **Proxy caveat (transient):** `proxy.golang.org` may briefly serve a stale negative cache
 from the repo's private era. If `go get` 404s right after switching, use
-`GOPROXY=direct GOSUMDB=off go get github.com/hylla-io/bage@v0.2.0` once, or retry shortly.
+`GOPROXY=direct GOSUMDB=off go get github.com/hylla-io/bage@v0.4.0` once, or retry shortly.
 
 ---
 
@@ -115,7 +117,7 @@ read-only doc adapters with `Position == nil` (§6).
 
 ## 2. Migration steps (polyglot-foundation rebuild)
 
-1. **Add the dep:** `go get github.com/hylla-io/bage@v0.2.0`; commit to a parked drop's
+1. **Add the dep:** `go get github.com/hylla-io/bage@v0.4.0`; commit to a parked drop's
    `go.mod`/`go.sum`.
 2. **Delete Hylla's hash + normalize copy**; re-point every `region_hash`/`raw_hash`/
    `norm_hash` call site at `bage.RegionHash`/`bage.RawHash`/`bage.NormHash`/`bage.Normalize`
@@ -152,9 +154,9 @@ is a finding to reconcile back into the design doc.
 - **C#/Java LSP rename** is defined but pending hardening (csharp-ls install / jdtls boot
   timeout) — not in the verified 10-language rename set (go/python/ts/tsx/js/jsx/rust/c/cpp/
   swift). Rename for those two errors loudly until hardened; byte-range edits work regardless.
-- **No read / no create-file in the CLI** — irrelevant to library consumers (Hylla drives
-  `pkg/bage` directly), noted for completeness.
-- **Version pinning:** pin `@v0.2.0` (not `@latest`) in Hylla's `go.mod` so a Båge minor bump
+- **Read shipped** (v0.3.0) — obsoletes the old "no read in the CLI" caveat. `Editor.Read` /
+  `ReadBlocks` (library) + the `read` CLI verb give a structured, content-anchored read; see §6.
+- **Version pinning:** pin `@v0.4.0` (not `@latest`) in Hylla's `go.mod` so a Båge minor bump
   is an explicit Hylla update, not a silent drift. Båge follows semver: feat → MINOR,
   fix → PATCH, pre-1.0 breaking → MINOR.
 
@@ -165,8 +167,8 @@ is a finding to reconcile back into the design doc.
 Shipped (bage `ADR-0004` + `SPEC.md` §10), tagged **`v0.2.0`** on `main`. These ops are live
 on the `pkg/bage` facade (`Editor.Create/Delete/Move/ApplyBatch` + the `Op` / `DeleteResult` /
 `MoveResult` / `BatchResult` types + `ErrExists`/`ErrNotFound`) and as `bage` CLI verbs
-(`create`/`delete`/`move`/`show`/`diagnose`). **Bump the pin to `@v0.2.0`** to consume them:
-`go get github.com/hylla-io/bage@v0.2.0`.
+(`create`/`delete`/`move`/`show`/`diagnose`). **Bump the pin to `@v0.4.0`** to consume them:
+`go get github.com/hylla-io/bage@v0.4.0`.
 
 ### 5.1 The `Op` batch (generalizes the edit engine)
 The transaction unit becomes `[]Op` — a tagged sum `Edit | Create | Delete | Move` — through the
@@ -205,3 +207,49 @@ stay as the Edit-only / rename-only cases.
 Adds to the `BAGE_INTEGRATION_PLAN_ADJUSTMENT.md` delta set: create→ingest-N, delete→close-versions,
 move→re-identify (extends §5), mixed-op→one-mutation, and confirms the §8b gate/enrichment ordering.
 See that file's file-lifecycle section.
+
+---
+
+## 6. Read, serialization, and the error taxonomy — SHIPPED in bage v0.3.0–v0.4.0
+
+Shipped (bage `ADR-0005` + `SPEC.md` §11). For Hylla the read + formats are mostly *optional*
+(Hylla holds content in its node and works the structs directly), but the **error taxonomy is
+load-bearing** for any coordinator/wrapper that branches on a failure.
+
+### 6.1 Read API (library — content-anchored)
+```go
+func bage.ReadBlocks(opened *bage.OpenedFile, includeContent bool) []bage.Block  // OpenedFile-level primitive
+func (*Editor) Read(ctx, path string, opts bage.ReadOptions) (bage.ReadResult, error)
+type bage.ReadOptions = // {IncludeContent bool; Symbol string; Line, EndLine, StartByte, EndByte int}
+type bage.Block       = // flat: {Kind, Name, StartLine, EndLine, StartByte, EndByte, RegionHash, Content}
+type bage.ReadResult  = // {Path, Lang, RawHash, NormHash, Blocks []Block}
+```
+- Addressing is mutually exclusive: whole-file, `Symbol` (name match), line, or byte range.
+  `IncludeContent` is opt-in — Hylla, holding content in its node, leaves it off and uses
+  structure + `RegionHash` (byte-identical to the node hash; same single-source as §1.1).
+- `Block` is **flat** (not embedded) so JSON is snake_case and a block slice renders as compact
+  tabular TOON. Hylla consumes the structs directly; serialization (§6.2) is the MCP/CLI edge.
+
+### 6.2 Output formats (the MCP/CLI edge — `pkg/render`)
+`render.Emit(w, render.Format, v)` + `render.ParseFormat`; `text | json | toon`. Every CLI verb
+takes `--format` (default `text`); `toon` (`toon-format/toon-go`) is a compact tabular encoding
+~30–60% fewer tokens than JSON for the uniform block array. Library consumers (Hylla) don't need
+this — they hold the structs — but an MCP wrapper around Båge does.
+
+### 6.3 Error taxonomy (load-bearing for a coordinator)
+```go
+type bage.Kind          = // "conflict" | "drift" | "exists" | "not-found" | "usage" | "io"
+type bage.ErrorEnvelope = // {Kind, Path, Message}
+func bage.KindOf(err error) bage.Kind
+func bage.Envelope(err error) bage.ErrorEnvelope
+```
+- Re-exported from `pkg/bage` (no `internal/*` import needed). A coordinator branches on
+  `KindOf(err)` instead of `errors.Is` chains + message parsing. `ConflictError` now distinguishes
+  a region **conflict** from raw_hash **drift** (both still satisfy `errors.Is(err, ErrConflict)`).
+- On the CLI, a failed verb with `--format json` emits the `ErrorEnvelope` JSON so a wrapper reads
+  `kind` directly.
+
+### 6.4 Parse floor is lenient (decided)
+The create/apply parse floor **accepts** tree-sitter ERROR/MISSING-node trees (an agent may write
+broken intermediate states mid-refactor); only bytes that produce no tree at all are rejected.
+`diagnose` surfaces the defects and **Hylla owns project correctness** (compile/run/tests/timing).
