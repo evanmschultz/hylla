@@ -4,11 +4,11 @@
       "command": "ta",
       "args": [
         "--project",
-        "/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation"
+        "${HYLLA_REPO:-/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation}"
       ]
     },
     "hylla": {
-      "command": "/Users/evanschultz/go/bin/hylla",
+      "command": "${HYLLA_BIN:-/Users/evanschultz/go/bin/hylla}",
       "args": ["mcp"]
     },
     "graphify": {
@@ -21,7 +21,7 @@
         "mcp",
         "-m",
         "graphify.serve",
-        "/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation/graphify-out/graph.json"
+        "${HYLLA_REPO:-/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation}/graphify-out/graph.json"
       ]
     }
   }
