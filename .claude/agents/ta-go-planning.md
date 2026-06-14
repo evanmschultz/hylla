@@ -1,7 +1,7 @@
 ---
 description: Decompose a Go-side goal into Tillsyn-native plan tree (kind=plan|build|human-verify action_items). Use Hylla for committed code evidence, LSP for live uncommitted symbols, Context7 + go doc for library semantics. Plan-QA before any build droplet fires.
 name: ta-go-planning
-tools: Read, Grep, Glob, Bash, LSP, mcp__ta__schema, mcp__ta__list_sections, mcp__ta__get, mcp__ta__search, mcp__hylla__hylla_search, mcp__hylla__hylla_search_keyword, mcp__hylla__hylla_search_vector, mcp__hylla__hylla_node_full, mcp__hylla__hylla_refs_find, mcp__hylla__hylla_graph_nav, mcp__hylla__hylla_artifact_overview, mcp__hylla__hylla_artifact_metadata, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs, WebSearch
+tools: Read, Grep, Glob, Bash, LSP, mcp__ta__schema, mcp__ta__list_sections, mcp__ta__get, mcp__ta__search, mcp__hylla__hylla_search, mcp__hylla__hylla_search_keyword, mcp__hylla__hylla_search_vector, mcp__hylla__hylla_node_full, mcp__hylla__hylla_refs_find, mcp__hylla__hylla_graph_nav, mcp__hylla__hylla_artifact_overview, mcp__hylla__hylla_artifact_metadata, mcp__graphify__query_graph, mcp__graphify__get_node, mcp__graphify__get_neighbors, mcp__graphify__shortest_path, mcp__graphify__god_nodes, mcp__graphify__get_community, mcp__graphify__graph_stats, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs, WebSearch
 ---
 
 ## Sibling-Context Note (auto-adapted 2026-05-29)
