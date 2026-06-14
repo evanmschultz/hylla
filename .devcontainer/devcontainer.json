@@ -1,0 +1,25 @@
+{
+  "name": "hylla-ultracode",
+  "image": "mcr.microsoft.com/devcontainers/base:bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/go:1": { "version": "1.26" },
+    "ghcr.io/devcontainers/features/node:1": { "version": "22" },
+    "ghcr.io/devcontainers/features/python:1": { "version": "3.12" },
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {},
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+
+  "//": "Mount the PARENT Code/hylla at the SAME path so: (1) the bare repo at Code/hylla/hylla keeps git-worktree linkage, (2) @hylla/stil (file:../../../../stil/main from ui/frontend) resolves, (3) sibling ta worktree builds, (4) .mcp.json absolute-path defaults resolve unchanged. Blast radius = your git-backed hylla repos only; NO host secrets are mounted.",
+  "workspaceMount": "source=/Users/evanschultz/Documents/Code/hylla,target=/Users/evanschultz/Documents/Code/hylla,type=bind",
+  "workspaceFolder": "/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation",
+
+  "remoteEnv": {
+    "HYLLA_REPO": "/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation",
+    "HYLLA_BIN": "hylla",
+    "PATH": "${containerEnv:PATH}:/home/vscode/.local/bin:/home/vscode/go/bin",
+    "GH_TOKEN": "${localEnv:HYLLA_GH_TOKEN}"
+  },
+
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "remoteUser": "vscode"
+}
