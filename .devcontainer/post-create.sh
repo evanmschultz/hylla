@@ -10,6 +10,9 @@ export PATH="$HOME/.local/bin:$(go env GOPATH)/bin:$PATH"
 echo "== C toolchain (CGO / tree-sitter via bage) =="
 sudo apt-get update -qq && sudo apt-get install -y -qq build-essential pkg-config || echo "WARN: build-essential install failed (CGO/bage will not compile)"
 
+echo "== Wails GUI deps (live-Wails Playwright e2e: webkit2gtk + GTK + virtual display) =="
+sudo apt-get install -y -qq libgtk-3-dev libwebkit2gtk-4.1-dev xvfb || echo "WARN: Wails GUI deps failed — live-Wails e2e unavailable in-container (mock-data FE checks still work; do macOS visual QA on host)"
+
 echo "== mage =="
 go install github.com/magefile/mage@latest || echo "WARN: mage install failed"
 

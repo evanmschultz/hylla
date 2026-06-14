@@ -67,8 +67,11 @@ all concepts without burning context. Then verify state via `ta` (§4) + `graphi
 - **FE:** mock-data for FE dev/tests; CSS-first, zero-JS-by-default, @hylla/stil tokens, a11y;
   Playwright at 3 breakpoints (375x667/768x1024/1280x800) against the LIVE Wails AssetServer
   `http://localhost:34917` (NEVER bare Astro :4348). **Backend Go tests NEVER mock** — real
-  integration + testcontainers + table-driven only. (In-container, live-Wails Playwright may be
-  limited — webkit2gtk/xvfb; the final macOS wails visual battle-test is a HOST phase with the dev.)
+  integration + testcontainers + table-driven only. **In-container live-Wails e2e is supported:**
+  the devcontainer installs webkit2gtk + GTK + xvfb, so set `playwright.config.ts`
+  `webServer.command` to `xvfb-run -a mage uiDev` (real-binding coverage at :34917). The final
+  macOS WKWebView visual smoke is STILL a HOST phase with the dev (Chromium + Linux-webkit ≠ macOS
+  WKWebView — behavioral coverage in-container, pixel fidelity on macOS).
 - **ta index quirk:** pass `type` in `items[]` (e.g. `cascade.droplet`/`cascade.segment`/
   `cascade.planner`/`claude_agents.agent`/`agents_md.section`). `outcome` enum = `""|success|failure|blocked`
   (no "empty"). Retire a stale subtree = state `failed`, outcome `failure`. agents_md.section `body`
