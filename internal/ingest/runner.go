@@ -19,28 +19,50 @@ import (
 type Runner struct {
 	parser  ports.ParserPort
 	storage ports.StoragePort
+	// docParser, when non-nil, routes markdown / doc files (isDocPath) through
+	// the doc ingest path (BuildDoc → doc.File / doc.Section nodes). Nil by
+	// default so a Runner constructed without WithDocParser preserves the prior
+	// code-only behavior exactly: doc files then fall through to the code parser
+	// as before. Wired via WithDocParser.
+	docParser DocParserPort
 	// now supplies the wall-clock timestamp stamped onto nodes and artifact
 	// metadata. Injected (not time.Now directly) so tests pin a deterministic
 	// clock. Defaults to time.Now via NewRunner.
 	now func() time.Time
 }
 
+// Option configures a Runner at construction. Options are applied in order by
+// NewRunner after the required ports are set.
+type Option func(*Runner)
+
+// WithDocParser wires a DocParserPort so markdown / doc files route through the
+// doc ingest path instead of the code parser. Without it, the Runner ingests
+// code only and doc files continue through the code parser as before — the
+// option is additive and changes no existing behavior when omitted.
+func WithDocParser(dp DocParserPort) Option {
+	return func(r *Runner) { r.docParser = dp }
+}
+
 // NewRunner constructs a Runner with the given parser and storage ports. Both
 // are required; a nil port is a programming error surfaced as a panic at
 // construction rather than a nil-deref deep inside Ingest, because there is no
 // meaningful ingest without both seams wired.
-func NewRunner(parser ports.ParserPort, storage ports.StoragePort) *Runner {
+func NewRunner(parser ports.ParserPort, storage ports.StoragePort, opts ...Option) *Runner {
 	if parser == nil {
 		panic("ingest: NewRunner: parser port must not be nil")
 	}
 	if storage == nil {
 		panic("ingest: NewRunner: storage port must not be nil")
 	}
-	return &Runner{
+	r := &Runner{
 		parser:  parser,
 		storage: storage,
 		now:     func() time.Time { return time.Now().UTC() },
 	}
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r
 }
 
 // Ingest runs the full structural ingest for the repository at repoPath under
@@ -87,19 +109,52 @@ func (r *Runner) Ingest(ctx context.Context, repoPath string, ref core.ArtifactR
 		return nil
 	}
 
-	parsed, err := r.parser.ParseFiles(ctx, files)
-	if err != nil {
-		return fmt.Errorf("ingest: parse %d files: %w", len(files), err)
+	// Route by file kind: when a doc parser is wired, markdown / doc files take
+	// the doc path; all other files (and ALL files when no doc parser is wired)
+	// take the code path. The code path is byte-for-byte unchanged.
+	codeFiles := files
+	var docFiles []string
+	if r.docParser != nil {
+		codeFiles = codeFiles[:0]
+		for _, f := range files {
+			if isDocPath(f) {
+				docFiles = append(docFiles, f)
+			} else {
+				codeFiles = append(codeFiles, f)
+			}
+		}
 	}
 
 	var allNodes []ports.Node
 	var allEdges []ports.Edge
-	for _, pf := range parsed {
-		src, err := os.ReadFile(pf.Path)
+
+	if len(codeFiles) > 0 {
+		parsed, err := r.parser.ParseFiles(ctx, codeFiles)
 		if err != nil {
-			return fmt.Errorf("ingest: read %q: %w", pf.Path, err)
+			return fmt.Errorf("ingest: parse %d files: %w", len(codeFiles), err)
 		}
-		res := BuildFile(pf, src, ref, ver, now)
+		for _, pf := range parsed {
+			src, err := os.ReadFile(pf.Path)
+			if err != nil {
+				return fmt.Errorf("ingest: read %q: %w", pf.Path, err)
+			}
+			res := BuildFile(pf, src, ref, ver, now)
+			allNodes = append(allNodes, res.nodes...)
+			allEdges = append(allEdges, res.edges...)
+		}
+	}
+
+	for _, path := range docFiles {
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("ingest: read doc %q: %w", path, err)
+		}
+		sections, err := r.docParser.ParseDoc(ctx, path, src)
+		if err != nil {
+			return fmt.Errorf("ingest: parse doc %q: %w", path, err)
+		}
+		rel := fileRel(ports.ParsedFile{Path: path}, ref)
+		res := BuildDoc(rel, path, sections, src, ref, ver, now)
 		allNodes = append(allNodes, res.nodes...)
 		allEdges = append(allEdges, res.edges...)
 	}

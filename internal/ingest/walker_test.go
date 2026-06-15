@@ -73,6 +73,37 @@ func TestWalkRepo_NonExistentRoot_Errors(t *testing.T) {
 	}
 }
 
+// TestWalkRepo_MarkdownExtension_Collected is a regression test for the bug where
+// .markdown files were silently dropped by the walker because langIDForPath had
+// no ".markdown" case and returned "", causing the walker's langIDForPath != ""
+// filter to exclude them. After the fix, .markdown files must be collected.
+func TestWalkRepo_MarkdownExtension_Collected(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "guide.markdown"), "# Guide\n\nhello\n")
+	mustWrite(t, filepath.Join(root, "README.md"), "# README\n")
+	mustWrite(t, filepath.Join(root, "foo.go"), "package foo\n")
+
+	files, err := WalkRepo(root)
+	if err != nil {
+		t.Fatalf("WalkRepo: %v", err)
+	}
+
+	bases := make(map[string]bool, len(files))
+	for _, f := range files {
+		bases[filepath.Base(f)] = true
+	}
+
+	if !bases["guide.markdown"] {
+		t.Errorf(".markdown file not collected by walker; got files: %v", files)
+	}
+	if !bases["README.md"] {
+		t.Errorf(".md file unexpectedly missing; got files: %v", files)
+	}
+	if !bases["foo.go"] {
+		t.Errorf(".go file unexpectedly missing; got files: %v", files)
+	}
+}
+
 func TestWalkRepo_FileAsRoot_Errors(t *testing.T) {
 	root := t.TempDir()
 	f := filepath.Join(root, "a.go")

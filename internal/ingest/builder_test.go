@@ -281,12 +281,13 @@ func TestSlugify(t *testing.T) {
 
 func TestLangIDForPath(t *testing.T) {
 	cases := map[string]string{
-		"/x/y.go":       "go",
-		"/x/y.ts":       "typescript",
-		"/x/y.py":       "python",
-		"/x/y.rs":       "rust",
-		"/x/README.md":  "markdown",
-		"/x/config.zzz": "",
+		"/x/y.go":           "go",
+		"/x/y.ts":           "typescript",
+		"/x/y.py":           "python",
+		"/x/y.rs":           "rust",
+		"/x/README.md":      "markdown",
+		"/x/guide.markdown": "markdown", // regression: .markdown was missing from the switch
+		"/x/config.zzz":     "",
 	}
 	for in, want := range cases {
 		if got := langIDForPath(in); got != want {

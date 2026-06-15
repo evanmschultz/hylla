@@ -24,11 +24,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
 
 	bageparser "github.com/evanmschultz/hylla/internal/adapters/parser/bage"
 	"github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
@@ -36,6 +40,49 @@ import (
 	"github.com/evanmschultz/hylla/internal/ingest"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
+
+// goldmarkDocParser is a minimal real ingest.DocParserPort backed by Goldmark.
+// It projects a Markdown document into the ordered ingest.DocSection slice the
+// doc ingest path consumes — exercising the production routing seam with a real
+// Markdown parser rather than a fake. Each ATX/Setext heading becomes one
+// DocSection whose body spans from the heading start to the next heading start.
+type goldmarkDocParser struct{ md goldmark.Markdown }
+
+func newGoldmarkDocParser() *goldmarkDocParser {
+	return &goldmarkDocParser{md: goldmark.New()}
+}
+
+func (p *goldmarkDocParser) ParseDoc(_ context.Context, _ string, src []byte) ([]ingest.DocSection, error) {
+	doc := p.md.Parser().Parse(text.NewReader(src))
+	var out []ingest.DocSection
+	err := ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		h, ok := n.(*ast.Heading)
+		if !ok {
+			return ast.WalkContinue, nil
+		}
+		var title strings.Builder
+		for c := h.FirstChild(); c != nil; c = c.NextSibling() {
+			if t, ok := c.(*ast.Text); ok {
+				title.Write(t.Segment.Value(src))
+			}
+		}
+		out = append(out, ingest.DocSection{Level: h.Level, Title: title.String()})
+		return ast.WalkContinue, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Fill body regions: each section runs to the file end (coarse but valid;
+	// the routing + node-shape assertions do not depend on exact spans).
+	for i := range out {
+		out[i].StartByte = 0
+		out[i].EndByte = len(src)
+	}
+	return out, nil
+}
 
 // dgraphImage is the pinned DGraph standalone image. Matches the dgo/v250
 // client module the adapter imports; updates land via an explicit literal edit,
@@ -202,4 +249,85 @@ func TestIntegration_Ingest_RoundTrips(t *testing.T) {
 		t.Fatalf("expected >= 1 declaration node, got %d (bage parsed the fixture but no decls persisted)", declNodes)
 	}
 	t.Logf("ingest round-trip: %d file nodes, %d decl nodes persisted", fileNodes, declNodes)
+}
+
+// writeMixedFixtureRepo lays down a temp dir mixing a real .go file and a real
+// .md file so the ingest run exercises BOTH the code path (bage) and the doc
+// path (goldmark) in one pass. Returns the repo root.
+func writeMixedFixtureRepo(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	goSrc := `package fixture
+
+// Add returns the sum of two ints.
+func Add(a, b int) int {
+	return a + b
+}
+`
+	mdSrc := "# Guide\n\nintro\n\n## Install\n\ndeps\n\n### Quick Start\n\nsteps\n"
+	if err := os.WriteFile(filepath.Join(root, "fixture.go"), []byte(goSrc), 0o644); err != nil {
+		t.Fatalf("write go fixture: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte(mdSrc), 0o644); err != nil {
+		t.Fatalf("write md fixture: %v", err)
+	}
+	return root
+}
+
+// TestIntegration_Ingest_MixedCodeAndDoc runs the full ingest against a dir
+// mixing .go + .md against the real bage parser, a real goldmark doc parser, and
+// a live DGraph, then asserts BOTH code.* and doc.* nodes persisted under the
+// artifact — the cross-format ingest contract.
+func TestIntegration_Ingest_MixedCodeAndDoc(t *testing.T) {
+	requireIntegration(t)
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	endpoint := startDgraphContainer(ctx, t)
+	adapter := newAdapter(ctx, t, endpoint)
+
+	root := writeMixedFixtureRepo(t)
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/mixed-fixture", Branch: "main"}
+
+	runner := ingest.NewRunner(
+		bageparser.NewParser(),
+		adapter,
+		ingest.WithDocParser(newGoldmarkDocParser()),
+	)
+	if err := runner.Ingest(ctx, root, ref, 1); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+
+	rows, err := adapter.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: ref})
+	if err != nil {
+		t.Fatalf("QueryNodes: %v", err)
+	}
+
+	var codeNodes, docFile, docSection int
+	for _, n := range rows {
+		if n.Core.ArtifactRef != ref {
+			t.Fatalf("cross-scope bleed: node %q has ref %v, want %v", n.Core.ID, n.Core.ArtifactRef, ref)
+		}
+		switch {
+		case n.Core.Kind == "doc.File":
+			docFile++
+		case n.Core.Kind == "doc.Section":
+			docSection++
+		case strings.HasPrefix(n.Core.Kind, "code."):
+			codeNodes++
+		}
+	}
+
+	if codeNodes == 0 {
+		t.Fatalf("expected code.* nodes from fixture.go, got 0")
+	}
+	if docFile != 1 {
+		t.Fatalf("expected exactly 1 doc.File node from README.md, got %d", docFile)
+	}
+	if docSection < 1 {
+		t.Fatalf("expected >= 1 doc.Section node from README.md headings, got %d", docSection)
+	}
+	t.Logf("mixed ingest: %d code nodes, %d doc.File, %d doc.Section persisted", codeNodes, docFile, docSection)
 }

@@ -401,7 +401,7 @@ func langIDForPath(path string) string {
 		return "java"
 	case strings.HasSuffix(lower, ".c"), strings.HasSuffix(lower, ".h"):
 		return "c"
-	case strings.HasSuffix(lower, ".md"):
+	case strings.HasSuffix(lower, ".md"), strings.HasSuffix(lower, ".markdown"):
 		return "markdown"
 	case strings.HasSuffix(lower, ".toml"):
 		return "toml"
