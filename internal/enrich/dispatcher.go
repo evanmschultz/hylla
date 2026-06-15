@@ -16,6 +16,28 @@ import (
 type dispatcher struct {
 	units []unit
 
+	// extContainment[i] holds the EXTERNAL containment children of unit i: the
+	// containment-child node IDs of any member that are NOT themselves members
+	// of unit i. Intra-unit (SCC-internal) containment children are exempt from
+	// the gate — collapsed cycle members enrich together in one call, so there
+	// is no "summarize first" ordering among them. Drives the §6.3 grounding
+	// completeness gate (see containmentComplete).
+	extContainment [][]string
+
+	// nodeUnit maps a node ID to the index of the unit that will enrich it.
+	// Pre-satisfied (ineligible/already-enriched) nodes are NOT units and are
+	// absent here — the gate resolves them via ineligible / preSummaries.
+	nodeUnit map[string]int
+
+	// ineligible is the set of node IDs in status "enrichment_ineligible": they
+	// produce no summary by design and count as SATISFIED for the gate.
+	ineligible map[string]struct{}
+
+	// preSummaries holds the existing Summary of nodes that were already in
+	// status "enriched" before this run (pre-satisfied deps the scheduler never
+	// dispatches). The gate treats a non-empty pre-summary as satisfied.
+	preSummaries map[string]string
+
 	mu        sync.Mutex
 	done      []bool   // done[i] == true once unit i has been enriched.
 	dispatchd []bool   // dispatched[i] == true once unit i has been handed to a worker.
@@ -25,15 +47,66 @@ type dispatcher struct {
 	queueCap  int      // §7.2 back-pressure cap (pool*4).
 }
 
-// newDispatcher builds the per-run dispatcher state for the condensed units.
-func newDispatcher(units []unit, queueCap int) *dispatcher {
+// newDispatcher builds the per-run dispatcher state for the condensed units. It
+// also precomputes the §6.3 grounding-gate inputs from nodes + containmentChildren:
+// each unit's external containment children, the node→unit index map, and the
+// pre-satisfied (ineligible / already-enriched) lookups the gate consults.
+func newDispatcher(
+	nodes []ports.Node,
+	units []unit,
+	containmentChildren map[string][]string,
+	queueCap int,
+) *dispatcher {
+	// nodeUnit: every member node → its unit index. Members of the same SCC unit
+	// share an index so intra-unit containment edges can be filtered out below.
+	nodeUnit := make(map[string]int)
+	for ui, u := range units {
+		for _, m := range u.members {
+			nodeUnit[m.Core.ID] = ui
+		}
+	}
+
+	// ineligible / preSummaries: classify the pre-satisfied nodes the scheduler
+	// will not dispatch, so the gate can treat ineligible children as satisfied
+	// and already-enriched children by their existing summary.
+	ineligible := make(map[string]struct{})
+	preSummaries := make(map[string]string)
+	for _, n := range nodes {
+		switch n.Core.EnrichmentStatus {
+		case ports.EnrichmentStatusIneligible:
+			ineligible[n.Core.ID] = struct{}{}
+		case ports.EnrichmentStatusEnriched:
+			preSummaries[n.Core.ID] = n.Core.Summary
+		}
+	}
+
+	// extContainment[i]: containment children of unit i's members that live
+	// OUTSIDE unit i (intra-unit children are exempt — they enrich together).
+	extContainment := make([][]string, len(units))
+	for ui, u := range units {
+		var ext []string
+		for _, m := range u.members {
+			for _, child := range containmentChildren[m.Core.ID] {
+				if cu, ok := nodeUnit[child]; ok && cu == ui {
+					continue // intra-unit child: exempt from the gate.
+				}
+				ext = append(ext, child)
+			}
+		}
+		extContainment[ui] = ext
+	}
+
 	return &dispatcher{
-		units:     units,
-		done:      make([]bool, len(units)),
-		dispatchd: make([]bool, len(units)),
-		summaries: make([]string, len(units)),
-		remain:    len(units),
-		queueCap:  queueCap,
+		units:          units,
+		extContainment: extContainment,
+		nodeUnit:       nodeUnit,
+		ineligible:     ineligible,
+		preSummaries:   preSummaries,
+		done:           make([]bool, len(units)),
+		dispatchd:      make([]bool, len(units)),
+		summaries:      make([]string, len(units)),
+		remain:         len(units),
+		queueCap:       queueCap,
 	}
 }
 
@@ -99,6 +172,18 @@ func (d *dispatcher) dispatch(
 	onDone func(),
 ) {
 	g.Go(func() error {
+		// §6.3 grounding gate: refuse to summarize this unit unless every
+		// EXTERNAL containment child was summarized first (or is ineligible).
+		// Because the scheduler dispatches a unit only after ALL its dep-set
+		// members are done, and containment children are part of that dep-set,
+		// the gate is expected to PASS here — it is a fail-loud assertion that
+		// catches a child that enriched to an EMPTY summary (which dep-ordering
+		// alone does not), never silently summarizing on partial context.
+		if err := d.checkContainment(idx); err != nil {
+			onDone()
+			return err
+		}
+
 		nc := d.buildContext(idx)
 
 		res, err := port.Enrich(gctx, nc)
@@ -143,6 +228,42 @@ func (d *dispatcher) buildContext(idx int) ports.NodeContext {
 		nc.SCCMembers = u.members
 	}
 	return nc
+}
+
+// checkContainment runs the pure §6.3 grounding gate for unit idx: it snapshots
+// the current summary state of every external containment child and delegates to
+// containmentComplete, which fails loud if any child is neither summarized nor
+// ineligible. The mutex is held only for the short snapshot, never across the
+// pure check (which does no I/O anyway). It reports the offending child via the
+// representative node's ID so the error names a real node.
+func (d *dispatcher) checkContainment(idx int) error {
+	children := d.extContainment[idx]
+	if len(children) == 0 {
+		return nil
+	}
+
+	d.mu.Lock()
+	summaries := make(map[string]string, len(children))
+	for _, child := range children {
+		if cu, ok := d.nodeUnit[child]; ok {
+			// A child that is its own unit: its summary is available only once
+			// that unit is done. depsSatisfiedLocked guarantees done before this
+			// unit dispatches, but snapshot defensively rather than assume.
+			if d.done[cu] {
+				summaries[child] = d.summaries[cu]
+			}
+			continue
+		}
+		// Not a unit: pre-satisfied. Already-enriched children carry an existing
+		// summary; ineligible children are resolved by the ineligible set inside
+		// containmentComplete and need no entry here.
+		if s, ok := d.preSummaries[child]; ok {
+			summaries[child] = s
+		}
+	}
+	d.mu.Unlock()
+
+	return containmentComplete(d.units[idx].members[0].Core.ID, children, summaries, d.ineligible)
 }
 
 // complete marks unit idx done, stores its summary, and returns the indices of

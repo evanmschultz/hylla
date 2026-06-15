@@ -3,6 +3,7 @@ package enrich_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,7 +25,7 @@ func TestSchedule_EmptyAndUnavailable(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("nil port fails loud", func(t *testing.T) {
-		err := enrich.Schedule(ctx, []ports.Node{node("a", "")}, nil, nil)
+		err := enrich.Schedule(ctx, []ports.Node{node("a", "")}, nil, nil, nil)
 		if err == nil {
 			t.Fatal("Schedule with nil port = nil, want error")
 		}
@@ -33,7 +34,7 @@ func TestSchedule_EmptyAndUnavailable(t *testing.T) {
 	t.Run("unavailable backend aborts the run", func(t *testing.T) {
 		sentinel := errors.New("backend down")
 		port := &ports.FakeEnrichmentPort{AvailableErr: sentinel}
-		err := enrich.Schedule(ctx, []ports.Node{node("a", "")}, nil, port)
+		err := enrich.Schedule(ctx, []ports.Node{node("a", "")}, nil, nil, port)
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("got err %v, want wrap of %v", err, sentinel)
 		}
@@ -44,7 +45,7 @@ func TestSchedule_EmptyAndUnavailable(t *testing.T) {
 
 	t.Run("no nodes is a no-op success", func(t *testing.T) {
 		port := &ports.FakeEnrichmentPort{}
-		if err := enrich.Schedule(ctx, nil, nil, port); err != nil {
+		if err := enrich.Schedule(ctx, nil, nil, nil, port); err != nil {
 			t.Fatalf("Schedule(nil nodes) = %v, want nil", err)
 		}
 		if port.CallCount() != 0 {
@@ -91,7 +92,7 @@ func TestSchedule_DepOrdering(t *testing.T) {
 		},
 	}
 
-	if err := enrich.Schedule(ctx, nodes, deps, port); err != nil {
+	if err := enrich.Schedule(ctx, nodes, deps, nil, port); err != nil {
 		t.Fatalf("Schedule = %v, want nil", err)
 	}
 	if port.CallCount() != 4 {
@@ -134,7 +135,7 @@ func TestSchedule_IndependentBranchesConcurrent(t *testing.T) {
 		},
 	}
 
-	if err := enrich.Schedule(ctx, nodes, nil, port); err != nil {
+	if err := enrich.Schedule(ctx, nodes, nil, nil, port); err != nil {
 		t.Fatalf("Schedule = %v, want nil", err)
 	}
 	if mp := port.MaxParallel(); mp < 2 {
@@ -160,7 +161,7 @@ func TestSchedule_CycleCollapsesToOneCall(t *testing.T) {
 	}
 
 	port := &ports.FakeEnrichmentPort{}
-	if err := enrich.Schedule(ctx, nodes, deps, port); err != nil {
+	if err := enrich.Schedule(ctx, nodes, deps, nil, port); err != nil {
 		t.Fatalf("Schedule = %v, want nil", err)
 	}
 
@@ -220,7 +221,7 @@ func TestSchedule_IneligibleDepNoDeadlock(t *testing.T) {
 
 	port := &ports.FakeEnrichmentPort{}
 	done := make(chan error, 1)
-	go func() { done <- enrich.Schedule(ctx, nodes, deps, port) }()
+	go func() { done <- enrich.Schedule(ctx, nodes, deps, nil, port) }()
 
 	select {
 	case err := <-done:
@@ -242,7 +243,7 @@ func TestSchedule_UnknownSourceNodeFailsLoud(t *testing.T) {
 	ctx := context.Background()
 	port := &ports.FakeEnrichmentPort{}
 	deps := map[string][]string{"ghost": {"a"}}
-	err := enrich.Schedule(ctx, []ports.Node{node("a", "")}, deps, port)
+	err := enrich.Schedule(ctx, []ports.Node{node("a", "")}, deps, nil, port)
 	if err == nil {
 		t.Fatal("Schedule with unknown dep source = nil, want fail-loud error")
 	}
@@ -272,7 +273,7 @@ func TestSchedule_EmptyDepSummaryPropagated(t *testing.T) {
 		},
 	}
 
-	if err := enrich.Schedule(ctx, nodes, deps, port); err != nil {
+	if err := enrich.Schedule(ctx, nodes, deps, nil, port); err != nil {
 		t.Fatalf("Schedule = %v, want nil", err)
 	}
 
@@ -298,8 +299,80 @@ func TestSchedule_EnrichErrorAbortsCascade(t *testing.T) {
 			return ports.EnrichResult{Summary: "ok"}, nil
 		},
 	}
-	err := enrich.Schedule(ctx, []ports.Node{node("a", "")}, nil, port)
+	err := enrich.Schedule(ctx, []ports.Node{node("a", "")}, nil, nil, port)
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("got err %v, want %v", err, sentinel)
+	}
+}
+
+// TestSchedule_ContainmentGateFailsOnEmptyChild asserts the §6.3 grounding gate:
+// when a CONTAINMENT child enriches to an EMPTY summary, the parent must NOT be
+// summarized on that partial context — the run fails loud naming the child.
+// Dep-ordering alone would happily dispatch the parent (the child IS "done"), so
+// this proves the completeness gate adds protection ordering cannot.
+func TestSchedule_ContainmentGateFailsOnEmptyChild(t *testing.T) {
+	ctx := context.Background()
+
+	// parent contains child; child enriches to "" so the gate must block parent.
+	nodes := []ports.Node{node("parent", ""), node("child", "")}
+	deps := map[string][]string{"parent": {"child"}}        // ordering: child first.
+	containment := map[string][]string{"parent": {"child"}} // hierarchy: child is contained.
+
+	port := &ports.FakeEnrichmentPort{
+		EnrichFunc: func(_ context.Context, nc ports.NodeContext) (ports.EnrichResult, error) {
+			if nc.Node.Core.ID == "child" {
+				return ports.EnrichResult{Summary: ""}, nil // child enriches empty.
+			}
+			return ports.EnrichResult{Summary: "parent summary"}, nil
+		},
+	}
+
+	err := enrich.Schedule(ctx, nodes, deps, containment, port)
+	if err == nil {
+		t.Fatal("Schedule = nil, want fail-loud gate error for empty containment child")
+	}
+	if !strings.Contains(err.Error(), "child") {
+		t.Errorf("gate error %q does not name the unsummarized child", err.Error())
+	}
+}
+
+// TestSchedule_ContainmentGatePassesWhenChildSummarized asserts the gate does
+// NOT block when the containment child enriched with real content: the parent
+// summarizes normally and both units complete.
+func TestSchedule_ContainmentGatePassesWhenChildSummarized(t *testing.T) {
+	ctx := context.Background()
+
+	nodes := []ports.Node{node("parent", ""), node("child", "")}
+	deps := map[string][]string{"parent": {"child"}}
+	containment := map[string][]string{"parent": {"child"}}
+
+	port := &ports.FakeEnrichmentPort{} // default: non-empty "summary:<id>".
+	if err := enrich.Schedule(ctx, nodes, deps, containment, port); err != nil {
+		t.Fatalf("Schedule = %v, want nil (child summarized, gate must pass)", err)
+	}
+	if port.CallCount() != 2 {
+		t.Errorf("CallCount = %d, want 2 (child + parent both enriched)", port.CallCount())
+	}
+}
+
+// TestSchedule_ContainmentGateExemptsIneligibleChild asserts a containment child
+// in status "enrichment_ineligible" satisfies the gate WITHOUT a summary: the
+// parent enriches even though that child produced none (it is exempt by design).
+func TestSchedule_ContainmentGateExemptsIneligibleChild(t *testing.T) {
+	ctx := context.Background()
+
+	nodes := []ports.Node{
+		node("parent", ""),
+		node("stub", ports.EnrichmentStatusIneligible),
+	}
+	deps := map[string][]string{"parent": {"stub"}}
+	containment := map[string][]string{"parent": {"stub"}}
+
+	port := &ports.FakeEnrichmentPort{}
+	if err := enrich.Schedule(ctx, nodes, deps, containment, port); err != nil {
+		t.Fatalf("Schedule = %v, want nil (ineligible containment child is exempt)", err)
+	}
+	if got := port.CalledIDs(); len(got) != 1 || got[0] != "parent" {
+		t.Fatalf("CalledIDs = %v, want exactly [parent] (stub is ineligible)", got)
 	}
 }

@@ -194,13 +194,14 @@ func (s *Server) enrichArtifact(ctx context.Context, ref core.ArtifactRef, port 
 	}
 
 	depAdjacency := buildDepAdjacency(edges)
+	containmentChildren := buildContainmentChildren(edges)
 
 	// Wrap the port so each Enrich result is captured by node id: the Scheduler
 	// drives enrichment but does not hand per-node results back, so the recorder
 	// is how we recover the summaries/provenance to persist after the cascade.
 	rec := &recordingPort{inner: port, results: make(map[string]ports.EnrichResult)}
 
-	if err := enrich.Schedule(ctx, nodes, depAdjacency, rec); err != nil {
+	if err := enrich.Schedule(ctx, nodes, depAdjacency, containmentChildren, rec); err != nil {
 		return 0, fmt.Errorf("schedule enrichment: %w", err)
 	}
 
@@ -309,6 +310,41 @@ func buildDepAdjacency(edges []ports.Edge) map[string][]string {
 		adj[e.SourceNodeID] = append(adj[e.SourceNodeID], e.TargetNodeID)
 	}
 	return adj
+}
+
+// containmentRelationKinds is the set of structural CONTAINMENT RelationKinds —
+// the hierarchy along which a parent's summary must be grounded in its children
+// (the §6.3 grounding gate). These mirror the producers: internal/ingest emits
+// "code.contains" (a file/type contains its declarations) and internal/ingest's
+// doc path emits "doc.contains" (a heading contains its nested sections). Other
+// relation kinds (calls/implements/cites) influence ORDER but are NOT the
+// containment hierarchy and so are excluded from the completeness gate.
+var containmentRelationKinds = map[string]struct{}{
+	"code.contains": {},
+	"doc.contains":  {},
+}
+
+// buildContainmentChildren derives the CONTAINMENT-ONLY hierarchy view the
+// Scheduler's §6.3 grounding gate consumes. Unlike buildDepAdjacency (which maps
+// every dep edge), this maps a PARENT node id to the ids of its containment
+// CHILDREN — and only for edges whose RelationKind is a structural containment
+// kind. The edge direction matches buildDepAdjacency: SourceNodeID is the
+// container (parent), TargetNodeID is the contained (child), so the map keys on
+// the source and lists the targets. Edges with an empty source or target, or a
+// non-containment RelationKind, are skipped — only the true hierarchy gates
+// parent enrichment.
+func buildContainmentChildren(edges []ports.Edge) map[string][]string {
+	children := make(map[string][]string)
+	for _, e := range edges {
+		if e.SourceNodeID == "" || e.TargetNodeID == "" {
+			continue
+		}
+		if _, ok := containmentRelationKinds[e.RelationKind]; !ok {
+			continue
+		}
+		children[e.SourceNodeID] = append(children[e.SourceNodeID], e.TargetNodeID)
+	}
+	return children
 }
 
 // recordingPort decorates an EnrichmentPort, capturing each Enrich result keyed

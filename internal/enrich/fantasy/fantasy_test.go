@@ -128,9 +128,61 @@ func TestEnrich_BuildsPromptAndMaps(t *testing.T) {
 			t.Fatalf("prompt missing %q; prompt=%q", want, prompt)
 		}
 	}
-	// Blank dep summary must be skipped.
-	if strings.Contains(prompt, "- \n") {
-		t.Fatalf("blank dep summary not skipped; prompt=%q", prompt)
+	// A blank dep summary is NO LONGER silently dropped: it is surfaced as a
+	// "(no summary available)" entry so the model sees the gap (the §6.3 gate
+	// guarantees containment children are non-empty, so any blank here is a
+	// genuine non-containment signal worth showing).
+	if !strings.Contains(prompt, "(no summary available)") {
+		t.Fatalf("blank dep summary should be surfaced, not dropped; prompt=%q", prompt)
+	}
+}
+
+// TestBuildPrompt_GroundingDirectiveAndAllSummaries pins the two §6.3 grounding
+// behaviors of buildPrompt directly (it is a pure function — no LLM needed):
+//  1. EVERY dep summary is listed, including an empty one rendered as a "(no
+//     summary available)" entry rather than silently dropped; and
+//  2. the prompt carries an explicit grounding DIRECTIVE instructing the model
+//     that the summary must account for every listed dependency.
+func TestBuildPrompt_GroundingDirectiveAndAllSummaries(t *testing.T) {
+	t.Parallel()
+
+	nc := ports.NodeContext{
+		Node:         nodeWith("pkg/foo.go", "code.file"),
+		DepSummaries: []string{"child one summary", "", "child three summary"},
+	}
+	prompt := buildPrompt(nc)
+
+	// All three dep entries present: the two real summaries AND the placeholder
+	// for the empty one (so it is not dropped).
+	for _, want := range []string{"child one summary", "child three summary", "(no summary available)"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt missing %q; prompt=%q", want, prompt)
+		}
+	}
+
+	// Explicit grounding directive: must instruct grounding in EVERY dependency.
+	if !strings.Contains(prompt, "MUST be grounded in EVERY dependency") {
+		t.Errorf("prompt missing the grounding directive; prompt=%q", prompt)
+	}
+
+	// The three dep bullets must all be present (two real + one placeholder).
+	if got := strings.Count(prompt, "- "); got < 3 {
+		t.Errorf("expected at least 3 dep bullets, got %d; prompt=%q", got, prompt)
+	}
+}
+
+// TestBuildPrompt_NoDepsOmitsDirective verifies the grounding directive only
+// appears when there ARE dependency summaries — a leaf node with no deps gets a
+// clean prompt with no dangling grounding clause.
+func TestBuildPrompt_NoDepsOmitsDirective(t *testing.T) {
+	t.Parallel()
+
+	prompt := buildPrompt(ports.NodeContext{Node: nodeWith("leaf", "code.function")})
+	if strings.Contains(prompt, "Grounding requirement") {
+		t.Errorf("leaf node prompt should omit the grounding directive; prompt=%q", prompt)
+	}
+	if strings.Contains(prompt, "Dependency summaries") {
+		t.Errorf("leaf node prompt should omit the dep section; prompt=%q", prompt)
 	}
 }
 

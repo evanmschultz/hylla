@@ -87,6 +87,14 @@ func (a *Adapter) Enrich(ctx context.Context, nc ports.NodeContext) (ports.Enric
 // It always names the target node; when the unit collapses an SCC it lists every
 // member (§6.3 cycle collapse), and it appends already-enriched dep summaries as
 // the bottom-up context the model summarizes on top of.
+//
+// Empty dep summaries are NO LONGER silently dropped: the scheduler's §6.3
+// grounding gate (internal/enrich.containmentComplete) now guarantees that every
+// CONTAINMENT child was summarized first, so a dep summary that arrives empty is
+// a genuine signal — listing it as "(no summary available)" keeps the model
+// honest rather than hiding a gap. The prompt closes with an explicit grounding
+// DIRECTIVE: the summary MUST be grounded in EVERY listed dependency summary, so
+// a parent never summarizes in ignorance of a child it contains.
 func buildPrompt(nc ports.NodeContext) string {
 	var b strings.Builder
 	b.WriteString("Summarize the following code/doc node for a knowledge graph.\n\n")
@@ -107,13 +115,18 @@ func buildPrompt(nc ports.NodeContext) string {
 		b.WriteString("\nDependency summaries (already enriched, bottom-up context):\n")
 		for _, s := range nc.DepSummaries {
 			s = strings.TrimSpace(s)
-			if s == "" {
-				continue
-			}
 			b.WriteString("- ")
-			b.WriteString(s)
+			if s == "" {
+				// Do NOT drop the entry: an empty dep summary is a real gap the
+				// model should see, not silently hide.
+				b.WriteString("(no summary available)")
+			} else {
+				b.WriteString(s)
+			}
 			b.WriteString("\n")
 		}
+		b.WriteString("\nGrounding requirement: your summary MUST be grounded in EVERY dependency " +
+			"summary listed above — account for ALL of them, never ignore one.\n")
 	}
 
 	b.WriteString("\nProduce a concise summary of what this node does and how it relates to its dependencies.")

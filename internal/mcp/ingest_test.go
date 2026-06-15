@@ -253,6 +253,76 @@ func TestBuildDepAdjacency_DirectionAndSkips(t *testing.T) {
 	}
 }
 
+// TestBuildContainmentChildren_OnlyContainmentEdges asserts the §6.3 grounding
+// hierarchy is derived from CONTAINMENT edges ONLY: code.contains / doc.contains
+// edges produce parent→child entries (source=parent, target=child), while
+// non-containment relation kinds (calls/implements/cites) and malformed edges are
+// excluded. Table-driven over REAL ports.Edge values.
+func TestBuildContainmentChildren_OnlyContainmentEdges(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		edges []ports.Edge
+		want  map[string][]string
+	}{
+		{
+			name: "code.contains and doc.contains kept, others dropped",
+			edges: []ports.Edge{
+				{SourceNodeID: "file", TargetNodeID: "fnA", RelationKind: "code.contains"},
+				{SourceNodeID: "file", TargetNodeID: "fnB", RelationKind: "code.contains"},
+				{SourceNodeID: "h1", TargetNodeID: "h2", RelationKind: "doc.contains"},
+				{SourceNodeID: "fnA", TargetNodeID: "fnB", RelationKind: "calls"},        // not containment
+				{SourceNodeID: "fnA", TargetNodeID: "iface", RelationKind: "implements"}, // not containment
+			},
+			want: map[string][]string{
+				"file": {"fnA", "fnB"},
+				"h1":   {"h2"},
+			},
+		},
+		{
+			name: "empty source or target skipped even when containment kind",
+			edges: []ports.Edge{
+				{SourceNodeID: "", TargetNodeID: "c", RelationKind: "code.contains"},
+				{SourceNodeID: "p", TargetNodeID: "", RelationKind: "code.contains"},
+			},
+			want: map[string][]string{},
+		},
+		{
+			name: "no containment edges yields empty map",
+			edges: []ports.Edge{
+				{SourceNodeID: "a", TargetNodeID: "b", RelationKind: "cites"},
+			},
+			want: map[string][]string{},
+		},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := buildContainmentChildren(tt.edges)
+			if len(got) != len(tt.want) {
+				t.Fatalf("buildContainmentChildren = %v, want %v (size mismatch)", got, tt.want)
+			}
+			for parent, wantChildren := range tt.want {
+				gotChildren := got[parent]
+				if len(gotChildren) != len(wantChildren) {
+					t.Fatalf("children of %q = %v, want %v", parent, gotChildren, wantChildren)
+				}
+				for i := range wantChildren {
+					if gotChildren[i] != wantChildren[i] {
+						t.Errorf("children of %q [%d] = %q, want %q", parent, i, gotChildren[i], wantChildren[i])
+					}
+				}
+			}
+			if _, ok := got[""]; ok {
+				t.Errorf("containment map must not contain an empty source key: %v", got)
+			}
+		})
+	}
+}
+
 // TestEnrichArtifact_StampsProvenance is the regression test for the bug where
 // res.Provenance was silently discarded after enrichArtifact stamped
 // res.Summary. Before the fix, EnrichmentAlgoProvenance remained empty even

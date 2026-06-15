@@ -53,6 +53,15 @@ type unit struct {
 // members are already in status "enriched"/"enrichment_ineligible" OR have been
 // enriched earlier in this run.
 //
+// containmentChildren is the SEPARATE hierarchy view: it maps a node ID to the
+// IDs of its CONTAINMENT children only (the `code.contains` / `doc.contains`
+// hierarchy), distinct from depAdjacency (which also carries calls/implements/
+// cites edges). It drives the completeness GATE (§6.3 grounding): a parent unit
+// is refused enrichment unless EVERY external containment child was summarized
+// first (or is ineligible). Ordering is still driven by depAdjacency; the gate
+// is an additional grounding guarantee, not an ordering input. A nil map means
+// "no containment hierarchy known" — the gate is then a no-op.
+//
 // Dependency cycles collapse to a single combined Enrich call (§6.3
 // SCC-collapse). The worker pool is bounded at min(NumCPU*2, 16) (§7.2) and the
 // ready queue is back-pressured at pool×4 (§7.2). Dispatch is NOT level-serial
@@ -62,7 +71,13 @@ type unit struct {
 // loudly (§1.1.20) rather than producing empty summaries. Any Enrich error
 // cancels the cascade via the errgroup context. Schedule returns nil only when
 // every unit has been enriched.
-func Schedule(ctx context.Context, nodes []ports.Node, depAdjacency map[string][]string, port ports.EnrichmentPort) error {
+func Schedule(
+	ctx context.Context,
+	nodes []ports.Node,
+	depAdjacency map[string][]string,
+	containmentChildren map[string][]string,
+	port ports.EnrichmentPort,
+) error {
 	if port == nil {
 		return fmt.Errorf("enrich: Schedule: port must not be nil")
 	}
@@ -78,7 +93,7 @@ func Schedule(ctx context.Context, nodes []ports.Node, depAdjacency map[string][
 		return err
 	}
 
-	return runUnits(ctx, units, port)
+	return runUnits(ctx, nodes, units, containmentChildren, port)
 }
 
 // runUnits drives the ready-queue dispatch over the condensed unit DAG.
@@ -91,14 +106,20 @@ func Schedule(ctx context.Context, nodes []ports.Node, depAdjacency map[string][
 // SHORT bookkeeping (mark-done, scan-for-ready) and NEVER across an Enrich call
 // (§1.1.17(f)). §7.2 back-pressure is enforced by the dispatcher's in-flight
 // cap (pool*4), which throttles how many units are handed out at once.
-func runUnits(ctx context.Context, units []unit, port ports.EnrichmentPort) error {
+func runUnits(
+	ctx context.Context,
+	nodes []ports.Node,
+	units []unit,
+	containmentChildren map[string][]string,
+	port ports.EnrichmentPort,
+) error {
 	pool := poolSize()
 	queueCap := pool * 4 // §7.2 back-pressure threshold.
 
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(pool)
 
-	sched := newDispatcher(units, queueCap)
+	sched := newDispatcher(nodes, units, containmentChildren, queueCap)
 
 	// ready carries unit indices the coordinator should dispatch. Buffered to
 	// the unit count so a worker never blocks publishing its successors.
