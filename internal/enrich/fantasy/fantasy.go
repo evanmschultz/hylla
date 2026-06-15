@@ -1,0 +1,139 @@
+// Package fantasy provides the API-key-direct enrichment adapter per SPEC §6.3
+// and §7.7. It wraps a fantasy.LanguageModel and satisfies
+// ports.EnrichmentPort: Enrich builds a bottom-up summarization prompt from a
+// NodeContext (the target node plus its already-enriched dep summaries and any
+// SCC members) and routes it through the model's single-shot Generate.
+//
+// This is the WHY: the fantasy-direct path is the API-key fallback that runs
+// when the host supplies provider credentials rather than an MCP sampling
+// session (the token-free path lives in internal/enrich/sampling). A composite
+// selector (internal/enrich/composite) chooses between them; both satisfy the
+// same EnrichmentPort so the scheduler never branches on backend.
+package fantasy
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	fantasyai "charm.land/fantasy"
+	"github.com/evanmschultz/hylla/internal/ports"
+)
+
+// provenancePrefix labels EnrichResult.Provenance produced by this adapter,
+// per the §4.1.1 "<algo>@<model>" auditability form. The model id is appended
+// at Enrich time from the wrapped LanguageModel.
+const provenancePrefix = "enrich-fantasy-direct"
+
+// Adapter is the API-key-direct EnrichmentPort. It owns a fantasy.LanguageModel
+// and turns NodeContexts into summaries via single-shot Generate.
+type Adapter struct {
+	model fantasyai.LanguageModel
+}
+
+// NewAdapter constructs a fantasy-direct enrichment adapter around the given
+// language model. A nil model is rejected loudly — an adapter with no backing
+// model could only ever produce empty summaries, which §7.7 forbids.
+func NewAdapter(model fantasyai.LanguageModel) (*Adapter, error) {
+	if model == nil {
+		return nil, fmt.Errorf("fantasy enrichment: language model is nil")
+	}
+	return &Adapter{model: model}, nil
+}
+
+// Available is the §1.1.20 fail-loud capability probe. It returns a non-nil
+// error when no model is wired, letting the scheduler refuse loudly before
+// dispatching any enrichment unit.
+func (a *Adapter) Available(_ context.Context) error {
+	if a == nil || a.model == nil {
+		return fmt.Errorf("fantasy enrichment: no language model wired")
+	}
+	return nil
+}
+
+// Enrich produces the bottom-up summary for one enrichment unit. It builds a
+// prompt from the NodeContext, calls the model's single-shot Generate, and maps
+// the response text into an EnrichResult. It fails loud — never an empty
+// summary — when the model is missing, Generate errors, or the response carries
+// no text.
+func (a *Adapter) Enrich(ctx context.Context, nc ports.NodeContext) (ports.EnrichResult, error) {
+	if a == nil || a.model == nil {
+		return ports.EnrichResult{}, fmt.Errorf("fantasy enrichment: no language model wired")
+	}
+
+	prompt := buildPrompt(nc)
+	resp, err := a.model.Generate(ctx, fantasyai.Call{
+		Prompt: fantasyai.Prompt{fantasyai.NewUserMessage(prompt)},
+	})
+	if err != nil {
+		return ports.EnrichResult{}, fmt.Errorf("fantasy enrichment: generate: %w", err)
+	}
+	if resp == nil {
+		return ports.EnrichResult{}, fmt.Errorf("fantasy enrichment: nil response")
+	}
+
+	summary := strings.TrimSpace(resp.Content.Text())
+	if summary == "" {
+		return ports.EnrichResult{}, fmt.Errorf("fantasy enrichment: empty summary from model")
+	}
+
+	return ports.EnrichResult{
+		Summary:    summary,
+		Provenance: fmt.Sprintf("%s@%s", provenancePrefix, a.model.Model()),
+	}, nil
+}
+
+// buildPrompt assembles the bottom-up summarization prompt from a NodeContext.
+// It always names the target node; when the unit collapses an SCC it lists every
+// member (§6.3 cycle collapse), and it appends already-enriched dep summaries as
+// the bottom-up context the model summarizes on top of.
+func buildPrompt(nc ports.NodeContext) string {
+	var b strings.Builder
+	b.WriteString("Summarize the following code/doc node for a knowledge graph.\n\n")
+	b.WriteString("Node: ")
+	b.WriteString(nodeLabel(nc.Node))
+	b.WriteString("\n")
+
+	if len(nc.SCCMembers) > 1 {
+		b.WriteString("\nThis node is part of a dependency cycle; summarize these members together:\n")
+		for _, m := range nc.SCCMembers {
+			b.WriteString("- ")
+			b.WriteString(nodeLabel(m))
+			b.WriteString("\n")
+		}
+	}
+
+	if len(nc.DepSummaries) > 0 {
+		b.WriteString("\nDependency summaries (already enriched, bottom-up context):\n")
+		for _, s := range nc.DepSummaries {
+			s = strings.TrimSpace(s)
+			if s == "" {
+				continue
+			}
+			b.WriteString("- ")
+			b.WriteString(s)
+			b.WriteString("\n")
+		}
+	}
+
+	b.WriteString("\nProduce a concise summary of what this node does and how it relates to its dependencies.")
+	return b.String()
+}
+
+// nodeLabel renders a short identifying label for a node, preferring its ID and
+// falling back to its kind. It reads only stable NodeCore fields so the prompt
+// never depends on optional extension structs that may be nil.
+func nodeLabel(n ports.Node) string {
+	id := strings.TrimSpace(n.Core.ID)
+	kind := strings.TrimSpace(n.Core.Kind)
+	switch {
+	case id != "" && kind != "":
+		return fmt.Sprintf("%s (%s)", id, kind)
+	case id != "":
+		return id
+	case kind != "":
+		return kind
+	default:
+		return "<unidentified node>"
+	}
+}
