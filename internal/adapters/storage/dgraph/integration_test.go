@@ -382,6 +382,100 @@ func TestIntegration_AllNineMethods(t *testing.T) {
 	}
 }
 
+// TestIntegration_QueryEdges_RoundTrip asserts the edge-read surface against a
+// live DGraph container: write nodes + edges, then query the edges back via
+// StoragePort.QueryEdges filtered by SourceNodeID and by RelationKind, proving
+// the server-side scope + type(Edge) + edge_version_end filters and the optional
+// refinement filters select the right rows. Symmetric with the QueryNodes
+// integration coverage. Per the cross-cutting edge-read slice.
+func TestIntegration_QueryEdges_RoundTrip(t *testing.T) {
+	requireIntegration(t)
+	t.Parallel()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	endpoint := startDgraphContainer(ctx, t)
+	a := newAdapter(ctx, t, endpoint)
+
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/query-edges", Branch: "main"}
+	if err := a.UpsertArtifact(ctx, ref, ports.ArtifactMeta{IngestTimestamp: time.Now().UTC()}); err != nil {
+		t.Fatalf("UpsertArtifact: %v", err)
+	}
+
+	// Seed three nodes so the edges have valid endpoints.
+	for _, id := range []string{"src", "mid", "dst"} {
+		if err := a.WriteNode(ctx, sampleNode(ref, id, 1)); err != nil {
+			t.Fatalf("WriteNode %s: %v", id, err)
+		}
+	}
+
+	// Two edges from src: src->mid (implements), src->dst (cites). One edge
+	// into src: dst->src (implements).
+	srcMid := sampleEdge(ref, "src", "mid", 1) // implements
+	srcDst := ports.Edge{
+		SourceNodeID:   "src",
+		TargetNodeID:   "dst",
+		RelationKind:   "cites",
+		AlgoProvenance: "human-curated",
+		AlgoConfidence: 1.0,
+		ConfidenceTier: ports.EXTRACTED,
+		ArtifactRef:    ref,
+		Version:        core.Version{Start: 1, End: core.OpenVersionEnd},
+	}
+	dstSrc := sampleEdge(ref, "dst", "src", 1) // implements
+	for _, e := range []ports.Edge{srcMid, srcDst, dstSrc} {
+		if err := a.WriteEdge(ctx, e); err != nil {
+			t.Fatalf("WriteEdge %s->%s: %v", e.SourceNodeID, e.TargetNodeID, err)
+		}
+	}
+
+	// QueryEdges scoped to the artifact, filtered by SourceNodeID=src → 2 edges.
+	outEdges, err := a.QueryEdges(ctx, ports.EdgeQuery{ArtifactRef: ref, SourceNodeID: "src"})
+	if err != nil {
+		t.Fatalf("QueryEdges by source: %v", err)
+	}
+	if len(outEdges) != 2 {
+		t.Fatalf("QueryEdges source=src: got %d edges, want 2", len(outEdges))
+	}
+	for _, e := range outEdges {
+		if e.SourceNodeID != "src" {
+			t.Fatalf("QueryEdges source filter leaked edge from %q", e.SourceNodeID)
+		}
+		if e.ArtifactRef != ref {
+			t.Fatalf("QueryEdges source filter: cross-scope bleed, got ref %v", e.ArtifactRef)
+		}
+	}
+
+	// QueryEdges filtered by RelationKind=implements → src->mid + dst->src.
+	implEdges, err := a.QueryEdges(ctx, ports.EdgeQuery{ArtifactRef: ref, RelationKind: "implements"})
+	if err != nil {
+		t.Fatalf("QueryEdges by relation: %v", err)
+	}
+	if len(implEdges) != 2 {
+		t.Fatalf("QueryEdges relation=implements: got %d edges, want 2", len(implEdges))
+	}
+	for _, e := range implEdges {
+		if e.RelationKind != "implements" {
+			t.Fatalf("QueryEdges relation filter leaked %q edge", e.RelationKind)
+		}
+	}
+
+	// Combined source=src AND relation=cites → exactly src->dst.
+	combined, err := a.QueryEdges(ctx, ports.EdgeQuery{
+		ArtifactRef: ref, SourceNodeID: "src", RelationKind: "cites",
+	})
+	if err != nil {
+		t.Fatalf("QueryEdges combined: %v", err)
+	}
+	if len(combined) != 1 {
+		t.Fatalf("QueryEdges combined: got %d edges, want 1", len(combined))
+	}
+	if combined[0].TargetNodeID != "dst" {
+		t.Fatalf("QueryEdges combined: got target %q, want dst", combined[0].TargetNodeID)
+	}
+}
+
 // TestIntegration_QueryNodes_ArtifactRefScopeIsolation asserts the server-side
 // scope filter declared in query.go's buildQueryNodesDQL: a QueryNodes call
 // scoped to one artifact MUST NOT return rows from a different artifact. Per
@@ -640,6 +734,13 @@ func TestIntegration_CloseThenCall(t *testing.T) {
 			name: "QueryNodes",
 			fn: func() error {
 				_, err := a.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: ref})
+				return err
+			},
+		},
+		{
+			name: "QueryEdges",
+			fn: func() error {
+				_, err := a.QueryEdges(ctx, ports.EdgeQuery{ArtifactRef: ref})
 				return err
 			},
 		},

@@ -115,6 +115,22 @@ type FakeStorage struct {
 	// QueryNodesErr is returned by QueryNodes. Nil means success.
 	QueryNodesErr error
 
+	// QueryEdgesResult is returned by QueryEdges when QueryEdgesErr is nil. If
+	// QueryEdgesFilter is true, the fake applies the EdgeQuery's optional
+	// SourceNodeID / TargetNodeID / RelationKind filters to this slice before
+	// returning; otherwise it returns the slice verbatim.
+	QueryEdgesResult []Edge
+
+	// QueryEdgesErr is returned by QueryEdges. Nil means success.
+	QueryEdgesErr error
+
+	// QueryEdgesFilter, when true, makes QueryEdges apply the EdgeQuery's
+	// optional SourceNodeID / TargetNodeID / RelationKind filters to
+	// QueryEdgesResult. Default false returns the configured result verbatim
+	// (the QueryNodes-style pass-through). Set true to exercise filter logic
+	// without a live adapter.
+	QueryEdgesFilter bool
+
 	// CloseErr is returned by Close. Nil means success.
 	CloseErr error
 
@@ -156,6 +172,10 @@ type FakeStorage struct {
 	// QueryNodesCalls records every QueryNodes invocation in order. The call is
 	// always recorded regardless of whether QueryNodesErr is set.
 	QueryNodesCalls []NodeQuery
+
+	// QueryEdgesCalls records every QueryEdges invocation in order. The call is
+	// always recorded regardless of whether QueryEdgesErr is set.
+	QueryEdgesCalls []EdgeQuery
 
 	// CloseCalled is the count of Close() invocations.
 	CloseCalled int
@@ -302,6 +322,40 @@ func (f *FakeStorage) QueryNodes(_ context.Context, q NodeQuery) ([]Node, error)
 		return nil, f.QueryNodesErr
 	}
 	return f.QueryNodesResult, nil
+}
+
+// QueryEdges implements StoragePort. It records the query and returns
+// (QueryEdgesResult, nil) when QueryEdgesErr is nil, or (nil, QueryEdgesErr)
+// when QueryEdgesErr is non-nil. By default the fake returns the configured
+// result verbatim (mirroring the QueryNodes pass-through); set QueryEdgesFilter
+// true to make it apply the EdgeQuery's optional SourceNodeID / TargetNodeID /
+// RelationKind filters server-side-style. ArtifactID-scope filtering is NOT
+// applied — the real scope gate lives in the DGraph adapter; tests assert the
+// recorded query carries the scope.
+func (f *FakeStorage) QueryEdges(_ context.Context, q EdgeQuery) ([]Edge, error) {
+	f.mu.Lock()
+	f.QueryEdgesCalls = append(f.QueryEdgesCalls, q)
+	f.mu.Unlock()
+	if f.QueryEdgesErr != nil {
+		return nil, f.QueryEdgesErr
+	}
+	if !f.QueryEdgesFilter {
+		return f.QueryEdgesResult, nil
+	}
+	out := make([]Edge, 0, len(f.QueryEdgesResult))
+	for _, e := range f.QueryEdgesResult {
+		if q.SourceNodeID != "" && e.SourceNodeID != q.SourceNodeID {
+			continue
+		}
+		if q.TargetNodeID != "" && e.TargetNodeID != q.TargetNodeID {
+			continue
+		}
+		if q.RelationKind != "" && e.RelationKind != q.RelationKind {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out, nil
 }
 
 // Close implements StoragePort. It increments CloseCalled and returns CloseErr.

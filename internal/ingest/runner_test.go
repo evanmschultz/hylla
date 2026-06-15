@@ -106,6 +106,9 @@ func (s *fakeStorage) ReadArtifact(context.Context, core.ArtifactRef) (ports.Art
 func (s *fakeStorage) QueryNodes(context.Context, ports.NodeQuery) ([]ports.Node, error) {
 	return nil, nil
 }
+func (s *fakeStorage) QueryEdges(context.Context, ports.EdgeQuery) ([]ports.Edge, error) {
+	return nil, nil
+}
 func (s *fakeStorage) Close() error { return nil }
 
 // writeRepo lays down a tiny repo under a temp dir: a .go file, a skipped

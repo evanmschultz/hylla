@@ -24,6 +24,10 @@ func (f *enrichStorage) QueryNodes(_ context.Context, _ ports.NodeQuery) ([]port
 	return f.queryNodes, f.queryErr
 }
 
+func (f *enrichStorage) QueryEdges(context.Context, ports.EdgeQuery) ([]ports.Edge, error) {
+	return nil, nil
+}
+
 func (f *enrichStorage) WriteNodes(_ context.Context, nodes []ports.Node) error {
 	if f.writeErr != nil {
 		return f.writeErr

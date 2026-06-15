@@ -197,6 +197,214 @@ func (a *Adapter) QueryNodes(ctx context.Context, q ports.NodeQuery) ([]ports.No
 	return out, nil
 }
 
+// QueryEdges returns the artifact-scoped current-version edges (edge_version_end
+// == core.OpenVersionEnd) matching the optional source / target / relation /
+// limit / cursor criteria. The server-side scope filter eq(artifact_id, $aid)
+// AND eq(branch, $br) AND type(Edge) is built into the DQL via
+// buildQueryEdgesDQL per SPEC §3.1.1 + §4.1 — never client-side. Symmetric with
+// QueryNodes.
+//
+// Empty q.ArtifactRef.ArtifactID is a validation error per
+// [[fail-loud-always]] — there is no silent coercion to a project-wide scan.
+// Empty q.ArtifactRef.Branch is permitted (matches stored empty-branch rows).
+//
+// The first executable line is the checkOpen guard, mirroring QueryNodes.
+func (a *Adapter) QueryEdges(ctx context.Context, q ports.EdgeQuery) ([]ports.Edge, error) {
+	if err := a.checkOpen(); err != nil {
+		return nil, err
+	}
+	if q.ArtifactRef.ArtifactID == "" {
+		return nil, fmt.Errorf("dgraph: QueryEdges: ArtifactRef.ArtifactID must be non-empty")
+	}
+	if _, err := parseCursor(q.Cursor); err != nil {
+		return nil, fmt.Errorf("dgraph: QueryEdges: cursor: %w", err)
+	}
+	// Nil-client guard — symmetric with QueryNodes / ReadNode per the
+	// QA-falsification CE-1 finding (2026-05-22). A zero-value *Adapter{}
+	// passes checkOpen but has a.client == nil; without this guard the next
+	// line's a.client.NewReadOnlyTxn() panics rather than failing loud.
+	if a.client == nil {
+		return nil, fmt.Errorf("dgraph: QueryEdges: %w", errClientNotInitialized)
+	}
+
+	dql, vars := buildQueryEdgesDQL(q)
+
+	txn := a.client.NewReadOnlyTxn()
+	defer txn.Discard(ctx)
+
+	resp, err := txn.QueryWithVars(ctx, dql, vars)
+	if err != nil {
+		return nil, fmt.Errorf("dgraph: QueryEdges: query: %w", err)
+	}
+
+	var envelope struct {
+		Rows []jsonEdgeRow `json:"rows"`
+	}
+	if err := json.Unmarshal(resp.Json, &envelope); err != nil {
+		return nil, fmt.Errorf("dgraph: QueryEdges: decode: %w", err)
+	}
+
+	out := make([]ports.Edge, 0, len(envelope.Rows))
+	for _, r := range envelope.Rows {
+		edge, err := jsonToEdge(r)
+		if err != nil {
+			return nil, fmt.Errorf("dgraph: QueryEdges: decode edge %s->%s: %w", r.SourceNodeID, r.TargetNodeID, err)
+		}
+		out = append(out, edge)
+	}
+	return out, nil
+}
+
+// buildQueryEdgesDQL constructs the DQL query + variable bindings for
+// QueryEdges. Returns the DQL body and a map suitable for QueryWithVars.
+//
+// Invariants (locked by query_test.go), mirroring buildQueryNodesDQL:
+//
+//   - eq(artifact_id, $aid) AND eq(branch, $br) AND type(Edge) ALWAYS present —
+//     the scope-gate filter from SPEC §3.1.1 + the Edge type guard are not
+//     optional. Empty branch binds to the empty string literal.
+//   - eq(edge_version_end, <OpenVersionEnd>) ALWAYS present — historical edge
+//     rows never bleed into a default-scoped query.
+//   - eq(source_node_id, $src) present iff q.SourceNodeID != "".
+//   - eq(target_node_id, $tgt) present iff q.TargetNodeID != "".
+//   - eq(relation_kind, $rel) present iff q.RelationKind != "".
+//   - first: <Limit-or-default> always present, default 100.
+//   - offset: <parsed cursor> present iff cursor parses to > 0.
+//
+// The helper is pure so tests assert the DQL shape without a live server.
+func buildQueryEdgesDQL(q ports.EdgeQuery) (string, map[string]string) {
+	vars := map[string]string{
+		"$aid": q.ArtifactRef.ArtifactID,
+		"$br":  q.ArtifactRef.Branch,
+	}
+
+	filters := []string{
+		"eq(branch, $br)",
+		fmt.Sprintf("eq(edge_version_end, %d)", core.OpenVersionEnd),
+		"type(Edge)",
+	}
+	params := "$aid: string, $br: string"
+	if q.SourceNodeID != "" {
+		filters = append(filters, "eq(source_node_id, $src)")
+		vars["$src"] = q.SourceNodeID
+		params += ", $src: string"
+	}
+	if q.TargetNodeID != "" {
+		filters = append(filters, "eq(target_node_id, $tgt)")
+		vars["$tgt"] = q.TargetNodeID
+		params += ", $tgt: string"
+	}
+	if q.RelationKind != "" {
+		filters = append(filters, "eq(relation_kind, $rel)")
+		vars["$rel"] = q.RelationKind
+		params += ", $rel: string"
+	}
+
+	limit := q.Limit
+	if limit <= 0 {
+		limit = defaultQueryLimit
+	}
+
+	offset, _ := parseCursor(q.Cursor)
+	pagination := fmt.Sprintf("first: %d", limit)
+	if offset > 0 {
+		pagination += fmt.Sprintf(", offset: %d", offset)
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "query queryEdges(%s) {\n", params)
+	fmt.Fprintf(&b, "  rows(func: eq(artifact_id, $aid), %s) @filter(%s) {\n",
+		pagination, strings.Join(filters, " AND "))
+	b.WriteString("    artifact_id\n")
+	b.WriteString("    branch\n")
+	b.WriteString("    source_node_id\n")
+	b.WriteString("    target_node_id\n")
+	b.WriteString("    relation_kind\n")
+	b.WriteString("    algo_provenance\n")
+	b.WriteString("    algo_confidence\n")
+	b.WriteString("    algo_metadata\n")
+	b.WriteString("    edge_metadata\n")
+	b.WriteString("    edge_version_start\n")
+	b.WriteString("    edge_version_end\n")
+	b.WriteString("    confidence_tier\n")
+	b.WriteString("    edge_source_file\n")
+	b.WriteString("    edge_source_region\n")
+	b.WriteString("  }\n")
+	b.WriteString("}\n")
+	return b.String(), vars
+}
+
+// jsonEdgeRow is the wire shape of a single Edge row returned by the DGraph
+// schema (schema.dql Edge type). Field tags align with the snake_case
+// predicate names written by edgeToJSON so a WriteEdge round-trips cleanly
+// through QueryEdges. The algo_metadata / edge_metadata predicates are stored
+// as JSON-encoded strings (edgeToJSON.encodeMetadataString); jsonToEdge
+// decodes them back into map[string]any.
+type jsonEdgeRow struct {
+	ArtifactID       string  `json:"artifact_id"`
+	Branch           string  `json:"branch"`
+	SourceNodeID     string  `json:"source_node_id"`
+	TargetNodeID     string  `json:"target_node_id"`
+	RelationKind     string  `json:"relation_kind"`
+	AlgoProvenance   string  `json:"algo_provenance"`
+	AlgoConfidence   float64 `json:"algo_confidence"`
+	AlgoMetadata     string  `json:"algo_metadata"`
+	EdgeMetadata     string  `json:"edge_metadata"`
+	EdgeVersionStart int64   `json:"edge_version_start"`
+	EdgeVersionEnd   int64   `json:"edge_version_end"`
+	ConfidenceTier   string  `json:"confidence_tier"`
+	EdgeSourceFile   string  `json:"edge_source_file"`
+	EdgeSourceRegion string  `json:"edge_source_region"`
+}
+
+// jsonToEdge maps a single DGraph JSON edge row to a ports.Edge, the inverse of
+// edgeToJSON. The algo_metadata / edge_metadata JSON-string predicates are
+// decoded back into map[string]any; an empty string decodes to a nil map (the
+// "absent" encoding per edgeToJSON AC A6). A malformed metadata string is a
+// fail-loud error rather than a silently-dropped field.
+func jsonToEdge(r jsonEdgeRow) (ports.Edge, error) {
+	algoMeta, err := decodeMetadataString(r.AlgoMetadata)
+	if err != nil {
+		return ports.Edge{}, fmt.Errorf("algo_metadata: %w", err)
+	}
+	edgeMeta, err := decodeMetadataString(r.EdgeMetadata)
+	if err != nil {
+		return ports.Edge{}, fmt.Errorf("edge_metadata: %w", err)
+	}
+	return ports.Edge{
+		SourceNodeID:   r.SourceNodeID,
+		TargetNodeID:   r.TargetNodeID,
+		RelationKind:   r.RelationKind,
+		AlgoProvenance: r.AlgoProvenance,
+		AlgoConfidence: r.AlgoConfidence,
+		AlgoMetadata:   algoMeta,
+		Metadata:       edgeMeta,
+		ArtifactRef:    core.ArtifactRef{ArtifactID: r.ArtifactID, Branch: r.Branch},
+		Version:        core.Version{Start: r.EdgeVersionStart, End: r.EdgeVersionEnd},
+		ConfidenceTier: ports.ConfidenceTier(r.ConfidenceTier),
+		Provenance: ports.EdgeProvenance{
+			SourceFile:   r.EdgeSourceFile,
+			SourceRegion: r.EdgeSourceRegion,
+		},
+	}, nil
+}
+
+// decodeMetadataString is the inverse of edge.go's encodeMetadataString: it
+// parses a JSON-encoded metadata string back into a map[string]any. The empty
+// string (the "absent" encoding) decodes to a nil map — NOT an empty non-nil
+// map — so a round-tripped edge with no metadata equals the original DTO's nil
+// map. A non-empty string that is not valid JSON is a fail-loud error.
+func decodeMetadataString(s string) (map[string]any, error) {
+	if s == "" {
+		return nil, nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(s), &m); err != nil {
+		return nil, fmt.Errorf("decode metadata %q: %w", s, err)
+	}
+	return m, nil
+}
+
 // buildQueryNodesDQL constructs the DQL query + variable bindings for
 // QueryNodes. Returns the DQL body and a map suitable for QueryWithVars.
 //

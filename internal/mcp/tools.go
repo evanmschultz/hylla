@@ -87,6 +87,133 @@ func (s *Server) handleQueryNodes(
 	return nil, queryNodesOutput{Nodes: views}, nil
 }
 
+// edgeView is the MCP-facing projection of a ports.Edge. It is a flattened,
+// JSON-friendly subset of the §4.1 edge predicates — the fields an MCP client
+// needs to traverse the graph (source, target, relation, derivation trust)
+// without the storage-internal version machinery. A dedicated view type keeps
+// the tool wire shape decoupled from the storage DTO.
+type edgeView struct {
+	// Source is the source node id of this directed edge.
+	Source string `json:"source"`
+	// Target is the target node id of this directed edge.
+	Target string `json:"target"`
+	// RelationKind is the semantic class of this edge (e.g. "implements").
+	RelationKind string `json:"relation_kind"`
+	// ConfidenceTier is the derivation trust tier (EXTRACTED/INFERRED/AMBIGUOUS).
+	ConfidenceTier string `json:"confidence_tier,omitempty"`
+}
+
+// newEdgeView projects a ports.Edge into its MCP wire view.
+func newEdgeView(e ports.Edge) edgeView {
+	return edgeView{
+		Source:         e.SourceNodeID,
+		Target:         e.TargetNodeID,
+		RelationKind:   e.RelationKind,
+		ConfidenceTier: string(e.ConfidenceTier),
+	}
+}
+
+// neighborsInput is the typed input for the hylla_neighbors tool. It embeds the
+// mandatory scope gate plus the node id to traverse from and the direction of
+// traversal. Per SPEC §1.1.16 the (artifact_id, branch) scope is required; an
+// unscoped traversal is refused.
+type neighborsInput struct {
+	scope
+	// NodeID is the node to find incident edges for within the scope. Required.
+	NodeID string `json:"node_id" jsonschema:"the node id to find neighbors of (required)"`
+	// Direction selects which incident edges to return: "out" (edges where
+	// node_id is the source), "in" (edges where node_id is the target), or
+	// "both" (the union). Empty defaults to "both".
+	Direction string `json:"direction,omitempty" jsonschema:"traversal direction: out, in, or both (default both)"`
+}
+
+// neighborsOutput is the structured output for the hylla_neighbors tool. It
+// carries the incident edges plus the de-duplicated neighbor node ids reachable
+// across those edges, so a client can both inspect the relationships and pivot
+// to the adjacent nodes in one call.
+type neighborsOutput struct {
+	// Edges are the edges incident to the queried node in the requested
+	// direction, scoped to the artifact/branch.
+	Edges []edgeView `json:"edges"`
+	// NeighborIDs are the de-duplicated ids of the nodes on the far end of the
+	// incident edges (the source-or-target that is NOT the queried node).
+	NeighborIDs []string `json:"neighbor_ids"`
+}
+
+// handleNeighbors serves hylla_neighbors. It enforces the scope gate, requires a
+// non-empty node_id, validates the direction, then issues one or two scoped
+// StoragePort.QueryEdges calls (outgoing edges filter by SourceNodeID; incoming
+// edges filter by TargetNodeID) and projects the union into the MCP wire shape.
+// The traversal is fully scope-gated per SPEC §1.1.16: artifact_id and branch
+// are required and an unscoped call is refused before any storage access.
+func (s *Server) handleNeighbors(
+	ctx context.Context,
+	_ *sdkmcp.CallToolRequest,
+	in neighborsInput,
+) (*sdkmcp.CallToolResult, neighborsOutput, error) {
+	if err := in.validate(); err != nil {
+		return nil, neighborsOutput{}, err
+	}
+	if in.NodeID == "" {
+		return nil, neighborsOutput{}, fmt.Errorf("mcp: hylla_neighbors: node_id is required")
+	}
+
+	direction := in.Direction
+	if direction == "" {
+		direction = "both"
+	}
+	wantOut := direction == "out" || direction == "both"
+	wantIn := direction == "in" || direction == "both"
+	if !wantOut && !wantIn {
+		return nil, neighborsOutput{}, fmt.Errorf(
+			"mcp: hylla_neighbors: invalid direction %q (want out, in, or both)", in.Direction)
+	}
+
+	ref := in.ref()
+	views := make([]edgeView, 0)
+	neighborSet := make(map[string]struct{})
+	neighborIDs := make([]string, 0)
+	addNeighbor := func(id string) {
+		if id == "" || id == in.NodeID {
+			return
+		}
+		if _, seen := neighborSet[id]; seen {
+			return
+		}
+		neighborSet[id] = struct{}{}
+		neighborIDs = append(neighborIDs, id)
+	}
+
+	if wantOut {
+		edges, err := s.storage.QueryEdges(ctx, ports.EdgeQuery{
+			ArtifactRef:  ref,
+			SourceNodeID: in.NodeID,
+		})
+		if err != nil {
+			return nil, neighborsOutput{}, fmt.Errorf("mcp: hylla_neighbors: %w", err)
+		}
+		for _, e := range edges {
+			views = append(views, newEdgeView(e))
+			addNeighbor(e.TargetNodeID)
+		}
+	}
+	if wantIn {
+		edges, err := s.storage.QueryEdges(ctx, ports.EdgeQuery{
+			ArtifactRef:  ref,
+			TargetNodeID: in.NodeID,
+		})
+		if err != nil {
+			return nil, neighborsOutput{}, fmt.Errorf("mcp: hylla_neighbors: %w", err)
+		}
+		for _, e := range edges {
+			views = append(views, newEdgeView(e))
+			addNeighbor(e.SourceNodeID)
+		}
+	}
+
+	return nil, neighborsOutput{Edges: views, NeighborIDs: neighborIDs}, nil
+}
+
 // readNodeInput is the typed input for the hylla_read_node tool. It embeds the
 // mandatory scope gate plus the node id to read.
 type readNodeInput struct {

@@ -124,6 +124,14 @@ func (s *Server) build() *sdkmcp.Server {
 	}, s.handleQueryNodes)
 
 	sdkmcp.AddTool(srv, &sdkmcp.Tool{
+		Name: "hylla_neighbors",
+		Description: "Traverse the graph from a node: return the edges incident " +
+			"to node_id (and the de-duplicated neighbor node ids) scoped to a " +
+			"specific artifact and branch. Requires artifact_id, branch, and " +
+			"node_id; optional direction (out, in, or both — default both).",
+	}, s.handleNeighbors)
+
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{
 		Name: "hylla_read_node",
 		Description: "Read a single graph node by id, scoped to a specific " +
 			"artifact and branch. Requires artifact_id, branch, and id.",

@@ -23,6 +23,13 @@ type fakeStorage struct {
 	// queryErr is the canned QueryNodes error.
 	queryErr error
 
+	// gotEdgeQuery records the last QueryEdges argument.
+	gotEdgeQuery ports.EdgeQuery
+	// queryEdges is the canned QueryEdges result.
+	queryEdges []ports.Edge
+	// queryEdgesErr is the canned QueryEdges error.
+	queryEdgesErr error
+
 	// gotReadRef / gotReadID record the last ReadNode arguments.
 	gotReadRef core.ArtifactRef
 	gotReadID  string
@@ -42,6 +49,31 @@ type fakeStorage struct {
 func (f *fakeStorage) QueryNodes(_ context.Context, q ports.NodeQuery) ([]ports.Node, error) {
 	f.gotQuery = q
 	return f.queryNodes, f.queryErr
+}
+
+// QueryEdges records the last query and returns queryEdges filtered by the
+// query's SourceNodeID / TargetNodeID, so the handler's out/in/both direction
+// logic is exercised against a realistic per-call result (the real adapter
+// applies these filters server-side). queryEdgesErr short-circuits.
+func (f *fakeStorage) QueryEdges(_ context.Context, q ports.EdgeQuery) ([]ports.Edge, error) {
+	f.gotEdgeQuery = q
+	if f.queryEdgesErr != nil {
+		return nil, f.queryEdgesErr
+	}
+	out := make([]ports.Edge, 0, len(f.queryEdges))
+	for _, e := range f.queryEdges {
+		if q.SourceNodeID != "" && e.SourceNodeID != q.SourceNodeID {
+			continue
+		}
+		if q.TargetNodeID != "" && e.TargetNodeID != q.TargetNodeID {
+			continue
+		}
+		if q.RelationKind != "" && e.RelationKind != q.RelationKind {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out, nil
 }
 
 func (f *fakeStorage) ReadNode(_ context.Context, ref core.ArtifactRef, id string) (ports.Node, error) {
@@ -162,6 +194,125 @@ func TestHandleQueryNodes(t *testing.T) {
 			}
 			if tc.wantCount > 0 && out.Nodes[0].ID != "n1" {
 				t.Fatalf("first node id = %q, want n1", out.Nodes[0].ID)
+			}
+		})
+	}
+}
+
+// edge builds a minimal ports.Edge fixture for neighbors tests.
+func edge(src, tgt, rel string) ports.Edge {
+	return ports.Edge{
+		SourceNodeID:   src,
+		TargetNodeID:   tgt,
+		RelationKind:   rel,
+		AlgoProvenance: "human-curated",
+		AlgoConfidence: 1.0,
+		ConfidenceTier: ports.EXTRACTED,
+		ArtifactRef:    core.ArtifactRef{ArtifactID: "a", Branch: "main"},
+	}
+}
+
+func TestHandleNeighbors(t *testing.T) {
+	t.Parallel()
+
+	// Graph fixture: n1->n2 (implements), n1->n3 (cites), n4->n1 (implements).
+	fixture := []ports.Edge{
+		edge("n1", "n2", "implements"),
+		edge("n1", "n3", "cites"),
+		edge("n4", "n1", "implements"),
+	}
+
+	tests := []struct {
+		name          string
+		in            neighborsInput
+		fakeErr       error
+		wantErr       bool
+		wantEdges     int
+		wantNeighbors []string
+	}{
+		{
+			name:    "missing artifact_id rejected",
+			in:      neighborsInput{scope: scope{Branch: "main"}, NodeID: "n1"},
+			wantErr: true,
+		},
+		{
+			name:    "missing branch rejected",
+			in:      neighborsInput{scope: scope{ArtifactID: "a"}, NodeID: "n1"},
+			wantErr: true,
+		},
+		{
+			name:    "missing node_id rejected",
+			in:      neighborsInput{scope: scope{ArtifactID: "a", Branch: "main"}},
+			wantErr: true,
+		},
+		{
+			name:    "invalid direction rejected",
+			in:      neighborsInput{scope: scope{ArtifactID: "a", Branch: "main"}, NodeID: "n1", Direction: "sideways"},
+			wantErr: true,
+		},
+		{
+			name:          "out direction returns outgoing edges + targets",
+			in:            neighborsInput{scope: scope{ArtifactID: "a", Branch: "main"}, NodeID: "n1", Direction: "out"},
+			wantEdges:     2,
+			wantNeighbors: []string{"n2", "n3"},
+		},
+		{
+			name:          "in direction returns incoming edges + sources",
+			in:            neighborsInput{scope: scope{ArtifactID: "a", Branch: "main"}, NodeID: "n1", Direction: "in"},
+			wantEdges:     1,
+			wantNeighbors: []string{"n4"},
+		},
+		{
+			name:          "both (default) unions out and in",
+			in:            neighborsInput{scope: scope{ArtifactID: "a", Branch: "main"}, NodeID: "n1"},
+			wantEdges:     3,
+			wantNeighbors: []string{"n2", "n3", "n4"},
+		},
+		{
+			name:    "storage error propagated",
+			in:      neighborsInput{scope: scope{ArtifactID: "a", Branch: "main"}, NodeID: "n1"},
+			fakeErr: errors.New("boom"),
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fake := &fakeStorage{queryEdges: fixture, queryEdgesErr: tc.fakeErr}
+			srv, err := NewServer(fake)
+			if err != nil {
+				t.Fatalf("NewServer = %v", err)
+			}
+			_, out, err := srv.handleNeighbors(context.Background(), nil, tc.in)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("want error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(out.Edges) != tc.wantEdges {
+				t.Fatalf("got %d edges, want %d", len(out.Edges), tc.wantEdges)
+			}
+			if len(out.NeighborIDs) != len(tc.wantNeighbors) {
+				t.Fatalf("got %d neighbor ids %v, want %v", len(out.NeighborIDs), out.NeighborIDs, tc.wantNeighbors)
+			}
+			gotSet := map[string]bool{}
+			for _, id := range out.NeighborIDs {
+				gotSet[id] = true
+			}
+			for _, want := range tc.wantNeighbors {
+				if !gotSet[want] {
+					t.Fatalf("missing neighbor %q in %v", want, out.NeighborIDs)
+				}
+			}
+			// Scope must thread through to the storage query.
+			if fake.gotEdgeQuery.ArtifactRef.ArtifactID != "a" || fake.gotEdgeQuery.ArtifactRef.Branch != "main" {
+				t.Fatalf("storage query not scoped: %+v", fake.gotEdgeQuery)
 			}
 		})
 	}

@@ -37,6 +37,9 @@ func (stubStorage) ReadArtifact(context.Context, core.ArtifactRef) (ports.Artifa
 func (stubStorage) QueryNodes(context.Context, ports.NodeQuery) ([]ports.Node, error) {
 	return nil, nil
 }
+func (stubStorage) QueryEdges(context.Context, ports.EdgeQuery) ([]ports.Edge, error) {
+	return nil, nil
+}
 func (stubStorage) Close() error { return nil }
 
 // TestServeCmd_WiresConfigToSeam verifies that `hylla serve` loads config and

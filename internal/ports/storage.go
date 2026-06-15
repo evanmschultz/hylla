@@ -621,10 +621,61 @@ type NodeQuery struct {
 	Cursor string
 }
 
+// EdgeQuery is the input for the QueryEdges port method. It carries the minimum
+// committed field set for scoped edge queries, the edge-read symmetric twin of
+// NodeQuery per SPEC §2.10, grounded in §1.1.16 (scope-gate invariant), §4.1
+// (edge contract), and §4.7 (storage shape).
+//
+// ArtifactRef.ArtifactID is REQUIRED per §1.1.16 — an unscoped edge query is a
+// fail-loud error, never a silent project-wide scan (mirrors NodeQuery and the
+// QueryNodes scope-gate). SourceNodeID, TargetNodeID, and RelationKind are
+// OPTIONAL refinement filters: an empty string on any of them means "no filter
+// on that field" within the scoped artifact/branch.
+//
+// QueryEdges returns only current-version edges (edge_version_end ==
+// core.OpenVersionEnd); historical rows never bleed into a default-scoped
+// query. As with NodeQuery, a historical-snapshot AsOfVersion extension is
+// intentionally deferred — nil default equals current state. The gap is
+// explicit and forward-compatible via non-breaking sub-field addition.
+//
+// Authoritative source: SPEC §2.10. Supporting refs: §1.1.16, §4.1, §4.7.
+type EdgeQuery struct {
+	// ArtifactRef scopes the query to a specific artifact and branch.
+	// Grounded in §3.1.1 ArtifactRef as foundation key. ArtifactID must be
+	// non-empty; QueryEdges rejects an empty ArtifactID with a fail-loud
+	// validation error.
+	ArtifactRef core.ArtifactRef
+
+	// SourceNodeID filters results to edges originating at this node. Empty
+	// string means no source filter (edges from any source within scope are
+	// returned). Scope filtering per §1.1.16 applies server-side regardless.
+	SourceNodeID string
+
+	// TargetNodeID filters results to edges terminating at this node. Empty
+	// string means no target filter (edges to any target within scope are
+	// returned).
+	TargetNodeID string
+
+	// RelationKind filters results to edges of this semantic class (e.g.
+	// "implements", "cites"). Empty string means no relation-kind filter
+	// (all relation kinds within scope are returned).
+	RelationKind string
+
+	// Limit is the maximum number of edges to return. Zero means no limit
+	// (adapter-defined default applies). Negative values are treated as
+	// no limit. Mirrors NodeQuery.Limit semantics.
+	Limit int
+
+	// Cursor is an opaque pagination cursor returned by a prior QueryEdges
+	// call. Empty string means start from the beginning of the result set.
+	// Mirrors NodeQuery.Cursor semantics.
+	Cursor string
+}
+
 // StoragePort is the hexagonal boundary between Hylla's service layer and any
-// storage backend. It declares exactly 10 methods covering the artifact
-// lifecycle, node writes (single + batch), edge writes (single + batch), node
-// and artifact reads, and adapter lifecycle cleanup.
+// storage backend. It declares the artifact lifecycle, node writes (single +
+// batch), edge writes (single + batch), node / edge / artifact reads, and
+// adapter lifecycle cleanup.
 //
 // The first concrete implementation, the DGraph adapter, lands in
 // internal/adapters/storage/dgraph/ at DROP_11. DROP_7 ships this interface
@@ -711,6 +762,19 @@ type StoragePort interface {
 	// the caller. Grounded in §1.1.16 (scope gate invariant) + §4.7 per
 	// SPEC §2.10.
 	QueryNodes(ctx context.Context, q NodeQuery) ([]Node, error)
+
+	// QueryEdges returns the current-version edges (edge_version_end ==
+	// core.OpenVersionEnd) matching the given query criteria, scoped to the
+	// artifact ref. The (artifact_id, branch) scope filter is applied
+	// server-side per §1.1.16 — out-of-scope edges never reach the caller.
+	// Optional SourceNodeID / TargetNodeID / RelationKind refine the result
+	// set; an empty filter field imposes no constraint on that dimension.
+	//
+	// Empty q.ArtifactRef.ArtifactID is a fail-loud validation error per
+	// [[fail-loud-always]] — there is no silent coercion to a project-wide
+	// scan. Grounded in §1.1.16 (scope gate invariant) + §4.1 (edge contract)
+	// + §4.7 per SPEC §2.10. Symmetric with QueryNodes.
+	QueryEdges(ctx context.Context, q EdgeQuery) ([]Edge, error)
 
 	// Close performs adapter lifecycle cleanup: closes connections and
 	// releases resources. Called once at adapter teardown. Calling any
