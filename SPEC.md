@@ -1281,6 +1281,22 @@ The enrichment LLM seam is **Ollama** locally (default) with **Haiku** opt-in vi
 
 The current-tree enrichment loop (`internal/ingest/enrichment/Service`) carries forward, with the structural-node DTOs becoming language-neutral. The summary-generation prompts under `resources/prompts/blocks/*.tmpl` (10 block-kind templates per `core.BlockKind`) extend with per-language sub-templates as needed; default generic templates work for any language.
 
+#### §6.3.1 LLM-layer ports — Hylla owns the seam, `charm.land/fantasy` DROPPED
+
+Hylla owns its LLM seam via **two tiny ports** rather than a vendored multi-method client. This supersedes the `enrich/fantasy` client named in §1.1.20 / §6.3 (the §1.1.20 "single-shot enrichment client" framing stands; only the concrete library changes):
+
+- **`ports.ChatModel`** — `Generate(ctx, prompt) (string, error)`. Single-shot generation, nothing more.
+- **`ports.Embedder`** — `Embed(ctx, inputs) ([][]float64, error)`.
+
+**`charm.land/fantasy` is DROPPED.** Every consumer used only single-shot `Generate`; the dev's fork plus the 7-method interface were ceremony with no payoff. The two ports above are the entire LLM surface.
+
+**Two adapters behind the ports:**
+
+- **MCP-sampling adapter** (implements `ports.ChatModel`) — token-free, the **production default**: it runs generation through the CONSUMER's own model via MCP sampling, so Hylla spends no tokens of its own (consistent with the §1.1.20 deterministic-primitive-provider stance). Because MCP sampling carries **image content blocks**, this adapter is the multimodal path — a `doc.Page` page image (§6.6.6) is handed to a multimodal consumer model token-free.
+- **OpenAI-compatible client** (implements `ports.ChatModel` + `ports.Embedder`) — a minimal stdlib client against ANY `/v1` endpoint (Ollama, OpenAI, vLLM, LM Studio), configured by `base-URL` + `key` + `model`. This is the local/self-hosted path (Ollama default per §6.3; Haiku opt-in via `mage integration`).
+
+**Multimodal enrichment seam (no future interface break).** `NodeContext` gains an optional **`PageImages`** field — `nil` today. When multimodal enrichment lands, page-image blob refs (§6.6.6) flow through `PageImages` to a multimodal model with **no change to `ports.ChatModel`** — the seam is reserved now so the multimodal upgrade is additive.
+
 ### §6.4 MCP search shape across all ingested languages
 
 `hylla.search` results carry a `language` field on each hit. Cross-language searches (e.g. "find all functions named `HandleRequest`") return matches from every ingested language adapter. Per-language filters (`--language=go`) narrow at the consumer's option.
@@ -1313,7 +1329,7 @@ Doc-format adapters handle non-code-language documents. The adapter contract is 
 |---|---|
 | MVP | Markdown, HTML, RST (reStructuredText), plain text |
 | Post-MVP | AsciiDoc, Org-mode, LaTeX, Jupyter Notebooks |
-| Deferred | PDF (per §12.13 — preprocessed via external tool to Markdown first) |
+| Deferred → realized | PDF / EPUB (per §6.6.6 — lossless + multimodal ingestion via `ports.DocLoader`; supersedes the earlier §12.13 "preprocess to Markdown first" framing) |
 
 All always-supported formats from §6.5 (JSON, YAML, TOML, SQL) ride the doc-adapter framework as structural-only (no LLM summary per token-count floor §1.2.4.1; concept-extraction and embedding still run).
 
@@ -1359,6 +1375,34 @@ The binary const implements five predicate kinds. Match order: `basename_literal
 5. `exact_relative_path` — exact relative-path match from corpus root (initial MVP set may be empty).
 
 **Fail-loud duplicate rule:** if the same literal appears under two different predicate types in the binary const, the test suite MUST fail at `mage check` time. A dedicated test `TestSkipListNoDuplicates` scans all five sets and calls `t.Fatal` on duplicates — this is build-time enforcement, not runtime-init.
+
+#### §6.6.6 Lossless + multimodal document ingestion (concrete realization of the deferred PDF/EPUB slot)
+
+This subsection formalizes how Hylla ingests non-byte-addressable, visually-rich documents (PDF, EPUB) **losslessly and multimodally**. It is the concrete realization of the previously-deferred PDF/EPUB path named at §6.6.1 (Deferred row) and §12.13 — that slot is no longer abstract: it routes `.pdf` / `.epub` through a dedicated loader seam (below), never through Båge's `ParserPort` (those formats are non-byte-addressable, `Position == nil` per §6.7.5).
+
+**Losslessness comes from never discarding the source.** Three layers:
+
+- **Layer 0 — ORIGINAL bytes (source of truth).** The raw artifact is hashed and kept verbatim. Nothing downstream may replace or contradict it.
+- **Layer 1 — page IMAGES (visually-lossless + multimodal by construction).** Every page is RENDERED to an image. This captures what text extractors silently drop — equations, figures, tables, two-column layout — and makes the artifact multimodal at the source, not as an afterthought.
+- **Layer 2 — structured/markdown EXTRACTION (derived, cheap, possibly-lossy).** A best-effort structured extraction provides a navigation/search layer. It is **DERIVED** and may be lossy; it NEVER replaces Layers 0–1. A failed or weak extraction degrades navigability, never fidelity.
+
+**Content-addressed `BlobStore` (binary lives outside DGraph).** Original bytes (Layer 0) and page images (Layer 1) are binary and MUST NOT live in the graph. They are stored in a content-addressed blob store behind a new port — **`ports.BlobStore`** — on disk at **`.hylla/blobs/<sha256>`**. Graph nodes reference blobs by `{hash, content-type, byte-length}` triples, never by embedded bytes. This is the same prohibition as the rejected `enrichment_metadata` JSON-blob predicate (§4.1.1): **no bytes-in-DGraph** — refs only. Deduplication is free by construction (identical bytes hash to one blob).
+
+**Node model (`doc.*` family extension).** Ingestion populates the §4.2.1 `doc.*` family with a page spine:
+
+- **`doc.Doc`** — root container, carrying the Layer-0 raw blob ref; `Position == nil` for non-byte-addressable formats (§6.7.5).
+- **`doc.Page`** — **NEW kind** added to the §4.2.1 `doc.*` family: one per source page, carrying the Layer-1 page-image blob ref plus the page's Layer-2 extracted text. The page spine (`doc.Doc` → `doc.Page`) is what makes per-page multimodal grounding addressable.
+- **`doc.Section` / `doc.Paragraph` / `doc.Image` / `doc.Figure` / `doc.Table`** (and the rest of the §4.2.1 catalog) — the Layer-2 structured children hung beneath each `doc.Page`. `doc.Image` / `doc.Figure` / `doc.Table` are **already cataloged** in §4.2.1; only `doc.Page` is new.
+
+**`ports.DocLoader` seam (parallel to the Båge `ParserPort` / doc-parser path).** A new port — **`ports.DocLoader`** — sits parallel to the byte-addressable doc-parser seam (§6.6 `ParserPort` routing). Ingest routing inspects the format: `.pdf` / `.epub` route to `ports.DocLoader` (read-only, `Position == nil`), explicitly **away from Båge** — Båge owns byte-addressable round-trippable formats only. The loader is swappable; node granularity, tiering, and summary policy stay Hylla's (§6.6 intro) on top of whatever the loader returns.
+
+**Tool stack (swappable behind `ports.DocLoader`):**
+
+- **Page rendering** — `go-pdfium` (MIT, Go-native, no-GPU) renders each PDF page to a Layer-1 image.
+- **Structured extraction** — a sidecar produces Layer-2: **MinerU** (Apache; best math/LaTeX fidelity) or **Docling** (MIT; best table fidelity), chosen per the §6.6.2 research-spike.
+- **EPUB** — keeps the `.epub` zip as Layer 0 and extracts its XHTML + embedded images directly (no OCR needed); page rendering is per the EPUB's own pagination.
+
+**Multimodal grounding via MCP sampling.** Because page images are addressable blobs on `doc.Page`, MCP sampling can carry a page image as an image content block to a multimodal CONSUMER model — handing it the page token-free (see §6.3 LLM-layer note and §1.1.20). Multimodal *embeddings* (ColPali-style) are deferred (§12.18).
 
 ### §6.7 Dep-tracking — refined-hybrid (c') model
 
@@ -2166,7 +2210,7 @@ This SPEC defers the following items to future rebuild drops or separate initiat
 - **§12.10 Per-config-field migration labels**. Per §3.8 — labels are applied at rebuild-drop ingest of `RESEARCH_HYLLA_INVENTORY_CONFIG.md`, not at this SPEC's authoring time.
 - **§12.11 Config-mutation tier**. EXCLUDED from MCP per §5.4 (dev-LOCKED). If future work needs MCP-exposed config mutation (e.g. setup-wizard agents), it requires a SPEC revision.
 - **§12.12 Concept ontology import**. Per §4.2, concept nodes carry `provenance` including `external-ontology-imported`. Specific external-ontology integrations (e.g. Wikipedia categories, Wikidata, Mathematics Subject Classification) are rebuild-drop scope.
-- **§12.13 PDF / non-plain-text artifact ingestion**. Per §6.6 — markdown ingestion ships day one; PDF / org-mode / reST ingestion is a future deferred path (consumer-side preprocessing or future rebuild drops).
+- **§12.13 PDF / non-plain-text artifact ingestion (PDF/EPUB now realized per §6.6.6)**. Per §6.6 — markdown ingestion ships day one. The PDF / EPUB portion of this deferral is now **concretely realized** by the lossless + multimodal architecture at §6.6.6 (content-addressed `BlobStore`, `doc.Page` page-image spine, `ports.DocLoader`), superseding the earlier "consumer-side preprocess to Markdown first" framing. Remaining deferred non-plain-text formats (org-mode, reST beyond §6.6.1 MVP, and other rich formats) stay future rebuild-drop scope.
 - **§12.14 Non-git GDD editing — linear "document-history" snapshot model (NAMED post-MVP fast-follow).** GDD-edit at MVP is git-only (§6.7.6.3): the temp-worktree/branch + merge workflow needs git. Editing non-git byte-addressable docs (a standalone markdown/json/etc. not under git) uses a **linear snapshot history** instead — a "save" creates a new `version_start` snapshot (§3.1.2.1) with no branch/merge, Google-Docs-revision-like. The READ + snapshot model is universal *now*; only this non-git EDIT path is deferred — and it is an explicit **soon-after-MVP** item, not open-ended. Non-byte-addressable formats (docx/pdf/ebook) remain read-only regardless.
 - **§12.15 Out-of-band external-edit watcher.** A human edits a file outside Båge. MVP catches it lazily via the `file_raw_hash` gate on the next edit (§6.7.6.1) — hard-reject + reconcile. A proactive filesystem watcher + auto re-ingest is post-MVP.
 - **§12.16 Multi-agent shadow concurrency beyond one session.** MVP runs one shared session shadow with per-file-lock + `region_hash` OCC (§6.7.6.1). Nested per-agent sub-shadows, shadow-of-shadow, and cross-session shadow interaction (GDD notes Part X) are post-MVP.
@@ -2176,6 +2220,10 @@ This SPEC defers the following items to future rebuild drops or separate initiat
   - **Human-in-the-loop** — where a human reviews/curates LLM-judged edges, summaries, and analogy groups before they are trusted.
   - **Cross-domain concept-edge quality** — how to measure and improve the precision/recall of the §1.1.21 / §4.3.2 LLM-judged analogy edges across disparate domains.
   - **Beyond-code vuln coverage** — extending the §6.12 cross-surface vuln JOIN (deps + CI + Docker + drift) past code into config/infra/supply-chain surfaces.
+- **§12.18 Lossless-ingest economics + tiering (design principle + deferred goals).** The §6.6.6 / §6.3.1 lossless+multimodal ingestion architecture rests on a stated **ingest-expensive / consume-cheap** design principle, with two named-but-not-yet-built goals:
+  - **Design principle — ingest-expensive, consume-cheap.** Ingestion is where you spend: it is LOSSLESS, may be EXPENSIVE, and is MULTIMODAL, capturing original bytes + page images + extraction ONCE (§6.6.6) with whatever model the artifact demands. After that the lossless graph is **cheap to consume** — cheaper models summarize, traverse, sharpen edges/concept-nodes (§4.10 / §4.3.2), and surface cross-artifact concept connections, increasingly via the MCP surface where the CONSUMER's own model does the work token-free (§6.3.1 MCP-sampling adapter). Honest limitation: multimodal/lossless capture MUST happen at ingest-time — you cannot cheaply reconstruct what was never captured; and cheap models can drive text/code graph-directed edits (GDD, §6.7.6) in a LIMITED realm, but NOT where Playwright/visual/runtime verification is required.
+  - **Cheapest-model ingest tiering (goal, NOT YET BUILT; community-open).** Use the **cheapest model that suffices** for ingestion and TIER UP only on failure — cheap-first, escalate-on-failure. The seam exists (`ports.ChatModel` per §6.3.1); the escalation policy is unbuilt and named here as a goal.
+  - **Multimodal embeddings (ColPali-style) — deferred.** Embedding page images directly (ColPali-style) is deferred; today embeddings ride `ports.Embedder` over text (§6.3.1). The `doc.Page` page-image blobs (§6.6.6) are the substrate this later builds on.
 
 ---
 

@@ -30,8 +30,38 @@ Hylla does **not** claim to solve vulnerability detection. Dependencies, supply-
 - **Human-in-the-loop:** where human input belongs in summarization, concept grouping, and verdicts — without poisoning determinism.
 - **Cross-domain concept quality:** what makes a good cross-paper / cross-domain edge, and how to keep them trustworthy.
 - **Beyond-code vulnerability coverage:** the cross-surface JOIN (manifest vs lockfile vs Docker vs CI drift) and which checks are deterministic vs need an agent.
+- **Cheapest-model tiering for ingestion:** how to detect that a cheap model has failed or produced below-threshold output, what the tier boundaries should be, and how to account for cost across a heterogeneous artifact corpus. Cheap-first with escalation-on-failure is the goal — the detection heuristics are the open problem.
+- **Multimodal / image embeddings:** ColPali-style per-page-image embeddings for figure and table search (find "the diagram that shows the attention mechanism" without reading every page). Choosing an embedding backend, handling large image corpora efficiently, and integrating image-retrieval results with text-retrieval results are all open questions.
+- **Blob-store and page-render backend choices:** the current design uses a local filesystem blob store and go-pdfium for rendering — neither is obviously correct at scale or in hosted environments. Alternatives (object storage, remote render services, GPU-accelerated extractors) have different cost, latency, and portability tradeoffs, and we have not committed to a final shape.
 
 Architecture behind these: `docs/investigation-layer-design-2026-06-15.md`.
+
+## Lossless ingestion, cheap consumption
+
+Hylla's ingest pipeline is built around one non-negotiable: **never discard the source**. Everything else — extraction quality, embedding strategy, model tier — is a dial you can turn later. Losslessness is what makes every later dial meaningful.
+
+### Three-layer architecture
+
+**Layer 0 — the original bytes.** Every ingested artifact is hashed and kept verbatim in a content-addressed blob store (`.hylla/blobs/<sha256>`). The blob is the source of truth. Bytes never go into DGraph; graph nodes carry a `{hash, content-type, byte-length}` reference to the blob, not the content itself.
+
+**Layer 1 — per-page renders.** Every page is rendered to an image and stored as a blob alongside the original. This is visually lossless and multimodal by construction: equations, figures, two-column layout, tables — everything text extractors silently discard — is preserved at ingest time. MCP sampling can hand a page-image content block directly to a multimodal consumer model, token-free. The node model flows `doc.Doc` (raw blob ref) → `doc.Page` (page-image blob ref + extracted page text) → `doc.Section / Paragraph / Image / Figure / Table`.
+
+**Layer 2 — structured extraction.** A best-effort markdown or structured text extraction sits on top of the image layer as a *derived*, cheap navigation aid. It is deliberately lossy — it exists to make the graph traversable without fetching blobs — and it never replaces or modifies the Layer 0 source. Tools are swappable behind a `ports.DocLoader` interface: go-pdfium (MIT, Go-native, no-GPU) for page rendering; MinerU (Apache, strongest on math/LaTeX) or Docling (MIT, strongest on tables) as sidecar extractors; EPUB keeps the zip and extracts XHTML and images directly, no OCR needed.
+
+### Ingest expensive, consume cheap
+
+Ingestion is where you spend. You capture the original, the page images, and the structured extraction once, with whatever compute it takes, and you do it completely. After that, the lossless graph becomes cheap to consume: cheaper models can summarize, traverse the graph, sharpen edges, propose concept-node groupings, and surface cross-artifact connections — increasingly via the MCP surface where the consumer's own model does the heavy lifting, token-free, against blobs it can actually see.
+
+The design bet is that a one-time, thorough ingest pays for itself the first time you ask a question that would otherwise require re-reading the source.
+
+### Goal: cheapest-model-first tiering (not yet built — community-open)
+
+The target behavior for ingestion is **cheap-first, escalate on failure**: try the cheapest model tier that can handle the artifact; promote to a more capable tier only when the cheaper tier fails or produces below-threshold output. This tiering strategy is **not yet implemented** — it is an open design problem and one of the places we most want community input. The tradeoffs (failure detection heuristics, tier boundaries, cost accounting) are non-trivial and we would rather get them right than ship a bad default.
+
+### Limitations (stated plainly)
+
+- **Multimodal capture must happen at ingest time.** You cannot cheaply reconstruct what was not captured. If page images were not rendered at ingest, a later re-index is needed — there is no retroactive losslessness.
+- **Cheap-model graph-directed edits are limited to text and code.** In the domain where Playwright, visual verification, or runtime behaviour matters, cheap models cannot substitute for the full verification stack. Graph-directed edits work well for text-form and code-form artifacts; visual/rendered surfaces require the multimodal pipeline and appropriate QA.
 
 ## Repository layout
 

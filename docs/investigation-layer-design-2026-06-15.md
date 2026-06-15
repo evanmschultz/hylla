@@ -256,3 +256,101 @@ DISPARATE sources. Decisions:
 - SPEC §4.10/§1.1.18 per-artifact slug-join ⟂ Q2 global-concept-node.
 - "21 languages" ⟂ reality (20 grammars + text fallback).
 - "skill" everywhere ⟂ debrief decision (staged rename; docs note the decision now).
+
+## 11. LLM layer + lossless multimodal ingestion (DECIDED 2026-06-15)
+
+### 11.1 LLM-layer decisions
+
+Hylla owns its LLM seam via two minimal ports:
+
+```
+ports.ChatModel  { Generate(ctx context.Context, prompt string) (string, error) }
+ports.Embedder   { Embed(ctx context.Context, inputs []string) ([][]float64, error) }
+```
+
+**charm.land/fantasy is DROPPED.** Every consumer used only single-shot `Generate`; the
+fork + its 7-method interface were ceremony with no consumer benefit.
+
+**Adapters (both implement the ports above):**
+
+- **MCP-sampling adapter** — implements `ChatModel`. Token-free; delegates generation to the
+  CONSUMER's own model via the MCP sampling protocol. This is the **production default**: Hylla
+  calls no provider directly and incurs no token cost.
+- **Minimal stdlib OpenAI-compatible client** — implements both `ChatModel` and `Embedder`.
+  Works with ANY `/v1`-compatible endpoint (Ollama, OpenAI, vLLM, LM Studio) by supplying
+  `base_url + api_key + model`. Used in integration tests (Ollama/Haiku) and as the
+  self-hosted fallback.
+
+**Multimodal seam:** `NodeContext` gains an optional `PageImages []BlobRef` field (nil at
+construction today). When a consumer passes page images, a multimodal model can receive them
+as image content blocks — no interface change required then or now. The seam is additive.
+
+**Why:** the consuming harness (Claude Code, Tillsyn, a shell) already owns a capable model;
+forcing Hylla to manage provider credentials and token spend for every enrichment call was
+redundant coupling. MCP sampling is the architecturally correct production path; the
+OpenAI-compat client covers self-hosted / offline / test scenarios.
+
+### 11.2 Lossless + multimodal three-layer ingestion architecture
+
+Losslessness comes from a firm rule: the source is NEVER discarded.
+
+**Layer 0 — original bytes (the source of truth).** The raw document bytes are hashed
+(SHA-256) and stored verbatim. Nothing about the original is derived or inferred at this
+layer.
+
+**Layer 1 — page images (visually lossless + multimodal by construction).** Every page is
+rendered to an image. This captures equations, figures, tables, two-column layout, and
+anything a text extractor would silently drop. Page images are multimodal by construction:
+they can be handed to a vision model as content blocks (via MCP sampling, token-free) without
+any additional extraction step.
+
+**Layer 2 — structured/markdown extraction (a cheap, additive, possibly-lossy navigation
+layer).** Best-effort structured or markdown text, produced by a sidecar tool. This layer is
+DERIVED and NEVER replaces the source. Its role is fast, cheap navigation — not ground truth.
+
+**Binary storage — content-addressed BlobStore.** Original bytes and page images live at
+`.hylla/blobs/<sha256>`. Graph nodes hold a `{hash, content-type, byte-length}` reference
+triple — **bytes are never stored in DGraph** (the rejected-JSON-blob rule is absolute).
+
+**Node model:**
+
+```
+doc.Doc     (raw blob ref; Position==nil for non-byte-addressable formats)
+  └─ doc.Page   (page-image blob ref + extracted page text)
+       └─ doc.Section / doc.Paragraph / doc.Image / doc.Figure / doc.Table
+```
+
+**Tooling (all swappable behind `ports.DocLoader`):**
+
+- **go-pdfium** (MIT, Go-native, no GPU) — page rendering to images.
+- **MinerU** (Apache) or **Docling** (MIT) sidecar — structured extraction; MinerU is
+  preferred for math/LaTeX, Docling for tables.
+- **EPUB** — keep the `.epub` zip as the Layer 0 blob; extract XHTML + images directly (no
+  OCR required).
+
+MCP sampling carries image content blocks natively, so a multimodal consumer model can be
+handed a page image without Hylla touching the model API at all.
+
+### 11.3 Ingest-expensive / consume-cheap philosophy
+
+**Ingestion is where you spend.** It is lossless, may be computationally expensive, and is
+multimodal. The original bytes, page images, and structured extraction are captured ONCE with
+whatever tooling (and model tier) the content demands. After that the lossless graph is
+CHEAP to consume:
+
+- Cheaper models summarize, traverse, and sharpen concept edges.
+- Cross-artifact concept connections surface via the graph structure.
+- The MCP surface increasingly lets the CONSUMER's own model do the reasoning, token-free.
+
+**GOAL — cheapest-model tiering (NOT YET BUILT; community-open):** use the cheapest model
+that suffices for an ingestion task and tier UP only on failure. Cheap-first,
+escalate-on-failure. This is a stated goal and a target for community contribution — it is
+not part of the current build.
+
+**Limitations (stated honestly):**
+
+- Multimodal and lossless capture MUST happen at ingest time. You cannot cheaply reconstruct
+  what was not captured; a text-only ingest of a figure-heavy PDF is permanently lossy.
+- Cheap models can drive text/code graph-directed edits (GDD) in a limited realm, but NOT
+  where Playwright, visual inspection, or runtime verification is required. Those paths still
+  need capable models and human review gates.
