@@ -1,15 +1,15 @@
 # Hylla Investigation Layer — Design Notes (2026-06-15)
 
-> **Status: research notes + DECIDED rulings (2026-06-15).** §§5, 9, 10 record the dev's
-> DECISIONS — name = `debrief`/`debriefs`; Q1 = LLM-judged analogy; Q2 = global concept node
-> per slug; vuln = SARIF-ingest JOIN; killer feature + enforcement tool pair. These are now
-> reflected in CLAUDE.md / AGENTS.md / SPEC.md / README.md (reconciled 2026-06-15). §§1-4, 6
+> **Status: research notes + DECIDED rulings (2026-06-15); rename + drift-JOIN reconciliation complete.** §§5, 9, 10 record the dev's
+> DECISIONS — name = `debrief`/`debriefs` (**rename now complete in code + docs**); Q1 = LLM-judged analogy; Q2 = global concept node
+> per slug; vuln = SARIF-ingest JOIN (**manifest-vs-lock drift JOIN shipped**); killer feature + enforcement tool pair. These are
+> reflected in CLAUDE.md / AGENTS.md / SPEC.md / README.md (reconciled 2026-06-15, updated 2026-06-15). §§1-4, 6
 > remain research/architecture context. Grounded in parallel research agents; survives
 > compaction + container rebuild. Only the forks left in §7 are still open.
 
 ## 1. The anchor: your vision is already the spec (§1.1.20)
 
-SPEC §1.1.20 (dev decision 2026-06-04): **"Hylla is a deterministic skill/primitive
+SPEC §1.1.20 (dev decision 2026-06-04): **"Hylla is a deterministic debrief/primitive
 provider, NOT an agent harness."** Hylla exposes deterministic, token-free primitives over
 MCP and NEVER embeds an agent or renders an LLM verdict. This IS the two-tier seam:
 
@@ -39,7 +39,7 @@ reference-network + deterministic findings; the agent does the thinking.
 
 - A recipe = named, declarative, **deterministic** composition of scoped graph reads +
   §6.12 checks into ONE callable surface with a token budget + a class (A deterministic /
-  B semantic) + optional auto-fire triggers. Authored as files under `.hylla/skills/`.
+  B semantic) + optional auto-fire triggers. Authored as files under `.hylla/debriefs/` (formerly `.hylla/skills/`).
 - **Class A** = fully deterministic (graph queries + static analysis): dead-code,
   leak-pairing, source→sink, complexity/topology, wrapped govulncheck CVEs → returns the
   finding directly, no LLM.
@@ -52,10 +52,11 @@ reference-network + deterministic findings; the agent does the thinking.
   serialize as **SARIF 2.1.0 — the SAME contract used to ingest EXTERNAL tools' findings back
   onto graph nodes.** (This is the load-bearing fact for the vuln strategy below.)
 
-**Built (as of 789f618):** skill engine real (Recipe/RecipeSet/RecipeClass, Validate, Run);
-internal/check Pipeline → SARIF real; `hylla_skill_run/list` live + scope-gated; Class-A
+**Built (as of 789f618 + subsequent rename drop):** skill engine real (Recipe/RecipeSet/RecipeClass, Validate, Run);
+internal/check Pipeline → SARIF real; `hylla_debrief_run` / `hylla_debrief_list` live + scope-gated
+(old `hylla_skill_run` / `hylla_skill_list` remain as deprecated aliases, same handlers); Class-A
 checks now RUN over MCP via parser-backed Scope.Files + `lang.NewGoAnalyzer()`; GoAnalyzer
-has missing-package-doc + (new) blank-import + missing-decl-doc; `serve.go` wires WithParser.
+has missing-package-doc + (new) blank-import + missing-decl-doc; `serve.go` wires `WithParser` + `WithDriftChecker`. (The §6.13 debrief recipe tools register via the separate `WithDebriefs` option — with `WithSkills` as its deprecated alias — but are NOT yet wired into the production `serve` path, pending a recipe-loading source: the tool definitions + alias gate exist, the production registration does not.) Also built: dep.Module nodes from go.mod/go.sum ingest; `ports.DriftChecker.DepDrift` + DGraph adapter; `hylla_vuln_drift` MCP tool; `App.DriftForArtifact` Wails binding; `DriftPanel` FE component (collapsible, shows DriftVersionMismatch / DriftMissingLock / DriftOrphanLock per artifact+branch).
 
 **Gaps for tier-1 "connected investigation group":**
 1. Scope query is FLAT + SINGLE-KEY ("artifact" = whole-artifact node dump). NO
@@ -132,41 +133,42 @@ Hylla's unique value = **cross-surface predicates no single tool catches.**
 - FLUID (LLM judgment, tier 2): postinstall-script intent, typosquat/confusion likelihood,
   live-CVE applicability at investigation time, build-backdoor triage.
 
-## 5. The name — DECIDED: debrief / debriefs (see sec 9/10; staged rename per migration plan)
+## 5. The name — COMPLETE: debrief / debriefs (rename landed)
 
-The internal data model already uses `Recipe`/`RecipeSet`/`RecipeClass`, so "skill" is only
-the top-level NOUN + package name + MCP wire names + config path — the rename maps cleanly
-onto the existing Recipe layer (type names need not change).
+The rename is done. The internal data model uses `Recipe`/`RecipeSet`/`RecipeClass` (unchanged).
+User-facing surfaces are now:
 
-"skill" spans: `internal/skill/`, `internal/mcp/skills.go`, MCP tool strings
-**`hylla_skill_run`/`hylla_skill_list`** (most sensitive external surface), `SkillResult`,
-`.hylla/skills/` config path, `[skills]` TOML, `mcp.WithSkills`, SPEC §6.13/§1.1.20,
-CLAUDE.md/STATUS/HANDOFF. **Rename is STAGED, never a blind `rg` replace.**
+- **Package:** `internal/debrief` (was `internal/skill`).
+- **Result type:** `DebriefResult` (was `SkillResult`).
+- **MCP wire tools:** `hylla_debrief_run` / `hylla_debrief_list` (primary). `hylla_skill_run` / `hylla_skill_list` remain as **deprecated aliases** behind an alias gate in `internal/mcp/server.go` — same handlers, description text flags deprecation.
+- **Config dir:** `.hylla/debriefs/` (was `.hylla/skills/`). `[debriefs]` TOML section (was `[skills]`).
+- **Go option:** `mcp.WithDebriefs` (primary). `mcp.WithSkills` is a deprecated alias that delegates to `WithDebriefs`.
+- **SPEC + docs:** §6.13 / §1.1.20 / §2.1 updated (this reconciliation pass).
 
-Ranked candidates:
-1. **uppslag** (Swedish: a reference-work entry/lookup — headword + definition + cross-refs +
-   context bundle; literally what a tier-1 pull returns). Reinforces hylla=shelf at the
-   lexical level. Zero collisions in the repo. Downside: opaque to English speakers (irrelevant
-   in a CLI/MCP proper-noun context).
-2. **shelfmark** (English; a Dewey call-number — the address that locates + classifies a
-   resource on a shelf; maps onto scope + class + recipe name). Zero collisions.
-3. **atlas** (navigable map over connected territory). Zero collisions; slightly grandiose.
+The three name candidates (uppslag, shelfmark, atlas) evaluated in earlier drafts were superseded by the dev's ruling: **debrief**.
 
-Staged migration: (1) internal pkg rename [no external breakage] → (2) MCP wire names
-[BREAKING — gate behind semver/deprecation alias if any client is wired] → (3) config path
-(`.hylla/skills/` → ? or keep as stable alias) → (4) SPEC + docs → (5) Go options.
+## 6. Concrete build deltas (LEFT-TO-DO, in rough priority)
 
-## 6. Concrete build deltas (the new LEFT-TO-DO, in rough priority)
+**Shipped since this doc was first authored:**
+- dep.Module nodes from go.mod/go.sum ingest (manifest + lock surfaces).
+- `ports.DriftChecker.DepDrift` + DGraph adapter (DriftVersionMismatch / DriftMissingLock / DriftOrphanLock).
+- `hylla_vuln_drift` MCP tool + `App.DriftForArtifact` Wails binding + `DriftPanel` FE component.
+- `hylla_debrief_run` / `hylla_debrief_list` MCP tools; `hylla_skill_*` deprecated-alias gate.
+
+**Remaining:**
 
 1. **Neighborhood scope-key + `suggested_next` projection** — turn the flat single-key scope
    into a start-from-symbol bounded multi-hop pull across all kinds; compose `hylla_neighbors`
    into recipes; add the deterministic `suggested_next` projection (high-fan-in / unenriched /
    version-mismatched / CVE-flagged neighbors). This makes tier-1 a "connected group."
-2. **Dep/config/CI/Docker nodes (§6.7 Pass-1)** — DepManifestParser + Module nodes +
-   DECLARES/RESOLVES_TO/DECLARES_TOOL edges; GH-Actions/Dockerfile/Makefile/lockfile adapters.
+2. **Remaining dep/config/CI/Docker nodes (§6.7 Pass-1)** — DECLARES/RESOLVES_TO/DECLARES_TOOL
+   edges beyond go.mod/go.sum; GH-Actions/Dockerfile/Makefile/lockfile adapters (YAML/TOML CST
+   walkers needed — these yield ZERO structured nodes from bage today).
 3. **Ingest commodity scanners as SARIF edge-sources** (OSV-Scanner, govulncheck, zizmor,
    hadolint, Trivy) rather than reimplement.
-4. **Cross-surface drift checks** (the 3 lead demos) as Class-A recipes.
+4. **Broader cross-surface drift checks** (the 3 lead demos: Reinstalled-CVE, Tool-version drift,
+   Unpinned-action + secret 2-hop path) as Class-A debrief recipes. The manifest-vs-lock
+   dependency drift check is shipped; the Docker/CI/Action surfaces are still ahead.
 5. **Polyglot adapter work**: fix CSS false-positive + TS arrow-const; add config-surface
    walkers; add bage grammars for PHP/Swift/Kotlin (upstream bage work).
 6. Fix `ports.Decl.Kind` Godoc (raw tree-sitter vs canonical).
@@ -180,8 +182,7 @@ surfaces first.
 
 **STILL OPEN (forks for the dev):**
 - **`suggested_next` ownership:** Hylla-deterministic projection (recommended) vs agent-derived.
-- **MCP wire-name breakage tolerance** (are external clients already wired to `hylla_skill_*`
-  before the staged rename to `hylla_debrief_*`).
+- **MCP wire-name breakage tolerance** — resolved: `hylla_skill_*` are now deprecated aliases (same handlers, alias gate ships), so external clients wired to the old names continue to work. No forced migration. Migrate when ready.
 - **Reachability scope** (govulncheck-style call-graph edge vs version-keyed only).
 
 ## 8. Persistence (so the ultracode loop doesn't forget)
@@ -221,9 +222,9 @@ notes carry the one-liners: [[hylla-deterministic-provider-not-harness]],
    Ollama/Haiku for the LLM seam) — [[no-mocks-real-testcontainers-only]]. Land item 3 first (done).
 2. **Hierarchical-summary enforcement** + **cross-domain concept groups across real papers** (the
    killer feature) — real paper fixtures, grounded bottom-up summaries, cross-paper concept edges.
-3. Neighborhood scope-key + `suggested_next`; dep/config/CI/Docker nodes; ingest scanners as SARIF;
-   cross-surface drift checks (the vuln JOIN).
-4. The `skill`→`debrief` staged rename.
+3. Neighborhood scope-key + `suggested_next`; remaining dep/config/CI/Docker nodes; ingest scanners as SARIF;
+   broader cross-surface drift checks (manifest-vs-lock drift shipped; Docker/CI/Action surfaces still ahead).
+4. ~~The `skill`→`debrief` staged rename.~~ **DONE** — `hylla_debrief_*` tools shipped; `hylla_skill_*` deprecated aliases in place; `.hylla/debriefs/` config dir; `DebriefResult` type; docs reconciled.
 5. Polyglot config-surface adapters + PHP/Swift/Kotlin grammars; CSS/TS fixes.
 
 ## 10. Killer-feature design decisions (DECIDED 2026-06-15)
