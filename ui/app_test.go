@@ -295,7 +295,8 @@ func TestNewApp_NilStoragePanics(t *testing.T) {
 // TestApp_GraphForArtifact_ReturnsNodeDTOs verifies the happy path: a seeded
 // FakeStorage with QueryNodesResult maps each node to a GraphNodeDTO with the
 // node's Core.ID as the DTO id, non-empty label, and non-negative x/y coords.
-// The returned GraphDTO carries empty Edges and Metadata matching the node count.
+// The returned GraphDTO carries empty Edges when QueryEdgesResult is nil and
+// Metadata reflecting node count.
 func TestApp_GraphForArtifact_ReturnsNodeDTOs(t *testing.T) {
 	fake := &ports.FakeStorage{
 		QueryNodesResult: []ports.Node{
@@ -316,6 +317,9 @@ func TestApp_GraphForArtifact_ReturnsNodeDTOs(t *testing.T) {
 				CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
 			},
 		},
+		// QueryEdgesResult is nil → FakeStorage returns nil slice; graphDTOFromNodesAndEdges
+		// receives an empty slice and maps zero GraphEdgeDTOs.
+		QueryEdgesResult: nil,
 	}
 	app := NewApp(artifact.New(fake), fake)
 	ctx := context.Background()
@@ -341,11 +345,11 @@ func TestApp_GraphForArtifact_ReturnsNodeDTOs(t *testing.T) {
 	if got.Nodes[0].X < 0 || got.Nodes[0].Y < 0 {
 		t.Errorf("Nodes[0] coords = (%v, %v); want non-negative", got.Nodes[0].X, got.Nodes[0].Y)
 	}
-	// Edges must be empty (edge-read is a later slice).
+	// Edges must be empty when QueryEdgesResult is nil.
 	if len(got.Edges) != 0 {
 		t.Errorf("Edges len = %d; want 0", len(got.Edges))
 	}
-	// Metadata must reflect node count.
+	// Metadata must reflect node count with zero edge counts.
 	if got.Metadata.TotalNodeCount != 2 {
 		t.Errorf("Metadata.TotalNodeCount = %d; want 2", got.Metadata.TotalNodeCount)
 	}
@@ -363,6 +367,118 @@ func TestApp_GraphForArtifact_ReturnsNodeDTOs(t *testing.T) {
 	wantRef := core.ArtifactRef{ArtifactID: "github.com/evanmschultz/hylla", Branch: "main"}
 	if fake.QueryNodesCalls[0].ArtifactRef != wantRef {
 		t.Errorf("QueryNodesCalls[0].ArtifactRef = %+v; want %+v", fake.QueryNodesCalls[0].ArtifactRef, wantRef)
+	}
+	// Verify the QueryEdges call was also forwarded with the correct ArtifactRef.
+	if len(fake.QueryEdgesCalls) != 1 {
+		t.Fatalf("QueryEdgesCalls len = %d; want 1", len(fake.QueryEdgesCalls))
+	}
+	if fake.QueryEdgesCalls[0].ArtifactRef != wantRef {
+		t.Errorf("QueryEdgesCalls[0].ArtifactRef = %+v; want %+v", fake.QueryEdgesCalls[0].ArtifactRef, wantRef)
+	}
+}
+
+// TestApp_GraphForArtifact_ReturnsEdgeDTOs verifies that edges from
+// QueryEdgesResult are mapped into GraphEdgeDTO entries in the returned
+// GraphDTO with correct source, target, label (RelationKind), and synthesised
+// ID. Metadata edge counts must equal the edge count.
+func TestApp_GraphForArtifact_ReturnsEdgeDTOs(t *testing.T) {
+	ref := core.ArtifactRef{ArtifactID: "github.com/evanmschultz/hylla", Branch: "main"}
+	fake := &ports.FakeStorage{
+		QueryNodesResult: []ports.Node{
+			{
+				Core: ports.NodeCore{
+					ID: "pkg/foo", ArtifactRef: ref, Kind: "code.Package",
+				},
+				CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+			},
+		},
+		QueryEdgesResult: []ports.Edge{
+			{
+				SourceNodeID:   "pkg/foo",
+				TargetNodeID:   "pkg/bar",
+				RelationKind:   "imports",
+				AlgoProvenance: "lsp@v1",
+				AlgoConfidence: 1.0,
+				ArtifactRef:    ref,
+				ConfidenceTier: ports.EXTRACTED,
+			},
+			{
+				SourceNodeID:   "pkg/bar",
+				TargetNodeID:   "pkg/baz",
+				RelationKind:   "calls",
+				AlgoProvenance: "lsp@v1",
+				AlgoConfidence: 0.9,
+				ArtifactRef:    ref,
+				ConfidenceTier: ports.EXTRACTED,
+			},
+		},
+	}
+	app := NewApp(artifact.New(fake), fake)
+	ctx := context.Background()
+
+	got, err := app.GraphForArtifact(ctx, ref.ArtifactID, ref.Branch)
+	if err != nil {
+		t.Fatalf("GraphForArtifact() error = %v; want nil", err)
+	}
+	if len(got.Edges) != 2 {
+		t.Fatalf("Edges len = %d; want 2", len(got.Edges))
+	}
+	// First edge: source, target, label must map from the ports.Edge fields.
+	e0 := got.Edges[0]
+	if e0.Source != "pkg/foo" {
+		t.Errorf("Edges[0].Source = %q; want %q", e0.Source, "pkg/foo")
+	}
+	if e0.Target != "pkg/bar" {
+		t.Errorf("Edges[0].Target = %q; want %q", e0.Target, "pkg/bar")
+	}
+	if e0.Label != "imports" {
+		t.Errorf("Edges[0].Label = %q; want %q", e0.Label, "imports")
+	}
+	// ID must be non-empty (synthesised from source+target+relation).
+	if e0.ID == "" {
+		t.Error("Edges[0].ID is empty; want non-empty synthesised ID")
+	}
+	// Second edge.
+	e1 := got.Edges[1]
+	if e1.Source != "pkg/bar" {
+		t.Errorf("Edges[1].Source = %q; want %q", e1.Source, "pkg/bar")
+	}
+	if e1.Target != "pkg/baz" {
+		t.Errorf("Edges[1].Target = %q; want %q", e1.Target, "pkg/baz")
+	}
+	if e1.Label != "calls" {
+		t.Errorf("Edges[1].Label = %q; want %q", e1.Label, "calls")
+	}
+	// Metadata edge counts must equal the edge slice length.
+	if got.Metadata.TotalEdgeCount != 2 {
+		t.Errorf("Metadata.TotalEdgeCount = %d; want 2", got.Metadata.TotalEdgeCount)
+	}
+	if got.Metadata.ReturnedEdgeCount != 2 {
+		t.Errorf("Metadata.ReturnedEdgeCount = %d; want 2", got.Metadata.ReturnedEdgeCount)
+	}
+}
+
+// TestApp_GraphForArtifact_PropagatesEdgeStorageError verifies that a storage
+// error from QueryEdges is returned unchanged so callers can errors.Is against
+// ports.ErrArtifactNotFound or other sentinels. QueryNodes succeeds; only
+// QueryEdges fails.
+func TestApp_GraphForArtifact_PropagatesEdgeStorageError(t *testing.T) {
+	ref := core.ArtifactRef{ArtifactID: "github.com/foo", Branch: "main"}
+	fake := &ports.FakeStorage{
+		QueryNodesResult: []ports.Node{
+			{
+				Core:    ports.NodeCore{ID: "pkg/foo", ArtifactRef: ref, Kind: "code.Package"},
+				CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+			},
+		},
+		QueryEdgesErr: ports.ErrArtifactNotFound,
+	}
+	app := NewApp(artifact.New(fake), fake)
+	ctx := context.Background()
+
+	_, err := app.GraphForArtifact(ctx, ref.ArtifactID, ref.Branch)
+	if !errors.Is(err, ports.ErrArtifactNotFound) {
+		t.Errorf("GraphForArtifact() edge error = %v; want errors.Is(err, ports.ErrArtifactNotFound)", err)
 	}
 }
 
@@ -417,6 +533,68 @@ func TestApp_GraphForArtifact_RejectsInvalidRefs(t *testing.T) {
 				t.Errorf("storage was called %d times; want 0", len(fake.QueryNodesCalls))
 			}
 		})
+	}
+}
+
+// TestGraphDTOFromNodesAndEdges_DistinctAlgoProvenanceProducesDistinctIDs is a
+// regression test for the edge-ID collision bug (SPEC §4.1): two edges sharing
+// identical (SourceNodeID, TargetNodeID, RelationKind) but differing only in
+// AlgoProvenance must produce distinct GraphEdgeDTO.ID values so that SolidJS
+// can use the ID as a stable key without silently dropping the second edge.
+//
+// Fail-before: the old formula src+"->"+tgt+":"+rel omitted AlgoProvenance, so
+// both edges produced the same ID string. Pass-after: the fixed formula
+// includes AlgoProvenance as the fourth "::" segment.
+func TestGraphDTOFromNodesAndEdges_DistinctAlgoProvenanceProducesDistinctIDs(t *testing.T) {
+	ref := core.ArtifactRef{ArtifactID: "github.com/evanmschultz/hylla", Branch: "main"}
+	nodes := []ports.Node{
+		{
+			Core:    ports.NodeCore{ID: "pkg/a", ArtifactRef: ref, Kind: "code.Package"},
+			CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+		},
+		{
+			Core:    ports.NodeCore{ID: "pkg/b", ArtifactRef: ref, Kind: "code.Package"},
+			CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+		},
+	}
+	// Two edges with the same (src, tgt, rel) but different AlgoProvenance.
+	// Per SPEC §4.1 these are distinct edges and must produce distinct DTO IDs.
+	edges := []ports.Edge{
+		{
+			SourceNodeID:   "pkg/a",
+			TargetNodeID:   "pkg/b",
+			RelationKind:   "imports",
+			AlgoProvenance: "lsp@v1",
+			AlgoConfidence: 1.0,
+			ArtifactRef:    ref,
+			ConfidenceTier: ports.EXTRACTED,
+		},
+		{
+			SourceNodeID:   "pkg/a",
+			TargetNodeID:   "pkg/b",
+			RelationKind:   "imports",
+			AlgoProvenance: "static-analysis@v2",
+			AlgoConfidence: 0.9,
+			ArtifactRef:    ref,
+			ConfidenceTier: ports.INFERRED,
+		},
+	}
+
+	dto := graphDTOFromNodesAndEdges(nodes, edges)
+
+	if len(dto.Edges) != 2 {
+		t.Fatalf("Edges len = %d; want 2", len(dto.Edges))
+	}
+	id0 := dto.Edges[0].ID
+	id1 := dto.Edges[1].ID
+	if id0 == "" {
+		t.Error("Edges[0].ID is empty; want non-empty synthesised ID")
+	}
+	if id1 == "" {
+		t.Error("Edges[1].ID is empty; want non-empty synthesised ID")
+	}
+	if id0 == id1 {
+		t.Errorf("Edges[0].ID == Edges[1].ID = %q; want distinct IDs (AlgoProvenance differs)", id0)
 	}
 }
 

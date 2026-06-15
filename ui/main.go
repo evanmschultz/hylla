@@ -108,10 +108,10 @@ func (a *App) GetArtifact(ctx context.Context, ref string) (ArtifactDTO, error) 
 	return dtoFromMeta(meta), nil
 }
 
-// GraphForArtifact fetches all nodes for the artifact identified by artifactID
-// and branch, maps them to a GraphDTO, and returns it to the FE via Wails IPC.
-// Edges are not included in the current slice (edge-read is a later drop);
-// the returned GraphDTO always carries an empty Edges slice.
+// GraphForArtifact fetches all nodes and edges for the artifact identified by
+// artifactID and branch, maps them to a GraphDTO, and returns it to the FE via
+// Wails IPC. Both QueryNodes and QueryEdges are called for the same ArtifactRef;
+// if QueryEdges returns an error it is propagated unchanged.
 //
 // artifactID must be non-empty and must not contain leading/trailing whitespace.
 // branch must be non-empty and must not contain leading/trailing whitespace.
@@ -129,7 +129,11 @@ func (a *App) GraphForArtifact(ctx context.Context, artifactID, branch string) (
 	if err != nil {
 		return GraphDTO{}, err
 	}
-	return graphDTOFromNodes(nodes), nil
+	edges, err := a.storage.QueryEdges(ctx, ports.EdgeQuery{ArtifactRef: ref})
+	if err != nil {
+		return GraphDTO{}, err
+	}
+	return graphDTOFromNodesAndEdges(nodes, edges), nil
 }
 
 // newAppOptions builds the wails options.App struct for the given App

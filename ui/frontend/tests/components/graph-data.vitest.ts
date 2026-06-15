@@ -139,6 +139,38 @@ describe("loadGraph live path", () => {
     expect(dto.edges).toEqual([]);
   });
 
+  it("maps edges from the binding response to GraphEdge shape", async () => {
+    installGraphStub({
+      edges: [
+        { id: "pkg/foo->pkg/bar:imports", source: "pkg/foo", target: "pkg/bar", label: "imports" },
+        { id: "pkg/bar->pkg/baz:calls", source: "pkg/bar", target: "pkg/baz", label: "calls" },
+      ],
+      metadata: {
+        totalNodeCount: 2,
+        totalEdgeCount: 2,
+        returnedNodeCount: 2,
+        returnedEdgeCount: 2,
+      },
+    });
+    const dto = await loadGraph();
+    expect(dto.edges).toHaveLength(2);
+    expect(dto.edges[0]).toMatchObject({
+      id: "pkg/foo->pkg/bar:imports",
+      source: "pkg/foo",
+      target: "pkg/bar",
+      label: "imports",
+    });
+    expect(dto.edges[1]).toMatchObject({
+      id: "pkg/bar->pkg/baz:calls",
+      source: "pkg/bar",
+      target: "pkg/baz",
+      label: "calls",
+    });
+    // Metadata edge counts must flow through.
+    expect(dto.metadata.totalEdgeCount).toBe(2);
+    expect(dto.metadata.returnedEdgeCount).toBe(2);
+  });
+
   it("maps metadata counts from the binding response", async () => {
     installGraphStub({
       metadata: {

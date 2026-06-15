@@ -50,9 +50,8 @@ type GraphNodeDTO struct {
 }
 
 // GraphEdgeDTO is the Wails/JSON wire type for a graph edge. Field names
-// use camelCase JSON tags matching the FE GraphEdge interface.
-// No edges are returned by GraphForArtifact in the current slice (edge-read
-// is a later drop); this type is declared here to complete the DTO cluster.
+// use camelCase JSON tags matching the FE GraphEdge interface in graph-data.ts.
+// GraphForArtifact populates this slice from StoragePort.QueryEdges results.
 type GraphEdgeDTO struct {
 	// ID is the edge's stable identifier.
 	ID string `json:"id"`
@@ -75,15 +74,15 @@ type GraphMetadataDTO struct {
 	// because no cap is applied in the current slice.
 	TotalNodeCount int `json:"totalNodeCount"`
 
-	// TotalEdgeCount is the total number of edges in the full graph. Zero in
-	// the current slice (edge-read is a later drop).
+	// TotalEdgeCount is the total number of edges in the full graph (before
+	// capping). For GraphForArtifact this equals the QueryEdges result length
+	// because no cap is applied.
 	TotalEdgeCount int `json:"totalEdgeCount"`
 
 	// ReturnedNodeCount is the number of nodes returned in this view.
 	ReturnedNodeCount int `json:"returnedNodeCount"`
 
-	// ReturnedEdgeCount is the number of edges returned in this view. Zero in
-	// the current slice.
+	// ReturnedEdgeCount is the number of edges returned in this view.
 	ReturnedEdgeCount int `json:"returnedEdgeCount"`
 }
 
@@ -95,23 +94,28 @@ type GraphDTO struct {
 	// Nodes is the array of graph nodes in this view.
 	Nodes []GraphNodeDTO `json:"nodes"`
 
-	// Edges is the array of graph edges. Empty in the current slice;
-	// edge-read is a later drop.
+	// Edges is the array of graph edges returned by QueryEdges for this artifact.
 	Edges []GraphEdgeDTO `json:"edges"`
 
 	// Metadata carries window/cap state for the returned view.
 	Metadata GraphMetadataDTO `json:"metadata"`
 }
 
-// graphDTOFromNodes maps a slice of ports.Node to a GraphDTO suitable for
-// Wails IPC. Nodes are assigned deterministic grid coordinates in a column-
-// major layout within an 800x500 viewBox. No edges are included in the current
-// slice (edge-read is deferred to a later drop).
+// graphDTOFromNodesAndEdges maps slices of ports.Node and ports.Edge to a
+// GraphDTO suitable for Wails IPC. Nodes are assigned deterministic grid
+// coordinates in a column-major layout within an 800x500 viewBox. Edges are
+// mapped to GraphEdgeDTO using SourceNodeID, TargetNodeID, and RelationKind.
 //
 // Why deterministic layout: storage nodes carry no x/y positions; the FE
 // renderer expects stable coordinates so it can re-render without force-layout.
 // A simple column-major grid is the minimum viable stable layout.
-func graphDTOFromNodes(nodes []ports.Node) GraphDTO {
+//
+// Edge ID: the storage Edge type carries no standalone ID field (identity is
+// expressed by the (ArtifactRef, SourceNodeID, TargetNodeID, RelationKind,
+// AlgoProvenance) tuple per SPEC §4.1). The DTO synthesises a stable string ID
+// by concatenating source+target+relation so the FE can key on it without
+// storing a separate opaque identifier.
+func graphDTOFromNodesAndEdges(nodes []ports.Node, edges []ports.Edge) GraphDTO {
 	const (
 		viewW   = 800.0
 		viewH   = 500.0
@@ -152,14 +156,35 @@ func graphDTOFromNodes(nodes []ports.Node) GraphDTO {
 		}
 	}
 
+	dtoEdges := make([]GraphEdgeDTO, len(edges))
+	for i, e := range edges {
+		// Synthesise a stable edge ID from all five identity components per
+		// SPEC §4.1: (ArtifactRef, SourceNodeID, TargetNodeID, RelationKind,
+		// AlgoProvenance). AlgoProvenance is intentionally included so that two
+		// edges sharing (src, tgt, rel) but differing only in AlgoProvenance
+		// produce distinct IDs — without it the FE SolidJS key would collide
+		// and silently drop the second edge from renders.
+		//
+		// Separator "::" is chosen because it is unlikely to appear in any
+		// component field (node IDs, relation kinds, provenance strings) and
+		// avoids the ambiguity of the previous single-char separator mix.
+		edgeID := e.SourceNodeID + "::" + e.TargetNodeID + "::" + e.RelationKind + "::" + e.AlgoProvenance
+		dtoEdges[i] = GraphEdgeDTO{
+			ID:     edgeID,
+			Source: e.SourceNodeID,
+			Target: e.TargetNodeID,
+			Label:  e.RelationKind,
+		}
+	}
+
 	return GraphDTO{
 		Nodes: dtoNodes,
-		Edges: []GraphEdgeDTO{},
+		Edges: dtoEdges,
 		Metadata: GraphMetadataDTO{
 			TotalNodeCount:    len(nodes),
-			TotalEdgeCount:    0,
+			TotalEdgeCount:    len(edges),
 			ReturnedNodeCount: len(nodes),
-			ReturnedEdgeCount: 0,
+			ReturnedEdgeCount: len(edges),
 		},
 	}
 }
