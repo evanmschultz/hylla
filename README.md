@@ -58,6 +58,20 @@ The design bet is that a one-time, thorough ingest pays for itself the first tim
 
 The target behavior for ingestion is **cheap-first, escalate on failure**: try the cheapest model tier that can handle the artifact; promote to a more capable tier only when the cheaper tier fails or produces below-threshold output. This tiering strategy is **not yet implemented** — it is an open design problem and one of the places we most want community input. The tradeoffs (failure detection heuristics, tier boundaries, cost accounting) are non-trivial and we would rather get them right than ship a bad default.
 
+### Our default tiering (a belief, not a rule)
+
+While the detection heuristics and tier boundaries are still open problems (see above), the hylla-org has a working default we run for our own ingestion — stated here as a **belief**, not a specification, and certainly not an enforcement:
+
+1. **Cheap models do the initial hierarchical summaries.** Each node's summary only needs its own content plus its children's summaries in the prompt. That is exactly what the enforced bottom-up grounding provides, which means a cheap model has everything it needs and nothing more. It is a well-scoped, local task; we believe cheap models handle it well.
+
+2. **A mid-level model creates the concept nodes.** Per-artifact concept-group extraction, and then the cross-artifact concept nodes and edges, need more semantic judgment than plain summarization. We run a mid-tier model for this step in our own ingestion.
+
+3. **Concept connections are cross-checked with vector-similarity search over 5–10 variants.** This catches cross-artifact links that a single cheap pass might miss. Because the lossless graph makes re-running cheap, the cost of a few extra similarity passes is low and the recall gain is real.
+
+Hylla does **not enforce** which model does what. Nothing in the codebase or the protocol mandates this split — you can run a single model for everything, or invert the tiers entirely, and Hylla will not complain. This is simply the default we have settled on for the hylla-org's own use, and we are stating it openly so the community has a concrete starting point to react to, not because we believe it is optimal.
+
+We actively **welcome and encourage community discussion and input** on the cost/quality tiering problem. If you have run different splits, seen failure modes in cheap-model summarization, or have ideas on the right detection heuristics — open an issue or start a discussion. The goal is to get this right, not to defend a default.
+
 ### Limitations (stated plainly)
 
 - **Multimodal capture must happen at ingest time.** You cannot cheaply reconstruct what was not captured. If page images were not rendered at ingest, a later re-index is needed — there is no retroactive losslessness.

@@ -342,10 +342,26 @@ CHEAP to consume:
 - Cross-artifact concept connections surface via the graph structure.
 - The MCP surface increasingly lets the CONSUMER's own model do the reasoning, token-free.
 
-**GOAL — cheapest-model tiering (NOT YET BUILT; community-open):** use the cheapest model
-that suffices for an ingestion task and tier UP only on failure. Cheap-first,
-escalate-on-failure. This is a stated goal and a target for community contribution — it is
-not part of the current build.
+**DEFAULT MODEL TIERING (a BELIEF + the hylla-org default — NOT enforced; anyone may use
+any model):**
+
+1. **Cheap models do the initial hierarchical summaries.** Each node's summary prompt
+   contains only that node's own content plus its children's already-completed summaries —
+   the enforced bottom-up grounding ensures the cheap model never needs to reason across the
+   whole corpus at once. Cheap models handle this well.
+2. **A mid-level model creates concept nodes.** Per-artifact concept-group extraction (which
+   symbols / ideas constitute a coherent concept in this artifact) and the cross-artifact
+   concept nodes + edges (which concepts across sources express the same deep idea) require
+   more semantic judgment than plain summarization; a mid-tier model earns its cost here.
+3. **Concept connections are cross-checked with vector-similarity search over 5–10 variants.**
+   Running multiple phrasings of the same concept through similarity search catches
+   cross-artifact links a single cheap pass might miss. The lossless graph makes re-running
+   this check cheap — nothing needs to be re-ingested.
+
+Hylla does NOT enforce which model does what. This is the default the hylla-org uses for its
+own ingestion and the rule we recommend as a starting point. We state it explicitly as a
+BELIEF and we actively welcome and encourage community discussion and input on solving the
+cost/quality tiering problem optimally — this is one of the open questions in the README.
 
 **Limitations (stated honestly):**
 
