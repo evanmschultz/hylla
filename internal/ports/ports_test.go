@@ -12,9 +12,59 @@ import (
 // compile error immediately if FakeParser or FakeLSP drifts from their
 // respective port interfaces — no test run needed to catch the mismatch.
 var (
-	_ ports.ParserPort = (*ports.FakeParser)(nil)
-	_ ports.LSPPort    = (*ports.FakeLSP)(nil)
+	_ ports.ParserPort     = (*ports.FakeParser)(nil)
+	_ ports.LSPPort        = (*ports.FakeLSP)(nil)
+	_ ports.EnrichmentPort = (*ports.FakeEnrichmentPort)(nil)
 )
+
+// TestFakeEnrichmentPort_Contract verifies the EnrichmentPort test double:
+// Available surfaces its configured error, Enrich records calls and tracks
+// concurrency, and the default summary derives from the representative node ID.
+func TestFakeEnrichmentPort_Contract(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("Available returns configured error", func(t *testing.T) {
+		sentinel := errors.New("no backend")
+		f := &ports.FakeEnrichmentPort{AvailableErr: sentinel}
+		if err := f.Available(ctx); !errors.Is(err, sentinel) {
+			t.Fatalf("got err %v, want %v", err, sentinel)
+		}
+	})
+
+	t.Run("zero-value Available is nil and default summary derives from ID", func(t *testing.T) {
+		f := &ports.FakeEnrichmentPort{}
+		if err := f.Available(ctx); err != nil {
+			t.Fatalf("zero-value Available = %v, want nil", err)
+		}
+		nc := ports.NodeContext{Node: ports.Node{Core: ports.NodeCore{ID: "n1"}}}
+		res, err := f.Enrich(ctx, nc)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Summary != "summary:n1" {
+			t.Errorf("Summary = %q, want %q", res.Summary, "summary:n1")
+		}
+		if f.CallCount() != 1 {
+			t.Errorf("CallCount = %d, want 1", f.CallCount())
+		}
+		if got := f.CalledIDs(); len(got) != 1 || got[0] != "n1" {
+			t.Errorf("CalledIDs = %v, want [n1]", got)
+		}
+	})
+
+	t.Run("EnrichFunc hook overrides default", func(t *testing.T) {
+		sentinel := errors.New("enrich failed")
+		f := &ports.FakeEnrichmentPort{
+			EnrichFunc: func(_ context.Context, _ ports.NodeContext) (ports.EnrichResult, error) {
+				return ports.EnrichResult{}, sentinel
+			},
+		}
+		_, err := f.Enrich(ctx, ports.NodeContext{Node: ports.Node{Core: ports.NodeCore{ID: "x"}}})
+		if !errors.Is(err, sentinel) {
+			t.Fatalf("got err %v, want %v", err, sentinel)
+		}
+	})
+}
 
 // TestFakeParser_ParseFiles verifies that FakeParser returns its configured
 // Files and Err fields verbatim, regardless of the ctx and paths arguments.
