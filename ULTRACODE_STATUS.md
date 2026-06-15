@@ -56,11 +56,18 @@ Backend MVP spine, with a LIVE dogfood proven (real `hylla ingest` of a real pac
 - **Config** (`internal/config`): toml + env cascade. Deps: bage v0.4.0, mcp-sdk v1.6.1,
   fantasy v0.9.0 (fork via `replace`), fang/laslig/go-toml/x-sync.
 
-## IN FLIGHT (when this was written)
+## Wave 7 — LANDED + CI-green (3f26109)
 
-- **Wave 7**: `internal/concept` (cross-file concept-group extraction engine — concept.*
-  nodes + relates-edges, §6.9 canonical stable slugs, INFERRED tier) ∥ `hylla edit` CLI.
-  Built as libs; concept-extraction is NOT yet wired into `hylla_ingest`.
+- **`internal/concept`**: cross-file concept-group extraction engine (concept.* nodes +
+  relates-edges, §6.9 canonical stable slugs via an injected SlugRegistry seam, INFERRED
+  tier). Unit-tested with a FAKE LLM extractor (100% cov). NOT yet wired into `hylla_ingest`
+  — its LIVE test comes after wiring (LEFT-TO-DO item 1). Known NIT: engine does not dedup
+  two extracted labels that slugify identically (storage forward-only surfaces it).
+- **`hylla edit`** (GDD CLI): LIVE-PROVEN end-to-end — `hylla ingest` a fixture -> `hylla edit
+  --file F --line N --new-text T --artifact A` mutates the file on disk via the bage
+  coordinator (2-phase + WAL) AND re-ingests so the graph matches; verified the file changed
+  + node count consistent. Out-of-bounds `--line` now FAILS LOUD (fixed: was silently
+  clamping to EOF). So the GDD git-only edit round-trip (graph<->file, no drift) is real.
 
 ## LEFT TO DO (the tail — roughly in priority order)
 
