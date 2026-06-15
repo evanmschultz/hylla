@@ -134,24 +134,32 @@ type FakeStorage struct {
 	// QueryNodesErr is returned by QueryNodes. Nil means success.
 	QueryNodesErr error
 
-	// QueryEdgesResult is returned by QueryEdges when QueryEdgesErr is nil. If
-	// QueryEdgesFilter is true, the fake applies the EdgeQuery's optional
-	// SourceNodeID / TargetNodeID / RelationKind filters to this slice before
-	// returning; otherwise it returns the slice verbatim.
+	// QueryEdgesResult is returned by QueryEdges when QueryEdgesErr is nil and
+	// the QueryEdgesSeq has been exhausted (or was never set). The result is
+	// returned verbatim — no filtering is applied. Set this field to the exact
+	// slice the test expects the caller to receive for the single-call case.
 	QueryEdgesResult []Edge
+
+	// QueryEdgesSeq is a per-call recorded sequence of preset responses for
+	// multi-call scenarios (e.g. Neighbors "both", which fires an out-query
+	// followed by an in-query). Each QueryEdges call consumes the next element
+	// in order: call 0 returns QueryEdgesSeq[0], call 1 returns QueryEdgesSeq[1],
+	// and so on. Once all elements are consumed the fallback is QueryEdgesResult.
+	// Purely positional — no branching on q.SourceNodeID / q.TargetNodeID /
+	// q.RelationKind. Set each element to the exact slice the caller should see
+	// for that call position.
+	QueryEdgesSeq [][]Edge
 
 	// QueryEdgesErr is returned by QueryEdges. Nil means success.
 	QueryEdgesErr error
 
-	// QueryEdgesFilter, when true, makes QueryEdges apply the EdgeQuery's
-	// optional SourceNodeID / TargetNodeID / RelationKind filters to
-	// QueryEdgesResult. Default false returns the configured result verbatim
-	// (the QueryNodes-style pass-through). Set true to exercise filter logic
-	// without a live adapter.
-	QueryEdgesFilter bool
+	// Artifacts is returned by ListArtifacts when ListArtifactsErr is nil.
+	// Set this field to the exact refs the test expects; ListArtifacts returns
+	// it verbatim. A nil Artifacts field returns a non-nil empty slice (absence
+	// is not an error per the StoragePort contract).
+	Artifacts []core.ArtifactRef
 
-	// ListArtifactsErr is returned by ListArtifacts. Nil means success (the
-	// fake derives distinct refs from recorded WriteNode / WriteNodes calls).
+	// ListArtifactsErr is returned by ListArtifacts. Nil means success.
 	ListArtifactsErr error
 
 	// CloseErr is returned by Close. Nil means success.
@@ -212,8 +220,13 @@ type FakeStorage struct {
 	// CloseCalled is the count of Close() invocations.
 	CloseCalled int
 
-	// mu protects all Calls slices and CloseCalled for concurrent access.
+	// mu protects all Calls slices, CloseCalled, and queryEdgesCallIdx for
+	// concurrent access.
 	mu sync.Mutex
+
+	// queryEdgesCallIdx is the index of the next QueryEdgesSeq element to hand
+	// out. It advances on each QueryEdges call that finds a non-nil QueryEdgesSeq.
+	queryEdgesCallIdx int
 }
 
 // NewFakeStorage returns a zero-valued FakeStorage ready for use as a
@@ -375,47 +388,39 @@ func (f *FakeStorage) QueryNodes(_ context.Context, q NodeQuery) ([]Node, error)
 }
 
 // QueryEdges implements StoragePort. It records the query and returns
-// (QueryEdgesResult, nil) when QueryEdgesErr is nil, or (nil, QueryEdgesErr)
-// when QueryEdgesErr is non-nil. By default the fake returns the configured
-// result verbatim (mirroring the QueryNodes pass-through); set QueryEdgesFilter
-// true to make it apply the EdgeQuery's optional SourceNodeID / TargetNodeID /
-// RelationKind filters server-side-style. ArtifactID-scope filtering is NOT
-// applied — the real scope gate lives in the DGraph adapter; tests assert the
-// recorded query carries the scope.
+// (result, nil) when QueryEdgesErr is nil, or (nil, QueryEdgesErr) when
+// QueryEdgesErr is non-nil. The result is determined purely by call position:
+// if QueryEdgesSeq is non-empty and the current call index has an entry, that
+// entry is returned and the index advances; once exhausted (or if QueryEdgesSeq
+// is nil), the fallback is QueryEdgesResult. No filtering on q fields is applied
+// — filtering by SourceNodeID / TargetNodeID / RelationKind is a storage
+// semantic exercised by the real DGraph integration tests, not this double.
 func (f *FakeStorage) QueryEdges(_ context.Context, q EdgeQuery) ([]Edge, error) {
 	f.mu.Lock()
 	f.QueryEdgesCalls = append(f.QueryEdgesCalls, q)
+	var result []Edge
+	if len(f.QueryEdgesSeq) > 0 && f.queryEdgesCallIdx < len(f.QueryEdgesSeq) {
+		result = f.QueryEdgesSeq[f.queryEdgesCallIdx]
+		f.queryEdgesCallIdx++
+	} else {
+		result = f.QueryEdgesResult
+	}
 	f.mu.Unlock()
 	if f.QueryEdgesErr != nil {
 		return nil, f.QueryEdgesErr
 	}
-	if !f.QueryEdgesFilter {
-		return f.QueryEdgesResult, nil
-	}
-	out := make([]Edge, 0, len(f.QueryEdgesResult))
-	for _, e := range f.QueryEdgesResult {
-		if q.SourceNodeID != "" && e.SourceNodeID != q.SourceNodeID {
-			continue
-		}
-		if q.TargetNodeID != "" && e.TargetNodeID != q.TargetNodeID {
-			continue
-		}
-		if q.RelationKind != "" && e.RelationKind != q.RelationKind {
-			continue
-		}
-		out = append(out, e)
-	}
-	return out, nil
+	return result, nil
 }
 
-// ListArtifacts implements StoragePort. It returns the distinct
-// (artifact_id, branch) refs across every node recorded by WriteNode and
-// WriteNodes — the same "refs derived from stored nodes" semantics the real
-// adapter provides, so service-layer tests exercise the discovery contract
-// without a live DGraph. When ListArtifactsErr is non-nil it is returned
-// verbatim (nil, ListArtifactsErr). The call is always recorded. An empty
-// store returns an empty (non-nil) slice and nil error — absence is not an
-// error.
+// ListArtifacts implements StoragePort. It increments ListArtifactsCalled,
+// returns (nil, ListArtifactsErr) when ListArtifactsErr is non-nil, and
+// otherwise returns the Artifacts preset field verbatim. A nil Artifacts field
+// returns a non-nil empty slice so callers see the "absence is not an error"
+// contract without needing an explicit initialisation in every test. Set
+// Artifacts directly to the refs the test expects; deduplication and
+// derivation from stored nodes are storage semantics exercised by the real
+// DGraph integration tests (TestIntegration_ListArtifacts_ReturnsDistinctRefs),
+// not this double.
 func (f *FakeStorage) ListArtifacts(_ context.Context) ([]core.ArtifactRef, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -423,25 +428,10 @@ func (f *FakeStorage) ListArtifacts(_ context.Context) ([]core.ArtifactRef, erro
 	if f.ListArtifactsErr != nil {
 		return nil, f.ListArtifactsErr
 	}
-
-	seen := make(map[core.ArtifactRef]struct{})
-	out := make([]core.ArtifactRef, 0)
-	add := func(ref core.ArtifactRef) {
-		if _, ok := seen[ref]; ok {
-			return
-		}
-		seen[ref] = struct{}{}
-		out = append(out, ref)
+	if f.Artifacts == nil {
+		return []core.ArtifactRef{}, nil
 	}
-	for i := range f.WriteNodeCalls {
-		add(f.WriteNodeCalls[i].Core.ArtifactRef)
-	}
-	for _, batch := range f.WriteNodesCalls {
-		for i := range batch {
-			add(batch[i].Core.ArtifactRef)
-		}
-	}
-	return out, nil
+	return f.Artifacts, nil
 }
 
 // Close implements StoragePort. It increments CloseCalled and returns CloseErr.

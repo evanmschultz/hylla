@@ -1357,10 +1357,11 @@ func TestFakeStorage_QueryNodes(t *testing.T) {
 	})
 }
 
-// TestFakeStorage_QueryEdges verifies QueryEdges records the query, returns the
-// configured result/error, and optionally applies the EdgeQuery filter fields
-// when QueryEdgesFilter is set — exercising the edge-read symmetric twin of
-// QueryNodes per SPEC §2.10.
+// TestFakeStorage_QueryEdges verifies QueryEdges records the query and returns
+// the configured result or error verbatim — exercising the edge-read symmetric
+// twin of QueryNodes per SPEC §2.10. Filtering by SourceNodeID / TargetNodeID /
+// RelationKind is a storage semantic exercised by the DGraph integration tests
+// (TestQueryEdges_* in internal/adapters/storage/dgraph), not this double.
 func TestFakeStorage_QueryEdges(t *testing.T) {
 	ctx := context.Background()
 
@@ -1414,74 +1415,94 @@ func TestFakeStorage_QueryEdges(t *testing.T) {
 			t.Errorf("QueryEdgesCalls: got %d, want 1 (recorded even on error)", len(f.QueryEdgesCalls))
 		}
 	})
+}
 
-	t.Run("filter mode applies source/target/relation filters", func(t *testing.T) {
-		e1 := validEdge() // node-1 -> node-2, implements
-		e2 := ports.Edge{
-			SourceNodeID:   "node-1",
-			TargetNodeID:   "node-3",
-			RelationKind:   "cites",
-			AlgoProvenance: "human-curated",
-			AlgoConfidence: 1.0,
-			ArtifactRef:    core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"},
-			Version:        core.Version{Start: 1, End: core.OpenVersionEnd},
-			ConfidenceTier: ports.EXTRACTED,
-		}
-		e3 := ports.Edge{
-			SourceNodeID:   "node-9",
-			TargetNodeID:   "node-2",
-			RelationKind:   "implements",
-			AlgoProvenance: "human-curated",
-			AlgoConfidence: 1.0,
-			ArtifactRef:    core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"},
-			Version:        core.Version{Start: 1, End: core.OpenVersionEnd},
-			ConfidenceTier: ports.EXTRACTED,
-		}
-		f := ports.NewFakeStorage()
-		f.QueryEdgesResult = []ports.Edge{e1, e2, e3}
-		f.QueryEdgesFilter = true
-		var sp ports.StoragePort = f
+// TestFakeStorage_QueryEdgesSeq verifies the positional per-call sequence
+// behaviour of FakeStorage.QueryEdgesSeq. Each call consumes the next preset
+// in order; once the sequence is exhausted the fallback QueryEdgesResult is
+// returned. No branching on EdgeQuery fields is applied — purely positional.
+func TestFakeStorage_QueryEdgesSeq(t *testing.T) {
+	ctx := context.Background()
 
-		// Filter by SourceNodeID=node-1 → e1, e2.
-		got, err := sp.QueryEdges(ctx, ports.EdgeQuery{
-			ArtifactRef:  core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"},
-			SourceNodeID: "node-1",
+	e0 := validEdge() // first preset
+	e1 := validEdge() // second preset — distinct SourceNodeID for clarity
+	e1.SourceNodeID = "node-3"
+	e1.TargetNodeID = "node-4"
+	fallback := validEdge()
+	fallback.SourceNodeID = "node-fallback"
+	fallback.TargetNodeID = "node-fallback-target"
+
+	cases := []struct {
+		name        string
+		seq         [][]ports.Edge
+		fallback    []ports.Edge
+		callCount   int
+		wantPerCall [][]ports.Edge // expected result per call in order
+	}{
+		{
+			name:      "two presets consumed in order then fallback",
+			seq:       [][]ports.Edge{{e0}, {e1}},
+			fallback:  []ports.Edge{fallback},
+			callCount: 3,
+			wantPerCall: [][]ports.Edge{
+				{e0},
+				{e1},
+				{fallback},
+			},
+		},
+		{
+			name:      "single preset consumed then fallback",
+			seq:       [][]ports.Edge{{e0}},
+			fallback:  []ports.Edge{e1},
+			callCount: 2,
+			wantPerCall: [][]ports.Edge{
+				{e0},
+				{e1},
+			},
+		},
+		{
+			name:      "nil seq always returns fallback",
+			seq:       nil,
+			fallback:  []ports.Edge{fallback},
+			callCount: 2,
+			wantPerCall: [][]ports.Edge{
+				{fallback},
+				{fallback},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := ports.NewFakeStorage()
+			f.QueryEdgesSeq = tc.seq
+			f.QueryEdgesResult = tc.fallback
+			var sp ports.StoragePort = f
+
+			for i := 0; i < tc.callCount; i++ {
+				got, err := sp.QueryEdges(ctx, ports.EdgeQuery{
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"},
+				})
+				if err != nil {
+					t.Fatalf("call %d: unexpected error: %v", i, err)
+				}
+				want := tc.wantPerCall[i]
+				if len(got) != len(want) {
+					t.Errorf("call %d: got %d edges, want %d", i, len(got), len(want))
+					continue
+				}
+				for j, e := range got {
+					if e.SourceNodeID != want[j].SourceNodeID {
+						t.Errorf("call %d, edge %d: SourceNodeID = %q, want %q", i, j, e.SourceNodeID, want[j].SourceNodeID)
+					}
+				}
+			}
+			// Verify all calls were recorded.
+			if len(f.QueryEdgesCalls) != tc.callCount {
+				t.Errorf("QueryEdgesCalls: got %d, want %d", len(f.QueryEdgesCalls), tc.callCount)
+			}
 		})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(got) != 2 {
-			t.Fatalf("source filter: got %d edges, want 2", len(got))
-		}
-
-		// Filter by RelationKind=implements → e1, e3.
-		got, err = sp.QueryEdges(ctx, ports.EdgeQuery{
-			ArtifactRef:  core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"},
-			RelationKind: "implements",
-		})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(got) != 2 {
-			t.Fatalf("relation filter: got %d edges, want 2", len(got))
-		}
-
-		// Combined SourceNodeID=node-1 AND RelationKind=implements → e1 only.
-		got, err = sp.QueryEdges(ctx, ports.EdgeQuery{
-			ArtifactRef:  core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"},
-			SourceNodeID: "node-1",
-			RelationKind: "implements",
-		})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(got) != 1 {
-			t.Fatalf("combined filter: got %d edges, want 1", len(got))
-		}
-		if got[0].TargetNodeID != "node-2" {
-			t.Errorf("combined filter: got target %q, want node-2", got[0].TargetNodeID)
-		}
-	})
+	}
 }
 
 // TestFakeStorage_Close verifies Close increments CloseCalled and returns

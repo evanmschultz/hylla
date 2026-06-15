@@ -167,38 +167,17 @@ func TestArtifact_New_ImplementsInterface(t *testing.T) {
 	}
 }
 
-// writeValidNode calls FakeStorage.WriteNode with a minimal valid code.* node
-// scoped to ref. It is a test helper for seeding ListArtifacts results because
-// FakeStorage.ListArtifacts derives its output from the WriteNodeCalls slice.
-// The node passes FakeStorage's validation (Kind starts with "code.", CodeExt
-// non-nil, ArtifactRef.ArtifactID non-empty) so it is recorded without error.
-func writeValidNode(t *testing.T, f *ports.FakeStorage, ref core.ArtifactRef, id string) {
-	t.Helper()
-	n := ports.Node{
-		Core: ports.NodeCore{
-			ID:          id,
-			ArtifactRef: ref,
-			Kind:        "code.Function",
-		},
-		CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
-	}
-	if err := f.WriteNode(context.Background(), n); err != nil {
-		t.Fatalf("writeValidNode: %v", err)
-	}
-}
-
-// TestArtifact_List_ReturnsBothArtifacts verifies that List returns all distinct
-// artifact refs that have been written to the store. FakeStorage derives its
-// ListArtifacts output from the WriteNodeCalls slice — seeding two nodes with
-// different ArtifactRefs yields two entries.
+// TestArtifact_List_ReturnsBothArtifacts verifies that List returns all artifact
+// refs supplied by the storage port. The preset Artifacts field on FakeStorage
+// is set directly to the expected refs; derivation from stored nodes is a
+// storage semantic exercised by the DGraph integration tests.
 func TestArtifact_List_ReturnsBothArtifacts(t *testing.T) {
 	ctx := context.Background()
 	ref1 := core.ArtifactRef{ArtifactID: "github.com/example/repo-a", Branch: "main"}
 	ref2 := core.ArtifactRef{ArtifactID: "github.com/example/repo-b", Branch: "main"}
 
 	f := ports.NewFakeStorage()
-	writeValidNode(t, f, ref1, "pkg/a.FuncA")
-	writeValidNode(t, f, ref2, "pkg/b.FuncB")
+	f.Artifacts = []core.ArtifactRef{ref1, ref2}
 
 	svc := artifact.New(f)
 	refs, err := svc.List(ctx)

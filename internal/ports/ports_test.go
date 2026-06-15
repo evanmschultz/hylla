@@ -19,7 +19,7 @@ var (
 
 // TestFakeEnrichmentPort_Contract verifies the EnrichmentPort test double:
 // Available surfaces its configured error, Enrich records calls and tracks
-// concurrency, and the default summary derives from the representative node ID.
+// concurrency, and the constant Summary and Err fields are returned verbatim.
 func TestFakeEnrichmentPort_Contract(t *testing.T) {
 	ctx := context.Background()
 
@@ -31,18 +31,39 @@ func TestFakeEnrichmentPort_Contract(t *testing.T) {
 		}
 	})
 
-	t.Run("zero-value Available is nil and default summary derives from ID", func(t *testing.T) {
+	t.Run("zero-value Available is nil", func(t *testing.T) {
 		f := &ports.FakeEnrichmentPort{}
 		if err := f.Available(ctx); err != nil {
 			t.Fatalf("zero-value Available = %v, want nil", err)
 		}
+	})
+
+	t.Run("Enrich returns constant Summary regardless of node ID", func(t *testing.T) {
+		f := &ports.FakeEnrichmentPort{Summary: "enriched"}
 		nc := ports.NodeContext{Node: ports.Node{Core: ports.NodeCore{ID: "n1"}}}
 		res, err := f.Enrich(ctx, nc)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if res.Summary != "summary:n1" {
-			t.Errorf("Summary = %q, want %q", res.Summary, "summary:n1")
+		if res.Summary != "enriched" {
+			t.Errorf("Summary = %q, want %q", res.Summary, "enriched")
+		}
+		// Same constant for a different node ID.
+		nc2 := ports.NodeContext{Node: ports.Node{Core: ports.NodeCore{ID: "n2"}}}
+		res2, err := f.Enrich(ctx, nc2)
+		if err != nil {
+			t.Fatalf("unexpected error on second call: %v", err)
+		}
+		if res2.Summary != "enriched" {
+			t.Errorf("Summary for n2 = %q, want %q (must be constant)", res2.Summary, "enriched")
+		}
+	})
+
+	t.Run("Enrich records calls and CallCount tracks them", func(t *testing.T) {
+		f := &ports.FakeEnrichmentPort{Summary: "enriched"}
+		nc := ports.NodeContext{Node: ports.Node{Core: ports.NodeCore{ID: "n1"}}}
+		if _, err := f.Enrich(ctx, nc); err != nil {
+			t.Fatalf("unexpected error: %v", err)
 		}
 		if f.CallCount() != 1 {
 			t.Errorf("CallCount = %d, want 1", f.CallCount())
@@ -52,13 +73,9 @@ func TestFakeEnrichmentPort_Contract(t *testing.T) {
 		}
 	})
 
-	t.Run("EnrichFunc hook overrides default", func(t *testing.T) {
+	t.Run("Err preset is returned verbatim", func(t *testing.T) {
 		sentinel := errors.New("enrich failed")
-		f := &ports.FakeEnrichmentPort{
-			EnrichFunc: func(_ context.Context, _ ports.NodeContext) (ports.EnrichResult, error) {
-				return ports.EnrichResult{}, sentinel
-			},
-		}
+		f := &ports.FakeEnrichmentPort{Err: sentinel}
 		_, err := f.Enrich(ctx, ports.NodeContext{Node: ports.Node{Core: ports.NodeCore{ID: "x"}}})
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("got err %v, want %v", err, sentinel)

@@ -487,20 +487,21 @@ func TestNodeDetail_StorageError_ErrArtifactNotFound(t *testing.T) {
 
 // ─── Neighbors tests ─────────────────────────────────────────────────────────
 
-// fakeStorageWithFixture returns a FakeStorage seeded with the fixture
-// QueryEdgesResult. QueryEdgesFilter is set to true so the fake applies
-// SourceNodeID/TargetNodeID filtering, enabling Neighbors "out" vs "in"
-// direction assertions. Callers must configure ReadNodeResult (or per-ID
-// overrides) separately to control what ReadNode returns for each node lookup.
+// fakeStorageWithFixture returns a FakeStorage ready for Neighbors tests.
+// Callers must set QueryEdgesSeq to the per-call edge slices expected for
+// their specific direction ("out", "in", or "both") before constructing the
+// App. ReadNodeResult (or a per-ID stub) must also be set separately.
 func fakeStorageWithFixture() *ports.FakeStorage {
-	fake := ports.NewFakeStorage()
-	fake.QueryEdgesResult = fixtureEdges()
-	fake.QueryEdgesFilter = true
-	return fake
+	return ports.NewFakeStorage()
 }
 
 func TestNeighbors_OutDirection_ReturnsSubgraph(t *testing.T) {
 	fake := fakeStorageWithFixture()
+	// QueryEdgesSeq: one call for "out" from StoragePort — returns the single
+	// "expresses" edge (StoragePort → concept/hexagonal-architecture).
+	fake.QueryEdgesSeq = [][]ports.Edge{
+		{fixtureEdges()[0]}, // out: StoragePort→concept
+	}
 	// ReadNode returns the code node for every call (focal + neighbour).
 	fake.ReadNodeResult = fixtureNodes()[0]
 	app := NewApp(artifact.New(fake), fake)
@@ -540,6 +541,12 @@ func TestNeighbors_OutDirection_ReturnsSubgraph(t *testing.T) {
 // focal node is the target, plus all endpoints as nodes.
 func TestNeighbors_InDirection(t *testing.T) {
 	fake := fakeStorageWithFixture()
+	// QueryEdgesSeq: one call for "in" to concept/hexagonal-architecture —
+	// returns both edges that have concept as TargetNodeID: the "expresses"
+	// (StoragePort→concept) and the "analogous-to" (concept→concept).
+	fake.QueryEdgesSeq = [][]ports.Edge{
+		fixtureEdges(), // in: both edges target concept/hexagonal-architecture
+	}
 	// ReadNode must return a valid node for any ID queried; use the code node for
 	// all calls (the concept node is also returned by the same stub).
 	fake.ReadNodeResult = fixtureNodes()[0]
@@ -577,6 +584,15 @@ func TestNeighbors_InDirection(t *testing.T) {
 // "in" edges, with all unique endpoint nodes included.
 func TestNeighbors_BothDirection(t *testing.T) {
 	fake := fakeStorageWithFixture()
+	// QueryEdgesSeq: two calls for "both" from concept/hexagonal-architecture.
+	//   Call 0 (out): SourceNodeID=concept → only the "analogous-to" self-edge.
+	//   Call 1 (in):  TargetNodeID=concept → both edges (expresses + analogous-to).
+	// Union = 3 edges total (duplicates are not de-duplicated by Neighbors).
+	// Unique node IDs: {concept/hexagonal-architecture, internal/ports.StoragePort} = 2.
+	fake.QueryEdgesSeq = [][]ports.Edge{
+		{fixtureEdges()[1]}, // out: analogous-to (concept→concept)
+		fixtureEdges(),      // in: both edges targeting concept
+	}
 	fake.ReadNodeResult = fixtureNodes()[0]
 	app := NewApp(artifact.New(fake), fake)
 
@@ -649,22 +665,12 @@ func TestNeighbors_StorageEdgeError_Propagated(t *testing.T) {
 
 func TestListArtifacts_ReturnsExpectedDTOs(t *testing.T) {
 	fake := ports.NewFakeStorage()
-	// Seed two nodes with different artifact refs so ListArtifacts returns both.
+	// Preset two distinct artifact refs so ListArtifacts returns both. The
+	// distinct-ref-derivation semantic is a storage concern covered by the real
+	// DGraph integration tests; here we drive the App's projection with canned data.
 	refA := core.ArtifactRef{ArtifactID: "github.com/example/repo-a", Branch: "main"}
 	refB := core.ArtifactRef{ArtifactID: "github.com/example/repo-b", Branch: "main"}
-	for _, ref := range []core.ArtifactRef{refA, refB} {
-		n := ports.Node{
-			Core: ports.NodeCore{
-				ID:          "pkg.Func",
-				ArtifactRef: ref,
-				Kind:        "code.Function",
-			},
-			CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
-		}
-		if err := fake.WriteNode(context.Background(), n); err != nil {
-			t.Fatalf("WriteNode: %v", err)
-		}
-	}
+	fake.Artifacts = []core.ArtifactRef{refA, refB}
 	// Configure ReadArtifact to return a meta for all refs.
 	fake.ReadArtifactResult = ports.ArtifactMeta{
 		SourceURL:   "https://github.com/example/repo",
@@ -707,17 +713,7 @@ func TestListArtifacts_EmptyStore_ReturnsEmptySlice(t *testing.T) {
 
 func TestListArtifacts_MissingMetadata_IncludesEntryWithEmptyFields(t *testing.T) {
 	fake := ports.NewFakeStorage()
-	n := ports.Node{
-		Core: ports.NodeCore{
-			ID:          "pkg.Func",
-			ArtifactRef: fixtureRef,
-			Kind:        "code.Function",
-		},
-		CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
-	}
-	if err := fake.WriteNode(context.Background(), n); err != nil {
-		t.Fatalf("WriteNode: %v", err)
-	}
+	fake.Artifacts = []core.ArtifactRef{fixtureRef}
 	// Force ReadArtifact to return ErrArtifactNotFound for every call.
 	fake.ReadArtifactErr = ports.ErrArtifactNotFound
 

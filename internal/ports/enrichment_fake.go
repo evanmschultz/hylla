@@ -3,28 +3,34 @@ package ports
 import (
 	"context"
 	"sync"
+	"time"
 )
 
 // FakeEnrichmentPort is the in-package test double for EnrichmentPort. It is
 // concurrency-safe so the §7.1 ready-queue scheduler can drive it from a worker
-// pool, and it records every Enrich call (in completion order) so tests can
+// pool, and it records every Enrich call (in dispatch order) so tests can
 // assert dispatch ORDER, concurrency, and SCC-collapse behavior.
 //
 // Behavior is configured via exported fields:
 //   - AvailableErr: returned by Available (nil = backend wired).
-//   - EnrichFunc: optional per-call hook; when set it is invoked (after the
-//     call is recorded) and its result returned, letting tests inject delays,
-//     observe concurrency, or fail a specific node. When nil, Enrich returns a
-//     deterministic summary derived from the unit's representative node ID.
+//   - Summary: the constant Summary string returned by every Enrich call.
+//     Defaults to "enriched" when the zero value is non-empty; callers that
+//     need a non-empty default should set this explicitly.
+//   - Err: returned by every Enrich call (nil by default).
+//   - Delay: how long Enrich sleeps before returning, acting as a timing
+//     fixture that exercises the scheduler's concurrency paths. Sleep is
+//     ctx-cancellable; Delay is constant DATA, not behavioral simulation.
 //
 // Recorded state is read via the accessor methods, which take the same lock the
 // recording path uses.
 type FakeEnrichmentPort struct {
 	AvailableErr error
-	EnrichFunc   func(ctx context.Context, nc NodeContext) (EnrichResult, error)
+	Summary      string
+	Err          error
+	Delay        time.Duration
 
 	mu       sync.Mutex
-	calls    []NodeContext // every Enrich call, in completion-record order.
+	calls    []NodeContext // every Enrich call, in dispatch-record order.
 	inFlight int           // current concurrent Enrich calls.
 	maxPar   int           // high-water mark of concurrent Enrich calls.
 }
@@ -35,9 +41,9 @@ func (f *FakeEnrichmentPort) Available(ctx context.Context) error {
 	return f.AvailableErr
 }
 
-// Enrich records the call, tracks concurrency, and returns either the
-// EnrichFunc result (if configured) or a deterministic summary derived from the
-// representative node ID.
+// Enrich records the call, tracks concurrency, sleeps for the preset Delay
+// (ctx-cancellable), then returns the constant Summary and Err. It never
+// inspects nc to derive the return value.
 func (f *FakeEnrichmentPort) Enrich(ctx context.Context, nc NodeContext) (EnrichResult, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, nc)
@@ -53,16 +59,21 @@ func (f *FakeEnrichmentPort) Enrich(ctx context.Context, nc NodeContext) (Enrich
 		f.mu.Unlock()
 	}()
 
-	if f.EnrichFunc != nil {
-		return f.EnrichFunc(ctx, nc)
+	if f.Delay > 0 {
+		select {
+		case <-time.After(f.Delay):
+		case <-ctx.Done():
+			return EnrichResult{}, ctx.Err()
+		}
 	}
+
 	return EnrichResult{
-		Summary:    "summary:" + nc.Node.Core.ID,
+		Summary:    f.Summary,
 		Provenance: "fake-enrich@test@v0",
-	}, nil
+	}, f.Err
 }
 
-// Calls returns a copy of the recorded Enrich calls in completion-record order.
+// Calls returns a copy of the recorded Enrich calls in dispatch-record order.
 func (f *FakeEnrichmentPort) Calls() []NodeContext {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -88,7 +99,7 @@ func (f *FakeEnrichmentPort) MaxParallel() int {
 }
 
 // CalledIDs returns the representative node ID of each recorded call, in
-// completion-record order, for convenient ordering assertions.
+// dispatch-record order, for convenient ordering assertions.
 func (f *FakeEnrichmentPort) CalledIDs() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

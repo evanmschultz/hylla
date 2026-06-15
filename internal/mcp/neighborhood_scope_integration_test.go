@@ -200,6 +200,28 @@ func relEdge(ref core.ArtifactRef, src, tgt, rel string, tier ports.ConfidenceTi
 	}
 }
 
+// neighborhoodRecipe is a Class-B recipe whose scope is the NEIGHBORHOOD mode.
+// Defined here (not in debrief_test.go) so integration tests that need a real
+// DGraph container can build a scoped Server without importing any unit-test fake.
+func neighborhoodRecipe() debrief.Recipe {
+	return debrief.Recipe{
+		Name:     "debrief",
+		Class:    debrief.RecipeClassSemantic,
+		Scope:    scopeKeyNeighborhood,
+		Question: "what connects here?",
+		Budget:   debrief.TokenBudget{MaxTokens: 1000},
+	}
+}
+
+func mustIntegrationRecipeSet(t *testing.T, recipes ...debrief.Recipe) *debrief.RecipeSet {
+	t.Helper()
+	rs, err := debrief.NewRecipeSet(recipes...)
+	if err != nil {
+		t.Fatalf("NewRecipeSet = %v", err)
+	}
+	return rs
+}
+
 // TestIntegration_NeighborhoodScope_BoundedBFSAndSuggestions seeds a real
 // multi-hop graph (a start node + neighbors across code/doc/concept, including an
 // analogous-to INFERRED edge and an unenriched node) and asserts the bounded BFS
@@ -271,5 +293,146 @@ func TestIntegration_NeighborhoodScope_BoundedBFSAndSuggestions(t *testing.T) {
 	}
 	if !reasons["shared-concept:unconfirmed_edge"] {
 		t.Fatalf("expected shared-concept unconfirmed-edge lead (INFERRED); got %v", suggestions)
+	}
+}
+
+// TestIntegration_NeighborhoodScope_DanglingEdgeUnknown seeds a real graph where
+// one edge points to a node id that was never written, and asserts the BFS records
+// the missing target in Group.Unknowns rather than silently dropping it. This
+// exercises the real QueryEdges + ReadNode miss path against DGraph.
+func TestIntegration_NeighborhoodScope_DanglingEdgeUnknown(t *testing.T) {
+	requireMCPIntegration(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	a := newMCPAdapter(ctx, t)
+	ref := core.ArtifactRef{ArtifactID: "neighborhood-dangling", Branch: "main"}
+	if err := a.UpsertArtifact(ctx, ref, ports.ArtifactMeta{SourceURL: "https://example.com/repo"}); err != nil {
+		t.Fatalf("UpsertArtifact: %v", err)
+	}
+
+	if err := a.WriteNodes(ctx, []ports.Node{codeNode(ref, "anchor", "enriched")}); err != nil {
+		t.Fatalf("WriteNodes: %v", err)
+	}
+	// Write an edge pointing to "ghost" which is never written — dangling target.
+	if err := a.WriteEdges(ctx, []ports.Edge{relEdge(ref, "anchor", "ghost", "calls", ports.EXTRACTED)}); err != nil {
+		t.Fatalf("WriteEdges: %v", err)
+	}
+
+	srv, err := NewServer(a)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	q := &neighborhoodScopeQuery{srv: srv, ref: ref}
+	got, err := q.Gather(ctx, debrief.ScopeRequest{Key: scopeKeyNeighborhood, StartNodeID: "anchor", MaxHops: 2, MaxNodes: 50})
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	if len(got.Group.Unknowns) != 1 || got.Group.Unknowns[0] != "ghost" {
+		t.Fatalf("unknowns = %v, want [ghost]", got.Group.Unknowns)
+	}
+}
+
+// TestIntegration_NeighborhoodScope_RequiresStartNode verifies that running a
+// neighborhood recipe via handleDebriefRun without a start_node fails loud before
+// any storage call — the validation gate fires at the handler layer, not in BFS.
+func TestIntegration_NeighborhoodScope_RequiresStartNode(t *testing.T) {
+	requireMCPIntegration(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	a := newMCPAdapter(ctx, t)
+	ref := core.ArtifactRef{ArtifactID: "neighborhood-nostart", Branch: "main"}
+	if err := a.UpsertArtifact(ctx, ref, ports.ArtifactMeta{SourceURL: "https://example.com/repo"}); err != nil {
+		t.Fatalf("UpsertArtifact: %v", err)
+	}
+
+	srv, err := NewServer(a, WithSkills(mustIntegrationRecipeSet(t, neighborhoodRecipe())))
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	// No StartNode — the handler must reject this before touching storage.
+	in := debriefRunInput{scope: scope{ArtifactID: ref.ArtifactID, Branch: ref.Branch}, Recipe: "debrief"}
+	if _, _, err := srv.handleDebriefRun(ctx, nil, in); err == nil {
+		t.Fatal("want error for neighborhood scope without start_node, got nil")
+	}
+}
+
+// TestIntegration_NeighborhoodScope_UnknownScopeKey verifies that Gather rejects
+// any scope key other than "neighborhood" with a wrapped debrief.ErrUnknownScope
+// when backed by a real DGraph adapter.
+func TestIntegration_NeighborhoodScope_UnknownScopeKey(t *testing.T) {
+	requireMCPIntegration(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	a := newMCPAdapter(ctx, t)
+	ref := core.ArtifactRef{ArtifactID: "neighborhood-unknownkey", Branch: "main"}
+	if err := a.UpsertArtifact(ctx, ref, ports.ArtifactMeta{SourceURL: "https://example.com/repo"}); err != nil {
+		t.Fatalf("UpsertArtifact: %v", err)
+	}
+
+	srv, err := NewServer(a)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	q := &neighborhoodScopeQuery{srv: srv, ref: ref}
+	_, err = q.Gather(ctx, debrief.ScopeRequest{Key: "artifact", StartNodeID: "x"})
+	if !errors.Is(err, debrief.ErrUnknownScope) {
+		t.Fatalf("Gather(artifact) err = %v, want wrapped debrief.ErrUnknownScope", err)
+	}
+}
+
+// TestIntegration_NeighborhoodScope_BoundedByMaxHops seeds a 3-node linear
+// chain (a→b→c) in real DGraph and verifies the BFS honours a 1-hop bound:
+// the 2-hop-away node c is NOT included in the returned group.
+func TestIntegration_NeighborhoodScope_BoundedByMaxHops(t *testing.T) {
+	requireMCPIntegration(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	a := newMCPAdapter(ctx, t)
+	ref := core.ArtifactRef{ArtifactID: "neighborhood-maxhops", Branch: "main"}
+	if err := a.UpsertArtifact(ctx, ref, ports.ArtifactMeta{SourceURL: "https://example.com/repo"}); err != nil {
+		t.Fatalf("UpsertArtifact: %v", err)
+	}
+	nodes := []ports.Node{
+		codeNode(ref, "ha", "enriched"),
+		codeNode(ref, "hb", "enriched"),
+		codeNode(ref, "hc", "enriched"),
+	}
+	if err := a.WriteNodes(ctx, nodes); err != nil {
+		t.Fatalf("WriteNodes: %v", err)
+	}
+	edges := []ports.Edge{
+		relEdge(ref, "ha", "hb", "calls", ports.EXTRACTED),
+		relEdge(ref, "hb", "hc", "calls", ports.EXTRACTED),
+	}
+	if err := a.WriteEdges(ctx, edges); err != nil {
+		t.Fatalf("WriteEdges: %v", err)
+	}
+
+	srv, err := NewServer(a)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	q := &neighborhoodScopeQuery{srv: srv, ref: ref}
+	got, err := q.Gather(ctx, debrief.ScopeRequest{Key: scopeKeyNeighborhood, StartNodeID: "ha", MaxHops: 1, MaxNodes: 50})
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	ids := map[string]bool{}
+	for _, n := range got.Group.Nodes {
+		ids[n.ID] = true
+	}
+	if !ids["ha"] || !ids["hb"] {
+		t.Fatalf("1-hop group must contain ha and hb; got %v", ids)
+	}
+	if ids["hc"] {
+		t.Fatalf("1-hop bound violated: hc (2 hops away) was pulled; got %v", ids)
 	}
 }
