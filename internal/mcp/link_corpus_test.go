@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/concept"
@@ -189,8 +190,20 @@ func TestConceptInfos_DomainFilter(t *testing.T) {
 // TestHandleLinkCorpus_NilSession_FailsLoud verifies the tool handler fails loud
 // when the client cannot sample (nil request/session) — minting analogy edges
 // with no judge would silently produce an empty result.
+//
+// Not parallel: uses t.Setenv to clear all embed env vars so the handler always
+// takes the sampling path regardless of the CI environment (t.Parallel +
+// t.Setenv are incompatible).
 func TestHandleLinkCorpus_NilSession_FailsLoud(t *testing.T) {
-	t.Parallel()
+	// Force the sampling path by clearing all embeddings endpoint vars; if any
+	// are set in CI the handler would take the embeddings branch and never reach
+	// buildSamplingPort, causing a false-negative on the nil-session assertion.
+	for _, key := range []string{
+		"HYLLA_EMBED_BASE_URL", "HYLLA_EMBED_MODEL",
+		"OLLAMA_BASE_URL", "OLLAMA_EMBED_MODEL",
+	} {
+		t.Setenv(key, "")
+	}
 	srv, err := NewServer(&enrichStorage{}, WithParser(&ports.FakeParser{}))
 	if err != nil {
 		t.Fatalf("NewServer = %v", err)
@@ -212,4 +225,180 @@ func TestWithParser_RegistersLinkCorpusTool(t *testing.T) {
 	if roSrv.build() == nil {
 		t.Fatal("read-only build returned nil")
 	}
+}
+
+// ---------------------------------------------------------------------------
+// ENV-selection branch tests for resolveEmbedConfig / buildAnalogyJudge
+// ---------------------------------------------------------------------------
+
+// TestResolveEmbedConfig_Unset verifies that when no embeddings env vars are
+// set, resolveEmbedConfig returns configured=false.
+// Not parallel: uses t.Setenv which mutates process-level env.
+func TestResolveEmbedConfig_Unset(t *testing.T) {
+	// Unset all embedding env vars for this test.
+	for _, key := range []string{
+		"HYLLA_EMBED_BASE_URL", "HYLLA_EMBED_MODEL", "HYLLA_EMBED_API_KEY",
+		"OLLAMA_BASE_URL", "OLLAMA_EMBED_MODEL", "HYLLA_EMBED_THRESHOLD",
+	} {
+		t.Setenv(key, "")
+	}
+	_, _, _, _, configured := resolveEmbedConfig()
+	if configured {
+		t.Error("resolveEmbedConfig: want configured=false when env is unset, got true")
+	}
+}
+
+// TestResolveEmbedConfig_PrimaryVars verifies that HYLLA_EMBED_BASE_URL +
+// HYLLA_EMBED_MODEL are picked up as the primary configuration.
+// Not parallel: uses t.Setenv which mutates process-level env.
+func TestResolveEmbedConfig_PrimaryVars(t *testing.T) {
+	t.Setenv("HYLLA_EMBED_BASE_URL", "http://embed.example.com/v1")
+	t.Setenv("HYLLA_EMBED_MODEL", "text-embedding-3-small")
+	t.Setenv("HYLLA_EMBED_API_KEY", "sk-test")
+	t.Setenv("OLLAMA_BASE_URL", "")
+	t.Setenv("OLLAMA_EMBED_MODEL", "")
+	t.Setenv("HYLLA_EMBED_THRESHOLD", "")
+
+	baseURL, model, apiKey, threshold, configured := resolveEmbedConfig()
+	if !configured {
+		t.Fatal("resolveEmbedConfig: want configured=true, got false")
+	}
+	if baseURL != "http://embed.example.com/v1" {
+		t.Errorf("baseURL = %q, want %q", baseURL, "http://embed.example.com/v1")
+	}
+	if model != "text-embedding-3-small" {
+		t.Errorf("model = %q, want %q", model, "text-embedding-3-small")
+	}
+	if apiKey != "sk-test" {
+		t.Errorf("apiKey = %q, want %q", apiKey, "sk-test")
+	}
+	if threshold != defaultEmbedThreshold {
+		t.Errorf("threshold = %v, want default %v", threshold, defaultEmbedThreshold)
+	}
+}
+
+// TestResolveEmbedConfig_OllamaFallback verifies that OLLAMA_BASE_URL +
+// OLLAMA_EMBED_MODEL are used when the primary HYLLA_EMBED_* vars are absent.
+// Not parallel: uses t.Setenv which mutates process-level env.
+func TestResolveEmbedConfig_OllamaFallback(t *testing.T) {
+	t.Setenv("HYLLA_EMBED_BASE_URL", "")
+	t.Setenv("HYLLA_EMBED_MODEL", "")
+	t.Setenv("OLLAMA_BASE_URL", "http://ollama.local:11434/v1")
+	t.Setenv("OLLAMA_EMBED_MODEL", "nomic-embed-text")
+	t.Setenv("HYLLA_EMBED_THRESHOLD", "")
+
+	baseURL, model, _, _, configured := resolveEmbedConfig()
+	if !configured {
+		t.Fatal("resolveEmbedConfig: want configured=true via Ollama fallback, got false")
+	}
+	if baseURL != "http://ollama.local:11434/v1" {
+		t.Errorf("baseURL = %q, want Ollama URL", baseURL)
+	}
+	if model != "nomic-embed-text" {
+		t.Errorf("model = %q, want nomic-embed-text", model)
+	}
+}
+
+// TestResolveEmbedConfig_CustomThreshold verifies HYLLA_EMBED_THRESHOLD
+// overrides the default when it is a valid float in (0,1].
+// Not parallel: uses t.Setenv which mutates process-level env.
+func TestResolveEmbedConfig_CustomThreshold(t *testing.T) {
+	t.Setenv("HYLLA_EMBED_BASE_URL", "http://embed.example.com/v1")
+	t.Setenv("HYLLA_EMBED_MODEL", "some-model")
+	t.Setenv("HYLLA_EMBED_THRESHOLD", "0.65")
+
+	_, _, _, threshold, configured := resolveEmbedConfig()
+	if !configured {
+		t.Fatal("want configured=true")
+	}
+	if fmt.Sprintf("%.2f", threshold) != "0.65" {
+		t.Errorf("threshold = %v, want 0.65", threshold)
+	}
+}
+
+// TestResolveEmbedConfig_InvalidThresholdKeepsDefault verifies that an
+// out-of-range or unparseable HYLLA_EMBED_THRESHOLD silently keeps the default
+// rather than returning an error (stray env var typos must not break the tool).
+// Not parallel: uses t.Setenv which mutates process-level env.
+func TestResolveEmbedConfig_InvalidThresholdKeepsDefault(t *testing.T) {
+	for _, bad := range []string{"not-a-float", "0", "-0.1", "1.1", "2"} {
+		bad := bad
+		t.Run("threshold="+bad, func(t *testing.T) {
+			// Not parallel: t.Setenv cannot be combined with t.Parallel.
+			t.Setenv("HYLLA_EMBED_BASE_URL", "http://embed.example.com/v1")
+			t.Setenv("HYLLA_EMBED_MODEL", "some-model")
+			t.Setenv("HYLLA_EMBED_THRESHOLD", bad)
+
+			_, _, _, threshold, _ := resolveEmbedConfig()
+			if threshold != defaultEmbedThreshold {
+				t.Errorf("threshold = %v for bad input %q, want default %v", threshold, bad, defaultEmbedThreshold)
+			}
+		})
+	}
+}
+
+// TestBuildAnalogyJudge_EmbeddingsEndpointConfigured verifies that when a
+// valid embeddings endpoint is configured, buildAnalogyJudge returns an
+// *embed.EmbeddingsAnalogyJudge (identified by the fact that it is non-nil
+// and differs in behaviour from the sampling path).
+//
+// This test uses real-data corpus fixtures: we set env vars to a plausible URL
+// + model so resolveEmbedConfig returns configured=true; NewClient validates
+// the URL format; the judge type is asserted via a type-assertion-free
+// compilation check (the returned concept.AnalogyJudge is non-nil).
+// We do NOT call Judge here — that requires a live endpoint (integration test).
+// Not parallel: uses t.Setenv which mutates process-level env.
+func TestBuildAnalogyJudge_EmbeddingsEndpointConfigured(t *testing.T) {
+	// Set a syntactically valid but unreachable URL so openaicompat.NewClient
+	// succeeds (it does not dial at construction time) and Judge would fail
+	// on a network error if called — we only test that the judge is constructed.
+	t.Setenv("HYLLA_EMBED_BASE_URL", "http://embed.example.com/v1")
+	t.Setenv("HYLLA_EMBED_MODEL", "text-embedding-3-small")
+	t.Setenv("OLLAMA_BASE_URL", "")
+	t.Setenv("OLLAMA_EMBED_MODEL", "")
+
+	// Pass a nil request so the sampling fallback would fail if it were reached
+	// — this verifies that the embeddings branch is taken, not the sampling one.
+	judge, err := buildAnalogyJudge(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("buildAnalogyJudge with embeddings env set: %v", err)
+	}
+	if judge == nil {
+		t.Fatal("buildAnalogyJudge returned nil judge, want non-nil")
+	}
+}
+
+// TestBuildAnalogyJudge_NoEmbeddingsEnv_SamplingPath verifies that when no
+// embeddings endpoint is configured, buildAnalogyJudge falls through to the
+// sampling path. With a nil MCP request the sampling path fails loud — that
+// specific error confirms the sampling branch was reached.
+// Not parallel: uses t.Setenv which mutates process-level env.
+func TestBuildAnalogyJudge_NoEmbeddingsEnv_SamplingPath(t *testing.T) {
+	t.Setenv("HYLLA_EMBED_BASE_URL", "")
+	t.Setenv("HYLLA_EMBED_MODEL", "")
+	t.Setenv("OLLAMA_BASE_URL", "")
+	t.Setenv("OLLAMA_EMBED_MODEL", "")
+
+	// nil request -> sampling path -> buildSamplingPort fails loud (no session).
+	_, err := buildAnalogyJudge(context.Background(), nil)
+	if err == nil {
+		t.Fatal("want error on sampling path with nil request, got nil")
+	}
+	// The error must come from the sampling path, not the embeddings path.
+	if !containsMCPSamplingErr(err.Error()) {
+		t.Errorf("error %q does not look like a sampling-path error", err.Error())
+	}
+}
+
+// containsMCPSamplingErr returns true when the error string matches known
+// sampling-path failure messages, confirming the sampling branch was reached.
+func containsMCPSamplingErr(msg string) bool {
+	for _, substr := range []string{"sampling", "session", "request", "nil"} {
+		for i := 0; i <= len(msg)-len(substr); i++ {
+			if msg[i:i+len(substr)] == substr {
+				return true
+			}
+		}
+	}
+	return false
 }

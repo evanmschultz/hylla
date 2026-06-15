@@ -11,10 +11,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/evanmschultz/hylla/internal/adapters/embed"
+	"github.com/evanmschultz/hylla/internal/adapters/llm/openaicompat"
 	"github.com/evanmschultz/hylla/internal/concept"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
@@ -172,25 +175,31 @@ type linkCorpusOutput struct {
 
 // handleLinkCorpus serves hylla_link_corpus. It (1) reads the concept.* nodes
 // from the reserved CorpusRef scope, (2) projects them to []concept.ConceptInfo
-// (optionally filtered to a domain), (3) builds the analogy judge from the
-// calling client's MCP-sampling model, (4) runs concept.LinkCorpus, and (5)
-// writes the minted analogous-to edges. It FAILS LOUD when sampling is
-// unavailable — minting analogy edges with no judge would silently produce an
-// empty result (§1.1.20).
+// (optionally filtered to a domain), (3) selects the analogy judge — embeddings
+// when HYLLA_EMBED_BASE_URL + HYLLA_EMBED_MODEL (or OLLAMA_BASE_URL +
+// OLLAMA_EMBED_MODEL) are configured, sampling otherwise — (4) runs
+// concept.LinkCorpus, and (5) writes the minted analogous-to edges.
+//
+// Judge selection (ENV-based, evaluated at call time):
+//
+//	HYLLA_EMBED_BASE_URL + HYLLA_EMBED_MODEL (primary)
+//	OLLAMA_BASE_URL      + OLLAMA_EMBED_MODEL (fallback)
+//	HYLLA_EMBED_API_KEY  (optional; omitted means "ollama" substituted by NewClient)
+//	HYLLA_EMBED_THRESHOLD (optional float in (0,1]; default 0.80)
+//
+// When an embeddings endpoint is configured but cannot be constructed (bad URL,
+// empty model), the handler FAILS LOUD — a misconfigured endpoint must not
+// silently fall back to sampling (§1.1.20). When no embeddings endpoint is
+// configured the existing MCP-sampling judge is used and sampling must be
+// available in the calling session; the handler fails loud if it is not.
 func (s *Server) handleLinkCorpus(
 	ctx context.Context,
 	req *sdkmcp.CallToolRequest,
 	in linkCorpusInput,
 ) (*sdkmcp.CallToolResult, linkCorpusOutput, error) {
-	// Build the sampling-backed model FIRST and fail loud before any storage
-	// work when the client cannot judge — there is no point reading the corpus
-	// only to discover we cannot link it.
-	sp, err := buildSamplingPort(ctx, req)
-	if err != nil {
-		return nil, linkCorpusOutput{}, fmt.Errorf("mcp: hylla_link_corpus: %w", err)
-	}
-
-	judge, err := newSamplingAnalogyJudge(sp.model)
+	// Select the judge FIRST and fail loud before any storage work — there is
+	// no point reading the corpus only to discover the judge cannot be built.
+	judge, err := buildAnalogyJudge(ctx, req)
 	if err != nil {
 		return nil, linkCorpusOutput{}, fmt.Errorf("mcp: hylla_link_corpus: %w", err)
 	}
@@ -200,6 +209,104 @@ func (s *Server) handleLinkCorpus(
 		return nil, linkCorpusOutput{}, fmt.Errorf("mcp: hylla_link_corpus: %w", err)
 	}
 	return nil, res, nil
+}
+
+// defaultEmbedThreshold is the cosine similarity floor used by the embeddings
+// judge when HYLLA_EMBED_THRESHOLD is unset. 0.80 is a reasonable production
+// default for normalized text embeddings: pairs scoring below it are rarely
+// cross-domain analogies, and most decent embedding models place genuinely
+// analogous cross-domain concepts comfortably above this floor.
+const defaultEmbedThreshold = 0.80
+
+// buildAnalogyJudge selects between the embeddings judge and the sampling
+// judge based on the runtime environment:
+//
+//   - If HYLLA_EMBED_BASE_URL+HYLLA_EMBED_MODEL (or OLLAMA_BASE_URL+
+//     OLLAMA_EMBED_MODEL) are set, it constructs an EmbeddingsAnalogyJudge
+//     backed by an openaicompat.Client and fails loud on any construction error.
+//   - Otherwise it falls through to the MCP-sampling judge, which requires a
+//     live sampling session in req (also fails loud when absent).
+//
+// This is evaluated at CALL TIME so the caller can override env vars between
+// test runs without restarting the server.
+func buildAnalogyJudge(ctx context.Context, req *sdkmcp.CallToolRequest) (concept.AnalogyJudge, error) {
+	baseURL, model, apiKey, threshold, configured := resolveEmbedConfig()
+	if configured {
+		client, err := openaicompat.NewClient(baseURL, apiKey, model)
+		if err != nil {
+			return nil, fmt.Errorf("build embeddings judge: openaicompat.NewClient: %w", err)
+		}
+		j, err := embed.NewEmbeddingsAnalogyJudge(client, threshold)
+		if err != nil {
+			return nil, fmt.Errorf("build embeddings judge: %w", err)
+		}
+		return j, nil
+	}
+
+	// Fail loud on partial primary config (exactly one of HYLLA_EMBED_BASE_URL /
+	// HYLLA_EMBED_MODEL set): a half-configured endpoint must not silently fall
+	// through to sampling — the caller almost certainly intended embeddings and
+	// would receive silently wrong analogy verdicts (§1.1.20).
+	primaryURL := os.Getenv("HYLLA_EMBED_BASE_URL")
+	primaryModel := os.Getenv("HYLLA_EMBED_MODEL")
+	if (primaryURL == "") != (primaryModel == "") {
+		return nil, fmt.Errorf("partial embeddings config: set both HYLLA_EMBED_BASE_URL and HYLLA_EMBED_MODEL or neither (got base_url=%q model=%q)", primaryURL, primaryModel)
+	}
+
+	// Fall through to sampling judge — requires a live MCP session.
+	sp, err := buildSamplingPort(ctx, req)
+	if err != nil {
+		return nil, fmt.Errorf("build sampling judge: %w", err)
+	}
+	j, err := newSamplingAnalogyJudge(sp.model)
+	if err != nil {
+		return nil, fmt.Errorf("build sampling judge: %w", err)
+	}
+	return j, nil
+}
+
+// resolveEmbedConfig reads the embeddings endpoint configuration from the
+// environment. It prefers HYLLA_EMBED_* vars and falls back to OLLAMA_*
+// variants only when BOTH primary vars are absent. Exactly one primary var set
+// is an explicit misconfiguration: configured=false and errPartial non-nil so
+// the caller can fail loud rather than silently falling back to a wrong path
+// (§1.1.20). configured is true only when BOTH baseURL and model are non-empty
+// after the fallback chain.
+func resolveEmbedConfig() (baseURL, model, apiKey string, threshold float64, configured bool) {
+	baseURL = os.Getenv("HYLLA_EMBED_BASE_URL")
+	model = os.Getenv("HYLLA_EMBED_MODEL")
+	apiKey = os.Getenv("HYLLA_EMBED_API_KEY")
+
+	if baseURL == "" && model == "" {
+		// BOTH primary vars absent — try the Ollama-convention fallback.
+		if fb := os.Getenv("OLLAMA_BASE_URL"); fb != "" {
+			baseURL = fb
+		}
+		if fm := os.Getenv("OLLAMA_EMBED_MODEL"); fm != "" {
+			model = fm
+		}
+	}
+	// Partial primary config (exactly one of the two primary vars set) is a
+	// misconfiguration: the caller receives configured=false so it does NOT
+	// silently fall through to sampling. The caller (buildAnalogyJudge) must
+	// detect this via the still-empty var and surface an explicit error.
+
+	if baseURL == "" || model == "" {
+		return "", "", "", 0, false
+	}
+
+	threshold = defaultEmbedThreshold
+	if raw := os.Getenv("HYLLA_EMBED_THRESHOLD"); raw != "" {
+		var parsed float64
+		if _, err := fmt.Sscanf(raw, "%f", &parsed); err == nil && parsed > 0 && parsed <= 1 {
+			threshold = parsed
+		}
+		// Silently ignore an unparseable or out-of-range threshold and keep the
+		// default — the caller will get the default judge rather than an error,
+		// which is preferable to breaking the tool on a stray env var typo.
+	}
+
+	return baseURL, model, apiKey, threshold, true
 }
 
 // linkCorpus is the storage-bound core of handleLinkCorpus, split from the
