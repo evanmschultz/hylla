@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"embed"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	blobfs "github.com/evanmschultz/hylla/internal/adapters/blob/fs"
 	"github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ports"
@@ -46,33 +48,63 @@ var ErrInvalidNodeRef = errors.New("invalid node ref")
 // errors.Is to distinguish a bad direction from a storage-layer error.
 var ErrInvalidDirection = errors.New("invalid direction")
 
+// ErrInvalidDriftRef is returned by DriftForArtifact when the artifactID or
+// branch parameter fails Wails-boundary validation. Callers may use errors.Is
+// to distinguish a malformed ref from a storage-layer error.
+var ErrInvalidDriftRef = errors.New("invalid drift ref")
+
 //go:embed all:frontend/dist
 var assets embed.FS
 
 // App is the Wails application struct bound to the frontend via IPC.
 // It stores the Wails runtime context, the injected artifact service used by
-// IPC bindings, and the storage port used by graph queries.
+// IPC bindings, the storage port used by graph queries, and an optional
+// BlobStore for lossless page-image retrieval (SPEC §6.6.6).
 // Public methods on App are reachable from JavaScript as window.go.main.App.*
 type App struct {
 	ctx       context.Context
 	artifacts artifact.Artifact
 	storage   ports.StoragePort
+	blobs     ports.BlobStore // optional; nil means NodePageImage returns ""
+}
+
+// AppOption is a functional option for NewApp. Options are applied in order
+// after the required fields (artifacts, storage) are set. This allows callers
+// to extend App construction without breaking existing NewApp(artifacts, storage)
+// call sites — the variadic opts parameter defaults to empty.
+type AppOption func(*App)
+
+// WithBlobStore wires an optional ports.BlobStore into App, enabling the
+// NodePageImage binding to serve lossless page renders. When omitted, App
+// construction proceeds without blob support and NodePageImage gracefully
+// returns an empty string.
+func WithBlobStore(bs ports.BlobStore) AppOption {
+	return func(a *App) {
+		a.blobs = bs
+	}
 }
 
 // NewApp constructs an App with the given artifact service and storage port.
+// Optional functional options (see AppOption) extend the construction without
+// breaking existing callers — NewApp(artifacts, storage) still compiles and
+// behaves identically to the previous non-variadic signature.
 // It panics if artifacts or storage is nil, since both are required for the
 // IPC bindings to function correctly.
-func NewApp(artifacts artifact.Artifact, storage ports.StoragePort) *App {
+func NewApp(artifacts artifact.Artifact, storage ports.StoragePort, opts ...AppOption) *App {
 	if artifacts == nil {
 		panic("NewApp: artifacts service is nil")
 	}
 	if storage == nil {
 		panic("NewApp: storage port is nil")
 	}
-	return &App{
+	a := &App{
 		artifacts: artifacts,
 		storage:   storage,
 	}
+	for _, opt := range opts {
+		opt(a)
+	}
+	return a
 }
 
 // startup wires the runtime context. Called by Wails when the app starts.
@@ -405,6 +437,103 @@ func (a *App) ConceptsForArtifact(ctx context.Context, artifactID, branch string
 	return graphDTOFromNodesAndEdges(nodes, conceptEdges), nil
 }
 
+// DriftForArtifact surfaces manifest-vs-lock dependency drift findings for the
+// artifact identified by artifactID and branch. It is the Wails binding for the
+// cross-surface vuln JOIN: it finds dependencies that disagree between the
+// manifest surface (go.mod, package.json) and the lock surface (go.sum,
+// package-lock.json), which per-surface analysis cannot detect.
+//
+// DriftForArtifact type-asserts the App's storage port to ports.DriftChecker. If
+// the backend does not implement DriftChecker (e.g. the fake dev path), the
+// method returns a non-nil empty slice and nil error — drift is gracefully
+// unavailable rather than an error condition. When DriftChecker is available,
+// each finding is mapped to a DriftFindingDTO and returned.
+//
+// artifactID and branch follow the same whitespace/empty validation rules as
+// GraphForArtifact; violations return ErrInvalidDriftRef.
+func (a *App) DriftForArtifact(ctx context.Context, artifactID, branch string) ([]DriftFindingDTO, error) {
+	if strings.TrimSpace(artifactID) != artifactID || artifactID == "" {
+		return nil, fmt.Errorf("DriftForArtifact: %w: artifactID %q is empty or has leading/trailing whitespace", ErrInvalidDriftRef, artifactID)
+	}
+	if strings.TrimSpace(branch) != branch || branch == "" {
+		return nil, fmt.Errorf("DriftForArtifact: %w: branch %q is empty or has leading/trailing whitespace", ErrInvalidDriftRef, branch)
+	}
+
+	dc, ok := a.storage.(ports.DriftChecker)
+	if !ok {
+		// Storage backend does not implement DriftChecker; drift is gracefully
+		// unavailable. Return non-nil empty slice so the FE can distinguish
+		// "no findings" from an error.
+		return []DriftFindingDTO{}, nil
+	}
+
+	ref := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
+	findings, err := dc.DepDrift(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]DriftFindingDTO, len(findings))
+	for i, f := range findings {
+		out[i] = driftFindingDTOFromFinding(f)
+	}
+	return out, nil
+}
+
+// NodePageImage fetches the lossless rendered page image for a doc.Page node,
+// identified by nodeID within the artifact scoped to artifactID and branch.
+// It returns a base64-encoded data-URI string ("data:<contentType>;base64,<b64>")
+// so the FE can render the original page image without a separate HTTP round-trip.
+//
+// NodePageImage returns "" (empty string, nil error) in the following cases:
+//   - the node is not a doc.Page node, or DocExt.PageImage is nil
+//   - the App was constructed without a BlobStore (WithBlobStore was not passed)
+//
+// This graceful empty return lets the FE show a placeholder without treating
+// absence as an error. Storage errors from ReadNode and blob-fetch errors from
+// BlobStore.Get are propagated unchanged.
+//
+// The lossless-render principle (SPEC §6.6.6): original binary artifacts are
+// stored once in the BlobStore; the graph node carries only a BlobRef. This
+// binding makes the rendered image available to the FE without duplicating bytes
+// in the graph.
+//
+// artifactID, branch, and nodeID follow the same whitespace/empty validation
+// rules as NodeDetail; violations return ErrInvalidNodeRef.
+func (a *App) NodePageImage(ctx context.Context, artifactID, branch, nodeID string) (string, error) {
+	if strings.TrimSpace(artifactID) != artifactID || artifactID == "" {
+		return "", fmt.Errorf("NodePageImage: %w: artifactID %q is empty or has leading/trailing whitespace", ErrInvalidNodeRef, artifactID)
+	}
+	if strings.TrimSpace(branch) != branch || branch == "" {
+		return "", fmt.Errorf("NodePageImage: %w: branch %q is empty or has leading/trailing whitespace", ErrInvalidNodeRef, branch)
+	}
+	if strings.TrimSpace(nodeID) != nodeID || nodeID == "" {
+		return "", fmt.Errorf("NodePageImage: %w: nodeID %q is empty or has leading/trailing whitespace", ErrInvalidNodeRef, nodeID)
+	}
+
+	ref := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
+	n, err := a.storage.ReadNode(ctx, ref, nodeID)
+	if err != nil {
+		return "", err
+	}
+
+	// Return "" gracefully when no page image is available or no BlobStore wired.
+	if n.DocExt == nil || n.DocExt.PageImage == nil || a.blobs == nil {
+		return "", nil
+	}
+
+	data, err := a.blobs.Get(ctx, *n.DocExt.PageImage)
+	if err != nil {
+		return "", fmt.Errorf("NodePageImage: fetch blob for node %q: %w", nodeID, err)
+	}
+
+	contentType := n.DocExt.PageImage.ContentType
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	return "data:" + contentType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+}
+
 // newAppOptions builds the wails options.App struct for the given App
 // instance. Extracted from main() so tests can verify the configuration
 // without invoking wails.Run (which would launch a native window).
@@ -495,13 +624,45 @@ func newStorage(ctx context.Context) (ports.StoragePort, error) {
 // one-statement wrapper that calls log.Fatal on any returned error; run()
 // constructs the App, builds the options, and hands them to runWails (which
 // defaults to wails.Run but can be swapped in tests).
+//
+// Production wiring for lossless page images (SPEC §6.6.6): when the real DGraph
+// storage backend is selected (HYLLA_UI_STORAGE="" or "dgraph"), a filesystem
+// BlobStore is constructed from HYLLA_BLOBS_ROOT (default ".hylla/blobs") and
+// wired into App via WithBlobStore. For the "fake" dev path, no BlobStore is
+// wired — NodePageImage gracefully returns "" for that path.
 func run() error {
-	storage, err := newStorage(context.Background())
+	ctx := context.Background()
+	storage, err := newStorage(ctx)
 	if err != nil {
 		return fmt.Errorf("storage init: %w", err)
 	}
 	artifacts := artifact.New(storage)
-	app := NewApp(artifacts, storage)
+
+	// Wire the filesystem BlobStore for the production DGraph path so
+	// NodePageImage can serve lossless page renders (SPEC §6.6.6).
+	// HYLLA_BLOBS_ROOT defaults to ".hylla/blobs" — the conventional location
+	// under the project root where the ingest pipeline stores page images.
+	// For the "fake" dev path (ports.FakeStorage) no BlobStore is wired;
+	// NodePageImage returns "" gracefully when a.blobs == nil.
+	var appOpts []AppOption
+	blobsRoot := strings.TrimSpace(os.Getenv("HYLLA_BLOBS_ROOT"))
+	if blobsRoot == "" {
+		blobsRoot = ".hylla/blobs"
+	}
+	if _, ok := storage.(*ports.FakeStorage); !ok {
+		// Only wire the filesystem BlobStore for non-fake storage backends.
+		bs, bsErr := blobfs.NewStore(blobsRoot)
+		if bsErr != nil {
+			// Blob store construction failure is non-fatal: NodePageImage will
+			// return "" for all nodes, degrading gracefully instead of aborting
+			// the whole app startup. Log the failure so the operator sees it.
+			log.Printf("run: blob store init at %q failed (NodePageImage will be unavailable): %v", blobsRoot, bsErr)
+		} else {
+			appOpts = append(appOpts, WithBlobStore(bs))
+		}
+	}
+
+	app := NewApp(artifacts, storage, appOpts...)
 	return runWails(newAppOptions(app))
 }
 

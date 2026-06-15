@@ -302,6 +302,11 @@ type NodeDetailDTO struct {
 	// algorithms; "human-curated" for human overrides.
 	Provenance string `json:"provenance"`
 
+	// EnrichmentStatus is the lifecycle status of enrichment for this node.
+	// Values: "enriched", "enrichment_ineligible". Per §4.1.1.
+	// May be empty for nodes not yet processed by the enrichment pipeline.
+	EnrichmentStatus string `json:"enrichmentStatus"`
+
 	// ConceptSlug is the URL-safe canonical identifier for this concept node.
 	// Empty for non-concept nodes (Kind prefix != "concept.").
 	ConceptSlug string `json:"conceptSlug,omitempty"`
@@ -312,18 +317,62 @@ type NodeDetailDTO struct {
 	ConceptDomain string `json:"conceptDomain,omitempty"`
 }
 
+// DriftFindingDTO is the Wails/JSON wire type for a single cross-surface
+// dependency drift finding returned by App.DriftForArtifact. It surfaces the
+// manifest-vs-lock discrepancy so the FE can render the vuln JOIN view.
+//
+// This is Hylla's cross-surface JOIN differentiator: a vulnerability that only
+// appears when joining manifest dep nodes against lock dep nodes — invisible to
+// per-surface analysis — is surfaced here as a concrete, queryable finding.
+type DriftFindingDTO struct {
+	// Module is the canonical module path or package name for the dependency
+	// that drifted (e.g. "github.com/foo/bar"). Mirrors ports.DriftFinding.Module.
+	Module string `json:"module"`
+
+	// Ecosystem is the package ecosystem this module belongs to
+	// (e.g. "go", "npm"). Mirrors ports.DriftFinding.Ecosystem.
+	Ecosystem string `json:"ecosystem"`
+
+	// ManifestVersion is the version string observed on the manifest surface.
+	// Empty string means the module is absent from the manifest (orphan-lock case).
+	ManifestVersion string `json:"manifestVersion"`
+
+	// LockVersion is the version string observed on the lock surface.
+	// Empty string means the module is absent from the lockfile (missing-lock case).
+	LockVersion string `json:"lockVersion"`
+
+	// Kind classifies the discrepancy: one of "version-mismatch",
+	// "missing-lock", or "orphan-lock". Mirrors ports.DriftKind.
+	Kind string `json:"kind"`
+}
+
+// driftFindingDTOFromFinding maps a ports.DriftFinding to a DriftFindingDTO for
+// Wails IPC. All fields are copied verbatim; DriftKind is converted to string
+// since the FE does not need the Go type.
+func driftFindingDTOFromFinding(f ports.DriftFinding) DriftFindingDTO {
+	return DriftFindingDTO{
+		Module:          f.Module,
+		Ecosystem:       f.Ecosystem,
+		ManifestVersion: f.ManifestVersion,
+		LockVersion:     f.LockVersion,
+		Kind:            string(f.Kind),
+	}
+}
+
 // nodeDetailDTOFromNode maps a ports.Node to a NodeDetailDTO for Wails IPC.
 // ConceptSlug and ConceptDomain are populated only when node.ConceptExt is
 // non-nil (i.e. the node's Kind starts with "concept."). All other fields
-// are taken from NodeCore unconditionally.
+// are taken from NodeCore unconditionally. EnrichmentStatus is forwarded from
+// NodeCore.EnrichmentStatus so the FE can display enrichment lifecycle state.
 func nodeDetailDTOFromNode(n ports.Node) NodeDetailDTO {
 	dto := NodeDetailDTO{
-		Id:         n.Core.ID,
-		Kind:       n.Core.Kind,
-		Summary:    n.Core.Summary,
-		Content:    n.Core.Content,
-		Docstring:  n.Core.Docstring,
-		Provenance: n.Core.EnrichmentAlgoProvenance,
+		Id:               n.Core.ID,
+		Kind:             n.Core.Kind,
+		Summary:          n.Core.Summary,
+		Content:          n.Core.Content,
+		Docstring:        n.Core.Docstring,
+		Provenance:       n.Core.EnrichmentAlgoProvenance,
+		EnrichmentStatus: n.Core.EnrichmentStatus,
 	}
 	if n.ConceptExt != nil {
 		dto.ConceptSlug = n.ConceptExt.Slug

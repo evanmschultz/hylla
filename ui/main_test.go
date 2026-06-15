@@ -882,3 +882,284 @@ func TestGraphForArtifact_NodeDTOPopulatesKindAndSummary(t *testing.T) {
 		t.Errorf("Summary: got %q, want %q", n.Summary, "hexagonal boundary")
 	}
 }
+
+// ─── EnrichmentStatus tests ──────────────────────────────────────────────────
+
+// TestNodeDetail_IncludesEnrichmentStatus verifies that NodeDetailDTO.EnrichmentStatus
+// is populated from NodeCore.EnrichmentStatus so the FE can surface enrichment
+// lifecycle state without a second request.
+func TestNodeDetail_IncludesEnrichmentStatus(t *testing.T) {
+	tests := []struct {
+		name   string
+		status string
+	}{
+		{"enriched", "enriched"},
+		{"enrichment_ineligible", "enrichment_ineligible"},
+		{"empty", ""},
+	}
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			node := ports.Node{
+				Core: ports.NodeCore{
+					ID:                       "internal/ports.StoragePort",
+					ArtifactRef:              fixtureRef,
+					Kind:                     "code.Interface",
+					Summary:                  "StoragePort is the hexagonal boundary.",
+					EnrichmentAlgoProvenance: "llm@v1",
+					EnrichmentStatus:         tc.status,
+				},
+				CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+			}
+			fake := ports.NewFakeStorage()
+			fake.ReadNodeResult = node
+			app := NewApp(artifact.New(fake), fake)
+
+			dto, err := app.NodeDetail(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, node.Core.ID)
+			if err != nil {
+				t.Fatalf("NodeDetail: unexpected error: %v", err)
+			}
+			if dto.EnrichmentStatus != tc.status {
+				t.Errorf("EnrichmentStatus: got %q, want %q", dto.EnrichmentStatus, tc.status)
+			}
+		})
+	}
+}
+
+// ─── DriftForArtifact tests ──────────────────────────────────────────────────
+
+// driftCapableStorage is a canned-data StoragePort+DriftChecker wrapper that
+// returns preset DriftFinding data (no logic), mirroring the driftCapableStorage
+// pattern in cmd/hylla/serve_test.go.
+type driftCapableStorage struct {
+	*ports.FakeStorage
+	findings []ports.DriftFinding
+}
+
+// DepDrift implements ports.DriftChecker. It returns the preset findings slice
+// verbatim — pure canned data, no logic.
+func (d *driftCapableStorage) DepDrift(_ context.Context, _ core.ArtifactRef) ([]ports.DriftFinding, error) {
+	return d.findings, nil
+}
+
+var _ ports.DriftChecker = (*driftCapableStorage)(nil)
+
+// TestDriftForArtifact_ReturnsMappedFindings verifies that when the storage
+// backend implements DriftChecker, DriftForArtifact returns findings mapped to
+// DriftFindingDTOs with correct field values.
+func TestDriftForArtifact_ReturnsMappedFindings(t *testing.T) {
+	preset := []ports.DriftFinding{
+		{
+			Module:          "github.com/foo/bar",
+			Ecosystem:       "go",
+			ManifestVersion: "v1.2.0",
+			LockVersion:     "v1.3.1",
+			Kind:            ports.DriftVersionMismatch,
+		},
+		{
+			Module:          "github.com/baz/qux",
+			Ecosystem:       "go",
+			ManifestVersion: "v0.5.0",
+			LockVersion:     "",
+			Kind:            ports.DriftMissingLock,
+		},
+	}
+	dc := &driftCapableStorage{FakeStorage: ports.NewFakeStorage(), findings: preset}
+	app := NewApp(artifact.New(dc), dc)
+
+	dtos, err := app.DriftForArtifact(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch)
+	if err != nil {
+		t.Fatalf("DriftForArtifact: unexpected error: %v", err)
+	}
+	if len(dtos) != 2 {
+		t.Fatalf("DriftForArtifact: got %d findings, want 2", len(dtos))
+	}
+
+	// First finding: version-mismatch.
+	f0 := dtos[0]
+	if f0.Module != "github.com/foo/bar" {
+		t.Errorf("[0].Module: got %q, want %q", f0.Module, "github.com/foo/bar")
+	}
+	if f0.Ecosystem != "go" {
+		t.Errorf("[0].Ecosystem: got %q, want %q", f0.Ecosystem, "go")
+	}
+	if f0.ManifestVersion != "v1.2.0" {
+		t.Errorf("[0].ManifestVersion: got %q, want %q", f0.ManifestVersion, "v1.2.0")
+	}
+	if f0.LockVersion != "v1.3.1" {
+		t.Errorf("[0].LockVersion: got %q, want %q", f0.LockVersion, "v1.3.1")
+	}
+	if f0.Kind != "version-mismatch" {
+		t.Errorf("[0].Kind: got %q, want %q", f0.Kind, "version-mismatch")
+	}
+
+	// Second finding: missing-lock.
+	f1 := dtos[1]
+	if f1.Kind != "missing-lock" {
+		t.Errorf("[1].Kind: got %q, want %q", f1.Kind, "missing-lock")
+	}
+	if f1.LockVersion != "" {
+		t.Errorf("[1].LockVersion: got %q, want empty for missing-lock", f1.LockVersion)
+	}
+}
+
+// TestDriftForArtifact_NoDriftChecker_ReturnsEmptySlice verifies that when the
+// storage backend does NOT implement DriftChecker (e.g. the fake dev path),
+// DriftForArtifact returns a non-nil empty slice and nil error — drift is
+// gracefully unavailable, not an error.
+func TestDriftForArtifact_NoDriftChecker_ReturnsEmptySlice(t *testing.T) {
+	// ports.FakeStorage does NOT implement DriftChecker — only StoragePort.
+	fake := ports.NewFakeStorage()
+	app := NewApp(artifact.New(fake), fake)
+
+	dtos, err := app.DriftForArtifact(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch)
+	if err != nil {
+		t.Fatalf("DriftForArtifact without DriftChecker: unexpected error: %v", err)
+	}
+	if dtos == nil {
+		t.Fatal("DriftForArtifact without DriftChecker: got nil slice, want non-nil empty slice")
+	}
+	if len(dtos) != 0 {
+		t.Errorf("DriftForArtifact without DriftChecker: got %d findings, want 0", len(dtos))
+	}
+}
+
+// TestDriftForArtifact_ValidationRejectsEmptyArtifactID checks that an empty
+// artifactID returns ErrInvalidDriftRef.
+func TestDriftForArtifact_ValidationRejectsEmptyArtifactID(t *testing.T) {
+	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
+	_, err := app.DriftForArtifact(context.Background(), "", "main")
+	if err == nil {
+		t.Fatal("expected error for empty artifactID, got nil")
+	}
+	if !errors.Is(err, ErrInvalidDriftRef) {
+		t.Errorf("expected ErrInvalidDriftRef, got %v", err)
+	}
+}
+
+// TestDriftForArtifact_ValidationRejectsEmptyBranch checks that an empty branch
+// returns ErrInvalidDriftRef.
+func TestDriftForArtifact_ValidationRejectsEmptyBranch(t *testing.T) {
+	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
+	_, err := app.DriftForArtifact(context.Background(), "github.com/example/repo", "")
+	if err == nil {
+		t.Fatal("expected error for empty branch, got nil")
+	}
+	if !errors.Is(err, ErrInvalidDriftRef) {
+		t.Errorf("expected ErrInvalidDriftRef, got %v", err)
+	}
+}
+
+// ─── NodePageImage tests ──────────────────────────────────────────────────────
+
+// TestNodePageImage_ReturnsDataURI verifies that when a doc.Page node carries a
+// non-nil PageImage BlobRef AND the App was constructed with a FakeBlobStore
+// containing the referenced bytes, NodePageImage returns a valid base64 data-URI.
+func TestNodePageImage_ReturnsDataURI(t *testing.T) {
+	imageBytes := []byte("fake-png-data")
+	bs := ports.NewFakeBlobStore()
+	blobRef, err := bs.PutTyped(context.Background(), imageBytes, "image/png")
+	if err != nil {
+		t.Fatalf("FakeBlobStore.PutTyped: %v", err)
+	}
+
+	pageNode := ports.Node{
+		Core: ports.NodeCore{
+			ID:          "doc/page/1",
+			ArtifactRef: fixtureRef,
+			Kind:        "doc.Page",
+		},
+		DocExt: &ports.DocNodeExt{
+			PageIndex: 1,
+			PageImage: &blobRef,
+		},
+	}
+	fake := ports.NewFakeStorage()
+	fake.ReadNodeResult = pageNode
+	app := NewApp(artifact.New(fake), fake, WithBlobStore(bs))
+
+	result, err := app.NodePageImage(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, pageNode.Core.ID)
+	if err != nil {
+		t.Fatalf("NodePageImage: unexpected error: %v", err)
+	}
+	if result == "" {
+		t.Fatal("NodePageImage: got empty string, want data-URI")
+	}
+	const wantPrefix = "data:image/png;base64,"
+	if len(result) <= len(wantPrefix) || result[:len(wantPrefix)] != wantPrefix {
+		t.Errorf("NodePageImage: result %q does not start with %q", result, wantPrefix)
+	}
+}
+
+// TestNodePageImage_NoPageImage_ReturnsEmpty verifies that when the node has no
+// DocExt.PageImage (e.g. a plain doc.File node), NodePageImage returns "" without
+// an error so the FE can show a placeholder.
+func TestNodePageImage_NoPageImage_ReturnsEmpty(t *testing.T) {
+	docNode := ports.Node{
+		Core: ports.NodeCore{
+			ID:          "README.md",
+			ArtifactRef: fixtureRef,
+			Kind:        "doc.File",
+		},
+		DocExt: &ports.DocNodeExt{}, // PageImage is nil
+	}
+	fake := ports.NewFakeStorage()
+	fake.ReadNodeResult = docNode
+	bs := ports.NewFakeBlobStore()
+	app := NewApp(artifact.New(fake), fake, WithBlobStore(bs))
+
+	result, err := app.NodePageImage(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, docNode.Core.ID)
+	if err != nil {
+		t.Fatalf("NodePageImage (no PageImage): unexpected error: %v", err)
+	}
+	if result != "" {
+		t.Errorf("NodePageImage (no PageImage): got %q, want empty string", result)
+	}
+}
+
+// TestNodePageImage_NoBlobStore_ReturnsEmpty verifies that when the App was
+// constructed without a BlobStore (no WithBlobStore), NodePageImage returns ""
+// even for a node with a PageImage, since there is nowhere to fetch the bytes.
+func TestNodePageImage_NoBlobStore_ReturnsEmpty(t *testing.T) {
+	bs := ports.NewFakeBlobStore()
+	blobRef, err := bs.PutTyped(context.Background(), []byte("bytes"), "image/png")
+	if err != nil {
+		t.Fatalf("FakeBlobStore.PutTyped: %v", err)
+	}
+
+	pageNode := ports.Node{
+		Core: ports.NodeCore{
+			ID:          "doc/page/2",
+			ArtifactRef: fixtureRef,
+			Kind:        "doc.Page",
+		},
+		DocExt: &ports.DocNodeExt{
+			PageImage: &blobRef,
+		},
+	}
+	fake := ports.NewFakeStorage()
+	fake.ReadNodeResult = pageNode
+	// App constructed WITHOUT WithBlobStore — blobs field is nil.
+	app := NewApp(artifact.New(fake), fake)
+
+	result, err := app.NodePageImage(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, pageNode.Core.ID)
+	if err != nil {
+		t.Fatalf("NodePageImage (no BlobStore): unexpected error: %v", err)
+	}
+	if result != "" {
+		t.Errorf("NodePageImage (no BlobStore): got %q, want empty string", result)
+	}
+}
+
+// TestNodePageImage_ValidationRejectsEmptyNodeID verifies that an empty nodeID
+// returns ErrInvalidNodeRef.
+func TestNodePageImage_ValidationRejectsEmptyNodeID(t *testing.T) {
+	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
+	_, err := app.NodePageImage(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, "")
+	if err == nil {
+		t.Fatal("expected error for empty nodeID, got nil")
+	}
+	if !errors.Is(err, ErrInvalidNodeRef) {
+		t.Errorf("expected ErrInvalidNodeRef, got %v", err)
+	}
+}
