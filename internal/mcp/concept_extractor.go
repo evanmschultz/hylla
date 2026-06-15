@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync"
 
 	"github.com/evanmschultz/hylla/internal/concept"
 	"github.com/evanmschultz/hylla/internal/ports"
@@ -156,43 +155,6 @@ func truncate(s string) string {
 		return s
 	}
 	return s[:max] + "…"
-}
-
-// memSlugRegistry is a deterministic, first-writer-wins in-memory
-// concept.SlugRegistry. The first candidate Resolve sees for a given key wins
-// and is reused on every later Resolve of that key, so re-runs over the same
-// artifact yield identical slugs even if the model relabels a concept (§6.9,
-// §1.1.18 immutability). It is concurrency-safe via a mutex.
-//
-// why deterministic, not persistent: per §1.1.18 a DGraph-backed registry that
-// survives across process restarts is a follow-up. A deterministic slugify of a
-// stable label is ALREADY cross-run-stable for stable labels — the same label
-// always yields the same slug — so this in-memory cache only needs to stabilize
-// WITHIN a run (collapsing the model's intra-run relabelings of one concept).
-type memSlugRegistry struct {
-	mu   sync.Mutex
-	seen map[string]string
-}
-
-// newMemSlugRegistry constructs an empty deterministic slug registry.
-func newMemSlugRegistry() *memSlugRegistry {
-	return &memSlugRegistry{seen: make(map[string]string)}
-}
-
-// Resolve returns the slug to use for key. On first encounter it slugifies
-// candidate, records it under key, and returns it; on a repeat it returns the
-// previously-recorded slug, ignoring candidate (first-writer-wins). The returned
-// slug is the deterministic slugify of the FIRST candidate, so it is stable
-// across runs for a stable first-seen label.
-func (r *memSlugRegistry) Resolve(key, candidate string) string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if got, ok := r.seen[key]; ok {
-		return got
-	}
-	slug := slugifyConcept(candidate)
-	r.seen[key] = slug
-	return slug
 }
 
 // slugifyConcept produces a deterministic §6.9-style canonical slug: lowercase,

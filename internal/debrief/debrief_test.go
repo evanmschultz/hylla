@@ -80,19 +80,20 @@ func deadFinding() lang.Finding {
 	}
 }
 
-// groupScope is a ScopeQuery that returns a fixed GraphGroup (and the matching
-// context items), modelling a real graph-walking data provider so the Engine's
-// Group/Suggested/Unknowns wiring can be exercised without a live graph.
+// groupScope is a preset ScopeQuery test double that returns a fixed Scope
+// carrying a GraphGroup and context items, so the Engine's Group/Suggested/
+// Unknowns wiring can be exercised without a live graph. It returns the
+// configured (scope, err) pair unconditionally — no synthesis from the request.
 type groupScope struct {
-	group GraphGroup
-	items []ContextItem
+	scope Scope
+	err   error
+	// got records the last ScopeRequest received for observation only.
+	got ScopeRequest
 }
 
-func (g groupScope) Gather(_ context.Context, req ScopeRequest) (Scope, error) {
-	if req.Key != "neighborhood" {
-		return Scope{}, fmt.Errorf("group scope: %q: %w", req.Key, ErrUnknownScope)
-	}
-	return Scope{Group: g.group, ContextItems: g.items}, nil
+func (g *groupScope) Gather(_ context.Context, req ScopeRequest) (Scope, error) {
+	g.got = req
+	return g.scope, g.err
 }
 
 // TestEngineRunWith_CarriesGroupAndSuggestions verifies the Engine threads the
@@ -110,7 +111,7 @@ func TestEngineRunWith_CarriesGroupAndSuggestions(t *testing.T) {
 		},
 		Unknowns: []string{"dangling"},
 	}
-	scope := groupScope{group: group, items: []ContextItem{{NodeID: "start", Evidence: "e", ApproxTokens: 1}}}
+	scope := &groupScope{scope: Scope{Group: group, ContextItems: []ContextItem{{NodeID: "start", Evidence: "e", ApproxTokens: 1}}}}
 	eng, err := NewEngine(scope)
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)

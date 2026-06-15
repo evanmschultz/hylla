@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/evanmschultz/hylla/internal/concept"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
@@ -141,9 +142,11 @@ func TestSamplingConceptExtractor_PromptIncludesSummaries(t *testing.T) {
 
 // TestMemSlugRegistry_FirstWriterWinsAndStable verifies first-writer-wins +
 // deterministic slugify + cross-resolve stability of the in-memory registry.
+// Uses concept.NewMemSlugRegistry (the promoted production type) to confirm
+// the mcp ingest path gets the correct behaviour after the promotion.
 func TestMemSlugRegistry_FirstWriterWinsAndStable(t *testing.T) {
 	t.Parallel()
-	reg := newMemSlugRegistry()
+	reg := concept.NewMemSlugRegistry()
 
 	// First encounter: candidate slugified and recorded.
 	if got := reg.Resolve("forward-only-ingest", "Forward-Only Ingest"); got != "forward-only-ingest" {

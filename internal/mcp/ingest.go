@@ -275,7 +275,7 @@ func (s *Server) extractConcepts(ctx context.Context, ref core.ArtifactRef, mode
 	if err != nil {
 		return 0, fmt.Errorf("build concept extractor: %w", err)
 	}
-	engine, err := concept.NewEngine(extractor, newMemSlugRegistry())
+	engine, err := concept.NewEngine(extractor, concept.NewMemSlugRegistry())
 	if err != nil {
 		return 0, fmt.Errorf("build concept engine: %w", err)
 	}

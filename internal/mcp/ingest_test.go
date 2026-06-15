@@ -84,11 +84,18 @@ func (f *enrichStorage) ListArtifacts(_ context.Context) ([]core.ArtifactRef, er
 }
 func (f *enrichStorage) Close() error { return nil }
 
-// fakeEnricher is a fake ports.EnrichmentPort that returns a summary derived
-// from the node id, or a canned error.
+// fakeEnricher is a fake ports.EnrichmentPort that returns a fixed preset
+// summary ("enriched") and provenance ("fake") unconditionally, or a canned
+// error. It records the dispatched node ids under a mutex (the Scheduler
+// dispatches concurrently, so unguarded appends would race under -race) for
+// ordering assertions, but the returned Summary is always the constant
+// "enriched" — never derived from the input — so no input-conditional
+// simulation occurs.
 //
 //   - availableErr: returned by Available; non-nil simulates backend-down probe.
 //   - err: returned by Enrich for every call.
+const fakeEnrichedSummary = "enriched"
+
 type fakeEnricher struct {
 	availableErr error
 	err          error
@@ -103,7 +110,9 @@ func (e *fakeEnricher) Available(_ context.Context) error { return e.availableEr
 
 // Enrich records the dispatched node id in completion order under a mutex (the
 // Scheduler dispatches concurrently, so unguarded appends would race under
-// -race) and returns a deterministic summary derived from the node id.
+// -race) and returns a fixed summary ("enriched") and provenance ("fake").
+// The summary is a constant — not derived from the input node — so the fake
+// does not simulate enrichment logic.
 func (e *fakeEnricher) Enrich(_ context.Context, nc ports.NodeContext) (ports.EnrichResult, error) {
 	if e.err != nil {
 		return ports.EnrichResult{}, e.err
@@ -111,7 +120,7 @@ func (e *fakeEnricher) Enrich(_ context.Context, nc ports.NodeContext) (ports.En
 	e.mu.Lock()
 	e.seen = append(e.seen, nc.Node.Core.ID)
 	e.mu.Unlock()
-	return ports.EnrichResult{Summary: "summary-" + nc.Node.Core.ID, Provenance: "fake"}, nil
+	return ports.EnrichResult{Summary: fakeEnrichedSummary, Provenance: "fake"}, nil
 }
 
 // order returns a copy of the recorded completion order under the mutex.
@@ -163,8 +172,8 @@ func TestEnrichArtifact_StampsSummaryAndStatus(t *testing.T) {
 		t.Fatalf("wrote %d nodes, want 2", len(store.wrote))
 	}
 	for _, n := range store.wrote {
-		if n.Core.Summary != "summary-"+n.Core.ID {
-			t.Fatalf("node %q summary = %q, want %q", n.Core.ID, n.Core.Summary, "summary-"+n.Core.ID)
+		if n.Core.Summary != fakeEnrichedSummary {
+			t.Fatalf("node %q summary = %q, want %q", n.Core.ID, n.Core.Summary, fakeEnrichedSummary)
 		}
 		if n.Core.EnrichmentStatus != ports.EnrichmentStatusEnriched {
 			t.Fatalf("node %q status = %q, want %q", n.Core.ID, n.Core.EnrichmentStatus, ports.EnrichmentStatusEnriched)
@@ -216,14 +225,14 @@ func TestEnrichArtifact_BottomUp_DepsEnrichedBeforeDependents(t *testing.T) {
 		t.Fatalf("bottom-up order violated: got %v, want child %q before parent %q", order, "b", "f")
 	}
 
-	// Both nodes' summaries must be persisted.
+	// Both nodes' summaries must be persisted with the fixed fake summary.
 	gotSummary := make(map[string]string, len(store.wrote))
 	for _, n := range store.wrote {
 		gotSummary[n.Core.ID] = n.Core.Summary
 	}
 	for _, id := range []string{"b", "f"} {
-		if gotSummary[id] != "summary-"+id {
-			t.Fatalf("node %q summary = %q, want %q", id, gotSummary[id], "summary-"+id)
+		if gotSummary[id] != fakeEnrichedSummary {
+			t.Fatalf("node %q summary = %q, want %q", id, gotSummary[id], fakeEnrichedSummary)
 		}
 	}
 }

@@ -15,7 +15,11 @@ import (
 // recordingParser is a ports.ParserPort test double that records the exact
 // paths slice ParseFiles received, so dedup/empty-filtering can be asserted at
 // the call boundary (ports.FakeParser ignores its paths argument and so cannot
-// witness it). It returns one empty ParsedFile per received path.
+// witness it). It returns the caller-supplied preset files slice
+// unconditionally — never constructing files from the received paths — so no
+// input-conditional simulation occurs. When files is nil, an empty slice is
+// returned. Recording gotPaths is pure observation (the returned value does
+// not depend on it).
 type recordingParser struct {
 	called   bool
 	gotPaths []string
@@ -32,11 +36,7 @@ func (p *recordingParser) ParseFiles(_ context.Context, paths []string) ([]ports
 	if p.files != nil {
 		return p.files, nil
 	}
-	out := make([]ports.ParsedFile, len(paths))
-	for i, pth := range paths {
-		out[i] = ports.ParsedFile{Path: pth}
-	}
-	return out, nil
+	return []ports.ParsedFile{}, nil
 }
 
 // classBRecipe is a Class-B (semantic) recipe: it gathers context and asks a

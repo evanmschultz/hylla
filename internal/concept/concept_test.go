@@ -26,22 +26,6 @@ func (f *fakeExtractor) ExtractConcepts(_ context.Context, nodes []ports.Node) (
 	return f.concepts, nil
 }
 
-// memRegistry is a stable-on-first-encounter in-memory SlugRegistry: the first
-// candidate seen for a key wins and is reused on every later Resolve.
-type memRegistry struct {
-	seen map[string]string
-}
-
-func newMemRegistry() *memRegistry { return &memRegistry{seen: map[string]string{}} }
-
-func (m *memRegistry) Resolve(key, candidate string) string {
-	if got, ok := m.seen[key]; ok {
-		return got
-	}
-	m.seen[key] = candidate
-	return candidate
-}
-
 // emptyRegistry always returns "" to exercise the fail-loud empty-slug path.
 type emptyRegistry struct{}
 
@@ -68,7 +52,7 @@ func TestNewEngine_NilSeams_Errors(t *testing.T) {
 		extractor concept.ConceptExtractor
 		registry  concept.SlugRegistry
 	}{
-		{"nil extractor", nil, newMemRegistry()},
+		{"nil extractor", nil, concept.NewMemSlugRegistry()},
 		{"nil registry", &fakeExtractor{}, nil},
 	}
 	for _, tc := range tests {
@@ -87,7 +71,7 @@ func TestEngine_Extract_DeterministicSlugsAndEdges(t *testing.T) {
 		{Label: "Forward-Only Ingest!", Domain: "storage/ingest", SourceNodeIDs: []string{"n1", "n2"}},
 		{Label: "Scope Gate", Domain: "", SourceNodeIDs: []string{"n3"}},
 	}}
-	eng, err := concept.NewEngine(fx, newMemRegistry())
+	eng, err := concept.NewEngine(fx, concept.NewMemSlugRegistry())
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
@@ -173,7 +157,7 @@ func TestEngine_Extract_DeterministicSlugsAndEdges(t *testing.T) {
 
 func TestEngine_Extract_StableSlugAcrossReruns(t *testing.T) {
 	t.Parallel()
-	reg := newMemRegistry()
+	reg := concept.NewMemSlugRegistry()
 	fx := &fakeExtractor{concepts: []concept.ExtractedConcept{
 		{Label: "Forward Only Ingest", SourceNodeIDs: []string{"n1"}},
 	}}
@@ -242,7 +226,7 @@ func TestEngine_Extract_IdenticalSlugMerges(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			eng, err := concept.NewEngine(&fakeExtractor{concepts: tc.concepts}, newMemRegistry())
+			eng, err := concept.NewEngine(&fakeExtractor{concepts: tc.concepts}, concept.NewMemSlugRegistry())
 			if err != nil {
 				t.Fatalf("NewEngine: %v", err)
 			}
@@ -278,7 +262,7 @@ func TestEngine_Extract_FailLoud(t *testing.T) {
 	t.Run("empty slug from label", func(t *testing.T) {
 		t.Parallel()
 		fx := &fakeExtractor{concepts: []concept.ExtractedConcept{{Label: "!!!", SourceNodeIDs: []string{"n1"}}}}
-		eng, _ := concept.NewEngine(fx, newMemRegistry())
+		eng, _ := concept.NewEngine(fx, concept.NewMemSlugRegistry())
 		if _, err := eng.Extract(context.Background(), testRef, enriched("n1")); err == nil {
 			t.Fatal("want error on all-punctuation label, got nil")
 		}
@@ -297,7 +281,7 @@ func TestEngine_Extract_FailLoud(t *testing.T) {
 		t.Parallel()
 		sentinel := errors.New("boom")
 		fx := &fakeExtractor{err: sentinel}
-		eng, _ := concept.NewEngine(fx, newMemRegistry())
+		eng, _ := concept.NewEngine(fx, concept.NewMemSlugRegistry())
 		_, err := eng.Extract(context.Background(), testRef, enriched("n1"))
 		if !errors.Is(err, sentinel) {
 			t.Fatalf("want wrapped sentinel, got %v", err)

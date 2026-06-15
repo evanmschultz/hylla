@@ -25,8 +25,19 @@ type fakeStorage struct {
 
 	// gotEdgeQuery records the last QueryEdges argument.
 	gotEdgeQuery ports.EdgeQuery
-	// queryEdges is the canned QueryEdges result.
+	// queryEdges is the unconditional canned QueryEdges result for every call
+	// when queryEdgesSeq is empty. The real adapter applies SourceNodeID /
+	// TargetNodeID / RelationKind filters server-side; unit tests that need
+	// direction-specific results should populate queryEdgesSeq instead
+	// (call 0 = first QueryEdges call, call 1 = second, …).
 	queryEdges []ports.Edge
+	// queryEdgesSeq is an optional per-call preset sequence. Call N returns
+	// queryEdgesSeq[N] when N is within bounds; subsequent or overflow calls
+	// return queryEdges. Using a positional sequence (rather than branching on
+	// the query fields) means the fake never simulates storage-side filtering.
+	queryEdgesSeq [][]ports.Edge
+	// queryEdgesCallN counts QueryEdges invocations for sequence indexing.
+	queryEdgesCallN int
 	// queryEdgesErr is the canned QueryEdges error.
 	queryEdgesErr error
 
@@ -51,29 +62,22 @@ func (f *fakeStorage) QueryNodes(_ context.Context, q ports.NodeQuery) ([]ports.
 	return f.queryNodes, f.queryErr
 }
 
-// QueryEdges records the last query and returns queryEdges filtered by the
-// query's SourceNodeID / TargetNodeID, so the handler's out/in/both direction
-// logic is exercised against a realistic per-call result (the real adapter
-// applies these filters server-side). queryEdgesErr short-circuits.
+// QueryEdges records the query argument and returns the preset result for this
+// call. It never branches on query field values — direction-specific results
+// are expressed via queryEdgesSeq (per-call positional presets); when the
+// sequence is absent or exhausted the unconditional queryEdges slice is
+// returned. queryEdgesErr short-circuits before any sequence lookup.
 func (f *fakeStorage) QueryEdges(_ context.Context, q ports.EdgeQuery) ([]ports.Edge, error) {
 	f.gotEdgeQuery = q
 	if f.queryEdgesErr != nil {
 		return nil, f.queryEdgesErr
 	}
-	out := make([]ports.Edge, 0, len(f.queryEdges))
-	for _, e := range f.queryEdges {
-		if q.SourceNodeID != "" && e.SourceNodeID != q.SourceNodeID {
-			continue
-		}
-		if q.TargetNodeID != "" && e.TargetNodeID != q.TargetNodeID {
-			continue
-		}
-		if q.RelationKind != "" && e.RelationKind != q.RelationKind {
-			continue
-		}
-		out = append(out, e)
+	n := f.queryEdgesCallN
+	f.queryEdgesCallN++
+	if n < len(f.queryEdgesSeq) {
+		return f.queryEdgesSeq[n], nil
 	}
-	return out, nil
+	return f.queryEdges, nil
 }
 
 func (f *fakeStorage) ReadNode(_ context.Context, ref core.ArtifactRef, id string) (ports.Node, error) {
@@ -216,37 +220,72 @@ func edge(src, tgt, rel string) ports.Edge {
 	}
 }
 
-// TestOneHop_BehaviorPreserving asserts the extracted Server.oneHop reproduces
-// the exact per-direction traversal handleNeighbors performed inline: out filters
-// by source, in by target, both unions and de-dups, and an invalid direction is
-// rejected loud. handleNeighbors now delegates to oneHop, so this pins the shared
-// contract directly.
-func TestOneHop_BehaviorPreserving(t *testing.T) {
-	t.Parallel()
-	fixture := []ports.Edge{
+// outEdges and inEdges are the per-direction preset slices for the standard
+// three-edge fixture (n1→n2 implements, n1→n3 cites, n4→n1 implements). oneHop
+// issues one QueryEdges call per enabled direction, so a sequential preset
+// [outEdges] serves "out", [inEdges] serves "in", and [outEdges, inEdges] serves
+// "both". The fake never simulates server-side filtering; the real adapter's
+// filter behaviour is covered by TestIntegration_QueryEdges_DirectionFilters.
+var (
+	outEdges = []ports.Edge{
 		edge("n1", "n2", "implements"),
 		edge("n1", "n3", "cites"),
+	}
+	inEdges = []ports.Edge{
 		edge("n4", "n1", "implements"),
 	}
+)
+
+// TestOneHop_BehaviorPreserving asserts the extracted Server.oneHop reproduces
+// the exact per-direction traversal handleNeighbors performed inline: out
+// issues one QueryEdges call (SourceNodeID preset), in issues one call
+// (TargetNodeID preset), both unions and de-dups across two calls, and an
+// invalid direction is rejected loud. handleNeighbors delegates to oneHop, so
+// this pins the shared contract directly.
+func TestOneHop_BehaviorPreserving(t *testing.T) {
+	t.Parallel()
 	ref := core.ArtifactRef{ArtifactID: "a", Branch: "main"}
 
 	tests := []struct {
 		name          string
 		direction     string
+		seq           [][]ports.Edge // per-call QueryEdges presets
 		wantEdges     int
 		wantNeighbors []string
 		wantErr       bool
 	}{
-		{"out", "out", 2, []string{"n2", "n3"}, false},
-		{"in", "in", 1, []string{"n4"}, false},
-		{"both default", "", 3, []string{"n2", "n3", "n4"}, false},
-		{"invalid", "sideways", 0, nil, true},
+		{
+			name:          "out",
+			direction:     "out",
+			seq:           [][]ports.Edge{outEdges}, // one call: SourceNodeID filter
+			wantEdges:     2,
+			wantNeighbors: []string{"n2", "n3"},
+		},
+		{
+			name:          "in",
+			direction:     "in",
+			seq:           [][]ports.Edge{inEdges}, // one call: TargetNodeID filter
+			wantEdges:     1,
+			wantNeighbors: []string{"n4"},
+		},
+		{
+			name:          "both default",
+			direction:     "",
+			seq:           [][]ports.Edge{outEdges, inEdges}, // two calls: source then target
+			wantEdges:     3,
+			wantNeighbors: []string{"n2", "n3", "n4"},
+		},
+		{
+			name:      "invalid",
+			direction: "sideways",
+			wantErr:   true,
+		},
 	}
 	for _, tc := range tests {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			srv, err := NewServer(&fakeStorage{queryEdges: fixture})
+			srv, err := NewServer(&fakeStorage{queryEdgesSeq: tc.seq})
 			if err != nil {
 				t.Fatalf("NewServer = %v", err)
 			}
@@ -282,16 +321,16 @@ func TestOneHop_BehaviorPreserving(t *testing.T) {
 func TestHandleNeighbors(t *testing.T) {
 	t.Parallel()
 
-	// Graph fixture: n1->n2 (implements), n1->n3 (cites), n4->n1 (implements).
-	fixture := []ports.Edge{
-		edge("n1", "n2", "implements"),
-		edge("n1", "n3", "cites"),
-		edge("n4", "n1", "implements"),
-	}
+	// outEdges / inEdges are declared as package-level vars alongside
+	// TestOneHop_BehaviorPreserving. Per-direction tests use a sequential preset
+	// so the fake never simulates storage-side SourceNodeID/TargetNodeID
+	// filtering; the real adapter's filter behaviour is covered by
+	// TestIntegration_QueryEdges_DirectionFilters.
 
 	tests := []struct {
 		name          string
 		in            neighborsInput
+		seq           [][]ports.Edge // per-call QueryEdges presets
 		fakeErr       error
 		wantErr       bool
 		wantEdges     int
@@ -320,18 +359,21 @@ func TestHandleNeighbors(t *testing.T) {
 		{
 			name:          "out direction returns outgoing edges + targets",
 			in:            neighborsInput{scope: scope{ArtifactID: "a", Branch: "main"}, NodeID: "n1", Direction: "out"},
+			seq:           [][]ports.Edge{outEdges}, // one call: source preset
 			wantEdges:     2,
 			wantNeighbors: []string{"n2", "n3"},
 		},
 		{
 			name:          "in direction returns incoming edges + sources",
 			in:            neighborsInput{scope: scope{ArtifactID: "a", Branch: "main"}, NodeID: "n1", Direction: "in"},
+			seq:           [][]ports.Edge{inEdges}, // one call: target preset
 			wantEdges:     1,
 			wantNeighbors: []string{"n4"},
 		},
 		{
 			name:          "both (default) unions out and in",
 			in:            neighborsInput{scope: scope{ArtifactID: "a", Branch: "main"}, NodeID: "n1"},
+			seq:           [][]ports.Edge{outEdges, inEdges}, // two calls
 			wantEdges:     3,
 			wantNeighbors: []string{"n2", "n3", "n4"},
 		},
@@ -347,7 +389,7 @@ func TestHandleNeighbors(t *testing.T) {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			fake := &fakeStorage{queryEdges: fixture, queryEdgesErr: tc.fakeErr}
+			fake := &fakeStorage{queryEdgesSeq: tc.seq, queryEdgesErr: tc.fakeErr}
 			srv, err := NewServer(fake)
 			if err != nil {
 				t.Fatalf("NewServer = %v", err)
