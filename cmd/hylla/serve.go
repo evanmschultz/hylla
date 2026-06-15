@@ -1,0 +1,125 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/evanmschultz/laslig"
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/spf13/cobra"
+
+	"github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
+	"github.com/evanmschultz/hylla/internal/config"
+	"github.com/evanmschultz/hylla/internal/mcp"
+	"github.com/evanmschultz/hylla/internal/ports"
+)
+
+// serveFunc is the seam the serve subcommand drives. The production wiring
+// builds a DGraph adapter, constructs an mcp.Server over it, and serves the MCP
+// protocol over stdio until the client disconnects or ctx is cancelled; unit
+// tests substitute a fake to exercise command wiring without a live DGraph or a
+// blocking serve loop. Defined consumer-side here (the only place that needs
+// it) per the hexagonal interface-at-the-consumer rule.
+type serveFunc func(ctx context.Context, cfg config.Config) error
+
+// runServe is the production serveFunc. It constructs the DGraph storage adapter
+// from cfg, wraps it in an mcp.Server, and serves that server over a stdio
+// transport. The adapter is closed before return so the subcommand never leaks a
+// gRPC connection.
+//
+// The MCP protocol is newline-delimited JSON-RPC on stdin/stdout: stdout MUST
+// carry only protocol frames, so this function emits no human output there. All
+// diagnostics belong on stderr (see newServeCmd).
+func runServe(ctx context.Context, cfg config.Config) error {
+	adapter, err := dgraph.NewAdapter(ctx, dgraph.Config{
+		Endpoint:       cfg.DGraph.Endpoint,
+		PoolSize:       cfg.DGraph.PoolSize,
+		ConnectTimeout: cfg.DGraph.ConnectTimeout,
+	})
+	if err != nil {
+		return fmt.Errorf("build storage adapter: %w", err)
+	}
+	defer func() {
+		// Close failures are non-fatal to the served session, which has
+		// already ended by the time this defer runs; the error is discarded
+		// only after the primary serve result is returned. A richer surfacing
+		// belongs to a future logging seam.
+		_ = adapter.Close()
+	}()
+
+	return serveOverTransport(ctx, adapter, &sdkmcp.StdioTransport{})
+}
+
+// serveOverTransport constructs an mcp.Server over the given StoragePort and
+// serves it over transport until the client disconnects or ctx is cancelled. It
+// is split out of runServe so the server-construction-and-run path is unit
+// testable with a fake StoragePort and an in-memory transport, independent of
+// the DGraph adapter and the concrete stdio wire.
+func serveOverTransport(ctx context.Context, storage ports.StoragePort, transport sdkmcp.Transport) error {
+	srv, err := mcp.NewServer(storage)
+	if err != nil {
+		return fmt.Errorf("build mcp server: %w", err)
+	}
+
+	if err := srv.Run(ctx, transport); err != nil {
+		return fmt.Errorf("serve mcp over stdio: %w", err)
+	}
+	return nil
+}
+
+// newServeCmd builds `hylla serve` (aliased `mcp`): the dogfood entry point that
+// exposes the ingested graph to an MCP client over stdio. It loads the layered
+// config and drives the production serveFunc.
+//
+// status output is written to a writer DISTINCT from stdout (os.Stderr in
+// production) because stdout is reserved for the MCP JSON-RPC stream — any
+// human-readable byte there would corrupt the protocol frame and break the
+// client handshake.
+func newServeCmd() *cobra.Command {
+	return newServeCmdWith(os.Stderr, runServe)
+}
+
+// newServeCmdWith is the testable constructor: identical to newServeCmd but with
+// the status writer and serve seam injected. Tests pass a buffer and a fake to
+// assert wiring (config load, seam invocation, status notice) without a live
+// DGraph or a blocking stdio serve loop.
+func newServeCmdWith(status io.Writer, serve serveFunc) *cobra.Command {
+	var cfgPath string
+
+	cmd := &cobra.Command{
+		Use:     "serve",
+		Aliases: []string{"mcp"},
+		Short:   "Serve the Hylla graph to an MCP client over stdio",
+		Long: "Start the Hylla Model Context Protocol server. It loads config, " +
+			"connects to DGraph, and serves the ingested graph's READ tools over " +
+			"stdin/stdout so an MCP client (e.g. a coding agent) can query it. " +
+			"stdout carries the MCP protocol; status output goes to stderr.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := config.Load(cfgPath)
+			if err != nil {
+				return fmt.Errorf("load config: %w", err)
+			}
+
+			p := newPrinter(status)
+			if nerr := p.Notice(laslig.Notice{
+				Level: laslig.NoticeInfoLevel,
+				Title: "serving",
+				Body:  fmt.Sprintf("mcp over stdio (%s)", cfg.DGraph.Endpoint),
+			}); nerr != nil {
+				return fmt.Errorf("render notice: %w", nerr)
+			}
+
+			if err := serve(cmd.Context(), cfg); err != nil {
+				return fmt.Errorf("serve failed: %w", err)
+			}
+			return nil
+		},
+	}
+
+	cmd.Flags().StringVar(&cfgPath, "config", config.DefaultPath, "path to the hylla config TOML")
+
+	return cmd
+}

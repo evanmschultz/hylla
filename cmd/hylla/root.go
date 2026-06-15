@@ -35,6 +35,7 @@ func newRootCmd(out io.Writer) *cobra.Command {
 
 	root.AddCommand(newVersionCmd(out))
 	root.AddCommand(newIngestCmd(out))
+	root.AddCommand(newServeCmd())
 
 	return root
 }

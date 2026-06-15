@@ -1,0 +1,210 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/evanmschultz/hylla/internal/config"
+	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ports"
+)
+
+// stubStorage is a do-nothing ports.StoragePort used to construct an mcp.Server
+// in serveOverTransport tests. The success-path test only exercises the MCP
+// handshake/disconnect lifecycle, so no method is invoked; every method returns
+// zero values to satisfy the interface.
+type stubStorage struct{}
+
+func (stubStorage) UpsertArtifact(context.Context, core.ArtifactRef, ports.ArtifactMeta) error {
+	return nil
+}
+func (stubStorage) DeleteArtifact(context.Context, core.ArtifactRef) error { return nil }
+func (stubStorage) WriteNode(context.Context, ports.Node) error            { return nil }
+func (stubStorage) WriteNodes(context.Context, []ports.Node) error         { return nil }
+func (stubStorage) WriteEdge(context.Context, ports.Edge) error            { return nil }
+func (stubStorage) WriteEdges(context.Context, []ports.Edge) error         { return nil }
+func (stubStorage) ReadNode(context.Context, core.ArtifactRef, string) (ports.Node, error) {
+	return ports.Node{}, nil
+}
+func (stubStorage) ReadArtifact(context.Context, core.ArtifactRef) (ports.ArtifactMeta, error) {
+	return ports.ArtifactMeta{}, nil
+}
+func (stubStorage) QueryNodes(context.Context, ports.NodeQuery) ([]ports.Node, error) {
+	return nil, nil
+}
+func (stubStorage) Close() error { return nil }
+
+// TestServeCmd_WiresConfigToSeam verifies that `hylla serve` loads config and
+// invokes the serve seam, rendering a status notice. The DGraph-backed +
+// blocking production seam is replaced by a recording fake so this stays a fast,
+// hermetic unit test.
+func TestServeCmd_WiresConfigToSeam(t *testing.T) {
+	t.Setenv("HYLLA_DGRAPH_ENDPOINT", "localhost:9080")
+
+	var (
+		called    bool
+		gotConfig config.Config
+	)
+	fake := func(_ context.Context, cfg config.Config) error {
+		called = true
+		gotConfig = cfg
+		return nil
+	}
+
+	var status bytes.Buffer
+	cmd := newServeCmdWith(&status, fake)
+	cmd.SetArgs([]string{"--config", "/nonexistent/config.toml"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("serve Execute() = %v, want nil", err)
+	}
+	if !called {
+		t.Fatal("serve seam was not invoked")
+	}
+	if gotConfig.DGraph.Endpoint != "localhost:9080" {
+		t.Errorf("config endpoint = %q, want localhost:9080", gotConfig.DGraph.Endpoint)
+	}
+	if !strings.Contains(status.String(), "serving") {
+		t.Errorf("status output %q missing serving notice", status.String())
+	}
+}
+
+// TestServeCmd_PropagatesSeamError asserts a serve-seam failure surfaces as a
+// non-nil command error rather than being swallowed.
+func TestServeCmd_PropagatesSeamError(t *testing.T) {
+	t.Setenv("HYLLA_DGRAPH_ENDPOINT", "localhost:9080")
+
+	fake := func(context.Context, config.Config) error {
+		return context.DeadlineExceeded
+	}
+	cmd := newServeCmdWith(&bytes.Buffer{}, fake)
+	cmd.SilenceUsage = true
+	cmd.SilenceErrors = true
+	cmd.SetArgs([]string{"--config", "/nonexistent/config.toml"})
+
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("serve with failing seam = nil error, want propagated failure")
+	}
+}
+
+// TestServeCmd_RejectsPositionalArgs asserts serve takes no positional
+// arguments: a stray arg fails loud rather than being silently ignored.
+func TestServeCmd_RejectsPositionalArgs(t *testing.T) {
+	cmd := newServeCmdWith(&bytes.Buffer{}, func(context.Context, config.Config) error {
+		return nil
+	})
+	cmd.SilenceUsage = true
+	cmd.SilenceErrors = true
+	cmd.SetArgs([]string{"unexpected"})
+
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("serve with positional arg = nil error, want failure")
+	}
+}
+
+// TestServeCmd_HasMcpAlias asserts the command is reachable as both `serve` and
+// the `mcp` alias, preserving the dogfood entry point's documented spelling.
+func TestServeCmd_HasMcpAlias(t *testing.T) {
+	cmd := newServeCmdWith(&bytes.Buffer{}, func(context.Context, config.Config) error {
+		return nil
+	})
+
+	found := false
+	for _, a := range cmd.Aliases {
+		if a == "mcp" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("serve aliases = %v, want to include mcp", cmd.Aliases)
+	}
+}
+
+// TestNewServeCmd_BuildsProductionCommand asserts the production constructor
+// wires a usable command (correct Use spelling and a registered --config flag)
+// without contacting DGraph. It exercises the production wiring path
+// (newServeCmd -> os.Stderr + runServe) that the seam-injecting tests bypass.
+func TestNewServeCmd_BuildsProductionCommand(t *testing.T) {
+	cmd := newServeCmd()
+	if cmd.Use != "serve" {
+		t.Errorf("cmd.Use = %q, want serve", cmd.Use)
+	}
+	if cmd.Flags().Lookup("config") == nil {
+		t.Error("production serve command missing --config flag")
+	}
+}
+
+// TestRunServe_FailsWithCancelledContext verifies the production runServe wiring
+// propagates a DGraph adapter failure as a wrapped error. A pre-cancelled
+// context causes the adapter's schema-apply Alter call to return immediately,
+// exercising runServe's build-adapter error path without requiring a live
+// DGraph.
+func TestRunServe_FailsWithCancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // immediately cancelled
+
+	cfg := config.Config{
+		DGraph: config.DGraphConfig{
+			Endpoint:       "localhost:9080",
+			PoolSize:       1,
+			ConnectTimeout: 1 * time.Millisecond,
+		},
+		LogLevel: "info",
+	}
+
+	if err := runServe(ctx, cfg); err == nil {
+		t.Fatal("runServe with cancelled ctx = nil error, want failure")
+	}
+}
+
+// TestServeOverTransport_ServesUntilClientDisconnects exercises the full
+// server-construction-and-run path with a stub StoragePort over an in-memory
+// transport. A real MCP client connects (completing the handshake), then
+// disconnects; serveOverTransport's srv.Run must return nil once the client is
+// gone. This covers the mcp.NewServer + srv.Run success branch hermetically,
+// with no DGraph and no real stdio.
+func TestServeOverTransport_ServesUntilClientDisconnects(t *testing.T) {
+	serverTransport, clientTransport := sdkmcp.NewInMemoryTransports()
+
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- serveOverTransport(context.Background(), stubStorage{}, serverTransport)
+	}()
+
+	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)
+	session, err := client.Connect(context.Background(), clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client Connect() = %v, want nil", err)
+	}
+
+	// Disconnecting the client ends the session, which makes the server's
+	// Run loop return.
+	if err := session.Close(); err != nil {
+		t.Fatalf("client session Close() = %v, want nil", err)
+	}
+
+	select {
+	case err := <-serveErr:
+		if err != nil {
+			t.Fatalf("serveOverTransport() = %v, want nil after client disconnect", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serveOverTransport did not return after client disconnect")
+	}
+}
+
+// TestServeOverTransport_RejectsNilStorage asserts the mcp.NewServer error
+// branch is surfaced: a nil StoragePort fails loud before any transport bind.
+func TestServeOverTransport_RejectsNilStorage(t *testing.T) {
+	serverTransport, _ := sdkmcp.NewInMemoryTransports()
+
+	if err := serveOverTransport(context.Background(), nil, serverTransport); err == nil {
+		t.Fatal("serveOverTransport with nil storage = nil error, want failure")
+	}
+}
