@@ -5,13 +5,13 @@
  * and graph consumers (rendering, navigation, limiting, route hydration).
  *
  * Types: GraphNode, GraphEdge, GraphMetadata, GraphDTO (declarative shape).
- * Loader: loadGraph() -- the single swap seam. Calls the live Wails binding
- *   window.go.main.App.GraphForArtifact when available, falling back to the
- *   mock fixture when the binding is absent (SSR / test / standalone dev).
+ *   NodeDetailDTO, ArtifactSummaryDTO -- for detail panel and artifact picker.
+ * Loaders: loadGraph(), loadNeighbors(), loadNodeDetail(), loadArtifacts(),
+ *   loadConcepts() -- all call live Wails bindings when available, else mock.
  */
 
 /**
- * A graph node with stable identity and deterministic coordinates.
+ * A graph node with stable identity, deterministic coordinates, and kind metadata.
  * Used by renderers, navigation, and limiting.
  */
 export interface GraphNode {
@@ -19,6 +19,10 @@ export interface GraphNode {
   id: string | number;
   /** Optional display label. */
   label?: string;
+  /** Node-kind discriminant (e.g. "code.Interface", "concept.Concept"). */
+  kind?: string;
+  /** LLM-generated or structurally-derived node summary. */
+  summary?: string;
   /** SVG x-coordinate (deterministic, not force-layout). */
   x: number;
   /** SVG y-coordinate (deterministic, not force-layout). */
@@ -80,6 +84,32 @@ export interface GraphDTO {
 }
 
 /**
+ * NodeDetailResult is the full detail for a selected graph node.
+ * Maps directly from NodeDetailDTO (wails.d.ts).
+ */
+export interface NodeDetailResult {
+  id: string;
+  kind: string;
+  summary: string;
+  content: string;
+  docstring: string;
+  provenance: string;
+  conceptSlug?: string;
+  conceptDomain?: string;
+}
+
+/**
+ * ArtifactSummary is the brief listing entry for the artifact picker.
+ * Maps directly from ArtifactSummaryDTO (wails.d.ts).
+ */
+export interface ArtifactSummary {
+  artifactID: string;
+  branch: string;
+  sourceURL: string;
+  description: string;
+}
+
+/**
  * DEFAULT_ARTIFACT_ID is the artifact id used by loadGraph() when no artifact
  * prop is passed. Matches the seeded-ref contract in ui/main.go newStorage().
  */
@@ -136,26 +166,7 @@ export async function loadGraph(
     // arg3=branch. Pass undefined for the context slot (mirrors the GetArtifact
     // calling convention in ArtifactLiveRow.tsx: GetArtifact(undefined as any, ref)).
     const raw = await window.go.main.App.GraphForArtifact(undefined, artifactID, branch);
-    return {
-      nodes: (raw.nodes ?? []).map((n) => ({
-        id: n.id,
-        label: n.label,
-        x: n.x,
-        y: n.y,
-      })),
-      edges: (raw.edges ?? []).map((e) => ({
-        id: e.id,
-        source: e.source,
-        target: e.target,
-        label: e.label,
-      })),
-      metadata: {
-        totalNodeCount: raw.metadata?.totalNodeCount ?? 0,
-        totalEdgeCount: raw.metadata?.totalEdgeCount ?? 0,
-        returnedNodeCount: raw.metadata?.returnedNodeCount ?? 0,
-        returnedEdgeCount: raw.metadata?.returnedEdgeCount ?? 0,
-      },
-    };
+    return mapRawGraphDTO(raw);
   }
 
   // Fallback path: lazy import keeps the fixture out of the production bundle
@@ -163,4 +174,162 @@ export async function loadGraph(
   // this branch via isWailsAvailable() returning true.
   const { normalGraph } = await import("../fixtures/mockGraph");
   return normalGraph;
+}
+
+// ─── Internal mapping helper ─────────────────────────────────────────────────
+
+/**
+ * mapRawGraphDTO normalises a raw Wails response (GraphDTOWails) to GraphDTO.
+ * Handles optional fields gracefully; always returns a valid GraphDTO.
+ * Internal: not exported — callers use the loader functions.
+ */
+function mapRawGraphDTO(raw: {
+  nodes?: Array<{ id: string; label?: string; kind?: string; summary?: string; x: number; y: number }>;
+  edges?: Array<{ id: string; source: string; target: string; label?: string }>;
+  metadata?: { totalNodeCount: number; totalEdgeCount: number; returnedNodeCount: number; returnedEdgeCount: number };
+}): GraphDTO {
+  return {
+    nodes: (raw.nodes ?? []).map((n) => ({
+      id: n.id,
+      label: n.label,
+      kind: n.kind,
+      summary: n.summary,
+      x: n.x,
+      y: n.y,
+    })),
+    edges: (raw.edges ?? []).map((e) => ({
+      id: e.id,
+      source: e.source,
+      target: e.target,
+      label: e.label,
+    })),
+    metadata: {
+      totalNodeCount: raw.metadata?.totalNodeCount ?? 0,
+      totalEdgeCount: raw.metadata?.totalEdgeCount ?? 0,
+      returnedNodeCount: raw.metadata?.returnedNodeCount ?? 0,
+      returnedEdgeCount: raw.metadata?.returnedEdgeCount ?? 0,
+    },
+  };
+}
+
+// ─── Additional loaders ──────────────────────────────────────────────────────
+
+/**
+ * loadNeighbors loads the neighbor subgraph of a single node.
+ *
+ * Calls window.go.main.App.Neighbors when Wails is available.
+ * Falls back to a small stub subgraph (the same node with no neighbors)
+ * when the bridge is absent.
+ *
+ * @param artifactID - artifact scope.
+ * @param branch - branch scope.
+ * @param nodeID - the node whose neighbors to expand.
+ * @param direction - "out" | "in" | "both" (defaults to "both").
+ */
+export async function loadNeighbors(
+  artifactID: string,
+  branch: string,
+  nodeID: string,
+  direction: "out" | "in" | "both" = "both",
+): Promise<GraphDTO> {
+  if (isWailsAvailable()) {
+    const raw = await window.go.main.App.Neighbors(undefined, artifactID, branch, nodeID, direction);
+    return mapRawGraphDTO(raw);
+  }
+  // Stub: empty subgraph (no neighbors in mock context).
+  return {
+    nodes: [],
+    edges: [],
+    metadata: { totalNodeCount: 0, totalEdgeCount: 0, returnedNodeCount: 0, returnedEdgeCount: 0 },
+  };
+}
+
+/**
+ * loadNodeDetail loads the full detail for a single node.
+ *
+ * Calls window.go.main.App.NodeDetail when Wails is available.
+ * Returns a stub NodeDetailResult when the bridge is absent.
+ *
+ * @param artifactID - artifact scope.
+ * @param branch - branch scope.
+ * @param nodeID - the node to fetch detail for.
+ */
+export async function loadNodeDetail(
+  artifactID: string,
+  branch: string,
+  nodeID: string,
+): Promise<NodeDetailResult> {
+  if (isWailsAvailable()) {
+    const raw = await window.go.main.App.NodeDetail(undefined, artifactID, branch, nodeID);
+    return {
+      id: raw.id,
+      kind: raw.kind,
+      summary: raw.summary,
+      content: raw.content,
+      docstring: raw.docstring,
+      provenance: raw.provenance,
+      conceptSlug: raw.conceptSlug,
+      conceptDomain: raw.conceptDomain,
+    };
+  }
+  // Stub: minimal detail for mock context.
+  return {
+    id: nodeID,
+    kind: "code.Unknown",
+    summary: "No detail available in mock context.",
+    content: "",
+    docstring: "",
+    provenance: "",
+  };
+}
+
+/**
+ * loadArtifacts lists all ingested artifacts.
+ *
+ * Calls window.go.main.App.ListArtifacts when Wails is available.
+ * Returns a single stub entry when the bridge is absent.
+ */
+export async function loadArtifacts(): Promise<ArtifactSummary[]> {
+  if (isWailsAvailable()) {
+    const raw = await window.go.main.App.ListArtifacts(undefined);
+    return raw.map((a) => ({
+      artifactID: a.artifactID,
+      branch: a.branch,
+      sourceURL: a.sourceURL,
+      description: a.description,
+    }));
+  }
+  // Stub: single seeded artifact.
+  return [
+    {
+      artifactID: DEFAULT_ARTIFACT_ID,
+      branch: DEFAULT_BRANCH,
+      sourceURL: "https://github.com/evanmschultz/hylla",
+      description: "Hylla — polyglot code graph (stub)",
+    },
+  ];
+}
+
+/**
+ * loadConcepts loads the concept subgraph for an artifact.
+ *
+ * The concept view renders concept.* nodes and analogous-to edges, which is
+ * the killer feature of the Hylla graph explorer. Calls
+ * window.go.main.App.ConceptsForArtifact when Wails is available, else
+ * returns the normalGraph mock filtered to concept.* nodes.
+ *
+ * @param artifactID - artifact scope.
+ * @param branch - branch scope.
+ */
+export async function loadConcepts(
+  artifactID: string = DEFAULT_ARTIFACT_ID,
+  branch: string = DEFAULT_BRANCH,
+): Promise<GraphDTO> {
+  if (isWailsAvailable()) {
+    const raw = await window.go.main.App.ConceptsForArtifact(undefined, artifactID, branch);
+    return mapRawGraphDTO(raw);
+  }
+  // Stub: small concept subgraph for mock context.
+  const { mockConceptGraph } = await import("../fixtures/mockGraph");
+  return mockConceptGraph;
 }

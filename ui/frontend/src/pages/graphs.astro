@@ -1,17 +1,23 @@
 ---
-// Graphs — inspect the per-artifact code graph.
+// Graphs — interactive graph explorer with artifact picker, concept view, and
+// node-detail panel.
 //
-// Mounts GraphViewLoader (drop_021) as a Solid island (client:load) that
-// calls loadGraph() and passes the resolved GraphDTO to GraphView.
-// Currently uses mock data (normalGraph fixture); the live swap to
-// window.go.main.App.Graph*() lands in a future drop by replacing
-// loadGraph() in src/lib/graph-data.ts — zero changes needed here.
+// Mounts the following SolidJS islands (client:load):
+//   - GraphCanvasLoader: loads the graph + renders interactive GraphCanvas.
+//   - NodeDetailPanel: side panel for the selected node (receives selection
+//     via a shared signal injected into the island wrappers below).
+//   - GraphLegend: static kind color key.
+//   - ArtifactPicker: dropdown from loadArtifacts(); rebinds artifactID/branch.
+//   - ConceptView: toggle section with concept.* nodes + analogous-to edges.
 //
-// Error guard: GraphViewLoader renders [role="alert"][data-tone="error"] if
-// loadGraph() rejects. In the mock seam, loadGraph() always resolves.
+// Islands communicate via a shared signal exported from graph-shell.tsx so
+// the canvas can set the selected node and the detail panel can react.
+//
+// Error guard: each island renders [role="alert"][data-tone="error"] on IPC
+// failure. The mock loadGraph() always resolves in the SSR/test context.
 
 import StilLayout from "../layouts/StilLayout.astro";
-import GraphViewLoader from "../components/GraphViewLoader.tsx";
+import GraphShell from "../components/GraphShell.tsx";
 ---
 
 <StilLayout title="Hylla — Graphs" topbarTitle="Graphs" selected="graphs">
@@ -19,9 +25,7 @@ import GraphViewLoader from "../components/GraphViewLoader.tsx";
     <h1 class="page-title">Graphs</h1>
   </section>
 
-  <section class="graph-section" aria-label="Code graph viewer">
-    <GraphViewLoader client:load />
-  </section>
+  <GraphShell client:load />
 </StilLayout>
 
 <style>
@@ -39,14 +43,8 @@ import GraphViewLoader from "../components/GraphViewLoader.tsx";
     margin: 0;
   }
 
-  .graph-section {
-    /* Allow the graph SVG to take full available width. */
-    width: 100%;
-  }
-
   /* ─── Tablet (641px–880px) ─────────────────────────────────────────────
-   * Sidebar narrows at this range. Scale heading down one step so the
-   * title stays proportional in the reduced content column. */
+   * Sidebar narrows at this range. Scale heading down one step. */
   @media (max-width: 880px) {
     .page-title {
       font-size: var(--text-2xl, 1.75rem);
@@ -54,9 +52,7 @@ import GraphViewLoader from "../components/GraphViewLoader.tsx";
   }
 
   /* ─── Mobile (≤640px) ──────────────────────────────────────────────────
-   * Sidebar is hidden; content fills the full viewport minus shell padding.
-   * Scale heading and tighten card padding for comfortable reading at 375px.
-   * No new client state or hydration directives — CSS only. */
+   * Sidebar hidden; content fills full viewport. */
   @media (max-width: 640px) {
     .page-title {
       font-size: var(--text-xl, 1.375rem);

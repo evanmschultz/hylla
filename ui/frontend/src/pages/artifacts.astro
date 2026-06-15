@@ -1,13 +1,15 @@
 ---
 // Artifacts — browse the ingested code artifacts.
 //
-// Semantic list shell for DROP_19. ArtifactLiveRow (droplet_19_fe_artifact_live_row)
-// mounts individual artifact rows as <li> children into the .artifact-live-list.
-// The shell provides the heading + list container structure; loading/error/ready
-// state markers are owned by ArtifactLiveRow (per F-R2-1 single-owner rule).
+// ArtifactList (drop_milestone2) mounts as a Solid island (client:load) that
+// calls loadArtifacts() and renders all ingested artifacts as a list.
+// ArtifactLiveRow remains for the seeded single-artifact detail view.
+//
+// Error guard: ArtifactList renders [role="alert"][data-tone="error"] if
+// loadArtifacts() rejects.
 
 import StilLayout from "../layouts/StilLayout.astro";
-import ArtifactLiveRow from "../components/ArtifactLiveRow.tsx";
+import ArtifactList from "../components/ArtifactList.tsx";
 ---
 
 <script src="/wails/runtime.js" is:inline></script>
@@ -17,9 +19,7 @@ import ArtifactLiveRow from "../components/ArtifactLiveRow.tsx";
     <h1 class="page-title">Artifacts</h1>
   </section>
 
-  <ul role="list" class="artifact-live-list">
-    <ArtifactLiveRow client:load />
-  </ul>
+  <ArtifactList client:load />
 </StilLayout>
 
 <style>
@@ -34,12 +34,6 @@ import ArtifactLiveRow from "../components/ArtifactLiveRow.tsx";
     line-height: var(--leading-tight, 1.15);
     letter-spacing: var(--tracking-tight, -0.01em);
     color: var(--text-primary);
-    margin: 0;
-  }
-
-  .artifact-live-list {
-    list-style: none;
-    padding: 0;
     margin: 0;
   }
 

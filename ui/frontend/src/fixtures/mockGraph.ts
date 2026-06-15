@@ -24,36 +24,36 @@ import type { GraphDTO, GraphEdge, GraphNode } from "../lib/graph-data";
 
 const NORMAL_NODES: ReadonlyArray<GraphNode> = [
   // Layer 0 — entry points
-  { id: "n1",  label: "cmd/hylla",            x: 80,  y: 100 },
-  { id: "n2",  label: "internal/core",         x: 80,  y: 220 },
-  { id: "n3",  label: "internal/graph",        x: 80,  y: 340 },
-  { id: "n4",  label: "internal/ingest",       x: 80,  y: 460 },
+  { id: "n1",  label: "cmd/hylla",            kind: "code.Package",   x: 80,  y: 100 },
+  { id: "n2",  label: "internal/core",         kind: "code.Package",   x: 80,  y: 220 },
+  { id: "n3",  label: "internal/graph",        kind: "code.Package",   x: 80,  y: 340 },
+  { id: "n4",  label: "internal/ingest",       kind: "code.Package",   x: 80,  y: 460 },
 
   // Layer 1 — adapters
-  { id: "n5",  label: "internal/dgraph",       x: 260, y: 80  },
-  { id: "n6",  label: "internal/config",       x: 260, y: 180 },
-  { id: "n7",  label: "internal/storage",      x: 260, y: 280 },
-  { id: "n8",  label: "internal/llm",          x: 260, y: 380 },
-  { id: "n9",  label: "internal/extractor",    x: 260, y: 460 },
+  { id: "n5",  label: "internal/dgraph",       kind: "code.Package",   x: 260, y: 80  },
+  { id: "n6",  label: "internal/config",       kind: "code.Package",   x: 260, y: 180 },
+  { id: "n7",  label: "internal/storage",      kind: "code.Package",   x: 260, y: 280 },
+  { id: "n8",  label: "internal/llm",          kind: "code.Package",   x: 260, y: 380 },
+  { id: "n9",  label: "internal/extractor",    kind: "code.Package",   x: 260, y: 460 },
 
   // Layer 2 — shared types / ports
-  { id: "n10", label: "types.ArtifactDTO",     x: 460, y: 60  },
-  { id: "n11", label: "types.GraphDTO",        x: 460, y: 140 },
-  { id: "n12", label: "types.IngestResult",    x: 460, y: 220 },
-  { id: "n13", label: "ports.ArtifactStore",   x: 460, y: 300 },
-  { id: "n14", label: "ports.GraphStore",      x: 460, y: 380 },
-  { id: "n15", label: "ports.LLMClient",       x: 460, y: 460 },
+  { id: "n10", label: "types.ArtifactDTO",     kind: "code.Struct",    x: 460, y: 60  },
+  { id: "n11", label: "types.GraphDTO",        kind: "code.Struct",    x: 460, y: 140 },
+  { id: "n12", label: "types.IngestResult",    kind: "code.Struct",    x: 460, y: 220 },
+  { id: "n13", label: "ports.ArtifactStore",   kind: "code.Interface", x: 460, y: 300 },
+  { id: "n14", label: "ports.GraphStore",      kind: "code.Interface", x: 460, y: 380 },
+  { id: "n15", label: "ports.LLMClient",       kind: "code.Interface", x: 460, y: 460 },
 
   // Layer 3 — leaf functions / symbols
-  { id: "n16", label: "Ingest()",              x: 660, y: 80  },
-  { id: "n17", label: "Query()",               x: 660, y: 160 },
-  { id: "n18", label: "Extract()",             x: 660, y: 240 },
-  { id: "n19", label: "Store()",               x: 660, y: 320 },
-  { id: "n20", label: "Graph()",               x: 660, y: 400 },
-  { id: "n21", label: "Summarise()",           x: 660, y: 460 },
+  { id: "n16", label: "Ingest()",              kind: "code.Function",  x: 660, y: 80  },
+  { id: "n17", label: "Query()",               kind: "code.Function",  x: 660, y: 160 },
+  { id: "n18", label: "Extract()",             kind: "code.Function",  x: 660, y: 240 },
+  { id: "n19", label: "Store()",               kind: "code.Function",  x: 660, y: 320 },
+  { id: "n20", label: "Graph()",               kind: "code.Function",  x: 660, y: 400 },
+  { id: "n21", label: "Summarise()",           kind: "code.Function",  x: 660, y: 460 },
 
   // Extra cross-cutting node
-  { id: "n22", label: "cmd/hylla.main()",      x: 80,  y: 30  },
+  { id: "n22", label: "cmd/hylla.main()",      kind: "code.Function",  x: 80,  y: 30  },
 ] as const;
 
 const NORMAL_EDGES: ReadonlyArray<GraphEdge> = [
@@ -242,5 +242,31 @@ export const errorGraph: GraphDTO = {
     pageNumber: 0,
     maxRenderedNodes: 80,
     maxRenderedEdges: 140,
+  },
+};
+
+// ─── mockConceptGraph ────────────────────────────────────────────────────────
+// 3 concept nodes + 2 analogous-to edges. Used by loadConcepts() fallback and
+// ConceptView.vitest.tsx tests.
+
+/**
+ * mockConceptGraph — small concept-only subgraph for testing ConceptView.
+ * Concept nodes have kind "concept.Concept"; edges have label "analogous-to".
+ */
+export const mockConceptGraph: GraphDTO = {
+  nodes: [
+    { id: "c1", label: "Ingest Pipeline", kind: "concept.Concept", summary: "Coordinates artifact ingestion", x: 200, y: 150 },
+    { id: "c2", label: "Graph Store",     kind: "concept.Concept", summary: "Persists the code graph",       x: 400, y: 150 },
+    { id: "c3", label: "LLM Summarizer",  kind: "concept.Concept", summary: "Generates node summaries",      x: 600, y: 150 },
+  ],
+  edges: [
+    { id: "ca1", source: "c1", target: "c2", label: "analogous-to" },
+    { id: "ca2", source: "c2", target: "c3", label: "analogous-to" },
+  ],
+  metadata: {
+    totalNodeCount: 3,
+    totalEdgeCount: 2,
+    returnedNodeCount: 3,
+    returnedEdgeCount: 2,
   },
 };
