@@ -89,6 +89,25 @@ Backend MVP spine, with a LIVE dogfood proven (real `hylla ingest` of a real pac
   + node count consistent. Out-of-bounds `--line` now FAILS LOUD (fixed: was silently
   clamping to EOF). So the GDD git-only edit round-trip (graph<->file, no drift) is real.
 
+## Post-Wave-7 hardening — LANDED + CI-green (5becd10)
+
+- **dgraph upgraded to v25.3.5** (verified-latest stable via WEB RESEARCH, not assumed). The
+  `standalone` image has a flaky startup under load, so the integration harness uses a SHARED
+  container per package (`TestMain` + gRPC readiness probe), serialized tests (no `t.Parallel`),
+  and a 5-min container timeout. dgo/v250 is compatible (no client bump).
+- **PRODUCTION FIX (real bug caught by integration-in-CI):** the dgraph adapter now RETRIES
+  aborted transactions — `mutateWithAbortRetry` (client.go): `errors.Is(err, dgo.ErrAborted)` +
+  a FRESH txn per attempt (CommitNow txns are single-use) — at all 4 mutate sites
+  (WriteNode / UpsertArtifact / WriteEdge / cascadeDelete). Hylla writes concurrently (§1.1.17),
+  so concurrent mutations WILL abort and must retry; this was missing.
+- **CI now runs REAL DGraph integration tests** — the `integration` job in `.github/workflows/ci.yml`
+  (testcontainers on GitHub runners), PATH-GATED via the `changes` job's `go_code` output (runs on
+  Go/build changes; docs-only pushes skip it). Verified GREEN on GitHub runners. So green CI now
+  proves the real round-trips, not just unit checks.
+- LESSONS (in memory): research a "latest" version with an agent, never assume from a stale host
+  container; ALWAYS check CI per-job conclusions (`gh run view --json jobs`), not just
+  `gh run watch --exit-status` (it returned 0 once while the integration job had FAILED).
+
 ## LEFT TO DO (the tail — roughly in priority order)
 
 1. **Wire concept-extraction into `hylla_ingest`** (so ingest emits concept groups; the
@@ -107,6 +126,9 @@ Backend MVP spine, with a LIVE dogfood proven (real `hylla ingest` of a real pac
 7. **Quality battle-test** (DEV phase): dogfood enrichment + concept-group QUALITY on real
    repos/papers; refine prompts. This is the dev's joint phase, not a build task.
 8. Deferred: drop_040 release-wiring (desktop bundle, zig cc) — off critical path.
+9. **Rewire stale CI LLM jobs**: `llm-provider-live` / `llm-mcp-live` in `ci.yml` assume
+   OpenAI-key enrichment + stale pre-poly `internal/cli/*` paths; the rebuild uses token-free
+   MCP sampling. Rewire to the new reality or remove (currently inert via `if: false`).
 
 ## Honest completion estimate
 
