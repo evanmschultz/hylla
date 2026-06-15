@@ -200,19 +200,6 @@ func relEdge(ref core.ArtifactRef, src, tgt, rel string, tier ports.ConfidenceTi
 	}
 }
 
-// neighborhoodRecipe is a Class-B recipe whose scope is the NEIGHBORHOOD mode.
-// Defined here (not in debrief_test.go) so integration tests that need a real
-// DGraph container can build a scoped Server without importing any unit-test fake.
-func neighborhoodRecipe() debrief.Recipe {
-	return debrief.Recipe{
-		Name:     "debrief",
-		Class:    debrief.RecipeClassSemantic,
-		Scope:    scopeKeyNeighborhood,
-		Question: "what connects here?",
-		Budget:   debrief.TokenBudget{MaxTokens: 1000},
-	}
-}
-
 func mustIntegrationRecipeSet(t *testing.T, recipes ...debrief.Recipe) *debrief.RecipeSet {
 	t.Helper()
 	rs, err := debrief.NewRecipeSet(recipes...)
