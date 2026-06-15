@@ -178,6 +178,25 @@ The whole LLM seam is now Hylla-owned (decisions documented in design-doc §11, 
 - **Multimodal seam reserved:** `NodeContext.PageImages` (nil today) lets page images flow to a multimodal
   consumer model over MCP later with NO `ports.ChatModel` change.
 
+## Campaign 2026-06-15 (cont.) — LANDED + CI-green (through dd4457e)
+
+The whole "do it ALL" tail below the LLM rework, built wave-by-wave (build→falsification-review via Workflow), each committed + pushed + CI-green incl. REAL DGraph integration:
+
+- **Lossless multimodal doc loader (DL-1 581eff1, DL-2 0f1918c):** `ports.BlobStore` (content-addressed `.hylla/blobs`, sharded sha256, write-once) + `internal/adapters/blob/fs` + `ports.DocLoader` + **go-pdfium** (WASM/wazero, v1.19.4) adapter rendering each page to PNG + text. Ingest routes `.pdf` → DocLoader → `doc.Doc` (RawBlob) + `doc.Page` (PageImage/PageIndex/Text) + contains edges. `NodeCore.RawBlob` universal anchor; `doc.Doc` Validate requires non-nil RawBlob. Real-PDF integration-proven. (markitdown/Docling sidecar for scientific-PDF quality = noted future, NOT built.)
+- **Embeddings analogy judge (531b38e):** `EmbeddingsAnalogyJudge` over `ports.Embedder` (cosine), env-selectable in `hylla_link_corpus` (`HYLLA_EMBED_*` / `OLLAMA_*` / sampling fallback, fail-loud on partial config).
+- **Neighborhood scope + suggested_next (797ae75):** `debrief.ScopeRequest`/`Gather`, `GraphGroup`/`Suggestion`/`SuggestReason` (HighFanIn/Unenriched/CrossArtifactConcept/UnconfirmedEdge), bounded BFS `neighborhoodScopeQuery`, deterministic `SuggestNext` — tier-1 "connected investigation group".
+- **Vuln JOIN (6643757):** `dep.Module` node family (`DepNodeExt`: Name/Version/Surface/Ecosystem) + go.mod/go.sum ingest builder (manifest + lock surfaces) + `ports.DriftChecker.DepDrift` JOIN per (artifact, **branch**) → DriftVersionMismatch/MissingLock/OrphanLock + `hylla_vuln_drift` MCP tool. Real-DGraph integration proves the JOIN + cross-branch isolation. (SARIF scanner ingest + config/CI/Docker surfaces = roadmap.)
+- **skill→debrief rename (7ed15ba):** pkg `internal/debrief`, `DebriefResult`, wire `hylla_debrief_run`/`hylla_debrief_list` + `WithDebriefs` — `hylla_skill_*`/`WithSkills` kept as **deprecated aliases** (same handlers, alias gate in `internal/mcp/server.go`). `Recipe`/`RecipeClass`/`RecipeSet` UNCHANGED. Tier-2 harness "skill" term preserved.
+- **De-fake sweep D1–D3 (d7400af, a75fc9f, 6138d41, 9b88931):** ALL 12 forbidden behavioral mocks stripped to canned-data/observation or replaced with REAL types/testcontainers per [[no-mocks-real-testcontainers-only]]. Highlights: real `concept.NewMemSlugRegistry` (promoted from a test fake); `FakeAlgorithmRegistry` deleted → real `algoregistry.Registry`; `FakeStorage` QueryEdges-filter + ListArtifacts-derivation stripped to preset+observation (storage semantics moved to real-DGraph integration tests); `FakeEnrichmentPort` EnrichFunc+input-derived-summary → constant + preset Delay timing fixture; behavioral `graphStore`/`fakeScope`/`groupScope`/`fakeTxn`(node)/`fakeParser`/pagination-fake all de-faked. Only allowed residue: observation-only `fakeTxn` in dgraph edge_test.go. Caught + fixed an integration-only build break (`neighborhoodRecipe` redecl) that unit `mage check` missed — **lesson: run `mage integration` locally before pushing de-fake/test-moving waves.**
+- **FE completeness (a742092, 1eb2486, e447f09, 1f18a3e, e89dd97):** interactive graph nav (artifact pick → graph → click → expand neighbors → node detail → concepts) with the artifact-switch reset bug fixed; **DriftPanel** surfacing the vuln JOIN; **doc page-image** display (lossless render via `App.NodePageImage` + optional `BlobStore`); **enrichment-status pill** + **graph-node dimming** of unenriched nodes (`enrichmentStatus` on graph DTO). Bindings: `DriftForArtifact`, `NodePageImage`, `NodeDetail.EnrichmentStatus`. `pnpm build` green; `mage check` ui 90.5%.
+- **Docs reconciled (dd4457e):** README/SPEC/investigation-doc finalize the debrief naming (alias gate noted) + document the shipped vuln JOIN + FE viewer state; harness-"skill" + Recipe types preserved.
+
+### Known gaps surfaced this campaign (honest — for the next session / dogfood)
+- **Debrief recipe tools NOT production-wired:** `hylla_debrief_run`/`list` register only via `WithDebriefs`, which `cmd/hylla/serve.go` does NOT call (no recipe-loading source yet). Tool defs + alias gate exist; production registration + a `.hylla/debriefs/` recipe loader are the remaining wiring. (`[debriefs]` config section is spec'd; `internal/config` implements a subset.)
+- **Cross-artifact concept edges in the FE:** `ConceptsForArtifact` is single-artifact (both-endpoints filter); showing concept↔concept analogy ACROSS artifacts needs an unscoped query (new StoragePort method = ports ripple) — deferred, design-dependent on the global-concept-node model.
+- **FE ingestion-live binding** (IngestProgressBar unwired), **search artifact-scope** (hard-wired seed), **vitest deps** (jsdom/vite-plugin-solid), **stale generated wailsjs bindings** — all noted, low-risk.
+- **Live-Wails Playwright** (localhost:34917 IPC) is the JOINT-SESSION verification — not runnable headless here.
+
 ## REMAINING tail to MVP-feature-complete (post-LLM-rework)
 1. **Lossless multimodal doc loader** (the big build) — `ports.BlobStore` (content-addressed `.hylla/blobs`) +
    `ports.DocLoader` + PDF/EPUB adapter: **go-pdfium** page render (NEW dep) + **MinerU/Docling sidecar**
@@ -238,11 +257,11 @@ F. Enforcement tool pair: `hylla_enrichment_context` + `hylla_submit_summary` sc
 
 ## Honest completion estimate
 
-- Backend feature MECHANISMS: ~80% built.  - End-to-end wiring: ~70%.
-- Self-tested (unit+integration+live dogfood): strong/green.
-- Dev quality battle-test + refinement: ~5% (the next big phase, open-ended).
-Single number for "MVP feature-complete + self-tested": **~75-80%**, remainder = items 1-6
-above + integration polish. Item 7 (quality) is a separate phase on top.
+- Backend feature MECHANISMS: ~92% built (lossless doc loader, embeddings judge, neighborhood/suggested_next, vuln JOIN all landed this campaign).
+- End-to-end wiring: ~85% (FE now surfaces graph nav + drift + page-image + enrichment state; remaining: debrief-recipe production wiring, cross-artifact concept FE, ingestion-live FE).
+- Self-tested: STRONG — unit + REAL-DGraph integration green on every commit; NO behavioral mocks remain (full de-fake sweep done).
+- Dev quality battle-test (real-data dogfood, concept QUALITY on disparate papers): the next phase — best done JOINTLY with the dev on a machine with a model (Ollama/Haiku) + the live Wails FE.
+Single number for "MVP feature-complete + self-tested": **~88-90%**. Remainder = the known gaps above (debrief production wiring, cross-artifact FE, polyglot surfaces, SARIF) + the joint live-data e2e + the open-ended quality phase.
 
 ## RESUME PROTOCOL (fresh/compacted session)
 
