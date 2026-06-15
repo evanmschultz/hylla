@@ -55,6 +55,12 @@ type GraphNodeDTO struct {
 	// Optional: may be empty for structural-only nodes.
 	Summary string `json:"summary,omitempty"`
 
+	// EnrichmentStatus is the node's enrichment lifecycle status (e.g.
+	// "enriched", "enrichment_ineligible", or empty for pending). Populated
+	// from NodeCore.EnrichmentStatus so the FE canvas can visually dim nodes
+	// that are not yet enriched without a follow-up NodeDetail call.
+	EnrichmentStatus string `json:"enrichmentStatus,omitempty"`
+
 	// X is the deterministic SVG x-coordinate for this node on a fixed grid.
 	X float64 `json:"x"`
 
@@ -162,12 +168,13 @@ func graphDTOFromNodesAndEdges(nodes []ports.Node, edges []ports.Edge) GraphDTO 
 		}
 
 		dtoNodes[i] = GraphNodeDTO{
-			ID:      n.Core.ID,
-			Label:   label,
-			Kind:    n.Core.Kind,
-			Summary: n.Core.Summary,
-			X:       x,
-			Y:       y,
+			ID:               n.Core.ID,
+			Label:            label,
+			Kind:             n.Core.Kind,
+			Summary:          n.Core.Summary,
+			EnrichmentStatus: n.Core.EnrichmentStatus,
+			X:                x,
+			Y:                y,
 		}
 	}
 

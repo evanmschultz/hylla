@@ -24,6 +24,8 @@ export interface GraphNode {
   kind?: string;
   /** LLM-generated or structurally-derived node summary. */
   summary?: string;
+  /** Enrichment lifecycle status ("enriched", "enrichment_ineligible", or empty/pending). Drives canvas dimming of not-yet-enriched nodes. */
+  enrichmentStatus?: string;
   /** SVG x-coordinate (deterministic, not force-layout). */
   x: number;
   /** SVG y-coordinate (deterministic, not force-layout). */
@@ -206,7 +208,7 @@ export async function loadGraph(
  * Internal: not exported — callers use the loader functions.
  */
 function mapRawGraphDTO(raw: {
-  nodes?: Array<{ id: string; label?: string; kind?: string; summary?: string; x: number; y: number }>;
+  nodes?: Array<{ id: string; label?: string; kind?: string; summary?: string; enrichmentStatus?: string; x: number; y: number }>;
   edges?: Array<{ id: string; source: string; target: string; label?: string }>;
   metadata?: { totalNodeCount: number; totalEdgeCount: number; returnedNodeCount: number; returnedEdgeCount: number };
 }): GraphDTO {
@@ -216,6 +218,7 @@ function mapRawGraphDTO(raw: {
       label: n.label,
       kind: n.kind,
       summary: n.summary,
+      enrichmentStatus: n.enrichmentStatus,
       x: n.x,
       y: n.y,
     })),
