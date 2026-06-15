@@ -10,6 +10,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
 
+	bageparser "github.com/evanmschultz/hylla/internal/adapters/parser/bage"
 	"github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
 	"github.com/evanmschultz/hylla/internal/config"
 	"github.com/evanmschultz/hylla/internal/mcp"
@@ -58,7 +59,12 @@ func runServe(ctx context.Context, cfg config.Config) error {
 // testable with a fake StoragePort and an in-memory transport, independent of
 // the DGraph adapter and the concrete stdio wire.
 func serveOverTransport(ctx context.Context, storage ports.StoragePort, transport sdkmcp.Transport) error {
-	srv, err := mcp.NewServer(storage)
+	// Wire the bage structural parser so the production server registers the
+	// hylla_ingest WRITE tool (which has no meaning without a parser) and so the
+	// Class-A (deterministic §6.12) skill surface has a parser seam to gather
+	// real source files for the check pipeline. Without WithParser the server is
+	// a READ-only adapter and every Class-A skill run fails loud as unsupported.
+	srv, err := mcp.NewServer(storage, mcp.WithParser(bageparser.NewParser()))
 	if err != nil {
 		return fmt.Errorf("build mcp server: %w", err)
 	}

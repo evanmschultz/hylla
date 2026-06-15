@@ -10,6 +10,33 @@ import (
 	"github.com/evanmschultz/hylla/internal/skill"
 )
 
+// recordingParser is a ports.ParserPort test double that records the exact
+// paths slice ParseFiles received, so dedup/empty-filtering can be asserted at
+// the call boundary (ports.FakeParser ignores its paths argument and so cannot
+// witness it). It returns one empty ParsedFile per received path.
+type recordingParser struct {
+	called   bool
+	gotPaths []string
+	files    []ports.ParsedFile
+	err      error
+}
+
+func (p *recordingParser) ParseFiles(_ context.Context, paths []string) ([]ports.ParsedFile, error) {
+	p.called = true
+	p.gotPaths = append([]string(nil), paths...)
+	if p.err != nil {
+		return nil, p.err
+	}
+	if p.files != nil {
+		return p.files, nil
+	}
+	out := make([]ports.ParsedFile, len(paths))
+	for i, pth := range paths {
+		out[i] = ports.ParsedFile{Path: pth}
+	}
+	return out, nil
+}
+
 // classBRecipe is a Class-B (semantic) recipe: it gathers context and asks a
 // question, and the tool returns the bundle WITHOUT any embedded judgment.
 func classBRecipe() skill.Recipe {
@@ -30,6 +57,40 @@ func classARecipe() skill.Recipe {
 		Scope:  "artifact",
 		Checks: []skill.CheckCategory{skill.CheckDeadCode},
 		Budget: skill.TokenBudget{MaxTokens: 1000},
+	}
+}
+
+// classALintRecipe is a Class-A recipe naming the Lint check — the ONLY §6.12
+// category the Go analyzer actively implements (missing-package-doc). A
+// deadcode/vet/leak/security recipe runs but the Go analyzer no-ops those, so a
+// findings-producing test must select Lint.
+func classALintRecipe() skill.Recipe {
+	return skill.Recipe{
+		Name:   "lint",
+		Class:  skill.RecipeClassDeterministic,
+		Scope:  "artifact",
+		Checks: []skill.CheckCategory{skill.CheckLint},
+		Budget: skill.TokenBudget{MaxTokens: 1000},
+	}
+}
+
+// nodeWithFilePath builds a valid code node whose Core.FilePath is set, so the
+// parserScopeQuery resolves it into the parse path set.
+func nodeWithFilePath(id, path string) ports.Node {
+	n := validCodeNode(id)
+	n.Core.FilePath = path
+	return n
+}
+
+// lintTriggeringFile is a ParsedFile that triggers the Go analyzer's
+// missing-package-doc Lint finding: an empty Doc plus an exported declaration.
+func lintTriggeringFile(path string) ports.ParsedFile {
+	return ports.ParsedFile{
+		Path: path,
+		Doc:  "", // no package doc -> finding when an exported decl exists
+		Decls: []ports.Decl{
+			{Name: "ExportedThing", Kind: "function"},
+		},
 	}
 }
 
@@ -235,6 +296,140 @@ func TestWithSkills_RegistersSkillTools(t *testing.T) {
 	}
 	if withSkill.build() == nil {
 		t.Fatal("build with skills returned nil")
+	}
+}
+
+// TestHandleSkillRun_ClassA_WithParser_ReturnsFindings asserts the gap is
+// closed: with a parser wired, a Class-A recipe no longer fails loud as
+// unsupported — it parses the in-scope source files and the §6.12 check pipeline
+// (Go analyzer Lint) produces real findings.
+func TestHandleSkillRun_ClassA_WithParser_ReturnsFindings(t *testing.T) {
+	t.Parallel()
+	store := &enrichStorage{queryNodes: []ports.Node{
+		nodeWithFilePath("n1", "/repo/foo.go"),
+	}}
+	parser := &ports.FakeParser{Files: []ports.ParsedFile{
+		lintTriggeringFile("/repo/foo.go"),
+	}}
+	srv, err := NewServer(store, WithParser(parser), WithSkills(mustRecipeSet(t, classALintRecipe())))
+	if err != nil {
+		t.Fatalf("NewServer = %v", err)
+	}
+
+	in := skillRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "lint"}
+	_, out, err := srv.handleSkillRun(context.Background(), nil, in)
+	if err != nil {
+		t.Fatalf("handleSkillRun = %v, want nil (Class-A must run with a parser)", err)
+	}
+	if out.Class != "A" {
+		t.Fatalf("Class = %q, want A", out.Class)
+	}
+	if len(out.Findings) == 0 {
+		t.Fatal("Class-A run with a parser produced no findings, want the missing-package-doc finding")
+	}
+	if out.Findings[0].Rule != "missing-package-doc" {
+		t.Fatalf("finding rule = %q, want missing-package-doc", out.Findings[0].Rule)
+	}
+}
+
+// TestHandleSkillRun_ClassA_NoParser_FailsLoud asserts the fail-loud guard is
+// preserved when NO parser is wired: a Class-A recipe cannot run (Scope.Files
+// would be empty), so it must return wrapped ErrClassAUnsupported rather than a
+// misleading empty result.
+func TestHandleSkillRun_ClassA_NoParser_FailsLoud(t *testing.T) {
+	t.Parallel()
+	store := &enrichStorage{queryNodes: []ports.Node{nodeWithFilePath("n1", "/repo/foo.go")}}
+	srv, err := NewServer(store, WithSkills(mustRecipeSet(t, classALintRecipe())))
+	if err != nil {
+		t.Fatalf("NewServer = %v", err)
+	}
+
+	in := skillRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "lint"}
+	_, _, err = srv.handleSkillRun(context.Background(), nil, in)
+	if err == nil {
+		t.Fatal("want ErrClassAUnsupported for Class-A recipe with no parser, got nil")
+	}
+	if !errors.Is(err, ErrClassAUnsupported) {
+		t.Fatalf("error = %v, want wrapped ErrClassAUnsupported", err)
+	}
+}
+
+// TestParserScopeQuery_DedupsPaths asserts Gather collects only UNIQUE,
+// non-empty FilePath values: two nodes sharing a path and a doc node with no
+// path collapse to a single parse path. The recording parser captures the exact
+// path set ParseFiles received.
+func TestParserScopeQuery_DedupsPaths(t *testing.T) {
+	t.Parallel()
+	rec := &recordingParser{}
+	q := &parserScopeQuery{
+		storage: &enrichStorage{queryNodes: []ports.Node{
+			nodeWithFilePath("n1", "/repo/foo.go"),
+			nodeWithFilePath("n2", "/repo/foo.go"), // duplicate path
+			nodeWithFilePath("n3", "/repo/bar.go"),
+			validCodeNode("n4"), // empty FilePath -> skipped
+		}},
+		parser: rec,
+		ref:    core.ArtifactRef{ArtifactID: "a", Branch: "main"},
+	}
+
+	scope, err := q.Gather(context.Background(), "artifact")
+	if err != nil {
+		t.Fatalf("Gather = %v, want nil", err)
+	}
+	want := []string{"/repo/foo.go", "/repo/bar.go"}
+	if len(rec.gotPaths) != len(want) {
+		t.Fatalf("ParseFiles paths = %v, want %v (deduped, empties dropped)", rec.gotPaths, want)
+	}
+	for i := range want {
+		if rec.gotPaths[i] != want[i] {
+			t.Fatalf("ParseFiles paths = %v, want %v (first-seen order)", rec.gotPaths, want)
+		}
+	}
+	// ContextItems must still cover every node (Class-B reuse), including the
+	// path-less one.
+	if len(scope.ContextItems) != 4 {
+		t.Fatalf("ContextItems = %d, want 4 (one per node, path-less included)", len(scope.ContextItems))
+	}
+}
+
+// TestParserScopeQuery_UnknownKey_ReturnsErrUnknownScope asserts the seam
+// validates its scope key identically to storageScopeQuery: any key other than
+// "artifact" fails loud with wrapped ErrUnknownScope.
+func TestParserScopeQuery_UnknownKey_ReturnsErrUnknownScope(t *testing.T) {
+	t.Parallel()
+	q := &parserScopeQuery{
+		storage: &enrichStorage{queryNodes: []ports.Node{nodeWithFilePath("n1", "/repo/foo.go")}},
+		parser:  &ports.FakeParser{},
+		ref:     core.ArtifactRef{ArtifactID: "a", Branch: "main"},
+	}
+	if _, err := q.Gather(context.Background(), "bogus"); !errors.Is(err, skill.ErrUnknownScope) {
+		t.Fatalf("Gather(bogus) error = %v, want wrapped skill.ErrUnknownScope", err)
+	}
+}
+
+// TestParserScopeQuery_NoPaths_SkipsParse asserts that when no node carries a
+// file path, the parser is not invoked (no empty-path filesystem call) and
+// Scope.Files is empty while ContextItems are still gathered.
+func TestParserScopeQuery_NoPaths_SkipsParse(t *testing.T) {
+	t.Parallel()
+	rec := &recordingParser{}
+	q := &parserScopeQuery{
+		storage: &enrichStorage{queryNodes: []ports.Node{validCodeNode("n1")}}, // no FilePath
+		parser:  rec,
+		ref:     core.ArtifactRef{ArtifactID: "a", Branch: "main"},
+	}
+	scope, err := q.Gather(context.Background(), "artifact")
+	if err != nil {
+		t.Fatalf("Gather = %v, want nil", err)
+	}
+	if rec.called {
+		t.Fatal("ParseFiles was called with no paths, want it skipped")
+	}
+	if len(scope.Files) != 0 {
+		t.Fatalf("Files = %d, want 0", len(scope.Files))
+	}
+	if len(scope.ContextItems) != 1 {
+		t.Fatalf("ContextItems = %d, want 1", len(scope.ContextItems))
 	}
 }
 

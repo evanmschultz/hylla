@@ -135,20 +135,35 @@ func (s *Server) handleSkillRun(
 		return nil, skillRunOutput{}, fmt.Errorf("mcp: hylla_skill_run: %w", err)
 	}
 
-	// Class-A (deterministic) recipes require parsed source files fed to the
-	// §6.12 check pipeline (lang.AnalysisInput.Files). The storageScopeQuery
-	// seam is backed by the structural graph — it holds node summaries, NOT raw
-	// parsed files — so Scope.Files is always empty here. Running Class-A checks
-	// with zero files would silently produce zero findings, a SPEC §1.1.5
-	// silent-fail. Fail loud instead; a future slice may inject a parser seam.
-	if recipe.Class == skill.RecipeClassDeterministic {
+	// Class-A (deterministic §6.12) recipes require parsed source files fed to the
+	// check pipeline (lang.AnalysisInput.Files). Only the parserScopeQuery seam can
+	// supply Scope.Files; the graph-only storageScopeQuery holds node summaries, not
+	// raw parsed source. So when NO parser is wired (WithParser omitted), running a
+	// Class-A recipe would silently produce zero findings — a SPEC §1.1.5 silent-fail.
+	// Fail loud instead: Class-A is unsupported without a parser.
+	if s.parser == nil && recipe.Class == skill.RecipeClassDeterministic {
 		return nil, skillRunOutput{}, fmt.Errorf("mcp: hylla_skill_run: recipe %q: %w", recipe.Name, ErrClassAUnsupported)
 	}
 
 	// The scope query is scoped to THIS call's (artifact_id, branch): the recipe
 	// names a scope key, but the artifact/branch come from the tool input so the
 	// graph read stays scope-gated (§1.1.16) to exactly what the caller asked for.
-	engine, err := skill.NewEngine(&storageScopeQuery{storage: s.storage, ref: in.ref()})
+	// When a parser is wired, use the parser-backed seam (Scope.Files populated,
+	// so Class-A checks actually fire) and construct the Engine WITH the §6.12
+	// analyzer set — currently the Go analyzer (the MVP analyzer registry). Without
+	// a parser the graph-only seam suffices for the Class-B recipes that remain.
+	var (
+		scopeQuery skill.ScopeQuery
+		analyzers  []lang.Analyzer
+	)
+	if s.parser != nil {
+		scopeQuery = &parserScopeQuery{storage: s.storage, parser: s.parser, ref: in.ref()}
+		analyzers = []lang.Analyzer{lang.NewGoAnalyzer()}
+	} else {
+		scopeQuery = &storageScopeQuery{storage: s.storage, ref: in.ref()}
+	}
+
+	engine, err := skill.NewEngine(scopeQuery, analyzers...)
 	if err != nil {
 		return nil, skillRunOutput{}, fmt.Errorf("mcp: hylla_skill_run: %w", err)
 	}
@@ -224,6 +239,15 @@ func (q *storageScopeQuery) Gather(ctx context.Context, scopeKey string) (skill.
 	if err != nil {
 		return skill.Scope{}, fmt.Errorf("mcp: scope query: %w", err)
 	}
+	return skill.Scope{ContextItems: contextItemsFromNodes(nodes)}, nil
+}
+
+// contextItemsFromNodes projects graph nodes into the Class-B context items the
+// Engine bundles (§6.13 compact structured output: node-ref + summary evidence +
+// token cost). It is the single shared projection used by BOTH the graph-only
+// storageScopeQuery and the parser-backed parserScopeQuery, so Class-B recipes
+// produce identical bundles regardless of which scope seam ran.
+func contextItemsFromNodes(nodes []ports.Node) []skill.ContextItem {
 	items := make([]skill.ContextItem, 0, len(nodes))
 	for _, n := range nodes {
 		items = append(items, skill.ContextItem{
@@ -232,7 +256,7 @@ func (q *storageScopeQuery) Gather(ctx context.Context, scopeKey string) (skill.
 			ApproxTokens: approxTokens(n.Core.Summary),
 		})
 	}
-	return skill.Scope{ContextItems: items}, nil
+	return items
 }
 
 // approxTokens is a coarse token estimate (~4 chars/token) for budget
@@ -250,3 +274,75 @@ func approxTokens(text string) int {
 
 // ensure storageScopeQuery satisfies the ScopeQuery seam at compile time.
 var _ skill.ScopeQuery = (*storageScopeQuery)(nil)
+
+// parserScopeQuery is the skill.ScopeQuery seam used when the Server has a
+// parser wired (WithParser). Unlike storageScopeQuery — which can only project
+// node summaries into Class-B context items — it ALSO resolves each code node's
+// source file path and parses those files into Scope.Files, so the Class-A
+// (deterministic §6.12) check pipeline has real parsed input to analyze.
+//
+// It populates BOTH Scope.Files (for Class-A checks) and Scope.ContextItems
+// (for Class-B bundles), so a single seam serves every recipe class. It embeds
+// NO judgment (§1.1.20) and runs no checks — the Engine owns check execution;
+// this query only supplies the working set.
+type parserScopeQuery struct {
+	storage ports.StoragePort
+	parser  ports.ParserPort
+	ref     core.ArtifactRef
+}
+
+// Gather resolves scopeKey to the parser-backed working set for the bound
+// artifact ref. It validates the key against the single recognised value
+// ("artifact") exactly as storageScopeQuery does — an unknown key returns a
+// wrapped skill.ErrUnknownScope rather than silently gathering a mismatched
+// scope. It queries the artifact's nodes, collects the UNIQUE non-empty
+// NodeCore.FilePath values (doc/concept nodes carry no path and are skipped;
+// the path is an OS filesystem path, NOT an LSP URI, per §6.7.5 — exactly what
+// ParserPort.ParseFiles requires), parses those files into Scope.Files, and
+// projects every node into Scope.ContextItems for Class-B reuse. It honours ctx
+// cancellation via the underlying QueryNodes / ParseFiles calls.
+func (q *parserScopeQuery) Gather(ctx context.Context, scopeKey string) (skill.Scope, error) {
+	if scopeKey != scopeKeyArtifact {
+		return skill.Scope{}, fmt.Errorf("mcp: scope query: scope key %q: %w", scopeKey, skill.ErrUnknownScope)
+	}
+	nodes, err := q.storage.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: q.ref})
+	if err != nil {
+		return skill.Scope{}, fmt.Errorf("mcp: scope query: %w", err)
+	}
+
+	paths := uniqueFilePaths(nodes)
+	var files []ports.ParsedFile
+	if len(paths) > 0 {
+		files, err = q.parser.ParseFiles(ctx, paths)
+		if err != nil {
+			return skill.Scope{}, fmt.Errorf("mcp: scope query: parse files: %w", err)
+		}
+	}
+
+	return skill.Scope{
+		Files:        files,
+		ContextItems: contextItemsFromNodes(nodes),
+	}, nil
+}
+
+// uniqueFilePaths collects the de-duplicated, non-empty NodeCore.FilePath values
+// from nodes, preserving first-seen order so ParseFiles is called with a stable,
+// minimal path set. Nodes without a file path (doc/concept/paper nodes) are
+// skipped — passing an empty path to the parser would be a fail-loud filesystem
+// error, and there is no source region to analyze.
+func uniqueFilePaths(nodes []ports.Node) []string {
+	seen := make(map[string]bool, len(nodes))
+	paths := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		p := n.Core.FilePath
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		paths = append(paths, p)
+	}
+	return paths
+}
+
+// ensure parserScopeQuery satisfies the ScopeQuery seam at compile time.
+var _ skill.ScopeQuery = (*parserScopeQuery)(nil)

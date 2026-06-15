@@ -202,6 +202,46 @@ func TestServeOverTransport_ServesUntilClientDisconnects(t *testing.T) {
 	}
 }
 
+// TestServeOverTransport_ExposesIngestTool asserts the production server wiring
+// registers the hylla_ingest WRITE tool — proof that serveOverTransport now
+// constructs the mcp.Server WithParser. Without a parser wired, hylla_ingest is
+// omitted (it is meaningless without one) and the Class-A skill surface is
+// inert; this test is the regression guard that the bage parser is wired in.
+func TestServeOverTransport_ExposesIngestTool(t *testing.T) {
+	serverTransport, clientTransport := sdkmcp.NewInMemoryTransports()
+
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- serveOverTransport(context.Background(), stubStorage{}, serverTransport)
+	}()
+
+	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)
+	session, err := client.Connect(context.Background(), clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client Connect() = %v, want nil", err)
+	}
+	defer func() { _ = session.Close() }()
+
+	res, err := session.ListTools(context.Background(), &sdkmcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools() = %v, want nil", err)
+	}
+	found := false
+	for _, tool := range res.Tools {
+		if tool.Name == "hylla_ingest" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		var names []string
+		for _, tool := range res.Tools {
+			names = append(names, tool.Name)
+		}
+		t.Fatalf("hylla_ingest not exposed (parser not wired); tools = %v", names)
+	}
+}
+
 // TestServeOverTransport_RejectsNilStorage asserts the mcp.NewServer error
 // branch is surfaced: a nil StoragePort fails loud before any transport bind.
 func TestServeOverTransport_RejectsNilStorage(t *testing.T) {
