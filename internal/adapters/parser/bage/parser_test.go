@@ -627,6 +627,239 @@ func AnotherFunc() {}
 	}
 }
 
+func TestParseFiles_PopulatesDocForDocumentedFunc(t *testing.T) {
+	tmpDir := t.TempDir()
+	goFile := filepath.Join(tmpDir, "doc.go")
+	content := `// Package widgets builds widgets.
+package widgets
+
+// Documented does a documented thing.
+// It spans two lines.
+func Documented() {}
+
+func Undocumented() {}
+`
+	if err := os.WriteFile(goFile, []byte(content), 0o644); err != nil {
+		t.Fatalf("failed to create temp file: %v", err)
+	}
+
+	p := NewParser()
+	result, err := p.ParseFiles(context.Background(), []string{goFile})
+	if err != nil {
+		t.Fatalf("ParseFiles() returned unexpected error: %v", err)
+	}
+
+	parsed := result[0]
+
+	// File-level (package) doc must be extracted with markers stripped.
+	if !strings.Contains(parsed.Doc, "Package widgets builds widgets.") {
+		t.Errorf("ParsedFile.Doc = %q, expected to contain the package doc", parsed.Doc)
+	}
+	if strings.Contains(parsed.Doc, "//") {
+		t.Errorf("ParsedFile.Doc = %q, expected comment markers stripped", parsed.Doc)
+	}
+
+	declsByName := make(map[string]ports.Decl)
+	for _, d := range parsed.Decls {
+		declsByName[d.Name] = d
+	}
+
+	documented, ok := declsByName["Documented"]
+	if !ok {
+		t.Fatalf("did not find Documented decl; decls=%+v", parsed.Decls)
+	}
+	if !strings.Contains(documented.Doc, "Documented does a documented thing.") {
+		t.Errorf("Documented.Doc = %q, expected the doc comment", documented.Doc)
+	}
+	if !strings.Contains(documented.Doc, "It spans two lines.") {
+		t.Errorf("Documented.Doc = %q, expected both comment lines joined", documented.Doc)
+	}
+
+	undocumented, ok := declsByName["Undocumented"]
+	if !ok {
+		t.Fatalf("did not find Undocumented decl")
+	}
+	if undocumented.Doc != "" {
+		t.Errorf("Undocumented.Doc = %q, expected empty (no preceding comment)", undocumented.Doc)
+	}
+}
+
+func TestParseFiles_BlankLineDetachesDoc(t *testing.T) {
+	// A comment separated from the declaration by a blank line is NOT its doc.
+	tmpDir := t.TempDir()
+	goFile := filepath.Join(tmpDir, "detach.go")
+	content := `package main
+
+// orphan comment with a blank line after it
+
+func Lonely() {}
+`
+	if err := os.WriteFile(goFile, []byte(content), 0o644); err != nil {
+		t.Fatalf("failed to create temp file: %v", err)
+	}
+
+	p := NewParser()
+	result, err := p.ParseFiles(context.Background(), []string{goFile})
+	if err != nil {
+		t.Fatalf("ParseFiles() returned unexpected error: %v", err)
+	}
+
+	for _, d := range result[0].Decls {
+		if d.Name == "Lonely" && d.Doc != "" {
+			t.Errorf("Lonely.Doc = %q, expected empty (blank line detaches the comment)", d.Doc)
+		}
+	}
+}
+
+func TestParseFiles_PopulatesImports(t *testing.T) {
+	tmpDir := t.TempDir()
+	goFile := filepath.Join(tmpDir, "imports.go")
+	content := `package main
+
+import (
+	"fmt"
+	js "encoding/json"
+	_ "net/http/pprof"
+)
+
+func Use() { fmt.Println("x") }
+`
+	if err := os.WriteFile(goFile, []byte(content), 0o644); err != nil {
+		t.Fatalf("failed to create temp file: %v", err)
+	}
+
+	p := NewParser()
+	result, err := p.ParseFiles(context.Background(), []string{goFile})
+	if err != nil {
+		t.Fatalf("ParseFiles() returned unexpected error: %v", err)
+	}
+
+	parsed := result[0]
+	if len(parsed.Imports) == 0 {
+		t.Fatalf("ParsedFile.Imports is empty, expected the import block to be parsed")
+	}
+
+	byPath := make(map[string]ports.Import)
+	for _, im := range parsed.Imports {
+		byPath[im.Path] = im
+	}
+
+	if _, ok := byPath["fmt"]; !ok {
+		t.Errorf("expected import path %q, got imports %+v", "fmt", parsed.Imports)
+	}
+	if js, ok := byPath["encoding/json"]; !ok {
+		t.Errorf("expected import path %q, got imports %+v", "encoding/json", parsed.Imports)
+	} else if js.Alias != "js" {
+		t.Errorf("encoding/json alias = %q, expected %q", js.Alias, "js")
+	}
+	if blank, ok := byPath["net/http/pprof"]; !ok {
+		t.Errorf("expected blank import path %q, got imports %+v", "net/http/pprof", parsed.Imports)
+	} else if blank.Alias != "_" {
+		t.Errorf("net/http/pprof alias = %q, expected %q (blank import)", blank.Alias, "_")
+	}
+}
+
+func TestParseFiles_PopulatesPackageName(t *testing.T) {
+	tmpDir := t.TempDir()
+	goFile := filepath.Join(tmpDir, "pkg.go")
+	content := `package mypkg
+
+func F() {}
+`
+	if err := os.WriteFile(goFile, []byte(content), 0o644); err != nil {
+		t.Fatalf("failed to create temp file: %v", err)
+	}
+
+	p := NewParser()
+	result, err := p.ParseFiles(context.Background(), []string{goFile})
+	if err != nil {
+		t.Fatalf("ParseFiles() returned unexpected error: %v", err)
+	}
+
+	if result[0].PackageName != "mypkg" {
+		t.Errorf("PackageName = %q, expected %q", result[0].PackageName, "mypkg")
+	}
+}
+
+func TestParseFiles_PopulatesContainerTypeForMethod(t *testing.T) {
+	tmpDir := t.TempDir()
+	goFile := filepath.Join(tmpDir, "container.go")
+	content := `package main
+
+type Greeter struct{}
+
+func (g Greeter) Hello() string { return "hi" }
+
+func FreeStanding() {}
+`
+	if err := os.WriteFile(goFile, []byte(content), 0o644); err != nil {
+		t.Fatalf("failed to create temp file: %v", err)
+	}
+
+	p := NewParser()
+	result, err := p.ParseFiles(context.Background(), []string{goFile})
+	if err != nil {
+		t.Fatalf("ParseFiles() returned unexpected error: %v", err)
+	}
+
+	var foundMethod, foundFree bool
+	for _, d := range result[0].Decls {
+		if d.Name == "Hello" {
+			foundMethod = true
+			if d.ContainerType != "Greeter" {
+				t.Errorf("Hello.ContainerType = %q, expected %q", d.ContainerType, "Greeter")
+			}
+		}
+		if d.Name == "FreeStanding" {
+			foundFree = true
+			if d.ContainerType != "" {
+				t.Errorf("FreeStanding.ContainerType = %q, expected empty", d.ContainerType)
+			}
+		}
+	}
+	if !foundMethod {
+		t.Errorf("did not find Hello method decl; decls=%+v", result[0].Decls)
+	}
+	if !foundFree {
+		t.Errorf("did not find FreeStanding decl")
+	}
+}
+
+func TestParseFiles_ManyFilesNoHandleLeak(t *testing.T) {
+	// Parse many files in one call; each OpenedFile must be closed at the end of
+	// its own iteration (parseOne's defer), not held open until ParseFiles
+	// returns. We cannot directly assert handle counts portably, so we assert
+	// the batch succeeds with correct per-file results across a large list.
+	tmpDir := t.TempDir()
+	const n = 64
+	paths := make([]string, n)
+	for i := 0; i < n; i++ {
+		path := filepath.Join(tmpDir, "leak"+string(rune('A'+i%26))+string(rune('0'+i/26))+".go")
+		content := "package main\n\n// Doc for F.\nfunc F() {}\n"
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatalf("failed to create temp file: %v", err)
+		}
+		paths[i] = path
+	}
+
+	p := NewParser()
+	result, err := p.ParseFiles(context.Background(), paths)
+	if err != nil {
+		t.Fatalf("ParseFiles() over %d files returned unexpected error: %v", n, err)
+	}
+	if len(result) != n {
+		t.Fatalf("ParseFiles() returned %d files, expected %d", len(result), n)
+	}
+	for i, parsed := range result {
+		if parsed.Path != paths[i] {
+			t.Errorf("result[%d].Path = %q, expected %q", i, parsed.Path, paths[i])
+		}
+		if parsed.PackageName != "main" {
+			t.Errorf("result[%d].PackageName = %q, expected main", i, parsed.PackageName)
+		}
+	}
+}
+
 func TestParseFiles_NonGoGrammarPython(t *testing.T) {
 	// Smoke test: verify the adapter parses non-Go native bage grammar (Python).
 	// This proves the adapter is grammar-agnostic, not Go-only.
