@@ -1,4 +1,4 @@
-// Package skill implements the SPEC §6.13 deterministic skills / recipe layer:
+// Package debrief implements the SPEC §6.13 deterministic debrief / recipe layer:
 // a declarative recipe that composes scoped graph reads (§1.1.16) and the §6.12
 // check pipeline into a single named, token-budgeted finding surface for a
 // consumer's agent.
@@ -7,19 +7,19 @@
 // §6.12 checks to run, its finding class, and a context budget. The Engine
 // (engine.go) RUNS a recipe deterministically — gather scope via an injected
 // query seam, run the named checks via internal/check, and produce a
-// SkillResult. There is no LLM and no embedded agent harness: Hylla provides
+// DebriefResult. There is no LLM and no embedded agent harness: Hylla provides
 // the deterministic primitive and the consumer's harness renders any semantic
 // judgment (SPEC §1.1.20).
 //
 //   - Class A (RecipeClassDeterministic): the recipe's checks fully decide the
-//     finding; the SkillResult carries the findings directly — no model.
+//     finding; the DebriefResult carries the findings directly — no model.
 //   - Class B (RecipeClassSemantic): the recipe deterministically gathers the
 //     minimal sufficient context (the suspect scope + the question) and returns
 //     it; Hylla NEVER embeds the verdict (SPEC §1.1.20 / §6.13).
 //
-// This package builds the engine ONLY. MCP exposure of skills (`hylla.skill.*`)
-// is a later slice (SPEC §6.13 "Consumer integration") and is NOT built here.
-package skill
+// This package builds the engine ONLY. MCP exposure of debriefs (`hylla_debrief_*`)
+// is wired in internal/mcp (SPEC §6.13 "Consumer integration").
+package debrief
 
 import (
 	"fmt"
@@ -27,7 +27,7 @@ import (
 )
 
 // RecipeClass is the §6.13 finding-class discriminant of a recipe. It decides
-// the shape of the SkillResult the Engine produces.
+// the shape of the DebriefResult the Engine produces.
 type RecipeClass string
 
 const (
@@ -73,7 +73,7 @@ const (
 
 // isKnownCheck reports whether c is one of the five §6.12 categories. Used by
 // Recipe.Validate to fail loud (SPEC §1.1.5) on an unknown check name in a
-// recipe — a typo'd category in `.hylla/skills/` config is a configuration
+// recipe — a typo'd category in `.hylla/debriefs/` config is a configuration
 // error, not a silent skip.
 func isKnownCheck(c CheckCategory) bool {
 	switch c {
@@ -88,13 +88,13 @@ func isKnownCheck(c CheckCategory) bool {
 // anti-overload mechanism). A recipe returns a minimal sufficient bundle, never
 // a dump: MaxTokens caps the context the Engine returns; when gathered context
 // exceeds it, the Engine elides the overflow and REPORTS what was elided in the
-// SkillResult (SPEC §6.13 "reports what was elided") rather than truncating
+// DebriefResult (SPEC §6.13 "reports what was elided") rather than truncating
 // silently.
 type TokenBudget struct {
 	// MaxTokens is the upper bound on context tokens the recipe may return.
 	// Zero means "unbudgeted" is NOT permitted for a valid recipe — every
 	// recipe MUST carry a positive budget (SPEC §6.13 falsifiable: an
-	// un-token-budgeted skill is an anti-overload violation). Validate rejects
+	// un-token-budgeted debrief is an anti-overload violation). Validate rejects
 	// a non-positive budget.
 	MaxTokens int
 }
@@ -106,17 +106,17 @@ type TokenBudget struct {
 // reads.
 type Trigger string
 
-// Recipe is a declarative §6.13 skill recipe: a named composition of a scope
+// Recipe is a declarative §6.13 debrief recipe: a named composition of a scope
 // query, a set of §6.12 checks, a finding class, and a context budget. It is
-// authored as `.hylla/skills/` config (TOML/markdown), parsed into this struct,
+// authored as `.hylla/debriefs/` config (TOML/markdown), parsed into this struct,
 // and run by the Engine.
 //
 // The struct is the in-process canonical form; the config parser (a later
 // slice) maps file config onto it. This slice builds the type + its validation
 // + the Engine that runs it.
 type Recipe struct {
-	// Name is the stable, unique recipe identifier (the `hylla.skill.<name>`
-	// suffix at MCP-exposure time). Must be non-empty.
+	// Name is the stable, unique recipe identifier (the `hylla_debrief_run` recipe
+	// name at MCP-exposure time). Must be non-empty.
 	Name string
 
 	// Class is the §6.13 finding class (A deterministic / B semantic). Must be
@@ -154,13 +154,13 @@ type Recipe struct {
 
 // Validate checks the recipe against the §6.13 well-formedness contract and
 // fails loud (SPEC §1.1.5) on any violation — a malformed recipe in
-// `.hylla/skills/` is a configuration error surfaced at load time, never a
+// `.hylla/debriefs/` is a configuration error surfaced at load time, never a
 // silent degradation.
 //
 // Rules:
 //   - Name and Scope must be non-empty.
 //   - Class must be one of the two RecipeClass constants.
-//   - Budget.MaxTokens must be positive (no unbudgeted skill, §6.13 falsifiable).
+//   - Budget.MaxTokens must be positive (no unbudgeted debrief, §6.13 falsifiable).
 //   - Every entry in Checks must be a known §6.12 category.
 //   - Class A: Checks must be non-empty AND Question must be empty (Class A
 //     embeds no judgment, §1.1.20).
@@ -168,23 +168,23 @@ type Recipe struct {
 //     without the question the consumer's agent answers).
 func (r Recipe) Validate() error {
 	if r.Name == "" {
-		return fmt.Errorf("skill: Recipe.Validate: Name must be non-empty")
+		return fmt.Errorf("debrief: Recipe.Validate: Name must be non-empty")
 	}
 	if r.Scope == "" {
-		return fmt.Errorf("skill: Recipe.Validate: recipe %q: Scope must be non-empty", r.Name)
+		return fmt.Errorf("debrief: Recipe.Validate: recipe %q: Scope must be non-empty", r.Name)
 	}
 	if !r.Class.IsValid() {
-		return fmt.Errorf("skill: Recipe.Validate: recipe %q: Class %q is not valid (expected %q or %q)",
+		return fmt.Errorf("debrief: Recipe.Validate: recipe %q: Class %q is not valid (expected %q or %q)",
 			r.Name, r.Class, RecipeClassDeterministic, RecipeClassSemantic)
 	}
 	if r.Budget.MaxTokens <= 0 {
 		return fmt.Errorf(
-			"skill: Recipe.Validate: recipe %q: Budget.MaxTokens must be positive (an un-token-budgeted skill violates §6.13), got %d",
+			"debrief: Recipe.Validate: recipe %q: Budget.MaxTokens must be positive (an un-token-budgeted debrief violates §6.13), got %d",
 			r.Name, r.Budget.MaxTokens)
 	}
 	for _, c := range r.Checks {
 		if !isKnownCheck(c) {
-			return fmt.Errorf("skill: Recipe.Validate: recipe %q: unknown check category %q (§6.12 categories: %s)",
+			return fmt.Errorf("debrief: Recipe.Validate: recipe %q: unknown check category %q (§6.12 categories: %s)",
 				r.Name, c, knownChecksList())
 		}
 	}
@@ -192,18 +192,18 @@ func (r Recipe) Validate() error {
 	case RecipeClassDeterministic:
 		if len(r.Checks) == 0 {
 			return fmt.Errorf(
-				"skill: Recipe.Validate: recipe %q: Class A (deterministic) requires at least one check (the checks are the finding)",
+				"debrief: Recipe.Validate: recipe %q: Class A (deterministic) requires at least one check (the checks are the finding)",
 				r.Name)
 		}
 		if r.Question != "" {
 			return fmt.Errorf(
-				"skill: Recipe.Validate: recipe %q: Class A (deterministic) must not carry a Question — Hylla embeds no judgment (§1.1.20)",
+				"debrief: Recipe.Validate: recipe %q: Class A (deterministic) must not carry a Question — Hylla embeds no judgment (§1.1.20)",
 				r.Name)
 		}
 	case RecipeClassSemantic:
 		if r.Question == "" {
 			return fmt.Errorf(
-				"skill: Recipe.Validate: recipe %q: Class B (semantic) requires a non-empty Question for the consumer's agent to answer",
+				"debrief: Recipe.Validate: recipe %q: Class B (semantic) requires a non-empty Question for the consumer's agent to answer",
 				r.Name)
 		}
 	}
@@ -218,7 +218,7 @@ func knownChecksList() string {
 }
 
 // RecipeSet is an immutable, name-indexed registry of validated recipes — the
-// loaded `.hylla/skills/` set. Construct it with NewRecipeSet, which validates
+// loaded `.hylla/debriefs/` set. Construct it with NewRecipeSet, which validates
 // every recipe and rejects duplicate names; look a recipe up by name with Get.
 type RecipeSet struct {
 	byName map[string]Recipe
@@ -226,17 +226,17 @@ type RecipeSet struct {
 
 // NewRecipeSet validates every recipe and indexes them by name, failing loud
 // (SPEC §1.1.5) on the first invalid recipe or on a duplicate name. A duplicate
-// recipe name in `.hylla/skills/` is ambiguous — two configs claiming the same
-// `hylla.skill.<name>` MCP tool — and is a configuration error, never a
+// recipe name in `.hylla/debriefs/` is ambiguous — two configs claiming the same
+// `hylla_debrief_run` recipe name at MCP time — and is a configuration error, never a
 // last-write-wins silent override.
 func NewRecipeSet(recipes ...Recipe) (*RecipeSet, error) {
 	byName := make(map[string]Recipe, len(recipes))
 	for _, r := range recipes {
 		if err := r.Validate(); err != nil {
-			return nil, fmt.Errorf("skill: NewRecipeSet: %w", err)
+			return nil, fmt.Errorf("debrief: NewRecipeSet: %w", err)
 		}
 		if _, dup := byName[r.Name]; dup {
-			return nil, fmt.Errorf("skill: NewRecipeSet: duplicate recipe name %q", r.Name)
+			return nil, fmt.Errorf("debrief: NewRecipeSet: duplicate recipe name %q", r.Name)
 		}
 		byName[r.Name] = r
 	}
@@ -245,17 +245,17 @@ func NewRecipeSet(recipes ...Recipe) (*RecipeSet, error) {
 
 // Get returns the recipe registered under name. It fails loud with a wrapped
 // ErrUnknownRecipe when no recipe carries that name — an agent invoking an
-// unknown `hylla.skill.<name>` is a hard error, never a no-op (SPEC §6.13).
+// unknown recipe name via `hylla_debrief_run` is a hard error, never a no-op (SPEC §6.13).
 func (s *RecipeSet) Get(name string) (Recipe, error) {
 	r, ok := s.byName[name]
 	if !ok {
-		return Recipe{}, fmt.Errorf("skill: RecipeSet.Get: %w: %q", ErrUnknownRecipe, name)
+		return Recipe{}, fmt.Errorf("debrief: RecipeSet.Get: %w: %q", ErrUnknownRecipe, name)
 	}
 	return r, nil
 }
 
 // Names returns the registered recipe names in sorted order. Deterministic
-// ordering keeps callers (e.g. MCP tool enumeration in a later slice) stable.
+// ordering keeps callers (e.g. hylla_debrief_list MCP tool enumeration) stable.
 func (s *RecipeSet) Names() []string {
 	names := make([]string, 0, len(s.byName))
 	for n := range s.byName {

@@ -6,15 +6,15 @@ import (
 	"fmt"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/debrief"
 	"github.com/evanmschultz/hylla/internal/ports"
-	"github.com/evanmschultz/hylla/internal/skill"
 )
 
 // scopeKeyNeighborhood is the scope key the neighborhoodScopeQuery recognises.
 // It maps to "a bounded multi-hop BFS from the request's StartNodeID" — the
-// connected investigation subgraph a debrief/skill run pulls (design-doc §6/§7).
+// connected investigation subgraph a debrief run pulls (design-doc §6/§7).
 // Any other key is a configuration error refused with a wrapped
-// skill.ErrUnknownScope per the ScopeQuery contract.
+// debrief.ErrUnknownScope per the ScopeQuery contract.
 const scopeKeyNeighborhood = "neighborhood"
 
 // defaultMaxHops / defaultMaxNodes are the sane bounds applied when the
@@ -25,15 +25,15 @@ const (
 	defaultMaxNodes = 50
 )
 
-// neighborhoodScopeQuery is the skill.ScopeQuery seam that pulls a bounded,
+// neighborhoodScopeQuery is the debrief.ScopeQuery seam that pulls a bounded,
 // connected neighborhood subgraph around a start symbol. Unlike the flat
 // storage/parser seams — which gather the whole artifact's nodes — it walks the
 // graph outward from req.StartNodeID via the server's one-hop traversal, bounded
 // by MaxHops / MaxNodes and scope-gated to a single (artifact_id, branch). It
-// accumulates a skill.GraphGroup (the nodes + connecting edges) AND projects the
-// same nodes into Scope.ContextItems so any Class-B bundle still has its compact
-// fragments. It embeds NO judgment (§1.1.20); the deterministic suggested_next
-// projection runs in the skill Engine over the gathered GraphGroup.
+// accumulates a debrief.GraphGroup (the nodes + connecting edges) AND projects
+// the same nodes into Scope.ContextItems so any Class-B bundle still has its
+// compact fragments. It embeds NO judgment (§1.1.20); the deterministic
+// suggested_next projection runs in the debrief Engine over the gathered GraphGroup.
 type neighborhoodScopeQuery struct {
 	srv *Server
 	ref core.ArtifactRef
@@ -41,19 +41,19 @@ type neighborhoodScopeQuery struct {
 
 // Gather resolves req.Key to the bounded neighborhood working set. It validates
 // the key against the single recognised value ("neighborhood"); an unknown key
-// returns a wrapped skill.ErrUnknownScope. It requires a non-empty StartNodeID
+// returns a wrapped debrief.ErrUnknownScope. It requires a non-empty StartNodeID
 // (a neighborhood with no anchor is a caller error, refused loud). It then runs
 // a breadth-first walk from StartNodeID via Server.oneHop, reading each reached
 // node into the group, recording each connecting edge, and stopping at MaxHops
 // depth or MaxNodes total nodes. Nodes it reaches but cannot read are recorded
 // in Group.Unknowns rather than silently dropped. ctx cancellation is honoured
 // via the underlying storage calls.
-func (q *neighborhoodScopeQuery) Gather(ctx context.Context, req skill.ScopeRequest) (skill.Scope, error) {
+func (q *neighborhoodScopeQuery) Gather(ctx context.Context, req debrief.ScopeRequest) (debrief.Scope, error) {
 	if req.Key != scopeKeyNeighborhood {
-		return skill.Scope{}, fmt.Errorf("mcp: neighborhood scope: scope key %q: %w", req.Key, skill.ErrUnknownScope)
+		return debrief.Scope{}, fmt.Errorf("mcp: neighborhood scope: scope key %q: %w", req.Key, debrief.ErrUnknownScope)
 	}
 	if req.StartNodeID == "" {
-		return skill.Scope{}, fmt.Errorf("mcp: neighborhood scope: start node id is required")
+		return debrief.Scope{}, fmt.Errorf("mcp: neighborhood scope: start node id is required")
 	}
 
 	maxHops := req.MaxHops
@@ -67,25 +67,25 @@ func (q *neighborhoodScopeQuery) Gather(ctx context.Context, req skill.ScopeRequ
 
 	group, err := q.bfs(ctx, req.StartNodeID, maxHops, maxNodes)
 	if err != nil {
-		return skill.Scope{}, fmt.Errorf("mcp: neighborhood scope: %w", err)
+		return debrief.Scope{}, fmt.Errorf("mcp: neighborhood scope: %w", err)
 	}
 
-	skill.SortGraphGroup(&group)
-	return skill.Scope{
+	debrief.SortGraphGroup(&group)
+	return debrief.Scope{
 		Group:        group,
 		ContextItems: contextItemsFromGroup(group),
 	}, nil
 }
 
 // bfs runs the bounded breadth-first walk from startID, reading each reached
-// node and recording each connecting edge into a skill.GraphGroup. It bounds the
+// node and recording each connecting edge into a debrief.GraphGroup. It bounds the
 // walk two ways: it never descends past maxHops edges from the start, and it
 // never accumulates more than maxNodes nodes (the frontier is truncated once the
 // cap is hit). A reached id whose node cannot be read is recorded in
 // Group.Unknowns — the group stays honest about its holes rather than pruning
 // silently.
-func (q *neighborhoodScopeQuery) bfs(ctx context.Context, startID string, maxHops, maxNodes int) (skill.GraphGroup, error) {
-	var group skill.GraphGroup
+func (q *neighborhoodScopeQuery) bfs(ctx context.Context, startID string, maxHops, maxNodes int) (debrief.GraphGroup, error) {
+	var group debrief.GraphGroup
 
 	visited := make(map[string]bool)         // node ids whose node has been read into the group
 	edgeSeen := make(map[string]bool)        // dedup key for recorded edges
@@ -119,7 +119,7 @@ func (q *neighborhoodScopeQuery) bfs(ctx context.Context, startID string, maxHop
 
 	ok, err := readInto(startID)
 	if err != nil {
-		return skill.GraphGroup{}, err
+		return debrief.GraphGroup{}, err
 	}
 	if !ok {
 		// The start node itself is missing — return the group carrying just the
@@ -133,7 +133,7 @@ func (q *neighborhoodScopeQuery) bfs(ctx context.Context, startID string, maxHop
 		for _, id := range frontier {
 			edges, neighbors, err := q.srv.oneHop(ctx, q.ref, id, "both")
 			if err != nil {
-				return skill.GraphGroup{}, err
+				return debrief.GraphGroup{}, err
 			}
 			// Record each connecting edge once (dedup over the directed triple).
 			for _, e := range edges {
@@ -152,7 +152,7 @@ func (q *neighborhoodScopeQuery) bfs(ctx context.Context, startID string, maxHop
 				}
 				landed, err := readInto(nb)
 				if err != nil {
-					return skill.GraphGroup{}, err
+					return debrief.GraphGroup{}, err
 				}
 				queued[nb] = true
 				if landed {
@@ -166,10 +166,10 @@ func (q *neighborhoodScopeQuery) bfs(ctx context.Context, startID string, maxHop
 	return group, nil
 }
 
-// groupNodeFrom projects a ports.Node into a skill.GroupNode (id, kind, summary,
-// enrichment status — the fields the suggested_next projection folds over).
-func groupNodeFrom(n ports.Node) skill.GroupNode {
-	return skill.GroupNode{
+// groupNodeFrom projects a ports.Node into a debrief.GroupNode (id, kind,
+// summary, enrichment status — the fields the suggested_next projection folds over).
+func groupNodeFrom(n ports.Node) debrief.GroupNode {
+	return debrief.GroupNode{
 		ID:               n.Core.ID,
 		Kind:             n.Core.Kind,
 		Summary:          n.Core.Summary,
@@ -177,10 +177,10 @@ func groupNodeFrom(n ports.Node) skill.GroupNode {
 	}
 }
 
-// groupEdgeFrom projects a ports.Edge into a skill.GroupEdge (source, target,
+// groupEdgeFrom projects a ports.Edge into a debrief.GroupEdge (source, target,
 // relation, confidence tier — the tier drives the unconfirmed-edge heuristic).
-func groupEdgeFrom(e ports.Edge) skill.GroupEdge {
-	return skill.GroupEdge{
+func groupEdgeFrom(e ports.Edge) debrief.GroupEdge {
+	return debrief.GroupEdge{
 		Source:         e.SourceNodeID,
 		Target:         e.TargetNodeID,
 		RelationKind:   e.RelationKind,
@@ -192,10 +192,10 @@ func groupEdgeFrom(e ports.Edge) skill.GroupEdge {
 // (node-ref + summary evidence + token cost) so a Class-B recipe run over a
 // neighborhood scope still produces a budget-respecting bundle, identical in
 // shape to the flat seams' bundles.
-func contextItemsFromGroup(g skill.GraphGroup) []skill.ContextItem {
-	items := make([]skill.ContextItem, 0, len(g.Nodes))
+func contextItemsFromGroup(g debrief.GraphGroup) []debrief.ContextItem {
+	items := make([]debrief.ContextItem, 0, len(g.Nodes))
 	for _, n := range g.Nodes {
-		items = append(items, skill.ContextItem{
+		items = append(items, debrief.ContextItem{
 			NodeID:       n.ID,
 			Evidence:     n.Summary,
 			ApproxTokens: approxTokens(n.Summary),
@@ -205,4 +205,4 @@ func contextItemsFromGroup(g skill.GraphGroup) []skill.ContextItem {
 }
 
 // ensure neighborhoodScopeQuery satisfies the ScopeQuery seam at compile time.
-var _ skill.ScopeQuery = (*neighborhoodScopeQuery)(nil)
+var _ debrief.ScopeQuery = (*neighborhoodScopeQuery)(nil)

@@ -1,4 +1,4 @@
-package skill
+package debrief
 
 import (
 	"fmt"
@@ -8,7 +8,7 @@ import (
 // GraphGroup is the connected investigation subgraph a NEIGHBORHOOD-scope pull
 // accumulates: the nodes reached by a bounded multi-hop BFS from a start symbol
 // plus the edges that connect them (design-doc §6/§7). It is the "connected
-// group" a debrief/skill run returns instead of flat findings, so the consumer's
+// group" a debrief run returns instead of flat findings, so the consumer's
 // agent sees how the suspect subgraph hangs together — call paths, cross-artifact
 // concept links, unconfirmed inferences.
 //
@@ -135,10 +135,10 @@ type Suggestion struct {
 // than emitted.
 func (s Suggestion) Validate() error {
 	if s.NodeID == "" {
-		return fmt.Errorf("skill: Suggestion.Validate: NodeID must not be empty")
+		return fmt.Errorf("debrief: Suggestion.Validate: NodeID must not be empty")
 	}
 	if !isValidSuggestReason(s.Reason) {
-		return fmt.Errorf("skill: Suggestion.Validate: Reason %q is not a valid SuggestReason", s.Reason)
+		return fmt.Errorf("debrief: Suggestion.Validate: Reason %q is not a valid SuggestReason", s.Reason)
 	}
 	return nil
 }
@@ -225,9 +225,9 @@ func SuggestNext(g GraphGroup) []Suggestion {
 }
 
 // EnrichmentStatusEnriched mirrors ports.EnrichmentStatusEnriched ("enriched")
-// without importing the ports package into the pure skill domain. The suggested_next
+// without importing the ports package into the pure debrief domain. The suggested_next
 // projection compares against it to flag un-enriched leads; keeping a local
-// constant keeps internal/skill free of an adapter-side dependency.
+// constant keeps internal/debrief free of an adapter-side dependency.
 const EnrichmentStatusEnriched = "enriched"
 
 // conceptKindPrefix is the node-kind prefix for concept nodes (e.g.

@@ -20,8 +20,8 @@ import (
 
 	"github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/debrief"
 	"github.com/evanmschultz/hylla/internal/ports"
-	"github.com/evanmschultz/hylla/internal/skill"
 )
 
 const (
@@ -240,7 +240,7 @@ func TestIntegration_NeighborhoodScope_BoundedBFSAndSuggestions(t *testing.T) {
 		t.Fatalf("NewServer: %v", err)
 	}
 	q := &neighborhoodScopeQuery{srv: srv, ref: ref}
-	got, err := q.Gather(ctx, skill.ScopeRequest{Key: scopeKeyNeighborhood, StartNodeID: "start", MaxHops: 2, MaxNodes: 50})
+	got, err := q.Gather(ctx, debrief.ScopeRequest{Key: scopeKeyNeighborhood, StartNodeID: "start", MaxHops: 2, MaxNodes: 50})
 	if err != nil {
 		t.Fatalf("Gather: %v", err)
 	}
@@ -255,7 +255,7 @@ func TestIntegration_NeighborhoodScope_BoundedBFSAndSuggestions(t *testing.T) {
 		}
 	}
 
-	suggestions := skill.SuggestNext(got.Group)
+	suggestions := debrief.SuggestNext(got.Group)
 	reasons := map[string]bool{}
 	for _, s := range suggestions {
 		if verr := s.Validate(); verr != nil {

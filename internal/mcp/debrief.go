@@ -8,60 +8,60 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/debrief"
 	"github.com/evanmschultz/hylla/internal/lang"
 	"github.com/evanmschultz/hylla/internal/ports"
-	"github.com/evanmschultz/hylla/internal/skill"
 )
 
 // ErrClassAUnsupported is returned (wrapped) when a Class-A (deterministic)
-// recipe is run against the MCP skill surface. Class-A recipes require parsed
+// recipe is run against the MCP debrief surface. Class-A recipes require parsed
 // source files (§6.12 checks consume lang.AnalysisInput.Files) but the MCP
 // scope query is backed by the structural graph, which holds node summaries —
 // NOT raw parsed files. Running Class-A checks with an empty Files slice yields
 // zero findings with no error: a silent-fail that violates SPEC §1.1.5
 // (fail-loud). Inspect with errors.Is.
-var ErrClassAUnsupported = errors.New("class-A file-based checks unsupported over the MCP skill surface")
+var ErrClassAUnsupported = errors.New("class-A file-based checks unsupported over the MCP debrief surface")
 
-// skillListInput is the typed input for the hylla_skill_list tool. Listing the
-// registered recipes is scope-gated like every other tool (§1.1.16): the recipe
-// set is small but the call still requires (artifact_id, branch) so the wire
-// surface is uniform and an unscoped call is refused.
-type skillListInput struct {
+// debriefListInput is the typed input for the hylla_debrief_list tool. Listing
+// the registered recipes is scope-gated like every other tool (§1.1.16): the
+// recipe set is small but the call still requires (artifact_id, branch) so the
+// wire surface is uniform and an unscoped call is refused.
+type debriefListInput struct {
 	scope
 }
 
-// skillListOutput reports the registered recipe names so a consumer can pick a
+// debriefListOutput reports the registered recipe names so a consumer can pick a
 // recipe to run.
-type skillListOutput struct {
+type debriefListOutput struct {
 	// Recipes are the registered recipe names in sorted order.
 	Recipes []string `json:"recipes"`
 }
 
-// handleSkillList serves hylla_skill_list. It enforces the scope gate and
-// returns the names of the recipes registered via WithSkills. It fails loud when
-// no recipe set is wired rather than returning an empty list that masks the
-// missing configuration.
-func (s *Server) handleSkillList(
+// handleDebriefList serves hylla_debrief_list (and the deprecated alias
+// hylla_skill_list). It enforces the scope gate and returns the names of the
+// recipes registered via WithDebriefs. It fails loud when no recipe set is wired
+// rather than returning an empty list that masks the missing configuration.
+func (s *Server) handleDebriefList(
 	_ context.Context,
 	_ *sdkmcp.CallToolRequest,
-	in skillListInput,
-) (*sdkmcp.CallToolResult, skillListOutput, error) {
+	in debriefListInput,
+) (*sdkmcp.CallToolResult, debriefListOutput, error) {
 	if err := in.validate(); err != nil {
-		return nil, skillListOutput{}, err
+		return nil, debriefListOutput{}, err
 	}
 	if s.recipes == nil {
-		return nil, skillListOutput{}, fmt.Errorf("mcp: hylla_skill_list: no recipes configured")
+		return nil, debriefListOutput{}, fmt.Errorf("mcp: hylla_debrief_list: no recipes configured")
 	}
-	return nil, skillListOutput{Recipes: s.recipes.Names()}, nil
+	return nil, debriefListOutput{Recipes: s.recipes.Names()}, nil
 }
 
-// skillRunInput is the typed input for the hylla_skill_run tool. It embeds the
-// mandatory scope gate (the artifact/branch the recipe gathers context from) and
-// names the recipe to run.
-type skillRunInput struct {
+// debriefRunInput is the typed input for the hylla_debrief_run tool. It embeds
+// the mandatory scope gate (the artifact/branch the recipe gathers context from)
+// and names the recipe to run.
+type debriefRunInput struct {
 	scope
 	// Recipe is the registered recipe name to run. Required.
-	Recipe string `json:"recipe" jsonschema:"the registered skill recipe name to run (required)"`
+	Recipe string `json:"recipe" jsonschema:"the registered debrief recipe name to run (required)"`
 	// StartNode is the node id a NEIGHBORHOOD-scope recipe begins its bounded
 	// multi-hop BFS from. Required when the recipe's scope is "neighborhood";
 	// ignored for flat artifact-wide scopes.
@@ -83,7 +83,7 @@ type findingView struct {
 	FilePath string `json:"file_path,omitempty"`
 }
 
-// contextItemView is the MCP-facing projection of a skill.ContextItem — one
+// contextItemView is the MCP-facing projection of a debrief.ContextItem — one
 // compact Class-B context fragment (node-ref + evidence + token cost), never a
 // judgment.
 type contextItemView struct {
@@ -95,11 +95,11 @@ type contextItemView struct {
 	ApproxTokens int `json:"approx_tokens"`
 }
 
-// skillRunOutput is the structured output for the hylla_skill_run tool. It is a
-// discriminated union mirroring skill.SkillResult: Class A carries Findings
-// directly; Class B carries the gathered context Bundle (the question + items +
-// elision) and NEVER an LLM judgment (§1.1.20).
-type skillRunOutput struct {
+// debriefRunOutput is the structured output for the hylla_debrief_run tool. It
+// is a discriminated union mirroring debrief.DebriefResult: Class A carries
+// Findings directly; Class B carries the gathered context Bundle (the question +
+// items + elision) and NEVER an LLM judgment (§1.1.20).
+type debriefRunOutput struct {
 	// Recipe echoes the recipe name that produced this result.
 	Recipe string `json:"recipe"`
 	// Class is the recipe's finding class ("A" deterministic / "B" semantic).
@@ -122,7 +122,7 @@ type skillRunOutput struct {
 	Unknowns []string `json:"unknowns,omitempty"`
 }
 
-// graphGroupView is the MCP-facing projection of a skill.GraphGroup — the
+// graphGroupView is the MCP-facing projection of a debrief.GraphGroup — the
 // connected investigation subgraph (nodes + connecting edges) a neighborhood pull
 // returned, deterministically ordered.
 type graphGroupView struct {
@@ -132,7 +132,7 @@ type graphGroupView struct {
 	Edges []groupEdgeView `json:"edges,omitempty"`
 }
 
-// groupNodeView is the MCP-facing projection of a skill.GroupNode.
+// groupNodeView is the MCP-facing projection of a debrief.GroupNode.
 type groupNodeView struct {
 	ID               string `json:"id"`
 	Kind             string `json:"kind"`
@@ -140,7 +140,7 @@ type groupNodeView struct {
 	EnrichmentStatus string `json:"enrichment_status,omitempty"`
 }
 
-// groupEdgeView is the MCP-facing projection of a skill.GroupEdge.
+// groupEdgeView is the MCP-facing projection of a debrief.GroupEdge.
 type groupEdgeView struct {
 	Source         string `json:"source"`
 	Target         string `json:"target"`
@@ -148,36 +148,37 @@ type groupEdgeView struct {
 	ConfidenceTier string `json:"confidence_tier,omitempty"`
 }
 
-// suggestionView is the MCP-facing projection of a skill.Suggestion — a node id
+// suggestionView is the MCP-facing projection of a debrief.Suggestion — a node id
 // plus the fixed, auditable reason Hylla flagged it.
 type suggestionView struct {
 	NodeID string `json:"node_id"`
 	Reason string `json:"reason"`
 }
 
-// handleSkillRun serves hylla_skill_run. It enforces the scope gate, looks the
-// recipe up in the wired set, builds a per-call storage-backed Engine scoped to
-// the requested (artifact_id, branch), runs the recipe, and projects the
-// SkillResult into the wire shape. For Class B it returns the gathered context
-// bundle verbatim — Hylla embeds NO verdict (§1.1.20).
-func (s *Server) handleSkillRun(
+// handleDebriefRun serves hylla_debrief_run (and the deprecated alias
+// hylla_skill_run). It enforces the scope gate, looks the recipe up in the wired
+// set, builds a per-call storage-backed Engine scoped to the requested
+// (artifact_id, branch), runs the recipe, and projects the DebriefResult into
+// the wire shape. For Class B it returns the gathered context bundle verbatim —
+// Hylla embeds NO verdict (§1.1.20).
+func (s *Server) handleDebriefRun(
 	ctx context.Context,
 	_ *sdkmcp.CallToolRequest,
-	in skillRunInput,
-) (*sdkmcp.CallToolResult, skillRunOutput, error) {
+	in debriefRunInput,
+) (*sdkmcp.CallToolResult, debriefRunOutput, error) {
 	if err := in.validate(); err != nil {
-		return nil, skillRunOutput{}, err
+		return nil, debriefRunOutput{}, err
 	}
 	if in.Recipe == "" {
-		return nil, skillRunOutput{}, fmt.Errorf("mcp: hylla_skill_run: recipe is required")
+		return nil, debriefRunOutput{}, fmt.Errorf("mcp: hylla_debrief_run: recipe is required")
 	}
 	if s.recipes == nil {
-		return nil, skillRunOutput{}, fmt.Errorf("mcp: hylla_skill_run: no recipes configured")
+		return nil, debriefRunOutput{}, fmt.Errorf("mcp: hylla_debrief_run: no recipes configured")
 	}
 
 	recipe, err := s.recipes.Get(in.Recipe)
 	if err != nil {
-		return nil, skillRunOutput{}, fmt.Errorf("mcp: hylla_skill_run: %w", err)
+		return nil, debriefRunOutput{}, fmt.Errorf("mcp: hylla_debrief_run: %w", err)
 	}
 
 	// Class-A (deterministic §6.12) recipes require parsed source files fed to the
@@ -186,8 +187,8 @@ func (s *Server) handleSkillRun(
 	// raw parsed source. So when NO parser is wired (WithParser omitted), running a
 	// Class-A recipe would silently produce zero findings — a SPEC §1.1.5 silent-fail.
 	// Fail loud instead: Class-A is unsupported without a parser.
-	if s.parser == nil && recipe.Class == skill.RecipeClassDeterministic {
-		return nil, skillRunOutput{}, fmt.Errorf("mcp: hylla_skill_run: recipe %q: %w", recipe.Name, ErrClassAUnsupported)
+	if s.parser == nil && recipe.Class == debrief.RecipeClassDeterministic {
+		return nil, debriefRunOutput{}, fmt.Errorf("mcp: hylla_debrief_run: recipe %q: %w", recipe.Name, ErrClassAUnsupported)
 	}
 
 	// The scope query is scoped to THIS call's (artifact_id, branch): the recipe
@@ -198,7 +199,7 @@ func (s *Server) handleSkillRun(
 	// analyzer set — currently the Go analyzer (the MVP analyzer registry). Without
 	// a parser the graph-only seam suffices for the Class-B recipes that remain.
 	var (
-		scopeQuery skill.ScopeQuery
+		scopeQuery debrief.ScopeQuery
 		analyzers  []lang.Analyzer
 	)
 	switch {
@@ -207,8 +208,8 @@ func (s *Server) handleSkillRun(
 		// parser (it reads node summaries, not raw files) but DOES need a start
 		// node from the tool input.
 		if in.StartNode == "" {
-			return nil, skillRunOutput{}, fmt.Errorf(
-				"mcp: hylla_skill_run: recipe %q: scope %q requires a start_node", recipe.Name, recipe.Scope)
+			return nil, debriefRunOutput{}, fmt.Errorf(
+				"mcp: hylla_debrief_run: recipe %q: scope %q requires a start_node", recipe.Name, recipe.Scope)
 		}
 		scopeQuery = &neighborhoodScopeQuery{srv: s, ref: in.ref()}
 	case s.parser != nil:
@@ -218,34 +219,34 @@ func (s *Server) handleSkillRun(
 		scopeQuery = &storageScopeQuery{storage: s.storage, ref: in.ref()}
 	}
 
-	engine, err := skill.NewEngine(scopeQuery, analyzers...)
+	engine, err := debrief.NewEngine(scopeQuery, analyzers...)
 	if err != nil {
-		return nil, skillRunOutput{}, fmt.Errorf("mcp: hylla_skill_run: %w", err)
+		return nil, debriefRunOutput{}, fmt.Errorf("mcp: hylla_debrief_run: %w", err)
 	}
 
 	// Thread the per-call traversal request through. For flat scopes the recipe's
 	// Scope key alone resolves the working set (StartNode is empty); for a
 	// neighborhood scope the start node + sane default bounds drive the BFS.
-	res, err := engine.RunWith(ctx, recipe, skill.ScopeRequest{
+	res, err := engine.RunWith(ctx, recipe, debrief.ScopeRequest{
 		Key:         recipe.Scope,
 		StartNodeID: in.StartNode,
 	})
 	if err != nil {
-		return nil, skillRunOutput{}, fmt.Errorf("mcp: hylla_skill_run: %w", err)
+		return nil, debriefRunOutput{}, fmt.Errorf("mcp: hylla_debrief_run: %w", err)
 	}
-	return nil, newSkillRunOutput(res), nil
+	return nil, newDebriefRunOutput(res), nil
 }
 
-// newSkillRunOutput projects a skill.SkillResult into the MCP wire shape,
+// newDebriefRunOutput projects a debrief.DebriefResult into the MCP wire shape,
 // preserving the Class-A/Class-B discrimination.
-func newSkillRunOutput(res skill.SkillResult) skillRunOutput {
-	out := skillRunOutput{Recipe: res.Recipe, Class: string(res.Class)}
+func newDebriefRunOutput(res debrief.DebriefResult) debriefRunOutput {
+	out := debriefRunOutput{Recipe: res.Recipe, Class: string(res.Class)}
 	switch res.Class {
-	case skill.RecipeClassDeterministic:
+	case debrief.RecipeClassDeterministic:
 		for _, f := range res.Findings {
 			out.Findings = append(out.Findings, newFindingView(f))
 		}
-	case skill.RecipeClassSemantic:
+	case debrief.RecipeClassSemantic:
 		out.Question = res.Bundle.Question
 		for _, it := range res.Bundle.Items {
 			out.Items = append(out.Items, contextItemView{
@@ -267,10 +268,10 @@ func newSkillRunOutput(res skill.SkillResult) skillRunOutput {
 	return out
 }
 
-// newGraphGroupView projects a skill.GraphGroup into its MCP wire view. The
+// newGraphGroupView projects a debrief.GraphGroup into its MCP wire view. The
 // connected investigation subgraph travels alongside the class-specific payload
 // so a NEIGHBORHOOD run returns the CONNECTED group, not just flat findings.
-func newGraphGroupView(g skill.GraphGroup) graphGroupView {
+func newGraphGroupView(g debrief.GraphGroup) graphGroupView {
 	var view graphGroupView
 	for _, n := range g.Nodes {
 		view.Nodes = append(view.Nodes, groupNodeView{
@@ -301,7 +302,7 @@ func newFindingView(f lang.Finding) findingView {
 	}
 }
 
-// storageScopeQuery is the skill.ScopeQuery seam backed by the StoragePort,
+// storageScopeQuery is the debrief.ScopeQuery seam backed by the StoragePort,
 // bound to one (artifact_id, branch). It gathers the artifact's nodes and
 // projects each enriched node into a Class-B ContextItem (node-ref + summary
 // evidence) per §6.13 "compact structured output". It is deliberately the
@@ -315,24 +316,24 @@ type storageScopeQuery struct {
 // scopeKeyArtifact is the only scope key the storageScopeQuery recognises. It
 // maps to "all structural nodes for the bound artifact ref" — the graph-backed
 // working set this seam can provide. Any other key is a configuration error
-// (unknown scope) and is refused with a wrapped skill.ErrUnknownScope per the
+// (unknown scope) and is refused with a wrapped debrief.ErrUnknownScope per the
 // ScopeQuery contract (SPEC §1.1.5).
 const scopeKeyArtifact = "artifact"
 
 // Gather resolves scopeKey to the working set for the bound artifact ref. It
 // validates the key against the single recognised value ("artifact"); an unknown
-// key returns a wrapped skill.ErrUnknownScope immediately rather than silently
+// key returns a wrapped debrief.ErrUnknownScope immediately rather than silently
 // yielding a mismatched artifact read. It honours ctx cancellation via the
 // underlying QueryNodes call.
-func (q *storageScopeQuery) Gather(ctx context.Context, req skill.ScopeRequest) (skill.Scope, error) {
+func (q *storageScopeQuery) Gather(ctx context.Context, req debrief.ScopeRequest) (debrief.Scope, error) {
 	if req.Key != scopeKeyArtifact {
-		return skill.Scope{}, fmt.Errorf("mcp: scope query: scope key %q: %w", req.Key, skill.ErrUnknownScope)
+		return debrief.Scope{}, fmt.Errorf("mcp: scope query: scope key %q: %w", req.Key, debrief.ErrUnknownScope)
 	}
 	nodes, err := q.storage.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: q.ref})
 	if err != nil {
-		return skill.Scope{}, fmt.Errorf("mcp: scope query: %w", err)
+		return debrief.Scope{}, fmt.Errorf("mcp: scope query: %w", err)
 	}
-	return skill.Scope{ContextItems: contextItemsFromNodes(nodes)}, nil
+	return debrief.Scope{ContextItems: contextItemsFromNodes(nodes)}, nil
 }
 
 // contextItemsFromNodes projects graph nodes into the Class-B context items the
@@ -340,10 +341,10 @@ func (q *storageScopeQuery) Gather(ctx context.Context, req skill.ScopeRequest) 
 // token cost). It is the single shared projection used by BOTH the graph-only
 // storageScopeQuery and the parser-backed parserScopeQuery, so Class-B recipes
 // produce identical bundles regardless of which scope seam ran.
-func contextItemsFromNodes(nodes []ports.Node) []skill.ContextItem {
-	items := make([]skill.ContextItem, 0, len(nodes))
+func contextItemsFromNodes(nodes []ports.Node) []debrief.ContextItem {
+	items := make([]debrief.ContextItem, 0, len(nodes))
 	for _, n := range nodes {
-		items = append(items, skill.ContextItem{
+		items = append(items, debrief.ContextItem{
 			NodeID:       n.Core.ID,
 			Evidence:     n.Core.Summary,
 			ApproxTokens: approxTokens(n.Core.Summary),
@@ -366,9 +367,9 @@ func approxTokens(text string) int {
 }
 
 // ensure storageScopeQuery satisfies the ScopeQuery seam at compile time.
-var _ skill.ScopeQuery = (*storageScopeQuery)(nil)
+var _ debrief.ScopeQuery = (*storageScopeQuery)(nil)
 
-// parserScopeQuery is the skill.ScopeQuery seam used when the Server has a
+// parserScopeQuery is the debrief.ScopeQuery seam used when the Server has a
 // parser wired (WithParser). Unlike storageScopeQuery — which can only project
 // node summaries into Class-B context items — it ALSO resolves each code node's
 // source file path and parses those files into Scope.Files, so the Class-A
@@ -387,20 +388,20 @@ type parserScopeQuery struct {
 // Gather resolves scopeKey to the parser-backed working set for the bound
 // artifact ref. It validates the key against the single recognised value
 // ("artifact") exactly as storageScopeQuery does — an unknown key returns a
-// wrapped skill.ErrUnknownScope rather than silently gathering a mismatched
+// wrapped debrief.ErrUnknownScope rather than silently gathering a mismatched
 // scope. It queries the artifact's nodes, collects the UNIQUE non-empty
 // NodeCore.FilePath values (doc/concept nodes carry no path and are skipped;
 // the path is an OS filesystem path, NOT an LSP URI, per §6.7.5 — exactly what
 // ParserPort.ParseFiles requires), parses those files into Scope.Files, and
 // projects every node into Scope.ContextItems for Class-B reuse. It honours ctx
 // cancellation via the underlying QueryNodes / ParseFiles calls.
-func (q *parserScopeQuery) Gather(ctx context.Context, req skill.ScopeRequest) (skill.Scope, error) {
+func (q *parserScopeQuery) Gather(ctx context.Context, req debrief.ScopeRequest) (debrief.Scope, error) {
 	if req.Key != scopeKeyArtifact {
-		return skill.Scope{}, fmt.Errorf("mcp: scope query: scope key %q: %w", req.Key, skill.ErrUnknownScope)
+		return debrief.Scope{}, fmt.Errorf("mcp: scope query: scope key %q: %w", req.Key, debrief.ErrUnknownScope)
 	}
 	nodes, err := q.storage.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: q.ref})
 	if err != nil {
-		return skill.Scope{}, fmt.Errorf("mcp: scope query: %w", err)
+		return debrief.Scope{}, fmt.Errorf("mcp: scope query: %w", err)
 	}
 
 	paths := uniqueFilePaths(nodes)
@@ -408,11 +409,11 @@ func (q *parserScopeQuery) Gather(ctx context.Context, req skill.ScopeRequest) (
 	if len(paths) > 0 {
 		files, err = q.parser.ParseFiles(ctx, paths)
 		if err != nil {
-			return skill.Scope{}, fmt.Errorf("mcp: scope query: parse files: %w", err)
+			return debrief.Scope{}, fmt.Errorf("mcp: scope query: parse files: %w", err)
 		}
 	}
 
-	return skill.Scope{
+	return debrief.Scope{
 		Files:        files,
 		ContextItems: contextItemsFromNodes(nodes),
 	}, nil
@@ -438,4 +439,4 @@ func uniqueFilePaths(nodes []ports.Node) []string {
 }
 
 // ensure parserScopeQuery satisfies the ScopeQuery seam at compile time.
-var _ skill.ScopeQuery = (*parserScopeQuery)(nil)
+var _ debrief.ScopeQuery = (*parserScopeQuery)(nil)

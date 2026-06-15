@@ -25,9 +25,9 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/debrief"
 	"github.com/evanmschultz/hylla/internal/ingest"
 	"github.com/evanmschultz/hylla/internal/ports"
-	"github.com/evanmschultz/hylla/internal/skill"
 )
 
 // serverName is the MCP implementation name advertised to connecting clients.
@@ -58,12 +58,12 @@ type Server struct {
 	// because there is no meaningful ingest without one.
 	parser ports.ParserPort
 
-	// recipes is the registered §6.13 skill recipe set. It is OPTIONAL: a Server
-	// constructed without WithSkills exposes none of the skill tools, so the
-	// existing surfaces keep their exact prior wiring. The hylla_skill_run and
-	// hylla_skill_list tools are registered only when a recipe set is wired,
+	// recipes is the registered §6.13 debrief recipe set. It is OPTIONAL: a Server
+	// constructed without WithDebriefs exposes none of the debrief tools, so the
+	// existing surfaces keep their exact prior wiring. The hylla_debrief_run and
+	// hylla_debrief_list tools are registered only when a recipe set is wired,
 	// because there is nothing to run or list without one.
-	recipes *skill.RecipeSet
+	recipes *debrief.RecipeSet
 
 	// driftChecker is the cross-surface dependency drift boundary. It is
 	// OPTIONAL: a Server constructed without WithDriftChecker exposes no
@@ -91,18 +91,27 @@ func WithParser(parser ports.ParserPort) Option {
 	}
 }
 
-// WithSkills wires a §6.13 skill RecipeSet so the Server also registers the
-// hylla_skill_run and hylla_skill_list tools. Without it the Server exposes no
-// skill surface — the option is additive and changes none of the existing tool
+// WithDebriefs wires a §6.13 debrief RecipeSet so the Server also registers the
+// hylla_debrief_run and hylla_debrief_list tools (and their deprecated
+// hylla_skill_run / hylla_skill_list aliases). Without it the Server exposes no
+// debrief surface — the option is additive and changes none of the existing tool
 // wiring when omitted. A nil recipe set is ignored (treated as absent) so the
-// option is safe to pass unconditionally from a caller that may not have skills
+// option is safe to pass unconditionally from a caller that may not have debriefs
 // configured.
-func WithSkills(recipes *skill.RecipeSet) Option {
+func WithDebriefs(recipes *debrief.RecipeSet) Option {
 	return func(s *Server) {
 		if recipes != nil {
 			s.recipes = recipes
 		}
 	}
+}
+
+// WithSkills is a deprecated alias for WithDebriefs. It is preserved for
+// backward compatibility during the staged skill→debrief migration.
+//
+// Deprecated: use WithDebriefs.
+func WithSkills(recipes *debrief.RecipeSet) Option {
+	return WithDebriefs(recipes)
 }
 
 // WithDriftChecker wires a ports.DriftChecker so the Server also registers the
@@ -212,24 +221,41 @@ func (s *Server) build() *sdkmcp.Server {
 		}, s.handleLinkCorpus)
 	}
 
-	// The hylla_skill_* tools are registered only when a recipe set is wired
-	// (WithSkills): they run / list §6.13 deterministic skill recipes, neither of
-	// which is meaningful without a recipe set.
+	// The hylla_debrief_* tools are registered only when a recipe set is wired
+	// (WithDebriefs): they run / list §6.13 deterministic debrief recipes, neither
+	// of which is meaningful without a recipe set. Deprecated hylla_skill_* alias
+	// tools are registered alongside so old clients keep working during migration.
 	if s.recipes != nil {
 		sdkmcp.AddTool(srv, &sdkmcp.Tool{
-			Name: "hylla_skill_run",
-			Description: "Run a registered §6.13 skill recipe over the scoped " +
+			Name: "hylla_debrief_run",
+			Description: "Run a registered §6.13 debrief recipe over the scoped " +
 				"artifact and branch. Class-A recipes return findings directly; " +
 				"Class-B recipes return a gathered context bundle (question + items) " +
 				"for the consumer's agent to judge — Hylla embeds no verdict. " +
 				"Requires artifact_id, branch, and recipe.",
-		}, s.handleSkillRun)
+		}, s.handleDebriefRun)
+
+		sdkmcp.AddTool(srv, &sdkmcp.Tool{
+			Name: "hylla_debrief_list",
+			Description: "List the registered §6.13 debrief recipe names, scoped to " +
+				"a specific artifact and branch. Requires artifact_id and branch.",
+		}, s.handleDebriefList)
+
+		// Deprecated alias tools: same handlers, note in description for clients
+		// that inspect metadata. Both resolve to identical behavior (alias gate).
+		sdkmcp.AddTool(srv, &sdkmcp.Tool{
+			Name: "hylla_skill_run",
+			Description: "(deprecated alias for hylla_debrief_run) Run a registered " +
+				"§6.13 debrief recipe over the scoped artifact and branch. Use " +
+				"hylla_debrief_run instead.",
+		}, s.handleDebriefRun)
 
 		sdkmcp.AddTool(srv, &sdkmcp.Tool{
 			Name: "hylla_skill_list",
-			Description: "List the registered §6.13 skill recipe names, scoped to " +
-				"a specific artifact and branch. Requires artifact_id and branch.",
-		}, s.handleSkillList)
+			Description: "(deprecated alias for hylla_debrief_list) List the registered " +
+				"§6.13 debrief recipe names, scoped to a specific artifact and branch. " +
+				"Use hylla_debrief_list instead.",
+		}, s.handleDebriefList)
 	}
 
 	// The hylla_vuln_drift tool is registered only when a drift checker is wired

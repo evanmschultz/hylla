@@ -5,9 +5,11 @@ import (
 	"errors"
 	"testing"
 
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/debrief"
 	"github.com/evanmschultz/hylla/internal/ports"
-	"github.com/evanmschultz/hylla/internal/skill"
 )
 
 // recordingParser is a ports.ParserPort test double that records the exact
@@ -39,24 +41,24 @@ func (p *recordingParser) ParseFiles(_ context.Context, paths []string) ([]ports
 
 // classBRecipe is a Class-B (semantic) recipe: it gathers context and asks a
 // question, and the tool returns the bundle WITHOUT any embedded judgment.
-func classBRecipe() skill.Recipe {
-	return skill.Recipe{
+func classBRecipe() debrief.Recipe {
+	return debrief.Recipe{
 		Name:     "explain",
-		Class:    skill.RecipeClassSemantic,
+		Class:    debrief.RecipeClassSemantic,
 		Scope:    "artifact",
 		Question: "is this a real issue?",
-		Budget:   skill.TokenBudget{MaxTokens: 1000},
+		Budget:   debrief.TokenBudget{MaxTokens: 1000},
 	}
 }
 
 // classARecipe is a Class-A (deterministic) recipe naming a §6.12 check.
-func classARecipe() skill.Recipe {
-	return skill.Recipe{
+func classARecipe() debrief.Recipe {
+	return debrief.Recipe{
 		Name:   "deadcode",
-		Class:  skill.RecipeClassDeterministic,
+		Class:  debrief.RecipeClassDeterministic,
 		Scope:  "artifact",
-		Checks: []skill.CheckCategory{skill.CheckDeadCode},
-		Budget: skill.TokenBudget{MaxTokens: 1000},
+		Checks: []debrief.CheckCategory{debrief.CheckDeadCode},
+		Budget: debrief.TokenBudget{MaxTokens: 1000},
 	}
 }
 
@@ -64,13 +66,13 @@ func classARecipe() skill.Recipe {
 // category the Go analyzer actively implements (missing-package-doc). A
 // deadcode/vet/leak/security recipe runs but the Go analyzer no-ops those, so a
 // findings-producing test must select Lint.
-func classALintRecipe() skill.Recipe {
-	return skill.Recipe{
+func classALintRecipe() debrief.Recipe {
+	return debrief.Recipe{
 		Name:   "lint",
-		Class:  skill.RecipeClassDeterministic,
+		Class:  debrief.RecipeClassDeterministic,
 		Scope:  "artifact",
-		Checks: []skill.CheckCategory{skill.CheckLint},
-		Budget: skill.TokenBudget{MaxTokens: 1000},
+		Checks: []debrief.CheckCategory{debrief.CheckLint},
+		Budget: debrief.TokenBudget{MaxTokens: 1000},
 	}
 }
 
@@ -94,9 +96,9 @@ func lintTriggeringFile(path string) ports.ParsedFile {
 	}
 }
 
-func mustRecipeSet(t *testing.T, recipes ...skill.Recipe) *skill.RecipeSet {
+func mustRecipeSet(t *testing.T, recipes ...debrief.Recipe) *debrief.RecipeSet {
 	t.Helper()
-	rs, err := skill.NewRecipeSet(recipes...)
+	rs, err := debrief.NewRecipeSet(recipes...)
 	if err != nil {
 		t.Fatalf("NewRecipeSet = %v", err)
 	}
@@ -176,13 +178,13 @@ func gEdge(src, tgt, rel string, tier ports.ConfidenceTier) ports.Edge {
 }
 
 // neighborhoodRecipe is a Class-B recipe whose scope is the NEIGHBORHOOD mode.
-func neighborhoodRecipe() skill.Recipe {
-	return skill.Recipe{
+func neighborhoodRecipe() debrief.Recipe {
+	return debrief.Recipe{
 		Name:     "debrief",
-		Class:    skill.RecipeClassSemantic,
+		Class:    debrief.RecipeClassSemantic,
 		Scope:    scopeKeyNeighborhood,
 		Question: "what connects here?",
-		Budget:   skill.TokenBudget{MaxTokens: 1000},
+		Budget:   debrief.TokenBudget{MaxTokens: 1000},
 	}
 }
 
@@ -208,10 +210,10 @@ func TestHandleSkillRun_Neighborhood_ReturnsGroupAndSuggestions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewServer = %v", err)
 	}
-	in := skillRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "debrief", StartNode: "start"}
-	_, out, err := srv.handleSkillRun(context.Background(), nil, in)
+	in := debriefRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "debrief", StartNode: "start"}
+	_, out, err := srv.handleDebriefRun(context.Background(), nil, in)
 	if err != nil {
-		t.Fatalf("handleSkillRun = %v, want nil", err)
+		t.Fatalf("handleDebriefRun = %v, want nil", err)
 	}
 	if len(out.GraphGroup.Nodes) != 3 {
 		t.Fatalf("graph_group nodes = %d, want 3 (start, stale, concept)", len(out.GraphGroup.Nodes))
@@ -242,21 +244,21 @@ func TestHandleSkillRun_Neighborhood_RequiresStartNode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewServer = %v", err)
 	}
-	in := skillRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "debrief"} // no start_node
-	if _, _, err := srv.handleSkillRun(context.Background(), nil, in); err == nil {
+	in := debriefRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "debrief"} // no start_node
+	if _, _, err := srv.handleDebriefRun(context.Background(), nil, in); err == nil {
 		t.Fatal("want error for neighborhood scope without start_node, got nil")
 	}
 }
 
 // TestNeighborhoodScopeQuery_UnknownKey asserts the seam rejects a non-
-// neighborhood key with wrapped skill.ErrUnknownScope.
+// neighborhood key with wrapped debrief.ErrUnknownScope.
 func TestNeighborhoodScopeQuery_UnknownKey(t *testing.T) {
 	t.Parallel()
 	srv, _ := NewServer(&graphStore{nodes: map[string]ports.Node{}})
 	q := &neighborhoodScopeQuery{srv: srv, ref: core.ArtifactRef{ArtifactID: "a", Branch: "main"}}
-	_, err := q.Gather(context.Background(), skill.ScopeRequest{Key: "artifact", StartNodeID: "x"})
-	if !errors.Is(err, skill.ErrUnknownScope) {
-		t.Fatalf("Gather(artifact) err = %v, want wrapped skill.ErrUnknownScope", err)
+	_, err := q.Gather(context.Background(), debrief.ScopeRequest{Key: "artifact", StartNodeID: "x"})
+	if !errors.Is(err, debrief.ErrUnknownScope) {
+		t.Fatalf("Gather(artifact) err = %v, want wrapped debrief.ErrUnknownScope", err)
 	}
 }
 
@@ -277,7 +279,7 @@ func TestNeighborhoodScopeQuery_BoundedByMaxHops(t *testing.T) {
 	}
 	srv, _ := NewServer(store)
 	q := &neighborhoodScopeQuery{srv: srv, ref: core.ArtifactRef{ArtifactID: "a", Branch: "main"}}
-	got, err := q.Gather(context.Background(), skill.ScopeRequest{Key: scopeKeyNeighborhood, StartNodeID: "a", MaxHops: 1})
+	got, err := q.Gather(context.Background(), debrief.ScopeRequest{Key: scopeKeyNeighborhood, StartNodeID: "a", MaxHops: 1})
 	if err != nil {
 		t.Fatalf("Gather = %v", err)
 	}
@@ -304,10 +306,10 @@ func TestHandleSkillRun_ClassB_ReturnsContextBundleNoJudgment(t *testing.T) {
 		t.Fatalf("NewServer = %v", err)
 	}
 
-	in := skillRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "explain"}
-	_, out, err := srv.handleSkillRun(context.Background(), nil, in)
+	in := debriefRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "explain"}
+	_, out, err := srv.handleDebriefRun(context.Background(), nil, in)
 	if err != nil {
-		t.Fatalf("handleSkillRun = %v, want nil", err)
+		t.Fatalf("handleDebriefRun = %v, want nil", err)
 	}
 	if out.Class != "B" {
 		t.Fatalf("Class = %q, want B", out.Class)
@@ -343,8 +345,8 @@ func TestHandleSkillRun_ClassA_FailsLoud(t *testing.T) {
 		t.Fatalf("NewServer = %v", err)
 	}
 
-	in := skillRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "deadcode"}
-	_, _, err = srv.handleSkillRun(context.Background(), nil, in)
+	in := debriefRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "deadcode"}
+	_, _, err = srv.handleDebriefRun(context.Background(), nil, in)
 	if err == nil {
 		t.Fatal("want ErrClassAUnsupported for Class-A recipe over MCP surface, got nil (silent-fail regression)")
 	}
@@ -356,12 +358,12 @@ func TestHandleSkillRun_ClassA_FailsLoud(t *testing.T) {
 func TestHandleSkillRun_UnknownRecipe_FailsLoud(t *testing.T) {
 	t.Parallel()
 	srv, _ := NewServer(&enrichStorage{}, WithSkills(mustRecipeSet(t, classBRecipe())))
-	in := skillRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "nope"}
-	_, _, err := srv.handleSkillRun(context.Background(), nil, in)
+	in := debriefRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "nope"}
+	_, _, err := srv.handleDebriefRun(context.Background(), nil, in)
 	if err == nil {
 		t.Fatal("want fail-loud error for unknown recipe, got nil")
 	}
-	if !errors.Is(err, skill.ErrUnknownRecipe) {
+	if !errors.Is(err, debrief.ErrUnknownRecipe) {
 		t.Fatalf("error = %v, want wrapped ErrUnknownRecipe", err)
 	}
 }
@@ -371,17 +373,17 @@ func TestHandleSkillRun_Validation(t *testing.T) {
 	srv, _ := NewServer(&enrichStorage{}, WithSkills(mustRecipeSet(t, classBRecipe())))
 	tests := []struct {
 		name string
-		in   skillRunInput
+		in   debriefRunInput
 	}{
-		{"missing artifact_id", skillRunInput{scope: scope{Branch: "main"}, Recipe: "explain"}},
-		{"missing branch", skillRunInput{scope: scope{ArtifactID: "a"}, Recipe: "explain"}},
-		{"missing recipe", skillRunInput{scope: scope{ArtifactID: "a", Branch: "main"}}},
+		{"missing artifact_id", debriefRunInput{scope: scope{Branch: "main"}, Recipe: "explain"}},
+		{"missing branch", debriefRunInput{scope: scope{ArtifactID: "a"}, Recipe: "explain"}},
+		{"missing recipe", debriefRunInput{scope: scope{ArtifactID: "a", Branch: "main"}}},
 	}
 	for _, tc := range tests {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if _, _, err := srv.handleSkillRun(context.Background(), nil, tc.in); err == nil {
+			if _, _, err := srv.handleDebriefRun(context.Background(), nil, tc.in); err == nil {
 				t.Fatal("want validation error, got nil")
 			}
 		})
@@ -392,8 +394,8 @@ func TestHandleSkillRun_ScopeQueryError_FailsLoud(t *testing.T) {
 	t.Parallel()
 	store := &enrichStorage{queryErr: errors.New("query boom")}
 	srv, _ := NewServer(store, WithSkills(mustRecipeSet(t, classBRecipe())))
-	in := skillRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "explain"}
-	if _, _, err := srv.handleSkillRun(context.Background(), nil, in); err == nil {
+	in := debriefRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "explain"}
+	if _, _, err := srv.handleDebriefRun(context.Background(), nil, in); err == nil {
 		t.Fatal("want error when the scope query fails, got nil")
 	}
 }
@@ -402,7 +404,7 @@ func TestHandleSkillRun_ScopeQueryError_FailsLoud(t *testing.T) {
 // test for the contract violation: Gather previously ignored its scopeKey
 // parameter entirely, meaning a recipe carrying any key (even a typo'd or
 // future scope) would silently gather the same artifact-nodes scope. The fix
-// must return a wrapped skill.ErrUnknownScope for any key that is not
+// must return a wrapped debrief.ErrUnknownScope for any key that is not
 // "artifact".
 func TestStorageScopeQuery_UnknownKey_ReturnsErrUnknownScope(t *testing.T) {
 	t.Parallel()
@@ -410,12 +412,12 @@ func TestStorageScopeQuery_UnknownKey_ReturnsErrUnknownScope(t *testing.T) {
 		storage: &enrichStorage{queryNodes: []ports.Node{validCodeNode("n1")}},
 		ref:     core.ArtifactRef{ArtifactID: "a", Branch: "main"},
 	}
-	_, err := q.Gather(context.Background(), skill.ScopeRequest{Key: "bogus-scope-key"})
+	_, err := q.Gather(context.Background(), debrief.ScopeRequest{Key: "bogus-scope-key"})
 	if err == nil {
 		t.Fatal("want ErrUnknownScope for unrecognised scope key, got nil (contract violation regression)")
 	}
-	if !errors.Is(err, skill.ErrUnknownScope) {
-		t.Fatalf("error = %v, want wrapped skill.ErrUnknownScope", err)
+	if !errors.Is(err, debrief.ErrUnknownScope) {
+		t.Fatalf("error = %v, want wrapped debrief.ErrUnknownScope", err)
 	}
 }
 
@@ -428,7 +430,7 @@ func TestStorageScopeQuery_ArtifactKey_Succeeds(t *testing.T) {
 		storage: &enrichStorage{queryNodes: []ports.Node{validCodeNode("n1")}},
 		ref:     core.ArtifactRef{ArtifactID: "a", Branch: "main"},
 	}
-	got, err := q.Gather(context.Background(), skill.ScopeRequest{Key: "artifact"})
+	got, err := q.Gather(context.Background(), debrief.ScopeRequest{Key: "artifact"})
 	if err != nil {
 		t.Fatalf("Gather(artifact) = %v, want nil", err)
 	}
@@ -440,10 +442,10 @@ func TestStorageScopeQuery_ArtifactKey_Succeeds(t *testing.T) {
 func TestHandleSkillList_ReturnsSortedNames(t *testing.T) {
 	t.Parallel()
 	srv, _ := NewServer(&enrichStorage{}, WithSkills(mustRecipeSet(t, classBRecipe(), classARecipe())))
-	in := skillListInput{scope: scope{ArtifactID: "a", Branch: "main"}}
-	_, out, err := srv.handleSkillList(context.Background(), nil, in)
+	in := debriefListInput{scope: scope{ArtifactID: "a", Branch: "main"}}
+	_, out, err := srv.handleDebriefList(context.Background(), nil, in)
 	if err != nil {
-		t.Fatalf("handleSkillList = %v, want nil", err)
+		t.Fatalf("handleDebriefList = %v, want nil", err)
 	}
 	// Names are sorted: "deadcode" < "explain".
 	if len(out.Recipes) != 2 || out.Recipes[0] != "deadcode" || out.Recipes[1] != "explain" {
@@ -454,30 +456,31 @@ func TestHandleSkillList_ReturnsSortedNames(t *testing.T) {
 func TestHandleSkillList_Validation_Unscoped(t *testing.T) {
 	t.Parallel()
 	srv, _ := NewServer(&enrichStorage{}, WithSkills(mustRecipeSet(t, classBRecipe())))
-	in := skillListInput{scope: scope{Branch: "main"}}
-	if _, _, err := srv.handleSkillList(context.Background(), nil, in); err == nil {
+	in := debriefListInput{scope: scope{Branch: "main"}}
+	if _, _, err := srv.handleDebriefList(context.Background(), nil, in); err == nil {
 		t.Fatal("want validation error for unscoped list, got nil")
 	}
 }
 
 func TestWithSkills_RegistersSkillTools(t *testing.T) {
 	t.Parallel()
-	// Without skills, the server records no recipe set and build omits the tools.
+	// Without debriefs, the server records no recipe set and build omits the tools.
 	noSkill, _ := NewServer(&enrichStorage{})
 	if noSkill.recipes != nil {
-		t.Fatal("server without WithSkills unexpectedly has a recipe set")
+		t.Fatal("server without WithDebriefs unexpectedly has a recipe set")
 	}
 	if noSkill.build() == nil {
-		t.Fatal("build without skills returned nil")
+		t.Fatal("build without debriefs returned nil")
 	}
 
-	// With skills, the server records the set and build registers the tools.
+	// With debriefs (via WithSkills alias), the server records the set and build
+	// registers the tools.
 	withSkill, _ := NewServer(&enrichStorage{}, WithSkills(mustRecipeSet(t, classBRecipe())))
 	if withSkill.recipes == nil {
 		t.Fatal("WithSkills did not wire a recipe set")
 	}
 	if withSkill.build() == nil {
-		t.Fatal("build with skills returned nil")
+		t.Fatal("build with debriefs returned nil")
 	}
 }
 
@@ -498,10 +501,10 @@ func TestHandleSkillRun_ClassA_WithParser_ReturnsFindings(t *testing.T) {
 		t.Fatalf("NewServer = %v", err)
 	}
 
-	in := skillRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "lint"}
-	_, out, err := srv.handleSkillRun(context.Background(), nil, in)
+	in := debriefRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "lint"}
+	_, out, err := srv.handleDebriefRun(context.Background(), nil, in)
 	if err != nil {
-		t.Fatalf("handleSkillRun = %v, want nil (Class-A must run with a parser)", err)
+		t.Fatalf("handleDebriefRun = %v, want nil (Class-A must run with a parser)", err)
 	}
 	if out.Class != "A" {
 		t.Fatalf("Class = %q, want A", out.Class)
@@ -526,8 +529,8 @@ func TestHandleSkillRun_ClassA_NoParser_FailsLoud(t *testing.T) {
 		t.Fatalf("NewServer = %v", err)
 	}
 
-	in := skillRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "lint"}
-	_, _, err = srv.handleSkillRun(context.Background(), nil, in)
+	in := debriefRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "lint"}
+	_, _, err = srv.handleDebriefRun(context.Background(), nil, in)
 	if err == nil {
 		t.Fatal("want ErrClassAUnsupported for Class-A recipe with no parser, got nil")
 	}
@@ -554,7 +557,7 @@ func TestParserScopeQuery_DedupsPaths(t *testing.T) {
 		ref:    core.ArtifactRef{ArtifactID: "a", Branch: "main"},
 	}
 
-	scope, err := q.Gather(context.Background(), skill.ScopeRequest{Key: "artifact"})
+	scope, err := q.Gather(context.Background(), debrief.ScopeRequest{Key: "artifact"})
 	if err != nil {
 		t.Fatalf("Gather = %v, want nil", err)
 	}
@@ -584,8 +587,8 @@ func TestParserScopeQuery_UnknownKey_ReturnsErrUnknownScope(t *testing.T) {
 		parser:  &ports.FakeParser{},
 		ref:     core.ArtifactRef{ArtifactID: "a", Branch: "main"},
 	}
-	if _, err := q.Gather(context.Background(), skill.ScopeRequest{Key: "bogus"}); !errors.Is(err, skill.ErrUnknownScope) {
-		t.Fatalf("Gather(bogus) error = %v, want wrapped skill.ErrUnknownScope", err)
+	if _, err := q.Gather(context.Background(), debrief.ScopeRequest{Key: "bogus"}); !errors.Is(err, debrief.ErrUnknownScope) {
+		t.Fatalf("Gather(bogus) error = %v, want wrapped debrief.ErrUnknownScope", err)
 	}
 }
 
@@ -600,7 +603,7 @@ func TestParserScopeQuery_NoPaths_SkipsParse(t *testing.T) {
 		parser:  rec,
 		ref:     core.ArtifactRef{ArtifactID: "a", Branch: "main"},
 	}
-	scope, err := q.Gather(context.Background(), skill.ScopeRequest{Key: "artifact"})
+	scope, err := q.Gather(context.Background(), debrief.ScopeRequest{Key: "artifact"})
 	if err != nil {
 		t.Fatalf("Gather = %v, want nil", err)
 	}
@@ -625,5 +628,63 @@ func TestApproxTokens(t *testing.T) {
 	}
 	if got := approxTokens("12345678"); got != 2 {
 		t.Fatalf("approxTokens(8 chars) = %d, want 2", got)
+	}
+}
+
+// TestWithDebriefs_AliasGate asserts that when WithDebriefs is wired, the server
+// registers BOTH the primary hylla_debrief_run / hylla_debrief_list tools AND the
+// deprecated alias tools hylla_skill_run / hylla_skill_list, so old clients keep
+// working during the staged skill→debrief migration (alias gate).
+func TestWithDebriefs_AliasGate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	srv, err := NewServer(&enrichStorage{}, WithDebriefs(mustRecipeSet(t, classBRecipe())))
+	if err != nil {
+		t.Fatalf("NewServer = %v", err)
+	}
+
+	// Wire up an in-memory client↔server pair to call ListTools over the real
+	// MCP wire — the only public API that enumerates registered tool names.
+	mcpServer := srv.build()
+	clientTransport, serverTransport := sdkmcp.NewInMemoryTransports()
+
+	srvSession, err := mcpServer.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatalf("server.Connect = %v", err)
+	}
+	defer srvSession.Close()
+
+	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "test", Version: "0"}, nil)
+	clientSession, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client.Connect = %v", err)
+	}
+	defer clientSession.Close()
+
+	res, err := clientSession.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools = %v", err)
+	}
+
+	toolNames := make(map[string]bool, len(res.Tools))
+	for _, tool := range res.Tools {
+		toolNames[tool.Name] = true
+	}
+
+	// Primary tools must be present.
+	if !toolNames["hylla_debrief_run"] {
+		t.Errorf("hylla_debrief_run not registered; got tools: %v", res.Tools)
+	}
+	if !toolNames["hylla_debrief_list"] {
+		t.Errorf("hylla_debrief_list not registered; got tools: %v", res.Tools)
+	}
+
+	// Alias (deprecated) tools must also be present — same handlers, backward compat.
+	if !toolNames["hylla_skill_run"] {
+		t.Errorf("hylla_skill_run alias not registered; got tools: %v", res.Tools)
+	}
+	if !toolNames["hylla_skill_list"] {
+		t.Errorf("hylla_skill_list alias not registered; got tools: %v", res.Tools)
 	}
 }

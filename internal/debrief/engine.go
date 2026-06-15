@@ -1,4 +1,4 @@
-package skill
+package debrief
 
 import (
 	"context"
@@ -65,7 +65,7 @@ type Scope struct {
 	// Group is the connected investigation subgraph a graph-walking scope
 	// (NEIGHBORHOOD mode) accumulated during its bounded BFS. It is the zero
 	// value for flat artifact-wide scopes, which gather no graph structure. The
-	// Engine carries it through onto SkillResult.Group so a debrief returns a
+	// Engine carries it through onto DebriefResult.Group so a debrief returns a
 	// CONNECTED group, not just flat findings (design-doc §6/§7).
 	Group GraphGroup
 }
@@ -108,7 +108,7 @@ type ScopeQuery interface {
 	Gather(ctx context.Context, req ScopeRequest) (Scope, error)
 }
 
-// SkillResult is the deterministic output of running a recipe (SPEC §6.13
+// DebriefResult is the deterministic output of running a recipe (SPEC §6.13
 // "output shape"). It is a discriminated union over the recipe's class:
 //
 //   - Class A: Findings carries the §6.12 findings the recipe's checks produced;
@@ -118,7 +118,7 @@ type ScopeQuery interface {
 //
 // Class is always set so callers branch deterministically without inspecting
 // which field is populated.
-type SkillResult struct {
+type DebriefResult struct {
 	// Recipe is the name of the recipe that produced this result.
 	Recipe string
 
@@ -133,7 +133,7 @@ type SkillResult struct {
 
 	// Group is the connected investigation subgraph the scope query pulled (the
 	// NEIGHBORHOOD mode). Zero value for flat scopes. Carried through from the
-	// gathered Scope so a debrief/skill run returns a CONNECTED group.
+	// gathered Scope so a debrief run returns a CONNECTED group.
 	Group GraphGroup
 
 	// Suggested are the DETERMINISTIC suggested_next leads Hylla projected over
@@ -200,18 +200,18 @@ type Engine struct {
 // behaviour), and Class-B recipes never run checks.
 func NewEngine(scope ScopeQuery, analyzers ...lang.Analyzer) (*Engine, error) {
 	if scope == nil {
-		return nil, fmt.Errorf("skill: NewEngine: scope query must not be nil")
+		return nil, fmt.Errorf("debrief: NewEngine: scope query must not be nil")
 	}
 	p, err := check.NewPipeline(analyzers...)
 	if err != nil {
-		return nil, fmt.Errorf("skill: NewEngine: %w", err)
+		return nil, fmt.Errorf("debrief: NewEngine: %w", err)
 	}
 	cp := make([]lang.Analyzer, len(analyzers))
 	copy(cp, analyzers)
 	return &Engine{scope: scope, pipeline: p, analyzers: cp}, nil
 }
 
-// Run executes recipe deterministically and returns its SkillResult. The recipe
+// Run executes recipe deterministically and returns its DebriefResult. The recipe
 // is re-validated first (defence in depth: a recipe may reach Run from a path
 // that bypassed RecipeSet construction). The Engine then gathers the recipe's
 // scope via the injected query seam and branches on the recipe's class:
@@ -224,7 +224,7 @@ func NewEngine(scope ScopeQuery, analyzers ...lang.Analyzer) (*Engine, error) {
 //
 // Fail-loud: an invalid recipe, an unknown scope, or an unknown check category
 // aborts with a wrapped error — never a partial or silently-degraded result.
-func (e *Engine) Run(ctx context.Context, recipe Recipe) (SkillResult, error) {
+func (e *Engine) Run(ctx context.Context, recipe Recipe) (DebriefResult, error) {
 	return e.RunWith(ctx, recipe, ScopeRequest{Key: recipe.Scope})
 }
 
@@ -239,15 +239,15 @@ func (e *Engine) Run(ctx context.Context, recipe Recipe) (SkillResult, error) {
 // gathered Scope.Group through onto the result and projects the DETERMINISTIC
 // suggested_next leads + unknowns over it (design-doc §6/§7 — Hylla-deterministic,
 // never agent-derived).
-func (e *Engine) RunWith(ctx context.Context, recipe Recipe, req ScopeRequest) (SkillResult, error) {
+func (e *Engine) RunWith(ctx context.Context, recipe Recipe, req ScopeRequest) (DebriefResult, error) {
 	if err := recipe.Validate(); err != nil {
-		return SkillResult{}, fmt.Errorf("skill: Engine.Run: %w", err)
+		return DebriefResult{}, fmt.Errorf("debrief: Engine.Run: %w", err)
 	}
 
 	req.Key = recipe.Scope
 	scope, err := e.scope.Gather(ctx, req)
 	if err != nil {
-		return SkillResult{}, fmt.Errorf("skill: Engine.Run: recipe %q: gather scope %q: %w",
+		return DebriefResult{}, fmt.Errorf("debrief: Engine.Run: recipe %q: gather scope %q: %w",
 			recipe.Name, recipe.Scope, err)
 	}
 
@@ -258,9 +258,9 @@ func (e *Engine) RunWith(ctx context.Context, recipe Recipe, req ScopeRequest) (
 	case RecipeClassDeterministic:
 		findings, err := e.runChecks(ctx, recipe, scope)
 		if err != nil {
-			return SkillResult{}, err
+			return DebriefResult{}, err
 		}
-		return SkillResult{
+		return DebriefResult{
 			Recipe:    recipe.Name,
 			Class:     recipe.Class,
 			Findings:  findings,
@@ -271,7 +271,7 @@ func (e *Engine) RunWith(ctx context.Context, recipe Recipe, req ScopeRequest) (
 
 	case RecipeClassSemantic:
 		bundle := buildBundle(recipe, scope)
-		return SkillResult{
+		return DebriefResult{
 			Recipe:    recipe.Name,
 			Class:     recipe.Class,
 			Bundle:    bundle,
@@ -283,7 +283,7 @@ func (e *Engine) RunWith(ctx context.Context, recipe Recipe, req ScopeRequest) (
 	default:
 		// Unreachable after Validate, but fail loud rather than return a
 		// zero-value result for an unhandled class.
-		return SkillResult{}, fmt.Errorf("skill: Engine.Run: recipe %q: unhandled class %q",
+		return DebriefResult{}, fmt.Errorf("debrief: Engine.Run: recipe %q: unhandled class %q",
 			recipe.Name, recipe.Class)
 	}
 }
@@ -308,7 +308,7 @@ func (e *Engine) runChecks(ctx context.Context, recipe Recipe, scope Scope) ([]l
 		// Defence in depth: Validate already rejected unknown categories, but a
 		// recipe reaching here off the validated path must still fail loud.
 		if !isKnownCheck(c) {
-			return nil, fmt.Errorf("skill: Engine.Run: recipe %q: unknown check category %q",
+			return nil, fmt.Errorf("debrief: Engine.Run: recipe %q: unknown check category %q",
 				recipe.Name, c)
 		}
 		selected[string(c)] = true
@@ -327,7 +327,7 @@ func (e *Engine) runChecks(ctx context.Context, recipe Recipe, scope Scope) ([]l
 	var findings []lang.Finding
 	for _, a := range e.analyzers {
 		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("skill: Engine.Run: recipe %q: cancelled before analyzer %q: %w",
+			return nil, fmt.Errorf("debrief: Engine.Run: recipe %q: cancelled before analyzer %q: %w",
 				recipe.Name, a.Name(), err)
 		}
 		checks := []checkEntry{
@@ -343,12 +343,12 @@ func (e *Engine) runChecks(ctx context.Context, recipe Recipe, scope Scope) ([]l
 			}
 			got, err := c.fn(ctx, input)
 			if err != nil {
-				return nil, fmt.Errorf("skill: Engine.Run: recipe %q: analyzer %q check %q: %w",
+				return nil, fmt.Errorf("debrief: Engine.Run: recipe %q: analyzer %q check %q: %w",
 					recipe.Name, a.Name(), c.category, err)
 			}
 			for _, f := range got {
 				if verr := f.Validate(); verr != nil {
-					return nil, fmt.Errorf("skill: Engine.Run: recipe %q: analyzer %q check %q produced an invalid finding: %w",
+					return nil, fmt.Errorf("debrief: Engine.Run: recipe %q: analyzer %q check %q produced an invalid finding: %w",
 						recipe.Name, a.Name(), c.category, verr)
 				}
 				findings = append(findings, f)
