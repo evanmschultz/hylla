@@ -185,5 +185,40 @@ Staged migration: (1) internal pkg rename [no external breakage] → (2) MCP wir
 
 This doc is the durable anchor (committed → survives compaction + container rebuild). Memory
 notes carry the one-liners: [[hylla-deterministic-provider-not-harness]],
-[[hylla-vuln-join-differentiator]], [[bage-polyglot-reality]]. ULTRACODE_STATUS.md LEFT-TO-DO
-points here. The rename + SPEC edits wait on the name decision.
+[[hylla-vuln-join-differentiator]], [[bage-polyglot-reality]], [[no-mocks-real-testcontainers-only]],
+[[hylla-concept-groups-killer-feature]]. ULTRACODE_STATUS.md LEFT-TO-DO points here.
+
+## 9. 2026-06-15 dev redirect (DECISIONS + reprioritization)
+
+- **NAME DECIDED: `debrief` (singular) / `debriefs` (plural)** — supersedes §5's "pending". Reserve
+  "skill" for the agent-harness layer. Staged rename per §5 migration plan. README goal section
+  written around debriefs-vs-skills (committed).
+- **PRIORITY #1 = cross-domain concept groups across DISPARATE sources** (e.g. a biology paper and a
+  knot-theory/topology math paper getting an edge via a shared deep idea). This is the north star and
+  comes BEFORE polyglot breadth / vuln depth. "Get it working now, refine prompts + summaries later,
+  in the open with the community."
+- **Hierarchical-summary ENFORCEMENT (core mechanism under concept groups):** Hylla builds the
+  structural graph AND decides how nodes get hierarchical summaries, bottom-up. Hylla ENFORCES that
+  (a) every child's summary exists BEFORE a parent is summarized, and (b) a parent summary is GROUNDED
+  IN ALL of its children — even when an external agent drives summarization over MCP (Hylla supplies
+  the child summaries as mandatory context and refuses/orders-first if children are unsummarized). The
+  existing bottom-up dep-ordered ready-queue scheduler is the base; the enforcement + grounding
+  contract is the delta. This grounded layering is what makes concept groups trustworthy.
+- **LLM in tests:** minimal now. NO in-memory fake model. Where an LLM is needed → **Ollama local +
+  Claude Haiku** (real, cheap), opt-in. Recorded-real responses as fixtures allowed but not the
+  headline. Summaries "caveman-simple" from the start; refine later.
+- **Prompt-injection resistance:** build the SYSTEM + document the GOAL + open questions (README/docs),
+  but DO NOT block shipping the core on it. Down the road.
+- **Open questions for the community (now in README):** prompt-injection resistance, re-examination
+  (when/how to re-summarize/re-group), human-in-the-loop, cross-domain concept-edge quality, beyond-code
+  vuln coverage.
+
+### Reprioritized build order (post-redirect)
+1. **De-fake the test suite** (real DGraph testcontainers + real fixture repos/papers + table-driven;
+   Ollama/Haiku for the LLM seam) — [[no-mocks-real-testcontainers-only]]. Land item 3 first (done).
+2. **Hierarchical-summary enforcement** + **cross-domain concept groups across real papers** (the
+   killer feature) — real paper fixtures, grounded bottom-up summaries, cross-paper concept edges.
+3. Neighborhood scope-key + `suggested_next`; dep/config/CI/Docker nodes; ingest scanners as SARIF;
+   cross-surface drift checks (the vuln JOIN).
+4. The `skill`→`debrief` staged rename.
+5. Polyglot config-surface adapters + PHP/Swift/Kotlin grammars; CSS/TS fixes.
