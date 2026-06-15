@@ -18,8 +18,28 @@ import (
 	"fmt"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ports"
 	"github.com/hylla-io/bage/pkg/bage"
 )
+
+// AnalysisInput is the corpus passed to each Analyzer check method. It carries
+// the parsed material that a check operates over — the set of ParsedFile values
+// representing the files in scope for this analysis session.
+//
+// Rationale: the original interface passed only context.Context to each check,
+// giving checkers no material to analyse (a latent design flaw). AnalysisInput
+// closes that gap without adding per-method parameters — callers construct one
+// input value and pass it consistently to every check, keeping the call site
+// uniform even as the corpus shape evolves.
+//
+// Files may be empty (zero files in scope) — callers must handle the empty case
+// gracefully (return zero findings, not an error).
+type AnalysisInput struct {
+	// Files is the set of parsed source files that constitute the analysis corpus
+	// for this call. Order is not significant for correctness; implementations
+	// MUST NOT mutate the slice or its elements.
+	Files []ports.ParsedFile
+}
 
 // SourceLocation pinpoints a finding within a source file. FilePath carries
 // the absolute or repo-root-relative file path; Position carries the
@@ -107,22 +127,24 @@ type Analyzer interface {
 	// adapter (e.g. "go", "typescript"). Used in log messages and SARIF output.
 	Name() string
 
-	// Lint runs style/formatting checks and returns any findings. Returning a
-	// nil or empty slice signals no findings. ctx carries cancellation.
-	Lint(ctx context.Context) ([]Finding, error)
+	// Lint runs style/formatting checks over input.Files and returns any
+	// findings. Returning a nil or empty slice signals no findings. ctx carries
+	// cancellation; implementations must honour ctx.Done().
+	Lint(ctx context.Context, input AnalysisInput) ([]Finding, error)
 
-	// Vet runs correctness/suspicious-code checks and returns any findings.
-	Vet(ctx context.Context) ([]Finding, error)
+	// Vet runs correctness/suspicious-code checks over input.Files and returns
+	// any findings.
+	Vet(ctx context.Context, input AnalysisInput) ([]Finding, error)
 
 	// DeadCode runs dead-code reachability analysis (§6.12 native graph-query)
-	// and returns any findings.
-	DeadCode(ctx context.Context) ([]Finding, error)
+	// over input.Files and returns any findings.
+	DeadCode(ctx context.Context, input AnalysisInput) ([]Finding, error)
 
 	// Leak runs acquire-without-release / lost-cancel / Close-pairing analysis
-	// (§6.12 native tier-2 CFG analysis) and returns any findings.
-	Leak(ctx context.Context) ([]Finding, error)
+	// (§6.12 native tier-2 CFG analysis) over input.Files and returns any findings.
+	Leak(ctx context.Context, input AnalysisInput) ([]Finding, error)
 
-	// Security runs source→sink taint-path triage (§6.12 BFS path-exists) and
-	// returns any findings.
-	Security(ctx context.Context) ([]Finding, error)
+	// Security runs source→sink taint-path triage (§6.12 BFS path-exists) over
+	// input.Files and returns any findings.
+	Security(ctx context.Context, input AnalysisInput) ([]Finding, error)
 }

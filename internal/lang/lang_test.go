@@ -6,6 +6,7 @@ import (
 
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/lang"
+	"github.com/evanmschultz/hylla/internal/ports"
 	"github.com/hylla-io/bage/pkg/bage"
 )
 
@@ -184,9 +185,10 @@ func TestNoopAnalyzer_ChecksReturnNilFindings(t *testing.T) {
 	}
 	ctx := context.Background()
 
+	input := lang.AnalysisInput{} // empty corpus — noop must handle gracefully
 	checks := []struct {
 		name string
-		fn   func(context.Context) ([]lang.Finding, error)
+		fn   func(context.Context, lang.AnalysisInput) ([]lang.Finding, error)
 	}{
 		{"Lint", a.Lint},
 		{"Vet", a.Vet},
@@ -198,7 +200,7 @@ func TestNoopAnalyzer_ChecksReturnNilFindings(t *testing.T) {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			findings, err := tc.fn(ctx)
+			findings, err := tc.fn(ctx, input)
 			if err != nil {
 				t.Errorf("%s: unexpected error: %v", tc.name, err)
 			}
@@ -342,21 +344,231 @@ func TestRegistry_MultipleLanguages(t *testing.T) {
 	}
 }
 
+// ---------- GoAnalyzer ----------
+
+func TestGoAnalyzer_LangAndName(t *testing.T) {
+	t.Parallel()
+	a := lang.NewGoAnalyzer()
+	if a.Lang() != bage.LangGo {
+		t.Errorf("Lang: want LangGo got %v", a.Lang())
+	}
+	if a.Name() != "go" {
+		t.Errorf("Name: want %q got %q", "go", a.Name())
+	}
+}
+
+func TestGoAnalyzer_RegistersForLangGo(t *testing.T) {
+	t.Parallel()
+	r := lang.NewRegistry()
+	a := lang.NewGoAnalyzer()
+	if err := r.Register(a); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	got, err := r.Lookup(bage.LangGo)
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+	if got.Lang() != bage.LangGo {
+		t.Errorf("Lookup: wrong lang %v", got.Lang())
+	}
+	if got.Name() != "go" {
+		t.Errorf("Lookup: wrong name %q", got.Name())
+	}
+}
+
+func TestGoAnalyzer_Lint_MissingPackageDoc(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name         string
+		input        lang.AnalysisInput
+		wantFindings int
+		wantRule     string
+	}{
+		{
+			name: "file with exported decl and no doc is flagged",
+			input: lang.AnalysisInput{
+				Files: []ports.ParsedFile{
+					{
+						Path: "internal/foo/bar.go",
+						Doc:  "", // no package doc
+						Decls: []ports.Decl{
+							{Name: "ExportedFunc", Kind: "function"},
+						},
+					},
+				},
+			},
+			wantFindings: 1,
+			wantRule:     "missing-package-doc",
+		},
+		{
+			name: "file with package doc is not flagged",
+			input: lang.AnalysisInput{
+				Files: []ports.ParsedFile{
+					{
+						Path: "internal/foo/bar.go",
+						Doc:  "Package foo implements the foo subsystem.",
+						Decls: []ports.Decl{
+							{Name: "ExportedFunc", Kind: "function"},
+						},
+					},
+				},
+			},
+			wantFindings: 0,
+		},
+		{
+			name: "file with only unexported decls and no doc is not flagged",
+			input: lang.AnalysisInput{
+				Files: []ports.ParsedFile{
+					{
+						Path: "internal/foo/bar.go",
+						Doc:  "",
+						Decls: []ports.Decl{
+							{Name: "unexportedFunc", Kind: "function"},
+							{Name: "anotherHelper", Kind: "function"},
+						},
+					},
+				},
+			},
+			wantFindings: 0,
+		},
+		{
+			name: "empty corpus returns no findings",
+			input: lang.AnalysisInput{
+				Files: nil,
+			},
+			wantFindings: 0,
+		},
+		{
+			name: "multiple files: only undocumented+exported ones flagged",
+			input: lang.AnalysisInput{
+				Files: []ports.ParsedFile{
+					{
+						Path: "pkg/a/a.go",
+						Doc:  "Package a is documented.",
+						Decls: []ports.Decl{
+							{Name: "TypeA", Kind: "type"},
+						},
+					},
+					{
+						Path: "pkg/b/b.go",
+						Doc:  "", // missing doc, has exported decl
+						Decls: []ports.Decl{
+							{Name: "TypeB", Kind: "type"},
+						},
+					},
+					{
+						Path: "pkg/c/c.go",
+						Doc:  "", // missing doc, unexported only — not flagged
+						Decls: []ports.Decl{
+							{Name: "helper", Kind: "function"},
+						},
+					},
+				},
+			},
+			wantFindings: 1,
+			wantRule:     "missing-package-doc",
+		},
+	}
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := lang.NewGoAnalyzer()
+			findings, err := a.Lint(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("Lint: unexpected error: %v", err)
+			}
+			if len(findings) != tc.wantFindings {
+				t.Errorf("findings count: want %d got %d (findings: %v)", tc.wantFindings, len(findings), findings)
+			}
+			if tc.wantRule != "" && len(findings) > 0 {
+				if findings[0].Rule != tc.wantRule {
+					t.Errorf("findings[0].Rule: want %q got %q", tc.wantRule, findings[0].Rule)
+				}
+				// Validate every returned finding satisfies the §6.12 contract.
+				for i, f := range findings {
+					if err := f.Validate(); err != nil {
+						t.Errorf("findings[%d].Validate(): %v", i, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestGoAnalyzer_Lint_ContextCancellation(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // cancel immediately before calling Lint
+	a := lang.NewGoAnalyzer()
+	input := lang.AnalysisInput{
+		Files: []ports.ParsedFile{
+			{
+				Path:  "pkg/a/a.go",
+				Doc:   "",
+				Decls: []ports.Decl{{Name: "ExportedThing", Kind: "type"}},
+			},
+		},
+	}
+	_, err := a.Lint(ctx, input)
+	if err == nil {
+		t.Fatal("Lint with cancelled context: expected error, got nil")
+	}
+}
+
+func TestGoAnalyzer_NoopChecksReturnEmpty(t *testing.T) {
+	t.Parallel()
+	a := lang.NewGoAnalyzer()
+	ctx := context.Background()
+	input := lang.AnalysisInput{}
+
+	checks := []struct {
+		name string
+		fn   func(context.Context, lang.AnalysisInput) ([]lang.Finding, error)
+	}{
+		{"Vet", a.Vet},
+		{"DeadCode", a.DeadCode},
+		{"Leak", a.Leak},
+		{"Security", a.Security},
+	}
+	for _, tc := range checks {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			findings, err := tc.fn(ctx, input)
+			if err != nil {
+				t.Errorf("%s: unexpected error: %v", tc.name, err)
+			}
+			if len(findings) != 0 {
+				t.Errorf("%s: want 0 findings got %d", tc.name, len(findings))
+			}
+		})
+	}
+}
+
 // ---------- Helpers ----------
 
 // unknownLangStub is a minimal Analyzer that reports LangUnknown, used to test
 // Registry.Register's guard.
 type unknownLangStub struct{}
 
-func (u *unknownLangStub) Lang() bage.Lang                              { return bage.LangUnknown }
-func (u *unknownLangStub) Name() string                                 { return "unknown-stub" }
-func (u *unknownLangStub) Lint(context.Context) ([]lang.Finding, error) { return nil, nil }
-func (u *unknownLangStub) Vet(context.Context) ([]lang.Finding, error)  { return nil, nil }
-func (u *unknownLangStub) DeadCode(context.Context) ([]lang.Finding, error) {
+func (u *unknownLangStub) Lang() bage.Lang { return bage.LangUnknown }
+func (u *unknownLangStub) Name() string    { return "unknown-stub" }
+func (u *unknownLangStub) Lint(_ context.Context, _ lang.AnalysisInput) ([]lang.Finding, error) {
 	return nil, nil
 }
-func (u *unknownLangStub) Leak(context.Context) ([]lang.Finding, error)     { return nil, nil }
-func (u *unknownLangStub) Security(context.Context) ([]lang.Finding, error) { return nil, nil }
+func (u *unknownLangStub) Vet(_ context.Context, _ lang.AnalysisInput) ([]lang.Finding, error) {
+	return nil, nil
+}
+func (u *unknownLangStub) DeadCode(_ context.Context, _ lang.AnalysisInput) ([]lang.Finding, error) {
+	return nil, nil
+}
+func (u *unknownLangStub) Leak(_ context.Context, _ lang.AnalysisInput) ([]lang.Finding, error) {
+	return nil, nil
+}
+func (u *unknownLangStub) Security(_ context.Context, _ lang.AnalysisInput) ([]lang.Finding, error) {
+	return nil, nil
+}
 
 // Ensure unknownLangStub satisfies the interface at compile time.
 var _ lang.Analyzer = (*unknownLangStub)(nil)

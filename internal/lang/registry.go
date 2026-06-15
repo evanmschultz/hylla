@@ -107,16 +107,26 @@ func (n *NoopAnalyzer) Lang() bage.Lang { return n.lang }
 func (n *NoopAnalyzer) Name() string { return n.name }
 
 // Lint implements Analyzer (noop).
-func (n *NoopAnalyzer) Lint(ctx context.Context) ([]Finding, error) { return nil, nil }
+func (n *NoopAnalyzer) Lint(_ context.Context, _ AnalysisInput) ([]Finding, error) {
+	return nil, nil
+}
 
 // Vet implements Analyzer (noop).
-func (n *NoopAnalyzer) Vet(ctx context.Context) ([]Finding, error) { return nil, nil }
+func (n *NoopAnalyzer) Vet(_ context.Context, _ AnalysisInput) ([]Finding, error) {
+	return nil, nil
+}
 
 // DeadCode implements Analyzer (noop).
-func (n *NoopAnalyzer) DeadCode(ctx context.Context) ([]Finding, error) { return nil, nil }
+func (n *NoopAnalyzer) DeadCode(_ context.Context, _ AnalysisInput) ([]Finding, error) {
+	return nil, nil
+}
 
 // Leak implements Analyzer (noop).
-func (n *NoopAnalyzer) Leak(ctx context.Context) ([]Finding, error) { return nil, nil }
+func (n *NoopAnalyzer) Leak(_ context.Context, _ AnalysisInput) ([]Finding, error) {
+	return nil, nil
+}
 
 // Security implements Analyzer (noop).
-func (n *NoopAnalyzer) Security(ctx context.Context) ([]Finding, error) { return nil, nil }
+func (n *NoopAnalyzer) Security(_ context.Context, _ AnalysisInput) ([]Finding, error) {
+	return nil, nil
+}
