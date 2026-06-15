@@ -1,5 +1,15 @@
 # Hylla Ultracode Handoff — drive to MVP feature-complete
 
+> ⛔ **STOP — METHODOLOGY CHANGED (2026-06-15). READ `ULTRACODE_STATUS.md` FIRST, then resume from there.**
+> This run is now **LEAN + Workflow-driven**, NOT the ta-cascade methodology described below
+> or in `CLAUDE.md`. Drive every wave through the **Workflow tool** (build→review pipelines
+> with `ta-*` personas), gate on mage + integration + one adversarial review, and treat `ta`
+> as a read-only ledger. The cascade plan-QA-twin / measured-atomicity-droplet ceremony AND
+> the drop list in §4 below are **SUPERSEDED**. The MVP backend is already feature-complete +
+> CI-green; `ULTRACODE_STATUS.md` is the source of truth (current DONE list, LEFT-TO-DO tail,
+> live-dogfood protocol, and the copy-able wave template). `CLAUDE.md`'s correctness rules
+> (git-orch-only, mage-only, Go style, tech stack) still apply; its orchestration sections do not.
+
 > **You are the orchestrator** for an autonomous, multi-agent ultracode run. Goal: take Hylla
 > (the `polyglot-foundation` rebuild) to **MVP feature-complete + fully self-tested**. Run with
 > minimal dev interaction — STOP for the dev ONLY on a serious architectural fork you cannot

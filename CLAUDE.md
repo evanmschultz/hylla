@@ -1,5 +1,20 @@
 # Hylla — Project CLAUDE.md (ta cascade substrate)
 
+> ⛔ **METHODOLOGY = LEAN + WORKFLOW (2026-06-15). READ `ULTRACODE_STATUS.md` FIRST.**
+> This run is LEAN + Workflow-driven, NOT the ta-cascade methodology described below.
+> **ALL subagent dispatch goes through the built-in `Workflow` tool** — build→review pipelines
+> with `ta-*` personas as the `agentType` INSIDE the script. NEVER a direct
+> `Agent(subagent_type:'ta-...')` call, not even for a single fixer / grounding read / research
+> task (wrap it in a 1-item Workflow). `ta` is a read-only ledger; the cascade plan-QA-twin /
+> measured-atomicity-droplet ceremony below is SUPERSEDED. (Correctness rules — git-orch-only,
+> mage-only, Go style, always-latest deps — STILL apply.)
+>
+> 🔎 **ALWAYS RESEARCH WITH AN AGENT BEFORE ASSUMING ANYTHING.** Especially a "latest" version:
+> NEVER infer "latest" from a host container's tag / an old pin / training data / a number
+> mentioned in passing. Dispatch a web-research agent, find the actual latest STABLE release,
+> VERIFY the concrete artifact (docker tag / package version) is real + pullable, and cite the
+> source. "I think it's vX" is never acceptable.
+
 Primary work checkout at `/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation/`. Real coding/building/testing/committing happens here; the dev launches orchestrators from this directory. Global rules (Section 0 reasoning, output style) live at `~/.claude/CLAUDE.md` — not duplicated here.
 
 Hylla uses **ta** as the coordination substrate: cascade records as TOML under `.ta/cascade/`, edited via `mcp__ta__*`. **All subagents dispatch via the builtin `Agent` tool** (`ta-*` personas) — no bin/sh, no codex. Project-local personas at `.claude/agents/ta-*.md`. Visual workflow viewer at `web/templates_embed/` (Astro/Solid, port 4347).

@@ -28,6 +28,26 @@
   - Clean `ui/frontend/dist` `* 2.*` mount-junk before `mage check`.
   - Don't `go mod tidy` mid-wave (prunes in-use deps); tidy at clean milestones.
 
+## How to drive a wave (the Workflow pattern to COPY — this is the ultracode loop)
+
+Each wave is ONE `Workflow` whose script runs `pipeline(SLICES, build, review)`:
+- **build** stage: `agent(prompt, {schema, agentType:'ta-go-builder'|'ta-fe-builder', model:'opus'|'sonnet'})`
+  — opus for architecture/tricky-cores, sonnet for normal slices.
+- **review** stage: `agent(prompt, {schema, agentType:'ta-go-build-qa-falsification'|'ta-fe-build-qa-falsification', model:'sonnet'})`
+  — adversarial: re-runs the gate + attacks the diff.
+- Each BUILD prompt = STANDING rules (git=orch-only, MAGE ONLY, hexagonal, fail-loud,
+  `EDIT ONLY <pkg>`) + the slice task with EXACT contracts (read the real ports/adapters via
+  Read/LSP/`go doc`; NO hallucinated symbols) + "paste REAL mage output". Schema forces
+  `{files_changed, gate_output, green, stopped_on}` (build) / `{verdict, gate_reconfirmed, findings}` (review).
+- Then ORCH (you): AUDIT each tool_use stream → run `mage check`/`fmt-check` YOURSELF (the IDE
+  diagnostics lie mid-flight) → spin a tiny fixer wave for real findings → commit per slice →
+  push → `gh run watch --exit-status` green.
+- WORKING EXAMPLES to reuse: the saved scripts at
+  `<session>/workflows/scripts/hylla-wave*.js` (re-invoke via `Workflow {scriptPath, args}`).
+  Gotchas baked into the lessons: Workflow `args` arrives as a JSON STRING (parse it);
+  builders can't `go get` (orch pre-adds all wave deps first); compose only import-disjoint
+  slices per [[parallel-wave-safety]].
+
 ## DONE — committed on `origin/polyglot-foundation`, all CI-green (verify: `gh run list`)
 
 Backend MVP spine, with a LIVE dogfood proven (real `hylla ingest` of a real package ->
@@ -104,7 +124,7 @@ above + integration polish. Item 7 (quality) is a separate phase on top.
    verify-ground-truth notes.
 3. Confirm `mage check` + `mage fmt-check` green locally (clean dist junk first).
 4. Live dogfood is reproducible: `docker run -d --name hylla-dgraph -p 8080:8080 -p 9080:9080
-   dgraph/standalone:v25.0.0`; wait healthy; `./bin/hylla ingest <path> --artifact X --branch main`;
+   dgraph/standalone:v25.3.5`; wait healthy; `./bin/hylla ingest <path> --artifact X --branch main`;
    then drive `./bin/hylla serve` over MCP stdio (initialize protocol 2025-06-18 ->
    tools/list -> tools/call). Connect Claude Code: `claude mcp add hylla -- $(pwd)/bin/hylla serve`.
 5. Pick the next LEFT-TO-DO item; compose an import-disjoint wave; pre-add deps; build->
