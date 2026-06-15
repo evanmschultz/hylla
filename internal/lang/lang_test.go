@@ -2,8 +2,11 @@ package lang_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
+	bageparser "github.com/evanmschultz/hylla/internal/adapters/parser/bage"
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/lang"
 	"github.com/evanmschultz/hylla/internal/ports"
@@ -543,6 +546,535 @@ func TestGoAnalyzer_NoopChecksReturnEmpty(t *testing.T) {
 				t.Errorf("%s: want 0 findings got %d", tc.name, len(findings))
 			}
 		})
+	}
+}
+
+// ---------- GoAnalyzer.Vet blank-import ----------
+
+func TestGoAnalyzer_Vet_BlankImport(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name         string
+		input        lang.AnalysisInput
+		wantFindings int
+		wantRule     string
+	}{
+		{
+			name: "blank import emits one finding",
+			input: lang.AnalysisInput{
+				Files: []ports.ParsedFile{
+					{
+						Path: "pkg/a/a.go",
+						Imports: []ports.Import{
+							{Path: "net/http/pprof", Alias: "_"},
+						},
+					},
+				},
+			},
+			wantFindings: 1,
+			wantRule:     "blank-import",
+		},
+		{
+			name: "aliased import (non-blank) emits no finding",
+			input: lang.AnalysisInput{
+				Files: []ports.ParsedFile{
+					{
+						Path: "pkg/a/a.go",
+						Imports: []ports.Import{
+							{Path: "encoding/json", Alias: "js"},
+						},
+					},
+				},
+			},
+			wantFindings: 0,
+		},
+		{
+			name: "unaliased import emits no finding",
+			input: lang.AnalysisInput{
+				Files: []ports.ParsedFile{
+					{
+						Path: "pkg/a/a.go",
+						Imports: []ports.Import{
+							{Path: "fmt", Alias: ""},
+						},
+					},
+				},
+			},
+			wantFindings: 0,
+		},
+		{
+			name: "test file with blank import is skipped",
+			input: lang.AnalysisInput{
+				Files: []ports.ParsedFile{
+					{
+						Path: "pkg/a/a_test.go",
+						Imports: []ports.Import{
+							{Path: "net/http/pprof", Alias: "_"},
+						},
+					},
+				},
+			},
+			wantFindings: 0,
+		},
+		{
+			name: "multiple blank imports each emit a finding",
+			input: lang.AnalysisInput{
+				Files: []ports.ParsedFile{
+					{
+						Path: "pkg/a/a.go",
+						Imports: []ports.Import{
+							{Path: "net/http/pprof", Alias: "_"},
+							{Path: "github.com/lib/pq", Alias: "_"},
+						},
+					},
+				},
+			},
+			wantFindings: 2,
+			wantRule:     "blank-import",
+		},
+		{
+			name: "empty corpus returns no findings",
+			input: lang.AnalysisInput{
+				Files: nil,
+			},
+			wantFindings: 0,
+		},
+	}
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := lang.NewGoAnalyzer()
+			findings, err := a.Vet(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("Vet: unexpected error: %v", err)
+			}
+			if len(findings) != tc.wantFindings {
+				t.Errorf("findings count: want %d got %d (findings: %v)", tc.wantFindings, len(findings), findings)
+			}
+			if tc.wantRule != "" {
+				for i, f := range findings {
+					if f.Rule != tc.wantRule {
+						t.Errorf("findings[%d].Rule: want %q got %q", i, tc.wantRule, f.Rule)
+					}
+					if err := f.Validate(); err != nil {
+						t.Errorf("findings[%d].Validate(): %v", i, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestGoAnalyzer_Vet_BlankImport_CancelledCtx(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // cancel immediately
+	a := lang.NewGoAnalyzer()
+	input := lang.AnalysisInput{
+		Files: []ports.ParsedFile{
+			{
+				Path: "pkg/a/a.go",
+				Imports: []ports.Import{
+					{Path: "net/http/pprof", Alias: "_"},
+				},
+			},
+		},
+	}
+	_, err := a.Vet(ctx, input)
+	if err == nil {
+		t.Fatal("Vet with cancelled context: expected error, got nil")
+	}
+}
+
+// TestGoAnalyzer_Vet_BlankImport_RealParse validates the blank-import check
+// against output from the real bage parser adapter so we know the Alias="_"
+// convention actually matches what the parser populates.
+func TestGoAnalyzer_Vet_BlankImport_RealParse(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	goFile := filepath.Join(dir, "blanks.go")
+	content := `package blanks
+
+import (
+	"fmt"
+	_ "net/http/pprof"
+	js "encoding/json"
+)
+
+// Use keeps fmt and js referenced.
+func Use() {
+	fmt.Println(js.Marshal)
+}
+`
+	if err := os.WriteFile(goFile, []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	p := bageparser.NewParser()
+	parsed, err := p.ParseFiles(context.Background(), []string{goFile})
+	if err != nil {
+		t.Fatalf("ParseFiles: %v", err)
+	}
+	if len(parsed) != 1 {
+		t.Fatalf("expected 1 parsed file, got %d", len(parsed))
+	}
+
+	a := lang.NewGoAnalyzer()
+	findings, err := a.Vet(context.Background(), lang.AnalysisInput{Files: parsed})
+	if err != nil {
+		t.Fatalf("Vet: %v", err)
+	}
+
+	// Exactly one blank import (net/http/pprof).
+	if len(findings) != 1 {
+		t.Fatalf("want 1 blank-import finding, got %d: %v", len(findings), findings)
+	}
+	if findings[0].Rule != "blank-import" {
+		t.Errorf("Rule: want %q got %q", "blank-import", findings[0].Rule)
+	}
+	if err := findings[0].Validate(); err != nil {
+		t.Errorf("finding.Validate(): %v", err)
+	}
+}
+
+// ---------- GoAnalyzer.Lint missing-decl-doc ----------
+
+func TestGoAnalyzer_Lint_MissingDeclDoc(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name         string
+		input        lang.AnalysisInput
+		wantFindings int
+		wantRule     string
+	}{
+		{
+			name: "exported function without doc is flagged",
+			input: lang.AnalysisInput{
+				Files: []ports.ParsedFile{
+					{
+						Path: "pkg/a/a.go",
+						Doc:  "Package a does things.",
+						Decls: []ports.Decl{
+							{
+								Name:      "ExportedFunc",
+								Kind:      "function_declaration",
+								Doc:       "",
+								NameRange: ports.Range{Start: ports.Position{Line: 4}},
+							},
+						},
+					},
+				},
+			},
+			wantFindings: 1,
+			wantRule:     "missing-decl-doc",
+		},
+		{
+			name: "exported function with doc is not flagged",
+			input: lang.AnalysisInput{
+				Files: []ports.ParsedFile{
+					{
+						Path: "pkg/a/a.go",
+						Doc:  "Package a.",
+						Decls: []ports.Decl{
+							{
+								Name: "ExportedFunc",
+								Kind: "function_declaration",
+								Doc:  "ExportedFunc does the thing.",
+							},
+						},
+					},
+				},
+			},
+			wantFindings: 0,
+		},
+		{
+			name: "unexported function without doc is not flagged",
+			input: lang.AnalysisInput{
+				Files: []ports.ParsedFile{
+					{
+						Path: "pkg/a/a.go",
+						Decls: []ports.Decl{
+							{
+								Name: "unexportedFunc",
+								Kind: "function_declaration",
+								Doc:  "",
+							},
+						},
+					},
+				},
+			},
+			wantFindings: 0,
+		},
+		{
+			name: "exported const without doc is not flagged (excluded kind)",
+			input: lang.AnalysisInput{
+				Files: []ports.ParsedFile{
+					{
+						Path: "pkg/a/a.go",
+						Decls: []ports.Decl{
+							{
+								Name: "MaxRetries",
+								Kind: "const_declaration",
+								Doc:  "",
+							},
+						},
+					},
+				},
+			},
+			wantFindings: 0,
+		},
+		{
+			name: "exported var without doc is not flagged (excluded kind)",
+			input: lang.AnalysisInput{
+				Files: []ports.ParsedFile{
+					{
+						Path: "pkg/a/a.go",
+						Decls: []ports.Decl{
+							{
+								Name: "ErrNotFound",
+								Kind: "var_declaration",
+								Doc:  "",
+							},
+						},
+					},
+				},
+			},
+			wantFindings: 0,
+		},
+		{
+			name: "exported type without doc is flagged",
+			input: lang.AnalysisInput{
+				Files: []ports.ParsedFile{
+					{
+						Path: "pkg/a/a.go",
+						Decls: []ports.Decl{
+							{
+								Name:      "MyStruct",
+								Kind:      "type_declaration",
+								Doc:       "",
+								NameRange: ports.Range{Start: ports.Position{Line: 9}},
+							},
+						},
+					},
+				},
+			},
+			wantFindings: 1,
+			wantRule:     "missing-decl-doc",
+		},
+		{
+			name: "exported method without doc is flagged",
+			input: lang.AnalysisInput{
+				Files: []ports.ParsedFile{
+					{
+						Path: "pkg/a/a.go",
+						Decls: []ports.Decl{
+							{
+								Name:          "Method",
+								Kind:          "method_declaration",
+								ContainerType: "MyStruct",
+								Doc:           "",
+								NameRange:     ports.Range{Start: ports.Position{Line: 11}},
+							},
+						},
+					},
+				},
+			},
+			wantFindings: 1,
+			wantRule:     "missing-decl-doc",
+		},
+		{
+			name: "N undocumented exported decls emit N findings",
+			input: lang.AnalysisInput{
+				Files: []ports.ParsedFile{
+					{
+						Path: "pkg/a/a.go",
+						Decls: []ports.Decl{
+							{Name: "A", Kind: "function_declaration", Doc: ""},
+							{Name: "B", Kind: "function_declaration", Doc: ""},
+							{Name: "C", Kind: "type_declaration", Doc: ""},
+						},
+					},
+				},
+			},
+			wantFindings: 3,
+			wantRule:     "missing-decl-doc",
+		},
+		{
+			name: "empty corpus returns no findings",
+			input: lang.AnalysisInput{
+				Files: nil,
+			},
+			wantFindings: 0,
+		},
+	}
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := lang.NewGoAnalyzer()
+			findings, err := a.Lint(context.Background(), tc.input)
+			if err != nil {
+				t.Fatalf("Lint: unexpected error: %v", err)
+			}
+
+			// Count only missing-decl-doc findings (filter out missing-package-doc).
+			var declDocFindings []lang.Finding
+			for _, f := range findings {
+				if f.Rule == "missing-decl-doc" {
+					declDocFindings = append(declDocFindings, f)
+				}
+			}
+
+			if len(declDocFindings) != tc.wantFindings {
+				t.Errorf("missing-decl-doc findings count: want %d got %d (all findings: %v)", tc.wantFindings, len(declDocFindings), findings)
+			}
+			if tc.wantRule != "" {
+				for i, f := range declDocFindings {
+					if f.Rule != tc.wantRule {
+						t.Errorf("findings[%d].Rule: want %q got %q", i, tc.wantRule, f.Rule)
+					}
+					if err := f.Validate(); err != nil {
+						t.Errorf("findings[%d].Validate(): %v", i, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestGoAnalyzer_Lint_MissingDeclDoc_StartLine(t *testing.T) {
+	t.Parallel()
+	// Verify the 0-indexed -> 1-indexed conversion in StartLine.
+	// NameRange.Start.Line = 4 (0-based) should yield StartLine = 5 (1-based).
+	a := lang.NewGoAnalyzer()
+	input := lang.AnalysisInput{
+		Files: []ports.ParsedFile{
+			{
+				Path: "pkg/a/a.go",
+				Decls: []ports.Decl{
+					{
+						Name:      "Exported",
+						Kind:      "function_declaration",
+						Doc:       "",
+						NameRange: ports.Range{Start: ports.Position{Line: 4}},
+					},
+				},
+			},
+		},
+	}
+	findings, err := a.Lint(context.Background(), input)
+	if err != nil {
+		t.Fatalf("Lint: %v", err)
+	}
+	var f *lang.Finding
+	for i := range findings {
+		if findings[i].Rule == "missing-decl-doc" {
+			f = &findings[i]
+			break
+		}
+	}
+	if f == nil {
+		t.Fatal("expected a missing-decl-doc finding, got none")
+	}
+	const wantLine = 5 // 0-indexed 4 + 1 = 1-indexed 5
+	if f.Location.StartLine != wantLine {
+		t.Errorf("StartLine: want %d got %d", wantLine, f.Location.StartLine)
+	}
+}
+
+// TestGoAnalyzer_Lint_MissingDeclDoc_RealParse validates the missing-decl-doc
+// check against output from the real bage parser adapter so that Decl.Kind
+// matching is validated against the tree-sitter-go grammar, not assumptions.
+func TestGoAnalyzer_Lint_MissingDeclDoc_RealParse(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	goFile := filepath.Join(dir, "decls.go")
+	// Exported function and type without doc, documented func, unexported func.
+	content := `// Package decls is the test package.
+package decls
+
+// DocumentedFunc documents itself.
+func DocumentedFunc() {}
+
+func UndocumentedExported() {}
+
+type UndocumentedType struct{}
+
+// DocumentedType is documented.
+type DocumentedType struct{}
+
+func undocumentedUnexported() {}
+`
+	if err := os.WriteFile(goFile, []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	p := bageparser.NewParser()
+	parsed, err := p.ParseFiles(context.Background(), []string{goFile})
+	if err != nil {
+		t.Fatalf("ParseFiles: %v", err)
+	}
+	if len(parsed) != 1 {
+		t.Fatalf("expected 1 parsed file, got %d", len(parsed))
+	}
+
+	a := lang.NewGoAnalyzer()
+	allFindings, err := a.Lint(context.Background(), lang.AnalysisInput{Files: parsed})
+	if err != nil {
+		t.Fatalf("Lint: %v", err)
+	}
+
+	var declDocFindings []lang.Finding
+	for _, f := range allFindings {
+		if f.Rule == "missing-decl-doc" {
+			declDocFindings = append(declDocFindings, f)
+		}
+	}
+
+	// Expect exactly: UndocumentedExported (function), UndocumentedType (type).
+	// DocumentedFunc and DocumentedType have doc comments; undocumentedUnexported
+	// is unexported so it is not flagged.
+	wantNames := map[string]bool{
+		"UndocumentedExported": true,
+		"UndocumentedType":     true,
+	}
+	gotNames := map[string]bool{}
+	for _, f := range declDocFindings {
+		// Extract the symbol name from the message: `exported <kind> "<name>" in file ...`
+		// The first quoted token in the message is the symbol name.
+		msg := f.Message
+		start := 0
+		for i := range msg {
+			if msg[i] == '"' {
+				start = i + 1
+				break
+			}
+		}
+		end := len(msg)
+		for i := start; i < len(msg); i++ {
+			if msg[i] == '"' {
+				end = i
+				break
+			}
+		}
+		gotNames[msg[start:end]] = true
+		if err := f.Validate(); err != nil {
+			t.Errorf("finding.Validate(): %v", err)
+		}
+	}
+
+	for name := range wantNames {
+		if !gotNames[name] {
+			t.Errorf("expected missing-decl-doc for %q but not in findings; got names: %v", name, gotNames)
+		}
+	}
+	// DocumentedFunc and undocumentedUnexported must NOT be flagged.
+	if gotNames["DocumentedFunc"] {
+		t.Errorf("DocumentedFunc should not be flagged (it has a doc comment)")
+	}
+	if gotNames["undocumentedUnexported"] {
+		t.Errorf("undocumentedUnexported should not be flagged (it is unexported)")
 	}
 }
 
