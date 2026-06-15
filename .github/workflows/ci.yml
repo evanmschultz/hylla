@@ -20,13 +20,14 @@ jobs:
         outputs:
             llm_provider: ${{ steps.detect.outputs.llm_provider }}
             llm_mcp: ${{ steps.detect.outputs.llm_mcp }}
+            go_code: ${{ steps.detect.outputs.go_code }}
         steps:
             - name: Checkout
               uses: actions/checkout@v5
               with:
                   fetch-depth: 0
 
-            - name: Detect LLM-sensitive changes
+            - name: Detect change scope
               id: detect
               shell: bash
               run: |
@@ -34,14 +35,18 @@ jobs:
 
                   provider=false
                   mcp=false
+                  gocode=false
 
                   if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
                     if [ "${{ inputs.run_live_llm }}" = "true" ]; then
                       provider=true
                       mcp=true
                     fi
+                    # Manual dispatch always exercises the real integration suite.
+                    gocode=true
                     echo "llm_provider=${provider}" >> "$GITHUB_OUTPUT"
                     echo "llm_mcp=${mcp}" >> "$GITHUB_OUTPUT"
+                    echo "go_code=${gocode}" >> "$GITHUB_OUTPUT"
                     exit 0
                   fi
 
@@ -63,6 +68,14 @@ jobs:
 
                   while IFS= read -r file; do
                     [ -n "${file}" ] || continue
+
+                    # Any Go source, build wiring, or CI config -> run the real integration suite.
+                    case "${file}" in
+                      *.go|go.mod|go.sum|magefile.go|.github/workflows/ci.yml)
+                        gocode=true
+                        ;;
+                    esac
+
                     case "${file}" in
                       .github/workflows/ci.yml|Justfile|magefiles/*|go.mod|go.sum|.hylla/config.example.toml|cmd/hylla/*|resources/llm/*|internal/core/config.go|internal/core/enrichment*|internal/ports/enrichment.go|internal/cli/config*|internal/cli/provider_factory*|internal/cli/llm*|internal/cli/fantasy_live_test.go|internal/adapters/enrich/*)
                         provider=true
@@ -78,6 +91,7 @@ jobs:
 
                   echo "llm_provider=${provider}" >> "$GITHUB_OUTPUT"
                   echo "llm_mcp=${mcp}" >> "$GITHUB_OUTPUT"
+                  echo "go_code=${gocode}" >> "$GITHUB_OUTPUT"
 
     check:
         runs-on: ubuntu-latest
@@ -103,6 +117,40 @@ jobs:
 
             - name: Run deterministic checks
               run: mage ci
+
+    integration:
+        needs:
+            - changes
+        # Real DGraph round-trips (testcontainers). Runs only when Go/build code
+        # changed; docs-only pushes skip it (the prior result still stands).
+        if: needs.changes.outputs.go_code == 'true'
+        runs-on: ubuntu-latest
+        timeout-minutes: 45
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v5
+
+            - name: Set up Go
+              uses: actions/setup-go@v6
+              with:
+                  go-version-file: go.mod
+
+            - name: Add Go bin to PATH
+              run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+            - name: Install Mage
+              run: go install github.com/magefile/mage@v1.17.2
+
+            - name: Stub ui/frontend/dist for embed directive
+              run: |
+                  mkdir -p ui/frontend/dist
+                  echo "ci-placeholder" > ui/frontend/dist/.placeholder
+
+            # ubuntu-latest GitHub runners ship Docker; testcontainers-go uses it
+            # to spin a real dgraph/standalone:v25.3.5 per integration package
+            # (shared container via TestMain). This proves the real round-trips.
+            - name: Run integration tests (real DGraph via testcontainers)
+              run: mage integration
 
     llm-provider-live:
         needs:
@@ -130,75 +178,13 @@ jobs:
                   fi
                   echo "available=true" >> "$GITHUB_OUTPUT"
 
-            - name: Set up Go
-              if: steps.secret.outputs.available == 'true'
-              uses: actions/setup-go@v6
-              with:
-                  go-version-file: go.mod
-
-            - name: Add Go bin to PATH
-              if: steps.secret.outputs.available == 'true'
-              run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-
-            - name: Install Mage
-              if: steps.secret.outputs.available == 'true'
-              run: go install github.com/magefile/mage@v1.17.2
-
-            - name: Write CI config
-              if: steps.secret.outputs.available == 'true'
-              shell: bash
-              run: |
-                  set -euo pipefail
-                  mkdir -p .hylla
-                  cat > .hylla/config.ci.toml <<'EOF'
-                  [dgraph]
-                      addr = "localhost:9080"
-
-                  [mcp]
-                      default_graph         = "local"
-                      discover_local_graphs = false
-                      discover_repo_graph   = false
-                      local_graph_paths     = []
-                      strict_graph_ref      = true
-
-                  [graphs.local]
-                      addr    = "localhost:9080"
-                      backend = "dgraph"
-
-                  [providers.openai]
-                      api_key_env = "OPENAI_API_KEY"
-                      object_mode = "tool"
-                      type        = "openai"
-
-                  [enrichment]
-                      budget_calls = 200
-                      max_tokens   = 16384
-                      model        = "gpt-4o-mini-2024-07-18"
-                      provider_ref = "openai"
-                      retry_max    = 2
-                      temperature  = 0.0
-                      timeout      = "60s"
-
-                  [embedding]
-                      budget_calls     = 500
-                      budget_inputs    = 100000
-                      chunk_tokens     = 2000
-                      max_input_tokens = 8192
-                      model            = "text-embedding-3-small"
-                      oversize_policy  = "chunk_average"
-                      provider_ref     = "openai"
-                      retry_max        = 2
-                      timeout          = "30s"
-
-                  [ingest]
-                      enrichment_mode = "full_enrichment"
-                  EOF
-
-            # Live integration target is not yet defined in the rebuild magefile.
-            # This job will be re-enabled when LLM-sensitive rebuild code lands.
+            # NOTE (handoff): these llm-provider-live / llm-mcp-live jobs predate the
+            # lean rebuild and assume OpenAI-key enrichment + stale internal/cli/* paths.
+            # The rebuild's enrichment is token-free MCP sampling. Rewire or remove these
+            # as a follow-up (see ULTRACODE_STATUS.md LEFT-TO-DO). Currently inert.
             - name: Run provider live checks
               if: false
-              run: echo "provider live checks deferred — no rebuild checkLive target yet"
+              run: echo "provider live checks deferred — rebuild uses token-free MCP sampling, not OpenAI-key enrichment"
 
     llm-mcp-live:
         needs:
@@ -226,72 +212,8 @@ jobs:
                   fi
                   echo "available=true" >> "$GITHUB_OUTPUT"
 
-            - name: Set up Go
-              if: steps.secret.outputs.available == 'true'
-              uses: actions/setup-go@v6
-              with:
-                  go-version-file: go.mod
-
-            - name: Add Go bin to PATH
-              if: steps.secret.outputs.available == 'true'
-              run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-
-            - name: Install Mage
-              if: steps.secret.outputs.available == 'true'
-              run: go install github.com/magefile/mage@v1.17.2
-
-            - name: Write CI config
-              if: steps.secret.outputs.available == 'true'
-              shell: bash
-              run: |
-                  set -euo pipefail
-                  mkdir -p .hylla
-                  cat > .hylla/config.ci.toml <<'EOF'
-                  [dgraph]
-                      addr = "localhost:9080"
-
-                  [mcp]
-                      default_graph         = "local"
-                      discover_local_graphs = false
-                      discover_repo_graph   = false
-                      local_graph_paths     = []
-                      strict_graph_ref      = true
-
-                  [graphs.local]
-                      addr    = "localhost:9080"
-                      backend = "dgraph"
-
-                  [providers.openai]
-                      api_key_env = "OPENAI_API_KEY"
-                      object_mode = "tool"
-                      type        = "openai"
-
-                  [enrichment]
-                      budget_calls = 200
-                      max_tokens   = 16384
-                      model        = "gpt-4o-mini-2024-07-18"
-                      provider_ref = "openai"
-                      retry_max    = 2
-                      temperature  = 0.0
-                      timeout      = "60s"
-
-                  [embedding]
-                      budget_calls     = 500
-                      budget_inputs    = 100000
-                      chunk_tokens     = 2000
-                      max_input_tokens = 8192
-                      model            = "text-embedding-3-small"
-                      oversize_policy  = "chunk_average"
-                      provider_ref     = "openai"
-                      retry_max        = 2
-                      timeout          = "30s"
-
-                  [ingest]
-                      enrichment_mode = "full_enrichment"
-                  EOF
-
-            # Live integration target is not yet defined in the rebuild magefile.
-            # This job will be re-enabled when LLM-sensitive rebuild code lands.
+            # See the note on llm-provider-live: deferred pending rewire to the
+            # token-free MCP-sampling enrichment reality.
             - name: Run MCP live checks
               if: false
-              run: echo "MCP live checks deferred — no rebuild checkLive target yet"
+              run: echo "MCP live checks deferred — rebuild uses token-free MCP sampling, not OpenAI-key enrichment"
