@@ -202,9 +202,10 @@ fully built and tested before any tree-sitter parser adapter ships:
    @index(hash)`, `tail_symbol @index(term)`, `parent_id @index(hash)`).
 3. **Adapter** (`node.go buildNodeDoc` project + `query.go jsonToNode` decode): carry
    every field through both directions.
-4. **Round-trip test** (FakeStorage + testcontainers): write a Node with a populated
-   `Position` + hashes, read it back, assert equality. Proves the contract persists
-   with **no parser involved**.
+4. **Round-trip test** (`testcontainers-go` real DGraph v25.3.5 primary; `FakeStorage`
+   permitted only for port-contract-shape assertions such as `Validate()`, not the
+   canonical round-trip): write a Node with a populated `Position` + hashes, read it
+   back, assert equality. Proves the contract persists with **no parser involved**.
 5. **SPEC amendment** (Hylla `SPEC.md`): promote the locator set (positional +
    file_path + region_hash + file_content_hash + parent_id + tail_symbol) to a
    universal **Tier-1 locator contract** that every tree-sitter Tier-1 adapter MUST

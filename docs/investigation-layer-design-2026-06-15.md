@@ -1,10 +1,11 @@
 # Hylla Investigation Layer — Design Notes (2026-06-15)
 
-> **Status: PROPOSED / under discussion.** Captures the research + conclusions from the
-> 2026-06-15 design session so they survive compaction + container rebuild. The NAME
-> ("skill" → ?) and several forks below are NOT yet decided — see "Open decisions".
-> Grounded in 4 parallel research agents (polyglot, vuln model, skill-model, naming);
-> citations in the session transcript. SUPERSEDES nothing yet; informs the LEFT-TO-DO tail.
+> **Status: research notes + DECIDED rulings (2026-06-15).** §§5, 9, 10 record the dev's
+> DECISIONS — name = `debrief`/`debriefs`; Q1 = LLM-judged analogy; Q2 = global concept node
+> per slug; vuln = SARIF-ingest JOIN; killer feature + enforcement tool pair. These are now
+> reflected in CLAUDE.md / AGENTS.md / SPEC.md / README.md (reconciled 2026-06-15). §§1-4, 6
+> remain research/architecture context. Grounded in parallel research agents; survives
+> compaction + container rebuild. Only the forks left in §7 are still open.
 
 ## 1. The anchor: your vision is already the spec (§1.1.20)
 
@@ -27,9 +28,9 @@ MCP and NEVER embeds an agent or renders an LLM verdict. This IS the two-tier se
 
 **The seam (MCP surface Hylla exposes):** `hylla_<recipe>_run(artifact, branch, recipe[,
 start_node])` →
-- Class A: `{findings[] (SARIF-shaped, each with reasons[]), graph_group, suggested_next[]}`
+- Class A: `{findings[] (SARIF-shaped, each with reasons[]), graph_group, suggested_next[], unknowns[]}`
 - Class B: `{question, context_items[] (node-ref + evidence, token-budgeted), graph_group,
-  suggested_next[]}` — **a minimal context bundle + a Question, NEVER a verdict.**
+  suggested_next[], unknowns[]}` — **a minimal context bundle + a Question, NEVER a verdict.**
 
 The "pi agent harness" idea = tier 2. Hylla stays tier 1: it hands the agent a navigable
 reference-network + deterministic findings; the agent does the thinking.
@@ -131,7 +132,7 @@ Hylla's unique value = **cross-surface predicates no single tool catches.**
 - FLUID (LLM judgment, tier 2): postinstall-script intent, typosquat/confusion likelihood,
   live-CVE applicability at investigation time, build-backdoor triage.
 
-## 5. The name (skill → ?) — DECISION PENDING
+## 5. The name — DECIDED: debrief / debriefs (see sec 9/10; staged rename per migration plan)
 
 The internal data model already uses `Recipe`/`RecipeSet`/`RecipeClass`, so "skill" is only
 the top-level NOUN + package name + MCP wire names + config path — the rename maps cleanly
@@ -170,15 +171,17 @@ Staged migration: (1) internal pkg rename [no external breakage] → (2) MCP wir
    walkers; add bage grammars for PHP/Swift/Kotlin (upstream bage work).
 6. Fix `ports.Decl.Kind` Godoc (raw tree-sitter vs canonical).
 
-## 7. Open decisions (forks for the dev)
+## 7. Open decisions
 
-- **The name** (uppslag / shelfmark / atlas / keep "skill").
-- **Vuln strategy:** ingest commodity scanners as SARIF sources (recommended) vs reimplement
-  natively vs hybrid.
-- **Polyglot priority:** proven-generic top langs + vuln config surfaces first, vs add
-  PHP/Swift/Kotlin grammars first, vs config-surfaces-first.
+**RESOLVED 2026-06-15** (see §§9–10): the name = `debrief`/`debriefs`; Q1 concept matching =
+LLM-judged analogy; Q2 concept identity = global node per slug; vuln strategy = ingest
+commodity scanners as SARIF + native cross-surface JOIN; polyglot priority = config/vuln
+surfaces first.
+
+**STILL OPEN (forks for the dev):**
 - **`suggested_next` ownership:** Hylla-deterministic projection (recommended) vs agent-derived.
-- **MCP wire-name breakage tolerance** (are external clients already wired to `hylla_skill_*`).
+- **MCP wire-name breakage tolerance** (are external clients already wired to `hylla_skill_*`
+  before the staged rename to `hylla_debrief_*`).
 - **Reachability scope** (govulncheck-style call-graph edge vs version-keyed only).
 
 ## 8. Persistence (so the ultracode loop doesn't forget)
@@ -222,3 +225,34 @@ notes carry the one-liners: [[hylla-deterministic-provider-not-harness]],
    cross-surface drift checks (the vuln JOIN).
 4. The `skill`→`debrief` staged rename.
 5. Polyglot config-surface adapters + PHP/Swift/Kotlin grammars; CSS/TS fixes.
+
+## 10. Killer-feature design decisions (DECIDED 2026-06-15)
+
+Grounding (KG1–KG4) + dev rulings. The killer feature = cross-domain concept groups linking
+DISPARATE sources. Decisions:
+
+- **Q1 — concept matching = LLM-JUDGED ANALOGY now.** Disparate-domain papers use different
+  WORDS for the same deep idea, so exact slug-match is nearly useless for the killer feature.
+  Detect "same deep idea" via the existing LLM seam (Ollama/Haiku judges analogy) — NO embeddings
+  infra required to start. (Embeddings = later scale-up.)
+- **Q2 — concept identity = GLOBAL concept node per slug.** ONE physical concept node in a
+  corpus-level scope (a reserved corpus ArtifactRef), referenced by all artifacts that express it.
+  Gives concept aliases / external-refs / parent-concepts a home + clean cross-artifact edges.
+  **This supersedes the SPEC §4.10/§1.1.18 "per-artifact rows joined by slug at query time" reading**
+  — slug stays the identity key, but there is ONE physical node, not N. (SPEC must be updated to match.)
+- **Hierarchical-summary enforcement (build):** (A) harden the Hylla-driven cascade with a
+  child-COMPLETENESS gate (parent refuses to summarize unless every CONTAINMENT child has a
+  non-empty summary) + a "ground in every child" prompt directive; (B) build the external-agent
+  path = a read+write MCP tool PAIR — `hylla_enrichment_context` (supplies all child summaries as
+  mandatory context) + `hylla_submit_summary` (refuses if any containment child is unsummarized,
+  orders-them-first). Enforcement scopes to CONTAINMENT edges.
+- **Real-LLM tests:** new `//go:build integration` files exercising real `Enrich` + `ExtractConcepts`
+  via fantasy `openaicompat`(Ollama) + `anthropic`(Haiku), env-guarded to skip cleanly. VERIFY the
+  latest stable Haiku model ID + transitive deps (anthropic/openai-go in go.sum) before writing — no assumptions.
+
+### Known doc contradictions to reconcile (this is what the reconciliation pass fixes)
+- CLAUDE.md "mocks ONLY for thin pass-through service units" ⟂ [[no-mocks-real-testcontainers-only]].
+- CLAUDE.md body = full cascade methodology ⟂ the LEAN+Workflow banner (cascade is historical).
+- SPEC §4.10/§1.1.18 per-artifact slug-join ⟂ Q2 global-concept-node.
+- "21 languages" ⟂ reality (20 grammars + text fallback).
+- "skill" everywhere ⟂ debrief decision (staged rename; docs note the decision now).

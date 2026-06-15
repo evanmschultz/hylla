@@ -61,9 +61,11 @@ Backend MVP spine, with a LIVE dogfood proven (real `hylla ingest` of a real pac
   `hylla_ingest` MCP tool (summaries + provenance persisted).
 - **MCP server** (`internal/mcp`, `cmd/hylla serve`): tools `hylla_query_nodes`,
   `hylla_read_node`, `hylla_read_artifact`, `hylla_neighbors` (edge traversal),
-  `hylla_ingest` (ingest+enrich), `hylla_skill_run`/`hylla_skill_list`. All scope-gated.
+  `hylla_ingest` (ingest+enrich), `hylla_skill_run`/`hylla_skill_list` — **staged rename to
+  `hylla_debrief_*` per design doc sec 9; breaking change, gate behind alias.** All scope-gated.
 - **Storage** (`internal/ports` + `internal/adapters/storage/dgraph`): Node/Edge model,
-  QueryNodes/QueryEdges/ReadNode/etc., DGraph adapter, FakeStorage.
+  QueryNodes/QueryEdges/ReadNode/etc., DGraph adapter, `FakeStorage` — **in-memory real-data
+  fixture; permissible ONLY as a data provider, not a behavior stub; flag for de-fake pass.**
 - **CLI** (`cmd/hylla`, fang+laslig): `ingest`, `serve`, `version`, `edit` (GDD — Wave 7).
 - **GDD coordinator** (`internal/gdd`): bage.Editor 2-phase dual-write, drift detection,
   KindOf error taxonomy, git-only MVP.
@@ -80,7 +82,8 @@ Backend MVP spine, with a LIVE dogfood proven (real `hylla ingest` of a real pac
 
 - **`internal/concept`**: cross-file concept-group extraction engine (concept.* nodes +
   relates-edges, §6.9 canonical stable slugs via an injected SlugRegistry seam, INFERRED
-  tier). Unit-tested with a FAKE LLM extractor (100% cov). NOT yet wired into `hylla_ingest`
+  tier). Unit-tested with a FAKE LLM extractor (100% cov) — **KNOWN VIOLATION of no-mocks rule;
+  replace with real Ollama/Haiku opt-in test per design-doc sec 9 de-fake pass.** NOT yet wired into `hylla_ingest`
   — its LIVE test comes after wiring (LEFT-TO-DO item 1). Known NIT: engine does not dedup
   two extracted labels that slugify identically (storage forward-only surfaces it).
 - **`hylla edit`** (GDD CLI): LIVE-PROVEN end-to-end — `hylla ingest` a fixture -> `hylla edit
@@ -128,8 +131,22 @@ conclusions persisted in that doc + memory ([[hylla-deterministic-provider-not-h
 [[hylla-vuln-join-differentiator]], [[bage-polyglot-reality]]): polyglot is NOT automatic
 (20 grammars; PHP/Swift/Kotlin absent; config/vuln surfaces yield ZERO structured nodes →
 need adapter walkers); vuln value = the cross-surface JOIN (ingest commodity scanners as SARIF,
-don't reimplement). **Forks awaiting dev: the name (skill → uppslag/shelfmark/atlas), vuln
-strategy, polyglot priority, suggested_next ownership, MCP wire-name breakage tolerance.**
+don't reimplement).
+
+**Name DECIDED:** the graph-pull MCP primitive is a **debrief** (plural: **debriefs**); `skill`
+is reserved for the agent-harness layer. The staged rename (internal pkg → MCP wire names
+`hylla_skill_*` → `hylla_debrief_*` → config path → SPEC/docs; internal `Recipe`/`RecipeClass`
+type names UNCHANGED) is documented in design doc sec 5/9. **Still-open forks:** vuln strategy,
+polyglot priority, `suggested_next` ownership, MCP wire-name breakage tolerance.
+
+**Key concept-layer decisions (Q1/Q2):**
+- **Q1 — concept identity mechanism:** LLM-judged analogy (Ollama/Haiku opt-in) NOT slug-match;
+  embeddings deferred. Cross-domain concept groups linking DISPARATE sources are the priority-1
+  killer feature (Q1 is the hardest/most valuable; slug-match is a degenerate baseline only).
+- **Q2 — global concept node:** ONE physical concept node per slug at CORPUS scope (supersedes
+  SPEC sec 4.10/1.1.18 which implied per-artifact concept nodes); enforced bottom-up hierarchical
+  summaries grounded in ALL containment children (child-completeness gate).
+- Priority #1 for investigation-layer work: cross-domain concept groups across disparate sources.
 
 ## LEFT TO DO (the tail — updated 2026-06-15)
 
@@ -155,7 +172,11 @@ B. Dep/config/CI/Docker nodes (§6.7 Pass-1) + DECLARES/RESOLVES_TO/DECLARES_TOO
    per-surface adapters (GH-Actions, Dockerfile, Makefile, lockfiles).
 C. Ingest commodity scanners (OSV-Scanner/govulncheck/zizmor/hadolint/Trivy) as SARIF sources.
 D. Cross-surface drift checks (reinstalled-CVE, tool-version drift, unpinned-action+secret) as Class-A recipes.
-E. The rename (after dev picks the word) — STAGED, never blind `rg`.
+E. The `skill` → `debrief` staged rename (name decided; design doc sec 9 migration plan) —
+   STAGED, never blind `rg`; internal `Recipe`/`RecipeClass` type names UNCHANGED; MCP wire
+   names `hylla_skill_*` → `hylla_debrief_*`; gate behind alias to avoid breaking consumers.
+F. Enforcement tool pair: `hylla_enrichment_context` + `hylla_submit_summary` scoped to
+   CONTAINMENT edges (child-completeness gate for bottom-up hierarchical summaries).
 
 ## Honest completion estimate
 

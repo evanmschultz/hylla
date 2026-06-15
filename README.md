@@ -11,6 +11,8 @@ Hylla works in two layers:
 - **Hylla provides `debrief`s** — deterministic, token-free pulls over the graph. You ask about one thing; you get back the current static graph truth, its explicit *unknowns*, and the leads to investigate next. A debrief never renders a verdict — it reports what the graph knows and shows you where to go look for real. (Think of sending a capable team and having it report back so you can dispatch other teams to research, test, and confirm — then re-run the debrief and repeat.)
 - **The agent harness above Hylla runs `skills`** — the fluid investigations that *act* on those leads (CVE sweeps, supply-chain triage, live testing). Hylla is one tool that behaves like many; it shortens the path to finding issues, but the ongoing cat-and-mouse work is the harness's job.
 
+> **Naming note:** internal code and current MCP wire names (`hylla_skill_run`, `hylla_skill_list`) still use `skill`; a staged rename to `debrief` (the public-facing noun) is in progress — internal `Recipe`/`RecipeClass` type names are stable and will not change.
+
 The design bet is **near-pure-programmatic navigation**: a debrief returns a small connected starting set plus the handles to walk further — so a *cheap* model can mechanically trace an issue and find it, and a *premier* model can go far deeper with much higher confidence, both starting from the same simple question and drilling to their heart's content.
 
 ### The feature that makes Hylla shine: cross-domain concept groups

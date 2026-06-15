@@ -1,3 +1,5 @@
+> **HISTORICAL DOCUMENT — NOT ACTIVE PROCESS FOR HYLLA.** This is the Tillsyn-side Cascade SDD methodology, kept as reference. LEAN + Workflow-driven mode supersedes it for all Hylla work (see `CLAUDE.md` header + `ULTRACODE_STATUS.md`). Closed drop records are an immutable audit trail, not a template. `graphify` MCP (`mcp__graphify__*`) replaces any Hylla-MCP code-understanding calls — Hylla is the product under construction. Correctness rules (git-orchestrator-only, mage-only, always-latest deps, Go style) still apply.
+
 # Cascade Methodology
 
 This is the canonical methodology document for the **Cascade SDD** approach Tillsyn implements and dogfoods. It describes how work decomposes top-down through a recursive cascade tree, how each node is classified along three orthogonal axes, how agents reason and converge, and what gates keep the cascade honest.

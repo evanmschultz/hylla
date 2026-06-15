@@ -29,12 +29,17 @@ all concepts without burning context. Then verify state via `ta` (§4) + `graphi
   the bage coordinator; ingest-time enrichment (summaries + connections) via **built-in haiku/sonnet**
   (see §6 — the load-bearing requirement); §6.12 deterministic checks; §6.13 skills layer. Then
   self-test it end-to-end before handing back to the dev for joint battle-testing.
-- **Method:** the cascade methodology (plan-down/build-up; measured-atomicity droplets; plan-QA
-  pair gates descent; mage gate per droplet; build-QA at planner-family close). Canon:
-  `CASCADE_METHODOLOGY.md`. Drive AUTO-ADVANCE — never ask per tick.
-- **ALL agents are builtin `Agent`-tool** (`subagent_type=ta-<role>`). NO `bin/agent-dispatch.sh`,
+- **Method:** [SUPERSEDED — see `ULTRACODE_STATUS.md`] ~~the cascade methodology (plan-down/build-up;
+  measured-atomicity droplets; plan-QA pair gates descent; mage gate per droplet; build-QA at
+  planner-family close). Canon: `CASCADE_METHODOLOGY.md`.~~ Drive via the **Workflow tool**
+  (build→review pipelines; `ta-*` personas as `agentType` inside the script); `ta` is a
+  read-only ledger. Drive AUTO-ADVANCE — never ask per tick.
+- **ALL subagent dispatch goes through the Workflow tool** [SUPERSEDED — see `ULTRACODE_STATUS.md`]:
+  ~~ALL agents are builtin `Agent`-tool (`subagent_type=ta-<role>`). NO `bin/agent-dispatch.sh`,
   NO codex, NO `claude -p`. Models: planning/plan-qa-proof/plan-qa-falsification/closeout=opus,
-  builder=haiku, build-qa-proof/build-qa-falsification=sonnet (`Agent` `model=` override).
+  builder=haiku, build-qa-proof/build-qa-falsification=sonnet (`Agent` `model=` override).~~
+  NEVER a direct `Agent(subagent_type='ta-...')` call — wrap everything (even a single fixer /
+  grounding read / research task) in a 1-item Workflow.
 - **Code understanding = graphify MCP** (`mcp__graphify__*`), NOT hylla. Inject into every
   planning/QA spawn: "code understanding = graphify; do NOT call `mcp__hylla__*`." (§3.)
 - **Running in a devcontainer with `--dangerously-skip-permissions`** — no prompts. The
@@ -74,7 +79,8 @@ all concepts without burning context. Then verify state via `ta` (§4) + `graphi
 - **Commit discipline:** conventional `type(scope): message`, subject-only, lowercase except
   proper nouns, ≤72 chars, no body/trailers. Code commit per droplet; cascade-record commit
   (`chore(cascade): …`) per family. Leave the tree clean.
-- **FE:** mock-data for FE dev/tests; CSS-first, zero-JS-by-default, @hylla/stil tokens, a11y;
+- **FE:** real-fixture data via the mock-seam swap point (drop_021) for FE dev/offline tests — NOT
+  in-memory stub doubles; CSS-first, zero-JS-by-default, @hylla/stil tokens, a11y;
   Playwright at 3 breakpoints (375x667/768x1024/1280x800) against the LIVE Wails AssetServer
   `http://localhost:34917` (NEVER bare Astro :4348). **Backend Go tests NEVER mock** — real
   integration + testcontainers + table-driven only. **In-container live-Wails e2e is supported:**
@@ -124,7 +130,9 @@ closes (CI green): `/graphify <repo> --update` (orch-only).
 §5 file-lifecycle, §6 read/errors/formats) + `BAGE_INTEGRATION_PLAN_ADJUSTMENT.md` (coordinator
 deltas §1/§8/§8a/§8b/§11) + `HYLLA_NODE_CONTRACT.md` (now in THIS repo root — no bage-dir hop).
 - **Parser (consumed, drop_040 done):** `NewParser`, `OpenFile`, `Outline`→`[]Symbol`, `LangForPath`,
-  21 `Lang` consts. `Symbol` is FLAT (StartByte/EndByte/StartLine[1-based]/EndLine) — map to
+  21 `Lang` consts (20 grammar-backed + 1 grammar-free `LangText` fallback — PHP/Swift/Kotlin absent;
+  config/vuln surfaces yield ZERO `Outline` symbols without per-surface adapter walkers). `Symbol` is
+  FLAT (StartByte/EndByte/StartLine[1-based]/EndLine) — map to
   `core.Position` (lines −1 to 0-based).
 - **Coordinator file leg (drop_042):** `bage.Open(Config)` + `Editor.{Prepare,Commit,Rollback,Apply,
   Rename,Create,Delete,Move,ApplyBatch,Recover}`; `[]Op` (Edit|Create|Delete|Move) = one logical
@@ -142,22 +150,20 @@ deltas §1/§8/§8a/§8b/§11) + `HYLLA_NODE_CONTRACT.md` (now in THIS repo root
 
 ## 6. ARCHITECTURAL FLAG #1 — built-in haiku/sonnet enrichment (token-free MCP)
 
-**Load-bearing MVP requirement, may need a design ruling.** The dev wants Hylla's ingest-time
-**enrichment (bottom-up code summaries + cross-file concept connections + embeddings)** to run via
-**built-in haiku/sonnet** so a user can run Hylla **purely as an MCP server WITHOUT paying separate
-LLM API tokens** — and so GDD keeps summaries fresh as code changes. The agents doing those
-bottom-up summaries must get the **proper context** (the node's deps/children summarized first —
-bottom-up order per §1.1.17 ready-queue).
+**RESOLVED (drop_051).** The dev wants Hylla's ingest-time **enrichment (bottom-up code summaries +
+cross-file concept connections + embeddings)** to run via **built-in haiku/sonnet** so a user can
+run Hylla **purely as an MCP server WITHOUT paying separate LLM API tokens** — and so GDD keeps
+summaries fresh as code changes. The agents doing those bottom-up summaries must get the **proper
+context** (the node's deps/children summarized first — bottom-up order per §1.1.17 ready-queue).
 - **SPEC anchors:** §1.1.20 (Hylla is a deterministic primitive/skill provider, NOT an agent harness;
   its ONLY first-party LLM use = ingest enrichment via the `enrich`/fantasy single-shot client, §6.3),
   §6.3 (enrichment), §6.9 (concept canonical-id), §4.2 (concept model).
-- **The likely mechanism = MCP sampling** (`sampling/createMessage`): the Hylla MCP **server** asks
-  the **client** (Claude Code / the consumer's harness) to run the summary with the client's model
-  → no separate API key, uses the user's existing subscription model. **OPEN QUESTION the orch must
-  resolve (dev input likely):** does Hylla's enrichment path (`charm.land/fantasy`, dev's fork)
-  support an MCP-sampling backend, or does enrichment need a sampling adapter built? Resolve this
-  EARLY — it shapes the enrichment drops. (fantasy is also fine as a direct client when an API key
-  IS provided; the requirement is that the *default MCP-server* mode is token-free via sampling.)
+- **Resolution:** MCP `sampling/createMessage` adapter built + wired into `hylla_ingest` (token-free
+  default): the Hylla MCP **server** asks the **client** (Claude Code / the consumer's harness) to
+  run the summary with the client's model → no separate API key, uses the user's existing subscription
+  model. `charm.land/fantasy` (dev's fork) is the fallback when a direct API key IS present. The
+  MCP-sampling path is the default; fantasy-direct is the opt-in key-bearing path. No open question
+  remains on this design point.
 
 ## 7. SPEC additions to honor (read the sections, don't duplicate)
 

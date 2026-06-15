@@ -17,7 +17,9 @@
 
 Primary work checkout at `/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation/`. Real coding/building/testing/committing happens here; the dev launches orchestrators from this directory. Global rules (Section 0 reasoning, output style) live at `~/.claude/CLAUDE.md` — not duplicated here.
 
-Hylla uses **ta** as the coordination substrate: cascade records as TOML under `.ta/cascade/`, edited via `mcp__ta__*`. **All subagents dispatch via the builtin `Agent` tool** (`ta-*` personas) — no bin/sh, no codex. Project-local personas at `.claude/agents/ta-*.md`. Visual workflow viewer at `web/templates_embed/` (Astro/Solid, port 4347).
+Hylla uses **ta** as the coordination substrate: cascade records as TOML under `.ta/cascade/`, edited via `mcp__ta__*`. **All subagent dispatch goes through the built-in `Workflow` tool** — `ta-*` personas as `agentType` inside scripts. No direct `Agent` tool calls, no bin/sh, no codex. Project-local personas at `.claude/agents/ta-*.md`. Visual workflow viewer at `web/templates_embed/` (Astro/Solid, port 4347).
+
+> 📜 **HISTORICAL REFERENCE ONLY — see header banner.** The Coordination Model, Cascade Methodology, Orchestrator As Hub, Dispatch, Persona Contract, and QA Discipline sections below are the PRIOR methodology, preserved as audit reference for closed drops. Active process = LEAN + `Workflow` tool. Correctness rules (git-orchestrator-only, mage-only, always-latest deps, Go style) still apply.
 
 ## Coordination Model
 
@@ -34,7 +36,7 @@ Canonical contract: [`CASCADE_METHODOLOGY.md`](CASCADE_METHODOLOGY.md) (this rep
 
 1. **PLAN DOWN, BUILD UP.** Plan top-down (a plan node decomposes into child plans + atomic build droplets); build bottom-up (atoms land first, integration/confluence nodes follow once inputs are green). Every plan node auto-gets a plan-QA pair (proof ∥ falsification).
 2. **RECURSE ON ATOMICITY — NO CHILD CAP.** A **droplet** (`cascade.droplet`, the atomic build leaf) = **1-2 small code blocks incl. tests, ≤80 LOC, ≤3 files**. A *code block* = one new/changed top-level production symbol OR one cohesive same-purpose edit cluster (a new type + a new helper + a different-function rewrite = SEPARATE blocks). A droplet naming **≥3 distinct production symbols** (tests excluded), >80 LOC, or >3 files is OVER BUDGET → emit a `cascade.planner` sub-plan, never an oversize droplet (and never route to a stronger model). **Plan-QA-falsification MEASURES this per droplet and FAILS the plan on any over-budget droplet — never trusting the planner's label; on any amendment re-measures EVERY droplet.** "One coherent concern" is NOT a budget exception. Tree is multi-level + ASYMMETRIC (depth per-branch). Recursing typically yields ~3-4 droplets per leaf planner — a RESULT, not a cap.
-3. **PER-BRANCH PARALLELISM.** Keep every unblocked node of every kind moving at once — sibling sub-planners, plan-QA pairs, builders, build-QA pairs that are code-independent all run concurrently (launch in a single message). QA twins ALWAYS dispatch as a parallel pair (proof ∥ falsification, BOTH builtin `Agent` tool). The only serializers are `blockers` (shared `paths`/`packages` or must-exist-first symbol) and per-node gates. A shared type/interface sits as a SHALLOW leaf with `blockers` from its deeper consumers.
+3. **PER-BRANCH PARALLELISM.** Keep every unblocked node of every kind moving at once — sibling sub-planners, plan-QA pairs, builders, build-QA pairs that are code-independent all run concurrently (launch in a single message). QA twins ALWAYS dispatch as a parallel pair (proof ∥ falsification, BOTH via the `Workflow` tool). The only serializers are `blockers` (shared `paths`/`packages` or must-exist-first symbol) and per-node gates. A shared type/interface sits as a SHALLOW leaf with `blockers` from its deeper consumers.
 4. **DESCENT GATE (per branch).** A plan node's plan-QA pair must BOTH PASS before it launches child planners OR build droplets — serializes only that branch's depth; siblings descend in parallel. Plan-QA FAIL → wipe-and-replan that subtree. `blockers` on a plan node gates its BUILDS, not its decomposition (sub-planners launch as soon as the parent's plan-QA is green).
 5. **DROPLET-LEVEL QA = the automated `mage` gate (NOT LLM).** Per droplet: builder → `mage checkPkg <pkg>` green → orch closes the build-QA twins against that gate + commits (no push). **Droplets do NOT auto-spawn LLM QA twins** — per `CASCADE_METHODOLOGY.md § "Why No Droplet-Level LLM QA"`, LLM proof/falsification runs at the planner/integration level where integration risk lives. Build-QA twins fire at planner-family close.
 6. **ORCH AUTO-ADVANCE.** Drive the cascade to completion; never ask per tick. plan-QA green → launch children; subtree planning green → launch builders → mage-gate-close + build-QA → commit → advance descendants/ancestors. STOP only for: (a) a genuine fork the spec/methodology/memory can't resolve, (b) a hard blocker, (c) a QA-FAIL needing a design ruling, (d) a destructive/outward action (`git push`/PR/Hylla ingest). Per-tick "say go" is an anti-pattern ([[dispatch-without-consent-on-routine]]).
@@ -45,11 +47,11 @@ Canonical contract: [`CASCADE_METHODOLOGY.md`](CASCADE_METHODOLOGY.md) (this rep
 
 The parent session is the **orchestrator**; every other role (builder, qa-proof, qa-falsification, planning, closeout) is a subagent. **The orchestrator NEVER writes Go code** — every `.go` change goes through a builder. Orch reads code for planning; writes only cascade records (`mcp__ta__update`), CLAUDE.md/AGENTS.md sections (`mcp__ta__update`), and config files (`.mcp.json`, `.gitignore`, `.claude/settings.json`, `.github/workflows/`).
 
-### Dispatch — ALL builtin `Agent` tool (NO bin/sh, NO codex)
+### Dispatch — built-in `Workflow` tool ONLY (NO direct `Agent` calls, NO bin/sh, NO codex)
 
-Every role dispatches via the **`Agent` tool**, `subagent_type=ta-<role>` (claude-native, on the Claude Code subscription). `bin/agent-dispatch.sh` + codex-exec + `.claude/agent-chains.sh` are RETIRED for this ultracode run — do NOT use them; NEVER `claude -p` subprocess either. Use the project-local `.claude/agents/ta-*.md` personas EXCLUSIVELY (both `ta-go-*` + `ta-fe-*`, never `~/.claude/agents/*`); the persona `tools:` frontmatter is the hard allowlist gate. Launch independent siblings in ONE message for concurrency.
+Every role dispatches via the **`Workflow` tool** — `ta-*` personas as `agentType` inside the pipeline script. NEVER a direct `Agent(subagent_type:'ta-...')` call, not even for a single task (wrap it in a 1-item Workflow). `bin/agent-dispatch.sh` + codex-exec + `.claude/agent-chains.sh` are RETIRED; never `claude -p` subprocess. Use the project-local `.claude/agents/ta-*.md` personas exclusively (both `ta-go-*` + `ta-fe-*`, never `~/.claude/agents/*`); the persona `tools:` frontmatter is the hard allowlist gate. Launch independent siblings in ONE message for concurrency.
 
-Per-role model (`Agent` `model` override), FE + Go identical:
+Per-role model (`model` override inside the script), FE + Go identical:
 
 | Role | Persona | Model |
 |---|---|---|
@@ -61,11 +63,11 @@ Per-role model (`Agent` `model` override), FE + Go identical:
 | Build QA Falsification | `ta-{go,fe}-build-qa-falsification` | sonnet |
 | Closeout | `ta-closeout` | opus |
 
-(Planning + plan-qa-falsification + build-qa-falsification were codex; now builtin.) Dispatch: `Agent(subagent_type="ta-go-builder", model="haiku", prompt="…")`.
+(Planning + plan-qa-falsification + build-qa-falsification were codex; now builtin.) Dispatch via the `Workflow` tool with `agentType: ta-go-builder` in the pipeline script.
 
 ### Pre-dispatch persona allowlist check (MANDATORY, Agent-tool channel)
 
-Before any `Agent` dispatch, audit the spawn prompt against the persona's `tools:` allowlist: enumerate every Bash/MCP/shell call asked for; `mcp__ta__get` the persona; if any missing, EITHER `mcp__ta__update` to add it BEFORE dispatching OR reformulate to allowlisted commands + verify orch-side. The `Agent` tool enforces the allowlist as a hard gate (out-of-list commands bubble to the dev, breaking [[dispatch-without-consent-on-routine]]). Codex-exec dispatches DON'T enforce it at exec time (broader sandbox), so the gap surfaces only on Agent-tool roles. See [[verify-persona-allowlist]].
+Before any `Workflow` dispatch, audit the spawn prompt against the persona's `tools:` allowlist: enumerate every Bash/MCP/shell call asked for; `mcp__ta__get` the persona; if any missing, EITHER `mcp__ta__update` to add it BEFORE dispatching OR reformulate to allowlisted commands + verify orch-side. The `Agent` tool enforces the allowlist as a hard gate (out-of-list commands bubble to the dev, breaking [[dispatch-without-consent-on-routine]]). See [[verify-persona-allowlist]].
 
 ### Tool-call audit after EVERY dispatch (MANDATORY)
 
@@ -106,6 +108,21 @@ The repo is graphified into `graphify-out/graph.json` (~2.6k nodes / 219 communi
 
 In order: (1) **graphify MCP** (`mcp__graphify__*`) — committed repo code via the `graphify-out/` knowledge graph; (2) **`git diff` + Read + LSP** — uncommitted / changed-since-graphify; (3) **Context7 + `go doc` + LSP** — external/language/tooling semantics. Hylla MCP is the PRODUCT being built, NOT an agent code-understanding source.
 
+## Product Architecture & Decided Design Constraints
+
+These constraints are DECIDED and load-bearing for every drop. They describe the product Hylla IS, independent of the historical cascade machinery above.
+
+- **Hylla = deterministic PROVIDER, not an agent harness (SPEC sec 1.1.20).** Two tiers: Hylla supplies grounded graph context; the consuming agent harness reasons. A **debrief** returns a graph-group + findings + `suggested_next` + UNKNOWNS — **never a verdict, never a decision.** The agent decides; Hylla informs.
+- **Debrief is the graph-pull primitive (`skill` reserved for the harness layer).** Plural **debriefs**. The MCP wire rename is STAGED: internal pkg → MCP wire names `hylla_skill_*` → `hylla_debrief_*` → config path → SPEC/docs, behind an alias gate. Internal `Recipe`/`RecipeClass` Go type names are UNCHANGED by the rename.
+- **Killer feature = cross-domain concept groups.** Link DISPARATE sources (code ⇄ paper ⇄ dataset ⇄ config) via LLM-judged analogy on ENFORCED bottom-up hierarchical summaries grounded in ALL containment children.
+  - **Q1 — analogy, not slug-match.** Cross-domain edges are LLM-JUDGED analogy (Ollama local / Claude Haiku), NOT slug string-match. Embeddings are a LATER addition, not the v1 mechanism.
+  - **Q2 — ONE global physical concept node per slug at corpus scope.** Concept identity is a single physical node per slug at corpus scope. This SUPERSEDES SPEC sec 4.10 / 1.1.18 (per-surface concept nodes).
+- **Summary enforcement = child-completeness gate + MCP tool pair.** `hylla_enrichment_context` (pull all containment children) + `hylla_submit_summary` (write the grounded summary), scoped to **CONTAINMENT** edges. A summary cannot land until every containment child is summarized — bottom-up, no gaps.
+- **Vulnerability = cross-surface JOIN, don't reimplement scanners.** Ingest OSV-Scanner / govulncheck / zizmor / hadolint / Trivy output as **SARIF**; Hylla's value is JOINING vuln findings across surfaces in the graph, not re-detecting them.
+- **bage reality = 20 grammars + text fallback (NOT 21 languages).** PHP / Swift / Kotlin are ABSENT. Config + vuln surfaces yield ZERO structured nodes (text fallback only). Known bugs: CSS false-positive, TS arrow-const. Plan around these — don't assume coverage bage doesn't have.
+- **Prompt-injection = documented goal + open question.** The threat is acknowledged and tracked; it does NOT block shipping. Mitigation is iterative.
+- **Community open questions (tracked in README):** prompt-injection, re-examination, human-in-the-loop, cross-domain edge quality, beyond-code vuln coverage.
+
 ## Semi-Formal Reasoning
 
 For semantic/high-risk/ambiguous work, render an explicit `# Section 0 — SEMI-FORMAL REASONING` block (Premises / Evidence / Trace or cases / Conclusion / Unknowns). Full spec: `~/.claude/output-styles/tillsyn-flow.md` § "Section 0" — 5 passes for orchestrators (Planner / Builder / QA Proof / QA Falsification / Convergence), 4 for subagents (Proposal / QA Proof / QA Falsification / Convergence). **Section 0 stays in the orchestrator-facing response ONLY** — never inside any cascade record field (`description`/`implementation_notes_*`/`acceptance_criteria`/`completion_notes`/`transition_notes`) or CLAUDE.md/AGENTS.md body.
@@ -145,7 +162,7 @@ Each QA record's `target_id` points at the item verified/attacked; verdict + fin
 
 **Dependency policy (load-bearing):** Hylla uses the **absolute latest stable versions** of every dependency. No pinning to old versions as a workaround — if `latest` has a bug, fix the underlying conflict (upgrade siblings, better lib, upstream issue), never downgrade. Applies to every `go.mod`/`package.json`/config. Audit before each drop. `pnpm.overrides`/go.mod `replace` are for security patches or forks, NOT "make latest work" hacks. See [[always-latest-libraries]].
 
-**Go:** Go 1.26+ · Docker (for `mage dev` + testcontainers) · DGraph v25 + `dgo` · `testcontainers-go` (real integration, no mocks) · TOML `github.com/pelletier/go-toml/v2` · Mage · Wails v2 (`ui/`) · CLI `github.com/charmbracelet/fang` (cobra root wrapped via `fang.Execute`; no direct `cobra.Execute()`) · CLI output `github.com/evanmschultz/laslig` (no direct `fmt.Println` for human output) · LLM `charm.land/fantasy` (dev's fork; no direct provider SDK imports) · TUI Bubble Tea / Bubbles / Lip Gloss / Glamour / Iosevka.
+**Go:** Go 1.26+ · Docker (for `mage dev` + testcontainers) · DGraph v25.3.5 + `dgo` · `testcontainers-go` (real integration, no mocks) · TOML `github.com/pelletier/go-toml/v2` · Mage · Wails v2 (`ui/`) · CLI `github.com/charmbracelet/fang` (cobra root wrapped via `fang.Execute`; no direct `cobra.Execute()`) · CLI output `github.com/evanmschultz/laslig` (no direct `fmt.Println` for human output) · LLM `charm.land/fantasy` (dev's fork; no direct provider SDK imports) · TUI Bubble Tea / Bubbles / Lip Gloss / Glamour / Iosevka.
 
 **Frontend (wails `ui/`):** Astro + SolidJS (`@astrojs/solid-js`) · Playwright `@playwright/test` · Vitest · pnpm 10+ · output `static` (wails `//go:embed`) · `@hylla/stil` design system (local `file:` dep at `../../../../stil/main`).
 
@@ -166,7 +183,7 @@ Key targets: `mage build` · `check` (default, deterministic) · `checkPkg <pkg>
 - **Structure/style:** hexagonal, interface-first, dependency inversion; smallest concrete design (no speculative abstraction); TDD-first where practical (Godoc → tests → impl, 90% goal / 70% floor); idiomatic Go (naming, package structure, stdlib/third-party/local import grouping); Godoc on every top-level decl + method, explaining *why*.
 - **Errors:** wrap with `fmt.Errorf("…: %w", err)`; sentinels/typed errors for branchable conditions; inspect with `errors.Is`/`As` (never string-match); never swallow (assign `_` with a why-comment if discarding).
 - **Concurrency:** bounded goroutines (`errgroup` with a limit, no unbounded fire-and-forget); every goroutine `ctx.Done()`-cancellable; cleanup in `defer`; directional channels at boundaries; race detector always on via mage.
-- **Tests:** co-located `*_test.go`, `TestFunc_State_Expected`, table-driven. **Adapters + DGraph-touching paths ALWAYS use testcontainers** (no mocks); mocks ONLY for thin pass-through service units or fast-feedback complements. Live-LLM tests opt-in (`mage integration`). No placeholder test files (≥1 `TestX` per file). Any real `cmd/hylla/` subcommand beyond the DROP_3 help stub MUST add a co-located `*_test.go` with ≥1 `TestX` (falsification-QA verifies). Keep CLI help coverage (`h`/`help`/`-h`/`--help`) on touched paths; verify TUI/graph-explorer + MCP surfaces stay aligned on CLI metadata changes.
+- **Tests:** co-located `*_test.go`, `TestFunc_State_Expected`, table-driven. **ALL paths use real testcontainers (DGraph v25.3.5) + real bage parsing + real-data fixtures — NO in-memory mock/fake test doubles whatsoever.** A type named `Fake`/`Stub`/`Mock` returning canned behavior is FORBIDDEN; a fake is permitted ONLY as a real-data provider (real repo/paper/dataset fixture). LLM seam = Ollama local + Claude Haiku (real, cheap), opt-in (`mage integration`); NEVER a fake model. This supersedes the old mocks-ONLY-for-thin-pass-through clause. No placeholder test files (≥1 `TestX` per file). Any real `cmd/hylla/` subcommand beyond the DROP_3 help stub MUST add a co-located `*_test.go` with ≥1 `TestX` (falsification-QA verifies). Keep CLI help coverage (`h`/`help`/`-h`/`--help`) on touched paths; verify TUI/graph-explorer + MCP surfaces stay aligned on CLI metadata changes.
 - **Build discipline:** plain `mage <target>` from worktree root; no ad-hoc env overrides (`GOCACHE`, `.go-cache-*`). Missing/broken target → add/fix it, never bypass.
 - **Dependencies:** orch may run `go get`/`go mod tidy`/`verify` directly (always `@latest`); agents NEVER run `go get`/`go mod` (surface via Hylla Feedback). No checksum bypass (`GOPROXY=direct`, `GOSUMDB=off`, `--no-verify`). Don't pre-add deps speculatively.
 - **Reference lookups:** Context7 before any code + after any test failure; `go doc` + `LSP` for language/library questions Hylla can't answer.
@@ -176,6 +193,8 @@ Key targets: `mage build` · `check` (default, deterministic) · `checkPkg <pkg>
 Fixture repos live in separate GitHub repos (e.g. `hylla-fixture-go`), cloned into `.test-fixtures/` (gitignored) on demand by mage targets. Commit/push fixtures via `git -C .test-fixtures/<repo> …` from the local checkout. After fixture changes, `mage check` to confirm the main repo passes + fixtures clean up.
 
 ## Skill and Slash Command Routing
+
+> **Note on "skill":** `skill` here = agent-harness installable investigations (slash commands). The Hylla-side deterministic graph-pull primitive is a **debrief** (plural **debriefs**); the MCP wire names are transitioning `hylla_skill_*` → `hylla_debrief_*` (staged, alias gate). Internal `Recipe`/`RecipeClass` type names are unchanged.
 
 | Command | When |
 |---|---|

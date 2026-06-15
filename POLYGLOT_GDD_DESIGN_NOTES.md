@@ -3,7 +3,30 @@
 **Status**: design-decisions document, authored 2026-05-12 by orch in HYLLA-NEXT-GDD-DISCUSSIONS session.
 **Audience**: dev sign-off; planner subagent for the SPEC-revision drop (proposed DROP_5).
 **Purpose**: capture ALL design decisions from the T1-T8 ultrathink discussion in one self-contained doc so a SPEC-revision drop can absorb them without re-litigating.
-**Companion docs**: `SPEC.md` (the contract this revises), `PLAN.md` (the drop tree this informs), `hylla-planning/hylla-project.md` (the mission-level framing this aligns to).
+**Companion docs**: `SPEC.md` (the contract this revises), `PLAN.md` (absorbed into Part XII.2; file no longer exists in repo), `hylla-planning/hylla-project.md` (the mission-level framing this aligns to).
+
+---
+
+## Post-authoring decisions
+
+Decisions recorded after this doc was authored; supersede or extend content below where noted.
+
+**sec 1.1.20 — Hylla = deterministic provider; primitive = `debrief`; staged rename (DECIDED)**
+Hylla is a deterministic knowledge-graph PROVIDER, not an agent harness. The MCP graph-pull primitive is called a **`debrief`** (plural `debriefs`); the term `skill` is reserved for the agent-harness layer (Tillsyn, Claude Code, etc.) and must NOT appear in Hylla MCP tool names. Staged rename in progress: internal package names → MCP wire names `hylla_skill_*` → `hylla_debrief_*` → config path keys → SPEC/doc references. Internal Go type names (`Recipe`, `RecipeClass`, etc.) are UNCHANGED by this rename — only MCP wire-layer identifiers and public doc references update.
+
+**Q1 — Cross-domain concept groups: LLM-judged analogy, not slug-match (DECIDED)**
+The killer feature — linking DISPARATE sources (code, papers, docs) via shared concept — uses LLM-judged analogy (Q1; ships in the first enrichment drop). Slug-match alone is insufficient for cross-domain links. Embeddings arrive later. Concept grouping is enforced via bottom-up hierarchical summaries grounded in ALL containment children (child-completeness gate; see Q2 and Part IV.2).
+
+**Q2 — ONE global physical concept node per slug at corpus scope (DECIDED; supersedes sec 4.10 + sec 1.1.18)**
+Concept identity = a single global physical DGraph node per slug at corpus scope. There are no per-artifact concept rows. The slug is the identity key; alias and external-ref mechanisms remain as described in Part V. SPEC §4.10 and §1.1.18 to be updated in the next SPEC-revision drop to reflect this.
+
+**No-mocks rule — real `testcontainers` + real `bage` + real-data fixtures only (TIGHTENED)**
+Hylla tests use real testcontainers (DGraph v25.3.5), real `bage` integration, and real-data fixtures. No in-memory mock or fake test doubles. A "fake" is allowed ONLY as a real-data provider (e.g. a stub that serves fixture data read from disk, not synthetic values). The `FakeAlgorithmRegistry` pattern in DROP_10 is subject to this rule (see Part XII.2). LLM seam: Ollama + Haiku opt-in for tests that require a live model; never a fake model.
+
+**Bage reality — 20 grammars + text fallback, not 21 languages; PHP/Swift/Kotlin absent (TIGHTENED)**
+`bage` ships 20 tree-sitter grammar bindings plus a plain-text fallback, NOT 21 language grammars. PHP, Swift, and Kotlin have NO `bage` grammar and fall through to `LangText` (unstructured). Config and vulnerability surfaces yield ZERO `Outline`-decl nodes (they require per-surface CST walkers not yet implemented). CSS carries a known false-positive bug in `Outline`-decl extraction; exclude CSS from `Outline`-decl ingest until upstream fix. Grammar-binding drops for PHP, Swift, and Kotlin must be completed before claiming MVP coverage for those languages.
+
+---
 
 This document does NOT itself amend SPEC.md. It is the **input** to a SPEC-revision drop that will. Every section names the SPEC §s to amend + the SPEC text proposal.
 
@@ -173,6 +196,8 @@ Behavioral rules:
 
 **Rationale for MVP set**: covers ~95% of production code volume across the open-source ecosystem. JVM coverage via Java + Kotlin (Scala post-MVP). .NET via C#. Apple via Swift. Systems via C/C++/Rust. Scripting via Python/Ruby. Web via TS/JS.
 
+> **Bage reality constraint (post-authoring decision):** `bage` ships 20 tree-sitter grammar bindings plus a plain-text fallback — NOT 21 language grammars. PHP, Swift, and Kotlin are absent from `bage`'s grammar set and fall through to `LangText` (unstructured text treatment). Config and vulnerability surfaces (e.g. `Dockerfile`, `.env`, SARIF) yield ZERO `Outline`-decl nodes; they require per-surface CST walkers not present in `bage`. CSS carries a known false-positive bug in `Outline`-decl extraction — exclude CSS from `Outline`-decl ingest until the upstream fix lands. Grammar-binding drops for PHP, Swift, and Kotlin must be completed before claiming MVP coverage for those three languages; the MVP language-set claim above is aspirational pending those drops.
+
 ### III.2 LSP-required-from-day-one for graph creation
 
 LSP integration is REQUIRED from the first language adapter, not deferred. Tree-sitter alone gives structural extraction within a file — names of functions, types, etc. — but cannot resolve:
@@ -288,7 +313,7 @@ Open design question dev surfaced: when ingesting a Markdown / HTML / RST doc fi
 
 ### IV.5 Cross-language docs↔code edges
 
-A `README.md` mentioning "Convex optimization" produces concept-edges to a Python `def convex_relaxation()` AND a Go `func ConvexProject()` AND a Rust `fn convex_project()`. Same `concept_id`; cross-language join via concept tier per SPEC §4.10.
+A `README.md` mentioning "Convex optimization" produces concept-edges to a Python `def convex_relaxation()` AND a Go `func ConvexProject()` AND a Rust `fn convex_project()`. Same `concept_id`; shared via a single global concept node (per Q2 — ONE physical DGraph node per slug, corpus scope; SPEC sec 4.10 to be updated).
 
 ### IV.6 SPEC sections to amend (Part IV)
 
@@ -342,6 +367,8 @@ The Hylla slug (`concept_id`) is THE JOIN KEY. External refs are auxiliary navig
 #### V.1.5 Consumer-curatable
 
 The concept registry IS a graph. `graph_edit.add_node(kind=Concept, slug=...)` lets a consumer add concepts. `graph_edit.add_edge(kind=concept-alias, source=alias-slug, target=canonical-slug)` registers aliases. Per-spawn capability tier gates who can add/edit.
+
+> **Q2 DECIDED (post-authoring):** Concept identity = ONE global physical DGraph node per slug at corpus scope. There are no per-artifact concept rows; the "per-artifact-rows" framing in earlier drafts is superseded. The slug remains the identity key; the alias/external-ref mechanism described in V.1.2–V.1.3 stays. SPEC §4.10 and §1.1.18 to be updated in the next SPEC-revision drop to reflect this.
 
 ### V.2 SPEC sections to amend (Part V)
 
@@ -712,7 +739,7 @@ Each is a separate rebuild drop with its own SKETCH → plan → build → QA cy
 
 1. **DROP_6 — `Logger` port (slog-backed)** (small, foundational; needed by all subsequent subsystems). Port shape: 4 log methods (Debug / Info / Warn / Error) + `With(keyvals ...any) Logger` for structured context propagation; setters moved to a `LoggerConfig` struct consumed at adapter construction (down from current tree's 10-method port at `main/internal/ports/logger.go`). Default adapter: `log/slog`-backed (stdlib; no Charm-log dependency). `NoOp` adapter for tests + quiet mode. **2-droplet split** per cohesion + ≤3-files/droplet soft rule: 6.1 port interface + NoOp adapter + tests; 6.2 slog adapter + tests (~270 LOC total across 5 files; 6.2 blocked by 6.1). TUIHandler / file-rotating handler / MCP-capture handler DEFERRED to their respective surface drops (TUI / ops / MCP service). Full port-shape detail in Part XV.
 2. **DROP_7 — `StoragePort` interface (no implementation)** (interface declaration; sets contract for DGraph adapter later).
-3. **DROP_10 — Algorithm registry skeleton** (`AlgorithmRegistry` port interface at `internal/ports/algorithm.go` + DTOs + sentinel errors + `FakeAlgorithmRegistry` test double; first concrete in-memory adapter lands at `internal/adapters/algoregistry/` in a future drop; no algorithms registered yet).
+3. **DROP_10 — Algorithm registry skeleton** (`AlgorithmRegistry` port interface at `internal/ports/algorithm.go` + DTOs + sentinel errors + table-driven unit tests (registry interface contract only; no in-memory fake doubles per no-mocks rule); first concrete in-memory adapter lands at `internal/adapters/algoregistry/` in a future drop; no algorithms registered yet).
 4. **DROP_9 — Concept registry + canonical-ID mechanism** (per V.1).
 5. **DROP_10 — Shadow-graph implementation (DGraph predicate-prefix; validation drop)** (per X.1; validates the recommendation against DGraph 25 namespaces).
 6. **DROP_11 — DGraph adapter (StoragePort concrete implementation)** (the actual persistence layer; required before any ingest drop).
@@ -779,7 +806,7 @@ Suggested ordering on Track 2 (parallel with Track 1's foundation drops above):
 
 - **DROP_6F — stil-solid scaffold + component baseline.** Use stil/main's Astro 5 + Solid setup as template; produce the stil-solid package skeleton consuming stil's tokens + bindings. Starts as soon as DROP_5 closes — no wait on Hylla foundation.
 - **DROP_7F — ro-vim → hylla-vim rename + cross-OS bridge port.** Rename repo; abstract bridge layer; extract engine prototype from stil/main playground.
-- **DROP_8F — Hylla Wails desktop app skeleton.** Wails Go backend + Astro/Solid frontend skeleton wiring stil-solid components + hylla-vim engine. Mock MCP responses for early development.
+- **DROP_8F — Hylla Wails desktop app skeleton.** Wails Go backend + Astro/Solid frontend skeleton wiring stil-solid components + hylla-vim engine. Static fixture data for the MCP layer during early development (swapped for real Hylla MCP calls when DROP_21 lands; a dev scaffold, not a test mock double).
 - **DROP_9F — Hylla desktop app graph view (`<GraphView/>` in stil-solid, wired in `next/desktop/`).** Similar style to `codebase-memory-mcp` reference.
 - **DROP_10F+ — Feature drops** (settings pane, search results, ingest-progress view, capability-tier picker, etc.). Component in stil-solid; wiring in Hylla.
 
@@ -1142,7 +1169,7 @@ Two parallel tracks after DROP_5 closes:
 - **Track 2 (Hylla FE, parallel with Track 1)**:
   - **DROP_6F — stil-solid scaffold + component baseline.** Use stil/main's Astro 5 + Solid setup as template; produce the stil-solid npm-package skeleton with placeholder primitives that consume stil's tokens/bindings.
   - **DROP_7F — ro-vim → hylla-vim rename + cross-OS bridge port.** Rename repo (git mv + README update + sibling reference cleanup). Port the WKScriptMessageHandler bridge to a Wails-compatible adapter (using `runtime.EventsEmit`/`EventsOn`) while keeping the WKWebView path for stil-swift/iOS native chrome. Extract the engine prototype from `stil/main/src/scripts/vim-engine.ts` to hylla-vim repo.
-  - **DROP_8F — Hylla Wails desktop app skeleton.** Wails Go backend scaffold + Astro/Solid frontend skeleton wiring stil-solid components + hylla-vim engine. Mock MCP responses.
+  - **DROP_8F — Hylla Wails desktop app skeleton.** Wails Go backend scaffold + Astro/Solid frontend skeleton wiring stil-solid components + hylla-vim engine. Static fixture data for the MCP layer during early development (swapped for real Hylla MCP calls when DROP_21 lands; a dev scaffold, not a test mock double).
   - **DROP_9F — Hylla desktop app graph view.** Renders graph data similar to the `codebase-memory-mcp` reference (https://github.com/DeusData/codebase-memory-mcp). Powered by a stil-solid `<GraphView/>` component (built in stil-solid, wired in `next/desktop/`).
   - **DROP_10F+ — Hylla desktop app feature drops.** Settings pane, search results, ingest-progress view, capability-tier picker, etc. Each component goes in stil-solid; wiring goes in Hylla.
 - **First wiring milestone**: as soon as DROP_21 (Per-spawn dynamic-schema MCP service-layer) closes on Track 1, the Wails app's mocked MCP responses get swapped for real Hylla MCP calls. Graph behavior becomes verifiable live.
