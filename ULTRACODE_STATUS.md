@@ -148,6 +148,39 @@ polyglot priority, `suggested_next` ownership, MCP wire-name breakage tolerance.
   summaries grounded in ALL containment children (child-completeness gate).
 - Priority #1 for investigation-layer work: cross-domain concept groups across disparate sources.
 
+## Killer-feature waves — MECHANISM LANDED + CI-green (640060b)
+
+Cross-domain concept groups, built bottom-up, all committed + CI-green (incl. REAL DGraph integration):
+- **Wave A (287f81d)** — hierarchical-summary ENFORCEMENT: `internal/enrich` child-completeness gate
+  (`containmentComplete`) + dispatcher seam — a parent refuses to summarize unless every CONTAINMENT
+  child has a non-empty summary; `fantasy.buildPrompt` now grounds in every child (no silent drop).
+- **B1 (a89607c)** — Q2 global concept node: `concept.CorpusRef`/`CorpusVersion`; concept NODES write
+  to the corpus scope, `expresses` EDGES stay per-artifact. **Required a real dgraph adapter fix:**
+  `WriteNode`/`WriteEdge` were INSERTs (no `uid`), so re-writes duplicated rows — now idempotent
+  UPSERTs on the identity triple/key (mirrors `UpsertArtifact`'s `uid(v)` pattern, inside
+  `mutateWithAbortRetry`). The real-DGraph integration test proves two papers → ONE corpus node.
+  (Latent prod bug caught by real integration — like the abort-retry one.)
+- **B2 (640060b)** — `LinkCorpus` + LLM-judged analogy: `concept.LinkCorpus` generates cross-DOMAIN
+  candidate pairs, an `AnalogyJudge` seam (real model) decides "same deep idea?", mints deduped
+  `analogous-to` edges (INFERRED, `llm-pairwise-analogy@v0`, corpus scope); new MCP tool
+  `hylla_link_corpus`. Pure edge-minting table-tested; the LLM judge's real-model test = Wave C.
+
+## Wave C — REMAINING: the real Ollama/Haiku proof on disparate papers (the "WORKING" demonstration)
+
+The mechanism is done; Wave C is the executable proof + the dev-run demonstration:
+- New `//go:build integration` tests exercising the REAL Enrich + ExtractConcepts + LinkCorpus path
+  via fantasy `openaicompat`(Ollama) + `anthropic`(Haiku, model id `claude-haiku-4-5-20251001`),
+  env-guarded (`OLLAMA_BASE_URL` / `ANTHROPIC_API_KEY`) → skip cleanly when absent.
+- Real (inline) markdown for two DISPARATE papers → ingest → enrich → concepts → `hylla_link_corpus`
+  → assert an `analogous-to` edge connects their differently-named shared concept.
+- **BLOCKER for Wave C:** the fantasy `openaicompat`/`anthropic` provider deps (openai-go,
+  anthropic-sdk-go) are NOT in go.sum. `go get` of them BUMPS the dev's pinned `charm.land/fantasy`
+  require v0.9.0→v0.31.0 (replace→fork unchanged, build stays green, but it touches the dev's pin).
+  **DEV DECISION NEEDED:** accept the require bump (functionally a no-op under the replace) vs a
+  surgical dep add. Reverted for now; tree is at the dev's exact pin.
+- The actual cross-paper-link DEMONSTRATION runs on a machine with a model (Ollama local / Haiku key)
+  — a dev/dogfood action.
+
 ## LEFT TO DO (the tail — updated 2026-06-15)
 
 1. ✅ DONE (S1) — concept-extraction wired into `hylla_ingest`.
