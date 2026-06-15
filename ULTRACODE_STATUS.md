@@ -108,27 +108,54 @@ Backend MVP spine, with a LIVE dogfood proven (real `hylla ingest` of a real pac
   container; ALWAYS check CI per-job conclusions (`gh run view --json jobs`), not just
   `gh run watch --exit-status` (it returned 0 once while the integration job had FAILED).
 
-## LEFT TO DO (the tail — roughly in priority order)
+## Wave 8-9 — LANDED + CI-green (789f618, integration incl.)
 
-1. **Wire concept-extraction into `hylla_ingest`** (so ingest emits concept groups; the
-   engine exists, the MCP tool call-site needs it). internal/mcp.
-2. **Class-A skills over MCP**: currently fail-loud (`ErrClassAUnsupported`) because the
-   MCP scope query has no parser to populate `Scope.Files`. Inject a ParserPort to make
-   file-based Class-A recipes work.
-3. **Incremental re-ingest** (drop_041): tree.ChangedRanges-keyed locator + hash refresh
-   (only changed nodes), so GDD edits + re-ingest are cheap. internal/ingest + parser.
-4. **Real §6.12 check pack**: only a Go dead-code analyzer exists; add leak-pairing,
-   topology, alloc-in-loop, source->sink, govulncheck wrap.
-5. **FE**: run the live-Wails Playwright e2e in-container (`xvfb-run -a mage uiDev`, deps
-   installed); build the other routes (search/ingestion/dashboard/settings are shells);
-   wire concept nodes into the viewer. macOS WKWebView visual smoke is a HOST phase.
-6. **Polyglot analyzers**: bage parses 21 langs but only Go has an analyzer/checks.
-7. **Quality battle-test** (DEV phase): dogfood enrichment + concept-group QUALITY on real
-   repos/papers; refine prompts. This is the dev's joint phase, not a build task.
+5 disjoint build->review slices, all committed + pushed, CI green incl. REAL DGraph integration:
+- **S1** concept-group extraction wired into `hylla_ingest` (after enrichment; in-memory
+  deterministic SlugRegistry; identical-slug dedup fix). **S3** parser adapter now populates
+  `Doc`/`Imports`/`ContainerType` from the bage CST (LATENT BUG fix — graph nodes were losing
+  doc+imports, checks were dead). **S2** live FE search route + Settings form mount. **S4**
+  Class-A §6.12 checks now RUN over MCP (parser-backed `Scope.Files` + `lang.NewGoAnalyzer`;
+  `serve.go` wires `WithParser` so `hylla_ingest`+skills are live over MCP). **S5** two real Go
+  checks: `blank-import` (Vet), `missing-decl-doc` (Lint).
+- That closes original LEFT-TO-DO items 1, 2, 4, 5 + two latent production bugs.
+
+## Investigation-layer design session (2026-06-15) — see `docs/investigation-layer-design-2026-06-15.md`
+
+Big design discussion (4 research agents). HEADLINE: the dev's "auto vs fluid" two-tier vision
+IS already the spec (§1.1.20 — Hylla = deterministic provider, NOT an agent harness). Key
+conclusions persisted in that doc + memory ([[hylla-deterministic-provider-not-harness]],
+[[hylla-vuln-join-differentiator]], [[bage-polyglot-reality]]): polyglot is NOT automatic
+(20 grammars; PHP/Swift/Kotlin absent; config/vuln surfaces yield ZERO structured nodes →
+need adapter walkers); vuln value = the cross-surface JOIN (ingest commodity scanners as SARIF,
+don't reimplement). **Forks awaiting dev: the name (skill → uppslag/shelfmark/atlas), vuln
+strategy, polyglot priority, suggested_next ownership, MCP wire-name breakage tolerance.**
+
+## LEFT TO DO (the tail — updated 2026-06-15)
+
+1. ✅ DONE (S1) — concept-extraction wired into `hylla_ingest`.
+2. ✅ DONE (S4) — Class-A skills run over MCP (parser + analyzers wired).
+3. **Incremental re-ingest** (drop_041): hash-compare per file + `DeleteNodesByFilePath`
+   StoragePort method (ports-owner, runs alone). internal/ingest + ports + dgraph.
+4. ✅ PARTIAL (S5) — check pack started (blank-import, missing-decl-doc). MORE checks +
+   the beyond-code/vuln checks are now folded into the design-doc deltas below.
+5. ✅ MOSTLY DONE (S2) — search route + settings mount live; **host-only remainder**: run
+   live-Wails Playwright at 3 breakpoints (no `wails` binary in container) + wire concept
+   nodes into the viewer + build ingestion/dashboard routes.
+6. **Polyglot analyzers + surfaces** — superseded by the design-doc deltas (per-surface
+   adapter walkers; PHP/Swift/Kotlin grammars; CSS false-positive + TS arrow-const fixes).
+7. **Quality battle-test** (DEV phase): dogfood enrichment + concept QUALITY on real repos.
 8. Deferred: drop_040 release-wiring (desktop bundle, zig cc) — off critical path.
-9. **Rewire stale CI LLM jobs**: `llm-provider-live` / `llm-mcp-live` in `ci.yml` assume
-   OpenAI-key enrichment + stale pre-poly `internal/cli/*` paths; the rebuild uses token-free
-   MCP sampling. Rewire to the new reality or remove (currently inert via `if: false`).
+9. **Rewire stale CI LLM jobs** (`llm-provider-live`/`llm-mcp-live`, currently inert `if: false`).
+
+### Investigation-layer build deltas (post-design, priority order — see design doc §6)
+A. Neighborhood scope-key + deterministic `suggested_next` projection (compose `hylla_neighbors`
+   into recipes) → makes tier-1 a "connected investigation group".
+B. Dep/config/CI/Docker nodes (§6.7 Pass-1) + DECLARES/RESOLVES_TO/DECLARES_TOOL edges +
+   per-surface adapters (GH-Actions, Dockerfile, Makefile, lockfiles).
+C. Ingest commodity scanners (OSV-Scanner/govulncheck/zizmor/hadolint/Trivy) as SARIF sources.
+D. Cross-surface drift checks (reinstalled-CVE, tool-version drift, unpinned-action+secret) as Class-A recipes.
+E. The rename (after dev picks the word) — STAGED, never blind `rg`.
 
 ## Honest completion estimate
 
