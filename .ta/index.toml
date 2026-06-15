@@ -1424,7 +1424,7 @@ updated = 2026-06-14T23:09:46.787470343Z
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-06-14T22:49:41.031600799Z
+updated = 2026-06-14T23:29:05.970534255Z
 
 [ta-fe-build-qa-falsification]
 created = 2026-05-24T19:09:53.933388Z
@@ -1460,7 +1460,7 @@ updated = 2026-06-14T22:49:41.031600799Z
 created = 2026-05-21T00:20:01.221418Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-06-14T22:49:41.031600799Z
+updated = 2026-06-14T23:29:05.964417005Z
 
 [ta-go-build-qa-falsification]
 created = 2026-05-24T19:09:53.975581Z
@@ -1496,4 +1496,4 @@ updated = 2026-06-14T22:49:41.031600799Z
 created = 2026-05-20T22:22:45.400151Z
 db_name = 'claude_agents'
 type = 'agent'
-updated = 2026-06-14T22:49:41.031600799Z
+updated = 2026-06-14T23:29:05.95732238Z
