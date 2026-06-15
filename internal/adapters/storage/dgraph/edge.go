@@ -106,22 +106,17 @@ func (a *Adapter) WriteEdge(ctx context.Context, edge ports.Edge) error {
 		return fmt.Errorf("dgraph: WriteEdge: %w", errClientNotInitialized)
 	}
 
-	// Pure prep: encode the edge payload once outside the retry closure —
-	// edgeToJSON is deterministic and does not interact with the txn.
-	payload, err := edgeToJSON(edge)
-	if err != nil {
-		return fmt.Errorf("dgraph: WriteEdge: encode: %w", err)
-	}
-
 	// Each retry attempt opens a FRESH transaction so that an aborted
 	// CommitNow txn (single-use DGraph contract) does not poison subsequent
 	// retries. The lookupEdgeScope read and Mutate share the same fresh txn
-	// per attempt so optimistic-concurrency conflict detection is correct.
+	// per attempt so optimistic-concurrency conflict detection is correct —
+	// and the uid bound from the lookup makes the write an in-place update
+	// rather than a duplicating insert on re-ingest.
 	if err := mutateWithAbortRetry(ctx, func(mctx context.Context) error {
 		txn := a.newTxn()
 		defer func() { _ = txn.Discard(mctx) }()
 
-		existingVersion, err := a.lookupEdgeScope(mctx, txn, edge)
+		uid, existingVersion, err := a.lookupEdgeScope(mctx, txn, edge)
 		if err != nil {
 			return fmt.Errorf("dgraph: WriteEdge: %w", err)
 		}
@@ -130,6 +125,14 @@ func (a *Adapter) WriteEdge(ctx context.Context, edge ports.Edge) error {
 				"dgraph: WriteEdge: forward-only violation: incoming edge_version_start %d < current %d for %s/%s->%s",
 				edge.Version.Start, existingVersion, edge.ArtifactRef.String(), edge.SourceNodeID, edge.TargetNodeID,
 			)
+		}
+
+		// Encode INSIDE the closure so the uid bound by the per-attempt lookup
+		// is stamped onto the row written this attempt: "" → fresh insert,
+		// the existing edge's uid → in-place update (idempotent re-ingest).
+		payload, err := edgeToJSONWithUID(edge, uid)
+		if err != nil {
+			return fmt.Errorf("dgraph: WriteEdge: encode: %w", err)
 		}
 		_, err = txn.Mutate(mctx, &api.Mutation{SetJson: payload, CommitNow: true})
 		return err
@@ -156,13 +159,22 @@ func (a *Adapter) WriteEdge(ctx context.Context, edge ports.Edge) error {
 // Edge.Validate has already proven non-empty.
 //
 // Returns:
+//   - uid: the existing edge row's uid (""  when no row matches → fresh insert
+//     path). WriteEdge binds this onto the SetJson payload so a re-ingest of the
+//     same (artifact_id, branch, source, target, relation) tuple UPDATES the row
+//     in place rather than inserting a duplicate (the §3.1.13 idempotent
+//     re-ingest contract — re-running ingest must not multiply edges).
 //   - existingVersion: the maximum edge_version_start of any existing edge
-//     row matching the (artifact_id, branch, source, target, relation) tuple,
-//     else 0 (insert path).
+//     row matching the tuple, else 0 (insert path).
 //   - error: transport / parse failures wrap with stage prefix.
-func (a *Adapter) lookupEdgeScope(ctx context.Context, txn dgraphTxn, e ports.Edge) (int64, error) {
+//
+// The query fetches uid alongside edge_version_start in a SINGLE QueryWithVars
+// so WriteEdge still issues exactly one pre-mutate query per attempt (the
+// existing AC A5 contract) while gaining the upsert-uid binding.
+func (a *Adapter) lookupEdgeScope(ctx context.Context, txn dgraphTxn, e ports.Edge) (string, int64, error) {
 	const q = `query edgeScope($aid: string, $br: string, $src: string, $tgt: string, $rel: string) {
   existing(func: eq(artifact_id, $aid)) @filter(eq(branch, $br) AND eq(source_node_id, $src) AND eq(target_node_id, $tgt) AND eq(relation_kind, $rel) AND type(Edge)) {
+    uid
     edge_version_start
   }
 }`
@@ -174,27 +186,34 @@ func (a *Adapter) lookupEdgeScope(ctx context.Context, txn dgraphTxn, e ports.Ed
 		"$rel": e.RelationKind,
 	})
 	if err != nil {
-		return 0, fmt.Errorf("query edge scope: %w", err)
+		return "", 0, fmt.Errorf("query edge scope: %w", err)
 	}
 
 	var parsed struct {
 		Existing []struct {
-			EdgeVersionStart int64 `json:"edge_version_start"`
+			UID              string `json:"uid"`
+			EdgeVersionStart int64  `json:"edge_version_start"`
 		} `json:"existing"`
 	}
 	if len(resp.Json) > 0 {
 		if err := json.Unmarshal(resp.Json, &parsed); err != nil {
-			return 0, fmt.Errorf("parse edge scope: %w", err)
+			return "", 0, fmt.Errorf("parse edge scope: %w", err)
 		}
 	}
 
-	var existingVersion int64
+	var (
+		uid             string
+		existingVersion int64
+	)
 	for _, row := range parsed.Existing {
+		if uid == "" {
+			uid = row.UID
+		}
 		if row.EdgeVersionStart > existingVersion {
 			existingVersion = row.EdgeVersionStart
 		}
 	}
-	return existingVersion, nil
+	return uid, existingVersion, nil
 }
 
 // DeleteArtifact removes the artifact identified by ref along with all
@@ -272,6 +291,13 @@ func (a *Adapter) DeleteArtifact(ctx context.Context, ref core.ArtifactRef) erro
 // confidence_tier, edge_source_file, and edge_source_region project the new
 // Edge.ConfidenceTier + Edge.Provenance fields per SPEC §4.1 + §6.7.8.
 type edgeJSONPayload struct {
+	// UID binds the row this payload updates. Empty → omitted → DGraph inserts
+	// a fresh (blank) edge node; a concrete existing uid → DGraph updates that
+	// row in place, the idempotent-upsert mechanism that stops re-ingest from
+	// duplicating edges. omitempty is load-bearing: the first write of a tuple
+	// has no existing uid and must NOT emit an empty "uid" key (DGraph rejects
+	// an empty uid string).
+	UID              string   `json:"uid,omitempty"`
 	DgraphType       []string `json:"dgraph.type"`
 	ArtifactID       string   `json:"artifact_id"`
 	Branch           string   `json:"branch"`
@@ -309,7 +335,21 @@ type edgeJSONPayload struct {
 // Forward-only enforcement is server-side in droplet_11_0's schema.dql + the
 // upsert mutation issued from WriteEdge; this client-side helper does not
 // gate version order.
+//
+// edgeToJSON delegates to edgeToJSONWithUID with an empty uid — the fresh-insert
+// shape. WriteEdge calls edgeToJSONWithUID directly with the existing edge's uid
+// (bound by lookupEdgeScope) so a re-ingest updates in place; the pure-function
+// edgeToJSON form is retained for the projection-only unit tests.
 func edgeToJSON(e ports.Edge) ([]byte, error) {
+	return edgeToJSONWithUID(e, "")
+}
+
+// edgeToJSONWithUID marshals an Edge into the SetJson payload DGraph expects,
+// binding uid for the idempotent upsert. uid == "" omits the key (blank-node
+// insert); a concrete uid updates that row in place. Apart from the uid binding
+// it is identical to edgeToJSON's projection contract (AC A6: nil maps → "",
+// dgraph.type "Edge", scope from e.ArtifactRef).
+func edgeToJSONWithUID(e ports.Edge, uid string) ([]byte, error) {
 	algoMeta, err := encodeMetadataString(e.AlgoMetadata)
 	if err != nil {
 		return nil, fmt.Errorf("algo_metadata: %w", err)
@@ -320,6 +360,7 @@ func edgeToJSON(e ports.Edge) ([]byte, error) {
 	}
 
 	payload := edgeJSONPayload{
+		UID:              uid,
 		DgraphType:       []string{"Edge"},
 		ArtifactID:       e.ArtifactRef.ArtifactID,
 		Branch:           e.ArtifactRef.Branch,

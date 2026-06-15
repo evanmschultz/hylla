@@ -120,10 +120,20 @@ func TestEngine_Extract_DeterministicSlugsAndEdges(t *testing.T) {
 		t.Errorf("slug[1]: want scope-gate, got %q", got)
 	}
 
-	// Each concept node must validate against the port Kind<->Ext invariant.
+	// Each concept node must validate against the port Kind<->Ext invariant AND
+	// live in the reserved CORPUS scope (Q2, §4.10) — NOT the per-artifact ref —
+	// so cross-artifact slug identity can collapse to one physical row. The
+	// version must be the fixed CorpusVersion so a repeat write is an idempotent
+	// upsert rather than a forward-only rewind.
 	for i := range res.Nodes {
 		if err := res.Nodes[i].Core.Validate(&res.Nodes[i]); err != nil {
 			t.Errorf("node[%d].Validate: %v", i, err)
+		}
+		if got := res.Nodes[i].Core.ArtifactRef; got != concept.CorpusRef {
+			t.Errorf("node[%d] ArtifactRef: want CorpusRef %v, got %v", i, concept.CorpusRef, got)
+		}
+		if got := res.Nodes[i].Core.Version; got != concept.CorpusVersion {
+			t.Errorf("node[%d] Version: want CorpusVersion %v, got %v", i, concept.CorpusVersion, got)
 		}
 	}
 
@@ -140,6 +150,12 @@ func TestEngine_Extract_DeterministicSlugsAndEdges(t *testing.T) {
 		}
 		if ed.AlgoProvenance != concept.AlgoProvenance {
 			t.Errorf("edge[%d] provenance: want %q, got %q", i, concept.AlgoProvenance, ed.AlgoProvenance)
+		}
+		// Edges stay in the PER-ARTIFACT scope (NOT CorpusRef): the expresses
+		// edge belongs to the artifact that expressed the concept, so a scoped
+		// QueryEdges(artifact) returns it (Q2, §4.10).
+		if ed.ArtifactRef != testRef {
+			t.Errorf("edge[%d] ArtifactRef: want per-artifact %v, got %v", i, testRef, ed.ArtifactRef)
 		}
 		if err := ed.Validate(); err != nil {
 			t.Errorf("edge[%d].Validate: %v", i, err)

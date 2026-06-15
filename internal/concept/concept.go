@@ -124,17 +124,22 @@ func NewEngine(extractor ConceptExtractor, registry SlugRegistry) (*Engine, erro
 
 // Result is the output of Engine.Extract: the concept.* nodes the engine
 // minted plus the concept→source edges linking each concept to the code/doc
-// nodes that express it. Both slices are scoped to the single artifact passed
-// to Extract.
+// nodes that express it. The two slices live in DIFFERENT scopes (Q2, §4.10):
+// Nodes are scoped to the reserved CorpusRef so the same slug collapses across
+// artifacts, while Edges stay in the per-artifact scope passed to Extract.
 type Result struct {
 	// Nodes are the freshly-minted concept.Concept nodes, one per distinct
 	// concept the extractor returned. Each carries a populated ConceptExt with
-	// the canonical slug and domain.
+	// the canonical slug and domain, and is scoped to CorpusRef / CorpusVersion
+	// (NOT the per-artifact ref) so cross-artifact slug identity collapses to one
+	// physical row via the storage adapter's idempotent upsert.
 	Nodes []ports.Node
 
-	// Edges link each concept node (SourceNodeID) to every source code/doc node
-	// it expresses (TargetNodeID), with RelationKind "expresses" and
-	// ConfidenceTier INFERRED.
+	// Edges link each concept node (SourceNodeID = the corpus concept slug) to
+	// every source code/doc node it expresses (TargetNodeID), with RelationKind
+	// "expresses" and ConfidenceTier INFERRED. Edges are scoped to the
+	// per-artifact ref so "what concepts does this artifact express?" is a normal
+	// scoped QueryEdges.
 	Edges []ports.Edge
 }
 
@@ -194,9 +199,16 @@ func (e *Engine) Extract(ctx context.Context, ref core.ArtifactRef, enriched []p
 			seenIdx[slug] = len(res.Nodes)
 			res.Nodes = append(res.Nodes, ports.Node{
 				Core: ports.NodeCore{
-					ID:          slug,
-					ArtifactRef: ref,
-					Version:     core.Version{Start: 0, End: core.OpenVersionEnd},
+					ID: slug,
+					// Concept NODES live in the reserved CORPUS scope, NOT the
+					// per-artifact ref (Q2, §4.10): node_id = the deterministic
+					// slug, so two artifacts expressing the same slug write the
+					// SAME corpus row and the storage adapter's idempotent upsert
+					// collapses them into ONE global concept node. CorpusVersion is
+					// fixed so the repeat write is an equal-version upsert, never a
+					// forward-only rewind. The "expresses" EDGES below keep ref.
+					ArtifactRef: CorpusRef,
+					Version:     CorpusVersion,
 					Kind:        "concept.Concept",
 					Summary:     c.Label,
 					// Concept nodes are metadata-only: no byte-addressable region,

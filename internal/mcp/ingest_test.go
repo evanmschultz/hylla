@@ -9,6 +9,7 @@ import (
 
 	fantasyai "charm.land/fantasy"
 
+	"github.com/evanmschultz/hylla/internal/concept"
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
@@ -28,6 +29,12 @@ type enrichStorage struct {
 
 	wroteEdges    []ports.Edge
 	writeEdgesErr error
+
+	// upsertedRefs records every ArtifactRef passed to UpsertArtifact so the
+	// concept-extraction test can assert the reserved corpus artifact row is
+	// established before concept nodes are written.
+	upsertedRefs []core.ArtifactRef
+	upsertErr    error
 }
 
 func (f *enrichStorage) QueryNodes(_ context.Context, _ ports.NodeQuery) ([]ports.Node, error) {
@@ -48,7 +55,11 @@ func (f *enrichStorage) WriteNodes(_ context.Context, nodes []ports.Node) error 
 
 // --- interface satisfiers (unused by these tests) ---
 
-func (f *enrichStorage) UpsertArtifact(context.Context, core.ArtifactRef, ports.ArtifactMeta) error {
+func (f *enrichStorage) UpsertArtifact(_ context.Context, ref core.ArtifactRef, _ ports.ArtifactMeta) error {
+	if f.upsertErr != nil {
+		return f.upsertErr
+	}
+	f.upsertedRefs = append(f.upsertedRefs, ref)
 	return nil
 }
 func (f *enrichStorage) DeleteArtifact(context.Context, core.ArtifactRef) error { return nil }
@@ -506,8 +517,34 @@ func TestExtractConcepts_WritesNodesAndEdges(t *testing.T) {
 	if store.wrote[0].ConceptExt == nil || store.wrote[0].ConceptExt.Slug != "forward-only-ingest" {
 		t.Errorf("concept slug = %+v, want forward-only-ingest", store.wrote[0].ConceptExt)
 	}
+	// Q2 (§4.10) scope split: concept NODES persist to the reserved CorpusRef
+	// (so the same slug collapses across artifacts) while expresses EDGES persist
+	// to the per-artifact ref. Lock both at the MCP persistence boundary.
+	if got := store.wrote[0].Core.ArtifactRef; got != concept.CorpusRef {
+		t.Errorf("concept node ArtifactRef = %v, want CorpusRef %v", got, concept.CorpusRef)
+	}
+	if got := store.wrote[0].Core.Version; got != concept.CorpusVersion {
+		t.Errorf("concept node Version = %v, want CorpusVersion %v", got, concept.CorpusVersion)
+	}
+	// The reserved corpus artifact row must be established so __corpus__ is a
+	// real, queryable scope (ReadArtifact(CorpusRef) resolves) rather than a
+	// dangling reference the concept nodes point into (§4.10, Q2).
+	corpusUpserted := false
+	for _, r := range store.upsertedRefs {
+		if r == concept.CorpusRef {
+			corpusUpserted = true
+		}
+	}
+	if !corpusUpserted {
+		t.Errorf("corpus artifact %v was not upserted; got upserts %v", concept.CorpusRef, store.upsertedRefs)
+	}
 	if len(store.wroteEdges) != 2 {
 		t.Fatalf("wrote %d concept edges, want 2", len(store.wroteEdges))
+	}
+	for i, ed := range store.wroteEdges {
+		if ed.ArtifactRef != ref {
+			t.Errorf("concept edge[%d] ArtifactRef = %v, want per-artifact %v", i, ed.ArtifactRef, ref)
+		}
 	}
 	// The grouping prompt must NOT contain the excluded prior concept node.
 	var b strings.Builder

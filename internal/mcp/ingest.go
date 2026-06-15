@@ -240,9 +240,18 @@ func (s *Server) enrichArtifact(ctx context.Context, ref core.ArtifactRef, port 
 // concept nodes + their "expresses" edges. It returns the number of concept
 // nodes minted.
 //
-// The concept.* exclusion is client-side because ports.NodeQuery.Kind is a
-// single-value filter: there is no "kind NOT LIKE concept.%" query, so we fetch
-// all nodes in scope and drop the concept-prefixed ones here.
+// Scope split (Q2, §4.10): the Engine mints concept NODES in the reserved
+// concept.CorpusRef scope (so the same slug collapses across artifacts via the
+// storage adapter's idempotent upsert) and "expresses" EDGES in this artifact's
+// scope. This pass persists each slice to whatever scope the Engine stamped on
+// it — WriteNodes lands the corpus rows, WriteEdges the per-artifact rows.
+//
+// The concept.* exclusion is now DEFENSE-IN-DEPTH rather than load-bearing:
+// because concept nodes live in CorpusRef (not this per-artifact ref), the
+// QueryNodes below — scoped to ref — does not even return them. The prefix skip
+// remains as a cheap guard against any future scope change feeding concepts back
+// into the grouping LLM. It is client-side because ports.NodeQuery.Kind is a
+// single-value filter: there is no "kind NOT LIKE concept.%" query.
 //
 // Fail-loud: a QueryNodes/WriteNodes/WriteEdges error or an Engine error aborts
 // loudly (§1.1.20) rather than silently emitting a partial concept set. When
@@ -282,6 +291,19 @@ func (s *Server) extractConcepts(ctx context.Context, ref core.ArtifactRef, mode
 	}
 
 	if len(result.Nodes) > 0 {
+		// Establish the reserved corpus artifact row BEFORE writing concept
+		// nodes into it. Concept NODES live in concept.CorpusRef (the
+		// __corpus__ scope) so the same slug collapses across artifacts; that
+		// scope must be a REAL Artifact row, not a dangling reference, so a
+		// ReadArtifact(CorpusRef) resolves and the corpus is a first-class
+		// queryable scope. UpsertArtifact is idempotent on (artifact_id,
+		// branch), so re-ingesting any artifact simply re-asserts the single
+		// shared corpus row rather than duplicating it (§4.10, Q2).
+		if err := s.storage.UpsertArtifact(ctx, concept.CorpusRef, ports.ArtifactMeta{
+			Description: "reserved global corpus scope for cross-artifact concept identity",
+		}); err != nil {
+			return 0, fmt.Errorf("upsert corpus artifact: %w", err)
+		}
 		if err := s.storage.WriteNodes(ctx, result.Nodes); err != nil {
 			return 0, fmt.Errorf("write %d concept nodes: %w", len(result.Nodes), err)
 		}

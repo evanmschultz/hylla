@@ -30,6 +30,14 @@ import (
 // JSON key onto the corresponding indexed predicate without translation. The
 // dgraph.type tag attaches the node to the schema's `type Node` declaration.
 type nodeDoc struct {
+	// UID binds the row this doc updates. Empty → omitted → DGraph inserts a
+	// fresh (blank) node; a concrete existing uid → DGraph updates that row in
+	// place, which is the idempotent-upsert mechanism behind WriteNode's
+	// (artifact_id, branch, node_id) collapse. omitempty is load-bearing: the
+	// first write of a triple has no existing uid and must NOT emit an empty
+	// "uid" key (DGraph rejects an empty uid string).
+	UID string `json:"uid,omitempty"`
+
 	DType []string `json:"dgraph.type"`
 
 	ArtifactID string `json:"artifact_id"`
@@ -99,7 +107,12 @@ type artifactDoc struct {
 	ArtifactDescription string `json:"artifact_description,omitempty"`
 }
 
-// WriteNode writes a single node to the DGraph store.
+// WriteNode writes a single node to the DGraph store as an IDEMPOTENT UPSERT
+// keyed on the (artifact_id, branch, node_id) triple (SPEC §3.1.1 foundation
+// key). A repeat write of the same triple UPDATES the existing row in place
+// rather than inserting a duplicate — load-bearing for §4.10 global concept
+// identity, where two artifacts expressing the same concept slug must collapse
+// into ONE corpus node (Q2).
 //
 // Execution order (per SPEC §2.10 fail-loud invariants):
 //
@@ -107,15 +120,20 @@ type artifactDoc struct {
 //     without wrapping (caller uses errors.Is to detect).
 //  2. node.Core.Validate(&node) — wrapped as "dgraph: WriteNode: validate: %w".
 //     No mutation is issued on validation failure.
-//  3. Marshal nodeDoc to JSON (pure prep — no txn interaction).
-//  4. Inside mutateWithAbortRetry: open a FRESH transaction per attempt via
-//     a.newTxn() + defer Discard; run the forward-only version check; commit
-//     via api.Mutation{SetJson: pb, CommitNow: true}. A CommitNow txn is
-//     single-use in DGraph — the fresh-per-attempt discipline ensures an abort
-//     retry sees a live txn rather than re-using a dead one.
+//  3. Inside mutateWithAbortRetry: open a FRESH transaction per attempt via
+//     a.newTxn() + defer Discard; run a SINGLE pre-mutate lookup that fetches
+//     BOTH the existing row's uid AND its version_start for the triple; run the
+//     forward-only version check (reject a version_start rewind); then commit a
+//     SetJson mutation whose uid is the existing row's uid (update in place) or
+//     blank (fresh insert) via api.Mutation{SetJson, CommitNow: true}.
 //
-// The forward-only query and mutation share the same per-attempt transaction so
-// a racing writer cannot slip a row between the check and the set.
+// Idempotency mechanism: a plain blank-node SetJson always inserts, so two
+// writes of one triple yield two rows. Binding the existing row's CONCRETE uid
+// onto the doc turns the repeat write into an in-place update (the dgo canonical
+// "set with explicit uid" form), collapsing the two writes into one physical
+// row. The lookup + mutation share the same per-attempt txn so a racing writer
+// cannot slip a row between the read and the set; a CommitNow txn is single-use,
+// so the fresh-per-attempt discipline keeps abort-retries correct.
 func (a *Adapter) WriteNode(ctx context.Context, node ports.Node) error {
 	if err := a.checkOpen(); err != nil {
 		return err
@@ -127,31 +145,96 @@ func (a *Adapter) WriteNode(ctx context.Context, node ports.Node) error {
 		return fmt.Errorf("dgraph: WriteNode: %w", errClientNotInitialized)
 	}
 
-	// Pure prep: marshal once outside the retry closure — json.Marshal is
-	// deterministic and does not interact with the txn lifecycle.
-	pb, err := json.Marshal(buildNodeDoc(node))
-	if err != nil {
-		return fmt.Errorf("dgraph: WriteNode: marshal: %w", err)
-	}
-
 	// Each retry attempt opens a FRESH transaction so that an aborted txn
 	// (DGraph single-use CommitNow contract) does not poison subsequent
-	// retries. The enforceForwardOnly read and the Mutate share the same
-	// fresh txn per attempt so optimistic-concurrency conflict detection
-	// is correct on every attempt.
+	// retries. The uid+forward-only lookup and the Mutate share the same
+	// fresh txn per attempt so optimistic-concurrency conflict detection is
+	// correct on every attempt — and the uid bound from the lookup makes the
+	// write an in-place update rather than a duplicating insert.
 	if err := mutateWithAbortRetry(ctx, func(mctx context.Context) error {
 		txn := a.newTxn()
 		defer func() { _ = txn.Discard(mctx) }()
 
-		if err := a.enforceForwardOnly(mctx, txn, node.Core); err != nil {
+		uid, err := a.lookupNodeUpsert(mctx, txn, node.Core)
+		if err != nil {
 			return fmt.Errorf("dgraph: WriteNode: %w", err)
 		}
-		_, err := txn.Mutate(mctx, &api.Mutation{SetJson: pb, CommitNow: true})
+
+		// Build + marshal the doc INSIDE the closure so the uid bound by the
+		// per-attempt lookup is stamped onto the row written this attempt. uid
+		// is "" on a fresh insert (blank node) and the existing row's uid on an
+		// update (in-place collapse).
+		doc := buildNodeDoc(node)
+		doc.UID = uid
+		pb, err := json.Marshal(doc)
+		if err != nil {
+			return fmt.Errorf("dgraph: WriteNode: marshal: %w", err)
+		}
+
+		_, err = txn.Mutate(mctx, &api.Mutation{SetJson: pb, CommitNow: true})
 		return err
 	}); err != nil {
 		return fmt.Errorf("dgraph: WriteNode: mutate: %w", err)
 	}
 	return nil
+}
+
+// lookupNodeUpsert issues a SINGLE pre-mutate DQL query that fetches both the
+// uid and version_start of any CURRENT Node row for the (artifact_id, branch,
+// node_id) triple, enforces the §3.1.13 forward-only invariant (rejecting a
+// write whose version_start would REWIND the existing row), and returns the
+// existing row's uid so WriteNode can bind it for an in-place update.
+//
+// Returns:
+//   - uid: the existing row's uid (""  when no row matches → fresh insert path).
+//   - error: a transport/parse failure wraps as "query forward-only: ..."; a
+//     rewinding write returns the "forward-only violation" error carrying both
+//     versions and the artifact ref / node id.
+//
+// One query serves both the forward-only check and the upsert-uid binding so
+// WriteNode issues exactly ONE QueryWithVars per attempt — the read and the
+// subsequent Mutate run in the same txn, closing the check-then-set race.
+func (a *Adapter) lookupNodeUpsert(ctx context.Context, txn dgraphTxn, nc ports.NodeCore) (string, error) {
+	query := `query forwardOnly($aid: string, $br: string, $nid: string) {
+  rows(func: eq(artifact_id, $aid)) @filter(eq(branch, $br) AND eq(node_id, $nid) AND type(Node)) {
+    uid
+    version_start
+  }
+}`
+	resp, err := txn.QueryWithVars(ctx, query, map[string]string{
+		"$aid": nc.ArtifactRef.ArtifactID,
+		"$br":  nc.ArtifactRef.Branch,
+		"$nid": nc.ID,
+	})
+	if err != nil {
+		return "", fmt.Errorf("query forward-only: %w", err)
+	}
+
+	var parsed struct {
+		Rows []struct {
+			UID          string `json:"uid"`
+			VersionStart int64  `json:"version_start"`
+		} `json:"rows"`
+	}
+	if len(resp.Json) > 0 {
+		if err := json.Unmarshal(resp.Json, &parsed); err != nil {
+			return "", fmt.Errorf("parse forward-only response: %w", err)
+		}
+	}
+
+	var uid string
+	for _, row := range parsed.Rows {
+		if nc.Version.Start < row.VersionStart {
+			return "", fmt.Errorf(
+				"forward-only violation: incoming version_start %d < current %d for %s/%s",
+				nc.Version.Start, row.VersionStart, nc.ArtifactRef.String(), nc.ID,
+			)
+		}
+		if uid == "" {
+			uid = row.UID
+		}
+	}
+	return uid, nil
 }
 
 // UpsertArtifact creates or updates the artifact metadata row keyed by
@@ -362,14 +445,21 @@ func buildUpsertRequest(ref core.ArtifactRef, meta ports.ArtifactMeta) (*api.Req
 	}, nil
 }
 
-// enforceForwardOnly queries the current version_start for the
-// (artifact_id, branch, node_id) triple and returns a "forward-only violation"
-// error when the incoming Version.Start would rewind the row. Per SPEC
-// §3.1.13: writes must be monotonically increasing in version_start; the
-// adapter rejects rewinding writes rather than silently overwriting them.
+// enforceForwardOnly is the standalone §3.1.13 forward-only PRIMITIVE: it
+// queries the current version_start for the (artifact_id, branch, node_id)
+// triple and returns a "forward-only violation" error when the incoming
+// Version.Start would rewind the row. Per SPEC §3.1.13 writes must be
+// monotonically increasing in version_start; the adapter rejects rewinding
+// writes rather than silently overwriting them.
 //
 // When no existing row matches the triple the query returns an empty result
 // and the write proceeds as a fresh insert.
+//
+// WriteNode does NOT call this directly — it uses lookupNodeUpsert, which folds
+// the same forward-only check into the SINGLE query that also fetches the
+// existing uid for the in-place upsert (so WriteNode issues exactly one
+// QueryWithVars per attempt). enforceForwardOnly is retained as the isolated,
+// directly-tested expression of the invariant.
 func (a *Adapter) enforceForwardOnly(ctx context.Context, txn dgraphTxn, nc ports.NodeCore) error {
 	query := `query forwardOnly($aid: string, $br: string, $nid: string) {
   rows(func: eq(artifact_id, $aid)) @filter(eq(branch, $br) AND eq(node_id, $nid) AND type(Node)) {
