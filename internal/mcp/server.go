@@ -27,6 +27,7 @@ import (
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ingest"
 	"github.com/evanmschultz/hylla/internal/ports"
+	"github.com/evanmschultz/hylla/internal/skill"
 )
 
 // serverName is the MCP implementation name advertised to connecting clients.
@@ -56,6 +57,13 @@ type Server struct {
 	// parser dependency. hylla_ingest is registered only when a parser is wired,
 	// because there is no meaningful ingest without one.
 	parser ports.ParserPort
+
+	// recipes is the registered §6.13 skill recipe set. It is OPTIONAL: a Server
+	// constructed without WithSkills exposes none of the skill tools, so the
+	// existing surfaces keep their exact prior wiring. The hylla_skill_run and
+	// hylla_skill_list tools are registered only when a recipe set is wired,
+	// because there is nothing to run or list without one.
+	recipes *skill.RecipeSet
 }
 
 // Option configures a Server at construction. Options are applied in order by
@@ -72,6 +80,20 @@ func WithParser(parser ports.ParserPort) Option {
 	return func(s *Server) {
 		if parser != nil {
 			s.parser = parser
+		}
+	}
+}
+
+// WithSkills wires a §6.13 skill RecipeSet so the Server also registers the
+// hylla_skill_run and hylla_skill_list tools. Without it the Server exposes no
+// skill surface — the option is additive and changes none of the existing tool
+// wiring when omitted. A nil recipe set is ignored (treated as absent) so the
+// option is safe to pass unconditionally from a caller that may not have skills
+// configured.
+func WithSkills(recipes *skill.RecipeSet) Option {
+	return func(s *Server) {
+		if recipes != nil {
+			s.recipes = recipes
 		}
 	}
 }
@@ -154,6 +176,26 @@ func (s *Server) build() *sdkmcp.Server {
 				"using the connecting client's MCP sampling capability (token-free; " +
 				"no API key). Requires the client to advertise sampling.",
 		}, s.handleIngest)
+	}
+
+	// The hylla_skill_* tools are registered only when a recipe set is wired
+	// (WithSkills): they run / list §6.13 deterministic skill recipes, neither of
+	// which is meaningful without a recipe set.
+	if s.recipes != nil {
+		sdkmcp.AddTool(srv, &sdkmcp.Tool{
+			Name: "hylla_skill_run",
+			Description: "Run a registered §6.13 skill recipe over the scoped " +
+				"artifact and branch. Class-A recipes return findings directly; " +
+				"Class-B recipes return a gathered context bundle (question + items) " +
+				"for the consumer's agent to judge — Hylla embeds no verdict. " +
+				"Requires artifact_id, branch, and recipe.",
+		}, s.handleSkillRun)
+
+		sdkmcp.AddTool(srv, &sdkmcp.Tool{
+			Name: "hylla_skill_list",
+			Description: "List the registered §6.13 skill recipe names, scoped to " +
+				"a specific artifact and branch. Requires artifact_id and branch.",
+		}, s.handleSkillList)
 	}
 
 	return srv

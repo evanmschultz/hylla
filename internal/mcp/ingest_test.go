@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/core"
@@ -16,6 +17,9 @@ type enrichStorage struct {
 	queryNodes []ports.Node
 	queryErr   error
 
+	queryEdges    []ports.Edge
+	queryEdgesErr error
+
 	wrote    []ports.Node
 	writeErr error
 }
@@ -25,7 +29,7 @@ func (f *enrichStorage) QueryNodes(_ context.Context, _ ports.NodeQuery) ([]port
 }
 
 func (f *enrichStorage) QueryEdges(context.Context, ports.EdgeQuery) ([]ports.Edge, error) {
-	return nil, nil
+	return f.queryEdges, f.queryEdgesErr
 }
 
 func (f *enrichStorage) WriteNodes(_ context.Context, nodes []ports.Node) error {
@@ -61,19 +65,35 @@ func (f *enrichStorage) Close() error { return nil }
 type fakeEnricher struct {
 	availableErr error
 	err          error
-	seen         []string
+
+	mu   sync.Mutex
+	seen []string
 }
 
 // Available returns availableErr, simulating a backend availability probe per
 // the EnrichmentPort contract (§1.1.20).
 func (e *fakeEnricher) Available(_ context.Context) error { return e.availableErr }
 
+// Enrich records the dispatched node id in completion order under a mutex (the
+// Scheduler dispatches concurrently, so unguarded appends would race under
+// -race) and returns a deterministic summary derived from the node id.
 func (e *fakeEnricher) Enrich(_ context.Context, nc ports.NodeContext) (ports.EnrichResult, error) {
 	if e.err != nil {
 		return ports.EnrichResult{}, e.err
 	}
+	e.mu.Lock()
 	e.seen = append(e.seen, nc.Node.Core.ID)
+	e.mu.Unlock()
 	return ports.EnrichResult{Summary: "summary-" + nc.Node.Core.ID, Provenance: "fake"}, nil
+}
+
+// order returns a copy of the recorded completion order under the mutex.
+func (e *fakeEnricher) order() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]string, len(e.seen))
+	copy(out, e.seen)
+	return out
 }
 
 // validCodeNode builds a ports.Node that satisfies NodeCore.Validate for a
@@ -122,6 +142,99 @@ func TestEnrichArtifact_StampsSummaryAndStatus(t *testing.T) {
 		if n.Core.EnrichmentStatus != ports.EnrichmentStatusEnriched {
 			t.Fatalf("node %q status = %q, want %q", n.Core.ID, n.Core.EnrichmentStatus, ports.EnrichmentStatusEnriched)
 		}
+	}
+}
+
+// TestEnrichArtifact_BottomUp_DepsEnrichedBeforeDependents verifies the §6.3
+// bottom-up ordering: a containment edge is parent(source) → child(target), so
+// the parent DEPENDS ON the child and the child must enrich first. With a file
+// node "f" containing a block node "b" (edge f→b), "b" must appear before "f" in
+// the enrichment completion order, and both summaries must be persisted.
+func TestEnrichArtifact_BottomUp_DepsEnrichedBeforeDependents(t *testing.T) {
+	t.Parallel()
+	ref := core.ArtifactRef{ArtifactID: "a", Branch: "main"}
+	store := &enrichStorage{
+		queryNodes: []ports.Node{validCodeNode("f"), validCodeNode("b")},
+		queryEdges: []ports.Edge{{
+			SourceNodeID: "f", // parent / container — the dependent
+			TargetNodeID: "b", // child — the dependency that enriches first
+			RelationKind: "code.contains",
+			ArtifactRef:  ref,
+		}},
+	}
+	srv, err := NewServer(store)
+	if err != nil {
+		t.Fatalf("NewServer = %v", err)
+	}
+	enr := &fakeEnricher{}
+
+	count, err := srv.enrichArtifact(context.Background(), ref, enr)
+	if err != nil {
+		t.Fatalf("enrichArtifact = %v, want nil", err)
+	}
+	if count != 2 {
+		t.Fatalf("count = %d, want 2", count)
+	}
+
+	order := enr.order()
+	idxOf := func(id string) int {
+		for i, got := range order {
+			if got == id {
+				return i
+			}
+		}
+		return -1
+	}
+	if bi, fi := idxOf("b"), idxOf("f"); bi == -1 || fi == -1 || bi > fi {
+		t.Fatalf("bottom-up order violated: got %v, want child %q before parent %q", order, "b", "f")
+	}
+
+	// Both nodes' summaries must be persisted.
+	gotSummary := make(map[string]string, len(store.wrote))
+	for _, n := range store.wrote {
+		gotSummary[n.Core.ID] = n.Core.Summary
+	}
+	for _, id := range []string{"b", "f"} {
+		if gotSummary[id] != "summary-"+id {
+			t.Fatalf("node %q summary = %q, want %q", id, gotSummary[id], "summary-"+id)
+		}
+	}
+}
+
+// TestEnrichArtifact_QueryEdgesError_FailsLoud verifies an edge-read failure
+// aborts the enrich loudly rather than enriching with no dependency context.
+func TestEnrichArtifact_QueryEdgesError_FailsLoud(t *testing.T) {
+	t.Parallel()
+	store := &enrichStorage{
+		queryNodes:    []ports.Node{validCodeNode("n1")},
+		queryEdgesErr: errors.New("edges boom"),
+	}
+	srv, _ := NewServer(store)
+	if _, err := srv.enrichArtifact(context.Background(), core.ArtifactRef{ArtifactID: "a", Branch: "main"}, &fakeEnricher{}); err == nil {
+		t.Fatal("want error on edge-query failure, got nil")
+	}
+}
+
+// TestBuildDepAdjacency_DirectionAndSkips verifies the adjacency derivation: the
+// edge SOURCE depends on the edge TARGET (bottom-up), and malformed edges with
+// an empty endpoint are skipped so no phantom "" dependency is injected.
+func TestBuildDepAdjacency_DirectionAndSkips(t *testing.T) {
+	t.Parallel()
+	edges := []ports.Edge{
+		{SourceNodeID: "f", TargetNodeID: "b"},
+		{SourceNodeID: "f", TargetNodeID: "c"},
+		{SourceNodeID: "", TargetNodeID: "x"}, // skipped: empty source
+		{SourceNodeID: "y", TargetNodeID: ""}, // skipped: empty target
+	}
+	adj := buildDepAdjacency(edges)
+	if got := adj["f"]; len(got) != 2 || got[0] != "b" || got[1] != "c" {
+		t.Fatalf("adj[f] = %v, want [b c]", got)
+	}
+	if _, ok := adj[""]; ok {
+		t.Fatalf("adjacency must not contain an empty source key: %v", adj)
+	}
+	if _, ok := adj["y"]; ok {
+		t.Fatalf("edge with empty target must be skipped, got adj[y] = %v", adj["y"])
 	}
 }
 

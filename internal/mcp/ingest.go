@@ -3,10 +3,12 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/enrich"
 	enrichfantasy "github.com/evanmschultz/hylla/internal/enrich/fantasy"
 	"github.com/evanmschultz/hylla/internal/enrich/sampling"
 	"github.com/evanmschultz/hylla/internal/ports"
@@ -130,39 +132,54 @@ func clientAdvertisedSampling(session *sdkmcp.ServerSession) bool {
 	return params.Capabilities.Sampling != nil
 }
 
-// enrichArtifact queries every node in the artifact, enriches each one through
-// the given EnrichmentPort, stamps the resulting summary, provenance, and an
-// "enriched" status onto the node, and writes the enriched nodes back. It
-// returns the count of nodes enriched.
+// enrichArtifact reads the artifact's structural graph (nodes + edges), derives
+// the bottom-up dependency adjacency from the containment/dependency edges, and
+// runs the internal/enrich ready-queue Scheduler so enrichment is BOTTOM-UP
+// (deps enriched first), concurrent (NOT level-serial), and SCC-collapsed —
+// exactly the §6.3/§7.1 ordering the scheduler already implements. It then
+// stamps every produced summary + provenance + "enriched" status onto the node
+// and writes the enriched nodes back, returning the count enriched.
 //
-// why Available first: the EnrichmentPort contract (§1.1.20) requires a
-// single-shot capability probe before dispatching any unit — enrichment with no
-// backend is a fail-loud condition (§7.7), never a silent no-op.
+// why Available first is delegated: the Scheduler probes port.Available once
+// up-front (§1.1.20) and fails the whole run loudly if the backend is down — so
+// enrichment with no backend stays a fail-loud condition (§7.7), never a silent
+// no-op, without a duplicate probe here.
 //
-// why per-node: this enriches nodes INDEPENDENTLY rather than in bottom-up
-// dependency order. The §6.3 bottom-up ordering (each node enriched with its
-// already-enriched dep summaries) needs an edge read to compute the dep-set,
-// which this slice does not wire. Per-node enrichment is the documented
-// fast-follow's predecessor: every node still gets a summary, just without the
-// dependency context. Bottom-up ordering lands once edge-read is available.
+// why the dep direction: a containment edge is SourceNodeID=parent →
+// TargetNodeID=child (see internal/ingest builder relationContains). Bottom-up
+// (§6.3) means a CHILD is enriched before its PARENT so the parent's summary can
+// build on its children's summaries. So the PARENT (edge source) DEPENDS ON the
+// CHILD (edge target): depAdjacency[source] gains target. Leaves enrich first,
+// containers last.
 func (s *Server) enrichArtifact(ctx context.Context, ref core.ArtifactRef, port ports.EnrichmentPort) (int, error) {
-	// Probe backend availability once before the loop. A non-nil error means
-	// enrichment with no backend — fail loud per §7.7 rather than producing
-	// an artifact full of empty summaries.
-	if err := port.Available(ctx); err != nil {
-		return 0, fmt.Errorf("enrichment backend unavailable: %w", err)
-	}
-
 	nodes, err := s.storage.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: ref})
 	if err != nil {
 		return 0, fmt.Errorf("query nodes: %w", err)
 	}
+	edges, err := s.storage.QueryEdges(ctx, ports.EdgeQuery{ArtifactRef: ref})
+	if err != nil {
+		return 0, fmt.Errorf("query edges: %w", err)
+	}
+
+	depAdjacency := buildDepAdjacency(edges)
+
+	// Wrap the port so each Enrich result is captured by node id: the Scheduler
+	// drives enrichment but does not hand per-node results back, so the recorder
+	// is how we recover the summaries/provenance to persist after the cascade.
+	rec := &recordingPort{inner: port, results: make(map[string]ports.EnrichResult)}
+
+	if err := enrich.Schedule(ctx, nodes, depAdjacency, rec); err != nil {
+		return 0, fmt.Errorf("schedule enrichment: %w", err)
+	}
 
 	enriched := make([]ports.Node, 0, len(nodes))
 	for _, n := range nodes {
-		res, err := port.Enrich(ctx, ports.NodeContext{Node: n})
-		if err != nil {
-			return 0, fmt.Errorf("enrich node %q: %w", n.Core.ID, err)
+		res, ok := rec.result(n.Core.ID)
+		if !ok {
+			// The node was pre-satisfied (already enriched/ineligible) so the
+			// Scheduler never dispatched it. Leave it untouched — re-stamping
+			// would clobber an existing summary with an empty one.
+			continue
 		}
 		n.Core.Summary = res.Summary
 		// Stamp provenance so §4.1.1 auditability data survives WriteNodes.
@@ -180,4 +197,64 @@ func (s *Server) enrichArtifact(ctx context.Context, ref core.ArtifactRef, port 
 		}
 	}
 	return len(enriched), nil
+}
+
+// buildDepAdjacency derives the bottom-up dependency adjacency the Scheduler
+// consumes from the artifact's structural edges. Per the §6.3 ordering, the
+// edge SOURCE (the container/dependent) depends on the edge TARGET (the
+// contained/dependency), so the target must enrich first. The result maps each
+// source node id to the list of target node ids it depends on. Edges with an
+// empty source or target are skipped — a malformed edge must not silently inject
+// a phantom "" dependency that would never resolve.
+func buildDepAdjacency(edges []ports.Edge) map[string][]string {
+	adj := make(map[string][]string, len(edges))
+	for _, e := range edges {
+		if e.SourceNodeID == "" || e.TargetNodeID == "" {
+			continue
+		}
+		adj[e.SourceNodeID] = append(adj[e.SourceNodeID], e.TargetNodeID)
+	}
+	return adj
+}
+
+// recordingPort decorates an EnrichmentPort, capturing each Enrich result keyed
+// by the dispatched node id (and every SCC member id for a collapsed cycle), so
+// the caller can persist the produced summaries after the Scheduler — which does
+// not return per-node results — completes. It is concurrency-safe because the
+// Scheduler dispatches Enrich from a bounded worker pool (§7.1).
+type recordingPort struct {
+	inner ports.EnrichmentPort
+
+	mu      sync.Mutex
+	results map[string]ports.EnrichResult
+}
+
+// Available delegates to the wrapped port's capability probe (§1.1.20).
+func (r *recordingPort) Available(ctx context.Context) error { return r.inner.Available(ctx) }
+
+// Enrich delegates to the wrapped port and, on success, records the result for
+// the representative node and every SCC member (so a collapsed cycle's members
+// all receive the shared summary). The mutex is held only for the short map
+// write, never across the inner Enrich call (§1.1.17(f)).
+func (r *recordingPort) Enrich(ctx context.Context, nc ports.NodeContext) (ports.EnrichResult, error) {
+	res, err := r.inner.Enrich(ctx, nc)
+	if err != nil {
+		return ports.EnrichResult{}, err
+	}
+	r.mu.Lock()
+	r.results[nc.Node.Core.ID] = res
+	for _, m := range nc.SCCMembers {
+		r.results[m.Core.ID] = res
+	}
+	r.mu.Unlock()
+	return res, nil
+}
+
+// result returns the captured EnrichResult for a node id, and whether one was
+// recorded (false for a pre-satisfied node the Scheduler never dispatched).
+func (r *recordingPort) result(id string) (ports.EnrichResult, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	res, ok := r.results[id]
+	return res, ok
 }
