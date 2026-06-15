@@ -5,7 +5,8 @@
 // compiles cleanly without runtime-reading the JS bindings codegen.
 //
 // Milestone 2 surface: Ping, GetArtifact, GraphForArtifact, SearchNodes,
-// NodeDetail, Neighbors, ListArtifacts, ConceptsForArtifact.
+// NodeDetail, Neighbors, ListArtifacts, ConceptsForArtifact,
+// DriftForArtifact, NodePageImage.
 
 export interface ArtifactDTO {
   sourceURL: string;
@@ -65,6 +66,7 @@ export interface SearchResultDTO {
 /**
  * Full node detail returned by App.NodeDetail.
  * ConceptSlug and ConceptDomain are non-empty only for concept.* nodes.
+ * EnrichmentStatus is the lifecycle status from SPEC §4.1.1 — may be empty.
  */
 export interface NodeDetailDTO {
   id: string;
@@ -73,8 +75,31 @@ export interface NodeDetailDTO {
   content: string;
   docstring: string;
   provenance: string;
+  /** Enrichment lifecycle status: "enriched" | "enrichment_ineligible" | "". */
+  enrichmentStatus?: string;
   conceptSlug?: string;
   conceptDomain?: string;
+}
+
+/**
+ * A single manifest-vs-lock dependency drift finding returned by
+ * App.DriftForArtifact. Represents the cross-surface vuln JOIN: a dependency
+ * that disagrees between manifest (go.mod, package.json) and lock (go.sum,
+ * package-lock.json) surfaces — invisible to per-surface analysis.
+ *
+ * kind: "version-mismatch" | "missing-lock" | "orphan-lock"
+ */
+export interface DriftFindingDTO {
+  /** Canonical module path or package name (e.g. "github.com/foo/bar"). */
+  module: string;
+  /** Package ecosystem (e.g. "go", "npm"). */
+  ecosystem: string;
+  /** Version seen on the manifest surface; empty when absent from manifest. */
+  manifestVersion: string;
+  /** Version seen on the lock surface; empty when absent from lockfile. */
+  lockVersion: string;
+  /** Discrepancy kind: "version-mismatch" | "missing-lock" | "orphan-lock". */
+  kind: string;
 }
 
 /**
@@ -113,6 +138,14 @@ declare global {
           // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
           // artifactID is arg2, branch is arg3.
           ConceptsForArtifact(ctx: undefined, artifactID: string, branch: string): Promise<GraphDTOWails>;
+          // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
+          // artifactID is arg2, branch is arg3.
+          // Returns [] when the storage backend does not implement DriftChecker.
+          DriftForArtifact(ctx: undefined, artifactID: string, branch: string): Promise<DriftFindingDTO[]>;
+          // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
+          // artifactID is arg2, branch is arg3, nodeID is arg4.
+          // Returns "" when the node has no page image or BlobStore is unavailable.
+          NodePageImage(ctx: undefined, artifactID: string, branch: string, nodeID: string): Promise<string>;
         };
       };
     };

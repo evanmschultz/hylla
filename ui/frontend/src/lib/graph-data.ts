@@ -5,9 +5,10 @@
  * and graph consumers (rendering, navigation, limiting, route hydration).
  *
  * Types: GraphNode, GraphEdge, GraphMetadata, GraphDTO (declarative shape).
- *   NodeDetailDTO, ArtifactSummaryDTO -- for detail panel and artifact picker.
+ *   NodeDetailResult, ArtifactSummary, DriftFinding -- for panels and picker.
  * Loaders: loadGraph(), loadNeighbors(), loadNodeDetail(), loadArtifacts(),
- *   loadConcepts() -- all call live Wails bindings when available, else mock.
+ *   loadConcepts(), loadDrift(), loadNodePageImage()
+ *   -- all call live Wails bindings when available, else return stubs.
  */
 
 /**
@@ -94,8 +95,29 @@ export interface NodeDetailResult {
   content: string;
   docstring: string;
   provenance: string;
+  /** Enrichment lifecycle status: "enriched" | "enrichment_ineligible" | "". */
+  enrichmentStatus?: string;
   conceptSlug?: string;
   conceptDomain?: string;
+}
+
+/**
+ * DriftFinding is the FE type for a single manifest-vs-lock dependency drift
+ * finding. Maps directly from DriftFindingDTO (wails.d.ts).
+ *
+ * kind: "version-mismatch" | "missing-lock" | "orphan-lock"
+ */
+export interface DriftFinding {
+  /** Canonical module path or package name (e.g. "github.com/foo/bar"). */
+  module: string;
+  /** Package ecosystem (e.g. "go", "npm"). */
+  ecosystem: string;
+  /** Version seen on the manifest surface; empty when absent from manifest. */
+  manifestVersion: string;
+  /** Version seen on the lock surface; empty when absent from lockfile. */
+  lockVersion: string;
+  /** Discrepancy kind: "version-mismatch" | "missing-lock" | "orphan-lock". */
+  kind: string;
 }
 
 /**
@@ -268,6 +290,7 @@ export async function loadNodeDetail(
       content: raw.content,
       docstring: raw.docstring,
       provenance: raw.provenance,
+      enrichmentStatus: raw.enrichmentStatus,
       conceptSlug: raw.conceptSlug,
       conceptDomain: raw.conceptDomain,
     };
@@ -332,4 +355,60 @@ export async function loadConcepts(
   // Stub: small concept subgraph for mock context.
   const { mockConceptGraph } = await import("../fixtures/mockGraph");
   return mockConceptGraph;
+}
+
+/**
+ * loadDrift loads manifest-vs-lock dependency drift findings for an artifact.
+ *
+ * Calls window.go.main.App.DriftForArtifact when Wails is available. The
+ * backend returns [] when the storage adapter does not implement DriftChecker
+ * (graceful degradation). Returns an empty array stub when the bridge is absent.
+ *
+ * This is the cross-surface vuln JOIN: findings are only visible when joining
+ * manifest dep nodes against lock dep nodes — invisible to per-surface analysis.
+ *
+ * @param artifactID - artifact scope.
+ * @param branch - branch scope.
+ */
+export async function loadDrift(
+  artifactID: string,
+  branch: string,
+): Promise<DriftFinding[]> {
+  if (isWailsAvailable()) {
+    const raw = await window.go.main.App.DriftForArtifact(undefined, artifactID, branch);
+    return raw.map((f) => ({
+      module: f.module,
+      ecosystem: f.ecosystem,
+      manifestVersion: f.manifestVersion,
+      lockVersion: f.lockVersion,
+      kind: f.kind,
+    }));
+  }
+  // Stub: no findings in mock context — graceful empty state.
+  return [];
+}
+
+/**
+ * loadNodePageImage fetches the lossless rendered page image for a doc.Page
+ * node, returned as a base64 data-URI string by the Go binding.
+ *
+ * Calls window.go.main.App.NodePageImage when Wails is available. Returns ""
+ * when the binding is unavailable, when the node is not a doc.Page node, or
+ * when the backend BlobStore is not wired — the caller should treat "" as
+ * "no image available" and show a placeholder.
+ *
+ * @param artifactID - artifact scope.
+ * @param branch - branch scope.
+ * @param nodeID - the doc.Page node to fetch the page image for.
+ */
+export async function loadNodePageImage(
+  artifactID: string,
+  branch: string,
+  nodeID: string,
+): Promise<string> {
+  if (isWailsAvailable()) {
+    return window.go.main.App.NodePageImage(undefined, artifactID, branch, nodeID);
+  }
+  // Stub: no image in mock context.
+  return "";
 }

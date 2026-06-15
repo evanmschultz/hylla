@@ -24,6 +24,7 @@ import NodeDetailPanel from "./NodeDetailPanel";
 import GraphLegend from "./GraphLegend";
 import ArtifactPicker from "./ArtifactPicker";
 import ConceptView from "./ConceptView";
+import DriftPanel from "./DriftPanel";
 import type { GraphDTO } from "../lib/graph-data";
 import { loadGraph, DEFAULT_ARTIFACT_ID, DEFAULT_BRANCH } from "../lib/graph-data";
 
@@ -178,6 +179,12 @@ const GraphShell: Component = () => {
           <ConceptView
             artifactID={artifactID()}
             branch={branch()}
+          />
+
+          {/* Drift panel: manifest-vs-lock dependency drift (cross-surface vuln JOIN) */}
+          <DriftPanel
+            artifactID={artifactID}
+            branch={branch}
           />
         </div>
       </Show>

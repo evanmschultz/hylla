@@ -20,9 +20,9 @@
  */
 
 import type { Component } from "solid-js";
-import { createResource, createSignal, Show } from "solid-js";
+import { createResource, Show } from "solid-js";
 import type { NodeDetailResult } from "../lib/graph-data";
-import { loadNodeDetail } from "../lib/graph-data";
+import { loadNodeDetail, loadNodePageImage } from "../lib/graph-data";
 
 // ─── Props ───────────────────────────────────────────────────────────────────
 
@@ -161,7 +161,39 @@ const NodeDetailPanel: Component<NodeDetailPanelProps> = (props) => {
           color: var(--accent-pressed, #d39243);
         }
 
-        /* Page image placeholder for doc.Page nodes */
+        /* Enrichment status pill */
+        .node-detail-enrichment-pill {
+          display: inline-block;
+          padding: 2px var(--space-2, 0.5rem);
+          border-radius: var(--radius-1, 4px);
+          font-family: var(--font-mono, ui-monospace, monospace);
+          font-size: 11px;
+          margin-left: var(--space-2, 0.5rem);
+          vertical-align: middle;
+        }
+
+        /* enriched → positive/green */
+        .node-detail-enrichment-pill--enriched {
+          background: color-mix(in srgb, #22c55e 14%, transparent);
+          border: 1px solid #16a34a;
+          color: #15803d;
+        }
+
+        /* pending / empty → amber/neutral */
+        .node-detail-enrichment-pill--pending {
+          background: var(--accent-soft, rgb(221 159 87 / 0.14));
+          border: 1px solid var(--accent-pressed, #d39243);
+          color: var(--accent-pressed, #d39243);
+        }
+
+        /* enrichment_ineligible → dim/muted */
+        .node-detail-enrichment-pill--ineligible {
+          background: var(--bg-chrome, #f9fafd);
+          border: 1px solid var(--border-subtle, rgba(0,0,0,0.08));
+          color: var(--text-tertiary, #6e7280);
+        }
+
+        /* Page image placeholder for doc.Page nodes (no image available) */
         .node-detail-page-image-placeholder {
           display: flex;
           align-items: center;
@@ -173,6 +205,29 @@ const NodeDetailPanel: Component<NodeDetailPanelProps> = (props) => {
           color: var(--text-tertiary, #6e7280);
           font-size: var(--text-sm, 0.875rem);
           font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+          margin-top: var(--space-2, 0.5rem);
+        }
+
+        /* Page image (when data-URI is available) */
+        .node-detail-page-image {
+          display: block;
+          max-width: 100%;
+          border: 1px solid var(--border-subtle, rgba(0,0,0,0.08));
+          border-radius: var(--radius-2, 6px);
+          margin-top: var(--space-2, 0.5rem);
+        }
+
+        /* Page image loading state */
+        .node-detail-page-image-loading {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          height: 80px;
+          background: var(--bg-chrome, #f9fafd);
+          border: 1px solid var(--border-subtle, rgba(0,0,0,0.08));
+          border-radius: var(--radius-2, 6px);
+          color: var(--text-secondary, #545862);
+          font-size: var(--text-sm, 0.875rem);
           margin-top: var(--space-2, 0.5rem);
         }
       `}</style>
@@ -209,26 +264,83 @@ const NodeDetailPanel: Component<NodeDetailPanelProps> = (props) => {
           {(_) => {
             const d = detail() as NodeDetailResult;
             const isConcept = d.kind.startsWith("concept.");
-            const isDocPage = d.kind === "doc.Page";
+            const isDocNode = d.kind.startsWith("doc.");
+
+            // Enrichment pill variant
+            const enrichmentPillClass = (): string => {
+              if (d.enrichmentStatus === "enriched") return "node-detail-enrichment-pill node-detail-enrichment-pill--enriched";
+              if (d.enrichmentStatus === "enrichment_ineligible") return "node-detail-enrichment-pill node-detail-enrichment-pill--ineligible";
+              return "node-detail-enrichment-pill node-detail-enrichment-pill--pending";
+            };
+            const enrichmentLabel = (): string => {
+              if (d.enrichmentStatus === "enriched") return "enriched";
+              if (d.enrichmentStatus === "enrichment_ineligible") return "ineligible";
+              return "pending";
+            };
+
+            // Page image resource: only active when the selected node is a doc.* node.
+            // SSR-safe: source returns false during SSR (window unavailable) so the
+            // resource does not fire server-side.
+            const pageImageSource = () =>
+              isDocNode ? props.nodeID : (false as const);
+
+            const [pageImage] = createResource(pageImageSource, async (nid) =>
+              loadNodePageImage(props.artifactID, props.branch, nid as string),
+            );
+
             return (
               <>
                 <span class="node-detail-kind" data-node-kind={d.kind}>
                   {d.kind}
                 </span>
 
+                {/* Enrichment status pill — always shown when detail is loaded */}
+                <span
+                  class={enrichmentPillClass()}
+                  data-testid="node-detail-enrichment-pill"
+                  data-enrichment-status={d.enrichmentStatus ?? "pending"}
+                  aria-label={`Enrichment status: ${enrichmentLabel()}`}
+                >
+                  {enrichmentLabel()}
+                </span>
+
                 <Show when={d.summary}>
                   <p class="node-detail-summary">{d.summary}</p>
                 </Show>
 
-                {/* Page image placeholder for doc.Page nodes */}
-                <Show when={isDocPage}>
-                  <div
-                    class="node-detail-page-image-placeholder"
-                    data-testid="node-detail-page-image-placeholder"
-                    aria-label="Page image not yet available"
-                  >
-                    Page image — coming in a future milestone
-                  </div>
+                {/* Page image for doc.* nodes: real image when available */}
+                <Show when={isDocNode}>
+                  <Show when={pageImage.error}>
+                    <div role="alert" data-tone="error" class="node-detail-error" data-testid="node-detail-page-image-error">
+                      Failed to load page image: {String(pageImage.error)}
+                    </div>
+                  </Show>
+                  <Show when={pageImage.loading}>
+                    <div class="node-detail-page-image-loading" role="status" aria-busy="true">
+                      Loading page image…
+                    </div>
+                  </Show>
+                  <Show when={!pageImage.loading && !pageImage.error}>
+                    <Show
+                      when={pageImage() && pageImage() !== ""}
+                      fallback={
+                        <div
+                          class="node-detail-page-image-placeholder"
+                          data-testid="node-detail-page-image-placeholder"
+                          aria-label="No page image available"
+                        >
+                          No page image available
+                        </div>
+                      }
+                    >
+                      <img
+                        class="node-detail-page-image"
+                        src={pageImage()}
+                        alt={`Page render for ${d.kind} node`}
+                        data-testid="node-detail-page-image"
+                      />
+                    </Show>
+                  </Show>
                 </Show>
 
                 {/* Concept metadata */}

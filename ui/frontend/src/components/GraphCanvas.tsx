@@ -22,7 +22,7 @@
  */
 
 import type { Component } from "solid-js";
-import { createSignal, createMemo, For, Show } from "solid-js";
+import { createSignal, createMemo, createEffect, For, Show } from "solid-js";
 import type { GraphDTO, GraphNode, GraphEdge } from "../lib/graph-data";
 import { loadNeighbors } from "../lib/graph-data";
 
@@ -58,6 +58,30 @@ function kindColors(kind?: string): { fill: string; stroke: string } {
   if (!kind) return KIND_COLORS["code"];
   const prefix = kind.split(".")[0] ?? "code";
   return KIND_COLORS[prefix] ?? KIND_COLORS["code"];
+}
+
+/**
+ * kindColorsDimmed returns a muted fill/stroke for nodes that are unenriched
+ * or pending enrichment, so users can visually identify which nodes still
+ * need enrichment. Preserves the relative tint of the kind prefix at reduced
+ * opacity, analogous to the existing edge/node dimming approach.
+ *
+ * NOTE: This requires an `enrichmentStatus` field on the graph node DTO.
+ * The current `GraphNode` interface does not carry this field — it must be
+ * added to the Go backend GraphNodeDTO + the mapRawGraphDTO seam in
+ * graph-data.ts before dimming becomes data-driven. This function is defined
+ * and ready; callers guard with `isDimmed` which safely returns false until
+ * the field is present.
+ */
+function kindColorsDimmed(kind?: string): { fill: string; stroke: string } {
+  if (!kind) return { fill: "var(--bg-chrome, #f9fafd)", stroke: "var(--border-subtle, rgba(0,0,0,0.20))" };
+  const prefix = kind.split(".")[0] ?? "code";
+  const base = KIND_COLORS[prefix] ?? KIND_COLORS["code"];
+  // Dim by blending the base fill with the muted surface at 50%, and fading stroke.
+  return {
+    fill: `color-mix(in srgb, ${base.fill} 50%, var(--bg-surface, #fcfcfc))`,
+    stroke: `color-mix(in srgb, ${base.stroke} 35%, var(--border-subtle, rgba(0,0,0,0.08)))`,
+  };
 }
 
 // ─── Geometry constants ───────────────────────────────────────────────────────
@@ -149,6 +173,27 @@ const GraphCanvas: Component<GraphCanvasProps> = (props) => {
   const [selectedID, setSelectedID] = createSignal<string | null>(null);
   const [expandError, setExpandError] = createSignal<string | null>(null);
   const [expandingID, setExpandingID] = createSignal<string | null>(null);
+
+  // ── Artifact-switch reset ───────────────────────────────────────────────────
+  // When the parent switches artifacts, `props.graphData` changes (it is a
+  // reactive prop accessor in SolidJS). Without this effect, the initial
+  // createSignal captures only the first value, so expanded neighbors and the
+  // old graph persist after an artifact switch.
+  //
+  // createEffect tracks `props.graphData` reactively (accessing both .nodes
+  // and .edges forces tracking). On change, we reset all canvas state: nodes,
+  // edges, selection, expansion error, and the currently-expanding node.
+  createEffect(() => {
+    // Access both branches to track both.
+    const nextNodes = props.graphData.nodes;
+    const nextEdges = props.graphData.edges;
+    setNodes(nextNodes);
+    setEdges(nextEdges);
+    setSelectedID(null);
+    props.onSelect?.(null);
+    setExpandError(null);
+    setExpandingID(null);
+  });
 
   const nodeMap = createMemo(() => buildNodeMap(nodes()));
 
@@ -301,7 +346,7 @@ const GraphCanvas: Component<GraphCanvasProps> = (props) => {
 
         .graph-node-rect {
           stroke-width: 1.5;
-          transition: filter 80ms ease;
+          transition: filter 80ms ease, opacity 80ms ease;
         }
 
         .graph-node-rect--selected {
@@ -311,6 +356,13 @@ const GraphCanvas: Component<GraphCanvasProps> = (props) => {
 
         .graph-node-rect--expanding {
           opacity: 0.6;
+        }
+
+        /* Dimmed variant for unenriched/pending-enrichment nodes.
+           Applied when node.enrichmentStatus is present and not "enriched".
+           Falls back gracefully when the field is absent (no dimming applied). */
+        .graph-node-rect--dimmed {
+          opacity: 0.45;
         }
 
         .graph-node-label {
@@ -397,13 +449,22 @@ const GraphCanvas: Component<GraphCanvasProps> = (props) => {
             {/* Nodes */}
             <For each={nodes()}>
               {(node) => {
-                const { fill, stroke } = kindColors(node.kind);
+                // Enrichment dimming: dim nodes that are not yet "enriched".
+                // GraphNode does not currently carry enrichmentStatus — the field
+                // must be added to the backend GraphNodeDTO + mapRawGraphDTO seam.
+                // Until then, `isDimmed` is always false and we fall through to
+                // the normal kindColors path (no visual change; no fabricated data).
+                const nodeWithEnrichment = node as GraphNode & { enrichmentStatus?: string };
+                const isDimmed = nodeWithEnrichment.enrichmentStatus !== undefined
+                  && nodeWithEnrichment.enrichmentStatus !== "enriched";
+                const { fill, stroke } = isDimmed ? kindColorsDimmed(node.kind) : kindColors(node.kind);
                 const isSelected = () => selectedID() === String(node.id);
                 const isExpanding = () => expandingID() === String(node.id);
                 const rectClass = () => {
-                  if (isExpanding()) return "graph-node-rect graph-node-rect--expanding";
-                  if (isSelected()) return "graph-node-rect graph-node-rect--selected";
-                  return "graph-node-rect";
+                  const base = isDimmed ? "graph-node-rect graph-node-rect--dimmed" : "graph-node-rect";
+                  if (isExpanding()) return `${base} graph-node-rect--expanding`;
+                  if (isSelected()) return `${base} graph-node-rect--selected`;
+                  return base;
                 };
                 return (
                   <g
