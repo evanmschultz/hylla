@@ -1,16 +1,14 @@
 /**
- * go-stub.ts — Vitest helper that stubs the Wails-injected window.go bridge.
+ * go-stub.ts -- Vitest helper that stubs the Wails-injected window.go bridge.
  *
  * Usage: call `installGoStub()` in a `beforeEach` / `beforeAll` block.
  * Call `removeGoStub()` in the matching `afterEach` / `afterAll` if needed.
  *
- * Surface stubbed: `window.go.main.App` — scoped strictly to the methods
- * declared in `ui/frontend/src/types/wails.d.ts` (Milestone 1.5):
- *   - Ping(): Promise<string>   — returns the sentinel "pong from hylla wails host"
- *
- * This stub intentionally covers ONLY Ping. When later drops add real product
- * methods (artifacts, graphs, search, ingestion), extend this stub to match
- * the updated wails.d.ts declaration rather than guessing the shape.
+ * Surface stubbed: `window.go.main.App` -- scoped strictly to the methods
+ * declared in `ui/frontend/src/types/wails.d.ts`:
+ *   - Ping(): Promise<string>
+ *   - GetArtifact(ref): Promise<ArtifactDTO>
+ *   - GraphForArtifact(artifactID, branch): Promise<GraphDTOWails>
  *
  * Wails port reference: live backend binds at http://localhost:34917 (set via
  * `wails dev -devserver localhost:34917` in magefile.go UiDev). Component
@@ -23,9 +21,9 @@
 
 /// <reference types="vitest/globals" />
 
-import type { ArtifactDTO } from '../../src/types/wails';
+import type { ArtifactDTO, GraphDTOWails } from '../../src/types/wails';
 
-/** Minimal stub matching the window.go.main.App surface (Milestone 1.5). */
+/** Minimal stub matching the window.go.main.App surface. */
 export const goStub = {
   main: {
     App: {
@@ -41,6 +39,23 @@ export const goStub = {
           contentHash: 'stub-hash',
           description: 'Stub artifact for ArtifactLiveRow component tests',
         }),
+      ),
+      /** Returns a deterministic GraphDTOWails with 2 seeded nodes and empty edges. */
+      GraphForArtifact: vi.fn(
+        (_artifactID: string, _branch: string): Promise<GraphDTOWails> =>
+          Promise.resolve({
+            nodes: [
+              { id: 'stub-node-1', label: 'StubNode1', x: 60, y: 60 },
+              { id: 'stub-node-2', label: 'StubNode2', x: 60, y: 148 },
+            ],
+            edges: [],
+            metadata: {
+              totalNodeCount: 2,
+              totalEdgeCount: 0,
+              returnedNodeCount: 2,
+              returnedEdgeCount: 0,
+            },
+          }),
       ),
     },
   },

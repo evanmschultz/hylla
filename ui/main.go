@@ -20,6 +20,11 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 )
 
+// ErrInvalidGraphRef is returned by GraphForArtifact when the artifactID or
+// branch parameter fails Wails-boundary validation. Callers may use errors.Is
+// to distinguish a malformed ref from a storage-layer miss.
+var ErrInvalidGraphRef = errors.New("invalid graph ref")
+
 // ErrInvalidArtifactRef is returned by GetArtifact when the supplied ref
 // string fails Wails-boundary validation. Callers may use errors.Is to
 // distinguish a malformed ref from a storage-layer miss.
@@ -29,22 +34,28 @@ var ErrInvalidArtifactRef = errors.New("invalid artifact ref")
 var assets embed.FS
 
 // App is the Wails application struct bound to the frontend via IPC.
-// It stores the Wails runtime context and the injected artifact service
-// used by IPC bindings.
+// It stores the Wails runtime context, the injected artifact service used by
+// IPC bindings, and the storage port used by graph queries.
 // Public methods on App are reachable from JavaScript as window.go.main.App.*
 type App struct {
 	ctx       context.Context
 	artifacts artifact.Artifact
+	storage   ports.StoragePort
 }
 
-// NewApp constructs an App with the given artifact service.
-// It panics if artifacts is nil.
-func NewApp(artifacts artifact.Artifact) *App {
+// NewApp constructs an App with the given artifact service and storage port.
+// It panics if artifacts or storage is nil, since both are required for the
+// IPC bindings to function correctly.
+func NewApp(artifacts artifact.Artifact, storage ports.StoragePort) *App {
 	if artifacts == nil {
 		panic("NewApp: artifacts service is nil")
 	}
+	if storage == nil {
+		panic("NewApp: storage port is nil")
+	}
 	return &App{
 		artifacts: artifacts,
+		storage:   storage,
 	}
 }
 
@@ -95,6 +106,30 @@ func (a *App) GetArtifact(ctx context.Context, ref string) (ArtifactDTO, error) 
 		return ArtifactDTO{}, err
 	}
 	return dtoFromMeta(meta), nil
+}
+
+// GraphForArtifact fetches all nodes for the artifact identified by artifactID
+// and branch, maps them to a GraphDTO, and returns it to the FE via Wails IPC.
+// Edges are not included in the current slice (edge-read is a later drop);
+// the returned GraphDTO always carries an empty Edges slice.
+//
+// artifactID must be non-empty and must not contain leading/trailing whitespace.
+// branch must be non-empty and must not contain leading/trailing whitespace.
+// Either violation returns ErrInvalidGraphRef. Storage errors are propagated
+// unchanged so callers can errors.Is against ports.ErrArtifactNotFound.
+func (a *App) GraphForArtifact(ctx context.Context, artifactID, branch string) (GraphDTO, error) {
+	if strings.TrimSpace(artifactID) != artifactID || artifactID == "" {
+		return GraphDTO{}, fmt.Errorf("GraphForArtifact: %w: artifactID %q is empty or has leading/trailing whitespace", ErrInvalidGraphRef, artifactID)
+	}
+	if strings.TrimSpace(branch) != branch || branch == "" {
+		return GraphDTO{}, fmt.Errorf("GraphForArtifact: %w: branch %q is empty or has leading/trailing whitespace", ErrInvalidGraphRef, branch)
+	}
+	ref := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
+	nodes, err := a.storage.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: ref})
+	if err != nil {
+		return GraphDTO{}, err
+	}
+	return graphDTOFromNodes(nodes), nil
 }
 
 // newAppOptions builds the wails options.App struct for the given App
@@ -193,7 +228,7 @@ func run() error {
 		return fmt.Errorf("storage init: %w", err)
 	}
 	artifacts := artifact.New(storage)
-	app := NewApp(artifacts)
+	app := NewApp(artifacts, storage)
 	return runWails(newAppOptions(app))
 }
 

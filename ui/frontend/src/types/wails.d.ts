@@ -4,16 +4,44 @@
 // ui/types.go; this file pins the TypeScript shape so consuming code
 // compiles cleanly without runtime-reading the JS bindings codegen.
 //
-// Milestone 1.5 surface: only App.Ping() — the cascade-drop DTOs were
-// stripped in droplet_go_strip per [[cascade-vs-product-separation]].
-// Real product methods (artifacts, graphs, search, ingestion) land in
-// later drops.
+// Milestone 1.5 surface: Ping, GetArtifact, GraphForArtifact.
 
 export interface ArtifactDTO {
   sourceURL: string;
   ingestTimestamp?: string;
   contentHash: string;
   description: string;
+}
+
+/** A single graph node with stable identity and deterministic coordinates. */
+export interface GraphNodeDTO {
+  id: string;
+  label?: string;
+  x: number;
+  y: number;
+}
+
+/** A graph edge connecting two nodes. No edges in the current slice. */
+export interface GraphEdgeDTO {
+  id: string;
+  source: string;
+  target: string;
+  label?: string;
+}
+
+/** Cap and count metadata for a returned graph view. */
+export interface GraphMetadataDTO {
+  totalNodeCount: number;
+  totalEdgeCount: number;
+  returnedNodeCount: number;
+  returnedEdgeCount: number;
+}
+
+/** Full graph DTO returned by App.GraphForArtifact. */
+export interface GraphDTOWails {
+  nodes: GraphNodeDTO[];
+  edges: GraphEdgeDTO[];
+  metadata: GraphMetadataDTO;
 }
 
 declare global {
@@ -23,6 +51,9 @@ declare global {
         App: {
           Ping(): Promise<string>;
           GetArtifact(ref: string): Promise<ArtifactDTO>;
+          // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
+          // artifactID is arg2, branch is arg3 — positional IPC forwarding.
+          GraphForArtifact(ctx: undefined, artifactID: string, branch: string): Promise<GraphDTOWails>;
         };
       };
     };

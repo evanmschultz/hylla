@@ -5,8 +5,9 @@
  * and graph consumers (rendering, navigation, limiting, route hydration).
  *
  * Types: GraphNode, GraphEdge, GraphMetadata, GraphDTO (declarative shape).
- * Loader: loadGraph() — the single swap seam. Returns mock data now; swap to
- *   `window.go.main.App.Graph*(...)` in a future drop without touching consumers.
+ * Loader: loadGraph() -- the single swap seam. Calls the live Wails binding
+ *   window.go.main.App.GraphForArtifact when available, falling back to the
+ *   mock fixture when the binding is absent (SSR / test / standalone dev).
  */
 
 /**
@@ -79,18 +80,87 @@ export interface GraphDTO {
 }
 
 /**
- * loadGraph — the single swap seam between mock and live data.
- *
- * Current behaviour: resolves with the deterministic `normalGraph` mock.
- * Future: swap the body to `window.go.main.App.Graph*(...)` without touching
- * any consumer (GraphViewLoader, graphs.astro, tests).
- *
- * Import contract: this function is browser-safe. It does NOT reference
- * `window` or any Wails binding — those land in the live swap.
+ * DEFAULT_ARTIFACT_ID is the artifact id used by loadGraph() when no artifact
+ * prop is passed. Matches the seeded-ref contract in ui/main.go newStorage().
  */
-export async function loadGraph(): Promise<GraphDTO> {
-  // Lazy import keeps the fixture module out of the main bundle when
-  // loadGraph is replaced by the live Wails binding in a future drop.
+export const DEFAULT_ARTIFACT_ID = "github.com/evanmschultz/hylla";
+
+/**
+ * DEFAULT_BRANCH is the branch used by loadGraph() when no branch prop is
+ * passed. Matches the seeded-ref contract in ui/main.go newStorage().
+ */
+export const DEFAULT_BRANCH = "polyglot-foundation";
+
+/**
+ * isWailsAvailable returns true when the Wails IPC bridge is present in the
+ * current runtime environment. Returns false during SSR, in Vitest, or when
+ * running against the bare Astro dev server without the Wails host.
+ *
+ * SSR-safe: never throws; checks typeof window before property access.
+ */
+export function isWailsAvailable(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.go?.main?.App?.GraphForArtifact === "function"
+  );
+}
+
+/**
+ * loadGraph -- the single swap seam between mock and live data.
+ *
+ * When the Wails IPC binding window.go.main.App.GraphForArtifact is
+ * available (live Wails host via `mage uiDev` or production build), calls it
+ * with the supplied artifactID and branch and maps the response to GraphDTO.
+ *
+ * Falls back to the deterministic normalGraph mock fixture when the binding
+ * is absent -- covering SSR, Vitest unit tests, and the bare Astro dev server.
+ *
+ * The single-seam contract: all consumers (GraphViewLoader, graphs.astro,
+ * tests) import and call loadGraph() only; they never import the binding or
+ * the fixture directly.
+ *
+ * @param artifactID - artifact id passed to GraphForArtifact. Defaults to
+ *   DEFAULT_ARTIFACT_ID when omitted.
+ * @param branch - branch passed to GraphForArtifact. Defaults to
+ *   DEFAULT_BRANCH when omitted.
+ */
+export async function loadGraph(
+  artifactID: string = DEFAULT_ARTIFACT_ID,
+  branch: string = DEFAULT_BRANCH,
+): Promise<GraphDTO> {
+  if (isWailsAvailable()) {
+    // Live path: call the Wails binding. The binding marshals Go GraphDTO to
+    // JSON; field names match the GraphDTO interface (id, label, x, y, etc.)
+    // via the json tags in ui/types.go GraphNodeDTO / GraphEdgeDTO.
+    // Wails v2 IPC forwards JS args positionally: arg1=context, arg2=artifactID,
+    // arg3=branch. Pass undefined for the context slot (mirrors the GetArtifact
+    // calling convention in ArtifactLiveRow.tsx: GetArtifact(undefined as any, ref)).
+    const raw = await window.go.main.App.GraphForArtifact(undefined, artifactID, branch);
+    return {
+      nodes: (raw.nodes ?? []).map((n) => ({
+        id: n.id,
+        label: n.label,
+        x: n.x,
+        y: n.y,
+      })),
+      edges: (raw.edges ?? []).map((e) => ({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        label: e.label,
+      })),
+      metadata: {
+        totalNodeCount: raw.metadata?.totalNodeCount ?? 0,
+        totalEdgeCount: raw.metadata?.totalEdgeCount ?? 0,
+        returnedNodeCount: raw.metadata?.returnedNodeCount ?? 0,
+        returnedEdgeCount: raw.metadata?.returnedEdgeCount ?? 0,
+      },
+    };
+  }
+
+  // Fallback path: lazy import keeps the fixture out of the production bundle
+  // when the live path is taken. Callers that stub window.go in Vitest bypass
+  // this branch via isWailsAvailable() returning true.
   const { normalGraph } = await import("../fixtures/mockGraph");
   return normalGraph;
 }

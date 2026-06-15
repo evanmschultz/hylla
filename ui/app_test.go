@@ -18,7 +18,7 @@ import (
 // playwright smoke tests + milestone-1 sanity check. The frontend stubs
 // window.go.main.App.Ping and asserts the host returns this exact string.
 func TestApp_Ping_ReturnsHostGreeting(t *testing.T) {
-	app := NewApp(artifact.New(&ports.FakeStorage{}))
+	app := NewApp(artifact.New(&ports.FakeStorage{}), &ports.FakeStorage{})
 	got := app.Ping()
 	want := "pong from hylla wails host"
 	if got != want {
@@ -31,7 +31,7 @@ func TestApp_Ping_ReturnsHostGreeting(t *testing.T) {
 // Drives coverage of the startup wiring path that wails itself invokes at
 // runtime but unit tests cannot otherwise reach.
 func TestApp_Startup_StoresContext(t *testing.T) {
-	app := NewApp(artifact.New(&ports.FakeStorage{}))
+	app := NewApp(artifact.New(&ports.FakeStorage{}), &ports.FakeStorage{})
 	ctx := context.Background()
 	app.startup(ctx)
 	if app.ctx != ctx {
@@ -45,7 +45,7 @@ func TestApp_Startup_StoresContext(t *testing.T) {
 // (which opens a native window) while still exercising the configuration
 // path that main() takes in production.
 func TestNewAppOptions_BindsAppAndWiresStartup(t *testing.T) {
-	app := NewApp(artifact.New(&ports.FakeStorage{}))
+	app := NewApp(artifact.New(&ports.FakeStorage{}), &ports.FakeStorage{})
 	opts := newAppOptions(app)
 	if opts.Title != "Hylla" {
 		t.Errorf("opts.Title = %q; want %q", opts.Title, "Hylla")
@@ -112,7 +112,7 @@ func TestNewApp_NilArtifactServicePanics(t *testing.T) {
 			t.Fatal("NewApp(nil) did not panic")
 		}
 	}()
-	_ = NewApp(nil)
+	_ = NewApp(nil, &ports.FakeStorage{})
 }
 
 // TestApp_GetArtifact_ReturnsDTOFromService verifies the happy path: a seeded
@@ -129,7 +129,7 @@ func TestApp_GetArtifact_ReturnsDTOFromService(t *testing.T) {
 			Description:     "test artifact",
 		},
 	}
-	app := NewApp(artifact.New(fake))
+	app := NewApp(artifact.New(fake), fake)
 	ctx := context.Background()
 
 	got, err := app.GetArtifact(ctx, "github.com/evanmschultz/hylla@polyglot-foundation")
@@ -166,7 +166,7 @@ func TestApp_GetArtifact_PropagatesNotFound(t *testing.T) {
 	fake := &ports.FakeStorage{
 		ReadArtifactErr: ports.ErrArtifactNotFound,
 	}
-	app := NewApp(artifact.New(fake))
+	app := NewApp(artifact.New(fake), fake)
 	ctx := context.Background()
 
 	_, err := app.GetArtifact(ctx, "github.com/evanmschultz/hylla@main")
@@ -192,7 +192,7 @@ func TestApp_GetArtifact_RejectsInvalidRefs(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &ports.FakeStorage{}
-			app := NewApp(artifact.New(fake))
+			app := NewApp(artifact.New(fake), fake)
 			ctx := context.Background()
 
 			_, err := app.GetArtifact(ctx, tc.ref)
@@ -277,6 +277,162 @@ func TestNewStorage_MalformedConnectTimeout_Fatals(t *testing.T) {
 	err := cmd.Run()
 	if err == nil {
 		t.Fatal("expected subprocess to exit non-zero due to log.Fatal; got exit 0")
+	}
+}
+
+// TestNewApp_NilStoragePanics verifies NewApp panics on a nil storage port so
+// misconfigured dependency graphs are caught at startup rather than producing
+// opaque nil-pointer dereferences at graph-query time.
+func TestNewApp_NilStoragePanics(t *testing.T) {
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("NewApp(artifacts, nil) did not panic")
+		}
+	}()
+	_ = NewApp(artifact.New(&ports.FakeStorage{}), nil)
+}
+
+// TestApp_GraphForArtifact_ReturnsNodeDTOs verifies the happy path: a seeded
+// FakeStorage with QueryNodesResult maps each node to a GraphNodeDTO with the
+// node's Core.ID as the DTO id, non-empty label, and non-negative x/y coords.
+// The returned GraphDTO carries empty Edges and Metadata matching the node count.
+func TestApp_GraphForArtifact_ReturnsNodeDTOs(t *testing.T) {
+	fake := &ports.FakeStorage{
+		QueryNodesResult: []ports.Node{
+			{
+				Core: ports.NodeCore{
+					ID:          "pkg/foo",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/evanmschultz/hylla", Branch: "main"},
+					Kind:        "code.Package",
+				},
+				CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+			},
+			{
+				Core: ports.NodeCore{
+					ID:          "pkg/bar",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/evanmschultz/hylla", Branch: "main"},
+					Kind:        "code.Package",
+				},
+				CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+			},
+		},
+	}
+	app := NewApp(artifact.New(fake), fake)
+	ctx := context.Background()
+
+	got, err := app.GraphForArtifact(ctx, "github.com/evanmschultz/hylla", "main")
+	if err != nil {
+		t.Fatalf("GraphForArtifact() error = %v; want nil", err)
+	}
+	if len(got.Nodes) != 2 {
+		t.Fatalf("Nodes len = %d; want 2", len(got.Nodes))
+	}
+	if got.Nodes[0].ID != "pkg/foo" {
+		t.Errorf("Nodes[0].ID = %q; want %q", got.Nodes[0].ID, "pkg/foo")
+	}
+	if got.Nodes[1].ID != "pkg/bar" {
+		t.Errorf("Nodes[1].ID = %q; want %q", got.Nodes[1].ID, "pkg/bar")
+	}
+	// Label must be non-empty (set to Core.ID).
+	if got.Nodes[0].Label == "" {
+		t.Error("Nodes[0].Label is empty; want non-empty")
+	}
+	// Coordinates must be non-negative.
+	if got.Nodes[0].X < 0 || got.Nodes[0].Y < 0 {
+		t.Errorf("Nodes[0] coords = (%v, %v); want non-negative", got.Nodes[0].X, got.Nodes[0].Y)
+	}
+	// Edges must be empty (edge-read is a later slice).
+	if len(got.Edges) != 0 {
+		t.Errorf("Edges len = %d; want 0", len(got.Edges))
+	}
+	// Metadata must reflect node count.
+	if got.Metadata.TotalNodeCount != 2 {
+		t.Errorf("Metadata.TotalNodeCount = %d; want 2", got.Metadata.TotalNodeCount)
+	}
+	if got.Metadata.ReturnedNodeCount != 2 {
+		t.Errorf("Metadata.ReturnedNodeCount = %d; want 2", got.Metadata.ReturnedNodeCount)
+	}
+	if got.Metadata.TotalEdgeCount != 0 || got.Metadata.ReturnedEdgeCount != 0 {
+		t.Errorf("Metadata edge counts = (%d, %d); want (0, 0)",
+			got.Metadata.TotalEdgeCount, got.Metadata.ReturnedEdgeCount)
+	}
+	// Verify the QueryNodes call was forwarded with the correct ArtifactRef.
+	if len(fake.QueryNodesCalls) != 1 {
+		t.Fatalf("QueryNodesCalls len = %d; want 1", len(fake.QueryNodesCalls))
+	}
+	wantRef := core.ArtifactRef{ArtifactID: "github.com/evanmschultz/hylla", Branch: "main"}
+	if fake.QueryNodesCalls[0].ArtifactRef != wantRef {
+		t.Errorf("QueryNodesCalls[0].ArtifactRef = %+v; want %+v", fake.QueryNodesCalls[0].ArtifactRef, wantRef)
+	}
+}
+
+// TestApp_GraphForArtifact_EmptyNodes verifies that an artifact with no nodes
+// returns a GraphDTO with empty Nodes and zero Metadata counts — not an error.
+func TestApp_GraphForArtifact_EmptyNodes(t *testing.T) {
+	fake := &ports.FakeStorage{
+		QueryNodesResult: []ports.Node{},
+	}
+	app := NewApp(artifact.New(fake), fake)
+	ctx := context.Background()
+
+	got, err := app.GraphForArtifact(ctx, "github.com/evanmschultz/hylla", "main")
+	if err != nil {
+		t.Fatalf("GraphForArtifact() error = %v; want nil", err)
+	}
+	if len(got.Nodes) != 0 {
+		t.Errorf("Nodes len = %d; want 0", len(got.Nodes))
+	}
+	if got.Metadata.TotalNodeCount != 0 || got.Metadata.ReturnedNodeCount != 0 {
+		t.Errorf("Metadata node counts = (%d, %d); want (0, 0)",
+			got.Metadata.TotalNodeCount, got.Metadata.ReturnedNodeCount)
+	}
+}
+
+// TestApp_GraphForArtifact_RejectsInvalidRefs verifies that empty or
+// whitespace-padded artifactID and branch return ErrInvalidGraphRef and make
+// zero calls to the storage layer.
+func TestApp_GraphForArtifact_RejectsInvalidRefs(t *testing.T) {
+	cases := []struct {
+		name       string
+		artifactID string
+		branch     string
+	}{
+		{"empty_artifactID", "", "main"},
+		{"empty_branch", "github.com/foo", ""},
+		{"whitespace_artifactID", " foo ", "main"},
+		{"whitespace_branch", "foo", " main "},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &ports.FakeStorage{}
+			app := NewApp(artifact.New(fake), fake)
+			ctx := context.Background()
+
+			_, err := app.GraphForArtifact(ctx, tc.artifactID, tc.branch)
+			if !errors.Is(err, ErrInvalidGraphRef) {
+				t.Errorf("GraphForArtifact(%q, %q) error = %v; want errors.Is(err, ErrInvalidGraphRef)",
+					tc.artifactID, tc.branch, err)
+			}
+			if len(fake.QueryNodesCalls) != 0 {
+				t.Errorf("storage was called %d times; want 0", len(fake.QueryNodesCalls))
+			}
+		})
+	}
+}
+
+// TestApp_GraphForArtifact_PropagatesStorageError verifies that a storage error
+// from QueryNodes is returned unchanged so callers can errors.Is against
+// ports.ErrArtifactNotFound or other sentinels.
+func TestApp_GraphForArtifact_PropagatesStorageError(t *testing.T) {
+	fake := &ports.FakeStorage{
+		QueryNodesErr: ports.ErrArtifactNotFound,
+	}
+	app := NewApp(artifact.New(fake), fake)
+	ctx := context.Background()
+
+	_, err := app.GraphForArtifact(ctx, "github.com/foo", "main")
+	if !errors.Is(err, ports.ErrArtifactNotFound) {
+		t.Errorf("GraphForArtifact() error = %v; want errors.Is(err, ports.ErrArtifactNotFound)", err)
 	}
 }
 
