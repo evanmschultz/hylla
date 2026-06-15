@@ -661,13 +661,16 @@ func UiBuild() error {
 //	mage integration
 //
 // Build tag: -tags=integration selects every *_test.go that begins with
-// //go:build integration. Race detector is on; timeout is bumped to 10m to
-// accommodate container startup on cold-Docker hosts.
+// //go:build integration. Race detector is on; -p 1 serializes package
+// execution so only one heavy dgraph testcontainers container runs at a time
+// (v25.3.5 never stabilizes under concurrent multi-container load); timeout
+// is bumped to 30m to accommodate the serialized container startup sequence
+// on cold-Docker hosts.
 //
 // Per droplet_11_6 AC A8: the target is documented as Docker-required and
 // passes HYLLA_INTEGRATION=1 to the child go-test process.
 func Integration() error {
-	cmd := exec.Command("go", "test", "-race", "-tags=integration", "-timeout=10m", "./...")
+	cmd := exec.Command("go", "test", "-p", "1", "-race", "-tags=integration", "-timeout=30m", "./...")
 	cmd.Env = append(os.Environ(), "HYLLA_INTEGRATION=1")
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

@@ -53,7 +53,7 @@ func TestIntegration_ReadArtifact_RoundTrip(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	endpoint := startDgraphContainer(ctx, t)
+	endpoint := sharedDgraphEndpoint
 	a := newAdapter(ctx, t, endpoint)
 
 	ref := core.ArtifactRef{
@@ -108,7 +108,7 @@ func TestIntegration_ReadArtifact_NotFound(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	endpoint := startDgraphContainer(ctx, t)
+	endpoint := sharedDgraphEndpoint
 	a := newAdapter(ctx, t, endpoint)
 
 	absent := core.ArtifactRef{
@@ -136,7 +136,7 @@ func TestIntegration_ReadArtifact_ScopeIsolation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	endpoint := startDgraphContainer(ctx, t)
+	endpoint := sharedDgraphEndpoint
 	a := newAdapter(ctx, t, endpoint)
 
 	refA := core.ArtifactRef{
@@ -189,7 +189,7 @@ func TestIntegration_ReadArtifact_Concurrent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	endpoint := startDgraphContainer(ctx, t)
+	endpoint := sharedDgraphEndpoint
 	a := newAdapter(ctx, t, endpoint)
 
 	ref := core.ArtifactRef{
@@ -250,7 +250,7 @@ func TestIntegration_ArtifactService_Smoke(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	endpoint := startDgraphContainer(ctx, t)
+	endpoint := sharedDgraphEndpoint
 	a := newAdapter(ctx, t, endpoint)
 
 	ref := core.ArtifactRef{

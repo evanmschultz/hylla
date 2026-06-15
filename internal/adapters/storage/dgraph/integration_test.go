@@ -52,6 +52,11 @@ import (
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
+// sharedDgraphEndpoint is set once by TestMain and reused by every test in the
+// package. A single container per package run eliminates per-test container
+// churn that caused flaky "server not ready / EOF" failures under v25.3.5.
+var sharedDgraphEndpoint string
+
 // dgraphImage is the pinned DGraph standalone container image used by every
 // integration test in this file. Per droplet_11_6 AC A3 + A4 the tag is a
 // concrete v25.X.Y release (NOT :latest, NOT a floating major / minor) so
@@ -59,11 +64,11 @@ import (
 // silently change behavior under the rebuild's integration suite.
 //
 // Tag selection (recorded for the droplet's completion-notes audit trail):
-// v25.0.0 is a shipped v25 release; it matches the dgo/v250 client module
+// v25.3.5 is a shipped v25 release; it matches the dgo/v250 client module
 // the adapter imports (github.com/dgraph-io/dgo/v250). Updates to a later
 // v25.X.Y land via an explicit edit to this literal — never via a floating
 // tag.
-const dgraphImage = "dgraph/standalone:v25.0.0"
+const dgraphImage = "dgraph/standalone:v25.3.5"
 
 // integrationEnvVar gates the suite at the env-layer per AC A8: even with
 // -tags=integration set, callers must opt in by exporting HYLLA_INTEGRATION=1.
@@ -74,9 +79,66 @@ const integrationEnvVar = "HYLLA_INTEGRATION"
 
 // containerStartTimeout bounds the wall-clock cost of pulling the DGraph
 // image and waiting for the standalone process to accept gRPC connections.
-// 120s is generous on cold-Docker hosts but still fails fast on a stuck
-// daemon rather than letting the test hang for the full -timeout=10m.
-const containerStartTimeout = 120 * time.Second
+// 300s accommodates v25.3.5 which needs longer to fully stabilize under
+// concurrent container load; still fails fast on a stuck daemon rather than
+// letting the test hang for the full -timeout=30m.
+const containerStartTimeout = 300 * time.Second
+
+// TestMain starts ONE shared DGraph container for the entire package test run,
+// sets sharedDgraphEndpoint, runs the suite, then terminates the container.
+// This eliminates per-test container churn that caused flaky "server not ready
+// / EOF" failures under v25.3.5 standalone with -p 1.
+func TestMain(m *testing.M) {
+	if os.Getenv(integrationEnvVar) != "1" {
+		// Not an integration run — execute tests immediately (they will
+		// self-skip via requireIntegration).
+		os.Exit(m.Run())
+	}
+
+	ctx := context.Background()
+	req := testcontainers.ContainerRequest{
+		Image:        dgraphImage,
+		ExposedPorts: []string{"9080/tcp", "8080/tcp"},
+		WaitingFor: wait.ForAll(
+			wait.ForListeningPort("9080/tcp").WithStartupTimeout(containerStartTimeout),
+			wait.ForHTTP("/health").WithPort("8080/tcp").WithStartupTimeout(containerStartTimeout),
+			wait.ForLog("Server is ready").WithStartupTimeout(containerStartTimeout),
+		).WithDeadline(containerStartTimeout),
+	}
+	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: req,
+		Started:          true,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "TestMain: start dgraph container: %v\n", err)
+		os.Exit(1)
+	}
+
+	host, err := container.Host(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "TestMain: container host: %v\n", err)
+		_ = container.Terminate(context.Background())
+		os.Exit(1)
+	}
+	port, err := container.MappedPort(ctx, "9080/tcp")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "TestMain: mapped port: %v\n", err)
+		_ = container.Terminate(context.Background())
+		os.Exit(1)
+	}
+	endpoint := fmt.Sprintf("%s:%s", host, port.Port())
+
+	if err := probeDgraphServing(ctx, endpoint); err != nil {
+		fmt.Fprintf(os.Stderr, "TestMain: dgraph readiness probe failed: %v\n", err)
+		_ = container.Terminate(context.Background())
+		os.Exit(1)
+	}
+
+	sharedDgraphEndpoint = endpoint
+	code := m.Run()
+	_ = container.Terminate(context.Background()) // best-effort
+	os.Exit(code)
+}
 
 // requireIntegration short-circuits the test when HYLLA_INTEGRATION is not
 // set to "1". Centralized so every TestX function uses the same gate.
@@ -87,62 +149,59 @@ func requireIntegration(t *testing.T) {
 	}
 }
 
-// startDgraphContainer spins up the pinned dgraph/standalone container and
-// returns the host:port endpoint of its gRPC Alpha port (9080/tcp). The
-// container is registered with t.Cleanup so termination runs regardless of
-// the test outcome.
-//
-// Wait strategy: two-layer defense via wait.ForAll:
-//
-//  1. wait.ForListeningPort("9080/tcp") — blocks until the Alpha gRPC port
-//     accepts TCP connections.
-//  2. wait.ForHTTP("/health").WithPort("8080/tcp") — polls DGraph's HTTP
-//     health endpoint until it returns HTTP 200. DGraph standalone exposes
-//     /health on port 8080; the endpoint returns 200 only when the Alpha
-//     node has completed its zero-coordination handshake and is fully ready
-//     to accept Alter() and Mutate() calls.
-//
-// Port-open alone (the previous strategy) was insufficient: DGraph opens
-// 9080 before alpha-zero coordination completes, so the Alter() schema-apply
-// in NewAdapter raced the readiness window and produced the gRPC error
-// "server is not ready to accept requests" on every test run.
-func startDgraphContainer(ctx context.Context, t *testing.T) string {
-	t.Helper()
+// probeDgraphServing polls the dgraph adapter until NewAdapter (which applies
+// the DQL schema via Alter) succeeds AND a ReadArtifact probe call returns nil
+// or ErrArtifactNotFound. It then confirms that a second consecutive NewAdapter
+// call also succeeds — guarding against the "errIndexingInProgress" window that
+// v25.3.5 opens between an Alter returning OK and DGraph finishing background
+// index build. Tests call NewAdapter themselves so the probe must drain that
+// window before returning. Backs off exponentially (cap 4s) for up to
+// containerStartTimeout. Returns an error (not t.Fatalf) for use in TestMain.
+func probeDgraphServing(ctx context.Context, endpoint string) error {
+	deadline := time.Now().Add(containerStartTimeout)
+	backoff := 500 * time.Millisecond
+	var lastErr error
+	cfg := dgraph.Config{Endpoint: endpoint, PoolSize: 2, ConnectTimeout: 10 * time.Second}
 
-	req := testcontainers.ContainerRequest{
-		Image:        dgraphImage,
-		ExposedPorts: []string{"9080/tcp", "8080/tcp"},
-		WaitingFor: wait.ForAll(
-			wait.ForListeningPort("9080/tcp").WithStartupTimeout(containerStartTimeout),
-			wait.ForHTTP("/health").WithPort("8080/tcp").WithStartupTimeout(containerStartTimeout),
-		).WithDeadline(containerStartTimeout),
-	}
-	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: req,
-		Started:          true,
-	})
-	if err != nil {
-		t.Fatalf("start dgraph container: %v", err)
-	}
-	t.Cleanup(func() {
-		// Use a fresh context so cleanup runs even if the test's ctx was
-		// cancelled. 30s is enough to stop and remove a stopped container.
-		stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := container.Terminate(stopCtx); err != nil {
-			t.Logf("terminate dgraph container: %v", err)
+	// Phase 1: wait until NewAdapter + ReadArtifact succeed.
+	for time.Now().Before(deadline) {
+		a, err := dgraph.NewAdapter(ctx, cfg)
+		if err == nil {
+			_, rerr := a.ReadArtifact(ctx, core.ArtifactRef{ArtifactID: "readiness-probe", Branch: "main"})
+			_ = a.Close()
+			if rerr == nil || errors.Is(rerr, ports.ErrArtifactNotFound) {
+				break
+			}
+			lastErr = rerr
+		} else {
+			lastErr = err
 		}
-	})
+		time.Sleep(backoff)
+		if backoff < 4*time.Second {
+			backoff *= 2
+		}
+	}
+	if time.Now().After(deadline) {
+		return fmt.Errorf("dgraph never became ready within %s (phase 1): %w", containerStartTimeout, lastErr)
+	}
 
-	host, err := container.Host(ctx)
-	if err != nil {
-		t.Fatalf("container host: %v", err)
+	// Phase 2: confirm a second NewAdapter call (another Alter round) also
+	// succeeds — this drains the errIndexingInProgress window before any test
+	// fires its own NewAdapter call.
+	backoff = 500 * time.Millisecond
+	for time.Now().Before(deadline) {
+		a, err := dgraph.NewAdapter(ctx, cfg)
+		if err == nil {
+			_ = a.Close()
+			return nil // both phases passed; indexing settled
+		}
+		lastErr = err
+		time.Sleep(backoff)
+		if backoff < 4*time.Second {
+			backoff *= 2
+		}
 	}
-	port, err := container.MappedPort(ctx, "9080/tcp")
-	if err != nil {
-		t.Fatalf("container mapped port: %v", err)
-	}
-	return fmt.Sprintf("%s:%s", host, port.Port())
+	return fmt.Errorf("dgraph indexing did not settle within %s (phase 2): %w", containerStartTimeout, lastErr)
 }
 
 // newAdapter constructs the *Adapter against the supplied gRPC endpoint with
@@ -150,6 +209,12 @@ func startDgraphContainer(ctx context.Context, t *testing.T) string {
 // a 30s connect timeout for the initial Alter() schema apply. Returns the
 // adapter and arranges Close via t.Cleanup so every test path closes the
 // gRPC client regardless of outcome (including failure paths).
+//
+// NewAdapter calls Alter to apply the DQL schema; when parallel tests run
+// concurrently against the shared container, DGraph v25.3.5 may return
+// errIndexingInProgress while a prior Alter's background index build is in
+// flight. newAdapter backs off and retries up to 60s to absorb that window
+// without failing the test prematurely.
 func newAdapter(ctx context.Context, t *testing.T, endpoint string) *dgraph.Adapter {
 	t.Helper()
 	cfg := dgraph.Config{
@@ -157,9 +222,24 @@ func newAdapter(ctx context.Context, t *testing.T, endpoint string) *dgraph.Adap
 		PoolSize:       4,
 		ConnectTimeout: 30 * time.Second,
 	}
-	a, err := dgraph.NewAdapter(ctx, cfg)
-	if err != nil {
-		t.Fatalf("new adapter: %v", err)
+	deadline := time.Now().Add(60 * time.Second)
+	backoff := 500 * time.Millisecond
+	var a *dgraph.Adapter
+	var lastErr error
+	for time.Now().Before(deadline) {
+		var err error
+		a, err = dgraph.NewAdapter(ctx, cfg)
+		if err == nil {
+			break
+		}
+		lastErr = err
+		time.Sleep(backoff)
+		if backoff < 4*time.Second {
+			backoff *= 2
+		}
+	}
+	if a == nil {
+		t.Fatalf("new adapter: %v", lastErr)
 	}
 	t.Cleanup(func() {
 		if err := a.Close(); err != nil {
@@ -244,7 +324,7 @@ func TestIntegration_AllNineMethods(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	endpoint := startDgraphContainer(ctx, t)
+	endpoint := sharedDgraphEndpoint
 	a := newAdapter(ctx, t, endpoint)
 
 	ref := core.ArtifactRef{
@@ -395,7 +475,7 @@ func TestIntegration_QueryEdges_RoundTrip(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	endpoint := startDgraphContainer(ctx, t)
+	endpoint := sharedDgraphEndpoint
 	a := newAdapter(ctx, t, endpoint)
 
 	ref := core.ArtifactRef{ArtifactID: "github.com/example/query-edges", Branch: "main"}
@@ -488,7 +568,7 @@ func TestIntegration_QueryNodes_ArtifactRefScopeIsolation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	endpoint := startDgraphContainer(ctx, t)
+	endpoint := sharedDgraphEndpoint
 	a := newAdapter(ctx, t, endpoint)
 
 	refA := core.ArtifactRef{ArtifactID: "github.com/example/scope-a", Branch: "main"}
@@ -569,7 +649,7 @@ func TestIntegration_WriteEdges_PartialFailure(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	endpoint := startDgraphContainer(ctx, t)
+	endpoint := sharedDgraphEndpoint
 	a := newAdapter(ctx, t, endpoint)
 
 	ref := core.ArtifactRef{ArtifactID: "github.com/example/batch-partial", Branch: "main"}
@@ -672,20 +752,40 @@ func TestIntegration_CloseThenCall(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	endpoint := startDgraphContainer(ctx, t)
+	endpoint := sharedDgraphEndpoint
 	// Note: NOT using newAdapter's t.Cleanup-managed adapter because we
 	// close explicitly before the per-method assertions and want full
 	// control over the lifecycle. The cleanup-Close in newAdapter is
 	// idempotent so re-using it would also be fine, but constructing
 	// directly here keeps the test self-contained.
+	//
+	// Retry loop absorbs errIndexingInProgress when parallel tests race
+	// DGraph's background index build triggered by concurrent Alter calls.
 	cfg := dgraph.Config{
 		Endpoint:       endpoint,
 		PoolSize:       4,
 		ConnectTimeout: 30 * time.Second,
 	}
-	a, err := dgraph.NewAdapter(ctx, cfg)
-	if err != nil {
-		t.Fatalf("new adapter: %v", err)
+	var a *dgraph.Adapter
+	{
+		dl := time.Now().Add(60 * time.Second)
+		bo := 500 * time.Millisecond
+		var lastErr error
+		for time.Now().Before(dl) {
+			var err error
+			a, err = dgraph.NewAdapter(ctx, cfg)
+			if err == nil {
+				break
+			}
+			lastErr = err
+			time.Sleep(bo)
+			if bo < 4*time.Second {
+				bo *= 2
+			}
+		}
+		if a == nil {
+			t.Fatalf("new adapter: %v", lastErr)
+		}
 	}
 
 	// Close immediately.

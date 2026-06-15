@@ -21,6 +21,7 @@ package ingest_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -40,6 +41,11 @@ import (
 	"github.com/evanmschultz/hylla/internal/ingest"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
+
+// sharedDgraphEndpoint is set once by TestMain and reused by every test in the
+// package. A single container per package run eliminates per-test container
+// churn that caused flaky "server not ready / EOF" failures under v25.3.5.
+var sharedDgraphEndpoint string
 
 // goldmarkDocParser is a minimal real ingest.DocParserPort backed by Goldmark.
 // It projects a Markdown document into the ordered ingest.DocSection slice the
@@ -87,12 +93,71 @@ func (p *goldmarkDocParser) ParseDoc(_ context.Context, _ string, src []byte) ([
 // dgraphImage is the pinned DGraph standalone image. Matches the dgo/v250
 // client module the adapter imports; updates land via an explicit literal edit,
 // never a floating tag. Kept in lockstep with the dgraph adapter's own
-// integration test image constant.
-const dgraphImage = "dgraph/standalone:v25.0.0"
+// integration test image constant (v25.3.5).
+const dgraphImage = "dgraph/standalone:v25.3.5"
 
 const integrationEnvVar = "HYLLA_INTEGRATION"
 
-const containerStartTimeout = 120 * time.Second
+// containerStartTimeout bounds the wall-clock cost of pulling the DGraph image
+// and waiting for the standalone process to accept gRPC connections. 300s
+// accommodates v25.3.5 which needs longer to fully stabilize.
+const containerStartTimeout = 300 * time.Second
+
+// TestMain starts ONE shared DGraph container for the entire package test run,
+// sets sharedDgraphEndpoint, runs the suite, then terminates the container.
+// This eliminates per-test container churn that caused flaky "server not ready
+// / EOF" failures under v25.3.5 standalone with -p 1.
+func TestMain(m *testing.M) {
+	if os.Getenv(integrationEnvVar) != "1" {
+		// Not an integration run — execute tests immediately (they will
+		// self-skip via requireIntegration).
+		os.Exit(m.Run())
+	}
+
+	ctx := context.Background()
+	req := testcontainers.ContainerRequest{
+		Image:        dgraphImage,
+		ExposedPorts: []string{"9080/tcp", "8080/tcp"},
+		WaitingFor: wait.ForAll(
+			wait.ForListeningPort("9080/tcp").WithStartupTimeout(containerStartTimeout),
+			wait.ForHTTP("/health").WithPort("8080/tcp").WithStartupTimeout(containerStartTimeout),
+			wait.ForLog("Server is ready").WithStartupTimeout(containerStartTimeout),
+		).WithDeadline(containerStartTimeout),
+	}
+	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: req,
+		Started:          true,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "TestMain: start dgraph container: %v\n", err)
+		os.Exit(1)
+	}
+
+	host, err := container.Host(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "TestMain: container host: %v\n", err)
+		_ = container.Terminate(context.Background())
+		os.Exit(1)
+	}
+	port, err := container.MappedPort(ctx, "9080/tcp")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "TestMain: mapped port: %v\n", err)
+		_ = container.Terminate(context.Background())
+		os.Exit(1)
+	}
+	endpoint := fmt.Sprintf("%s:%s", host, port.Port())
+
+	if err := probeDgraphServing(ctx, endpoint); err != nil {
+		fmt.Fprintf(os.Stderr, "TestMain: dgraph readiness probe failed: %v\n", err)
+		_ = container.Terminate(context.Background())
+		os.Exit(1)
+	}
+
+	sharedDgraphEndpoint = endpoint
+	code := m.Run()
+	_ = container.Terminate(context.Background()) // best-effort
+	os.Exit(code)
+}
 
 // requireIntegration short-circuits when HYLLA_INTEGRATION != 1 so a bare
 // `go test -tags=integration` on a Docker-less host skips rather than hangs.
@@ -103,56 +168,94 @@ func requireIntegration(t *testing.T) {
 	}
 }
 
-// startDgraphContainer spins up the pinned dgraph/standalone container and
-// returns its gRPC Alpha (9080) host:port. Mirrors the wait strategy used by
-// the dgraph adapter's integration test: port-listening plus HTTP /health, so
-// the Alter() schema apply in NewAdapter does not race the readiness window.
-func startDgraphContainer(ctx context.Context, t *testing.T) string {
-	t.Helper()
-	req := testcontainers.ContainerRequest{
-		Image:        dgraphImage,
-		ExposedPorts: []string{"9080/tcp", "8080/tcp"},
-		WaitingFor: wait.ForAll(
-			wait.ForListeningPort("9080/tcp").WithStartupTimeout(containerStartTimeout),
-			wait.ForHTTP("/health").WithPort("8080/tcp").WithStartupTimeout(containerStartTimeout),
-		).WithDeadline(containerStartTimeout),
-	}
-	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: req,
-		Started:          true,
-	})
-	if err != nil {
-		t.Fatalf("start dgraph container: %v", err)
-	}
-	t.Cleanup(func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := container.Terminate(stopCtx); err != nil {
-			t.Logf("terminate dgraph container: %v", err)
+// probeDgraphServing polls the dgraph adapter until NewAdapter (which applies
+// the DQL schema via Alter) succeeds AND a ReadArtifact probe call returns nil
+// or ErrArtifactNotFound. It then confirms that a second consecutive NewAdapter
+// call also succeeds — guarding against the "errIndexingInProgress" window that
+// v25.3.5 opens between an Alter returning OK and DGraph finishing background
+// index build. Tests call NewAdapter themselves so the probe must drain that
+// window before returning. Backs off exponentially (cap 4s) for up to
+// containerStartTimeout. Returns an error (not t.Fatalf) for use in TestMain.
+func probeDgraphServing(ctx context.Context, endpoint string) error {
+	deadline := time.Now().Add(containerStartTimeout)
+	backoff := 500 * time.Millisecond
+	var lastErr error
+	cfg := dgraph.Config{Endpoint: endpoint, PoolSize: 2, ConnectTimeout: 10 * time.Second}
+
+	// Phase 1: wait until NewAdapter + ReadArtifact succeed.
+	for time.Now().Before(deadline) {
+		a, err := dgraph.NewAdapter(ctx, cfg)
+		if err == nil {
+			_, rerr := a.ReadArtifact(ctx, core.ArtifactRef{ArtifactID: "readiness-probe", Branch: "main"})
+			_ = a.Close()
+			if rerr == nil || errors.Is(rerr, ports.ErrArtifactNotFound) {
+				break
+			}
+			lastErr = rerr
+		} else {
+			lastErr = err
 		}
-	})
-	host, err := container.Host(ctx)
-	if err != nil {
-		t.Fatalf("container host: %v", err)
+		time.Sleep(backoff)
+		if backoff < 4*time.Second {
+			backoff *= 2
+		}
 	}
-	port, err := container.MappedPort(ctx, "9080/tcp")
-	if err != nil {
-		t.Fatalf("container mapped port: %v", err)
+	if time.Now().After(deadline) {
+		return fmt.Errorf("dgraph never became ready within %s (phase 1): %w", containerStartTimeout, lastErr)
 	}
-	return fmt.Sprintf("%s:%s", host, port.Port())
+
+	// Phase 2: confirm a second NewAdapter call (another Alter round) also
+	// succeeds — this drains the errIndexingInProgress window before any test
+	// fires its own NewAdapter call.
+	backoff = 500 * time.Millisecond
+	for time.Now().Before(deadline) {
+		a, err := dgraph.NewAdapter(ctx, cfg)
+		if err == nil {
+			_ = a.Close()
+			return nil // both phases passed; indexing settled
+		}
+		lastErr = err
+		time.Sleep(backoff)
+		if backoff < 4*time.Second {
+			backoff *= 2
+		}
+	}
+	return fmt.Errorf("dgraph indexing did not settle within %s (phase 2): %w", containerStartTimeout, lastErr)
 }
 
 // newAdapter constructs the real dgraph.Adapter against endpoint and registers
 // Close via t.Cleanup.
+//
+// NewAdapter calls Alter to apply the DQL schema; when parallel tests run
+// concurrently against the shared container, DGraph v25.3.5 may return
+// errIndexingInProgress while a prior Alter's background index build is in
+// flight. newAdapter backs off and retries up to 60s to absorb that window
+// without failing the test prematurely.
 func newAdapter(ctx context.Context, t *testing.T, endpoint string) *dgraph.Adapter {
 	t.Helper()
-	a, err := dgraph.NewAdapter(ctx, dgraph.Config{
+	cfg := dgraph.Config{
 		Endpoint:       endpoint,
 		PoolSize:       4,
 		ConnectTimeout: 30 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("new adapter: %v", err)
+	}
+	deadline := time.Now().Add(60 * time.Second)
+	backoff := 500 * time.Millisecond
+	var a *dgraph.Adapter
+	var lastErr error
+	for time.Now().Before(deadline) {
+		var err error
+		a, err = dgraph.NewAdapter(ctx, cfg)
+		if err == nil {
+			break
+		}
+		lastErr = err
+		time.Sleep(backoff)
+		if backoff < 4*time.Second {
+			backoff *= 2
+		}
+	}
+	if a == nil {
+		t.Fatalf("new adapter: %v", lastErr)
 	}
 	t.Cleanup(func() {
 		if err := a.Close(); err != nil {
@@ -207,7 +310,7 @@ func TestIntegration_Ingest_RoundTrips(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	endpoint := startDgraphContainer(ctx, t)
+	endpoint := sharedDgraphEndpoint
 	adapter := newAdapter(ctx, t, endpoint)
 
 	root := writeFixtureRepo(t)
@@ -285,7 +388,7 @@ func TestIntegration_Ingest_MixedCodeAndDoc(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	endpoint := startDgraphContainer(ctx, t)
+	endpoint := sharedDgraphEndpoint
 	adapter := newAdapter(ctx, t, endpoint)
 
 	root := writeMixedFixtureRepo(t)
