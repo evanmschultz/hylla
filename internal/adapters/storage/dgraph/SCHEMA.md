@@ -27,18 +27,18 @@ procedurally by the adapter — see "Forward-Only Invariant" below.
 
 ## Predicate Groups
 
-The DQL file groups predicates into four families that mirror the
+The DQL file groups predicates into five families that mirror the
 `internal/ports/storage.go` DTO shape:
 
 1. **Universal node predicates** — the 16 fields carried by every `Node`
    regardless of kind. Map one-to-one with `ports.NodeCore` (SPEC §4.1
    universal predicates).
-2. **Extension predicates** — the 8 fields populated only when a Node's Kind
+2. **Extension predicates** — the fields populated only when a Node's Kind
    prefix matches the corresponding extension. Map to `ports.CodeNodeExt`,
-   `ports.DocNodeExt`, `ports.ConceptNodeExt`, `ports.PaperNodeExt`
-   (SPEC §4.2.1 + §4.2.2). The Kind prefix to extension pointer pairing is
-   procedural (enforced by `NodeCore.Validate(&node)` in the port layer
-   before any write), not a DGraph schema constraint.
+   `ports.DocNodeExt`, `ports.ConceptNodeExt`, `ports.PaperNodeExt`, and
+   `ports.DepNodeExt` (SPEC §4.2.1 + §4.2.2). The Kind prefix to extension
+   pointer pairing is procedural (enforced by `NodeCore.Validate(&node)` in
+   the port layer before any write), not a DGraph schema constraint.
 3. **Node-locator-contract predicates** — the 12 fields carrying CST-anchored
    positional metadata and file hashing for parser-independent round-trip
    support (SPEC §6.7.5, drop_020). Fields include byte/line/column boundaries
@@ -75,10 +75,13 @@ predicate carries an index "just in case."
   locator-contract lookups filter on (file_path, visibility, file_raw_hash,
   file_norm_hash). Hash indexes are cheaper than `exact` for pure equality
   lookups, which is the only access pattern these predicates carry.
-- `@index(exact)` on `slug` and `doi` — these are externally-stable identity
-  keys (the slug-stability invariant from SPEC §1.1.18 and the DOI external
-  reference convention) and may participate in range or sorted-equality
-  lookups beyond pure hash equality.
+- `@index(exact)` on `slug`, `doi`, `dep_name`, and `dep_surface` — these
+  are externally-stable identity keys or primary JOIN predicates. `slug` and
+  `doi` obey the slug-stability invariant (SPEC §1.1.18) and DOI convention.
+  `dep_name` and `dep_surface` use `@index(exact)` because `DepDrift` must
+  fetch all dep.* nodes for an artifact and then identify rows by exact module
+  name and surface string; `exact` rather than `hash` allows future equality
+  filters inside DQL without sacrificing range-query capability.
 - `@index(int)` on `version_start`, `version_end`, `edge_version_start`,
   `edge_version_end`, `heading_level`, `publication_year` — these support the
   version-window range filters that SPEC §3.1.2 historical reads and SPEC
@@ -125,6 +128,41 @@ Rationale:
 
 This shape mirrors `ports.ArtifactMeta.Description` and the other free-text
 predicates: DGraph stores it, no index, the adapter owns the contents.
+
+## Dep Node Extension Predicates
+
+`dep_name`, `dep_version`, `dep_surface`, and `dep_ecosystem` are the four
+fields that power Hylla's cross-surface dependency drift detection. They are
+populated only for `dep.*` nodes (e.g. `dep.Module`) and empty for every
+other node family — `omitempty` in the adapter drops them from the DGraph
+mutation when not applicable, so they do not pollute non-dep rows.
+
+| Predicate | Index | Purpose |
+|---|---|---|
+| `dep_name` | `@index(exact)` | Canonical module path / package name (e.g. `github.com/foo/bar`). Primary JOIN key across surfaces. |
+| `dep_version` | _(none)_ | Declared version string (e.g. `v1.2.3`). Read as secondary payload after the `dep_name` hit; no range query. |
+| `dep_surface` | `@index(exact)` | Which surface declared this node: `"manifest"` (go.mod / package.json) or `"lock"` (go.sum / package-lock.json). `DepDrift` groups by `dep_name` and compares across surfaces. |
+| `dep_ecosystem` | `@index(hash)` | Package ecosystem (e.g. `"go"`, `"npm"`). Scopes multi-ecosystem artifacts so a module name collision across ecosystems is not falsely joined. |
+
+### DriftChecker JOIN design
+
+`Adapter.DepDrift` (drift.go) implements `ports.DriftChecker.DepDrift`:
+
+1. A DQL query fetches every current-version row for the artifact scoped by
+   `eq(artifact_id, $aid) AND eq(version_end, <OpenVersionEnd>)`.
+2. Rows are filtered to `dep.*` kinds client-side (kind prefix check in Go).
+3. Rows are grouped in Go by `(dep_name, dep_ecosystem)` — one `surfaces`
+   struct per logical module collecting the `ManifestVersion` and `LockVersion`.
+4. After grouping, three DriftKind variants are computed:
+   - `DriftVersionMismatch`: both surfaces present, versions differ.
+   - `DriftMissingLock`: manifest present, lock absent.
+   - `DriftOrphanLock`: lock present, manifest absent.
+   - No finding when both surfaces carry the same version.
+5. Results are sorted by `(Module, Kind)` for deterministic output.
+
+DGraph lacks a native GROUP BY aggregate, so the Go-side grouping is the
+correct pattern. The per-artifact dep row count is bounded (typically hundreds
+per artifact), so the in-process grouping is safe and simple to reason over.
 
 ## Confidence Tier and Provenance Predicates
 

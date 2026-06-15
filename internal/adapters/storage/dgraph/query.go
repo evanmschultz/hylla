@@ -116,6 +116,10 @@ query readNode($aid: string, $br: string, $nid: string, $vend: int) {
     domain
     doi
     publication_year
+    dep_name
+    dep_version
+    dep_surface
+    dep_ecosystem
   }
 }`
 	vars := map[string]string{
@@ -600,6 +604,10 @@ func buildQueryNodesDQL(q ports.NodeQuery) (string, map[string]string) {
 	b.WriteString("    domain\n")
 	b.WriteString("    doi\n")
 	b.WriteString("    publication_year\n")
+	b.WriteString("    dep_name\n")
+	b.WriteString("    dep_version\n")
+	b.WriteString("    dep_surface\n")
+	b.WriteString("    dep_ecosystem\n")
 	b.WriteString("  }\n")
 	b.WriteString("}\n")
 	return b.String(), vars
@@ -683,6 +691,13 @@ type jsonRow struct {
 	Domain            string `json:"domain,omitempty"`
 	DOI               string `json:"doi,omitempty"`
 	PublicationYear   int    `json:"publication_year,omitempty"`
+
+	// dep.* extension predicates — populated for dep.* nodes; empty for all
+	// other node families. Hydrated into DepExt by jsonToNode.
+	DepName      string `json:"dep_name,omitempty"`
+	DepVersion   string `json:"dep_version,omitempty"`
+	DepSurface   string `json:"dep_surface,omitempty"`
+	DepEcosystem string `json:"dep_ecosystem,omitempty"`
 
 	// Content-addressed binary refs (SPEC §6.6.6) — JSON-encoded ports.BlobRef
 	// strings; "" means absent. Decoded onto the node by applyBlobRefs at the
@@ -780,6 +795,15 @@ func jsonToNode(r jsonRow) ports.Node {
 		n.PaperExt = &ports.PaperNodeExt{
 			DOI:             r.DOI,
 			PublicationYear: r.PublicationYear,
+		}
+	case strings.HasPrefix(r.Kind, "dep."):
+		// Hydrate dep.* extension predicates into DepExt so the round-trip
+		// from WriteNode → ReadNode / QueryNodes is lossless for dep nodes.
+		n.DepExt = &ports.DepNodeExt{
+			Name:      r.DepName,
+			Version:   r.DepVersion,
+			Surface:   r.DepSurface,
+			Ecosystem: r.DepEcosystem,
 		}
 	}
 	return n

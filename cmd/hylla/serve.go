@@ -58,13 +58,30 @@ func runServe(ctx context.Context, cfg config.Config) error {
 // is split out of runServe so the server-construction-and-run path is unit
 // testable with a fake StoragePort and an in-memory transport, independent of
 // the DGraph adapter and the concrete stdio wire.
+//
+// DriftChecker wiring: if storage also implements ports.DriftChecker (i.e. the
+// concrete *dgraph.Adapter passed by runServe), the hylla_vuln_drift tool is
+// registered via WithDriftChecker. A type assertion is used rather than adding
+// a second parameter because both interfaces are satisfied by the same concrete
+// type and callers that pass a read-only stub (tests, future adapters) get
+// a graceful no-op: WithDriftChecker(nil) is treated as absent by the server.
 func serveOverTransport(ctx context.Context, storage ports.StoragePort, transport sdkmcp.Transport) error {
 	// Wire the bage structural parser so the production server registers the
 	// hylla_ingest WRITE tool (which has no meaning without a parser) and so the
 	// Class-A (deterministic §6.12) skill surface has a parser seam to gather
 	// real source files for the check pipeline. Without WithParser the server is
 	// a READ-only adapter and every Class-A skill run fails loud as unsupported.
-	srv, err := mcp.NewServer(storage, mcp.WithParser(bageparser.NewParser()))
+	opts := []mcp.Option{mcp.WithParser(bageparser.NewParser())}
+
+	// Wire the DriftChecker when the storage adapter also implements it. The
+	// concrete *dgraph.Adapter satisfies both ports.StoragePort and
+	// ports.DriftChecker; a plain StoragePort stub (tests) does not and the
+	// type assertion yields nil, which WithDriftChecker treats as absent.
+	if dc, ok := storage.(ports.DriftChecker); ok {
+		opts = append(opts, mcp.WithDriftChecker(dc))
+	}
+
+	srv, err := mcp.NewServer(storage, opts...)
 	if err != nil {
 		return fmt.Errorf("build mcp server: %w", err)
 	}

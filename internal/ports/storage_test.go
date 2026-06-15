@@ -459,6 +459,72 @@ func TestFakeStorage_WriteNode_ValidationMatrix(t *testing.T) {
 			wantErr: false,
 		},
 
+		// ── dep.* ────────────────────────────────────────────────────────────
+
+		{
+			// Happy path: dep.Module with DepExt set, all other Ext pointers nil.
+			// Exercises the "dep." prefix case added by the dep-node family drop.
+			name: "dep_happy_DepExt_set",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "dep1",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "dep.Module",
+				},
+				DepExt: &ports.DepNodeExt{
+					Name:      "github.com/foo/bar",
+					Version:   "v1.2.3",
+					Surface:   "manifest",
+					Ecosystem: "go",
+				},
+			},
+			wantErr: false,
+		},
+		{
+			// dep.Module with DepExt nil — validation must reject because the
+			// required pointer is absent.
+			name: "dep_ExtNil_DepExt_nil",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "dep2",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "dep.Module",
+				},
+				DepExt: nil,
+			},
+			wantErr: true,
+		},
+		{
+			// dep.Module with DepExt set but CodeExt also set — validation must
+			// reject the extra pointer. Only DepExt should be non-nil for dep.*.
+			name: "dep_ExtraExtSet_CodeExt_also_set",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "dep3",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "dep.Module",
+				},
+				DepExt:  &ports.DepNodeExt{Name: "github.com/foo/bar", Surface: "manifest", Ecosystem: "go"},
+				CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+			},
+			wantErr: true,
+		},
+		{
+			// A non-dep node (code.Block) with DepExt set — validation must reject
+			// because DepExt must be nil when Core.Kind does not start with "dep.".
+			name: "non_dep_node_DepExt_stray_set",
+			node: ports.Node{
+				Core: ports.NodeCore{
+					ID:          "dep4",
+					ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+					Kind:        "code.Block",
+				},
+				CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+				DepExt:  &ports.DepNodeExt{Name: "github.com/foo/bar"},
+			},
+			wantErr: true,
+		},
+
 		// ── locator contract (§6.7.5) ────────────────────────────────────
 
 		{

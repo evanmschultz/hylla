@@ -64,6 +64,13 @@ type Server struct {
 	// hylla_skill_list tools are registered only when a recipe set is wired,
 	// because there is nothing to run or list without one.
 	recipes *skill.RecipeSet
+
+	// driftChecker is the cross-surface dependency drift boundary. It is
+	// OPTIONAL: a Server constructed without WithDriftChecker exposes no
+	// hylla_vuln_drift tool, so the existing surfaces keep their exact prior
+	// wiring. The hylla_vuln_drift tool is registered only when a drift checker
+	// is wired, because there is no dependency surface to JOIN without one.
+	driftChecker ports.DriftChecker
 }
 
 // Option configures a Server at construction. Options are applied in order by
@@ -94,6 +101,19 @@ func WithSkills(recipes *skill.RecipeSet) Option {
 	return func(s *Server) {
 		if recipes != nil {
 			s.recipes = recipes
+		}
+	}
+}
+
+// WithDriftChecker wires a ports.DriftChecker so the Server also registers the
+// hylla_vuln_drift tool. Without it the Server exposes no drift surface — the
+// option is additive and changes none of the existing tool wiring when omitted.
+// A nil checker is ignored (treated as absent) so the option is safe to pass
+// unconditionally from a caller that may not have a drift checker configured.
+func WithDriftChecker(dc ports.DriftChecker) Option {
+	return func(s *Server) {
+		if dc != nil {
+			s.driftChecker = dc
 		}
 	}
 }
@@ -210,6 +230,21 @@ func (s *Server) build() *sdkmcp.Server {
 			Description: "List the registered §6.13 skill recipe names, scoped to " +
 				"a specific artifact and branch. Requires artifact_id and branch.",
 		}, s.handleSkillList)
+	}
+
+	// The hylla_vuln_drift tool is registered only when a drift checker is wired
+	// (WithDriftChecker): it JOINs dep.* nodes across "manifest" and "lock"
+	// surfaces to surface cross-surface version discrepancies — the vuln JOIN
+	// differentiator. There is nothing to JOIN without a DriftChecker.
+	if s.driftChecker != nil {
+		sdkmcp.AddTool(srv, &sdkmcp.Tool{
+			Name: "hylla_vuln_drift",
+			Description: "Surface manifest-vs-lock dependency drift for an artifact: " +
+				"JOINs dep.* nodes across the \"manifest\" and \"lock\" surfaces and " +
+				"returns every version discrepancy (version-mismatch, missing-lock, " +
+				"orphan-lock). This is the cross-surface vulnerability JOIN that " +
+				"per-surface analysis misses. Requires artifact_id.",
+		}, s.handleVulnDrift)
 	}
 
 	return srv

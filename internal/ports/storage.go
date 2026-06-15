@@ -165,11 +165,14 @@ type NodeCore struct {
 //     "doc.*"  → DocExt != nil, all others nil.
 //     "concept.*" → ConceptExt != nil, all others nil.
 //     "paper.*" → PaperExt != nil, all others nil.
+//     "dep.*"  → DepExt != nil, all others nil.
 //     (All other prefixes have no extension requirement.)
 //
 // Callers: both FakeStorage (DROP_7) and the DGraph adapter (DROP_11) MUST
 // call node.Core.Validate(&node) before any WriteNode / WriteNodes operation.
-// Validation failure is an explicit error — never silently coerce.
+// Validation failure is an explicit error — never silently coerce. The DepExt
+// family is validated by the same switch; future node families extend this
+// switch rather than adding separate validation paths.
 //
 // Authoritative source: SPEC §2.10 "Fail-loud invariants" section and §6.7.5
 // locator contract.
@@ -192,15 +195,16 @@ func (c *NodeCore) Validate(node *Node) error {
 	}
 
 	// Determine which prefix family applies and assert the matching *Ext is
-	// set while the other three are nil.
+	// set while all other Ext pointers are nil. Each case checks DepExt so that
+	// stray dep-surface nodes are rejected for all pre-existing prefix families.
 	switch {
 	case len(c.Kind) >= 5 && c.Kind[:5] == "code.":
 		if node.CodeExt == nil {
 			return fmt.Errorf("storage: NodeCore.Validate: Kind %q requires CodeExt != nil", c.Kind)
 		}
-		if node.DocExt != nil || node.ConceptExt != nil || node.PaperExt != nil {
+		if node.DocExt != nil || node.ConceptExt != nil || node.PaperExt != nil || node.DepExt != nil {
 			return fmt.Errorf(
-				"storage: NodeCore.Validate: Kind %q requires only CodeExt set (DocExt, ConceptExt, PaperExt must be nil)",
+				"storage: NodeCore.Validate: Kind %q requires only CodeExt set (DocExt, ConceptExt, PaperExt, DepExt must be nil)",
 				c.Kind,
 			)
 		}
@@ -208,9 +212,9 @@ func (c *NodeCore) Validate(node *Node) error {
 		if node.DocExt == nil {
 			return fmt.Errorf("storage: NodeCore.Validate: Kind %q requires DocExt != nil", c.Kind)
 		}
-		if node.CodeExt != nil || node.ConceptExt != nil || node.PaperExt != nil {
+		if node.CodeExt != nil || node.ConceptExt != nil || node.PaperExt != nil || node.DepExt != nil {
 			return fmt.Errorf(
-				"storage: NodeCore.Validate: Kind %q requires only DocExt set (CodeExt, ConceptExt, PaperExt must be nil)",
+				"storage: NodeCore.Validate: Kind %q requires only DocExt set (CodeExt, ConceptExt, PaperExt, DepExt must be nil)",
 				c.Kind,
 			)
 		}
@@ -227,9 +231,9 @@ func (c *NodeCore) Validate(node *Node) error {
 		if node.ConceptExt == nil {
 			return fmt.Errorf("storage: NodeCore.Validate: Kind %q requires ConceptExt != nil", c.Kind)
 		}
-		if node.CodeExt != nil || node.DocExt != nil || node.PaperExt != nil {
+		if node.CodeExt != nil || node.DocExt != nil || node.PaperExt != nil || node.DepExt != nil {
 			return fmt.Errorf(
-				"storage: NodeCore.Validate: Kind %q requires only ConceptExt set (CodeExt, DocExt, PaperExt must be nil)",
+				"storage: NodeCore.Validate: Kind %q requires only ConceptExt set (CodeExt, DocExt, PaperExt, DepExt must be nil)",
 				c.Kind,
 			)
 		}
@@ -237,9 +241,19 @@ func (c *NodeCore) Validate(node *Node) error {
 		if node.PaperExt == nil {
 			return fmt.Errorf("storage: NodeCore.Validate: Kind %q requires PaperExt != nil", c.Kind)
 		}
-		if node.CodeExt != nil || node.DocExt != nil || node.ConceptExt != nil {
+		if node.CodeExt != nil || node.DocExt != nil || node.ConceptExt != nil || node.DepExt != nil {
 			return fmt.Errorf(
-				"storage: NodeCore.Validate: Kind %q requires only PaperExt set (CodeExt, DocExt, ConceptExt must be nil)",
+				"storage: NodeCore.Validate: Kind %q requires only PaperExt set (CodeExt, DocExt, ConceptExt, DepExt must be nil)",
+				c.Kind,
+			)
+		}
+	case len(c.Kind) >= 4 && c.Kind[:4] == "dep.":
+		if node.DepExt == nil {
+			return fmt.Errorf("storage: NodeCore.Validate: Kind %q requires DepExt != nil", c.Kind)
+		}
+		if node.CodeExt != nil || node.DocExt != nil || node.ConceptExt != nil || node.PaperExt != nil {
+			return fmt.Errorf(
+				"storage: NodeCore.Validate: Kind %q requires only DepExt set (CodeExt, DocExt, ConceptExt, PaperExt must be nil)",
 				c.Kind,
 			)
 		}
@@ -359,15 +373,58 @@ type PaperNodeExt struct {
 	PublicationYear int
 }
 
+// DepNodeExt carries per-kind extension fields for dep.* nodes. It is populated
+// only when NodeCore.Kind starts with "dep."; the pointer on the enclosing Node
+// is nil otherwise.
+//
+// A dep node represents a single dependency declaration in a package manager
+// manifest (go.mod, package.json) or a lockfile (go.sum, package-lock.json,
+// pnpm-lock.yaml). The four fields below are the minimum coherent set needed to
+// JOIN manifest vs lockfile entries and detect version-drift. Hylla's "vuln JOIN"
+// differentiator — finding vulnerabilities that only appear when you compare
+// dependency surfaces — is built on top of this node family.
+//
+// Field set is intentionally minimal: only what go.mod / go.sum require. No
+// speculative fields are added here; future surfaces (npm, cargo) extend in a
+// later drop.
+//
+// Authoritative source: Hylla SPEC §4.2, vuln-JOIN differentiator (MEMORY:
+// Hylla vuln = the JOIN not the scan).
+type DepNodeExt struct {
+	// Name is the canonical module path or package name for this dependency
+	// (e.g. "github.com/foo/bar" for Go, "@scope/pkg" for npm). Must be
+	// non-empty for any dep.* node.
+	Name string
+
+	// Version is the declared version string for this dependency
+	// (e.g. "v1.2.3" for Go semver, "1.2.3" for npm). May be empty for
+	// indirect or pseudo-versioned entries while the node is first created;
+	// the ingest adapter populates it from the parsed manifest or lockfile.
+	Version string
+
+	// Surface identifies which dependency surface declared this node. One of
+	// "manifest" (the human-authored declaration, e.g. go.mod or package.json)
+	// or "lock" (the machine-generated lockfile, e.g. go.sum or package-lock.json).
+	// The DriftChecker JOIN predicate (drift.go) correlates nodes across these
+	// two surfaces to surface version mismatches.
+	Surface string
+
+	// Ecosystem is the package ecosystem this dependency belongs to
+	// (e.g. "go", "npm", "cargo"). Allows the DriftChecker to scope queries
+	// to a single ecosystem when an artifact carries multiple package managers.
+	Ecosystem string
+}
+
 // Node is the composition struct for a graph node. It carries a NodeCore (the
-// universal predicates shared across all node kinds) plus four optional
+// universal predicates shared across all node kinds) plus five optional
 // extension-pointer fields for kind-specific predicates.
 //
-// Exactly one of the four *Ext pointers should be non-nil when Core.Kind
-// carries a recognized prefix ("code.", "doc.", "concept.", "paper."). The
-// extension-pointer set MUST match Core.Kind prefix — mismatch is an explicit
-// validation error at the port boundary per SPEC §2.10 fail-loud invariants.
-// Validation is enforced via Core.Validate(&node) before any write operation.
+// Exactly one of the five *Ext pointers should be non-nil when Core.Kind
+// carries a recognized prefix ("code.", "doc.", "concept.", "paper.", "dep.").
+// The extension-pointer set MUST match Core.Kind prefix — mismatch is an
+// explicit validation error at the port boundary per SPEC §2.10 fail-loud
+// invariants. Validation is enforced via Core.Validate(&node) before any write
+// operation.
 //
 // Authoritative source: SPEC §2.10. Supporting refs: §4.2.2 core + per-
 // language extension pattern, §1.1.5 hexagonal architecture.
@@ -390,6 +447,10 @@ type Node struct {
 	// PaperExt is populated for "paper.*" nodes per §4.2.1.
 	// Must be nil when Core.Kind does not start with "paper.".
 	PaperExt *PaperNodeExt
+
+	// DepExt is populated for "dep.*" nodes (dependency manifest/lockfile
+	// entries). Must be nil when Core.Kind does not start with "dep.".
+	DepExt *DepNodeExt
 }
 
 // Edge is the language-neutral graph edge DTO carrying all §4.1 edge-level

@@ -14,6 +14,21 @@ import (
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
+// driftCapableStorage is a stubStorage that also implements ports.DriftChecker,
+// simulating the concrete *dgraph.Adapter which satisfies both interfaces. It
+// returns a fixed empty DriftFinding slice — pure canned data, no logic.
+type driftCapableStorage struct {
+	stubStorage
+}
+
+// DepDrift implements ports.DriftChecker. Pure canned-data provider: returns
+// an empty slice always (no conditional logic).
+func (driftCapableStorage) DepDrift(_ context.Context, _ core.ArtifactRef) ([]ports.DriftFinding, error) {
+	return []ports.DriftFinding{}, nil
+}
+
+var _ ports.DriftChecker = driftCapableStorage{}
+
 // stubStorage is a do-nothing ports.StoragePort used to construct an mcp.Server
 // in serveOverTransport tests. The success-path test only exercises the MCP
 // handshake/disconnect lifecycle, so no method is invoked; every method returns
@@ -253,5 +268,47 @@ func TestServeOverTransport_RejectsNilStorage(t *testing.T) {
 
 	if err := serveOverTransport(context.Background(), nil, serverTransport); err == nil {
 		t.Fatal("serveOverTransport with nil storage = nil error, want failure")
+	}
+}
+
+// TestServeOverTransport_ExposesVulnDriftTool proves that when the storage
+// adapter also implements ports.DriftChecker (as *dgraph.Adapter does),
+// serveOverTransport registers the hylla_vuln_drift tool via WithDriftChecker.
+// Uses driftCapableStorage which satisfies both StoragePort and DriftChecker,
+// mirroring the production *dgraph.Adapter dual-interface shape.
+func TestServeOverTransport_ExposesVulnDriftTool(t *testing.T) {
+	serverTransport, clientTransport := sdkmcp.NewInMemoryTransports()
+
+	serveErr := make(chan error, 1)
+	go func() {
+		// driftCapableStorage satisfies both ports.StoragePort and ports.DriftChecker;
+		// the type assertion in serveOverTransport wires WithDriftChecker.
+		serveErr <- serveOverTransport(context.Background(), driftCapableStorage{}, serverTransport)
+	}()
+
+	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)
+	session, err := client.Connect(context.Background(), clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client Connect() = %v, want nil", err)
+	}
+	defer func() { _ = session.Close() }()
+
+	res, err := session.ListTools(context.Background(), &sdkmcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools() = %v, want nil", err)
+	}
+	found := false
+	for _, tool := range res.Tools {
+		if tool.Name == "hylla_vuln_drift" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		var names []string
+		for _, tool := range res.Tools {
+			names = append(names, tool.Name)
+		}
+		t.Fatalf("hylla_vuln_drift not exposed (drift checker not wired); tools = %v", names)
 	}
 }

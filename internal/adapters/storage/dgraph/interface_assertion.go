@@ -27,3 +27,11 @@ import "github.com/evanmschultz/hylla/internal/ports"
 // rather than a runtime type-assertion panic in service-layer wiring. Per
 // droplet_11_6 AC A1; updated to 13-method surface by droplet_16_2.
 var _ ports.StoragePort = (*Adapter)(nil)
+
+// _ asserts at compile time that *Adapter satisfies ports.DriftChecker. This
+// ensures the DepDrift method signature stays aligned with the port interface
+// so wiring in cmd/hylla/serve.go (type assertion to ports.DriftChecker) fails
+// at build time rather than silently omitting the hylla_vuln_drift tool at
+// runtime. Both assertions live here so all interface contracts are auditable in
+// one place.
+var _ ports.DriftChecker = (*Adapter)(nil)

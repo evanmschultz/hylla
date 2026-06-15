@@ -90,6 +90,15 @@ type nodeDoc struct {
 	DOI               string `json:"doi,omitempty"`
 	PublicationYear   int    `json:"publication_year,omitempty"`
 
+	// dep.* extension predicates (dependency manifest/lockfile nodes, per
+	// Hylla vuln-JOIN differentiator). Populated only for dep.* nodes; nil /
+	// empty string for all other node families — omitempty drops them from the
+	// DGraph mutation so they do not pollute non-dep rows.
+	DepName      string `json:"dep_name,omitempty"`
+	DepVersion   string `json:"dep_version,omitempty"`
+	DepSurface   string `json:"dep_surface,omitempty"`
+	DepEcosystem string `json:"dep_ecosystem,omitempty"`
+
 	// Content-addressed binary refs (SPEC §6.6.6). Each is a JSON-encoded
 	// ports.BlobRef string ("" when the source pointer is nil). RawBlob is the
 	// universal NodeCore.RawBlob; PageImage is the DocNodeExt.PageImage.
@@ -606,6 +615,13 @@ func buildNodeDoc(n ports.Node) nodeDoc {
 	case n.PaperExt != nil:
 		doc.DOI = n.PaperExt.DOI
 		doc.PublicationYear = n.PaperExt.PublicationYear
+	case n.DepExt != nil:
+		// Persist the dep.* extension predicates so DepDrift can JOIN
+		// manifest vs lock dep nodes server-side by (dep_name, dep_surface).
+		doc.DepName = n.DepExt.Name
+		doc.DepVersion = n.DepExt.Version
+		doc.DepSurface = n.DepExt.Surface
+		doc.DepEcosystem = n.DepExt.Ecosystem
 	}
 	return doc
 }

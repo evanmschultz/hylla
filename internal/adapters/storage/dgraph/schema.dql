@@ -61,6 +61,16 @@ page_index: int @index(int) .
 raw_blob: string .
 page_image: string .
 
+# dep.* extension (dependency manifest/lockfile nodes, per Hylla vuln-JOIN differentiator).
+# dep_name and dep_surface are @index(exact) because DepDrift fetches all dep.Module
+# nodes for an artifact grouped by (dep_name, dep_surface) to perform the cross-surface
+# JOIN in Go. dep_ecosystem is @index(hash) for ecosystem-scoped drift queries.
+# dep_version is unindexed: it is read as payload after the dep_name/dep_surface hit.
+dep_name: string @index(exact) .
+dep_version: string .
+dep_surface: string @index(exact) .
+dep_ecosystem: string @index(hash) .
+
 # concept.* extension (per SPEC §4.2.1)
 slug: string @index(exact) .
 domain: string @index(hash) .
@@ -128,6 +138,10 @@ type Node {
   page_index
   raw_blob
   page_image
+  dep_name
+  dep_version
+  dep_surface
+  dep_ecosystem
   slug
   domain
   doi
