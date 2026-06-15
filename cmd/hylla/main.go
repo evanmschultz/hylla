@@ -1,32 +1,30 @@
-// Package main is the entrypoint for the rebuild's `hylla` binary.
+// Package main is the entrypoint for Hylla's `hylla` binary. It wires a cobra
+// command tree (root + subcommands) and executes it through fang — the project
+// invariant is that cobra is NEVER executed directly (fang.Execute owns the
+// process lifecycle, styled help, and error rendering).
 //
-// DROP_3 ships only the help stub per SPEC §3.1 scaffolding scope and the
-// DROP_3 PLAN.md droplet 3.1 acceptance bullet 3.1.A3: invoking the binary
-// writes the byte-exact literal "hylla CLI\n" to stdout and exits 0. Real CLI
-// subcommands land in later drops (each with its own co-located *_test.go file
-// per CLAUDE.md § "Go Development Rules — Tests — CLI-subcommand test gate").
+// All flag/route wiring lives in this package; every unit of real behavior is
+// delegated to internal packages (config loading, the ingest runner, the DGraph
+// adapter). Human-facing output is rendered exclusively through laslig — this
+// package contains no fmt.Println for user output.
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+
+	"github.com/charmbracelet/fang"
 )
 
-// main writes the help stub literal to stdout and exits 0.
-//
-// Per DROP_3 PLAN.md acceptance 3.1.A3 the byte-string written MUST equal
-// "hylla CLI\n" — substring-only matches FAIL the sentinel. The help stub is
-// emitted unconditionally because DROP_3 deliberately ships no flag parser:
-// flag parsing arrives with the first real CLI subcommand in a later drop
-// (SKETCH §2.5 boundary invariant). Until then any invocation prints the
-// stub. The unknown-arg behavior (exit 0 with the same output for any args)
-// is recorded in BUILDER_WORKLOG.md so build-QA falsification has the contract.
+// main builds the root command and executes it via fang. A non-nil execution
+// error is already rendered by fang to stderr; main only translates it into a
+// non-zero exit code so shells and CI observe the failure.
 func main() {
-	if _, err := fmt.Fprint(os.Stdout, "hylla CLI\n"); err != nil {
-		// Failing to write the help stub is fatal — there is nothing else for
-		// the binary to do, and surfacing a non-zero exit makes the failure
-		// visible to shells / CI that consume the stub.
-		fmt.Fprintln(os.Stderr, "hylla: failed to write help stub:", err)
+	root := newRootCmd(os.Stdout)
+	if err := fang.Execute(context.Background(), root); err != nil {
+		// fang already printed a styled error block; surface the exit code.
+		fmt.Fprintln(os.Stderr)
 		os.Exit(1)
 	}
 }
