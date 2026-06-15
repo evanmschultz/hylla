@@ -18,10 +18,10 @@ type fakeScope struct {
 	byKey map[string]Scope
 }
 
-func (f fakeScope) Gather(_ context.Context, scopeKey string) (Scope, error) {
-	s, ok := f.byKey[scopeKey]
+func (f fakeScope) Gather(_ context.Context, req ScopeRequest) (Scope, error) {
+	s, ok := f.byKey[req.Key]
 	if !ok {
-		return Scope{}, fmt.Errorf("fake scope: %q: %w", scopeKey, ErrUnknownScope)
+		return Scope{}, fmt.Errorf("fake scope: %q: %w", req.Key, ErrUnknownScope)
 	}
 	return s, nil
 }
@@ -75,6 +75,143 @@ func deadFinding() lang.Finding {
 		Rule:    string(CheckDeadCode),
 		Message: "unreachable function bar()",
 		Reasons: []string{"no inbound call edges"},
+	}
+}
+
+// groupScope is a ScopeQuery that returns a fixed GraphGroup (and the matching
+// context items), modelling a real graph-walking data provider so the Engine's
+// Group/Suggested/Unknowns wiring can be exercised without a live graph.
+type groupScope struct {
+	group GraphGroup
+	items []ContextItem
+}
+
+func (g groupScope) Gather(_ context.Context, req ScopeRequest) (Scope, error) {
+	if req.Key != "neighborhood" {
+		return Scope{}, fmt.Errorf("group scope: %q: %w", req.Key, ErrUnknownScope)
+	}
+	return Scope{Group: g.group, ContextItems: g.items}, nil
+}
+
+// TestEngineRunWith_CarriesGroupAndSuggestions verifies the Engine threads the
+// gathered GraphGroup AND the DETERMINISTIC suggested_next projection onto the
+// result for a Class-B neighborhood scope — the connected-group contract.
+func TestEngineRunWith_CarriesGroupAndSuggestions(t *testing.T) {
+	group := GraphGroup{
+		Nodes: []GroupNode{
+			{ID: "start", Kind: "code.Block", EnrichmentStatus: EnrichmentStatusEnriched},
+			{ID: "stale", Kind: "code.Block", EnrichmentStatus: ""}, // unenriched -> lead
+			{ID: "concept.x", Kind: "concept.Concept", EnrichmentStatus: EnrichmentStatusEnriched},
+		},
+		Edges: []GroupEdge{
+			{Source: "start", Target: "concept.x", RelationKind: "analogous-to", ConfidenceTier: "INFERRED"},
+		},
+		Unknowns: []string{"dangling"},
+	}
+	scope := groupScope{group: group, items: []ContextItem{{NodeID: "start", Evidence: "e", ApproxTokens: 1}}}
+	eng, err := NewEngine(scope)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	r := Recipe{Name: "debrief", Class: RecipeClassSemantic, Scope: "neighborhood", Question: "what connects?", Budget: TokenBudget{MaxTokens: 100}}
+	res, err := eng.RunWith(context.Background(), r, ScopeRequest{Key: "ignored", StartNodeID: "start"})
+	if err != nil {
+		t.Fatalf("RunWith: %v", err)
+	}
+	if len(res.Group.Nodes) != 3 {
+		t.Fatalf("Group.Nodes = %d, want 3", len(res.Group.Nodes))
+	}
+	if len(res.Unknowns) != 1 || res.Unknowns[0] != "dangling" {
+		t.Fatalf("Unknowns = %v, want [dangling]", res.Unknowns)
+	}
+	// Deterministic suggestions: stale (unenriched), concept.x (cross-artifact +
+	// unconfirmed-edge far end), start (unconfirmed-edge source).
+	wantReasons := map[string]map[SuggestReason]bool{
+		"stale":     {SuggestReasonUnenriched: true},
+		"concept.x": {SuggestReasonCrossArtifactConcept: true, SuggestReasonUnconfirmedEdge: true},
+		"start":     {SuggestReasonUnconfirmedEdge: true},
+	}
+	for _, s := range res.Suggested {
+		if verr := s.Validate(); verr != nil {
+			t.Fatalf("Suggested %+v invalid: %v", s, verr)
+		}
+		if !wantReasons[s.NodeID][s.Reason] {
+			t.Fatalf("unexpected suggestion %+v", s)
+		}
+	}
+	if len(res.Suggested) != 4 {
+		t.Fatalf("Suggested count = %d (%+v), want 4", len(res.Suggested), res.Suggested)
+	}
+}
+
+// TestSuggestion_Validate covers the closed-enumeration + non-empty-id contract.
+func TestSuggestion_Validate(t *testing.T) {
+	tests := []struct {
+		name    string
+		s       Suggestion
+		wantErr bool
+	}{
+		{"valid", Suggestion{NodeID: "n", Reason: SuggestReasonHighFanIn}, false},
+		{"empty id", Suggestion{NodeID: "", Reason: SuggestReasonHighFanIn}, true},
+		{"bad reason", Suggestion{NodeID: "n", Reason: "made-up"}, true},
+		{"empty reason", Suggestion{NodeID: "n", Reason: ""}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.s.Validate()
+			if tt.wantErr != (err != nil) {
+				t.Fatalf("Validate(%+v) err = %v, wantErr %v", tt.s, err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestSuggestNext_DeterministicAndHighFanIn verifies the projection is stable
+// regardless of input slice order and that the high-fan-in heuristic fires at
+// the threshold.
+func TestSuggestNext_DeterministicAndHighFanIn(t *testing.T) {
+	hub := GroupNode{ID: "hub", Kind: "code.Block", EnrichmentStatus: EnrichmentStatusEnriched}
+	a := GroupNode{ID: "a", Kind: "code.Block", EnrichmentStatus: EnrichmentStatusEnriched}
+	b := GroupNode{ID: "b", Kind: "code.Block", EnrichmentStatus: EnrichmentStatusEnriched}
+	edges := []GroupEdge{
+		{Source: "a", Target: "hub", RelationKind: "calls", ConfidenceTier: "EXTRACTED"},
+		{Source: "b", Target: "hub", RelationKind: "calls", ConfidenceTier: "EXTRACTED"},
+	}
+	g1 := GraphGroup{Nodes: []GroupNode{hub, a, b}, Edges: edges}
+	g2 := GraphGroup{Nodes: []GroupNode{b, hub, a}, Edges: []GroupEdge{edges[1], edges[0]}}
+	s1 := SuggestNext(g1)
+	s2 := SuggestNext(g2)
+	if len(s1) != 1 || s1[0].NodeID != "hub" || s1[0].Reason != SuggestReasonHighFanIn {
+		t.Fatalf("SuggestNext = %+v, want single hub high_fan_in", s1)
+	}
+	if len(s2) != len(s1) || s2[0] != s1[0] {
+		t.Fatalf("SuggestNext not order-independent: %+v vs %+v", s1, s2)
+	}
+	if SuggestNext(GraphGroup{}) != nil {
+		t.Fatal("SuggestNext(empty) should be nil")
+	}
+}
+
+// TestSortGraphGroup_StableOrder verifies the deterministic ordering helper.
+func TestSortGraphGroup_StableOrder(t *testing.T) {
+	g := GraphGroup{
+		Nodes: []GroupNode{{ID: "z"}, {ID: "a"}, {ID: "m"}},
+		Edges: []GroupEdge{
+			{Source: "b", Target: "a", RelationKind: "x"},
+			{Source: "a", Target: "z", RelationKind: "y"},
+			{Source: "a", Target: "z", RelationKind: "x"},
+		},
+		Unknowns: []string{"q", "b"},
+	}
+	SortGraphGroup(&g)
+	if g.Nodes[0].ID != "a" || g.Nodes[2].ID != "z" {
+		t.Fatalf("Nodes not id-sorted: %+v", g.Nodes)
+	}
+	if g.Edges[0].Source != "a" || g.Edges[0].RelationKind != "x" {
+		t.Fatalf("Edges not sorted by (src,tgt,rel): %+v", g.Edges)
+	}
+	if g.Unknowns[0] != "b" {
+		t.Fatalf("Unknowns not sorted: %v", g.Unknowns)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
@@ -158,23 +159,48 @@ func (s *Server) handleNeighbors(
 		return nil, neighborsOutput{}, fmt.Errorf("mcp: hylla_neighbors: node_id is required")
 	}
 
-	direction := in.Direction
+	edges, neighborIDs, err := s.oneHop(ctx, in.ref(), in.NodeID, in.Direction)
+	if err != nil {
+		return nil, neighborsOutput{}, fmt.Errorf("mcp: hylla_neighbors: %w", err)
+	}
+
+	views := make([]edgeView, 0, len(edges))
+	for _, e := range edges {
+		views = append(views, newEdgeView(e))
+	}
+	return nil, neighborsOutput{Edges: views, NeighborIDs: neighborIDs}, nil
+}
+
+// oneHop returns the edges incident to nodeID within ref in the requested
+// direction ("out" filters by SourceNodeID, "in" by TargetNodeID, "both" /
+// empty unions both), plus the de-duplicated ids of the nodes on the far end of
+// those edges (the source-or-target that is NOT nodeID). It is the behavior-
+// preserving extraction of the per-hop traversal that handleNeighbors performed
+// inline, so the bounded-neighborhood BFS (neighborhoodScopeQuery) can reuse the
+// EXACT same one-hop semantics rather than re-deriving them.
+//
+// An invalid direction is rejected loud; a storage error bubbles wrapped. ctx
+// cancellation is honoured via the underlying QueryEdges calls.
+func (s *Server) oneHop(
+	ctx context.Context,
+	ref core.ArtifactRef,
+	nodeID string,
+	direction string,
+) ([]ports.Edge, []string, error) {
 	if direction == "" {
 		direction = "both"
 	}
 	wantOut := direction == "out" || direction == "both"
 	wantIn := direction == "in" || direction == "both"
 	if !wantOut && !wantIn {
-		return nil, neighborsOutput{}, fmt.Errorf(
-			"mcp: hylla_neighbors: invalid direction %q (want out, in, or both)", in.Direction)
+		return nil, nil, fmt.Errorf("invalid direction %q (want out, in, or both)", direction)
 	}
 
-	ref := in.ref()
-	views := make([]edgeView, 0)
+	edges := make([]ports.Edge, 0)
 	neighborSet := make(map[string]struct{})
 	neighborIDs := make([]string, 0)
 	addNeighbor := func(id string) {
-		if id == "" || id == in.NodeID {
+		if id == "" || id == nodeID {
 			return
 		}
 		if _, seen := neighborSet[id]; seen {
@@ -185,33 +211,33 @@ func (s *Server) handleNeighbors(
 	}
 
 	if wantOut {
-		edges, err := s.storage.QueryEdges(ctx, ports.EdgeQuery{
+		got, err := s.storage.QueryEdges(ctx, ports.EdgeQuery{
 			ArtifactRef:  ref,
-			SourceNodeID: in.NodeID,
+			SourceNodeID: nodeID,
 		})
 		if err != nil {
-			return nil, neighborsOutput{}, fmt.Errorf("mcp: hylla_neighbors: %w", err)
+			return nil, nil, err
 		}
-		for _, e := range edges {
-			views = append(views, newEdgeView(e))
+		for _, e := range got {
+			edges = append(edges, e)
 			addNeighbor(e.TargetNodeID)
 		}
 	}
 	if wantIn {
-		edges, err := s.storage.QueryEdges(ctx, ports.EdgeQuery{
+		got, err := s.storage.QueryEdges(ctx, ports.EdgeQuery{
 			ArtifactRef:  ref,
-			TargetNodeID: in.NodeID,
+			TargetNodeID: nodeID,
 		})
 		if err != nil {
-			return nil, neighborsOutput{}, fmt.Errorf("mcp: hylla_neighbors: %w", err)
+			return nil, nil, err
 		}
-		for _, e := range edges {
-			views = append(views, newEdgeView(e))
+		for _, e := range got {
+			edges = append(edges, e)
 			addNeighbor(e.SourceNodeID)
 		}
 	}
 
-	return nil, neighborsOutput{Edges: views, NeighborIDs: neighborIDs}, nil
+	return edges, neighborIDs, nil
 }
 
 // readNodeInput is the typed input for the hylla_read_node tool. It embeds the

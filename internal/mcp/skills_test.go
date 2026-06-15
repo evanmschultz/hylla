@@ -111,6 +111,188 @@ func nodeWithSummary(id, summary string) ports.Node {
 	return n
 }
 
+// graphStore is a multi-node, multi-edge in-memory StoragePort fake for
+// exercising the neighborhood BFS at the unit level. ReadNode resolves by id;
+// QueryEdges filters the seeded edges by Source/Target like the real adapter.
+type graphStore struct {
+	nodes map[string]ports.Node
+	edges []ports.Edge
+}
+
+func (g *graphStore) ReadNode(_ context.Context, _ core.ArtifactRef, id string) (ports.Node, error) {
+	n, ok := g.nodes[id]
+	if !ok {
+		return ports.Node{}, ports.ErrArtifactNotFound
+	}
+	return n, nil
+}
+
+func (g *graphStore) QueryEdges(_ context.Context, q ports.EdgeQuery) ([]ports.Edge, error) {
+	out := make([]ports.Edge, 0, len(g.edges))
+	for _, e := range g.edges {
+		if q.SourceNodeID != "" && e.SourceNodeID != q.SourceNodeID {
+			continue
+		}
+		if q.TargetNodeID != "" && e.TargetNodeID != q.TargetNodeID {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+func (g *graphStore) QueryNodes(context.Context, ports.NodeQuery) ([]ports.Node, error) {
+	return nil, nil
+}
+func (g *graphStore) ReadArtifact(context.Context, core.ArtifactRef) (ports.ArtifactMeta, error) {
+	return ports.ArtifactMeta{}, nil
+}
+func (g *graphStore) UpsertArtifact(context.Context, core.ArtifactRef, ports.ArtifactMeta) error {
+	return nil
+}
+func (g *graphStore) DeleteArtifact(context.Context, core.ArtifactRef) error { return nil }
+func (g *graphStore) WriteNode(context.Context, ports.Node) error            { return nil }
+func (g *graphStore) WriteNodes(context.Context, []ports.Node) error         { return nil }
+func (g *graphStore) WriteEdge(context.Context, ports.Edge) error            { return nil }
+func (g *graphStore) WriteEdges(context.Context, []ports.Edge) error         { return nil }
+func (g *graphStore) DeleteNodesByFilePath(context.Context, core.ArtifactRef, []string) error {
+	return nil
+}
+func (g *graphStore) ListArtifacts(context.Context) ([]core.ArtifactRef, error) { return nil, nil }
+func (g *graphStore) Close() error                                              { return nil }
+
+// gNode builds a ports.Node with an explicit kind + enrichment status for graph
+// fixtures.
+func gNode(id, kind, status string) ports.Node {
+	return ports.Node{Core: ports.NodeCore{
+		ID: id, Kind: kind, Summary: "s-" + id, EnrichmentStatus: status,
+		ArtifactRef: core.ArtifactRef{ArtifactID: "a", Branch: "main"},
+	}}
+}
+
+// gEdge builds a ports.Edge with a confidence tier for graph fixtures.
+func gEdge(src, tgt, rel string, tier ports.ConfidenceTier) ports.Edge {
+	return ports.Edge{SourceNodeID: src, TargetNodeID: tgt, RelationKind: rel, ConfidenceTier: tier}
+}
+
+// neighborhoodRecipe is a Class-B recipe whose scope is the NEIGHBORHOOD mode.
+func neighborhoodRecipe() skill.Recipe {
+	return skill.Recipe{
+		Name:     "debrief",
+		Class:    skill.RecipeClassSemantic,
+		Scope:    scopeKeyNeighborhood,
+		Question: "what connects here?",
+		Budget:   skill.TokenBudget{MaxTokens: 1000},
+	}
+}
+
+// TestHandleSkillRun_Neighborhood_ReturnsGroupAndSuggestions exercises the full
+// handler path: a start_node input drives a bounded BFS, and the output carries
+// graph_group + suggested_next (the unenriched + cross-artifact-concept leads) +
+// unknowns.
+func TestHandleSkillRun_Neighborhood_ReturnsGroupAndSuggestions(t *testing.T) {
+	t.Parallel()
+	store := &graphStore{
+		nodes: map[string]ports.Node{
+			"start":   gNode("start", "code.Block", "enriched"),
+			"stale":   gNode("stale", "code.Block", ""), // unenriched -> lead
+			"concept": gNode("concept", "concept.Concept", "enriched"),
+		},
+		edges: []ports.Edge{
+			gEdge("start", "stale", "calls", ports.EXTRACTED),
+			gEdge("start", "concept", "analogous-to", ports.INFERRED),
+			gEdge("start", "missing", "calls", ports.EXTRACTED), // dangling -> unknown
+		},
+	}
+	srv, err := NewServer(store, WithSkills(mustRecipeSet(t, neighborhoodRecipe())))
+	if err != nil {
+		t.Fatalf("NewServer = %v", err)
+	}
+	in := skillRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "debrief", StartNode: "start"}
+	_, out, err := srv.handleSkillRun(context.Background(), nil, in)
+	if err != nil {
+		t.Fatalf("handleSkillRun = %v, want nil", err)
+	}
+	if len(out.GraphGroup.Nodes) != 3 {
+		t.Fatalf("graph_group nodes = %d, want 3 (start, stale, concept)", len(out.GraphGroup.Nodes))
+	}
+	if len(out.Unknowns) != 1 || out.Unknowns[0] != "missing" {
+		t.Fatalf("unknowns = %v, want [missing]", out.Unknowns)
+	}
+	reasons := map[string]bool{}
+	for _, s := range out.SuggestedNext {
+		reasons[s.NodeID+":"+s.Reason] = true
+	}
+	if !reasons["stale:unenriched"] {
+		t.Fatalf("expected stale unenriched lead; got %v", out.SuggestedNext)
+	}
+	if !reasons["concept:cross_artifact_concept"] {
+		t.Fatalf("expected concept cross-artifact lead; got %v", out.SuggestedNext)
+	}
+	if !reasons["concept:unconfirmed_edge"] {
+		t.Fatalf("expected concept unconfirmed-edge lead (INFERRED); got %v", out.SuggestedNext)
+	}
+}
+
+// TestHandleSkillRun_Neighborhood_RequiresStartNode asserts the handler fails
+// loud when a neighborhood recipe is run without a start_node.
+func TestHandleSkillRun_Neighborhood_RequiresStartNode(t *testing.T) {
+	t.Parallel()
+	srv, err := NewServer(&graphStore{nodes: map[string]ports.Node{}}, WithSkills(mustRecipeSet(t, neighborhoodRecipe())))
+	if err != nil {
+		t.Fatalf("NewServer = %v", err)
+	}
+	in := skillRunInput{scope: scope{ArtifactID: "a", Branch: "main"}, Recipe: "debrief"} // no start_node
+	if _, _, err := srv.handleSkillRun(context.Background(), nil, in); err == nil {
+		t.Fatal("want error for neighborhood scope without start_node, got nil")
+	}
+}
+
+// TestNeighborhoodScopeQuery_UnknownKey asserts the seam rejects a non-
+// neighborhood key with wrapped skill.ErrUnknownScope.
+func TestNeighborhoodScopeQuery_UnknownKey(t *testing.T) {
+	t.Parallel()
+	srv, _ := NewServer(&graphStore{nodes: map[string]ports.Node{}})
+	q := &neighborhoodScopeQuery{srv: srv, ref: core.ArtifactRef{ArtifactID: "a", Branch: "main"}}
+	_, err := q.Gather(context.Background(), skill.ScopeRequest{Key: "artifact", StartNodeID: "x"})
+	if !errors.Is(err, skill.ErrUnknownScope) {
+		t.Fatalf("Gather(artifact) err = %v, want wrapped skill.ErrUnknownScope", err)
+	}
+}
+
+// TestNeighborhoodScopeQuery_BoundedByMaxHops verifies the BFS honours a 1-hop
+// bound: a 2-hop-away node is NOT pulled.
+func TestNeighborhoodScopeQuery_BoundedByMaxHops(t *testing.T) {
+	t.Parallel()
+	store := &graphStore{
+		nodes: map[string]ports.Node{
+			"a": gNode("a", "code.Block", "enriched"),
+			"b": gNode("b", "code.Block", "enriched"),
+			"c": gNode("c", "code.Block", "enriched"),
+		},
+		edges: []ports.Edge{
+			gEdge("a", "b", "calls", ports.EXTRACTED),
+			gEdge("b", "c", "calls", ports.EXTRACTED),
+		},
+	}
+	srv, _ := NewServer(store)
+	q := &neighborhoodScopeQuery{srv: srv, ref: core.ArtifactRef{ArtifactID: "a", Branch: "main"}}
+	got, err := q.Gather(context.Background(), skill.ScopeRequest{Key: scopeKeyNeighborhood, StartNodeID: "a", MaxHops: 1})
+	if err != nil {
+		t.Fatalf("Gather = %v", err)
+	}
+	ids := map[string]bool{}
+	for _, n := range got.Group.Nodes {
+		ids[n.ID] = true
+	}
+	if !ids["a"] || !ids["b"] {
+		t.Fatalf("1-hop group must contain a and b; got %v", ids)
+	}
+	if ids["c"] {
+		t.Fatalf("1-hop bound violated: c (2 hops away) was pulled; got %v", ids)
+	}
+}
+
 func TestHandleSkillRun_ClassB_ReturnsContextBundleNoJudgment(t *testing.T) {
 	t.Parallel()
 	store := &enrichStorage{queryNodes: []ports.Node{
@@ -228,7 +410,7 @@ func TestStorageScopeQuery_UnknownKey_ReturnsErrUnknownScope(t *testing.T) {
 		storage: &enrichStorage{queryNodes: []ports.Node{validCodeNode("n1")}},
 		ref:     core.ArtifactRef{ArtifactID: "a", Branch: "main"},
 	}
-	_, err := q.Gather(context.Background(), "bogus-scope-key")
+	_, err := q.Gather(context.Background(), skill.ScopeRequest{Key: "bogus-scope-key"})
 	if err == nil {
 		t.Fatal("want ErrUnknownScope for unrecognised scope key, got nil (contract violation regression)")
 	}
@@ -246,7 +428,7 @@ func TestStorageScopeQuery_ArtifactKey_Succeeds(t *testing.T) {
 		storage: &enrichStorage{queryNodes: []ports.Node{validCodeNode("n1")}},
 		ref:     core.ArtifactRef{ArtifactID: "a", Branch: "main"},
 	}
-	got, err := q.Gather(context.Background(), "artifact")
+	got, err := q.Gather(context.Background(), skill.ScopeRequest{Key: "artifact"})
 	if err != nil {
 		t.Fatalf("Gather(artifact) = %v, want nil", err)
 	}
@@ -372,7 +554,7 @@ func TestParserScopeQuery_DedupsPaths(t *testing.T) {
 		ref:    core.ArtifactRef{ArtifactID: "a", Branch: "main"},
 	}
 
-	scope, err := q.Gather(context.Background(), "artifact")
+	scope, err := q.Gather(context.Background(), skill.ScopeRequest{Key: "artifact"})
 	if err != nil {
 		t.Fatalf("Gather = %v, want nil", err)
 	}
@@ -402,7 +584,7 @@ func TestParserScopeQuery_UnknownKey_ReturnsErrUnknownScope(t *testing.T) {
 		parser:  &ports.FakeParser{},
 		ref:     core.ArtifactRef{ArtifactID: "a", Branch: "main"},
 	}
-	if _, err := q.Gather(context.Background(), "bogus"); !errors.Is(err, skill.ErrUnknownScope) {
+	if _, err := q.Gather(context.Background(), skill.ScopeRequest{Key: "bogus"}); !errors.Is(err, skill.ErrUnknownScope) {
 		t.Fatalf("Gather(bogus) error = %v, want wrapped skill.ErrUnknownScope", err)
 	}
 }
@@ -418,7 +600,7 @@ func TestParserScopeQuery_NoPaths_SkipsParse(t *testing.T) {
 		parser:  rec,
 		ref:     core.ArtifactRef{ArtifactID: "a", Branch: "main"},
 	}
-	scope, err := q.Gather(context.Background(), "artifact")
+	scope, err := q.Gather(context.Background(), skill.ScopeRequest{Key: "artifact"})
 	if err != nil {
 		t.Fatalf("Gather = %v, want nil", err)
 	}

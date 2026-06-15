@@ -62,6 +62,10 @@ type skillRunInput struct {
 	scope
 	// Recipe is the registered recipe name to run. Required.
 	Recipe string `json:"recipe" jsonschema:"the registered skill recipe name to run (required)"`
+	// StartNode is the node id a NEIGHBORHOOD-scope recipe begins its bounded
+	// multi-hop BFS from. Required when the recipe's scope is "neighborhood";
+	// ignored for flat artifact-wide scopes.
+	StartNode string `json:"start_node,omitempty" jsonschema:"start node id for a neighborhood-scope recipe (required for scope=neighborhood)"`
 }
 
 // findingView is the MCP-facing projection of a lang.Finding — the §6.12
@@ -108,6 +112,47 @@ type skillRunOutput struct {
 	Items []contextItemView `json:"items,omitempty"`
 	// Elided is the number of Class-B context items the budget forced out.
 	Elided int `json:"elided,omitempty"`
+	// GraphGroup is the connected investigation subgraph a NEIGHBORHOOD-scope run
+	// pulled (omitted/zero for flat scopes).
+	GraphGroup graphGroupView `json:"graph_group,omitempty"`
+	// SuggestedNext are the DETERMINISTIC suggested_next leads Hylla projected over
+	// the group (omitted for flat scopes). HYLLA-DETERMINISTIC, never agent-derived.
+	SuggestedNext []suggestionView `json:"suggested_next,omitempty"`
+	// Unknowns are the explicit gaps the pull could not resolve (omitted when none).
+	Unknowns []string `json:"unknowns,omitempty"`
+}
+
+// graphGroupView is the MCP-facing projection of a skill.GraphGroup — the
+// connected investigation subgraph (nodes + connecting edges) a neighborhood pull
+// returned, deterministically ordered.
+type graphGroupView struct {
+	// Nodes are the group's nodes in id-sorted order.
+	Nodes []groupNodeView `json:"nodes,omitempty"`
+	// Edges are the group's connecting edges in deterministic order.
+	Edges []groupEdgeView `json:"edges,omitempty"`
+}
+
+// groupNodeView is the MCP-facing projection of a skill.GroupNode.
+type groupNodeView struct {
+	ID               string `json:"id"`
+	Kind             string `json:"kind"`
+	Summary          string `json:"summary,omitempty"`
+	EnrichmentStatus string `json:"enrichment_status,omitempty"`
+}
+
+// groupEdgeView is the MCP-facing projection of a skill.GroupEdge.
+type groupEdgeView struct {
+	Source         string `json:"source"`
+	Target         string `json:"target"`
+	RelationKind   string `json:"relation_kind"`
+	ConfidenceTier string `json:"confidence_tier,omitempty"`
+}
+
+// suggestionView is the MCP-facing projection of a skill.Suggestion — a node id
+// plus the fixed, auditable reason Hylla flagged it.
+type suggestionView struct {
+	NodeID string `json:"node_id"`
+	Reason string `json:"reason"`
 }
 
 // handleSkillRun serves hylla_skill_run. It enforces the scope gate, looks the
@@ -156,10 +201,20 @@ func (s *Server) handleSkillRun(
 		scopeQuery skill.ScopeQuery
 		analyzers  []lang.Analyzer
 	)
-	if s.parser != nil {
+	switch {
+	case recipe.Scope == scopeKeyNeighborhood:
+		// A NEIGHBORHOOD recipe walks the graph from a start symbol — it needs no
+		// parser (it reads node summaries, not raw files) but DOES need a start
+		// node from the tool input.
+		if in.StartNode == "" {
+			return nil, skillRunOutput{}, fmt.Errorf(
+				"mcp: hylla_skill_run: recipe %q: scope %q requires a start_node", recipe.Name, recipe.Scope)
+		}
+		scopeQuery = &neighborhoodScopeQuery{srv: s, ref: in.ref()}
+	case s.parser != nil:
 		scopeQuery = &parserScopeQuery{storage: s.storage, parser: s.parser, ref: in.ref()}
 		analyzers = []lang.Analyzer{lang.NewGoAnalyzer()}
-	} else {
+	default:
 		scopeQuery = &storageScopeQuery{storage: s.storage, ref: in.ref()}
 	}
 
@@ -168,7 +223,13 @@ func (s *Server) handleSkillRun(
 		return nil, skillRunOutput{}, fmt.Errorf("mcp: hylla_skill_run: %w", err)
 	}
 
-	res, err := engine.Run(ctx, recipe)
+	// Thread the per-call traversal request through. For flat scopes the recipe's
+	// Scope key alone resolves the working set (StartNode is empty); for a
+	// neighborhood scope the start node + sane default bounds drive the BFS.
+	res, err := engine.RunWith(ctx, recipe, skill.ScopeRequest{
+		Key:         recipe.Scope,
+		StartNodeID: in.StartNode,
+	})
 	if err != nil {
 		return nil, skillRunOutput{}, fmt.Errorf("mcp: hylla_skill_run: %w", err)
 	}
@@ -195,7 +256,39 @@ func newSkillRunOutput(res skill.SkillResult) skillRunOutput {
 		}
 		out.Elided = res.Bundle.Elision.Elided
 	}
+	out.GraphGroup = newGraphGroupView(res.Group)
+	for _, sg := range res.Suggested {
+		out.SuggestedNext = append(out.SuggestedNext, suggestionView{
+			NodeID: sg.NodeID,
+			Reason: string(sg.Reason),
+		})
+	}
+	out.Unknowns = res.Unknowns
 	return out
+}
+
+// newGraphGroupView projects a skill.GraphGroup into its MCP wire view. The
+// connected investigation subgraph travels alongside the class-specific payload
+// so a NEIGHBORHOOD run returns the CONNECTED group, not just flat findings.
+func newGraphGroupView(g skill.GraphGroup) graphGroupView {
+	var view graphGroupView
+	for _, n := range g.Nodes {
+		view.Nodes = append(view.Nodes, groupNodeView{
+			ID:               n.ID,
+			Kind:             n.Kind,
+			Summary:          n.Summary,
+			EnrichmentStatus: n.EnrichmentStatus,
+		})
+	}
+	for _, e := range g.Edges {
+		view.Edges = append(view.Edges, groupEdgeView{
+			Source:         e.Source,
+			Target:         e.Target,
+			RelationKind:   e.RelationKind,
+			ConfidenceTier: e.ConfidenceTier,
+		})
+	}
+	return view
 }
 
 // newFindingView projects a lang.Finding into its MCP wire view.
@@ -231,9 +324,9 @@ const scopeKeyArtifact = "artifact"
 // key returns a wrapped skill.ErrUnknownScope immediately rather than silently
 // yielding a mismatched artifact read. It honours ctx cancellation via the
 // underlying QueryNodes call.
-func (q *storageScopeQuery) Gather(ctx context.Context, scopeKey string) (skill.Scope, error) {
-	if scopeKey != scopeKeyArtifact {
-		return skill.Scope{}, fmt.Errorf("mcp: scope query: scope key %q: %w", scopeKey, skill.ErrUnknownScope)
+func (q *storageScopeQuery) Gather(ctx context.Context, req skill.ScopeRequest) (skill.Scope, error) {
+	if req.Key != scopeKeyArtifact {
+		return skill.Scope{}, fmt.Errorf("mcp: scope query: scope key %q: %w", req.Key, skill.ErrUnknownScope)
 	}
 	nodes, err := q.storage.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: q.ref})
 	if err != nil {
@@ -301,9 +394,9 @@ type parserScopeQuery struct {
 // ParserPort.ParseFiles requires), parses those files into Scope.Files, and
 // projects every node into Scope.ContextItems for Class-B reuse. It honours ctx
 // cancellation via the underlying QueryNodes / ParseFiles calls.
-func (q *parserScopeQuery) Gather(ctx context.Context, scopeKey string) (skill.Scope, error) {
-	if scopeKey != scopeKeyArtifact {
-		return skill.Scope{}, fmt.Errorf("mcp: scope query: scope key %q: %w", scopeKey, skill.ErrUnknownScope)
+func (q *parserScopeQuery) Gather(ctx context.Context, req skill.ScopeRequest) (skill.Scope, error) {
+	if req.Key != scopeKeyArtifact {
+		return skill.Scope{}, fmt.Errorf("mcp: scope query: scope key %q: %w", req.Key, skill.ErrUnknownScope)
 	}
 	nodes, err := q.storage.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: q.ref})
 	if err != nil {

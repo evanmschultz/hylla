@@ -20,6 +20,32 @@ var ErrUnknownRecipe = errors.New("unknown recipe")
 // Inspect with errors.Is.
 var ErrUnknownScope = errors.New("unknown scope")
 
+// ScopeRequest is the per-Run request the Engine hands its ScopeQuery seam. It
+// carries the recipe's static Scope key PLUS the per-call traversal parameters
+// a graph-walking scope (the NEIGHBORHOOD mode) needs: a start node and the
+// bounds on the bounded multi-hop pull. Flat artifact-wide scopes ignore the
+// traversal fields and key only on Key, so the request is backward-compatible
+// with every existing seam (design-doc §6/§7 bounded-neighborhood pull).
+type ScopeRequest struct {
+	// Key is the recipe's Scope key — the seam resolves it to a working set or
+	// returns a wrapped ErrUnknownScope. Required.
+	Key string
+
+	// StartNodeID is the symbol the neighborhood BFS starts from. Required for
+	// graph-walking scopes (NEIGHBORHOOD); ignored by flat artifact-wide scopes.
+	StartNodeID string
+
+	// MaxHops bounds the BFS depth from StartNodeID (a §7 bounded multi-hop
+	// pull). Zero or negative means the seam applies its own sane default;
+	// ignored by flat scopes.
+	MaxHops int
+
+	// MaxNodes caps the total nodes the neighborhood accumulates so an
+	// unbounded fan-out cannot blow the budget. Zero or negative means the seam
+	// applies its own sane default; ignored by flat scopes.
+	MaxNodes int
+}
+
 // Scope is the working set the Engine gathers for a recipe before running its
 // checks. It is the deterministic, server-side scope-gated (§1.1.16) slice the
 // recipe declared — NOT the whole graph. The Engine feeds Files to the §6.12
@@ -35,6 +61,13 @@ type Scope struct {
 	// findings — §6.13). Each carries an approximate token cost so the Engine
 	// can enforce the recipe's budget and report elision. Unused for Class A.
 	ContextItems []ContextItem
+
+	// Group is the connected investigation subgraph a graph-walking scope
+	// (NEIGHBORHOOD mode) accumulated during its bounded BFS. It is the zero
+	// value for flat artifact-wide scopes, which gather no graph structure. The
+	// Engine carries it through onto SkillResult.Group so a debrief returns a
+	// CONNECTED group, not just flat findings (design-doc §6/§7).
+	Group GraphGroup
 }
 
 // ContextItem is one compact fragment of a Class-B context bundle (SPEC §6.13:
@@ -67,10 +100,12 @@ type ContextItem struct {
 // Concurrency: the Engine calls Gather once per Run; implementations should be
 // safe for concurrent Run calls per §1.1.17.
 type ScopeQuery interface {
-	// Gather resolves scopeKey to the recipe's working set. It must return a
-	// wrapped ErrUnknownScope for an unrecognized key. ctx carries
-	// cancellation; implementations must honour ctx.Done().
-	Gather(ctx context.Context, scopeKey string) (Scope, error)
+	// Gather resolves req.Key to the recipe's working set. A graph-walking seam
+	// additionally honours req.StartNodeID / req.MaxHops / req.MaxNodes to pull a
+	// bounded neighborhood; flat seams ignore them. It must return a wrapped
+	// ErrUnknownScope for an unrecognized key. ctx carries cancellation;
+	// implementations must honour ctx.Done().
+	Gather(ctx context.Context, req ScopeRequest) (Scope, error)
 }
 
 // SkillResult is the deterministic output of running a recipe (SPEC §6.13
@@ -95,6 +130,22 @@ type SkillResult struct {
 
 	// Bundle is the Class-B context bundle (zero value for Class A).
 	Bundle ContextBundle
+
+	// Group is the connected investigation subgraph the scope query pulled (the
+	// NEIGHBORHOOD mode). Zero value for flat scopes. Carried through from the
+	// gathered Scope so a debrief/skill run returns a CONNECTED group.
+	Group GraphGroup
+
+	// Suggested are the DETERMINISTIC suggested_next leads Hylla projected over
+	// Group (high-fan-in / unenriched / cross-artifact-concept / unconfirmed-edge
+	// neighbors). HYLLA-DETERMINISTIC, never agent-derived (design-doc §6/§7).
+	// Nil for flat scopes.
+	Suggested []Suggestion
+
+	// Unknowns are the explicit gaps Hylla could not resolve during the pull
+	// (e.g. a neighbor id with no readable node). Surfaced so the consumer's
+	// agent reasons over a HONEST group, never a silently-pruned one.
+	Unknowns []string
 }
 
 // ContextBundle is the Class-B deterministic context payload the consumer's
@@ -174,15 +225,34 @@ func NewEngine(scope ScopeQuery, analyzers ...lang.Analyzer) (*Engine, error) {
 // Fail-loud: an invalid recipe, an unknown scope, or an unknown check category
 // aborts with a wrapped error — never a partial or silently-degraded result.
 func (e *Engine) Run(ctx context.Context, recipe Recipe) (SkillResult, error) {
+	return e.RunWith(ctx, recipe, ScopeRequest{Key: recipe.Scope})
+}
+
+// RunWith executes recipe like Run but lets the caller supply the per-call
+// ScopeRequest — the start node and BFS bounds a graph-walking (NEIGHBORHOOD)
+// scope needs. req.Key is overwritten with the recipe's Scope so the recipe
+// stays authoritative over WHICH scope resolves; the caller controls only the
+// per-call traversal parameters (StartNodeID / MaxHops / MaxNodes). Run is the
+// degenerate case (a zero start node, flat scope).
+//
+// In addition to the Class-A findings / Class-B bundle, RunWith carries the
+// gathered Scope.Group through onto the result and projects the DETERMINISTIC
+// suggested_next leads + unknowns over it (design-doc §6/§7 — Hylla-deterministic,
+// never agent-derived).
+func (e *Engine) RunWith(ctx context.Context, recipe Recipe, req ScopeRequest) (SkillResult, error) {
 	if err := recipe.Validate(); err != nil {
 		return SkillResult{}, fmt.Errorf("skill: Engine.Run: %w", err)
 	}
 
-	scope, err := e.scope.Gather(ctx, recipe.Scope)
+	req.Key = recipe.Scope
+	scope, err := e.scope.Gather(ctx, req)
 	if err != nil {
 		return SkillResult{}, fmt.Errorf("skill: Engine.Run: recipe %q: gather scope %q: %w",
 			recipe.Name, recipe.Scope, err)
 	}
+
+	group := scope.Group
+	suggested := SuggestNext(group)
 
 	switch recipe.Class {
 	case RecipeClassDeterministic:
@@ -191,17 +261,23 @@ func (e *Engine) Run(ctx context.Context, recipe Recipe) (SkillResult, error) {
 			return SkillResult{}, err
 		}
 		return SkillResult{
-			Recipe:   recipe.Name,
-			Class:    recipe.Class,
-			Findings: findings,
+			Recipe:    recipe.Name,
+			Class:     recipe.Class,
+			Findings:  findings,
+			Group:     group,
+			Suggested: suggested,
+			Unknowns:  group.Unknowns,
 		}, nil
 
 	case RecipeClassSemantic:
 		bundle := buildBundle(recipe, scope)
 		return SkillResult{
-			Recipe: recipe.Name,
-			Class:  recipe.Class,
-			Bundle: bundle,
+			Recipe:    recipe.Name,
+			Class:     recipe.Class,
+			Bundle:    bundle,
+			Group:     group,
+			Suggested: suggested,
+			Unknowns:  group.Unknowns,
 		}, nil
 
 	default:

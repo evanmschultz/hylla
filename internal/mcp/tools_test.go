@@ -216,6 +216,69 @@ func edge(src, tgt, rel string) ports.Edge {
 	}
 }
 
+// TestOneHop_BehaviorPreserving asserts the extracted Server.oneHop reproduces
+// the exact per-direction traversal handleNeighbors performed inline: out filters
+// by source, in by target, both unions and de-dups, and an invalid direction is
+// rejected loud. handleNeighbors now delegates to oneHop, so this pins the shared
+// contract directly.
+func TestOneHop_BehaviorPreserving(t *testing.T) {
+	t.Parallel()
+	fixture := []ports.Edge{
+		edge("n1", "n2", "implements"),
+		edge("n1", "n3", "cites"),
+		edge("n4", "n1", "implements"),
+	}
+	ref := core.ArtifactRef{ArtifactID: "a", Branch: "main"}
+
+	tests := []struct {
+		name          string
+		direction     string
+		wantEdges     int
+		wantNeighbors []string
+		wantErr       bool
+	}{
+		{"out", "out", 2, []string{"n2", "n3"}, false},
+		{"in", "in", 1, []string{"n4"}, false},
+		{"both default", "", 3, []string{"n2", "n3", "n4"}, false},
+		{"invalid", "sideways", 0, nil, true},
+	}
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv, err := NewServer(&fakeStorage{queryEdges: fixture})
+			if err != nil {
+				t.Fatalf("NewServer = %v", err)
+			}
+			edges, neighbors, err := srv.oneHop(context.Background(), ref, "n1", tc.direction)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("want error for invalid direction, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("oneHop = %v, want nil", err)
+			}
+			if len(edges) != tc.wantEdges {
+				t.Fatalf("edges = %d, want %d", len(edges), tc.wantEdges)
+			}
+			if len(neighbors) != len(tc.wantNeighbors) {
+				t.Fatalf("neighbors = %v, want %v", neighbors, tc.wantNeighbors)
+			}
+			got := map[string]bool{}
+			for _, id := range neighbors {
+				got[id] = true
+			}
+			for _, w := range tc.wantNeighbors {
+				if !got[w] {
+					t.Fatalf("missing neighbor %q in %v", w, neighbors)
+				}
+			}
+		})
+	}
+}
+
 func TestHandleNeighbors(t *testing.T) {
 	t.Parallel()
 
