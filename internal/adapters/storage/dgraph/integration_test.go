@@ -512,6 +512,7 @@ func TestIntegration_WriteEdges_PartialFailure(t *testing.T) {
 		RelationKind:   "cites",
 		AlgoProvenance: "human-curated",
 		AlgoConfidence: 1.0,
+		ConfidenceTier: ports.EXTRACTED,
 		ArtifactRef:    ref,
 		Version:        core.Version{Start: 1, End: core.OpenVersionEnd},
 	}
@@ -521,6 +522,7 @@ func TestIntegration_WriteEdges_PartialFailure(t *testing.T) {
 		RelationKind:   "implements", // same as baseline
 		AlgoProvenance: "human-curated",
 		AlgoConfidence: 1.0,
+		ConfidenceTier: ports.EXTRACTED,
 		ArtifactRef:    ref,
 		Version:        core.Version{Start: 1, End: core.OpenVersionEnd}, // rewinds baseline's start=5
 	}
