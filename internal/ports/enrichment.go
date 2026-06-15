@@ -49,6 +49,13 @@ type NodeContext struct {
 	// element equal to Node) for an acyclic single-node unit; length > 1
 	// signals a collapsed cycle enriched in one combined LLM context call.
 	SCCMembers []Node
+
+	// PageImages holds content-addressed references to the rendered page images
+	// relevant to this enrichment unit — the multimodal-enrichment seam per SPEC
+	// §6.6.6. Nil today (no producer yet); a future multimodal enrichment
+	// provider will populate it so the backend can attach page renders to the
+	// LLM context. Declaring it now adds the seam with no behavior change.
+	PageImages []BlobRef
 }
 
 // EnrichResult is the minimal output of a single Enrich call per SPEC §6.3.

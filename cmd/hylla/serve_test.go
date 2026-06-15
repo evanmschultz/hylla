@@ -43,7 +43,8 @@ func (stubStorage) QueryEdges(context.Context, ports.EdgeQuery) ([]ports.Edge, e
 func (stubStorage) DeleteNodesByFilePath(context.Context, core.ArtifactRef, []string) error {
 	return nil
 }
-func (stubStorage) Close() error { return nil }
+func (stubStorage) ListArtifacts(_ context.Context) ([]core.ArtifactRef, error) { return nil, nil }
+func (stubStorage) Close() error                                                { return nil }
 
 // TestServeCmd_WiresConfigToSeam verifies that `hylla serve` loads config and
 // invokes the serve seam, rendering a status notice. The DGraph-backed +

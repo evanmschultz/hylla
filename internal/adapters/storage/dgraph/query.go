@@ -109,6 +109,9 @@ query readNode($aid: string, $br: string, $nid: string, $vend: int) {
     signature
     visibility
     heading_level
+    page_index
+    raw_blob
+    page_image
     slug
     domain
     doi
@@ -139,7 +142,11 @@ query readNode($aid: string, $br: string, $nid: string, $vend: int) {
 	if len(envelope.Rows) == 0 {
 		return ports.Node{}, ports.ErrArtifactNotFound
 	}
-	return jsonToNode(envelope.Rows[0]), nil
+	node := jsonToNode(envelope.Rows[0])
+	if err := applyBlobRefs(&node, envelope.Rows[0]); err != nil {
+		return ports.Node{}, fmt.Errorf("dgraph: ReadNode: decode blob refs: %w", err)
+	}
+	return node, nil
 }
 
 // QueryNodes returns the artifact-scoped current-version nodes matching the
@@ -192,9 +199,38 @@ func (a *Adapter) QueryNodes(ctx context.Context, q ports.NodeQuery) ([]ports.No
 
 	out := make([]ports.Node, 0, len(envelope.Rows))
 	for _, r := range envelope.Rows {
-		out = append(out, jsonToNode(r))
+		node := jsonToNode(r)
+		if err := applyBlobRefs(&node, r); err != nil {
+			return nil, fmt.Errorf("dgraph: QueryNodes: decode blob refs for node %s: %w", r.NodeID, err)
+		}
+		out = append(out, node)
 	}
 	return out, nil
+}
+
+// applyBlobRefs decodes the JSON-string blob predicates from a jsonRow onto the
+// reconstructed node: raw_blob → NodeCore.RawBlob (universal), and page_image /
+// page_index → DocNodeExt fields when the node is a doc.* node. Kept separate
+// from jsonToNode (which stays infallible for its existing unit tests) because
+// a malformed stored ref is a fail-loud decode error per SPEC §6.6.6. The
+// page-image / page-index decode applies only when DocExt is populated — a
+// non-doc node never carries a page image.
+func applyBlobRefs(n *ports.Node, r jsonRow) error {
+	raw, err := decodeBlobRef(r.RawBlob)
+	if err != nil {
+		return fmt.Errorf("raw_blob: %w", err)
+	}
+	n.Core.RawBlob = raw
+
+	if n.DocExt != nil {
+		pageImg, err := decodeBlobRef(r.PageImage)
+		if err != nil {
+			return fmt.Errorf("page_image: %w", err)
+		}
+		n.DocExt.PageImage = pageImg
+		n.DocExt.PageIndex = r.PageIndex
+	}
+	return nil
 }
 
 // QueryEdges returns the artifact-scoped current-version edges (edge_version_end
@@ -253,6 +289,73 @@ func (a *Adapter) QueryEdges(ctx context.Context, q ports.EdgeQuery) ([]ports.Ed
 		out = append(out, edge)
 	}
 	return out, nil
+}
+
+// ListArtifacts returns the distinct (artifact_id, branch) refs that have at
+// least one CURRENT Node row in the store — the discovery primitive behind the
+// FE artifact picker (SPEC §6.6.6). It is intentionally UNSCOPED (no
+// ArtifactRef input): the caller does not know the refs in advance. The DQL
+// groups Node rows by (artifact_id, branch) so the result is the distinct set;
+// an artifact with no nodes does not appear.
+//
+// The first executable line is the checkOpen guard, mirroring QueryNodes. An
+// empty store returns an empty (non-nil) slice and nil error.
+func (a *Adapter) ListArtifacts(ctx context.Context) ([]core.ArtifactRef, error) {
+	if err := a.checkOpen(); err != nil {
+		return nil, err
+	}
+	// Nil-client guard — symmetric with QueryNodes / ReadNode. A zero-value
+	// *Adapter{} passes checkOpen but has a.client == nil; without this guard
+	// the NewReadOnlyTxn call panics rather than failing loud.
+	if a.client == nil {
+		return nil, fmt.Errorf("dgraph: ListArtifacts: %w", errClientNotInitialized)
+	}
+
+	txn := a.client.NewReadOnlyTxn()
+	defer txn.Discard(ctx)
+
+	resp, err := txn.QueryWithVars(ctx, listArtifactsDQL(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("dgraph: ListArtifacts: query: %w", err)
+	}
+
+	var envelope struct {
+		Rows []struct {
+			ArtifactID string `json:"artifact_id"`
+			Branch     string `json:"branch"`
+		} `json:"rows"`
+	}
+	if len(resp.Json) > 0 {
+		if err := json.Unmarshal(resp.Json, &envelope); err != nil {
+			return nil, fmt.Errorf("dgraph: ListArtifacts: decode: %w", err)
+		}
+	}
+
+	seen := make(map[core.ArtifactRef]struct{})
+	out := make([]core.ArtifactRef, 0, len(envelope.Rows))
+	for _, r := range envelope.Rows {
+		ref := core.ArtifactRef{ArtifactID: r.ArtifactID, Branch: r.Branch}
+		if _, ok := seen[ref]; ok {
+			continue
+		}
+		seen[ref] = struct{}{}
+		out = append(out, ref)
+	}
+	return out, nil
+}
+
+// listArtifactsDQL builds the unscoped distinct-artifact query. Every CURRENT
+// Node row (version_end == OpenVersionEnd) is selected with only its
+// artifact_id + branch; ListArtifacts dedups them into the distinct ref set.
+// The version_end clamp keeps superseded historical rows from inflating the
+// list. Pure (no client) so the shape is unit-testable without a live server.
+func listArtifactsDQL() string {
+	return fmt.Sprintf(`{
+  rows(func: type(Node)) @filter(eq(version_end, %d)) {
+    artifact_id
+    branch
+  }
+}`, core.OpenVersionEnd)
 }
 
 // buildQueryEdgesDQL constructs the DQL query + variable bindings for
@@ -490,6 +593,9 @@ func buildQueryNodesDQL(q ports.NodeQuery) (string, map[string]string) {
 	b.WriteString("    signature\n")
 	b.WriteString("    visibility\n")
 	b.WriteString("    heading_level\n")
+	b.WriteString("    page_index\n")
+	b.WriteString("    raw_blob\n")
+	b.WriteString("    page_image\n")
 	b.WriteString("    slug\n")
 	b.WriteString("    domain\n")
 	b.WriteString("    doi\n")
@@ -572,10 +678,18 @@ type jsonRow struct {
 	Signature         string `json:"signature,omitempty"`
 	Visibility        string `json:"visibility,omitempty"`
 	HeadingLevel      int    `json:"heading_level,omitempty"`
+	PageIndex         int    `json:"page_index,omitempty"`
 	Slug              string `json:"slug,omitempty"`
 	Domain            string `json:"domain,omitempty"`
 	DOI               string `json:"doi,omitempty"`
 	PublicationYear   int    `json:"publication_year,omitempty"`
+
+	// Content-addressed binary refs (SPEC §6.6.6) — JSON-encoded ports.BlobRef
+	// strings; "" means absent. Decoded onto the node by applyBlobRefs at the
+	// ReadNode / QueryNodes call sites (kept out of jsonToNode so that helper
+	// stays infallible for its existing unit tests).
+	RawBlob   string `json:"raw_blob,omitempty"`
+	PageImage string `json:"page_image,omitempty"`
 }
 
 // derefIntOrZero safely dereferences an *int, returning 0 if the pointer is nil.

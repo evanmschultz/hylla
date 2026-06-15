@@ -138,6 +138,15 @@ type NodeCore struct {
 	// FileNormHash is identical, the change is whitespace-only. Per SPEC
 	// §6.7.5 two-hash contract. Empty when Position is nil.
 	FileNormHash string
+
+	// RawBlob is the UNIVERSAL content-addressed reference to this node's
+	// original binary artifact, if any (an original PDF, an OOXML container,
+	// an image). It lives on NodeCore because any node kind may carry a binary
+	// artifact — not just doc nodes. Nil for ordinary text-only nodes (most
+	// code nodes). When non-nil, RawBlob.Validate() must pass (validated by
+	// NodeCore.Validate). The bytes live in a BlobStore; the node carries only
+	// this ref, never the bytes. Per SPEC §6.6.6 lossless storage foundation.
+	RawBlob *BlobRef
 }
 
 // Validate checks the NodeCore invariants that port implementations MUST enforce
@@ -149,6 +158,8 @@ type NodeCore struct {
 //   - ArtifactRef.ArtifactID must be non-empty.
 //   - If Position is non-nil, FilePath must be non-empty (fail-loud: no empty
 //     byte-region anchors without file context).
+//   - If RawBlob is non-nil, RawBlob.Validate() must pass (a malformed
+//     content-addressed ref is never silently persisted) per SPEC §6.6.6.
 //   - The Kind prefix must match exactly one populated *Ext pointer on node:
 //     "code.*" → CodeExt != nil, all others nil.
 //     "doc.*"  → DocExt != nil, all others nil.
@@ -171,6 +182,13 @@ func (c *NodeCore) Validate(node *Node) error {
 	}
 	if c.Position != nil && c.FilePath == "" {
 		return fmt.Errorf("storage: NodeCore.Validate: Position != nil requires FilePath non-empty")
+	}
+	// A non-nil RawBlob must be a valid content-addressed ref per SPEC §6.6.6;
+	// a malformed binary ref is a fail-loud error, never silently persisted.
+	if c.RawBlob != nil {
+		if err := c.RawBlob.Validate(); err != nil {
+			return fmt.Errorf("storage: NodeCore.Validate: RawBlob: %w", err)
+		}
 	}
 
 	// Determine which prefix family applies and assert the matching *Ext is
@@ -279,6 +297,17 @@ type DocNodeExt struct {
 	// HeadingLevel is the heading depth for doc.Section nodes (1-6 per
 	// Markdown ATX heading levels). Zero for non-heading node kinds.
 	HeadingLevel int
+
+	// PageImage is the content-addressed reference to the rendered image of
+	// the document page this node represents (e.g. a PDF page render). Nil for
+	// doc nodes with no associated page image. When non-nil it points at bytes
+	// held in a BlobStore — the node carries only the ref. Per SPEC §6.6.6.
+	PageImage *BlobRef
+
+	// PageIndex is the zero-based page number within the source document for
+	// page-scoped doc nodes. Zero (and meaningless) for non-page doc nodes.
+	// Per SPEC §6.6.6.
+	PageIndex int
 }
 
 // ConceptNodeExt carries per-kind extension fields for concept.* nodes per SPEC
@@ -775,6 +804,16 @@ type StoragePort interface {
 	// scan. Grounded in §1.1.16 (scope gate invariant) + §4.1 (edge contract)
 	// + §4.7 per SPEC §2.10. Symmetric with QueryNodes.
 	QueryEdges(ctx context.Context, q EdgeQuery) ([]Edge, error)
+
+	// ListArtifacts returns the distinct (artifact_id, branch) refs that have
+	// at least one ingested node in the store. It is the discovery primitive
+	// behind the FE artifact picker (SPEC §6.6.6): the UI lists every ingested
+	// artifact without the caller knowing the refs in advance. Refs are derived
+	// from stored Node rows, so an artifact whose metadata was upserted but that
+	// carries no nodes does not appear. Order is unspecified; callers must not
+	// rely on it. An empty store returns an empty (non-nil) slice and a nil
+	// error — absence of artifacts is not an error condition.
+	ListArtifacts(ctx context.Context) ([]core.ArtifactRef, error)
 
 	// DeleteNodesByFilePath deletes all CURRENT nodes whose file_path is in
 	// the supplied set, scoped to ref (artifact_id + branch). It is the

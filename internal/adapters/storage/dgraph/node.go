@@ -84,10 +84,17 @@ type nodeDoc struct {
 	PackageImportPath string `json:"package_import_path,omitempty"`
 	LanguageID        string `json:"language_id,omitempty"`
 	HeadingLevel      int    `json:"heading_level,omitempty"`
+	PageIndex         int    `json:"page_index,omitempty"`
 	Slug              string `json:"slug,omitempty"`
 	Domain            string `json:"domain,omitempty"`
 	DOI               string `json:"doi,omitempty"`
 	PublicationYear   int    `json:"publication_year,omitempty"`
+
+	// Content-addressed binary refs (SPEC §6.6.6). Each is a JSON-encoded
+	// ports.BlobRef string ("" when the source pointer is nil). RawBlob is the
+	// universal NodeCore.RawBlob; PageImage is the DocNodeExt.PageImage.
+	RawBlob   string `json:"raw_blob,omitempty"`
+	PageImage string `json:"page_image,omitempty"`
 }
 
 // artifactDoc is the JSON shape the adapter marshals into DGraph for an artifact
@@ -575,6 +582,10 @@ func buildNodeDoc(n ports.Node) nodeDoc {
 	doc.FileRawHash = n.Core.FileRawHash
 	doc.FileNormHash = n.Core.FileNormHash
 
+	// Universal content-addressed raw-blob ref (SPEC §6.6.6). Encoded as a
+	// JSON string so the node carries only the ref; "" when nil.
+	doc.RawBlob = encodeBlobRef(n.Core.RawBlob)
+
 	// Project signature + visibility from CodeExt when present.
 	if n.CodeExt != nil {
 		doc.Signature = n.CodeExt.Signature
@@ -587,6 +598,8 @@ func buildNodeDoc(n ports.Node) nodeDoc {
 		doc.LanguageID = n.CodeExt.LanguageID
 	case n.DocExt != nil:
 		doc.HeadingLevel = n.DocExt.HeadingLevel
+		doc.PageIndex = n.DocExt.PageIndex
+		doc.PageImage = encodeBlobRef(n.DocExt.PageImage)
 	case n.ConceptExt != nil:
 		doc.Slug = n.ConceptExt.Slug
 		doc.Domain = n.ConceptExt.Domain
@@ -595,4 +608,34 @@ func buildNodeDoc(n ports.Node) nodeDoc {
 		doc.PublicationYear = n.PaperExt.PublicationYear
 	}
 	return doc
+}
+
+// encodeBlobRef serializes a *ports.BlobRef into the JSON-string predicate form
+// stored in DGraph (raw_blob / page_image). A nil ref encodes to "" — the
+// "absent" sentinel so omitempty drops the predicate entirely. The bytes never
+// live in DGraph; only this ref does (SPEC §6.6.6). json.Marshal on a small
+// fixed struct cannot fail, so the error is intentionally discarded with a
+// why-comment per the never-swallow rule.
+func encodeBlobRef(ref *ports.BlobRef) string {
+	if ref == nil {
+		return ""
+	}
+	b, _ := json.Marshal(ref) // marshaling a fixed-shape struct never errors
+	return string(b)
+}
+
+// decodeBlobRef is the inverse of encodeBlobRef: it parses a JSON-string
+// predicate back into a *ports.BlobRef. The empty string (the "absent"
+// encoding) decodes to nil — NOT an empty non-nil ref — so a round-tripped node
+// with no blob equals the original DTO's nil pointer. A non-empty string that
+// is not valid JSON is a fail-loud error rather than a silently-dropped field.
+func decodeBlobRef(s string) (*ports.BlobRef, error) {
+	if s == "" {
+		return nil, nil
+	}
+	var ref ports.BlobRef
+	if err := json.Unmarshal([]byte(s), &ref); err != nil {
+		return nil, fmt.Errorf("decode blob ref %q: %w", s, err)
+	}
+	return &ref, nil
 }

@@ -163,6 +163,9 @@ func (s *fakeStorage) DeleteNodesByFilePath(_ context.Context, _ core.ArtifactRe
 func (s *fakeStorage) QueryEdges(context.Context, ports.EdgeQuery) ([]ports.Edge, error) {
 	return nil, nil
 }
+func (s *fakeStorage) ListArtifacts(_ context.Context) ([]core.ArtifactRef, error) {
+	return nil, nil
+}
 func (s *fakeStorage) Close() error { return nil }
 
 // writeRepo lays down a tiny repo under a temp dir: a .go file, a skipped

@@ -150,6 +150,10 @@ type FakeStorage struct {
 	// without a live adapter.
 	QueryEdgesFilter bool
 
+	// ListArtifactsErr is returned by ListArtifacts. Nil means success (the
+	// fake derives distinct refs from recorded WriteNode / WriteNodes calls).
+	ListArtifactsErr error
+
 	// CloseErr is returned by Close. Nil means success.
 	CloseErr error
 
@@ -201,6 +205,9 @@ type FakeStorage struct {
 	// QueryEdgesCalls records every QueryEdges invocation in order. The call is
 	// always recorded regardless of whether QueryEdgesErr is set.
 	QueryEdgesCalls []EdgeQuery
+
+	// ListArtifactsCalled is the count of ListArtifacts() invocations.
+	ListArtifactsCalled int
 
 	// CloseCalled is the count of Close() invocations.
 	CloseCalled int
@@ -397,6 +404,42 @@ func (f *FakeStorage) QueryEdges(_ context.Context, q EdgeQuery) ([]Edge, error)
 			continue
 		}
 		out = append(out, e)
+	}
+	return out, nil
+}
+
+// ListArtifacts implements StoragePort. It returns the distinct
+// (artifact_id, branch) refs across every node recorded by WriteNode and
+// WriteNodes — the same "refs derived from stored nodes" semantics the real
+// adapter provides, so service-layer tests exercise the discovery contract
+// without a live DGraph. When ListArtifactsErr is non-nil it is returned
+// verbatim (nil, ListArtifactsErr). The call is always recorded. An empty
+// store returns an empty (non-nil) slice and nil error — absence is not an
+// error.
+func (f *FakeStorage) ListArtifacts(_ context.Context) ([]core.ArtifactRef, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ListArtifactsCalled++
+	if f.ListArtifactsErr != nil {
+		return nil, f.ListArtifactsErr
+	}
+
+	seen := make(map[core.ArtifactRef]struct{})
+	out := make([]core.ArtifactRef, 0)
+	add := func(ref core.ArtifactRef) {
+		if _, ok := seen[ref]; ok {
+			return
+		}
+		seen[ref] = struct{}{}
+		out = append(out, ref)
+	}
+	for i := range f.WriteNodeCalls {
+		add(f.WriteNodeCalls[i].Core.ArtifactRef)
+	}
+	for _, batch := range f.WriteNodesCalls {
+		for i := range batch {
+			add(batch[i].Core.ArtifactRef)
+		}
 	}
 	return out, nil
 }

@@ -100,7 +100,8 @@ func (f *fakeStorage) WriteEdges(context.Context, []ports.Edge) error         { 
 func (f *fakeStorage) DeleteNodesByFilePath(_ context.Context, _ core.ArtifactRef, _ []string) error {
 	return nil
 }
-func (f *fakeStorage) Close() error { return nil }
+func (f *fakeStorage) ListArtifacts(_ context.Context) ([]core.ArtifactRef, error) { return nil, nil }
+func (f *fakeStorage) Close() error                                                { return nil }
 
 // node builds a minimal ports.Node for fixtures.
 func node(id, kind string) ports.Node {

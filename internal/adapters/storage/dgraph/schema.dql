@@ -51,6 +51,15 @@ signature: string .
 visibility: string @index(hash) .
 
 heading_level: int @index(int) .
+page_index: int @index(int) .
+
+# Content-addressed binary-artifact refs (per SPEC §6.6.6 lossless storage).
+# raw_blob lives universally on Node (any binary artifact); page_image lives on
+# doc.* nodes (per-page render). Both are stored as JSON-encoded ports.BlobRef
+# strings so the node carries only the REF — never the bytes (which live in the
+# BlobStore). An empty string is the "absent" encoding (nil *BlobRef).
+raw_blob: string .
+page_image: string .
 
 # concept.* extension (per SPEC §4.2.1)
 slug: string @index(exact) .
@@ -116,6 +125,9 @@ type Node {
   signature
   visibility
   heading_level
+  page_index
+  raw_blob
+  page_image
   slug
   domain
   doi
