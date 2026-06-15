@@ -864,6 +864,117 @@ func TestIntegration_CloseThenCall(t *testing.T) {
 	}
 }
 
+// TestIntegration_WriteNode_IdempotentUpsert proves the query-before-mutate
+// ordering contract for WriteNode against a live DGraph: writing the SAME
+// (artifact_id, branch, node_id) identity twice must yield exactly ONE
+// physical row in DGraph with the LATEST written field values — not two
+// duplicate rows. This is the real-DGraph proof of the idempotent-upsert
+// mechanism (lookupNodeUpsert → uid binding → in-place SetJson update) that
+// the unit-level DQL-observer test witnesses only at the DQL layer.
+//
+// Ordering invariant surfaced here: the adapter issues a QueryWithVars BEFORE
+// each Mutate (to fetch the existing uid + enforce forward-only). A regression
+// that skipped the pre-mutate lookup would always insert a blank node — the
+// second write would add a second row, making QueryNodes return 2 nodes for
+// the same identity. We assert QueryNodes returns exactly 1 node after two
+// sequential writes to the same identity, which can only be true if the
+// in-place upsert path fired correctly (i.e., the query ran before the mutate
+// and bound the existing uid).
+func TestIntegration_WriteNode_IdempotentUpsert(t *testing.T) {
+	requireIntegration(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	a := newAdapter(ctx, t, sharedDgraphEndpoint)
+
+	ref := core.ArtifactRef{
+		ArtifactID: "github.com/example/idempotent-upsert",
+		Branch:     "main",
+	}
+
+	// Seed the artifact scope so nodes have a valid parent.
+	if err := a.UpsertArtifact(ctx, ref, ports.ArtifactMeta{
+		IngestTimestamp: time.Now().UTC(),
+		Description:     "idempotent-upsert integration test",
+	}); err != nil {
+		t.Fatalf("UpsertArtifact: %v", err)
+	}
+
+	// First write — inserts a fresh node row (blank-node path).
+	nodeFirst := ports.Node{
+		Core: ports.NodeCore{
+			ID:          "func.IdempotentTarget",
+			ArtifactRef: ref,
+			Version:     core.Version{Start: 1, End: core.OpenVersionEnd},
+			Kind:        "code.Block",
+			Summary:     "first write summary",
+			Language:    "go",
+		},
+		CodeExt: &ports.CodeNodeExt{
+			PackageImportPath: "github.com/example/idempotent-upsert/pkg",
+			LanguageID:        "go",
+		},
+	}
+	if err := a.WriteNode(ctx, nodeFirst); err != nil {
+		t.Fatalf("WriteNode (first): %v", err)
+	}
+
+	// Second write — SAME identity (same artifact_id, branch, node_id) with a
+	// newer version_start and updated summary. Must update in place rather than
+	// inserting a second row.
+	nodeSecond := ports.Node{
+		Core: ports.NodeCore{
+			ID:          "func.IdempotentTarget", // same node identity
+			ArtifactRef: ref,
+			Version:     core.Version{Start: 2, End: core.OpenVersionEnd},
+			Kind:        "code.Block",
+			Summary:     "second write summary", // updated field
+			Language:    "go",
+		},
+		CodeExt: &ports.CodeNodeExt{
+			PackageImportPath: "github.com/example/idempotent-upsert/pkg",
+			LanguageID:        "go",
+		},
+	}
+	if err := a.WriteNode(ctx, nodeSecond); err != nil {
+		t.Fatalf("WriteNode (second): %v", err)
+	}
+
+	// QueryNodes must return EXACTLY 1 node for this identity — not 2. Two rows
+	// would indicate the upsert mechanism is broken (blank-node insert each time),
+	// which can only happen if lookupNodeUpsert either did not fire or did not
+	// bind the existing uid onto the mutation.
+	rows, err := a.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: ref})
+	if err != nil {
+		t.Fatalf("QueryNodes: %v", err)
+	}
+
+	var matchingRows int
+	for _, n := range rows {
+		if n.Core.ID == "func.IdempotentTarget" {
+			matchingRows++
+		}
+	}
+	if matchingRows != 1 {
+		t.Fatalf("QueryNodes: got %d rows for func.IdempotentTarget, want exactly 1 (idempotent-upsert broken: second write inserted a duplicate instead of updating in-place)", matchingRows)
+	}
+
+	// ReadNode must reflect the LATEST written values (second write fields).
+	got, err := a.ReadNode(ctx, ref, "func.IdempotentTarget")
+	if err != nil {
+		t.Fatalf("ReadNode: %v", err)
+	}
+	if got.Core.Summary != "second write summary" {
+		t.Errorf("ReadNode: got Summary %q, want %q (latest-wins not applied)",
+			got.Core.Summary, "second write summary")
+	}
+	if got.Core.Version.Start != 2 {
+		t.Errorf("ReadNode: got Version.Start %d, want 2 (latest-wins not applied)",
+			got.Core.Version.Start)
+	}
+}
+
 // containsClosed reports whether err's chain mentions "closed". The dgraph
 // package's errClosed sentinel is unexported, so test code outside the
 // package falls back to string inspection for the stable error text declared

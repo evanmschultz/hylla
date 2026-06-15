@@ -823,39 +823,65 @@ func TestBuildUpsertRequest_ZeroIngestTimestampOmitted(t *testing.T) {
 	}
 }
 
-// TestWriteNode_OpenAdapter_ValidNode_FakeTxn_Success exercises the full
-// WriteNode happy path via an injected fake txn: checkOpen ok, validate ok,
-// forward-only check returns empty result (insert), JSON marshal succeeds,
-// Mutate is invoked with CommitNow=true carrying the projected nodeDoc, and
-// Discard is deferred. No live DGraph involved.
-func TestWriteNode_OpenAdapter_ValidNode_FakeTxn_Success(t *testing.T) {
+// TestWriteNode_OpenAdapter_ValidNode_DQLObserver exercises the full WriteNode
+// happy path via an injected dqlRecordingTxn: checkOpen ok, validate ok,
+// forward-only lookup fires (empty result → insert), Mutate is invoked with
+// CommitNow=true carrying the projected nodeDoc. The observer captures the
+// DQL query string + bound variables so the test can assert the lookup is
+// scoped to the correct (artifact_id, branch, node_id) triple — proving the
+// pre-mutate query content, not just that "a query fired". No live DGraph.
+func TestWriteNode_OpenAdapter_ValidNode_DQLObserver(t *testing.T) {
 	t.Parallel()
 
-	txn := &fakeTxn{queryJSON: []byte(`{"rows":[]}`)}
-	a := &Adapter{txnFactory: func() dgraphTxn { return txn }}
+	recorder := &dqlRecordingTxn{queryJSON: []byte(`{"rows":[]}`)}
+	a := &Adapter{txnFactory: func() dgraphTxn { return recorder }}
 
 	err := a.WriteNode(context.Background(), makeValidNode())
 	if err != nil {
 		t.Fatalf("WriteNode: %v", err)
 	}
 
-	if txn.queryCalls != 1 {
-		t.Errorf("queryCalls = %d, want 1", txn.queryCalls)
+	// One QueryWithVars must have fired (the forward-only / upsert-uid lookup).
+	if len(recorder.queries) != 1 {
+		t.Fatalf("queries = %d, want 1 (single pre-mutate lookup)", len(recorder.queries))
 	}
-	if len(txn.mutates) != 1 {
-		t.Fatalf("mutates = %d, want 1", len(txn.mutates))
+	// DQL must contain the triple-scoping clauses. Without these clauses the
+	// lookup would match rows from any artifact/branch — a silent cross-scope
+	// upsert regression.
+	q := recorder.queries[0]
+	if !strings.Contains(q, "eq(artifact_id") {
+		t.Errorf("lookup DQL missing artifact_id filter: %s", q)
 	}
-	if !txn.commitedNowMu {
+	if !strings.Contains(q, "eq(branch") {
+		t.Errorf("lookup DQL missing branch filter: %s", q)
+	}
+	if !strings.Contains(q, "eq(node_id") {
+		t.Errorf("lookup DQL missing node_id filter: %s", q)
+	}
+	// Variables must carry the correct substitution values for the valid node.
+	vars := recorder.vars[0]
+	if vars["$aid"] != "github.com/example/repo" {
+		t.Errorf("$aid = %q, want %q", vars["$aid"], "github.com/example/repo")
+	}
+	if vars["$br"] != "main" {
+		t.Errorf("$br = %q, want %q", vars["$br"], "main")
+	}
+	if vars["$nid"] != "func.Hello" {
+		t.Errorf("$nid = %q, want %q", vars["$nid"], "func.Hello")
+	}
+
+	// One Mutate must have fired; CommitNow must be true; payload carries node_id.
+	if len(recorder.mutates) != 1 {
+		t.Fatalf("mutates = %d, want 1", len(recorder.mutates))
+	}
+	if !recorder.mutates[0].CommitNow {
 		t.Error("expected CommitNow=true on Mutate")
 	}
-	if len(txn.mutates[0].SetJson) == 0 {
+	if len(recorder.mutates[0].SetJson) == 0 {
 		t.Error("expected SetJson payload on Mutate")
 	}
-	if !strings.Contains(string(txn.mutates[0].SetJson), `"node_id":"func.Hello"`) {
-		t.Errorf("SetJson does not carry node_id: %s", txn.mutates[0].SetJson)
-	}
-	if txn.discardCalls != 1 {
-		t.Errorf("discardCalls = %d, want 1 (defer)", txn.discardCalls)
+	if !strings.Contains(string(recorder.mutates[0].SetJson), `"node_id":"func.Hello"`) {
+		t.Errorf("SetJson does not carry node_id: %s", recorder.mutates[0].SetJson)
 	}
 }
 

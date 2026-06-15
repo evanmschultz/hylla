@@ -6,18 +6,28 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
-// fakeParser is an in-memory ports.ParserPort. It returns a pre-seeded
-// ParsedFile per requested path (keyed by path), or a configured error. This is
-// a thin pass-through seam, so a fake is appropriate per the project test rules.
+// fakeParser is an in-memory ports.ParserPort. It returns the preset files
+// slice unconditionally (recording the call for path-list assertions) or a
+// configured error. This is a thin pass-through seam, so a fake is
+// appropriate per the project test rules.
+//
+// Preferred usage: set files to the exact []ports.ParsedFile the test needs;
+// construct a fresh instance per scenario.
+//
+// Compatibility: byPath is a legacy map accepted only by doc_builder_test.go
+// (which is outside the de-fake scope). When files is non-nil it takes
+// precedence; otherwise ParseFiles iterates byPath WITHOUT any synthesis
+// fallback — missing keys produce no output, never a synthesised default.
+// New tests MUST use files, not byPath.
 type fakeParser struct {
-	byPath map[string]ports.ParsedFile
+	files  []ports.ParsedFile
+	byPath map[string]ports.ParsedFile // legacy; new tests use files
 	err    error
 	calls  [][]string
 }
@@ -27,15 +37,22 @@ func (f *fakeParser) ParseFiles(_ context.Context, paths []string) ([]ports.Pars
 	if f.err != nil {
 		return nil, f.err
 	}
-	out := make([]ports.ParsedFile, 0, len(paths))
-	for _, p := range paths {
-		pf, ok := f.byPath[p]
-		if !ok {
-			pf = ports.ParsedFile{Path: p}
-		}
-		out = append(out, pf)
+	// Preferred path: return the preset slice unconditionally.
+	if f.files != nil {
+		return f.files, nil
 	}
-	return out, nil
+	// Legacy path: map lookup without synthesis — missing keys are silently
+	// omitted; no default ParsedFile is ever constructed from the path.
+	if f.byPath != nil {
+		out := make([]ports.ParsedFile, 0, len(paths))
+		for _, p := range paths {
+			if pf, ok := f.byPath[p]; ok {
+				out = append(out, pf)
+			}
+		}
+		return out, nil
+	}
+	return nil, nil
 }
 
 // fakeStorage is an in-memory ports.StoragePort capturing the calls the runner
@@ -53,11 +70,12 @@ type fakeStorage struct {
 	writeNodes int
 	writeEdges int
 
-	// queryResult is the slice QueryNodes pages through. The runner paginates
-	// in pages of 100 via the integer-offset cursor; the fake honors the
-	// cursor + limit so a multi-page exhaustion path is exercised faithfully.
-	queryResult []ports.Node
-	queryErr    error
+	// queryPages is a recorded sequence of preset responses for QueryNodes.
+	// Each successive call advances queryIdx and hands out the next page.
+	// An index past the end returns nil, nil (empty — signals cursor exhaustion).
+	queryPages [][]ports.Node
+	queryIdx   int
+	queryErr   error
 
 	// deleteByPathErr is returned by DeleteNodesByFilePath. deleteByPathCalls
 	// records each non-empty invocation's path set for assertions.
@@ -117,31 +135,19 @@ func (s *fakeStorage) ReadArtifact(context.Context, core.ArtifactRef) (ports.Art
 	return ports.ArtifactMeta{}, ports.ErrArtifactNotFound
 }
 
-// QueryNodes pages through queryResult honoring the integer-offset cursor and
-// limit, mirroring the dgraph adapter's pagination so the runner's
-// cursor-exhaustion loop is exercised end-to-end. An empty cursor parses to
-// offset 0.
-func (s *fakeStorage) QueryNodes(_ context.Context, q ports.NodeQuery) ([]ports.Node, error) {
+// QueryNodes returns the next preset page from the recorded queryPages sequence,
+// advancing queryIdx on each call. When all pages are exhausted it returns nil,
+// nil — signalling cursor exhaustion to the runner's pagination loop. No cursor
+// arithmetic or offset computation is performed.
+func (s *fakeStorage) QueryNodes(_ context.Context, _ ports.NodeQuery) ([]ports.Node, error) {
 	if s.queryErr != nil {
 		return nil, s.queryErr
 	}
-	offset := 0
-	if q.Cursor != "" {
-		o, err := strconv.Atoi(q.Cursor)
-		if err != nil {
-			return nil, err
-		}
-		offset = o
-	}
-	if offset >= len(s.queryResult) {
+	if s.queryIdx >= len(s.queryPages) {
 		return nil, nil
 	}
-	end := offset + q.Limit
-	if q.Limit <= 0 || end > len(s.queryResult) {
-		end = len(s.queryResult)
-	}
-	page := make([]ports.Node, end-offset)
-	copy(page, s.queryResult[offset:end])
+	page := s.queryPages[s.queryIdx]
+	s.queryIdx++
 	return page, nil
 }
 
@@ -196,7 +202,10 @@ func TestRunner_Ingest_WritesNodesAndEdges(t *testing.T) {
 
 	pf := parsedGoFile()
 	pf.Path = goFile // align fake parser output with the real walked path
-	parser := &fakeParser{byPath: map[string]ports.ParsedFile{goFile: pf}}
+
+	// No stored nodes — empty store means the file is "changed" and must be
+	// parsed + written.
+	parser := &fakeParser{files: []ports.ParsedFile{pf}}
 	storage := newFakeStorage()
 	r := NewRunner(parser, storage)
 
@@ -223,7 +232,8 @@ func TestRunner_Ingest_WritesNodesAndEdges(t *testing.T) {
 
 func TestRunner_Ingest_OnlyWalksSourceFiles(t *testing.T) {
 	root := writeRepo(t)
-	parser := &fakeParser{byPath: map[string]ports.ParsedFile{}}
+	// Parser returns nothing — this test only cares about WHICH paths were passed.
+	parser := &fakeParser{}
 	storage := newFakeStorage()
 	r := NewRunner(parser, storage)
 
@@ -288,7 +298,7 @@ func TestRunner_Ingest_StorageWriteError_Propagates(t *testing.T) {
 	goFile := filepath.Join(root, "foo", "foo.go")
 	pf := parsedGoFile()
 	pf.Path = goFile
-	parser := &fakeParser{byPath: map[string]ports.ParsedFile{goFile: pf}}
+	parser := &fakeParser{files: []ports.ParsedFile{pf}}
 	sentinel := errors.New("write fail")
 	storage := newFakeStorage()
 	storage.nodesErr = sentinel
@@ -330,18 +340,20 @@ func TestRunner_Ingest_UnchangedFile_SkippedNotReparsed(t *testing.T) {
 	root := writeRepo(t)
 	goFile := filepath.Join(root, "foo", "foo.go")
 
-	pf := parsedGoFile()
-	pf.Path = goFile
-	parser := &fakeParser{byPath: map[string]ports.ParsedFile{goFile: pf}}
+	// parser.files is intentionally empty — parser must NOT be called.
+	parser := &fakeParser{}
 
 	storage := newFakeStorage()
 	// Seed the stored graph with this file's nodes hashed at the CURRENT on-disk
-	// content, so the runner classifies it as unchanged.
+	// content, so the runner classifies it as unchanged. A single short page
+	// (1 < 100) signals cursor exhaustion.
 	rawHash := core.RawFileHash([]byte(goSrc))
-	storage.queryResult = []ports.Node{storedFileNode(
-		core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"},
-		goFile, rawHash,
-	)}
+	storage.queryPages = [][]ports.Node{{
+		storedFileNode(
+			core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"},
+			goFile, rawHash,
+		),
+	}}
 
 	r := NewRunner(parser, storage)
 	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
@@ -366,14 +378,17 @@ func TestRunner_Ingest_ChangedFile_EvictedAndReparsed(t *testing.T) {
 
 	pf := parsedGoFile()
 	pf.Path = goFile
-	parser := &fakeParser{byPath: map[string]ports.ParsedFile{goFile: pf}}
+	parser := &fakeParser{files: []ports.ParsedFile{pf}}
 
 	storage := newFakeStorage()
 	// Seed a STALE hash so the on-disk content differs → file is "changed".
-	storage.queryResult = []ports.Node{storedFileNode(
-		core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"},
-		goFile, "stalehash00000000",
-	)}
+	// A single short page (1 < 100) signals cursor exhaustion.
+	storage.queryPages = [][]ports.Node{{
+		storedFileNode(
+			core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"},
+			goFile, "stalehash00000000",
+		),
+	}}
 
 	r := NewRunner(parser, storage)
 	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
@@ -400,17 +415,18 @@ func TestRunner_Ingest_RemovedFile_EvictedNotReparsed(t *testing.T) {
 	goFile := filepath.Join(root, "foo", "foo.go")
 	removedPath := filepath.Join(root, "gone", "gone.go") // stored but absent from walk
 
-	pf := parsedGoFile()
-	pf.Path = goFile
-	parser := &fakeParser{byPath: map[string]ports.ParsedFile{goFile: pf}}
+	// parser.files is intentionally empty — foo.go is unchanged, gone.go is
+	// only evicted (not re-parsed).
+	parser := &fakeParser{}
 
 	storage := newFakeStorage()
 	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
-	// foo.go stored at current hash (unchanged); gone.go stored but no longer on disk.
-	storage.queryResult = []ports.Node{
+	// foo.go stored at current hash (unchanged); gone.go stored but no longer on
+	// disk. A single short page (2 < 100) signals cursor exhaustion.
+	storage.queryPages = [][]ports.Node{{
 		storedFileNode(ref, goFile, core.RawFileHash([]byte(goSrc))),
 		storedFileNode(ref, removedPath, "anyhash000000000"),
-	}
+	}}
 
 	r := NewRunner(parser, storage)
 	if err := r.Ingest(context.Background(), root, ref, 2); err != nil {
@@ -435,9 +451,9 @@ func TestRunner_Ingest_FirstIngest_EmptyStore_WritesAll(t *testing.T) {
 
 	pf := parsedGoFile()
 	pf.Path = goFile
-	parser := &fakeParser{byPath: map[string]ports.ParsedFile{goFile: pf}}
+	parser := &fakeParser{files: []ports.ParsedFile{pf}}
 
-	storage := newFakeStorage() // queryResult nil → empty stored map → all changed
+	storage := newFakeStorage() // queryPages nil → empty stored map → all changed
 	r := NewRunner(parser, storage)
 	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
 	if err := r.Ingest(context.Background(), root, ref, 1); err != nil {
@@ -464,7 +480,7 @@ func TestRunner_Ingest_FirstIngest_EmptyStore_WritesAll(t *testing.T) {
 
 func TestRunner_Ingest_QueryError_Propagates(t *testing.T) {
 	root := writeRepo(t)
-	parser := &fakeParser{byPath: map[string]ports.ParsedFile{}}
+	parser := &fakeParser{}
 	storage := newFakeStorage()
 	sentinel := errors.New("query boom")
 	storage.queryErr = sentinel
@@ -482,11 +498,14 @@ func TestRunner_Ingest_DeleteError_Propagates(t *testing.T) {
 	goFile := filepath.Join(root, "foo", "foo.go")
 	pf := parsedGoFile()
 	pf.Path = goFile
-	parser := &fakeParser{byPath: map[string]ports.ParsedFile{goFile: pf}}
+	parser := &fakeParser{files: []ports.ParsedFile{pf}}
 
 	storage := newFakeStorage()
 	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
-	storage.queryResult = []ports.Node{storedFileNode(ref, goFile, "stalehash00000000")}
+	// Stale hash → file is "changed" → eviction fires → deleteByPathErr is returned.
+	storage.queryPages = [][]ports.Node{{
+		storedFileNode(ref, goFile, "stalehash00000000"),
+	}}
 	sentinel := errors.New("delete boom")
 	storage.deleteByPathErr = sentinel
 	r := NewRunner(parser, storage)
@@ -498,11 +517,11 @@ func TestRunner_Ingest_DeleteError_Propagates(t *testing.T) {
 }
 
 // TestRunner_Ingest_StoredFileHashes_MultiPageExhaustion seeds 101 current
-// file nodes into the fake storage — more than the 100-row page size used by
-// storedFileHashes — and verifies the runner paginates to exhaustion, classifying
-// all 101 files as unchanged (0 parse calls, 0 writes, 0 evictions). This
-// exercises the cursor loop in storedFileHashes, which a single-page QueryNodes
-// call would miss.
+// file nodes as two preset pages (100 + 1) — more than the 100-row page size
+// used by storedFileHashes — and verifies the runner paginates to exhaustion,
+// classifying all 101 files as unchanged (0 parse calls, 0 writes, 0 evictions).
+// This exercises the cursor loop in storedFileHashes, which a single-page
+// QueryNodes call would miss.
 func TestRunner_Ingest_StoredFileHashes_MultiPageExhaustion(t *testing.T) {
 	const count = 101
 	root := t.TempDir()
@@ -511,18 +530,25 @@ func TestRunner_Ingest_StoredFileHashes_MultiPageExhaustion(t *testing.T) {
 	storage := newFakeStorage()
 
 	// Create count distinct .go files under root and build matching stored nodes.
-	storedNodes := make([]ports.Node, 0, count)
+	allNodes := make([]ports.Node, 0, count)
 	for i := range count {
 		// Each file has unique content so its RawFileHash is distinct.
 		content := fmt.Sprintf("package p%d\n", i)
 		path := filepath.Join(root, fmt.Sprintf("f%03d", i), fmt.Sprintf("f%03d.go", i))
 		mustWrite(t, path, content)
-		storedNodes = append(storedNodes, storedFileNode(ref, path, core.RawFileHash([]byte(content))))
+		allNodes = append(allNodes, storedFileNode(ref, path, core.RawFileHash([]byte(content))))
 	}
-	storage.queryResult = storedNodes
+
+	// Split into two preset pages: first 100 (full page → runner continues) then
+	// remaining 1 (short page → runner stops). The fake hands these out in order
+	// without any cursor/offset arithmetic.
+	storage.queryPages = [][]ports.Node{
+		allNodes[:100], // full page — runner sees len == pageSize, iterates
+		allNodes[100:], // short page — runner sees len < pageSize, stops
+	}
 
 	// Parser must not be called — all files are unchanged.
-	parser := &fakeParser{byPath: map[string]ports.ParsedFile{}}
+	parser := &fakeParser{}
 	r := NewRunner(parser, storage)
 
 	if err := r.Ingest(context.Background(), root, ref, 2); err != nil {
@@ -568,7 +594,7 @@ func TestRunner_Ingest_RoutesPdfThroughDocLoader(t *testing.T) {
 
 	pf := parsedGoFile()
 	pf.Path = goFile
-	parser := &fakeParser{byPath: map[string]ports.ParsedFile{goFile: pf}}
+	parser := &fakeParser{files: []ports.ParsedFile{pf}}
 
 	const (
 		rawHex  = "1111111111111111111111111111111111111111111111111111111111111111"
@@ -648,7 +674,7 @@ func TestRunner_Ingest_NoDocLoader_PdfSkipped(t *testing.T) {
 
 	pf := parsedGoFile()
 	pf.Path = goFile
-	parser := &fakeParser{byPath: map[string]ports.ParsedFile{goFile: pf}}
+	parser := &fakeParser{files: []ports.ParsedFile{pf}}
 	storage := newFakeStorage()
 	r := NewRunner(parser, storage) // no WithDocLoader
 
@@ -688,7 +714,7 @@ func TestRunner_Ingest_NoDocLoader_PdfChangedNoNodes(t *testing.T) {
 	pdfFile := filepath.Join(root, "docs", "spec.pdf")
 	mustWrite(t, pdfFile, "%PDF-1.4 binary content")
 
-	parser := &fakeParser{byPath: map[string]ports.ParsedFile{}} // no parse result for pdf
+	parser := &fakeParser{} // no parse result for pdf
 	storage := newFakeStorage()
 	r := NewRunner(parser, storage) // no WithDocLoader
 

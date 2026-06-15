@@ -11,19 +11,21 @@ import (
 	"github.com/hylla-io/bage/pkg/bage"
 )
 
-// fakeScope is a configurable ScopeQuery test double. It returns byKey[scopeKey]
-// when present and a wrapped ErrUnknownScope otherwise, exercising the fail-loud
-// unknown-scope path without a real graph.
+// fakeScope is a preset ScopeQuery test double. It returns the configured
+// (scope, err) pair unconditionally, regardless of the request key.
+// To exercise the success path, set scope to a valid Scope and leave err nil.
+// To exercise the unknown-scope path, set err to a pre-wrapped ErrUnknownScope
+// value — the preset error is canned data, not synthesized from the request.
 type fakeScope struct {
-	byKey map[string]Scope
+	scope Scope
+	err   error
+	// got records the last ScopeRequest received for assertion (observation only).
+	got ScopeRequest
 }
 
-func (f fakeScope) Gather(_ context.Context, req ScopeRequest) (Scope, error) {
-	s, ok := f.byKey[req.Key]
-	if !ok {
-		return Scope{}, fmt.Errorf("fake scope: %q: %w", req.Key, ErrUnknownScope)
-	}
-	return s, nil
+func (f *fakeScope) Gather(_ context.Context, req ScopeRequest) (Scope, error) {
+	f.got = req
+	return f.scope, f.err
 }
 
 // stubAnalyzer is a per-category Analyzer test double: each check method returns
@@ -286,7 +288,7 @@ func TestNewRecipeSet_DuplicateAndUnknown(t *testing.T) {
 
 func TestEngineRun_ClassA(t *testing.T) {
 	files := []ports.ParsedFile{{Path: "/repo/foo.go", URI: "file:///repo/foo.go"}}
-	scope := fakeScope{byKey: map[string]Scope{"pkg": {Files: files}}}
+	scope := &fakeScope{scope: Scope{Files: files}}
 	analyzer := stubAnalyzer{byCategory: map[CheckCategory][]lang.Finding{
 		CheckLeak:     {leakFinding()},
 		CheckDeadCode: {deadFinding()},
@@ -348,7 +350,7 @@ func TestEngineRun_ClassB_BundleNoJudgment(t *testing.T) {
 		{NodeID: "n2", Evidence: "call path", ApproxTokens: 30},
 		{NodeID: "n3", Evidence: "related finding", ApproxTokens: 30},
 	}
-	scope := fakeScope{byKey: map[string]Scope{"suspect": {ContextItems: items}}}
+	scope := &fakeScope{scope: Scope{ContextItems: items}}
 	eng, err := NewEngine(scope) // no analyzers needed for class B
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
@@ -390,7 +392,7 @@ func TestEngineRun_ClassB_BudgetElisionReported(t *testing.T) {
 		{NodeID: "n2", Evidence: "b", ApproxTokens: 40},
 		{NodeID: "n3", Evidence: "c", ApproxTokens: 40},
 	}
-	scope := fakeScope{byKey: map[string]Scope{"big": {ContextItems: items}}}
+	scope := &fakeScope{scope: Scope{ContextItems: items}}
 	eng, _ := NewEngine(scope)
 	r := Recipe{
 		Name:     "triage",
@@ -415,7 +417,9 @@ func TestEngineRun_ClassB_BudgetElisionReported(t *testing.T) {
 }
 
 func TestEngineRun_UnknownScope_FailsLoud(t *testing.T) {
-	scope := fakeScope{byKey: map[string]Scope{}}
+	// Preset error is canned data — not synthesized from the request key.
+	presetErr := fmt.Errorf("fake scope: %q: %w", "nope", ErrUnknownScope)
+	scope := &fakeScope{err: presetErr}
 	eng, _ := NewEngine(scope)
 	r := Recipe{Name: "r", Class: RecipeClassDeterministic, Scope: "nope", Checks: []CheckCategory{CheckLeak}, Budget: TokenBudget{MaxTokens: 10}}
 	_, err := eng.Run(context.Background(), r)
@@ -430,7 +434,7 @@ func TestEngineRun_UnknownScope_FailsLoud(t *testing.T) {
 }
 
 func TestEngineRun_InvalidRecipe_FailsLoud(t *testing.T) {
-	scope := fakeScope{byKey: map[string]Scope{"pkg": {}}}
+	scope := &fakeScope{scope: Scope{}}
 	eng, _ := NewEngine(scope)
 	// Class A with no checks is invalid; Run must re-validate and reject.
 	r := Recipe{Name: "r", Class: RecipeClassDeterministic, Scope: "pkg", Budget: TokenBudget{MaxTokens: 10}}
@@ -443,7 +447,7 @@ func TestNewEngine_NilDeps_FailLoud(t *testing.T) {
 	if _, err := NewEngine(nil); err == nil {
 		t.Fatalf("NewEngine: expected nil-scope error, got nil")
 	}
-	if _, err := NewEngine(fakeScope{}, nil); err == nil {
+	if _, err := NewEngine(&fakeScope{}, nil); err == nil {
 		t.Fatalf("NewEngine: expected nil-analyzer error, got nil")
 	}
 }
@@ -455,7 +459,7 @@ func TestNewEngine_NilDeps_FailLoud(t *testing.T) {
 // instead of round-tripping through SARIF.
 func TestEngineRun_ClassA_PreservesOriginalReasons(t *testing.T) {
 	files := []ports.ParsedFile{{Path: "/repo/foo.go", URI: "file:///repo/foo.go"}}
-	scope := fakeScope{byKey: map[string]Scope{"pkg": {Files: files}}}
+	scope := &fakeScope{scope: Scope{Files: files}}
 
 	// leakFinding carries two real evidence reasons — these must survive the
 	// Engine.Run path unchanged.
