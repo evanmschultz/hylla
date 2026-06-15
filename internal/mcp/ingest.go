@@ -3,10 +3,13 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 
+	fantasyai "charm.land/fantasy"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/evanmschultz/hylla/internal/concept"
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/enrich"
 	enrichfantasy "github.com/evanmschultz/hylla/internal/enrich/fantasy"
@@ -39,11 +42,30 @@ type ingestInput struct {
 }
 
 // ingestOutput is the structured output for the hylla_ingest tool. It reports
-// how many nodes were enriched so the caller can confirm the token-free
-// enrichment ran rather than silently doing nothing.
+// how many nodes were enriched and how many cross-file concept nodes were
+// minted so the caller can confirm the token-free enrichment + concept-grouping
+// passes ran rather than silently doing nothing.
 type ingestOutput struct {
 	// EnrichedCount is the number of nodes that received an LLM summary.
 	EnrichedCount int `json:"enriched_count"`
+
+	// ConceptCount is the number of concept.* nodes minted by the cross-file
+	// concept-group extraction pass that runs after enrichment.
+	ConceptCount int `json:"concept_count"`
+}
+
+// samplingPorts bundles the two sampling-backed seams handleIngest needs from a
+// SINGLE client session: the EnrichmentPort that summarizes each node bottom-up,
+// and the underlying fantasy.LanguageModel reused for cross-file concept
+// extraction. Returning both from one buildSamplingPort call guarantees concept
+// extraction reuses the SAME sampling channel the enrichment pass used rather
+// than opening a second one.
+type samplingPorts struct {
+	// enrich is the bottom-up summarization port (one summary per node).
+	enrich ports.EnrichmentPort
+	// model is the raw sampling language model, reused by the concept extractor
+	// for the cross-summary grouping call.
+	model fantasyai.LanguageModel
 }
 
 // handleIngest serves hylla_ingest. It (1) runs the structural ingest Runner
@@ -68,10 +90,11 @@ func (s *Server) handleIngest(
 		return nil, ingestOutput{}, fmt.Errorf("mcp: hylla_ingest: path is required")
 	}
 
-	// Build the sampling-backed enrichment port FIRST and fail loud before doing
-	// any ingest work when the client cannot enrich — there is no point walking
-	// and parsing a repository only to discover we cannot summarize it.
-	port, err := buildSamplingPort(ctx, req)
+	// Build the sampling-backed seams FIRST and fail loud before doing any ingest
+	// work when the client cannot enrich — there is no point walking and parsing
+	// a repository only to discover we cannot summarize it. The SAME session
+	// yields both the enrichment port and the concept-extraction model.
+	sp, err := buildSamplingPort(ctx, req)
 	if err != nil {
 		return nil, ingestOutput{}, fmt.Errorf("mcp: hylla_ingest: %w", err)
 	}
@@ -81,42 +104,51 @@ func (s *Server) handleIngest(
 		return nil, ingestOutput{}, fmt.Errorf("mcp: hylla_ingest: structural ingest: %w", err)
 	}
 
-	count, err := s.enrichArtifact(ctx, ref, port)
+	count, err := s.enrichArtifact(ctx, ref, sp.enrich)
 	if err != nil {
 		return nil, ingestOutput{}, fmt.Errorf("mcp: hylla_ingest: enrich: %w", err)
 	}
 
-	return nil, ingestOutput{EnrichedCount: count}, nil
+	// Concept extraction runs AFTER enrichment so it reasons over the freshly
+	// stamped node summaries. It reuses the same sampling channel via sp.model.
+	conceptCount, err := s.extractConcepts(ctx, ref, sp.model)
+	if err != nil {
+		return nil, ingestOutput{}, fmt.Errorf("mcp: hylla_ingest: concepts: %w", err)
+	}
+
+	return nil, ingestOutput{EnrichedCount: count, ConceptCount: conceptCount}, nil
 }
 
-// buildSamplingPort constructs the token-free MCP-sampling EnrichmentPort from
-// the calling client's server session. It FAILS LOUD — never returning a usable
-// port — when the session is absent or the client did not advertise the sampling
-// capability, so the caller refuses the ingest loudly instead of producing a
-// graph with empty summaries (§7.7).
+// buildSamplingPort constructs the token-free MCP-sampling seams from the
+// calling client's server session: BOTH the EnrichmentPort that summarizes each
+// node AND the underlying fantasy.LanguageModel reused for concept extraction.
+// It FAILS LOUD — never returning a usable seam bundle — when the session is
+// absent or the client did not advertise the sampling capability, so the caller
+// refuses the ingest loudly instead of producing a graph with empty summaries
+// (§7.7).
 //
-// The provider/adapter wiring is: sampling.NewProvider(session) →
-// LanguageModel(ctx, modelID) → fantasy.NewAdapter(model), yielding a
-// ports.EnrichmentPort whose Enrich routes each summary call back through the
-// client via sampling/createMessage.
-func buildSamplingPort(ctx context.Context, req *sdkmcp.CallToolRequest) (ports.EnrichmentPort, error) {
+// One provider/session yields both seams so concept extraction does NOT open a
+// second sampling channel: sampling.NewProvider(session) → LanguageModel(ctx,
+// modelID) → {fantasy.NewAdapter(model) for enrichment, model itself for
+// concept grouping}.
+func buildSamplingPort(ctx context.Context, req *sdkmcp.CallToolRequest) (samplingPorts, error) {
 	if req == nil || req.Session == nil {
-		return nil, fmt.Errorf("no MCP session on request; cannot enrich without a sampling-capable client")
+		return samplingPorts{}, fmt.Errorf("no MCP session on request; cannot enrich without a sampling-capable client")
 	}
 	if !clientAdvertisedSampling(req.Session) {
-		return nil, fmt.Errorf("client did not advertise the sampling capability; token-free enrichment requires it")
+		return samplingPorts{}, fmt.Errorf("client did not advertise the sampling capability; token-free enrichment requires it")
 	}
 
 	provider := sampling.NewProvider(req.Session, samplingProviderName, samplingModelHint)
 	model, err := provider.LanguageModel(ctx, samplingModelHint)
 	if err != nil {
-		return nil, fmt.Errorf("build sampling language model: %w", err)
+		return samplingPorts{}, fmt.Errorf("build sampling language model: %w", err)
 	}
 	adapter, err := enrichfantasy.NewAdapter(model)
 	if err != nil {
-		return nil, fmt.Errorf("build enrichment adapter: %w", err)
+		return samplingPorts{}, fmt.Errorf("build enrichment adapter: %w", err)
 	}
-	return adapter, nil
+	return samplingPorts{enrich: adapter, model: model}, nil
 }
 
 // clientAdvertisedSampling reports whether the connecting client declared the
@@ -197,6 +229,68 @@ func (s *Server) enrichArtifact(ctx context.Context, ref core.ArtifactRef, port 
 		}
 	}
 	return len(enriched), nil
+}
+
+// extractConcepts runs the cross-file CONCEPT-GROUP extraction pass after
+// enrichment. It reads the artifact's nodes, EXCLUDES any already-minted
+// concept.* nodes (so a re-ingest does not feed prior concepts back into the
+// grouping LLM and recursively concept-ify concepts), runs the internal/concept
+// Engine over the remaining enriched code/doc nodes, and persists the minted
+// concept nodes + their "expresses" edges. It returns the number of concept
+// nodes minted.
+//
+// The concept.* exclusion is client-side because ports.NodeQuery.Kind is a
+// single-value filter: there is no "kind NOT LIKE concept.%" query, so we fetch
+// all nodes in scope and drop the concept-prefixed ones here.
+//
+// Fail-loud: a QueryNodes/WriteNodes/WriteEdges error or an Engine error aborts
+// loudly (§1.1.20) rather than silently emitting a partial concept set. When
+// there are no eligible nodes the pass is a no-op returning 0 — nothing to
+// group is a legitimate empty result, not a failure.
+func (s *Server) extractConcepts(ctx context.Context, ref core.ArtifactRef, model fantasyai.LanguageModel) (int, error) {
+	nodes, err := s.storage.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: ref})
+	if err != nil {
+		return 0, fmt.Errorf("query nodes: %w", err)
+	}
+
+	eligible := make([]ports.Node, 0, len(nodes))
+	for _, n := range nodes {
+		// Skip concept.* nodes minted by a prior run so the grouping pass reasons
+		// only over code/doc summaries, never over its own output.
+		if strings.HasPrefix(n.Core.Kind, "concept.") {
+			continue
+		}
+		eligible = append(eligible, n)
+	}
+	if len(eligible) == 0 {
+		return 0, nil
+	}
+
+	extractor, err := newSamplingConceptExtractor(model)
+	if err != nil {
+		return 0, fmt.Errorf("build concept extractor: %w", err)
+	}
+	engine, err := concept.NewEngine(extractor, newMemSlugRegistry())
+	if err != nil {
+		return 0, fmt.Errorf("build concept engine: %w", err)
+	}
+
+	result, err := engine.Extract(ctx, ref, eligible)
+	if err != nil {
+		return 0, fmt.Errorf("extract concepts: %w", err)
+	}
+
+	if len(result.Nodes) > 0 {
+		if err := s.storage.WriteNodes(ctx, result.Nodes); err != nil {
+			return 0, fmt.Errorf("write %d concept nodes: %w", len(result.Nodes), err)
+		}
+	}
+	if len(result.Edges) > 0 {
+		if err := s.storage.WriteEdges(ctx, result.Edges); err != nil {
+			return 0, fmt.Errorf("write %d concept edges: %w", len(result.Edges), err)
+		}
+	}
+	return len(result.Nodes), nil
 }
 
 // buildDepAdjacency derives the bottom-up dependency adjacency the Scheduler

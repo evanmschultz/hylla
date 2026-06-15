@@ -157,6 +157,18 @@ func (e *Engine) Extract(ctx context.Context, ref core.ArtifactRef, enriched []p
 	}
 
 	var res Result
+	// seenIdx maps a resolved slug to the index of its already-emitted node in
+	// res.Nodes. Two ExtractedConcepts whose distinct Labels slugify (after
+	// registry stabilization) to the SAME slug must NOT yield two ports.Node with
+	// the same Core.ID — a downstream WriteNodes would treat that as one node and
+	// silently drop one set of edges, or a strict adapter would reject the dup.
+	// Instead we MERGE: the second concept's SourceNodeIDs fold into the first
+	// node's edge set (deduped), keeping exactly one concept node per slug.
+	seenIdx := make(map[string]int, len(concepts))
+	// emittedEdge tracks (slug,srcID) pairs already materialized so a merge does
+	// not append a duplicate concept→source edge when both concepts name the
+	// same source node.
+	emittedEdge := make(map[[2]string]struct{}, len(concepts))
 	for i, c := range concepts {
 		candidate := slugify(c.Label)
 		if candidate == "" {
@@ -175,25 +187,35 @@ func (e *Engine) Extract(ctx context.Context, ref core.ArtifactRef, enriched []p
 			)
 		}
 
-		node := ports.Node{
-			Core: ports.NodeCore{
-				ID:          slug,
-				ArtifactRef: ref,
-				Version:     core.Version{Start: 0, End: core.OpenVersionEnd},
-				Kind:        "concept.Concept",
-				Summary:     c.Label,
-				// Concept nodes are metadata-only: no byte-addressable region,
-				// so Position/FilePath stay zero per §6.7.5.
-				EnrichmentAlgoProvenance: AlgoProvenance,
-			},
-			ConceptExt: &ports.ConceptNodeExt{
-				Slug:   slug,
-				Domain: c.Domain,
-			},
+		// First time this slug is seen → mint the concept node. On a repeat slug
+		// (distinct labels collapsing to one slug, or the registry collapsing
+		// near-duplicate labels) we skip the node and only fold in the new edges.
+		if _, dup := seenIdx[slug]; !dup {
+			seenIdx[slug] = len(res.Nodes)
+			res.Nodes = append(res.Nodes, ports.Node{
+				Core: ports.NodeCore{
+					ID:          slug,
+					ArtifactRef: ref,
+					Version:     core.Version{Start: 0, End: core.OpenVersionEnd},
+					Kind:        "concept.Concept",
+					Summary:     c.Label,
+					// Concept nodes are metadata-only: no byte-addressable region,
+					// so Position/FilePath stay zero per §6.7.5.
+					EnrichmentAlgoProvenance: AlgoProvenance,
+				},
+				ConceptExt: &ports.ConceptNodeExt{
+					Slug:   slug,
+					Domain: c.Domain,
+				},
+			})
 		}
-		res.Nodes = append(res.Nodes, node)
 
 		for _, srcID := range c.SourceNodeIDs {
+			key := [2]string{slug, srcID}
+			if _, seen := emittedEdge[key]; seen {
+				continue
+			}
+			emittedEdge[key] = struct{}{}
 			res.Edges = append(res.Edges, ports.Edge{
 				SourceNodeID:   slug,
 				TargetNodeID:   srcID,

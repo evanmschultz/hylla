@@ -3,8 +3,11 @@ package mcp
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
+
+	fantasyai "charm.land/fantasy"
 
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ports"
@@ -22,6 +25,9 @@ type enrichStorage struct {
 
 	wrote    []ports.Node
 	writeErr error
+
+	wroteEdges    []ports.Edge
+	writeEdgesErr error
 }
 
 func (f *enrichStorage) QueryNodes(_ context.Context, _ ports.NodeQuery) ([]ports.Node, error) {
@@ -48,7 +54,13 @@ func (f *enrichStorage) UpsertArtifact(context.Context, core.ArtifactRef, ports.
 func (f *enrichStorage) DeleteArtifact(context.Context, core.ArtifactRef) error { return nil }
 func (f *enrichStorage) WriteNode(context.Context, ports.Node) error            { return nil }
 func (f *enrichStorage) WriteEdge(context.Context, ports.Edge) error            { return nil }
-func (f *enrichStorage) WriteEdges(context.Context, []ports.Edge) error         { return nil }
+func (f *enrichStorage) WriteEdges(_ context.Context, edges []ports.Edge) error {
+	if f.writeEdgesErr != nil {
+		return f.writeEdgesErr
+	}
+	f.wroteEdges = append(f.wroteEdges, edges...)
+	return nil
+}
 func (f *enrichStorage) ReadNode(context.Context, core.ArtifactRef, string) (ports.Node, error) {
 	return ports.Node{}, nil
 }
@@ -370,6 +382,118 @@ func TestHandleIngest_NilSession_FailsLoud(t *testing.T) {
 	in := ingestInput{scope: scope{ArtifactID: "a", Branch: "main"}, Path: "/repo"}
 	if _, _, err := srv.handleIngest(context.Background(), nil, in); err == nil {
 		t.Fatal("want fail-loud error when session/sampling absent, got nil")
+	}
+}
+
+// conceptStorageNode builds a stored node of the given kind for extractConcepts
+// query fixtures (an enriched code node or a pre-existing concept node).
+func conceptStorageNode(id, kind string) ports.Node {
+	var n ports.Node
+	n.Core.ID = id
+	n.Core.Kind = kind
+	n.Core.Summary = "summary of " + id
+	return n
+}
+
+// TestExtractConcepts_WritesNodesAndEdges drives the concept-extraction pass end
+// to end through a fake storage + fake sampling model. The model returns a JSON
+// concept array; the pass must write the minted concept node + its expresses
+// edges and return the concept count.
+func TestExtractConcepts_WritesNodesAndEdges(t *testing.T) {
+	t.Parallel()
+	ref := core.ArtifactRef{ArtifactID: "a", Branch: "main"}
+	store := &enrichStorage{queryNodes: []ports.Node{
+		conceptStorageNode("n1", "code.Block"),
+		conceptStorageNode("n2", "code.Block"),
+		// A pre-existing concept node from a prior run MUST be excluded from the
+		// grouping input so the pass never concept-ifies its own output.
+		conceptStorageNode("old-concept", "concept.Concept"),
+	}}
+	srv, err := NewServer(store)
+	if err != nil {
+		t.Fatalf("NewServer = %v", err)
+	}
+	model := &conceptFakeModel{
+		resp: conceptTextResponse(`[{"label":"Forward-Only Ingest","domain":"storage","sources":["n1","n2"]}]`),
+	}
+
+	count, err := srv.extractConcepts(context.Background(), ref, model)
+	if err != nil {
+		t.Fatalf("extractConcepts = %v, want nil", err)
+	}
+	if count != 1 {
+		t.Fatalf("count = %d, want 1", count)
+	}
+	if len(store.wrote) != 1 {
+		t.Fatalf("wrote %d concept nodes, want 1", len(store.wrote))
+	}
+	if store.wrote[0].Core.Kind != "concept.Concept" {
+		t.Errorf("kind = %q, want concept.Concept", store.wrote[0].Core.Kind)
+	}
+	if store.wrote[0].ConceptExt == nil || store.wrote[0].ConceptExt.Slug != "forward-only-ingest" {
+		t.Errorf("concept slug = %+v, want forward-only-ingest", store.wrote[0].ConceptExt)
+	}
+	if len(store.wroteEdges) != 2 {
+		t.Fatalf("wrote %d concept edges, want 2", len(store.wroteEdges))
+	}
+	// The grouping prompt must NOT contain the excluded prior concept node.
+	var b strings.Builder
+	for _, msg := range model.gotCall.Prompt {
+		for _, part := range msg.Content {
+			if tp, ok := fantasyai.AsMessagePart[fantasyai.TextPart](part); ok {
+				b.WriteString(tp.Text)
+			}
+		}
+	}
+	if strings.Contains(b.String(), "old-concept") {
+		t.Errorf("prompt fed prior concept node back into grouping: %q", b.String())
+	}
+}
+
+// TestExtractConcepts_NoEligibleNodes_NoOp verifies the pass is a no-op (count 0,
+// no model call, no writes) when every node is already a concept node.
+func TestExtractConcepts_NoEligibleNodes_NoOp(t *testing.T) {
+	t.Parallel()
+	ref := core.ArtifactRef{ArtifactID: "a", Branch: "main"}
+	store := &enrichStorage{queryNodes: []ports.Node{conceptStorageNode("c1", "concept.Concept")}}
+	srv, _ := NewServer(store)
+	model := &conceptFakeModel{err: errors.New("model must not be called")}
+
+	count, err := srv.extractConcepts(context.Background(), ref, model)
+	if err != nil {
+		t.Fatalf("extractConcepts = %v, want nil", err)
+	}
+	if count != 0 {
+		t.Fatalf("count = %d, want 0", count)
+	}
+	if len(store.wrote) != 0 || len(store.wroteEdges) != 0 {
+		t.Fatalf("wrote nodes/edges on no-op: %d/%d", len(store.wrote), len(store.wroteEdges))
+	}
+}
+
+// TestExtractConcepts_QueryError_FailsLoud verifies a node-read failure aborts
+// the pass loudly rather than returning a silent zero.
+func TestExtractConcepts_QueryError_FailsLoud(t *testing.T) {
+	t.Parallel()
+	store := &enrichStorage{queryErr: errors.New("query boom")}
+	srv, _ := NewServer(store)
+	if _, err := srv.extractConcepts(context.Background(), core.ArtifactRef{ArtifactID: "a", Branch: "main"}, &conceptFakeModel{}); err == nil {
+		t.Fatal("want error on query failure, got nil")
+	}
+}
+
+// TestExtractConcepts_WriteEdgesError_FailsLoud verifies an edge-write failure
+// surfaces as a loud error.
+func TestExtractConcepts_WriteEdgesError_FailsLoud(t *testing.T) {
+	t.Parallel()
+	store := &enrichStorage{
+		queryNodes:    []ports.Node{conceptStorageNode("n1", "code.Block")},
+		writeEdgesErr: errors.New("edge write boom"),
+	}
+	srv, _ := NewServer(store)
+	model := &conceptFakeModel{resp: conceptTextResponse(`[{"label":"C","sources":["n1"]}]`)}
+	if _, err := srv.extractConcepts(context.Background(), core.ArtifactRef{ArtifactID: "a", Branch: "main"}, model); err == nil {
+		t.Fatal("want error on edge-write failure, got nil")
 	}
 }
 

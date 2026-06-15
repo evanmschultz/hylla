@@ -189,6 +189,73 @@ func TestEngine_Extract_StableSlugAcrossReruns(t *testing.T) {
 	}
 }
 
+// TestEngine_Extract_IdenticalSlugMerges verifies the dedup invariant: two
+// ExtractedConcepts whose distinct Labels slugify to the SAME canonical slug
+// must produce exactly ONE concept node (no two ports.Node sharing a Core.ID)
+// and a MERGED, deduped edge set spanning both concepts' SourceNodeIDs.
+func TestEngine_Extract_IdenticalSlugMerges(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		concepts  []concept.ExtractedConcept
+		wantNodes int
+		wantEdges int
+		wantSlug  string
+	}{
+		{
+			name: "distinct labels same slug merge sources",
+			concepts: []concept.ExtractedConcept{
+				{Label: "Forward-Only Ingest", SourceNodeIDs: []string{"n1", "n2"}},
+				{Label: "Forward Only Ingest!", SourceNodeIDs: []string{"n3"}},
+			},
+			wantNodes: 1,
+			wantEdges: 3, // n1, n2 from first + n3 from second
+			wantSlug:  "forward-only-ingest",
+		},
+		{
+			name: "overlapping source ids deduped on merge",
+			concepts: []concept.ExtractedConcept{
+				{Label: "Scope Gate", SourceNodeIDs: []string{"n1", "n2"}},
+				{Label: "scope-gate", SourceNodeIDs: []string{"n2", "n3"}},
+			},
+			wantNodes: 1,
+			wantEdges: 3, // n1, n2 from first; n2 deduped, n3 added from second
+			wantSlug:  "scope-gate",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			eng, err := concept.NewEngine(&fakeExtractor{concepts: tc.concepts}, newMemRegistry())
+			if err != nil {
+				t.Fatalf("NewEngine: %v", err)
+			}
+			res, err := eng.Extract(context.Background(), testRef, enriched("n1", "n2", "n3"))
+			if err != nil {
+				t.Fatalf("Extract: %v", err)
+			}
+			if len(res.Nodes) != tc.wantNodes {
+				t.Fatalf("Nodes: want %d, got %d", tc.wantNodes, len(res.Nodes))
+			}
+			if res.Nodes[0].ConceptExt.Slug != tc.wantSlug {
+				t.Errorf("slug: want %q, got %q", tc.wantSlug, res.Nodes[0].ConceptExt.Slug)
+			}
+			if len(res.Edges) != tc.wantEdges {
+				t.Fatalf("Edges: want %d, got %d (edges=%v)", tc.wantEdges, len(res.Edges), res.Edges)
+			}
+			// No two edges may share the same (source,target) pair.
+			seen := map[[2]string]bool{}
+			for _, ed := range res.Edges {
+				k := [2]string{ed.SourceNodeID, ed.TargetNodeID}
+				if seen[k] {
+					t.Errorf("duplicate edge %v->%v after merge", ed.SourceNodeID, ed.TargetNodeID)
+				}
+				seen[k] = true
+			}
+		})
+	}
+}
+
 func TestEngine_Extract_FailLoud(t *testing.T) {
 	t.Parallel()
 
