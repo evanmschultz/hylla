@@ -25,6 +25,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/ingest"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
@@ -47,6 +48,32 @@ type Server struct {
 	// storage is the injected hexagonal storage boundary. All READ tools
 	// delegate to it; the Server never talks to a concrete backend directly.
 	storage ports.StoragePort
+
+	// parser is the structural parser boundary used by the hylla_ingest WRITE
+	// tool to build the ingest Runner. It is OPTIONAL: a Server constructed
+	// without WithParser exposes only the READ tools, so the read-only surface
+	// (the original three tools) keeps its exact prior construction with no
+	// parser dependency. hylla_ingest is registered only when a parser is wired,
+	// because there is no meaningful ingest without one.
+	parser ports.ParserPort
+}
+
+// Option configures a Server at construction. Options are applied in order by
+// NewServer after the required storage port is set.
+type Option func(*Server)
+
+// WithParser wires a ports.ParserPort so the Server also registers the
+// hylla_ingest WRITE tool. Without it, the Server stays a READ-only adapter
+// over StoragePort — the option is additive and changes none of the existing
+// read-tool wiring when omitted. A nil parser is ignored (treated as absent) so
+// the option is safe to pass unconditionally from a caller that may not have a
+// parser wired.
+func WithParser(parser ports.ParserPort) Option {
+	return func(s *Server) {
+		if parser != nil {
+			s.parser = parser
+		}
+	}
 }
 
 // NewServer constructs a Hylla MCP Server backed by the given StoragePort.
@@ -55,11 +82,15 @@ type Server struct {
 // could only answer every query with a failure, so we reject the degenerate
 // construction up front rather than deferring the failure to every tool call
 // (fail-loud per SPEC §2.10).
-func NewServer(storage ports.StoragePort) (*Server, error) {
+func NewServer(storage ports.StoragePort, opts ...Option) (*Server, error) {
 	if storage == nil {
 		return nil, fmt.Errorf("mcp: NewServer: storage must not be nil")
 	}
-	return &Server{storage: storage}, nil
+	s := &Server{storage: storage}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s, nil
 }
 
 // Run builds the underlying MCP server with all READ tools registered and
@@ -104,7 +135,29 @@ func (s *Server) build() *sdkmcp.Server {
 			"branch. Requires artifact_id and branch.",
 	}, s.handleReadArtifact)
 
+	// The hylla_ingest WRITE tool is registered only when a parser is wired
+	// (WithParser): it both runs the structural Runner and drives token-free
+	// MCP-sampling enrichment, neither of which is meaningful without a parser.
+	if s.parser != nil {
+		sdkmcp.AddTool(srv, &sdkmcp.Tool{
+			Name: "hylla_ingest",
+			Description: "Ingest a repository at the given path under the scoped " +
+				"artifact and branch, then enrich every node with an LLM summary " +
+				"using the connecting client's MCP sampling capability (token-free; " +
+				"no API key). Requires the client to advertise sampling.",
+		}, s.handleIngest)
+	}
+
 	return srv
+}
+
+// newRunner builds the structural ingest Runner from the Server's injected
+// parser and storage ports. It is a thin constructor extracted so the ingest
+// handler stays focused on enrichment wiring; it panics only via NewRunner's
+// own nil-port guards, which cannot trigger here because the tool is registered
+// only when parser is non-nil and storage is required at NewServer.
+func (s *Server) newRunner() *ingest.Runner {
+	return ingest.NewRunner(s.parser, s.storage)
 }
 
 // scope is the embedded scope-gate carried by every tool input. Per SPEC
