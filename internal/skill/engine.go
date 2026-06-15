@@ -1,0 +1,316 @@
+package skill
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/evanmschultz/hylla/internal/check"
+	"github.com/evanmschultz/hylla/internal/lang"
+	"github.com/evanmschultz/hylla/internal/ports"
+)
+
+// ErrUnknownRecipe is returned (wrapped) when a recipe name is not registered
+// in the RecipeSet the Engine runs against. Inspect with errors.Is.
+var ErrUnknownRecipe = errors.New("unknown recipe")
+
+// ErrUnknownScope is returned (wrapped) when a recipe's Scope key cannot be
+// resolved by the injected ScopeQuery. A recipe naming a scope the query seam
+// does not know about is a configuration error, surfaced loud (SPEC §1.1.5).
+// Inspect with errors.Is.
+var ErrUnknownScope = errors.New("unknown scope")
+
+// Scope is the working set the Engine gathers for a recipe before running its
+// checks. It is the deterministic, server-side scope-gated (§1.1.16) slice the
+// recipe declared — NOT the whole graph. The Engine feeds Files to the §6.12
+// check pipeline and uses ContextItems to build the Class-B context bundle.
+type Scope struct {
+	// Files are the parsed source files in scope, fed verbatim to the §6.12
+	// check pipeline as the lang.AnalysisInput corpus. May be empty (a scope
+	// with no files yields no Class-A findings).
+	Files []ports.ParsedFile
+
+	// ContextItems are the compact, ordered context fragments the recipe
+	// gathered for a Class-B bundle (the suspect subgraph, call paths, related
+	// findings — §6.13). Each carries an approximate token cost so the Engine
+	// can enforce the recipe's budget and report elision. Unused for Class A.
+	ContextItems []ContextItem
+}
+
+// ContextItem is one compact fragment of a Class-B context bundle (SPEC §6.13:
+// "{node_id, span, verdict, evidence_ref} over prose"). It carries a node
+// reference, a short evidence string, and an approximate token cost the Engine
+// uses to enforce the recipe's TokenBudget.
+type ContextItem struct {
+	// NodeID references the graph node this fragment came from (§6.13 compact
+	// structured output: node-refs over inlined full content).
+	NodeID string
+
+	// Evidence is the minimal evidence text for this fragment (a span summary,
+	// a call-path edge). NOT a full-file dump (§6.13 anti-overload contract).
+	Evidence string
+
+	// ApproxTokens is the approximate token cost of this fragment, used by the
+	// Engine to enforce the recipe's TokenBudget. The caller (the query seam)
+	// supplies it; the Engine treats it as opaque, summing it against the
+	// budget. Must be >= 0.
+	ApproxTokens int
+}
+
+// ScopeQuery is the Engine's injected scope-gathering seam (SPEC §6.13: "a
+// ports query seam you define — do NOT call DGraph directly"). Given a recipe's
+// Scope key, an implementation returns the deterministic, scope-gated working
+// set. The production implementation reads the graph via StoragePort; tests
+// supply a fake. Implementations MUST fail loud (return a wrapped
+// ErrUnknownScope) for a scope key they do not recognize, never an empty Scope.
+//
+// Concurrency: the Engine calls Gather once per Run; implementations should be
+// safe for concurrent Run calls per §1.1.17.
+type ScopeQuery interface {
+	// Gather resolves scopeKey to the recipe's working set. It must return a
+	// wrapped ErrUnknownScope for an unrecognized key. ctx carries
+	// cancellation; implementations must honour ctx.Done().
+	Gather(ctx context.Context, scopeKey string) (Scope, error)
+}
+
+// SkillResult is the deterministic output of running a recipe (SPEC §6.13
+// "output shape"). It is a discriminated union over the recipe's class:
+//
+//   - Class A: Findings carries the §6.12 findings the recipe's checks produced;
+//     Bundle is the zero value.
+//   - Class B: Bundle carries the minimal context bundle + the question for the
+//     consumer's agent; Findings is nil. Hylla embeds NO verdict (§1.1.20).
+//
+// Class is always set so callers branch deterministically without inspecting
+// which field is populated.
+type SkillResult struct {
+	// Recipe is the name of the recipe that produced this result.
+	Recipe string
+
+	// Class echoes the recipe's finding class so callers branch on it directly.
+	Class RecipeClass
+
+	// Findings is the Class-A §6.12 finding set (nil for Class B).
+	Findings []lang.Finding
+
+	// Bundle is the Class-B context bundle (zero value for Class A).
+	Bundle ContextBundle
+}
+
+// ContextBundle is the Class-B deterministic context payload the consumer's
+// agent reasons over (SPEC §6.13 / §1.1.20). It carries the question, the
+// budget-respecting context items, and an explicit elision report — Hylla never
+// silently truncates (SPEC §6.13 "reports what was elided").
+type ContextBundle struct {
+	// Question is the recipe's Class-B prompt the consumer's agent answers.
+	Question string
+
+	// Items are the context fragments that fit within the recipe's TokenBudget,
+	// in the order the scope query produced them.
+	Items []ContextItem
+
+	// Elision reports what the budget forced out of the bundle. When nothing was
+	// elided, Elided is zero and the bundle is complete.
+	Elision Elision
+}
+
+// Elision is the §6.13 explicit account of what the token budget forced out of
+// a Class-B bundle. A zero Elision means the full gathered context fit.
+type Elision struct {
+	// Elided is the number of context items dropped because they did not fit
+	// within the recipe's TokenBudget. Zero means nothing was elided.
+	Elided int
+
+	// BudgetTokens is the recipe's MaxTokens budget that the items were measured
+	// against (echoed so the report is self-describing).
+	BudgetTokens int
+
+	// UsedTokens is the summed ApproxTokens of the items that fit.
+	UsedTokens int
+}
+
+// Engine runs §6.13 recipes deterministically. It composes a ScopeQuery (the
+// scope-gathering seam) with a set of per-language lang.Analyzers (the §6.12
+// check implementations). It holds no mutable state and is safe for concurrent
+// Run calls when its ScopeQuery and Analyzers are concurrency-safe.
+type Engine struct {
+	scope     ScopeQuery
+	pipeline  *check.Pipeline
+	analyzers []lang.Analyzer
+}
+
+// NewEngine constructs an Engine that gathers scope via scope and runs the
+// §6.12 checks via the supplied analyzers. It fails loud (SPEC §1.1.5) if scope
+// is nil or any analyzer is nil — a nil dependency is a caller programming
+// error.
+//
+// Passing zero analyzers is permitted: a Class-A recipe run against an Engine
+// with no analyzers produces an empty finding set (the correct degenerate
+// behaviour), and Class-B recipes never run checks.
+func NewEngine(scope ScopeQuery, analyzers ...lang.Analyzer) (*Engine, error) {
+	if scope == nil {
+		return nil, fmt.Errorf("skill: NewEngine: scope query must not be nil")
+	}
+	p, err := check.NewPipeline(analyzers...)
+	if err != nil {
+		return nil, fmt.Errorf("skill: NewEngine: %w", err)
+	}
+	cp := make([]lang.Analyzer, len(analyzers))
+	copy(cp, analyzers)
+	return &Engine{scope: scope, pipeline: p, analyzers: cp}, nil
+}
+
+// Run executes recipe deterministically and returns its SkillResult. The recipe
+// is re-validated first (defence in depth: a recipe may reach Run from a path
+// that bypassed RecipeSet construction). The Engine then gathers the recipe's
+// scope via the injected query seam and branches on the recipe's class:
+//
+//   - Class A: run the recipe's named §6.12 checks over the gathered files and
+//     return the findings directly — no model.
+//   - Class B: build the minimal context bundle from the gathered context items,
+//     enforce the recipe's token budget (reporting elision), and return the
+//     bundle + the question. Hylla renders NO verdict (SPEC §1.1.20).
+//
+// Fail-loud: an invalid recipe, an unknown scope, or an unknown check category
+// aborts with a wrapped error — never a partial or silently-degraded result.
+func (e *Engine) Run(ctx context.Context, recipe Recipe) (SkillResult, error) {
+	if err := recipe.Validate(); err != nil {
+		return SkillResult{}, fmt.Errorf("skill: Engine.Run: %w", err)
+	}
+
+	scope, err := e.scope.Gather(ctx, recipe.Scope)
+	if err != nil {
+		return SkillResult{}, fmt.Errorf("skill: Engine.Run: recipe %q: gather scope %q: %w",
+			recipe.Name, recipe.Scope, err)
+	}
+
+	switch recipe.Class {
+	case RecipeClassDeterministic:
+		findings, err := e.runChecks(ctx, recipe, scope)
+		if err != nil {
+			return SkillResult{}, err
+		}
+		return SkillResult{
+			Recipe:   recipe.Name,
+			Class:    recipe.Class,
+			Findings: findings,
+		}, nil
+
+	case RecipeClassSemantic:
+		bundle := buildBundle(recipe, scope)
+		return SkillResult{
+			Recipe: recipe.Name,
+			Class:  recipe.Class,
+			Bundle: bundle,
+		}, nil
+
+	default:
+		// Unreachable after Validate, but fail loud rather than return a
+		// zero-value result for an unhandled class.
+		return SkillResult{}, fmt.Errorf("skill: Engine.Run: recipe %q: unhandled class %q",
+			recipe.Name, recipe.Class)
+	}
+}
+
+// runChecks runs each analyzer's five §6.12 check categories over the gathered
+// scope and returns only the findings whose Rule matches one of the recipe's
+// named check categories. The analyzers run in registration order; categories
+// run in a fixed order (Lint, Vet, DeadCode, Leak, Security), mirroring the
+// check.Pipeline determinism contract.
+//
+// Critically, this path preserves the ORIGINAL lang.Finding values (with their
+// real Reasons evidence chains) rather than round-tripping through SARIF and
+// back. The SARIF serialization in check.Pipeline is an output format — the
+// in-process canonical representation is lang.Finding, and the evidence chain
+// in Reasons must not be replaced by a synthetic stub.
+//
+// A finding's Rule is the producing check's category; recipes name categories,
+// so the selector is an exact-set membership test on Rule.
+func (e *Engine) runChecks(ctx context.Context, recipe Recipe, scope Scope) ([]lang.Finding, error) {
+	selected := make(map[string]bool, len(recipe.Checks))
+	for _, c := range recipe.Checks {
+		// Defence in depth: Validate already rejected unknown categories, but a
+		// recipe reaching here off the validated path must still fail loud.
+		if !isKnownCheck(c) {
+			return nil, fmt.Errorf("skill: Engine.Run: recipe %q: unknown check category %q",
+				recipe.Name, c)
+		}
+		selected[string(c)] = true
+	}
+
+	input := lang.AnalysisInput{Files: scope.Files}
+
+	// Run analyzers directly to preserve the original lang.Finding values
+	// (Reasons included). Using e.pipeline.Run would convert findings to SARIF
+	// and back, replacing the real Reasons with a synthetic "§6.12 check X"
+	// stub — a Class-A evidence-loss bug.
+	type checkEntry struct {
+		category string
+		fn       func(context.Context, lang.AnalysisInput) ([]lang.Finding, error)
+	}
+	var findings []lang.Finding
+	for _, a := range e.analyzers {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("skill: Engine.Run: recipe %q: cancelled before analyzer %q: %w",
+				recipe.Name, a.Name(), err)
+		}
+		checks := []checkEntry{
+			{string(CheckLint), a.Lint},
+			{string(CheckVet), a.Vet},
+			{string(CheckDeadCode), a.DeadCode},
+			{string(CheckLeak), a.Leak},
+			{string(CheckSecurity), a.Security},
+		}
+		for _, c := range checks {
+			if !selected[c.category] {
+				continue
+			}
+			got, err := c.fn(ctx, input)
+			if err != nil {
+				return nil, fmt.Errorf("skill: Engine.Run: recipe %q: analyzer %q check %q: %w",
+					recipe.Name, a.Name(), c.category, err)
+			}
+			for _, f := range got {
+				if verr := f.Validate(); verr != nil {
+					return nil, fmt.Errorf("skill: Engine.Run: recipe %q: analyzer %q check %q produced an invalid finding: %w",
+						recipe.Name, a.Name(), c.category, verr)
+				}
+				findings = append(findings, f)
+			}
+		}
+	}
+	return findings, nil
+}
+
+// buildBundle assembles the Class-B context bundle, enforcing the recipe's
+// token budget (SPEC §6.13 anti-overload contract). It greedily includes
+// context items in scope order while their summed ApproxTokens stays within the
+// budget; items that would overflow are elided and reported — Hylla never
+// silently truncates.
+func buildBundle(recipe Recipe, scope Scope) ContextBundle {
+	budget := recipe.Budget.MaxTokens
+	used := 0
+	kept := make([]ContextItem, 0, len(scope.ContextItems))
+	elided := 0
+	for _, item := range scope.ContextItems {
+		cost := item.ApproxTokens
+		if cost < 0 {
+			cost = 0
+		}
+		if used+cost > budget {
+			elided++
+			continue
+		}
+		used += cost
+		kept = append(kept, item)
+	}
+	return ContextBundle{
+		Question: recipe.Question,
+		Items:    kept,
+		Elision: Elision{
+			Elided:       elided,
+			BudgetTokens: budget,
+			UsedTokens:   used,
+		},
+	}
+}
