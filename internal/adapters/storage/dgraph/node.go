@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/dgraph-io/dgo/v250/protos/api"
 	"github.com/evanmschultz/hylla/internal/core"
@@ -200,6 +201,129 @@ func (a *Adapter) UpsertArtifact(ctx context.Context, ref core.ArtifactRef, meta
 		return fmt.Errorf("dgraph: UpsertArtifact: do: %w", err)
 	}
 	return nil
+}
+
+// DeleteNodesByFilePath deletes all current Node rows whose file_path is in the
+// supplied set, scoped to (artifact_id, branch). It is the incremental-re-ingest
+// eviction primitive per SPEC §3.1.13: stale nodes for a changed/removed file
+// are purged before the file's fresh nodes are re-written.
+//
+// Execution order (per SPEC §2.10 fail-loud invariants):
+//
+//  1. checkOpen() — guard against post-close use (root CE-3 invariant).
+//  2. Empty filePaths → no-op (return nil): nothing to evict; an unscoped wipe
+//     is never implied by an empty set.
+//  3. Validate ref.ArtifactID != "" — an unscoped delete is a fail-loud error,
+//     never a silent project-wide purge per §1.1.16.
+//  4. Query Node UIDs matching (artifact_id, branch) AND file_path ∈ set,
+//     FILTERED BY type(Node). The type(Node) filter is load-bearing: file_path
+//     is a schema-global predicate in DGraph and Edge provenance rows may carry
+//     it, so an unfiltered eq(file_path) match would cascade-delete edges. The
+//     filter scopes the purge to nodes alone (mirrors lookupArtifactUIDs's
+//     type-qualified pattern).
+//  5. cascadeDeleteUIDs — delete the matched UID rows.
+//
+// The query binds one $fpN variable per path so DGraph resolves the hash index
+// (@index(hash) on file_path) for each path rather than scanning.
+func (a *Adapter) DeleteNodesByFilePath(ctx context.Context, ref core.ArtifactRef, filePaths []string) error {
+	if err := a.checkOpen(); err != nil {
+		return err
+	}
+	if len(filePaths) == 0 {
+		return nil
+	}
+	if ref.ArtifactID == "" {
+		return fmt.Errorf("dgraph: DeleteNodesByFilePath: validate: ArtifactRef.ArtifactID must be non-empty")
+	}
+	if a.client == nil && a.txnFactory == nil {
+		return fmt.Errorf("dgraph: DeleteNodesByFilePath: %w", errClientNotInitialized)
+	}
+
+	uids, err := a.lookupNodeUIDsByFilePath(ctx, ref, filePaths)
+	if err != nil {
+		return fmt.Errorf("dgraph: DeleteNodesByFilePath: %w", err)
+	}
+	if len(uids) == 0 {
+		// No matching nodes — nothing to delete. Not an error: re-ingesting a
+		// file that was never stored (or already evicted) is a valid no-op.
+		return nil
+	}
+	if err := a.cascadeDeleteUIDs(ctx, uids); err != nil {
+		return fmt.Errorf("dgraph: DeleteNodesByFilePath: %w", err)
+	}
+	return nil
+}
+
+// lookupNodeUIDsByFilePath returns the UIDs of CURRENT Node rows whose
+// file_path is in filePaths, scoped to (artifact_id, branch). "Current" is
+// enforced by eq(version_end, <OpenVersionEnd>), which excludes historical
+// rows that have already been superseded — preventing a re-ingest from
+// cascade-deleting rows whose version window has already closed, should the
+// system ever accumulate bi-temporal history.
+//
+// The type(Node) filter is a belt-and-suspenders guard: file_path is a
+// schema-global predicate in DGraph, but the edge_source_file predicate (not
+// file_path) is what Edge rows carry for provenance (schema.dql ~line 73).
+// Edge rows do not match eq(file_path, …) queries in practice, so the
+// type(Node) clause's collateral-delete protection is principally future-proof
+// rather than load-bearing today; it mirrors the type-qualified pattern used
+// throughout the adapter for consistency.
+//
+// One $fpN variable is bound per path; the @filter ORs the per-path equality
+// checks so a single query resolves the whole set against the file_path hash
+// index.
+func (a *Adapter) lookupNodeUIDsByFilePath(ctx context.Context, ref core.ArtifactRef, filePaths []string) ([]string, error) {
+	if a.client == nil && a.txnFactory == nil {
+		return nil, errClientNotInitialized
+	}
+
+	// Build the parameterized query: $aid + $br plus one $fpN per path. The
+	// file_path OR-group is wrapped in parens so it AND-combines with the
+	// scope + type filters rather than binding loosely.
+	params := []string{"$aid: string", "$br: string"}
+	vars := map[string]string{
+		"$aid": ref.ArtifactID,
+		"$br":  ref.Branch,
+	}
+	fpClauses := make([]string, 0, len(filePaths))
+	for i, fp := range filePaths {
+		name := fmt.Sprintf("$fp%d", i)
+		params = append(params, name+": string")
+		vars[name] = fp
+		fpClauses = append(fpClauses, fmt.Sprintf("eq(file_path, %s)", name))
+	}
+
+	q := fmt.Sprintf(`query lookupNodesByFilePath(%s) {
+  rows(func: eq(artifact_id, $aid)) @filter(eq(branch, $br) AND eq(version_end, %d) AND type(Node) AND (%s)) {
+    uid
+  }
+}`, strings.Join(params, ", "), core.OpenVersionEnd, strings.Join(fpClauses, " OR "))
+
+	txn := a.newTxn()
+	defer func() { _ = txn.Discard(ctx) }()
+
+	resp, err := txn.QueryWithVars(ctx, q, vars)
+	if err != nil {
+		return nil, fmt.Errorf("query: %w", err)
+	}
+
+	var parsed struct {
+		Rows []struct {
+			UID string `json:"uid"`
+		} `json:"rows"`
+	}
+	if len(resp.Json) > 0 {
+		if err := json.Unmarshal(resp.Json, &parsed); err != nil {
+			return nil, fmt.Errorf("parse: %w", err)
+		}
+	}
+	uids := make([]string, 0, len(parsed.Rows))
+	for _, r := range parsed.Rows {
+		if r.UID != "" {
+			uids = append(uids, r.UID)
+		}
+	}
+	return uids, nil
 }
 
 // buildUpsertRequest constructs the api.Request that drives the artifact

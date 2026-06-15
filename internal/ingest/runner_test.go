@@ -3,8 +3,10 @@ package ingest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/core"
@@ -50,6 +52,17 @@ type fakeStorage struct {
 	upsertCnt  int
 	writeNodes int
 	writeEdges int
+
+	// queryResult is the slice QueryNodes pages through. The runner paginates
+	// in pages of 100 via the integer-offset cursor; the fake honors the
+	// cursor + limit so a multi-page exhaustion path is exercised faithfully.
+	queryResult []ports.Node
+	queryErr    error
+
+	// deleteByPathErr is returned by DeleteNodesByFilePath. deleteByPathCalls
+	// records each non-empty invocation's path set for assertions.
+	deleteByPathErr   error
+	deleteByPathCalls [][]string
 }
 
 func newFakeStorage() *fakeStorage {
@@ -103,8 +116,49 @@ func (s *fakeStorage) ReadNode(context.Context, core.ArtifactRef, string) (ports
 func (s *fakeStorage) ReadArtifact(context.Context, core.ArtifactRef) (ports.ArtifactMeta, error) {
 	return ports.ArtifactMeta{}, ports.ErrArtifactNotFound
 }
-func (s *fakeStorage) QueryNodes(context.Context, ports.NodeQuery) ([]ports.Node, error) {
-	return nil, nil
+
+// QueryNodes pages through queryResult honoring the integer-offset cursor and
+// limit, mirroring the dgraph adapter's pagination so the runner's
+// cursor-exhaustion loop is exercised end-to-end. An empty cursor parses to
+// offset 0.
+func (s *fakeStorage) QueryNodes(_ context.Context, q ports.NodeQuery) ([]ports.Node, error) {
+	if s.queryErr != nil {
+		return nil, s.queryErr
+	}
+	offset := 0
+	if q.Cursor != "" {
+		o, err := strconv.Atoi(q.Cursor)
+		if err != nil {
+			return nil, err
+		}
+		offset = o
+	}
+	if offset >= len(s.queryResult) {
+		return nil, nil
+	}
+	end := offset + q.Limit
+	if q.Limit <= 0 || end > len(s.queryResult) {
+		end = len(s.queryResult)
+	}
+	page := make([]ports.Node, end-offset)
+	copy(page, s.queryResult[offset:end])
+	return page, nil
+}
+
+// DeleteNodesByFilePath records the non-empty path set and returns the
+// configured error. Empty sets are a no-op (not recorded), matching the port
+// contract the runner relies on.
+func (s *fakeStorage) DeleteNodesByFilePath(_ context.Context, _ core.ArtifactRef, filePaths []string) error {
+	if len(filePaths) == 0 {
+		return nil
+	}
+	if s.deleteByPathErr != nil {
+		return s.deleteByPathErr
+	}
+	cp := make([]string, len(filePaths))
+	copy(cp, filePaths)
+	s.deleteByPathCalls = append(s.deleteByPathCalls, cp)
+	return nil
 }
 func (s *fakeStorage) QueryEdges(context.Context, ports.EdgeQuery) ([]ports.Edge, error) {
 	return nil, nil
@@ -249,6 +303,236 @@ func TestRunner_Ingest_EmptyArtifactID_Rejected(t *testing.T) {
 	err := r.Ingest(context.Background(), t.TempDir(), core.ArtifactRef{Branch: "main"}, 1)
 	if err == nil {
 		t.Fatalf("expected error for empty ArtifactID")
+	}
+}
+
+// storedFileNode builds a minimal current code.File node carrying filePath +
+// rawHash, the shape storedFileHashes reads to build its hash map.
+func storedFileNode(ref core.ArtifactRef, filePath, rawHash string) ports.Node {
+	return ports.Node{
+		Core: ports.NodeCore{
+			ID:          "file:" + filePath,
+			ArtifactRef: ref,
+			Version:     core.Version{Start: 1, End: core.OpenVersionEnd},
+			Kind:        "code.File",
+			Position:    &core.Position{},
+			FilePath:    filePath,
+			FileRawHash: rawHash,
+		},
+		CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+	}
+}
+
+func TestRunner_Ingest_UnchangedFile_SkippedNotReparsed(t *testing.T) {
+	root := writeRepo(t)
+	goFile := filepath.Join(root, "foo", "foo.go")
+
+	pf := parsedGoFile()
+	pf.Path = goFile
+	parser := &fakeParser{byPath: map[string]ports.ParsedFile{goFile: pf}}
+
+	storage := newFakeStorage()
+	// Seed the stored graph with this file's nodes hashed at the CURRENT on-disk
+	// content, so the runner classifies it as unchanged.
+	rawHash := core.RawFileHash([]byte(goSrc))
+	storage.queryResult = []ports.Node{storedFileNode(
+		core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"},
+		goFile, rawHash,
+	)}
+
+	r := NewRunner(parser, storage)
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
+	if err := r.Ingest(context.Background(), root, ref, 2); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+
+	if len(parser.calls) != 0 {
+		t.Errorf("unchanged file must NOT be re-parsed; ParseFiles called %d times", len(parser.calls))
+	}
+	if storage.writeNodes != 0 {
+		t.Errorf("unchanged file must NOT be re-written; WriteNodes called %d times", storage.writeNodes)
+	}
+	if len(storage.deleteByPathCalls) != 0 {
+		t.Errorf("unchanged file must NOT be evicted; DeleteNodesByFilePath called %d times", len(storage.deleteByPathCalls))
+	}
+}
+
+func TestRunner_Ingest_ChangedFile_EvictedAndReparsed(t *testing.T) {
+	root := writeRepo(t)
+	goFile := filepath.Join(root, "foo", "foo.go")
+
+	pf := parsedGoFile()
+	pf.Path = goFile
+	parser := &fakeParser{byPath: map[string]ports.ParsedFile{goFile: pf}}
+
+	storage := newFakeStorage()
+	// Seed a STALE hash so the on-disk content differs → file is "changed".
+	storage.queryResult = []ports.Node{storedFileNode(
+		core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"},
+		goFile, "stalehash00000000",
+	)}
+
+	r := NewRunner(parser, storage)
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
+	if err := r.Ingest(context.Background(), root, ref, 2); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+
+	if len(parser.calls) != 1 {
+		t.Fatalf("changed file must be re-parsed once; ParseFiles called %d times", len(parser.calls))
+	}
+	if storage.writeNodes != 1 {
+		t.Errorf("changed file must be re-written; WriteNodes called %d times, want 1", storage.writeNodes)
+	}
+	if len(storage.deleteByPathCalls) != 1 {
+		t.Fatalf("changed file must be evicted once; DeleteNodesByFilePath called %d times", len(storage.deleteByPathCalls))
+	}
+	if got := storage.deleteByPathCalls[0]; len(got) != 1 || got[0] != goFile {
+		t.Errorf("eviction set: got %v, want [%s]", got, goFile)
+	}
+}
+
+func TestRunner_Ingest_RemovedFile_EvictedNotReparsed(t *testing.T) {
+	root := writeRepo(t)
+	goFile := filepath.Join(root, "foo", "foo.go")
+	removedPath := filepath.Join(root, "gone", "gone.go") // stored but absent from walk
+
+	pf := parsedGoFile()
+	pf.Path = goFile
+	parser := &fakeParser{byPath: map[string]ports.ParsedFile{goFile: pf}}
+
+	storage := newFakeStorage()
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
+	// foo.go stored at current hash (unchanged); gone.go stored but no longer on disk.
+	storage.queryResult = []ports.Node{
+		storedFileNode(ref, goFile, core.RawFileHash([]byte(goSrc))),
+		storedFileNode(ref, removedPath, "anyhash000000000"),
+	}
+
+	r := NewRunner(parser, storage)
+	if err := r.Ingest(context.Background(), root, ref, 2); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+
+	if len(parser.calls) != 0 {
+		t.Errorf("removed file must not trigger a re-parse (foo.go unchanged); ParseFiles called %d times", len(parser.calls))
+	}
+	if len(storage.deleteByPathCalls) != 1 {
+		t.Fatalf("removed file must be evicted once; DeleteNodesByFilePath called %d times", len(storage.deleteByPathCalls))
+	}
+	got := storage.deleteByPathCalls[0]
+	if len(got) != 1 || got[0] != removedPath {
+		t.Errorf("eviction set: got %v, want [%s]", got, removedPath)
+	}
+}
+
+func TestRunner_Ingest_FirstIngest_EmptyStore_WritesAll(t *testing.T) {
+	root := writeRepo(t)
+	goFile := filepath.Join(root, "foo", "foo.go")
+
+	pf := parsedGoFile()
+	pf.Path = goFile
+	parser := &fakeParser{byPath: map[string]ports.ParsedFile{goFile: pf}}
+
+	storage := newFakeStorage() // queryResult nil → empty stored map → all changed
+	r := NewRunner(parser, storage)
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
+	if err := r.Ingest(context.Background(), root, ref, 1); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+
+	if len(parser.calls) != 1 {
+		t.Fatalf("first ingest must parse all files; ParseFiles called %d times", len(parser.calls))
+	}
+	if storage.writeNodes != 1 || len(storage.nodes) != 4 {
+		t.Errorf("first ingest must write all nodes; writeNodes=%d nodes=%d, want 1/4", storage.writeNodes, len(storage.nodes))
+	}
+	// On first ingest every walked file is "changed", so the pre-write eviction
+	// fires for those paths (a harmless no-op against an empty store at the
+	// adapter — but the call is correct: evict-before-write). It must target
+	// exactly the walked file, never a stale/removed path (none stored).
+	if len(storage.deleteByPathCalls) != 1 {
+		t.Fatalf("first ingest evicts changed files before write; DeleteNodesByFilePath called %d times, want 1", len(storage.deleteByPathCalls))
+	}
+	if got := storage.deleteByPathCalls[0]; len(got) != 1 || got[0] != goFile {
+		t.Errorf("first-ingest eviction set: got %v, want [%s]", got, goFile)
+	}
+}
+
+func TestRunner_Ingest_QueryError_Propagates(t *testing.T) {
+	root := writeRepo(t)
+	parser := &fakeParser{byPath: map[string]ports.ParsedFile{}}
+	storage := newFakeStorage()
+	sentinel := errors.New("query boom")
+	storage.queryErr = sentinel
+	r := NewRunner(parser, storage)
+
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
+	err := r.Ingest(context.Background(), root, ref, 1)
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("error should wrap query error; got %v", err)
+	}
+}
+
+func TestRunner_Ingest_DeleteError_Propagates(t *testing.T) {
+	root := writeRepo(t)
+	goFile := filepath.Join(root, "foo", "foo.go")
+	pf := parsedGoFile()
+	pf.Path = goFile
+	parser := &fakeParser{byPath: map[string]ports.ParsedFile{goFile: pf}}
+
+	storage := newFakeStorage()
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
+	storage.queryResult = []ports.Node{storedFileNode(ref, goFile, "stalehash00000000")}
+	sentinel := errors.New("delete boom")
+	storage.deleteByPathErr = sentinel
+	r := NewRunner(parser, storage)
+
+	err := r.Ingest(context.Background(), root, ref, 2)
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("error should wrap delete error; got %v", err)
+	}
+}
+
+// TestRunner_Ingest_StoredFileHashes_MultiPageExhaustion seeds 101 current
+// file nodes into the fake storage — more than the 100-row page size used by
+// storedFileHashes — and verifies the runner paginates to exhaustion, classifying
+// all 101 files as unchanged (0 parse calls, 0 writes, 0 evictions). This
+// exercises the cursor loop in storedFileHashes, which a single-page QueryNodes
+// call would miss.
+func TestRunner_Ingest_StoredFileHashes_MultiPageExhaustion(t *testing.T) {
+	const count = 101
+	root := t.TempDir()
+
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/big", Branch: "main"}
+	storage := newFakeStorage()
+
+	// Create count distinct .go files under root and build matching stored nodes.
+	storedNodes := make([]ports.Node, 0, count)
+	for i := range count {
+		// Each file has unique content so its RawFileHash is distinct.
+		content := fmt.Sprintf("package p%d\n", i)
+		path := filepath.Join(root, fmt.Sprintf("f%03d", i), fmt.Sprintf("f%03d.go", i))
+		mustWrite(t, path, content)
+		storedNodes = append(storedNodes, storedFileNode(ref, path, core.RawFileHash([]byte(content))))
+	}
+	storage.queryResult = storedNodes
+
+	// Parser must not be called — all files are unchanged.
+	parser := &fakeParser{byPath: map[string]ports.ParsedFile{}}
+	r := NewRunner(parser, storage)
+
+	if err := r.Ingest(context.Background(), root, ref, 2); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	if len(parser.calls) != 0 {
+		t.Errorf("unchanged files must not trigger ParseFiles; called %d times", len(parser.calls))
+	}
+	if storage.writeNodes != 0 {
+		t.Errorf("unchanged files must not trigger WriteNodes; called %d times", storage.writeNodes)
+	}
+	if len(storage.deleteByPathCalls) != 0 {
+		t.Errorf("unchanged files must not trigger eviction; DeleteNodesByFilePath called %d times", len(storage.deleteByPathCalls))
 	}
 }
 

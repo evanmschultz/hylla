@@ -40,6 +40,9 @@ func (stubStorage) QueryNodes(context.Context, ports.NodeQuery) ([]ports.Node, e
 func (stubStorage) QueryEdges(context.Context, ports.EdgeQuery) ([]ports.Edge, error) {
 	return nil, nil
 }
+func (stubStorage) DeleteNodesByFilePath(context.Context, core.ArtifactRef, []string) error {
+	return nil
+}
 func (stubStorage) Close() error { return nil }
 
 // TestServeCmd_WiresConfigToSeam verifies that `hylla serve` loads config and

@@ -36,6 +36,20 @@ type ReadArtifactCall struct {
 	Ref core.ArtifactRef
 }
 
+// DeleteNodesByFilePathCall records a single DeleteNodesByFilePath invocation
+// on FakeStorage. It captures the ArtifactRef and the file-path set passed by
+// the caller so incremental-re-ingest tests can assert exactly which files were
+// evicted.
+type DeleteNodesByFilePathCall struct {
+	// Ref is the ArtifactRef passed to DeleteNodesByFilePath.
+	Ref core.ArtifactRef
+
+	// FilePaths is the file-path set passed to DeleteNodesByFilePath. Stored
+	// as a copy so a later mutation of the caller's slice does not retroactively
+	// change the recorded call.
+	FilePaths []string
+}
+
 // FakeStorage is a configurable test double for StoragePort. It is safe to use
 // in package ports (not ports_test) so that service-layer test packages can
 // import it directly without a circular dependency. Tests set per-method
@@ -69,6 +83,11 @@ type FakeStorage struct {
 
 	// DeleteArtifactErr is returned by DeleteArtifact. Nil means success.
 	DeleteArtifactErr error
+
+	// DeleteNodesByFilePathErr is returned by DeleteNodesByFilePath after the
+	// empty-path no-op short-circuit. Nil means success. When non-nil the call
+	// is still recorded (the failure is a storage error, not a no-op).
+	DeleteNodesByFilePathErr error
 
 	// WriteNodeErr is returned by WriteNode after validation passes. Nil means
 	// success. If WriteNodeErr is non-nil, the call is still recorded (validation
@@ -143,6 +162,12 @@ type FakeStorage struct {
 	// DeleteArtifactCalls records every DeleteArtifact invocation in order.
 	DeleteArtifactCalls []core.ArtifactRef
 
+	// DeleteNodesByFilePathCalls records every DeleteNodesByFilePath invocation
+	// in order, EXCEPT empty-path no-op calls which short-circuit before
+	// recording (mirroring the real adapter's empty-slice no-op). Each entry
+	// captures the Ref and a copy of the FilePaths set.
+	DeleteNodesByFilePathCalls []DeleteNodesByFilePathCall
+
 	// WriteNodeCalls records every node that passed validation in WriteNode.
 	// Nodes that fail validation are NOT recorded.
 	WriteNodeCalls []Node
@@ -210,6 +235,24 @@ func (f *FakeStorage) DeleteArtifact(_ context.Context, ref core.ArtifactRef) er
 	f.DeleteArtifactCalls = append(f.DeleteArtifactCalls, ref)
 	f.mu.Unlock()
 	return f.DeleteArtifactErr
+}
+
+// DeleteNodesByFilePath implements StoragePort. An empty filePaths slice is a
+// no-op: it returns nil WITHOUT recording a call, mirroring the real adapter's
+// empty-set short-circuit so incremental-re-ingest tests assert on the same
+// surface. A non-empty call is recorded (with a defensive copy of the path set)
+// and DeleteNodesByFilePathErr is returned. The ctx and ref are intentionally
+// ignored beyond recording — this is a test double, not a real adapter.
+func (f *FakeStorage) DeleteNodesByFilePath(_ context.Context, ref core.ArtifactRef, filePaths []string) error {
+	if len(filePaths) == 0 {
+		return nil
+	}
+	cp := make([]string, len(filePaths))
+	copy(cp, filePaths)
+	f.mu.Lock()
+	f.DeleteNodesByFilePathCalls = append(f.DeleteNodesByFilePathCalls, DeleteNodesByFilePathCall{Ref: ref, FilePaths: cp})
+	f.mu.Unlock()
+	return f.DeleteNodesByFilePathErr
 }
 
 // WriteNode implements StoragePort. It calls node.Core.Validate(&node) first

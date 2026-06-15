@@ -776,6 +776,25 @@ type StoragePort interface {
 	// + §4.7 per SPEC §2.10. Symmetric with QueryNodes.
 	QueryEdges(ctx context.Context, q EdgeQuery) ([]Edge, error)
 
+	// DeleteNodesByFilePath deletes all CURRENT nodes whose file_path is in
+	// the supplied set, scoped to ref (artifact_id + branch). It is the
+	// incremental-re-ingest eviction primitive: before re-writing the nodes
+	// for a file whose content changed (or removing the nodes for a file that
+	// was deleted from the repo), the caller evicts the stale rows so the
+	// re-write does not leave orphaned old nodes behind.
+	//
+	// The delete is scoped to Node rows only — file_path is a schema-global
+	// predicate in DGraph and other row types (e.g. Edge provenance) may carry
+	// it, so the adapter MUST filter on type(Node) to avoid collateral edge
+	// deletion. An empty filePaths slice is a no-op (returns nil) — there is
+	// nothing to evict and an unscoped wipe is never implied.
+	//
+	// Per SPEC §2.10 fail-loud invariants: an empty ref.ArtifactID is a
+	// validation error, never a silent project-wide delete. Grounded in
+	// §3.1.1 (ArtifactRef foundation key) + §6.7.5 (file_path locator) +
+	// §3.1.13 (incremental re-ingest).
+	DeleteNodesByFilePath(ctx context.Context, ref core.ArtifactRef, filePaths []string) error
+
 	// Close performs adapter lifecycle cleanup: closes connections and
 	// releases resources. Called once at adapter teardown. Calling any
 	// method (including Close itself) after Close returns an error. Per

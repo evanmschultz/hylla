@@ -67,6 +67,9 @@ func (f *enrichStorage) ReadNode(context.Context, core.ArtifactRef, string) (por
 func (f *enrichStorage) ReadArtifact(context.Context, core.ArtifactRef) (ports.ArtifactMeta, error) {
 	return ports.ArtifactMeta{}, nil
 }
+func (f *enrichStorage) DeleteNodesByFilePath(_ context.Context, _ core.ArtifactRef, _ []string) error {
+	return nil
+}
 func (f *enrichStorage) Close() error { return nil }
 
 // fakeEnricher is a fake ports.EnrichmentPort that returns a summary derived
