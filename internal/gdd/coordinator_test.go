@@ -67,7 +67,7 @@ type kindErr struct {
 	msg  string
 }
 
-func (e kindErr) Error() string { return e.msg }
+func (e kindErr) Error() string   { return e.msg }
 func (e kindErr) Kind() bage.Kind { return e.kind }
 
 var validEdit = GraphEdit{
