@@ -20,6 +20,11 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 )
 
+// ErrInvalidSearchQuery is returned by SearchNodes when the query, artifactID,
+// or branch parameter fails Wails-boundary validation. Callers may use
+// errors.Is to distinguish a malformed query from a storage-layer error.
+var ErrInvalidSearchQuery = errors.New("invalid search query")
+
 // ErrInvalidGraphRef is returned by GraphForArtifact when the artifactID or
 // branch parameter fails Wails-boundary validation. Callers may use errors.Is
 // to distinguish a malformed ref from a storage-layer miss.
@@ -134,6 +139,53 @@ func (a *App) GraphForArtifact(ctx context.Context, artifactID, branch string) (
 		return GraphDTO{}, err
 	}
 	return graphDTOFromNodesAndEdges(nodes, edges), nil
+}
+
+// searchNodesCap is the maximum number of nodes fetched from storage in a
+// SearchNodes call before substring filtering. A sane cap prevents unbounded
+// memory usage on large graphs while still returning useful results.
+const searchNodesCap = 500
+
+// SearchNodes queries the storage for nodes belonging to the artifact
+// identified by artifactID and branch, filters them to those whose ID or
+// Summary contains query as a case-insensitive substring, and returns up to
+// searchNodesCap mapped SearchResultDTOs.
+//
+// query must be non-empty and must not contain leading/trailing whitespace.
+// artifactID must be non-empty and must not contain leading/trailing whitespace.
+// branch must be non-empty and must not contain leading/trailing whitespace.
+// Any of these violations returns ErrInvalidSearchQuery. Storage errors are
+// propagated unchanged so callers can errors.Is against ports.ErrArtifactNotFound.
+func (a *App) SearchNodes(ctx context.Context, query, artifactID, branch string) ([]SearchResultDTO, error) {
+	if strings.TrimSpace(query) != query || query == "" {
+		return nil, fmt.Errorf("SearchNodes: %w: query %q is empty or has leading/trailing whitespace", ErrInvalidSearchQuery, query)
+	}
+	if strings.TrimSpace(artifactID) != artifactID || artifactID == "" {
+		return nil, fmt.Errorf("SearchNodes: %w: artifactID %q is empty or has leading/trailing whitespace", ErrInvalidSearchQuery, artifactID)
+	}
+	if strings.TrimSpace(branch) != branch || branch == "" {
+		return nil, fmt.Errorf("SearchNodes: %w: branch %q is empty or has leading/trailing whitespace", ErrInvalidSearchQuery, branch)
+	}
+
+	ref := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
+	nodes, err := a.storage.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: ref, Limit: searchNodesCap})
+	if err != nil {
+		return nil, err
+	}
+
+	lower := strings.ToLower(query)
+	var results []SearchResultDTO
+	for _, n := range nodes {
+		if strings.Contains(strings.ToLower(n.Core.ID), lower) ||
+			strings.Contains(strings.ToLower(n.Core.Summary), lower) {
+			results = append(results, searchResultDTOFromNode(n))
+		}
+	}
+
+	if results == nil {
+		results = []SearchResultDTO{}
+	}
+	return results, nil
 }
 
 // newAppOptions builds the wails options.App struct for the given App

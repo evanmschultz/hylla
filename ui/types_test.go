@@ -2,86 +2,64 @@ package main
 
 import (
 	"testing"
-	"time"
 
+	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
-func TestDtoFromMeta_NonZeroIngestTimestamp_FormatsRFC3339(t *testing.T) {
-	timestamp := time.Date(2026, 5, 26, 15, 30, 45, 0, time.UTC)
-	meta := ports.ArtifactMeta{
-		SourceURL:       "https://github.com/evanmschultz/hylla",
-		IngestTimestamp: timestamp,
-		ContentHash:     "abc123def456",
-		Description:     "Test artifact",
+// TestSearchResultDTOFromNode_FieldMapping verifies that searchResultDTOFromNode
+// maps all ports.Node fields to SearchResultDTO correctly, including the
+// Source field synthesized as "ArtifactID@Branch".
+func TestSearchResultDTOFromNode_FieldMapping(t *testing.T) {
+	ref := core.ArtifactRef{ArtifactID: "github.com/evanmschultz/hylla", Branch: "main"}
+	node := ports.Node{
+		Core: ports.NodeCore{
+			ID:          "internal/ports.StoragePort",
+			ArtifactRef: ref,
+			Kind:        "code.Interface",
+			Summary:     "StoragePort is the hexagonal boundary.",
+		},
+		CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
 	}
 
-	dto := dtoFromMeta(meta)
+	dto := searchResultDTOFromNode(node)
 
-	if dto.SourceURL != "https://github.com/evanmschultz/hylla" {
-		t.Errorf("expected SourceURL %q, got %q", "https://github.com/evanmschultz/hylla", dto.SourceURL)
+	if dto.Id != "internal/ports.StoragePort" {
+		t.Errorf("Id: expected %q, got %q", "internal/ports.StoragePort", dto.Id)
 	}
-	if dto.ContentHash != "abc123def456" {
-		t.Errorf("expected ContentHash %q, got %q", "abc123def456", dto.ContentHash)
+	if dto.Title != "internal/ports.StoragePort" {
+		t.Errorf("Title: expected %q, got %q", "internal/ports.StoragePort", dto.Title)
 	}
-	if dto.Description != "Test artifact" {
-		t.Errorf("expected Description %q, got %q", "Test artifact", dto.Description)
+	if dto.Source != "github.com/evanmschultz/hylla@main" {
+		t.Errorf("Source: expected %q, got %q", "github.com/evanmschultz/hylla@main", dto.Source)
 	}
-
-	expectedTime := "2026-05-26T15:30:45Z"
-	if dto.IngestTimestamp != expectedTime {
-		t.Errorf("expected IngestTimestamp %q, got %q", expectedTime, dto.IngestTimestamp)
+	if dto.Kind != "code.Interface" {
+		t.Errorf("Kind: expected %q, got %q", "code.Interface", dto.Kind)
+	}
+	if dto.Score != 1.0 {
+		t.Errorf("Score: expected 1.0, got %f", dto.Score)
+	}
+	if dto.Summary != "StoragePort is the hexagonal boundary." {
+		t.Errorf("Summary: expected %q, got %q", "StoragePort is the hexagonal boundary.", dto.Summary)
 	}
 }
 
-func TestDtoFromMeta_ZeroIngestTimestamp_ReturnsEmptyString(t *testing.T) {
-	meta := ports.ArtifactMeta{
-		SourceURL:       "https://github.com/evanmschultz/hylla",
-		IngestTimestamp: time.Time{}, // zero value
-		ContentHash:     "xyz789",
-		Description:     "Another test",
+// TestSearchResultDTOFromNode_EmptyBranch verifies that a node with no Branch
+// in its ArtifactRef produces a Source of just the ArtifactID (no trailing @).
+func TestSearchResultDTOFromNode_EmptyBranch(t *testing.T) {
+	ref := core.ArtifactRef{ArtifactID: "github.com/evanmschultz/hylla", Branch: ""}
+	node := ports.Node{
+		Core: ports.NodeCore{
+			ID:          "README.md",
+			ArtifactRef: ref,
+			Kind:        "doc.File",
+		},
+		DocExt: &ports.DocNodeExt{},
 	}
 
-	dto := dtoFromMeta(meta)
+	dto := searchResultDTOFromNode(node)
 
-	if dto.SourceURL != "https://github.com/evanmschultz/hylla" {
-		t.Errorf("expected SourceURL %q, got %q", "https://github.com/evanmschultz/hylla", dto.SourceURL)
-	}
-	if dto.ContentHash != "xyz789" {
-		t.Errorf("expected ContentHash %q, got %q", "xyz789", dto.ContentHash)
-	}
-	if dto.Description != "Another test" {
-		t.Errorf("expected Description %q, got %q", "Another test", dto.Description)
-	}
-
-	if dto.IngestTimestamp != "" {
-		t.Errorf("expected IngestTimestamp to be empty string, got %q", dto.IngestTimestamp)
-	}
-}
-
-func TestDtoFromMeta_AllFieldsCopyVerbatim(t *testing.T) {
-	timestamp := time.Date(2025, 12, 25, 10, 20, 30, 0, time.UTC)
-	meta := ports.ArtifactMeta{
-		SourceURL:       "https://example.com/repo",
-		IngestTimestamp: timestamp,
-		ContentHash:     "sha256:fedcba9876543210",
-		Description:     "Holiday release artifact",
-	}
-
-	dto := dtoFromMeta(meta)
-
-	if dto.SourceURL != meta.SourceURL {
-		t.Errorf("SourceURL not copied: expected %q, got %q", meta.SourceURL, dto.SourceURL)
-	}
-	if dto.ContentHash != meta.ContentHash {
-		t.Errorf("ContentHash not copied: expected %q, got %q", meta.ContentHash, dto.ContentHash)
-	}
-	if dto.Description != meta.Description {
-		t.Errorf("Description not copied: expected %q, got %q", meta.Description, dto.Description)
-	}
-
-	expectedTime := "2025-12-25T10:20:30Z"
-	if dto.IngestTimestamp != expectedTime {
-		t.Errorf("IngestTimestamp not formatted correctly: expected %q, got %q", expectedTime, dto.IngestTimestamp)
+	if dto.Source != "github.com/evanmschultz/hylla" {
+		t.Errorf("Source: expected %q (no @), got %q", "github.com/evanmschultz/hylla", dto.Source)
 	}
 }

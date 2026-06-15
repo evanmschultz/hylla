@@ -189,6 +189,53 @@ func graphDTOFromNodesAndEdges(nodes []ports.Node, edges []ports.Edge) GraphDTO 
 	}
 }
 
+// SearchResultDTO is the Wails/JSON wire type for a single search result
+// returned by App.SearchNodes. It isolates the internal ports.Node shape from
+// the frontend binding by providing explicit JSON field tags with camelCase
+// wire names compatible with the FE SearchResultRow component.
+type SearchResultDTO struct {
+	// Id is the node's stable identifier within the artifact.
+	Id string `json:"id"`
+
+	// Title is the human-readable display name of the result (node Core.ID).
+	Title string `json:"title"`
+
+	// Source is the artifact identifier the node belongs to, in
+	// "artifactID@branch" form — compatible with ArtifactRef.String and the
+	// FE SearchResultRow source prop.
+	Source string `json:"source"`
+
+	// Kind is the node kind discriminant (e.g. "code.Function", "doc.Section").
+	Kind string `json:"kind"`
+
+	// Score is the result relevance score. For substring-filtered results a
+	// fixed value of 1.0 is returned; future drops may assign real scores.
+	Score float64 `json:"score"`
+
+	// Summary is the LLM-generated or structurally-derived node summary.
+	// May be empty for structural-only nodes.
+	Summary string `json:"summary"`
+}
+
+// searchResultDTOFromNode maps a ports.Node to a SearchResultDTO for Wails IPC.
+// Source is constructed as "ArtifactID@Branch" to match core.ArtifactRef.String.
+// Score is fixed at 1.0 for all substring-matched results; future drops with
+// vector scoring will replace this with a computed value.
+func searchResultDTOFromNode(n ports.Node) SearchResultDTO {
+	source := n.Core.ArtifactRef.ArtifactID
+	if n.Core.ArtifactRef.Branch != "" {
+		source = source + "@" + n.Core.ArtifactRef.Branch
+	}
+	return SearchResultDTO{
+		Id:      n.Core.ID,
+		Title:   n.Core.ID,
+		Source:  source,
+		Kind:    n.Core.Kind,
+		Score:   1.0,
+		Summary: n.Core.Summary,
+	}
+}
+
 // dtoFromMeta converts a ports.ArtifactMeta into an ArtifactDTO suitable for
 // Wails/JSON marshaling. Non-zero IngestTimestamp is formatted as RFC3339;
 // zero IngestTimestamp is mapped to an empty string so FE binding can treat

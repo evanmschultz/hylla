@@ -4,7 +4,7 @@
 // ui/types.go; this file pins the TypeScript shape so consuming code
 // compiles cleanly without runtime-reading the JS bindings codegen.
 //
-// Milestone 1.5 surface: Ping, GetArtifact, GraphForArtifact.
+// Milestone 1.5 surface: Ping, GetArtifact, GraphForArtifact, SearchNodes.
 
 export interface ArtifactDTO {
   sourceURL: string;
@@ -44,6 +44,19 @@ export interface GraphDTOWails {
   metadata: GraphMetadataDTO;
 }
 
+/**
+ * A single search result returned by App.SearchNodes.
+ * Score is in [0, 1]; for current substring-filter results it is always 1.0.
+ */
+export interface SearchResultDTO {
+  id: string;
+  title: string;
+  source: string;
+  kind: string;
+  score: number;
+  summary: string;
+}
+
 declare global {
   interface Window {
     go: {
@@ -54,6 +67,9 @@ declare global {
           // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
           // artifactID is arg2, branch is arg3 — positional IPC forwarding.
           GraphForArtifact(ctx: undefined, artifactID: string, branch: string): Promise<GraphDTOWails>;
+          // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
+          // query is arg2, artifactID is arg3, branch is arg4.
+          SearchNodes(ctx: undefined, query: string, artifactID: string, branch: string): Promise<SearchResultDTO[]>;
         };
       };
     };
