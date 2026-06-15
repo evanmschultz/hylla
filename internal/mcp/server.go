@@ -176,6 +176,20 @@ func (s *Server) build() *sdkmcp.Server {
 				"using the connecting client's MCP sampling capability (token-free; " +
 				"no API key). Requires the client to advertise sampling.",
 		}, s.handleIngest)
+
+		// hylla_link_corpus is registered alongside hylla_ingest — both depend on
+		// the same token-free MCP-sampling capability the parser-backed write path
+		// implies. It judges cross-DOMAIN concept pairs for analogy (§1.1.21 killer
+		// feature) and mints "analogous-to" edges; it fails loud at call time when
+		// the client did not advertise sampling.
+		sdkmcp.AddTool(srv, &sdkmcp.Tool{
+			Name: "hylla_link_corpus",
+			Description: "Link concepts that are the SAME DEEP IDEA across DIFFERENT " +
+				"domains (e.g. biology 'entanglement' ↔ knot-theory 'linking number') " +
+				"with LLM-judged 'analogous-to' edges, using the client's MCP sampling " +
+				"capability (token-free; no API key). Optional domain filter. Requires " +
+				"the client to advertise sampling.",
+		}, s.handleLinkCorpus)
 	}
 
 	// The hylla_skill_* tools are registered only when a recipe set is wired
