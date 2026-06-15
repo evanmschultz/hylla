@@ -165,6 +165,31 @@ Cross-domain concept groups, built bottom-up, all committed + CI-green (incl. RE
   `analogous-to` edges (INFERRED, `llm-pairwise-analogy@v0`, corpus scope); new MCP tool
   `hylla_link_corpus`. Pure edge-minting table-tested; the LLM judge's real-model test = Wave C.
 
+## LLM layer reworked + fantasy DROPPED — LANDED + CI-green (06829eb)
+
+The whole LLM seam is now Hylla-owned (decisions documented in design-doc §11, SPEC §6.3.1, README, CLAUDE.md/AGENTS.md):
+- **`internal/ports/chatmodel.go` (675ac1b)** — Hylla owns `ports.ChatModel { Generate(ctx,prompt)(string,error) }`
+  + `ports.Embedder { Embed(ctx,inputs)([][]float64,error) }`. `internal/adapters/llm/openaicompat` =
+  a STDLIB-only OpenAI-compatible client (gen + embeddings; works with any /v1 endpoint — Ollama/OpenAI/vLLM).
+- **fantasy DROPPED (c18aea8 + 06829eb)** — `internal/enrich/sampling.Provider` now implements `ports.ChatModel`
+  directly (MCP-sampling, token-free, ~120 LOC shed); `enrich/fantasy.Adapter`, `mcp` concept_extractor +
+  link_corpus judge all on `ports.ChatModel`; `charm.land/fantasy` require + the fork `replace` removed from
+  go.mod (`go mod tidy` + `-dropreplace`). Zero external LLM SDK. CI green incl. real integration.
+- **Multimodal seam reserved:** `NodeContext.PageImages` (nil today) lets page images flow to a multimodal
+  consumer model over MCP later with NO `ports.ChatModel` change.
+
+## REMAINING tail to MVP-feature-complete (post-LLM-rework)
+1. **Lossless multimodal doc loader** (the big build) — `ports.BlobStore` (content-addressed `.hylla/blobs`) +
+   `ports.DocLoader` + PDF/EPUB adapter: **go-pdfium** page render (NEW dep) + **MinerU/Docling sidecar**
+   (Python/Docker, dev-run) extraction + `doc.Doc→doc.Page→doc.Image` nodes + walker `.pdf`/`.epub`.
+   Design fully spec'd: SPEC §6.6.6, design-doc §11.2. (Flagged to dev: new dep + sidecar infra.)
+2. **Embeddings analogy judge** rebuilt on `ports.Embedder` + wired into `hylla_link_corpus` (config-selectable,
+   uses the dev's Ollama embeddings model). (The earlier openai-go embeddings judge was reverted; rebuild on the
+   stdlib client's `Embedder`.)
+3. Earlier tail: neighborhood scope + `suggested_next`; vuln JOIN nodes (dep/config/CI/Docker + drift checks);
+   polyglot config-surface adapters + PHP/Swift/Kotlin grammars + CSS/TS fixes; the staged `skill→debrief` rename;
+   de-fake the legacy in-memory fakes (per [[no-mocks-real-testcontainers-only]]).
+
 ## Wave C — REMAINING: the real Ollama/Haiku proof on disparate papers (the "WORKING" demonstration)
 
 The mechanism is done; Wave C is the executable proof + the dev-run demonstration:
