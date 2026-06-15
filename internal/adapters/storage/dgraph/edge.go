@@ -106,26 +106,34 @@ func (a *Adapter) WriteEdge(ctx context.Context, edge ports.Edge) error {
 		return fmt.Errorf("dgraph: WriteEdge: %w", errClientNotInitialized)
 	}
 
-	txn := a.newTxn()
-	defer func() { _ = txn.Discard(ctx) }()
-
-	existingVersion, err := a.lookupEdgeScope(ctx, txn, edge)
-	if err != nil {
-		return fmt.Errorf("dgraph: WriteEdge: %w", err)
-	}
-	if existingVersion > edge.Version.Start {
-		return fmt.Errorf(
-			"dgraph: WriteEdge: forward-only violation: incoming edge_version_start %d < current %d for %s/%s->%s",
-			edge.Version.Start, existingVersion, edge.ArtifactRef.String(), edge.SourceNodeID, edge.TargetNodeID,
-		)
-	}
-
+	// Pure prep: encode the edge payload once outside the retry closure —
+	// edgeToJSON is deterministic and does not interact with the txn.
 	payload, err := edgeToJSON(edge)
 	if err != nil {
 		return fmt.Errorf("dgraph: WriteEdge: encode: %w", err)
 	}
 
-	if _, err := txn.Mutate(ctx, &api.Mutation{SetJson: payload, CommitNow: true}); err != nil {
+	// Each retry attempt opens a FRESH transaction so that an aborted
+	// CommitNow txn (single-use DGraph contract) does not poison subsequent
+	// retries. The lookupEdgeScope read and Mutate share the same fresh txn
+	// per attempt so optimistic-concurrency conflict detection is correct.
+	if err := mutateWithAbortRetry(ctx, func(mctx context.Context) error {
+		txn := a.newTxn()
+		defer func() { _ = txn.Discard(mctx) }()
+
+		existingVersion, err := a.lookupEdgeScope(mctx, txn, edge)
+		if err != nil {
+			return fmt.Errorf("dgraph: WriteEdge: %w", err)
+		}
+		if existingVersion > edge.Version.Start {
+			return fmt.Errorf(
+				"dgraph: WriteEdge: forward-only violation: incoming edge_version_start %d < current %d for %s/%s->%s",
+				edge.Version.Start, existingVersion, edge.ArtifactRef.String(), edge.SourceNodeID, edge.TargetNodeID,
+			)
+		}
+		_, err = txn.Mutate(mctx, &api.Mutation{SetJson: payload, CommitNow: true})
+		return err
+	}); err != nil {
 		return fmt.Errorf("dgraph: WriteEdge: mutate: %w", err)
 	}
 	return nil
@@ -420,12 +428,15 @@ func (a *Adapter) cascadeDeleteUIDs(ctx context.Context, uids []string) error {
 		return fmt.Errorf("marshal: %w", err)
 	}
 
-	txn := a.newTxn()
-	defer func() { _ = txn.Discard(ctx) }()
+	// Each retry attempt opens a FRESH transaction so that an aborted
+	// CommitNow txn (single-use DGraph contract) does not poison retries.
+	// The pb payload is computed once outside the closure (pure marshal).
+	if err := mutateWithAbortRetry(ctx, func(mctx context.Context) error {
+		txn := a.newTxn()
+		defer func() { _ = txn.Discard(mctx) }()
 
-	if _, err := txn.Mutate(ctx, &api.Mutation{
-		DeleteJson: pb,
-		CommitNow:  true,
+		_, err := txn.Mutate(mctx, &api.Mutation{DeleteJson: pb, CommitNow: true})
+		return err
 	}); err != nil {
 		return fmt.Errorf("mutate: %w", err)
 	}

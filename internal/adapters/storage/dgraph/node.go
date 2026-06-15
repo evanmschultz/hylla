@@ -106,15 +106,15 @@ type artifactDoc struct {
 //     without wrapping (caller uses errors.Is to detect).
 //  2. node.Core.Validate(&node) — wrapped as "dgraph: WriteNode: validate: %w".
 //     No mutation is issued on validation failure.
-//  3. forward-only version check — issues a small DQL query for the current
-//     version_start of the (artifact_id, branch, node_id) triple. A subsequent
-//     write whose Version.Start would rewind the row is rejected with a
-//     "forward-only violation" error per §3.1.13.
-//  4. Marshal nodeDoc to JSON and commit via a fresh transaction:
-//     `a.client.NewTxn(); defer txn.Discard(ctx); api.Mutation{SetJson: pb, CommitNow: true}`.
+//  3. Marshal nodeDoc to JSON (pure prep — no txn interaction).
+//  4. Inside mutateWithAbortRetry: open a FRESH transaction per attempt via
+//     a.newTxn() + defer Discard; run the forward-only version check; commit
+//     via api.Mutation{SetJson: pb, CommitNow: true}. A CommitNow txn is
+//     single-use in DGraph — the fresh-per-attempt discipline ensures an abort
+//     retry sees a live txn rather than re-using a dead one.
 //
-// The forward-only query and mutation share the same transaction so a racing
-// writer cannot slip a row between the check and the set.
+// The forward-only query and mutation share the same per-attempt transaction so
+// a racing writer cannot slip a row between the check and the set.
 func (a *Adapter) WriteNode(ctx context.Context, node ports.Node) error {
 	if err := a.checkOpen(); err != nil {
 		return err
@@ -126,19 +126,28 @@ func (a *Adapter) WriteNode(ctx context.Context, node ports.Node) error {
 		return fmt.Errorf("dgraph: WriteNode: %w", errClientNotInitialized)
 	}
 
-	txn := a.newTxn()
-	defer txn.Discard(ctx)
-
-	if err := a.enforceForwardOnly(ctx, txn, node.Core); err != nil {
-		return fmt.Errorf("dgraph: WriteNode: %w", err)
-	}
-
+	// Pure prep: marshal once outside the retry closure — json.Marshal is
+	// deterministic and does not interact with the txn lifecycle.
 	pb, err := json.Marshal(buildNodeDoc(node))
 	if err != nil {
 		return fmt.Errorf("dgraph: WriteNode: marshal: %w", err)
 	}
 
-	if _, err := txn.Mutate(ctx, &api.Mutation{SetJson: pb, CommitNow: true}); err != nil {
+	// Each retry attempt opens a FRESH transaction so that an aborted txn
+	// (DGraph single-use CommitNow contract) does not poison subsequent
+	// retries. The enforceForwardOnly read and the Mutate share the same
+	// fresh txn per attempt so optimistic-concurrency conflict detection
+	// is correct on every attempt.
+	if err := mutateWithAbortRetry(ctx, func(mctx context.Context) error {
+		txn := a.newTxn()
+		defer func() { _ = txn.Discard(mctx) }()
+
+		if err := a.enforceForwardOnly(mctx, txn, node.Core); err != nil {
+			return fmt.Errorf("dgraph: WriteNode: %w", err)
+		}
+		_, err := txn.Mutate(mctx, &api.Mutation{SetJson: pb, CommitNow: true})
+		return err
+	}); err != nil {
 		return fmt.Errorf("dgraph: WriteNode: mutate: %w", err)
 	}
 	return nil
@@ -177,10 +186,17 @@ func (a *Adapter) UpsertArtifact(ctx context.Context, ref core.ArtifactRef, meta
 		return fmt.Errorf("dgraph: UpsertArtifact: %w", err)
 	}
 
-	txn := a.newTxn()
-	defer txn.Discard(ctx)
+	// Each retry attempt opens a FRESH transaction. The upsert request
+	// (query + conditional mutation) runs via txn.Do inside the closure so
+	// each attempt sees a live txn — a CommitNow txn is single-use and
+	// cannot be retried after an abort.
+	if err := mutateWithAbortRetry(ctx, func(mctx context.Context) error {
+		txn := a.newTxn()
+		defer func() { _ = txn.Discard(mctx) }()
 
-	if _, err := txn.Do(ctx, req); err != nil {
+		_, err := txn.Do(mctx, req)
+		return err
+	}); err != nil {
 		return fmt.Errorf("dgraph: UpsertArtifact: do: %w", err)
 	}
 	return nil

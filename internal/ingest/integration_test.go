@@ -305,7 +305,6 @@ func (g Greeter) Hello() string {
 //   - the node count is plausible (file + the three top-level declarations).
 func TestIntegration_Ingest_RoundTrips(t *testing.T) {
 	requireIntegration(t)
-	t.Parallel()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -383,7 +382,6 @@ func Add(a, b int) int {
 // artifact — the cross-format ingest contract.
 func TestIntegration_Ingest_MixedCodeAndDoc(t *testing.T) {
 	requireIntegration(t)
-	t.Parallel()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()

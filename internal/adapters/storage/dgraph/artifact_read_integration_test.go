@@ -48,7 +48,6 @@ import (
 // resolution) before DGraph persists it.
 func TestIntegration_ReadArtifact_RoundTrip(t *testing.T) {
 	requireIntegration(t)
-	t.Parallel()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -103,7 +102,6 @@ func TestIntegration_ReadArtifact_RoundTrip(t *testing.T) {
 // fresh schema.
 func TestIntegration_ReadArtifact_NotFound(t *testing.T) {
 	requireIntegration(t)
-	t.Parallel()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -131,7 +129,6 @@ func TestIntegration_ReadArtifact_NotFound(t *testing.T) {
 // ports.ErrArtifactNotFound.
 func TestIntegration_ReadArtifact_ScopeIsolation(t *testing.T) {
 	requireIntegration(t)
-	t.Parallel()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -184,7 +181,6 @@ func TestIntegration_ReadArtifact_ScopeIsolation(t *testing.T) {
 // shape for intra-test goroutine fan-out.
 func TestIntegration_ReadArtifact_Concurrent(t *testing.T) {
 	requireIntegration(t)
-	t.Parallel()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -245,7 +241,6 @@ func TestIntegration_ReadArtifact_Concurrent(t *testing.T) {
 // round-trip via the service interface.
 func TestIntegration_ArtifactService_Smoke(t *testing.T) {
 	requireIntegration(t)
-	t.Parallel()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()

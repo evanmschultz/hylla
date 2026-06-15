@@ -319,7 +319,6 @@ func sampleEdge(ref core.ArtifactRef, src, tgt string, versionStart int64) ports
 // errors) live in their own TestX functions below.
 func TestIntegration_AllNineMethods(t *testing.T) {
 	requireIntegration(t)
-	t.Parallel()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -470,7 +469,6 @@ func TestIntegration_AllNineMethods(t *testing.T) {
 // integration coverage. Per the cross-cutting edge-read slice.
 func TestIntegration_QueryEdges_RoundTrip(t *testing.T) {
 	requireIntegration(t)
-	t.Parallel()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -563,7 +561,6 @@ func TestIntegration_QueryEdges_RoundTrip(t *testing.T) {
 // one, prove the other's nodes are absent from the result set.
 func TestIntegration_QueryNodes_ArtifactRefScopeIsolation(t *testing.T) {
 	requireIntegration(t)
-	t.Parallel()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -644,7 +641,6 @@ func TestIntegration_QueryNodes_ArtifactRefScopeIsolation(t *testing.T) {
 // with the valid edge and Failed[1] with the rewind edge.
 func TestIntegration_WriteEdges_PartialFailure(t *testing.T) {
 	requireIntegration(t)
-	t.Parallel()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -747,7 +743,6 @@ func TestIntegration_WriteEdges_PartialFailure(t *testing.T) {
 // stable error text plus error-text discipline per the package docstring.
 func TestIntegration_CloseThenCall(t *testing.T) {
 	requireIntegration(t)
-	t.Parallel()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()

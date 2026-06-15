@@ -8,6 +8,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dgraph-io/dgo/v250"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -607,6 +609,178 @@ func TestApplySchemaWithRetry_ContextCancelDuringRetry(t *testing.T) {
 	// Should return well within 2s regardless of backoff schedule.
 	if elapsed > 2*time.Second {
 		t.Fatalf("applySchemaWithRetry took %v after context cancel; expected <2s", elapsed)
+	}
+}
+
+// TestIsDgraphAborted_TableDriven verifies that isDgraphAborted returns true
+// for dgo.ErrAborted, for errors wrapping it, and for errors whose message
+// contains "has been aborted", and false for all other conditions.
+func TestIsDgraphAborted_TableDriven(t *testing.T) {
+	t.Parallel()
+
+	// Build a wrapped form of dgo.ErrAborted to confirm errors.Is traversal.
+	wrappedAborted := fmt.Errorf("dgraph: WriteNode: mutate: %w", dgo.ErrAborted)
+
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{
+			name: "dgo.ErrAborted sentinel returns true",
+			err:  dgo.ErrAborted,
+			want: true,
+		},
+		{
+			name: "wrapped dgo.ErrAborted returns true",
+			err:  wrappedAborted,
+			want: true,
+		},
+		{
+			name: "message substring match returns true",
+			err:  errors.New("Transaction has been aborted. Please retry"),
+			want: true,
+		},
+		{
+			name: "unrelated error returns false",
+			err:  errors.New("some other error"),
+			want: false,
+		},
+		{
+			name: "gRPC Unavailable error returns false",
+			err:  status.Error(codes.Unavailable, "server offline"),
+			want: false,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got := isDgraphAborted(c.err)
+			if got != c.want {
+				t.Fatalf("isDgraphAborted(%v) = %v, want %v", c.err, got, c.want)
+			}
+		})
+	}
+}
+
+// TestMutateWithAbortRetry_SuccessFirstCall verifies that mutateWithAbortRetry
+// returns nil immediately when mutateFn succeeds on the first attempt.
+func TestMutateWithAbortRetry_SuccessFirstCall(t *testing.T) {
+	t.Parallel()
+
+	calls := 0
+	fn := func(_ context.Context) error {
+		calls++
+		return nil
+	}
+	if err := mutateWithAbortRetry(context.Background(), fn); err != nil {
+		t.Fatalf("expected nil, got %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected 1 call, got %d", calls)
+	}
+}
+
+// TestMutateWithAbortRetry_RetriesOnAbortedThenSucceeds verifies that
+// mutateWithAbortRetry retries when dgo.ErrAborted is returned and
+// eventually returns nil when a subsequent attempt succeeds.
+func TestMutateWithAbortRetry_RetriesOnAbortedThenSucceeds(t *testing.T) {
+	t.Parallel()
+
+	calls := 0
+	// Fail with ErrAborted twice, succeed on the third call.
+	fn := func(_ context.Context) error {
+		calls++
+		if calls < 3 {
+			return dgo.ErrAborted
+		}
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if err := mutateWithAbortRetry(ctx, fn); err != nil {
+		t.Fatalf("expected nil after retries, got %v", err)
+	}
+	if calls != 3 {
+		t.Fatalf("expected 3 calls, got %d", calls)
+	}
+}
+
+// TestMutateWithAbortRetry_PropagatesNonAbortedError verifies that
+// mutateWithAbortRetry does NOT retry on a non-aborted error and returns
+// it immediately on the first attempt.
+func TestMutateWithAbortRetry_PropagatesNonAbortedError(t *testing.T) {
+	t.Parallel()
+
+	permanent := errors.New("some permanent dgraph error")
+	calls := 0
+	fn := func(_ context.Context) error {
+		calls++
+		return permanent
+	}
+
+	err := mutateWithAbortRetry(context.Background(), fn)
+	if err == nil {
+		t.Fatal("expected non-nil error, got nil")
+	}
+	if !errors.Is(err, permanent) {
+		t.Fatalf("expected permanent error, got %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected 1 call on permanent error, got %d", calls)
+	}
+}
+
+// TestMutateWithAbortRetry_ExhaustsAttemptsReturnsLastErr verifies that when
+// mutateFn returns dgo.ErrAborted on every attempt, mutateWithAbortRetry
+// returns the last error after exhausting abortRetryAttempts tries.
+func TestMutateWithAbortRetry_ExhaustsAttemptsReturnsLastErr(t *testing.T) {
+	t.Parallel()
+
+	calls := 0
+	fn := func(_ context.Context) error {
+		calls++
+		return dgo.ErrAborted
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	err := mutateWithAbortRetry(ctx, fn)
+	if err == nil {
+		t.Fatal("expected non-nil error after exhausted attempts, got nil")
+	}
+	if !errors.Is(err, dgo.ErrAborted) {
+		t.Fatalf("expected dgo.ErrAborted in chain, got %v", err)
+	}
+	if calls != abortRetryAttempts {
+		t.Fatalf("expected %d calls (abortRetryAttempts), got %d", abortRetryAttempts, calls)
+	}
+}
+
+// TestMutateWithAbortRetry_ContextCancelDuringRetry verifies that
+// mutateWithAbortRetry returns promptly when the context is cancelled while
+// waiting between abort-retry attempts.
+func TestMutateWithAbortRetry_ContextCancelDuringRetry(t *testing.T) {
+	t.Parallel()
+
+	fn := func(_ context.Context) error { return dgo.ErrAborted }
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err := mutateWithAbortRetry(ctx, fn)
+	elapsed := time.Since(start)
+
+	if err == nil {
+		t.Fatal("expected non-nil error when context cancelled, got nil")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("mutateWithAbortRetry took %v after context cancel; expected <2s", elapsed)
 	}
 }
 

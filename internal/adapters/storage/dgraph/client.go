@@ -37,6 +37,73 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// abortRetryAttempts is the maximum number of times mutateWithAbortRetry will
+// retry a transaction-aborted failure before returning the last error. DGraph's
+// optimistic-concurrency model aborts concurrent writers that touch the same
+// keys; a small bounded retry absorbs the common single-conflict case without
+// unbounded looping. The caller's ctx deadline is the hard upper bound — the
+// loop returns early on ctx cancellation regardless of attempts remaining.
+const abortRetryAttempts = 4
+
+// mutateWithAbortRetry executes mutateFn, retrying when DGraph returns a
+// transaction-aborted condition (dgo.ErrAborted or the "has been aborted"
+// message substring). Hylla writes nodes and edges concurrently per SPEC
+// §1.1.17; DGraph's optimistic-concurrency protocol aborts conflicting
+// concurrent writers and expects the client to retry with a fresh transaction.
+//
+// Retry policy: exponential backoff starting at 500 ms, doubling each attempt
+// (mirroring applySchemaWithRetry), up to abortRetryAttempts total attempts.
+// On ctx cancellation or a non-aborted error the function returns immediately.
+// If all attempts exhaust with aborted errors, the last error is returned.
+//
+// mutateFn is responsible for constructing a fresh dgo transaction on every
+// call — the caller must NOT reuse a transaction across retries (DGraph
+// transactions are single-use after CommitNow or an aborted-state observation).
+func mutateWithAbortRetry(ctx context.Context, mutateFn func(context.Context) error) error {
+	const (
+		initialBackoff = 500 * time.Millisecond
+		backoffFactor  = 2.0
+	)
+
+	backoff := initialBackoff
+	var lastErr error
+	for attempt := 0; attempt < abortRetryAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		lastErr = mutateFn(ctx)
+		if lastErr == nil {
+			return nil
+		}
+		if !isDgraphAborted(lastErr) {
+			return lastErr
+		}
+		// Aborted — wait then retry with a fresh transaction.
+		select {
+		case <-ctx.Done():
+			return lastErr
+		case <-time.After(backoff):
+		}
+		backoff = time.Duration(float64(backoff) * backoffFactor)
+	}
+	return lastErr
+}
+
+// isDgraphAborted reports whether err is DGraph's optimistic-concurrency abort
+// signal. Detection uses two layers:
+//
+//  1. errors.Is(err, dgo.ErrAborted) — the canonical sentinel that dgo injects
+//     when it observes gRPC code Aborted on a Mutate or Commit call.
+//  2. strings.Contains fallback — catches any wrapped or re-serialised form
+//     where the sentinel chain was broken (e.g. through an intermediate fmt.Errorf
+//     without %w, or a third-party gRPC middleware layer).
+func isDgraphAborted(err error) bool {
+	if errors.Is(err, dgo.ErrAborted) {
+		return true
+	}
+	return strings.Contains(err.Error(), "has been aborted")
+}
+
 // schemaDQL is the authoritative DGraph schema payload applied at adapter
 // construction. The embed directive captures schema.dql verbatim; no parser,
 // no marker extraction, no missing-marker error path (root cause-extra CE-8).
