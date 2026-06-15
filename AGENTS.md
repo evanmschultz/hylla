@@ -136,8 +136,7 @@ When narrowing a loop, prefer `mage checkPkg <pkg>`. Only run broader repo verif
 - Do not manually bump indirect dependencies just because `go list -m -u all` reports newer versions; let indirects move only as a consequence of direct dependency updates or an explicit bug/security reason.
 - For Docker-backed Dgraph specifically, also check official upstream release signals regularly. Prefer the newest stable upstream Dgraph release instead of lingering on older pinned test images, but treat that upgrade as a deliberate final verification step rather than an incidental mid-slice change.
 - When a slice already touched Dgraph-backed storage, schema, or integration behavior, defer the Dgraph image/version bump to the end of the slice, then run full-repo Mage verification (`mage check`, and broader verification the slice requires) before sign-off.
-- Keep `charm.land/fantasy` pinned through the existing `replace charm.land/fantasy => github.com/evanmschultz/fantasy ...` fork override unless the user explicitly asks to change it.
-- Do not remove, retarget, or normalize away the `fantasy` fork override just because upstream has newer releases or because the upstream PR has not been merged yet.
+- `charm.land/fantasy` has been DROPPED (2026-06-15). The LLM seam is now Hylla-owned `ports.ChatModel`/`ports.Embedder`: an MCP-sampling adapter (token-free path) + a stdlib OpenAI-compatible client (`internal/adapters/llm/openaicompat`) for the API-key/Ollama path. Do NOT re-introduce fantasy or any heavyweight LLM SDK; any OpenAI-compatible endpoint is reached via the stdlib client by base-URL+key+model.
 
 ## Commits & PRs
 
