@@ -307,3 +307,582 @@ func TestSearchNodes_ResultDTOShape(t *testing.T) {
 func isArtifactNotFound(err error) bool {
 	return errors.Is(err, ports.ErrArtifactNotFound)
 }
+
+// ─── Multi-kind fixture ───────────────────────────────────────────────────────
+
+// fixtureRef is the ArtifactRef used across the multi-kind fixture tests.
+var fixtureRef = core.ArtifactRef{ArtifactID: "github.com/evanmschultz/hylla", Branch: "polyglot-foundation"}
+
+// fixtureNodes returns a slice covering three node families: a code node,
+// a doc node, and a concept node. The concept node carries a non-nil ConceptExt
+// to satisfy the Kind-prefix → extension invariant enforced by FakeStorage.
+func fixtureNodes() []ports.Node {
+	return []ports.Node{
+		{
+			Core: ports.NodeCore{
+				ID:                       "internal/ports.StoragePort",
+				ArtifactRef:              fixtureRef,
+				Kind:                     "code.Interface",
+				Summary:                  "StoragePort is the hexagonal boundary.",
+				Content:                  "type StoragePort interface { … }",
+				Docstring:                "StoragePort declares the storage operations.",
+				EnrichmentAlgoProvenance: "llm-summarize@gpt-4@v1",
+			},
+			CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+		},
+		{
+			Core: ports.NodeCore{
+				ID:          "README.md",
+				ArtifactRef: fixtureRef,
+				Kind:        "doc.File",
+				Summary:     "Top-level documentation for Hylla.",
+				Content:     "# Hylla\n\nPolyglot foundation.",
+			},
+			DocExt: &ports.DocNodeExt{},
+		},
+		{
+			Core: ports.NodeCore{
+				ID:          "concept/hexagonal-architecture",
+				ArtifactRef: fixtureRef,
+				Kind:        "concept.Concept",
+				Summary:     "Hexagonal architecture separates domain from adapters.",
+			},
+			ConceptExt: &ports.ConceptNodeExt{
+				Slug:   "hexagonal-architecture",
+				Domain: "software-design/architecture",
+			},
+		},
+	}
+}
+
+// fixtureEdges returns a slice covering two relation kinds used by the tests:
+// a containment edge (doc → code) and an analogous-to edge (concept → concept).
+// All fields satisfy Edge.Validate so FakeStorage will record them.
+func fixtureEdges() []ports.Edge {
+	return []ports.Edge{
+		{
+			ArtifactRef:    fixtureRef,
+			SourceNodeID:   "internal/ports.StoragePort",
+			TargetNodeID:   "concept/hexagonal-architecture",
+			RelationKind:   "expresses",
+			AlgoProvenance: "human-curated",
+			AlgoConfidence: 1.0,
+			ConfidenceTier: ports.EXTRACTED,
+		},
+		{
+			ArtifactRef:    fixtureRef,
+			SourceNodeID:   "concept/hexagonal-architecture",
+			TargetNodeID:   "concept/hexagonal-architecture",
+			RelationKind:   "analogous-to",
+			AlgoProvenance: "human-curated",
+			AlgoConfidence: 0.9,
+			ConfidenceTier: ports.INFERRED,
+		},
+	}
+}
+
+// ─── NodeDetail tests ────────────────────────────────────────────────────────
+
+func TestNodeDetail_Success_CodeNode(t *testing.T) {
+	codeNode := fixtureNodes()[0]
+	fake := ports.NewFakeStorage()
+	fake.ReadNodeResult = codeNode
+	app := NewApp(artifact.New(fake), fake)
+
+	dto, err := app.NodeDetail(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, codeNode.Core.ID)
+	if err != nil {
+		t.Fatalf("NodeDetail: unexpected error: %v", err)
+	}
+	if dto.Id != codeNode.Core.ID {
+		t.Errorf("Id: got %q, want %q", dto.Id, codeNode.Core.ID)
+	}
+	if dto.Kind != "code.Interface" {
+		t.Errorf("Kind: got %q, want %q", dto.Kind, "code.Interface")
+	}
+	if dto.Summary != codeNode.Core.Summary {
+		t.Errorf("Summary: got %q, want %q", dto.Summary, codeNode.Core.Summary)
+	}
+	if dto.Content != codeNode.Core.Content {
+		t.Errorf("Content: got %q, want %q", dto.Content, codeNode.Core.Content)
+	}
+	if dto.Docstring != codeNode.Core.Docstring {
+		t.Errorf("Docstring: got %q, want %q", dto.Docstring, codeNode.Core.Docstring)
+	}
+	if dto.Provenance != codeNode.Core.EnrichmentAlgoProvenance {
+		t.Errorf("Provenance: got %q, want %q", dto.Provenance, codeNode.Core.EnrichmentAlgoProvenance)
+	}
+	// Code node: concept fields must be empty.
+	if dto.ConceptSlug != "" {
+		t.Errorf("ConceptSlug: got %q, want empty for code node", dto.ConceptSlug)
+	}
+	if dto.ConceptDomain != "" {
+		t.Errorf("ConceptDomain: got %q, want empty for code node", dto.ConceptDomain)
+	}
+}
+
+func TestNodeDetail_Success_ConceptNode_PopulatesConceptFields(t *testing.T) {
+	conceptNode := fixtureNodes()[2]
+	fake := ports.NewFakeStorage()
+	fake.ReadNodeResult = conceptNode
+	app := NewApp(artifact.New(fake), fake)
+
+	dto, err := app.NodeDetail(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, conceptNode.Core.ID)
+	if err != nil {
+		t.Fatalf("NodeDetail: unexpected error: %v", err)
+	}
+	if dto.ConceptSlug != "hexagonal-architecture" {
+		t.Errorf("ConceptSlug: got %q, want %q", dto.ConceptSlug, "hexagonal-architecture")
+	}
+	if dto.ConceptDomain != "software-design/architecture" {
+		t.Errorf("ConceptDomain: got %q, want %q", dto.ConceptDomain, "software-design/architecture")
+	}
+}
+
+func TestNodeDetail_ValidationRejectsEmptyArtifactID(t *testing.T) {
+	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
+	_, err := app.NodeDetail(context.Background(), "", "main", "someNode")
+	if err == nil {
+		t.Fatal("expected error for empty artifactID, got nil")
+	}
+	if !errors.Is(err, ErrInvalidNodeRef) {
+		t.Errorf("expected ErrInvalidNodeRef, got %v", err)
+	}
+}
+
+func TestNodeDetail_ValidationRejectsEmptyBranch(t *testing.T) {
+	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
+	_, err := app.NodeDetail(context.Background(), "github.com/example/repo", "", "someNode")
+	if err == nil {
+		t.Fatal("expected error for empty branch, got nil")
+	}
+	if !errors.Is(err, ErrInvalidNodeRef) {
+		t.Errorf("expected ErrInvalidNodeRef, got %v", err)
+	}
+}
+
+func TestNodeDetail_ValidationRejectsEmptyNodeID(t *testing.T) {
+	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
+	_, err := app.NodeDetail(context.Background(), "github.com/example/repo", "main", "")
+	if err == nil {
+		t.Fatal("expected error for empty nodeID, got nil")
+	}
+	if !errors.Is(err, ErrInvalidNodeRef) {
+		t.Errorf("expected ErrInvalidNodeRef, got %v", err)
+	}
+}
+
+func TestNodeDetail_StorageError_ErrArtifactNotFound(t *testing.T) {
+	fake := ports.NewFakeStorage()
+	fake.ReadNodeErr = ports.ErrArtifactNotFound
+	app := NewApp(artifact.New(fake), fake)
+
+	_, err := app.NodeDetail(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, "missing-node")
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if !errors.Is(err, ports.ErrArtifactNotFound) {
+		t.Errorf("expected ErrArtifactNotFound in chain, got %v", err)
+	}
+}
+
+// ─── Neighbors tests ─────────────────────────────────────────────────────────
+
+// fakeStorageWithFixture returns a FakeStorage seeded with the fixture
+// QueryEdgesResult. QueryEdgesFilter is set to true so the fake applies
+// SourceNodeID/TargetNodeID filtering, enabling Neighbors "out" vs "in"
+// direction assertions. Callers must configure ReadNodeResult (or per-ID
+// overrides) separately to control what ReadNode returns for each node lookup.
+func fakeStorageWithFixture() *ports.FakeStorage {
+	fake := ports.NewFakeStorage()
+	fake.QueryEdgesResult = fixtureEdges()
+	fake.QueryEdgesFilter = true
+	return fake
+}
+
+func TestNeighbors_OutDirection_ReturnsSubgraph(t *testing.T) {
+	fake := fakeStorageWithFixture()
+	// ReadNode returns the code node for every call (focal + neighbour).
+	fake.ReadNodeResult = fixtureNodes()[0]
+	app := NewApp(artifact.New(fake), fake)
+
+	dto, err := app.Neighbors(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, "internal/ports.StoragePort", "out")
+	if err != nil {
+		t.Fatalf("Neighbors: unexpected error: %v", err)
+	}
+	// "out" from StoragePort: the fixture has one "expresses" edge (StoragePort →
+	// concept/hexagonal-architecture). Expect 2 nodes and 1 edge.
+	if len(dto.Edges) != 1 {
+		t.Errorf("Edges: got %d, want 1", len(dto.Edges))
+	}
+	if len(dto.Edges) > 0 && dto.Edges[0].Source != "internal/ports.StoragePort" {
+		t.Errorf("Edges[0].Source: got %q, want %q", dto.Edges[0].Source, "internal/ports.StoragePort")
+	}
+	// Nodes must include both focal and the concept neighbour.
+	if len(dto.Nodes) != 2 {
+		t.Errorf("Nodes: got %d, want 2", len(dto.Nodes))
+	}
+	// Assert that ReadNode was called for both the focal node and its neighbour.
+	// FakeStorage records every ReadNode call in ReadNodeCalls; verifying these
+	// IDs appear confirms Neighbors fetches every endpoint in the subgraph.
+	readIDs := make(map[string]struct{}, len(fake.ReadNodeCalls))
+	for _, c := range fake.ReadNodeCalls {
+		readIDs[c.ID] = struct{}{}
+	}
+	if _, ok := readIDs["internal/ports.StoragePort"]; !ok {
+		t.Errorf("ReadNode: focal node %q not looked up; ReadNodeCalls=%v", "internal/ports.StoragePort", fake.ReadNodeCalls)
+	}
+	if _, ok := readIDs["concept/hexagonal-architecture"]; !ok {
+		t.Errorf("ReadNode: neighbour node %q not looked up; ReadNodeCalls=%v", "concept/hexagonal-architecture", fake.ReadNodeCalls)
+	}
+}
+
+// TestNeighbors_InDirection verifies that "in" returns only edges where the
+// focal node is the target, plus all endpoints as nodes.
+func TestNeighbors_InDirection(t *testing.T) {
+	fake := fakeStorageWithFixture()
+	// ReadNode must return a valid node for any ID queried; use the code node for
+	// all calls (the concept node is also returned by the same stub).
+	fake.ReadNodeResult = fixtureNodes()[0]
+	app := NewApp(artifact.New(fake), fake)
+
+	// Focal node = concept/hexagonal-architecture.
+	// "in" edges: expresses (StoragePort→concept) and analogous-to (concept→concept).
+	// Both have concept/hexagonal-architecture as TargetNodeID.
+	dto, err := app.Neighbors(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, "concept/hexagonal-architecture", "in")
+	if err != nil {
+		t.Fatalf("Neighbors in: unexpected error: %v", err)
+	}
+	// Two edges both point at concept/hexagonal-architecture; unique node set =
+	// {concept/hexagonal-architecture, internal/ports.StoragePort} = 2.
+	if len(dto.Edges) != 2 {
+		t.Errorf("Edges: got %d, want 2", len(dto.Edges))
+	}
+	if len(dto.Nodes) != 2 {
+		t.Errorf("Nodes: got %d, want 2", len(dto.Nodes))
+	}
+	// Assert ReadNode was called for both the focal and the code neighbour.
+	readIDs := make(map[string]struct{}, len(fake.ReadNodeCalls))
+	for _, c := range fake.ReadNodeCalls {
+		readIDs[c.ID] = struct{}{}
+	}
+	if _, ok := readIDs["concept/hexagonal-architecture"]; !ok {
+		t.Errorf("ReadNode: focal node %q not looked up; ReadNodeCalls=%v", "concept/hexagonal-architecture", fake.ReadNodeCalls)
+	}
+	if _, ok := readIDs["internal/ports.StoragePort"]; !ok {
+		t.Errorf("ReadNode: neighbour node %q not looked up; ReadNodeCalls=%v", "internal/ports.StoragePort", fake.ReadNodeCalls)
+	}
+}
+
+// TestNeighbors_BothDirection verifies that "both" is the union of "out" and
+// "in" edges, with all unique endpoint nodes included.
+func TestNeighbors_BothDirection(t *testing.T) {
+	fake := fakeStorageWithFixture()
+	fake.ReadNodeResult = fixtureNodes()[0]
+	app := NewApp(artifact.New(fake), fake)
+
+	// Focal node = concept/hexagonal-architecture.
+	// "out" edges: analogous-to (concept→concept) — 1 edge.
+	// "in" edges:  expresses (StoragePort→concept) + analogous-to (concept→concept) — 2 edges.
+	// Union (both queries returned): 3 edges total (duplicates are NOT removed by Neighbors).
+	// Unique node IDs: {concept/hexagonal-architecture, internal/ports.StoragePort} = 2.
+	dto, err := app.Neighbors(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, "concept/hexagonal-architecture", "both")
+	if err != nil {
+		t.Fatalf("Neighbors both: unexpected error: %v", err)
+	}
+	// "both" fires out + in queries; duplicates are not de-duplicated (per docstring).
+	if len(dto.Edges) != 3 {
+		t.Errorf("Edges: got %d, want 3", len(dto.Edges))
+	}
+	if len(dto.Nodes) != 2 {
+		t.Errorf("Nodes: got %d, want 2", len(dto.Nodes))
+	}
+	// Assert ReadNode was called for both unique endpoint IDs in the subgraph.
+	readIDs := make(map[string]struct{}, len(fake.ReadNodeCalls))
+	for _, c := range fake.ReadNodeCalls {
+		readIDs[c.ID] = struct{}{}
+	}
+	if _, ok := readIDs["concept/hexagonal-architecture"]; !ok {
+		t.Errorf("ReadNode: focal node %q not looked up; ReadNodeCalls=%v", "concept/hexagonal-architecture", fake.ReadNodeCalls)
+	}
+	if _, ok := readIDs["internal/ports.StoragePort"]; !ok {
+		t.Errorf("ReadNode: neighbour node %q not looked up; ReadNodeCalls=%v", "internal/ports.StoragePort", fake.ReadNodeCalls)
+	}
+}
+
+func TestNeighbors_InvalidDirection_ReturnsError(t *testing.T) {
+	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
+	_, err := app.Neighbors(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, "someNode", "sideways")
+	if err == nil {
+		t.Fatal("expected error for invalid direction, got nil")
+	}
+	if !errors.Is(err, ErrInvalidDirection) {
+		t.Errorf("expected ErrInvalidDirection, got %v", err)
+	}
+}
+
+func TestNeighbors_ValidationRejectsEmptyNodeID(t *testing.T) {
+	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
+	_, err := app.Neighbors(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, "", "out")
+	if err == nil {
+		t.Fatal("expected error for empty nodeID, got nil")
+	}
+	if !errors.Is(err, ErrInvalidNodeRef) {
+		t.Errorf("expected ErrInvalidNodeRef, got %v", err)
+	}
+}
+
+func TestNeighbors_StorageEdgeError_Propagated(t *testing.T) {
+	fake := ports.NewFakeStorage()
+	fake.QueryEdgesErr = ports.ErrArtifactNotFound
+	app := NewApp(artifact.New(fake), fake)
+
+	_, err := app.Neighbors(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, "someNode", "out")
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if !errors.Is(err, ports.ErrArtifactNotFound) {
+		t.Errorf("expected ErrArtifactNotFound in chain, got %v", err)
+	}
+}
+
+// ─── ListArtifacts tests ─────────────────────────────────────────────────────
+
+func TestListArtifacts_ReturnsExpectedDTOs(t *testing.T) {
+	fake := ports.NewFakeStorage()
+	// Seed two nodes with different artifact refs so ListArtifacts returns both.
+	refA := core.ArtifactRef{ArtifactID: "github.com/example/repo-a", Branch: "main"}
+	refB := core.ArtifactRef{ArtifactID: "github.com/example/repo-b", Branch: "main"}
+	for _, ref := range []core.ArtifactRef{refA, refB} {
+		n := ports.Node{
+			Core: ports.NodeCore{
+				ID:          "pkg.Func",
+				ArtifactRef: ref,
+				Kind:        "code.Function",
+			},
+			CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+		}
+		if err := fake.WriteNode(context.Background(), n); err != nil {
+			t.Fatalf("WriteNode: %v", err)
+		}
+	}
+	// Configure ReadArtifact to return a meta for all refs.
+	fake.ReadArtifactResult = ports.ArtifactMeta{
+		SourceURL:   "https://github.com/example/repo",
+		Description: "example",
+	}
+
+	app := NewApp(artifact.New(fake), fake)
+	dtos, err := app.ListArtifacts(context.Background())
+	if err != nil {
+		t.Fatalf("ListArtifacts: unexpected error: %v", err)
+	}
+	if len(dtos) != 2 {
+		t.Fatalf("ListArtifacts: got %d entries, want 2", len(dtos))
+	}
+	for _, dto := range dtos {
+		if dto.ArtifactID == "" {
+			t.Error("ArtifactID: empty string in result")
+		}
+		if dto.Branch == "" {
+			t.Error("Branch: empty string in result")
+		}
+		if dto.SourceURL != "https://github.com/example/repo" {
+			t.Errorf("SourceURL: got %q, want %q", dto.SourceURL, "https://github.com/example/repo")
+		}
+	}
+}
+
+func TestListArtifacts_EmptyStore_ReturnsEmptySlice(t *testing.T) {
+	fake := ports.NewFakeStorage()
+	app := NewApp(artifact.New(fake), fake)
+
+	dtos, err := app.ListArtifacts(context.Background())
+	if err != nil {
+		t.Fatalf("ListArtifacts: unexpected error: %v", err)
+	}
+	if len(dtos) != 0 {
+		t.Errorf("ListArtifacts: got %d entries on empty store, want 0", len(dtos))
+	}
+}
+
+func TestListArtifacts_MissingMetadata_IncludesEntryWithEmptyFields(t *testing.T) {
+	fake := ports.NewFakeStorage()
+	n := ports.Node{
+		Core: ports.NodeCore{
+			ID:          "pkg.Func",
+			ArtifactRef: fixtureRef,
+			Kind:        "code.Function",
+		},
+		CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+	}
+	if err := fake.WriteNode(context.Background(), n); err != nil {
+		t.Fatalf("WriteNode: %v", err)
+	}
+	// Force ReadArtifact to return ErrArtifactNotFound for every call.
+	fake.ReadArtifactErr = ports.ErrArtifactNotFound
+
+	app := NewApp(artifact.New(fake), fake)
+	dtos, err := app.ListArtifacts(context.Background())
+	if err != nil {
+		t.Fatalf("ListArtifacts: unexpected error: %v", err)
+	}
+	if len(dtos) != 1 {
+		t.Fatalf("ListArtifacts: got %d entries, want 1", len(dtos))
+	}
+	if dtos[0].ArtifactID != fixtureRef.ArtifactID {
+		t.Errorf("ArtifactID: got %q, want %q", dtos[0].ArtifactID, fixtureRef.ArtifactID)
+	}
+	if dtos[0].SourceURL != "" {
+		t.Errorf("SourceURL: expected empty for missing metadata, got %q", dtos[0].SourceURL)
+	}
+}
+
+func TestListArtifacts_StorageListError_Propagated(t *testing.T) {
+	fake := ports.NewFakeStorage()
+	fake.ListArtifactsErr = errors.New("list failed")
+	app := NewApp(artifact.New(fake), fake)
+
+	_, err := app.ListArtifacts(context.Background())
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+}
+
+// ─── ConceptsForArtifact tests ───────────────────────────────────────────────
+
+func TestConceptsForArtifact_ReturnsConceptNodesAndEdges(t *testing.T) {
+	fake := ports.NewFakeStorage()
+	// QueryNodes returns only the concept node.
+	fake.QueryNodesResult = []ports.Node{fixtureNodes()[2]}
+	// QueryEdges returns all fixture edges; ConceptsForArtifact filters them.
+	fake.QueryEdgesResult = fixtureEdges()
+	app := NewApp(artifact.New(fake), fake)
+
+	dto, err := app.ConceptsForArtifact(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch)
+	if err != nil {
+		t.Fatalf("ConceptsForArtifact: unexpected error: %v", err)
+	}
+	// One concept node in the fixture.
+	if len(dto.Nodes) != 1 {
+		t.Errorf("Nodes: got %d, want 1", len(dto.Nodes))
+	}
+	if len(dto.Nodes) > 0 && dto.Nodes[0].Kind != "concept.Concept" {
+		t.Errorf("Nodes[0].Kind: got %q, want %q", dto.Nodes[0].Kind, "concept.Concept")
+	}
+	// The fixture has two edges: an "expresses" edge (code→concept) and an
+	// "analogous-to" edge (concept→concept). ConceptsForArtifact now requires
+	// BOTH endpoints to be in the concept node set to avoid dangling edges.
+	// Only the "analogous-to" self-edge qualifies; "expresses" is excluded.
+	if len(dto.Edges) != 1 {
+		t.Errorf("Edges: got %d, want 1", len(dto.Edges))
+	}
+	if len(dto.Edges) > 0 && dto.Edges[0].Label != "analogous-to" {
+		t.Errorf("Edges[0].Label (RelationKind): got %q, want %q", dto.Edges[0].Label, "analogous-to")
+	}
+	// Assert no dangling edges: every returned edge's Source AND Target must
+	// exist in the returned nodes slice.
+	conceptNodeIDs := make(map[string]struct{}, len(dto.Nodes))
+	for _, n := range dto.Nodes {
+		conceptNodeIDs[n.ID] = struct{}{}
+	}
+	for _, e := range dto.Edges {
+		if _, ok := conceptNodeIDs[e.Source]; !ok {
+			t.Errorf("dangling edge: Source %q not in Nodes", e.Source)
+		}
+		if _, ok := conceptNodeIDs[e.Target]; !ok {
+			t.Errorf("dangling edge: Target %q not in Nodes", e.Target)
+		}
+	}
+}
+
+func TestConceptsForArtifact_ValidationRejectsEmptyArtifactID(t *testing.T) {
+	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
+	_, err := app.ConceptsForArtifact(context.Background(), "", "main")
+	if err == nil {
+		t.Fatal("expected error for empty artifactID, got nil")
+	}
+	if !errors.Is(err, ErrInvalidGraphRef) {
+		t.Errorf("expected ErrInvalidGraphRef, got %v", err)
+	}
+}
+
+func TestConceptsForArtifact_ValidationRejectsEmptyBranch(t *testing.T) {
+	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
+	_, err := app.ConceptsForArtifact(context.Background(), "github.com/example/repo", "")
+	if err == nil {
+		t.Fatal("expected error for empty branch, got nil")
+	}
+	if !errors.Is(err, ErrInvalidGraphRef) {
+		t.Errorf("expected ErrInvalidGraphRef, got %v", err)
+	}
+}
+
+func TestConceptsForArtifact_NoConceptNodes_ReturnsEmptyGraph(t *testing.T) {
+	fake := ports.NewFakeStorage()
+	// QueryNodes returns empty (no concept nodes for this artifact).
+	fake.QueryNodesResult = []ports.Node{}
+	fake.QueryEdgesResult = []ports.Edge{}
+	app := NewApp(artifact.New(fake), fake)
+
+	dto, err := app.ConceptsForArtifact(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch)
+	if err != nil {
+		t.Fatalf("ConceptsForArtifact: unexpected error: %v", err)
+	}
+	if len(dto.Nodes) != 0 {
+		t.Errorf("Nodes: got %d, want 0", len(dto.Nodes))
+	}
+	if len(dto.Edges) != 0 {
+		t.Errorf("Edges: got %d, want 0", len(dto.Edges))
+	}
+}
+
+func TestConceptsForArtifact_StorageError_Propagated(t *testing.T) {
+	fake := ports.NewFakeStorage()
+	fake.QueryNodesErr = ports.ErrArtifactNotFound
+	app := NewApp(artifact.New(fake), fake)
+
+	_, err := app.ConceptsForArtifact(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch)
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if !errors.Is(err, ports.ErrArtifactNotFound) {
+		t.Errorf("expected ErrArtifactNotFound, got %v", err)
+	}
+}
+
+// ─── GraphNodeDTO Kind+Summary population test ───────────────────────────────
+
+func TestGraphForArtifact_NodeDTOPopulatesKindAndSummary(t *testing.T) {
+	ref := core.ArtifactRef{ArtifactID: "github.com/evanmschultz/hylla", Branch: "main"}
+	nodes := []ports.Node{
+		{
+			Core: ports.NodeCore{
+				ID:          "internal/ports.StoragePort",
+				ArtifactRef: ref,
+				Kind:        "code.Interface",
+				Summary:     "hexagonal boundary",
+			},
+			CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+		},
+	}
+	fake := &ports.FakeStorage{
+		QueryNodesResult: nodes,
+		QueryEdgesResult: []ports.Edge{},
+	}
+	app := NewApp(artifact.New(fake), fake)
+
+	dto, err := app.GraphForArtifact(context.Background(), ref.ArtifactID, ref.Branch)
+	if err != nil {
+		t.Fatalf("GraphForArtifact: unexpected error: %v", err)
+	}
+	if len(dto.Nodes) != 1 {
+		t.Fatalf("Nodes: got %d, want 1", len(dto.Nodes))
+	}
+	n := dto.Nodes[0]
+	if n.Kind != "code.Interface" {
+		t.Errorf("Kind: got %q, want %q", n.Kind, "code.Interface")
+	}
+	if n.Summary != "hexagonal boundary" {
+		t.Errorf("Summary: got %q, want %q", n.Summary, "hexagonal boundary")
+	}
+}

@@ -34,6 +34,10 @@ type ArtifactDTO struct {
 // x and y carry deterministic grid coordinates assigned during mapping;
 // storage nodes carry no layout information, so GraphForArtifact places nodes
 // on a fixed grid so renderers have stable, non-force-layout positions.
+//
+// Kind and Summary are populated in graphDTOFromNodesAndEdges so the FE can
+// colour nodes by kind and show summaries in tooltips without a round-trip
+// NodeDetail call.
 type GraphNodeDTO struct {
 	// ID is the node's stable identifier within the artifact.
 	ID string `json:"id"`
@@ -41,6 +45,15 @@ type GraphNodeDTO struct {
 	// Label is the human-readable display label (Core.ID or Core.Kind).
 	// Optional: may be empty for nodes with no useful display text.
 	Label string `json:"label,omitempty"`
+
+	// Kind is the node-kind discriminant (e.g. "code.Function", "concept.Concept").
+	// Populated from NodeCore.Kind so the FE renderer can colour by kind without
+	// a follow-up NodeDetail call.
+	Kind string `json:"kind,omitempty"`
+
+	// Summary is the LLM-generated or structurally-derived node summary.
+	// Optional: may be empty for structural-only nodes.
+	Summary string `json:"summary,omitempty"`
 
 	// X is the deterministic SVG x-coordinate for this node on a fixed grid.
 	X float64 `json:"x"`
@@ -149,10 +162,12 @@ func graphDTOFromNodesAndEdges(nodes []ports.Node, edges []ports.Edge) GraphDTO 
 		}
 
 		dtoNodes[i] = GraphNodeDTO{
-			ID:    n.Core.ID,
-			Label: label,
-			X:     x,
-			Y:     y,
+			ID:      n.Core.ID,
+			Label:   label,
+			Kind:    n.Core.Kind,
+			Summary: n.Core.Summary,
+			X:       x,
+			Y:       y,
 		}
 	}
 
@@ -254,4 +269,100 @@ func dtoFromMeta(meta ports.ArtifactMeta) ArtifactDTO {
 	}
 
 	return dto
+}
+
+// NodeDetailDTO is the Wails/JSON wire type for a single node's full detail,
+// returned by App.NodeDetail. It exposes the universal NodeCore fields plus
+// concept-specific slug and domain so the FE can render a rich node panel
+// without a second request.
+//
+// ConceptSlug and ConceptDomain are empty for non-concept nodes; the FE
+// should gate on Kind prefix "concept." before rendering concept-specific UI.
+type NodeDetailDTO struct {
+	// Id is the node's stable identifier within the artifact.
+	Id string `json:"id"`
+
+	// Kind is the node-kind discriminant (e.g. "code.Function", "concept.Concept").
+	Kind string `json:"kind"`
+
+	// Summary is the LLM-generated or structurally-derived node summary.
+	// May be empty for structural-only nodes.
+	Summary string `json:"summary"`
+
+	// Content is the raw or extracted text content for this node.
+	// May be empty for concept and paper nodes.
+	Content string `json:"content"`
+
+	// Docstring is the documentation comment extracted for code nodes.
+	// Empty for non-code node families.
+	Docstring string `json:"docstring"`
+
+	// Provenance identifies the algorithm that produced this node's enrichment
+	// data. Format: "<algo-name>@<model-id>@<prompt-version>" for LLM-driven
+	// algorithms; "human-curated" for human overrides.
+	Provenance string `json:"provenance"`
+
+	// ConceptSlug is the URL-safe canonical identifier for this concept node.
+	// Empty for non-concept nodes (Kind prefix != "concept.").
+	ConceptSlug string `json:"conceptSlug,omitempty"`
+
+	// ConceptDomain is the domain hierarchy path for this concept node,
+	// e.g. "biology/molecular-biology/protein-folding".
+	// Empty for non-concept nodes (Kind prefix != "concept.").
+	ConceptDomain string `json:"conceptDomain,omitempty"`
+}
+
+// nodeDetailDTOFromNode maps a ports.Node to a NodeDetailDTO for Wails IPC.
+// ConceptSlug and ConceptDomain are populated only when node.ConceptExt is
+// non-nil (i.e. the node's Kind starts with "concept."). All other fields
+// are taken from NodeCore unconditionally.
+func nodeDetailDTOFromNode(n ports.Node) NodeDetailDTO {
+	dto := NodeDetailDTO{
+		Id:         n.Core.ID,
+		Kind:       n.Core.Kind,
+		Summary:    n.Core.Summary,
+		Content:    n.Core.Content,
+		Docstring:  n.Core.Docstring,
+		Provenance: n.Core.EnrichmentAlgoProvenance,
+	}
+	if n.ConceptExt != nil {
+		dto.ConceptSlug = n.ConceptExt.Slug
+		dto.ConceptDomain = n.ConceptExt.Domain
+	}
+	return dto
+}
+
+// ArtifactSummaryDTO is the Wails/JSON wire type for a brief artifact listing
+// entry returned by App.ListArtifacts. It provides enough context for the FE
+// artifact-picker without exposing the full ArtifactMeta shape.
+type ArtifactSummaryDTO struct {
+	// ArtifactID is the artifact's stable identifier (e.g. a Go module path or
+	// a paper DOI). Matches core.ArtifactRef.ArtifactID.
+	ArtifactID string `json:"artifactID"`
+
+	// Branch is the artifact's branch scope (e.g. "main"). Matches
+	// core.ArtifactRef.Branch.
+	Branch string `json:"branch"`
+
+	// SourceURL is the canonical URL for the artifact's source.
+	// Forwarded from ArtifactMeta.SourceURL; may be empty if not set.
+	SourceURL string `json:"sourceURL"`
+
+	// Description is a human-readable description of the artifact. Optional.
+	Description string `json:"description"`
+}
+
+// artifactSummaryDTOFromRefAndMeta builds an ArtifactSummaryDTO from a
+// core.ArtifactRef and the corresponding ports.ArtifactMeta. It is the
+// ListArtifacts analogue of dtoFromMeta: it skips IngestTimestamp and
+// ContentHash (not needed in the picker view) and inlines ref fields so the
+// FE artifact-picker has both the identity key and the display metadata in one
+// payload.
+func artifactSummaryDTOFromRefAndMeta(artifactID, branch string, meta ports.ArtifactMeta) ArtifactSummaryDTO {
+	return ArtifactSummaryDTO{
+		ArtifactID:  artifactID,
+		Branch:      branch,
+		SourceURL:   meta.SourceURL,
+		Description: meta.Description,
+	}
 }

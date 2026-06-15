@@ -4,7 +4,8 @@
 // ui/types.go; this file pins the TypeScript shape so consuming code
 // compiles cleanly without runtime-reading the JS bindings codegen.
 //
-// Milestone 1.5 surface: Ping, GetArtifact, GraphForArtifact, SearchNodes.
+// Milestone 2 surface: Ping, GetArtifact, GraphForArtifact, SearchNodes,
+// NodeDetail, Neighbors, ListArtifacts, ConceptsForArtifact.
 
 export interface ArtifactDTO {
   sourceURL: string;
@@ -17,11 +18,15 @@ export interface ArtifactDTO {
 export interface GraphNodeDTO {
   id: string;
   label?: string;
+  /** Node-kind discriminant (e.g. "code.Interface", "concept.Concept"). */
+  kind?: string;
+  /** LLM-generated or structurally-derived node summary. */
+  summary?: string;
   x: number;
   y: number;
 }
 
-/** A graph edge connecting two nodes. No edges in the current slice. */
+/** A graph edge connecting two nodes. */
 export interface GraphEdgeDTO {
   id: string;
   source: string;
@@ -37,7 +42,7 @@ export interface GraphMetadataDTO {
   returnedEdgeCount: number;
 }
 
-/** Full graph DTO returned by App.GraphForArtifact. */
+/** Full graph DTO returned by App.GraphForArtifact, Neighbors, ConceptsForArtifact. */
 export interface GraphDTOWails {
   nodes: GraphNodeDTO[];
   edges: GraphEdgeDTO[];
@@ -57,6 +62,32 @@ export interface SearchResultDTO {
   summary: string;
 }
 
+/**
+ * Full node detail returned by App.NodeDetail.
+ * ConceptSlug and ConceptDomain are non-empty only for concept.* nodes.
+ */
+export interface NodeDetailDTO {
+  id: string;
+  kind: string;
+  summary: string;
+  content: string;
+  docstring: string;
+  provenance: string;
+  conceptSlug?: string;
+  conceptDomain?: string;
+}
+
+/**
+ * Brief artifact listing entry returned by App.ListArtifacts.
+ * Provides enough context for the FE artifact-picker without the full metadata shape.
+ */
+export interface ArtifactSummaryDTO {
+  artifactID: string;
+  branch: string;
+  sourceURL: string;
+  description: string;
+}
+
 declare global {
   interface Window {
     go: {
@@ -70,6 +101,18 @@ declare global {
           // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
           // query is arg2, artifactID is arg3, branch is arg4.
           SearchNodes(ctx: undefined, query: string, artifactID: string, branch: string): Promise<SearchResultDTO[]>;
+          // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
+          // artifactID is arg2, branch is arg3, nodeID is arg4.
+          NodeDetail(ctx: undefined, artifactID: string, branch: string, nodeID: string): Promise<NodeDetailDTO>;
+          // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
+          // artifactID is arg2, branch is arg3, nodeID is arg4, direction is arg5.
+          // direction must be one of "out", "in", "both".
+          Neighbors(ctx: undefined, artifactID: string, branch: string, nodeID: string, direction: string): Promise<GraphDTOWails>;
+          // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
+          ListArtifacts(ctx: undefined): Promise<ArtifactSummaryDTO[]>;
+          // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
+          // artifactID is arg2, branch is arg3.
+          ConceptsForArtifact(ctx: undefined, artifactID: string, branch: string): Promise<GraphDTOWails>;
         };
       };
     };

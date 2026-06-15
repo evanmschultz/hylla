@@ -35,6 +35,17 @@ var ErrInvalidGraphRef = errors.New("invalid graph ref")
 // distinguish a malformed ref from a storage-layer miss.
 var ErrInvalidArtifactRef = errors.New("invalid artifact ref")
 
+// ErrInvalidNodeRef is returned by NodeDetail and Neighbors when any of the
+// artifactID, branch, or nodeID parameters fail Wails-boundary validation.
+// Callers may use errors.Is to distinguish a malformed ref from a storage-layer
+// miss.
+var ErrInvalidNodeRef = errors.New("invalid node ref")
+
+// ErrInvalidDirection is returned by Neighbors when the direction parameter is
+// not one of the accepted values ("out", "in", "both"). Callers may use
+// errors.Is to distinguish a bad direction from a storage-layer error.
+var ErrInvalidDirection = errors.New("invalid direction")
+
 //go:embed all:frontend/dist
 var assets embed.FS
 
@@ -186,6 +197,212 @@ func (a *App) SearchNodes(ctx context.Context, query, artifactID, branch string)
 		results = []SearchResultDTO{}
 	}
 	return results, nil
+}
+
+// NodeDetail fetches the full detail record for the node identified by nodeID
+// within the artifact scoped to artifactID and branch. It maps the storage
+// Node to a NodeDetailDTO and returns it to the FE via Wails IPC.
+//
+// artifactID and branch follow the same validation rules as GraphForArtifact:
+// both must be non-empty and must not contain leading/trailing whitespace.
+// nodeID must be non-empty and must not contain leading/trailing whitespace.
+// Any violation returns ErrInvalidNodeRef. Storage errors (including
+// ports.ErrArtifactNotFound for a missing node) are propagated unchanged.
+func (a *App) NodeDetail(ctx context.Context, artifactID, branch, nodeID string) (NodeDetailDTO, error) {
+	if strings.TrimSpace(artifactID) != artifactID || artifactID == "" {
+		return NodeDetailDTO{}, fmt.Errorf("NodeDetail: %w: artifactID %q is empty or has leading/trailing whitespace", ErrInvalidNodeRef, artifactID)
+	}
+	if strings.TrimSpace(branch) != branch || branch == "" {
+		return NodeDetailDTO{}, fmt.Errorf("NodeDetail: %w: branch %q is empty or has leading/trailing whitespace", ErrInvalidNodeRef, branch)
+	}
+	if strings.TrimSpace(nodeID) != nodeID || nodeID == "" {
+		return NodeDetailDTO{}, fmt.Errorf("NodeDetail: %w: nodeID %q is empty or has leading/trailing whitespace", ErrInvalidNodeRef, nodeID)
+	}
+	ref := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
+	n, err := a.storage.ReadNode(ctx, ref, nodeID)
+	if err != nil {
+		return NodeDetailDTO{}, err
+	}
+	return nodeDetailDTOFromNode(n), nil
+}
+
+// Neighbors fetches the one-hop subgraph centred on nodeID within the artifact
+// identified by artifactID and branch. direction controls which edges are
+// queried:
+//
+//   - "out"  — edges where nodeID is the source (outbound).
+//   - "in"   — edges where nodeID is the target (inbound).
+//   - "both" — all edges touching nodeID (outbound union inbound).
+//
+// The subgraph includes the focal node itself plus every neighbour reachable by
+// the queried edges. Edges between neighbours that are not directly connected to
+// nodeID are NOT included — only the one-hop boundary is returned.
+//
+// artifactID, branch, and nodeID follow the same whitespace/empty validation
+// rules as NodeDetail. direction must be one of "out", "in", "both"; any other
+// value returns ErrInvalidDirection. Storage errors are propagated unchanged.
+func (a *App) Neighbors(ctx context.Context, artifactID, branch, nodeID, direction string) (GraphDTO, error) {
+	if strings.TrimSpace(artifactID) != artifactID || artifactID == "" {
+		return GraphDTO{}, fmt.Errorf("Neighbors: %w: artifactID %q is empty or has leading/trailing whitespace", ErrInvalidNodeRef, artifactID)
+	}
+	if strings.TrimSpace(branch) != branch || branch == "" {
+		return GraphDTO{}, fmt.Errorf("Neighbors: %w: branch %q is empty or has leading/trailing whitespace", ErrInvalidNodeRef, branch)
+	}
+	if strings.TrimSpace(nodeID) != nodeID || nodeID == "" {
+		return GraphDTO{}, fmt.Errorf("Neighbors: %w: nodeID %q is empty or has leading/trailing whitespace", ErrInvalidNodeRef, nodeID)
+	}
+	switch direction {
+	case "out", "in", "both":
+		// valid — continue.
+	default:
+		return GraphDTO{}, fmt.Errorf("Neighbors: %w: direction %q must be one of \"out\", \"in\", \"both\"", ErrInvalidDirection, direction)
+	}
+
+	ref := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
+
+	// Collect edges for the requested direction. "both" fires two queries and
+	// merges the results. Duplicates (e.g. a self-edge) are not de-duplicated
+	// at this layer — the FE renderer is expected to handle duplicate edge IDs.
+	var edges []ports.Edge
+	if direction == "out" || direction == "both" {
+		out, err := a.storage.QueryEdges(ctx, ports.EdgeQuery{ArtifactRef: ref, SourceNodeID: nodeID})
+		if err != nil {
+			return GraphDTO{}, err
+		}
+		edges = append(edges, out...)
+	}
+	if direction == "in" || direction == "both" {
+		in, err := a.storage.QueryEdges(ctx, ports.EdgeQuery{ArtifactRef: ref, TargetNodeID: nodeID})
+		if err != nil {
+			return GraphDTO{}, err
+		}
+		edges = append(edges, in...)
+	}
+
+	// Collect the unique set of node IDs in the one-hop subgraph: the focal
+	// node plus every neighbour referenced by the edges.
+	idSet := make(map[string]struct{})
+	idSet[nodeID] = struct{}{}
+	for _, e := range edges {
+		idSet[e.SourceNodeID] = struct{}{}
+		idSet[e.TargetNodeID] = struct{}{}
+	}
+
+	// Fetch each node individually via ReadNode. This is intentionally O(N)
+	// round-trips at the port boundary — the one-hop neighbourhood is small
+	// (typically <50 nodes) and QueryNodes does not support an id-set filter in
+	// the current minimum field set (NodeQuery has no IDs field). A batch
+	// read port method is deferred to a future drop.
+	nodes := make([]ports.Node, 0, len(idSet))
+	for id := range idSet {
+		n, err := a.storage.ReadNode(ctx, ref, id)
+		if err != nil {
+			return GraphDTO{}, err
+		}
+		nodes = append(nodes, n)
+	}
+
+	return graphDTOFromNodesAndEdges(nodes, edges), nil
+}
+
+// ListArtifacts returns a summary entry for every artifact that has at least
+// one ingested node in the store, sorted by the artifact service's List output
+// order (unspecified). For each ref, it fetches the artifact metadata via
+// GetArtifact (ReadArtifact) and maps the pair to an ArtifactSummaryDTO.
+//
+// A missing metadata record for a ref (ReadArtifact returning ErrArtifactNotFound)
+// is treated as a non-fatal gap: the entry is included with empty SourceURL and
+// Description rather than aborting the entire listing. Other storage errors
+// from ReadArtifact are propagated unchanged and abort the call.
+//
+// Storage errors from the inner List call are propagated unchanged.
+func (a *App) ListArtifacts(ctx context.Context) ([]ArtifactSummaryDTO, error) {
+	refs, err := a.artifacts.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ArtifactSummaryDTO, 0, len(refs))
+	for _, ref := range refs {
+		meta, err := a.artifacts.Get(ctx, ref)
+		if err != nil {
+			if errors.Is(err, ports.ErrArtifactNotFound) {
+				// Metadata record absent for a ref that has ingested nodes:
+				// include the entry with empty display fields rather than aborting.
+				out = append(out, artifactSummaryDTOFromRefAndMeta(ref.ArtifactID, ref.Branch, ports.ArtifactMeta{}))
+				continue
+			}
+			return nil, err
+		}
+		out = append(out, artifactSummaryDTOFromRefAndMeta(ref.ArtifactID, ref.Branch, meta))
+	}
+	return out, nil
+}
+
+// ConceptsForArtifact queries the concept.* nodes for the artifact identified
+// by artifactID and branch, plus any analogous-to edges whose BOTH source and
+// target are concept nodes, and returns the resulting concept subgraph as a
+// GraphDTO. This is the cross-artifact concept layer view: it allows the FE to
+// render the semantic map of concepts surfaced by the artifact without fetching
+// every node.
+//
+// Only edges where both endpoints belong to the fetched concept node set are
+// included. "expresses" edges (code → concept) are intentionally excluded
+// because their code-node source is absent from the concept-only node list,
+// which would produce dangling edges in the renderer.
+//
+// artifactID and branch follow the same validation rules as GraphForArtifact.
+// Storage errors are propagated unchanged.
+func (a *App) ConceptsForArtifact(ctx context.Context, artifactID, branch string) (GraphDTO, error) {
+	if strings.TrimSpace(artifactID) != artifactID || artifactID == "" {
+		return GraphDTO{}, fmt.Errorf("ConceptsForArtifact: %w: artifactID %q is empty or has leading/trailing whitespace", ErrInvalidGraphRef, artifactID)
+	}
+	if strings.TrimSpace(branch) != branch || branch == "" {
+		return GraphDTO{}, fmt.Errorf("ConceptsForArtifact: %w: branch %q is empty or has leading/trailing whitespace", ErrInvalidGraphRef, branch)
+	}
+	ref := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
+
+	// Query concept.* nodes for this artifact. The Kind filter on NodeQuery
+	// narrows server-side; the FakeStorage/DGraph adapter applies it per the
+	// StoragePort contract.
+	nodes, err := a.storage.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: ref, Kind: "concept.Concept"})
+	if err != nil {
+		return GraphDTO{}, err
+	}
+
+	// Fetch all edges scoped to this artifact and filter client-side to the
+	// concept relation kinds (analogous-to, expresses). QueryEdges has no
+	// RelationKind multi-value filter in the current field set, so we fetch
+	// the full edge set once and filter in memory — the concept edge count is
+	// small relative to the full edge set for typical artifacts.
+	allEdges, err := a.storage.QueryEdges(ctx, ports.EdgeQuery{ArtifactRef: ref})
+	if err != nil {
+		return GraphDTO{}, err
+	}
+
+	// Build the set of concept node IDs to restrict edges to those that connect
+	// two concept nodes (or a code/doc node to a concept node via "expresses").
+	conceptIDs := make(map[string]struct{}, len(nodes))
+	for _, n := range nodes {
+		conceptIDs[n.Core.ID] = struct{}{}
+	}
+
+	var conceptEdges []ports.Edge
+	for _, e := range allEdges {
+		switch e.RelationKind {
+		case "analogous-to", "expresses":
+			// Include the edge only when BOTH endpoints are in the concept node set.
+			// Requiring both endpoints prevents dangling edges: an "expresses" edge
+			// from a code node to a concept node would include a source that is not
+			// present in the concept-only node list returned to the renderer.
+			_, srcOK := conceptIDs[e.SourceNodeID]
+			_, tgtOK := conceptIDs[e.TargetNodeID]
+			if srcOK && tgtOK {
+				conceptEdges = append(conceptEdges, e)
+			}
+		}
+	}
+
+	return graphDTOFromNodesAndEdges(nodes, conceptEdges), nil
 }
 
 // newAppOptions builds the wails options.App struct for the given App

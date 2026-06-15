@@ -25,6 +25,11 @@ import (
 // Get returns [ports.ErrArtifactNotFound] when the requested artifact is absent
 // from the store — it never returns (ports.ArtifactMeta{}, nil) for a missing
 // artifact per the SPEC §2.10 fail-loud invariant.
+//
+// List returns all distinct artifact refs that have at least one ingested node
+// in the store. An empty store returns an empty (non-nil) slice and nil error —
+// absence of artifacts is not an error condition (mirrors the
+// [ports.StoragePort.ListArtifacts] contract).
 type Artifact interface {
 	// Get fetches the metadata record for the artifact identified by ref from
 	// the storage backend. It delegates directly to
@@ -32,6 +37,14 @@ type Artifact interface {
 	// modification. ctx is forwarded to the adapter; ref scopes the lookup to a
 	// specific artifact and branch.
 	Get(ctx context.Context, ref core.ArtifactRef) (ports.ArtifactMeta, error)
+
+	// List returns the distinct (artifact_id, branch) refs that have at least
+	// one ingested node in the store. It delegates directly to
+	// [ports.StoragePort.ListArtifacts] and propagates its return values without
+	// modification. ctx is forwarded to the adapter. An empty store returns an
+	// empty (non-nil) slice and nil error — absence of artifacts is not an error
+	// condition per the [ports.StoragePort.ListArtifacts] contract.
+	List(ctx context.Context) ([]core.ArtifactRef, error)
 }
 
 // service is the unexported concrete implementation of [Artifact]. It holds a
@@ -73,4 +86,13 @@ func New(storage ports.StoragePort) Artifact {
 // concerns belong at the adapter or caller boundary respectively.
 func (s *service) Get(ctx context.Context, ref core.ArtifactRef) (ports.ArtifactMeta, error) {
 	return s.storage.ReadArtifact(ctx, ref)
+}
+
+// List implements [Artifact]. It is a direct pass-through to
+// [ports.StoragePort.ListArtifacts]: ctx is forwarded unchanged, and the
+// returned slice and error are propagated without modification. An empty store
+// returns an empty (non-nil) slice and nil error per the port contract —
+// callers must not treat an empty slice as an error.
+func (s *service) List(ctx context.Context) ([]core.ArtifactRef, error) {
+	return s.storage.ListArtifacts(ctx)
 }

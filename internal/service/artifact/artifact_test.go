@@ -166,3 +166,100 @@ func TestArtifact_New_ImplementsInterface(t *testing.T) {
 		t.Fatal("artifact.New returned nil")
 	}
 }
+
+// writeValidNode calls FakeStorage.WriteNode with a minimal valid code.* node
+// scoped to ref. It is a test helper for seeding ListArtifacts results because
+// FakeStorage.ListArtifacts derives its output from the WriteNodeCalls slice.
+// The node passes FakeStorage's validation (Kind starts with "code.", CodeExt
+// non-nil, ArtifactRef.ArtifactID non-empty) so it is recorded without error.
+func writeValidNode(t *testing.T, f *ports.FakeStorage, ref core.ArtifactRef, id string) {
+	t.Helper()
+	n := ports.Node{
+		Core: ports.NodeCore{
+			ID:          id,
+			ArtifactRef: ref,
+			Kind:        "code.Function",
+		},
+		CodeExt: &ports.CodeNodeExt{LanguageID: "go"},
+	}
+	if err := f.WriteNode(context.Background(), n); err != nil {
+		t.Fatalf("writeValidNode: %v", err)
+	}
+}
+
+// TestArtifact_List_ReturnsBothArtifacts verifies that List returns all distinct
+// artifact refs that have been written to the store. FakeStorage derives its
+// ListArtifacts output from the WriteNodeCalls slice — seeding two nodes with
+// different ArtifactRefs yields two entries.
+func TestArtifact_List_ReturnsBothArtifacts(t *testing.T) {
+	ctx := context.Background()
+	ref1 := core.ArtifactRef{ArtifactID: "github.com/example/repo-a", Branch: "main"}
+	ref2 := core.ArtifactRef{ArtifactID: "github.com/example/repo-b", Branch: "main"}
+
+	f := ports.NewFakeStorage()
+	writeValidNode(t, f, ref1, "pkg/a.FuncA")
+	writeValidNode(t, f, ref2, "pkg/b.FuncB")
+
+	svc := artifact.New(f)
+	refs, err := svc.List(ctx)
+	if err != nil {
+		t.Fatalf("List: unexpected error: %v", err)
+	}
+	if len(refs) != 2 {
+		t.Fatalf("List: got %d refs, want 2: %v", len(refs), refs)
+	}
+	// Order is unspecified; assert both refs are present.
+	found := map[core.ArtifactRef]bool{ref1: false, ref2: false}
+	for _, r := range refs {
+		if _, ok := found[r]; ok {
+			found[r] = true
+		}
+	}
+	for ref, ok := range found {
+		if !ok {
+			t.Errorf("List: ref %v not found in result %v", ref, refs)
+		}
+	}
+}
+
+// TestArtifact_List_EmptyStore_ReturnsEmptySlice verifies that List on an empty
+// store returns an empty (non-nil) slice and nil error — absence of artifacts
+// is not an error condition per the ListArtifacts port contract.
+func TestArtifact_List_EmptyStore_ReturnsEmptySlice(t *testing.T) {
+	ctx := context.Background()
+	f := ports.NewFakeStorage()
+	svc := artifact.New(f)
+
+	refs, err := svc.List(ctx)
+	if err != nil {
+		t.Fatalf("List: unexpected error on empty store: %v", err)
+	}
+	if refs == nil {
+		t.Fatal("List: got nil slice on empty store, want non-nil empty slice")
+	}
+	if len(refs) != 0 {
+		t.Errorf("List: got %d refs on empty store, want 0: %v", len(refs), refs)
+	}
+}
+
+// TestArtifact_List_StorageError_Propagated verifies that a storage-layer error
+// from ListArtifacts is forwarded unchanged. The service must not swallow or
+// rewrap it — callers rely on errors.Is / errors.As to inspect the error.
+func TestArtifact_List_StorageError_Propagated(t *testing.T) {
+	ctx := context.Background()
+	sentinel := errors.New("list artifacts failed")
+	f := ports.NewFakeStorage()
+	f.ListArtifactsErr = sentinel
+
+	svc := artifact.New(f)
+	refs, err := svc.List(ctx)
+	if err == nil {
+		t.Fatal("List: expected error, got nil")
+	}
+	if !errors.Is(err, sentinel) {
+		t.Errorf("List: err = %v, want errors.Is(sentinel)==true", err)
+	}
+	if refs != nil {
+		t.Errorf("List: got non-nil refs on error path: %v", refs)
+	}
+}
