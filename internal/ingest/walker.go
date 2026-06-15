@@ -74,7 +74,13 @@ func WalkRepo(root string) ([]string, error) {
 			}
 			return nil
 		}
-		if langIDForPath(path) != "" {
+		// Collect a file when it is parseable source (langIDForPath != ""), a
+		// text doc routed to the structural doc-parser path (isDocPath), or a
+		// binary document routed to the LOSSLESS doc-loader path (isLoaderPath,
+		// e.g. .pdf — which has no language tag and would otherwise be skipped).
+		// The runner decides per file which port handles it; the walker only
+		// needs to surface every candidate for any of the three routes.
+		if langIDForPath(path) != "" || isDocPath(path) || isLoaderPath(path) {
 			files = append(files, path)
 		}
 		return nil

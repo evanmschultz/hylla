@@ -539,6 +539,174 @@ func TestRunner_Ingest_StoredFileHashes_MultiPageExhaustion(t *testing.T) {
 	}
 }
 
+// fakeDocLoader is a real-data-provider DocLoaderPort: it returns a pre-seeded
+// ports.DocLoadResult per path, recording each call. It is a data provider (a
+// canned value DTO), not a behavioral mock — appropriate here per the project
+// test rules for exercising the runner's loader-routing seam without a live
+// pdfium WASM pool.
+type fakeDocLoader struct {
+	byPath map[string]ports.DocLoadResult
+	calls  []string
+}
+
+func (f *fakeDocLoader) Load(_ context.Context, path string, _ []byte) (ports.DocLoadResult, error) {
+	f.calls = append(f.calls, path)
+	return f.byPath[path], nil
+}
+
+// TestRunner_Ingest_RoutesPdfThroughDocLoader verifies the THIRD routing branch:
+// a .pdf file is collected by the walker and routed to the DocLoader path (not
+// the code path), producing one doc.Doc node carrying the raw blob ref plus one
+// doc.Page node per page carrying its PageImage / PageIndex, while a sibling .go
+// file still flows through the code path.
+func TestRunner_Ingest_RoutesPdfThroughDocLoader(t *testing.T) {
+	root := t.TempDir()
+	pdfFile := filepath.Join(root, "docs", "manual.pdf")
+	goFile := filepath.Join(root, "foo", "foo.go")
+	mustWrite(t, pdfFile, "%PDF-1.4 fake bytes")
+	mustWrite(t, goFile, goSrc)
+
+	pf := parsedGoFile()
+	pf.Path = goFile
+	parser := &fakeParser{byPath: map[string]ports.ParsedFile{goFile: pf}}
+
+	const (
+		rawHex  = "1111111111111111111111111111111111111111111111111111111111111111"
+		imgHex  = "2222222222222222222222222222222222222222222222222222222222222222"
+		img1Hex = "4444444444444444444444444444444444444444444444444444444444444444"
+	)
+	dl := &fakeDocLoader{byPath: map[string]ports.DocLoadResult{
+		pdfFile: {
+			Raw: ports.BlobRef{Hash: rawHex, ContentType: "application/pdf", ByteLen: 19},
+			Pages: []ports.DocPage{
+				{Index: 0, Text: "page zero", Image: ports.BlobRef{Hash: imgHex, ContentType: "image/png", ByteLen: 100}},
+				{Index: 1, Text: "page one", Image: ports.BlobRef{Hash: img1Hex, ContentType: "image/png", ByteLen: 200}},
+			},
+		},
+	}}
+	storage := newFakeStorage()
+	r := NewRunner(parser, storage, WithDocLoader(dl))
+
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
+	if err := r.Ingest(context.Background(), root, ref, 1); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+
+	// The loader must have seen exactly the PDF.
+	if len(dl.calls) != 1 || dl.calls[0] != pdfFile {
+		t.Fatalf("doc loader calls: got %v, want [%s]", dl.calls, pdfFile)
+	}
+	// The PDF must NOT have leaked into the code parser's batch.
+	if len(parser.calls) != 1 {
+		t.Fatalf("code parser call batches: got %d, want 1", len(parser.calls))
+	}
+	for _, p := range parser.calls[0] {
+		if isLoaderPath(p) {
+			t.Fatalf("pdf %q leaked into the code path", p)
+		}
+	}
+
+	var docDoc, docPage, codeNodes int
+	for _, n := range storage.nodes {
+		switch {
+		case n.Core.Kind == "doc.Doc":
+			docDoc++
+			if n.Core.RawBlob == nil || n.Core.RawBlob.Hash != rawHex {
+				t.Errorf("doc.Doc node missing raw blob ref; got %+v", n.Core.RawBlob)
+			}
+		case n.Core.Kind == "doc.Page":
+			docPage++
+			if n.DocExt == nil || n.DocExt.PageImage == nil {
+				t.Errorf("doc.Page node %q missing PageImage", n.Core.ID)
+			}
+		case len(n.Core.Kind) >= 5 && n.Core.Kind[:5] == "code.":
+			codeNodes++
+		}
+	}
+	if docDoc != 1 {
+		t.Errorf("doc.Doc nodes: got %d, want 1", docDoc)
+	}
+	if docPage != 2 {
+		t.Errorf("doc.Page nodes: got %d, want 2", docPage)
+	}
+	if codeNodes == 0 {
+		t.Errorf("expected code nodes from the .go file, got 0")
+	}
+}
+
+// TestRunner_Ingest_NoDocLoader_PdfSkipped verifies the additive invariant: a
+// Runner constructed WITHOUT WithDocLoader silently DROPS .pdf files — they are
+// not forwarded to the code parser (binary bytes would cause a spurious parse
+// error) and produce no nodes. The sibling .go file still flows through the code
+// path and produces its expected nodes.
+func TestRunner_Ingest_NoDocLoader_PdfSkipped(t *testing.T) {
+	root := t.TempDir()
+	pdfFile := filepath.Join(root, "docs", "manual.pdf")
+	goFile := filepath.Join(root, "foo", "foo.go")
+	mustWrite(t, pdfFile, "%PDF-1.4 fake bytes")
+	mustWrite(t, goFile, goSrc)
+
+	pf := parsedGoFile()
+	pf.Path = goFile
+	parser := &fakeParser{byPath: map[string]ports.ParsedFile{goFile: pf}}
+	storage := newFakeStorage()
+	r := NewRunner(parser, storage) // no WithDocLoader
+
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
+	if err := r.Ingest(context.Background(), root, ref, 1); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+
+	// No doc-load nodes must be produced.
+	for _, n := range storage.nodes {
+		if n.Core.Kind == "doc.Doc" || n.Core.Kind == "doc.Page" {
+			t.Fatalf("no-loader runner must not produce doc-load nodes; got %q", n.Core.Kind)
+		}
+	}
+	// The code parser must be called exactly once, for foo.go only.
+	if len(parser.calls) != 1 {
+		t.Fatalf("code parser call batches: got %d, want 1", len(parser.calls))
+	}
+	// The .pdf must NOT appear in the code parser's file list.
+	for _, p := range parser.calls[0] {
+		if isLoaderPath(p) {
+			t.Fatalf("no-loader runner must not forward .pdf %q to the code parser", p)
+		}
+	}
+	// Exactly the .go file was parsed.
+	if len(parser.calls[0]) != 1 || filepath.Base(parser.calls[0][0]) != "foo.go" {
+		t.Errorf("code parser file list: got %v, want [foo.go]", parser.calls[0])
+	}
+}
+
+// TestRunner_Ingest_NoDocLoader_PdfChangedNoNodes verifies that a changed .pdf
+// file with NO DocLoader wired produces zero nodes and does NOT reach the code
+// parser. This is the FIX 1 regression case: the walker collects .pdf files
+// unconditionally; without a loader, Ingest must drop them silently.
+func TestRunner_Ingest_NoDocLoader_PdfChangedNoNodes(t *testing.T) {
+	root := t.TempDir()
+	pdfFile := filepath.Join(root, "docs", "spec.pdf")
+	mustWrite(t, pdfFile, "%PDF-1.4 binary content")
+
+	parser := &fakeParser{byPath: map[string]ports.ParsedFile{}} // no parse result for pdf
+	storage := newFakeStorage()
+	r := NewRunner(parser, storage) // no WithDocLoader
+
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/repo", Branch: "main"}
+	if err := r.Ingest(context.Background(), root, ref, 1); err != nil {
+		t.Fatalf("Ingest with pdf only, no loader: %v", err)
+	}
+
+	// No nodes must be written — the .pdf is dropped before reaching the code parser.
+	if len(storage.nodes) != 0 {
+		t.Errorf("node count: got %d, want 0 (.pdf without docLoader must produce no nodes)", len(storage.nodes))
+	}
+	// The code parser must never be called — no code files in the walk.
+	if len(parser.calls) != 0 {
+		t.Errorf("ParseFiles call count: got %d, want 0 (.pdf must not reach code parser)", len(parser.calls))
+	}
+}
+
 func TestNewRunner_NilPorts_Panic(t *testing.T) {
 	t.Run("nil parser", func(t *testing.T) {
 		defer func() {

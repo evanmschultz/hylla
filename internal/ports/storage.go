@@ -214,6 +214,15 @@ func (c *NodeCore) Validate(node *Node) error {
 				c.Kind,
 			)
 		}
+		// doc.Doc is the LOSSLESS anchor node (SPEC §6.6.6): it MUST carry a
+		// non-nil RawBlob pointing at the original binary artifact in the BlobStore.
+		// A doc.Doc without a RawBlob would silently lose the original document —
+		// exactly the lossless invariant the blob substrate is designed to prevent.
+		if c.Kind == "doc.Doc" && c.RawBlob == nil {
+			return fmt.Errorf(
+				"storage: NodeCore.Validate: doc.Doc requires non-nil RawBlob (lossless anchor, SPEC §6.6.6)",
+			)
+		}
 	case len(c.Kind) >= 8 && c.Kind[:8] == "concept.":
 		if node.ConceptExt == nil {
 			return fmt.Errorf("storage: NodeCore.Validate: Kind %q requires ConceptExt != nil", c.Kind)

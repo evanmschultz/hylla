@@ -545,6 +545,85 @@ func TestFakeStorage_WriteNode_ValidationMatrix(t *testing.T) {
 	}
 }
 
+// TestNodeCoreValidate_DocDoc_RawBlobRequired verifies the FIX 2 lossless-anchor
+// invariant: a doc.Doc node MUST carry a non-nil RawBlob (SPEC §6.6.6). A
+// doc.Doc without RawBlob must be rejected; a doc.Doc with a valid RawBlob (and
+// all other doc.* invariants satisfied) must be accepted.
+func TestNodeCoreValidate_DocDoc_RawBlobRequired(t *testing.T) {
+	ctx := context.Background()
+
+	const validHash = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+
+	t.Run("doc.Doc without RawBlob rejected", func(t *testing.T) {
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		node := ports.Node{
+			Core: ports.NodeCore{
+				ID:          "doc-1",
+				ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+				Kind:        "doc.Doc",
+				RawBlob:     nil, // missing lossless anchor — must be rejected
+			},
+			DocExt: &ports.DocNodeExt{},
+		}
+		err := sp.WriteNode(ctx, node)
+		if err == nil {
+			t.Fatal("expected validation error for doc.Doc with nil RawBlob, got nil")
+		}
+		if len(f.WriteNodeCalls) != 0 {
+			t.Errorf("WriteNodeCalls: got %d, want 0 (validation failure must not record)", len(f.WriteNodeCalls))
+		}
+	})
+
+	t.Run("doc.Doc with valid RawBlob accepted", func(t *testing.T) {
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		node := ports.Node{
+			Core: ports.NodeCore{
+				ID:          "doc-2",
+				ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+				Kind:        "doc.Doc",
+				RawBlob: &ports.BlobRef{
+					Hash:        validHash,
+					ContentType: "application/pdf",
+					ByteLen:     1024,
+				},
+			},
+			DocExt: &ports.DocNodeExt{},
+		}
+		err := sp.WriteNode(ctx, node)
+		if err != nil {
+			t.Fatalf("unexpected error for doc.Doc with valid RawBlob: %v", err)
+		}
+		if len(f.WriteNodeCalls) != 1 {
+			t.Errorf("WriteNodeCalls: got %d, want 1", len(f.WriteNodeCalls))
+		}
+	})
+
+	t.Run("doc.Section (non-Doc) without RawBlob accepted", func(t *testing.T) {
+		// Only doc.Doc enforces the RawBlob requirement; other doc.* sub-kinds
+		// are not constrained by this invariant.
+		f := ports.NewFakeStorage()
+		var sp ports.StoragePort = f
+		node := ports.Node{
+			Core: ports.NodeCore{
+				ID:          "doc-3",
+				ArtifactRef: core.ArtifactRef{ArtifactID: "github.com/example/repo"},
+				Kind:        "doc.Section",
+				RawBlob:     nil, // doc.Section does not require RawBlob
+			},
+			DocExt: &ports.DocNodeExt{HeadingLevel: 1},
+		}
+		err := sp.WriteNode(ctx, node)
+		if err != nil {
+			t.Fatalf("unexpected error for doc.Section without RawBlob: %v", err)
+		}
+		if len(f.WriteNodeCalls) != 1 {
+			t.Errorf("WriteNodeCalls: got %d, want 1", len(f.WriteNodeCalls))
+		}
+	})
+}
+
 // TestFakeStorage_WriteNodes verifies WriteNodes enforces all-or-nothing
 // validation and exercises the mixed Code+Doc composition pattern.
 func TestFakeStorage_WriteNodes(t *testing.T) {

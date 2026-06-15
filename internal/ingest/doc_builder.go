@@ -30,6 +30,32 @@ func isDocPath(path string) bool {
 	return strings.HasSuffix(lower, ".md") || strings.HasSuffix(lower, ".markdown")
 }
 
+// loaderExtensions is the set of file extensions routed to the LOSSLESS doc
+// LOADER path (ports.DocLoader) rather than the text-structural doc-parser path.
+// These are binary, non-byte-addressable formats whose ingest produces a
+// raw-blob anchor plus a per-page text + image decomposition (SPEC §6.6.6).
+// It is a slice (not a single suffix check) so a later format — e.g. ".epub" —
+// is added by appending one entry, keeping isLoaderPath's call sites untouched.
+var loaderExtensions = []string{".pdf"}
+
+// isLoaderPath reports whether path routes to the LOSSLESS doc-loader path:
+// a binary document (today, a PDF) that ports.DocLoader decomposes into a
+// doc.Doc node (carrying the raw-bytes blob ref) plus one doc.Page node per
+// page (each carrying its rendered-image blob ref + extracted text), per SPEC
+// §6.6.6. It is distinct from isDocPath (text/markdown structural ingest):
+// loader-path files are never byte-addressable, so their nodes carry blob refs
+// instead of inline byte regions. Keeping the predicate here beside isDocPath
+// localizes every routing rule the runner consults.
+func isLoaderPath(path string) bool {
+	lower := strings.ToLower(path)
+	for _, ext := range loaderExtensions {
+		if strings.HasSuffix(lower, ext) {
+			return true
+		}
+	}
+	return false
+}
+
 // relationDocContains is the structural containment RelationKind stamped on every
 // edge the doc path emits. It mirrors the SPEC §6.7.5 / §4.7 `doc.contains`
 // structural edge (child-direction `contains`): a doc.File contains its top-level

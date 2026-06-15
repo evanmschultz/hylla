@@ -26,6 +26,13 @@ type Runner struct {
 	// code-only behavior exactly: doc files then fall through to the code parser
 	// as before. Wired via WithDocParser.
 	docParser DocParserPort
+	// docLoader, when non-nil, routes binary documents (isLoaderPath, e.g. .pdf)
+	// through the LOSSLESS doc-loader path (DocLoader.Load → BuildDocLoad →
+	// doc.Doc / doc.Page nodes carrying blob refs). Nil by default so a Runner
+	// constructed without WithDocLoader preserves the prior behavior exactly:
+	// loader-path files (which carry no language tag) simply produce no nodes.
+	// Wired via WithDocLoader.
+	docLoader DocLoaderPort
 	// now supplies the wall-clock timestamp stamped onto nodes and artifact
 	// metadata. Injected (not time.Now directly) so tests pin a deterministic
 	// clock. Defaults to time.Now via NewRunner.
@@ -42,6 +49,27 @@ type Option func(*Runner)
 // option is additive and changes no existing behavior when omitted.
 func WithDocParser(dp DocParserPort) Option {
 	return func(r *Runner) { r.docParser = dp }
+}
+
+// DocLoaderPort is the consumer-side seam the runner uses to decompose a binary
+// document (today a PDF) into its lossless raw blob plus per-page text + image
+// refs. It mirrors ports.DocLoader's Load method but is declared here, in the
+// consumer package, per the Go consumer-side-interface idiom and the hexagonal
+// invariant: ingest depends on this local interface and a concrete loader (the
+// pdfium adapter) satisfies it without ingest importing the adapter. The result
+// type IS ports.DocLoadResult — a pure value DTO already in the ports value
+// layer, which the hexagonal boundary permits.
+type DocLoaderPort interface {
+	Load(ctx context.Context, path string, src []byte) (ports.DocLoadResult, error)
+}
+
+// WithDocLoader wires a DocLoaderPort so binary documents (isLoaderPath, e.g.
+// .pdf) route through the LOSSLESS doc-loader path instead of being skipped.
+// Without it, the Runner ingests code (and, with WithDocParser, text docs)
+// only, and loader-path files produce no nodes — the option is additive and
+// changes no existing behavior when omitted.
+func WithDocLoader(dl DocLoaderPort) Option {
+	return func(r *Runner) { r.docLoader = dl }
 }
 
 // NewRunner constructs a Runner with the given parser and storage ports. Both
@@ -97,6 +125,11 @@ func NewRunner(parser ports.ParserPort, storage ports.StoragePort, opts ...Optio
 // wrapped error. An empty repository (no candidate files) still upserts the
 // artifact, then evicts every stored file's nodes (a repo that lost all its
 // source converges to an empty graph) and returns nil.
+//
+// Loader-path files (isLoaderPath, e.g. .pdf) with no DocLoader wired (r.docLoader
+// == nil) are SILENTLY DROPPED: they carry no language tag and cannot be parsed
+// by the code parser, so producing an error or forwarding binary bytes to the code
+// parser would be wrong. Wiring WithDocLoader is the only mechanism to ingest them.
 func (r *Runner) Ingest(ctx context.Context, repoPath string, ref core.ArtifactRef, version int64) error {
 	if ref.ArtifactID == "" {
 		return fmt.Errorf("ingest: Ingest: ref.ArtifactID must be non-empty")
@@ -164,19 +197,34 @@ func (r *Runner) Ingest(ctx context.Context, repoPath string, ref core.ArtifactR
 		return nil
 	}
 
-	// Route the CHANGED files by kind: when a doc parser is wired, markdown /
-	// doc files take the doc path; all other files (and ALL files when no doc
-	// parser is wired) take the code path.
-	codeFiles := changedFiles
+	// Route the CHANGED files by kind across THREE paths, checked in priority
+	// order per file:
+	//
+	//   1. loader path  — binary documents (isLoaderPath, e.g. .pdf) when a
+	//      DocLoader is wired → BuildDocLoad → doc.Doc / doc.Page (blob refs).
+	//      When no DocLoader is wired, loader-path files are DROPPED (no nodes,
+	//      no error) — they carry no language tag, cannot be parsed by the code
+	//      parser, and forwarding binary bytes would cause a spurious parse error.
+	//   2. doc path      — text docs (isDocPath, e.g. .md) when a DocParser is
+	//      wired → BuildDoc → doc.File / doc.Section.
+	//   3. code path     — everything else → ParseFiles + BuildFile → code.* nodes.
+	//
+	// A file routes to at most one path. Loader-path files are always excluded from
+	// the code path regardless of whether any doc port is wired.
+	codeFiles := make([]string, 0, len(changedFiles))
 	var docFiles []string
-	if r.docParser != nil {
-		codeFiles = make([]string, 0, len(changedFiles))
-		for _, f := range changedFiles {
-			if isDocPath(f) {
-				docFiles = append(docFiles, f)
-			} else {
-				codeFiles = append(codeFiles, f)
+	var loaderFiles []string
+	for _, f := range changedFiles {
+		switch {
+		case isLoaderPath(f):
+			if r.docLoader != nil {
+				loaderFiles = append(loaderFiles, f)
 			}
+			// else: loader-path file with no docLoader — silently dropped.
+		case r.docParser != nil && isDocPath(f):
+			docFiles = append(docFiles, f)
+		default:
+			codeFiles = append(codeFiles, f)
 		}
 	}
 
@@ -210,6 +258,21 @@ func (r *Runner) Ingest(ctx context.Context, repoPath string, ref core.ArtifactR
 		}
 		rel := fileRel(ports.ParsedFile{Path: path}, ref)
 		res := BuildDoc(rel, path, sections, src, ref, ver, now)
+		allNodes = append(allNodes, res.nodes...)
+		allEdges = append(allEdges, res.edges...)
+	}
+
+	for _, path := range loaderFiles {
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("ingest: read doc %q: %w", path, err)
+		}
+		loaded, err := r.docLoader.Load(ctx, path, src)
+		if err != nil {
+			return fmt.Errorf("ingest: load doc %q: %w", path, err)
+		}
+		rel := fileRel(ports.ParsedFile{Path: path}, ref)
+		res := BuildDocLoad(rel, path, loaded, src, ref, ver, now)
 		allNodes = append(allNodes, res.nodes...)
 		allEdges = append(allEdges, res.edges...)
 	}

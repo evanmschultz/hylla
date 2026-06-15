@@ -127,9 +127,19 @@ func runEdit(ctx context.Context, cfg config.Config, p editParams) error {
 	}
 	defer func() { _ = adapter.Close() }()
 
+	// Build the lossless doc-loader chain (shared with the ingest command) so a
+	// re-ingest triggered by an edit also routes any binary documents (.pdf) in
+	// the changed file's directory through the loader path. Wired via
+	// WithDocLoader; code re-ingest behavior is unchanged.
+	loader, err := newPDFDocLoader(blobStoreDir)
+	if err != nil {
+		return fmt.Errorf("build doc loader: %w", err)
+	}
+	defer func() { _ = loader.Close() }()
+
 	// Build the ingest Runner and wire a singleFileReIngester so the
 	// coordinator can re-project the changed file into the graph.
-	runner := ingest.NewRunner(bage.NewParser(), adapter)
+	runner := ingest.NewRunner(bage.NewParser(), adapter, ingest.WithDocLoader(loader))
 	ri := &singleFileReIngester{
 		runner:     runner,
 		artifactID: p.ArtifactID,

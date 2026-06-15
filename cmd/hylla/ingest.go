@@ -9,12 +9,43 @@ import (
 	"github.com/evanmschultz/laslig"
 	"github.com/spf13/cobra"
 
+	"github.com/evanmschultz/hylla/internal/adapters/blob/fs"
+	"github.com/evanmschultz/hylla/internal/adapters/doc/pdfium"
 	"github.com/evanmschultz/hylla/internal/adapters/parser/bage"
 	"github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
 	"github.com/evanmschultz/hylla/internal/config"
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ingest"
 )
+
+// blobStoreDir is the process-CWD-relative directory under which the lossless
+// blob substrate (raw document bytes + rendered page images) is stored for the
+// CLI ingest path. It is resolved against the working directory at the time the
+// ingest command executes (i.e. os.Getwd() at RunE call time), not the repo
+// path argument — callers should run Hylla from their project root so the blobs
+// land at <project-root>/.hylla/blobs. It mirrors the ".hylla/" config convention
+// so blob artifacts live alongside the rest of Hylla's local state.
+const blobStoreDir = ".hylla/blobs"
+
+// newPDFDocLoader builds the LOSSLESS doc-loader chain wired into both the
+// `ingest` and `edit` command paths: a filesystem-backed content-addressed
+// BlobStore rooted at blobDir (raw document bytes + rendered page images) feeding
+// the pdfium loader that decomposes binary documents (.pdf) into a raw blob plus
+// per-page text/image refs. The caller MUST Close the returned loader to release
+// the pdfium WASM pool. Extracted (rather than inlined at each call site) so the
+// two commands share one wiring and the chain is unit-testable without a live
+// DGraph. Both construction failures are wrapped fail-loud.
+func newPDFDocLoader(blobDir string) (*pdfium.Loader, error) {
+	blobStore, err := fs.NewStore(blobDir)
+	if err != nil {
+		return nil, fmt.Errorf("build blob store %q: %w", blobDir, err)
+	}
+	loader, err := pdfium.New(blobStore)
+	if err != nil {
+		return nil, fmt.Errorf("build pdfium doc loader: %w", err)
+	}
+	return loader, nil
+}
 
 // ingestFunc is the seam the ingest subcommand drives. The production wiring
 // builds a DGraph adapter + bage parser + ingest.Runner and calls
@@ -44,7 +75,22 @@ func runIngest(ctx context.Context, cfg config.Config, repoPath string, ref core
 		_ = adapter.Close()
 	}()
 
-	runner := ingest.NewRunner(bage.NewParser(), adapter)
+	// Build the lossless doc-loader chain (blob store under .hylla/blobs +
+	// pdfium loader). Wired via WithDocLoader so .pdf files produce doc.Doc /
+	// doc.Page nodes; code + (future) text-doc routing is unchanged.
+	loader, err := newPDFDocLoader(blobStoreDir)
+	if err != nil {
+		return fmt.Errorf("build doc loader: %w", err)
+	}
+	defer func() {
+		// Close releases the pdfium WASM pool; the failure is non-fatal to the
+		// already-completed ingest and is intentionally discarded after the
+		// primary result is returned (a richer surfacing belongs to a future
+		// logging seam, matching the storage-adapter Close handling above).
+		_ = loader.Close()
+	}()
+
+	runner := ingest.NewRunner(bage.NewParser(), adapter, ingest.WithDocLoader(loader))
 	if err := runner.Ingest(ctx, repoPath, ref, version); err != nil {
 		return fmt.Errorf("ingest %s: %w", ref, err)
 	}
