@@ -1,14 +1,17 @@
 // Package fantasy provides the API-key-direct enrichment adapter per SPEC §6.3
-// and §7.7. It wraps a fantasy.LanguageModel and satisfies
-// ports.EnrichmentPort: Enrich builds a bottom-up summarization prompt from a
-// NodeContext (the target node plus its already-enriched dep summaries and any
-// SCC members) and routes it through the model's single-shot Generate.
+// and §7.7. It wraps a ports.ChatModel and satisfies ports.EnrichmentPort:
+// Enrich builds a bottom-up summarization prompt from a NodeContext (the target
+// node plus its already-enriched dep summaries and any SCC members) and routes
+// it through the model's single-shot Generate.
 //
-// This is the WHY: the fantasy-direct path is the API-key fallback that runs
-// when the host supplies provider credentials rather than an MCP sampling
-// session (the token-free path lives in internal/enrich/sampling). A composite
-// selector (internal/enrich/composite) chooses between them; both satisfy the
-// same EnrichmentPort so the scheduler never branches on backend.
+// This is the WHY: the direct path is the API-key fallback that runs when the
+// host supplies provider credentials rather than an MCP sampling session (the
+// token-free path lives in internal/enrich/sampling). A composite selector
+// (internal/enrich/composite) chooses between them; both satisfy the same
+// EnrichmentPort so the scheduler never branches on backend.
+//
+// The package directory name is retained as "fantasy" for now (a later rename
+// is out of scope); it no longer imports charm.land/fantasy.
 package fantasy
 
 import (
@@ -16,29 +19,33 @@ import (
 	"fmt"
 	"strings"
 
-	fantasyai "charm.land/fantasy"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
 // provenancePrefix labels EnrichResult.Provenance produced by this adapter,
-// per the §4.1.1 "<algo>@<model>" auditability form. The model id is appended
-// at Enrich time from the wrapped LanguageModel.
+// per the §4.1.1 "<algo>@<model>" auditability form. The model name is appended
+// at Enrich time from the modelName threaded through NewAdapter (ports.ChatModel
+// has no Model() accessor, so the provenance label is supplied at construction).
 const provenancePrefix = "enrich-fantasy-direct"
 
-// Adapter is the API-key-direct EnrichmentPort. It owns a fantasy.LanguageModel
-// and turns NodeContexts into summaries via single-shot Generate.
+// Adapter is the API-key-direct EnrichmentPort. It owns a ports.ChatModel and
+// turns NodeContexts into summaries via single-shot Generate.
 type Adapter struct {
-	model fantasyai.LanguageModel
+	model     ports.ChatModel
+	modelName string
 }
 
-// NewAdapter constructs a fantasy-direct enrichment adapter around the given
-// language model. A nil model is rejected loudly — an adapter with no backing
-// model could only ever produce empty summaries, which §7.7 forbids.
-func NewAdapter(model fantasyai.LanguageModel) (*Adapter, error) {
+// NewAdapter constructs a direct enrichment adapter around the given chat model.
+// modelName is the provenance label appended after provenancePrefix to form the
+// §4.1.1 "<algo>@<model>" string — ports.ChatModel exposes no Model() accessor,
+// so the caller threads the model identifier explicitly. A nil model is rejected
+// loudly — an adapter with no backing model could only ever produce empty
+// summaries, which §7.7 forbids.
+func NewAdapter(model ports.ChatModel, modelName string) (*Adapter, error) {
 	if model == nil {
-		return nil, fmt.Errorf("fantasy enrichment: language model is nil")
+		return nil, fmt.Errorf("fantasy enrichment: chat model is nil")
 	}
-	return &Adapter{model: model}, nil
+	return &Adapter{model: model, modelName: modelName}, nil
 }
 
 // Available is the §1.1.20 fail-loud capability probe. It returns a non-nil
@@ -62,24 +69,19 @@ func (a *Adapter) Enrich(ctx context.Context, nc ports.NodeContext) (ports.Enric
 	}
 
 	prompt := buildPrompt(nc)
-	resp, err := a.model.Generate(ctx, fantasyai.Call{
-		Prompt: fantasyai.Prompt{fantasyai.NewUserMessage(prompt)},
-	})
+	text, err := a.model.Generate(ctx, prompt)
 	if err != nil {
 		return ports.EnrichResult{}, fmt.Errorf("fantasy enrichment: generate: %w", err)
 	}
-	if resp == nil {
-		return ports.EnrichResult{}, fmt.Errorf("fantasy enrichment: nil response")
-	}
 
-	summary := strings.TrimSpace(resp.Content.Text())
+	summary := strings.TrimSpace(text)
 	if summary == "" {
 		return ports.EnrichResult{}, fmt.Errorf("fantasy enrichment: empty summary from model")
 	}
 
 	return ports.EnrichResult{
 		Summary:    summary,
-		Provenance: fmt.Sprintf("%s@%s", provenancePrefix, a.model.Model()),
+		Provenance: fmt.Sprintf("%s@%s", provenancePrefix, a.modelName),
 	}, nil
 }
 

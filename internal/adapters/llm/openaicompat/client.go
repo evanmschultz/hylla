@@ -58,7 +58,10 @@ func NewClient(baseURL, apiKey, model string) (*Client, error) {
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		apiKey:  apiKey,
-		model:   model,
+		// Trim surrounding whitespace: a padded model id (e.g. from an env var
+		// with a stray newline) would otherwise be sent verbatim in the request
+		// body, producing a malformed "model" the provider rejects.
+		model: strings.TrimSpace(model),
 		httpClient: &http.Client{
 			Timeout: defaultTimeout,
 		},
@@ -111,6 +114,12 @@ func (c *Client) Generate(ctx context.Context, prompt string) (string, error) {
 // preserves input order.  Fails loud if the provider returns a different
 // number of vectors than requested.
 func (c *Client) Embed(ctx context.Context, inputs []string) ([][]float64, error) {
+	// A nil slice marshals to JSON null, which some providers reject; normalize
+	// to an empty slice so it marshals to [] (an explicit empty input set). The
+	// length check below still holds: len(nil) == len([]string{}) == 0.
+	if inputs == nil {
+		inputs = []string{}
+	}
 	reqBody := map[string]any{
 		"model": c.model,
 		"input": inputs,

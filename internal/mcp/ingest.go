@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 
-	fantasyai "charm.land/fantasy"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/evanmschultz/hylla/internal/concept"
@@ -56,16 +55,16 @@ type ingestOutput struct {
 
 // samplingPorts bundles the two sampling-backed seams handleIngest needs from a
 // SINGLE client session: the EnrichmentPort that summarizes each node bottom-up,
-// and the underlying fantasy.LanguageModel reused for cross-file concept
-// extraction. Returning both from one buildSamplingPort call guarantees concept
-// extraction reuses the SAME sampling channel the enrichment pass used rather
-// than opening a second one.
+// and the underlying ports.ChatModel reused for cross-file concept extraction.
+// Returning both from one buildSamplingPort call guarantees concept extraction
+// reuses the SAME sampling channel the enrichment pass used rather than opening
+// a second one.
 type samplingPorts struct {
 	// enrich is the bottom-up summarization port (one summary per node).
 	enrich ports.EnrichmentPort
-	// model is the raw sampling language model, reused by the concept extractor
-	// for the cross-summary grouping call.
-	model fantasyai.LanguageModel
+	// model is the raw sampling chat model, reused by the concept extractor for
+	// the cross-summary grouping call.
+	model ports.ChatModel
 }
 
 // handleIngest serves hylla_ingest. It (1) runs the structural ingest Runner
@@ -121,17 +120,17 @@ func (s *Server) handleIngest(
 
 // buildSamplingPort constructs the token-free MCP-sampling seams from the
 // calling client's server session: BOTH the EnrichmentPort that summarizes each
-// node AND the underlying fantasy.LanguageModel reused for concept extraction.
-// It FAILS LOUD — never returning a usable seam bundle — when the session is
-// absent or the client did not advertise the sampling capability, so the caller
-// refuses the ingest loudly instead of producing a graph with empty summaries
-// (§7.7).
+// node AND the underlying ports.ChatModel reused for concept extraction. It
+// FAILS LOUD — never returning a usable seam bundle — when the session is absent
+// or the client did not advertise the sampling capability, so the caller refuses
+// the ingest loudly instead of producing a graph with empty summaries (§7.7).
 //
 // One provider/session yields both seams so concept extraction does NOT open a
-// second sampling channel: sampling.NewProvider(session) → LanguageModel(ctx,
-// modelID) → {fantasy.NewAdapter(model) for enrichment, model itself for
-// concept grouping}.
-func buildSamplingPort(ctx context.Context, req *sdkmcp.CallToolRequest) (samplingPorts, error) {
+// second sampling channel: sampling.NewProvider(session) is itself the
+// ports.ChatModel, and enrichfantasy.NewAdapter(provider, modelName) wraps it
+// for the bottom-up enrichment pass. The ctx parameter is retained for signature
+// stability with the call sites even though no per-call setup needs it now.
+func buildSamplingPort(_ context.Context, req *sdkmcp.CallToolRequest) (samplingPorts, error) {
 	if req == nil || req.Session == nil {
 		return samplingPorts{}, fmt.Errorf("no MCP session on request; cannot enrich without a sampling-capable client")
 	}
@@ -140,15 +139,11 @@ func buildSamplingPort(ctx context.Context, req *sdkmcp.CallToolRequest) (sampli
 	}
 
 	provider := sampling.NewProvider(req.Session, samplingProviderName, samplingModelHint)
-	model, err := provider.LanguageModel(ctx, samplingModelHint)
-	if err != nil {
-		return samplingPorts{}, fmt.Errorf("build sampling language model: %w", err)
-	}
-	adapter, err := enrichfantasy.NewAdapter(model)
+	adapter, err := enrichfantasy.NewAdapter(provider, samplingModelHint)
 	if err != nil {
 		return samplingPorts{}, fmt.Errorf("build enrichment adapter: %w", err)
 	}
-	return samplingPorts{enrich: adapter, model: model}, nil
+	return samplingPorts{enrich: adapter, model: provider}, nil
 }
 
 // clientAdvertisedSampling reports whether the connecting client declared the
@@ -257,7 +252,7 @@ func (s *Server) enrichArtifact(ctx context.Context, ref core.ArtifactRef, port 
 // loudly (§1.1.20) rather than silently emitting a partial concept set. When
 // there are no eligible nodes the pass is a no-op returning 0 — nothing to
 // group is a legitimate empty result, not a failure.
-func (s *Server) extractConcepts(ctx context.Context, ref core.ArtifactRef, model fantasyai.LanguageModel) (int, error) {
+func (s *Server) extractConcepts(ctx context.Context, ref core.ArtifactRef, model ports.ChatModel) (int, error) {
 	nodes, err := s.storage.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: ref})
 	if err != nil {
 		return 0, fmt.Errorf("query nodes: %w", err)

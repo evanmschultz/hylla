@@ -13,21 +13,20 @@ import (
 	"fmt"
 	"strings"
 
-	fantasyai "charm.land/fantasy"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/evanmschultz/hylla/internal/concept"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
-// samplingAnalogyJudge implements concept.AnalogyJudge over a
-// fantasy.LanguageModel — the SAME single-shot Generate seam the token-free
-// MCP-sampling enrichment + concept-extraction paths use. It builds a pairwise
-// prompt asking whether two concepts across disparate domains are the SAME DEEP
-// IDEA and parses a small JSON verdict object. It mirrors samplingConceptExtractor:
-// one user-message prompt, model.Generate once, fail-loud on any model/parse error.
+// samplingAnalogyJudge implements concept.AnalogyJudge over a ports.ChatModel —
+// the SAME single-shot Generate seam the token-free MCP-sampling enrichment +
+// concept-extraction paths use. It builds a pairwise prompt asking whether two
+// concepts across disparate domains are the SAME DEEP IDEA and parses a small
+// JSON verdict object. It mirrors samplingConceptExtractor: one prompt,
+// model.Generate once, fail-loud on any model/parse error.
 type samplingAnalogyJudge struct {
-	model fantasyai.LanguageModel
+	model ports.ChatModel
 }
 
 // newSamplingAnalogyJudge constructs the model-backed analogy judge. A nil model
@@ -35,9 +34,9 @@ type samplingAnalogyJudge struct {
 // negative verdict, silently suppressing every analogy edge — which the §1.1.20
 // fail-loud invariant forbids (an empty result must be a visible error, not a
 // silent no-op).
-func newSamplingAnalogyJudge(model fantasyai.LanguageModel) (*samplingAnalogyJudge, error) {
+func newSamplingAnalogyJudge(model ports.ChatModel) (*samplingAnalogyJudge, error) {
 	if model == nil {
-		return nil, fmt.Errorf("mcp: analogy judge: language model is nil")
+		return nil, fmt.Errorf("mcp: analogy judge: chat model is nil")
 	}
 	return &samplingAnalogyJudge{model: model}, nil
 }
@@ -58,21 +57,16 @@ type rawVerdict struct {
 // that fails ports.Edge.Validate.
 func (j *samplingAnalogyJudge) Judge(ctx context.Context, a, b concept.ConceptInfo) (bool, float64, error) {
 	if j == nil || j.model == nil {
-		return false, 0, fmt.Errorf("mcp: analogy judge: no language model wired")
+		return false, 0, fmt.Errorf("mcp: analogy judge: no chat model wired")
 	}
 
 	prompt := buildAnalogyPrompt(a, b)
-	resp, err := j.model.Generate(ctx, fantasyai.Call{
-		Prompt: fantasyai.Prompt{fantasyai.NewUserMessage(prompt)},
-	})
+	raw, err := j.model.Generate(ctx, prompt)
 	if err != nil {
 		return false, 0, fmt.Errorf("mcp: analogy judge: generate: %w", err)
 	}
-	if resp == nil {
-		return false, 0, fmt.Errorf("mcp: analogy judge: nil response")
-	}
 
-	text := strings.TrimSpace(resp.Content.Text())
+	text := strings.TrimSpace(raw)
 	if text == "" {
 		return false, 0, fmt.Errorf("mcp: analogy judge: empty response from model")
 	}

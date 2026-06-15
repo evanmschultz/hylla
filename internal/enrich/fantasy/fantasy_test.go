@@ -8,42 +8,21 @@ import (
 	"strings"
 	"testing"
 
-	fantasyai "charm.land/fantasy"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
-// fakeModel is a fantasy.LanguageModel double that captures the Call it
-// receives and returns a canned response/error, so Enrich can be exercised
-// without a live provider.
+// fakeModel is a ports.ChatModel double that captures the prompt it receives
+// and returns a canned text/error, so Enrich can be exercised without a live
+// provider.
 type fakeModel struct {
-	gotCall fantasyai.Call
-	resp    *fantasyai.Response
-	err     error
-	model   string
+	gotPrompt string
+	text      string
+	err       error
 }
 
-func (m *fakeModel) Generate(_ context.Context, call fantasyai.Call) (*fantasyai.Response, error) {
-	m.gotCall = call
-	return m.resp, m.err
-}
-
-func (m *fakeModel) Stream(context.Context, fantasyai.Call) (fantasyai.StreamResponse, error) {
-	return nil, nil
-}
-
-func (m *fakeModel) GenerateObject(context.Context, fantasyai.ObjectCall) (*fantasyai.ObjectResponse, error) {
-	return nil, nil
-}
-
-func (m *fakeModel) StreamObject(context.Context, fantasyai.ObjectCall) (fantasyai.ObjectStreamResponse, error) {
-	return nil, nil
-}
-
-func (m *fakeModel) Provider() string { return "fake" }
-func (m *fakeModel) Model() string    { return m.model }
-
-func textResponse(text string) *fantasyai.Response {
-	return &fantasyai.Response{Content: fantasyai.ResponseContent{fantasyai.TextContent{Text: text}}}
+func (m *fakeModel) Generate(_ context.Context, prompt string) (string, error) {
+	m.gotPrompt = prompt
+	return m.text, m.err
 }
 
 func nodeWith(id, kind string) ports.Node {
@@ -53,25 +32,10 @@ func nodeWith(id, kind string) ports.Node {
 	return n
 }
 
-// promptText concatenates the text parts of a Fantasy prompt for assertions.
-func promptText(prompt fantasyai.Prompt) string {
-	var b strings.Builder
-	for _, msg := range prompt {
-		for _, part := range msg.Content {
-			textPart, ok := fantasyai.AsMessagePart[fantasyai.TextPart](part)
-			if !ok {
-				continue
-			}
-			b.WriteString(textPart.Text)
-		}
-	}
-	return b.String()
-}
-
 // TestNewAdapter_NilModel verifies a nil model is rejected.
 func TestNewAdapter_NilModel(t *testing.T) {
 	t.Parallel()
-	if _, err := NewAdapter(nil); err == nil {
+	if _, err := NewAdapter(nil, "m"); err == nil {
 		t.Fatalf("expected error for nil model")
 	}
 }
@@ -80,7 +44,7 @@ func TestNewAdapter_NilModel(t *testing.T) {
 // fails loud when not.
 func TestAvailable(t *testing.T) {
 	t.Parallel()
-	a, err := NewAdapter(&fakeModel{})
+	a, err := NewAdapter(&fakeModel{}, "m")
 	if err != nil {
 		t.Fatalf("new adapter: %v", err)
 	}
@@ -98,8 +62,8 @@ func TestAvailable(t *testing.T) {
 // with provenance carrying the model id.
 func TestEnrich_BuildsPromptAndMaps(t *testing.T) {
 	t.Parallel()
-	model := &fakeModel{resp: textResponse("  bottom-up summary  "), model: "gpt-x"}
-	a, err := NewAdapter(model)
+	model := &fakeModel{text: "  bottom-up summary  "}
+	a, err := NewAdapter(model, "gpt-x")
 	if err != nil {
 		t.Fatalf("new adapter: %v", err)
 	}
@@ -122,7 +86,7 @@ func TestEnrich_BuildsPromptAndMaps(t *testing.T) {
 		t.Fatalf("expected provenance with model, got %q", result.Provenance)
 	}
 
-	prompt := promptText(model.gotCall.Prompt)
+	prompt := model.gotPrompt
 	for _, want := range []string{"pkg/a.Foo", "pkg/a.Bar", "dependency cycle", "dep one summary", "dep two summary"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q; prompt=%q", want, prompt)
@@ -190,7 +154,7 @@ func TestBuildPrompt_NoDepsOmitsDirective(t *testing.T) {
 func TestEnrich_GenerateErrorWraps(t *testing.T) {
 	t.Parallel()
 	sentinel := errors.New("provider down")
-	a, _ := NewAdapter(&fakeModel{err: sentinel})
+	a, _ := NewAdapter(&fakeModel{err: sentinel}, "m")
 	_, err := a.Enrich(context.Background(), ports.NodeContext{Node: nodeWith("n", "code.Block")})
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("expected wrapped sentinel, got %v", err)
@@ -201,18 +165,9 @@ func TestEnrich_GenerateErrorWraps(t *testing.T) {
 // than producing a silent empty summary.
 func TestEnrich_EmptySummaryFailsLoud(t *testing.T) {
 	t.Parallel()
-	a, _ := NewAdapter(&fakeModel{resp: textResponse("   ")})
+	a, _ := NewAdapter(&fakeModel{text: "   "}, "m")
 	if _, err := a.Enrich(context.Background(), ports.NodeContext{Node: nodeWith("n", "code.Block")}); err == nil {
 		t.Fatalf("expected fail-loud on empty summary")
-	}
-}
-
-// TestEnrich_NilResponseFailsLoud verifies a nil response errors.
-func TestEnrich_NilResponseFailsLoud(t *testing.T) {
-	t.Parallel()
-	a, _ := NewAdapter(&fakeModel{resp: nil})
-	if _, err := a.Enrich(context.Background(), ports.NodeContext{Node: nodeWith("n", "code.Block")}); err == nil {
-		t.Fatalf("expected fail-loud on nil response")
 	}
 }
 
@@ -239,12 +194,12 @@ func TestNodeLabel_Fallbacks(t *testing.T) {
 // the cycle section and dep section.
 func TestEnrich_SingleNodeNoCycleSection(t *testing.T) {
 	t.Parallel()
-	model := &fakeModel{resp: textResponse("summary"), model: "m"}
-	a, _ := NewAdapter(model)
+	model := &fakeModel{text: "summary"}
+	a, _ := NewAdapter(model, "m")
 	if _, err := a.Enrich(context.Background(), ports.NodeContext{Node: nodeWith("solo", "code.Block")}); err != nil {
 		t.Fatalf("enrich: %v", err)
 	}
-	prompt := promptText(model.gotCall.Prompt)
+	prompt := model.gotPrompt
 	if strings.Contains(prompt, "dependency cycle") {
 		t.Fatalf("did not expect cycle section; prompt=%q", prompt)
 	}

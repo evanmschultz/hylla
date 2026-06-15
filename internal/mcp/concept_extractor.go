@@ -7,8 +7,6 @@ import (
 	"strings"
 	"sync"
 
-	fantasyai "charm.land/fantasy"
-
 	"github.com/evanmschultz/hylla/internal/concept"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
@@ -20,27 +18,27 @@ import (
 const conceptExtractorProvenance = "concept-extract-mcp-sampling"
 
 // samplingConceptExtractor implements concept.ConceptExtractor over a
-// fantasy.LanguageModel — the SAME single-shot Generate seam the token-free
-// MCP-sampling enrichment path uses. It deliberately reuses the sampling
-// language model rather than opening a second sampling channel: concept
-// extraction reasons across the enriched node summaries the very same client
-// session just produced (§7.7 token-free).
+// ports.ChatModel — the SAME single-shot Generate seam the token-free
+// MCP-sampling enrichment path uses. It deliberately reuses the sampling chat
+// model rather than opening a second sampling channel: concept extraction
+// reasons across the enriched node summaries the very same client session just
+// produced (§7.7 token-free).
 //
 // The call pattern MIRRORS internal/enrich/fantasy.Adapter.Enrich: build a
-// single user-message prompt, call model.Generate once, read resp.Content.Text().
-// It additionally constrains the model to emit a small JSON array so the
-// cross-file concept groups can be parsed back into structured concepts.
+// single prompt, call model.Generate once, read the returned text. It
+// additionally constrains the model to emit a small JSON array so the cross-file
+// concept groups can be parsed back into structured concepts.
 type samplingConceptExtractor struct {
-	model fantasyai.LanguageModel
+	model ports.ChatModel
 }
 
 // newSamplingConceptExtractor constructs the model-backed concept extractor. A
 // nil model is rejected loudly: an extractor with no backing model could only
 // ever return an empty concept set, which the §1.1.20 fail-loud invariant
 // forbids (an empty graph must be a visible error, never a silent no-op).
-func newSamplingConceptExtractor(model fantasyai.LanguageModel) (*samplingConceptExtractor, error) {
+func newSamplingConceptExtractor(model ports.ChatModel) (*samplingConceptExtractor, error) {
 	if model == nil {
-		return nil, fmt.Errorf("mcp: concept extractor: language model is nil")
+		return nil, fmt.Errorf("mcp: concept extractor: chat model is nil")
 	}
 	return &samplingConceptExtractor{model: model}, nil
 }
@@ -63,24 +61,19 @@ type rawConcept struct {
 // an empty set without calling the model (nothing to group).
 func (x *samplingConceptExtractor) ExtractConcepts(ctx context.Context, nodes []ports.Node) ([]concept.ExtractedConcept, error) {
 	if x == nil || x.model == nil {
-		return nil, fmt.Errorf("mcp: concept extractor: no language model wired")
+		return nil, fmt.Errorf("mcp: concept extractor: no chat model wired")
 	}
 	if len(nodes) == 0 {
 		return nil, nil
 	}
 
 	prompt := buildConceptPrompt(nodes)
-	resp, err := x.model.Generate(ctx, fantasyai.Call{
-		Prompt: fantasyai.Prompt{fantasyai.NewUserMessage(prompt)},
-	})
+	raw, err := x.model.Generate(ctx, prompt)
 	if err != nil {
 		return nil, fmt.Errorf("mcp: concept extractor: generate: %w", err)
 	}
-	if resp == nil {
-		return nil, fmt.Errorf("mcp: concept extractor: nil response")
-	}
 
-	text := strings.TrimSpace(resp.Content.Text())
+	text := strings.TrimSpace(raw)
 	if text == "" {
 		return nil, fmt.Errorf("mcp: concept extractor: empty response from model")
 	}

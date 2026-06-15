@@ -7,8 +7,6 @@ import (
 	"sync"
 	"testing"
 
-	fantasyai "charm.land/fantasy"
-
 	"github.com/evanmschultz/hylla/internal/concept"
 	"github.com/evanmschultz/hylla/internal/core"
 	"github.com/evanmschultz/hylla/internal/ports"
@@ -498,7 +496,7 @@ func TestExtractConcepts_WritesNodesAndEdges(t *testing.T) {
 		t.Fatalf("NewServer = %v", err)
 	}
 	model := &conceptFakeModel{
-		resp: conceptTextResponse(`[{"label":"Forward-Only Ingest","domain":"storage","sources":["n1","n2"]}]`),
+		text: `[{"label":"Forward-Only Ingest","domain":"storage","sources":["n1","n2"]}]`,
 	}
 
 	count, err := srv.extractConcepts(context.Background(), ref, model)
@@ -547,16 +545,8 @@ func TestExtractConcepts_WritesNodesAndEdges(t *testing.T) {
 		}
 	}
 	// The grouping prompt must NOT contain the excluded prior concept node.
-	var b strings.Builder
-	for _, msg := range model.gotCall.Prompt {
-		for _, part := range msg.Content {
-			if tp, ok := fantasyai.AsMessagePart[fantasyai.TextPart](part); ok {
-				b.WriteString(tp.Text)
-			}
-		}
-	}
-	if strings.Contains(b.String(), "old-concept") {
-		t.Errorf("prompt fed prior concept node back into grouping: %q", b.String())
+	if strings.Contains(model.gotPrompt, "old-concept") {
+		t.Errorf("prompt fed prior concept node back into grouping: %q", model.gotPrompt)
 	}
 }
 
@@ -601,7 +591,7 @@ func TestExtractConcepts_WriteEdgesError_FailsLoud(t *testing.T) {
 		writeEdgesErr: errors.New("edge write boom"),
 	}
 	srv, _ := NewServer(store)
-	model := &conceptFakeModel{resp: conceptTextResponse(`[{"label":"C","sources":["n1"]}]`)}
+	model := &conceptFakeModel{text: `[{"label":"C","sources":["n1"]}]`}
 	if _, err := srv.extractConcepts(context.Background(), core.ArtifactRef{ArtifactID: "a", Branch: "main"}, model); err == nil {
 		t.Fatal("want error on edge-write failure, got nil")
 	}
