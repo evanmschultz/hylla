@@ -1,0 +1,104 @@
+# Hylla Ultracode — CURRENT STATE + RESUME HANDOFF (2026-06-15)
+
+> **READ THIS FIRST to resume.** This file is the CURRENT TRUTH and SUPERSEDES the
+> build-plan in `ULTRACODE_HANDOFF.md` and the cascade-methodology in `CLAUDE.md`.
+> We pivoted from the heavy ta-cascade methodology to **LEAN mode** (dev decision
+> 2026-06-15): build by coherent slice, gate on mage + integration + one adversarial
+> review, use ta as a read-only ledger, NOT the full plan-QA-twin/droplet ceremony.
+> Committed in-repo so it survives compaction AND container rebuild.
+
+## How we work now (LEAN + parallel, "do it right AND fast")
+
+- **Orchestrate via the Workflow tool.** Each wave = N disjoint slices, each a
+  `build -> adversarial-review` pipeline using `ta-go-builder` / `ta-fe-builder`
+  (build) + `ta-*-build-qa-falsification` (review). opus for architecture/tricky cores,
+  sonnet for normal slices.
+- **Real QA = execution:** `mage checkPkg ./<pkg>` (unit+70% floor), `mage integration`
+  (testcontainers DGraph, no mocks), `mage check`+`mage build` at milestones, plus ONE
+  adversarial code review per slice. Then RUN it (live dogfood).
+- **Orchestrator is sole committer + git/dep owner.** Builders can't git or `go get`
+  (hook-enforced). Orch pre-adds deps before a wave, commits per slice, pushes, watches CI.
+- **HARD RULES (also in memory):**
+  - Verify ground truth with `mage`, NOT IDE diagnostics (they go stale mid-flight). [[verify-ground-truth-not-ide]]
+  - Parallel slices must be import-disjoint; editing `internal/ports` runs ALONE. [[parallel-wave-safety]]
+  - `ta_action_gate` hook only blocks Bash (git/raw-go/gofmt); `<TA_ALLOWLIST>` is theater — scope via prompt + audit. [[ta-action-gate-reality]]
+  - AUDIT every dispatch's tool_use stream (did the work happen + only in scope). [[always-audit-agent-tool-calls]]
+  - `gh run watch --exit-status` after EVERY push; red = stop-and-fix. [[always-watch-ci-on-push]]
+  - NEVER `ta index rebuild` (wipes cascade); use `.ta/reindex-cascade.py`. [[never-ta-index-rebuild]]
+  - Clean `ui/frontend/dist` `* 2.*` mount-junk before `mage check`.
+  - Don't `go mod tidy` mid-wave (prunes in-use deps); tidy at clean milestones.
+
+## DONE — committed on `origin/polyglot-foundation`, all CI-green (verify: `gh run list`)
+
+Backend MVP spine, with a LIVE dogfood proven (real `hylla ingest` of a real package ->
+274 nodes in real DGraph -> queried back via `hylla serve` MCP):
+
+- **Ingest** (`internal/ingest`): repo walk -> bage ParserPort -> hierarchical `code.*`
+  nodes + `doc.*` (markdown/§6.9 slug-chain) + containment edges -> StoragePort/DGraph.
+- **Enrichment** (`internal/enrich` + `internal/enrich/{sampling,fantasy,composite}`):
+  token-free via MCP `sampling/createMessage` (consumer's model, NO api key); bottom-up
+  dep-ordered ready-queue scheduler, SCC-collapse; fantasy-direct fallback. Wired into the
+  `hylla_ingest` MCP tool (summaries + provenance persisted).
+- **MCP server** (`internal/mcp`, `cmd/hylla serve`): tools `hylla_query_nodes`,
+  `hylla_read_node`, `hylla_read_artifact`, `hylla_neighbors` (edge traversal),
+  `hylla_ingest` (ingest+enrich), `hylla_skill_run`/`hylla_skill_list`. All scope-gated.
+- **Storage** (`internal/ports` + `internal/adapters/storage/dgraph`): Node/Edge model,
+  QueryNodes/QueryEdges/ReadNode/etc., DGraph adapter, FakeStorage.
+- **CLI** (`cmd/hylla`, fang+laslig): `ingest`, `serve`, `version`, `edit` (GDD — Wave 7).
+- **GDD coordinator** (`internal/gdd`): bage.Editor 2-phase dual-write, drift detection,
+  KindOf error taxonomy, git-only MVP.
+- **Checks** (`internal/check`): §6.12 pipeline + SARIF output, wires the Go analyzer.
+- **Analyzer** (`internal/lang`): per-language Analyzer contract + AnalysisInput + Go analyzer.
+- **Skills** (`internal/skill`): §6.13 deterministic recipe engine (Class A/B, no LLM
+  judgment per §1.1.20), exposed over MCP.
+- **FE** (`ui/frontend`): graphs viewer on LIVE data (nodes + edges via the Wails
+  `GraphForArtifact` binding); drop_021 mock seam preserved as fallback.
+- **Config** (`internal/config`): toml + env cascade. Deps: bage v0.4.0, mcp-sdk v1.6.1,
+  fantasy v0.9.0 (fork via `replace`), fang/laslig/go-toml/x-sync.
+
+## IN FLIGHT (when this was written)
+
+- **Wave 7**: `internal/concept` (cross-file concept-group extraction engine — concept.*
+  nodes + relates-edges, §6.9 canonical stable slugs, INFERRED tier) ∥ `hylla edit` CLI.
+  Built as libs; concept-extraction is NOT yet wired into `hylla_ingest`.
+
+## LEFT TO DO (the tail — roughly in priority order)
+
+1. **Wire concept-extraction into `hylla_ingest`** (so ingest emits concept groups; the
+   engine exists, the MCP tool call-site needs it). internal/mcp.
+2. **Class-A skills over MCP**: currently fail-loud (`ErrClassAUnsupported`) because the
+   MCP scope query has no parser to populate `Scope.Files`. Inject a ParserPort to make
+   file-based Class-A recipes work.
+3. **Incremental re-ingest** (drop_041): tree.ChangedRanges-keyed locator + hash refresh
+   (only changed nodes), so GDD edits + re-ingest are cheap. internal/ingest + parser.
+4. **Real §6.12 check pack**: only a Go dead-code analyzer exists; add leak-pairing,
+   topology, alloc-in-loop, source->sink, govulncheck wrap.
+5. **FE**: run the live-Wails Playwright e2e in-container (`xvfb-run -a mage uiDev`, deps
+   installed); build the other routes (search/ingestion/dashboard/settings are shells);
+   wire concept nodes into the viewer. macOS WKWebView visual smoke is a HOST phase.
+6. **Polyglot analyzers**: bage parses 21 langs but only Go has an analyzer/checks.
+7. **Quality battle-test** (DEV phase): dogfood enrichment + concept-group QUALITY on real
+   repos/papers; refine prompts. This is the dev's joint phase, not a build task.
+8. Deferred: drop_040 release-wiring (desktop bundle, zig cc) — off critical path.
+
+## Honest completion estimate
+
+- Backend feature MECHANISMS: ~80% built.  - End-to-end wiring: ~70%.
+- Self-tested (unit+integration+live dogfood): strong/green.
+- Dev quality battle-test + refinement: ~5% (the next big phase, open-ended).
+Single number for "MVP feature-complete + self-tested": **~75-80%**, remainder = items 1-6
+above + integration polish. Item 7 (quality) is a separate phase on top.
+
+## RESUME PROTOCOL (fresh/compacted session)
+
+1. `git -C polyglot-foundation status` (clean?) + `git log --oneline -15` + `gh run list
+   --branch polyglot-foundation --limit 3` (HEAD green?).
+2. Read this file + the memory index (`MEMORY.md`) — esp the lean-mode + parallel-safety +
+   verify-ground-truth notes.
+3. Confirm `mage check` + `mage fmt-check` green locally (clean dist junk first).
+4. Live dogfood is reproducible: `docker run -d --name hylla-dgraph -p 8080:8080 -p 9080:9080
+   dgraph/standalone:v25.0.0`; wait healthy; `./bin/hylla ingest <path> --artifact X --branch main`;
+   then drive `./bin/hylla serve` over MCP stdio (initialize protocol 2025-06-18 ->
+   tools/list -> tools/call). Connect Claude Code: `claude mcp add hylla -- $(pwd)/bin/hylla serve`.
+5. Pick the next LEFT-TO-DO item; compose an import-disjoint wave; pre-add deps; build->
+   review->verify->commit->push->watch CI.
