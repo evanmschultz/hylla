@@ -3,8 +3,10 @@
  *
  * This module defines the thin seam between graph data-sources (mock or live)
  * and graph consumers (rendering, navigation, limiting, route hydration).
- * All types are declarative; no fixture data, loader functions, or Wails bindings
- * are defined here.
+ *
+ * Types: GraphNode, GraphEdge, GraphMetadata, GraphDTO (declarative shape).
+ * Loader: loadGraph() — the single swap seam. Returns mock data now; swap to
+ *   `window.go.main.App.Graph*(...)` in a future drop without touching consumers.
  */
 
 /**
@@ -74,4 +76,21 @@ export interface GraphDTO {
   edges: GraphEdge[];
   /** Metadata about cap, window, and LOD state. */
   metadata: GraphMetadata;
+}
+
+/**
+ * loadGraph — the single swap seam between mock and live data.
+ *
+ * Current behaviour: resolves with the deterministic `normalGraph` mock.
+ * Future: swap the body to `window.go.main.App.Graph*(...)` without touching
+ * any consumer (GraphViewLoader, graphs.astro, tests).
+ *
+ * Import contract: this function is browser-safe. It does NOT reference
+ * `window` or any Wails binding — those land in the live swap.
+ */
+export async function loadGraph(): Promise<GraphDTO> {
+  // Lazy import keeps the fixture module out of the main bundle when
+  // loadGraph is replaced by the live Wails binding in a future drop.
+  const { normalGraph } = await import("../fixtures/mockGraph");
+  return normalGraph;
 }

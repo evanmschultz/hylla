@@ -1,10 +1,17 @@
 ---
 // Graphs — inspect the per-artifact code graph.
 //
-// Empty-state shell for milestone 1.5. Real graph rendering arrives in a
-// later drop once the graph-explorer surface lands.
+// Mounts GraphViewLoader (drop_021) as a Solid island (client:load) that
+// calls loadGraph() and passes the resolved GraphDTO to GraphView.
+// Currently uses mock data (normalGraph fixture); the live swap to
+// window.go.main.App.Graph*() lands in a future drop by replacing
+// loadGraph() in src/lib/graph-data.ts — zero changes needed here.
+//
+// Error guard: GraphViewLoader renders [role="alert"][data-tone="error"] if
+// loadGraph() rejects. In the mock seam, loadGraph() always resolves.
 
 import StilLayout from "../layouts/StilLayout.astro";
+import GraphViewLoader from "../components/GraphViewLoader.tsx";
 ---
 
 <StilLayout title="Hylla — Graphs" topbarTitle="Graphs" selected="graphs">
@@ -12,11 +19,8 @@ import StilLayout from "../layouts/StilLayout.astro";
     <h1 class="page-title">Graphs</h1>
   </section>
 
-  <section class="empty-card" aria-labelledby="empty-heading">
-    <h2 id="empty-heading" class="empty-title">Select an artifact</h2>
-    <p class="empty-body">
-      Pick an artifact from the list to render its graph.
-    </p>
+  <section class="graph-section" aria-label="Code graph viewer">
+    <GraphViewLoader client:load />
   </section>
 </StilLayout>
 
@@ -35,28 +39,9 @@ import StilLayout from "../layouts/StilLayout.astro";
     margin: 0;
   }
 
-  .empty-card {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2, 0.5rem);
-    padding: var(--space-5, 1.25rem);
-    background: var(--bg-surface);
-    border-radius: var(--radius-3, 8px);
-    max-width: 640px;
-  }
-
-  .empty-title {
-    font-family: var(--font-serif, ui-serif, Georgia, serif);
-    font-size: var(--text-xl, 1.25rem);
-    font-weight: var(--weight-regular, 400);
-    color: var(--text-primary);
-    margin: 0;
-  }
-
-  .empty-body {
-    color: var(--text-secondary);
-    margin: 0;
-    line-height: var(--leading-relaxed, 1.6);
+  .graph-section {
+    /* Allow the graph SVG to take full available width. */
+    width: 100%;
   }
 
   /* ─── Tablet (641px–880px) ─────────────────────────────────────────────
@@ -75,10 +60,6 @@ import StilLayout from "../layouts/StilLayout.astro";
   @media (max-width: 640px) {
     .page-title {
       font-size: var(--text-xl, 1.375rem);
-    }
-
-    .empty-card {
-      padding: var(--space-4, 1rem);
     }
   }
 </style>
