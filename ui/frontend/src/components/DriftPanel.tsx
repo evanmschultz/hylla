@@ -158,7 +158,7 @@ const DriftPanel: Component<DriftPanelProps> = (props) => {
           background: var(--bg-selected, rgb(221 159 87 / 0.14));
           border: 1px solid var(--accent-soft, rgb(221 159 87 / 0.14));
           border-radius: var(--radius-2, 6px);
-          color: var(--accent-pressed, #d39243);
+          color: var(--text-primary, #2a2118);
           font-size: var(--text-sm, 0.875rem);
         }
 
@@ -241,7 +241,7 @@ const DriftPanel: Component<DriftPanelProps> = (props) => {
         /* version-mismatch: accent orange — draws attention without panic */
         .drift-badge--mismatch {
           background: var(--accent-soft, rgb(221 159 87 / 0.14));
-          color: var(--accent-pressed, #d39243);
+          color: var(--text-primary, #2a2118);
           border: 1px solid var(--accent-soft, rgb(221 159 87 / 0.3));
         }
 

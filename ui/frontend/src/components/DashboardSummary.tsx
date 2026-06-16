@@ -158,10 +158,10 @@ const DashboardSummary: Component = () => {
 
         {/* Quick navigation */}
         <nav class="dashboard-nav" aria-label="Quick navigation">
-          <a class="dashboard-nav-link" href="/artifacts">
+          <a class="dashboard-nav-link" href="/artifacts/">
             Browse Artifacts
           </a>
-          <a class="dashboard-nav-link" href="/graphs">
+          <a class="dashboard-nav-link" href="/graphs/">
             Explore Graph
           </a>
         </nav>

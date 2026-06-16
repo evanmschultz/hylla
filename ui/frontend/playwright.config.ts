@@ -24,6 +24,11 @@ export default defineConfig({
   use: {
     baseURL: 'http://localhost:34917',
     trace: 'on-first-retry',
+    // --no-sandbox is required for Chromium to launch inside the (unprivileged)
+    // devcontainer and CI runners; harmless elsewhere.
+    launchOptions: {
+      args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
+    },
   },
   projects: [
     {

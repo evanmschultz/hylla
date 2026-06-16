@@ -67,11 +67,11 @@ const resolvedTopbarTitle = topbarTitle ?? title;
 
 const baseItems: ReadonlyArray<Omit<SidebarItem, "selected">> = [
   { icon: "H", label: "Dashboard", href: "/", key: "dashboard" },
-  { icon: "A", label: "Artifacts", href: "/artifacts", key: "artifacts" },
-  { icon: "G", label: "Graphs", href: "/graphs", key: "graphs" },
-  { icon: "S", label: "Search", href: "/search", key: "search" },
-  { icon: "I", label: "Ingestion", href: "/ingestion", key: "ingestion" },
-  { icon: "C", label: "Settings", href: "/settings", key: "settings" },
+  { icon: "A", label: "Artifacts", href: "/artifacts/", key: "artifacts" },
+  { icon: "G", label: "Graphs", href: "/graphs/", key: "graphs" },
+  { icon: "S", label: "Search", href: "/search/", key: "search" },
+  { icon: "I", label: "Ingestion", href: "/ingestion/", key: "ingestion" },
+  { icon: "C", label: "Settings", href: "/settings/", key: "settings" },
 ];
 
 const sidebarItems: ReadonlyArray<SidebarItem> = baseItems.map((item) => ({

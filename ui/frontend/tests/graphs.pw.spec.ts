@@ -19,7 +19,7 @@
  *   6. WCAG axe gate (wcag2a, wcag2aa, wcag21a, wcag21aa) — zero violations.
  *
  * NOTE: Do NOT run this file with `pnpm test:unit`. It is a Playwright spec
- * (`tests/**/*.pw.spec.ts`) run by `pnpm test:e2e` against the live AssetServer.
+ * (named `.pw.spec.ts` under tests/) run by `pnpm test:e2e` against the live AssetServer.
  * The orch runs e2e at milestone boundaries.
  */
 

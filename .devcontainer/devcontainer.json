@@ -20,6 +20,9 @@
     "GH_TOKEN": "${localEnv:HYLLA_GH_TOKEN}"
   },
 
+  "//forwardPorts": "34917 = the Wails dev AssetServer + WebSocket IPC bridge (mage uiDev / scripts/e2e-headless.sh). Forward it to open the SAME live FE in a host browser that headless Playwright drives. 4348 = the Astro frontend dev server it proxies.",
+  "forwardPorts": [34917, 4348],
+
   "postCreateCommand": "bash .devcontainer/post-create.sh",
   "remoteUser": "vscode"
 }

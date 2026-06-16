@@ -101,7 +101,9 @@ const ConceptView: Component<ConceptViewProps> = (props) => {
           border: 1px solid var(--accent-pressed, #d39243);
           border-radius: var(--radius-2, 6px);
           font-size: var(--text-sm, 0.875rem);
-          color: var(--accent-pressed, #d39243);
+          /* --text-primary (not the amber accent) for WCAG-AA contrast on the
+             soft accent background; the accent border keeps the accent identity. */
+          color: var(--text-primary, #2a2118);
           font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
           cursor: pointer;
           width: 100%;

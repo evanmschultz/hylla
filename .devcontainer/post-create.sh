@@ -16,6 +16,9 @@ sudo apt-get install -y -qq libgtk-3-dev libwebkit2gtk-4.1-dev xvfb || echo "WAR
 echo "== mage =="
 go install github.com/magefile/mage@latest || echo "WARN: mage install failed"
 
+echo "== wails CLI (headless live-Wails Playwright e2e — pin matches go.mod wails/v2) =="
+go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0 || echo "WARN: wails CLI install failed — headless live-Wails e2e unavailable (run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.12.0)"
+
 echo "== uv + graphify (knowledge-graph MCP) =="
 curl -LsSf https://astral.sh/uv/install.sh | sh || echo "WARN: uv install failed"
 "$HOME/.local/bin/uv" tool install graphifyy || echo "WARN: graphify install failed"
