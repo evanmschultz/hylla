@@ -733,6 +733,123 @@ func TestRunner_Ingest_NoDocLoader_PdfChangedNoNodes(t *testing.T) {
 	}
 }
 
+// TestRunner_Ingest_DepManifestFiles_ProduceDepNodes verifies the dep route:
+// a repo containing go.mod + go.sum produces dep.Module nodes on the "manifest"
+// and "lock" surfaces respectively. This is the production-gap regression test
+// that caught BuildDeps never being called (walker skipped go.mod/go.sum and
+// runner had no dep route).
+func TestRunner_Ingest_DepManifestFiles_ProduceDepNodes(t *testing.T) {
+	root := t.TempDir()
+
+	const modContent = `module github.com/example/test-dep
+
+go 1.21
+
+require (
+	github.com/example/alpha v1.2.3
+	github.com/example/beta v0.5.0
+)
+`
+	const sumContent = `github.com/example/alpha v1.2.3 h1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=
+github.com/example/alpha v1.2.3/go.mod h1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb=
+github.com/example/beta v0.5.0 h1:cccccccccccccccccccccccccccccccccccccccccc=
+github.com/example/beta v0.5.0/go.mod h1:dddddddddddddddddddddddddddddddddddddddddd=
+`
+	mustWrite(t, filepath.Join(root, "go.mod"), modContent)
+	mustWrite(t, filepath.Join(root, "go.sum"), sumContent)
+
+	// No Go source files — the dep route must work independently.
+	parser := &fakeParser{}
+	storage := newFakeStorage()
+	r := NewRunner(parser, storage)
+
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/test-dep", Branch: "main"}
+	if err := r.Ingest(context.Background(), root, ref, 1); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+
+	if len(storage.nodes) == 0 {
+		t.Fatalf("expected dep.Module nodes from go.mod/go.sum; got 0")
+	}
+
+	var manifestCount, lockCount int
+	for _, n := range storage.nodes {
+		if n.Core.Kind != "dep.Module" {
+			t.Errorf("unexpected node kind %q; want dep.Module", n.Core.Kind)
+		}
+		if n.DepExt == nil {
+			t.Errorf("dep.Module node %q has nil DepExt", n.Core.ID)
+			continue
+		}
+		switch n.DepExt.Surface {
+		case "manifest":
+			manifestCount++
+			if n.Core.FilePath == "" {
+				t.Errorf("manifest dep node %q has empty FilePath; eviction won't work", n.Core.ID)
+			}
+		case "lock":
+			lockCount++
+			if n.Core.FilePath == "" {
+				t.Errorf("lock dep node %q has empty FilePath; eviction won't work", n.Core.ID)
+			}
+		default:
+			t.Errorf("dep node %q has unexpected surface %q", n.Core.ID, n.DepExt.Surface)
+		}
+	}
+
+	if manifestCount != 2 {
+		t.Errorf("manifest dep nodes: got %d, want 2 (alpha + beta)", manifestCount)
+	}
+	if lockCount != 2 {
+		t.Errorf("lock dep nodes: got %d, want 2 (alpha + beta)", lockCount)
+	}
+}
+
+// TestRunner_Ingest_DepManifest_NoGoSum_EmitsManifestOnly verifies that a repo
+// with go.mod but no go.sum still produces manifest dep.Module nodes and zero
+// lock nodes — the missing-lock drift signal.
+func TestRunner_Ingest_DepManifest_NoGoSum_EmitsManifestOnly(t *testing.T) {
+	root := t.TempDir()
+
+	const modContent = `module github.com/example/no-sum
+
+go 1.21
+
+require github.com/example/alpha v1.0.0
+`
+	mustWrite(t, filepath.Join(root, "go.mod"), modContent)
+	// Intentionally no go.sum.
+
+	parser := &fakeParser{}
+	storage := newFakeStorage()
+	r := NewRunner(parser, storage)
+
+	ref := core.ArtifactRef{ArtifactID: "github.com/example/no-sum", Branch: "main"}
+	if err := r.Ingest(context.Background(), root, ref, 1); err != nil {
+		t.Fatalf("Ingest with no go.sum: %v", err)
+	}
+
+	var manifestCount, lockCount int
+	for _, n := range storage.nodes {
+		if n.DepExt == nil {
+			continue
+		}
+		switch n.DepExt.Surface {
+		case "manifest":
+			manifestCount++
+		case "lock":
+			lockCount++
+		}
+	}
+
+	if manifestCount != 1 {
+		t.Errorf("manifest dep nodes: got %d, want 1", manifestCount)
+	}
+	if lockCount != 0 {
+		t.Errorf("lock dep nodes: got %d, want 0 (no go.sum)", lockCount)
+	}
+}
+
 func TestNewRunner_NilPorts_Panic(t *testing.T) {
 	t.Run("nil parser", func(t *testing.T) {
 		defer func() {

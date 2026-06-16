@@ -199,8 +199,59 @@ func clearEnv(t *testing.T) {
 		"HYLLA_DGRAPH_POOL_SIZE",
 		"HYLLA_DGRAPH_CONNECT_TIMEOUT",
 		"HYLLA_LOG_LEVEL",
+		"HYLLA_DEBRIEFS_DIR",
 	} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
 	}
+}
+
+// TestLoad_DebriefsDir_DefaultAndOverride verifies that DebriefsDir defaults to
+// ".hylla/debriefs/" and can be overridden via both a TOML file key
+// (debriefs_dir) and the HYLLA_DEBRIEFS_DIR environment variable.
+func TestLoad_DebriefsDir_DefaultAndOverride(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		clearEnv(t)
+		missing := filepath.Join(t.TempDir(), "absent.toml")
+
+		got, err := config.Load(missing)
+		if err != nil {
+			t.Fatalf("Load(missing) = %v, want nil", err)
+		}
+		if got.DebriefsDir != ".hylla/debriefs/" {
+			t.Errorf("DebriefsDir = %q, want .hylla/debriefs/", got.DebriefsDir)
+		}
+	})
+
+	t.Run("file override", func(t *testing.T) {
+		clearEnv(t)
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.toml")
+		body := "debriefs_dir = \"/custom/debriefs\"\n"
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+
+		got, err := config.Load(path)
+		if err != nil {
+			t.Fatalf("Load = %v, want nil", err)
+		}
+		if got.DebriefsDir != "/custom/debriefs" {
+			t.Errorf("DebriefsDir = %q, want /custom/debriefs", got.DebriefsDir)
+		}
+	})
+
+	t.Run("env override", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("HYLLA_DEBRIEFS_DIR", "/env/debriefs")
+		missing := filepath.Join(t.TempDir(), "absent.toml")
+
+		got, err := config.Load(missing)
+		if err != nil {
+			t.Fatalf("Load = %v, want nil", err)
+		}
+		if got.DebriefsDir != "/env/debriefs" {
+			t.Errorf("DebriefsDir = %q, want /env/debriefs", got.DebriefsDir)
+		}
+	})
 }

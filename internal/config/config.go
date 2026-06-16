@@ -37,6 +37,11 @@ type Config struct {
 
 	// LogLevel selects log verbosity. One of: "debug", "info", "warn", "error".
 	LogLevel string
+
+	// DebriefsDir is the directory LoadRecipes scans for *.toml recipe files.
+	// It defaults to ".hylla/debriefs/". A missing directory is not an error —
+	// debriefs are optional (see internal/debrief.LoadRecipes).
+	DebriefsDir string
 }
 
 // DGraphConfig mirrors the subset of the DGraph storage adapter's Config that
@@ -66,7 +71,8 @@ func Default() Config {
 			PoolSize:       8,
 			ConnectTimeout: 10 * time.Second,
 		},
-		LogLevel: "info",
+		LogLevel:    "info",
+		DebriefsDir: ".hylla/debriefs/",
 	}
 }
 
@@ -80,7 +86,8 @@ type fileSchema struct {
 		PoolSize       *int    `toml:"pool_size"`
 		ConnectTimeout *string `toml:"connect_timeout"`
 	} `toml:"dgraph"`
-	LogLevel *string `toml:"log_level"`
+	LogLevel    *string `toml:"log_level"`
+	DebriefsDir *string `toml:"debriefs_dir"`
 }
 
 // Load resolves the effective configuration by overlaying, in increasing
@@ -144,6 +151,9 @@ func overlayFile(cfg *Config, path string) error {
 	if fs.LogLevel != nil {
 		cfg.LogLevel = *fs.LogLevel
 	}
+	if fs.DebriefsDir != nil {
+		cfg.DebriefsDir = *fs.DebriefsDir
+	}
 
 	return nil
 }
@@ -171,6 +181,9 @@ func overlayEnv(cfg *Config) error {
 	}
 	if v, ok := os.LookupEnv("HYLLA_LOG_LEVEL"); ok {
 		cfg.LogLevel = v
+	}
+	if v, ok := os.LookupEnv("HYLLA_DEBRIEFS_DIR"); ok {
+		cfg.DebriefsDir = v
 	}
 	return nil
 }

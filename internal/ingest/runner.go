@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -197,7 +198,7 @@ func (r *Runner) Ingest(ctx context.Context, repoPath string, ref core.ArtifactR
 		return nil
 	}
 
-	// Route the CHANGED files by kind across THREE paths, checked in priority
+	// Route the CHANGED files by kind across FOUR paths, checked in priority
 	// order per file:
 	//
 	//   1. loader path  — binary documents (isLoaderPath, e.g. .pdf) when a
@@ -207,13 +208,19 @@ func (r *Runner) Ingest(ctx context.Context, repoPath string, ref core.ArtifactR
 	//      parser, and forwarding binary bytes would cause a spurious parse error.
 	//   2. doc path      — text docs (isDocPath, e.g. .md) when a DocParser is
 	//      wired → BuildDoc → doc.File / doc.Section.
-	//   3. code path     — everything else → ParseFiles + BuildFile → code.* nodes.
+	//   3. dep path      — dependency manifests (isDepManifestPath, e.g. go.mod /
+	//      go.sum) → BuildDeps → dep.Module nodes on the "manifest" and "lock"
+	//      surfaces. Pairs are resolved by directory: the runner finds all go.mod
+	//      files among the dep candidates, then reads each go.mod's sibling go.sum
+	//      (which may be absent — that is the "missing-lock" drift signal).
+	//   4. code path     — everything else → ParseFiles + BuildFile → code.* nodes.
 	//
 	// A file routes to at most one path. Loader-path files are always excluded from
 	// the code path regardless of whether any doc port is wired.
 	codeFiles := make([]string, 0, len(changedFiles))
 	var docFiles []string
 	var loaderFiles []string
+	var depFiles []string
 	for _, f := range changedFiles {
 		switch {
 		case isLoaderPath(f):
@@ -223,6 +230,8 @@ func (r *Runner) Ingest(ctx context.Context, repoPath string, ref core.ArtifactR
 			// else: loader-path file with no docLoader — silently dropped.
 		case r.docParser != nil && isDocPath(f):
 			docFiles = append(docFiles, f)
+		case isDepManifestPath(f):
+			depFiles = append(depFiles, f)
 		default:
 			codeFiles = append(codeFiles, f)
 		}
@@ -275,6 +284,78 @@ func (r *Runner) Ingest(ctx context.Context, repoPath string, ref core.ArtifactR
 		res := BuildDocLoad(rel, path, loaded, src, ref, ver, now)
 		allNodes = append(allNodes, res.nodes...)
 		allEdges = append(allEdges, res.edges...)
+	}
+
+	// Dep path — dependency-manifest pairs (go.mod + optional go.sum).
+	//
+	// Strategy: collect the set of unique directories containing at least one
+	// changed dep-manifest file, then process each directory's go.mod + go.sum
+	// pair in full. Processing a directory when only go.sum changed (not go.mod)
+	// is safe because the eviction step above already removed all dep nodes keyed
+	// to that go.sum; rewriting them from the current file state converges to a
+	// fresh, consistent snapshot.
+	//
+	// go.sum may be absent (no lock file yet, or a module root with only go.mod) —
+	// in that case BuildDeps receives empty sumSrc and emits zero lock nodes. That
+	// absence is exactly the "missing-lock" drift signal surfaced downstream by
+	// DepDrift (ports.DriftMissingLock).
+	if len(depFiles) > 0 {
+		// Collect unique directory paths that have at least one changed dep file.
+		depDirs := make(map[string]struct{}, len(depFiles))
+		for _, f := range depFiles {
+			depDirs[filepath.Dir(f)] = struct{}{}
+		}
+
+		for dir := range depDirs {
+			modPath := filepath.Join(dir, "go.mod")
+			sumPath := filepath.Join(dir, "go.sum")
+
+			modSrc, err := os.ReadFile(modPath)
+			if err != nil {
+				return fmt.Errorf("ingest: read dep manifest %q: %w", modPath, err)
+			}
+
+			// go.sum may legitimately be absent (missing-lock drift signal); in
+			// that case sumSrc is nil and BuildDeps emits zero lock nodes without error.
+			var sumSrc []byte
+			if rawSum, err := os.ReadFile(sumPath); err == nil {
+				sumSrc = rawSum
+			} else if !os.IsNotExist(err) {
+				return fmt.Errorf("ingest: read dep lock %q: %w", sumPath, err)
+			}
+
+			modRel := fileRel(ports.ParsedFile{Path: modPath}, ref)
+			sumRel := fileRel(ports.ParsedFile{Path: sumPath}, ref)
+
+			res, err := BuildDeps(modRel, sumRel, modSrc, sumSrc, ref, ver, now)
+			if err != nil {
+				return fmt.Errorf("ingest: build deps from %q: %w", modPath, err)
+			}
+
+			// Stamp FilePath and FileRawHash on each node so the incremental model
+			// can evict stale dep nodes by file path on the next ingest. Manifest
+			// nodes key to the go.mod absolute path; lock nodes key to go.sum.
+			// Without these fields, storedFileHashes would never see dep nodes
+			// (it skips nodes with an empty FilePath), and DeleteNodesByFilePath
+			// would never evict them on re-ingest.
+			modRawHash := string(core.RawFileHash(modSrc))
+			sumRawHash := ""
+			if len(sumSrc) > 0 {
+				sumRawHash = string(core.RawFileHash(sumSrc))
+			}
+			for i := range res.nodes {
+				if res.nodes[i].DepExt != nil && res.nodes[i].DepExt.Surface == "manifest" {
+					res.nodes[i].Core.FilePath = modPath
+					res.nodes[i].Core.FileRawHash = modRawHash
+				} else if res.nodes[i].DepExt != nil && res.nodes[i].DepExt.Surface == "lock" {
+					res.nodes[i].Core.FilePath = sumPath
+					res.nodes[i].Core.FileRawHash = sumRawHash
+				}
+			}
+
+			allNodes = append(allNodes, res.nodes...)
+			// BuildDeps emits no edges (drift JOIN is a query-time operation).
+		}
 	}
 
 	// Deterministic write order independent of walk/parse timing.

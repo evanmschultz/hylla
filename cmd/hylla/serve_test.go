@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/evanmschultz/hylla/internal/config"
 	"github.com/evanmschultz/hylla/internal/core"
+	"github.com/evanmschultz/hylla/internal/debrief"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
 
@@ -196,7 +199,7 @@ func TestServeOverTransport_ServesUntilClientDisconnects(t *testing.T) {
 
 	serveErr := make(chan error, 1)
 	go func() {
-		serveErr <- serveOverTransport(context.Background(), stubStorage{}, serverTransport)
+		serveErr <- serveOverTransport(context.Background(), stubStorage{}, serverTransport, nil)
 	}()
 
 	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)
@@ -231,7 +234,7 @@ func TestServeOverTransport_ExposesIngestTool(t *testing.T) {
 
 	serveErr := make(chan error, 1)
 	go func() {
-		serveErr <- serveOverTransport(context.Background(), stubStorage{}, serverTransport)
+		serveErr <- serveOverTransport(context.Background(), stubStorage{}, serverTransport, nil)
 	}()
 
 	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)
@@ -266,8 +269,120 @@ func TestServeOverTransport_ExposesIngestTool(t *testing.T) {
 func TestServeOverTransport_RejectsNilStorage(t *testing.T) {
 	serverTransport, _ := sdkmcp.NewInMemoryTransports()
 
-	if err := serveOverTransport(context.Background(), nil, serverTransport); err == nil {
+	if err := serveOverTransport(context.Background(), nil, serverTransport, nil); err == nil {
 		t.Fatal("serveOverTransport with nil storage = nil error, want failure")
+	}
+}
+
+// TestServeOverTransport_ExposesDebriefToolsWhenRecipesWired proves that when a
+// non-empty RecipeSet is passed to serveOverTransport, the hylla_debrief_run and
+// hylla_debrief_list tools appear in the MCP tool list. This is the production-
+// path regression guard for the §6.13 debrief wiring gap: without WithDebriefs
+// the tools never register, no matter what recipe files exist on disk.
+//
+// The recipe set is constructed in-process (via debrief.NewRecipeSet) to keep
+// the test hermetic — the loader itself is covered by loader_test.go.
+func TestServeOverTransport_ExposesDebriefToolsWhenRecipesWired(t *testing.T) {
+	// Build a minimal valid Class-A recipe so the set is non-empty.
+	r := debrief.Recipe{
+		Name:   "test-recipe",
+		Class:  debrief.RecipeClassDeterministic,
+		Scope:  "pkg",
+		Checks: []debrief.CheckCategory{debrief.CheckLeak},
+		Budget: debrief.TokenBudget{MaxTokens: 1000},
+	}
+	set, err := debrief.NewRecipeSet(r)
+	if err != nil {
+		t.Fatalf("NewRecipeSet = %v, want nil", err)
+	}
+
+	serverTransport, clientTransport := sdkmcp.NewInMemoryTransports()
+
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- serveOverTransport(context.Background(), stubStorage{}, serverTransport, set)
+	}()
+
+	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)
+	session, err := client.Connect(context.Background(), clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client Connect() = %v, want nil", err)
+	}
+	defer func() { _ = session.Close() }()
+
+	res, err := session.ListTools(context.Background(), &sdkmcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools() = %v, want nil", err)
+	}
+
+	toolNames := make(map[string]bool, len(res.Tools))
+	for _, tool := range res.Tools {
+		toolNames[tool.Name] = true
+	}
+
+	for _, want := range []string{"hylla_debrief_run", "hylla_debrief_list"} {
+		if !toolNames[want] {
+			var names []string
+			for n := range toolNames {
+				names = append(names, n)
+			}
+			t.Errorf("%s not exposed (WithDebriefs not wired); tools = %v", want, names)
+		}
+	}
+}
+
+// TestServeOverTransport_LoadsRecipesFromDebriefsDir proves the end-to-end
+// integration between LoadRecipes and serveOverTransport: recipe TOML files in a
+// temp dir are loaded via config.DebriefsDir, wired via WithDebriefs, and the
+// resulting tools appear in the served MCP tool list.
+func TestServeOverTransport_LoadsRecipesFromDebriefsDir(t *testing.T) {
+	dir := t.TempDir()
+	body := `
+name   = "dir-recipe"
+class  = "A"
+scope  = "pkg"
+checks = ["leak"]
+[budget]
+max_tokens = 512
+`
+	if err := os.WriteFile(filepath.Join(dir, "dir-recipe.toml"), []byte(body), 0o600); err != nil {
+		t.Fatalf("write recipe file: %v", err)
+	}
+
+	recipes, err := debrief.LoadRecipes(dir)
+	if err != nil {
+		t.Fatalf("LoadRecipes = %v, want nil", err)
+	}
+
+	serverTransport, clientTransport := sdkmcp.NewInMemoryTransports()
+
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- serveOverTransport(context.Background(), stubStorage{}, serverTransport, recipes)
+	}()
+
+	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)
+	session, err := client.Connect(context.Background(), clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client Connect() = %v, want nil", err)
+	}
+	defer func() { _ = session.Close() }()
+
+	res, err := session.ListTools(context.Background(), &sdkmcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools() = %v, want nil", err)
+	}
+
+	toolNames := make(map[string]bool, len(res.Tools))
+	for _, tool := range res.Tools {
+		toolNames[tool.Name] = true
+	}
+	if !toolNames["hylla_debrief_run"] {
+		var names []string
+		for n := range toolNames {
+			names = append(names, n)
+		}
+		t.Fatalf("hylla_debrief_run not exposed after loading recipes from dir; tools = %v", names)
 	}
 }
 
@@ -283,7 +398,7 @@ func TestServeOverTransport_ExposesVulnDriftTool(t *testing.T) {
 	go func() {
 		// driftCapableStorage satisfies both ports.StoragePort and ports.DriftChecker;
 		// the type assertion in serveOverTransport wires WithDriftChecker.
-		serveErr <- serveOverTransport(context.Background(), driftCapableStorage{}, serverTransport)
+		serveErr <- serveOverTransport(context.Background(), driftCapableStorage{}, serverTransport, nil)
 	}()
 
 	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)

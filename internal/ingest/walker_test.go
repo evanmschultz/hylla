@@ -104,6 +104,41 @@ func TestWalkRepo_MarkdownExtension_Collected(t *testing.T) {
 	}
 }
 
+// TestWalkRepo_DepManifestFiles_Collected is the production-gap regression test
+// for the bug where go.mod and go.sum were silently skipped by the walker because
+// neither file has a langIDForPath result, isDocPath result, nor isLoaderPath
+// result. After the fix (isDepManifestPath added to the collect condition) both
+// files must appear in the WalkRepo result so the runner can route them to
+// BuildDeps.
+func TestWalkRepo_DepManifestFiles_Collected(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "go.mod"), "module github.com/example/repo\n\ngo 1.21\n")
+	mustWrite(t, filepath.Join(root, "go.sum"), "github.com/example/dep v1.0.0 h1:xxx=\n")
+	mustWrite(t, filepath.Join(root, "main.go"), "package main\n")
+	// Verify nested go.mod/go.sum are also collected (monorepo submodule scenario).
+	mustWrite(t, filepath.Join(root, "sub", "go.mod"), "module github.com/example/sub\n\ngo 1.21\n")
+
+	files, err := WalkRepo(root)
+	if err != nil {
+		t.Fatalf("WalkRepo: %v", err)
+	}
+
+	bases := make(map[string]int, len(files))
+	for _, f := range files {
+		bases[filepath.Base(f)]++
+	}
+
+	if bases["go.mod"] < 2 {
+		t.Errorf("expected at least 2 go.mod files (root + sub); got %d; files: %v", bases["go.mod"], files)
+	}
+	if bases["go.sum"] != 1 {
+		t.Errorf("expected 1 go.sum file; got %d; files: %v", bases["go.sum"], files)
+	}
+	if bases["main.go"] != 1 {
+		t.Errorf("expected 1 main.go file; got %d; files: %v", bases["main.go"], files)
+	}
+}
+
 func TestWalkRepo_FileAsRoot_Errors(t *testing.T) {
 	root := t.TempDir()
 	f := filepath.Join(root, "a.go")

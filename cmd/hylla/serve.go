@@ -13,6 +13,7 @@ import (
 	bageparser "github.com/evanmschultz/hylla/internal/adapters/parser/bage"
 	"github.com/evanmschultz/hylla/internal/adapters/storage/dgraph"
 	"github.com/evanmschultz/hylla/internal/config"
+	"github.com/evanmschultz/hylla/internal/debrief"
 	"github.com/evanmschultz/hylla/internal/mcp"
 	"github.com/evanmschultz/hylla/internal/ports"
 )
@@ -50,7 +51,16 @@ func runServe(ctx context.Context, cfg config.Config) error {
 		_ = adapter.Close()
 	}()
 
-	return serveOverTransport(ctx, adapter, &sdkmcp.StdioTransport{})
+	// Load §6.13 debrief recipes from the configured directory. A missing dir is
+	// not an error — debriefs are optional. A malformed recipe file fails loud
+	// (SPEC §1.1.5) so the operator learns about the configuration error up front
+	// rather than silently losing the debrief surface.
+	recipes, err := debrief.LoadRecipes(cfg.DebriefsDir)
+	if err != nil {
+		return fmt.Errorf("load debrief recipes: %w", err)
+	}
+
+	return serveOverTransport(ctx, adapter, &sdkmcp.StdioTransport{}, recipes)
 }
 
 // serveOverTransport constructs an mcp.Server over the given StoragePort and
@@ -65,7 +75,12 @@ func runServe(ctx context.Context, cfg config.Config) error {
 // a second parameter because both interfaces are satisfied by the same concrete
 // type and callers that pass a read-only stub (tests, future adapters) get
 // a graceful no-op: WithDriftChecker(nil) is treated as absent by the server.
-func serveOverTransport(ctx context.Context, storage ports.StoragePort, transport sdkmcp.Transport) error {
+//
+// Debriefs wiring: recipes is the pre-loaded §6.13 recipe set (from
+// debrief.LoadRecipes). When the set is non-nil and non-empty, the
+// hylla_debrief_run and hylla_debrief_list tools are registered. A nil or empty
+// set is treated as absent — WithDebriefs(nil) is a no-op by contract.
+func serveOverTransport(ctx context.Context, storage ports.StoragePort, transport sdkmcp.Transport, recipes *debrief.RecipeSet) error {
 	// Wire the bage structural parser so the production server registers the
 	// hylla_ingest WRITE tool (which has no meaning without a parser) and so the
 	// Class-A (deterministic §6.12) skill surface has a parser seam to gather
@@ -79,6 +94,13 @@ func serveOverTransport(ctx context.Context, storage ports.StoragePort, transpor
 	// type assertion yields nil, which WithDriftChecker treats as absent.
 	if dc, ok := storage.(ports.DriftChecker); ok {
 		opts = append(opts, mcp.WithDriftChecker(dc))
+	}
+
+	// Wire §6.13 debrief recipes when the set is non-empty so hylla_debrief_run
+	// and hylla_debrief_list register. An empty or nil set passes WithDebriefs(nil)
+	// which is a no-op — tools are simply absent, matching today's behavior.
+	if recipes != nil && len(recipes.Names()) > 0 {
+		opts = append(opts, mcp.WithDebriefs(recipes))
 	}
 
 	srv, err := mcp.NewServer(storage, opts...)
