@@ -135,7 +135,7 @@ func TestSearchNodes_MatchesByID_CaseInsensitive(t *testing.T) {
 	}
 	app := NewApp(artifact.New(fake), fake)
 
-	results, err := app.SearchNodes(context.Background(), "artifact", "github.com/evanmschultz/hylla", "main")
+	results, err := app.SearchNodes("artifact", "github.com/evanmschultz/hylla", "main")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestSearchNodes_MatchesBySummary(t *testing.T) {
 	app := NewApp(artifact.New(fake), fake)
 
 	// "hexagonal" only appears in the Summary of the StoragePort node.
-	results, err := app.SearchNodes(context.Background(), "hexagonal", "github.com/evanmschultz/hylla", "main")
+	results, err := app.SearchNodes("hexagonal", "github.com/evanmschultz/hylla", "main")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestSearchNodes_NoMatch_ReturnsEmptySlice(t *testing.T) {
 	}
 	app := NewApp(artifact.New(fake), fake)
 
-	results, err := app.SearchNodes(context.Background(), "xyznotfound", "github.com/evanmschultz/hylla", "main")
+	results, err := app.SearchNodes("xyznotfound", "github.com/evanmschultz/hylla", "main")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -196,7 +196,7 @@ func TestSearchNodes_StorageError_PropagatesUnchanged(t *testing.T) {
 	}
 	app := NewApp(artifact.New(fake), fake)
 
-	_, err := app.SearchNodes(context.Background(), "anything", "github.com/example/repo", "main")
+	_, err := app.SearchNodes("anything", "github.com/example/repo", "main")
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -210,7 +210,7 @@ func TestSearchNodes_ValidationRejectsEmptyQuery(t *testing.T) {
 	fake := ports.NewFakeStorage()
 	app := NewApp(artifact.New(fake), fake)
 
-	_, err := app.SearchNodes(context.Background(), "", "github.com/example/repo", "main")
+	_, err := app.SearchNodes("", "github.com/example/repo", "main")
 	if err == nil {
 		t.Fatal("expected error for empty query, got nil")
 	}
@@ -220,7 +220,7 @@ func TestSearchNodes_ValidationRejectsWhitespaceQuery(t *testing.T) {
 	fake := ports.NewFakeStorage()
 	app := NewApp(artifact.New(fake), fake)
 
-	_, err := app.SearchNodes(context.Background(), " trimme ", "github.com/example/repo", "main")
+	_, err := app.SearchNodes(" trimme ", "github.com/example/repo", "main")
 	if err == nil {
 		t.Fatal("expected error for query with surrounding whitespace, got nil")
 	}
@@ -230,7 +230,7 @@ func TestSearchNodes_ValidationRejectsEmptyArtifactID(t *testing.T) {
 	fake := ports.NewFakeStorage()
 	app := NewApp(artifact.New(fake), fake)
 
-	_, err := app.SearchNodes(context.Background(), "foo", "", "main")
+	_, err := app.SearchNodes("foo", "", "main")
 	if err == nil {
 		t.Fatal("expected error for empty artifactID, got nil")
 	}
@@ -240,7 +240,7 @@ func TestSearchNodes_ValidationRejectsWhitespaceArtifactID(t *testing.T) {
 	fake := ports.NewFakeStorage()
 	app := NewApp(artifact.New(fake), fake)
 
-	_, err := app.SearchNodes(context.Background(), "foo", " github.com/example/repo ", "main")
+	_, err := app.SearchNodes("foo", " github.com/example/repo ", "main")
 	if err == nil {
 		t.Fatal("expected error for artifactID with surrounding whitespace, got nil")
 	}
@@ -250,7 +250,7 @@ func TestSearchNodes_ValidationRejectsEmptyBranch(t *testing.T) {
 	fake := ports.NewFakeStorage()
 	app := NewApp(artifact.New(fake), fake)
 
-	_, err := app.SearchNodes(context.Background(), "foo", "github.com/example/repo", "")
+	_, err := app.SearchNodes("foo", "github.com/example/repo", "")
 	if err == nil {
 		t.Fatal("expected error for empty branch, got nil")
 	}
@@ -260,7 +260,7 @@ func TestSearchNodes_ValidationRejectsWhitespaceBranch(t *testing.T) {
 	fake := ports.NewFakeStorage()
 	app := NewApp(artifact.New(fake), fake)
 
-	_, err := app.SearchNodes(context.Background(), "foo", "github.com/example/repo", " main ")
+	_, err := app.SearchNodes("foo", "github.com/example/repo", " main ")
 	if err == nil {
 		t.Fatal("expected error for branch with surrounding whitespace, got nil")
 	}
@@ -273,7 +273,7 @@ func TestSearchNodes_ResultDTOShape(t *testing.T) {
 	}
 	app := NewApp(artifact.New(fake), fake)
 
-	results, err := app.SearchNodes(context.Background(), "StoragePort", "github.com/evanmschultz/hylla", "main")
+	results, err := app.SearchNodes("StoragePort", "github.com/evanmschultz/hylla", "main")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -389,7 +389,7 @@ func TestNodeDetail_Success_CodeNode(t *testing.T) {
 	fake.ReadNodeResult = codeNode
 	app := NewApp(artifact.New(fake), fake)
 
-	dto, err := app.NodeDetail(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, codeNode.Core.ID)
+	dto, err := app.NodeDetail(fixtureRef.ArtifactID, fixtureRef.Branch, codeNode.Core.ID)
 	if err != nil {
 		t.Fatalf("NodeDetail: unexpected error: %v", err)
 	}
@@ -426,7 +426,7 @@ func TestNodeDetail_Success_ConceptNode_PopulatesConceptFields(t *testing.T) {
 	fake.ReadNodeResult = conceptNode
 	app := NewApp(artifact.New(fake), fake)
 
-	dto, err := app.NodeDetail(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, conceptNode.Core.ID)
+	dto, err := app.NodeDetail(fixtureRef.ArtifactID, fixtureRef.Branch, conceptNode.Core.ID)
 	if err != nil {
 		t.Fatalf("NodeDetail: unexpected error: %v", err)
 	}
@@ -440,7 +440,7 @@ func TestNodeDetail_Success_ConceptNode_PopulatesConceptFields(t *testing.T) {
 
 func TestNodeDetail_ValidationRejectsEmptyArtifactID(t *testing.T) {
 	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
-	_, err := app.NodeDetail(context.Background(), "", "main", "someNode")
+	_, err := app.NodeDetail("", "main", "someNode")
 	if err == nil {
 		t.Fatal("expected error for empty artifactID, got nil")
 	}
@@ -451,7 +451,7 @@ func TestNodeDetail_ValidationRejectsEmptyArtifactID(t *testing.T) {
 
 func TestNodeDetail_ValidationRejectsEmptyBranch(t *testing.T) {
 	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
-	_, err := app.NodeDetail(context.Background(), "github.com/example/repo", "", "someNode")
+	_, err := app.NodeDetail("github.com/example/repo", "", "someNode")
 	if err == nil {
 		t.Fatal("expected error for empty branch, got nil")
 	}
@@ -462,7 +462,7 @@ func TestNodeDetail_ValidationRejectsEmptyBranch(t *testing.T) {
 
 func TestNodeDetail_ValidationRejectsEmptyNodeID(t *testing.T) {
 	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
-	_, err := app.NodeDetail(context.Background(), "github.com/example/repo", "main", "")
+	_, err := app.NodeDetail("github.com/example/repo", "main", "")
 	if err == nil {
 		t.Fatal("expected error for empty nodeID, got nil")
 	}
@@ -476,7 +476,7 @@ func TestNodeDetail_StorageError_ErrArtifactNotFound(t *testing.T) {
 	fake.ReadNodeErr = ports.ErrArtifactNotFound
 	app := NewApp(artifact.New(fake), fake)
 
-	_, err := app.NodeDetail(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, "missing-node")
+	_, err := app.NodeDetail(fixtureRef.ArtifactID, fixtureRef.Branch, "missing-node")
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -506,7 +506,7 @@ func TestNeighbors_OutDirection_ReturnsSubgraph(t *testing.T) {
 	fake.ReadNodeResult = fixtureNodes()[0]
 	app := NewApp(artifact.New(fake), fake)
 
-	dto, err := app.Neighbors(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, "internal/ports.StoragePort", "out")
+	dto, err := app.Neighbors(fixtureRef.ArtifactID, fixtureRef.Branch, "internal/ports.StoragePort", "out")
 	if err != nil {
 		t.Fatalf("Neighbors: unexpected error: %v", err)
 	}
@@ -555,7 +555,7 @@ func TestNeighbors_InDirection(t *testing.T) {
 	// Focal node = concept/hexagonal-architecture.
 	// "in" edges: expresses (StoragePort→concept) and analogous-to (concept→concept).
 	// Both have concept/hexagonal-architecture as TargetNodeID.
-	dto, err := app.Neighbors(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, "concept/hexagonal-architecture", "in")
+	dto, err := app.Neighbors(fixtureRef.ArtifactID, fixtureRef.Branch, "concept/hexagonal-architecture", "in")
 	if err != nil {
 		t.Fatalf("Neighbors in: unexpected error: %v", err)
 	}
@@ -601,7 +601,7 @@ func TestNeighbors_BothDirection(t *testing.T) {
 	// "in" edges:  expresses (StoragePort→concept) + analogous-to (concept→concept) — 2 edges.
 	// Union (both queries returned): 3 edges total (duplicates are NOT removed by Neighbors).
 	// Unique node IDs: {concept/hexagonal-architecture, internal/ports.StoragePort} = 2.
-	dto, err := app.Neighbors(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, "concept/hexagonal-architecture", "both")
+	dto, err := app.Neighbors(fixtureRef.ArtifactID, fixtureRef.Branch, "concept/hexagonal-architecture", "both")
 	if err != nil {
 		t.Fatalf("Neighbors both: unexpected error: %v", err)
 	}
@@ -627,7 +627,7 @@ func TestNeighbors_BothDirection(t *testing.T) {
 
 func TestNeighbors_InvalidDirection_ReturnsError(t *testing.T) {
 	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
-	_, err := app.Neighbors(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, "someNode", "sideways")
+	_, err := app.Neighbors(fixtureRef.ArtifactID, fixtureRef.Branch, "someNode", "sideways")
 	if err == nil {
 		t.Fatal("expected error for invalid direction, got nil")
 	}
@@ -638,7 +638,7 @@ func TestNeighbors_InvalidDirection_ReturnsError(t *testing.T) {
 
 func TestNeighbors_ValidationRejectsEmptyNodeID(t *testing.T) {
 	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
-	_, err := app.Neighbors(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, "", "out")
+	_, err := app.Neighbors(fixtureRef.ArtifactID, fixtureRef.Branch, "", "out")
 	if err == nil {
 		t.Fatal("expected error for empty nodeID, got nil")
 	}
@@ -652,7 +652,7 @@ func TestNeighbors_StorageEdgeError_Propagated(t *testing.T) {
 	fake.QueryEdgesErr = ports.ErrArtifactNotFound
 	app := NewApp(artifact.New(fake), fake)
 
-	_, err := app.Neighbors(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, "someNode", "out")
+	_, err := app.Neighbors(fixtureRef.ArtifactID, fixtureRef.Branch, "someNode", "out")
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -678,7 +678,7 @@ func TestListArtifacts_ReturnsExpectedDTOs(t *testing.T) {
 	}
 
 	app := NewApp(artifact.New(fake), fake)
-	dtos, err := app.ListArtifacts(context.Background())
+	dtos, err := app.ListArtifacts()
 	if err != nil {
 		t.Fatalf("ListArtifacts: unexpected error: %v", err)
 	}
@@ -702,7 +702,7 @@ func TestListArtifacts_EmptyStore_ReturnsEmptySlice(t *testing.T) {
 	fake := ports.NewFakeStorage()
 	app := NewApp(artifact.New(fake), fake)
 
-	dtos, err := app.ListArtifacts(context.Background())
+	dtos, err := app.ListArtifacts()
 	if err != nil {
 		t.Fatalf("ListArtifacts: unexpected error: %v", err)
 	}
@@ -718,7 +718,7 @@ func TestListArtifacts_MissingMetadata_IncludesEntryWithEmptyFields(t *testing.T
 	fake.ReadArtifactErr = ports.ErrArtifactNotFound
 
 	app := NewApp(artifact.New(fake), fake)
-	dtos, err := app.ListArtifacts(context.Background())
+	dtos, err := app.ListArtifacts()
 	if err != nil {
 		t.Fatalf("ListArtifacts: unexpected error: %v", err)
 	}
@@ -738,7 +738,7 @@ func TestListArtifacts_StorageListError_Propagated(t *testing.T) {
 	fake.ListArtifactsErr = errors.New("list failed")
 	app := NewApp(artifact.New(fake), fake)
 
-	_, err := app.ListArtifacts(context.Background())
+	_, err := app.ListArtifacts()
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -754,7 +754,7 @@ func TestConceptsForArtifact_ReturnsConceptNodesAndEdges(t *testing.T) {
 	fake.QueryEdgesResult = fixtureEdges()
 	app := NewApp(artifact.New(fake), fake)
 
-	dto, err := app.ConceptsForArtifact(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch)
+	dto, err := app.ConceptsForArtifact(fixtureRef.ArtifactID, fixtureRef.Branch)
 	if err != nil {
 		t.Fatalf("ConceptsForArtifact: unexpected error: %v", err)
 	}
@@ -793,7 +793,7 @@ func TestConceptsForArtifact_ReturnsConceptNodesAndEdges(t *testing.T) {
 
 func TestConceptsForArtifact_ValidationRejectsEmptyArtifactID(t *testing.T) {
 	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
-	_, err := app.ConceptsForArtifact(context.Background(), "", "main")
+	_, err := app.ConceptsForArtifact("", "main")
 	if err == nil {
 		t.Fatal("expected error for empty artifactID, got nil")
 	}
@@ -804,7 +804,7 @@ func TestConceptsForArtifact_ValidationRejectsEmptyArtifactID(t *testing.T) {
 
 func TestConceptsForArtifact_ValidationRejectsEmptyBranch(t *testing.T) {
 	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
-	_, err := app.ConceptsForArtifact(context.Background(), "github.com/example/repo", "")
+	_, err := app.ConceptsForArtifact("github.com/example/repo", "")
 	if err == nil {
 		t.Fatal("expected error for empty branch, got nil")
 	}
@@ -820,7 +820,7 @@ func TestConceptsForArtifact_NoConceptNodes_ReturnsEmptyGraph(t *testing.T) {
 	fake.QueryEdgesResult = []ports.Edge{}
 	app := NewApp(artifact.New(fake), fake)
 
-	dto, err := app.ConceptsForArtifact(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch)
+	dto, err := app.ConceptsForArtifact(fixtureRef.ArtifactID, fixtureRef.Branch)
 	if err != nil {
 		t.Fatalf("ConceptsForArtifact: unexpected error: %v", err)
 	}
@@ -837,7 +837,7 @@ func TestConceptsForArtifact_StorageError_Propagated(t *testing.T) {
 	fake.QueryNodesErr = ports.ErrArtifactNotFound
 	app := NewApp(artifact.New(fake), fake)
 
-	_, err := app.ConceptsForArtifact(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch)
+	_, err := app.ConceptsForArtifact(fixtureRef.ArtifactID, fixtureRef.Branch)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -867,7 +867,7 @@ func TestGraphForArtifact_NodeDTOPopulatesKindAndSummary(t *testing.T) {
 	}
 	app := NewApp(artifact.New(fake), fake)
 
-	dto, err := app.GraphForArtifact(context.Background(), ref.ArtifactID, ref.Branch)
+	dto, err := app.GraphForArtifact(ref.ArtifactID, ref.Branch)
 	if err != nil {
 		t.Fatalf("GraphForArtifact: unexpected error: %v", err)
 	}
@@ -915,7 +915,7 @@ func TestNodeDetail_IncludesEnrichmentStatus(t *testing.T) {
 			fake.ReadNodeResult = node
 			app := NewApp(artifact.New(fake), fake)
 
-			dto, err := app.NodeDetail(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, node.Core.ID)
+			dto, err := app.NodeDetail(fixtureRef.ArtifactID, fixtureRef.Branch, node.Core.ID)
 			if err != nil {
 				t.Fatalf("NodeDetail: unexpected error: %v", err)
 			}
@@ -967,7 +967,7 @@ func TestDriftForArtifact_ReturnsMappedFindings(t *testing.T) {
 	dc := &driftCapableStorage{FakeStorage: ports.NewFakeStorage(), findings: preset}
 	app := NewApp(artifact.New(dc), dc)
 
-	dtos, err := app.DriftForArtifact(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch)
+	dtos, err := app.DriftForArtifact(fixtureRef.ArtifactID, fixtureRef.Branch)
 	if err != nil {
 		t.Fatalf("DriftForArtifact: unexpected error: %v", err)
 	}
@@ -1012,7 +1012,7 @@ func TestDriftForArtifact_NoDriftChecker_ReturnsEmptySlice(t *testing.T) {
 	fake := ports.NewFakeStorage()
 	app := NewApp(artifact.New(fake), fake)
 
-	dtos, err := app.DriftForArtifact(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch)
+	dtos, err := app.DriftForArtifact(fixtureRef.ArtifactID, fixtureRef.Branch)
 	if err != nil {
 		t.Fatalf("DriftForArtifact without DriftChecker: unexpected error: %v", err)
 	}
@@ -1028,7 +1028,7 @@ func TestDriftForArtifact_NoDriftChecker_ReturnsEmptySlice(t *testing.T) {
 // artifactID returns ErrInvalidDriftRef.
 func TestDriftForArtifact_ValidationRejectsEmptyArtifactID(t *testing.T) {
 	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
-	_, err := app.DriftForArtifact(context.Background(), "", "main")
+	_, err := app.DriftForArtifact("", "main")
 	if err == nil {
 		t.Fatal("expected error for empty artifactID, got nil")
 	}
@@ -1041,7 +1041,7 @@ func TestDriftForArtifact_ValidationRejectsEmptyArtifactID(t *testing.T) {
 // returns ErrInvalidDriftRef.
 func TestDriftForArtifact_ValidationRejectsEmptyBranch(t *testing.T) {
 	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
-	_, err := app.DriftForArtifact(context.Background(), "github.com/example/repo", "")
+	_, err := app.DriftForArtifact("github.com/example/repo", "")
 	if err == nil {
 		t.Fatal("expected error for empty branch, got nil")
 	}
@@ -1078,7 +1078,7 @@ func TestNodePageImage_ReturnsDataURI(t *testing.T) {
 	fake.ReadNodeResult = pageNode
 	app := NewApp(artifact.New(fake), fake, WithBlobStore(bs))
 
-	result, err := app.NodePageImage(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, pageNode.Core.ID)
+	result, err := app.NodePageImage(fixtureRef.ArtifactID, fixtureRef.Branch, pageNode.Core.ID)
 	if err != nil {
 		t.Fatalf("NodePageImage: unexpected error: %v", err)
 	}
@@ -1108,7 +1108,7 @@ func TestNodePageImage_NoPageImage_ReturnsEmpty(t *testing.T) {
 	bs := ports.NewFakeBlobStore()
 	app := NewApp(artifact.New(fake), fake, WithBlobStore(bs))
 
-	result, err := app.NodePageImage(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, docNode.Core.ID)
+	result, err := app.NodePageImage(fixtureRef.ArtifactID, fixtureRef.Branch, docNode.Core.ID)
 	if err != nil {
 		t.Fatalf("NodePageImage (no PageImage): unexpected error: %v", err)
 	}
@@ -1142,7 +1142,7 @@ func TestNodePageImage_NoBlobStore_ReturnsEmpty(t *testing.T) {
 	// App constructed WITHOUT WithBlobStore — blobs field is nil.
 	app := NewApp(artifact.New(fake), fake)
 
-	result, err := app.NodePageImage(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, pageNode.Core.ID)
+	result, err := app.NodePageImage(fixtureRef.ArtifactID, fixtureRef.Branch, pageNode.Core.ID)
 	if err != nil {
 		t.Fatalf("NodePageImage (no BlobStore): unexpected error: %v", err)
 	}
@@ -1155,7 +1155,7 @@ func TestNodePageImage_NoBlobStore_ReturnsEmpty(t *testing.T) {
 // returns ErrInvalidNodeRef.
 func TestNodePageImage_ValidationRejectsEmptyNodeID(t *testing.T) {
 	app := NewApp(artifact.New(ports.NewFakeStorage()), ports.NewFakeStorage())
-	_, err := app.NodePageImage(context.Background(), fixtureRef.ArtifactID, fixtureRef.Branch, "")
+	_, err := app.NodePageImage(fixtureRef.ArtifactID, fixtureRef.Branch, "")
 	if err == nil {
 		t.Fatal("expected error for empty nodeID, got nil")
 	}

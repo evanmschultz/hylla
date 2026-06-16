@@ -130,9 +130,8 @@ func TestApp_GetArtifact_ReturnsDTOFromService(t *testing.T) {
 		},
 	}
 	app := NewApp(artifact.New(fake), fake)
-	ctx := context.Background()
 
-	got, err := app.GetArtifact(ctx, "github.com/evanmschultz/hylla@polyglot-foundation")
+	got, err := app.GetArtifact("github.com/evanmschultz/hylla@polyglot-foundation")
 	if err != nil {
 		t.Fatalf("GetArtifact() error = %v; want nil", err)
 	}
@@ -167,9 +166,8 @@ func TestApp_GetArtifact_PropagatesNotFound(t *testing.T) {
 		ReadArtifactErr: ports.ErrArtifactNotFound,
 	}
 	app := NewApp(artifact.New(fake), fake)
-	ctx := context.Background()
 
-	_, err := app.GetArtifact(ctx, "github.com/evanmschultz/hylla@main")
+	_, err := app.GetArtifact("github.com/evanmschultz/hylla@main")
 	if !errors.Is(err, ports.ErrArtifactNotFound) {
 		t.Errorf("GetArtifact() error = %v; want errors.Is(err, ports.ErrArtifactNotFound)", err)
 	}
@@ -193,9 +191,8 @@ func TestApp_GetArtifact_RejectsInvalidRefs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &ports.FakeStorage{}
 			app := NewApp(artifact.New(fake), fake)
-			ctx := context.Background()
 
-			_, err := app.GetArtifact(ctx, tc.ref)
+			_, err := app.GetArtifact(tc.ref)
 			if !errors.Is(err, ErrInvalidArtifactRef) {
 				t.Errorf("GetArtifact(%q) error = %v; want errors.Is(err, ErrInvalidArtifactRef)", tc.ref, err)
 			}
@@ -322,9 +319,8 @@ func TestApp_GraphForArtifact_ReturnsNodeDTOs(t *testing.T) {
 		QueryEdgesResult: nil,
 	}
 	app := NewApp(artifact.New(fake), fake)
-	ctx := context.Background()
 
-	got, err := app.GraphForArtifact(ctx, "github.com/evanmschultz/hylla", "main")
+	got, err := app.GraphForArtifact("github.com/evanmschultz/hylla", "main")
 	if err != nil {
 		t.Fatalf("GraphForArtifact() error = %v; want nil", err)
 	}
@@ -414,9 +410,8 @@ func TestApp_GraphForArtifact_ReturnsEdgeDTOs(t *testing.T) {
 		},
 	}
 	app := NewApp(artifact.New(fake), fake)
-	ctx := context.Background()
 
-	got, err := app.GraphForArtifact(ctx, ref.ArtifactID, ref.Branch)
+	got, err := app.GraphForArtifact(ref.ArtifactID, ref.Branch)
 	if err != nil {
 		t.Fatalf("GraphForArtifact() error = %v; want nil", err)
 	}
@@ -474,9 +469,8 @@ func TestApp_GraphForArtifact_PropagatesEdgeStorageError(t *testing.T) {
 		QueryEdgesErr: ports.ErrArtifactNotFound,
 	}
 	app := NewApp(artifact.New(fake), fake)
-	ctx := context.Background()
 
-	_, err := app.GraphForArtifact(ctx, ref.ArtifactID, ref.Branch)
+	_, err := app.GraphForArtifact(ref.ArtifactID, ref.Branch)
 	if !errors.Is(err, ports.ErrArtifactNotFound) {
 		t.Errorf("GraphForArtifact() edge error = %v; want errors.Is(err, ports.ErrArtifactNotFound)", err)
 	}
@@ -489,9 +483,8 @@ func TestApp_GraphForArtifact_EmptyNodes(t *testing.T) {
 		QueryNodesResult: []ports.Node{},
 	}
 	app := NewApp(artifact.New(fake), fake)
-	ctx := context.Background()
 
-	got, err := app.GraphForArtifact(ctx, "github.com/evanmschultz/hylla", "main")
+	got, err := app.GraphForArtifact("github.com/evanmschultz/hylla", "main")
 	if err != nil {
 		t.Fatalf("GraphForArtifact() error = %v; want nil", err)
 	}
@@ -522,9 +515,8 @@ func TestApp_GraphForArtifact_RejectsInvalidRefs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &ports.FakeStorage{}
 			app := NewApp(artifact.New(fake), fake)
-			ctx := context.Background()
 
-			_, err := app.GraphForArtifact(ctx, tc.artifactID, tc.branch)
+			_, err := app.GraphForArtifact(tc.artifactID, tc.branch)
 			if !errors.Is(err, ErrInvalidGraphRef) {
 				t.Errorf("GraphForArtifact(%q, %q) error = %v; want errors.Is(err, ErrInvalidGraphRef)",
 					tc.artifactID, tc.branch, err)
@@ -606,9 +598,8 @@ func TestApp_GraphForArtifact_PropagatesStorageError(t *testing.T) {
 		QueryNodesErr: ports.ErrArtifactNotFound,
 	}
 	app := NewApp(artifact.New(fake), fake)
-	ctx := context.Background()
 
-	_, err := app.GraphForArtifact(ctx, "github.com/foo", "main")
+	_, err := app.GraphForArtifact("github.com/foo", "main")
 	if !errors.Is(err, ports.ErrArtifactNotFound) {
 		t.Errorf("GraphForArtifact() error = %v; want errors.Is(err, ports.ErrArtifactNotFound)", err)
 	}

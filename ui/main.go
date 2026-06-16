@@ -90,6 +90,13 @@ func WithBlobStore(bs ports.BlobStore) AppOption {
 // behaves identically to the previous non-variadic signature.
 // It panics if artifacts or storage is nil, since both are required for the
 // IPC bindings to function correctly.
+//
+// a.ctx is initialised to context.Background() so that bound methods (which
+// use a.ctx directly after Wails v2.12 removed implicit context injection) have
+// a valid non-nil context even before startup() is called — in particular,
+// during unit tests that call methods on App without going through the Wails
+// runtime. The real Wails runtime calls startup(ctx) immediately after NewApp,
+// replacing a.ctx with the live cancellable context.
 func NewApp(artifacts artifact.Artifact, storage ports.StoragePort, opts ...AppOption) *App {
 	if artifacts == nil {
 		panic("NewApp: artifacts service is nil")
@@ -98,6 +105,7 @@ func NewApp(artifacts artifact.Artifact, storage ports.StoragePort, opts ...AppO
 		panic("NewApp: storage port is nil")
 	}
 	a := &App{
+		ctx:       context.Background(),
 		artifacts: artifacts,
 		storage:   storage,
 	}
@@ -127,7 +135,11 @@ func (a *App) Ping() string {
 // multiple "@" characters — all with ErrInvalidArtifactRef. A valid ref is
 // split on the first "@" and delegated to the injected artifact service;
 // service and storage errors are propagated unchanged.
-func (a *App) GetArtifact(ctx context.Context, ref string) (ArtifactDTO, error) {
+//
+// Wails v2.12 does not inject context.Context into bound methods via IPC
+// reflection; the context parameter has been removed and a.ctx (set in
+// startup and defaulted to context.Background() in NewApp) is used instead.
+func (a *App) GetArtifact(ref string) (ArtifactDTO, error) {
 	// Reject leading/trailing whitespace before any other check.
 	if strings.TrimSpace(ref) != ref {
 		return ArtifactDTO{}, fmt.Errorf("GetArtifact: %w: leading/trailing whitespace in ref %q", ErrInvalidArtifactRef, ref)
@@ -149,7 +161,7 @@ func (a *App) GetArtifact(ctx context.Context, ref string) (ArtifactDTO, error) 
 	if strings.Contains(branch, "@") {
 		return ArtifactDTO{}, fmt.Errorf("GetArtifact: %w: ref %q contains multiple '@'", ErrInvalidArtifactRef, ref)
 	}
-	meta, err := a.artifacts.Get(ctx, core.ArtifactRef{ArtifactID: artifactID, Branch: branch})
+	meta, err := a.artifacts.Get(a.ctx, core.ArtifactRef{ArtifactID: artifactID, Branch: branch})
 	if err != nil {
 		return ArtifactDTO{}, err
 	}
@@ -165,7 +177,10 @@ func (a *App) GetArtifact(ctx context.Context, ref string) (ArtifactDTO, error) 
 // branch must be non-empty and must not contain leading/trailing whitespace.
 // Either violation returns ErrInvalidGraphRef. Storage errors are propagated
 // unchanged so callers can errors.Is against ports.ErrArtifactNotFound.
-func (a *App) GraphForArtifact(ctx context.Context, artifactID, branch string) (GraphDTO, error) {
+//
+// Wails v2.12 does not inject context.Context into bound methods via IPC
+// reflection; the context parameter has been removed and a.ctx is used instead.
+func (a *App) GraphForArtifact(artifactID, branch string) (GraphDTO, error) {
 	if strings.TrimSpace(artifactID) != artifactID || artifactID == "" {
 		return GraphDTO{}, fmt.Errorf("GraphForArtifact: %w: artifactID %q is empty or has leading/trailing whitespace", ErrInvalidGraphRef, artifactID)
 	}
@@ -173,11 +188,11 @@ func (a *App) GraphForArtifact(ctx context.Context, artifactID, branch string) (
 		return GraphDTO{}, fmt.Errorf("GraphForArtifact: %w: branch %q is empty or has leading/trailing whitespace", ErrInvalidGraphRef, branch)
 	}
 	ref := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
-	nodes, err := a.storage.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: ref})
+	nodes, err := a.storage.QueryNodes(a.ctx, ports.NodeQuery{ArtifactRef: ref})
 	if err != nil {
 		return GraphDTO{}, err
 	}
-	edges, err := a.storage.QueryEdges(ctx, ports.EdgeQuery{ArtifactRef: ref})
+	edges, err := a.storage.QueryEdges(a.ctx, ports.EdgeQuery{ArtifactRef: ref})
 	if err != nil {
 		return GraphDTO{}, err
 	}
@@ -199,7 +214,10 @@ const searchNodesCap = 500
 // branch must be non-empty and must not contain leading/trailing whitespace.
 // Any of these violations returns ErrInvalidSearchQuery. Storage errors are
 // propagated unchanged so callers can errors.Is against ports.ErrArtifactNotFound.
-func (a *App) SearchNodes(ctx context.Context, query, artifactID, branch string) ([]SearchResultDTO, error) {
+//
+// Wails v2.12 does not inject context.Context into bound methods via IPC
+// reflection; the context parameter has been removed and a.ctx is used instead.
+func (a *App) SearchNodes(query, artifactID, branch string) ([]SearchResultDTO, error) {
 	if strings.TrimSpace(query) != query || query == "" {
 		return nil, fmt.Errorf("SearchNodes: %w: query %q is empty or has leading/trailing whitespace", ErrInvalidSearchQuery, query)
 	}
@@ -211,7 +229,7 @@ func (a *App) SearchNodes(ctx context.Context, query, artifactID, branch string)
 	}
 
 	ref := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
-	nodes, err := a.storage.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: ref, Limit: searchNodesCap})
+	nodes, err := a.storage.QueryNodes(a.ctx, ports.NodeQuery{ArtifactRef: ref, Limit: searchNodesCap})
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +258,10 @@ func (a *App) SearchNodes(ctx context.Context, query, artifactID, branch string)
 // nodeID must be non-empty and must not contain leading/trailing whitespace.
 // Any violation returns ErrInvalidNodeRef. Storage errors (including
 // ports.ErrArtifactNotFound for a missing node) are propagated unchanged.
-func (a *App) NodeDetail(ctx context.Context, artifactID, branch, nodeID string) (NodeDetailDTO, error) {
+//
+// Wails v2.12 does not inject context.Context into bound methods via IPC
+// reflection; the context parameter has been removed and a.ctx is used instead.
+func (a *App) NodeDetail(artifactID, branch, nodeID string) (NodeDetailDTO, error) {
 	if strings.TrimSpace(artifactID) != artifactID || artifactID == "" {
 		return NodeDetailDTO{}, fmt.Errorf("NodeDetail: %w: artifactID %q is empty or has leading/trailing whitespace", ErrInvalidNodeRef, artifactID)
 	}
@@ -251,7 +272,7 @@ func (a *App) NodeDetail(ctx context.Context, artifactID, branch, nodeID string)
 		return NodeDetailDTO{}, fmt.Errorf("NodeDetail: %w: nodeID %q is empty or has leading/trailing whitespace", ErrInvalidNodeRef, nodeID)
 	}
 	ref := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
-	n, err := a.storage.ReadNode(ctx, ref, nodeID)
+	n, err := a.storage.ReadNode(a.ctx, ref, nodeID)
 	if err != nil {
 		return NodeDetailDTO{}, err
 	}
@@ -273,7 +294,10 @@ func (a *App) NodeDetail(ctx context.Context, artifactID, branch, nodeID string)
 // artifactID, branch, and nodeID follow the same whitespace/empty validation
 // rules as NodeDetail. direction must be one of "out", "in", "both"; any other
 // value returns ErrInvalidDirection. Storage errors are propagated unchanged.
-func (a *App) Neighbors(ctx context.Context, artifactID, branch, nodeID, direction string) (GraphDTO, error) {
+//
+// Wails v2.12 does not inject context.Context into bound methods via IPC
+// reflection; the context parameter has been removed and a.ctx is used instead.
+func (a *App) Neighbors(artifactID, branch, nodeID, direction string) (GraphDTO, error) {
 	if strings.TrimSpace(artifactID) != artifactID || artifactID == "" {
 		return GraphDTO{}, fmt.Errorf("Neighbors: %w: artifactID %q is empty or has leading/trailing whitespace", ErrInvalidNodeRef, artifactID)
 	}
@@ -297,14 +321,14 @@ func (a *App) Neighbors(ctx context.Context, artifactID, branch, nodeID, directi
 	// at this layer — the FE renderer is expected to handle duplicate edge IDs.
 	var edges []ports.Edge
 	if direction == "out" || direction == "both" {
-		out, err := a.storage.QueryEdges(ctx, ports.EdgeQuery{ArtifactRef: ref, SourceNodeID: nodeID})
+		out, err := a.storage.QueryEdges(a.ctx, ports.EdgeQuery{ArtifactRef: ref, SourceNodeID: nodeID})
 		if err != nil {
 			return GraphDTO{}, err
 		}
 		edges = append(edges, out...)
 	}
 	if direction == "in" || direction == "both" {
-		in, err := a.storage.QueryEdges(ctx, ports.EdgeQuery{ArtifactRef: ref, TargetNodeID: nodeID})
+		in, err := a.storage.QueryEdges(a.ctx, ports.EdgeQuery{ArtifactRef: ref, TargetNodeID: nodeID})
 		if err != nil {
 			return GraphDTO{}, err
 		}
@@ -327,7 +351,7 @@ func (a *App) Neighbors(ctx context.Context, artifactID, branch, nodeID, directi
 	// read port method is deferred to a future drop.
 	nodes := make([]ports.Node, 0, len(idSet))
 	for id := range idSet {
-		n, err := a.storage.ReadNode(ctx, ref, id)
+		n, err := a.storage.ReadNode(a.ctx, ref, id)
 		if err != nil {
 			return GraphDTO{}, err
 		}
@@ -348,14 +372,17 @@ func (a *App) Neighbors(ctx context.Context, artifactID, branch, nodeID, directi
 // from ReadArtifact are propagated unchanged and abort the call.
 //
 // Storage errors from the inner List call are propagated unchanged.
-func (a *App) ListArtifacts(ctx context.Context) ([]ArtifactSummaryDTO, error) {
-	refs, err := a.artifacts.List(ctx)
+//
+// Wails v2.12 does not inject context.Context into bound methods via IPC
+// reflection; the context parameter has been removed and a.ctx is used instead.
+func (a *App) ListArtifacts() ([]ArtifactSummaryDTO, error) {
+	refs, err := a.artifacts.List(a.ctx)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]ArtifactSummaryDTO, 0, len(refs))
 	for _, ref := range refs {
-		meta, err := a.artifacts.Get(ctx, ref)
+		meta, err := a.artifacts.Get(a.ctx, ref)
 		if err != nil {
 			if errors.Is(err, ports.ErrArtifactNotFound) {
 				// Metadata record absent for a ref that has ingested nodes:
@@ -384,7 +411,10 @@ func (a *App) ListArtifacts(ctx context.Context) ([]ArtifactSummaryDTO, error) {
 //
 // artifactID and branch follow the same validation rules as GraphForArtifact.
 // Storage errors are propagated unchanged.
-func (a *App) ConceptsForArtifact(ctx context.Context, artifactID, branch string) (GraphDTO, error) {
+//
+// Wails v2.12 does not inject context.Context into bound methods via IPC
+// reflection; the context parameter has been removed and a.ctx is used instead.
+func (a *App) ConceptsForArtifact(artifactID, branch string) (GraphDTO, error) {
 	if strings.TrimSpace(artifactID) != artifactID || artifactID == "" {
 		return GraphDTO{}, fmt.Errorf("ConceptsForArtifact: %w: artifactID %q is empty or has leading/trailing whitespace", ErrInvalidGraphRef, artifactID)
 	}
@@ -396,7 +426,7 @@ func (a *App) ConceptsForArtifact(ctx context.Context, artifactID, branch string
 	// Query concept.* nodes for this artifact. The Kind filter on NodeQuery
 	// narrows server-side; the FakeStorage/DGraph adapter applies it per the
 	// StoragePort contract.
-	nodes, err := a.storage.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: ref, Kind: "concept.Concept"})
+	nodes, err := a.storage.QueryNodes(a.ctx, ports.NodeQuery{ArtifactRef: ref, Kind: "concept.Concept"})
 	if err != nil {
 		return GraphDTO{}, err
 	}
@@ -406,7 +436,7 @@ func (a *App) ConceptsForArtifact(ctx context.Context, artifactID, branch string
 	// RelationKind multi-value filter in the current field set, so we fetch
 	// the full edge set once and filter in memory — the concept edge count is
 	// small relative to the full edge set for typical artifacts.
-	allEdges, err := a.storage.QueryEdges(ctx, ports.EdgeQuery{ArtifactRef: ref})
+	allEdges, err := a.storage.QueryEdges(a.ctx, ports.EdgeQuery{ArtifactRef: ref})
 	if err != nil {
 		return GraphDTO{}, err
 	}
@@ -451,7 +481,10 @@ func (a *App) ConceptsForArtifact(ctx context.Context, artifactID, branch string
 //
 // artifactID and branch follow the same whitespace/empty validation rules as
 // GraphForArtifact; violations return ErrInvalidDriftRef.
-func (a *App) DriftForArtifact(ctx context.Context, artifactID, branch string) ([]DriftFindingDTO, error) {
+//
+// Wails v2.12 does not inject context.Context into bound methods via IPC
+// reflection; the context parameter has been removed and a.ctx is used instead.
+func (a *App) DriftForArtifact(artifactID, branch string) ([]DriftFindingDTO, error) {
 	if strings.TrimSpace(artifactID) != artifactID || artifactID == "" {
 		return nil, fmt.Errorf("DriftForArtifact: %w: artifactID %q is empty or has leading/trailing whitespace", ErrInvalidDriftRef, artifactID)
 	}
@@ -468,7 +501,7 @@ func (a *App) DriftForArtifact(ctx context.Context, artifactID, branch string) (
 	}
 
 	ref := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
-	findings, err := dc.DepDrift(ctx, ref)
+	findings, err := dc.DepDrift(a.ctx, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -500,7 +533,10 @@ func (a *App) DriftForArtifact(ctx context.Context, artifactID, branch string) (
 //
 // artifactID, branch, and nodeID follow the same whitespace/empty validation
 // rules as NodeDetail; violations return ErrInvalidNodeRef.
-func (a *App) NodePageImage(ctx context.Context, artifactID, branch, nodeID string) (string, error) {
+//
+// Wails v2.12 does not inject context.Context into bound methods via IPC
+// reflection; the context parameter has been removed and a.ctx is used instead.
+func (a *App) NodePageImage(artifactID, branch, nodeID string) (string, error) {
 	if strings.TrimSpace(artifactID) != artifactID || artifactID == "" {
 		return "", fmt.Errorf("NodePageImage: %w: artifactID %q is empty or has leading/trailing whitespace", ErrInvalidNodeRef, artifactID)
 	}
@@ -512,7 +548,7 @@ func (a *App) NodePageImage(ctx context.Context, artifactID, branch, nodeID stri
 	}
 
 	ref := core.ArtifactRef{ArtifactID: artifactID, Branch: branch}
-	n, err := a.storage.ReadNode(ctx, ref, nodeID)
+	n, err := a.storage.ReadNode(a.ctx, ref, nodeID)
 	if err != nil {
 		return "", err
 	}
@@ -522,7 +558,7 @@ func (a *App) NodePageImage(ctx context.Context, artifactID, branch, nodeID stri
 		return "", nil
 	}
 
-	data, err := a.blobs.Get(ctx, *n.DocExt.PageImage)
+	data, err := a.blobs.Get(a.ctx, *n.DocExt.PageImage)
 	if err != nil {
 		return "", fmt.Errorf("NodePageImage: fetch blob for node %q: %w", nodeID, err)
 	}

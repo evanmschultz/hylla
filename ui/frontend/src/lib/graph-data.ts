@@ -186,10 +186,9 @@ export async function loadGraph(
     // Live path: call the Wails binding. The binding marshals Go GraphDTO to
     // JSON; field names match the GraphDTO interface (id, label, x, y, etc.)
     // via the json tags in ui/types.go GraphNodeDTO / GraphEdgeDTO.
-    // Wails v2 IPC forwards JS args positionally: arg1=context, arg2=artifactID,
-    // arg3=branch. Pass undefined for the context slot (mirrors the GetArtifact
-    // calling convention in ArtifactLiveRow.tsx: GetArtifact(undefined as any, ref)).
-    const raw = await window.go.main.App.GraphForArtifact(undefined, artifactID, branch);
+    // Wails v2.12 removed implicit context.Context injection from bound methods;
+    // the Go signature is now ctx-free so JS callers pass only the real args.
+    const raw = await window.go.main.App.GraphForArtifact(artifactID, branch);
     return mapRawGraphDTO(raw);
   }
 
@@ -258,7 +257,7 @@ export async function loadNeighbors(
   direction: "out" | "in" | "both" = "both",
 ): Promise<GraphDTO> {
   if (isWailsAvailable()) {
-    const raw = await window.go.main.App.Neighbors(undefined, artifactID, branch, nodeID, direction);
+    const raw = await window.go.main.App.Neighbors(artifactID, branch, nodeID, direction);
     return mapRawGraphDTO(raw);
   }
   // Stub: empty subgraph (no neighbors in mock context).
@@ -285,7 +284,7 @@ export async function loadNodeDetail(
   nodeID: string,
 ): Promise<NodeDetailResult> {
   if (isWailsAvailable()) {
-    const raw = await window.go.main.App.NodeDetail(undefined, artifactID, branch, nodeID);
+    const raw = await window.go.main.App.NodeDetail(artifactID, branch, nodeID);
     return {
       id: raw.id,
       kind: raw.kind,
@@ -317,7 +316,7 @@ export async function loadNodeDetail(
  */
 export async function loadArtifacts(): Promise<ArtifactSummary[]> {
   if (isWailsAvailable()) {
-    const raw = await window.go.main.App.ListArtifacts(undefined);
+    const raw = await window.go.main.App.ListArtifacts();
     return raw.map((a) => ({
       artifactID: a.artifactID,
       branch: a.branch,
@@ -352,7 +351,7 @@ export async function loadConcepts(
   branch: string = DEFAULT_BRANCH,
 ): Promise<GraphDTO> {
   if (isWailsAvailable()) {
-    const raw = await window.go.main.App.ConceptsForArtifact(undefined, artifactID, branch);
+    const raw = await window.go.main.App.ConceptsForArtifact(artifactID, branch);
     return mapRawGraphDTO(raw);
   }
   // Stub: small concept subgraph for mock context.
@@ -378,7 +377,7 @@ export async function loadDrift(
   branch: string,
 ): Promise<DriftFinding[]> {
   if (isWailsAvailable()) {
-    const raw = await window.go.main.App.DriftForArtifact(undefined, artifactID, branch);
+    const raw = await window.go.main.App.DriftForArtifact(artifactID, branch);
     return raw.map((f) => ({
       module: f.module,
       ecosystem: f.ecosystem,
@@ -410,7 +409,7 @@ export async function loadNodePageImage(
   nodeID: string,
 ): Promise<string> {
   if (isWailsAvailable()) {
-    return window.go.main.App.NodePageImage(undefined, artifactID, branch, nodeID);
+    return window.go.main.App.NodePageImage(artifactID, branch, nodeID);
   }
   // Stub: no image in mock context.
   return "";

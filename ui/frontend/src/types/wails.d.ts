@@ -119,33 +119,27 @@ declare global {
       main: {
         App: {
           Ping(): Promise<string>;
+          // Wails v2.12: context.Context removed from all bound method signatures
+          // (the runtime no longer injects it via IPC reflection). JS callers pass
+          // only the real business arguments — no ctx/undefined slot.
           GetArtifact(ref: string): Promise<ArtifactDTO>;
-          // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
-          // artifactID is arg2, branch is arg3 — positional IPC forwarding.
-          GraphForArtifact(ctx: undefined, artifactID: string, branch: string): Promise<GraphDTOWails>;
-          // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
-          // query is arg2, artifactID is arg3, branch is arg4.
-          SearchNodes(ctx: undefined, query: string, artifactID: string, branch: string): Promise<SearchResultDTO[]>;
-          // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
-          // artifactID is arg2, branch is arg3, nodeID is arg4.
-          NodeDetail(ctx: undefined, artifactID: string, branch: string, nodeID: string): Promise<NodeDetailDTO>;
-          // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
-          // artifactID is arg2, branch is arg3, nodeID is arg4, direction is arg5.
+          GraphForArtifact(artifactID: string, branch: string): Promise<GraphDTOWails>;
+          // query, artifactID, branch — no ctx prefix.
+          SearchNodes(query: string, artifactID: string, branch: string): Promise<SearchResultDTO[]>;
+          // artifactID, branch, nodeID — no ctx prefix.
+          NodeDetail(artifactID: string, branch: string, nodeID: string): Promise<NodeDetailDTO>;
+          // artifactID, branch, nodeID, direction — no ctx prefix.
           // direction must be one of "out", "in", "both".
-          Neighbors(ctx: undefined, artifactID: string, branch: string, nodeID: string, direction: string): Promise<GraphDTOWails>;
-          // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
-          ListArtifacts(ctx: undefined): Promise<ArtifactSummaryDTO[]>;
-          // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
-          // artifactID is arg2, branch is arg3.
-          ConceptsForArtifact(ctx: undefined, artifactID: string, branch: string): Promise<GraphDTOWails>;
-          // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
-          // artifactID is arg2, branch is arg3.
+          Neighbors(artifactID: string, branch: string, nodeID: string, direction: string): Promise<GraphDTOWails>;
+          ListArtifacts(): Promise<ArtifactSummaryDTO[]>;
+          // artifactID, branch — no ctx prefix.
+          ConceptsForArtifact(artifactID: string, branch: string): Promise<GraphDTOWails>;
+          // artifactID, branch — no ctx prefix.
           // Returns [] when the storage backend does not implement DriftChecker.
-          DriftForArtifact(ctx: undefined, artifactID: string, branch: string): Promise<DriftFindingDTO[]>;
-          // ctx is the Wails v2 context slot (arg1); pass undefined from JS.
-          // artifactID is arg2, branch is arg3, nodeID is arg4.
+          DriftForArtifact(artifactID: string, branch: string): Promise<DriftFindingDTO[]>;
+          // artifactID, branch, nodeID — no ctx prefix.
           // Returns "" when the node has no page image or BlobStore is unavailable.
-          NodePageImage(ctx: undefined, artifactID: string, branch: string, nodeID: string): Promise<string>;
+          NodePageImage(artifactID: string, branch: string, nodeID: string): Promise<string>;
         };
       };
     };

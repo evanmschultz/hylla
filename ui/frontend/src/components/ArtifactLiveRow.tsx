@@ -28,9 +28,8 @@
  * hydrated via `client:load` from the consuming Astro page. Inline Astro
  * script cannot call Go bindings without the injected bridge.
  *
- * Calling convention: the Wails v2 code generator exposes context.Context as
- * the first JS argument (arg1). Pass `undefined` for arg1 — the Wails runtime
- * ignores it on the JS side. The ref string is arg2.
+ * Calling convention: Wails v2.12 removed context.Context from bound method
+ * signatures. Pass only the ref string — no ctx/undefined slot needed.
  */
 
 import { createResource, createSignal, onMount, Show } from "solid-js";
@@ -58,9 +57,9 @@ const ArtifactLiveRow: Component = () => {
   onMount(() => setMounted(true));
 
   const [data] = createResource(mounted, async () => {
-    // arg1 = context.Context (Wails v2 generator exposes it; pass undefined —
-    // the runtime ignores it on the JS side). arg2 = ref string.
-    return GetArtifact(undefined as any, SEEDED_REF);
+    // Wails v2.12: context.Context removed from bound method signatures.
+    // Pass only the ref string — no ctx/undefined slot.
+    return GetArtifact(SEEDED_REF);
   });
 
   // During SSR: mounted()=false → data.loading=false, data()=undefined → 'loading'.

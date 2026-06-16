@@ -84,7 +84,7 @@ const SearchLiveView: Component = () => {
     // the runtime ignores it on the JS side). arg2 = query, arg3 = artifactID,
     // arg4 = branch — positional IPC forwarding per Wails v2 codegen convention.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return SearchNodes(undefined as any, q, SEEDED_ARTIFACT_ID, SEEDED_BRANCH);
+    return SearchNodes(q, SEEDED_ARTIFACT_ID, SEEDED_BRANCH);
   });
 
   const state = (): "idle" | "loading" | "ready" | "error" => {
