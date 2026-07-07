@@ -1,0 +1,130 @@
+//! `IngestReport` — real, non-zero counts of what one
+//! `IngestPipeline::ingest` call actually did.
+//!
+//! `docs/RUST_REWRITE_EVALUATION.md` ("cli-config" CHANGE item): the Go MVP's
+//! ingest report returned zero counts even on a successful ingest.
+//! `hylla_model::ApplyReport` is the storage-layer half of that fix (every
+//! count is a real observation, never a placeholder); this type is the
+//! ingest-layer half — `nodes_written`/`edges_written`/`windows_closed` are
+//! read straight back off the real `ApplyReport` a single `Storage::apply`
+//! call returned (never re-derived or guessed), and `blobs_stored` is
+//! tallied while actually building each file's output.
+
+use camino::Utf8PathBuf;
+use serde::{Deserialize, Serialize};
+
+/// Why one walked file was skipped rather than built into the graph.
+///
+/// A typed enum (never a free-text string) so a caller can branch on the
+/// reason instead of string-matching it — the same discipline
+/// `hylla_storage::StorageError`'s own doc comment describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SkipReason {
+    /// The file routed to the non-byte-addressable document pipeline
+    /// ([`crate::router::Route::Doc`]), but this `IngestPipeline` was built
+    /// with no `DocLoader` configured (see [`crate::runner::run_file`]'s
+    /// doc). Skipping — rather than failing the whole ingest — lets a
+    /// caller ingest a purely-code repo without binding the native pdfium
+    /// library; the skip is still reported explicitly here rather than
+    /// silently dropping the file (SPEC §1.1.22 NO SILENT CAPS).
+    NoDocLoaderConfigured,
+}
+
+impl std::fmt::Display for SkipReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SkipReason::NoDocLoaderConfigured => {
+                write!(f, "no DocLoader configured for this pipeline")
+            }
+        }
+    }
+}
+
+/// One skipped file, paired with why it was skipped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedFile {
+    /// The path (as yielded by the walk) that was skipped.
+    pub path: Utf8PathBuf,
+    /// Why this file was skipped rather than built.
+    pub reason: SkipReason,
+}
+
+/// The result of one `IngestPipeline::ingest` call.
+///
+/// Every count describes THIS call only, matching the same "no folded-in
+/// running totals" contract `hylla_model::ApplyReport` documents, so a
+/// caller can verify "this ingest did what I expected" independent of prior
+/// ingest history.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct IngestReport {
+    /// Total files the repo walk yielded, before routing/skip decisions.
+    pub files_walked: u64,
+    /// Files actually built into nodes/edges and applied to storage.
+    pub files_ingested: u64,
+    /// Files the walk yielded but were NOT built — always
+    /// `skipped.len() as u64`. See [`Self::skipped`] for the reason behind
+    /// each one; never a bare count standing in for silently-dropped detail.
+    pub files_skipped: u64,
+    /// Every skipped file with its reason.
+    pub skipped: Vec<SkippedFile>,
+    /// Nodes written by this ingest's `Storage::apply` call, read straight
+    /// off the real `hylla_model::ApplyReport`.
+    pub nodes_written: u64,
+    /// Edges written — see [`Self::nodes_written`].
+    pub edges_written: u64,
+    /// Content-addressed blobs stored while building doc-pipeline files
+    /// (Layer0 raw bytes + one Layer1 page image per page — SPEC §6.6.6).
+    pub blobs_stored: u64,
+    /// Previously-open version windows closed by this ingest's `apply`
+    /// call — a positive count on a re-ingest is the caller's proof real
+    /// time-travel happened rather than an in-place overwrite.
+    pub windows_closed: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn default_report_is_all_zero_and_no_skips() {
+        let r = IngestReport::default();
+        assert_eq!(r.files_walked, 0);
+        assert_eq!(r.files_ingested, 0);
+        assert_eq!(r.files_skipped, 0);
+        assert!(r.skipped.is_empty());
+        assert_eq!(r.nodes_written, 0);
+        assert_eq!(r.edges_written, 0);
+        assert_eq!(r.blobs_stored, 0);
+        assert_eq!(r.windows_closed, 0);
+    }
+
+    #[test]
+    fn skip_reason_displays_a_human_readable_message() {
+        assert_eq!(
+            SkipReason::NoDocLoaderConfigured.to_string(),
+            "no DocLoader configured for this pipeline"
+        );
+    }
+
+    #[test]
+    fn ingest_report_serde_round_trips_with_skips() {
+        let report = IngestReport {
+            files_walked: 3,
+            files_ingested: 2,
+            files_skipped: 1,
+            skipped: vec![SkippedFile {
+                path: Utf8PathBuf::from("paper.pdf"),
+                reason: SkipReason::NoDocLoaderConfigured,
+            }],
+            nodes_written: 10,
+            edges_written: 5,
+            blobs_stored: 0,
+            windows_closed: 0,
+        };
+        let json = serde_json::to_string(&report).unwrap();
+        let back: IngestReport = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, report);
+    }
+}

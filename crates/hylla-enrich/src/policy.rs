@@ -108,10 +108,8 @@ impl EligibilityPolicy for DefaultEligibilityPolicy {
 
 #[cfg(test)]
 mod tests {
-    use camino::Utf8PathBuf;
     use hylla_model::{ArtifactRef, HashHex, Locator, NodeIdBuilder, Scope};
     use pretty_assertions::assert_eq;
-    use smol_str::SmolStr;
 
     use super::*;
 
@@ -120,8 +118,8 @@ mod tests {
         NodeCore {
             id: NodeIdBuilder::new(&artifact).segment("x").build(),
             scope: Scope::Artifact(artifact),
-            kind: SmolStr::from(kind),
-            name: SmolStr::from("x"),
+            kind: kind.into(),
+            name: "x".into(),
             locator: None,
         }
     }
@@ -194,7 +192,7 @@ mod tests {
         let policy = DefaultEligibilityPolicy;
         let mut n = node_with_kind("code.Function");
         n.locator = Some(Locator {
-            file_path: Utf8PathBuf::from("src/lib.rs"),
+            file_path: "src/lib.rs".into(),
             start_byte: 0,
             end_byte: 10,
             start_line: 1,

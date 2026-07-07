@@ -18,6 +18,75 @@ pub use candidate::{CandidateError, ConceptCandidate};
 pub use mint::{HUMAN_CURATED_PROVENANCE, MintDecision, MintedEdges, mint_or_resolve, upsert};
 pub use slug::ConceptSlug;
 
+/// Storage-backed submission handlers: the `Storage`-port-consuming half of
+/// this crate the module doc above promises, built directly on
+/// [`candidate`]/[`mint`]/[`slug`] and [`analogy`]. Each file-backed
+/// submodule owns one MCP-tool-shaped handler; declared inline here (like
+/// [`analogy`] below) rather than via a separate `handlers/mod.rs` so the
+/// crate's whole module tree stays visible from this one file.
+pub mod handlers {
+    pub mod link;
+    pub mod submit;
+
+    pub use link::{LinkCorpusError, LinkCorpusOutcome, link_corpus};
+    pub use submit::{
+        SubmitConceptOutcome, SubmitConceptRequest, SubmitConceptsError, submit_concepts,
+    };
+}
+
+/// Cross-domain concept analogy: embeddings PREFILTER + LLM pairwise
+/// VERDICT (SPEC §4.3.2), with per-model thresholds sourced from
+/// `hylla-config` (§1.1.25 — never a hardcoded constant).
+///
+/// An inline module rather than a separate `analogy.rs`/`analogy/mod.rs`
+/// file: its three concerns (`prefilter`, `verdict`, `threshold`) are each
+/// their own file-backed submodule declared directly here, and
+/// `AnalogyError` is the one error type all three share.
+pub mod analogy {
+    use thiserror::Error;
+
+    pub mod prefilter;
+    pub mod threshold;
+    pub mod verdict;
+
+    pub use prefilter::{
+        PrefilterConcept, PrefilterOutcome, RankedPair, embed_and_rank, rank_pairs,
+    };
+    pub use threshold::thresholds_for;
+    pub use verdict::{
+        AcceptedPair, ChatAnalogyJudge, RejectReason, RejectedPair, VerdictOutcome, judge_pairs,
+    };
+
+    /// Errors from the analogy pipeline: a per-model threshold lookup miss,
+    /// an underlying LLM-seam failure, or a caller-bug input shape. Typed so
+    /// callers branch on the variant (e.g. treat `MissingModelThresholds`
+    /// distinctly from a transport failure) rather than string-matching.
+    #[derive(Debug, Error)]
+    pub enum AnalogyError {
+        /// Per-model threshold lookup failed (SPEC §1.1.25) — no configured
+        /// threshold for the exact model id this pipeline ran with.
+        #[error(transparent)]
+        Config(#[from] hylla_config::ConfigError),
+        /// The embedder or judge call itself failed.
+        #[error(transparent)]
+        Llm(#[from] hylla_llm::LlmError),
+        /// `embed_and_rank` was called with zero concepts — a caller bug,
+        /// not a valid "no candidates" result.
+        #[error("cannot prefilter an empty concept batch")]
+        EmptyBatch,
+        /// The embedder returned a different number of vectors than inputs
+        /// given — a provider bug that must surface loudly, never be
+        /// silently truncated or zip-padded away.
+        #[error("embedder returned {actual} vectors for {expected} inputs")]
+        EmbeddingCountMismatch {
+            /// Number of summaries sent to the embedder.
+            expected: usize,
+            /// Number of vectors the embedder actually returned.
+            actual: usize,
+        },
+    }
+}
+
 use smol_str::SmolStr;
 
 /// A corpus-scoped concept node.

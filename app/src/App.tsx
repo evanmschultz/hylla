@@ -1,50 +1,40 @@
-import { createSignal } from "solid-js";
-import logo from "./assets/logo.svg";
-import { invoke } from "@tauri-apps/api/core";
-import "./App.css";
+import type { JSX } from "solid-js";
+import { Match, Switch, createSignal } from "solid-js";
+import { GraphView } from "./components/Graph/GraphView";
+import { Layout } from "./ui/Layout";
+import { ArtifactList } from "./views/ArtifactList";
+import { Search } from "./views/Search";
+import "./styles/global.css";
 
-function App() {
-  const [greetMsg, setGreetMsg] = createSignal("");
-  const [name, setName] = createSignal("");
+type ViewId = "artifacts" | "search" | "graph";
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name: name() }));
-  }
+const NAV_ITEMS: { id: ViewId; label: string }[] = [
+  { id: "artifacts", label: "Artifacts" },
+  { id: "search", label: "Search" },
+  { id: "graph", label: "Graph" },
+];
+
+function App(): JSX.Element {
+  const [view, setView] = createSignal<ViewId>("artifacts");
 
   return (
-    <main class="container">
-      <h1>Welcome to Tauri + Solid</h1>
-
-      <div class="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" class="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" class="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://solidjs.com" target="_blank">
-          <img src={logo} class="logo solid" alt="Solid logo" />
-        </a>
-      </div>
-      <p>Click on the Tauri, Vite, and Solid logos to learn more.</p>
-
-      <form
-        class="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg()}</p>
-    </main>
+    <Layout
+      items={NAV_ITEMS}
+      active={view()}
+      onSelect={(id) => setView(id as ViewId)}
+    >
+      <Switch>
+        <Match when={view() === "artifacts"}>
+          <ArtifactList />
+        </Match>
+        <Match when={view() === "search"}>
+          <Search />
+        </Match>
+        <Match when={view() === "graph"}>
+          <GraphView />
+        </Match>
+      </Switch>
+    </Layout>
   );
 }
 

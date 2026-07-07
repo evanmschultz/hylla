@@ -17,6 +17,8 @@ hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
 hylla-storage-turso = { path = "../hylla-storage-turso" }
 hylla-blob-fs = { path = "../hylla-blob-fs" }
+hylla-doc = { path = "../hylla-doc" }
+camino = { workspace = true }
 hylla-ingest = { path = "../hylla-ingest" }
 hylla-search = { path = "../hylla-search" }
 hylla-debrief = { path = "../hylla-debrief" }

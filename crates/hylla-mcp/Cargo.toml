@@ -16,6 +16,9 @@ hylla-debrief = { path = "../hylla-debrief" }
 hylla-enrich = { path = "../hylla-enrich" }
 hylla-concept = { path = "../hylla-concept" }
 hylla-ingest = { path = "../hylla-ingest" }
+hylla-doc = { path = "../hylla-doc" }
+hylla-blob-fs = { path = "../hylla-blob-fs" }
+camino = { workspace = true }
 hylla-gdd = { path = "../hylla-gdd" }
 hylla-llm = { path = "../hylla-llm" }
 hylla-config = { path = "../hylla-config" }

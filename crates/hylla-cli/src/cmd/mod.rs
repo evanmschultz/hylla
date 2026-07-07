@@ -1,0 +1,140 @@
+//! The `hylla` command tree: `serve`, `ingest`, `debrief`, `config show`.
+//!
+//! [`run`] is the single dispatch point `main.rs` calls into — it returns
+//! `Result<Option<Report>, anyhow::Error>` rather than always producing a
+//! `Report` because `serve` (see [`serve`]'s module doc) must NEVER touch
+//! stdout via `Report::print`: returning `None` for that arm is what makes
+//! stdout protocol purity a property of the dispatch code itself, not
+//! something every future subcommand has to remember to preserve.
+//!
+//! Every subcommand returns `anyhow::Result` rather than a per-command
+//! `thiserror` enum — `hylla-cli` is the workspace's bin edge (nothing
+//! outside this crate consumes its error types), which is exactly the case
+//! the project's error-handling rule carves out for `anyhow`; the typed
+//! errors from every library crate this CLI calls into (`hylla-config`,
+//! `hylla-model`, `hylla-storage-turso`, `hylla-debrief`, `hylla-ingest`,
+//! `hylla-mcp`) stay fully reachable via `anyhow::Error::downcast_ref` (see
+//! `cmd::ingest`'s and `cmd::debrief`'s own tests) — `anyhow` layers
+//! human-readable context without erasing them.
+
+pub mod common;
+pub mod config;
+pub mod debrief;
+pub mod ingest;
+pub mod serve;
+
+use camino::Utf8PathBuf;
+use clap::{Parser, Subcommand};
+
+use crate::report::Report;
+
+/// The `hylla` binary's top-level CLI surface.
+#[derive(Debug, Parser)]
+#[command(
+    name = "hylla",
+    version,
+    about = "Hylla: a deterministic graph-context provider"
+)]
+pub struct Cli {
+    /// Emit machine-readable JSON on stdout instead of a human-readable
+    /// summary line. Has no effect on `serve` (see [`serve`]'s module doc).
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Path to a `hylla.toml` config file. Omit to use built-in defaults
+    /// (optionally overridden by `HYLLA_`-prefixed environment variables).
+    #[arg(long, global = true)]
+    pub config: Option<Utf8PathBuf>,
+    /// The subcommand to run.
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+/// The `hylla` subcommand tree.
+#[derive(Debug, Subcommand)]
+pub enum Commands {
+    /// Serves the Hylla MCP surface over stdio.
+    Serve,
+    /// Ingests a repo/artifact into the graph.
+    Ingest(ingest::IngestArgs),
+    /// Runs a debrief recipe against the graph.
+    Debrief(debrief::DebriefArgs),
+    /// Configuration inspection.
+    Config {
+        /// Which configuration action to run.
+        #[command(subcommand)]
+        action: config::ConfigAction,
+    },
+}
+
+/// Dispatches `cli.command`, resolving config relative to `cli.config`.
+///
+/// Returns `Ok(None)` for `serve` (stdout protocol purity — see module doc)
+/// and `Ok(Some(report))` for every other subcommand, which `main.rs` then
+/// prints via [`Report::print`].
+pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
+    let config_path = cli.config.as_deref();
+    match cli.command {
+        Commands::Serve => {
+            serve::run(config_path).await?;
+            Ok(None)
+        }
+        Commands::Ingest(args) => Ok(Some(Report::Ingest(ingest::run(config_path, args).await?))),
+        Commands::Debrief(args) => Ok(Some(Report::Debrief(
+            debrief::run(config_path, args).await?,
+        ))),
+        Commands::Config { action } => Ok(Some(Report::Config(config::run(config_path, action)?))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    /// Compile-time-adjacent proof the clap derive tree is well-formed
+    /// (every subcommand's `#[derive(Args)]`/`#[derive(Subcommand)]` shape
+    /// is internally consistent) — `clap::Command::debug_assert` panics on
+    /// a malformed tree (duplicate arg ids, conflicting names, etc).
+    #[test]
+    fn cli_command_tree_is_well_formed() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn parses_ingest_with_all_flags() {
+        let cli = Cli::parse_from([
+            "hylla",
+            "--json",
+            "ingest",
+            "/tmp/repo",
+            "--artifact-id",
+            "github.com/me/foo",
+            "--branch",
+            "dev",
+            "--version",
+            "7",
+        ]);
+        assert!(cli.json);
+        match cli.command {
+            Commands::Ingest(args) => {
+                assert_eq!(args.repo, "/tmp/repo");
+                assert_eq!(args.artifact_id, "github.com/me/foo");
+                assert_eq!(args.branch, "dev");
+                assert_eq!(args.version, Some(7));
+            }
+            other => panic!("expected Ingest, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_config_show() {
+        let cli = Cli::parse_from(["hylla", "config", "show"]);
+        assert!(matches!(
+            cli.command,
+            Commands::Config {
+                action: config::ConfigAction::Show
+            }
+        ));
+    }
+}

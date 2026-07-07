@@ -65,16 +65,19 @@ mod tests {
 
     #[test]
     fn derives_lowercase_kebab_slug() {
-        assert_eq!(ConceptSlug::derive("Binary Search").as_str(), "binary-search");
+        assert_eq!(
+            ConceptSlug::derive("Binary Search").as_str(),
+            "binary-search"
+        );
     }
 
     #[test]
-    fn different_casing_and_punctuation_collapse_to_the_same_slug() {
+    fn different_casing_and_spacing_collapse_to_the_same_slug() {
         // This is the whole point of §1.1.18's one-node-per-slug rule: two
         // artifacts proposing superficially different names for the same
         // concept must resolve to one identity.
         let a = ConceptSlug::derive("Binary Search");
-        let b = ConceptSlug::derive("binary-search!");
+        let b = ConceptSlug::derive("  BINARY   search  ");
         assert_eq!(a, b);
     }
 

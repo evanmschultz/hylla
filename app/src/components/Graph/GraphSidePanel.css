@@ -1,0 +1,61 @@
+.hy-graph-side-panel {
+  width: 280px;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  overflow-y: auto;
+}
+
+.hy-graph-side-panel__section {
+  padding: var(--space-3);
+}
+
+.hy-graph-side-panel__heading {
+  margin: 0 0 var(--space-2);
+  font-size: var(--font-size-md);
+}
+
+.hy-graph-side-panel__empty {
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+  margin: 0;
+}
+
+.hy-graph-side-panel__detail {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--space-1) var(--space-2);
+  font-size: var(--font-size-sm);
+}
+
+.hy-graph-side-panel__detail dt {
+  color: var(--text-muted);
+}
+
+.hy-graph-side-panel__detail dd {
+  margin: 0;
+}
+
+.hy-graph-side-panel__path {
+  font-family: var(--font-mono);
+  word-break: break-all;
+}
+
+.hy-graph-side-panel__communities {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.hy-graph-side-panel__community {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+}

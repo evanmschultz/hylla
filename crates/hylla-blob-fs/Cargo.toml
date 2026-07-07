@@ -9,6 +9,9 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+hylla-model = { path = "../hylla-model" }
+hylla-storage = { path = "../hylla-storage" }
+async-trait = { workspace = true }
 sha2 = { workspace = true }
 camino = { workspace = true }
 tokio = { workspace = true }

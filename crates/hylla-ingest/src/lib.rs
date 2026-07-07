@@ -1,3 +1,33 @@
 //! bage-driven structural ingest for Hylla.
 //!
 //! Scaffold stub — the wave-2 build fills this crate.
+
+pub mod builder;
+pub mod parser;
+pub mod pipeline;
+pub mod report;
+pub mod router;
+pub mod runner;
+pub mod skiplist;
+pub mod surfaces {
+    //! Build-surface walkers: `.github/workflows` CI, `Dockerfile`s, and
+    //! dependency lockfiles — flat, whole-file nodes for build artifacts the
+    //! cross-surface vulnerability JOIN needs, independent of the main
+    //! structural ingest walk. See [`gh_actions::SurfaceWalker`] for the
+    //! shared contract.
+
+    pub mod dockerfile;
+    pub mod gh_actions;
+    pub mod lockfile;
+}
+pub mod walker;
+
+pub use parser::{FileParser, ParseFileError, ParsedBlock, ParsedFile};
+pub use pipeline::{IngestError, IngestPipeline};
+pub use report::{IngestReport, SkipReason, SkippedFile};
+pub use router::Route;
+pub use runner::{FileBuildOutput, FileOutcome, RunFileError, run_file};
+pub use surfaces::dockerfile::{DockerfileError, DockerfileWalker};
+pub use surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
+pub use surfaces::lockfile::{LockfileError, LockfileWalker};
+pub use walker::{WalkError, WalkedFile, walk};

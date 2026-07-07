@@ -1,0 +1,95 @@
+# lagom projection: "researcher" — read-only exploration of a Hylla corpus.
+#
+# Sealed allowlist (`default-presence = "drop"`): a researcher spawn gets
+# search/navigation/analytics/debrief tools ONLY. It can never mutate the
+# graph, run a privileged ingest, open a GDD shadow workspace, or write a
+# summary/concept — those wire names are dropped below for documentation,
+# but the `default-presence = "drop"` line already covers anything not
+# explicitly kept, per lagom's sealed-allowlist model (packaging/lagom/README.md).
+#
+# Narrow-only: an end-user overlay composed on top of this file may drop
+# further tools or tighten an arg constraint, but may never re-add a
+# dropped tool or widen a kept one (lagom's `merge()` rejects that at load
+# time — see packaging/lagom/README.md § Sealed bounds).
+default-presence = "drop"
+
+# --- search / navigation --------------------------------------------------
+
+[tools.hylla_search]
+presence = "keep"
+description = "Hybrid keyword+vector search over the graph (read-only)."
+
+[tools.hylla_node_full]
+presence = "keep"
+description = "Full detail for a single node (read-only)."
+
+[tools.hylla_graph_nav]
+presence = "keep"
+description = "Multi-hop, cross-artifact graph navigation (read-only)."
+
+[tools.hylla_imports_find]
+presence = "keep"
+description = "Reverse-lookup: artifacts importing a given import path (read-only)."
+
+# --- analytics ---------------------------------------------------------
+
+[tools.hylla_god_nodes]
+presence = "keep"
+description = "Ranks nodes by total edge degree (read-only)."
+
+[tools.hylla_shortest_path]
+presence = "keep"
+description = "Fewest-hops directed path between two nodes (read-only)."
+
+[tools.hylla_graph_stats]
+presence = "keep"
+description = "Exhaustive node/edge counts by kind and confidence tier (read-only)."
+
+[tools.hylla_community]
+presence = "keep"
+description = "Lists corpus concept groups as communities (read-only)."
+
+# --- debrief -------------------------------------------------------------
+
+[tools.hylla_debrief_run]
+presence = "keep"
+description = "Runs a named .hylla/debriefs/ recipe (read-only provider, never a verdict)."
+
+[tools.hylla_debrief_list]
+presence = "keep"
+description = "Lists the debrief recipes available to this spawn (read-only)."
+
+# --- explicitly sealed off (documentation; default-presence already drops these) ---
+
+[tools.hylla_ingest]
+presence = "drop"
+
+[tools.hylla_graph_edit_add_node]
+presence = "drop"
+
+[tools.hylla_graph_edit_add_edge]
+presence = "drop"
+
+[tools.hylla_graph_edit_update_metadata]
+presence = "drop"
+
+[tools.hylla_graph_edit_remove_edge]
+presence = "drop"
+
+[tools.hylla_shadow_copy]
+presence = "drop"
+
+[tools.hylla_shadow_delete]
+presence = "drop"
+
+[tools.hylla_shadow_diff]
+presence = "drop"
+
+[tools.hylla_shadow_merge]
+presence = "drop"
+
+[tools.hylla_submit_summary]
+presence = "drop"
+
+[tools.hylla_submit_concepts]
+presence = "drop"

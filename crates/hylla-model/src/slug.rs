@@ -23,6 +23,15 @@ use std::collections::HashMap;
 /// single hyphens. `str::split_whitespace` handles the "collapse + trim"
 /// step in one pass, so leading/trailing/duplicate separators never survive.
 ///
+/// A stable fallback base slug used when a title has no alphanumeric
+/// content at all (e.g. `"---"` or `"!!!"`). Without this, `derive_slug`
+/// would return `""`, and [`SlugDeduper::next`] would then mint
+/// leading-hyphen segments (`""`, `"-2"`, `"-3"`, ...) for repeat
+/// occurrences — a node-ID path segment that violates the SPEC §6.9
+/// slug-chain contract (every segment must be a non-empty, non-hyphen-led
+/// token).
+const EMPTY_TITLE_FALLBACK: &str = "section";
+
 /// This is a from-scratch reimplementation, not an import of any `ta`
 /// module (§6.6.3 absolute discipline).
 pub fn derive_slug(title: &str) -> String {
@@ -30,11 +39,16 @@ pub fn derive_slug(title: &str) -> String {
         .chars()
         .filter(|c| c.is_alphanumeric() || c.is_whitespace())
         .collect();
-    cleaned
+    let slug = cleaned
         .to_lowercase()
         .split_whitespace()
         .collect::<Vec<_>>()
-        .join("-")
+        .join("-");
+    if slug.is_empty() {
+        EMPTY_TITLE_FALLBACK.to_owned()
+    } else {
+        slug
+    }
 }
 
 /// Tracks slug occurrence counts per scope key to apply the intra-file
@@ -104,6 +118,27 @@ mod tests {
         assert_eq!(dedup.next(scope, "overview"), "overview");
         assert_eq!(dedup.next(scope, "overview"), "overview-2");
         assert_eq!(dedup.next(scope, "overview"), "overview-3");
+    }
+
+    #[test]
+    fn title_with_no_alphanumeric_content_falls_back_to_a_stable_non_empty_slug() {
+        // A title like "---" or "!!!" strips down to "" — without a
+        // fallback this would later make `SlugDeduper::next` mint
+        // leading-hyphen segments ("", "-2", "-3", ...), which violates the
+        // SPEC §6.9 slug-chain contract that every segment is non-empty and
+        // not hyphen-led.
+        assert_eq!(derive_slug("---"), "section");
+        assert_eq!(derive_slug("!!!"), "section");
+        assert_eq!(derive_slug(""), "section");
+    }
+
+    #[test]
+    fn dedup_of_repeated_empty_base_slugs_never_mints_leading_hyphen_segments() {
+        let mut dedup = SlugDeduper::new();
+        let scope = "README.md#root";
+        let base = derive_slug("---");
+        assert_eq!(dedup.next(scope, &base), "section");
+        assert_eq!(dedup.next(scope, &base), "section-2");
     }
 
     #[test]

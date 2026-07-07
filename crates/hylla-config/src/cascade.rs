@@ -85,9 +85,16 @@ impl Cascade {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
     use crate::layers::Layer;
     use crate::provenance::Provenance;
+
+    /// Serializes the `Cascade::standard` tests below, which set real
+    /// process env vars via `Layer::from_env` — see the matching mutex in
+    /// `layers::tests` for the full rationale.
+    static ENV_MUTEX: Mutex<()> = Mutex::new(());
 
     fn default_layer() -> Layer {
         Layer::defaults("[storage]\nbackend = \"libsql\"\ntimeout_ms = 1000\n").unwrap()
@@ -182,5 +189,58 @@ mod tests {
             resolved.provenance,
             Provenance::Env("HYLLA_STORAGE__TIMEOUT_MS".to_owned())
         );
+    }
+
+    #[test]
+    fn standard_builds_the_real_default_file_env_three_layer_stack() {
+        let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
+        std::fs::write(&path, "[storage]\nbackend = \"file-backend\"\n").unwrap();
+
+        let key = "HYLLA_STORAGE__BACKEND";
+        // SAFETY: serialized on `ENV_MUTEX`; see `layers::tests` for the
+        // full edition-2024 `set_var`/`remove_var` soundness rationale.
+        unsafe {
+            std::env::set_var(key, "env-backend");
+        }
+        let cascade = Cascade::standard(
+            "[storage]\nbackend = \"default-backend\"\n",
+            Some(path.as_path()),
+        );
+        // SAFETY: see above.
+        unsafe {
+            std::env::remove_var(key);
+        }
+        let cascade = cascade.expect("real defaults + real file + real env all parse");
+
+        // env is most specific and wins over both the file and the defaults.
+        let resolved: Resolved<String> = cascade.resolve("storage.backend").unwrap();
+        assert_eq!(resolved.value, "env-backend");
+        assert_eq!(resolved.provenance, Provenance::Env(key.to_owned()));
+    }
+
+    #[test]
+    fn standard_without_a_file_falls_through_defaults_to_env() {
+        let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let key = "HYLLA_STANDARD_NO_FILE__ONLY_IN_DEFAULTS";
+        let cascade = Cascade::standard("[only_in_defaults]\nvalue = \"kept\"\n", None)
+            .expect("real defaults + real env, no file, still parses");
+
+        let resolved: Resolved<String> = cascade.resolve("only_in_defaults.value").unwrap();
+        assert_eq!(resolved.value, "kept");
+        assert_eq!(resolved.provenance, Provenance::Default);
+        // sanity: the key we didn't set is genuinely absent, proving this
+        // ran against the real process env rather than a stub.
+        assert!(std::env::var(key).is_err());
+    }
+
+    #[test]
+    fn standard_propagates_a_missing_config_file_as_a_loud_typed_error() {
+        let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let missing = Utf8Path::new("/nonexistent/hylla-config-cascade-test/no-such-file.toml");
+        let err = Cascade::standard("[storage]\nbackend = \"default-backend\"\n", Some(missing))
+            .unwrap_err();
+        assert!(matches!(err, ConfigError::ReadFile { .. }));
     }
 }

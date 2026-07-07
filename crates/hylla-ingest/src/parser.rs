@@ -16,7 +16,7 @@
 //! unrecognized extension — every byte-addressable file parses, worst case
 //! into the line-per-block text fallback.
 
-use bage::hashing::{Hasher as _, XxHasher, norm_hash, raw_hash};
+use bage::hashing::{XxHasher, norm_hash, raw_hash};
 use bage::inspect::{self, OpenedFile};
 use bage::parser::{Adapter, Lang, ParseError, ParserPort as BageParserPort};
 use camino::{Utf8Path, Utf8PathBuf};

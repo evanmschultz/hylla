@@ -1,0 +1,63 @@
+# lagom projection: "gdd-editor" — the file-first two-phase GDD edit leg.
+#
+# Sealed allowlist: a GDD-editor spawn gets the graph-edit + shadow
+# lifecycle tools plus enough read access (search/nav) to locate what it's
+# editing. Explicitly excludes `hylla_ingest` (privileged, full-tier-only —
+# an editor spawn never re-runs a whole-corpus ingest) and
+# `hylla_submit_concepts` (the concept/analogy pipeline is a separate
+# concern from region-anchored graph edits).
+default-presence = "drop"
+
+# --- graph edit (mode-2 shadow-metadata staging) --------------------------
+
+[tools.hylla_graph_edit_add_node]
+presence = "keep"
+description = "Stage a new node in the current shadow workspace."
+
+[tools.hylla_graph_edit_add_edge]
+presence = "keep"
+description = "Stage a new edge in the current shadow workspace."
+
+[tools.hylla_graph_edit_update_metadata]
+presence = "keep"
+description = "Stage a metadata update in the current shadow workspace."
+
+[tools.hylla_graph_edit_remove_edge]
+presence = "keep"
+description = "Stage an edge removal in the current shadow workspace."
+
+# --- shadow workspace lifecycle -------------------------------------------
+
+[tools.hylla_shadow_copy]
+presence = "keep"
+description = "Creates a shadow workspace from a live snapshot."
+
+[tools.hylla_shadow_delete]
+presence = "keep"
+description = "Discards a shadow workspace."
+
+[tools.hylla_shadow_diff]
+presence = "keep"
+description = "Diffs a shadow workspace against its live parent (read-only)."
+
+[tools.hylla_shadow_merge]
+presence = "keep"
+description = "Promotes a shadow workspace to live as one new snapshot."
+
+# --- search / navigation, to locate what's being edited -------------------
+
+[tools.hylla_search]
+presence = "keep"
+description = "Hybrid keyword+vector search over the graph (read-only)."
+
+[tools.hylla_graph_nav]
+presence = "keep"
+description = "Multi-hop, cross-artifact graph navigation (read-only)."
+
+# --- explicitly sealed off (documentation; default-presence already drops these) ---
+
+[tools.hylla_ingest]
+presence = "drop"
+
+[tools.hylla_submit_concepts]
+presence = "drop"

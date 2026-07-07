@@ -16,6 +16,8 @@ futures = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+smol_str = { workspace = true }
+camino = { workspace = true }
 anyhow = { workspace = true }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }

@@ -1,0 +1,34 @@
+# lagom projection: "enrichment" — the agent-driven enrichment fleet.
+#
+# Sealed allowlist: an enrichment spawn gets the enrichment tool trio
+# (context/submit/ready — SPEC's child-completeness-gated summary pipeline)
+# plus enough read access (`hylla_search`, `hylla_node_full`) to look up a
+# node's own content before summarizing it. No graph-edit, shadow, concept,
+# or ingest surface — an enrichment worker's whole job is writing summaries
+# through the gated `hylla_submit_summary` tool, nothing else.
+default-presence = "drop"
+
+# --- the enrichment trio (SPEC §1.1.24: agent-driven enrichment is the
+# default write path) -----------------------------------------------------
+
+[tools.hylla_enrichment_context]
+presence = "keep"
+description = "Returns a node's containment children + their summaries as grounding for the next summary."
+
+[tools.hylla_submit_summary]
+presence = "keep"
+description = "Writes a grounded summary; rejected until every containment child is already summarized."
+
+[tools.hylla_enrichment_ready]
+presence = "keep"
+description = "Returns the current dep-leveled ready-queue frontier for enrichment."
+
+# --- minimum read access to inspect a node before summarizing it ---------
+
+[tools.hylla_search]
+presence = "keep"
+description = "Hybrid keyword+vector search over the graph (read-only)."
+
+[tools.hylla_node_full]
+presence = "keep"
+description = "Full detail for a single node (read-only)."

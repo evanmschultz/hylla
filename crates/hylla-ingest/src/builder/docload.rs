@@ -1,0 +1,188 @@
+//! Docload builder: the `doc.Doc` -> `doc.Page` spine for non-byte-addressable
+//! formats (PDF/EPUB), sourced from a `hylla_doc::DocLoader` (SPEC §6.6.6).
+//!
+//! Unlike [`crate::builder::code`]/[`crate::builder::doc`], these formats
+//! carry no byte-addressable position in the source file — every node here
+//! has `locator: None` (`Position == nil` per SPEC §6.6) — so there is no
+//! stable-slug/rename-registry concern: a PDF's page count and page N's
+//! identity are the document's own pagination, not a heading title that can
+//! be retitled.
+//!
+//! `hylla_model::NodeCore` has no field for a blob reference or extracted
+//! text (only `id`/`scope`/`kind`/`name`/`locator` — verified against
+//! `crates/hylla-model/src/node.rs`), so [`DocLoadOutput`] carries the
+//! Layer0/Layer1/Layer2 payload ([`DocLoadOutput::raw`],
+//! [`PageContent::image`], [`PageContent::text`]) as auxiliary data
+//! alongside the structural `nodes`/`edges` a `ChangeSet` accepts today,
+//! keyed by the node id each payload belongs to. Wiring a blob-ref/text
+//! predicate onto `Node` itself is `hylla-model` schema work outside this
+//! unit's file scope — surfaced to the orchestrator as a follow-up need
+//! rather than worked around by overloading an existing field.
+
+use camino::Utf8Path;
+use hylla_blob_fs::BlobStore;
+use hylla_doc::DocLoader;
+use hylla_model::{
+    ArtifactRef, BlobRef, ConfidenceTier, Edge, Node, NodeCore, NodeId, NodeIdBuilder, Scope,
+    Version, VersionWindow,
+};
+use thiserror::Error;
+
+/// Errors building a [`DocLoadOutput`] from a non-byte-addressable document.
+#[derive(Debug, Error)]
+pub enum DocLoadBuildError<E: std::error::Error + Send + Sync + 'static> {
+    /// The file could not be read off disk.
+    #[error("read {path}: {source}")]
+    Read {
+        path: camino::Utf8PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    /// The `DocLoader` failed to load/render the document.
+    #[error("load {path}: {source}")]
+    Load {
+        path: camino::Utf8PathBuf,
+        #[source]
+        source: E,
+    },
+}
+
+/// One page's Layer1 (rendered image) + Layer2 (extracted text) auxiliary
+/// payload, keyed to the `doc.Page` node [`DocLoadOutput`] minted for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageContent {
+    /// The `doc.Page` node this payload belongs to.
+    pub node_id: NodeId,
+    /// Layer1: content-addressed reference to the page's rendered image.
+    pub image: BlobRef,
+    /// Layer2: the page's extracted plain text.
+    pub text: String,
+}
+
+/// The full output of loading one non-byte-addressable document: the
+/// `doc.Doc` root plus one `doc.Page` node per page, `contains` edges
+/// linking them, the document's Layer0 raw-bytes blob reference, and each
+/// page's Layer1/Layer2 payload.
+#[derive(Debug, Default)]
+pub struct DocLoadOutput {
+    /// The `doc.Doc` root node and one `doc.Page` node per page.
+    pub nodes: Vec<Node>,
+    /// `contains` edges from the `doc.Doc` root to each `doc.Page`.
+    pub edges: Vec<Edge>,
+    /// Layer0: the document's original-bytes blob reference.
+    pub raw: Option<BlobRef>,
+    /// One entry per page, in document order.
+    pub pages: Vec<PageContent>,
+}
+
+/// Builds a `doc.Doc` -> `doc.Page` spine from a [`DocLoader`]-backed
+/// non-byte-addressable document.
+pub struct DocLoadBuilder<'l, L: DocLoader> {
+    loader: &'l L,
+}
+
+impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
+    /// Builds a `DocLoadBuilder` over `loader`.
+    pub fn new(loader: &'l L) -> Self {
+        Self { loader }
+    }
+
+    /// Reads `file_path` off disk, loads it through `loader` (storing
+    /// Layer0/Layer1 bytes in `blobs`), and builds its `doc.Doc` ->
+    /// `doc.Page` spine.
+    ///
+    /// # Errors
+    /// See [`DocLoadBuildError`]'s variants.
+    pub async fn build_file<B: BlobStore>(
+        &self,
+        artifact: &ArtifactRef,
+        version: Version,
+        file_path: &Utf8Path,
+        blobs: &B,
+    ) -> Result<DocLoadOutput, DocLoadBuildError<L::Error>> {
+        let bytes = std::fs::read(file_path).map_err(|source| DocLoadBuildError::Read {
+            path: file_path.to_owned(),
+            source,
+        })?;
+        let loaded =
+            self.loader
+                .load(bytes, blobs)
+                .await
+                .map_err(|source| DocLoadBuildError::Load {
+                    path: file_path.to_owned(),
+                    source,
+                })?;
+
+        let scope = Scope::Artifact(artifact.clone());
+        let file_segment = file_path.as_str().to_string();
+        let doc_id = NodeIdBuilder::new(artifact)
+            .segment(file_segment.clone())
+            .build();
+
+        let mut out = DocLoadOutput {
+            raw: Some(loaded.raw),
+            ..Default::default()
+        };
+        out.nodes
+            .push(doc_node(&doc_id, &scope, &file_segment, version));
+
+        for page in loaded.pages {
+            let page_id = NodeIdBuilder::new(artifact)
+                .segment(file_segment.clone())
+                .segment(page.index.to_string())
+                .build();
+            out.nodes
+                .push(page_node(&page_id, &scope, page.index, version));
+            out.edges
+                .push(contains_edge(&doc_id, &page_id, &scope, version));
+            out.pages.push(PageContent {
+                node_id: page_id,
+                image: page.image,
+                text: page.text,
+            });
+        }
+
+        Ok(out)
+    }
+}
+
+fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Version) -> Node {
+    Node {
+        core: NodeCore {
+            id: id.clone(),
+            scope: scope.clone(),
+            kind: "doc.Doc".into(),
+            name: file_segment.into(),
+            locator: None,
+        },
+        version: VersionWindow::open(version),
+        enrichment: None,
+    }
+}
+
+fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Version) -> Node {
+    Node {
+        core: NodeCore {
+            id: id.clone(),
+            scope: scope.clone(),
+            kind: "doc.Page".into(),
+            name: format!("page-{index}").into(),
+            locator: None,
+        },
+        version: VersionWindow::open(version),
+        enrichment: None,
+    }
+}
+
+fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) -> Edge {
+    Edge {
+        from: from.clone(),
+        to: to.clone(),
+        kind: "contains".into(),
+        scope: scope.clone(),
+        algo_provenance: "hylla-ingest.docload_builder@0.1.0".into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        version: VersionWindow::open(version),
+    }
+}

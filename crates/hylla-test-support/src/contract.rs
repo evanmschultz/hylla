@@ -1,0 +1,354 @@
+//! `storage_contract_suite` — the ONE executable proof every `Storage`
+//! adapter (`hylla-storage-turso`, later `hylla-storage-dgraph`) must pass.
+//!
+//! Written once here rather than duplicated per adapter so the port
+//! abstraction (SPEC: ONE trait, BOTH adapters) is provable by construction:
+//! if two backends both pass this exact function, they are interchangeable
+//! from a caller's point of view. Each check below asks for a FRESH store
+//! (via `mk_fresh_store`) so a failure in one check can never contaminate
+//! another's fixture data.
+
+use std::collections::HashSet;
+use std::future::Future;
+use std::num::NonZeroU32;
+
+use futures::StreamExt;
+use hylla_model::{Cursor, NodeQuery, Scope, SearchQuery, Version};
+use hylla_storage::Storage;
+
+use crate::fixtures::{
+    make_changeset, make_invalid_node, make_many_nodes, make_node, test_artifact,
+};
+
+/// Runs the full storage contract suite against a backend built fresh (and
+/// empty) by `mk_fresh_store` for each assertion group.
+///
+/// `mk_fresh_store` is a factory (not a single instance) because the suite
+/// needs several independent, empty stores — an adapter under test typically
+/// supplies something like `|| async { TursoStorage::in_memory().await }`.
+pub async fn storage_contract_suite<S, F, Fut>(mk_fresh_store: F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    apply_atomicity(&mk_fresh_store).await;
+    get_node_stream_page_parity(&mk_fresh_store).await;
+    no_silent_cap_cursor_drain(&mk_fresh_store).await;
+    forward_only_version_reject(&mk_fresh_store).await;
+    as_of_version_returns_closed_history_row(&mk_fresh_store).await;
+    search_and_vector_recall_smoke(&mk_fresh_store).await;
+}
+
+/// A `ChangeSet` with one invalid item must reject the WHOLE batch and write
+/// nothing — the all-or-nothing contract `hylla_model::ChangeSet::validate`
+/// exists to let `apply()` enforce.
+async fn apply_atomicity<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+
+    let good = make_node(&artifact, "good", 1);
+    let bad = make_invalid_node(&artifact, "bad", 1);
+    let cs = make_changeset(scope.clone(), vec![good, bad]);
+
+    store
+        .apply(cs)
+        .await
+        .expect_err("a changeset with one invalid item must be rejected, never partially applied");
+
+    let q = NodeQuery {
+        scope: Some(scope),
+        ..Default::default()
+    };
+    let nodes: Vec<_> = store
+        .nodes(q)
+        .map(|r| r.expect("stream item"))
+        .collect()
+        .await;
+    assert!(
+        nodes.is_empty(),
+        "all-or-nothing: a rejected apply must leave zero writes, but found {}",
+        nodes.len()
+    );
+}
+
+/// `get_node`, the cursor-drained `nodes` stream, and one `nodes_page` call
+/// against the same query must all agree on the same result set.
+async fn get_node_stream_page_parity<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let nodes = make_many_nodes(&artifact, 5, 1);
+    store
+        .apply(make_changeset(scope.clone(), nodes.clone()))
+        .await
+        .expect("apply a well-formed 5-node batch");
+
+    let first_id = nodes[0].core.id.clone();
+    let got = store.get_node(&scope, &first_id).await.expect("get_node");
+    assert_eq!(got.core.id, first_id);
+
+    let q = NodeQuery {
+        scope: Some(scope.clone()),
+        ..Default::default()
+    };
+    let streamed: Vec<_> = store
+        .nodes(q.clone())
+        .map(|r| r.expect("stream item"))
+        .collect()
+        .await;
+    assert_eq!(streamed.len(), nodes.len());
+
+    let limit = NonZeroU32::new(100).expect("100 is non-zero");
+    let page = store
+        .nodes_page(q, limit, None)
+        .await
+        .expect("nodes_page with a limit larger than the fixture");
+    assert_eq!(page.items.len(), nodes.len());
+    assert!(
+        !page.truncated,
+        "limit exceeds row count, so this page must not be truncated"
+    );
+
+    let mut streamed_ids: Vec<_> = streamed.iter().map(|n| n.core.id.clone()).collect();
+    let mut page_ids: Vec<_> = page.items.iter().map(|n| n.core.id.clone()).collect();
+    streamed_ids.sort();
+    page_ids.sort();
+    assert_eq!(
+        streamed_ids, page_ids,
+        "the cursor-drained stream and a same-query page must return the identical result set"
+    );
+}
+
+/// SPEC §1.1.22 NO SILENT CAPS: an unlimited stream over a >100-row fixture
+/// must return every row, and only an explicit `limit` may truncate a read —
+/// with `truncated` reported, never silently.
+async fn no_silent_cap_cursor_drain<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    const TOTAL: usize = 150;
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let nodes = make_many_nodes(&artifact, TOTAL, 1);
+    store
+        .apply(make_changeset(scope.clone(), nodes))
+        .await
+        .expect("apply the >100-row fixture");
+
+    let q = NodeQuery {
+        scope: Some(scope.clone()),
+        ..Default::default()
+    };
+
+    let streamed: Vec<_> = store
+        .nodes(q.clone())
+        .map(|r| r.expect("stream item"))
+        .collect()
+        .await;
+    assert_eq!(
+        streamed.len(),
+        TOTAL,
+        "an unlimited stream must return ALL {TOTAL} rows — no implicit page-size cap"
+    );
+
+    let small_limit = NonZeroU32::new(40).expect("40 is non-zero");
+    let mut seen: HashSet<_> = HashSet::new();
+    let mut after: Option<Cursor> = None;
+    let mut pages = 0usize;
+    loop {
+        let page = store
+            .nodes_page(q.clone(), small_limit, after.clone())
+            .await
+            .expect("nodes_page");
+        pages += 1;
+        for n in &page.items {
+            seen.insert(n.core.id.clone());
+        }
+        if page.truncated {
+            assert!(
+                page.next_cursor.is_some(),
+                "a truncated page must carry a resume cursor"
+            );
+            after = page.next_cursor;
+        } else {
+            assert_eq!(
+                page.next_cursor, None,
+                "a non-truncated page must not offer a cursor"
+            );
+            break;
+        }
+        assert!(
+            pages <= TOTAL,
+            "cursor-draining {TOTAL} rows at limit=40 must terminate"
+        );
+    }
+    assert_eq!(
+        seen.len(),
+        TOTAL,
+        "cursor-drained pages together must cover every row — explicit limit is the ONLY truncation"
+    );
+    assert!(
+        pages > 1,
+        "a {TOTAL}-row fixture with limit=40 must actually span multiple pages"
+    );
+}
+
+/// Re-applying an earlier version for the same identity (same scope + node
+/// id) must be rejected — forward-only ingest (SPEC §3.1.13/§3.7).
+async fn forward_only_version_reject<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+
+    let at_v2 = make_node(&artifact, "same-identity", 2);
+    store
+        .apply(make_changeset(scope.clone(), vec![at_v2]))
+        .await
+        .expect("apply at version 2");
+
+    let at_v1 = make_node(&artifact, "same-identity", 1);
+    let result = store.apply(make_changeset(scope, vec![at_v1])).await;
+    assert!(
+        result.is_err(),
+        "re-applying an earlier version for an already-open identity must be rejected, never silently accepted"
+    );
+}
+
+/// Real time-travel: upserting the same identity at a later version must
+/// close the prior window (a physically-existing history row), and
+/// `as_of_version` reads must return that closed row, not HEAD.
+async fn as_of_version_returns_closed_history_row<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let segment = "versioned-node";
+
+    let mut v1_node = make_node(&artifact, segment, 1);
+    v1_node.core.name = "name-at-v1".into();
+    store
+        .apply(make_changeset(scope.clone(), vec![v1_node.clone()]))
+        .await
+        .expect("apply v1");
+
+    let mut v2_node = make_node(&artifact, segment, 2);
+    v2_node.core.name = smol_str::SmolStr::from("name-at-v2");
+    let report = store
+        .apply(make_changeset(scope.clone(), vec![v2_node]))
+        .await
+        .expect("apply v2 over the same identity");
+    assert!(
+        report.windows_closed >= 1,
+        "upserting the same identity at a later version must close the prior window (real time-travel), got windows_closed={}",
+        report.windows_closed
+    );
+
+    let id = v1_node.core.id.clone();
+
+    let head_q = NodeQuery {
+        scope: Some(scope.clone()),
+        ..Default::default()
+    };
+    let head_nodes: Vec<_> = store
+        .nodes(head_q)
+        .map(|r| r.expect("stream item"))
+        .collect()
+        .await;
+    let head_node = head_nodes
+        .iter()
+        .find(|n| n.core.id == id)
+        .expect("HEAD (as_of_version=None) must still see the node");
+    assert_eq!(head_node.core.name.as_str(), "name-at-v2");
+
+    let as_of_v1 = NodeQuery {
+        scope: Some(scope),
+        as_of_version: Some(Version::new(1)),
+        ..Default::default()
+    };
+    let v1_nodes: Vec<_> = store
+        .nodes(as_of_v1)
+        .map(|r| r.expect("stream item"))
+        .collect()
+        .await;
+    let found = v1_nodes
+        .iter()
+        .find(|n| n.core.id == id)
+        .expect("as_of_version(1) must return the closed history row, not nothing");
+    assert_eq!(
+        found.core.name.as_str(),
+        "name-at-v1",
+        "as_of_version must resolve to the row whose window CONTAINED the requested version, not HEAD"
+    );
+}
+
+/// Keyword search over a real, previously-applied node must recall it, and
+/// the vector capability — when the adapter advertises one via
+/// `Storage::vector()` — must answer `top_k` without error. Exact vector
+/// recall accuracy is adapter/embedder-specific and out of scope for this
+/// generic port-level suite; this is a capability smoke check only.
+async fn search_and_vector_recall_smoke<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let target = make_node(&artifact, "distinctive-search-target-xyz123", 1);
+    let target_id = target.core.id.clone();
+    store
+        .apply(make_changeset(scope.clone(), vec![target]))
+        .await
+        .expect("apply the search fixture");
+
+    let q = SearchQuery {
+        query: "distinctive-search-target-xyz123".to_string(),
+        scope: Some(scope.clone()),
+        ..Default::default()
+    };
+    let page = store.search(q).await.expect("search");
+    assert!(
+        page.items.iter().any(|h| h.id == target_id),
+        "keyword search must recall a real, previously-applied node by name"
+    );
+
+    if let Some(vector) = store.vector() {
+        let embedding = vec![0.1_f32; 8];
+        let k = NonZeroU32::new(1).expect("1 is non-zero");
+        vector
+            .top_k(&embedding, k, Some(&scope))
+            .await
+            .expect("vector top_k must not error when the adapter advertises the capability");
+    }
+}

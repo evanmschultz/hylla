@@ -179,7 +179,19 @@ fn flatten(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
+
+    /// `Layer::from_env` reads the REAL process environment
+    /// (`std::env::vars()`), which is global mutable state shared by every
+    /// test in this binary. `cargo nextest` runs each test in its own
+    /// process by default, so cross-test races are not expected in
+    /// practice — but serializing on this mutex makes that isolation an
+    /// explicit guarantee rather than an accident of the test runner, so
+    /// these tests stay correct even under a runner (e.g. plain
+    /// `cargo test`) that shares a process across tests.
+    static ENV_MUTEX: Mutex<()> = Mutex::new(());
 
     #[test]
     fn defaults_flattens_nested_tables_to_dotted_keys() {
@@ -292,6 +304,65 @@ mod tests {
         assert_eq!(
             layer.entries["storage.backend"].value,
             Value::String("turso".into())
+        );
+    }
+
+    #[test]
+    fn from_env_reads_real_hylla_prefixed_process_env_vars() {
+        // Regression coverage: `Layer::from_env` was previously only
+        // exercised indirectly through `from_pairs` (its own unit tests)
+        // and `Cascade::standard` (untested) — this proves the real
+        // `std::env::vars()` wiring, not just the pure translation logic.
+        let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let key = "HYLLA_TEST_FROM_ENV__BACKEND";
+        // SAFETY: serialized on `ENV_MUTEX` so no other test in this
+        // process observes a torn read of the process environment while
+        // this one is set; edition 2024 requires `set_var`/`remove_var`
+        // calls to be wrapped `unsafe` because they are not thread-safe
+        // with respect to concurrent reads from other threads in general —
+        // the mutex is exactly the caller-provided synchronization that
+        // makes this call sound here.
+        unsafe {
+            env::set_var(key, "from-real-env");
+        }
+        let layer = Layer::from_env();
+        // SAFETY: same justification as the `set_var` call above.
+        unsafe {
+            env::remove_var(key);
+        }
+
+        assert_eq!(
+            layer.entries["test_from_env.backend"].value,
+            Value::String("from-real-env".into())
+        );
+        assert_eq!(
+            layer.entries["test_from_env.backend"].provenance,
+            Provenance::Env(key.to_owned())
+        );
+    }
+
+    #[test]
+    fn from_env_ignores_unrelated_real_process_env_vars() {
+        let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        // Deliberately NOT `HYLLA_`-prefixed: this must be skipped, not
+        // turned into a stray "test_from_env_unrelated..." entry.
+        let key = "HYLLA_TEST_FROM_ENV_UNRELATED_NOT_OURS";
+        let unprefixed_key = "TEST_FROM_ENV_UNRELATED_NOT_HYLLA";
+        // SAFETY: see `from_env_reads_real_hylla_prefixed_process_env_vars`.
+        unsafe {
+            env::remove_var(key);
+            env::set_var(unprefixed_key, "ignored");
+        }
+        let layer = Layer::from_env();
+        // SAFETY: see above.
+        unsafe {
+            env::remove_var(unprefixed_key);
+        }
+
+        assert!(
+            !layer
+                .entries
+                .contains_key("test_from_env_unrelated_not_hylla")
         );
     }
 }

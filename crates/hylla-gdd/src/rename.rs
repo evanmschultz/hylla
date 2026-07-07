@@ -1,0 +1,237 @@
+//! Rename = versioned bulk transition (SPEC §6.7.7).
+//!
+//! Node identity is path-based and intentionally NOT stable across a
+//! rename: this module closes the OLD identity's version window, opens a
+//! NEW node version under the renamed identity (carrying `kind`/`locator`/
+//! `enrichment` forward unchanged — a rename does not re-trigger
+//! enrichment either), and migrates every edge that touched the old
+//! identity to the new one — all as one [`ChangeSet`], so `Storage::apply`
+//! lands the whole transition atomically. Every migrated edge is ALSO
+//! closed under its old `(from, to, kind)` identity in the same batch:
+//! without that explicit close, the old edge row would stay open forever
+//! (a storage adapter only auto-closes a PRIOR window sharing the exact
+//! same identity, and the migrated edge has a different one) — that is
+//! precisely the "no orphaned edges" contract this module exists to keep.
+
+use hylla_model::{ChangeSet, Edge, ModelError, Node, NodeId, Scope, Version, VersionWindow};
+use thiserror::Error;
+
+/// Errors building a rename [`ChangeSet`].
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum RenameError {
+    /// `next_version` was not strictly forward of the node's (or one of its
+    /// edges') current open `version_start` — propagated from
+    /// [`VersionWindow::close`], the same forward-only guard the storage
+    /// `apply()` layer itself enforces.
+    #[error(transparent)]
+    NonForwardVersion(#[from] ModelError),
+}
+
+/// The inputs a rename transition needs: the node's OLD row (still open,
+/// HEAD), its new identity, the version the whole transition lands at, and
+/// every edge currently touching the old identity — gathered by the caller
+/// via a cursor-drained `Storage::edges` read on both endpoints (this
+/// module stays storage-agnostic; it only builds the `ChangeSet`, it does
+/// not read).
+pub struct RenamePlan {
+    /// The scope every node/edge in the resulting batch shares.
+    pub scope: Scope,
+    /// The node's current (open) row, under its old identity.
+    pub old: Node,
+    /// The new identity to open a fresh version under.
+    pub new_id: NodeId,
+    /// The version this whole transition lands at — strictly forward of
+    /// `old`'s (and every touching edge's) current `version_start`.
+    pub next_version: Version,
+    /// Every edge whose `from` or `to` is `old.core.id` (both directions;
+    /// the caller may pass either endpoint's edges or both).
+    pub touching_edges: Vec<Edge>,
+}
+
+/// Builds the one atomic [`ChangeSet`] that performs `plan`'s rename: closes
+/// the old node identity, opens the new one (enrichment carried forward
+/// unchanged), and for every touching edge closes its old endpoint-pair
+/// identity while opening the migrated version with the renamed endpoint(s)
+/// substituted in.
+///
+/// # Errors
+/// [`RenameError::NonForwardVersion`] if `plan.next_version` is not
+/// strictly forward of the old node's, or any touching edge's, current
+/// `version_start`.
+pub fn rename_changeset(plan: RenamePlan) -> Result<ChangeSet, RenameError> {
+    let RenamePlan {
+        scope,
+        old,
+        new_id,
+        next_version,
+        touching_edges,
+    } = plan;
+
+    let mut close_old_node = old.clone();
+    close_old_node.version = old.version.close(next_version)?;
+
+    let mut open_new_node = old.clone();
+    open_new_node.core.id = new_id.clone();
+    open_new_node.version = VersionWindow::open(next_version);
+
+    let nodes = vec![close_old_node, open_new_node];
+
+    let mut edges = Vec::with_capacity(touching_edges.len() * 2);
+    for edge in touching_edges {
+        let mut close_old_edge = edge.clone();
+        close_old_edge.version = edge.version.close(next_version)?;
+        edges.push(close_old_edge);
+
+        let mut migrated = edge;
+        if migrated.from == old.core.id {
+            migrated.from = new_id.clone();
+        }
+        if migrated.to == old.core.id {
+            migrated.to = new_id.clone();
+        }
+        migrated.version = VersionWindow::open(next_version);
+        edges.push(migrated);
+    }
+
+    Ok(ChangeSet {
+        scope,
+        evict_file_paths: Vec::new(),
+        nodes,
+        edges,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use hylla_model::{ArtifactRef, ConfidenceTier, NodeCore, NodeIdBuilder};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn artifact() -> ArtifactRef {
+        ArtifactRef::new("github.com/me/foo", "main").unwrap()
+    }
+
+    fn node(segment: &str, version: i64) -> Node {
+        let artifact = artifact();
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact).segment(segment).build(),
+                scope: Scope::Artifact(artifact),
+                kind: "code.Function".into(),
+                name: segment.into(),
+                locator: None,
+            },
+            version: VersionWindow::open(Version::new(version)),
+            enrichment: None,
+        }
+    }
+
+    fn edge(from: &NodeId, to: &NodeId, version: i64) -> Edge {
+        Edge {
+            from: from.clone(),
+            to: to.clone(),
+            kind: "imports".into(),
+            scope: Scope::Artifact(artifact()),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 0.9,
+            confidence_tier: ConfidenceTier::Extracted,
+            version: VersionWindow::open(Version::new(version)),
+        }
+    }
+
+    #[test]
+    fn rename_closes_the_old_node_and_opens_the_new_one() {
+        let old = node("old.go/a", 1);
+        let new_id = NodeIdBuilder::new(&artifact()).segment("new.go/a").build();
+
+        let cs = rename_changeset(RenamePlan {
+            scope: old.core.scope.clone(),
+            old: old.clone(),
+            new_id: new_id.clone(),
+            next_version: Version::new(2),
+            touching_edges: Vec::new(),
+        })
+        .unwrap();
+
+        assert_eq!(cs.nodes.len(), 2);
+        let closed = cs.nodes.iter().find(|n| n.core.id == old.core.id).unwrap();
+        assert_eq!(closed.version.version_start, Version::new(1));
+        assert_eq!(closed.version.version_end, Some(Version::new(2)));
+
+        let opened = cs.nodes.iter().find(|n| n.core.id == new_id).unwrap();
+        assert!(opened.version.is_open());
+        assert_eq!(opened.version.version_start, Version::new(2));
+        assert_eq!(opened.core.kind, old.core.kind, "kind carries forward");
+    }
+
+    #[test]
+    fn rename_migrates_every_touching_edge_with_no_orphans() {
+        let old = node("old.go/a", 1);
+        let other = node("b.go/b", 1);
+        let new_id = NodeIdBuilder::new(&artifact()).segment("new.go/a").build();
+
+        // one edge FROM old, one edge TO old.
+        let out_edge = edge(&old.core.id, &other.core.id, 1);
+        let in_edge = edge(&other.core.id, &old.core.id, 1);
+
+        let cs = rename_changeset(RenamePlan {
+            scope: old.core.scope.clone(),
+            old: old.clone(),
+            new_id: new_id.clone(),
+            next_version: Version::new(2),
+            touching_edges: vec![out_edge.clone(), in_edge.clone()],
+        })
+        .unwrap();
+
+        // Every migrated edge's endpoint is repointed at `new_id`, never
+        // left referencing the closed-away `old.core.id`.
+        assert_eq!(cs.edges.len(), 4, "2 closes + 2 migrated opens");
+        let opened: Vec<&Edge> = cs.edges.iter().filter(|e| e.version.is_open()).collect();
+        assert_eq!(opened.len(), 2);
+        assert!(
+            opened
+                .iter()
+                .all(|e| e.from != old.core.id && e.to != old.core.id),
+            "no open edge still references the renamed-away identity"
+        );
+        assert!(
+            opened
+                .iter()
+                .any(|e| e.from == new_id && e.to == other.core.id)
+        );
+        assert!(
+            opened
+                .iter()
+                .any(|e| e.from == other.core.id && e.to == new_id)
+        );
+
+        let closed: Vec<&Edge> = cs.edges.iter().filter(|e| !e.version.is_open()).collect();
+        assert_eq!(closed.len(), 2);
+        assert!(
+            closed
+                .iter()
+                .all(|e| e.version.version_end == Some(Version::new(2)))
+        );
+    }
+
+    #[test]
+    fn non_forward_version_is_a_typed_rejection() {
+        let old = node("old.go/a", 5);
+        let new_id = NodeIdBuilder::new(&artifact()).segment("new.go/a").build();
+
+        let err = rename_changeset(RenamePlan {
+            scope: old.core.scope.clone(),
+            old,
+            new_id,
+            next_version: Version::new(5),
+            touching_edges: Vec::new(),
+        })
+        .unwrap_err();
+
+        assert_eq!(
+            err,
+            RenameError::NonForwardVersion(ModelError::NonForwardVersion { start: 5, end: 5 })
+        );
+    }
+}

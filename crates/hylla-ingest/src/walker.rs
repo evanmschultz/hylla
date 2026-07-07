@@ -1,0 +1,181 @@
+//! Gitignore-aware repo walk (SPEC §6.6.5).
+//!
+//! Ingest scope is *all-minus-binary-skip-list*, not an allow-list, so the
+//! walk itself must be permissive: it uses the `ignore` crate (ripgrep's
+//! walker) purely for `.gitignore`/`.ignore`/global-git-excludes awareness
+//! and deterministic ordering, then layers Hylla's own literal
+//! [`crate::skiplist`] on top — `ignore` knows nothing about lockfiles,
+//! vendored dirs, or binaries, and the skip-list knows nothing about a
+//! repo's own ignore rules, so neither alone is the full predicate set.
+//! Every surviving file is routed via [`crate::router::route`] so callers
+//! get one [`WalkedFile`] shape instead of re-deriving both decisions.
+
+use camino::{Utf8Path, Utf8PathBuf};
+use ignore::WalkBuilder;
+use thiserror::Error;
+
+use crate::router::{self, Route};
+use crate::skiplist;
+
+/// Errors surfaced while walking a repo root.
+#[derive(Debug, Error)]
+pub enum WalkError {
+    /// The `ignore` crate itself failed reading a directory entry (I/O
+    /// error, unreadable dir, ...) — surfaced rather than silently skipped,
+    /// since a swallowed walk error can silently truncate ingest scope with
+    /// no trace, which the ingest fail-loud rule forbids.
+    #[error("walk error: {0}")]
+    Ignore(#[from] ignore::Error),
+    /// A yielded path was not valid UTF-8, which every other Hylla type
+    /// (all `Utf8Path`-based, per the workspace's camino convention) cannot
+    /// represent.
+    #[error("non-UTF-8 path: {0}")]
+    NonUtf8(std::path::PathBuf),
+}
+
+/// One file surviving the gitignore walk + skip-list, paired with its
+/// ingest route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalkedFile {
+    /// Path as yielded by the walk — relative to `root` when `root` is
+    /// relative, absolute when `root` is absolute.
+    pub path: Utf8PathBuf,
+    /// Where this file's content should flow next (bage vs `DocLoader`).
+    pub route: Route,
+}
+
+/// Walks `root`, honoring `.gitignore`/`.ignore`/global git excludes plus
+/// Hylla's own literal [`skiplist::is_skipped`], and routes every surviving
+/// file via [`router::route`].
+///
+/// Entries are sorted by file name so ingest order is deterministic across
+/// runs on the same tree — downstream builders (a later ingest unit) rely on
+/// stable source-order iteration when assigning declaration-order IDs.
+/// Directories are never yielded in the result: `ignore::Walk` still
+/// produces a `DirEntry` for a non-pruned directory itself (it only prunes
+/// its *contents* when ignored), so this filters to `file_type().is_file()`
+/// explicitly rather than trusting the walk to only hand back files.
+pub fn walk(root: &Utf8Path) -> Result<Vec<WalkedFile>, WalkError> {
+    let mut builder = WalkBuilder::new(root.as_std_path());
+    builder.sort_by_file_name(|a, b| a.cmp(b));
+    // `ignore` only honors `.gitignore`/local excludes when the walked root
+    // sits inside an actual `.git` repo by default. Ingest targets are
+    // arbitrary repo checkouts (real `.git` present in practice) but also
+    // fixture trees in tests — relaxing this lets `.gitignore` apply
+    // uniformly instead of silently going inert outside a git repo.
+    builder.require_git(false);
+
+    let mut files = Vec::new();
+    for entry in builder.build() {
+        let entry = entry?;
+        if !entry
+            .file_type()
+            .is_some_and(|file_type| file_type.is_file())
+        {
+            continue;
+        }
+        let path = Utf8PathBuf::from_path_buf(entry.into_path()).map_err(WalkError::NonUtf8)?;
+        if skiplist::is_skipped(&path) {
+            continue;
+        }
+        let route = router::route(&path);
+        files.push(WalkedFile { path, route });
+    }
+    Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use bage::parser::Lang;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// Builds a small fixture repo: a `.gitignore`-excluded dir, a
+    /// skip-list-excluded lockfile/vendored dir, a manifest that must
+    /// survive both, and a normal source file.
+    fn fixture_repo() -> TempDir {
+        let dir = TempDir::new().expect("create temp dir");
+        let root = dir.path();
+
+        std::fs::write(root.join(".gitignore"), "ignored_by_git/\n").expect("write .gitignore");
+
+        std::fs::create_dir_all(root.join("ignored_by_git")).expect("mkdir ignored_by_git");
+        std::fs::write(root.join("ignored_by_git/secret.txt"), "nope")
+            .expect("write gitignored file");
+
+        std::fs::create_dir_all(root.join("node_modules/pkg")).expect("mkdir node_modules");
+        std::fs::write(
+            root.join("node_modules/pkg/index.js"),
+            "module.exports = {};",
+        )
+        .expect("write vendored file");
+
+        std::fs::write(root.join("Cargo.lock"), "# lockfile").expect("write Cargo.lock");
+        std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"fixture\"\n")
+            .expect("write Cargo.toml");
+        std::fs::write(root.join("package.json"), "{\"name\": \"fixture\"}")
+            .expect("write package.json");
+
+        std::fs::write(root.join("lib.rs"), "fn main() {}\n").expect("write lib.rs");
+
+        dir
+    }
+
+    #[test]
+    fn walk_honors_gitignore_and_skip_list_but_keeps_manifests() {
+        let dir = fixture_repo();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf())
+            .expect("temp dir path is valid UTF-8");
+
+        let walked = walk(&root).expect("walk fixture repo");
+        let names: Vec<&str> = walked
+            .iter()
+            .map(|f| f.path.file_name().expect("file has a name"))
+            .collect();
+
+        // .gitignore-excluded content never appears.
+        assert!(!names.contains(&"secret.txt"));
+        // skip-list-excluded lockfile and vendored dir never appear.
+        assert!(!names.contains(&"Cargo.lock"));
+        assert!(!names.contains(&"index.js"));
+
+        // Manifests are explicitly NOT skipped (§6.6.5) despite living
+        // alongside a lockfile the skip-list does exclude.
+        assert!(names.contains(&"Cargo.toml"));
+        assert!(names.contains(&"package.json"));
+        // Ordinary source survives too. (`.gitignore` itself is a hidden
+        // dotfile, excluded by `ignore`'s default hidden-file filter — not
+        // part of the skip-list or gitignore contract this test targets.)
+        assert!(names.contains(&"lib.rs"));
+    }
+
+    #[test]
+    fn walk_routes_every_surviving_file() {
+        let dir = fixture_repo();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf())
+            .expect("temp dir path is valid UTF-8");
+
+        let walked = walk(&root).expect("walk fixture repo");
+        let lib_rs = walked
+            .iter()
+            .find(|f| f.path.file_name() == Some("lib.rs"))
+            .expect("lib.rs survived the walk");
+        assert_eq!(lib_rs.route, Route::Bage(Lang::Rust));
+    }
+
+    #[test]
+    fn walk_result_is_sorted_by_file_name_for_deterministic_ingest_order() {
+        let dir = fixture_repo();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf())
+            .expect("temp dir path is valid UTF-8");
+
+        let walked = walk(&root).expect("walk fixture repo");
+        let mut sorted = walked.clone();
+        sorted.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(
+            walked, sorted,
+            "walk() must already be deterministically ordered"
+        );
+    }
+}

@@ -10,25 +10,37 @@
 
 pub mod artifact;
 pub mod blob;
+pub mod changeset;
+pub mod cursor;
 pub mod drift;
 pub mod edge;
 pub mod enrichment;
 pub mod ids;
 pub mod locator;
 pub mod node;
+pub mod page;
+pub mod query;
+pub mod report;
 pub mod scope;
+pub mod search_types;
 pub mod slug;
 pub mod version;
 
 pub use artifact::ArtifactRef;
 pub use blob::{BlobError, BlobRef};
+pub use changeset::{ChangeSet, ChangeSetError};
+pub use cursor::Cursor;
 pub use drift::{DriftFinding, DriftKind};
 pub use edge::{ConfidenceTier, Edge, EdgeError};
 pub use enrichment::{Enrichment, EnrichmentStatus};
 pub use ids::{NodeId, NodeIdBuilder};
 pub use locator::{HashHex, HashHexError, Locator, LocatorError};
 pub use node::{Node, NodeCore, NodeError, Validate, validate_all};
+pub use page::Page;
+pub use query::{EdgeQuery, NodeQuery};
+pub use report::ApplyReport;
 pub use scope::Scope;
+pub use search_types::{SearchHit, SearchQuery};
 pub use slug::{SlugDeduper, derive_slug};
 pub use version::{Version, VersionWindow};
 

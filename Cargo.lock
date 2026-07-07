@@ -1366,7 +1366,10 @@ dependencies = [
 name = "hylla-blob-fs"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "camino",
+ "hylla-model",
+ "hylla-storage",
  "pretty_assertions",
  "sha2",
  "tempfile",
@@ -1399,11 +1402,13 @@ name = "hylla-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "camino",
  "clap",
  "hylla-blob-fs",
  "hylla-concept",
  "hylla-config",
  "hylla-debrief",
+ "hylla-doc",
  "hylla-enrich",
  "hylla-gdd",
  "hylla-ingest",
@@ -1649,10 +1654,13 @@ name = "hylla-mcp"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "camino",
  "futures",
+ "hylla-blob-fs",
  "hylla-concept",
  "hylla-config",
  "hylla-debrief",
+ "hylla-doc",
  "hylla-enrich",
  "hylla-gdd",
  "hylla-ingest",
@@ -1770,12 +1778,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "camino",
  "futures",
  "hylla-model",
  "hylla-storage",
  "pretty_assertions",
  "serde",
  "serde_json",
+ "smol_str",
  "tempfile",
  "testcontainers",
  "tokio",

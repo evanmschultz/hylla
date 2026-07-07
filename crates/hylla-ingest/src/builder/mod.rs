@@ -1,0 +1,22 @@
+//! Graph builders: turn parsed source (`crate::parser::ParsedFile`) into
+//! `hylla-model` nodes/edges ready for `Storage::apply`.
+//!
+//! `code` is the orchestrator (containment + import edges, hierarchical
+//! IDs); `ids` is the pure containment/ID-composition helper it uses;
+//! `registry` is the store-backed stable-slug lookup that keeps a
+//! declaration's primary ID unchanged across a rename (SPEC §6.9); `doc` is
+//! the markdown section slug-chain builder (also registry-backed); `docload`
+//! is the `doc.Doc`->`doc.Page` spine builder for non-byte-addressable
+//! formats (PDF/EPUB) sourced from a `hylla_doc::DocLoader`.
+
+pub mod code;
+pub mod doc;
+pub mod docload;
+pub mod ids;
+pub mod registry;
+
+pub use code::{BuildError, BuildOutput, CodeBuilder};
+pub use doc::{DocBuildError, DocBuildOutput, DocBuilder};
+pub use docload::{DocLoadBuildError, DocLoadBuilder, DocLoadOutput, PageContent};
+pub use ids::{BlockPos, build_id, nest};
+pub use registry::{NodeLookup, SlotResolution};

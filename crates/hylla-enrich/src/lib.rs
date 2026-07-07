@@ -7,11 +7,27 @@
 //! first place. Both are deliberately kept free of any `hylla-storage`
 //! dependency so they are trivially unit-testable — the store-backed wiring
 //! (`hylla_enrichment_context`/`hylla_submit_summary`/`hylla_enrichment_ready`)
-//! lands in a later unit's `handlers` module and composes these two seams
-//! rather than re-implementing their decisions.
+//! lands in the [`handlers`] module and composes these two seams rather
+//! than re-implementing their decisions.
 
 pub mod gate;
+pub mod handlers {
+    pub mod context;
+    pub mod ready;
+    pub mod submit;
+}
+pub mod plan;
 pub mod policy;
+pub mod ready;
+pub mod scc;
 
 pub use gate::{GateError, containment_complete};
+pub use handlers::context::{
+    ChildStatus, EnrichmentContext, EnrichmentStore, HandlerError, enrichment_context,
+};
+pub use handlers::ready::enrichment_ready;
+pub use handlers::submit::{SubmitOutcome, SummarySubmission, submit_summaries};
+pub use plan::{EnrichmentPlan, PlanError, Unit};
 pub use policy::{DefaultEligibilityPolicy, Eligibility, EligibilityPolicy, IneligibleReason};
+pub use ready::{EnrichState, ReadyBatch, ReadyUnit};
+pub use scc::{Condensation, LevelError, condense};

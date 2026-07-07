@@ -1,3 +1,19 @@
 //! Lossless document ingestion (pdfium-backed) for Hylla.
 //!
-//! Scaffold stub — the wave-2 build fills this crate.
+//! SPEC §6.6.6 / `docs/RUST_REWRITE_EVALUATION.md` "doc" subsystem: a
+//! document loads into three layers — Layer0 raw bytes, Layer1 per-page
+//! rendered PNG, Layer2 per-page extracted text — behind the [`DocLoader`]
+//! port, so downstream ingest code depends on that trait rather than on
+//! `pdfium-render` directly. See [`loader`] for the full layer contract.
+
+pub mod loader;
+pub mod render;
+pub mod text;
+
+pub use loader::{
+    DocLoadError, DocLoader, LoadedDoc, LoadedPage, PDFIUM_MAC_ARM64_DOWNLOAD_URL, PdfiumDocLoader,
+};
+pub use render::{
+    RENDER_MAXIMUM_HEIGHT_PX, RENDER_TARGET_WIDTH_PX, render_config, render_page_to_png,
+};
+pub use text::extract_page_text;

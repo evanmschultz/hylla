@@ -1,0 +1,109 @@
+/**
+ * Hylla design tokens — hand-rolled, self-consistent, no framework.
+ *
+ * Light is the default; `[data-theme="dark"]` overrides, and a
+ * `prefers-color-scheme: dark` media query supplies the same values when
+ * no explicit `data-theme` attribute is set, so the app respects the OS
+ * theme out of the box while still allowing an explicit override.
+ */
+
+:root {
+  /* Spacing scale */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-8: 3rem;
+
+  /* Radius */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  /* Typography */
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial,
+    sans-serif;
+  --font-mono:
+    ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono",
+    monospace;
+  --font-size-sm: 0.8125rem;
+  --font-size-md: 0.9375rem;
+  --font-size-lg: 1.25rem;
+  --line-height-md: 1.5;
+
+  /* Light palette */
+  --bg-canvas: #f7f7f8;
+  --bg-surface: #ffffff;
+  --bg-surface-raised: #ffffff;
+  --bg-muted: #eeeef0;
+  --bg-accent: #2f6fed;
+  --bg-accent-hover: #2559c7;
+  --bg-danger: #d1373f;
+
+  --text-primary: #16171a;
+  --text-secondary: #55575c;
+  --text-muted: #86888d;
+  --text-on-accent: #ffffff;
+  --text-danger: #b3222a;
+
+  --border-default: #dcdde0;
+  --border-strong: #bcbec2;
+  --border-accent: #2f6fed;
+
+  --focus-ring: 0 0 0 3px rgba(47, 111, 237, 0.35);
+
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg-canvas: #17181b;
+  --bg-surface: #1f2023;
+  --bg-surface-raised: #26272b;
+  --bg-muted: #2c2d31;
+  --bg-accent: #5b8cf5;
+  --bg-accent-hover: #7ba3f7;
+  --bg-danger: #e05d63;
+
+  --text-primary: #f2f2f3;
+  --text-secondary: #c2c3c7;
+  --text-muted: #8b8d92;
+  --text-on-accent: #10131c;
+  --text-danger: #ff9a9e;
+
+  --border-default: #34353a;
+  --border-strong: #46474d;
+  --border-accent: #5b8cf5;
+
+  --focus-ring: 0 0 0 3px rgba(91, 140, 245, 0.45);
+
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg-canvas: #17181b;
+    --bg-surface: #1f2023;
+    --bg-surface-raised: #26272b;
+    --bg-muted: #2c2d31;
+    --bg-accent: #5b8cf5;
+    --bg-accent-hover: #7ba3f7;
+    --bg-danger: #e05d63;
+
+    --text-primary: #f2f2f3;
+    --text-secondary: #c2c3c7;
+    --text-muted: #8b8d92;
+    --text-on-accent: #10131c;
+    --text-danger: #ff9a9e;
+
+    --border-default: #34353a;
+    --border-strong: #46474d;
+    --border-accent: #5b8cf5;
+
+    --focus-ring: 0 0 0 3px rgba(91, 140, 245, 0.45);
+
+    color-scheme: dark;
+  }
+}

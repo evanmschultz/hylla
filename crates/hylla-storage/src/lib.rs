@@ -1,3 +1,20 @@
-//! Storage port for the Hylla knowledge graph.
+//! The Storage port: the one trait every adapter (`hylla-storage-turso`,
+//! `hylla-storage-dgraph`) implements.
 //!
-//! Scaffold stub — the wave-1 build fills this crate.
+//! Per `docs/RUST_REWRITE_EVALUATION.md` ("storage-model" subsystem), this
+//! crate exists to collapse the Go MVP's five uncoordinated write methods
+//! into one atomic [`Storage::apply`], replace its silent `first:100` reads
+//! with cursor-drained-by-default streams plus an explicit-limit paged form,
+//! and give every adapter one typed [`StorageError`] instead of
+//! substring-matching driver error text. This crate defines the port only —
+//! no adapter lives here, and no behavioral mock of it should either; the
+//! reusable contract test suite that proves an adapter honors this trait
+//! lives in `hylla-test-support`.
+
+pub mod blob;
+pub mod error;
+pub mod traits;
+
+pub use blob::BlobStore;
+pub use error::StorageError;
+pub use traits::{ArtifactMeta, Storage, VectorIndex};

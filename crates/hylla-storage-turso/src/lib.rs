@@ -1,3 +1,373 @@
-//! Embedded (libsql) storage adapter for Hylla.
+//! Embedded (libsql) storage adapter for Hylla — the primary, no-Docker
+//! backend (SPEC "embedded backend = libsql 0.9.30 now" ruling,
+//! `docs/MVP_BUILD_PLAN.md` preamble).
 //!
-//! Scaffold stub — the wave-1 build fills this crate.
+//! This crate builds [`TursoStorage`] up incrementally across Wave 1 units:
+//! the prior unit (schema + apply + artifact bookkeeping) landed the write
+//! side — `ensure_schema`, the sole atomic `apply(ChangeSet)` primitive with
+//! REAL window-closing, and artifact CRUD. This unit (`reads`) lands the
+//! read side: `get_node`, cursor-drained `nodes`/`edges` streams, and
+//! explicit-`limit` `nodes_page`/`edges_page`. Later units (`search`,
+//! `vector`) round out the remaining capability surface; only once every
+//! method the [`hylla_storage::Storage`] trait requires exists does a single
+//! `impl Storage for TursoStorage` block get written (deliberately deferred
+//! rather than half-implementing an object-safe trait here).
+//!
+//! In the meantime `TursoStorage` exposes its behavior as inherent `async
+//! fn`s (plus two non-async `nodes`/`edges` stream methods) whose names and
+//! signatures already match the trait methods they will eventually satisfy,
+//! so wiring the trait later is a mechanical delegation rather than a
+//! rewrite.
+//!
+//! This unit (`search`/`vector`) lands the last two capability methods
+//! (`search`, `vector`) plus `dep_drift`, so every method
+//! [`hylla_storage::Storage`] requires now exists — the `impl Storage for
+//! TursoStorage` block below is exactly that promised "mechanical
+//! delegation", written once here rather than duplicated per module.
+
+pub mod apply;
+pub mod artifact;
+pub mod cursor;
+pub mod page;
+pub mod reads;
+pub mod schema;
+pub mod search;
+pub mod vector;
+
+use std::num::NonZeroU32;
+use std::path::Path;
+
+use async_trait::async_trait;
+use futures::stream::BoxStream;
+use hylla_model::{
+    ApplyReport, ArtifactRef, ChangeSet, ChangeSetError, Cursor, DriftFinding, Edge, EdgeQuery,
+    ModelError, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery,
+};
+use hylla_storage::{ArtifactMeta, Storage, StorageError, VectorIndex};
+use libsql::{Builder, Connection};
+use thiserror::Error;
+
+/// Errors this crate's write-side operations can fail with.
+///
+/// Mirrors [`hylla_storage::StorageError`]'s variant shapes (never
+/// string-matched by callers) so that the eventual `impl Storage for
+/// TursoStorage` can convert via [`From`] rather than re-deriving error
+/// semantics — see the [`From<TursoError> for hylla_storage::StorageError`]
+/// impl below.
+#[derive(Debug, Error)]
+pub enum TursoError {
+    /// `get_artifact` was asked for a key with no row — never a
+    /// silently-returned zero-value `ArtifactMeta` (SPEC identity-triple
+    /// round-trip contract).
+    #[error("artifact not found: {0}")]
+    ArtifactNotFound(ArtifactRef),
+
+    /// `apply(ChangeSet)` was given a batch that failed its own pre-write
+    /// validation — per the all-or-nothing contract, zero writes happened.
+    #[error("changeset failed validation, no writes performed: {0}")]
+    Validation(#[from] ChangeSetError),
+
+    /// `get_node` was asked for an id with no open row in the given scope —
+    /// never a default-constructed `Node` (identity-triple round-trip
+    /// contract), mirroring [`hylla_storage::StorageError::NodeNotFound`].
+    #[error("node not found in scope {scope:?}: {id}")]
+    NodeNotFound {
+        /// The scope the lookup was restricted to.
+        scope: Scope,
+        /// The id that had no matching row.
+        id: NodeId,
+    },
+
+    /// A node or edge in the batch declared a `scope` different from the
+    /// `ChangeSet`'s own `scope`. A `ChangeSet` is defined to never mix
+    /// scopes (see `hylla_model::ChangeSet` doc comment); this is a defensive
+    /// check `ChangeSet::validate` does not itself perform, catching a
+    /// producer bug before it corrupts the storage keying rather than
+    /// silently filing the row under the wrong scope.
+    #[error("changeset item scope {actual:?} does not match changeset scope {expected:?}")]
+    ScopeMismatch {
+        /// The `ChangeSet`'s own declared scope.
+        expected: Scope,
+        /// The scope actually carried by the offending node/edge.
+        actual: Scope,
+    },
+
+    /// `evict_file_paths` was non-empty but the changeset carried no nodes
+    /// or edges to establish the version the eviction closes at. Rather than
+    /// inventing a version number (fail-loud, never a silent guess), the
+    /// caller must include the batch's real content alongside its evictions
+    /// — which matches how re-ingest actually calls `apply` in practice
+    /// (replace-under-path always ships new content in the same batch).
+    #[error(
+        "evict_file_paths is non-empty but the changeset has no nodes/edges to establish a write version"
+    )]
+    EvictionRequiresVersion,
+
+    /// A version-window transition was invalid (e.g. attempting to close a
+    /// window at a non-forward version).
+    #[error("version window transition invalid: {0}")]
+    Version(#[from] ModelError),
+
+    /// A row read back from storage could not be reconstructed into a valid
+    /// domain value — an invariant this crate itself is responsible for
+    /// upholding on write, surfaced loudly rather than silently coerced.
+    #[error("stored row failed to reconstruct a valid domain value: {0}")]
+    CorruptRow(String),
+
+    /// An adapter-internal libsql failure (driver, SQL syntax, IO).
+    #[error("libsql backend error: {0}")]
+    Backend(#[from] libsql::Error),
+
+    /// A stored JSON column (locator/enrichment) failed to (de)serialize.
+    #[error("failed to (de)serialize a stored JSON column: {0}")]
+    Json(#[from] serde_json::Error),
+
+    /// [`crate::vector`]'s `top_k`/`upsert_node_embedding` was given an
+    /// embedding whose length does not match this adapter's fixed
+    /// `F32_BLOB` vector-index dimension. Rejected loudly rather than
+    /// silently padded or truncated, which would corrupt cosine-distance
+    /// semantics for every other row already indexed.
+    #[error("embedding has {actual} dimensions, vector index expects {expected}")]
+    EmbeddingDimensionMismatch {
+        /// The fixed dimension this adapter's vector index was created for.
+        expected: usize,
+        /// The dimension of the embedding actually supplied.
+        actual: usize,
+    },
+
+    /// [`crate::search::TursoStorage::search`] was asked to filter by
+    /// [`hylla_model::SearchQuery::language`], but this adapter's `nodes`
+    /// schema (`crate::schema`) carries no `language` column to filter on
+    /// yet. Rather than silently ignoring the facet and returning
+    /// every-language results (the exact silent-cap failure class SPEC
+    /// §1.1.22 forbids for a filter parameter that exists specifically to
+    /// narrow results), this is rejected loudly so a caller relying on the
+    /// filter cannot mistake an unfiltered result set for a filtered one.
+    #[error(
+        "search language filter {language:?} is not yet supported by this adapter (no language column on `nodes`)"
+    )]
+    UnsupportedLanguageFilter {
+        /// The language facet the caller requested.
+        language: String,
+    },
+}
+
+impl From<TursoError> for hylla_storage::StorageError {
+    /// Converts this adapter's typed errors into the storage-port's typed
+    /// errors, preserving the variants callers can meaningfully branch on
+    /// (`ArtifactNotFound`, `Validation`) and wrapping everything else
+    /// opaquely in `Backend` — the same "callers branch on variant, adapters
+    /// don't invent their own error type the port has to know about"
+    /// contract `hylla_storage::StorageError`'s own doc comment describes.
+    fn from(err: TursoError) -> Self {
+        match err {
+            TursoError::ArtifactNotFound(r) => hylla_storage::StorageError::ArtifactNotFound(r),
+            TursoError::Validation(e) => hylla_storage::StorageError::Validation(e),
+            TursoError::NodeNotFound { scope, id } => {
+                hylla_storage::StorageError::NodeNotFound { scope, id }
+            }
+            other => hylla_storage::StorageError::Backend(Box::new(other)),
+        }
+    }
+}
+
+/// The embedded libsql-backed storage adapter.
+///
+/// Wraps a single [`libsql::Connection`], which is itself a cheap `Clone`
+/// over an internal `Arc` (see libsql's own `Connection` doc), so this type
+/// can be freely cloned/shared behind an `Arc<dyn Storage>` once the trait is
+/// wired.
+#[derive(Clone)]
+pub struct TursoStorage {
+    pub(crate) conn: Connection,
+}
+
+impl TursoStorage {
+    /// Opens a purely in-memory database — the fast test tier's substrate
+    /// (SPEC "embedded turso should be in-process-testable without Docker").
+    /// Nothing survives past the returned value being dropped.
+    ///
+    /// # Errors
+    /// Returns [`TursoError::Backend`] if libsql fails to open the
+    /// in-memory database or establish a connection.
+    pub async fn open_in_memory() -> Result<Self, TursoError> {
+        let db = Builder::new_local(":memory:").build().await?;
+        let conn = db.connect()?;
+        Ok(Self { conn })
+    }
+
+    /// Opens (creating if absent) a local on-disk database file.
+    ///
+    /// # Errors
+    /// Returns [`TursoError::Backend`] if libsql fails to open the database
+    /// file or establish a connection.
+    pub async fn open_local(path: impl AsRef<Path>) -> Result<Self, TursoError> {
+        let db = Builder::new_local(path).build().await?;
+        let conn = db.connect()?;
+        Ok(Self { conn })
+    }
+}
+
+/// Wires every inherent method this crate's prior units (`schema`, `apply`,
+/// `artifact`, `reads`) and this unit (`search`, `vector`) already built —
+/// `ensure_schema` additionally runs the FTS5/vector DDL those units land,
+/// since a caller going through the `Storage` port only ever calls this one
+/// `ensure_schema`, never the module-internal `ensure_search_schema`/
+/// `ensure_vector_schema` directly. `dep_drift` has no dedicated write path
+/// in this adapter yet (no unit through this one has built dependency-drift
+/// bookkeeping — SPEC §6.12's cross-surface JOIN is `hylla-deps`'s job, fed
+/// by a future storage extension), so it honestly reports "nothing tracked
+/// yet" via an empty `Vec` rather than a fabricated finding.
+#[async_trait]
+impl Storage for TursoStorage {
+    async fn ensure_schema(&self) -> Result<(), StorageError> {
+        TursoStorage::ensure_schema(self)
+            .await
+            .map_err(StorageError::from)?;
+        self.ensure_search_schema()
+            .await
+            .map_err(StorageError::from)?;
+        self.ensure_vector_schema()
+            .await
+            .map_err(StorageError::from)?;
+        Ok(())
+    }
+
+    async fn upsert_artifact(&self, r: &ArtifactRef, m: &ArtifactMeta) -> Result<(), StorageError> {
+        TursoStorage::upsert_artifact(self, r, m)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
+        TursoStorage::get_artifact(self, r)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), StorageError> {
+        TursoStorage::delete_artifact(self, r)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
+        TursoStorage::list_artifacts(self)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+        TursoStorage::apply(self, cs)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
+        TursoStorage::get_node(self, scope, id)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
+        Box::pin(futures::StreamExt::map(TursoStorage::nodes(self, q), |r| {
+            r.map_err(StorageError::from)
+        }))
+    }
+
+    async fn nodes_page(
+        &self,
+        q: NodeQuery,
+        limit: NonZeroU32,
+        after: Option<Cursor>,
+    ) -> Result<Page<Node>, StorageError> {
+        TursoStorage::nodes_page(self, q, limit, after)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        Box::pin(futures::StreamExt::map(TursoStorage::edges(self, q), |r| {
+            r.map_err(StorageError::from)
+        }))
+    }
+
+    async fn edges_page(
+        &self,
+        q: EdgeQuery,
+        limit: NonZeroU32,
+        after: Option<Cursor>,
+    ) -> Result<Page<Edge>, StorageError> {
+        TursoStorage::edges_page(self, q, limit, after)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn dep_drift(&self, _r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
+        Ok(Vec::new())
+    }
+
+    async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
+        TursoStorage::search(self, q)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    fn vector(&self) -> Option<&dyn VectorIndex> {
+        Some(self)
+    }
+}
+
+/// Renders a [`Scope`] as its storage columns: `(scope_kind, artifact_id,
+/// branch)`.
+///
+/// Corpus scope has no artifact identity, so its `artifact_id`/`branch`
+/// columns are the empty string rather than `NULL` — this keeps the
+/// composite `PRIMARY KEY`/index columns non-nullable, which SQLite (and
+/// therefore libsql) needs for `PRIMARY KEY` uniqueness to behave as
+/// expected (a `NULL` column never compares equal to itself under SQL
+/// semantics, which would silently break identity-triple collapsing for
+/// concept nodes).
+pub(crate) fn scope_columns(scope: &Scope) -> (&'static str, &str, &str) {
+    match scope {
+        Scope::Artifact(r) => ("artifact", r.artifact_id.as_str(), r.branch.as_str()),
+        Scope::Corpus => ("corpus", "", ""),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn open_in_memory_succeeds_and_is_usable() {
+        let storage = TursoStorage::open_in_memory().await.expect("open");
+        // A fresh in-memory connection can run an arbitrary statement —
+        // proves the connection is live, not just constructed.
+        storage
+            .conn
+            .execute("CREATE TABLE probe (x INTEGER)", ())
+            .await
+            .expect("probe table");
+    }
+
+    #[test]
+    fn scope_columns_artifact_scope() {
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let scope = Scope::Artifact(artifact);
+        let (kind, id, branch) = scope_columns(&scope);
+        assert_eq!(kind, "artifact");
+        assert_eq!(id, "github.com/me/foo");
+        assert_eq!(branch, "main");
+    }
+
+    #[test]
+    fn scope_columns_corpus_scope_is_empty_strings() {
+        let (kind, id, branch) = scope_columns(&Scope::Corpus);
+        assert_eq!(kind, "corpus");
+        assert_eq!(id, "");
+        assert_eq!(branch, "");
+    }
+}

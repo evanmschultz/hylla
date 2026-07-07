@@ -188,7 +188,219 @@ impl ChatModel for OpenAiCompat {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
     use super::*;
+
+    /// Spins up a one-shot HTTP/1.1 server on an OS-assigned loopback port,
+    /// accepts exactly one connection, and replays `status`/`body` verbatim.
+    ///
+    /// This is NOT a behavioral fake of Ollama's semantics — it never branches
+    /// on request content or synthesizes provider-shaped data. It exists so
+    /// `OpenAiCompat::embed`/`generate` (URL formation, HTTP send, status
+    /// branch, JSON decode, empty-result guard) run under the fast tier
+    /// against the exact bytes captured from a real Ollama instance, closing
+    /// the coverage gap the `#[ignore]`d live tier alone can't close (that
+    /// tier is opt-in and skipped by the merge gate). Built on `std::net`
+    /// only — no mock-HTTP crate is wired into this crate's `Cargo.toml`.
+    fn spawn_fixture_server(status: u16, body: Vec<u8>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
+        let addr = listener.local_addr().expect("read bound addr");
+
+        std::thread::spawn(move || {
+            let (stream, _) = match listener.accept() {
+                Ok(pair) => pair,
+                // Test process exit racing the listener teardown is the only
+                // realistic cause; there is no result to report to (this runs
+                // detached on a background thread), so this is an intentional
+                // no-op rather than a panic that would only kill this thread.
+                Err(_) => return,
+            };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream for read"));
+
+            // Drain the request line + headers up to the blank line, tracking
+            // Content-Length so the request body (the JSON payload the
+            // adapter sent) is fully read off the socket before responding —
+            // skipping this would leave bytes on the wire and can wedge some
+            // HTTP clients waiting on a reused connection.
+            let mut content_length = 0usize;
+            loop {
+                let mut line = String::new();
+                let n = reader.read_line(&mut line).unwrap_or(0);
+                if n == 0 || line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    content_length = rest.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut discard = vec![0u8; content_length];
+            let _ = reader.read_exact(&mut discard);
+
+            let mut stream = stream;
+            let header = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+                reason = if (200..300).contains(&status) {
+                    "OK"
+                } else {
+                    "ERROR"
+                },
+                len = body.len(),
+            );
+            // Best-effort write on a detached background thread — if the test
+            // has already dropped its client, there is nowhere to surface a
+            // write failure, so it's intentionally not propagated.
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&body);
+        });
+
+        format!("http://{addr}")
+    }
+
+    /// `embed()` against a server replaying the REAL captured Ollama fixture
+    /// exercises URL formation, the HTTP send, the success-status branch, and
+    /// the JSON decode all the way to the returned vectors — the exact path
+    /// the fast tier previously never executed.
+    #[tokio::test]
+    async fn embed_executes_full_request_response_path_against_real_fixture() {
+        let fixture = include_str!("../tests/fixtures/embeddings_response.json");
+        let base_url = spawn_fixture_server(200, fixture.as_bytes().to_vec());
+
+        let adapter = OpenAiCompat::new(base_url, "qwen3-embedding:8b");
+        let vectors = adapter
+            .embed(&["hello world", "second string"])
+            .await
+            .expect("embed against fixture server");
+
+        assert_eq!(vectors.len(), 2);
+        assert!(!vectors[0].is_empty());
+        assert!(!vectors[1].is_empty());
+    }
+
+    /// A non-2xx response maps to `LlmError::Status`, preserving the body —
+    /// exercises the status-branch that a mutated/regressed adapter could
+    /// silently skip.
+    #[tokio::test]
+    async fn embed_maps_non_success_status_to_status_error() {
+        let base_url = spawn_fixture_server(500, b"internal error".to_vec());
+        let adapter = OpenAiCompat::new(base_url, "qwen3-embedding:8b");
+
+        let err = adapter
+            .embed(&["hello"])
+            .await
+            .expect_err("non-2xx must error");
+
+        match err {
+            LlmError::Status { status, body } => {
+                assert_eq!(status, 500);
+                assert_eq!(body, "internal error");
+            }
+            other => panic!("expected LlmError::Status, got {other:?}"),
+        }
+    }
+
+    /// A 2xx response with a body that isn't valid `EmbeddingsResponse` JSON
+    /// maps to `LlmError::Decode` — exercises the decode branch distinctly
+    /// from the status branch.
+    #[tokio::test]
+    async fn embed_maps_malformed_json_to_decode_error() {
+        let base_url = spawn_fixture_server(200, b"not json at all".to_vec());
+        let adapter = OpenAiCompat::new(base_url, "qwen3-embedding:8b");
+
+        let err = adapter
+            .embed(&["hello"])
+            .await
+            .expect_err("malformed body must error");
+
+        assert!(matches!(err, LlmError::Decode(_)), "got {err:?}");
+    }
+
+    /// A well-formed but count-mismatched response (fewer vectors than
+    /// inputs) maps to `LlmError::EmptyResult` rather than silently returning
+    /// a short/empty vector list — the exact regression the mutation test in
+    /// QA's finding (always-empty `embed`) would otherwise slip through.
+    #[tokio::test]
+    async fn embed_maps_vector_count_mismatch_to_empty_result_error() {
+        let base_url = spawn_fixture_server(200, br#"{"object":"list","data":[]}"#.to_vec());
+        let adapter = OpenAiCompat::new(base_url, "qwen3-embedding:8b");
+
+        let err = adapter
+            .embed(&["hello", "world"])
+            .await
+            .expect_err("count mismatch must error");
+
+        assert!(matches!(err, LlmError::EmptyResult(_)), "got {err:?}");
+    }
+
+    /// A request to a port nothing is listening on maps to `LlmError::Transport`
+    /// — the connection-refused branch `reqwest::Client::send` surfaces.
+    #[tokio::test]
+    async fn embed_maps_connection_refused_to_transport_error() {
+        // Port 0 is never a valid connect target (it's the "any" wildcard,
+        // not a listener), so the OS refuses the connection immediately —
+        // deterministic and fast, no bound-then-dropped-listener race.
+        let adapter = OpenAiCompat::new("http://127.0.0.1:0", "qwen3-embedding:8b");
+
+        let err = adapter.embed(&["hello"]).await.expect_err("must error");
+
+        assert!(matches!(err, LlmError::Transport(_)), "got {err:?}");
+    }
+
+    /// `generate()` against a server replaying the REAL captured Ollama
+    /// fixture exercises the same URL/send/status/decode/extract path as
+    /// `embed()`, proving the chat-completions leg isn't a rubber stamp of
+    /// the embeddings leg's tests.
+    #[tokio::test]
+    async fn generate_executes_full_request_response_path_against_real_fixture() {
+        let fixture = include_str!("../tests/fixtures/chat_completions_response.json");
+        let base_url = spawn_fixture_server(200, fixture.as_bytes().to_vec());
+
+        let adapter = OpenAiCompat::new(base_url, "qwen3:30b");
+        let reply = adapter
+            .generate("Say OK")
+            .await
+            .expect("generate against fixture server");
+
+        assert_eq!(reply, "OK");
+    }
+
+    /// A non-2xx response from the chat-completions endpoint maps to
+    /// `LlmError::Status`, mirroring the embeddings-leg status branch.
+    #[tokio::test]
+    async fn generate_maps_non_success_status_to_status_error() {
+        let base_url = spawn_fixture_server(503, b"unavailable".to_vec());
+        let adapter = OpenAiCompat::new(base_url, "qwen3:30b");
+
+        let err = adapter
+            .generate("Say OK")
+            .await
+            .expect_err("non-2xx must error");
+
+        match err {
+            LlmError::Status { status, body } => {
+                assert_eq!(status, 503);
+                assert_eq!(body, "unavailable");
+            }
+            other => panic!("expected LlmError::Status, got {other:?}"),
+        }
+    }
+
+    /// A well-formed response with zero `choices` maps to `LlmError::EmptyResult`
+    /// rather than panicking on `remove(0)` of an empty `Vec` — exercises the
+    /// empty-choices guard that sits directly before the indexed removal.
+    #[tokio::test]
+    async fn generate_maps_zero_choices_to_empty_result_error() {
+        let base_url = spawn_fixture_server(200, br#"{"choices":[]}"#.to_vec());
+        let adapter = OpenAiCompat::new(base_url, "qwen3:30b");
+
+        let err = adapter
+            .generate("Say OK")
+            .await
+            .expect_err("zero choices must error");
+
+        assert!(matches!(err, LlmError::EmptyResult(_)), "got {err:?}");
+    }
 
     /// The embeddings request serializes exactly the OpenAI-compatible shape
     /// (`model` + `input` array) that Ollama's `/v1/embeddings` expects — a

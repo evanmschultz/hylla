@@ -1,0 +1,105 @@
+//! `StorageError` — the one typed error enum every `Storage`/`BlobStore`
+//! adapter returns.
+//!
+//! The Go MVP's DGraph adapter leaned on substring-matching driver error
+//! text to distinguish "not found" from "backend broke" (see
+//! `RUST_REWRITE_EVALUATION.md` storage-model DROP item: "string-substring
+//! error detection... DGraph-shaped workarounds with no Rust-relational
+//! equivalent"). Every adapter-observable outcome this crate's callers need
+//! to branch on gets its own variant here instead: a missing artifact is
+//! never a zero-value `ArtifactMeta`, it is `StorageError::ArtifactNotFound`.
+//! Adapter-internal failures that callers cannot meaningfully branch on
+//! (a libsql I/O error, a DGraph transport error) are wrapped opaquely in
+//! [`StorageError::Backend`] rather than each adapter inventing its own
+//! error type that this crate would then have to know about.
+
+use hylla_model::{ArtifactRef, NodeId, Scope};
+use thiserror::Error;
+
+/// Errors returned by any [`crate::traits::Storage`] or
+/// [`crate::blob::BlobStore`] implementation.
+///
+/// Callers branch on the variant (never on `Display` text) — e.g.
+/// `Storage::get_artifact` returning `Err(StorageError::ArtifactNotFound(_))`
+/// is how "no such artifact" is distinguished from every other failure mode,
+/// replacing the Go MVP's ambiguous zero-value-vs-error return shape.
+#[derive(Debug, Error)]
+pub enum StorageError {
+    /// `get_artifact`/`delete_artifact` was asked for a key with no row —
+    /// never a silently-returned zero-value `ArtifactMeta`.
+    #[error("artifact not found: {0}")]
+    ArtifactNotFound(ArtifactRef),
+
+    /// `get_node` was asked for an id with no row in the given scope.
+    #[error("node not found in scope {scope:?}: {id}")]
+    NodeNotFound {
+        /// The scope the lookup was restricted to.
+        scope: Scope,
+        /// The id that had no matching row.
+        id: NodeId,
+    },
+
+    /// A blob lookup (`BlobStore::get`/`has`) found no content under `hash`.
+    #[error("blob not found: {hash}")]
+    BlobNotFound {
+        /// The content hash that had no matching blob.
+        hash: String,
+    },
+
+    /// `apply(ChangeSet)` was given a batch that failed its own
+    /// pre-write validation — per the all-or-nothing contract, this means
+    /// zero writes happened for the whole batch.
+    #[error("changeset failed validation, no writes performed: {0}")]
+    Validation(#[from] hylla_model::ChangeSetError),
+
+    /// An adapter-internal failure (transport, driver, serialization) that
+    /// callers cannot branch on by variant — wrapped opaquely so this crate
+    /// never needs to depend on `libsql`/`tonic`/etc. to express it.
+    #[error("storage backend error: {0}")]
+    Backend(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+}
+
+#[cfg(test)]
+mod tests {
+    use hylla_model::{ArtifactRef, NodeIdBuilder, Scope};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn artifact_not_found_displays_the_ref() {
+        let r = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let err = StorageError::ArtifactNotFound(r);
+        assert_eq!(
+            err.to_string(),
+            "artifact not found: github.com/me/foo@main"
+        );
+    }
+
+    #[test]
+    fn node_not_found_displays_scope_and_id() {
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let id = NodeIdBuilder::new(&artifact).segment("f").build();
+        let err = StorageError::NodeNotFound {
+            scope: Scope::Artifact(artifact),
+            id,
+        };
+        assert!(err.to_string().starts_with("node not found in scope"));
+    }
+
+    #[test]
+    fn backend_error_wraps_and_preserves_source() {
+        let inner = std::io::Error::other("disk full");
+        let err = StorageError::Backend(Box::new(inner));
+        assert!(err.to_string().contains("storage backend error"));
+        assert!(std::error::Error::source(&err).is_some());
+    }
+
+    #[test]
+    fn validation_error_converts_via_from() {
+        let node_err = hylla_model::NodeError::EmptyName;
+        let cs_err = hylla_model::ChangeSetError::Node(node_err);
+        let err: StorageError = cs_err.into();
+        assert!(matches!(err, StorageError::Validation(_)));
+    }
+}

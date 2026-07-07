@@ -1,3 +1,425 @@
-//! MCP tool surface for Hylla (rmcp, stdio transport).
+//! MCP tool surface for Hylla — rmcp 2.1 server over stdio, mandatory
+//! scope gate, generated tool docs.
 //!
-//! Scaffold stub — the wave-4 build fills this crate.
+//! This crate is the wave-4 "skeleton": the [`HyllaServer`] struct wired
+//! through rmcp's `#[tool_router]`/`#[tool_handler]` macros (verified live
+//! against docs.rs/rmcp/2.1.0 — see `docs/MVP_BUILD_PLAN.md` risk #3), the
+//! mandatory [`scope`] gate SPEC §1.1.16 requires on every read/write/
+//! tool-list, the central [`registry`] table naming the full committed
+//! `hylla_*` tool surface, [`view`]'s scope-filtered `tools/list` +
+//! generated docs (SPEC §1.1.26), [`filter`]'s graph-nav tunneling
+//! primitive, and [`error`]'s typed `McpError`. U4.5 ("mcp-read-tools") adds
+//! the first `#[tool]`-tagged methods under [`tools`] — `hylla_search`,
+//! `hylla_node_full`, `hylla_graph_nav`, `hylla_imports_find`, and the four
+//! graphify-parity analytics tools; each wire name they implement is drawn
+//! from [`registry::REGISTRY`], which is why the registry was declared
+//! complete up front rather than grown reactively. Later build units
+//! (mcp-enrich/concept/debrief-tools, mcp-ingest-tool) add further `tools::*`
+//! submodules the same way.
+
+pub mod error;
+pub mod filter;
+pub mod registry;
+pub mod scope;
+pub mod view;
+
+/// The `hylla_*` tool implementations (U4.5 "mcp-read-tools" and later
+/// build units). Declared inline here rather than via a `tools/mod.rs` file
+/// — Rust resolves `mod tools { mod search; }`'s children against
+/// `src/tools/<name>.rs` regardless of which file the outer `mod tools`
+/// block itself lives in, so this needs no extra file beyond the four
+/// listed below plus this declaration.
+pub mod tools {
+    /// Graphify-parity analytics tools: `hylla_god_nodes`,
+    /// `hylla_shortest_path`, `hylla_graph_stats`, `hylla_community`.
+    pub mod analytics;
+    /// `hylla_submit_concepts` / `hylla_link_corpus` — the concept
+    /// submission + cross-domain analogy pipeline.
+    pub mod concepts;
+    /// `hylla_debrief_run` / `hylla_debrief_list` — the deterministic
+    /// recipe layer.
+    pub mod debrief;
+    /// `hylla_enrichment_context` / `hylla_submit_summary` /
+    /// `hylla_enrichment_ready` — the agent-driven enrichment tool trio.
+    pub mod enrich;
+    /// `hylla_graph_edit` — the file-first two-phase GDD edit leg.
+    pub mod gdd;
+    /// `hylla_ingest` — the privileged, `full`-tier-only ingest tool.
+    pub mod ingest;
+    /// Cross-node traversal/reverse-lookup tools: `hylla_graph_nav`
+    /// (bounded, scope-tunneling multi-hop nav) and `hylla_imports_find`.
+    pub mod link;
+    /// `hylla_node_full` — full detail for a single node.
+    pub mod read;
+    /// `hylla_search` — hybrid keyword+vector search.
+    pub mod search;
+    /// `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` —
+    /// the shadow-workspace lifecycle.
+    pub mod shadow;
+}
+
+pub use error::McpError;
+pub use scope::ScopeBinding;
+
+/// The Hylla MCP server: one [`ScopeBinding`] bound for the lifetime of the
+/// spawn (SPEC §1.1.6 — gating is chosen once, per consumer, not
+/// per-request), one storage backend, plus whatever `#[tool]`-tagged tool
+/// implementations the [`tools`] submodules attach to this same struct.
+///
+/// Holds `scope` and `storage` behind an `Arc` because rmcp clones the
+/// handler value per connection/session (`ServiceExt::serve` takes `self` by
+/// value) — an `Arc` clone is O(1) regardless of how large the allow/deny
+/// sets grow or which storage backend is wired in, where cloning
+/// `ScopeBinding` itself would clone every `HashSet` on every connection.
+#[derive(Clone)]
+pub struct HyllaServer {
+    scope: std::sync::Arc<ScopeBinding>,
+    storage: std::sync::Arc<dyn hylla_storage::Storage>,
+}
+
+impl std::fmt::Debug for HyllaServer {
+    /// Hand-written (rather than derived) because `Arc<dyn Storage>` is not
+    /// `Debug` — the trait doesn't require it, and no adapter is expected to
+    /// implement it either.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HyllaServer")
+            .field("scope", &self.scope)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HyllaServer {
+    /// Builds a server bound to `scope` and backed by `storage` for its
+    /// whole lifetime.
+    pub fn new(scope: ScopeBinding, storage: std::sync::Arc<dyn hylla_storage::Storage>) -> Self {
+        Self {
+            scope: std::sync::Arc::new(scope),
+            storage,
+        }
+    }
+
+    /// The scope binding this server enforces on every read/write/list.
+    pub fn scope(&self) -> &ScopeBinding {
+        &self.scope
+    }
+
+    /// The storage backend every tool method reads/writes through.
+    pub fn storage(&self) -> &dyn hylla_storage::Storage {
+        self.storage.as_ref()
+    }
+}
+
+impl HyllaServer {
+    /// Sums every `tools::*` submodule's own `#[tool_router]`-collected
+    /// router (`ToolRouter` implements `std::ops::Add`) into the one router
+    /// this crate dispatches through — the single point later build units
+    /// extend by adding their own `+ Self::..._tool_router()` term here.
+    ///
+    /// Factored into a named method (rather than inlined at each of
+    /// `call_tool`/`list_tools`/the `#[tool_handler]` attribute below) so
+    /// the three call sites that all need "the combined router" can never
+    /// drift out of sync with each other as sibling `tools::*` modules are
+    /// added.
+    fn combined_tool_router() -> rmcp::handler::server::router::tool::ToolRouter<Self> {
+        Self::search_tool_router()
+            + Self::read_tool_router()
+            + Self::analytics_tool_router()
+            + Self::link_tool_router()
+            + Self::enrich_tool_router()
+            + Self::concepts_tool_router()
+            + Self::debrief_tool_router()
+            + Self::gdd_tool_router()
+            + Self::shadow_tool_router()
+            + Self::ingest_tool_router()
+    }
+
+    /// The live router's full tool set, filtered down to what this server's
+    /// bound [`ScopeBinding`] allows — the actual logic `ServerHandler::
+    /// list_tools` below wraps into a `ListToolsResult`. Factored out (sync,
+    /// no `RequestContext`/`Peer` needed) so it's directly unit-testable:
+    /// rmcp's `Peer<RoleServer>` constructor is crate-private, so a live
+    /// `list_tools`/`call_tool` trait-method round trip isn't reachable from
+    /// this crate's own tests (same constraint the existing stdio-round-trip
+    /// note above already documents) — this is the part of that dispatch
+    /// path that CAN be exercised directly, and is the part SPEC §1.1.7
+    /// actually cares about (does a denied tool ever appear in the list).
+    fn visible_router_tools(&self) -> Vec<rmcp::model::Tool> {
+        let scope = self.scope();
+        Self::combined_tool_router()
+            .list_all()
+            .into_iter()
+            .filter(|tool| scope.allows_tool(tool.name.as_ref()))
+            .collect()
+    }
+}
+
+// `call_tool`/`list_tools` are hand-written below (rather than left to
+// `#[tool_handler]`'s own default codegen) to close the SPEC §1.1.7
+// tool-identity gate: rmcp-macros' generated defaults are bare
+// `#router.call(tcc).await` / `Ok(ListToolsResult { tools: #router.list_all(), .. })`
+// with no scope check at all — a client that already knows a denied wire
+// name could call it directly even though it never appears in `tools/list`.
+// `#[tool_handler]`'s own codegen checks `has_method(...)` and skips
+// generating a method this impl block already defines by that name, so
+// providing these here (instead of an empty `impl ... {}`) is enough to
+// wire the gate in without fighting the macro.
+#[rmcp::tool_handler(router = Self::combined_tool_router())]
+impl rmcp::ServerHandler for HyllaServer {
+    /// Rejects a direct `tools/call` for a wire name [`ScopeBinding`] denies
+    /// BEFORE it ever reaches a `#[tool]` method body — the per-call half of
+    /// SPEC §1.1.7's "disallowed tools never appear in `tools/list`" gate.
+    /// Advertising a tool nowhere near a caller (via `list_tools` below) is
+    /// necessary but not sufficient: a caller that already has the wire name
+    /// (from documentation, a prior session, guessing) must still be turned
+    /// away here.
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+        self.scope().check_tool(request.name.as_ref())?;
+        let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        Self::combined_tool_router().call(tcc).await
+    }
+
+    /// Filters the router's full tool set down to the ones this server's
+    /// bound [`ScopeBinding`] allows, per SPEC §1.1.7 — mirrors
+    /// [`view::visible_tools`]'s registry-driven filter, but this is the
+    /// path an actual MCP client's `tools/list` request goes through (the
+    /// registry-driven view is generated docs + a unit-testable pure
+    /// function, not itself wired into the live server).
+    async fn list_tools(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
+        Ok(rmcp::model::ListToolsResult {
+            tools: self.visible_router_tools(),
+            next_cursor: None,
+            meta: None,
+        })
+    }
+}
+
+/// Errors serving [`HyllaServer`] over stdio: initialization can fail
+/// before the connection is even established, and the service task itself
+/// can fail to join after the transport closes — both are real, distinct
+/// failure modes a caller may want to branch on, so neither is flattened
+/// into the other.
+#[derive(Debug, thiserror::Error)]
+pub enum ServeStdioError {
+    /// The MCP initialize handshake failed (bad client, closed pipe before
+    /// handshake, unsupported protocol version, etc).
+    #[error("mcp stdio server failed to initialize: {0}")]
+    Initialize(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+    /// The service task panicked or was aborted after a successful
+    /// handshake.
+    #[error("mcp stdio server task failed to join: {0}")]
+    Join(#[from] tokio::task::JoinError),
+}
+
+/// Serves `server` over stdio (`transport-io`) until the client disconnects
+/// (stdin EOF) or the service task ends.
+///
+/// This is the minimal compiling shape verified live against
+/// docs.rs/rmcp/2.1.0 and the `modelcontextprotocol/rust-sdk` README
+/// (`.serve(stdio()).await?; service.waiting().await?;`) — a stdio MCP
+/// server's natural cancellation point is EOF on stdin (the client closing
+/// the pipe), which `waiting()` already observes; an explicit
+/// `CancellationToken` seam belongs to the CLI bin (`hylla serve`, a later
+/// build unit) that owns process-level signal handling, not this library
+/// function.
+pub async fn serve_stdio(server: HyllaServer) -> Result<(), ServeStdioError> {
+    use rmcp::ServiceExt as _;
+
+    let running = server
+        .serve(rmcp::transport::io::stdio())
+        .await
+        .map_err(|e| ServeStdioError::Initialize(Box::new(e)))?;
+    running.waiting().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use hylla_storage_turso::TursoStorage;
+
+    use super::*;
+
+    /// A real (not mocked) in-memory storage fixture — the fast, no-Docker
+    /// tier `hylla-storage-turso` is built for (per this crate's own
+    /// `docs/DEPENDENCIES.md` ruling), used here only to give `HyllaServer`
+    /// a real `Arc<dyn Storage>` to hold.
+    async fn test_storage() -> Arc<dyn hylla_storage::Storage> {
+        let storage = TursoStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        Arc::new(storage)
+    }
+
+    /// Compile-time proof `HyllaServer` actually implements `ServerHandler`
+    /// — the load-bearing claim of "mcp-skeleton" (`#[tool_router]`/
+    /// `#[tool_handler]` wiring compiles and produces a usable handler).
+    /// A live stdio/JSON-RPC round trip isn't exercised here: rmcp's
+    /// in-memory `(AsyncRead, AsyncWrite)` transport requires the
+    /// `transport-async-rw` feature, which is not enabled in the workspace
+    /// pin (`features = ["server", "transport-io"]`) — the crate builder
+    /// may not add features, so that tier is out of reach for this unit and
+    /// is left to a real stdio subprocess test in the `hylla-cli` build
+    /// unit (which owns the actual `hylla serve` binary).
+    fn _assert_server_handler<T: rmcp::ServerHandler>() {}
+    const _: fn() = _assert_server_handler::<HyllaServer>;
+
+    #[tokio::test]
+    async fn scope_accessor_returns_the_bound_scope() {
+        let mut binding = ScopeBinding::unrestricted();
+        binding.tools_deny = std::collections::HashSet::from([String::from("hylla_ingest")]);
+        let server = HyllaServer::new(binding, test_storage().await);
+        assert!(!server.scope().allows_tool("hylla_ingest"));
+        assert!(server.scope().allows_tool("hylla_search"));
+    }
+
+    #[tokio::test]
+    async fn cloning_the_server_shares_the_same_scope_binding() {
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await);
+        let cloned = server.clone();
+        assert!(std::sync::Arc::ptr_eq(&server.scope, &cloned.scope));
+    }
+
+    /// Proves the actual live router (not just `registry::REGISTRY`) carries
+    /// all 8 read/analytics tools this build unit ships — closing the gap
+    /// QA found where `hylla_god_nodes`/`hylla_shortest_path`/
+    /// `hylla_graph_stats`/`hylla_community` were live `#[tool]` methods
+    /// reachable through the summed router but absent from the registry
+    /// (and thus from `tools/list` + the generated docs).
+    #[tokio::test]
+    async fn combined_router_lists_every_tool_this_unit_ships() {
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await);
+        let names: std::collections::HashSet<_> = server
+            .visible_router_tools()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        for wire_name in [
+            "hylla_search",
+            "hylla_node_full",
+            "hylla_graph_nav",
+            "hylla_imports_find",
+            "hylla_god_nodes",
+            "hylla_shortest_path",
+            "hylla_graph_stats",
+            "hylla_community",
+        ] {
+            assert!(
+                names.contains(wire_name),
+                "{wire_name} missing from the live router's tool list"
+            );
+        }
+    }
+
+    /// The mcp-enrich/concept/debrief-tools counterpart to the analytics
+    /// test above: proves the live router carries all 7 wire names this
+    /// unit ships AND that every one of them also appears in
+    /// [`crate::registry::REGISTRY`] — closing the QA-found gap where
+    /// `hylla_enrichment_ready`/`hylla_link_corpus` were live/callable
+    /// through the summed router but absent from the registry (and thus
+    /// silently missing from `tools/list`'s generated docs).
+    #[tokio::test]
+    async fn combined_router_lists_every_enrich_concept_debrief_tool_and_the_registry_agrees() {
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await);
+        let router_names: std::collections::HashSet<_> = server
+            .visible_router_tools()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        for wire_name in [
+            "hylla_enrichment_context",
+            "hylla_submit_summary",
+            "hylla_enrichment_ready",
+            "hylla_submit_concepts",
+            "hylla_link_corpus",
+            "hylla_debrief_run",
+            "hylla_debrief_list",
+        ] {
+            assert!(
+                router_names.contains(wire_name),
+                "{wire_name} missing from the live router's tool list"
+            );
+            assert!(
+                crate::registry::find(wire_name).is_some(),
+                "{wire_name} is live/callable but missing from registry::REGISTRY"
+            );
+        }
+    }
+
+    /// The load-bearing SPEC §1.1.7 proof: `visible_router_tools` (the exact
+    /// method `ServerHandler::list_tools` wraps) must never advertise a
+    /// wire name `tools_deny` excludes — this is the router-facing half of
+    /// the gate, distinct from `view::visible_tools`'s registry-facing one,
+    /// and it's the half that was previously never wired into anything the
+    /// live server actually calls.
+    #[tokio::test]
+    async fn visible_router_tools_excludes_a_denied_wire_name() {
+        let mut binding = ScopeBinding::unrestricted();
+        binding.tools_deny = std::collections::HashSet::from([String::from("hylla_god_nodes")]);
+        let server = HyllaServer::new(binding, test_storage().await);
+        let names: Vec<_> = server
+            .visible_router_tools()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        assert!(!names.contains(&String::from("hylla_god_nodes")));
+        assert!(names.contains(&String::from("hylla_search")));
+    }
+
+    /// The U4.7 counterpart to the analytics/enrich-concept-debrief router
+    /// tests above: proves `hylla_ingest` is BOTH live/callable through the
+    /// summed router AND named in `crate::registry::REGISTRY` — the exact
+    /// registry↔router gap this build unit was dispatched to close (the
+    /// registry already named the tool; nothing backed it and
+    /// `combined_tool_router` never summed its router term in).
+    #[tokio::test]
+    async fn combined_router_lists_hylla_ingest_and_the_registry_agrees() {
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await);
+        let router_names: std::collections::HashSet<_> = server
+            .visible_router_tools()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        assert!(
+            router_names.contains("hylla_ingest"),
+            "hylla_ingest missing from the live router's tool list"
+        );
+        assert!(
+            crate::registry::find("hylla_ingest").is_some(),
+            "hylla_ingest is live/callable but missing from registry::REGISTRY"
+        );
+    }
+
+    /// The other half of SPEC §1.1.7: even a caller that already knows a
+    /// denied wire name (bypassing `tools/list` entirely) must be turned
+    /// away. `ServerHandler::call_tool`'s `RequestContext`/`Peer<RoleServer>`
+    /// can't be constructed from outside `rmcp` (`Peer::new` is
+    /// crate-private — the same constraint documented on
+    /// `_assert_server_handler` above), so this exercises the exact check
+    /// `call_tool` runs (`self.scope().check_tool(...)`) directly against a
+    /// real bound `ScopeBinding`, proving the gate a direct call would hit
+    /// actually rejects the wire name before any router dispatch.
+    #[tokio::test]
+    async fn a_denied_wire_name_is_rejected_by_the_same_check_call_tool_runs() {
+        let mut binding = ScopeBinding::unrestricted();
+        binding.tools_deny = std::collections::HashSet::from([String::from("hylla_ingest")]);
+        let server = HyllaServer::new(binding, test_storage().await);
+        let err = server
+            .scope()
+            .check_tool("hylla_ingest")
+            .expect_err("a denied wire name must be rejected before any router dispatch");
+        assert_eq!(
+            err,
+            McpError::ToolNotEnabled {
+                wire_name: "hylla_ingest".into()
+            }
+        );
+    }
+}

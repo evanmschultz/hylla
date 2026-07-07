@@ -1,0 +1,725 @@
+//! Cursor-drained + paged reads for the embedded libsql adapter — the read
+//! side matching [`hylla_storage::Storage`]'s `get_node`/`nodes`/
+//! `nodes_page`/`edges`/`edges_page` shapes (see this crate's module doc for
+//! why these stay inherent methods until every trait method exists).
+//!
+//! Two rules drive every query built here:
+//!
+//! - **Cursor-drained by default, explicit-limit truncation only**
+//!   (SPEC §1.1.22 NO SILENT CAPS): [`TursoStorage::nodes`]/[`TursoStorage::edges`]
+//!   stream every matching row with no page-size cap of their own — a
+//!   caller draining the stream to completion sees everything. Only
+//!   `nodes_page`/`edges_page` ever return fewer than all matching rows, and
+//!   they always say so via [`hylla_model::Page::truncated`].
+//! - **Real time-travel**: `as_of_version = None` reads HEAD (`version_end
+//!   IS NULL`); `Some(v)` selects whichever row's window actually contains
+//!   `v` — including a closed history row `apply()` left behind when it
+//!   closed a prior window (see `crate::apply`'s module doc).
+
+use std::num::NonZeroU32;
+
+use futures::stream::{BoxStream, try_unfold};
+use hylla_model::{
+    ArtifactRef, ConfidenceTier, Cursor, Edge, EdgeQuery, Enrichment, Locator, Node, NodeCore,
+    NodeId, NodeIdBuilder, NodeQuery, Page, Scope, Version, VersionWindow,
+};
+use libsql::{Connection, Row, Value};
+
+use crate::cursor::ResumeKey;
+use crate::page::build_page;
+use crate::{TursoError, TursoStorage, scope_columns};
+
+const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, kind, name, \
+     locator_json, version_start, version_end, enrichment_json";
+
+const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, kind, \
+     algo_provenance, confidence, confidence_tier, version_start, version_end";
+
+impl TursoStorage {
+    /// Reads one node by `id` within `scope`, at HEAD (the currently-open
+    /// window) — mirrors [`hylla_storage::Storage::get_node`], which takes
+    /// no `as_of_version` (time-travel reads go through `nodes`/
+    /// `nodes_page`'s `NodeQuery::as_of_version` instead).
+    ///
+    /// # Errors
+    /// [`TursoError::NodeNotFound`] if no open row matches — never a
+    /// default-constructed `Node` (identity-triple round-trip contract).
+    pub async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, TursoError> {
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        let sql = format!(
+            "SELECT {NODE_COLUMNS} FROM nodes
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND node_id = ?4 AND version_end IS NULL"
+        );
+        let mut rows = self
+            .conn
+            .query(&sql, (scope_kind, artifact_id, branch, id.as_str()))
+            .await?;
+
+        match rows.next().await? {
+            Some(row) => row_to_node(&row),
+            None => Err(TursoError::NodeNotFound {
+                scope: scope.clone(),
+                id: id.clone(),
+            }),
+        }
+    }
+
+    /// Streams every node matching `q`, cursor-drained internally — the
+    /// DEFAULT read shape. A caller draining this to completion sees every
+    /// matching row; there is no implicit page-size cap.
+    pub fn nodes(&self, q: NodeQuery) -> BoxStream<'static, Result<Node, TursoError>> {
+        let (sql, params) = nodes_sql(&q, None, None);
+        Box::pin(row_stream(self.conn.clone(), sql, params, row_to_node))
+    }
+
+    /// Reads one bounded page of nodes matching `q`. `limit` is the ONLY
+    /// way fewer-than-all rows come back, and [`Page::truncated`] reports it
+    /// explicitly.
+    ///
+    /// # Errors
+    /// [`TursoError::CorruptRow`] if `after` was not a cursor this adapter
+    /// produced.
+    pub async fn nodes_page(
+        &self,
+        q: NodeQuery,
+        limit: NonZeroU32,
+        after: Option<Cursor>,
+    ) -> Result<Page<Node>, TursoError> {
+        let after_id = after.as_ref().map(ResumeKey::node_id_from).transpose()?;
+        let fetch_limit = i64::from(limit.get()) + 1;
+        let (sql, params) = nodes_sql(&q, after_id.as_deref(), Some(fetch_limit));
+
+        let mut rows = self.conn.query(&sql, params).await?;
+        let mut items = Vec::new();
+        while let Some(row) = rows.next().await? {
+            items.push(row_to_node(&row)?);
+        }
+
+        Ok(build_page(items, limit, |n| {
+            ResumeKey::Node(n.core.id.as_str().to_string())
+        }))
+    }
+
+    /// Streams every edge matching `q` — see [`TursoStorage::nodes`] for the
+    /// cursor-drained-by-default contract this mirrors.
+    pub fn edges(&self, q: EdgeQuery) -> BoxStream<'static, Result<Edge, TursoError>> {
+        let (sql, params) = edges_sql(&q, None, None);
+        Box::pin(row_stream(self.conn.clone(), sql, params, row_to_edge))
+    }
+
+    /// Reads one bounded page of edges matching `q` — see
+    /// [`TursoStorage::nodes_page`] for the explicit-limit/`truncated`
+    /// contract this mirrors.
+    ///
+    /// # Errors
+    /// [`TursoError::CorruptRow`] if `after` was not a cursor this adapter
+    /// produced.
+    pub async fn edges_page(
+        &self,
+        q: EdgeQuery,
+        limit: NonZeroU32,
+        after: Option<Cursor>,
+    ) -> Result<Page<Edge>, TursoError> {
+        let after_key = after.as_ref().map(ResumeKey::edge_key_from).transpose()?;
+        let fetch_limit = i64::from(limit.get()) + 1;
+        let (sql, params) = edges_sql(&q, after_key.as_ref(), Some(fetch_limit));
+
+        let mut rows = self.conn.query(&sql, params).await?;
+        let mut items = Vec::new();
+        while let Some(row) = rows.next().await? {
+            items.push(row_to_edge(&row)?);
+        }
+
+        Ok(build_page(items, limit, |e| {
+            ResumeKey::Edge(
+                e.from.as_str().to_string(),
+                e.to.as_str().to_string(),
+                e.kind.to_string(),
+            )
+        }))
+    }
+}
+
+/// Drains a query's `Rows` cursor into a `Stream`, running the query itself
+/// lazily on first poll (a `fn nodes(&self, ...) -> BoxStream<'_, ...>` is
+/// not `async`, so the query can't be issued eagerly before the stream
+/// exists).
+///
+/// `Connection` is a cheap `Clone` over an internal `Arc` (see
+/// `TursoStorage::conn`'s own doc), so the stream owns its own handle rather
+/// than borrowing `&self` — this is what lets the returned stream be
+/// `'static` instead of tied to `self`'s lifetime.
+fn row_stream<T>(
+    conn: Connection,
+    sql: String,
+    params: Vec<Value>,
+    decode: fn(&Row) -> Result<T, TursoError>,
+) -> impl futures::Stream<Item = Result<T, TursoError>> {
+    try_unfold(
+        RowStreamState::Pending { conn, sql, params },
+        move |state| async move {
+            let mut rows = match state {
+                RowStreamState::Pending { conn, sql, params } => conn.query(&sql, params).await?,
+                RowStreamState::Started(rows) => rows,
+            };
+            match rows.next().await? {
+                Some(row) => {
+                    let item = decode(&row)?;
+                    Ok(Some((item, RowStreamState::Started(rows))))
+                }
+                None => Ok(None),
+            }
+        },
+    )
+}
+
+/// Internal state for [`row_stream`]'s `try_unfold`: the query has either
+/// not run yet (`Pending`, holding everything needed to issue it) or is
+/// mid-drain (`Started`, holding the live `libsql::Rows` cursor).
+enum RowStreamState {
+    Pending {
+        conn: Connection,
+        sql: String,
+        params: Vec<Value>,
+    },
+    Started(libsql::Rows),
+}
+
+/// Builds the `WHERE` predicate clauses + bound params shared by every
+/// `nodes`/`nodes_page` query, from `q`'s filters.
+fn node_predicates(q: &NodeQuery) -> (Vec<String>, Vec<Value>) {
+    let mut clauses = Vec::new();
+    let mut params = Vec::new();
+
+    if let Some(scope) = &q.scope {
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        clauses.push("scope_kind = ?".to_string());
+        params.push(Value::Text(scope_kind.to_string()));
+        clauses.push("artifact_id = ?".to_string());
+        params.push(Value::Text(artifact_id.to_string()));
+        clauses.push("branch = ?".to_string());
+        params.push(Value::Text(branch.to_string()));
+    }
+
+    if !q.kinds.is_empty() {
+        let placeholders = vec!["?"; q.kinds.len()].join(", ");
+        clauses.push(format!("kind IN ({placeholders})"));
+        for kind in &q.kinds {
+            params.push(Value::Text(kind.to_string()));
+        }
+    }
+
+    push_version_predicate(&mut clauses, &mut params, q.as_of_version);
+
+    (clauses, params)
+}
+
+/// Builds the `WHERE` predicate clauses + bound params shared by every
+/// `edges`/`edges_page` query, from `q`'s filters.
+fn edge_predicates(q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
+    let mut clauses = Vec::new();
+    let mut params = Vec::new();
+
+    if let Some(scope) = &q.scope {
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        clauses.push("scope_kind = ?".to_string());
+        params.push(Value::Text(scope_kind.to_string()));
+        clauses.push("artifact_id = ?".to_string());
+        params.push(Value::Text(artifact_id.to_string()));
+        clauses.push("branch = ?".to_string());
+        params.push(Value::Text(branch.to_string()));
+    }
+
+    if !q.kinds.is_empty() {
+        let placeholders = vec!["?"; q.kinds.len()].join(", ");
+        clauses.push(format!("kind IN ({placeholders})"));
+        for kind in &q.kinds {
+            params.push(Value::Text(kind.to_string()));
+        }
+    }
+
+    if let Some(from) = &q.from {
+        clauses.push("from_id = ?".to_string());
+        params.push(Value::Text(from.as_str().to_string()));
+    }
+    if let Some(to) = &q.to {
+        clauses.push("to_id = ?".to_string());
+        params.push(Value::Text(to.as_str().to_string()));
+    }
+
+    push_version_predicate(&mut clauses, &mut params, q.as_of_version);
+
+    (clauses, params)
+}
+
+/// Shared HEAD-vs-`as_of_version` predicate: `None` selects the open (HEAD)
+/// window; `Some(v)` selects whichever row's `[version_start, version_end)`
+/// window actually contains `v`, including a closed history row.
+fn push_version_predicate(
+    clauses: &mut Vec<String>,
+    params: &mut Vec<Value>,
+    as_of: Option<Version>,
+) {
+    match as_of {
+        Some(v) => {
+            clauses.push("version_start <= ?".to_string());
+            params.push(Value::Integer(v.value()));
+            clauses.push("(version_end IS NULL OR version_end > ?)".to_string());
+            params.push(Value::Integer(v.value()));
+        }
+        None => clauses.push("version_end IS NULL".to_string()),
+    }
+}
+
+/// Renders `clauses` as a `WHERE ...` fragment, or the empty string when
+/// there are no filters at all.
+fn where_clause(clauses: &[String]) -> String {
+    if clauses.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", clauses.join(" AND "))
+    }
+}
+
+/// Builds the full SQL + params for a `nodes` read: `q`'s filters, an
+/// optional `node_id > after` pagination predicate, ordered by `node_id`
+/// (the pagination + resume-key ordering `cursor.rs`'s [`ResumeKey::Node`]
+/// assumes), and an optional `LIMIT`.
+fn nodes_sql(q: &NodeQuery, after: Option<&str>, limit: Option<i64>) -> (String, Vec<Value>) {
+    let (mut clauses, mut params) = node_predicates(q);
+    if let Some(after) = after {
+        clauses.push("node_id > ?".to_string());
+        params.push(Value::Text(after.to_string()));
+    }
+
+    let mut sql = format!(
+        "SELECT {NODE_COLUMNS} FROM nodes {} ORDER BY node_id ASC",
+        where_clause(&clauses)
+    );
+    if let Some(limit) = limit {
+        sql.push_str(" LIMIT ?");
+        params.push(Value::Integer(limit));
+    }
+    (sql, params)
+}
+
+/// Builds the full SQL + params for an `edges` read — mirrors
+/// [`nodes_sql`], ordered by `(from_id, to_id, kind)` and resuming via a
+/// SQLite row-value comparison against that same tuple (the ordering +
+/// resume-key shape `cursor.rs`'s [`ResumeKey::Edge`] assumes).
+fn edges_sql(
+    q: &EdgeQuery,
+    after: Option<&(String, String, String)>,
+    limit: Option<i64>,
+) -> (String, Vec<Value>) {
+    let (mut clauses, mut params) = edge_predicates(q);
+    if let Some((from, to, kind)) = after {
+        clauses.push("(from_id, to_id, kind) > (?, ?, ?)".to_string());
+        params.push(Value::Text(from.clone()));
+        params.push(Value::Text(to.clone()));
+        params.push(Value::Text(kind.clone()));
+    }
+
+    let mut sql = format!(
+        "SELECT {EDGE_COLUMNS} FROM edges {} ORDER BY from_id ASC, to_id ASC, kind ASC",
+        where_clause(&clauses)
+    );
+    if let Some(limit) = limit {
+        sql.push_str(" LIMIT ?");
+        params.push(Value::Integer(limit));
+    }
+    (sql, params)
+}
+
+/// Reconstructs a [`Scope`] from the `(scope_kind, artifact_id, branch)`
+/// columns every `nodes`/`edges` row carries — the inverse of
+/// [`crate::scope_columns`].
+///
+/// # Errors
+/// [`TursoError::CorruptRow`] if `scope_kind` is neither `"artifact"` nor
+/// `"corpus"`, or the stored `artifact_id`/`branch` no longer construct a
+/// valid [`ArtifactRef`] — both would mean the row was written by something
+/// other than [`crate::apply`]'s own writer, which always stores
+/// well-formed columns.
+fn scope_from_columns(
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+) -> Result<Scope, TursoError> {
+    match scope_kind {
+        "artifact" => {
+            let r = ArtifactRef::new(artifact_id, branch)
+                .map_err(|e| TursoError::CorruptRow(e.to_string()))?;
+            Ok(Scope::Artifact(r))
+        }
+        "corpus" => Ok(Scope::Corpus),
+        other => Err(TursoError::CorruptRow(format!(
+            "unknown stored scope_kind: {other:?}"
+        ))),
+    }
+}
+
+/// Reconstructs the [`NodeId`] a stored `node_id`/`from_id`/`to_id` column
+/// value represents.
+///
+/// [`NodeId`] has no public raw-string constructor (deliberately — see its
+/// own module doc: every ID goes through [`NodeIdBuilder`] so producers
+/// can't hand-format an ID inconsistently with the rest of the workspace).
+/// A stored ID string is always exactly what [`NodeIdBuilder`] itself would
+/// produce: `"<artifact_id>@<branch>"`, optionally followed by
+/// `"/<single-segment-rest>"` (`NodeIdBuilder::segment` concatenates its
+/// argument verbatim after one `/`, so the remainder — even if it embeds
+/// further `/`s — round-trips as one `segment()` call). This function
+/// re-derives that exact same prefix+segment split and replays it through
+/// the real builder, so the reconstructed [`NodeId`] is byte-identical to
+/// the one [`crate::apply`] originally wrote, using only the public API.
+fn parse_node_id(raw: &str) -> Result<NodeId, TursoError> {
+    let at = raw
+        .find('@')
+        .ok_or_else(|| TursoError::CorruptRow(format!("stored node id missing '@': {raw:?}")))?;
+    let artifact_id = &raw[..at];
+    let after_at = &raw[at + 1..];
+
+    let (branch, rest) = match after_at.find('/') {
+        Some(slash) => (&after_at[..slash], Some(&after_at[slash + 1..])),
+        None => (after_at, None),
+    };
+
+    let artifact =
+        ArtifactRef::new(artifact_id, branch).map_err(|e| TursoError::CorruptRow(e.to_string()))?;
+    let builder = NodeIdBuilder::new(&artifact);
+    Ok(match rest {
+        Some(segment) => builder.segment(segment).build(),
+        None => builder.build(),
+    })
+}
+
+/// Maps a stored `edges.confidence_tier` column value back to
+/// [`ConfidenceTier`] — the inverse of `crate::apply::confidence_tier_str`.
+///
+/// # Errors
+/// [`TursoError::CorruptRow`] on any value other than the three the writer
+/// ever stores (`crate::apply` is this column's only writer).
+fn confidence_tier_from_str(raw: &str) -> Result<ConfidenceTier, TursoError> {
+    match raw {
+        "EXTRACTED" => Ok(ConfidenceTier::Extracted),
+        "INFERRED" => Ok(ConfidenceTier::Inferred),
+        "AMBIGUOUS" => Ok(ConfidenceTier::Ambiguous),
+        other => Err(TursoError::CorruptRow(format!(
+            "unknown stored confidence_tier: {other:?}"
+        ))),
+    }
+}
+
+/// Reconstructs a [`Node`] from one row of a `NODE_COLUMNS`-shaped `SELECT`.
+fn row_to_node(row: &Row) -> Result<Node, TursoError> {
+    let scope_kind: String = row.get(0)?;
+    let artifact_id: String = row.get(1)?;
+    let branch: String = row.get(2)?;
+    let node_id: String = row.get(3)?;
+    let kind: String = row.get(4)?;
+    let name: String = row.get(5)?;
+    let locator_json: Option<String> = row.get(6)?;
+    let version_start: i64 = row.get(7)?;
+    let version_end: Option<i64> = row.get(8)?;
+    let enrichment_json: Option<String> = row.get(9)?;
+
+    let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
+    let id = parse_node_id(&node_id)?;
+    let locator = locator_json
+        .map(|json| serde_json::from_str::<Locator>(&json))
+        .transpose()?;
+    let enrichment = enrichment_json
+        .map(|json| serde_json::from_str::<Enrichment>(&json))
+        .transpose()?;
+
+    Ok(Node {
+        core: NodeCore {
+            id,
+            scope,
+            kind: kind.into(),
+            name: name.into(),
+            locator,
+        },
+        version: VersionWindow {
+            version_start: Version::new(version_start),
+            version_end: version_end.map(Version::new),
+        },
+        enrichment,
+    })
+}
+
+/// Reconstructs an [`Edge`] from one row of an `EDGE_COLUMNS`-shaped
+/// `SELECT`.
+fn row_to_edge(row: &Row) -> Result<Edge, TursoError> {
+    let scope_kind: String = row.get(0)?;
+    let artifact_id: String = row.get(1)?;
+    let branch: String = row.get(2)?;
+    let from_id: String = row.get(3)?;
+    let to_id: String = row.get(4)?;
+    let kind: String = row.get(5)?;
+    let algo_provenance: String = row.get(6)?;
+    let confidence: f64 = row.get(7)?;
+    let confidence_tier: String = row.get(8)?;
+    let version_start: i64 = row.get(9)?;
+    let version_end: Option<i64> = row.get(10)?;
+
+    let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
+    let from = parse_node_id(&from_id)?;
+    let to = parse_node_id(&to_id)?;
+    let confidence_tier = confidence_tier_from_str(&confidence_tier)?;
+
+    Ok(Edge {
+        from,
+        to,
+        kind: kind.into(),
+        scope,
+        algo_provenance: algo_provenance.into(),
+        #[allow(clippy::cast_possible_truncation)]
+        confidence: confidence as f32,
+        confidence_tier,
+        version: VersionWindow {
+            version_start: Version::new(version_start),
+            version_end: version_end.map(Version::new),
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use futures::StreamExt;
+    use hylla_model::{ApplyReport, ArtifactRef, ChangeSet, ConfidenceTier as Tier, Version};
+    use hylla_test_support::fixtures::{make_changeset, make_many_nodes, make_node, test_artifact};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    async fn store() -> TursoStorage {
+        let storage = TursoStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+    }
+
+    fn artifact() -> ArtifactRef {
+        test_artifact()
+    }
+
+    async fn apply(storage: &TursoStorage, cs: ChangeSet) -> ApplyReport {
+        storage.apply(cs).await.expect("apply")
+    }
+
+    fn edge_between(artifact: &ArtifactRef, from: &str, to: &str, version: i64) -> Edge {
+        let from_id = NodeIdBuilder::new(artifact).segment(from).build();
+        let to_id = NodeIdBuilder::new(artifact).segment(to).build();
+        Edge {
+            from: from_id,
+            to: to_id,
+            kind: "imports".into(),
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 0.9,
+            confidence_tier: Tier::Extracted,
+            version: VersionWindow::open(Version::new(version)),
+        }
+    }
+
+    #[tokio::test]
+    async fn get_node_on_missing_row_returns_typed_not_found() {
+        let storage = store().await;
+        let artifact = artifact();
+        let id = NodeIdBuilder::new(&artifact).segment("nope").build();
+        let err = storage
+            .get_node(&Scope::Artifact(artifact), &id)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TursoError::NodeNotFound { .. }));
+    }
+
+    #[tokio::test]
+    async fn get_node_round_trips_a_written_node() {
+        let storage = store().await;
+        let artifact = artifact();
+        let node = make_node(&artifact, "thing", 1);
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(artifact.clone()), vec![node.clone()]),
+        )
+        .await;
+
+        let got = storage
+            .get_node(&node.core.scope, &node.core.id)
+            .await
+            .expect("get_node");
+        assert_eq!(got, node);
+    }
+
+    /// The acceptance test this unit exists for: a fixture well over 100
+    /// nodes, drained by the UNLIMITED stream with no `first:100`-shaped cap
+    /// anywhere — every row comes back.
+    #[tokio::test]
+    async fn unlimited_stream_fully_drains_a_fixture_over_one_hundred_nodes() {
+        let storage = store().await;
+        let artifact = artifact();
+        let nodes = make_many_nodes(&artifact, 137, 1);
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(artifact.clone()), nodes.clone()),
+        )
+        .await;
+
+        let mut seen: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("stream item"))
+            .collect()
+            .await;
+
+        seen.sort_by(|a, b| a.core.id.as_str().cmp(b.core.id.as_str()));
+        let mut expected = nodes;
+        expected.sort_by(|a, b| a.core.id.as_str().cmp(b.core.id.as_str()));
+
+        assert_eq!(seen.len(), 137);
+        assert_eq!(seen, expected);
+    }
+
+    #[tokio::test]
+    async fn nodes_page_honors_limit_and_reports_truncated() {
+        let storage = store().await;
+        let artifact = artifact();
+        let nodes = make_many_nodes(&artifact, 10, 1);
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(artifact.clone()), nodes),
+        )
+        .await;
+
+        let q = NodeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        };
+        let page = storage
+            .nodes_page(q.clone(), NonZeroU32::new(4).unwrap(), None)
+            .await
+            .expect("page 1");
+        assert_eq!(page.items.len(), 4);
+        assert!(page.truncated);
+        let cursor = page.next_cursor.expect("cursor present");
+
+        let page2 = storage
+            .nodes_page(q.clone(), NonZeroU32::new(4).unwrap(), Some(cursor))
+            .await
+            .expect("page 2");
+        assert_eq!(page2.items.len(), 4);
+        assert!(page2.truncated);
+
+        let page3 = storage
+            .nodes_page(q, NonZeroU32::new(4).unwrap(), page2.next_cursor)
+            .await
+            .expect("page 3");
+        assert_eq!(page3.items.len(), 2);
+        assert!(!page3.truncated);
+        assert_eq!(page3.next_cursor, None);
+    }
+
+    #[tokio::test]
+    async fn as_of_version_read_sees_a_closed_historical_window() {
+        let storage = store().await;
+        let artifact = artifact();
+        let mut v1 = make_node(&artifact, "thing", 1);
+        v1.core.name = "v1-name".into();
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(artifact.clone()), vec![v1.clone()]),
+        )
+        .await;
+
+        let mut v2 = make_node(&artifact, "thing", 2);
+        v2.core.name = "v2-name".into();
+        apply(
+            &storage,
+            make_changeset(Scope::Artifact(artifact.clone()), vec![v2.clone()]),
+        )
+        .await;
+
+        // HEAD (as_of_version = None) sees the v2 row.
+        let head = storage
+            .get_node(&v2.core.scope, &v2.core.id)
+            .await
+            .expect("head read");
+        assert_eq!(head.core.name.as_str(), "v2-name");
+
+        // as_of_version(1) must resolve to the CLOSED v1 row, not HEAD.
+        let mut historical: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                as_of_version: Some(Version::new(1)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("stream item"))
+            .collect()
+            .await;
+        assert_eq!(historical.len(), 1);
+        let row = historical.remove(0);
+        assert_eq!(row.core.name.as_str(), "v1-name");
+        assert_eq!(row.version.version_start, Version::new(1));
+        assert_eq!(row.version.version_end, Some(Version::new(2)));
+    }
+
+    #[tokio::test]
+    async fn edges_stream_and_page_round_trip() {
+        let storage = store().await;
+        let artifact = artifact();
+        let a = make_node(&artifact, "a", 1);
+        let b = make_node(&artifact, "b", 1);
+        let c = make_node(&artifact, "c", 1);
+        let e1 = edge_between(&artifact, "a", "b", 1);
+        let e2 = edge_between(&artifact, "a", "c", 1);
+
+        let mut cs = make_changeset(Scope::Artifact(artifact.clone()), vec![a, b, c]);
+        cs.edges = vec![e1.clone(), e2.clone()];
+        apply(&storage, cs).await;
+
+        let mut streamed: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .map(|r| r.expect("stream item"))
+            .collect()
+            .await;
+        streamed.sort_by(|x, y| x.to.as_str().cmp(y.to.as_str()));
+        assert_eq!(streamed.len(), 2);
+        assert_eq!(streamed[0].to, e1.to);
+        assert_eq!(streamed[1].to, e2.to);
+
+        let page = storage
+            .edges_page(
+                EdgeQuery {
+                    scope: Some(Scope::Artifact(artifact)),
+                    ..Default::default()
+                },
+                NonZeroU32::new(1).unwrap(),
+                None,
+            )
+            .await
+            .expect("first edge page");
+        assert_eq!(page.items.len(), 1);
+        assert!(page.truncated);
+    }
+
+    #[tokio::test]
+    async fn nodes_page_rejects_a_foreign_cursor() {
+        let storage = store().await;
+        let q = NodeQuery::default();
+        let err = storage
+            .nodes_page(q, NonZeroU32::new(1).unwrap(), Some(Cursor::new("bogus")))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TursoError::CorruptRow(_)));
+    }
+}

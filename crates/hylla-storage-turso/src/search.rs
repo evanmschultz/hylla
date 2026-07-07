@@ -1,0 +1,462 @@
+//! FTS5 keyword search — the [`hylla_storage::Storage::search`] capability
+//! surface for the embedded libsql adapter.
+//!
+//! **Why FTS5, and why triggers instead of touching `crate::apply`:** libsql
+//! bundles a fork of SQLite compiled with `-DSQLITE_ENABLE_FTS5` (verified
+//! live below, per this unit's acceptance criteria — see
+//! [`fts5_virtual_table_creation_and_match_query_syntax_works_live`]), so a
+//! `CREATE VIRTUAL TABLE ... USING fts5(...)` index is available with no
+//! extra dependency. Rather than hand-writing a second insert call inside
+//! [`crate::apply`] (out of this unit's file scope, and a second write path
+//! for the same data is exactly the kind of write-primitive duplication the
+//! SPEC's "ONE atomic `apply`" ruling exists to avoid), `nodes_fts` is kept
+//! in sync by `AFTER INSERT`/`AFTER UPDATE`/`AFTER DELETE` triggers on
+//! `nodes` declared here: every row `crate::apply` ever writes to `nodes`
+//! (today or in any future unit) is mirrored automatically, with zero
+//! Rust-side coupling between the two modules.
+//!
+//! `nodes_fts` indexes only `name` (bm25-ranked); `node_id` is carried
+//! `UNINDEXED` purely so the trigger has an explicit rowid-keyed row to
+//! delete/replace. A search hit is reconstructed by joining back to `nodes`
+//! on `rowid` so `search()` can filter to HEAD (`version_end IS NULL`) and
+//! by scope — a matched *historical* window must never surface as a search
+//! result.
+//!
+//! Known, honestly-documented limitations of this MVP unit (not silently
+//! papered over): [`hylla_model::SearchQuery::fields`] and `::imports` are
+//! not applied (this adapter indexes only `name`, and does not track
+//! import-site data yet); [`hylla_model::SearchHit::language`] is always
+//! `None` (the `nodes` schema this crate landed in the prior unit — out of
+//! this unit's file scope — has no `language` column to project).
+//! [`hylla_model::SearchQuery::language`] is a real filter, not merely
+//! unpopulated output: for the same "no `language` column on `nodes`"
+//! reason, this adapter cannot honor it, and rather than silently returning
+//! every-language hits when a caller asked to narrow by language,
+//! [`TursoStorage::search`] rejects the request loudly with
+//! [`TursoError::UnsupportedLanguageFilter`] (SPEC §1.1.22 NO SILENT CAPS —
+//! a filter parameter that silently does nothing is exactly the failure
+//! class that invariant forbids). A
+//! truncated page's `next_cursor` cannot currently be resumed because
+//! [`hylla_model::SearchQuery`] itself has no `after` field to accept one —
+//! it still reports `truncated: true` honestly (SPEC §1.1.22 NO SILENT
+//! CAPS), it just cannot be walked further through this trait shape yet.
+
+use hylla_model::{NodeId, NodeIdBuilder, Page, SearchHit, SearchQuery};
+use libsql::{Row, Value};
+
+use crate::{TursoError, TursoStorage, scope_columns};
+
+/// The FTS5 virtual table + sync triggers, run once by
+/// [`TursoStorage::ensure_search_schema`]. Depends on `nodes` already
+/// existing (created by [`TursoStorage::ensure_schema`] in `crate::schema`),
+/// so callers must run that first — [`crate::lib`]'s `impl Storage` wires
+/// the order.
+const SEARCH_SCHEMA_SQL: &str = r#"
+CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
+    node_id UNINDEXED,
+    name
+);
+
+CREATE TRIGGER IF NOT EXISTS nodes_fts_ai AFTER INSERT ON nodes BEGIN
+    INSERT INTO nodes_fts(rowid, node_id, name) VALUES (new.rowid, new.node_id, new.name);
+END;
+
+CREATE TRIGGER IF NOT EXISTS nodes_fts_au AFTER UPDATE ON nodes BEGIN
+    DELETE FROM nodes_fts WHERE rowid = old.rowid;
+    INSERT INTO nodes_fts(rowid, node_id, name) VALUES (new.rowid, new.node_id, new.name);
+END;
+
+CREATE TRIGGER IF NOT EXISTS nodes_fts_ad AFTER DELETE ON nodes BEGIN
+    DELETE FROM nodes_fts WHERE rowid = old.rowid;
+END;
+"#;
+
+/// Single-page result cap for `search()`. `Storage::search`'s signature
+/// (already landed by an earlier unit) takes no `limit`/`after` — this is
+/// the adapter's own documented default bound, and [`hylla_model::Page::truncated`]
+/// still reports honestly when more than this many rows matched (SPEC
+/// §1.1.22 NO SILENT CAPS: the cap itself is not silent, it is named and
+/// surfaced).
+const DEFAULT_SEARCH_LIMIT: u32 = 20;
+
+impl TursoStorage {
+    /// Idempotently creates the FTS5 index + sync triggers. Safe to call on
+    /// an already-initialized database.
+    ///
+    /// # Errors
+    /// Returns [`TursoError::Backend`] if the underlying `execute_batch`
+    /// call fails.
+    pub async fn ensure_search_schema(&self) -> Result<(), TursoError> {
+        self.conn.execute_batch(SEARCH_SCHEMA_SQL).await?;
+        Ok(())
+    }
+
+    /// Runs `q` against the `nodes_fts` keyword index, joined back to
+    /// `nodes` to filter to HEAD rows (and, when `q.scope` is set, to that
+    /// scope only) — mirrors [`hylla_storage::Storage::search`].
+    ///
+    /// `q.query` is bound as a quoted FTS5 phrase (rather than passed
+    /// through raw) so free text containing FTS5 query-syntax punctuation
+    /// (e.g. a hyphenated identifier like `distinctive-search-target-xyz123`)
+    /// is matched literally as its tokenized phrase instead of being parsed
+    /// as FTS5 operator syntax.
+    ///
+    /// # Errors
+    /// Returns [`TursoError::Backend`] on a libsql/FTS5 query failure,
+    /// [`TursoError::CorruptRow`] if a matched row's `node_id` was not
+    /// written by this adapter's own [`crate::apply`], or
+    /// [`TursoError::UnsupportedLanguageFilter`] if `q.language` is set —
+    /// see this module's doc comment for why that facet cannot be silently
+    /// ignored.
+    pub async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, TursoError> {
+        if let Some(language) = &q.language {
+            return Err(TursoError::UnsupportedLanguageFilter {
+                language: language.to_string(),
+            });
+        }
+
+        let mut clauses = vec![
+            "nodes_fts MATCH ?1".to_string(),
+            "n.version_end IS NULL".to_string(),
+        ];
+        let mut params: Vec<Value> = vec![Value::Text(fts5_phrase(&q.query))];
+
+        if let Some(scope) = &q.scope {
+            let (scope_kind, artifact_id, branch) = scope_columns(scope);
+            clauses.push("n.scope_kind = ?".to_string());
+            params.push(Value::Text(scope_kind.to_string()));
+            clauses.push("n.artifact_id = ?".to_string());
+            params.push(Value::Text(artifact_id.to_string()));
+            clauses.push("n.branch = ?".to_string());
+            params.push(Value::Text(branch.to_string()));
+        }
+
+        // Fetch one more than the default limit so a real "more rows exist"
+        // check never depends on a second COUNT(*) round trip — same
+        // over-fetch pattern `reads.rs`'s `nodes_page` uses.
+        let fetch_limit = i64::from(DEFAULT_SEARCH_LIMIT) + 1;
+        let sql = format!(
+            "SELECT n.node_id, n.kind, n.name, -bm25(nodes_fts) AS relevance
+             FROM nodes_fts
+             JOIN nodes n ON n.rowid = nodes_fts.rowid
+             WHERE {}
+             ORDER BY relevance DESC
+             LIMIT ?",
+            clauses.join(" AND ")
+        );
+        params.push(Value::Integer(fetch_limit));
+
+        let mut rows = self.conn.query(&sql, params).await?;
+        let mut items = Vec::new();
+        while let Some(row) = rows.next().await? {
+            items.push(row_to_hit(&row)?);
+        }
+
+        Ok(build_search_page(items))
+    }
+}
+
+/// Wraps free text as a double-quoted FTS5 phrase literal, doubling any
+/// embedded `"` per FTS5's own quoting rule — this is what lets `search()`
+/// treat query punctuation (hyphens, etc.) as literal tokenized content
+/// rather than FTS5 query-syntax operators.
+fn fts5_phrase(query: &str) -> String {
+    format!("\"{}\"", query.replace('"', "\"\""))
+}
+
+/// Turns an over-fetched (`DEFAULT_SEARCH_LIMIT + 1`) batch into a
+/// `Page<SearchHit>`, mirroring `crate::page::build_page`'s truncation logic
+/// (kept separate rather than reused because that helper's `resume_key`
+/// closure is typed over `crate::cursor::ResumeKey`, which has no
+/// search-result variant — `SearchQuery` has no `after` field to resume
+/// with yet, so a search cursor's payload is honest-but-currently-unusable,
+/// documented on [`TursoStorage::search`]).
+fn build_search_page(mut items: Vec<SearchHit>) -> Page<SearchHit> {
+    let limit = DEFAULT_SEARCH_LIMIT as usize;
+    if items.len() > limit {
+        items.truncate(limit);
+        let cursor = hylla_model::Cursor::new(format!("search-offset:{limit}"));
+        Page::truncated(items, cursor)
+    } else {
+        Page::complete(items)
+    }
+}
+
+/// Reconstructs the [`NodeId`] a stored `node_id` column value represents.
+///
+/// Duplicated from `crate::reads`'s private `parse_node_id` rather than
+/// reused: that function is not `pub(crate)` and `reads.rs` is out of this
+/// unit's file scope, so this module (and `crate::vector`, which re-exports
+/// this one) carries its own copy of the same reconstruction logic. See
+/// `reads.rs`'s `parse_node_id` doc comment for why the split is safe: every
+/// stored `node_id` is always exactly what `NodeIdBuilder` itself produces.
+pub(crate) fn parse_node_id(raw: &str) -> Result<NodeId, TursoError> {
+    let at = raw
+        .find('@')
+        .ok_or_else(|| TursoError::CorruptRow(format!("stored node id missing '@': {raw:?}")))?;
+    let artifact_id = &raw[..at];
+    let after_at = &raw[at + 1..];
+
+    let (branch, rest) = match after_at.find('/') {
+        Some(slash) => (&after_at[..slash], Some(&after_at[slash + 1..])),
+        None => (after_at, None),
+    };
+
+    let artifact = hylla_model::ArtifactRef::new(artifact_id, branch)
+        .map_err(|e| TursoError::CorruptRow(e.to_string()))?;
+    let builder = NodeIdBuilder::new(&artifact);
+    Ok(match rest {
+        Some(segment) => builder.segment(segment).build(),
+        None => builder.build(),
+    })
+}
+
+/// Reconstructs one [`SearchHit`] from a `search()` result row.
+fn row_to_hit(row: &Row) -> Result<SearchHit, TursoError> {
+    let node_id: String = row.get(0)?;
+    let kind: String = row.get(1)?;
+    let name: String = row.get(2)?;
+    let relevance: f64 = row.get(3)?;
+
+    let id = parse_node_id(&node_id)?;
+
+    Ok(SearchHit {
+        id,
+        kind: kind.into(),
+        name: name.into(),
+        // Not tracked by this adapter's `nodes` schema yet — see this
+        // module's doc comment.
+        language: None,
+        #[allow(clippy::cast_possible_truncation)]
+        score: relevance as f32,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use hylla_model::{ArtifactRef, Scope};
+    use hylla_test_support::fixtures::{make_changeset, make_node, test_artifact};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    async fn store() -> TursoStorage {
+        let storage = TursoStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .ensure_search_schema()
+            .await
+            .expect("ensure_search_schema");
+        storage
+    }
+
+    /// The acceptance test this unit exists for: PROVE the
+    /// `CREATE VIRTUAL TABLE ... USING fts5` syntax actually works against
+    /// the real libsql-bundled SQLite fork, standalone (no dependency on the
+    /// `nodes` table or the sync triggers) — written FIRST, before the
+    /// higher-level `search()` tests below.
+    #[tokio::test]
+    async fn fts5_virtual_table_creation_and_match_query_syntax_works_live() {
+        let storage = TursoStorage::open_in_memory().await.expect("open");
+        storage
+            .conn
+            .execute_batch("CREATE VIRTUAL TABLE probe_fts USING fts5(body)")
+            .await
+            .expect("CREATE VIRTUAL TABLE ... USING fts5 must be supported live");
+
+        storage
+            .conn
+            .execute(
+                "INSERT INTO probe_fts(rowid, body) VALUES (1, 'hello fts5 world')",
+                (),
+            )
+            .await
+            .expect("insert into fts5 table");
+
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT rowid FROM probe_fts WHERE probe_fts MATCH ?1",
+                ["fts5"],
+            )
+            .await
+            .expect("fts5 MATCH query");
+        let row = rows
+            .next()
+            .await
+            .expect("row fetch")
+            .expect("MATCH must recall the inserted row");
+        let rowid: i64 = row.get(0).expect("rowid column");
+        assert_eq!(rowid, 1);
+    }
+
+    #[tokio::test]
+    async fn ensure_search_schema_is_idempotent() {
+        let storage = store().await;
+        storage
+            .ensure_search_schema()
+            .await
+            .expect("second ensure_search_schema call must not error");
+    }
+
+    #[tokio::test]
+    async fn search_recalls_a_written_node_by_hyphenated_name() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let target = make_node(&artifact, "distinctive-search-target-xyz123", 1);
+        let target_id = target.core.id.clone();
+        storage
+            .apply(make_changeset(scope.clone(), vec![target]))
+            .await
+            .expect("apply");
+
+        let q = SearchQuery {
+            query: "distinctive-search-target-xyz123".to_string(),
+            scope: Some(scope),
+            ..Default::default()
+        };
+        let page = storage.search(q).await.expect("search");
+        assert!(
+            page.items.iter().any(|h| h.id == target_id),
+            "hyphenated free text must recall the node it names"
+        );
+    }
+
+    #[tokio::test]
+    async fn search_is_scoped_and_excludes_other_artifacts() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let other = ArtifactRef::new("github.com/hylla-io/other-fixture", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let other_scope = Scope::Artifact(other.clone());
+
+        let target = make_node(&artifact, "sharedwordmatch", 1);
+        let decoy = make_node(&other, "sharedwordmatch", 1);
+        storage
+            .apply(make_changeset(scope.clone(), vec![target.clone()]))
+            .await
+            .expect("apply target");
+        storage
+            .apply(make_changeset(other_scope, vec![decoy.clone()]))
+            .await
+            .expect("apply decoy");
+
+        let q = SearchQuery {
+            query: "sharedwordmatch".to_string(),
+            scope: Some(scope),
+            ..Default::default()
+        };
+        let page = storage.search(q).await.expect("search");
+        assert!(page.items.iter().any(|h| h.id == target.core.id));
+        assert!(
+            !page.items.iter().any(|h| h.id == decoy.core.id),
+            "a scope-filtered search must never surface a hit from a different artifact"
+        );
+    }
+
+    #[tokio::test]
+    async fn search_hits_carry_a_present_language_field() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let target = make_node(&artifact, "languagefieldprobe", 1);
+        storage
+            .apply(make_changeset(scope.clone(), vec![target]))
+            .await
+            .expect("apply");
+
+        let q = SearchQuery {
+            query: "languagefieldprobe".to_string(),
+            scope: Some(scope),
+            ..Default::default()
+        };
+        let page = storage.search(q).await.expect("search");
+        assert_eq!(page.items.len(), 1);
+        // `language` is present on the type (compiles) even though this
+        // adapter has no data to populate it with yet.
+        assert_eq!(page.items[0].language, None);
+    }
+
+    #[tokio::test]
+    async fn search_reports_truncated_past_the_default_limit() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let total = (DEFAULT_SEARCH_LIMIT as usize) + 5;
+        let mut nodes = Vec::with_capacity(total);
+        for i in 0..total {
+            let mut n = make_node(&artifact, &format!("truncprobe{i}"), 1);
+            n.core.name = "commontargetterm".into();
+            nodes.push(n);
+        }
+        storage
+            .apply(make_changeset(scope.clone(), nodes))
+            .await
+            .expect("apply the over-limit fixture");
+
+        let q = SearchQuery {
+            query: "commontargetterm".to_string(),
+            scope: Some(scope),
+            ..Default::default()
+        };
+        let page = storage.search(q).await.expect("search");
+        assert_eq!(page.items.len(), DEFAULT_SEARCH_LIMIT as usize);
+        assert!(
+            page.truncated,
+            "matching more rows than DEFAULT_SEARCH_LIMIT must report truncated, never silently"
+        );
+        assert!(page.next_cursor.is_some());
+    }
+
+    #[tokio::test]
+    async fn search_with_a_language_filter_fails_loudly_instead_of_ignoring_it() {
+        let storage = store().await;
+        let q = SearchQuery {
+            query: "anything".to_string(),
+            language: Some("go".into()),
+            ..Default::default()
+        };
+        let err = storage
+            .search(q)
+            .await
+            .expect_err("a language filter this adapter cannot honor must error, not be ignored");
+        assert!(matches!(
+            err,
+            TursoError::UnsupportedLanguageFilter { language } if language == "go"
+        ));
+    }
+
+    #[tokio::test]
+    async fn search_excludes_a_closed_historical_window() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let mut v1 = make_node(&artifact, "versionedsearchtarget", 1);
+        v1.core.name = "oldnameforsearch".into();
+        storage
+            .apply(make_changeset(scope.clone(), vec![v1]))
+            .await
+            .expect("apply v1");
+
+        let mut v2 = make_node(&artifact, "versionedsearchtarget", 2);
+        v2.core.name = "newnameforsearch".into();
+        storage
+            .apply(make_changeset(scope.clone(), vec![v2]))
+            .await
+            .expect("apply v2 over the same identity");
+
+        let q = SearchQuery {
+            query: "oldnameforsearch".to_string(),
+            scope: Some(scope),
+            ..Default::default()
+        };
+        let page = storage.search(q).await.expect("search for the old name");
+        assert!(
+            page.items.is_empty(),
+            "a closed historical window's stale name must not be searchable at HEAD"
+        );
+    }
+}

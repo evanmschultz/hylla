@@ -1,0 +1,587 @@
+//! Fast (no-Docker, in-process libsql) integration tier for
+//! `hylla-concept`'s storage-backed handlers (`hylla_submit_concepts`,
+//! `link_corpus`).
+//!
+//! `hylla-storage-turso` has not yet grown its `impl
+//! hylla_storage::Storage for TursoStorage` block (deferred to its own
+//! `search`/`vector` unit — see that crate's `lib.rs` module doc). Until
+//! that lands, [`TursoAdapter`] below is the real bridge this test file
+//! needs: every method it implements delegates verbatim to `TursoStorage`'s
+//! own already-real, already-unit-tested inherent methods (real libsql, no
+//! invented behavior). The handful of capabilities no adapter anywhere in
+//! the workspace has built yet (`search`, `vector`, `dep_drift`) are left
+//! `unimplemented!()` rather than faked — `hylla-concept`'s handlers never
+//! call them, so this is honest incompleteness, not a behavioral mock of
+//! `Storage`.
+
+use std::num::NonZeroU32;
+
+use async_trait::async_trait;
+use futures::stream::BoxStream;
+use hylla_concept::Concept;
+use hylla_concept::handlers::{SubmitConceptRequest, link_corpus, submit_concepts};
+use hylla_config::ThresholdTable;
+use hylla_llm::{AnalogyJudge, ConceptCard, Embedder, LlmError, Verdict};
+use hylla_model::{
+    ArtifactRef, ChangeSet, ConfidenceTier, Cursor, DriftFinding, Edge, EdgeQuery, Node, NodeId,
+    NodeQuery, Page, Scope, SearchHit, SearchQuery, Version, VersionWindow,
+};
+use hylla_storage::{ArtifactMeta, Storage, StorageError, VectorIndex};
+use hylla_storage_turso::TursoStorage;
+use pretty_assertions::assert_eq;
+use smol_str::SmolStr;
+
+/// See module doc: a real, delegating bridge from `TursoStorage`'s inherent
+/// methods to the `hylla_storage::Storage` port trait.
+struct TursoAdapter(TursoStorage);
+
+#[async_trait]
+impl Storage for TursoAdapter {
+    async fn ensure_schema(&self) -> Result<(), StorageError> {
+        self.0.ensure_schema().await.map_err(Into::into)
+    }
+
+    async fn upsert_artifact(&self, r: &ArtifactRef, m: &ArtifactMeta) -> Result<(), StorageError> {
+        self.0.upsert_artifact(r, m).await.map_err(Into::into)
+    }
+
+    async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
+        self.0.get_artifact(r).await.map_err(Into::into)
+    }
+
+    async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), StorageError> {
+        self.0.delete_artifact(r).await.map_err(Into::into)
+    }
+
+    async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
+        self.0.list_artifacts().await.map_err(Into::into)
+    }
+
+    async fn apply(&self, cs: ChangeSet) -> Result<hylla_model::ApplyReport, StorageError> {
+        self.0.apply(cs).await.map_err(Into::into)
+    }
+
+    async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
+        self.0.get_node(scope, id).await.map_err(Into::into)
+    }
+
+    fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
+        use futures::StreamExt;
+        Box::pin(self.0.nodes(q).map(|r| r.map_err(Into::into)))
+    }
+
+    async fn nodes_page(
+        &self,
+        q: NodeQuery,
+        limit: NonZeroU32,
+        after: Option<Cursor>,
+    ) -> Result<Page<Node>, StorageError> {
+        self.0.nodes_page(q, limit, after).await.map_err(Into::into)
+    }
+
+    fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        use futures::StreamExt;
+        Box::pin(self.0.edges(q).map(|r| r.map_err(Into::into)))
+    }
+
+    async fn edges_page(
+        &self,
+        q: EdgeQuery,
+        limit: NonZeroU32,
+        after: Option<Cursor>,
+    ) -> Result<Page<Edge>, StorageError> {
+        self.0.edges_page(q, limit, after).await.map_err(Into::into)
+    }
+
+    async fn dep_drift(&self, _r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
+        unimplemented!("dep_drift is not exercised by hylla-concept's handler tests")
+    }
+
+    async fn search(&self, _q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
+        unimplemented!("search is not exercised by hylla-concept's handler tests")
+    }
+
+    fn vector(&self) -> Option<&dyn VectorIndex> {
+        // Truthful: this bridge backs no vector index (no unit has built
+        // TursoStorage's FTS5/vector capability yet).
+        None
+    }
+}
+
+async fn store() -> TursoAdapter {
+    let s = TursoStorage::open_in_memory()
+        .await
+        .expect("open in-memory");
+    s.ensure_schema().await.expect("ensure_schema");
+    TursoAdapter(s)
+}
+
+fn artifact(id: &str) -> ArtifactRef {
+    ArtifactRef::new(id, "main").unwrap()
+}
+
+fn node_id_in(artifact: &ArtifactRef, segment: &str) -> NodeId {
+    hylla_model::NodeIdBuilder::new(artifact)
+        .segment(segment)
+        .build()
+}
+
+fn request(name: &str, summary: &str, domain: &str, node_ids: Vec<NodeId>) -> SubmitConceptRequest {
+    SubmitConceptRequest {
+        name: SmolStr::from(name),
+        summary: SmolStr::from(summary),
+        domain: SmolStr::from(domain),
+        node_ids,
+    }
+}
+
+/// The acceptance test this unit exists for: two DIFFERENT artifacts submit
+/// the same concept slug (different casing even) — storage must converge on
+/// ONE physical corpus-scope node (SPEC §1.1.18), and the second submission
+/// must be reported as a converge (`created == false`), never a duplicate
+/// mint.
+#[tokio::test]
+async fn submit_from_two_artifacts_converges_on_one_corpus_node() {
+    let store = store().await;
+    let artifact_a = artifact("github.com/me/a");
+    let artifact_b = artifact("github.com/me/b");
+    let a_node = node_id_in(&artifact_a, "search.rs");
+    let b_node = node_id_in(&artifact_b, "bisect.rs");
+
+    let first = submit_concepts(
+        &store,
+        &artifact_a,
+        Version::new(1),
+        vec![request(
+            "Binary Search",
+            "A search algorithm over sorted collections.",
+            "rust-source",
+            vec![a_node.clone()],
+        )],
+    )
+    .await
+    .expect("first submission");
+    assert_eq!(first.len(), 1);
+    assert!(first[0].created, "first submission mints a new node");
+
+    let second = submit_concepts(
+        &store,
+        &artifact_b,
+        Version::new(1),
+        vec![request(
+            "binary search",
+            "A different but equivalent grounding.",
+            "paper-pdf",
+            vec![b_node.clone()],
+        )],
+    )
+    .await
+    .expect("second submission");
+    assert_eq!(second.len(), 1);
+    assert!(
+        !second[0].created,
+        "second submission from a different artifact must converge, not duplicate"
+    );
+    assert_eq!(second[0].slug, first[0].slug);
+
+    // Exactly ONE physical concept node exists at corpus scope.
+    let concept_nodes: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.nodes(NodeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("concept.Concept")],
+        ..Default::default()
+    }))
+    .await;
+    assert_eq!(concept_nodes.len(), 1, "exactly one physical concept node");
+
+    // Both artifacts' expresses edges point at that same node.
+    let concept_id = concept_nodes[0]
+        .as_ref()
+        .expect("stream item")
+        .core
+        .id
+        .clone();
+    let edges_to_concept: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
+        to: Some(concept_id),
+        kinds: vec![SmolStr::from("expresses")],
+        ..Default::default()
+    }))
+    .await;
+    assert_eq!(
+        edges_to_concept.len(),
+        2,
+        "both artifacts' nodes express it"
+    );
+}
+
+/// Re-submitting the identical concept from the SAME artifact must be
+/// idempotent: no error, still exactly one physical node, and the
+/// `expresses` edge is not duplicated (same identity-triple upsert).
+#[tokio::test]
+async fn resubmitting_the_same_concept_is_idempotent() {
+    let store = store().await;
+    let artifact = artifact("github.com/me/repo");
+    let node = node_id_in(&artifact, "search.rs");
+    let req = || {
+        request(
+            "Binary Search",
+            "A search algorithm over sorted collections.",
+            "rust-source",
+            vec![node.clone()],
+        )
+    };
+
+    submit_concepts(&store, &artifact, Version::new(1), vec![req()])
+        .await
+        .expect("first submit");
+    let second = submit_concepts(&store, &artifact, Version::new(1), vec![req()])
+        .await
+        .expect("re-submit must not error");
+    assert!(!second[0].created, "re-submit converges, never re-mints");
+
+    let concept_nodes: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.nodes(NodeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("concept.Concept")],
+        ..Default::default()
+    }))
+    .await;
+    assert_eq!(
+        concept_nodes.len(),
+        1,
+        "re-submit must not create a duplicate node"
+    );
+
+    let edges_to_concept: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
+        kinds: vec![SmolStr::from("expresses")],
+        ..Default::default()
+    }))
+    .await;
+    assert_eq!(
+        edges_to_concept.len(),
+        1,
+        "re-submitting the same (from,to,kind) edge at the same version is an in-place upsert"
+    );
+}
+
+/// A fixed-vector [`Embedder`]: never makes an HTTP call and never "decides"
+/// anything about analogy — it deterministically returns the SAME pre-set
+/// vector for a given exact-match input string, which lets `link_corpus`'s
+/// REAL cosine-similarity prefilter logic run against known, hand-picked
+/// geometry. Mirrors the `FixedReply`/`SequencedReplies` transport-level
+/// test doubles already established in
+/// `hylla_concept::analogy::verdict`'s own fast tier — an observation-only
+/// stand-in for the LLM seam, not a behavioral fake of `link_corpus` itself.
+struct FixedVectorEmbedder {
+    vectors: std::collections::HashMap<&'static str, Vec<f32>>,
+    model_id: &'static str,
+}
+
+#[async_trait]
+impl Embedder for FixedVectorEmbedder {
+    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
+        inputs
+            .iter()
+            .map(|s| {
+                self.vectors
+                    .get(*s)
+                    .cloned()
+                    .ok_or_else(|| LlmError::Decode(format!("no fixed vector for {s:?}")))
+            })
+            .collect()
+    }
+
+    fn model_id(&self) -> &str {
+        self.model_id
+    }
+}
+
+/// A fixed-verdict [`AnalogyJudge`]: always returns the same canned
+/// [`Verdict`] for every pair it's asked to judge, regardless of content —
+/// the judge-side counterpart to [`FixedVectorEmbedder`] above, letting
+/// `link_corpus`'s real storage-persistence/reconciliation logic
+/// (`lookup_existing_edge`, `mint_or_resolve`, `Storage::apply`) run end to
+/// end against a real libsql store without a live model.
+struct FixedJudge {
+    verdict: Verdict,
+    model_id: &'static str,
+    prompt_version: &'static str,
+}
+
+#[async_trait]
+impl AnalogyJudge for FixedJudge {
+    async fn judge(&self, _a: &ConceptCard<'_>, _b: &ConceptCard<'_>) -> Result<Verdict, LlmError> {
+        Ok(self.verdict.clone())
+    }
+
+    fn model_id(&self) -> &str {
+        self.model_id
+    }
+
+    fn prompt_version(&self) -> &str {
+        self.prompt_version
+    }
+}
+
+/// A permissive threshold table covering the fixed test embedder/judge model
+/// ids used below — `embed = 0.0` / `judge = 0.5` so the fixed 1.0-cosine
+/// vectors and 0.9-confidence verdicts in these tests clear both gates
+/// deterministically.
+fn link_thresholds() -> ThresholdTable {
+    ThresholdTable::from_toml(
+        r#"
+        ["test-embedder"]
+        embed = 0.0
+        judge = 0.0
+
+        ["test-judge"]
+        embed = 0.0
+        judge = 0.5
+        "#,
+    )
+    .expect("valid threshold toml")
+}
+
+fn concept(slug: &str, summary: &str, domain: &str) -> Concept {
+    Concept {
+        slug: hylla_concept::ConceptSlug::derive(slug),
+        summary: SmolStr::from(summary),
+        domain: SmolStr::from(domain),
+    }
+}
+
+/// Same identical-vector trick `rank_pairs`'s own unit tests use: two
+/// distinct-domain concepts embedded to the exact same vector score a
+/// cosine similarity of `1.0`, clearing any non-negative embed threshold.
+fn identical_vector_embedder(summaries: &[&'static str]) -> FixedVectorEmbedder {
+    let mut vectors = std::collections::HashMap::new();
+    for s in summaries {
+        vectors.insert(*s, vec![1.0, 0.0]);
+    }
+    FixedVectorEmbedder {
+        vectors,
+        model_id: "test-embedder",
+    }
+}
+
+/// The acceptance case QA flagged as entirely untested: a fresh pair with no
+/// prior edge must persist as a real, storage-backed `analogous-to` edge
+/// carrying the judge's provenance/confidence — proving
+/// `lookup_existing_edge`'s `EdgeQuery` construction, `mint_or_resolve`'s
+/// "no existing edge" branch, and `Storage::apply`'s edge write all actually
+/// run against a real libsql store, not just as pure-function assertions.
+#[tokio::test]
+async fn link_corpus_persists_a_new_analogous_to_edge_with_provenance() {
+    let store = store().await;
+    let concepts = vec![
+        concept(
+            "Binary Search",
+            "A search algorithm that repeatedly halves a sorted range.",
+            "rust-source",
+        ),
+        concept(
+            "Bisection Method",
+            "A root-finding method that repeatedly halves a bracketing interval.",
+            "paper-pdf",
+        ),
+    ];
+    let embedder = identical_vector_embedder(&[
+        "A search algorithm that repeatedly halves a sorted range.",
+        "A root-finding method that repeatedly halves a bracketing interval.",
+    ]);
+    let judge = FixedJudge {
+        verdict: Verdict {
+            analogous: true,
+            confidence: 0.9,
+            rationale: "both halve a search space".to_string(),
+        },
+        model_id: "test-judge",
+        prompt_version: "v1-test",
+    };
+
+    let outcome = link_corpus(&store, &embedder, &judge, &concepts, &link_thresholds(), 10)
+        .await
+        .expect("link_corpus succeeds against a real store");
+
+    assert_eq!(outcome.accepted, 1);
+    assert_eq!(outcome.rejected, 0);
+    assert_eq!(outcome.demoted, 0);
+
+    let edges: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("analogous-to")],
+        ..Default::default()
+    }))
+    .await;
+    assert_eq!(edges.len(), 1, "exactly one canonical edge persisted");
+    let edge = edges[0].as_ref().expect("stream item").clone();
+    assert_eq!(edge.confidence, 0.9);
+    assert_eq!(
+        edge.algo_provenance.as_str(),
+        "llm-pairwise-analogy@v1-test"
+    );
+    assert_eq!(edge.confidence_tier, ConfidenceTier::Inferred);
+
+    // No demoted-candidate edge exists — there was nothing to demote.
+    let candidates: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("analogous-to-candidate")],
+        ..Default::default()
+    }))
+    .await;
+    assert!(candidates.is_empty());
+}
+
+/// A judge rejection must persist NOTHING — proves the "rejected" path never
+/// touches `Storage::apply` at all, which the accepted-only test above
+/// cannot distinguish from "an empty edges_to_write batch happened to be a
+/// no-op for other reasons".
+#[tokio::test]
+async fn link_corpus_writes_no_edge_when_the_judge_rejects_the_pair() {
+    let store = store().await;
+    let concepts = vec![
+        concept("Alpha", "An alpha concept summary.", "rust-source"),
+        concept("Beta", "A beta concept summary.", "paper-pdf"),
+    ];
+    let embedder =
+        identical_vector_embedder(&["An alpha concept summary.", "A beta concept summary."]);
+    let judge = FixedJudge {
+        verdict: Verdict {
+            analogous: false,
+            confidence: 0.1,
+            rationale: "unrelated".to_string(),
+        },
+        model_id: "test-judge",
+        prompt_version: "v1-test",
+    };
+
+    let outcome = link_corpus(&store, &embedder, &judge, &concepts, &link_thresholds(), 10)
+        .await
+        .expect("link_corpus succeeds even with zero accepted pairs");
+
+    assert_eq!(outcome.accepted, 0);
+    assert_eq!(outcome.rejected, 1);
+    assert_eq!(outcome.demoted, 0);
+
+    let edges: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
+        scope: Some(Scope::Corpus),
+        ..Default::default()
+    }))
+    .await;
+    assert!(
+        edges.is_empty(),
+        "a rejected pair must write no edge at all"
+    );
+}
+
+/// The human-curated-wins reconciliation QA flagged as untested end to end:
+/// an already-persisted human-curated `analogous-to` edge must survive a
+/// `link_corpus` re-run unchanged, and the LLM's competing verdict must be
+/// persisted as a DEMOTED `analogous-to-candidate` edge (SPEC §7), not
+/// discarded and not allowed to overwrite the human-curated canonical edge.
+#[tokio::test]
+async fn link_corpus_preserves_a_human_curated_edge_and_demotes_the_losing_candidate() {
+    let store = store().await;
+    let concepts = vec![
+        concept(
+            "Binary Search",
+            "A search algorithm that repeatedly halves a sorted range.",
+            "rust-source",
+        ),
+        concept(
+            "Bisection Method",
+            "A root-finding method that repeatedly halves a bracketing interval.",
+            "paper-pdf",
+        ),
+    ];
+
+    // Pre-seed a human-curated canonical edge at exactly the node-id pair
+    // `link_corpus` itself would derive for this slug pair, using the same
+    // `concept_node_id` function it calls internally.
+    let a_id = hylla_concept::handlers::submit::concept_node_id(&concepts[0].slug);
+    let b_id = hylla_concept::handlers::submit::concept_node_id(&concepts[1].slug);
+    let (from, to) = if a_id.as_str() <= b_id.as_str() {
+        (a_id, b_id)
+    } else {
+        (b_id, a_id)
+    };
+    let human_edge = Edge {
+        from,
+        to,
+        kind: SmolStr::from("analogous-to"),
+        scope: Scope::Corpus,
+        algo_provenance: SmolStr::from(hylla_concept::HUMAN_CURATED_PROVENANCE),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        version: VersionWindow::open(Version::new(1)),
+    };
+    store
+        .apply(ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: Vec::new(),
+            edges: vec![human_edge.clone()],
+        })
+        .await
+        .expect("seed the pre-existing human-curated edge");
+
+    let embedder = identical_vector_embedder(&[
+        "A search algorithm that repeatedly halves a sorted range.",
+        "A root-finding method that repeatedly halves a bracketing interval.",
+    ]);
+    let judge = FixedJudge {
+        verdict: Verdict {
+            analogous: true,
+            confidence: 0.9,
+            rationale: "both halve a search space".to_string(),
+        },
+        model_id: "test-judge",
+        prompt_version: "v1-test",
+    };
+
+    let outcome = link_corpus(&store, &embedder, &judge, &concepts, &link_thresholds(), 10)
+        .await
+        .expect("link_corpus succeeds against a real store");
+
+    assert_eq!(
+        outcome.accepted, 1,
+        "the human-curated edge counts as accepted-canonical"
+    );
+    assert_eq!(outcome.demoted, 1);
+
+    let canonical: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("analogous-to")],
+        ..Default::default()
+    }))
+    .await;
+    assert_eq!(
+        canonical.len(),
+        1,
+        "the human-curated edge stays the sole canonical edge"
+    );
+    let canonical_edge = canonical[0].as_ref().expect("stream item").clone();
+    assert_eq!(
+        canonical_edge.algo_provenance.as_str(),
+        hylla_concept::HUMAN_CURATED_PROVENANCE
+    );
+    assert_eq!(
+        canonical_edge.confidence, 1.0,
+        "human-curated edge is untouched by the losing verdict"
+    );
+
+    let demoted: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("analogous-to-candidate")],
+        ..Default::default()
+    }))
+    .await;
+    assert_eq!(
+        demoted.len(),
+        1,
+        "the losing LLM verdict is retained as a demoted candidate"
+    );
+    let demoted_edge = demoted[0].as_ref().expect("stream item").clone();
+    assert!(
+        demoted_edge.confidence < human_edge.confidence,
+        "demoted candidate must be strictly below the human-curated ceiling"
+    );
+}

@@ -15,12 +15,12 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::edge::{Edge, EdgeError};
-use crate::node::{Node, NodeError, Validate, validate_all};
+use crate::node::{Node, NodeError, validate_all};
 use crate::scope::Scope;
 
 /// Errors from [`ChangeSet::validate`] — the pre-write, all-or-nothing gate
 /// a storage adapter's `apply()` runs before issuing any write.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Error, PartialEq)]
 pub enum ChangeSetError {
     /// A node in the batch failed its own validation.
     #[error("changeset node invalid: {0}")]
