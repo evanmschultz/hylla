@@ -1,0 +1,5 @@
+[alias]
+# The merge gate (see xtask/src/main.rs): fmt --check + clippy -D warnings +
+# nextest + llvm-cov coverage floor. `cargo xtask ci` must be green before any
+# commit lands on main.
+xtask = "run --quiet --package xtask --"

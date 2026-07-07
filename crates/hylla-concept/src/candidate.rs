@@ -35,15 +35,19 @@ pub enum CandidateError {
     /// (SPEC §4.3.2).
     #[error("concept candidate domain must not be empty")]
     EmptyDomain,
-    /// The raw `name` is non-empty, but `ConceptSlug::derive` strips every
-    /// character that is not alphanumeric or whitespace — a name built
-    /// entirely of punctuation/symbols (e.g. an operator-overload label like
-    /// `->` or `==`) survives the [`CandidateError::EmptyName`] check yet
-    /// derives to the EMPTY slug. Left unchecked, every such candidate would
-    /// silently converge on ONE physical concept node under the empty slug,
-    /// violating the one-node-per-slug invariant (SPEC §1.1.18) the mint
-    /// path exists to guarantee.
-    #[error("concept candidate name \"{0}\" derives to an empty or degenerate slug")]
+    /// The raw `name` is non-empty, but it contains no alphanumeric
+    /// characters at all (e.g. an operator-overload label like `->` or
+    /// `==`) — `ConceptSlug::derive` strips every non-alphanumeric,
+    /// non-whitespace character, so such a name would derive no real
+    /// identity of its own. `hylla_model::derive_slug` now has a stable
+    /// non-empty fallback for this case (SPEC §6.9), so this can no longer
+    /// be detected as "the slug came out empty": every symbol-only name
+    /// would instead derive the SAME fallback slug. Left unchecked, every
+    /// such candidate would silently converge on ONE physical concept node
+    /// under that fallback slug, violating the one-node-per-slug invariant
+    /// (SPEC §1.1.18) the mint path exists to guarantee — so this gate
+    /// rejects the input name directly, before slug derivation ever runs.
+    #[error("concept candidate name \"{0}\" contains no alphanumeric characters")]
     DegenerateSlug(SmolStr),
 }
 
@@ -76,7 +80,7 @@ pub fn gate(candidate: &ConceptCandidate) -> Result<(), CandidateError> {
     if candidate.name.trim().is_empty() {
         return Err(CandidateError::EmptyName);
     }
-    if candidate.slug().as_str().is_empty() {
+    if !candidate.name.trim().chars().any(char::is_alphanumeric) {
         return Err(CandidateError::DegenerateSlug(candidate.name.clone()));
     }
     if candidate.summary.trim().is_empty() {
@@ -122,12 +126,11 @@ mod tests {
     }
 
     #[test]
-    fn symbol_only_name_that_derives_to_an_empty_slug_is_rejected() {
+    fn symbol_only_name_with_no_alphanumeric_characters_is_rejected() {
         // "!!!" is non-empty pre-filter so it passes the raw EmptyName check,
-        // but ConceptSlug::derive strips all non-alphanumeric/whitespace
-        // characters, leaving an empty slug. Without this check, two
-        // unrelated candidates named e.g. "!!!" and "@@@" would both mint to
-        // the SAME empty-slug node — the exact failure §1.1.18 forbids.
+        // but it has no alphanumeric characters at all, so the gate rejects
+        // it directly on the name — independent of what ConceptSlug::derive
+        // would produce.
         let mut c = candidate();
         c.name = SmolStr::from("!!!");
         assert_eq!(
@@ -137,10 +140,11 @@ mod tests {
     }
 
     #[test]
-    fn two_distinct_symbol_only_names_would_otherwise_collide_on_the_same_empty_slug() {
+    fn two_distinct_symbol_only_names_would_otherwise_collide_on_the_same_fallback_slug() {
         // Concretely demonstrates the bug this gate prevents: without the
-        // DegenerateSlug check, these two totally unrelated names collapse
-        // to the identical empty slug.
+        // DegenerateSlug check, these two totally unrelated names would both
+        // derive `hylla_model::derive_slug`'s stable no-alphanumeric fallback
+        // slug and silently collapse to the identical concept identity.
         let a = ConceptCandidate {
             name: SmolStr::from("!!!"),
             ..candidate()
@@ -150,7 +154,7 @@ mod tests {
             ..candidate()
         };
         assert_eq!(a.slug(), b.slug());
-        assert_eq!(a.slug().as_str(), "");
+        assert!(!a.slug().as_str().is_empty());
         assert!(gate(&a).is_err());
         assert!(gate(&b).is_err());
     }

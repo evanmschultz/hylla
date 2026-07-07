@@ -3,7 +3,7 @@ import { defineConfig, devices } from "@playwright/test";
 /**
  * Playwright config for the Hylla FE.
  *
- * `webServer` only starts the Vite dev server (port 1420, fixed per
+ * `webServer` only starts the Vite dev server (port 1430, fixed per
  * `vite.config.ts`). The REAL backend — the `hylla-fe-api` axum devserver
  * on `127.0.0.1:4952` — is NOT started here: it must be started separately
  * (`cargo run -p hylla-fe-api --bin devserver -- --seed-fixture` from the
@@ -20,7 +20,7 @@ export default defineConfig({
   workers: 1,
   reporter: "list",
   use: {
-    baseURL: "http://localhost:1420",
+    baseURL: "http://localhost:1430",
     trace: "retain-on-failure",
   },
   projects: [
@@ -30,8 +30,8 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "pnpm exec vite --port 1420 --strictPort",
-    url: "http://localhost:1420",
+    command: "pnpm exec vite --port 1430 --strictPort",
+    url: "http://localhost:1430",
     reuseExistingServer: !process.env.CI,
     timeout: 30_000,
   },
