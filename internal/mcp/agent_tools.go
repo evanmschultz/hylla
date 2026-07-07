@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -160,13 +161,13 @@ func (s *Server) containmentContext(
 	ref core.ArtifactRef,
 	nodeID string,
 ) ([]string, map[string]ports.Node, error) {
-	edges, err := s.storage.QueryEdges(ctx, ports.EdgeQuery{ArtifactRef: ref, SourceNodeID: nodeID})
+	edges, err := s.queryAllEdges(ctx, ports.EdgeQuery{ArtifactRef: ref, SourceNodeID: nodeID})
 	if err != nil {
 		return nil, nil, fmt.Errorf("query edges: %w", err)
 	}
 	childIDs := buildContainmentChildren(edges)[nodeID]
 
-	nodes, err := s.storage.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: ref})
+	nodes, err := s.queryAllNodes(ctx, ports.NodeQuery{ArtifactRef: ref})
 	if err != nil {
 		return nil, nil, fmt.Errorf("query nodes: %w", err)
 	}
@@ -175,6 +176,64 @@ func (s *Server) containmentContext(
 		byID[n.Core.ID] = n
 	}
 	return childIDs, byID, nil
+}
+
+// agentQueryPageSize is the page size the agent-tool storage reads use when
+// draining QueryNodes / QueryEdges via cursor pagination. The StoragePort caps
+// an unbounded (Limit <= 0) query at an adapter-defined default (the DGraph
+// adapter's defaultQueryLimit = 100), silently truncating any artifact with
+// more rows than that — which made the §6.3 containment-completeness gate see
+// only the first 100 children of a 111-node artifact (100 real + 10 phantom
+// "unsummarized"). Draining page-by-page with an explicit Limit + Cursor reads
+// EVERY row. 100 matches the adapter default; it is a page size, NOT a cap —
+// the loop keeps requesting successive pages until the store is drained.
+const agentQueryPageSize = 100
+
+// queryAllNodes drains QueryNodes exhaustively via the port's Cursor pagination,
+// returning every node in scope regardless of the adapter's default query cap.
+// It requests fixed-size pages (agentQueryPageSize) at an increasing opaque
+// offset cursor and stops when a page comes back short (fewer rows than the page
+// size), which — per the offset-pagination contract — marks the final page. No
+// arbitrary big-number Limit is used, so the drain is correct for artifacts of
+// any size.
+func (s *Server) queryAllNodes(ctx context.Context, q ports.NodeQuery) ([]ports.Node, error) {
+	var all []ports.Node
+	for offset := 0; ; {
+		q.Limit = agentQueryPageSize
+		q.Cursor = strconv.Itoa(offset)
+		page, err := s.storage.QueryNodes(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page...)
+		if len(page) < agentQueryPageSize {
+			return all, nil
+		}
+		offset += len(page)
+	}
+}
+
+// queryAllEdges drains QueryEdges exhaustively via the port's Cursor pagination,
+// the edge-read twin of queryAllNodes. It exists for the same reason: an
+// artifact whose parent has more containment edges than the adapter's default
+// cap would otherwise report only the first page of children, breaking the
+// completeness gate. Fixed-size pages at an increasing offset cursor, stopping
+// on the first short page.
+func (s *Server) queryAllEdges(ctx context.Context, q ports.EdgeQuery) ([]ports.Edge, error) {
+	var all []ports.Edge
+	for offset := 0; ; {
+		q.Limit = agentQueryPageSize
+		q.Cursor = strconv.Itoa(offset)
+		page, err := s.storage.QueryEdges(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page...)
+		if len(page) < agentQueryPageSize {
+			return all, nil
+		}
+		offset += len(page)
+	}
 }
 
 // containmentReadiness reports the sorted list of childIDs that are NOT yet
@@ -367,7 +426,7 @@ func (s *Server) handleSubmitConcepts(
 	}
 	ref := in.ref()
 
-	nodes, err := s.storage.QueryNodes(ctx, ports.NodeQuery{ArtifactRef: ref})
+	nodes, err := s.queryAllNodes(ctx, ports.NodeQuery{ArtifactRef: ref})
 	if err != nil {
 		return nil, submitConceptsOutput{}, fmt.Errorf("mcp: hylla_submit_concepts: query nodes: %w", err)
 	}

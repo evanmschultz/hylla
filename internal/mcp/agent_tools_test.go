@@ -3,6 +3,8 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/evanmschultz/hylla/internal/concept"
@@ -12,11 +14,16 @@ import (
 
 // agentStore is a canned-data StoragePort double for the agent-driven enrichment
 // tools. Every read method returns a preset slice/map; write methods RECORD their
-// input for assertion. It never simulates storage-side behaviour: QueryEdges
-// returns the same preset slice regardless of the query filters (buildContainment
-// Children keys on the edge source, so the caller still gets only the queried
-// node's children), and ReadNode is a plain map lookup that surfaces
-// ErrArtifactNotFound on a miss.
+// input for assertion. It never simulates storage-side behaviour EXCEPT the one
+// piece under test — cursor pagination: QueryNodes / QueryEdges honour the
+// query's Limit + Cursor and serve the preset slice one page at a time (offset =
+// the base-10 Cursor, exactly the DGraph adapter's encoding), so a drain loop is
+// exercised end-to-end. A Limit <= 0 falls back to returning the whole slice (the
+// pre-pagination behaviour the older tests rely on). QueryEdges returns the same
+// preset slice regardless of the source/target filters (buildContainmentChildren
+// keys on the edge source, so the caller still gets only the queried node's
+// children), and ReadNode is a plain map lookup that surfaces ErrArtifactNotFound
+// on a miss.
 type agentStore struct {
 	nodes         []ports.Node
 	nodesByID     map[string]ports.Node
@@ -32,12 +39,51 @@ type agentStore struct {
 	upserted      []core.ArtifactRef
 }
 
-func (f *agentStore) QueryNodes(context.Context, ports.NodeQuery) ([]ports.Node, error) {
-	return f.nodes, f.queryNodesErr
+// pageCursorOffset decodes the base-10 offset cursor the drain loop passes,
+// mirroring the DGraph adapter's parseCursor (empty == 0). It panics on a
+// malformed cursor because the production drain only ever emits strconv.Itoa
+// output — a bad cursor here means the code under test broke its own contract.
+func pageCursorOffset(cursor string) int {
+	if cursor == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(cursor)
+	if err != nil {
+		panic(fmt.Sprintf("agentStore: malformed cursor %q: %v", cursor, err))
+	}
+	return n
 }
 
-func (f *agentStore) QueryEdges(context.Context, ports.EdgeQuery) ([]ports.Edge, error) {
-	return f.edges, f.queryEdgesErr
+// pageSlice returns the [offset, offset+limit) window of s per the Limit/Cursor
+// on the query, replicating the adapter's first/offset pagination. A limit <= 0
+// returns the whole slice unchanged (legacy single-shot behaviour).
+func pageSlice[T any](s []T, limit int, cursor string) []T {
+	if limit <= 0 {
+		return s
+	}
+	offset := pageCursorOffset(cursor)
+	if offset >= len(s) {
+		return nil
+	}
+	end := offset + limit
+	if end > len(s) {
+		end = len(s)
+	}
+	return s[offset:end]
+}
+
+func (f *agentStore) QueryNodes(_ context.Context, q ports.NodeQuery) ([]ports.Node, error) {
+	if f.queryNodesErr != nil {
+		return nil, f.queryNodesErr
+	}
+	return pageSlice(f.nodes, q.Limit, q.Cursor), nil
+}
+
+func (f *agentStore) QueryEdges(_ context.Context, q ports.EdgeQuery) ([]ports.Edge, error) {
+	if f.queryEdgesErr != nil {
+		return nil, f.queryEdgesErr
+	}
+	return pageSlice(f.edges, q.Limit, q.Cursor), nil
 }
 
 func (f *agentStore) ReadNode(_ context.Context, _ core.ArtifactRef, id string) (ports.Node, error) {
@@ -444,5 +490,72 @@ func TestHandleSubmitConcepts_EmptyConcepts_FailsLoud(t *testing.T) {
 		})
 	if err == nil {
 		t.Fatal("want fail-loud error for empty concepts, got nil")
+	}
+}
+
+// --- pagination drain (regression: >100 containment children) ---
+
+// bigContainmentStore builds an agentStore for a parent with childCount
+// containment children, every child summarized. It exercises the drain loop:
+// the fake serves nodes AND edges one agentQueryPageSize page per Cursor call,
+// so a helper that reads only the first page (the pre-fix bug) sees a truncated
+// child set and reports phantom "unsummarized" children.
+func bigContainmentStore(parentID string, childCount int) *agentStore {
+	parent := agentNode(parentID, "doc.Doc", "", "")
+	nodes := []ports.Node{parent}
+	nodesByID := map[string]ports.Node{parentID: parent}
+	edges := make([]ports.Edge, 0, childCount)
+	for i := 0; i < childCount; i++ {
+		id := fmt.Sprintf("page-%04d", i)
+		child := agentNode(id, "doc.Page", "child summary", ports.EnrichmentStatusEnriched)
+		nodes = append(nodes, child)
+		nodesByID[id] = child
+		edges = append(edges, ports.Edge{
+			SourceNodeID: parentID,
+			TargetNodeID: id,
+			RelationKind: "doc.contains",
+		})
+	}
+	return &agentStore{nodes: nodes, nodesByID: nodesByID, edges: edges}
+}
+
+func TestHandleEnrichmentContext_DrainsBeyondPageCap(t *testing.T) {
+	t.Parallel()
+	const childCount = 150 // > agentQueryPageSize (100) => multi-page drain.
+	store := bigContainmentStore("doc", childCount)
+	srv, _ := NewServer(store)
+
+	_, out, err := srv.handleEnrichmentContext(context.Background(),
+		nil, enrichmentContextInput{scope: scope{ArtifactID: "a", Branch: "main"}, NodeID: "doc"})
+	if err != nil {
+		t.Fatalf("handleEnrichmentContext = %v, want nil", err)
+	}
+	if len(out.Children) != childCount {
+		t.Errorf("Children = %d, want %d (all pages drained, not just the first)", len(out.Children), childCount)
+	}
+	if !out.Ready {
+		t.Errorf("Ready = false, want true (every child summarized)")
+	}
+	if len(out.Unsummarized) != 0 {
+		t.Errorf("Unsummarized = %v, want empty (no phantom truncated children)", out.Unsummarized)
+	}
+}
+
+func TestHandleSubmitSummary_DrainsBeyondPageCap(t *testing.T) {
+	t.Parallel()
+	const childCount = 150 // > agentQueryPageSize (100) => multi-page drain.
+	store := bigContainmentStore("doc", childCount)
+	srv, _ := NewServer(store)
+
+	_, out, err := srv.handleSubmitSummary(context.Background(),
+		nil, submitSummaryInput{scope: scope{ArtifactID: "a", Branch: "main"}, NodeID: "doc", Summary: "parent summary"})
+	if err != nil {
+		t.Fatalf("handleSubmitSummary = %v, want nil (gate passes when all 150 children summarized)", err)
+	}
+	if !out.OK || out.NodeID != "doc" {
+		t.Errorf("out = %+v, want {doc true}", out)
+	}
+	if len(store.wroteNodes) != 1 || store.wroteNodes[0].Core.Summary != "parent summary" {
+		t.Errorf("wroteNodes = %+v, want the parent summary persisted", store.wroteNodes)
 	}
 }
