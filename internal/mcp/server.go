@@ -194,6 +194,34 @@ func (s *Server) build() *sdkmcp.Server {
 			"branch. Requires artifact_id and branch.",
 	}, s.handleReadArtifact)
 
+	// The agent-driven enrichment tool-pair (§1.1.21) is registered
+	// unconditionally: unlike hylla_ingest these need only the StoragePort — no
+	// MCP-sampling capability — so a sampling-less MCP-client agent can pull a
+	// node's enrichment context, submit grounded summaries bottom-up under the
+	// child-completeness gate, and submit identified concepts for minting.
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{
+		Name: "hylla_enrichment_context",
+		Description: "Pull a node's enrichment context: its own text, its " +
+			"CONTAINMENT children (id, kind, summary), and whether every child is " +
+			"summarized yet (the bottom-up grounding gate). Requires artifact_id, " +
+			"branch, and node_id.",
+	}, s.handleEnrichmentContext)
+
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{
+		Name: "hylla_submit_summary",
+		Description: "Persist an agent-authored grounded summary onto a node. " +
+			"Refused unless every CONTAINMENT child is summarized first (bottom-up " +
+			"grounding gate). Requires artifact_id, branch, node_id, and a non-empty " +
+			"summary.",
+	}, s.handleSubmitSummary)
+
+	sdkmcp.AddTool(srv, &sdkmcp.Tool{
+		Name: "hylla_submit_concepts",
+		Description: "Submit agent-identified cross-file concepts (label + node_ids) " +
+			"so Hylla mints corpus-scope concept nodes and per-artifact 'expresses' " +
+			"edges. Requires artifact_id, branch, and concepts.",
+	}, s.handleSubmitConcepts)
+
 	// The hylla_ingest WRITE tool is registered only when a parser is wired
 	// (WithParser): it both runs the structural Runner and drives token-free
 	// MCP-sampling enrichment, neither of which is meaningful without a parser.
