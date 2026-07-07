@@ -6,12 +6,12 @@ You are a senior Go dev. YOU ALWAYS:
 - ALWAYS before any code edit after a test failure or error you run context7 to make sure you know exactly what the docs say!!!
 - Write go idiomatic comments and docstrings on all things public and internal/private -- EVERYTHING (Including tests)
 - Review the root `magefile.go` at startup to align on Mage targets, environment expectations, and cleanup patterns.
-- Prefer Hylla MCP first for code understanding when the question is about what was already ingested, what changed since the last ingested commit, or what existed at an earlier snapshot.
-- Fall back to shell reads/searches only when Hylla MCP is insufficient or the task is purely local-file mechanical work.
+- For code understanding, follow this hierarchy: (1) graphify MCP (`mcp__graphify__*`) for committed code structure/relationships/concepts; (2) `git diff` + `Read` + `LSP` for uncommitted or changed-since-graphify code; (3) Context7 + `go doc` + `LSP` for external/library/language semantics.
+- Hylla MCP is the PRODUCT being built — never a code-understanding source for the agents.
 - Tracked automation uses Mage with a deliberately small public command surface rooted in `magefile.go`.
 - Do not reintroduce `Justfile`; add or adjust Mage targets in `magefile.go` instead.
 - Use `github.com/evanmschultz/laslig` for non-TUI CLI and task-runner output where structured human output helps; keep Bubble Tea/Lip Gloss concerns separate from `laslig`.
-- Use Hylla MCP first when the task is about code already ingested into the graph, what changed since the last ingested commit, or what existed at earlier ingested snapshots; use shell reads only when Hylla MCP is insufficient or the work is purely local-file mechanical.
+- Reach for code understanding in order: graphify MCP (`mcp__graphify__*`) for committed code, then `git diff` + `Read` + `LSP` for uncommitted/changed code, then Context7 + `go doc` + `LSP` for external/library semantics. Hylla MCP is the PRODUCT being built — never a code-understanding source.
 - Run `mage check` for deterministic verification by default.
 - Run `mage integration` when the change touches provider/config resolution, enrichment, embeddings, `llm-config`, or MCP live-enrichment behavior, or when the user explicitly asks for live coverage.
 - Use `mage checkPkg <pkg>` for strict package-scoped verification when you need a narrower loop; it is still a verification target, not a fast raw `go test` shortcut.
@@ -66,7 +66,15 @@ You are a senior Go dev. YOU ALWAYS:
 
 ## Tech Stack
 
-- Go 1.26+; Docker; DGraph v25 with `dgo`; `testcontainers-go`; simple TOML config.
+- Go 1.26+; Docker; DGraph v25.3.5 with `dgo`; `testcontainers-go`; simple TOML config.
+
+## Product Architecture Constraints
+
+- **Hylla is a deterministic PROVIDER, not an agent harness.** Its MCP debriefs return a graph-group + findings + `suggested_next` + UNKNOWNS — never a verdict or a decision. The agent-harness layer (skills, planning, judgement) lives outside Hylla.
+- **The graph-pull MCP primitive is a `debrief` (plural `debriefs`).** The word `skill` is reserved for the agent-harness layer and must not name a Hylla pull primitive. This is a STAGED rename (internal pkg → MCP wire names `hylla_skill_*` → `hylla_debrief_*` → config path → SPEC/docs). The internal `Recipe` / `RecipeClass` type names are UNCHANGED.
+- **`bage` parses 20 grammars + a text fallback — NOT 21 languages.** PHP, Swift, and Kotlin are absent. Config and vulnerability surfaces yield ZERO structured nodes (they are not grammar-parsed). Known bugs: CSS false-positive and TS arrow-const extraction.
+- **Q1 — cross-domain concept groups link DISPARATE sources via LLM-judged analogy, not slug-match** (embeddings are a later refinement).
+- **Q2 — concept identity is ONE global physical concept node per slug at corpus scope** (supersedes SPEC sec 4.10 / 1.1.18).
 
 ## Core Coding Paradigms (from CLAUDE.md)
 
@@ -80,7 +88,7 @@ You are a senior Go dev. YOU ALWAYS:
 ## Testing Guidelines
 
 - Tests co‑located as `*_test.go`; name `TestFunc_State_Expected`.
-- Prefer table‑driven tests and real integrations using `testcontainers-go` (no mocks). Fixture repos are external and cloned into `.test-fixtures/`.
+- Prefer table‑driven tests and real integrations: `testcontainers-go` (real DGraph v25.3.5), real `bage`, and real-data fixtures. NO in-memory mock/fake test doubles — a fake is permitted ONLY as a real-data provider (it serves real data, never simulates behavior). The LLM seam = Ollama + Haiku opt-in (`mage integration`), never a fake model. Fixture repos are external and cloned into `.test-fixtures/`.
 - Fixture repos are cloned into `.test-fixtures/` (gitignored) by Mage verification targets.
 - Before running broad verification, use `mage check`. It clones fixtures, verifies their layout, runs fixture repo tests, runs repo verification, and cleans up unless retention env vars are set.
 - Live LLM tests are opt-in: use `mage integration` with provider API keys referenced by your config.
@@ -128,8 +136,7 @@ When narrowing a loop, prefer `mage checkPkg <pkg>`. Only run broader repo verif
 - Do not manually bump indirect dependencies just because `go list -m -u all` reports newer versions; let indirects move only as a consequence of direct dependency updates or an explicit bug/security reason.
 - For Docker-backed Dgraph specifically, also check official upstream release signals regularly. Prefer the newest stable upstream Dgraph release instead of lingering on older pinned test images, but treat that upgrade as a deliberate final verification step rather than an incidental mid-slice change.
 - When a slice already touched Dgraph-backed storage, schema, or integration behavior, defer the Dgraph image/version bump to the end of the slice, then run full-repo Mage verification (`mage check`, and broader verification the slice requires) before sign-off.
-- Keep `charm.land/fantasy` pinned through the existing `replace charm.land/fantasy => github.com/evanmschultz/fantasy ...` fork override unless the user explicitly asks to change it.
-- Do not remove, retarget, or normalize away the `fantasy` fork override just because upstream has newer releases or because the upstream PR has not been merged yet.
+- `charm.land/fantasy` has been DROPPED (2026-06-15). The LLM seam is now Hylla-owned `ports.ChatModel`/`ports.Embedder`: an MCP-sampling adapter (token-free path) + a stdlib OpenAI-compatible client (`internal/adapters/llm/openaicompat`) for the API-key/Ollama path. Do NOT re-introduce fantasy or any heavyweight LLM SDK; any OpenAI-compatible endpoint is reached via the stdlib client by base-URL+key+model.
 
 ## Commits & PRs
 

@@ -1,0 +1,166 @@
+[root]
+blockers = []
+comments = [{author = "orch", body = "DROP_17 complete. All 3 droplets (17_1 playwright config + 17_2 smoke IPC + 17_3 a11y) closed with per-droplet build-QA proof+falsif PASS. Includes the orch-side 34917 port pin (Tillsyn collision resolution), the WCAG 2.1 strict gate (R2 strengthening), and the §0 invocation-cwd methodology note. pnpm test:e2e 7/7 PASS in 2.2s against live Wails AssetServer on localhost:34917 with all 4 WCAG tag families enforced.", id = "drop-close-2026-05-23", timestamp = "2026-05-23T05:30:00Z"}]
+created_at = "2026-05-22T01:30:00Z"
+description = """
+FE Phase 1 — fix the committed anti-pattern where Playwright targets the bare Astro dev port (4348, no IPC bindings) and a stubbed `window.go` bridge masks the missing-bindings surface. Methodology canonical at `docs/wails-e2e-playwright-best-practices-2026-05-22.md`.
+
+## Method surface
+
+- `ui/frontend/playwright.config.ts` — baseURL=34115, webServer={command: `mage uiDev`, cwd: `..`, url: 34115, timeout: 60s}.
+- `ui/frontend/tests/smoke.spec.ts` — remove `stubWailsBridge` function + 2 call sites + mock comment; add `App.Ping` IPC assertion + visible-error guard (`[role="alert"], [data-tone="error"]`).
+- `ui/frontend/tests/a11y.spec.ts` (NEW) + `@axe-core/playwright@4.10.2` + `axe-core@4.10.3` deps — 1 dashboard axe spec, severity filter (serious+critical block, moderate+minor report-only).
+
+## Scope (3 droplets, FE-only, file-disjoint, parallel-safe)
+
+- 17.1: playwright.config.ts fix (config + doc comment).
+- 17.2: smoke.spec.ts fix (delete mock + add real IPC assertion + visible-error guard).
+- 17.3: a11y.spec.ts + axe-core dependency add.
+
+## Verification
+
+- `pnpm test:e2e` against the real `mage uiDev` backend at localhost:34115.
+- Visible-error guard prevents false-PASS console-error-clean empty-state suites.
+- axe spec fails only on serious+critical.
+- Cold-start time measured + reported.
+
+## Reference precedents
+
+- `docs/wails-e2e-playwright-best-practices-2026-05-22.md` (methodology + agent update patterns).
+- `docs/playwright-live-backend-pattern.md` (earlier ta-imported reference).
+- `docs/a11y-playwright-ci.md` (earlier ta-imported reference).
+- ta records: sibling-edited `ta-fe-*` personas + `CLAUDE.md` Playwright section (uncommitted at drop kickoff).
+- Wails docs: 4348 = Astro `frontend:dev:serverUrl`, 34115 = Wails AssetServer with `window.go.main.App.*` IPC injection.
+
+## Known follow-ups (Phase 2, not in this drop)
+
+- FE Mage wrapper (`mage UiTest`) so future FE builders can satisfy the mage-only TDD discipline without raw `pnpm test:e2e`.
+- CI a11y job (gate axe spec on PRs).
+- Branch protection on a11y check.
+- Vitest + `vi.stubGlobal('go', ...)` component-test layer.
+- macOS visual-smoke manual step for WKWebView fidelity gap.
+"""
+drop_number = 17.0
+labels = ["fe", "playwright", "a11y", "wails", "methodology", "phase-1"]
+outcome = "success"
+packages = ["ui/frontend"]
+paths = ["ui/frontend/playwright.config.ts", "ui/frontend/tests/smoke.spec.ts", "ui/frontend/tests/a11y.spec.ts", "ui/frontend/package.json"]
+role = "planner"
+state = "complete"
+structural_type = "drop"
+title = "FE Phase 1 — Wails-first Playwright methodology + axe a11y baseline"
+updated_at = "2026-05-22T01:30:00Z"
+[droplet_17_1]
+acceptance_criteria = """
+A1: `ui/frontend/playwright.config.ts` doc comment (lines ~3-6) replaced with a pointer to `docs/wails-e2e-playwright-best-practices-2026-05-22.md` explaining the Wails-first methodology.
+A2: `use.baseURL` is `'http://localhost:34917'` (NOT 34115, NOT 4348). Hylla pins port 34917 via `wails dev -devserver localhost:34917` in `magefile.go UiDev` so it coexists with other locally-running Wails apps that use the factory default 34115 (notably the dev's Tillsyn desktop app). Adjusted 2026-05-22 by orch post-build when the Tillsyn collision surfaced; methodology unchanged, port override only.
+A3: `webServer.command` is `'mage uiDev'` (NOT `'pnpm dev'`).
+A4: `webServer.cwd` is `'../..'` (Playwright resolves cwd relative to the config file's directory; config lives at `ui/frontend/`, so `../..` lands at repo root where `magefile.go` lives). Original AC said `'..'` which resolves to `ui/` — wrong, magefile is at repo root. Corrected 2026-05-22 by orch post-build (plan-QA bug, would have been caught pre-build).
+A5: `webServer.url` is `'http://localhost:34917/'`.
+A6: `webServer.timeout` is `180 * 1000` (180 seconds) to accommodate `wails dev` cold start — compile Go host + frontend bindgen + start astro dev + bind AssetServer all serially. Originally 60s; lifted to 180s when the live-backend cold-start budget proved larger than the methodology doc's nominal 60s.
+A7: `webServer.reuseExistingServer` is `!process.env.CI`.
+A8: No references to port 4348 remain anywhere in the file.
+A9: No `pnpm dev` reference remains.
+"""
+blockers = []
+comments = [{author = "orch", body = "Phase A build-QA: R1 proof PASS, R1 falsif FAIL (process finding: pnpm test:e2e from repo root fails; no methodology doc note about cwd). R2 remediation: added §0 'Invocation cwd' section to docs/wails-e2e-playwright-best-practices-2026-05-22.md explicitly documenting that pnpm test:e2e must run from ui/frontend/ (or pnpm --dir ui/frontend test:e2e) since there's no root package.json. Playwright.config.ts values themselves were correct.", id = "phase-a-qa-r2-2026-05-23", timestamp = "2026-05-23T05:30:00Z"}]
+completed_at = "2026-05-23T05:30:00Z"
+created_at = "2026-05-22T01:30:00Z"
+description = """
+Fix `ui/frontend/playwright.config.ts` per the wails-e2e methodology. The file currently targets the bare Astro dev port (4348, no IPC bindings); replace with the Wails AssetServer target (34115, IPC bindings injected).
+
+Files: `ui/frontend/playwright.config.ts` (modify; file-disjoint from 17.2 + 17.3).
+
+Evidence: `docs/wails-e2e-playwright-best-practices-2026-05-22.md` §3, §8, §11.1; Wails docs confirm 34115 as Wails v2 AssetServer default with `window.go.main.App.*` injection; `ui/wails.json` confirms 4348 as `frontend:dev:serverUrl` (no bindings).
+
+Atomicity: 1 file, ~15 lines changed including the doc comment rewrite. 1-2 small blocks per cascade methodology.
+
+No verification step in this droplet (builder cannot run `pnpm` per persona). Orch verifies via `pnpm test:e2e` after all 3 droplets land.
+"""
+labels = ["fe", "playwright", "config", "drop-17"]
+outcome = "success"
+packages = ["ui/frontend"]
+parent_id = "drop_017.drop.root"
+paths = ["ui/frontend/playwright.config.ts"]
+role = "builder"
+state = "complete"
+structural_type = "droplet"
+title = "playwright.config.ts — baseURL 34115 + webServer mage uiDev + 60s timeout"
+updated_at = "2026-05-22T01:30:00Z"
+[droplet_17_2]
+acceptance_criteria = """
+A1: `stubWailsBridge` function (lines ~8-18) DELETED.
+A2: Both `await stubWailsBridge(page);` call sites (lines ~21 + ~53) DELETED.
+A3: Mock-related doc comment (lines ~4-6) REPLACED with a pointer to the methodology doc + the live-backend invariant.
+A4: Dashboard test ADDS at least one assertion proving real Wails IPC — minimum honest proof is invoking `window.go.main.App.Ping` and asserting the returned string contains expected backend content (e.g. checking the response is a non-empty string OR a specific known sentinel from `ui/main.go` `App.Ping`).
+A5: Each test that previously called `stubWailsBridge` ADDS a visible-error guard: assert `await page.locator('[role="alert"], [data-tone="error"]').count()` is 0. This catches SolidJS createResource silently-rendered error pills that console.error misses.
+A6: All 6 routes (Dashboard + 5 others) retain their heading + sidebar selection assertions.
+A7: No `window.go` reference is set/stubbed by tests anywhere.
+A8: No references to port 4348 remain.
+A9: Test file works against the real `mage uiDev` backend at localhost:34917 (Hylla-pinned port via `wails dev -devserver localhost:34917`; verified externally after all 3 droplets close).
+A10 (R2 STRENGTHENED 2026-05-22 per QA falsif CE-3): Visible-error guard pattern MUST be retry-aware. Bare `toHaveCount(0)` is NON-RETRYING per current Playwright docs — it retries only until the count first matches, so late-rendering error pills will false-pass. R1 build used bare `toHaveCount(0)` — R2 MUST replace each instance with `await expect(page.locator('[role="alert"], [data-tone="error"]')).toBeHidden({ timeout: 2000 })` (gives 2 seconds for late async renders to surface before asserting). Apply to all 6 tests (dashboard + 5 routes via for-loop).
+"""
+blockers = []
+comments = [{author = "orch", body = "Phase A build-QA: R1 proof PASS, R1 falsif FAIL (literal localhost:4348 in doc comment violated strict A8). R2 remediation: ta-fe-builder replaced 'bare Astro standalone (localhost:4348) is forbidden' with 'bare Astro standalone (the `frontend:dev:serverUrl` port from `ui/wails.json`) is forbidden'. Warning preserved; port literal removed. pnpm test:e2e 7/7 PASS post-edit.", id = "phase-a-qa-r2-2026-05-23", timestamp = "2026-05-23T05:30:00Z"}]
+completed_at = "2026-05-23T05:30:00Z"
+created_at = "2026-05-22T01:30:00Z"
+description = """
+Fix `ui/frontend/tests/smoke.spec.ts` to remove the stubbed `window.go` bridge and add a real IPC assertion. The current suite passes against the binding-less Astro standalone surface because the mock stubs `Ping`. With the methodology fix in 17.1, tests now run against the real Wails backend at localhost:34115 — the mock must go AND a real binding assertion must replace it, otherwise the suite still false-passes on static heading checks.
+
+Files: `ui/frontend/tests/smoke.spec.ts` (modify; file-disjoint from 17.1 + 17.3).
+
+Evidence: `docs/wails-e2e-playwright-best-practices-2026-05-22.md` §2, §11.2; gopls confirms `App.Ping` exists in `ui/main.go` and returns a string. Visible-error guard per methodology §11.2 catches SolidJS createResource silent-throw error pills.
+
+IPC assertion shape (recommended): `const pong = await page.evaluate(() => (window as any).go.main.App.Ping()); expect(pong).toBeTruthy();` — or assert a specific contract string if `App.Ping` returns deterministic content.
+
+Visible-error guard shape: `await expect(page.locator('[role="alert"], [data-tone="error"]')).toHaveCount(0);`
+
+Atomicity: 1 file, ~20-30 lines changed. 1-2 small blocks.
+"""
+labels = ["fe", "playwright", "smoke", "ipc", "drop-17"]
+outcome = "success"
+packages = ["ui/frontend"]
+parent_id = "drop_017.drop.root"
+paths = ["ui/frontend/tests/smoke.spec.ts"]
+role = "builder"
+state = "complete"
+structural_type = "droplet"
+title = "smoke.spec.ts — delete stubWailsBridge + add App.Ping IPC + visible-error guard"
+updated_at = "2026-05-22T01:30:00Z"
+[droplet_17_3]
+acceptance_criteria = """
+A1: `ui/frontend/package.json` `devDependencies` includes `@axe-core/playwright` at version `^4.10.2` (the latest stable as of 2026-05-21) and `axe-core` at `^4.10.3` (the latest stable as of 2026-05-21). Note: builder edits package.json directly; orch runs `pnpm install` post-dispatch to update `pnpm-lock.yaml`.
+A2: `ui/frontend/tests/a11y.spec.ts` (NEW file) is added under the existing test path so Playwright's default discovery picks it up.
+A3: The spec contains 1 axe-core check against the dashboard route ('/').
+A4: Pre-flight: navigate to '/', wait for `domcontentloaded`, wait for the visible heading 'Hylla' on `main h1` (to ensure the page is fully rendered before axe runs).
+A5: Severity filter: `AxeBuilder.withTags(['wcag2a', 'wcag2aa']).analyze()` then assert that the violations array has 0 entries with impact === 'serious' OR 'critical' (test fails if any). Moderate + minor violations are reported (e.g. via `console.log` or test annotations) but do NOT fail. [SUPERSEDED BY A9.]
+A6: Spec uses `@axe-core/playwright`'s `AxeBuilder` API (`import { AxeBuilder } from '@axe-core/playwright';` — default-import shape).
+A7: Spec includes a Godoc-style comment at top explaining the severity filter rationale + the methodology doc reference.
+A8: No build tags. No `//go:build`. No mock of `window.go`.
+A9 (R2 STRENGTHENED 2026-05-22 per QA falsif CE-4): Axe severity filter MUST fail on ANY violation with `wcag2a` or `wcag2aa` tag, INDEPENDENT of `impact` severity. Per current axe docs, `impact` severity is independent of WCAG tag selection — R1's `impact: serious|critical` filter allowed `impact: moderate` WCAG A/AA defects to pass the build. R2 MUST tighten: failing assertion is `expect(violations).toHaveLength(0)` where `violations = result.violations` (any WCAG2A/AA violation fails). Optional: keep an info-log enumeration of all violations for triage visibility but DO NOT use impact as the gate. Top Godoc comment MUST explain the impact-vs-tag dimension + strict-gate rationale.
+"""
+blockers = []
+comments = [{author = "orch", body = "Phase A build-QA: R1 proof PASS, R1 falsif FAIL (2 findings: WCAG 2.0 tags missed WCAG 2.1 rules; toContainText not toBeVisible). R2 remediation: ta-fe-builder added `wcag21a` + `wcag21aa` to AxeBuilder.withTags() for full WCAG 2.1 AA coverage; pre-flight now uses `toContainText` + `toBeVisible` paired assertions on the heading locator. Test name + Godoc + console.log labels updated to reference all 4 tag families. pnpm test:e2e 7/7 PASS including a11y with strict 4-tag gate.", id = "phase-a-qa-r2-2026-05-23", timestamp = "2026-05-23T05:30:00Z"}]
+completed_at = "2026-05-23T05:30:00Z"
+created_at = "2026-05-22T01:30:00Z"
+description = """
+Add axe-core accessibility baseline coverage. The 4 ta-imported a11y reference docs + Tillsyn's per-route axe template at `~/Documents/Code/hylla/ta/main/a11y/tests/` are REFERENCE only — do not copy ta files into this repo.
+
+Files: `ui/frontend/package.json` (add deps) + `ui/frontend/tests/a11y.spec.ts` (new file). File-disjoint from 17.1 + 17.2 except for the shared package.json dep section.
+
+Evidence: `docs/wails-e2e-playwright-best-practices-2026-05-22.md` §11.4 + dev's final-paste prescription. npm pages confirm latest stable @axe-core/playwright@4.10.2 + axe-core@4.10.3 as of 2026-05-21.
+
+Atomicity: 1 new spec file (~40-60 lines) + 2 deps added to package.json. 1-2 small blocks.
+
+Note: builder cannot run `pnpm add` per persona allowlist. Builder edits package.json directly; orch runs `pnpm install` post-dispatch to update pnpm-lock.yaml + verify via `pnpm test:e2e`.
+"""
+labels = ["fe", "a11y", "axe", "drop-17"]
+outcome = "success"
+packages = ["ui/frontend"]
+parent_id = "drop_017.drop.root"
+paths = ["ui/frontend/package.json", "ui/frontend/tests/a11y.spec.ts"]
+role = "builder"
+state = "complete"
+structural_type = "droplet"
+title = "a11y.spec.ts + axe-core 4.10.3 / @axe-core/playwright 4.10.2 deps"
+updated_at = "2026-05-22T01:30:00Z"

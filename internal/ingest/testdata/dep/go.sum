@@ -1,0 +1,6 @@
+github.com/example/alpha v1.3.0 h1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=
+github.com/example/alpha v1.3.0/go.mod h1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb=
+github.com/example/gamma v2.0.0 h1:cccccccccccccccccccccccccccccccccccccccccc=
+github.com/example/gamma v2.0.0/go.mod h1:dddddddddddddddddddddddddddddddddddddddddd=
+github.com/example/orphan-lock v3.0.0 h1:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee=
+github.com/example/orphan-lock v3.0.0/go.mod h1:ffffffffffffffffffffffffffffffffffffffffffff=

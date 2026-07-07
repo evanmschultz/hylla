@@ -1,0 +1,62 @@
+---
+// Dashboard — Hylla product home.
+//
+// DashboardSummary (client:load) shows the artifact count from loadArtifacts()
+// and quick navigation to the graphs + artifacts pages.
+
+import StilLayout from "../layouts/StilLayout.astro";
+import DashboardSummary from "../components/DashboardSummary.tsx";
+---
+
+<StilLayout title="Hylla" topbarTitle="Dashboard" selected="dashboard">
+  <section class="hero" aria-labelledby="hero-title">
+    <h1 id="hero-title" class="hero-title">Hylla</h1>
+    <p class="hero-tagline">Polyglot Code Graph</p>
+  </section>
+
+  <DashboardSummary client:load />
+</StilLayout>
+
+<style>
+  .hero {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2, 0.5rem);
+    margin-bottom: var(--space-6, 1.5rem);
+  }
+
+  .hero-title {
+    font-family: var(--font-serif, ui-serif, Georgia, serif);
+    font-size: var(--text-3xl, 1.875rem);
+    font-weight: var(--weight-regular, 400);
+    line-height: var(--leading-tight, 1.15);
+    letter-spacing: var(--tracking-tight, -0.01em);
+    color: var(--text-primary);
+    margin: 0;
+  }
+
+  .hero-tagline {
+    color: var(--text-secondary);
+    margin: 0;
+  }
+
+  /* ─── Tablet (641px–880px) ─────────────────────────────────────────────
+   * Sidebar narrows at this range. Scale hero heading down one step. */
+  @media (max-width: 880px) {
+    .hero-title {
+      font-size: var(--text-2xl, 1.75rem);
+    }
+  }
+
+  /* ─── Mobile (≤640px) ──────────────────────────────────────────────────
+   * Sidebar hidden; content fills full viewport. */
+  @media (max-width: 640px) {
+    .hero-title {
+      font-size: var(--text-xl, 1.375rem);
+    }
+
+    .hero-tagline {
+      font-size: var(--text-sm, 0.875rem);
+    }
+  }
+</style>

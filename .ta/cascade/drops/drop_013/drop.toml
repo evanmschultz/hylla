@@ -1,0 +1,184 @@
+[root]
+blockers = []
+comments = [{author = "orch", body = "DROP_13 complete. All 3 droplets closed: 13_0 (search service skeleton) complete via Phase B build; 13_1 (artifact service) complete-but-blocked (YAGNI defer; full scope moved to drop_016.drop.root pending StoragePort.ReadArtifact); 13_2 (node service skeleton) complete via Phase B build. Both new service packages at 100% coverage. Note: ReadArtifact + artifact-read service skeleton are drop_016 scope, blocked-on-drop_013 (now closed) + drop_011 (already closed). drop_016 is now ready to start.", id = "drop-close-2026-05-23", timestamp = "2026-05-23T05:45:00Z"}]
+created_at = "2026-05-21T22:35:00Z"
+description = """
+Service-layer skeleton per SPEC §3.2.10:537. The 7-package service layer (`internal/service/{search,artifact,refs,nav,node,run,ingest}/`) is the SHARED business-logic layer between wails desktop (today) + future astro-solid web — per SPEC §8.3:1674 "Adding a consumer = thin frontend over services. No service-layer change." Unblocks FE wails App binding work.
+
+## Scope (2 droplets in current drop; artifact-service deferred to drop_016)
+
+- `internal/service/search/` — interface + constructor accepting `ports.StoragePort` + one method (`Search.ByQuery`) + table-driven tests against `FakeStorage`.
+- `internal/service/node/` — interface + constructor + `Node.Read(ctx, ref, id) (Node, error)` + tests.
+
+Total < 600 LOC. Test coverage 70% floor per CLAUDE.md.
+
+## Artifact-service deferred to drop_016
+
+The artifact service originally scoped as droplet_13_1 is BLOCKED because StoragePort has no `ReadArtifact`/`GetArtifact` method. Full scope (add interface method + adapter impl + service + integration tests via testcontainers + SPEC amendment) lives in `drop_016.drop.root` and lands when a real consumer needs artifact-read.
+
+## Parallel with DROP_11
+
+Depends ONLY on `StoragePort` INTERFACE (shipped drop_008 + δ+) + `FakeStorage` (shipped). Does NOT depend on DGraph concrete adapter. File-disjoint from DROP_11 (`internal/service/**` vs `internal/adapters/storage/dgraph/**`).
+
+## Testing strategy
+
+- Unit tests via `FakeStorage` mock (defensible for thin pass-through service skeletons; mocks ARE best practice when the service is a 1-line delegate to StoragePort).
+- **Integration tests with testcontainers DGraph are NOT in scope for this drop** because they would test BOTH the service AND the adapter, which is covered in DROP_11 + future end-to-end tests. Drop_016 (future) will add integration tests when the artifact-service feature ships.
+
+## Acceptance criteria
+
+- A1: 2 service packages created with interface, constructor, 1 method, tests each.
+- A2: All tests use `FakeStorage` (shipped at `internal/ports/storage_fake.go`); zero DGraph imports.
+- A3: `mage check` green with new packages above 70% coverage (target 100%).
+- A4: Each service interface kept SMALL (no business logic stuffed in skeleton).
+- A5: Service constructors accept `ports.StoragePort` (NOT concrete adapter).
+
+## Reference precedents
+
+- SPEC §3.2.10:537 (the 7-package enumeration), §8.3:1674 (consumer = thin frontend invariant), §1.1.5 (hexagonal).
+- `internal/ports/storage.go` (StoragePort), `internal/ports/storage_fake.go` (FakeStorage).
+"""
+drop_number = 13.0
+outcome = "success"
+packages = ["github.com/evanmschultz/hylla/internal/service/search", "github.com/evanmschultz/hylla/internal/service/node"]
+paths = ["internal/service/search/", "internal/service/node/"]
+role = "planner"
+state = "complete"
+structural_type = "drop"
+title = "drop_013: service-layer skeleton (internal/service/{search,artifact,node})"
+updated_at = "2026-05-21T22:35:00Z"
+[droplet_13_0]
+blockers = []
+comments = [{author = "orch", body = "Phase B build complete. ta-go-builder (sonnet) created internal/service/search/{search.go,search_test.go} as thin pass-through over StoragePort.QueryNodes. 100% pkg coverage. Orch-side verification only (no formal QA twin dispatch): mage check green, work is trivial-delegate over a verified port. Gap surfaced: `mage testFunc` target absent from magefile — used `mage checkPkg` per AC A4 fallback. Routine ergonomics follow-up: consider adding `TestFunc(pattern string)` to magefile.", id = "phase-b-build-2026-05-23", timestamp = "2026-05-23T05:45:00Z"}]
+completed_at = "2026-05-23T05:45:00Z"
+created_at = "2026-05-21T23:05:00Z"
+description = """
+# Section 0 — SEMI-FORMAL REASONING
+
+## Proposal
+Premises: drop_013.drop.root scopes `internal/service/search/` as one service package with interface + constructor + one method + tests against `FakeStorage`; SPEC evidence in the root cites §3.2.10:537 for the 7-package service layer and §8.3:1674 for thin consumers over services. Evidence: LSP verified existing `ports.StoragePort` in `internal/ports/storage.go`; existing `StoragePort.QueryNodes`; existing `ports.Node`, `ports.NodeQuery`; existing `ports.FakeStorage`, `ports.NewFakeStorage`, `FakeStorage.QueryNodes`, `FakeStorage.QueryNodesResult`, `FakeStorage.QueryNodesCalls`, and `FakeStorage.QueryNodesErr` in `internal/ports/storage_fake.go`. Trace or cases: build a package-local service that only delegates query input to `StoragePort.QueryNodes` and returns its output/error. Conclusion: search can be implemented as a thin pass-through skeleton without adding abstractions. Unknowns: exact `mage testFunc` target availability was not verified because this planning dispatch forbids shell reads.
+
+## QA Proof
+Premises: concrete symbols in this droplet must be verified or marked new. Evidence: verified symbols are listed above from LSP; new symbols below are explicitly marked new, not yet in tree. Trace or cases: tests can assert success path returns the fake result, call recording receives the expected query, and error path returns the fake error. Conclusion: acceptance is directly testable against `ports.FakeStorage`. Unknowns: none for symbol binding.
+
+## QA Falsification
+Premises: sibling droplets must be file-disjoint and package-disjoint unless ordered. Evidence: this droplet writes only `internal/service/search/search.go` and `internal/service/search/search_test.go`; sibling plans write artifact/node paths only. Trace or cases: no shared files, no shared package. Conclusion: no blockers with sibling droplets. Unknowns: `mage testFunc` target availability as above.
+
+## Convergence
+Premises: cascade methodology requires atomic 1–2 small blocks including tests. Evidence: this droplet is exactly two files: one service file plus one test file. Trace or cases: code block 1 is the interface/constructor/method; code block 2 is table-driven tests. Conclusion: atomicity verified — this is 1–2 small blocks including tests.
+
+## Build Task
+Create `internal/service/search/search.go` and `internal/service/search/search_test.go`.
+
+New symbols, not yet in tree: `search.Search`, `search.Service`, `search.New`, `Search.NodesByQuery`, `TestSearch_NodesByQuery`.
+
+Required implementation:
+- `search.go`: package `search`; define `Search` interface with exactly one method, `NodesByQuery(ctx context.Context, query ports.NodeQuery) ([]ports.Node, error)`; define unexported `service` struct holding `storage ports.StoragePort`; define `New(storage ports.StoragePort) Search`; implement `NodesByQuery` as a direct `storage.QueryNodes(ctx, query)` pass-through. Add idiomatic comments/docstrings on all public and internal/private declarations per project rule.
+- `search_test.go`: table-driven tests using `ports.NewFakeStorage()` only; no DGraph imports. Cover success and error pass-through. On success, seed `FakeStorage.QueryNodesResult` with a `[]ports.Node`, call `NodesByQuery`, assert returned nodes match and `FakeStorage.QueryNodesCalls[0]` captured the expected `ports.NodeQuery`. On error, set `FakeStorage.QueryNodesErr` and assert the same error returns.
+
+Acceptance criteria:
+- A1: `internal/service/search/search.go` exists and imports only standard library context plus `github.com/evanmschultz/hylla/internal/ports`.
+- A2: `Search` exposes exactly one method, `NodesByQuery`, and it delegates to verified `StoragePort.QueryNodes`.
+- A3: Tests use verified `ports.FakeStorage` / `ports.NewFakeStorage` and inspect verified `FakeStorage.QueryNodesCalls`; zero DGraph imports.
+- A4: Verification requested for builder loop: `mage testFunc TestSearch_NodesByQuery`; if unavailable, use the repo-approved Mage package gate `mage checkPkg github.com/evanmschultz/hylla/internal/service/search` and report the `testFunc` target gap.
+- A5: Atomicity verified: one small service block plus one small test block, including tests.
+"""
+outcome = "success"
+packages = ["github.com/evanmschultz/hylla/internal/service/search"]
+parent_id = "drop_013.drop.root"
+paths = ["internal/service/search/search.go", "internal/service/search/search_test.go"]
+role = "builder"
+state = "complete"
+structural_type = "droplet"
+title = "DROP_13.0 service/search skeleton over StoragePort.QueryNodes"
+updated_at = "2026-05-21T23:05:00Z"
+[droplet_13_1]
+blocked_reason = "YAGNI defer per dev decision 2026-05-21. StoragePort interface has no ReadArtifact/GetArtifact method, so the artifact service cannot be a thin pass-through. Full scope (add ReadArtifact to StoragePort + implement in FakeStorage + DGraph adapter + integration tests via testcontainers + service layer wiring + SPEC §2.10 amendment) is captured in drop_016.drop.root. Reactivate when a real consumer needs artifact-read (likely after FE-real-wiring milestone at DROP_21)."
+blockers = []
+completed_at = "2026-05-21T23:15:00Z"
+created_at = "2026-05-21T23:05:00Z"
+description = """
+# Section 0 — SEMI-FORMAL REASONING
+
+## Proposal
+Premises: drop_013.drop.root requests `internal/service/artifact/` with interface + constructor + `Artifact.Get(ctx, ref) (Artifact, error)` + tests, and requires a thin pass-through to `ports.StoragePort`. Evidence: LSP verified existing `ports.StoragePort` in `internal/ports/storage.go`; verified existing artifact-related symbols are `ports.ArtifactMeta`, `core.ArtifactRef`, `StoragePort.UpsertArtifact`, `StoragePort.DeleteArtifact`, `ports.ErrArtifactNotFound`, `ports.FakeStorage`, `ports.NewFakeStorage`, `FakeStorage.UpsertArtifact`, `FakeStorage.DeleteArtifact`, and their call records in `internal/ports/storage_fake.go`. LSP did not verify any existing `StoragePort.GetArtifact`, `StoragePort.ReadArtifact`, `FakeStorage.GetArtifact`, or `ports.Artifact` value type. Trace or cases: a literal `Artifact.Get(ctx, ref)` cannot be a thin pass-through to the current verified `StoragePort` API without inventing a missing port method or querying node data indirectly. Conclusion: this droplet must either be blocked until a read-artifact port exists or be explicitly re-scoped by the orchestrator/dev to a verified artifact method such as `UpsertArtifact` or `DeleteArtifact`. Unknowns: missing read-artifact binding is load-bearing.
+
+## QA Proof
+Premises: planning must not embed unverified symbols as existing claims. Evidence: `ports.ArtifactMeta` and `core.ArtifactRef` are verified; `artifact.Artifact`, `artifact.Artifact.Get`, `StoragePort.GetArtifact`, and `FakeStorage.GetArtifact` are new/not in tree or absent. Trace or cases: marking missing symbols prevents the builder from fabricating behavior. Conclusion: artifact service cannot be accepted as requested until the binding is resolved. Unknowns: orchestrator must decide whether to add a prerequisite port droplet or re-scope method choice.
+
+## QA Falsification
+Premises: sibling tasks must be parallel eligible and file-disjoint. Evidence: this droplet writes only `internal/service/artifact/artifact.go` and `internal/service/artifact/artifact_test.go`; sibling plans write search/node paths only. Trace or cases: file/package independence holds, but semantic blocker is independent of siblings. Conclusion: no sibling blocker; this task itself has a blocker. Unknowns: whether F23 auto-spawn QA should run while blocker remains; record state stays `todo` with blocker text.
+
+## Convergence
+Premises: cascade methodology requires atomic 1–2 small blocks including tests. Evidence: once unblocked, the droplet is exactly two files: one service file plus one test file. Trace or cases: code block 1 is interface/constructor/method; code block 2 is table-driven tests. Conclusion: atomicity verified conditionally — this is 1–2 small blocks including tests after port binding is clarified.
+
+## Build Task
+Do not implement this droplet until the read-artifact StoragePort binding is resolved.
+
+New symbols, not yet in tree: `artifact.Artifact`, `artifact.Service`, `artifact.New`, `Artifact.Get`, `TestArtifact_Get`. Missing verified port symbols: `StoragePort.GetArtifact` / `StoragePort.ReadArtifact` and matching `FakeStorage` method do not appear in LSP results.
+
+Required resolution before build:
+- Option A: create or depend on a prerequisite port droplet that adds a read-artifact method to `ports.StoragePort` and `ports.FakeStorage`; then implement `Artifact.Get(ctx, ref core.ArtifactRef) (ports.ArtifactMeta, error)` or the dev-approved artifact return type as a direct pass-through.
+- Option B: dev/orchestrator re-scopes this service skeleton to a currently verified artifact method, such as `UpsertArtifact(ctx, ref core.ArtifactRef, meta ports.ArtifactMeta) error` or `DeleteArtifact(ctx, ref core.ArtifactRef) error`, with tests against verified `FakeStorage.UpsertArtifactCalls` or `FakeStorage.DeleteArtifactCalls`.
+
+Acceptance criteria after unblock:
+- A1: `internal/service/artifact/artifact.go` and `internal/service/artifact/artifact_test.go` exist; no DGraph imports.
+- A2: The service interface exposes exactly one method and directly delegates to a verified `ports.StoragePort` method.
+- A3: Tests use `ports.NewFakeStorage()` only and assert return/error pass-through plus fake call recording.
+- A4: Verification requested for builder loop after method naming is final: `mage testFunc TestArtifact_Get` if retaining `Get`; if unavailable, use `mage checkPkg github.com/evanmschultz/hylla/internal/service/artifact` and report the `testFunc` target gap.
+- A5: Atomicity verified: one small service block plus one small test block, including tests.
+"""
+outcome = "blocked"
+packages = ["github.com/evanmschultz/hylla/internal/service/artifact"]
+parent_id = "drop_013.drop.root"
+paths = ["internal/service/artifact/artifact.go", "internal/service/artifact/artifact_test.go"]
+role = "builder"
+state = "complete"
+structural_type = "droplet"
+title = "DROP_13.1 service/artifact skeleton pending StoragePort read binding"
+updated_at = "2026-05-21T23:15:00Z"
+[droplet_13_2]
+blockers = []
+comments = [{author = "orch", body = "Phase B build complete. ta-go-builder (sonnet) created internal/service/node/{node.go,node_test.go} as thin pass-through over StoragePort.ReadNode. 100% pkg coverage. Orch-side verification only (trivial-delegate). Same `mage testFunc` gap as 13_0.", id = "phase-b-build-2026-05-23", timestamp = "2026-05-23T05:45:00Z"}]
+completed_at = "2026-05-23T05:45:00Z"
+created_at = "2026-05-21T23:05:00Z"
+description = """
+# Section 0 — SEMI-FORMAL REASONING
+
+## Proposal
+Premises: drop_013.drop.root scopes `internal/service/node/` as one service package with interface + constructor + `Node.Read(ctx, ref, id) (Node, error)` + tests against `FakeStorage`; SPEC evidence in the root cites §3.2.10:537 for service-layer packages, §8.3:1674 for thin consumers over services, and §1.1.5 for hexagonal boundaries. Evidence: LSP verified existing `ports.StoragePort`; existing `StoragePort.ReadNode`; existing `ports.Node`; existing `core.ArtifactRef`; existing `ports.FakeStorage`, `ports.NewFakeStorage`, `FakeStorage.ReadNode`, `FakeStorage.ReadNodeResult`, `FakeStorage.ReadNodeCalls`, `FakeStorage.ReadNodeErr`, and `ports.ReadNodeCall`. Trace or cases: build a package-local service that only delegates ref/id input to `StoragePort.ReadNode` and returns its output/error. Conclusion: node can be implemented as a thin pass-through skeleton without adding abstractions. Unknowns: exact `mage testFunc` target availability was not verified because this planning dispatch forbids shell reads.
+
+## QA Proof
+Premises: concrete symbols in this droplet must be verified or marked new. Evidence: verified symbols are listed above from LSP; new symbols below are explicitly marked new, not yet in tree. Trace or cases: tests can assert success path returns the fake node, call recording receives the expected ref/id, and error path returns the fake error. Conclusion: acceptance is directly testable against `ports.FakeStorage`. Unknowns: none for symbol binding.
+
+## QA Falsification
+Premises: sibling droplets must be file-disjoint and package-disjoint unless ordered. Evidence: this droplet writes only `internal/service/node/node.go` and `internal/service/node/node_test.go`; sibling plans write search/artifact paths only. Trace or cases: no shared files, no shared package. Conclusion: no blockers with sibling droplets. Unknowns: `mage testFunc` target availability as above.
+
+## Convergence
+Premises: cascade methodology requires atomic 1–2 small blocks including tests. Evidence: this droplet is exactly two files: one service file plus one test file. Trace or cases: code block 1 is the interface/constructor/method; code block 2 is table-driven tests. Conclusion: atomicity verified — this is 1–2 small blocks including tests.
+
+## Build Task
+Create `internal/service/node/node.go` and `internal/service/node/node_test.go`.
+
+New symbols, not yet in tree: `node.Node`, `node.Service`, `node.New`, `Node.Read`, `TestNode_Read`.
+
+Required implementation:
+- `node.go`: package `node`; define `Node` interface with exactly one method, `Read(ctx context.Context, ref core.ArtifactRef, id string) (ports.Node, error)`; define unexported `service` struct holding `storage ports.StoragePort`; define `New(storage ports.StoragePort) Node`; implement `Read` as a direct `storage.ReadNode(ctx, ref, id)` pass-through. Add idiomatic comments/docstrings on all public and internal/private declarations per project rule.
+- `node_test.go`: table-driven tests using `ports.NewFakeStorage()` only; no DGraph imports. Cover success and error pass-through. On success, seed `FakeStorage.ReadNodeResult` with a `ports.Node`, call `Read`, assert returned node matches and `FakeStorage.ReadNodeCalls[0]` captured the expected `core.ArtifactRef` and id. On error, set `FakeStorage.ReadNodeErr` and assert the same error returns.
+
+Acceptance criteria:
+- A1: `internal/service/node/node.go` exists and imports only standard library context plus `github.com/evanmschultz/hylla/internal/core` and `github.com/evanmschultz/hylla/internal/ports`.
+- A2: `Node` exposes exactly one method, `Read`, and it delegates to verified `StoragePort.ReadNode`.
+- A3: Tests use verified `ports.FakeStorage` / `ports.NewFakeStorage` and inspect verified `FakeStorage.ReadNodeCalls`; zero DGraph imports.
+- A4: Verification requested for builder loop: `mage testFunc TestNode_Read`; if unavailable, use the repo-approved Mage package gate `mage checkPkg github.com/evanmschultz/hylla/internal/service/node` and report the `testFunc` target gap.
+- A5: Atomicity verified: one small service block plus one small test block, including tests.
+"""
+outcome = "success"
+packages = ["github.com/evanmschultz/hylla/internal/service/node"]
+parent_id = "drop_013.drop.root"
+paths = ["internal/service/node/node.go", "internal/service/node/node_test.go"]
+role = "builder"
+state = "complete"
+structural_type = "droplet"
+title = "DROP_13.2 service/node skeleton over StoragePort.ReadNode"
+updated_at = "2026-05-21T23:05:00Z"

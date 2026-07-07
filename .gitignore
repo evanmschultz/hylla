@@ -28,6 +28,11 @@ go.work.sum
 # IDE specific files
 .idea/
 .vscode/
+
+# pnpm content-addressable store — should never live at repo root; only
+# inside ui/frontend/node_modules. A stray .pnpm-store/ at the repo root
+# is a cross-project cache spill from running pnpm from the wrong cwd.
+.pnpm-store/
 *.swp
 *.swo
 *~
@@ -50,15 +55,16 @@ Thumbs.db
 /.go-cache/
 .cache/
 *.log
-/hylla
-/.hylla/config.toml
-/.hylla/graph/
-/.hylla/cache/
-/.hylla/logs/
+/bin/*
+!/bin/agent-dispatch.sh
+# All .hylla/ contents are local-only state for now; only the documented
+# config.example.toml is tracked. Any new file under .hylla/ (logs, runtime
+# state, cache, graph snapshots, generated configs) is ignored by default.
+/.hylla/*
+!/.hylla/config.example.toml
 **/.hylla/runtime/
 /PRIVATE_COSTS_NOTES.md
 /worklogs/
-coverage.out
 coverage.html
 
 # Test fixture repos (cloned from GitHub, not tracked)
@@ -70,8 +76,43 @@ coverage.html
 /.bare.git/
 
 # Agent ignores
-.claude/
+# NOTE (2026-05-25): the bin/sh + claude agent apparatus (dispatcher, chains,
+# gate hook, settings hook-registration, personas) is INTERIM. It is tracked so
+# git keeps the full history; it will be DELETED once the sand MCP — then the
+# tillsyn MCP — replace it. The planning/spec MDs are tracked for the same
+# reason. Track everything; let git record the eventual removal.
+.claude/*
+!.claude/agent-chains.sh
+!.claude/settings.json
+!.claude/hooks/
+!.claude/hooks/ta_action_gate.py
+.claude/hooks/*.log
+.claude/hooks/__pycache__/
+.claude/hooks/*.pyc
+# Per-run dispatch audit trace (full tool-call / stdout / stderr per dispatch) —
+# transient veracity + sand-reference data, never tracked.
+.claude/agent-runs/
+!.claude/agents/
+.claude/agents/*
+!.claude/agents/ta-*.md
 .codex/
 
 /.hylla/runtime/
 .tillsyn/
+
+# Transient inspection artifacts (orchestrator-side playwright MCP captures)
+/hylla-route-*.png
+/hylla-r2-*.png
+/hylla-r3-*.png
+/drop_*.png
+/.playwright-mcp/
+
+# wails build artifacts
+/ui/build/
+/ui/frontend/dist/
+/ui/frontend/node_modules/
+/ui/frontend/.astro/
+/ui/frontend/test-results/
+/ui/frontend/playwright-report/
+/ui/frontend/wailsjs/
+/graphify-out/

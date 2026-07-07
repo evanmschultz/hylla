@@ -1,0 +1,131 @@
+[root]
+blockers = ["drop_007.drop.root"]
+completed_at = "2026-05-20T00:00:00Z"
+created_at = "2026-05-19T00:00:00Z"
+description = "StoragePort interface declaration (no implementation; sets contract for DGraph adapter). SPEC §2.10 author + internal/ports/storage.go interface + DTOs + FakeStorage + tests. 3 droplets (7.0 SPEC author, 7.1 interface + DTOs, 7.2 fake + tests). 4 plan-QA rounds (R1 9 CEs → R2 5 CEs → R3 3 CEs → R4 absorbed). 2 build-QA rounds (R1 6 CEs → R2 fully absorbed at 100% coverage). Per POLYGLOT XII.2 + SPEC §2.10."
+drop_number = 8.0
+labels = ["storage-port", "ports", "interface-only"]
+outcome = "success"
+packages = ["github.com/evanmschultz/hylla/internal/ports"]
+paths = ["SPEC.md", "internal/ports/storage.go", "internal/ports/storage_fake.go", "internal/ports/storage_test.go"]
+role = "planner"
+state = "complete"
+structural_type = "drop"
+title = "StoragePort interface"
+updated_at = "2026-05-20T00:00:00Z"
+
+[droplet_7_0]
+completed_at = "2026-05-19T00:00:00Z"
+created_at = "2026-05-19T00:00:00Z"
+description = "Droplet 7.0 — authored SPEC §2.10 'Rebuild StoragePort specification'. Markdown-only droplet (no mage gate). 9-method interface + composition Node + caller-supplied Version + BatchWriteError + LLM-ledger deferral + Edge.Validate explicit. Mirrors §2.9 Logger precedent."
+labels = ["spec-author", "storage-port"]
+outcome = "success"
+parent_id = "drop_008.drop.root"
+paths = ["SPEC.md"]
+role = "builder"
+state = "complete"
+structural_type = "droplet"
+title = "DROP_7.0 SPEC §2.10 StoragePort specification"
+updated_at = "2026-05-19T00:00:00Z"
+
+[droplet_7_1]
+blockers = ["drop_008.drop.droplet_7_0"]
+completed_at = "2026-05-20T00:00:00Z"
+created_at = "2026-05-20T00:00:00Z"
+description = "Droplet 7.1 — internal/ports/storage.go with 9-method StoragePort interface + 11 DTO types (NodeCore + 4 *NodeExt + Node composition + Edge + ArtifactMeta + NodeQuery + BatchWriteError + BatchWriteFailure) + ErrArtifactNotFound sentinel. 338 LOC, 14 exported symbols. mage checkPkg passed."
+labels = ["interface", "dtos", "storage-port"]
+outcome = "success"
+packages = ["github.com/evanmschultz/hylla/internal/ports"]
+parent_id = "drop_008.drop.root"
+paths = ["internal/ports/storage.go"]
+role = "builder"
+state = "complete"
+structural_type = "droplet"
+title = "DROP_7.1 StoragePort interface + DTOs"
+updated_at = "2026-05-20T00:00:00Z"
+
+[droplet_7_2]
+blockers = ["drop_008.drop.droplet_7_1"]
+completed_at = "2026-05-20T00:00:00Z"
+created_at = "2026-05-20T00:00:00Z"
+description = "Droplet 7.2 — internal/ports/storage_fake.go (239 LOC) + storage_test.go (538 LOC post-R2). 10 TestFakeStorage_* + consolidated TestFakeStorage_WriteNode_ValidationMatrix (15 cases: 4 prefixes × 3 ext-states + 2 universal + 1 unknown-prefix extensibility). Final coverage 100% statement. 2 build-QA rounds (R1 6 LOW CEs → R2 fully absorbed)."
+labels = ["fake", "tests", "storage-port"]
+outcome = "success"
+packages = ["github.com/evanmschultz/hylla/internal/ports"]
+parent_id = "drop_008.drop.root"
+paths = ["internal/ports/storage_fake.go", "internal/ports/storage_test.go"]
+role = "builder"
+state = "complete"
+structural_type = "droplet"
+title = "DROP_7.2 FakeStorage + tests"
+updated_at = "2026-05-20T00:00:00Z"
+
+[plan_qa_proof_r1]
+completed_at = "2026-05-19T00:00:00Z"
+created_at = "2026-05-19T00:00:00Z"
+description = "Plan-QA R1 proof on initial DROP_7 plan. Verdict: PASS with 1 LOW cosmetic finding (A7.0.6 list-prefix typo)."
+labels = ["plan-qa", "round-1"]
+outcome = "success"
+parent_id = "drop_008.drop.root"
+role = "qa-proof"
+state = "complete"
+structural_type = ""
+target_id = "drop_008.drop.root"
+title = "DROP_7 plan-QA round 1 proof"
+updated_at = "2026-05-19T00:00:00Z"
+
+[plan_qa_falsification_r1]
+completed_at = "2026-05-19T00:00:00Z"
+created_at = "2026-05-19T00:00:00Z"
+description = "Plan-QA R1 falsification on initial DROP_7 plan. Verdict: FAIL with 7 CE classes / 9 findings (B.1 batch methods, B.2 version coordinate, D.1 multi-family Node, D.2 NodeQuery cite, F method-count, L.1+L.2 StorageConfig hex-leak, M NodeQuery shape, N LLM-ledger). All dev-ratified absorption directions applied in R3 planner pass."
+labels = ["plan-qa", "round-1", "9-findings"]
+outcome = "failure"
+parent_id = "drop_008.drop.root"
+role = "qa-falsification"
+state = "complete"
+structural_type = ""
+target_id = "drop_008.drop.root"
+title = "DROP_7 plan-QA round 1 falsification"
+updated_at = "2026-05-19T00:00:00Z"
+
+[plan_qa_proof_r3]
+completed_at = "2026-05-20T00:00:00Z"
+created_at = "2026-05-20T00:00:00Z"
+description = "Plan-QA R3 proof after R4 planner absorbed 5 R2 CEs. Verdict: PASS clean. All R1+R2 absorptions intact; convergence 9→5→3 CEs healthy."
+labels = ["plan-qa", "round-3", "final"]
+outcome = "success"
+parent_id = "drop_008.drop.root"
+role = "qa-proof"
+state = "complete"
+structural_type = ""
+target_id = "drop_008.drop.root"
+title = "DROP_7 plan-QA round 3 proof (final pre-build)"
+updated_at = "2026-05-20T00:00:00Z"
+
+[build_qa_proof_r2]
+completed_at = "2026-05-20T00:00:00Z"
+created_at = "2026-05-20T00:00:00Z"
+description = "Build-QA R2 proof covering droplets 7.0+7.1+7.2 together (planner-family close). Verdict: PASS clean. Coverage 100%, byte-for-byte SPEC §2.10 ↔ storage.go parity, all R1 build-QA CEs absorbed."
+labels = ["build-qa", "round-2", "final"]
+outcome = "success"
+parent_id = "drop_008.drop.root"
+role = "qa-proof"
+state = "complete"
+structural_type = ""
+target_id = "drop_008.drop.root"
+title = "DROP_7 build-QA round 2 proof (planner-family close)"
+updated_at = "2026-05-20T00:00:00Z"
+
+[build_qa_falsification_r2]
+completed_at = "2026-05-20T00:00:00Z"
+created_at = "2026-05-20T00:00:00Z"
+description = "Build-QA R2 falsification covering droplets 7.0+7.1+7.2. Verdict: PASS clean. 15 attack vectors, zero confirmed counterexamples. All R1 build-QA CEs genuinely closed (delete-prod-branch repros verified test failure modes)."
+labels = ["build-qa", "round-2", "final"]
+outcome = "success"
+parent_id = "drop_008.drop.root"
+role = "qa-falsification"
+state = "complete"
+structural_type = ""
+target_id = "drop_008.drop.root"
+title = "DROP_7 build-QA round 2 falsification (planner-family close)"
+updated_at = "2026-05-20T00:00:00Z"

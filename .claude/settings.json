@@ -1,0 +1,72 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__ta__schema",
+      "mcp__ta__create",
+      "mcp__ta__update",
+      "mcp__ta__list_sections",
+      "mcp__ta__get",
+      "mcp__ta__search",
+      "mcp__ta__delete",
+      "Bash(pnpm *)",
+      "Bash(go:*)",
+      "Bash(mage:*)",
+      "Bash(rm -r ui/frontend/node_modules)",
+      "Bash(rm ui/frontend/pnpm-lock.yaml)",
+      "Bash(./bin/agent-dispatch.sh *)",
+      "Bash(git diff *)",
+      "Bash(git status *)",
+      "Bash(git log *)",
+      "Bash(git show *)",
+      "Bash(gh run *)"
+    ],
+    "deny": [
+      "Bash(go build:*)",
+      "Bash(go test:*)",
+      "Bash(go vet:*)",
+      "Bash(go run:*)",
+      "Bash(go install:*)",
+      "Bash(go fmt:*)",
+      "Bash(go tool:*)",
+      "Bash(go generate:*)",
+      "Bash(go work:*)",
+      "Bash(gofmt:*)",
+      "Bash(gofumpt:*)",
+      "Bash(gopls:*)"
+    ]
+  },
+  "enableAllProjectMcpServers": true,
+  "enabledMcpjsonServers": [
+    "ta",
+    "hylla"
+  ],
+  "enabledPlugins": {
+    "context7@claude-plugins-official": true,
+    "gopls-lsp@claude-plugins-official": true,
+    "playwright@claude-plugins-official": true
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/ta_action_gate.py\""
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/post_tooluse_agent_audit.py\""
+          }
+        ]
+      }
+    ]
+  }
+}

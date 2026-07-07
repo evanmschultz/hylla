@@ -1,38 +1,30 @@
-// Command hylla is the CLI entrypoint for the Hylla binary and the operator-facing repository surface.
+// Package main is the entrypoint for Hylla's `hylla` binary. It wires a cobra
+// command tree (root + subcommands) and executes it through fang — the project
+// invariant is that cobra is NEVER executed directly (fang.Execute owns the
+// process lifecycle, styled help, and error rendering).
+//
+// All flag/route wiring lives in this package; every unit of real behavior is
+// delegated to internal packages (config loading, the ingest runner, the DGraph
+// adapter). Human-facing output is rendered exclusively through laslig — this
+// package contains no fmt.Println for user output.
 package main
 
 import (
 	"context"
+	"fmt"
 	"os"
-	"path/filepath"
-	"strings"
 
-	schemaassets "github.com/evanmschultz/hylla/resources/schema"
+	"github.com/charmbracelet/fang"
 )
 
-// version identifies the build for diagnostics and support.
-const version = "dev"
-
-// schemaPathEnv overrides the default schema file location.
-const schemaPathEnv = "HYLLA_SCHEMA_PATH"
-
-// main wires dependencies and executes the CLI.
+// main builds the root command and executes it via fang. A non-nil execution
+// error is already rendered by fang to stderr; main only translates it into a
+// non-zero exit code so shells and CI observe the failure.
 func main() {
-	if err := run(context.Background(), os.Args[1:], defaultRunDependencies()); err != nil {
+	root := newRootCmd(os.Stdout)
+	if err := fang.Execute(context.Background(), root); err != nil {
+		// fang already printed a styled error block; surface the exit code.
+		fmt.Fprintln(os.Stderr)
 		os.Exit(1)
 	}
-}
-
-// embeddedSchemaText returns the canonical embedded schema bundled into the Hylla binary.
-func embeddedSchemaText() string {
-	return strings.TrimSpace(schemaassets.Default())
-}
-
-// schemaPathFromEnv resolves an optional schema path override.
-func schemaPathFromEnv() string {
-	path := strings.TrimSpace(os.Getenv(schemaPathEnv))
-	if path == "" {
-		return ""
-	}
-	return filepath.Clean(path)
 }

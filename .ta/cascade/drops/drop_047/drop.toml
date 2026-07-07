@@ -1,0 +1,13 @@
+[root]
+blockers = ["drop_040.drop.root", "drop_046.drop.root"]
+created_at = "2026-06-02T00:00:00Z"
+description = "SHRUNK after bage study (2026-06-02). bage ALREADY parses the full surface — Hylla adapters do NOT wire grammars or tree-sitter CGO. CONSUME: `bage.NewParser().Parse(ctx, lang, src)` for 19 grammars (Go/TS/TSX/JS/Python/Rust/Java/C/C++/C#/Ruby/JSON/HTML/CSS/YAML/TOML/XML/Makefile/Bash) + `LangText` lossless fallback for everything else (Markdown/Dockerfile/.txt/unknown). BUILD (the genuinely per-language Hylla work): the kind→type-family node mapping per language (block-level granularity per §6.7.8 — declarations/lifecycle/concurrency/control-flow/config-markup constructs); ext→lang routing (bage's `LangForPath` is INTERNAL — reimplement Hylla-side OR request bage export it); pass the `parser.Lang` int for the 6 langs lacking a `bage.Lang*` alias (YAML/TOML/XML/Makefile/Bash/Text) OR request bage add the aliases; LSP cross-file refs (EXTRACTED edges, drop_045) per language; testcontainers LSP test. EXTRACTED edges only this group; tier-3 LLM-inferred edges deferred (drop_049). Per-language sub-plans run parallel. Authoritative SPEC §6.7.8, §6.5, §6.8. Blocked by drop_040 + drop_046."
+drop_number = 47.0
+labels = ["fan-b", "language-adapters", "polyglot", "parserport", "lsp", "testcontainers", "widest-fan"]
+packages = ["github.com/evanmschultz/hylla/internal/lang"]
+paths = ["internal/lang/"]
+role = "planner"
+state = "todo"
+structural_type = "drop"
+title = "drop_047: Fan B — polyglot language adapters (ParserPort structural extract + LSP refs + per-language checks + testcontainers)"
+updated_at = "2026-06-02T00:00:00Z"

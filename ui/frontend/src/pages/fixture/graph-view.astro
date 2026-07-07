@@ -1,0 +1,64 @@
+---
+/**
+ * Fixture page — GraphView component mount harness (drop_021 update).
+ *
+ * Renders GraphViewLoader against the live Wails AssetServer at
+ * http://localhost:34917/fixture/graph-view. This surface is Playwright's
+ * target for GraphView.pw.spec.ts — it provides one labeled, data-testid
+ * anchored state:
+ *
+ *   data-testid="default"  — mock graph render (normalGraph fixture via loadGraph)
+ *
+ * GraphViewLoader calls loadGraph() which returns the normalGraph fixture
+ * containing nodes n1/n2/n3 and edges e1/e2 (backward-compat with the
+ * existing pw.spec.ts assertions on those ids).
+ *
+ * The [data-graph-view] sentinel is emitted by GraphView.tsx itself and
+ * propagates up through GraphViewLoader — Playwright's `waitForSelector`
+ * on "[data-graph-view]" still works as the hydration sentinel.
+ *
+ * Uses StilLayout (bare chrome) so the same token surface is active in the
+ * test environment. No Wails IPC bindings are called — loadGraph() returns
+ * the deterministic mock in this drop.
+ */
+
+import StilLayout from "../../layouts/StilLayout.astro";
+import GraphViewLoader from "../../components/GraphViewLoader.tsx";
+---
+
+<StilLayout title="Fixture — GraphView" chrome="bare">
+  <section class="fixture-section" aria-label="GraphView fixture">
+    <h1 class="fixture-heading">GraphView — Component Fixture</h1>
+
+    <!--
+      GraphViewLoader mounts the Solid island, calls loadGraph(), and passes
+      the DTO to GraphView. data-testid="default" is the Playwright anchor.
+      [data-graph-view] (inside GraphView) is the hydration sentinel.
+    -->
+    <div class="fixture-graph" data-testid="default">
+      <GraphViewLoader client:load />
+    </div>
+  </section>
+</StilLayout>
+
+<style>
+  .fixture-section {
+    padding: var(--space-6, 1.5rem);
+    max-width: 900px;
+  }
+
+  .fixture-heading {
+    font-family: var(--font-serif, ui-serif, Georgia, serif);
+    font-size: var(--text-xl, 1.375rem);
+    font-weight: var(--weight-regular, 400);
+    color: var(--text-primary);
+    margin: 0 0 var(--space-5, 1.25rem) 0;
+  }
+
+  .fixture-graph {
+    border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
+    border-radius: var(--radius-3, 8px);
+    padding: var(--space-3, 0.75rem);
+    background: var(--bg-surface);
+  }
+</style>

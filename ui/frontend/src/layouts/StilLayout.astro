@@ -1,0 +1,196 @@
+---
+// Hylla wails product UI — app-shell layout.
+//
+// Wraps every product route (/, /artifacts, /graphs, /search, /ingestion,
+// /settings) with `@hylla/stil` chrome: Sidebar + Topbar around a <main>
+// content slot. Imports stil's reset + tokens + global CSS via deep paths
+// (stil v0.0.1 has no `exports` field in its package.json, so deep paths
+// are the only supported entry today).
+//
+// chrome="shell" is the default for Hylla product pages — every route
+// renders the same Sidebar + Topbar frame, with the active route's
+// sidebar item marked `selected`.
+//
+// Props:
+//   title        page <title> (string)
+//   topbarTitle  override for Topbar heading (defaults to title)
+//   selected     route key to mark as the active sidebar item; one of
+//                "dashboard" | "artifacts" | "graphs" | "search" |
+//                "ingestion" | "settings"
+//   chrome       "shell" | "bare" (default "shell")
+//
+// ZERO authored <script> elements live in this file. Imported stil
+// components carry their own data-* hooks; those are part of stil's
+// surface, not Hylla's.
+
+import "@hylla/stil/src/styles/reset.css";
+import "@hylla/stil/src/styles/tokens.css";
+import "@hylla/stil/src/styles/global.css";
+
+import BottomTabs from "@hylla/stil/src/components/BottomTabs.astro";
+import Sidebar from "@hylla/stil/src/components/Sidebar.astro";
+import Topbar from "@hylla/stil/src/components/Topbar.astro";
+
+type RouteKey =
+  | "dashboard"
+  | "artifacts"
+  | "graphs"
+  | "search"
+  | "ingestion"
+  | "settings";
+
+interface SidebarItem {
+  icon: string;
+  label: string;
+  href: string;
+  key: RouteKey;
+  selected?: boolean;
+  badge?: string;
+  muted?: boolean;
+}
+
+interface Props {
+  title: string;
+  topbarTitle?: string;
+  selected?: RouteKey;
+  chrome?: "shell" | "bare";
+}
+
+const {
+  title,
+  topbarTitle,
+  selected,
+  chrome = "shell",
+} = Astro.props;
+
+const resolvedTopbarTitle = topbarTitle ?? title;
+
+const baseItems: ReadonlyArray<Omit<SidebarItem, "selected">> = [
+  { icon: "H", label: "Dashboard", href: "/", key: "dashboard" },
+  { icon: "A", label: "Artifacts", href: "/artifacts/", key: "artifacts" },
+  { icon: "G", label: "Graphs", href: "/graphs/", key: "graphs" },
+  { icon: "S", label: "Search", href: "/search/", key: "search" },
+  { icon: "I", label: "Ingestion", href: "/ingestion/", key: "ingestion" },
+  { icon: "C", label: "Settings", href: "/settings/", key: "settings" },
+];
+
+const sidebarItems: ReadonlyArray<SidebarItem> = baseItems.map((item) => ({
+  ...item,
+  selected: item.key === selected,
+}));
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+  </head>
+  <body>
+    {chrome === "shell" ? (
+      <div class="stil-shell" data-stil-shell>
+        <aside class="stil-shell-sidebar" aria-label="Product navigation">
+          <Sidebar title="Hylla" items={sidebarItems} footerText={null} />
+        </aside>
+        <div class="stil-shell-main-wrap">
+          <Topbar
+            title={resolvedTopbarTitle}
+            showHamburger={false}
+            showFocusToggle={false}
+            showAiLaunch={false}
+            showAsideToggle={false}
+          />
+          <main class="stil-shell-main">
+            <slot />
+          </main>
+        </div>
+        {/* Mobile-only bottom navigation — app-bottom-tabs is display:none by
+            default in global.css and switches to display:flex at ≤640px via
+            global.css's mobile media query. No JS or client state required.
+            Slice to mutable array so the ReadonlyArray type satisfies
+            BottomTabs' mutable TabItem[] prop signature. */}
+        <BottomTabs items={sidebarItems.map(({ icon, label, selected }) => ({ icon, label, selected }))} />
+      </div>
+    ) : (
+      <main class="stil-shell-main stil-shell-main--bare">
+        <slot />
+      </main>
+    )}
+  </body>
+</html>
+
+<style>
+  .stil-shell {
+    display: grid;
+    grid-template-columns: minmax(220px, 280px) 1fr;
+    min-height: 100vh;
+    height: 100vh;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+  }
+
+  .stil-shell-sidebar {
+    border-right: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
+  }
+
+  .stil-shell-main-wrap {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .stil-shell-main {
+    flex: 1;
+    padding: var(--space-6, 1.5rem) var(--space-6, 1.5rem)
+      var(--space-8, 2rem);
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .stil-shell-main--bare {
+    padding: var(--space-6, 1.5rem);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    min-height: 100vh;
+  }
+
+  /* ─── Tablet (641px–880px) ───────────────────────────────────────────
+   * Sidebar narrows but stays visible so navigation remains reachable.
+   * Label text reflows to a smaller width; sidebar width is clamped to
+   * avoid squeezing below 160px (the minimum legible label width). */
+  @media (max-width: 880px) {
+    .stil-shell {
+      grid-template-columns: minmax(160px, 200px) 1fr;
+    }
+  }
+
+  /* ─── Mobile (≤640px) ────────────────────────────────────────────────
+   * Sidebar hides entirely; bottom navigation (BottomTabs) takes over.
+   * global.css switches .app-bottom-tabs to display:flex at this
+   * breakpoint automatically — no additional display rule needed here.
+   *
+   * Padding-bottom on .stil-shell-main reserves space beneath the fixed
+   * tab bar (--bottom-tabs-height 56px + --sheet-handle-height 18px +
+   * safe-area-inset-bottom). This prevents content from being occluded
+   * by the tab strip. */
+  @media (max-width: 640px) {
+    .stil-shell {
+      grid-template-columns: 1fr;
+    }
+
+    .stil-shell-sidebar {
+      display: none;
+    }
+
+    .stil-shell-main {
+      padding-bottom: calc(
+        var(--bottom-tabs-height, 56px) +
+        var(--sheet-handle-height, 18px) +
+        env(safe-area-inset-bottom, 0px)
+      );
+    }
+  }
+</style>

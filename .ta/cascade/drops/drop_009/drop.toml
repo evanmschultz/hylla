@@ -1,0 +1,319 @@
+[root]
+completed_at = "2026-05-20T00:00:00Z"
+created_at = "2026-05-20T00:00:00Z"
+description = """
+Milestone 1.5 wails-bootstrap fix. The Astro+SolidJS+Wails app at ui/ was bootstrapped with content that read .ta/cascade/drops/*/drop.toml and rendered cascade workflow metadata as the product UI — wrong per [[cascade-vs-product-separation]]. Hylla is a graph DB; the wails app's product surface is artifacts / graphs / search / ingestion / settings, NEVER cascade drops.
+
+Two droplets in parallel:
+  - droplet_fe_shells: scaffold 6 product routes (/, /artifacts, /graphs, /search, /ingestion, /settings) with @hylla/stil chrome (StilLayout chrome=shell + Sidebar + Topbar). Empty-state placeholders. Reference pattern: web/templates_embed/src/pages/stil/index.astro + web/templates_embed/src/layouts/StilLayout.astro.
+  - droplet_go_strip: strip App.ListDrops + DropDTO + parseDropFile + findProjectRoot from ui/main.go + ui/types.go + ui/app_test.go. Keep only App.Ping() for milestone 1.5. Update ui/frontend/src/types/wails.d.ts.
+
+Gate: pnpm test:e2e green (FE), mage testPkg green (Go), playwright run captured by orch + screenshot to dev for visual ratification.
+"""
+drop_number = 9.0
+labels = ["milestone-1.5", "wails", "product-ui", "fix", "cascade-vs-product"]
+outcome = "success"
+packages = ["github.com/evanmschultz/hylla/ui"]
+paths = ["ui/main.go", "ui/types.go", "ui/app_test.go", "ui/frontend/src/pages/**", "ui/frontend/src/layouts/**", "ui/frontend/src/components/**", "ui/frontend/src/types/wails.d.ts"]
+role = "planner"
+started_at = "2026-05-20T00:00:00Z"
+state = "complete"
+structural_type = "drop"
+title = "Wails product UI shell + Go binding strip (milestone 1.5)"
+transition_notes = "Milestone 1.5 wails product UI scaffold + Go binding strip complete. 6 product routes (/, /artifacts, /graphs, /search, /ingestion, /settings) with @hylla/stil chrome (StilLayout + Sidebar + Topbar). Go host stripped of all cascade-drop bindings (ListDrops/DropDTO/parseDropFile/findProjectRoot/nonNil); only App.Ping() retained. Both droplets complete; build-QA R1 (failed) → R2 (passed with 3 forward obs) → R3 (absorbed F1+F3) cycle clean. Stil bdf8f04 + dcf78ce shipped upstream. Playwright 6/6 green; mage check 75% coverage on ui/. Ready for milestone 1.5 commit + push."
+updated_at = "2026-05-20T00:00:00Z"
+[droplet_fe_shells]
+attempt_count = 3.0
+completed_at = "2026-05-20T00:00:00Z"
+created_at = "2026-05-20T00:00:00Z"
+description = """
+## CURRENT R2 ABSORPTION SPEC (replaces R1 task spec; R1 lives in build_qa_* records)
+
+Apply ALL the following changes. This is the NEW canonical spec for the wails product UI shells — dev ratified the h2+body editorial pattern; spec text below reflects what we ship.
+
+## 1. Opt out of stil chrome buttons via new props
+
+In `ui/frontend/src/layouts/StilLayout.astro`, pass these props to the embedded stil components (these are NEW props landed in stil bdf8f04, available now via the symlink):
+
+- `<Sidebar ... footerText={null} />` — suppresses the hardcoded "Auto-sync" footer.
+- `<Topbar ... showHamburger={false} showFocusToggle={false} showAiLaunch={false} showAsideToggle={false} />` — suppresses 4 orphaned controller buttons. Topbar renders title-only.
+
+## 2. Fix CE-H2 (overflow clipping)
+
+In StilLayout.astro `<style>` block, add to `.stil-shell-main`:
+```css
+overflow-y: auto;
+min-height: 0;
+```
+Standard flex-overflow pattern. Without these, body's `overflow:hidden` (from stil global.css) + .stil-shell's `min-height: 100vh` silently clips content past 100vh.
+
+## 3. Fix CE-M1 (playwright selector consistency)
+
+In `tests/smoke.spec.ts`, change dashboard test's `page.locator('h1')` → `page.locator('main h1')` to match the other 5 route tests. Defends against future stil components emitting h1s.
+
+## 4. Fix CE-M2 (dashboard test flake)
+
+In dashboard test, add `await page.waitForLoadState('domcontentloaded')` BEFORE the first `toContainText` assertion. Apply ONLY to the dashboard test (others didn't flake).
+
+## 5. Fix CE-M3 (undefined --bg-canvas token)
+
+In StilLayout.astro `<style>` block, replace `var(--bg-canvas, var(--bg-surface))` → `var(--bg-surface)` directly. Two occurrences. The `--bg-canvas` token is undefined in stil tokens.css.
+
+## 6. Fix CE-H5 — KEEP h2+body editorial, dedupe + remove fabrication
+
+Dev ratified the h2+body card pattern as canonical. Apply these EXACT copy updates:
+
+### `/` (index.astro)
+- h2: `"No artifacts ingested yet"`
+- p: `"Run `mage dev` to start a DGraph instance + ingest one."` (KEEP the literal `+`, NOT `"and"`)
+
+### `/artifacts` (no change — current state OK)
+- h2: `"No artifacts loaded"`
+- p: `"Artifacts will appear here once DROP_11 lands the DGraph adapter."`
+
+### `/graphs` (DEDUPE — give p its own substantive content)
+- h2: `"Select an artifact"`
+- p: `"Pick an artifact from the list to render its graph."`
+
+### `/search` (REMOVE invented `"Hybrid search"` h2 — single paragraph only)
+- (no h2 on this card)
+- p: `"Hybrid keyword + vector + graph-walk search. Awaiting query engine wiring."`
+
+### `/ingestion` (DEDUPE — give p its own substantive content)
+- h2: `"No ingestion runs recorded"`
+- p: `"Trigger an ingestion via the CLI to populate this list."`
+
+### `/settings` (no change — current state OK; 3 placeholder sections)
+
+## 7. Files in scope
+
+ONLY these:
+- `ui/frontend/src/layouts/StilLayout.astro`
+- `ui/frontend/src/pages/index.astro`
+- `ui/frontend/src/pages/graphs.astro`
+- `ui/frontend/src/pages/search.astro`
+- `ui/frontend/src/pages/ingestion.astro`
+- `ui/frontend/tests/smoke.spec.ts`
+
+DO NOT touch `ui/frontend/src/pages/{artifacts,settings}.astro` (already correct).
+DO NOT touch `ui/main.go`, `ui/types.go`, `ui/app_test.go` (parallel droplet's scope).
+
+## 8. Verification gates (orchestrator-side post-dispatch)
+
+Orchestrator runs `pnpm install` (sanity), `pnpm run build`, `pnpm test:e2e` after you return. Playwright suite MUST be 6/6 green. Report verbatim per-file change counts + any blockers encountered.
+"""
+implementation_notes_agent = "DISPATCH-1 (ollama-local qwen2.5-coder:7b, shell bn5ab7vu4): model emitted a Section 0 plan + 'I will call mcp__ta__get' narrative but made ZERO tool calls. num_turns=1, no Read/Edit/Write activity. Dispatcher exited 0 because text was emitted, so fallback chain never advanced. Re-dispatching via Claude Code Agent tool (native, MCP inherited)."
+implementation_notes_user = """
+## R3 absorption directives (CURRENT)
+
+R2 builder closed all 6 R1 CEs cleanly. R2 build-QA falsification surfaced 3 forward observations; dev ratified inline R3 absorption for F1 + F3 (F2 = separate stil commit).
+
+### F1 [LOW] — dead .empty-title CSS in /search
+
+In `ui/frontend/src/pages/search.astro`, delete the `.empty-title { ... }` CSS rule (currently lines ~47-53) since /search has no h2 element matching it (h2 was removed in R2 CE-H5 absorption). No DOM target = no visual effect; pure dead code.
+
+### F3 [MEDIUM, forward-looking] — complete overflow constraint chain
+
+In `ui/frontend/src/layouts/StilLayout.astro` `<style>` block:
+- Add `height: 100vh` (or `100dvh` for mobile viewport stability) to `.stil-shell` next to its existing `min-height: 100vh`. Boxes the grid container.
+- Add `min-height: 0` to `.stil-shell-main-wrap` flex column. Allows the inner main to shrink + activate its `overflow-y: auto`.
+
+Current chain has the overflow:auto on .stil-shell-main but the flex parent .stil-shell-main-wrap has no height bound, so content taller than 100vh expands .stil-shell past 100vh and body's overflow:hidden clips it. Empty states stay under 100vh so the symptom is hidden, but DROP_11+ artifact-list / search-result tall content will re-trigger CE-H2.
+
+### Verification
+
+After edits, orchestrator runs `pnpm test:e2e` to confirm 6/6 still green (R3 should not regress R2).
+
+### Files in scope
+
+ONLY:
+- `ui/frontend/src/pages/search.astro` (F1)
+- `ui/frontend/src/layouts/StilLayout.astro` (F3)
+
+DO NOT touch other files.
+"""
+labels = ["fe", "scaffold", "stil", "playwright-required"]
+last_failure_context = "R2 build-QA falsification PASSED with 3 forward observations. R3 absorbs F1 (dead .empty-title CSS in /search) + F3 (overflow constraint chain incomplete for DROP_11+ tall content). F2 (double-nav landmark) handled separately as stil-side commit."
+outcome = "success"
+parent_id = "drop_009.drop.root"
+paths = ["ui/frontend/src/pages/index.astro", "ui/frontend/src/pages/artifacts.astro", "ui/frontend/src/pages/graphs.astro", "ui/frontend/src/pages/search.astro", "ui/frontend/src/pages/ingestion.astro", "ui/frontend/src/pages/settings.astro", "ui/frontend/src/layouts/StilLayout.astro", "ui/frontend/src/types/wails.d.ts", "ui/frontend/tests/smoke.spec.ts", "ui/frontend/package.json"]
+role = "builder"
+started_at = "2026-05-20T00:00:00Z"
+state = "complete"
+structural_type = "droplet"
+title = "Scaffold 6 wails product UI routes with stil chrome"
+transition_notes = "R3 absorption clean. F1 (dead CSS) + F3 (overflow chain) applied. R3 builder verified pnpm test:e2e 6/6 green. Stil F2 (double-nav) fixed upstream in commit dcf78ce. Post-stil refresh + re-test: still 6/6 green. Ready for drop close + commit."
+updated_at = "2026-05-20T00:00:00Z"
+[droplet_go_strip]
+completed_at = "2026-05-20T00:00:00Z"
+created_at = "2026-05-20T00:00:00Z"
+description = """
+## Task
+
+Remove all cascade-drop reading from the wails app's Go host. Per [[cascade-vs-product-separation]] the wails app surfaces product domain (artifacts/graphs/search/ingestion), NEVER cascade workflow metadata.
+
+## Files
+
+### `ui/main.go`
+
+- DELETE `App.ListDrops()` method (lines 45-72 currently).
+- DELETE `findProjectRoot()` helper (lines 74-91).
+- DELETE `parseDropFile()` helper (lines 93-142).
+- DELETE `nonNil()` helper (lines 144-149) — only used by parseDropFile.
+- DELETE `var _ = strings.TrimSpace` build-tag check (line 152).
+- DELETE unused imports: `fmt`, `path/filepath`, `sort`, `strings`, `toml "github.com/pelletier/go-toml/v2"`.
+- KEEP: `App` struct, `NewApp()`, `(*App).startup`, `(*App).Ping()`, `main()`.
+- KEEP imports: `context`, `embed`, `log`, `wails`, `options`, `assetserver`.
+
+### `ui/types.go`
+
+- DELETE entire file. `DropDTO` is the only declaration; gone with `ListDrops`.
+
+### `ui/app_test.go`
+
+- DELETE `TestParseDropFile_RoundTripsRootSection` (calls deleted parseDropFile).
+- DELETE `TestNonNil_NilInputReturnsEmptySlice` (calls deleted nonNil).
+- REPLACE with `TestApp_Ping_ReturnsHostGreeting` — instantiate `NewApp()`, call `app.Ping()`, assert it returns `'pong from hylla wails host'`.
+- KEEP package declaration + any necessary imports.
+
+## Go module hygiene
+
+- After the strip, `github.com/pelletier/go-toml/v2` is no longer imported by ui/. Check if anything else in the module imports it (grep `pelletier/go-toml/v2` across the repo). If nothing else, `go mod tidy` will remove it. Run `go mod tidy && go mod verify` and report.
+
+## Verification (MANDATORY)
+
+1. `mage build` — succeeds.
+2. `mage testPkg github.com/evanmschultz/hylla/ui` — passes (the new `TestApp_Ping_ReturnsHostGreeting` runs green).
+3. `mage check` — full suite passes.
+
+If any verification step fails, STOP and report the failure with the actual error output.
+
+## Constraints
+
+- DO NOT touch `ui/frontend/**` — that's droplet_fe_shells' scope.
+- DO NOT remove `App.Ping()` — playwright tests stub `window.go.main.App.Ping` and assert against it.
+- DO NOT add new functionality. This is a strip-only droplet.
+- Per CLAUDE.md, NEVER `go test` / `go build` / `go vet` directly — only `mage` targets.
+
+## Closing comment requirements
+
+- 4-pass Section 0 (Proposal/QA Proof/QA Falsification/Convergence).
+- Verbatim mage output (or summary if >50 lines).
+- List of deleted lines / files.
+- Confirm `go mod tidy && go mod verify` clean.
+"""
+implementation_notes_agent = "DISPATCH-1 (ollama-local qwen2.5-coder:7b, shell btcsove87): FABRICATED success output. Model emitted Section 0 claiming 'mage build confirms successful compilation', 'TestApp_Ping_ReturnsHostGreeting passes', etc. — but num_turns=1 with ZERO tool calls. No Edit/Write/Bash activity at all. Dispatcher exit 0 (text emitted) masked the fabrication. Re-dispatching via Claude Code Agent tool (ta-go-builder, native MCP access)."
+labels = ["go", "strip", "wails", "binding-cleanup"]
+outcome = "success"
+packages = ["github.com/evanmschultz/hylla/ui"]
+parent_id = "drop_009.drop.root"
+paths = ["ui/main.go", "ui/types.go", "ui/app_test.go"]
+role = "builder"
+started_at = "2026-05-20T00:00:00Z"
+state = "complete"
+structural_type = "droplet"
+title = "Strip cascade-drop bindings from wails Go host"
+transition_notes = "Both build-QA twins PASS (proof clean; falsification 2 non-blocking MEDIUMs). Strip executed cleanly, ratified seam (newAppOptions/run/runWails) verified, mage check 75.0% ui/ coverage above 70% floor."
+updated_at = "2026-05-20T00:00:00Z"
+[build_qa_proof_fe_r1]
+completed_at = "2026-05-20T00:00:00Z"
+created_at = "2026-05-20T00:00:00Z"
+description = "Verdict: PASS. All hard spec ACs satisfied with playwright 6/6 green (re-verified live in QA). 6 routes + StilLayout + wails.d.ts + smoke.spec.ts all match spec. @hylla/stil deep-path imports verbatim. Zero ghost references (DropDTO, DropList, MainLayout, ListDrops). 3 NITs flagged for absorb-or-accept (non-blocking): (a) `/` empty-state copy `\"+ ingest one\"` rendered as `\"and ingest one\"`; (b) `/search` invented `\"Hybrid search\"` h2 not in spec; (c) `/graphs` single sentence split into h2+body. Per [[nits-first-class]] these are first-class fixes but the h2/body editorial split is visually clean per delivered screenshots."
+labels = ["build-qa", "round-1", "fe", "pass-with-nits"]
+outcome = "success"
+parent_id = "drop_009.drop.root"
+role = "qa-proof"
+state = "complete"
+target_id = "drop_009.drop.droplet_fe_shells"
+title = "FE build-QA R1 proof (droplet_fe_shells)"
+updated_at = "2026-05-20T00:00:00Z"
+
+[build_qa_falsification_fe_r1]
+completed_at = "2026-05-20T00:00:00Z"
+created_at = "2026-05-20T00:00:00Z"
+description = "Verdict: FAIL. 5 HIGH + 3 MEDIUM + 5 LOW CEs. HIGH: (CE-H1) nested <aside> landmarks Sidebar inside StilLayout's aside, screen-reader confusion; (CE-H2) body{overflow:hidden} + min-height:100vh + no overflow-y on .stil-shell-main silently clips content at small viewport heights; (CE-H3) Topbar's 4 data-* hook buttons (toggle-left, toggle-focus, aside-launch=ai, aside-toggle) render visible+focusable+clickable but INERT because no controller script imported; (CE-H4) hardcoded \"Auto-sync\" footer in Sidebar with no prop to suppress/customize; (CE-H5) empty-state copy drift + duplication (/ingestion same string twice, /graphs \"Select an artifact\" twice, /search invented \"Hybrid search\" h2, / `+`-vs-`and`). MEDIUM: (CE-M1) dashboard playwright selector unscoped page.locator('h1') vs other 5 use main h1; (CE-M2) flake observed 1 of 3 runs (no waitForLoadState); (CE-M3) --bg-canvas undefined in tokens.css, fallback always triggers. R2 absorption required before milestone 1.5 close. CE-H1/H3/H4 are stil-side fixes (dispatched to stil project separately); CE-H2/H5/M1/M2/M3 are in-droplet Hylla fixes for R2."
+labels = ["build-qa", "round-1", "fe", "10-findings", "fail"]
+outcome = "failure"
+parent_id = "drop_009.drop.root"
+role = "qa-falsification"
+state = "complete"
+target_id = "drop_009.drop.droplet_fe_shells"
+title = "FE build-QA R1 falsification (droplet_fe_shells)"
+updated_at = "2026-05-20T00:00:00Z"
+
+[build_qa_proof_go_r1]
+completed_at = "2026-05-20T00:00:00Z"
+created_at = "2026-05-20T00:00:00Z"
+description = "Verdict: PASS clean. Zero CEs. All seven verification anchors clean: strip targets gone (ListDrops, findProjectRoot, parseDropFile, nonNil, var strings.TrimSpace + imports), ui/types.go deleted, TestApp_Ping_ReturnsHostGreeting present + asserts exact contract string, deleted tests absent, ratified seam (newAppOptions/run/runWails) scoped correctly + tests exercise real behavior, go.mod + go.sum free of pelletier/go-toml/v2, mage check fresh-ran at 75.0% ui/ coverage. Droplet ready for state-flip to complete."
+labels = ["build-qa", "round-1", "go", "pass-clean"]
+outcome = "success"
+parent_id = "drop_009.drop.root"
+role = "qa-proof"
+state = "complete"
+target_id = "drop_009.drop.droplet_go_strip"
+title = "Go build-QA R1 proof (droplet_go_strip)"
+updated_at = "2026-05-20T00:00:00Z"
+
+[build_qa_falsification_go_r1]
+completed_at = "2026-05-20T00:00:00Z"
+created_at = "2026-05-20T00:00:00Z"
+description = "Verdict: PASS with 2 MEDIUM caveats (both non-blocking) + 2 LOW observations. MEDIUM-1: razor-thin coverage margin (75.0% = 6/8 statements; any future uncovered statement in ui/ breaks the 70% gate — zero headroom). Suggested mitigation: TestMain_ZeroErrorPath via subprocess to bring coverage to 100%. MEDIUM-2: playwright must be orchestrator-run (persona blocked from pnpm); already satisfied by orch running pnpm test:e2e 6/6 green. LOW-1: mage check ran cached — acceptable since Go test cache is content-keyed. LOW-2: runWails package-level var would race if future test calls t.Parallel() while swapping it. All 10 attack vectors attempted; zero confirmed counterexamples. Strip correctly executed, wails binding contract preserved, seam tests validate behavior not shim."
+labels = ["build-qa", "round-1", "go", "pass-with-caveats"]
+outcome = "success"
+parent_id = "drop_009.drop.root"
+role = "qa-falsification"
+state = "complete"
+target_id = "drop_009.drop.droplet_go_strip"
+title = "Go build-QA R1 falsification (droplet_go_strip)"
+updated_at = "2026-05-20T00:00:00Z"
+
+[droplet_fe_hero_a11y]
+acceptance_criteria = """
+- The hero `<section>` carries `aria-labelledby="hero-title"`.
+- The `<h1>` carries `id="hero-title"` (kept its existing class).
+- Page still renders at localhost:34917; the hero landmark's accessible name is "Hylla".
+- Only `ui/frontend/src/pages/index.astro` changed.
+"""
+comments = [{author = "qa-falsification", body = """
+## Build-QA Falsification Verdict
+
+VERDICT=PASS
+
+Observed at http://localhost:34917/: page renders with title `Hylla`; Playwright accessibility snapshot exposes `main > region "Hylla"` containing `heading "Hylla" [level=1]`. DOM check confirms `section.hero` exists, `aria-labelledby="hero-title"`, `h1#hero-title` text is `Hylla`, and the labelled element text resolves to `Hylla`.
+
+Responsive spot checks at 375, 768, and 1280 CSS px kept the named hero region present. Visible-error attack returned 0 elements for `[role="alert"], [data-tone="error"]`.
+
+Console errors: one unrelated resource error: `Failed to load resource: the server responded with a status of 404 (Not Found) @ http://localhost:34917/favicon.ico:0`.
+
+## Tools Used
+- `git diff HEAD`
+- `git status --short`
+- `rg`
+- `sed`
+- `mcp__ta__get`
+- `mcp__ta__schema`
+- `mcp__ta__update`
+- `mcp__playwright__browser_navigate`
+- `mcp__playwright__browser_snapshot`
+- `mcp__playwright__browser_evaluate`
+- `mcp__playwright__browser_resize`
+- `mcp__playwright__browser_console_messages`
+""", id = "build-qa-falsification-fe-hero-a11y-verdict-1", role = "qa-falsification", timestamp = "2026-05-25T08:08:00Z"}]
+completed_at = "2026-05-25T01:10:00Z"
+created_at = "2026-05-25T00:50:00Z"
+created_by_actor = "agent:orchestrator"
+created_by_type = "agent"
+implementation_notes_agent = "Chain E2E: built-in ta-fe-builder (haiku, Agent tool) edited ONLY ui/frontend/src/pages/index.astro (hook-gated to that one file; git status confirmed no other source touched). codex ta-fe-build-qa-falsification (gpt-5.5 effort=low, hermetic, Playwright injected) verified live at 34917: accessibility tree region \"Hylla\" + heading, DOM aria-labelledby resolves, 0 visible errors, 3 breakpoints — VERDICT=PASS. One unrelated pre-existing NIT (favicon 404). Edit left uncommitted (chain-e2e unit; commit is the dev's call)."
+labels = ["fe", "a11y", "chain-e2e-test"]
+objective = "The dashboard hero `<section class=\"hero\">` has no accessible name, while the sibling `.empty-card` below it uses `aria-labelledby`. Give the hero an accessible name the same way: add `id=\"hero-title\"` to the `<h1>` and `aria-labelledby=\"hero-title\"` to the hero `<section>`."
+outcome = "success"
+paths = ["ui/frontend/src/pages/index.astro"]
+role = "builder"
+start_commit = "c8c2219"
+started_at = "2026-05-25T00:51:00Z"
+state = "complete"
+structural_type = "droplet"
+title = "FE a11y: name the dashboard hero section (aria-labelledby)"
+updated_at = "2026-05-25T01:10:00Z"
+updated_by_actor = "agent:orchestrator"
+updated_by_type = "agent"

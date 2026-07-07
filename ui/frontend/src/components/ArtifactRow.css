@@ -1,0 +1,204 @@
+/*
+ * ArtifactRow.css — styles for the ArtifactRow Solid component.
+ *
+ * Imported by ArtifactRow.tsx; bundled by Astro/Vite at build time.
+ * All values reference CSS custom properties from
+ * @hylla/stil/src/styles/tokens.css (loaded globally in StilLayout.astro).
+ *
+ * container-type on the listitem enables @container queries for sibling
+ * builders that embed ArtifactRow inside a container-query context.
+ *
+ * CSS custom-property fallbacks use the same literal values as StilLayout.astro
+ * and artifacts.astro — they activate only when tokens.css is absent (e.g.
+ * raw HTML snapshots during test harness setup).
+ */
+
+/* ── List item wrapper (the <div role="listitem"> root) ──────────── */
+.artifact-row-item {
+  container-type: inline-size;
+  container-name: artifact-row;
+  list-style: none;
+}
+
+/* ── Row button ──────────────────────────────────────────────────── */
+.artifact-row {
+  display: grid;
+  grid-template-columns: 90px 1fr auto auto;
+  align-items: center;
+  gap: var(--space-3, 0.75rem);
+  width: 100%;
+  padding: var(--space-3, 0.75rem) var(--space-4, 1rem);
+  border-radius: var(--radius-2, 5px);
+  border: none;
+  background: transparent;
+  text-align: left;
+  text-decoration: none;
+  color: var(--text-secondary, #545862);
+  font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+  font-size: var(--text-sm, 0.875rem);
+  line-height: var(--leading-snug, 1.35);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast, 120ms) var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1)),
+    color var(--duration-fast, 120ms) var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.artifact-row:hover {
+  background: var(--bg-hover, rgb(221 159 87 / 0.07));
+  color: var(--text-primary, #1c1e28);
+}
+
+.artifact-row.is-selected {
+  background: var(--bg-selected, rgb(221 159 87 / 0.14));
+  color: var(--text-primary, #1c1e28);
+}
+
+.artifact-row:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring, 0 0 0 1px rgb(221 159 87 / 0.42));
+}
+
+/* ── Kind badge ───────────────────────────────────────────────────── */
+.artifact-row-kind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px var(--space-2, 0.5rem);
+  background: var(--accent-soft, rgb(221 159 87 / 0.14));
+  /* #1c1e28 on warm bg #f8efe5 = ~13:1; on selected bg #f4e4d1 = ~10:1 — wcag2aa pass */
+  color: var(--text-primary, #1c1e28);
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  border-radius: var(--radius-1, 2px);
+  letter-spacing: var(--tracking-wide, 0.02em);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root[data-theme="dark"] .artifact-row-kind {
+  /* Dark mode retains a lighter accent since dark bg provides sufficient contrast */
+  color: var(--accent-hover, #e3a868);
+}
+
+/* ── Identity: title + ref ────────────────────────────────────────── */
+.artifact-row-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.artifact-row-title {
+  font-weight: var(--weight-medium, 500);
+  color: var(--text-primary, #1c1e28);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.artifact-row-ref {
+  font-family: var(--font-mono, "Iosevka Web", ui-monospace, monospace);
+  font-size: var(--text-xs, 0.75rem);
+  color: var(--text-tertiary, #6e7280);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  letter-spacing: var(--tracking-tight, -0.02em);
+}
+
+/* ── Status badge ─────────────────────────────────────────────────── */
+.artifact-row-status {
+  font-size: var(--text-xs, 0.75rem);
+  font-weight: var(--weight-medium, 500);
+  white-space: nowrap;
+  color: var(--text-tertiary, #6e7280);
+}
+
+.artifact-row-status[data-status="ready"] {
+  color: var(--text-secondary, #545862);
+}
+
+.artifact-row-status[data-status="ingesting"] {
+  /* #7a5200 on white/near-white bg = ~8:1; --accent #dd9f57 was 2.23:1 — wcag2aa fail */
+  color: #7a5200;
+}
+
+.artifact-row-status[data-status="error"] {
+  color: #e05252;
+}
+
+.artifact-row-status[data-status="stale"] {
+  color: var(--text-tertiary, #6e7280);
+}
+
+/* ── Date ─────────────────────────────────────────────────────────── */
+.artifact-row-date {
+  font-size: var(--text-xs, 0.75rem);
+  color: var(--text-tertiary, #6e7280);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ── Selected-state contrast overrides ───────────────────────────── */
+/*
+ * On --bg-selected (#f4e4d1-ish warm bg), --text-tertiary #6e7280 = 4.21:1 — fails.
+ * Promote ref + date to --text-secondary #545862 inside .is-selected: ~5.5:1 — passes.
+ */
+.artifact-row.is-selected .artifact-row-ref,
+.artifact-row.is-selected .artifact-row-date {
+  color: var(--text-secondary, #545862);
+}
+
+/* ── @container: hide date at narrow widths ──────────────────────── */
+@container artifact-row (max-width: 540px) {
+  .artifact-row {
+    grid-template-columns: 80px 1fr auto;
+  }
+
+  .artifact-row-date {
+    display: none;
+  }
+}
+
+/* ── @container: collapse kind + status at very narrow ──────────── */
+@container artifact-row (max-width: 320px) {
+  .artifact-row {
+    grid-template-columns: 1fr auto;
+  }
+
+  .artifact-row-kind {
+    display: none;
+  }
+
+  .artifact-row-status {
+    display: none;
+  }
+}
+
+/* ── Media query fallbacks for browsers without @container ───────── */
+@media (max-width: 540px) {
+  .artifact-row {
+    grid-template-columns: 80px 1fr auto;
+  }
+
+  .artifact-row-date {
+    display: none;
+  }
+}
+
+@media (max-width: 375px) {
+  .artifact-row {
+    grid-template-columns: 1fr auto;
+    padding: var(--space-3, 0.75rem);
+  }
+
+  .artifact-row-kind {
+    display: none;
+  }
+
+  .artifact-row-status {
+    display: none;
+  }
+}

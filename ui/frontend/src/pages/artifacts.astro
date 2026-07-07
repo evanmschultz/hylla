@@ -1,0 +1,57 @@
+---
+// Artifacts — browse the ingested code artifacts.
+//
+// ArtifactList (drop_milestone2) mounts as a Solid island (client:load) that
+// calls loadArtifacts() and renders all ingested artifacts as a list.
+// ArtifactLiveRow remains for the seeded single-artifact detail view.
+//
+// Error guard: ArtifactList renders [role="alert"][data-tone="error"] if
+// loadArtifacts() rejects.
+
+import StilLayout from "../layouts/StilLayout.astro";
+import ArtifactList from "../components/ArtifactList.tsx";
+---
+
+<script src="/wails/runtime.js" is:inline></script>
+
+<StilLayout title="Hylla — Artifacts" topbarTitle="Artifacts" selected="artifacts">
+  <section class="page-head">
+    <h1 class="page-title">Artifacts</h1>
+  </section>
+
+  <ArtifactList client:load />
+</StilLayout>
+
+<style>
+  .page-head {
+    margin-bottom: var(--space-6, 1.5rem);
+  }
+
+  .page-title {
+    font-family: var(--font-serif, ui-serif, Georgia, serif);
+    font-size: var(--text-3xl, 1.875rem);
+    font-weight: var(--weight-regular, 400);
+    line-height: var(--leading-tight, 1.15);
+    letter-spacing: var(--tracking-tight, -0.01em);
+    color: var(--text-primary);
+    margin: 0;
+  }
+
+  /* ─── Tablet (641px–880px) ─────────────────────────────────────────────
+   * Sidebar narrows at this range. Scale heading down one step so the
+   * title stays proportional in the reduced content column. */
+  @media (max-width: 880px) {
+    .page-title {
+      font-size: var(--text-2xl, 1.75rem);
+    }
+  }
+
+  /* ─── Mobile (≤640px) ──────────────────────────────────────────────────
+   * Sidebar is hidden; content fills the full viewport minus shell padding
+   * (~327px at 375px). Scale heading down for comfortable reading at 375px. */
+  @media (max-width: 640px) {
+    .page-title {
+      font-size: var(--text-xl, 1.375rem);
+    }
+  }
+</style>
