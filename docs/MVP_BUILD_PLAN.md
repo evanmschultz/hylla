@@ -266,3 +266,6 @@ Relevant paths: `/Users/evanschultz/Developer/hylla/hylla/main/Cargo.toml` (auth
 - **DGraph image** dgraph/standalone:v25.3.5 already pulled (docker up).
 
 - **FE endpoints (pinned ruling)**: Vite dev/Playwright UI = http://localhost:1420 (HMR 1421, scaffold default). The `hylla-fe-api` axum devserver MUST default-bind **127.0.0.1:4952** (override env `HYLLA_FE_API_ADDR`) — U7.1 builds to this; Playwright and the Tauri shell point at it.
+
+- **Lagom integration (dev directive, 2026-07-07)**: lagom v0.1.0 is READY and is part of the MVP MCP story from the start — ship first-class lagom projection configs narrowing the Hylla MCP surface per agent role (read-only researcher; enrichment fleet: enrichment trio + search only; GDD editor: edit tools + search, no ingest), under packaging/lagom/, plus a documented .mcp.json wiring of lagom-wrapping-`hylla serve`. Hylla-native ScopeBinding stays the in-server gate; lagom is the consumer-side sealed sandbox on top. See scratchpad preflight/lagom_digest.md.
+- **bage v0.7.0 confirmed fully ready** (main is code-identical to the tag).
