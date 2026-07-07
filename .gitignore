@@ -84,3 +84,9 @@ Thumbs.db
 graphify-out/.graphify_python
 graphify-out/.graphify_root
 graphify-out/.graphify_uncached.txt
+
+# vendored native libs (downloaded per-host)
+vendor/
+
+# local dogfood corpora (multi-MB, fetched per-host)
+fixtures/papers/

@@ -254,3 +254,13 @@ Already present (reuse `{ workspace = true }`): tokio, futures, async-trait, ser
 - Coverage floor 70% is workspace-aggregate in the current xtask — a heavy integration-only crate (dgraph, tauri) could drag it; if it does, that's an xtask fix (per-crate floor), never a bypass.
 
 Relevant paths: `/Users/evanschultz/Developer/hylla/hylla/main/Cargo.toml` (authoritative crate names + pins), `/Users/evanschultz/Developer/hylla/hylla/main/docs/dep-digests/bage.md` (bage v0.7.0 API surface), `/Users/evanschultz/Developer/hylla/hylla/main/xtask/src/main.rs` (the `cargo xtask ci` gate), `/Users/evanschultz/Developer/hylla/hylla/main/docs/legacy-reference/HYLLA_NODE_CONTRACT.md` (node contract reference).
+
+---
+
+## Orchestrator-provisioned local assets (pre-downloaded, gitignored)
+
+- **pdfium native lib (mac-arm64)**: `vendor/pdfium/lib/libpdfium.dylib` (bblanchon chromium/7934). Doc tests should honor `HYLLA_PDFIUM_LIB` env override and default to that path; absent lib = loud #[ignore]-style SKIP, never silent pass.
+- **DGraph api.proto**: `crates/hylla-storage-dgraph/proto/api.proto` (dgraph-io/dgo main). protoc is on PATH.
+- **Dogfood corpora**: `fixtures/papers/quant-ph-0702225.pdf` + `fixtures/papers/1708.00887.pdf` (the Go-era killer-feature pair).
+- **Ollama live** at http://localhost:11434 with qwen3-embedding:8b (llm tier: HYLLA_TEST_OLLAMA=1).
+- **DGraph image** dgraph/standalone:v25.3.5 already pulled (docker up).
