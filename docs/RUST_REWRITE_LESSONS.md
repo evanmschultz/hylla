@@ -160,6 +160,22 @@ of minted vs rejected pairs; track precision at fixed candidate budgets.
 - Summaries/concepts remain agent-driven via MCP tools; embeddings via
   OpenAI-compatible Ollama endpoints; sampling stays optional-fast-path only.
 
+Second round of rulings (post-evaluation, 2026-07-07 — see
+`RUST_REWRITE_EVALUATION.md` for the analyses these settle):
+
+- **GDD edit leg ships IN THE FIRST SLICE.** The dual-write coordinator
+  (file-first two-phase commit via rust-bage Prepare/Commit/Rollback, drift
+  taxonomy, WAL) is core product identity; the xxHash region-anchoring contract
+  must be honored against rust-bage from day one.
+- **Versioning: REAL time-travel.** v2 implements window-closing in the atomic
+  apply() — history rows exist, `as_of_version` reads work as SPEC §3.1.2
+  promised (v1 never wrote a history row; v2 makes the schema honest).
+- **Node-ID stability: persistent slug registry** (stable-on-first-encounter,
+  store-backed) + rename alias edges per SPEC §6.9 — agent-written summaries and
+  concept edges are the accumulating asset and must survive structural drift.
+- **PDF: pdfium with the native library bundled per-platform** (Tauri app + CLI).
+  The lossless raw-blob + page-text + page-PNG contract carries over unchanged.
+
 ## 7. What ran, for the record (reproduction pointers)
 
 - Artifacts in DGraph: `github.com/evanmschultz/hylla@polyglot-foundation`
