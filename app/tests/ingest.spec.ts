@@ -12,6 +12,21 @@ import { expect, test } from "@playwright/test";
  * `--seed-fixture` run's own forward-only version guard, then asserts the
  * enrichment-coverage view reports real non-zero counts for that same
  * freshly-ingested artifact.
+ *
+ * Both the artifact id and the version are suffixed/seeded with
+ * `Date.now()` rather than hardcoded: the devserver process this suite
+ * targets is long-lived and reused across repeated local
+ * `pnpm test:e2e`/Playwright-MCP invocations (see `playwright.config.ts`'s
+ * `webServer.reuseExistingServer` and the house rule to probe-and-reuse an
+ * already-running devserver rather than restart it), and its in-memory
+ * artifact store persists across those invocations. A hardcoded
+ * artifact/version pair would collide with itself on the second run
+ * against the same process — `ingest_start`'s forward-only version guard
+ * would reject the re-ingest, and `IngestStatus::Failed(String)` cannot
+ * round-trip through the SSE encoder (see `src/lib/events.ts`'s doc),
+ * degrading to a silently-dropped empty SSE frame the UI never surfaces as
+ * an error, leaving it stuck at "Queued" forever. A timestamp keeps every
+ * invocation's ingest genuinely fresh instead.
  */
 
 const REPO_ROOT = path.resolve(
@@ -23,7 +38,8 @@ const REPO_ROOT = path.resolve(
   "src",
 );
 
-const ARTIFACT_ID = "hylla-fixture/ingest-e2e-probe";
+const RUN_STAMP = Date.now();
+const ARTIFACT_ID = `hylla-fixture/ingest-e2e-probe-${RUN_STAMP}`;
 
 test("triggering ingest through the UI streams SSE progress to a real completion", async ({
   page,
@@ -38,7 +54,9 @@ test("triggering ingest through the UI streams SSE progress to a real completion
     .getByRole("textbox", { name: "Artifact ID" })
     .fill(ARTIFACT_ID);
   await page.getByRole("textbox", { name: "Branch" }).fill("main");
-  await page.getByRole("spinbutton", { name: "Version" }).fill("1");
+  await page
+    .getByRole("spinbutton", { name: "Version" })
+    .fill(String(RUN_STAMP));
   await page.getByRole("button", { name: "Start Ingest" }).click();
 
   const events = page.getByTestId("ingest-events");
@@ -70,7 +88,9 @@ test("coverage view reports real non-zero counts for a freshly-ingested artifact
     .getByRole("textbox", { name: "Artifact ID" })
     .fill(`${ARTIFACT_ID}-coverage`);
   await page.getByRole("textbox", { name: "Branch" }).fill("main");
-  await page.getByRole("spinbutton", { name: "Version" }).fill("1");
+  await page
+    .getByRole("spinbutton", { name: "Version" })
+    .fill(String(RUN_STAMP));
   await page.getByRole("button", { name: "Start Ingest" }).click();
   await expect(page.getByTestId("ingest-current-state")).toHaveText(
     "Completed",

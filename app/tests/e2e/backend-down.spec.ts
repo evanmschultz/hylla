@@ -9,12 +9,19 @@ import { expect, test } from "@playwright/test";
  * `TypeError` a `fetch()` throws when the real axum devserver process is
  * killed — the same catch branch `src/api/client.ts`'s `FetchTransport`
  * takes either way.
+ *
+ * `src/api/client.ts` calls same-origin relative paths (`/artifacts`,
+ * `/search`) which `vite.config.ts`'s `server.proxy` forwards to the
+ * devserver server-side — the browser never issues a request to
+ * `http://127.0.0.1:4952` directly, so `page.route` (a browser-level
+ * network intercept) must match the same-origin path Playwright's page
+ * actually requests, not the devserver's own origin.
  */
 
 test("artifact list shows an alert when the backend is unreachable", async ({
   page,
 }) => {
-  await page.route("http://127.0.0.1:4952/**", (route) => route.abort());
+  await page.route("**/artifacts", (route) => route.abort());
   await page.goto("/");
   const alert = page.locator('[role="alert"][data-tone="error"]');
   await expect(alert).toHaveCount(1);
@@ -24,7 +31,7 @@ test("artifact list shows an alert when the backend is unreachable", async ({
 test("search shows an alert when the backend is unreachable", async ({
   page,
 }) => {
-  await page.route("http://127.0.0.1:4952/**", (route) => route.abort());
+  await page.route("**/search", (route) => route.abort());
   await page.goto("/");
   await page.getByRole("button", { name: "Search" }).click();
   await page.getByRole("searchbox", { name: "Search query" }).fill("Node");

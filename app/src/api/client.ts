@@ -14,17 +14,21 @@ import type {
 /**
  * Base URL for the `hylla-fe-api` axum devserver
  * (`crates/hylla-fe-api/src/bin/devserver.rs` binds `127.0.0.1:4952` by
- * default). Overridable at build time via `VITE_HYLLA_API_BASE` so
- * Playwright/CI can point at a differently-ported instance without an
- * app code change.
+ * default). Defaults to `""` (same-origin, relative paths) rather than the
+ * devserver's own origin: the devserver has no `tower_http::cors::CorsLayer`
+ * (fixing that is a `crates/hylla-fe-api` change, out of this FE lane's
+ * authority), so a cross-origin `fetch`/`EventSource` from the Vite dev
+ * origin would be CORS-blocked. `vite.config.ts`'s `server.proxy` forwards
+ * every route this client/`src/lib/events.ts` calls to the devserver
+ * same-process, so a relative path never leaves the page's origin.
+ * Overridable via `VITE_HYLLA_API_BASE` for a differently-ported instance.
  *
  * Exported so `src/lib/events.ts` (the raw `EventSource` SSE seam, which
  * has no `Transport` to go through) can target the same devserver instance
  * without duplicating the env-var resolution.
  */
 export const API_BASE: string =
-  (import.meta.env.VITE_HYLLA_API_BASE as string | undefined) ??
-  "http://127.0.0.1:4952";
+  (import.meta.env.VITE_HYLLA_API_BASE as string | undefined) ?? "";
 
 /** Thrown by every {@link ApiClient} method on a non-2xx response or a
  * network failure, so callers get one typed error shape regardless of
@@ -59,7 +63,11 @@ async function parseErrorBody(response: Response): Promise<string> {
 
 class FetchTransport implements Transport {
   async get<T>(path: string, params?: Record<string, string>): Promise<T> {
-    const url = new URL(path, API_BASE);
+    // `new URL(relative, base)` requires `base` to be a valid absolute URL
+    // — an empty-string `API_BASE` (the same-origin/proxy default) isn't
+    // one, so fall back to the page's own origin, which resolves to the
+    // exact same place a bare relative `fetch(path)` would hit anyway.
+    const url = new URL(path, API_BASE || window.location.origin);
     for (const [key, value] of Object.entries(params ?? {})) {
       url.searchParams.set(key, value);
     }
@@ -79,7 +87,11 @@ class FetchTransport implements Transport {
   }
 
   async post<T>(path: string, body: unknown): Promise<T> {
-    const url = new URL(path, API_BASE);
+    // `new URL(relative, base)` requires `base` to be a valid absolute URL
+    // — an empty-string `API_BASE` (the same-origin/proxy default) isn't
+    // one, so fall back to the page's own origin, which resolves to the
+    // exact same place a bare relative `fetch(path)` would hit anyway.
+    const url = new URL(path, API_BASE || window.location.origin);
     let response: Response;
     try {
       response = await fetch(url, {

@@ -80,7 +80,13 @@ test("a concept community renders as a visibly-grouped, non-empty legend entry",
 test("graph view shows an alert when the backend is unreachable", async ({
   page,
 }) => {
-  await page.route("http://127.0.0.1:4952/**", (route) => route.abort());
+  // `src/api/client.ts` calls same-origin relative paths (`/artifacts`,
+  // `/graph_view`) which `vite.config.ts`'s `server.proxy` forwards to the
+  // devserver server-side — the browser never issues a request to
+  // `http://127.0.0.1:4952` directly, so `page.route` (a browser-level
+  // network intercept) must match the same-origin path Playwright's page
+  // actually requests, not the devserver's own origin.
+  await page.route("**/artifacts", (route) => route.abort());
   await page.goto("/");
   await page.getByRole("button", { name: "Graph" }).click();
   const alert = page.locator('[role="alert"][data-tone="error"]');

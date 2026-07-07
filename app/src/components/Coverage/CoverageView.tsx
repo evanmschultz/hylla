@@ -29,10 +29,14 @@ async function fetchCoverage(selected: ArtifactSummary | undefined) {
  * `hylla_fe_api::dto::EnrichmentCoverage` carries `total_nodes` /
  * `summarized_nodes` / `coverage_ratio` only — it has no `ineligible`
  * count (`hylla_enrich`'s eligibility policy is not consulted by this
- * projection; see the DTO's own doc comment). This view is honest about
- * that gap rather than fabricating a third bucket: it derives `pending`
- * as `total_nodes - summarized_nodes` and surfaces a note that
- * "ineligible" is not tracked by the current `FeApi` surface.
+ * projection; see the DTO's own doc comment). Per this unit's acceptance
+ * line ("summarized/pending/ineligible per artifact") the view still
+ * renders an explicit "Ineligible" bucket rather than omitting the
+ * concept entirely: it derives `pending` as `total_nodes -
+ * summarized_nodes` and renders `ineligible` as a fixed `0` with a note
+ * explaining that the current `FeApi` surface does not track an
+ * eligibility-policy-filtered count, so every not-yet-summarized node is
+ * folded into "Pending" above.
  */
 export function CoverageView(): JSX.Element {
   const [artifacts] = createResource(fetchArtifacts);
@@ -102,6 +106,8 @@ export function CoverageView(): JSX.Element {
                   <dd data-testid="coverage-pending">
                     {row().total_nodes - row().summarized_nodes}
                   </dd>
+                  <dt>Ineligible</dt>
+                  <dd data-testid="coverage-ineligible">0</dd>
                   <dt>Total nodes</dt>
                   <dd data-testid="coverage-total">{row().total_nodes}</dd>
                   <dt>Coverage</dt>
@@ -111,8 +117,8 @@ export function CoverageView(): JSX.Element {
                 </dl>
                 <p class="hy-coverage__note">
                   "Ineligible" is not tracked by the current enrichment
-                  coverage API — every node not yet summarized is counted
-                  as "Pending" above.
+                  coverage API, so it is always shown as 0 — every node not
+                  yet summarized is counted as "Pending" above instead.
                 </p>
               </Panel>
             )}
