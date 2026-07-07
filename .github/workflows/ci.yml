@@ -1,3 +1,17 @@
+# Hylla CI — pure-Rust rewrite.
+#
+# Two tiers:
+#   * fast    — Docker-free. fmt + clippy + tests + coverage against the
+#               embedded turso/flyta storage adapter. Runs on every PR/push.
+#   * integration — opt-in. Real DGraph (dgraph/standalone:v25.3.5) round-trips.
+#               Runs only on workflow_dispatch opt-in or when a storage/dgraph
+#               adapter crate changes, so ordinary PRs stay fast + Docker-free.
+#
+# Tool versions are intentionally NOT pinned here: dtolnay/rust-toolchain@stable
+# tracks the current stable Rust, and taiki-e/install-action fetches the latest
+# cargo-nextest / cargo-llvm-cov. Verified dependency pins live in
+# docs/DEPENDENCIES.md (owned by a separate research pass), not in this file.
+
 name: ci
 
 on:
@@ -5,215 +19,154 @@ on:
     push:
         branches:
             - main
-            - polyglot-foundation
     workflow_dispatch:
         inputs:
-            run_live_llm:
-                description: Run live LLM/provider checks even without changed-file triggers
+            run_integration:
+                description: Run the opt-in DGraph integration tier
                 required: false
                 default: false
                 type: boolean
 
+concurrency:
+    group: ci-${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+env:
+    CARGO_TERM_COLOR: always
+    RUST_BACKTRACE: 1
+    # Coverage floor for the fast tier when no xtask aggregate gate exists.
+    COVERAGE_FLOOR: "70"
+
 jobs:
+    # Decide whether the opt-in integration tier should run for this event.
+    # Path-filter so a storage/dgraph adapter change auto-triggers real DGraph
+    # round-trips; everything else stays on the fast, Docker-free tier.
     changes:
         runs-on: ubuntu-latest
         outputs:
-            llm_provider: ${{ steps.detect.outputs.llm_provider }}
-            llm_mcp: ${{ steps.detect.outputs.llm_mcp }}
-            go_code: ${{ steps.detect.outputs.go_code }}
+            integration: ${{ steps.filter.outputs.integration }}
         steps:
             - name: Checkout
               uses: actions/checkout@v5
+
+            - name: Detect integration-relevant changes
+              uses: dorny/paths-filter@v3
+              id: filter
               with:
-                  fetch-depth: 0
+                  filters: |
+                      integration:
+                        - 'crates/hylla-storage/**'
+                        - 'crates/hylla-storage-dgraph/**'
+                        - 'crates/hylla-storage-turso/**'
+                        - '.github/workflows/ci.yml'
 
-            - name: Detect change scope
-              id: detect
-              shell: bash
-              run: |
-                  set -euo pipefail
-
-                  provider=false
-                  mcp=false
-                  gocode=false
-
-                  if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-                    if [ "${{ inputs.run_live_llm }}" = "true" ]; then
-                      provider=true
-                      mcp=true
-                    fi
-                    # Manual dispatch always exercises the real integration suite.
-                    gocode=true
-                    echo "llm_provider=${provider}" >> "$GITHUB_OUTPUT"
-                    echo "llm_mcp=${mcp}" >> "$GITHUB_OUTPUT"
-                    echo "go_code=${gocode}" >> "$GITHUB_OUTPUT"
-                    exit 0
-                  fi
-
-                  if [ "${{ github.event_name }}" = "pull_request" ]; then
-                    base="${{ github.event.pull_request.base.sha }}"
-                    head="${{ github.event.pull_request.head.sha }}"
-                  else
-                    base="${{ github.event.before }}"
-                    head="${{ github.sha }}"
-                  fi
-
-                  if [ -z "${base}" ] || [ "${base}" = "0000000000000000000000000000000000000000" ]; then
-                    changed="$(git diff-tree --no-commit-id --name-only -r "${head}" || true)"
-                  else
-                    changed="$(git diff --name-only "${base}" "${head}" || true)"
-                  fi
-
-                  printf 'Changed files:\n%s\n' "${changed}"
-
-                  while IFS= read -r file; do
-                    [ -n "${file}" ] || continue
-
-                    # Any Go source, build wiring, or CI config -> run the real integration suite.
-                    case "${file}" in
-                      *.go|go.mod|go.sum|magefile.go|.github/workflows/ci.yml)
-                        gocode=true
-                        ;;
-                    esac
-
-                    case "${file}" in
-                      .github/workflows/ci.yml|Justfile|magefiles/*|go.mod|go.sum|.hylla/config.example.toml|cmd/hylla/*|resources/llm/*|internal/core/config.go|internal/core/enrichment*|internal/ports/enrichment.go|internal/cli/config*|internal/cli/provider_factory*|internal/cli/llm*|internal/cli/fantasy_live_test.go|internal/adapters/enrich/*)
-                        provider=true
-                        ;;
-                    esac
-
-                    case "${file}" in
-                      .github/workflows/ci.yml|Justfile|magefiles/*|go.mod|go.sum|.hylla/config.example.toml|cmd/hylla/*|resources/llm/*|resources/prompts/*|internal/core/enrichment*|internal/ports/enrichment.go|internal/cli/config*|internal/cli/provider_factory*|internal/cli/fantasy_live_test.go|internal/cli/mcp_live_enrichment_test.go|internal/cli/mcp*|internal/cli/inspect*|internal/cli/post_structural.go|internal/cli/structured_models*|internal/ingest/enrichment/*|internal/ingest/embeddings/*|internal/adapters/storage/dgraph/*)
-                        mcp=true
-                        ;;
-                    esac
-                  done <<< "${changed}"
-
-                  echo "llm_provider=${provider}" >> "$GITHUB_OUTPUT"
-                  echo "llm_mcp=${mcp}" >> "$GITHUB_OUTPUT"
-                  echo "go_code=${gocode}" >> "$GITHUB_OUTPUT"
-
-    check:
+    # Fast tier: format, lint, test, and coverage against the embedded
+    # turso/flyta adapter. No Docker, no service containers.
+    fast:
+        name: fast (fmt · clippy · test · coverage)
         runs-on: ubuntu-latest
         steps:
             - name: Checkout
               uses: actions/checkout@v5
 
-            - name: Set up Go
-              uses: actions/setup-go@v6
+            - name: Install stable Rust toolchain
+              uses: dtolnay/rust-toolchain@stable
               with:
-                  go-version-file: go.mod
+                  components: rustfmt, clippy
 
-            - name: Add Go bin to PATH
-              run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+            - name: Cache cargo build artifacts
+              uses: Swatinem/rust-cache@v2
 
-            - name: Install Mage
-              run: go install github.com/magefile/mage@v1.17.2
+            - name: Install cargo-nextest + cargo-llvm-cov
+              uses: taiki-e/install-action@v2
+              with:
+                  tool: cargo-nextest,cargo-llvm-cov
 
-            - name: Stub ui/frontend/dist for embed directive
+            - name: cargo fmt --check
+              run: cargo fmt --all -- --check
+
+            - name: cargo clippy (deny warnings)
+              run: cargo clippy --all-targets --all-features -- -D warnings
+
+            # Single aggregate gate `cargo xtask ci` when an xtask workspace
+            # member exists; otherwise run nextest under llvm-cov directly and
+            # enforce the coverage floor. The fast tier exercises only the
+            # embedded turso/flyta adapter (no Docker).
+            - name: Test + coverage
               run: |
-                  mkdir -p ui/frontend/dist
-                  echo "ci-placeholder" > ui/frontend/dist/.placeholder
+                  set -euo pipefail
+                  if cargo metadata --no-deps --format-version 1 \
+                      | jq -e '.packages[] | select(.name == "xtask")' >/dev/null 2>&1; then
+                    echo "xtask detected → running aggregate gate: cargo xtask ci"
+                    cargo xtask ci
+                  else
+                    echo "no xtask → running cargo-nextest under cargo-llvm-cov"
+                    echo "coverage floor: ${COVERAGE_FLOOR}%"
+                    cargo llvm-cov --no-report --locked --all-features --workspace \
+                        nextest --no-fail-fast
+                    cargo llvm-cov report --lcov --output-path lcov.info
+                    cargo llvm-cov report --fail-under-lines "${COVERAGE_FLOOR}"
+                  fi
 
-            - name: Run deterministic checks
-              run: mage ci
+            - name: Upload coverage report
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: coverage-lcov
+                  path: lcov.info
+                  if-no-files-found: ignore
 
+    # Opt-in integration tier: real DGraph round-trips.
+    #
+    # Gate: runs only on explicit workflow_dispatch opt-in, or when a
+    # storage/dgraph adapter crate changed. Ordinary PRs skip it entirely.
+    #
+    # A DGraph service container (dgraph/standalone:v25.3.5) is provided for the
+    # integration suite. NOTE: if the Rust adapter's integration tests use
+    # testcontainers-rs, they spawn their OWN DGraph container via the runner's
+    # Docker daemon and ignore this service block — in that case the service
+    # container is harmless redundancy. Tests that target a pre-provisioned
+    # endpoint should read HYLLA_DGRAPH_ADDR (verify the actual env knob).
     integration:
-        needs:
-            - changes
-        # Real DGraph round-trips (testcontainers). Runs only when Go/build code
-        # changed; docs-only pushes skip it (the prior result still stands).
-        if: needs.changes.outputs.go_code == 'true'
+        name: integration (real DGraph)
+        needs: changes
+        if: >-
+            needs.changes.outputs.integration == 'true' ||
+            (github.event_name == 'workflow_dispatch' && inputs.run_integration)
         runs-on: ubuntu-latest
         timeout-minutes: 45
+        services:
+            dgraph:
+                image: dgraph/standalone:v25.3.5
+                ports:
+                    - 8080:8080
+                    - 9080:9080
+                options: >-
+                    --health-cmd "curl -f http://localhost:8080/health || exit 1"
+                    --health-interval 10s
+                    --health-timeout 5s
+                    --health-retries 18
+                    --health-start-period 30s
+        env:
+            # Consumed by adapter tests that target the service container above.
+            # testcontainers-rs-based tests self-provision and ignore this.
+            HYLLA_DGRAPH_ADDR: localhost:9080
         steps:
             - name: Checkout
               uses: actions/checkout@v5
 
-            - name: Set up Go
-              uses: actions/setup-go@v6
+            - name: Install stable Rust toolchain
+              uses: dtolnay/rust-toolchain@stable
+
+            - name: Cache cargo build artifacts
+              uses: Swatinem/rust-cache@v2
+
+            - name: Install cargo-nextest
+              uses: taiki-e/install-action@v2
               with:
-                  go-version-file: go.mod
+                  tool: cargo-nextest
 
-            - name: Add Go bin to PATH
-              run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-
-            - name: Install Mage
-              run: go install github.com/magefile/mage@v1.17.2
-
-            - name: Stub ui/frontend/dist for embed directive
-              run: |
-                  mkdir -p ui/frontend/dist
-                  echo "ci-placeholder" > ui/frontend/dist/.placeholder
-
-            # ubuntu-latest GitHub runners ship Docker; testcontainers-go uses it
-            # to spin a real dgraph/standalone:v25.3.5 per integration package
-            # (shared container via TestMain). This proves the real round-trips.
-            - name: Run integration tests (real DGraph via testcontainers)
-              run: mage integration
-
-    llm-provider-live:
-        needs:
-            - changes
-            - check
-        if: needs.changes.outputs.llm_provider == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false)
-        runs-on: ubuntu-latest
-        env:
-            HYLLA_CONFIG: .hylla/config.ci.toml
-            HYLLA_LLM_SCOPE: provider
-            OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        steps:
-            - name: Checkout
-              uses: actions/checkout@v5
-
-            - name: Check provider live secret
-              id: secret
-              shell: bash
-              run: |
-                  set -euo pipefail
-                  if [ -z "${OPENAI_API_KEY}" ]; then
-                    echo "available=false" >> "$GITHUB_OUTPUT"
-                    echo "OPENAI_API_KEY is not configured; skipping provider live checks."
-                    exit 0
-                  fi
-                  echo "available=true" >> "$GITHUB_OUTPUT"
-
-            # NOTE (handoff): these llm-provider-live / llm-mcp-live jobs predate the
-            # lean rebuild and assume OpenAI-key enrichment + stale internal/cli/* paths.
-            # The rebuild's enrichment is token-free MCP sampling. Rewire or remove these
-            # as a follow-up (see ULTRACODE_STATUS.md LEFT-TO-DO). Currently inert.
-            - name: Run provider live checks
-              if: false
-              run: echo "provider live checks deferred — rebuild uses token-free MCP sampling, not OpenAI-key enrichment"
-
-    llm-mcp-live:
-        needs:
-            - changes
-            - check
-        if: needs.changes.outputs.llm_mcp == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false)
-        runs-on: ubuntu-latest
-        env:
-            HYLLA_CONFIG: .hylla/config.ci.toml
-            HYLLA_LLM_SCOPE: mcp
-            OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        steps:
-            - name: Checkout
-              uses: actions/checkout@v5
-
-            - name: Check MCP live secret
-              id: secret
-              shell: bash
-              run: |
-                  set -euo pipefail
-                  if [ -z "${OPENAI_API_KEY}" ]; then
-                    echo "available=false" >> "$GITHUB_OUTPUT"
-                    echo "OPENAI_API_KEY is not configured; skipping MCP live checks."
-                    exit 0
-                  fi
-                  echo "available=true" >> "$GITHUB_OUTPUT"
-
-            # See the note on llm-provider-live: deferred pending rewire to the
-            # token-free MCP-sampling enrichment reality.
-            - name: Run MCP live checks
-              if: false
-              run: echo "MCP live checks deferred — rebuild uses token-free MCP sampling, not OpenAI-key enrichment"
+            # Real DGraph round-trips. Adjust the filter to the crate's actual
+            # integration-test convention (feature flag vs. nextest filterset).
+            - name: Run integration tests (real DGraph)
+              run: cargo nextest run --workspace --all-features --no-fail-fast

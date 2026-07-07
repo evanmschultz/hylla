@@ -1,32 +1,187 @@
+# Hylla release — pure-Rust rewrite.
+#
+# Two artifact producers, one GitHub release per tag:
+#   * cli   — cross-platform `hylla` CLI binaries via cargo-dist (`dist`).
+#   * tauri — cross-platform desktop bundles via tauri-apps/tauri-action.
+#
+# pdfium NOTE (load-bearing, per RUST_REWRITE_LESSONS.md §6): the pdfium native
+# shared library is NOT pure Rust and MUST be bundled per-platform for BOTH the
+# CLI (doc-load page render / page text) and the Tauri app. Each build job below
+# is where that platform-specific pdfium lib gets vendored/downloaded and placed
+# next to (or linked into) the binary — wire that into cargo-dist's build hooks
+# (Cargo.toml [workspace.metadata.dist]) and Tauri's bundle resources.
+#
+# Tool versions are not pinned here (install-action/toolchain fetch latest);
+# verified pins live in docs/DEPENDENCIES.md.
+
 name: release
 
 on:
-  push:
-    tags:
-      - "v*"
-  workflow_dispatch:
+    push:
+        tags:
+            - "v*"
+    workflow_dispatch:
+        inputs:
+            tag:
+                description: Existing tag to (re)build a release for
+                required: false
+                type: string
 
 permissions:
-  contents: write
+    contents: write
+
+concurrency:
+    group: release-${{ github.ref }}
+    cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
+    # ------------------------------------------------------------------ CLI ---
+    # ASSUMPTION (verify): cargo-dist is chosen and configured under
+    # [workspace.metadata.dist] in the root Cargo.toml (run `dist init` once).
+    # If cargo-dist is NOT adopted, replace this job's build step with a plain
+    # `cargo build --release --bin hylla --target ${{ matrix.target }}` and
+    # upload the raw binary — the matrix and upload wiring stay identical.
+    cli:
+        name: cli (${{ matrix.target }})
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - os: ubuntu-latest
+                      target: x86_64-unknown-linux-gnu
+                    - os: macos-latest
+                      target: aarch64-apple-darwin
+                    - os: macos-latest
+                      target: x86_64-apple-darwin
+                    - os: windows-latest
+                      target: x86_64-pc-windows-msvc
+        runs-on: ${{ matrix.os }}
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v5
 
-      - name: Set up Go
-        uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
+            - name: Install stable Rust toolchain
+              uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: ${{ matrix.target }}
 
-      - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v6
-        with:
-          version: latest
-          args: release --clean
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            - name: Cache cargo build artifacts
+              uses: Swatinem/rust-cache@v2
+
+            - name: Install cargo-dist
+              uses: taiki-e/install-action@v2
+              with:
+                  tool: cargo-dist
+
+            # pdfium: place the per-platform native lib before building so the
+            # CLI links/bundles it. See the pdfium NOTE at the top of this file.
+
+            - name: Build CLI artifacts (cargo-dist)
+              shell: bash
+              run: dist build --target ${{ matrix.target }} --artifacts=local
+
+            - name: Upload CLI artifacts
+              uses: actions/upload-artifact@v4
+              with:
+                  name: cli-${{ matrix.target }}
+                  path: |
+                      target/distrib/*
+                      target/${{ matrix.target }}/release/hylla*
+                  if-no-files-found: warn
+
+    # Attach the CLI binaries produced above to the tag's GitHub release.
+    # softprops appends assets and creates the release if it does not yet exist,
+    # so it composes with the Tauri job regardless of ordering.
+    publish-cli:
+        name: attach CLI binaries to release
+        needs: cli
+        runs-on: ubuntu-latest
+        steps:
+            - name: Download CLI artifacts
+              uses: actions/download-artifact@v4
+              with:
+                  pattern: cli-*
+                  merge-multiple: true
+                  path: dist
+
+            - name: Attach to GitHub release
+              uses: softprops/action-gh-release@v2
+              with:
+                  tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+                  draft: true
+                  fail_on_unmatched_files: false
+                  files: dist/**
+
+    # ---------------------------------------------------------------- Tauri ---
+    # Desktop bundles for the SolidJS + Tauri v2 app. tauri-action builds the
+    # frontend + Rust shell and creates/updates a DRAFT GitHub release with the
+    # bundles attached (human reviews, then publishes).
+    #
+    # ASSUMPTION (verify): the Tauri app lives at ui/src-tauri with its frontend
+    # at ui/frontend (pnpm). Adjust projectPath / working-directory / lockfile
+    # path to the real layout.
+    tauri:
+        name: tauri (${{ matrix.os }})
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - os: macos-latest
+                      args: "--target aarch64-apple-darwin"
+                    - os: macos-latest
+                      args: "--target x86_64-apple-darwin"
+                    - os: ubuntu-latest
+                      args: ""
+                    - os: windows-latest
+                      args: ""
+        runs-on: ${{ matrix.os }}
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v5
+
+            - name: Install stable Rust toolchain
+              uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: ${{ contains(matrix.os, 'macos') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+            - name: Cache cargo build artifacts
+              uses: Swatinem/rust-cache@v2
+
+            - name: Install pnpm
+              uses: pnpm/action-setup@v4
+
+            - name: Install Node.js
+              uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+                  cache: pnpm
+                  cache-dependency-path: ui/frontend/pnpm-lock.yaml
+
+            - name: Install Linux Tauri system dependencies
+              if: matrix.os == 'ubuntu-latest'
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y \
+                      libwebkit2gtk-4.1-dev \
+                      libappindicator3-dev \
+                      librsvg2-dev \
+                      patchelf
+
+            - name: Install frontend dependencies
+              working-directory: ui/frontend
+              run: pnpm install --frozen-lockfile
+
+            # pdfium: place the per-platform native lib into the Tauri bundle
+            # resources before `tauri build`. See the pdfium NOTE at the top.
+
+            - name: Build + release Tauri app
+              uses: tauri-apps/tauri-action@v0
+              env:
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              with:
+                  projectPath: ui/src-tauri
+                  tagName: ${{ github.event.inputs.tag || github.ref_name }}
+                  releaseName: Hylla ${{ github.event.inputs.tag || github.ref_name }}
+                  releaseDraft: true
+                  prerelease: false
+                  args: ${{ matrix.args }}
