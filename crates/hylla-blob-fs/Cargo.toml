@@ -1,0 +1,22 @@
+[package]
+name = "hylla-blob-fs"
+description = "Content-addressed filesystem BlobStore (lossless doc ingestion substrate)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+sha2 = { workspace = true }
+camino = { workspace = true }
+tokio = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+pretty_assertions = { workspace = true }
+
+[lints]
+workspace = true

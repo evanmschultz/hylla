@@ -1,12 +1,6 @@
 [workspace]
 resolver = "3"
-members = [
-    "crates/hylla-model",
-    "crates/hylla-storage",
-    "crates/hylla-storage-turso",
-    "crates/hylla-blob-fs",
-    "xtask",
-]
+members = ["crates/*", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -27,7 +21,8 @@ async-trait = "0.1"
 # serde / data
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150", features = ["preserve_order"] }
-schemars = "0.8"
+# schemars 1.x is the line rmcp 2.x derives tool schemas with (bumped from 0.8 at wave-4 pre-step)
+schemars = "1.2"
 toml = "1.1"
 # errors / logging
 thiserror = "2.0.18"
@@ -46,18 +41,36 @@ libsql = { version = "0.9.30", default-features = false, features = ["core"] }
 bage = { git = "https://github.com/hylla-io/bage", tag = "v0.7.0" }
 # parallel parse
 rayon = "1.10"
+# graph algorithms (enrichment dep-leveling / SCC collapse, analytics)
+petgraph = "0.8"
+# ids
+uuid = { version = "1.23", features = ["v4", "serde"] }
+# doc ingestion (pdfium runtime binding + page raster encode)
+pdfium-render = "0.9"
+image = "0.25"
+# findings interchange (SARIF 2.1.0)
+serde-sarif = "0.8"
+# dgraph adapter (hand-rolled client over api.proto)
+tonic = "0.14"
+prost = "0.14"
+prost-types = "0.14"
+prost-build = "0.14"
+# fe dev server (Playwright target over the real core)
+axum = "0.8"
 # fs walk (gitignore-aware)
 ignore = "0.4.27"
 # mcp
 rmcp = { version = "2.1", features = ["server", "transport-io"] }
 # http (embeddings / OpenAI-compat)
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-tls"] }
+# 0.13 renamed the TLS features: `rustls-tls` (0.12) → `rustls`
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "http2"] }
 # cli
 clap = { version = "4.6", features = ["derive"] }
 # dev / test
 insta = "1.48"
 tempfile = "3.27"
 pretty_assertions = "1.4"
+testcontainers = "0.27"
 
 [workspace.lints.clippy]
 # -D warnings is applied in CI / xtask; these raise a few extras to warn locally.

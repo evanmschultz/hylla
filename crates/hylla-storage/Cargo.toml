@@ -1,0 +1,24 @@
+[package]
+name = "hylla-storage"
+description = "Storage port: the one trait every adapter implements (atomic apply, cursor-drained reads, time-travel, search)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+hylla-model = { path = "../hylla-model" }
+async-trait = { workspace = true }
+futures = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[lints]
+workspace = true

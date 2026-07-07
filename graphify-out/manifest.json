@@ -1,0 +1,237 @@
+{
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/settings.json": {
+    "mtime": 1783405864.9754078,
+    "ast_hash": "dcdc94b719871b03ff856f9a4adf4944",
+    "semantic_hash": "dcdc94b719871b03ff856f9a4adf4944"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.devcontainer/devcontainer-lock.json": {
+    "mtime": 1783404835.8537955,
+    "ast_hash": "2a8d23b36692dd04d474349eaabdc8d9",
+    "semantic_hash": "2a8d23b36692dd04d474349eaabdc8d9"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.devcontainer/devcontainer.json": {
+    "mtime": 1783404130.0144928,
+    "ast_hash": "8e1b018c618aa90a5ca12aa78cbf05c4",
+    "semantic_hash": "8e1b018c618aa90a5ca12aa78cbf05c4"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.devcontainer/post-create.sh": {
+    "mtime": 1783404368.015727,
+    "ast_hash": "e383a9398aff3abf2b3d8dac0ed661aa",
+    "semantic_hash": "e383a9398aff3abf2b3d8dac0ed661aa"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.mcp.json": {
+    "mtime": 1783405909.2350771,
+    "ast_hash": "0344be4a4bbc20c5dc17a690fff131c6",
+    "semantic_hash": "0344be4a4bbc20c5dc17a690fff131c6"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/xtask/src/main.rs": {
+    "mtime": 1783403423.2373266,
+    "ast_hash": "f3ed50f3085e6a7238df254d39861062",
+    "semantic_hash": "f3ed50f3085e6a7238df254d39861062"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-closeout.md": {
+    "mtime": 1783393725.425027,
+    "ast_hash": "974fac612dc157cfd2bb88dcb8e19651",
+    "semantic_hash": "974fac612dc157cfd2bb88dcb8e19651"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-fe-build-qa-falsification.md": {
+    "mtime": 1783393725.4251828,
+    "ast_hash": "a5dd08981fbabe5330e7adb652ee0dea",
+    "semantic_hash": "a5dd08981fbabe5330e7adb652ee0dea"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-fe-build-qa-proof.md": {
+    "mtime": 1783393725.4253457,
+    "ast_hash": "9a18bf262861ee713594d939d981675d",
+    "semantic_hash": "9a18bf262861ee713594d939d981675d"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-fe-builder.md": {
+    "mtime": 1783393725.4256117,
+    "ast_hash": "f58214d5c9ba33d06f82357de8b83b0d",
+    "semantic_hash": "f58214d5c9ba33d06f82357de8b83b0d"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-fe-plan-qa-falsification.md": {
+    "mtime": 1783393725.4258132,
+    "ast_hash": "4e718ecf29ff3ddb187d3a020da1755a",
+    "semantic_hash": "4e718ecf29ff3ddb187d3a020da1755a"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-fe-plan-qa-proof.md": {
+    "mtime": 1783393725.4260283,
+    "ast_hash": "69c8a143e76bb77eef4102afa9e09491",
+    "semantic_hash": "69c8a143e76bb77eef4102afa9e09491"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-fe-planning.md": {
+    "mtime": 1783393725.4262846,
+    "ast_hash": "58cfb1a7984e8a568efe744594e59094",
+    "semantic_hash": "58cfb1a7984e8a568efe744594e59094"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-fe-qa-falsification.md": {
+    "mtime": 1779393171.0284617,
+    "ast_hash": "74bb423e778b9f0eef9a610076354493",
+    "semantic_hash": "74bb423e778b9f0eef9a610076354493"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-fe-qa-proof.md": {
+    "mtime": 1779393171.0360203,
+    "ast_hash": "d75053799b37f30b013a8c76faad4ed2",
+    "semantic_hash": "d75053799b37f30b013a8c76faad4ed2"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-go-build-qa-falsification.md": {
+    "mtime": 1783393725.4264548,
+    "ast_hash": "a289f3998e51e0644e44b623f799ce92",
+    "semantic_hash": "a289f3998e51e0644e44b623f799ce92"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-go-build-qa-proof.md": {
+    "mtime": 1783393725.4266407,
+    "ast_hash": "8cb55022a0b25d4a2b12ee9b926ab975",
+    "semantic_hash": "8cb55022a0b25d4a2b12ee9b926ab975"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-go-builder.md": {
+    "mtime": 1783393725.4269028,
+    "ast_hash": "ebb5a715e0a24e0473aa22c77398c5ed",
+    "semantic_hash": "ebb5a715e0a24e0473aa22c77398c5ed"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-go-plan-qa-falsification.md": {
+    "mtime": 1783393725.427189,
+    "ast_hash": "e2c38dabf00c9c8e6fda6c350ea5ff84",
+    "semantic_hash": "e2c38dabf00c9c8e6fda6c350ea5ff84"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-go-plan-qa-proof.md": {
+    "mtime": 1783393725.4273407,
+    "ast_hash": "7cc383d1e3726649d2db83736475b6a6",
+    "semantic_hash": "7cc383d1e3726649d2db83736475b6a6"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-go-planning.md": {
+    "mtime": 1783393725.4274917,
+    "ast_hash": "0d677dffda9a99f98fbc2d0a3d60b532",
+    "semantic_hash": "0d677dffda9a99f98fbc2d0a3d60b532"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-go-qa-falsification.md": {
+    "mtime": 1779393171.0519838,
+    "ast_hash": "f990b891c38ac9feed389f687bfe5611",
+    "semantic_hash": "f990b891c38ac9feed389f687bfe5611"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-go-qa-proof.md": {
+    "mtime": 1779393171.0567746,
+    "ast_hash": "4c7adc1cf3408265831c2a6eac57e6c7",
+    "semantic_hash": "4c7adc1cf3408265831c2a6eac57e6c7"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-rs-builder.md": {
+    "mtime": 1783404269.0587578,
+    "ast_hash": "a3b42ed348b4d1289cf42eaf6832e7d8",
+    "semantic_hash": "a3b42ed348b4d1289cf42eaf6832e7d8"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-rs-planning.md": {
+    "mtime": 1783404290.7092464,
+    "ast_hash": "cb460c5c46de62fe9bc5dce2a4548a07",
+    "semantic_hash": "cb460c5c46de62fe9bc5dce2a4548a07"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-rs-qa-falsification.md": {
+    "mtime": 1783404326.6825073,
+    "ast_hash": "6028ea85b206cfcdfbbe95af69132ed1",
+    "semantic_hash": "6028ea85b206cfcdfbbe95af69132ed1"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.claude/agents/ta-rs-qa-proof.md": {
+    "mtime": 1783404310.9138186,
+    "ast_hash": "ca1700ea504cd31e6804f42b8f0f9b15",
+    "semantic_hash": "ca1700ea504cd31e6804f42b8f0f9b15"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.github/workflows/ci.yml": {
+    "mtime": 1783397362.4428127,
+    "ast_hash": "dfdfcfae3adc9d6576f2e60dfea241fe",
+    "semantic_hash": "dfdfcfae3adc9d6576f2e60dfea241fe"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/.github/workflows/release.yml": {
+    "mtime": 1783397389.6732194,
+    "ast_hash": "ce2ab97edd830975d4f96eafe021a5f9",
+    "semantic_hash": "ce2ab97edd830975d4f96eafe021a5f9"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/AGENTS.md": {
+    "mtime": 1783397329.4659152,
+    "ast_hash": "982539b7483238abfb4a499295216a0f",
+    "semantic_hash": "982539b7483238abfb4a499295216a0f"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/CLAUDE.md": {
+    "mtime": 1783397172.1613011,
+    "ast_hash": "1fb910976aacfb1d53795ba44afe50fa",
+    "semantic_hash": "1fb910976aacfb1d53795ba44afe50fa"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/README.md": {
+    "mtime": 1783397305.5774364,
+    "ast_hash": "0d8d804a3ce04fc98c3c7746f446ca22",
+    "semantic_hash": "0d8d804a3ce04fc98c3c7746f446ca22"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/REWRITE_KICKOFF.md": {
+    "mtime": 1783390327.7647085,
+    "ast_hash": "68fe42843ed463aa10e484fafa3d7677",
+    "semantic_hash": "68fe42843ed463aa10e484fafa3d7677"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/SPEC.md": {
+    "mtime": 1783393725.4466364,
+    "ast_hash": "43baf23d89054c74991ef20eb5b9c110",
+    "semantic_hash": "43baf23d89054c74991ef20eb5b9c110"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/docs/DEPENDENCIES.md": {
+    "mtime": 1783397350.4649763,
+    "ast_hash": "617b1d9e85c6e766c9b88ff1bb143301",
+    "semantic_hash": "617b1d9e85c6e766c9b88ff1bb143301"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/docs/RUST_REWRITE_EVALUATION.md": {
+    "mtime": 1783393725.4514132,
+    "ast_hash": "4f80f59a8eb0bf3cde9295e6ca5948ce",
+    "semantic_hash": "4f80f59a8eb0bf3cde9295e6ca5948ce"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/docs/RUST_REWRITE_LESSONS.md": {
+    "mtime": 1783393725.4516404,
+    "ast_hash": "ac93bf7f397f860855395da62cf90c39",
+    "semantic_hash": "ac93bf7f397f860855395da62cf90c39"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/docs/dep-digests/bage.md": {
+    "mtime": 1783403346.4464352,
+    "ast_hash": "3225c6b517e36004c7c6cc2569ef6f61",
+    "semantic_hash": "3225c6b517e36004c7c6cc2569ef6f61"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/docs/dep-digests/flyta.md": {
+    "mtime": 1783403363.9367118,
+    "ast_hash": "ce0dfa590aa1a4ea3c1ca2256cd171ea",
+    "semantic_hash": "ce0dfa590aa1a4ea3c1ca2256cd171ea"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/docs/legacy-reference/HYLLA_NODE_CONTRACT.md": {
+    "mtime": 1783393725.4433925,
+    "ast_hash": "c2682fdaeec2891b6a06e611d744f706",
+    "semantic_hash": "c2682fdaeec2891b6a06e611d744f706"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/docs/legacy-reference/MCP_TOOLS.md": {
+    "mtime": 1783392587.515314,
+    "ast_hash": "965ea152b25faa7dd90b5c8396ff3ed7",
+    "semantic_hash": "965ea152b25faa7dd90b5c8396ff3ed7"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/docs/legacy-reference/POLYGLOT_GDD_DESIGN_NOTES.md": {
+    "mtime": 1783393725.444325,
+    "ast_hash": "9beba2b658b62bbcfae53f26dd024a4d",
+    "semantic_hash": "9beba2b658b62bbcfae53f26dd024a4d"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/docs/legacy-reference/README_NOTES.md": {
+    "mtime": 1783392587.5187492,
+    "ast_hash": "9b47ee6fe1ee2f02294188bcad8f1cf0",
+    "semantic_hash": "9b47ee6fe1ee2f02294188bcad8f1cf0"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/docs/legacy-reference/TUI_GRAPH_EXPLORER_CONSENSUS_2026_04_01.md": {
+    "mtime": 1783392587.5221014,
+    "ast_hash": "a8b28073cf3fde920ff73178bd6d0b3a",
+    "semantic_hash": "a8b28073cf3fde920ff73178bd6d0b3a"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/docs/legacy-reference/VERSION_SNAPSHOT_LINEAGE_WORKLOG_2026_04_02.md": {
+    "mtime": 1783392587.5233998,
+    "ast_hash": "d9f7fc417fe96ddbbc56807dc78a9e2f",
+    "semantic_hash": "d9f7fc417fe96ddbbc56807dc78a9e2f"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/docs/legacy-reference/code_graph_architecture.md": {
+    "mtime": 1783393725.4502132,
+    "ast_hash": "4fa760ff640cc19e5da4698d482326a6",
+    "semantic_hash": "4fa760ff640cc19e5da4698d482326a6"
+  },
+  "/Users/evanschultz/Developer/hylla/hylla/main/docs/legacy-reference/investigation-layer-design-2026-06-15.md": {
+    "mtime": 1783393725.4519503,
+    "ast_hash": "462b634415244ae55fae86d326bc77d2",
+    "semantic_hash": "462b634415244ae55fae86d326bc77d2"
+  }
+}

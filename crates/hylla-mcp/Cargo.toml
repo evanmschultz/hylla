@@ -1,0 +1,41 @@
+[package]
+name = "hylla-mcp"
+description = "MCP surface over rmcp/stdio: scope-gated typed tools with generated docs (search, read, analytics, enrich, concepts, debrief, ingest, gdd)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+hylla-model = { path = "../hylla-model" }
+hylla-storage = { path = "../hylla-storage" }
+hylla-search = { path = "../hylla-search" }
+hylla-debrief = { path = "../hylla-debrief" }
+hylla-enrich = { path = "../hylla-enrich" }
+hylla-concept = { path = "../hylla-concept" }
+hylla-ingest = { path = "../hylla-ingest" }
+hylla-gdd = { path = "../hylla-gdd" }
+hylla-llm = { path = "../hylla-llm" }
+hylla-config = { path = "../hylla-config" }
+rmcp = { workspace = true }
+schemars = { workspace = true }
+uuid = { workspace = true }
+tokio = { workspace = true }
+futures = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+hylla-storage-turso = { path = "../hylla-storage-turso" }
+hylla-test-support = { path = "../hylla-test-support" }
+tempfile = { workspace = true }
+insta = { workspace = true }
+pretty_assertions = { workspace = true }
+
+[lints]
+workspace = true

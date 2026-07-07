@@ -1,0 +1,43 @@
+[package]
+name = "hylla-cli"
+description = "The hylla binary: clap command tree, typed Report seam with global --json, stdio serve"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "hylla"
+path = "src/main.rs"
+
+[dependencies]
+hylla-model = { path = "../hylla-model" }
+hylla-storage = { path = "../hylla-storage" }
+hylla-storage-turso = { path = "../hylla-storage-turso" }
+hylla-blob-fs = { path = "../hylla-blob-fs" }
+hylla-ingest = { path = "../hylla-ingest" }
+hylla-search = { path = "../hylla-search" }
+hylla-debrief = { path = "../hylla-debrief" }
+hylla-enrich = { path = "../hylla-enrich" }
+hylla-concept = { path = "../hylla-concept" }
+hylla-gdd = { path = "../hylla-gdd" }
+hylla-llm = { path = "../hylla-llm" }
+hylla-mcp = { path = "../hylla-mcp" }
+hylla-config = { path = "../hylla-config" }
+clap = { workspace = true }
+anyhow = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+insta = { workspace = true }
+tempfile = { workspace = true }
+pretty_assertions = { workspace = true }
+
+[lints]
+workspace = true

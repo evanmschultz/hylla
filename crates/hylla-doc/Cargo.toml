@@ -1,0 +1,28 @@
+[package]
+name = "hylla-doc"
+description = "Lossless document ingestion: DocLoader trait, pdfium page render + per-page text, blob-backed layers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+hylla-model = { path = "../hylla-model" }
+hylla-blob-fs = { path = "../hylla-blob-fs" }
+pdfium-render = { workspace = true }
+image = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+camino = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+pretty_assertions = { workspace = true }
+
+[lints]
+workspace = true

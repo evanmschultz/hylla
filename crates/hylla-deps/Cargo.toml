@@ -1,0 +1,32 @@
+[package]
+name = "hylla-deps"
+description = "Dependency surfaces: manifest/lock parsing, drift checking, cross-surface vulnerability JOIN"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+hylla-model = { path = "../hylla-model" }
+hylla-storage = { path = "../hylla-storage" }
+hylla-findings = { path = "../hylla-findings" }
+tokio = { workspace = true }
+futures = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+camino = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+hylla-storage-turso = { path = "../hylla-storage-turso" }
+hylla-test-support = { path = "../hylla-test-support" }
+tempfile = { workspace = true }
+pretty_assertions = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,25 @@
+[package]
+name = "hylla-model"
+description = "Core domain types for the Hylla knowledge graph (nodes, edges, versions, slugs, provenance)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }
+smol_str = { workspace = true }
+camino = { workspace = true }
+xxhash-rust = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[lints]
+workspace = true

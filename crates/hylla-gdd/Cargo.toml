@@ -1,0 +1,33 @@
+[package]
+name = "hylla-gdd"
+description = "GDD edit leg: file-first two-phase dual-write coordinator over bage Session, drift taxonomy, structural re-ingest"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+hylla-model = { path = "../hylla-model" }
+hylla-storage = { path = "../hylla-storage" }
+hylla-ingest = { path = "../hylla-ingest" }
+bage = { workspace = true }
+tokio = { workspace = true }
+futures = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+camino = { workspace = true }
+xxhash-rust = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+hylla-storage-turso = { path = "../hylla-storage-turso" }
+hylla-test-support = { path = "../hylla-test-support" }
+tempfile = { workspace = true }
+pretty_assertions = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,25 @@
+[package]
+name = "hylla-test-support"
+description = "Shared test substrate: storage contract suite, real-data fixtures, container bootstrap (never behavioral mocks)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+hylla-model = { path = "../hylla-model" }
+hylla-storage = { path = "../hylla-storage" }
+tokio = { workspace = true }
+futures = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tempfile = { workspace = true }
+pretty_assertions = { workspace = true }
+testcontainers = { workspace = true }
+
+[lints]
+workspace = true

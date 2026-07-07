@@ -1,12 +1,5 @@
 {
   "mcpServers": {
-    "ta": {
-      "command": "ta",
-      "args": [
-        "--project",
-        "${HYLLA_REPO:-/Users/evanschultz/Documents/Code/hylla/hylla/main}"
-      ]
-    },
     "hylla": {
       "command": "/Users/evanschultz/Documents/Code/hylla/hylla/main/bin/hylla",
       "args": ["serve"],
@@ -28,7 +21,7 @@
         "mcp",
         "-m",
         "graphify.serve",
-        "${HYLLA_REPO:-/Users/evanschultz/Documents/Code/hylla/hylla/main}/graphify-out/graph.json"
+        "${HYLLA_REPO:-/Users/evanschultz/Developer/hylla/hylla/main}/graphify-out/graph.json"
       ]
     }
   }

@@ -1,0 +1,23 @@
+[package]
+name = "hylla-findings"
+description = "Falsifiable findings + SARIF 2.1.0 interchange"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+hylla-model = { path = "../hylla-model" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde-sarif = { workspace = true }
+thiserror = { workspace = true }
+camino = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[lints]
+workspace = true

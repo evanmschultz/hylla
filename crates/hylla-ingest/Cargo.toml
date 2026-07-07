@@ -1,0 +1,38 @@
+[package]
+name = "hylla-ingest"
+description = "bage-driven structural ingest: walker, router, code/doc builders, slug registry, surfaces, pipeline"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+hylla-model = { path = "../hylla-model" }
+hylla-storage = { path = "../hylla-storage" }
+hylla-blob-fs = { path = "../hylla-blob-fs" }
+hylla-doc = { path = "../hylla-doc" }
+bage = { workspace = true }
+ignore = { workspace = true }
+rayon = { workspace = true }
+tokio = { workspace = true }
+futures = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+camino = { workspace = true }
+smol_str = { workspace = true }
+xxhash-rust = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+hylla-storage-turso = { path = "../hylla-storage-turso" }
+hylla-test-support = { path = "../hylla-test-support" }
+tempfile = { workspace = true }
+pretty_assertions = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,36 @@
+[package]
+name = "hylla-fe-api"
+description = "The FE contract: FeApi trait + typed DTOs, shared by the Tauri command shim and the axum dev server (Playwright target)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+hylla-model = { path = "../hylla-model" }
+hylla-storage = { path = "../hylla-storage" }
+hylla-storage-turso = { path = "../hylla-storage-turso" }
+hylla-ingest = { path = "../hylla-ingest" }
+hylla-search = { path = "../hylla-search" }
+hylla-enrich = { path = "../hylla-enrich" }
+hylla-concept = { path = "../hylla-concept" }
+hylla-config = { path = "../hylla-config" }
+axum = { workspace = true }
+tokio = { workspace = true }
+futures = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+hylla-test-support = { path = "../hylla-test-support" }
+tempfile = { workspace = true }
+pretty_assertions = { workspace = true }
+
+[lints]
+workspace = true
