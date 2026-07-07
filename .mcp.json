@@ -4,15 +4,18 @@
       "command": "ta",
       "args": [
         "--project",
-        "${HYLLA_REPO:-/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation}"
+        "${HYLLA_REPO:-/Users/evanschultz/Documents/Code/hylla/hylla/main}"
       ]
     },
     "hylla": {
-      "command": "/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation/bin/hylla",
+      "command": "/Users/evanschultz/Documents/Code/hylla/hylla/main/bin/hylla",
       "args": ["serve"],
       "env": {
         "HYLLA_DGRAPH_ENDPOINT": "localhost:9080",
-        "HYLLA_DEBRIEFS_DIR": "/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation/.hylla/debriefs/"
+        "HYLLA_DEBRIEFS_DIR": "/Users/evanschultz/Documents/Code/hylla/hylla/main/.hylla/debriefs/",
+        "HYLLA_EMBED_BASE_URL": "http://host.docker.internal:11434/v1",
+        "HYLLA_EMBED_MODEL": "qwen3-embedding:8b",
+        "HYLLA_EMBED_THRESHOLD": "0.60"
       }
     },
     "graphify": {
@@ -25,7 +28,7 @@
         "mcp",
         "-m",
         "graphify.serve",
-        "${HYLLA_REPO:-/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation}/graphify-out/graph.json"
+        "${HYLLA_REPO:-/Users/evanschultz/Documents/Code/hylla/hylla/main}/graphify-out/graph.json"
       ]
     }
   }

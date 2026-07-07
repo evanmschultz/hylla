@@ -11,10 +11,10 @@
 
   "//": "Mount the PARENT Code/hylla at the SAME path so: (1) the bare repo at Code/hylla/hylla keeps git-worktree linkage, (2) @hylla/stil (file:../../../../stil/main from ui/frontend) resolves, (3) sibling ta worktree builds, (4) .mcp.json absolute-path defaults resolve unchanged. Blast radius = your git-backed hylla repos only; NO host secrets are mounted.",
   "workspaceMount": "source=/Users/evanschultz/Documents/Code/hylla,target=/Users/evanschultz/Documents/Code/hylla,type=bind",
-  "workspaceFolder": "/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation",
+  "workspaceFolder": "/Users/evanschultz/Documents/Code/hylla/hylla/main",
 
   "remoteEnv": {
-    "HYLLA_REPO": "/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation",
+    "HYLLA_REPO": "/Users/evanschultz/Documents/Code/hylla/hylla/main",
     "HYLLA_BIN": "hylla",
     "PATH": "${containerEnv:PATH}:/home/vscode/.local/bin:/home/vscode/go/bin",
     "GH_TOKEN": "${localEnv:HYLLA_GH_TOKEN}"

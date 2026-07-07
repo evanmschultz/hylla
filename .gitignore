@@ -1,118 +1,81 @@
-# Binaries for programs and plugins
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
+# --- Rust ---
+/target/
+**/target/
+*.rs.bk
+*.pdb
+# cargo-llvm-cov / nextest artifacts
+/coverage/
+*.profraw
+*.profdata
+lcov.info
 
-# Test binary, built with `go test -c`
-*.test
+# --- Node / Tauri frontend ---
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+# Tauri build output
+/app/src-tauri/target/
+/app/dist/
 
-# Output of the go coverage tool, specifically when used with LiteIDE
-*.out
+# --- Playwright / e2e ---
+test-results/
+playwright-report/
+/.playwright-mcp/
 
-# Dependency directories (remove the comment below to include it)
-# vendor/
+# --- Local runtime state (Hylla) ---
+# All .hylla/ contents are local-only state; only config.example.toml is tracked.
+/.hylla/*
+!/.hylla/config.example.toml
+**/.hylla/runtime/
+**/.hylla/blobs/
+**/.hylla/debriefs/
 
-# Go workspace file
-go.work
-go.work.sum
-
-# Environment variables
+# --- Environment / secrets ---
 .env
 .env.local
 .envrc
 .tool-versions
 .direnv/
+/PRIVATE_COSTS_NOTES.md
 
-# IDE specific files
+# --- Editor / OS ---
 .idea/
 .vscode/
-
-# pnpm content-addressable store — should never live at repo root; only
-# inside ui/frontend/node_modules. A stray .pnpm-store/ at the repo root
-# is a cross-project cache spill from running pnpm from the wrong cwd.
-.pnpm-store/
+.DS_Store
+Thumbs.db
 *.swp
 *.swo
 *~
 
-# AI/editor tool state
+# --- AI/editor tool state ---
 .cursor/
 .cursorignore
 .warp/
 .crush/
 .copilot/
-.github/copilot/
+.claude-transfer/
 
-# OS specific files
-.DS_Store
-Thumbs.db
-
-# Project specific
-/tmp/
-/.tmp/
-/.go-cache/
-.cache/
-*.log
-/bin/*
-!/bin/agent-dispatch.sh
-# All .hylla/ contents are local-only state for now; only the documented
-# config.example.toml is tracked. Any new file under .hylla/ (logs, runtime
-# state, cache, graph snapshots, generated configs) is ignored by default.
-/.hylla/*
-!/.hylla/config.example.toml
-**/.hylla/runtime/
-/PRIVATE_COSTS_NOTES.md
-/worklogs/
-coverage.html
-
-# Test fixture repos (cloned from GitHub, not tracked)
-.test-fixtures/
-
-# Git worktree local infrastructure (team conventions)
+# --- Git worktree local infrastructure ---
 /.worktrees/
 /.bare/
 /.bare.git/
 
-# Agent ignores
-# NOTE (2026-05-25): the bin/sh + claude agent apparatus (dispatcher, chains,
-# gate hook, settings hook-registration, personas) is INTERIM. It is tracked so
-# git keeps the full history; it will be DELETED once the sand MCP — then the
-# tillsyn MCP — replace it. The planning/spec MDs are tracked for the same
-# reason. Track everything; let git record the eventual removal.
+# --- Test fixture repos (cloned from GitHub, not tracked) ---
+.test-fixtures/
+
+# --- Transient inspection artifacts ---
+/hylla-*.png
+*.log
+
+# --- Claude Code agent state (personas/hooks/settings tracked selectively) ---
 .claude/*
-!.claude/agent-chains.sh
 !.claude/settings.json
 !.claude/hooks/
-!.claude/hooks/ta_action_gate.py
 .claude/hooks/*.log
 .claude/hooks/__pycache__/
 .claude/hooks/*.pyc
-# Per-run dispatch audit trace (full tool-call / stdout / stderr per dispatch) —
-# transient veracity + sand-reference data, never tracked.
 .claude/agent-runs/
 !.claude/agents/
 .claude/agents/*
-!.claude/agents/ta-*.md
-.codex/
-
-/.hylla/runtime/
-.tillsyn/
-
-# Transient inspection artifacts (orchestrator-side playwright MCP captures)
-/hylla-route-*.png
-/hylla-r2-*.png
-/hylla-r3-*.png
-/drop_*.png
-/.playwright-mcp/
-
-# wails build artifacts
-/ui/build/
-/ui/frontend/dist/
-/ui/frontend/node_modules/
-/ui/frontend/.astro/
-/ui/frontend/test-results/
-/ui/frontend/playwright-report/
-/ui/frontend/wailsjs/
-/graphify-out/
+!.claude/agents/*.md
