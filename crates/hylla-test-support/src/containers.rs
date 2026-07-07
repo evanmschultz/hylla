@@ -30,6 +30,14 @@ pub const DGRAPH_HTTP_PORT: u16 = 8080;
 /// test run (and CI) exercises the exact server version the product targets,
 /// not whatever happens to be current when the image is pulled.
 ///
+/// Waits on *either* stdout or stderr for the ready message: verified live,
+/// DGraph v25.3.5 Alpha logs `"Server is ready: OK"` to **stderr**, not
+/// stdout. A stdout-only wait strategy never observes it, so every
+/// dgraph-tier test previously spun for the full `testcontainers` startup
+/// timeout before failing loudly. `message_on_either_std` is robust to which
+/// stream a future patch release chooses without going back to a silent
+/// stdout-only wait.
+///
 /// # Errors
 /// Propagates whatever `testcontainers` reports (Docker unavailable, image
 /// pull failure, readiness timeout) — callers in `#[ignore]`-gated `dgraph`
@@ -40,7 +48,7 @@ pub async fn start_dgraph() -> Result<ContainerAsync<GenericImage>, Testcontaine
     GenericImage::new("dgraph/standalone", "v25.3.5")
         .with_exposed_port(DGRAPH_GRPC_PORT.tcp())
         .with_exposed_port(DGRAPH_HTTP_PORT.tcp())
-        .with_wait_for(WaitFor::message_on_stdout("Server is ready"))
+        .with_wait_for(WaitFor::message_on_either_std("Server is ready"))
         .start()
         .await
 }
@@ -62,5 +70,38 @@ mod tests {
         {
         }
         assert_is_fn(start_dgraph);
+    }
+
+    /// Actually starts a real `dgraph/standalone:v25.3.5` container and
+    /// proves the readiness wait strategy observes DGraph's ready message —
+    /// self-test for the stdout→stderr/either-stream fix above. Requires a
+    /// running Docker daemon, so it's `#[ignore]`-gated per the workspace's
+    /// env-gated-tier convention: `cargo nextest run -p hylla-test-support
+    /// --run-ignored ignored-only` runs it; a normal `cargo nextest run`
+    /// reports it SKIP rather than a false pass.
+    #[tokio::test]
+    #[ignore = "requires Docker; run via --run-ignored ignored-only"]
+    async fn start_dgraph_reaches_ready_without_timing_out() {
+        let container = start_dgraph().await.expect(
+            "dgraph container should reach ready state before the testcontainers startup timeout",
+        );
+
+        let grpc_port = container
+            .get_host_port_ipv4(DGRAPH_GRPC_PORT)
+            .await
+            .expect("mapped gRPC port should be resolvable once the container is ready");
+        let http_port = container
+            .get_host_port_ipv4(DGRAPH_HTTP_PORT)
+            .await
+            .expect("mapped HTTP port should be resolvable once the container is ready");
+
+        assert_ne!(
+            grpc_port, 0,
+            "gRPC host port should be mapped to a real port"
+        );
+        assert_ne!(
+            http_port, 0,
+            "HTTP host port should be mapped to a real port"
+        );
     }
 }

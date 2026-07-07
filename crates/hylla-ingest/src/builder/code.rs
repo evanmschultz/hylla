@@ -52,7 +52,7 @@ use thiserror::Error;
 
 use crate::builder::ids::{self, BlockPos};
 use crate::builder::registry::{self, NodeLookup, SlotResolution};
-use crate::parser::{ParsedBlock, ParsedFile};
+use crate::parser::ParsedFile;
 
 /// Tree-sitter node kinds this crate currently recognizes as an import
 /// statement. Only `use_declaration` (Rust) is verified live against bage
@@ -148,8 +148,45 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
         // belongs to an already-resolved sibling rather than to itself.
         let mut content_matches: Vec<Option<String>> = Vec::with_capacity(parsed.blocks.len());
         let mut consumed_slugs: HashSet<String> = HashSet::new();
-        for block in &parsed.blocks {
-            let content_id = content_anchor_id(artifact, &file_segment, block);
+        // Two-or-more SIBLINGS (same `pos.parent`, same `kind`) can be
+        // byte-for-byte IDENTICAL — most commonly a bare attribute repeated
+        // verbatim (`#[test]` above every fn in a test module), or an
+        // identical statement duplicated across two different function
+        // bodies — so `(kind, region_hash)` alone is not always a unique
+        // fingerprint within one file. `content_chains[i]` is this block's
+        // full ancestor fingerprint chain (built from its PARENT's own
+        // already-computed chain, since `ids::nest` + source-order iteration
+        // guarantee a parent's index always precedes its children's), so two
+        // identical-content blocks under two DIFFERENT parents never share a
+        // chain even when a same-(parent, kind, region_hash) occurrence
+        // counter alone would otherwise collide them. It never affects the
+        // common case (content unique among its `(parent, kind)` siblings is
+        // always the sole member of its local group, so it always gets
+        // ordinal 0 there, independent of the raw sibling-index values —
+        // which is what keeps signal 1 position-independent for that case).
+        let mut content_ordinals: HashMap<(Option<usize>, String, String), u32> = HashMap::new();
+        let mut content_chains: Vec<String> = Vec::with_capacity(parsed.blocks.len());
+        for (i, block) in parsed.blocks.iter().enumerate() {
+            let group_key = (
+                positions[i].parent,
+                block.kind.clone(),
+                block.locator.region_hash.as_str().to_string(),
+            );
+            let counter = content_ordinals.entry(group_key).or_insert(0);
+            let ordinal = *counter;
+            *counter += 1;
+
+            let parent_chain: &str = match positions[i].parent {
+                Some(p) => &content_chains[p],
+                None => file_segment.as_str(),
+            };
+            let chain = format!(
+                "{parent_chain}/{}:{}:{ordinal}",
+                block.kind,
+                block.locator.region_hash.as_str()
+            );
+
+            let content_id = content_anchor_id(artifact, &chain);
             let found = self
                 .reader
                 .lookup(&scope, &content_id)
@@ -160,6 +197,7 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                 consumed_slugs.insert(slug.clone());
             }
             content_matches.push(slug);
+            content_chains.push(chain);
         }
 
         let mut resolved_segments: Vec<Vec<String>> = Vec::with_capacity(parsed.blocks.len());
@@ -182,7 +220,20 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                 None => (vec![file_segment.clone()], file_id.clone()),
             };
 
-            let dedup_scope = format!("{}#{}", parent_segments.join("/"), block.kind);
+            // Scoped by parent path ONLY, deliberately NOT also by
+            // `block.kind`: a resolved `NodeId` is built purely from
+            // `parent_segments` + the stable slug (`own_segments` below) —
+            // it carries no kind marker — so two same-named siblings that
+            // differ only in kind under the SAME parent (e.g. `struct Foo`
+            // and `impl Foo` both top-level, or `impl Foo` and `impl Trait
+            // for Foo`, a hugely common real-Rust shape) must still be
+            // deduped against EACH OTHER, not against a kind-partitioned
+            // counter that would let both mint the un-suffixed `Foo` slug
+            // and collide into the same id ([`BuildError::DuplicateNodeId`],
+            // reproduced live ingesting `hylla-model`'s own
+            // `ArtifactRef`/`impl ArtifactRef`/`impl fmt::Display for
+            // ArtifactRef` trio).
+            let dedup_scope = parent_segments.join("/");
 
             // `renamed_from`, once `Some`, is the OLD slug this block's
             // primary id must alias FROM — the only case that mints a
@@ -196,7 +247,7 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                     // disambiguating suffix.
                     candidate_slugs
                         .entry(i)
-                        .or_insert_with(|| dedup.next(&dedup_scope, &block.name));
+                        .or_insert_with(|| dedup.next(&dedup_scope, effective_name(&block.name)));
                     (prior_slug.clone(), None)
                 } else {
                     // Signal 2: resolve this block's WHOLE (parent, kind)
@@ -221,7 +272,9 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
                         for &j in &member_indices {
                             let slug = candidate_slugs
                                 .entry(j)
-                                .or_insert_with(|| dedup.next(&dedup_scope, &parsed.blocks[j].name))
+                                .or_insert_with(|| {
+                                    dedup.next(&dedup_scope, effective_name(&parsed.blocks[j].name))
+                                })
                                 .clone();
                             members.push((j, slug));
                         }
@@ -261,7 +314,7 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
             // The content anchor always gets (re)written under this
             // block's CURRENT bytes, recording its resolved slug — this is
             // what lets a future unchanged re-ingest hit signal 1 directly.
-            let content_id = content_anchor_id(artifact, &file_segment, block);
+            let content_id = content_anchor_id(artifact, &content_chains[i]);
             out.nodes
                 .push(anchor_node(&content_id, &scope, &stable_slug, version));
 
@@ -310,24 +363,41 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
     }
 }
 
-/// The content-match anchor id for `block` (module doc, signal 1): keyed by
-/// `file_segment` + `block.kind` + `block.locator.region_hash`, NOT by any
-/// resolved parent-chain segment, so this lookup never depends on another
-/// block having resolved first — every block in the file can be probed in
-/// one order-independent first pass (`build_file`'s pass 1) regardless of
-/// containment nesting or source order.
-fn content_anchor_id(artifact: &ArtifactRef, file_segment: &str, block: &ParsedBlock) -> NodeId {
-    ids::build_id(
-        artifact,
-        &[
-            file_segment.to_string(),
-            format!(
-                "#content:{}:{}",
-                block.kind,
-                block.locator.region_hash.as_str()
-            ),
-        ],
-    )
+/// Stable fallback used in place of a block's raw name when bage found none
+/// (e.g. a glob import `use super::*;` in a test module — real, common Rust,
+/// not a parse error: `bage::inspect::read_blocks` reports `name: ""` for it,
+/// same shape as [`hylla_model::SlugDeduper`]'s empty-title fallback for
+/// markdown headings). Without this, [`decl_node`] would mint a `NodeCore`
+/// with an empty `name`, which `hylla_model::Node::validate` rejects
+/// (`NodeError::EmptyName`) at `apply` time — surfaced downstream, far from
+/// its actual cause, instead of never arising.
+const EMPTY_BLOCK_NAME_FALLBACK: &str = "anonymous";
+
+/// Substitutes [`EMPTY_BLOCK_NAME_FALLBACK`] for `name` when bage found no
+/// name for a block; otherwise passes `name` through unchanged. Every
+/// identity/name-derivation input in [`CodeBuilder::build_file`] and
+/// [`decl_node`] goes through this so an empty name can never reach a
+/// [`SlugDeduper`] call or a [`NodeCore::name`](hylla_model::NodeCore) field.
+fn effective_name(name: &str) -> &str {
+    if name.is_empty() {
+        EMPTY_BLOCK_NAME_FALLBACK
+    } else {
+        name
+    }
+}
+
+/// The content-match anchor id for a block, given its precomputed `chain`
+/// (module doc, signal 1; `build_file`'s `content_chains` computation) — the
+/// full ancestor fingerprint path of `kind:region_hash:ordinal` segments up
+/// to the file root. Built from CONTENT fingerprints alone (never a resolved
+/// name-based parent segment), so this lookup never depends on another
+/// block's SLUG having resolved first — every block in the file can still be
+/// probed in one pass (`build_file`'s pass 1) in plain source order,
+/// regardless of containment nesting, because a parent's chain is always
+/// computed before its children's (`ids::nest` + source-order guarantee: a
+/// parent's index always precedes its children's).
+fn content_anchor_id(artifact: &ArtifactRef, chain: &str) -> NodeId {
+    ids::build_id(artifact, &[format!("#content:{chain}")])
 }
 
 /// One unmatched block's resolved identity within its `(parent, kind)`
@@ -572,7 +642,7 @@ fn decl_node(
             id: id.clone(),
             scope: scope.clone(),
             kind: format!("code.{}", block.kind).into(),
-            name: block.name.as_str().into(),
+            name: effective_name(&block.name).into(),
             locator: Some(block.locator.clone()),
         },
         version: VersionWindow::open(version),

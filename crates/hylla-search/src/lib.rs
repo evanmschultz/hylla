@@ -60,4 +60,24 @@ pub enum SearchError {
     /// result set, per the workspace's fail-loud discipline.
     #[error("this storage adapter has no vector index")]
     VectorUnavailable,
+
+    /// [`analytics::shortest_path_bounded`] would need to visit more than
+    /// `node_budget` distinct nodes to keep searching (SPEC §1.1.22 NO
+    /// SILENT CAPS: an unbounded frontier BFS trades an OOM for this loud,
+    /// reported truncation instead).
+    #[error("shortest_path search exceeded its node_budget of {node_budget}")]
+    NodeBudgetExceeded {
+        /// The budget that was hit.
+        node_budget: u32,
+    },
+
+    /// [`analytics::shortest_path_bounded`] still had unexplored frontier
+    /// nodes after `max_depth` BFS rounds — see
+    /// [`SearchError::NodeBudgetExceeded`]'s doc for the same no-silent-caps
+    /// rationale applied to search depth instead of breadth.
+    #[error("shortest_path search exceeded its max_depth of {max_depth}")]
+    MaxDepthExceeded {
+        /// The depth cap that was hit.
+        max_depth: usize,
+    },
 }

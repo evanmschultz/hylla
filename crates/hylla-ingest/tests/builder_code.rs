@@ -651,3 +651,72 @@ async fn builder_code_ambiguous_name_similarity_tie_mints_fresh_ids_for_both_nev
         .await
         .expect("apply v2");
 }
+
+/// Regression for the DuplicateNodeId FE-lane blocker: ingesting a REAL
+/// multi-declaration Rust file (this workspace's own
+/// `crates/hylla-model/src/artifact.rs`, copied byte-for-byte into the
+/// fixture dir) must never raise `BuildError::DuplicateNodeId` and must mint
+/// a DISTINCT primary id for every declaration — including the
+/// same-name-different-kind trio a from-scratch build hit live (`struct
+/// ArtifactRef`, `impl ArtifactRef`, `impl fmt::Display for ArtifactRef` all
+/// share the bare name `ArtifactRef`) and the `mod tests` block's repeated
+/// `#[test]` attributes (byte-for-byte identical siblings).
+#[tokio::test]
+async fn builder_code_real_multi_decl_file_mints_unique_ids_for_every_declaration() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/artifact-fixture", "main").unwrap();
+    let dir = TempDir::new().unwrap();
+    let reader = StoreReader(&storage);
+
+    let source = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../hylla-model/src/artifact.rs"
+    ))
+    .expect("read the real artifact.rs fixture source");
+    let path = write_fixture(&dir, &source);
+    let parsed = FileParser::new().parse_file(&path).unwrap();
+
+    let out = CodeBuilder::new(&reader)
+        .build_file(&artifact, Version::new(1), &parsed)
+        .await
+        .expect("a real multi-declaration file must never raise DuplicateNodeId");
+
+    let unique_ids: std::collections::HashSet<_> =
+        out.nodes.iter().map(|n| n.core.id.clone()).collect();
+    assert_eq!(
+        unique_ids.len(),
+        out.nodes.len(),
+        "every node minted for this file must resolve a distinct primary id"
+    );
+
+    // The same-name-different-kind trio must have resolved three DISTINCT
+    // ids, never colliding on the bare name `ArtifactRef`.
+    let artifact_ref_named: Vec<_> = out
+        .nodes
+        .iter()
+        .filter(|n| n.core.name.as_str().starts_with("ArtifactRef"))
+        .collect();
+    assert!(
+        artifact_ref_named.len() >= 3,
+        "expected the struct + both impl blocks to all resolve names starting with ArtifactRef"
+    );
+    let artifact_ref_ids: std::collections::HashSet<_> = artifact_ref_named
+        .iter()
+        .map(|n| n.core.id.clone())
+        .collect();
+    assert_eq!(
+        artifact_ref_ids.len(),
+        artifact_ref_named.len(),
+        "struct ArtifactRef / impl ArtifactRef / impl Display for ArtifactRef must not collide"
+    );
+
+    storage
+        .apply(ChangeSet {
+            scope: Scope::Artifact(artifact),
+            evict_file_paths: Vec::new(),
+            nodes: out.nodes,
+            edges: out.edges,
+        })
+        .await
+        .expect("apply must accept the whole real-file build output");
+}

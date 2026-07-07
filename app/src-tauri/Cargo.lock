@@ -120,6 +120,10 @@ name = "app"
 version = "0.1.0"
 dependencies = [
  "hylla-fe-api",
+ "hylla-model",
+ "hylla-search",
+ "hylla-storage",
+ "hylla-storage-turso",
  "serde",
  "serde_json",
  "tauri",

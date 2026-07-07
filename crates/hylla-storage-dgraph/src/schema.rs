@@ -157,6 +157,54 @@ pub fn scope_identity_segments(scope: &hylla_model::Scope) -> (&'static str, &st
     }
 }
 
+/// Renders a node's identity string: one row per version window, per this
+/// module's doc comment —
+/// `"<scope_kind>|<artifact_id>|<branch>|<node_id>|<version_start>"`.
+pub fn node_identity(
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    node_id: &str,
+    version_start: i64,
+) -> String {
+    format!("{scope_kind}|{artifact_id}|{branch}|{node_id}|{version_start}")
+}
+
+/// Renders an edge's identity string: one row per version window —
+/// `"<scope_kind>|<artifact_id>|<branch>|<from_id>|<to_id>|<kind>|<version_start>"`.
+#[allow(clippy::too_many_arguments)]
+pub fn edge_identity(
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    from_id: &str,
+    to_id: &str,
+    kind: &str,
+    version_start: i64,
+) -> String {
+    format!("{scope_kind}|{artifact_id}|{branch}|{from_id}|{to_id}|{kind}|{version_start}")
+}
+
+/// Escapes `s` as a DQL/RDF double-quoted string literal (used both inside a
+/// DQL query's `eq(predicate, "...")` function arguments and inside an
+/// N-Quads mutation's object literal) — escapes the two characters that
+/// would otherwise terminate or corrupt the literal (`"` and `\`) plus a
+/// literal newline, then wraps the result in quotes.
+pub fn dql_string_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use hylla_model::{ArtifactRef, Scope};
@@ -193,6 +241,43 @@ mod tests {
         assert_eq!(kind, "corpus");
         assert_eq!(id, "");
         assert_eq!(branch, "");
+    }
+
+    #[test]
+    fn node_identity_joins_every_segment_including_version_start() {
+        assert_eq!(
+            node_identity("artifact", "github.com/me/foo", "main", "thing", 1),
+            "artifact|github.com/me/foo|main|thing|1"
+        );
+    }
+
+    #[test]
+    fn edge_identity_joins_every_segment_including_version_start() {
+        assert_eq!(
+            edge_identity(
+                "artifact",
+                "github.com/me/foo",
+                "main",
+                "a",
+                "b",
+                "imports",
+                1
+            ),
+            "artifact|github.com/me/foo|main|a|b|imports|1"
+        );
+    }
+
+    #[test]
+    fn dql_string_literal_wraps_a_plain_string_in_quotes() {
+        assert_eq!(dql_string_literal("thing"), "\"thing\"");
+    }
+
+    #[test]
+    fn dql_string_literal_escapes_quotes_and_backslashes() {
+        assert_eq!(
+            dql_string_literal(r#"say "hi" \ bye"#),
+            r#""say \"hi\" \\ bye""#
+        );
     }
 
     #[test]

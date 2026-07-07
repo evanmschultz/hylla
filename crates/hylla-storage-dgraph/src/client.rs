@@ -20,7 +20,9 @@ use tonic::codegen::http::uri::PathAndQuery;
 use tonic::transport::{Channel, Endpoint};
 use tonic::{Request, Status};
 
-use crate::pb::{Operation, Payload};
+use crate::pb::{
+    Mutation, Operation, Payload, Request as DqlRequest, Response as DqlResponse, TxnContext,
+};
 
 /// A `tonic::codec::Codec` that (de)serializes any pair of `prost::Message`
 /// types — the hand-rolled equivalent of what `tonic-build` generates per
@@ -132,10 +134,21 @@ pub enum DgraphClientError {
 
 /// A hand-rolled DGraph gRPC client over `api.proto`'s `Dgraph` service.
 ///
-/// This unit lands connection + `ensure_schema` (the `Alter` RPC, DGraph's
-/// DQL schema-alter operation); later units (`dgraph-apply`,
-/// `dgraph-reads+search`) add `Query`/mutation call sites on top of the same
-/// [`Grpc<Channel>`] this wraps.
+/// Covers connection, schema (`Alter`), reads/writes (`Query`, which DGraph
+/// also uses for mutations — see [`Self::mutate`]'s doc comment), and
+/// transaction finalization (`CommitOrAbort`). Later units (`dgraph-apply`,
+/// `dgraph-reads+search`) build the `Storage` port's `apply`/reads/search on
+/// top of these same call sites and the same [`Grpc<Channel>`] this wraps.
+///
+/// `Clone` is derived deliberately: `Grpc<Channel>` is `Clone` because
+/// `Channel` itself is a cheap, `Send`+`Sync` handle onto a pooled HTTP/2
+/// connection (cloning it does not open a new socket) — the same pattern
+/// `tonic`-generated service clients rely on to let callers issue concurrent
+/// RPCs from independent clones rather than serializing every call behind a
+/// shared lock. [`crate::DgraphStorage`] clones this per attempt instead of
+/// wrapping one instance in a `Mutex`, so two callers' `apply()`s can have
+/// genuinely overlapping DGraph transactions (see that struct's doc comment).
+#[derive(Clone)]
 pub struct DgraphClient {
     inner: Grpc<Channel>,
 }
@@ -200,29 +213,148 @@ impl DgraphClient {
         &mut self,
         schema: impl Into<String>,
     ) -> Result<(), DgraphClientError> {
+        self.call::<Operation, Payload>(
+            Operation {
+                schema: schema.into(),
+                ..Default::default()
+            },
+            "/api.Dgraph/Alter",
+            "Alter",
+        )
+        .await
+        .map(|_payload| ())
+    }
+
+    /// Runs a read-only-or-not DQL `query` in a fresh transaction (equivalent
+    /// to [`Self::query_in_txn`] with `start_ts: 0`, which lets the server
+    /// assign a new one).
+    ///
+    /// # Errors
+    /// See [`Self::query_in_txn`].
+    pub async fn query(
+        &mut self,
+        query: impl Into<String>,
+    ) -> Result<DqlResponse, DgraphClientError> {
+        self.query_in_txn(query, 0).await
+    }
+
+    /// Runs DQL `query` continuing the transaction identified by `start_ts`
+    /// (e.g. the `start_ts` carried in a prior call's returned
+    /// [`DqlResponse::txn`]) rather than starting a fresh one — the mechanism
+    /// that lets a caller read its own uncommitted writes before issuing
+    /// [`Self::commit_or_abort`]. Pass `0` to let the server assign a new
+    /// transaction, same as [`Self::query`].
+    ///
+    /// # Errors
+    /// Returns [`DgraphClientError::NotReady`] if the transport could not be
+    /// readied for the call, or [`DgraphClientError::Rpc`] if the server
+    /// rejected the query (a malformed DQL string, an aborted transaction,
+    /// ...).
+    pub async fn query_in_txn(
+        &mut self,
+        query: impl Into<String>,
+        start_ts: u64,
+    ) -> Result<DqlResponse, DgraphClientError> {
+        let request = DqlRequest {
+            start_ts,
+            query: query.into(),
+            ..Default::default()
+        };
+        self.call::<DqlRequest, DqlResponse>(request, "/api.Dgraph/Query", "Query")
+            .await
+    }
+
+    /// Applies `mutation` inside the transaction identified by `start_ts`
+    /// (`0` starts a fresh one), optionally committing it immediately via
+    /// `commit_now`.
+    ///
+    /// DGraph's `api.proto` has no standalone `Mutate` RPC in this server
+    /// version — a mutation is a [`DqlRequest`] whose `mutations`/
+    /// `commit_now` fields are populated and whose `query` is empty, sent
+    /// over the same `/api.Dgraph/Query` wire method `Self::query` uses (see
+    /// `Request.mutations`/`Request.commit_now` in `proto/api.proto`). This
+    /// method is kept distinct from [`Self::query`] — and labeled `"Mutate"`
+    /// in any [`DgraphClientError`] it returns — because callers reason about
+    /// "run a query" and "apply a write" as different operations even though
+    /// they share a wire path.
+    ///
+    /// When `commit_now` is `false`, the transaction stays open: inspect the
+    /// returned [`DqlResponse::txn`] for `start_ts`/`keys`/`preds` to
+    /// continue it via [`Self::query_in_txn`]/another `mutate` call, then
+    /// finalize it with [`Self::commit_or_abort`].
+    ///
+    /// # Errors
+    /// Returns [`DgraphClientError::NotReady`] if the transport could not be
+    /// readied for the call, or [`DgraphClientError::Rpc`] if the server
+    /// rejected the mutation (malformed N-Quads/JSON, an aborted
+    /// transaction, ...).
+    pub async fn mutate(
+        &mut self,
+        mutation: Mutation,
+        start_ts: u64,
+        commit_now: bool,
+    ) -> Result<DqlResponse, DgraphClientError> {
+        let request = DqlRequest {
+            start_ts,
+            mutations: vec![mutation],
+            commit_now,
+            ..Default::default()
+        };
+        self.call::<DqlRequest, DqlResponse>(request, "/api.Dgraph/Query", "Mutate")
+            .await
+    }
+
+    /// Finalizes the transaction described by `txn` via the `CommitOrAbort`
+    /// RPC — DGraph reads `txn.aborted` to decide whether to commit or roll
+    /// back, returning the server's final [`TxnContext`] (e.g. with
+    /// `commit_ts` populated on a successful commit, or `aborted: true`
+    /// echoed back on a rollback/lost race).
+    ///
+    /// # Errors
+    /// Returns [`DgraphClientError::NotReady`] if the transport could not be
+    /// readied for the call, or [`DgraphClientError::Rpc`] if the server
+    /// rejected the request (e.g. `txn.start_ts` refers to an
+    /// already-finalized or unknown transaction).
+    pub async fn commit_or_abort(
+        &mut self,
+        txn: TxnContext,
+    ) -> Result<TxnContext, DgraphClientError> {
+        self.call::<TxnContext, TxnContext>(txn, "/api.Dgraph/CommitOrAbort", "CommitOrAbort")
+            .await
+    }
+
+    /// Shared unary-RPC plumbing every `/api.Dgraph/<rpc>` call site above
+    /// goes through: readies the transport, wraps `message` in a
+    /// [`tonic::Request`], and issues it against `path` via
+    /// [`Grpc::unary`] using a [`ProstCodec`] parameterized on the
+    /// method's request/response types.
+    async fn call<Enc, Dec>(
+        &mut self,
+        message: Enc,
+        path: &'static str,
+        rpc: &'static str,
+    ) -> Result<Dec, DgraphClientError>
+    where
+        Enc: Message + Send + 'static,
+        Dec: Message + Default + Send + 'static,
+    {
         self.inner
             .ready()
             .await
             .map_err(|source| DgraphClientError::NotReady {
-                rpc: "Alter",
+                rpc,
                 source: source.into(),
             })?;
 
-        let request = Request::new(Operation {
-            schema: schema.into(),
-            ..Default::default()
-        });
-        let path = PathAndQuery::from_static("/api.Dgraph/Alter");
-        let codec = ProstCodec::<Operation, Payload>::default();
+        let request = Request::new(message);
+        let path = PathAndQuery::from_static(path);
+        let codec = ProstCodec::<Enc, Dec>::default();
 
         self.inner
             .unary(request, path, codec)
             .await
-            .map(|_response| ())
-            .map_err(|source| DgraphClientError::Rpc {
-                rpc: "Alter",
-                source,
-            })
+            .map(|response| response.into_inner())
+            .map_err(|source| DgraphClientError::Rpc { rpc, source })
     }
 }
 
@@ -290,5 +422,133 @@ mod tests {
             .ensure_schema("hylla_client_test_name: string @index(exact) .")
             .await
             .expect("ensure_schema (Alter) should succeed against a live dgraph");
+    }
+
+    /// A `Mutation`/`TxnContext` round-trip through `prost::Message`, proving
+    /// `build.rs`'s codegen produced usable types for the `Query`/`Mutate`/
+    /// `CommitOrAbort` call sites (mirrors `operation_message_encodes_and_decodes`
+    /// above for `Alter`'s type).
+    #[test]
+    fn mutation_and_txn_context_messages_encode_and_decode() {
+        let mutation = Mutation {
+            set_nquads: b"_:n <hylla_client_test_value> \"hi\" .".to_vec(),
+            commit_now: true,
+            ..Default::default()
+        };
+        let mut buf = Vec::new();
+        mutation.encode(&mut buf).expect("encode mutation");
+        let decoded = Mutation::decode(buf.as_slice()).expect("decode mutation");
+        assert_eq!(decoded.set_nquads, mutation.set_nquads);
+        assert!(decoded.commit_now);
+
+        let txn = TxnContext {
+            start_ts: 7,
+            keys: vec!["k1".to_string()],
+            preds: vec!["p1".to_string()],
+            ..Default::default()
+        };
+        let mut buf = Vec::new();
+        txn.encode(&mut buf).expect("encode txn context");
+        let decoded = TxnContext::decode(buf.as_slice()).expect("decode txn context");
+        assert_eq!(decoded.start_ts, 7);
+        assert_eq!(decoded.keys, vec!["k1".to_string()]);
+        assert_eq!(decoded.preds, vec!["p1".to_string()]);
+    }
+
+    /// dgraph tier: proves a plain read-only `Query` RPC round-trips against
+    /// a real DGraph — valid even against an otherwise-empty database, so it
+    /// exercises the `Query` call site independent of any mutation. Skipped
+    /// on the fast unit tier via `#[ignore]`. Run with:
+    /// `cargo nextest run -p hylla-storage-dgraph --run-ignored ignored-only`
+    /// (Docker must be up).
+    #[tokio::test]
+    #[ignore = "needs Docker: starts a real dgraph/standalone:v25.3.5 container"]
+    async fn query_round_trips_against_real_dgraph() {
+        let container = hylla_test_support::containers::start_dgraph()
+            .await
+            .expect("start dgraph/standalone container");
+        let port = container
+            .get_host_port_ipv4(hylla_test_support::containers::DGRAPH_GRPC_PORT)
+            .await
+            .expect("mapped grpc port");
+
+        let mut client = DgraphClient::connect(format!("http://127.0.0.1:{port}"))
+            .await
+            .expect("connect to dgraph");
+
+        let response = client
+            .query("{ q(func: has(dgraph.type)) { count(uid) } }")
+            .await
+            .expect("Query rpc should succeed against a live dgraph");
+
+        assert!(
+            !response.json.is_empty(),
+            "a well-formed DQL query should return a non-empty JSON payload"
+        );
+    }
+
+    /// dgraph tier: proves `Mutate` (a `Query`-shaped `Request` carrying
+    /// `mutations`) followed by `CommitOrAbort` followed by a `Query`
+    /// observes the write — the full write-then-read round trip this unit's
+    /// acceptance requires. Skipped on the fast unit tier via `#[ignore]`.
+    /// Run with:
+    /// `cargo nextest run -p hylla-storage-dgraph --run-ignored ignored-only`
+    /// (Docker must be up).
+    #[tokio::test]
+    #[ignore = "needs Docker: starts a real dgraph/standalone:v25.3.5 container"]
+    async fn mutate_commit_then_query_observes_the_write_against_real_dgraph() {
+        let container = hylla_test_support::containers::start_dgraph()
+            .await
+            .expect("start dgraph/standalone container");
+        let port = container
+            .get_host_port_ipv4(hylla_test_support::containers::DGRAPH_GRPC_PORT)
+            .await
+            .expect("mapped grpc port");
+
+        let mut client = DgraphClient::connect(format!("http://127.0.0.1:{port}"))
+            .await
+            .expect("connect to dgraph");
+
+        // Mutate without committing yet, so `commit_or_abort` (rather than
+        // `commit_now`) is what finalizes the write — exercising all three
+        // RPCs (`Query`-as-mutate, `CommitOrAbort`, `Query`-as-read)
+        // distinctly.
+        let mutation = Mutation {
+            set_nquads: b"_:n <hylla_client_query_test_value> \"round-trip works\" .".to_vec(),
+            ..Default::default()
+        };
+        let mutate_response = client
+            .mutate(mutation, 0, false)
+            .await
+            .expect("mutate (Query rpc with mutations) should succeed");
+        let txn = mutate_response
+            .txn
+            .expect("a non-committed mutation response carries an open TxnContext");
+        assert!(!txn.aborted, "a fresh mutation must not already be aborted");
+
+        let committed = client
+            .commit_or_abort(txn)
+            .await
+            .expect("commit_or_abort should succeed");
+        assert!(
+            !committed.aborted,
+            "committing an unconflicted fresh transaction must not abort"
+        );
+        assert!(
+            committed.commit_ts > 0,
+            "a successful commit assigns a non-zero commit_ts"
+        );
+
+        let query_response = client
+            .query(
+                "{ q(func: has(hylla_client_query_test_value)) { hylla_client_query_test_value } }",
+            )
+            .await
+            .expect("Query rpc should succeed after commit");
+        let json = String::from_utf8_lossy(&query_response.json);
+        assert!(
+            json.contains("round-trip works"),
+            "committed mutation should be visible to a subsequent query, got: {json}"
+        );
     }
 }

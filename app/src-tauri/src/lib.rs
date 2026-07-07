@@ -160,8 +160,8 @@ async fn enrichment_coverage(
 }
 
 /// Builds the real, libsql-backed [`AppState`] this app `manage()`s at
-/// startup: the same `TursoStorage::open_in_memory` + `Storage::ensure_schema`
-/// + `LiveFeApi::new` construction `hylla-fe-api/src/bin/devserver.rs` uses,
+/// startup: the same `TursoStorage::open_in_memory`, `Storage::ensure_schema`,
+/// and `LiveFeApi::new` construction `hylla-fe-api/src/bin/devserver.rs` uses,
 /// so the desktop shell and the axum Playwright target build identically
 /// shaped storage state.
 async fn build_state() -> Result<AppState, Box<dyn std::error::Error>> {
@@ -207,7 +207,6 @@ pub fn run() {
 mod tests {
     use hylla_model::{ArtifactRef, Version};
     use hylla_storage::ArtifactMeta;
-    use pretty_assertions::assert_eq;
 
     use super::*;
 
