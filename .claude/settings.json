@@ -37,7 +37,8 @@
   },
   "enableAllProjectMcpServers": true,
   "enabledMcpjsonServers": [
-    "ta"
+    "ta",
+    "hylla"
   ],
   "enabledPlugins": {
     "context7@claude-plugins-official": true,

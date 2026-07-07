@@ -8,8 +8,12 @@
       ]
     },
     "hylla": {
-      "command": "${HYLLA_BIN:-/Users/evanschultz/go/bin/hylla}",
-      "args": ["mcp"]
+      "command": "/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation/bin/hylla",
+      "args": ["serve"],
+      "env": {
+        "HYLLA_DGRAPH_ENDPOINT": "localhost:9080",
+        "HYLLA_DEBRIEFS_DIR": "/Users/evanschultz/Documents/Code/hylla/hylla/polyglot-foundation/.hylla/debriefs/"
+      }
     },
     "graphify": {
       "command": "uv",
