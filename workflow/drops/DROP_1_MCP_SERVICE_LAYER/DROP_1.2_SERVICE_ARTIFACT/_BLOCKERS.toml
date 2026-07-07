@@ -1,0 +1,9 @@
+[[blockers]]
+node = "1.2.2"
+blocked_by = ["1.2.1"]
+reason = "same-package compile unit: internal/service/artifact"
+
+[[blockers]]
+node = "1.2.3"
+blocked_by = ["1.2.2"]
+reason = "same-package compile unit: internal/service/artifact"

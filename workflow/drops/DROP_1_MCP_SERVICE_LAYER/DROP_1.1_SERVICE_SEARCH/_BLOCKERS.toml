@@ -1,0 +1,13 @@
+# _BLOCKERS.toml — workflow/drops/DROP_1_MCP_SERVICE_LAYER/DROP_1.1_SERVICE_SEARCH/
+# Immediate-children sibling blocker ledger.
+# Mirrors inline `Blocked by:` bullets in PLAN.md; PLAN.md is truth.
+
+[[blockers]]
+node = "1.1.2"
+blocked_by = ["1.1.1"]
+reason = "same-package compile unit — 1.1.1 must commit first"
+
+[[blockers]]
+node = "1.1.3"
+blocked_by = ["1.1.2"]
+reason = "executor depends on types/decoders from 1.1.2 and DQL builders from 1.1.1; same-package compile unit"
