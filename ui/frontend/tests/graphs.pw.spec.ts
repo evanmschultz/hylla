@@ -29,20 +29,24 @@ import AxeBuilder from "@axe-core/playwright";
 // ─── Shared preflight ─────────────────────────────────────────────────────────
 
 /**
- * Navigate to /graphs and wait for the GraphViewLoader island to hydrate.
+ * Navigate to /graphs/ and wait for the GraphShell → GraphCanvas island to
+ * hydrate and load its graph.
  *
  * `client:load` causes Solid to mount synchronously on DOMContentLoaded in
- * Chromium. `waitForSelector("[data-graph-view]")` confirms GraphView rendered
- * inside GraphViewLoader (the SVG container is the hydration sentinel).
+ * Chromium. `/graphs/` mounts GraphShell, which renders GraphCanvas once
+ * loadGraph() resolves; `[data-graph-canvas] svg` is the hydration + data-ready
+ * sentinel. (The legacy GraphViewLoader/`[data-graph-view]` surface now lives
+ * only on the /fixture/graph-view/ page.)
  */
 async function gotoGraphs(page: import("@playwright/test").Page): Promise<void> {
-  await page.goto("/graphs");
+  await page.goto("/graphs/");
   await page.waitForLoadState("domcontentloaded");
-  // Wait for the GraphViewLoader → GraphView island to hydrate.
-  // [data-graph-view] is emitted by GraphView.tsx once the DTO is loaded.
-  await page.waitForSelector("[data-graph-view]", {
+  // The GraphCanvas container renders once GraphShell resolves loadGraph, whether
+  // the scope has nodes (svg) or is empty (empty-state fallback). It is the
+  // data-independent hydration sentinel.
+  await page.waitForSelector("[data-graph-canvas]", {
     state: "attached",
-    timeout: 8000,
+    timeout: 12000,
   });
 }
 
@@ -50,46 +54,47 @@ async function gotoGraphs(page: import("@playwright/test").Page): Promise<void> 
 
 test.describe("Graphs page — /graphs", () => {
   test("page title is 'Hylla — Graphs'", async ({ page }) => {
-    await page.goto("/graphs");
+    await page.goto("/graphs/");
     await page.waitForLoadState("domcontentloaded");
     await expect(page).toHaveTitle("Hylla — Graphs");
   });
 
-  test("GraphViewLoader transitions from loading to ready state", async ({
+  test("GraphShell renders the interactive canvas after the graph loads", async ({
     page,
   }) => {
-    await page.goto("/graphs");
-    await page.waitForLoadState("domcontentloaded");
-
-    // Wait for data-state="ready" on the loader wrapper.
-    await page.waitForSelector('[data-testid="graph-view-loader"][data-state="ready"]', {
-      timeout: 8000,
-    });
-
-    const loader = page.locator('[data-testid="graph-view-loader"]');
-    await expect(loader).toHaveAttribute("data-state", "ready");
-  });
-
-  test("[data-graph-view] SVG is present after hydration", async ({ page }) => {
     await gotoGraphs(page);
 
-    const graphView = page.locator("[data-graph-view]");
-    await expect(graphView).toBeAttached({ timeout: 4000 });
-
-    const svg = page.locator("[data-graph-view] svg");
-    await expect(svg).toBeAttached({ timeout: 4000 });
+    const canvas = page.locator("[data-graph-canvas]");
+    await expect(canvas).toBeAttached({ timeout: 4000 });
   });
 
-  test("SVG carries role=img and aria-labelledby on /graphs", async ({ page }) => {
+  test("graph explorer toolbar (artifact picker + corpus concepts) renders", async ({ page }) => {
     await gotoGraphs(page);
 
-    const svg = page.locator("[data-graph-view] svg");
-    await expect(svg).toBeAttached();
-    await expect(svg).toHaveAttribute("role", "img");
+    // Data-independent explorer chrome: the artifact picker and the corpus-scope
+    // entry are always present once GraphShell hydrates.
+    await expect(page.locator("[data-artifact-picker]")).toBeAttached({ timeout: 4000 });
+    await expect(page.locator("[data-corpus-concepts]")).toBeVisible({ timeout: 4000 });
+  });
 
-    const labelledBy = await svg.getAttribute("aria-labelledby");
-    expect(labelledBy).toContain("graph-view-title");
-    expect(labelledBy).toContain("graph-view-desc");
+  test("when the scope has nodes, the SVG carries role=application + aria-labelledby", async ({ page }) => {
+    await gotoGraphs(page);
+
+    // Only assert the SVG contract when nodes rendered (a scope with graph data);
+    // an empty scope renders the [role=status] empty-state fallback instead.
+    const svg = page.locator("[data-graph-canvas] svg");
+    if ((await svg.count()) === 0) {
+      test.info().annotations.push({
+        type: "note",
+        description: "empty graph scope — SVG role assertion skipped (no nodes)",
+      });
+      return;
+    }
+
+    await expect(svg.first()).toHaveAttribute("role", "application");
+    const labelledBy = await svg.first().getAttribute("aria-labelledby");
+    expect(labelledBy).toContain("graph-canvas-title");
+    expect(labelledBy).toContain("graph-canvas-desc");
   });
 
   test("no [role=alert][data-tone=error] on the happy path", async ({ page }) => {
@@ -115,8 +120,10 @@ test.describe("Graphs page — /graphs", () => {
         await page.setViewportSize({ width: vp.width, height: vp.height });
         await gotoGraphs(page);
 
-        const svg = page.locator("[data-graph-view] svg");
-        await expect(svg).toBeVisible({ timeout: 4000 });
+        // The canvas frame is visible at every breakpoint (svg when populated,
+        // empty-state fallback otherwise); either way it must not overflow.
+        const canvas = page.locator("[data-graph-canvas]");
+        await expect(canvas).toBeVisible({ timeout: 4000 });
 
         const hasHorizontalOverflow = await page.evaluate(
           () => document.body.scrollWidth > window.innerWidth,

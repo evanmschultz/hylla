@@ -28,6 +28,28 @@ import DriftPanel from "./DriftPanel";
 import type { GraphDTO } from "../lib/graph-data";
 import { loadGraph, DEFAULT_ARTIFACT_ID, DEFAULT_BRANCH } from "../lib/graph-data";
 
+// ─── Corpus concept scope ─────────────────────────────────────────────────────
+// Corpus-scope concept nodes live under a reserved artifact/branch pair (see
+// internal/concept/corpus.go CorpusRef). Loading that scope through the normal
+// GraphForArtifact seam renders the cross-domain analogous-to concept graph.
+const CORPUS_ARTIFACT_ID = "__corpus__";
+const CORPUS_BRANCH = "concepts";
+
+/**
+ * readGraphParams pulls the optional `artifact` + `branch` query parameters from
+ * the current URL so an inbound link (e.g. an Artifacts-page card) can preselect
+ * the graph scope. SSR-safe: only invoked from onMount (client-only). Returns
+ * null when either parameter is absent so the caller falls back to defaults.
+ */
+function readGraphParams(): { artifactID: string; branch: string } | null {
+  if (typeof window === "undefined") return null;
+  const params = new URLSearchParams(window.location.search);
+  const artifactID = params.get("artifact");
+  const branch = params.get("branch");
+  if (artifactID && branch) return { artifactID, branch };
+  return null;
+}
+
 // ─── Component ───────────────────────────────────────────────────────────────
 
 /**
@@ -45,6 +67,13 @@ const GraphShell: Component = () => {
 
   onMount(async () => {
     setMounted(true);
+    // Preselect the scope from ?artifact=&branch= when present (inbound link
+    // from the Artifacts page); otherwise keep the default seeded artifact.
+    const params = readGraphParams();
+    if (params) {
+      setArtifactID(params.artifactID);
+      setBranch(params.branch);
+    }
     await loadCurrentGraph();
   });
 
@@ -73,6 +102,17 @@ const GraphShell: Component = () => {
     setSelectedNodeID(nodeID);
   }
 
+  // Switch the canvas to the corpus-scope concept graph (cross-domain
+  // analogous-to edges). Reuses the same GraphForArtifact seam + GraphCanvas.
+  function handleCorpusConcepts(): void {
+    setArtifactID(CORPUS_ARTIFACT_ID);
+    setBranch(CORPUS_BRANCH);
+    setSelectedNodeID(null);
+    void loadCurrentGraph();
+  }
+
+  const isCorpusScope = () => artifactID() === CORPUS_ARTIFACT_ID;
+
   return (
     <>
       <style>{`
@@ -83,6 +123,36 @@ const GraphShell: Component = () => {
           align-items: flex-end;
           gap: var(--space-4, 1rem);
           flex-wrap: wrap;
+        }
+
+        .graph-shell-corpus-btn {
+          font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+          font-size: var(--text-sm, 0.875rem);
+          color: var(--text-primary, #1c1e28);
+          background: var(--accent-soft, rgb(221 159 87 / 0.14));
+          border: 1px solid var(--accent-pressed, #d39243);
+          border-radius: var(--radius-2, 6px);
+          padding: var(--space-1, 0.25rem) var(--space-3, 0.75rem);
+          cursor: pointer;
+        }
+
+        .graph-shell-corpus-btn[aria-pressed="true"] {
+          background: var(--bg-selected, rgb(221 159 87 / 0.24));
+        }
+
+        .graph-shell-corpus-btn:focus-visible {
+          outline: 2px solid var(--accent, #dd9f57);
+          outline-offset: 2px;
+        }
+
+        .graph-shell-corpus-empty {
+          padding: var(--space-4, 1rem);
+          background: var(--bg-surface, #fcfcfc);
+          border: 1px solid var(--border-subtle, rgba(0,0,0,0.08));
+          border-radius: var(--radius-3, 8px);
+          color: var(--text-secondary, #545862);
+          font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+          font-size: var(--text-sm, 0.875rem);
         }
 
         .graph-shell-main {
@@ -129,9 +199,21 @@ const GraphShell: Component = () => {
 
       <Show when={mounted()}>
         <div class="graph-shell" data-graph-shell>
-          {/* Toolbar: artifact picker + legend */}
+          {/* Toolbar: artifact picker + corpus-concepts entry + legend */}
           <div class="graph-shell-toolbar">
-            <ArtifactPicker onSelect={handleArtifactSelect} />
+            <ArtifactPicker
+              onSelect={handleArtifactSelect}
+              selected={`${artifactID()}@@@${branch()}`}
+            />
+            <button
+              type="button"
+              class="graph-shell-corpus-btn"
+              data-corpus-concepts
+              aria-pressed={isCorpusScope() ? "true" : "false"}
+              onClick={handleCorpusConcepts}
+            >
+              Corpus concepts
+            </button>
             <GraphLegend />
           </div>
 
@@ -156,12 +238,27 @@ const GraphShell: Component = () => {
                 }
               >
                 {(_) => (
-                  <GraphCanvas
-                    graphData={graphData()!}
-                    artifactID={artifactID()}
-                    branch={branch()}
-                    onSelect={handleNodeSelect}
-                  />
+                  <Show
+                    when={!(isCorpusScope() && graphData()!.nodes.length === 0)}
+                    fallback={
+                      <div
+                        class="graph-shell-corpus-empty"
+                        role="status"
+                        data-corpus-empty
+                      >
+                        No corpus concepts yet. Concept nodes appear here once
+                        cross-domain analogies are computed across the ingested
+                        artifacts.
+                      </div>
+                    }
+                  >
+                    <GraphCanvas
+                      graphData={graphData()!}
+                      artifactID={artifactID()}
+                      branch={branch()}
+                      onSelect={handleNodeSelect}
+                    />
+                  </Show>
                 )}
               </Show>
             </div>

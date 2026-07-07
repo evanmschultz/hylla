@@ -22,6 +22,11 @@
 set -uo pipefail
 export PATH="$PATH:$(go env GOPATH)/bin"
 
+# Storage adapter for the Wails Go host: honor a pre-set HYLLA_UI_STORAGE
+# (e.g. `dgraph` for the real ingested graph), else default to the seeded
+# `fake` adapter. Exported so the `wails dev` child process below inherits it.
+export HYLLA_UI_STORAGE="${HYLLA_UI_STORAGE:-fake}"
+
 FE="$(cd "$(dirname "$0")/.." && pwd)"          # ui/frontend
 UIROOT="$(cd "$FE/.." && pwd)"                   # ui
 PORT=34917
@@ -54,7 +59,7 @@ export DISPLAY="$DISPLAY_NUM"
 
 echo "== wait for :$PORT =="
 for i in $(seq 1 60); do
-  [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$PORT/" 2>/dev/null)" = "200" ] && { echo "READY: http://localhost:$PORT (storage=${HYLLA_UI_STORAGE:-fake})"; exit 0; }
+  [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$PORT/" 2>/dev/null)" = "200" ] && { echo "READY: http://localhost:$PORT (storage=$HYLLA_UI_STORAGE)"; exit 0; }
   sleep 4
 done
 echo "TIMEOUT waiting for :$PORT — see /tmp/wails-dev.log"; tail -20 /tmp/wails-dev.log; exit 1

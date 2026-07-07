@@ -23,6 +23,14 @@ import { loadArtifacts } from "../lib/graph-data";
 export interface ArtifactPickerProps {
   /** Called when the user selects an artifact. */
   onSelect: (artifactID: string, branch: string) => void;
+  /**
+   * Optional controlled value (`"<artifactID>@@@<branch>"`) so the dropdown
+   * reflects a scope chosen elsewhere (e.g. a query-param preselect from an
+   * inbound Artifacts-page link). When it matches no option the select falls
+   * back to the browser default (first option); scopes outside the artifact
+   * list — such as the corpus concept scope — simply leave nothing selected.
+   */
+  selected?: string;
 }
 
 // ─── Component ───────────────────────────────────────────────────────────────
@@ -129,6 +137,7 @@ const ArtifactPicker: Component<ArtifactPickerProps> = (props) => {
               id="artifact-picker-select"
               class="artifact-picker-select"
               aria-label="Select artifact to explore"
+              value={props.selected ?? ""}
               onChange={handleChange}
             >
               <For each={list() as ArtifactSummary[]}>

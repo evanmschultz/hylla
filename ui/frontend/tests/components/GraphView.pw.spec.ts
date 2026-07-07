@@ -38,7 +38,7 @@ import AxeBuilder from "@axe-core/playwright";
 async function gotoFixture(
   page: import("@playwright/test").Page,
 ): Promise<void> {
-  await page.goto("/fixture/graph-view");
+  await page.goto("/fixture/graph-view/");
   await page.waitForLoadState("domcontentloaded");
   // Wait for the Solid island to hydrate; [data-graph-view] is the outer div
   // rendered by GraphView.tsx.

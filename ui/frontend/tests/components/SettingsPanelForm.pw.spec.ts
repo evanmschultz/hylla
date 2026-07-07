@@ -42,7 +42,7 @@ const FORM_SELECTOR = "form[aria-label='Settings']";
 const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] as const;
 
 /** Fixture route — component-scoped, NOT the /settings app route. */
-const FIXTURE_ROUTE = "/fixture/settings-panel-form";
+const FIXTURE_ROUTE = "/fixture/settings-panel-form/";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 

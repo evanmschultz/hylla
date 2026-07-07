@@ -15,6 +15,10 @@
  *   3. Click a node -> selection shared to NodeDetailPanel (data-state transitions).
  *   4. GraphForArtifact called on mount.
  *   5. Graph error shows [role=alert][data-tone=error].
+ *   6. readGraphParams() non-null branch: ?artifact=&branch= query params
+ *      preselect the scope before the initial load (GraphForArtifact called
+ *      with the query-param values, ArtifactPicker's controlled value reflects
+ *      the preselected scope once it matches a seeded option).
  *
  * @vitest-environment jsdom
  */
@@ -70,6 +74,9 @@ afterEach(() => {
   removeGoStub();
   vi.clearAllMocks();
   process.off("unhandledRejection", suppressUnhandledRejection);
+  // Restore the URL so a test that sets ?artifact=&branch= (query-param
+  // preselect coverage below) never leaks into a later test in this file.
+  window.history.replaceState({}, "", "/");
 });
 
 // ---------------------------------------------------------------------------
@@ -185,6 +192,72 @@ describe("GraphShell — graph load error", () => {
       () => {
         const alert = container.querySelector('[role="alert"][data-tone="error"]');
         expect(alert).not.toBeNull();
+      },
+      { timeout: 3000 },
+    );
+  });
+});
+
+describe("GraphShell — query-param preselect (readGraphParams non-null branch)", () => {
+  it("preselects artifactID/branch from ?artifact=&branch= before the initial load", async () => {
+    // Seed a second artifact matching the query params so ArtifactPicker's
+    // controlled `selected` value (bound to GraphShell's artifactID/branch
+    // signals) resolves to a real <option>, proving the preselect actually
+    // took effect end-to-end (not just that the params were parsed).
+    vi.stubGlobal("go", {
+      main: {
+        App: {
+          ...window.go.main.App,
+          ListArtifacts: vi.fn(async () => [
+            {
+              artifactID: "github.com/evanmschultz/hylla",
+              branch: "polyglot-foundation",
+              sourceURL: "https://github.com/evanmschultz/hylla",
+              description: "Default seeded artifact",
+            },
+            {
+              artifactID: "github.com/evanmschultz/other-repo",
+              branch: "feature-branch",
+              sourceURL: "https://github.com/evanmschultz/other-repo",
+              description: "Query-param preselect target",
+            },
+          ]),
+        },
+      },
+    });
+
+    const query = new URLSearchParams({
+      artifact: "github.com/evanmschultz/other-repo",
+      branch: "feature-branch",
+    });
+    window.history.replaceState({}, "", `/graphs/?${query.toString()}`);
+
+    const { container } = mountGraphShell();
+
+    // readGraphParams() fed the preselected scope straight into
+    // loadCurrentGraph(): GraphForArtifact is called with the query-param
+    // values, not the module defaults.
+    await vi.waitFor(
+      () => {
+        expect(window.go.main.App.GraphForArtifact).toHaveBeenCalledWith(
+          "github.com/evanmschultz/other-repo",
+          "feature-branch",
+        );
+      },
+      { timeout: 3000 },
+    );
+
+    // ArtifactPicker's <select> reflects the preselected scope once its own
+    // ListArtifacts resource resolves and renders the matching <option>.
+    await vi.waitFor(
+      () => {
+        const select = container.querySelector<HTMLSelectElement>(
+          "#artifact-picker-select",
+        );
+        expect(select).not.toBeNull();
+        expect(select?.value).toBe(
+          "github.com/evanmschultz/other-repo@@@feature-branch",
+        );
       },
       { timeout: 3000 },
     );

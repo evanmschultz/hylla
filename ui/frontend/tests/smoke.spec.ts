@@ -68,11 +68,11 @@ const routes: ReadonlyArray<{
   heading: string;
   sidebarLabel: string;
 }> = [
-  { path: '/artifacts', heading: 'Artifacts', sidebarLabel: 'Artifacts' },
-  { path: '/graphs', heading: 'Graphs', sidebarLabel: 'Graphs' },
-  { path: '/search', heading: 'Search', sidebarLabel: 'Search' },
-  { path: '/ingestion', heading: 'Ingestion Runs', sidebarLabel: 'Ingestion' },
-  { path: '/settings', heading: 'Settings', sidebarLabel: 'Settings' },
+  { path: '/artifacts/', heading: 'Artifacts', sidebarLabel: 'Artifacts' },
+  { path: '/graphs/', heading: 'Graphs', sidebarLabel: 'Graphs' },
+  { path: '/search/', heading: 'Search', sidebarLabel: 'Search' },
+  { path: '/ingestion/', heading: 'Ingestion Runs', sidebarLabel: 'Ingestion' },
+  { path: '/settings/', heading: 'Settings', sidebarLabel: 'Settings' },
 ];
 
 for (const route of routes) {

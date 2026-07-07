@@ -28,6 +28,18 @@ const ArtifactList: Component = () => {
 
   const [artifacts] = createResource(mounted, loadArtifacts);
 
+  /**
+   * artifactHref builds the deep link to the graph explorer preselected to this
+   * artifact's scope. Uses the trailing-slash route form (Astro
+   * trailingSlash:'always') and URL-encodes both params so slashes/@ in the
+   * artifact id and branch survive the round trip through GraphShell's
+   * readGraphParams().
+   */
+  function artifactHref(a: ArtifactSummary): string {
+    const q = new URLSearchParams({ artifact: a.artifactID, branch: a.branch });
+    return `/graphs/?${q.toString()}`;
+  }
+
   const state = (): "loading" | "ready" | "error" => {
     if (artifacts.error) return "error";
     if (artifacts.loading || !artifacts()) return "loading";
@@ -51,13 +63,29 @@ const ArtifactList: Component = () => {
         }
 
         .artifact-list-item {
-          padding: var(--space-4, 1rem);
           background: var(--bg-surface, #fcfcfc);
           border: 1px solid var(--border-subtle, rgba(0,0,0,0.08));
           border-radius: var(--radius-3, 8px);
+        }
+
+        /* The whole card is a link into the graph explorer for this scope. */
+        .artifact-list-link {
           display: flex;
           flex-direction: column;
           gap: var(--space-1, 0.25rem);
+          padding: var(--space-4, 1rem);
+          text-decoration: none;
+          color: inherit;
+          border-radius: var(--radius-3, 8px);
+        }
+
+        .artifact-list-link:hover {
+          background: var(--bg-hover, rgb(221 159 87 / 0.07));
+        }
+
+        .artifact-list-link:focus-visible {
+          outline: 2px solid var(--accent, #dd9f57);
+          outline-offset: 2px;
         }
 
         .artifact-list-id {
@@ -151,12 +179,19 @@ const ArtifactList: Component = () => {
                   <For each={list}>
                     {(a) => (
                       <li class="artifact-list-item" data-artifact-id={a.artifactID}>
-                        <span class="artifact-list-id">{a.artifactID}</span>
-                        <span class="artifact-list-branch">branch: {a.branch}</span>
-                        <Show when={a.description}>
-                          <p class="artifact-list-desc">{a.description}</p>
-                        </Show>
-                        <span class="artifact-list-source">{a.sourceURL}</span>
+                        <a
+                          class="artifact-list-link"
+                          href={artifactHref(a)}
+                          data-artifact-link
+                          aria-label={`Explore ${a.artifactID} (branch ${a.branch}) in the graph`}
+                        >
+                          <span class="artifact-list-id">{a.artifactID}</span>
+                          <span class="artifact-list-branch">branch: {a.branch}</span>
+                          <Show when={a.description}>
+                            <p class="artifact-list-desc">{a.description}</p>
+                          </Show>
+                          <span class="artifact-list-source">{a.sourceURL}</span>
+                        </a>
                       </li>
                     )}
                   </For>

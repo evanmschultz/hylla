@@ -66,12 +66,10 @@ function kindColors(kind?: string): { fill: string; stroke: string } {
  * need enrichment. Preserves the relative tint of the kind prefix at reduced
  * opacity, analogous to the existing edge/node dimming approach.
  *
- * NOTE: This requires an `enrichmentStatus` field on the graph node DTO.
- * The current `GraphNode` interface does not carry this field — it must be
- * added to the Go backend GraphNodeDTO + the mapRawGraphDTO seam in
- * graph-data.ts before dimming becomes data-driven. This function is defined
- * and ready; callers guard with `isDimmed` which safely returns false until
- * the field is present.
+ * Dimming is data-driven: `GraphNode.enrichmentStatus` is carried through the
+ * DTO seam (ui/types.go GraphNodeDTO → mapRawGraphDTO in graph-data.ts). A node
+ * is dimmed when it has a status that is present and not "enriched"; callers
+ * compute `isDimmed` from that field.
  */
 function kindColorsDimmed(kind?: string): { fill: string; stroke: string } {
   if (!kind) return { fill: "var(--bg-chrome, #f9fafd)", stroke: "var(--border-subtle, rgba(0,0,0,0.20))" };
@@ -89,9 +87,102 @@ function kindColorsDimmed(kind?: string): { fill: string; stroke: string } {
 const NODE_RX = 60;
 const NODE_RY = 22;
 
-/** Spacing for expansion-placed new nodes. */
+/** Spacing for expansion-placed new nodes (pre-layout; overridden by layoutTiered). */
 const EXPAND_COL_STEP = 140;
 const EXPAND_ROW_STEP = 55;
+
+// ─── Tiered layout ────────────────────────────────────────────────────────────
+//
+// The backend supplies deterministic grid coordinates, but at ~100 real nodes
+// with full-path labels those rows overlap into an unreadable wall. layoutTiered
+// REPLACES the backend coordinates with a deterministic tiered layout: nodes are
+// grouped into rows by kind prefix (a proxy for containment depth), stable-sorted
+// by id within each tier, and spaced on a fixed grid that guarantees no overlap.
+// Fully deterministic — no Math.random, no force simulation, no new deps.
+
+/** Fixed layout spacing. COL_STEP/ROW_STEP exceed node width/height so boxes never overlap. */
+const LAYOUT = {
+  marginX: 90,
+  marginY: 46,
+  colStep: 172,
+  rowStep: 66,
+  maxCols: 6,
+  tierGap: 34,
+} as const;
+
+/** Tier order by kind prefix; unknown prefixes fall to a trailing tier. */
+const TIER_ORDER = ["doc", "code", "concept", "dep"] as const;
+
+/** tierIndex maps a node kind to its layout row-band index. */
+function tierIndex(kind?: string): number {
+  const prefix = (kind ?? "").split(".")[0] ?? "";
+  const i = TIER_ORDER.indexOf(prefix as (typeof TIER_ORDER)[number]);
+  return i === -1 ? TIER_ORDER.length : i;
+}
+
+/**
+ * lastSegment truncates a full path/id to its final segment for the visible
+ * label (e.g. "internal/graph/store.Node" → "store.Node"). The full id remains
+ * available in the node's <title> tooltip and the detail panel.
+ */
+function lastSegment(raw: string): string {
+  const trimmed = raw.replace(/\/+$/, "");
+  const seg = trimmed.split("/").pop() ?? trimmed;
+  return seg.length > 0 ? seg : trimmed;
+}
+
+/** Result of a tiered layout pass: positioned nodes + total canvas bounds. */
+interface LaidOutGraph {
+  nodes: GraphNode[];
+  width: number;
+  height: number;
+}
+
+/**
+ * layoutTiered positions every node on a deterministic non-overlapping grid,
+ * banded by kind tier. Returns the positioned nodes plus the canvas bounds so
+ * the SVG can size itself (and scroll) to fit the full layout.
+ */
+function layoutTiered(nodes: ReadonlyArray<GraphNode>): LaidOutGraph {
+  const byTier = new Map<number, GraphNode[]>();
+  for (const n of nodes) {
+    const t = tierIndex(n.kind);
+    const arr = byTier.get(t);
+    if (arr) arr.push(n);
+    else byTier.set(t, [n]);
+  }
+
+  const tiers = [...byTier.keys()].sort((a, b) => a - b);
+  const placed: GraphNode[] = [];
+  let curY = LAYOUT.marginY + NODE_RY;
+  let maxColsUsed = 1;
+
+  for (const t of tiers) {
+    const group = (byTier.get(t) ?? [])
+      .slice()
+      .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    const rows = Math.max(1, Math.ceil(group.length / LAYOUT.maxCols));
+    maxColsUsed = Math.max(maxColsUsed, Math.min(group.length, LAYOUT.maxCols));
+    group.forEach((n, i) => {
+      const col = i % LAYOUT.maxCols;
+      const row = Math.floor(i / LAYOUT.maxCols);
+      placed.push({
+        ...n,
+        x: LAYOUT.marginX + col * LAYOUT.colStep,
+        y: curY + row * LAYOUT.rowStep,
+      });
+    });
+    curY += rows * LAYOUT.rowStep + LAYOUT.tierGap;
+  }
+
+  const width = LAYOUT.marginX * 2 + (maxColsUsed - 1) * LAYOUT.colStep;
+  const height = curY - LAYOUT.tierGap + LAYOUT.marginY;
+  return {
+    nodes: placed,
+    width: Math.max(width, 360),
+    height: Math.max(height, 220),
+  };
+}
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -195,7 +286,11 @@ const GraphCanvas: Component<GraphCanvasProps> = (props) => {
     setExpandingID(null);
   });
 
-  const nodeMap = createMemo(() => buildNodeMap(nodes()));
+  // Tiered layout: recomputed whenever the node set changes (initial load,
+  // artifact switch, or neighbor expansion). Positions the visible nodes on a
+  // deterministic non-overlapping grid and reports the canvas bounds.
+  const laidOut = createMemo(() => layoutTiered(nodes()));
+  const nodeMap = createMemo(() => buildNodeMap(laidOut().nodes));
 
   const meta = props.graphData.metadata;
   const isNodeWindowed = meta.returnedNodeCount < meta.totalNodeCount;
@@ -266,13 +361,22 @@ const GraphCanvas: Component<GraphCanvasProps> = (props) => {
       <style>{`
         .graph-canvas-container { width: 100%; }
 
-        .graph-canvas-svg {
+        /* Scroll viewport: clips the (potentially large) tiered layout inside a
+           fixed frame so the page never overflows horizontally; the canvas
+           scrolls internally when the layout exceeds the frame. */
+        .graph-canvas-scroll {
           width: 100%;
-          height: auto;
-          display: block;
+          max-height: 72vh;
+          overflow: auto;
           background: var(--bg-surface, #fcfcfc);
           border: 1px solid var(--border-subtle, rgba(0,0,0,0.08));
           border-radius: var(--radius-3, 8px);
+        }
+
+        .graph-canvas-svg {
+          display: block;
+          /* Explicit px width/height set inline from the layout bounds so the
+             SVG renders at 1:1 and the scroll container pages over it. */
         }
 
         .graph-canvas-empty {
@@ -384,10 +488,13 @@ const GraphCanvas: Component<GraphCanvasProps> = (props) => {
             </div>
           }
         >
+          <div class="graph-canvas-scroll">
           <svg
             class="graph-canvas-svg"
-            viewBox="0 0 900 560"
-            preserveAspectRatio="xMidYMid meet"
+            width={laidOut().width}
+            height={laidOut().height}
+            viewBox={`0 0 ${laidOut().width} ${laidOut().height}`}
+            preserveAspectRatio="xMinYMin meet"
             role="application"
             aria-labelledby="graph-canvas-title graph-canvas-desc"
             xmlns="http://www.w3.org/2000/svg"
@@ -446,17 +553,16 @@ const GraphCanvas: Component<GraphCanvasProps> = (props) => {
               }}
             </For>
 
-            {/* Nodes */}
-            <For each={nodes()}>
+            {/* Nodes — iterate the tiered-layout positions, not the raw DTO. */}
+            <For each={laidOut().nodes}>
               {(node) => {
-                // Enrichment dimming: dim nodes that are not yet "enriched".
-                // GraphNode does not currently carry enrichmentStatus — the field
-                // must be added to the backend GraphNodeDTO + mapRawGraphDTO seam.
-                // Until then, `isDimmed` is always false and we fall through to
-                // the normal kindColors path (no visual change; no fabricated data).
-                const nodeWithEnrichment = node as GraphNode & { enrichmentStatus?: string };
-                const isDimmed = nodeWithEnrichment.enrichmentStatus !== undefined
-                  && nodeWithEnrichment.enrichmentStatus !== "enriched";
+                // Enrichment dimming is data-driven: dim nodes whose
+                // enrichmentStatus is present and not yet "enriched". The field
+                // arrives via the GraphNodeDTO → mapRawGraphDTO seam; when absent
+                // (mock/stub context) isDimmed is false and the normal kindColors
+                // path renders with no visual change.
+                const isDimmed = node.enrichmentStatus !== undefined
+                  && node.enrichmentStatus !== "enriched";
                 const { fill, stroke } = isDimmed ? kindColorsDimmed(node.kind) : kindColors(node.kind);
                 const isSelected = () => selectedID() === String(node.id);
                 const isExpanding = () => expandingID() === String(node.id);
@@ -478,6 +584,8 @@ const GraphCanvas: Component<GraphCanvasProps> = (props) => {
                     onClick={() => void handleNodeActivate(String(node.id))}
                     onKeyDown={(e) => handleKeyDown(e, String(node.id))}
                   >
+                    {/* Full id/label as a native tooltip; visible text is truncated. */}
+                    <title>{node.label ?? String(node.id)}</title>
                     <rect
                       class={rectClass()}
                       style={{ fill, stroke }}
@@ -488,13 +596,14 @@ const GraphCanvas: Component<GraphCanvasProps> = (props) => {
                       rx="6"
                     />
                     <text class="graph-node-label" x={node.x} y={node.y}>
-                      {node.label ?? String(node.id)}
+                      {lastSegment(node.label ?? String(node.id))}
                     </text>
                   </g>
                 );
               }}
             </For>
           </svg>
+          </div>
         </Show>
 
         <Show when={isWindowed}>

@@ -42,7 +42,7 @@ test.describe("SearchResultRow component", () => {
     test.describe(`viewport: ${vp.name}`, () => {
       test.beforeEach(async ({ page }) => {
         await page.setViewportSize({ width: vp.width, height: vp.height });
-        await page.goto("/fixture/search-result-row", {
+        await page.goto("/fixture/search-result-row/", {
           waitUntil: "domcontentloaded",
         });
 

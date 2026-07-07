@@ -50,7 +50,7 @@ test.describe("live Wails IPC", () => {
     // the runtime injection), then navigate to the explorer — the real user flow.
     await page.goto("/", { waitUntil: "domcontentloaded" });
     await page.waitForFunction(() => !!(window as any).go?.main?.App, null, { timeout: 30000 });
-    await page.goto("/graphs", { waitUntil: "networkidle" });
+    await page.goto("/graphs/", { waitUntil: "networkidle" });
     await page.waitForFunction(() => !!(window as any).go?.main?.App, null, { timeout: 30000 });
     // Give the SVG canvas a beat to draw the (live or seeded) graph.
     await page.waitForTimeout(2500);

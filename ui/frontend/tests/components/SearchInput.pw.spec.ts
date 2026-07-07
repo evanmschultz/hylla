@@ -45,7 +45,7 @@ test.describe("SearchInput component", () => {
     test.describe(`viewport: ${vp.name}`, () => {
       test.beforeEach(async ({ page }) => {
         await page.setViewportSize({ width: vp.width, height: vp.height });
-        await page.goto("/fixture/search-input", {
+        await page.goto("/fixture/search-input/", {
           waitUntil: "domcontentloaded",
         });
 

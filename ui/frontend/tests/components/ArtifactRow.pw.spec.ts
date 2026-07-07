@@ -41,7 +41,7 @@ test.describe("ArtifactRow component", () => {
     test.describe(`viewport: ${vp.name}`, () => {
       test.beforeEach(async ({ page }) => {
         await page.setViewportSize({ width: vp.width, height: vp.height });
-        await page.goto("/fixture/artifact-row", {
+        await page.goto("/fixture/artifact-row/", {
           waitUntil: "domcontentloaded",
         });
 

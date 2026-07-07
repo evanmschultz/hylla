@@ -129,6 +129,34 @@ describe("ArtifactList — ready state", () => {
   });
 });
 
+describe("ArtifactList — graph deep-link", () => {
+  it("renders each card as an <a> linking to the graph scope with URL-encoded params", async () => {
+    // goStub ListArtifacts returns github.com/evanmschultz/hylla@polyglot-foundation.
+    const { container } = mountArtifactList();
+
+    await vi.waitFor(
+      () => {
+        const wrap = container.querySelector('[data-testid="artifact-list"]');
+        expect(wrap?.getAttribute("data-state")).toBe("ready");
+      },
+      { timeout: 3000 },
+    );
+
+    const link = container.querySelector(
+      "a[data-artifact-link]",
+    ) as HTMLAnchorElement | null;
+    expect(link).not.toBeNull();
+
+    const href = link!.getAttribute("href")!;
+    expect(href.startsWith("/graphs/?")).toBe(true);
+
+    // Slashes/@ in the id must survive the round trip (decoded via URLSearchParams).
+    const params = new URL(href, "http://localhost").searchParams;
+    expect(params.get("artifact")).toBe("github.com/evanmschultz/hylla");
+    expect(params.get("branch")).toBe("polyglot-foundation");
+  });
+});
+
 describe("ArtifactList — empty state", () => {
   it("shows the empty status message when ListArtifacts returns an empty array", async () => {
     vi.stubGlobal("go", {

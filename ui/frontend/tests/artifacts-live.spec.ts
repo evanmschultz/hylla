@@ -29,7 +29,7 @@ for (const vp of VIEWPORTS) {
   test.describe(`artifacts route smoke — ${vp.name}`, () => {
     test("HTTP load + shell render + axe gate", async ({ page }) => {
       await page.setViewportSize({ width: vp.width, height: vp.height });
-      const response = await page.goto("/artifacts", {
+      const response = await page.goto("/artifacts/", {
         waitUntil: "domcontentloaded",
       });
 

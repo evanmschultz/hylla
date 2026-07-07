@@ -36,7 +36,13 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'] },
     },
   ],
-  webServer: {
+  // webServer auto-launches the live Wails host via `mage uiDev`. In the headless
+  // Linux devcontainer that command cannot build (it links webkit2gtk-4.0, but the
+  // container ships 4.1 and requires the `-tags webkit2_41` build tag used by
+  // scripts/e2e-headless.sh instead). Set PW_NO_WEBSERVER=1 to skip the auto-launch
+  // and reuse a host started out-of-band (e.g. via e2e-headless.sh); the default
+  // path is unchanged for the macOS `mage ciUI` flow.
+  webServer: process.env.PW_NO_WEBSERVER ? undefined : {
     command: 'mage uiDev',
     cwd: '../..',
     url: 'http://localhost:34917/',

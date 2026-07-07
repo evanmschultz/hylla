@@ -216,6 +216,39 @@ describe("GraphCanvas — keyboard activation", () => {
   });
 });
 
+describe("GraphCanvas — tiered layout labels", () => {
+  it("truncates the visible label to the last path segment", () => {
+    const { container } = mountGraphCanvas();
+
+    // normalGraph n1 label is "cmd/hylla" → visible text should be "hylla".
+    const n1 = container.querySelector('[data-node-id="n1"]');
+    expect(n1).not.toBeNull();
+    const text = n1?.querySelector("text.graph-node-label");
+    expect(text?.textContent).toBe("hylla");
+  });
+
+  it("keeps the full label in a <title> tooltip", () => {
+    const { container } = mountGraphCanvas();
+
+    const n1 = container.querySelector('[data-node-id="n1"]');
+    const title = n1?.querySelector("title");
+    expect(title?.textContent).toBe("cmd/hylla");
+  });
+
+  it("positions nodes on a non-overlapping grid (distinct coordinates)", () => {
+    const { container } = mountGraphCanvas();
+
+    const rects = Array.from(
+      container.querySelectorAll("[data-node-id] rect.graph-node-rect"),
+    );
+    const coords = new Set(
+      rects.map((r) => `${r.getAttribute("x")},${r.getAttribute("y")}`),
+    );
+    // Every node rect must land at a unique (x,y) — no stacked overlaps.
+    expect(coords.size).toBe(rects.length);
+  });
+});
+
 describe("GraphCanvas — edge rendering", () => {
   it("renders all edges from normalGraph", () => {
     const { container } = mountGraphCanvas();

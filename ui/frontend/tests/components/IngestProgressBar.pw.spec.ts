@@ -49,7 +49,7 @@ type StateId = (typeof STATES)[number];
 async function gotoFixture(
   page: import("@playwright/test").Page,
 ): Promise<void> {
-  await page.goto("/fixture/ingest-progress-bar", {
+  await page.goto("/fixture/ingest-progress-bar/", {
     waitUntil: "domcontentloaded",
   });
 

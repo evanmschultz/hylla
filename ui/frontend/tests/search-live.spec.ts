@@ -35,7 +35,7 @@ for (const vp of VIEWPORTS) {
   test.describe(`search route smoke — ${vp.name}`, () => {
     test("HTTP load + shell render + axe gate", async ({ page }) => {
       await page.setViewportSize({ width: vp.width, height: vp.height });
-      const response = await page.goto("/search", {
+      const response = await page.goto("/search/", {
         waitUntil: "domcontentloaded",
       });
 

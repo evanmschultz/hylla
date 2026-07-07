@@ -39,37 +39,37 @@ const VIEWPORTS = [
 const COMPONENTS = [
   {
     name: "ArtifactRow",
-    path: "/fixture/artifact-row",
+    path: "/fixture/artifact-row/",
     locator: '[data-testid="row-default"] button[type="button"]',
     accessible: "artifact row button with accessible label",
   },
   {
     name: "SearchInput",
-    path: "/fixture/search-input",
+    path: "/fixture/search-input/",
     locator: '[data-testid="default"] [role="search"]',
     accessible: "search form with role=search",
   },
   {
     name: "SearchResultRow",
-    path: "/fixture/search-result-row",
+    path: "/fixture/search-result-row/",
     locator: '[data-testid="row-default"] button.search-result-action',
     accessible: "search result action button with aria-label",
   },
   {
     name: "GraphView",
-    path: "/fixture/graph-view",
+    path: "/fixture/graph-view/",
     locator: "[role=img]",
     accessible: "graph SVG with role=img and aria-labelledby",
   },
   {
     name: "IngestProgressBar",
-    path: "/fixture/ingest-progress-bar",
+    path: "/fixture/ingest-progress-bar/",
     locator: '[data-testid="pending"] [role="progressbar"]',
     accessible: "progress bar with role=progressbar",
   },
   {
     name: "SettingsPanelForm",
-    path: "/fixture/settings-panel-form",
+    path: "/fixture/settings-panel-form/",
     locator: 'form[aria-label="Settings"]',
     accessible: "settings form with aria-label and fieldsets",
   },
