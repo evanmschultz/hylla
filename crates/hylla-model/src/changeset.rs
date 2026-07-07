@@ -1,0 +1,151 @@
+//! `ChangeSet` — the sole atomic write batch storage adapters accept.
+//!
+//! The Go MVP exposed five separate write methods with no cross-method
+//! atomicity guarantee (`RUST_REWRITE_EVALUATION.md` "storage-model" CHANGE
+//! item). This rebuild collapses every mutation into one
+//! `apply(ChangeSet) -> ApplyReport` primitive: a batch either lands in full
+//! or not at all. `evict_file_paths` carries incremental-re-ingest eviction
+//! (nodes/edges sourced from a file that changed or was deleted) so a
+//! re-ingest can express "replace everything under these paths" in the same
+//! atomic batch as the new nodes/edges, rather than a separate delete pass
+//! that could observe a torn intermediate state.
+
+use camino::Utf8PathBuf;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::edge::{Edge, EdgeError};
+use crate::node::{Node, NodeError, Validate, validate_all};
+use crate::scope::Scope;
+
+/// Errors from [`ChangeSet::validate`] — the pre-write, all-or-nothing gate
+/// a storage adapter's `apply()` runs before issuing any write.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ChangeSetError {
+    /// A node in the batch failed its own validation.
+    #[error("changeset node invalid: {0}")]
+    Node(#[from] NodeError),
+    /// An edge in the batch failed its own validation.
+    #[error("changeset edge invalid: {0}")]
+    Edge(#[from] EdgeError),
+}
+
+/// One atomic write batch: the ONLY unit `Storage::apply` accepts.
+///
+/// `scope` is the batch's scope (an artifact snapshot, or corpus for
+/// concept-only batches) — a single `ChangeSet` never mixes scopes, so an
+/// adapter can validate/route the whole batch against one scope key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangeSet {
+    /// The scope this batch writes into.
+    pub scope: Scope,
+    /// File paths whose previously-ingested nodes/edges should be evicted
+    /// (closed out) as part of this same atomic write — e.g. a file deleted
+    /// or fully re-parsed since the last ingest.
+    pub evict_file_paths: Vec<Utf8PathBuf>,
+    /// Nodes to upsert.
+    pub nodes: Vec<Node>,
+    /// Edges to upsert.
+    pub edges: Vec<Edge>,
+}
+
+impl ChangeSet {
+    /// Validates every node and edge in the batch, stopping at the first
+    /// failure.
+    ///
+    /// A storage adapter's `apply()` must call this BEFORE performing any
+    /// write: because validation never mutates storage, a failure here
+    /// guarantees the batch produced zero writes, matching the
+    /// all-or-nothing contract this type exists to express (see
+    /// [`validate_all`]).
+    ///
+    /// # Errors
+    /// Returns the first [`ChangeSetError`] encountered, node validation
+    /// checked before edge validation.
+    pub fn validate(&self) -> Result<(), ChangeSetError> {
+        validate_all(self.nodes.iter())?;
+        validate_all(self.edges.iter())?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use camino::Utf8PathBuf;
+    use pretty_assertions::assert_eq;
+    use smol_str::SmolStr;
+
+    use super::*;
+    use crate::artifact::ArtifactRef;
+    use crate::ids::NodeIdBuilder;
+    use crate::node::NodeCore;
+    use crate::version::{Version, VersionWindow};
+
+    fn artifact() -> ArtifactRef {
+        ArtifactRef::new("github.com/me/foo", "main").unwrap()
+    }
+
+    fn node(name: &str) -> Node {
+        let artifact = artifact();
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact).segment(name).build(),
+                scope: Scope::Artifact(artifact),
+                kind: SmolStr::from("code.Function"),
+                name: SmolStr::from(name),
+                locator: None,
+            },
+            version: VersionWindow::open(Version::new(1)),
+            enrichment: None,
+        }
+    }
+
+    fn empty_changeset() -> ChangeSet {
+        ChangeSet {
+            scope: Scope::Artifact(artifact()),
+            evict_file_paths: Vec::new(),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn well_formed_changeset_validates() {
+        let mut cs = empty_changeset();
+        cs.nodes.push(node("a"));
+        cs.nodes.push(node("b"));
+        assert!(cs.validate().is_ok());
+    }
+
+    #[test]
+    fn one_invalid_node_fails_the_whole_batch() {
+        let mut cs = empty_changeset();
+        cs.nodes.push(node("a"));
+        let mut bad = node("b");
+        bad.core.name = SmolStr::default();
+        cs.nodes.push(bad);
+
+        assert_eq!(
+            cs.validate().unwrap_err(),
+            ChangeSetError::Node(NodeError::EmptyName)
+        );
+    }
+
+    #[test]
+    fn evict_file_paths_carries_camino_paths() {
+        let mut cs = empty_changeset();
+        cs.evict_file_paths.push(Utf8PathBuf::from("src/old.rs"));
+        assert_eq!(cs.evict_file_paths.len(), 1);
+    }
+
+    #[test]
+    fn changeset_serde_round_trips() {
+        let mut cs = empty_changeset();
+        cs.nodes.push(node("a"));
+        cs.evict_file_paths.push(Utf8PathBuf::from("src/old.rs"));
+
+        let json = serde_json::to_string(&cs).unwrap();
+        let back: ChangeSet = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, cs);
+    }
+}

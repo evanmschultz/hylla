@@ -1523,6 +1523,7 @@ name = "hylla-enrich"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "camino",
  "futures",
  "hylla-model",
  "hylla-storage",
@@ -1532,6 +1533,7 @@ dependencies = [
  "pretty_assertions",
  "serde",
  "serde_json",
+ "smol_str",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",

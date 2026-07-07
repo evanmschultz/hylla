@@ -1,0 +1,128 @@
+//! `SearchQuery` / `SearchHit` — the shapes behind the storage-level `search`
+//! capability (SPEC §5.9 "beating Grep on library-name lookups").
+//!
+//! Two SPEC-driven corrections vs the Go MVP's search surface
+//! (`RUST_REWRITE_EVALUATION.md` "mcp-surface" CHANGE item; `SPEC.md`
+//! §3.2.7): the Go MVP had a schema asymmetry where the hybrid `hylla.search`
+//! took a singular `field` while `hylla.search.keyword` took plural
+//! `fields` — this type unifies on plural `fields` everywhere. Second, SPEC
+//! §5.9 calls out an **imports facet**: "find imports of `glamour`" must hit
+//! a dedicated import-site filter, not fall back to arbitrary content
+//! matching, so `imports` is a first-class field rather than folded into
+//! free-text `query`.
+
+use serde::{Deserialize, Serialize};
+use smol_str::SmolStr;
+
+use crate::ids::NodeId;
+use crate::scope::Scope;
+
+/// A search request against the storage `search` capability.
+///
+/// `fields` names which indexed fields to match `query` against (e.g.
+/// `name`, `body`) — plural per the SPEC §3.2.7 schema-unification ruling.
+/// `imports` is the dedicated import-site facet (SPEC §5.9); `language`
+/// narrows to one ingested language's hits (SPEC §6.4: hits carry a
+/// `language` field, and per-language filtering is a documented consumer
+/// option). Both are `Option` rather than folded into `query` text so a
+/// caller can express "imports of glamour, Go only" without depending on
+/// tokenizer heuristics to infer facets from free text.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SearchQuery {
+    /// Free-text query string.
+    pub query: String,
+    /// Which indexed fields to match `query` against; empty means the
+    /// storage adapter's default field set.
+    pub fields: Vec<SmolStr>,
+    /// Import-site facet filter (e.g. an imported package/module name).
+    pub imports: Option<SmolStr>,
+    /// Restrict to one ingested language.
+    pub language: Option<SmolStr>,
+    /// Restrict to one scope, or `None` for no scope filter.
+    pub scope: Option<Scope>,
+}
+
+/// One search result.
+///
+/// Carries `language` on every hit (SPEC §6.4: cross-language searches
+/// return matches from every ingested language adapter, and callers narrow
+/// by language at their option) and a `score` so a caller can rank/cut a
+/// hybrid (keyword + vector) result set without re-deriving relevance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SearchHit {
+    /// The matched node.
+    pub id: NodeId,
+    /// Structural kind of the matched node (e.g. `code.Function`).
+    pub kind: SmolStr,
+    /// Human-readable display name.
+    pub name: SmolStr,
+    /// Ingested language of the matched node, if applicable (e.g. doc/PDF
+    /// content has no language).
+    pub language: Option<SmolStr>,
+    /// Relevance score; adapter-defined scale, higher is more relevant.
+    pub score: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::artifact::ArtifactRef;
+    use crate::ids::NodeIdBuilder;
+
+    #[test]
+    fn default_search_query_has_no_facets() {
+        let q = SearchQuery::default();
+        assert!(q.fields.is_empty());
+        assert_eq!(q.imports, None);
+        assert_eq!(q.language, None);
+    }
+
+    #[test]
+    fn search_query_carries_plural_fields_and_facets() {
+        let q = SearchQuery {
+            query: "glamour".to_string(),
+            fields: vec![SmolStr::from("name"), SmolStr::from("body")],
+            imports: Some(SmolStr::from("github.com/charmbracelet/glamour")),
+            language: Some(SmolStr::from("go")),
+            scope: None,
+        };
+        assert_eq!(q.fields.len(), 2);
+        assert_eq!(
+            q.imports.as_deref(),
+            Some("github.com/charmbracelet/glamour")
+        );
+        assert_eq!(q.language.as_deref(), Some("go"));
+    }
+
+    #[test]
+    fn search_query_serde_round_trips() {
+        let q = SearchQuery {
+            query: "HandleRequest".to_string(),
+            fields: vec![SmolStr::from("name")],
+            imports: None,
+            language: Some(SmolStr::from("rust")),
+            scope: None,
+        };
+        let json = serde_json::to_string(&q).unwrap();
+        let back: SearchQuery = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, q);
+    }
+
+    #[test]
+    fn search_hit_carries_language_and_score() {
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let id = NodeIdBuilder::new(&artifact).segment("f").build();
+        let hit = SearchHit {
+            id: id.clone(),
+            kind: SmolStr::from("code.Function"),
+            name: SmolStr::from("HandleRequest"),
+            language: Some(SmolStr::from("go")),
+            score: 0.87,
+        };
+        assert_eq!(hit.id, id);
+        assert_eq!(hit.language.as_deref(), Some("go"));
+        assert!(hit.score > 0.0);
+    }
+}

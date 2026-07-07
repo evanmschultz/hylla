@@ -1,0 +1,296 @@
+//! Parser port: wraps `bage::parser::Adapter` + `bage::inspect::read_blocks`
+//! so every other `hylla-ingest` module consumes one typed [`ParsedFile`]
+//! shape instead of re-deriving locators from raw `bage::inspect::Block`s.
+//!
+//! `bage::inspect::outline` deliberately is NOT used directly here — it
+//! returns `Vec<Symbol>` with no `region_hash`, so it cannot ground a
+//! [`hylla_model::Locator`] (the OCC anchor the GDD edit leg needs later).
+//! `read_blocks` is the thin wrapper that already computes `region_hash` per
+//! block via `bage::region::hash_region`; this module only adds the
+//! whole-file raw/normalized hashes and the byte-column derivation that
+//! `bage::inspect::Block` does not carry (it exposes byte offsets + lines,
+//! not columns).
+//!
+//! `Lang::for_path` is TOTAL (anything without a registered grammar resolves
+//! to `Lang::Text`), so [`ParserPort::parse_file`] never fails because of an
+//! unrecognized extension — every byte-addressable file parses, worst case
+//! into the line-per-block text fallback.
+
+use bage::hashing::{Hasher as _, XxHasher, norm_hash, raw_hash};
+use bage::inspect::{self, OpenedFile};
+use bage::parser::{Adapter, Lang, ParseError, ParserPort as BageParserPort};
+use camino::{Utf8Path, Utf8PathBuf};
+use hylla_model::{HashHex, Locator, LocatorError};
+use thiserror::Error;
+
+/// Errors parsing a single file into a [`ParsedFile`].
+#[derive(Debug, Error)]
+pub enum ParseFileError {
+    /// The file could not be read off disk (permissions, vanished mid-walk,
+    /// etc.) — never silently skipped, always surfaced to the caller.
+    #[error("read {path}: {source}")]
+    Read {
+        path: Utf8PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    /// `bage::parser::Adapter::parse` failed for the routed [`Lang`].
+    #[error("parse {path} ({lang}): {source}")]
+    Parse {
+        path: Utf8PathBuf,
+        lang: Lang,
+        #[source]
+        source: ParseError,
+    },
+    /// A block's byte/line range from bage was internally inconsistent
+    /// (`end < start`) — this would indicate a bage regression, not bad
+    /// input, so it is surfaced rather than silently dropped.
+    #[error("locator for block {kind:?} {name:?} in {path}: {source}")]
+    Locator {
+        path: Utf8PathBuf,
+        kind: String,
+        name: String,
+        #[source]
+        source: LocatorError,
+    },
+}
+
+/// One declaration-level block of a parsed file: the grammar node kind
+/// (`"function_item"`, `"pair"`, `"line"` for the text fallback, ...), its
+/// best-effort name, and the full locator bundle (byte/line range +
+/// region/file hashes) needed to ground a graph node or a later GDD edit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedBlock {
+    /// The grammar node kind, or bage's fallback markers (`"line"`/`"range"`).
+    pub kind: String,
+    /// The declared identifier, best-effort; empty when bage found none.
+    pub name: String,
+    /// Byte/line range + region/file hashes anchoring this block.
+    pub locator: Locator,
+}
+
+/// The result of parsing one file: its routed language, the whole-file
+/// hashes (raw + normalized — the GDD drift-classification pair), and every
+/// declaration-level block bage's outline found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedFile {
+    /// Repo-relative path that was parsed.
+    pub file_path: Utf8PathBuf,
+    /// The language [`Lang::for_path`] routed this file to.
+    pub lang: Lang,
+    /// Whole-file hash of the raw bytes as read from disk.
+    pub file_raw_hash: HashHex,
+    /// Whole-file hash of the bage-normalized bytes (CRLF/BOM/trailing
+    /// whitespace stripped) — differs from `file_raw_hash` exactly when the
+    /// file has whitespace-only drift.
+    pub file_norm_hash: HashHex,
+    /// Declaration-level blocks in source order.
+    pub blocks: Vec<ParsedBlock>,
+}
+
+/// Wraps a `bage::parser::Adapter` behind the one call `hylla-ingest` needs:
+/// read a file, route its language, parse, and emit a [`ParsedFile`].
+///
+/// A thin newtype rather than calling `bage` free functions inline so the
+/// `Adapter` (which owns the registered tree-sitter grammars) is constructed
+/// once and reused across a whole ingest run instead of per file.
+pub struct FileParser {
+    adapter: Adapter,
+    hasher: XxHasher,
+}
+
+impl Default for FileParser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FileParser {
+    /// Builds a parser with every bage grammar registered.
+    pub fn new() -> Self {
+        Self {
+            adapter: Adapter::new(),
+            hasher: XxHasher,
+        }
+    }
+
+    /// Parses `file_path` (read fresh from disk) into a [`ParsedFile`].
+    ///
+    /// Reads the whole file exactly once so the raw bytes both feed the
+    /// parser and the whole-file hashes — no separate re-read for hashing.
+    pub fn parse_file(&self, file_path: &Utf8Path) -> Result<ParsedFile, ParseFileError> {
+        let src = std::fs::read(file_path).map_err(|source| ParseFileError::Read {
+            path: file_path.to_owned(),
+            source,
+        })?;
+        let lang = Lang::for_path(file_path.as_str());
+        let tree = self
+            .adapter
+            .parse(lang, &src)
+            .map_err(|source| ParseFileError::Parse {
+                path: file_path.to_owned(),
+                lang,
+                source,
+            })?;
+        let opened = OpenedFile {
+            path: file_path.as_str().to_owned(),
+            lang,
+            tree,
+        };
+
+        // bage's XxHasher always emits a 16-char lowercase-hex xxh64 digest
+        // (format!("{:016x}", ...)) — HashHex::parse cannot reject it, so an
+        // internal-invariant `expect` documents that rather than threading a
+        // dead error branch through this function's signature.
+        let file_raw_hash = HashHex::parse(raw_hash(&self.hasher, &src))
+            .expect("bage XxHasher always emits a well-formed 16-char hex digest");
+        let file_norm_hash = HashHex::parse(norm_hash(&self.hasher, &src))
+            .expect("bage XxHasher always emits a well-formed 16-char hex digest");
+
+        let blocks = inspect::read_blocks(&opened, false)
+            .into_iter()
+            .map(|block| {
+                let start_col = byte_col(&src, block.start_byte);
+                let end_col = byte_col(&src, block.end_byte);
+                let region_hash = HashHex::parse(block.region_hash.clone())
+                    .expect("bage region_hash is always a well-formed 16-char hex digest");
+                let locator = Locator {
+                    file_path: file_path.to_owned(),
+                    start_byte: block.start_byte as u64,
+                    end_byte: block.end_byte as u64,
+                    start_line: block.start_line as u32,
+                    start_col,
+                    end_line: block.end_line as u32,
+                    end_col,
+                    region_hash,
+                    file_raw_hash: file_raw_hash.clone(),
+                    file_norm_hash: file_norm_hash.clone(),
+                };
+                locator
+                    .validate()
+                    .map_err(|source| ParseFileError::Locator {
+                        path: file_path.to_owned(),
+                        kind: block.kind.clone(),
+                        name: block.name.clone(),
+                        source,
+                    })?;
+                Ok(ParsedBlock {
+                    kind: block.kind,
+                    name: block.name,
+                    locator,
+                })
+            })
+            .collect::<Result<Vec<_>, ParseFileError>>()?;
+
+        Ok(ParsedFile {
+            file_path: file_path.to_owned(),
+            lang,
+            file_raw_hash,
+            file_norm_hash,
+            blocks,
+        })
+    }
+}
+
+/// The 0-based UTF-8 byte offset of `byte_offset` within its line: the
+/// distance back to the previous `\n` (or the start of `src` if there is
+/// none). `bage::inspect::Block` only carries byte offsets and 1-based line
+/// numbers, not columns, so this derives the convenience field
+/// [`hylla_model::Locator`] carries alongside the authoritative byte range.
+fn byte_col(src: &[u8], byte_offset: usize) -> u32 {
+    let bound = byte_offset.min(src.len());
+    let line_start = src[..bound]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    (bound - line_start) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// Pins the bage/Hylla xxHash64 cross-system parity vectors directly
+    /// against `bage::hashing`, so a future bage bump that silently changes
+    /// the digest format is caught here rather than downstream.
+    #[test]
+    fn xxhash_parity_vectors_match_bage() {
+        let h = XxHasher;
+        assert_eq!(raw_hash(&h, b""), "ef46db3751d8e999");
+        assert_eq!(raw_hash(&h, b"hello world\n"), "5215e13b207d6d8c");
+
+        let v4 = b"a \t\r\nb\r\n\xEF\xBB\xBFc  \n";
+        assert_eq!(raw_hash(&h, v4), "ea797be75ac87c05");
+        assert_eq!(norm_hash(&h, v4), "eff696b098387009");
+    }
+
+    fn write_fixture(dir: &TempDir, name: &str, content: &str) -> Utf8PathBuf {
+        let path = Utf8PathBuf::from_path_buf(dir.path().join(name))
+            .expect("temp dir path is valid UTF-8");
+        std::fs::write(&path, content).expect("write fixture file");
+        path
+    }
+
+    #[test]
+    fn rust_fixture_yields_decl_blocks_with_locators() {
+        let dir = TempDir::new().expect("create temp dir");
+        let path = write_fixture(
+            &dir,
+            "lib.rs",
+            "fn foo() -> i32 {\n    1\n}\n\nfn bar() -> i32 {\n    2\n}\n",
+        );
+
+        let parsed = FileParser::new().parse_file(&path).expect("parse fixture");
+
+        assert_eq!(parsed.lang, Lang::Rust);
+        let names: Vec<&str> = parsed.blocks.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, vec!["foo", "bar"]);
+        for block in &parsed.blocks {
+            assert_eq!(block.kind, "function_item");
+            block
+                .locator
+                .validate()
+                .expect("bage-derived locator is never inverted");
+            assert_eq!(block.locator.file_raw_hash, parsed.file_raw_hash);
+            assert_eq!(block.locator.file_norm_hash, parsed.file_norm_hash);
+        }
+    }
+
+    #[test]
+    fn json_fixture_yields_pair_blocks_and_file_hashes() {
+        let dir = TempDir::new().expect("create temp dir");
+        let path = write_fixture(&dir, "config.json", "{\n  \"name\": \"hylla\"\n}\n");
+
+        let parsed = FileParser::new().parse_file(&path).expect("parse fixture");
+
+        assert_eq!(parsed.lang, Lang::Json);
+        assert_eq!(parsed.blocks.len(), 1);
+        let block = &parsed.blocks[0];
+        assert_eq!(block.kind, "pair");
+        assert_eq!(block.name, "name");
+
+        // File hashes are computed even for a data-grammar file whose
+        // outline is non-empty here, and must stay non-empty/valid for a
+        // file whose outline WOULD be empty too (no block to hang them off).
+        let bytes = std::fs::read(&path).expect("re-read fixture for cross-check");
+        let h = XxHasher;
+        assert_eq!(parsed.file_raw_hash.as_str(), raw_hash(&h, &bytes));
+        assert_eq!(parsed.file_norm_hash.as_str(), norm_hash(&h, &bytes));
+    }
+
+    #[test]
+    fn unrecognized_extension_falls_back_to_text_lang_total_routing() {
+        let dir = TempDir::new().expect("create temp dir");
+        let path = write_fixture(&dir, "notes.txt", "line one\nline two\n");
+
+        let parsed = FileParser::new().parse_file(&path).expect("parse fixture");
+
+        assert_eq!(parsed.lang, Lang::Text);
+        assert_eq!(parsed.blocks.len(), 2);
+        assert!(parsed.blocks.iter().all(|b| b.kind == "line"));
+    }
+}

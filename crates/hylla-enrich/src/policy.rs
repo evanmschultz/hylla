@@ -1,0 +1,210 @@
+//! Eligibility policy — decides which nodes are valid enrichment (summary)
+//! targets (SPEC §4.14, `docs/RUST_REWRITE_EVALUATION.md` "concept-analogy"
+//! trait sketch).
+//!
+//! The Go MVP defined an `enrichment_ineligible` status but nothing ever
+//! stamped it (`docs/RUST_REWRITE_EVALUATION.md` line ~397), so anonymous
+//! blocks were summarized as trivia — wasted LLM calls and noise nodes that
+//! rendered as bare numbers in the FE. This module makes the policy an
+//! explicit, testable trait rather than an unimplemented status value: decls
+//! (functions/methods/types), files, packages, and doc sections are
+//! summarizable; anonymous blocks and external/stdlib stubs are not — their
+//! content instead folds into their parent's enrichment context.
+
+use hylla_model::node::NodeCore;
+
+/// The result of classifying a node for enrichment eligibility.
+///
+/// Mirrors the eval doc's `Eligibility` sketch exactly: a node is either a
+/// valid summary target, or explicitly ineligible with a typed reason (never
+/// a bare `bool`, so a caller can distinguish "external stub" from
+/// "anonymous block" without string-matching a status field).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Eligibility {
+    /// A valid enrichment target: the agent-driven pipeline may summarize
+    /// this node once its containment children are satisfied.
+    Summarizable,
+    /// Not a valid target — see [`IneligibleReason`] for why.
+    Ineligible(IneligibleReason),
+}
+
+impl Eligibility {
+    /// Whether this classification satisfies a parent's containment-gate
+    /// dependency the same way an actual summary would.
+    ///
+    /// This is the "ineligible counts as satisfied" rule
+    /// (`docs/RUST_REWRITE_EVALUATION.md` line ~383): it is how stub/external
+    /// deps and anonymous blocks avoid deadlocking the bottom-up cascade
+    /// without the gate needing any special-case code — see
+    /// [`crate::gate::containment_complete`], which is passed the set of
+    /// node IDs already classified `Ineligible` by this policy.
+    pub fn satisfies_containment(&self) -> bool {
+        matches!(self, Eligibility::Summarizable | Eligibility::Ineligible(_))
+    }
+}
+
+/// Why a node was classified [`Eligibility::Ineligible`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IneligibleReason {
+    /// An unnamed structural block (e.g. a bare `{ ... }` scope, a loop
+    /// body) with no declaration identity of its own — its content is
+    /// folded into the parent declaration's enrichment context instead of
+    /// being summarized standalone.
+    AnonymousBlock,
+    /// A reference to code/content outside this artifact's scope (external
+    /// library, stdlib stub) that Hylla did not ingest the body of, so there
+    /// is nothing to summarize.
+    ExternalStub,
+    /// The node has no content to ground a summary in (e.g. an empty file).
+    NoContent,
+}
+
+/// Classifies [`NodeCore`]s for enrichment eligibility.
+///
+/// A trait (not a free function) because the classification a corpus needs
+/// may vary — SPEC anticipates artifact-specific overrides later — but the
+/// MVP ships exactly one implementation, [`DefaultEligibilityPolicy`], per
+/// the "two concrete uses before extracting further abstraction" rule; the
+/// trait boundary here exists because the gate (`hylla-enrich::gate`) and any
+/// future policy variant both need to depend on the same seam.
+pub trait EligibilityPolicy: Send + Sync {
+    /// Classifies a single node. Pure and total: every `NodeCore` maps to
+    /// exactly one `Eligibility`.
+    fn classify(&self, node: &NodeCore) -> Eligibility;
+}
+
+/// The MVP eligibility policy: classifies by the node kind's structural
+/// subtype (SPEC §6.9 kind strings are `<domain>.<Subtype>`, e.g.
+/// `code.Function`, `doc.Section`).
+///
+/// Anonymous blocks and external stubs are ineligible; every other kind
+/// (declarations, files, packages, doc sections/pages) is summarizable. This
+/// is a denylist rather than an allowlist deliberately: the alternative (an
+/// allowlist of every decl kind across 20+ languages) is exactly the
+/// per-language kind-map duplication `RUST_REWRITE_EVALUATION.md` flags as a
+/// Go MVP defect, whereas "not one of these two carve-outs" is stable across
+/// languages.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DefaultEligibilityPolicy;
+
+impl DefaultEligibilityPolicy {
+    /// The structural subtype is the segment after the last `.` in `kind`
+    /// (e.g. `code.Function` -> `Function`); a bare kind with no `.` is used
+    /// as-is.
+    fn subtype(kind: &str) -> &str {
+        kind.rsplit('.').next().unwrap_or(kind)
+    }
+}
+
+impl EligibilityPolicy for DefaultEligibilityPolicy {
+    fn classify(&self, node: &NodeCore) -> Eligibility {
+        match Self::subtype(node.kind.as_str()) {
+            "Block" | "AnonymousBlock" => Eligibility::Ineligible(IneligibleReason::AnonymousBlock),
+            "ExternalStub" | "Stub" => Eligibility::Ineligible(IneligibleReason::ExternalStub),
+            _ => Eligibility::Summarizable,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use camino::Utf8PathBuf;
+    use hylla_model::{ArtifactRef, HashHex, Locator, NodeIdBuilder, Scope};
+    use pretty_assertions::assert_eq;
+    use smol_str::SmolStr;
+
+    use super::*;
+
+    fn node_with_kind(kind: &str) -> NodeCore {
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        NodeCore {
+            id: NodeIdBuilder::new(&artifact).segment("x").build(),
+            scope: Scope::Artifact(artifact),
+            kind: SmolStr::from(kind),
+            name: SmolStr::from("x"),
+            locator: None,
+        }
+    }
+
+    #[test]
+    fn decls_are_summarizable() {
+        let policy = DefaultEligibilityPolicy;
+        for kind in ["code.Function", "code.Method", "code.Struct", "code.Enum"] {
+            assert_eq!(
+                policy.classify(&node_with_kind(kind)),
+                Eligibility::Summarizable
+            );
+        }
+    }
+
+    #[test]
+    fn files_and_packages_are_summarizable() {
+        let policy = DefaultEligibilityPolicy;
+        assert_eq!(
+            policy.classify(&node_with_kind("code.File")),
+            Eligibility::Summarizable
+        );
+        assert_eq!(
+            policy.classify(&node_with_kind("code.Package")),
+            Eligibility::Summarizable
+        );
+    }
+
+    #[test]
+    fn doc_sections_are_summarizable() {
+        let policy = DefaultEligibilityPolicy;
+        assert_eq!(
+            policy.classify(&node_with_kind("doc.Section")),
+            Eligibility::Summarizable
+        );
+    }
+
+    #[test]
+    fn anonymous_blocks_are_ineligible_trivia() {
+        let policy = DefaultEligibilityPolicy;
+        assert_eq!(
+            policy.classify(&node_with_kind("code.Block")),
+            Eligibility::Ineligible(IneligibleReason::AnonymousBlock)
+        );
+        assert_eq!(
+            policy.classify(&node_with_kind("code.AnonymousBlock")),
+            Eligibility::Ineligible(IneligibleReason::AnonymousBlock)
+        );
+    }
+
+    #[test]
+    fn external_stubs_are_ineligible() {
+        let policy = DefaultEligibilityPolicy;
+        assert_eq!(
+            policy.classify(&node_with_kind("code.ExternalStub")),
+            Eligibility::Ineligible(IneligibleReason::ExternalStub)
+        );
+    }
+
+    #[test]
+    fn ineligible_and_summarizable_both_satisfy_containment() {
+        assert!(Eligibility::Summarizable.satisfies_containment());
+        assert!(Eligibility::Ineligible(IneligibleReason::AnonymousBlock).satisfies_containment());
+    }
+
+    #[test]
+    fn locator_is_irrelevant_to_classification() {
+        // Regression guard: classification is purely kind-based, so a node
+        // with a full locator classifies identically to one without.
+        let policy = DefaultEligibilityPolicy;
+        let mut n = node_with_kind("code.Function");
+        n.locator = Some(Locator {
+            file_path: Utf8PathBuf::from("src/lib.rs"),
+            start_byte: 0,
+            end_byte: 10,
+            start_line: 1,
+            start_col: 0,
+            end_line: 1,
+            end_col: 10,
+            region_hash: HashHex::parse("ef46db3751d8e999").unwrap(),
+            file_raw_hash: HashHex::parse("ea797be75ac87c05").unwrap(),
+            file_norm_hash: HashHex::parse("eff696b098387009").unwrap(),
+        });
+        assert_eq!(policy.classify(&n), Eligibility::Summarizable);
+    }
+}

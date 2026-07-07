@@ -264,3 +264,5 @@ Relevant paths: `/Users/evanschultz/Developer/hylla/hylla/main/Cargo.toml` (auth
 - **Dogfood corpora**: `fixtures/papers/quant-ph-0702225.pdf` + `fixtures/papers/1708.00887.pdf` (the Go-era killer-feature pair).
 - **Ollama live** at http://localhost:11434 with qwen3-embedding:8b (llm tier: HYLLA_TEST_OLLAMA=1).
 - **DGraph image** dgraph/standalone:v25.3.5 already pulled (docker up).
+
+- **FE endpoints (pinned ruling)**: Vite dev/Playwright UI = http://localhost:1420 (HMR 1421, scaffold default). The `hylla-fe-api` axum devserver MUST default-bind **127.0.0.1:4952** (override env `HYLLA_FE_API_ADDR`) — U7.1 builds to this; Playwright and the Tauri shell point at it.

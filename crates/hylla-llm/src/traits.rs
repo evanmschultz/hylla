@@ -1,0 +1,132 @@
+//! The LLM seam: `Embedder`, `ChatModel`, and `AnalogyJudge` ports.
+//!
+//! Hylla is a deterministic provider, not an agent harness (SPEC 1.1.20) — but two
+//! subsystems need a model call: embedding concept summaries for the analogy
+//! prefilter, and judging whether two cross-domain concepts are analogous. Both
+//! are expressed as traits here so `hylla-concept` (the consumer) depends on an
+//! abstract seam, never a concrete HTTP client — the OpenAI-compatible adapter in
+//! `openai_compat` is one implementation, not the contract.
+
+use async_trait::async_trait;
+use thiserror::Error;
+
+/// Errors from any LLM-seam call (embed, generate, or judge).
+///
+/// Typed so callers branch on the failure kind (e.g. retry on `Http`, surface
+/// `ModelUnavailable` to the user) instead of string-matching a message.
+#[derive(Debug, Error)]
+pub enum LlmError {
+    /// The transport (HTTP request/response) failed outright — network error,
+    /// connection refused, timeout, etc.
+    #[error("llm transport error: {0}")]
+    Transport(String),
+
+    /// The endpoint responded but with a non-success status code; the body is
+    /// preserved so callers can log the provider's error detail.
+    #[error("llm endpoint returned status {status}: {body}")]
+    Status {
+        /// HTTP status code returned by the endpoint.
+        status: u16,
+        /// Response body, kept for diagnostics (may be an error JSON payload).
+        body: String,
+    },
+
+    /// The response body could not be deserialized into the expected shape —
+    /// distinct from `Transport`/`Status` because the request succeeded but the
+    /// provider's response shape didn't match what this adapter expects.
+    #[error("llm response decode error: {0}")]
+    Decode(String),
+
+    /// The response was well-formed but semantically empty (e.g. zero embedding
+    /// vectors returned for a non-empty input batch) — a provider bug, not a
+    /// transport failure, so it gets its own variant rather than being silently
+    /// swallowed into an empty `Vec`.
+    #[error("llm returned an empty or short result: {0}")]
+    EmptyResult(String),
+}
+
+/// Turns text into dense vectors for the concept-analogy embeddings prefilter
+/// (SPEC 4.3.2: embeddings PREFILTER + LLM pairwise VERDICT, both required).
+///
+/// Batched (`inputs: &[&str]`) rather than one-at-a-time because the prefilter
+/// embeds whole batches of concept summaries per corpus pass — a per-call
+/// trait would force N round-trips where the provider already supports one.
+#[async_trait]
+pub trait Embedder: Send + Sync {
+    /// Embeds each input string, preserving order: `result[i]` corresponds to
+    /// `inputs[i]`. A provider that can't preserve order is not a valid
+    /// implementer of this trait.
+    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError>;
+
+    /// The concrete model identifier (e.g. `"qwen3-embedding:8b"`) — thresholds
+    /// are per-model (SPEC 1.1.25, never a universal constant), so callers need
+    /// this to look up the right threshold.
+    fn model_id(&self) -> &str;
+}
+
+/// Generates free-text completions. This is the minimal general-purpose chat
+/// seam; deliberately NOT a chat-capability class Hylla exposes to consumers
+/// (SPEC-delta DROP: `hylla.chat.completion` cuts against provider-not-harness
+/// identity) — it exists only as plumbing other traits/adapters build on.
+#[async_trait]
+pub trait ChatModel: Send + Sync {
+    /// Generates a single completion for `prompt`. No streaming, no
+    /// multi-turn history — callers that need more compose it themselves; this
+    /// trait stays the smallest concrete shape until a second real use demands
+    /// more.
+    async fn generate(&self, prompt: &str) -> Result<String, LlmError>;
+}
+
+/// One side of a pairwise analogy judgment: a concept's identity plus its
+/// grounded summary (never a bare label — SPEC-delta CHANGE: label-only
+/// embeddings-as-verdict is the exact degenerate baseline the concept-analogy
+/// ruling forbids).
+#[derive(Debug, Clone, Copy)]
+pub struct ConceptCard<'a> {
+    /// The concept's slug (stable identity, e.g. `"binary-search"`).
+    pub slug: &'a str,
+    /// The domain this concept instance was extracted from (e.g.
+    /// `"rust-source"`, `"paper-pdf"`) — analogy is only interesting when the
+    /// two cards' domains are disparate.
+    pub domain: &'a str,
+    /// The bottom-up, containment-grounded summary text (never a label) that
+    /// the judge reasons over.
+    pub summary: &'a str,
+}
+
+/// The result of an `AnalogyJudge::judge` call: whether the pair is
+/// analogous, how confident the judge is, and why — mirrors the edge contract
+/// fields the caller will persist (`confidence`, `algo_provenance` rationale).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Verdict {
+    /// Whether the judge considers the two concepts analogous.
+    pub analogous: bool,
+    /// Confidence in `[0.0, 1.0]`; `1.0` is reserved as the human-curated
+    /// ceiling per SPEC 4.1 — an LLM judge should never emit exactly `1.0`.
+    pub confidence: f32,
+    /// The judge's stated rationale, persisted for provenance/debuggability.
+    pub rationale: String,
+}
+
+/// Judges whether two cross-domain concepts are analogous — the LLM pairwise
+/// VERDICT half of the required prefilter+verdict pipeline (SPEC 4.3.2).
+///
+/// Distinct from `Embedder`: the prefilter narrows candidates cheaply via
+/// vector distance, then THIS trait issues the actual analogy verdict per
+/// surviving pair. An `Embedder`-only "verdict" (comparing vector distance
+/// directly) is the degenerate baseline this split explicitly forbids.
+#[async_trait]
+pub trait AnalogyJudge: Send + Sync {
+    /// Judges the pair `(a, b)`. Order should not matter semantically, but
+    /// implementations are free to be asymmetric if the prompt is.
+    async fn judge(&self, a: &ConceptCard<'_>, b: &ConceptCard<'_>) -> Result<Verdict, LlmError>;
+
+    /// The concrete model identifier — feeds `algo_provenance` (`<algo>@<model>`
+    /// style) so persisted edges are auditable back to the model that judged them.
+    fn model_id(&self) -> &str;
+
+    /// The prompt template version this judge uses (e.g. `"v0.1.0"`) — bundled
+    /// with `model_id()` into `algo_provenance` per SPEC 4.1, since changing the
+    /// prompt changes the effective algorithm even if the model is unchanged.
+    fn prompt_version(&self) -> &str;
+}

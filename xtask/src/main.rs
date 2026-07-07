@@ -90,7 +90,13 @@ fn test() -> Result<bool> {
     if have_cargo_subcommand("nextest") {
         run(
             "cargo",
-            &["nextest", "run", "--workspace", "--all-features", "--no-fail-fast"],
+            &[
+                "nextest",
+                "run",
+                "--workspace",
+                "--all-features",
+                "--no-fail-fast",
+            ],
         )?;
         Ok(true)
     } else {
