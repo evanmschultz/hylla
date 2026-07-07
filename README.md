@@ -1,119 +1,157 @@
-# Hylla — rebuild (`polyglot-foundation` branch)
+# Hylla
 
-Hylla is a polyglot code-graph ingest and query engine. This branch (`polyglot-foundation`) is the active rebuild trunk. The Go source tree lives at the worktree root — no subdirectory separation.
+**A deterministic graph-context provider for coding agents.**
 
-## What Hylla is for
+Hylla ingests polyglot code, documents, and configuration into a versioned
+knowledge graph, enforces bottom-up hierarchical summaries, mints cross-domain
+concept-analogy edges, and serves grounded **debriefs** and search over MCP.
 
-Hard questions about a codebase or a corpus — *"does this dependency's CVE actually reach our code?"*, *"do the versions we ship in Docker, CI, and `go.mod` agree?"*, *"what deep idea connects these two papers that never cite each other?"* — are simple to ask and brutal to answer, because the answer is scattered across code, docs, dependency manifests, lockfiles, CI, Dockerfiles, and prose. Hylla builds all of it into **one graph** so a seemingly simple question becomes a single, **bounded, context-limited** query instead of a sprawling manual hunt.
+Hylla does not reason and it does not decide. The agent harness above it does
+that. Hylla's job is to supply grounded, bounded, provenance-tracked context —
+the current static truth of the graph, its explicit *unknowns*, and the leads
+worth investigating next — so a coding agent can trace an issue mechanically
+instead of hunting across code, docs, dependency manifests, lockfiles, CI, and
+prose by hand. **The agent reasons; Hylla informs.**
 
-Hylla works in two layers:
+> **Status:** v2 is a from-scratch **pure-Rust rewrite**, in active development.
+> There is no installable binary yet. The prior Go/Wails implementation proved
+> the core mechanisms end-to-end (see `docs/RUST_REWRITE_LESSONS.md`); this
+> rewrite rebuilds them on a Rust workspace with a cleaner storage seam, real
+> time-travel versioning, and a search-first MCP surface. Licensed under
+> Apache-2.0. Expect `0.x` churn.
 
-- **Hylla provides `debrief`s** — deterministic, token-free pulls over the graph. You ask about one thing; you get back the current static graph truth, its explicit *unknowns*, and the leads to investigate next. A debrief never renders a verdict — it reports what the graph knows and shows you where to go look for real. (Think of sending a capable team and having it report back so you can dispatch other teams to research, test, and confirm — then re-run the debrief and repeat.)
-- **The agent harness above Hylla runs `skills`** — the fluid investigations that *act* on those leads (CVE sweeps, supply-chain triage, live testing). Hylla is one tool that behaves like many; it shortens the path to finding issues, but the ongoing cat-and-mouse work is the harness's job.
+## Why Hylla
 
-> **Naming note:** the rename to `debrief` is complete in code. MCP wire tools are now `hylla_debrief_run` / `hylla_debrief_list`; config dir is `.hylla/debriefs/`; the Go type is `DebriefResult`; the package is `internal/debrief`. The old `hylla_skill_run` / `hylla_skill_list` names continue to work as **deprecated aliases** (same handlers, alias gate in `internal/mcp/server.go`) — harness authors wired to the old names will see a deprecation note in the tool description and should migrate to `hylla_debrief_*`. Internal `Recipe`/`RecipeClass`/`RecipeSet` Go type names are unchanged.
+Hard questions about a codebase or a corpus are simple to *ask* and brutal to
+*answer*, because the answer is scattered:
 
-The design bet is **near-pure-programmatic navigation**: a debrief returns a small connected starting set plus the handles to walk further — so a *cheap* model can mechanically trace an issue and find it, and a *premier* model can go far deeper with much higher confidence, both starting from the same simple question and drilling to their heart's content.
+- *Does this dependency's CVE actually reach our code?*
+- *Do the versions we ship in Docker, CI, and the lockfile agree?*
+- *What deep idea connects two papers that never cite each other?*
 
-### The feature that makes Hylla shine: cross-domain concept groups
+Hylla builds all of it — source, docs, config, dependency graph — into **one
+versioned graph**, so a question that used to require a sprawling manual hunt
+becomes a single bounded query.
 
-Hylla builds the structural graph **and** decides how things get *hierarchical summaries*, bottom-up. Lower-level summaries are produced first, and a higher-level summary must be **grounded in all of its children** — Hylla enforces that ordering and that completeness even when the summarization is driven by an external agent over MCP. Those grounded, layered summaries feed **concept groups**: the mechanism that connects *disparate* sources which never reference each other — a biology paper and a knot-theory paper that share a deep topological idea get an edge. Making that cross-domain linking real, fast, and trustworthy is the north star.
+### The primitive: debriefs
 
-### Honesty: security is a cat-and-mouse game
+A **debrief** is Hylla's deterministic, token-aware graph pull. You ask about
+one thing; you get back a small connected starting set of nodes, the findings
+the graph already knows, `suggested_next` leads, and the explicit UNKNOWNS.
 
-Hylla does **not** claim to solve vulnerability detection. Dependencies, supply-chain worms, CI/version drift, and prompt-injection are a permanent arms race, and our coverage is partial and always catching up. What Hylla aims to do is make the *investigation* fast, cheap, and graph-native — and stay honest about its limits. We are building this **in the open** and want the community building with us.
+A debrief **never renders a verdict** and never makes a decision. It reports
+what the graph knows and shows the agent where to look next — the agent
+dispatches follow-up work (tests, sweeps, deeper reads), then re-runs the
+debrief and repeats. Because navigation is near-pure-programmatic, a *cheap*
+model can mechanically trace an issue from the same simple question that a
+*premier* model uses to go far deeper with higher confidence.
 
-### Open questions (we want your help)
+### The killer feature: cross-domain concept groups
 
-- **Prompt-injection resistance** in summary/enrichment: structuring prompts + the enrichment protocol so malicious content in ingested code/docs can't hijack a summary. We treat this as a first-class goal and will build the system for it — but not at the expense of shipping the core.
-- **Re-examination:** when and how to re-summarize / re-group as code, deps, or surrounding knowledge change (and as new CVEs land).
-- **Human-in-the-loop:** where human input belongs in summarization, concept grouping, and verdicts — without poisoning determinism.
-- **Cross-domain concept quality:** what makes a good cross-paper / cross-domain edge, and how to keep them trustworthy.
-- **Beyond-code vulnerability coverage:** the manifest-vs-lockfile dependency-drift JOIN is now shipped (`ports.DriftChecker.DepDrift`, `hylla_vuln_drift` MCP tool, `App.DriftForArtifact` Wails binding, `DriftPanel` FE). The broader forward roadmap — ingesting commodity SARIF output (OSV-Scanner, govulncheck, zizmor, hadolint, Trivy) and building cross-surface JOIN predicates across Docker/CI/config — is still ahead.
-- **Cheapest-model tiering for ingestion:** how to detect that a cheap model has failed or produced below-threshold output, what the tier boundaries should be, and how to account for cost across a heterogeneous artifact corpus. Cheap-first with escalation-on-failure is the goal — the detection heuristics are the open problem.
-- **Multimodal / image embeddings:** ColPali-style per-page-image embeddings for figure and table search (find "the diagram that shows the attention mechanism" without reading every page). Choosing an embedding backend, handling large image corpora efficiently, and integrating image-retrieval results with text-retrieval results are all open questions.
-- **Blob-store and page-render backend choices:** the current design uses a local filesystem blob store and go-pdfium for rendering — neither is obviously correct at scale or in hosted environments. Alternatives (object storage, remote render services, GPU-accelerated extractors) have different cost, latency, and portability tradeoffs, and we have not committed to a final shape.
+Hylla builds the structural graph **and** governs how things get hierarchical
+summaries, bottom-up: lower-level summaries land first, and every higher-level
+summary must be **grounded in all of its containment children**. Hylla enforces
+that ordering and completeness even when the summarization is driven by an
+external agent over MCP.
 
-Architecture behind these: `docs/investigation-layer-design-2026-06-15.md`.
+Those grounded, layered summaries feed **concept groups** — the mechanism that
+connects *disparate* sources which never reference each other. A biology paper
+and a knot-theory paper that share a deep topological idea get an
+`analogous-to` edge; code, a paper, a dataset, and a config that express the
+same concept are linked across domains. Cross-domain edges are **LLM-judged
+analogy, not slug string-match**: an embeddings prefilter proposes candidates,
+an LLM pairwise judge confirms them, and every edge carries provenance and a
+confidence tier. Making that linking real, fast, and trustworthy is the north
+star.
 
-## Lossless ingestion, cheap consumption
+Concept identity is deliberate: **one global physical concept node per slug at
+corpus scope**, so two artifacts writing the same slug collapse onto a single
+node.
 
-Hylla's ingest pipeline is built around one non-negotiable: **never discard the source**. Everything else — extraction quality, embedding strategy, model tier — is a dial you can turn later. Losslessness is what makes every later dial meaningful.
+## Architecture
 
-### Three-layer architecture
+Hylla is a **hexagonal Rust workspace** — ports as traits, adapters behind
+them, no speculative abstraction.
 
-**Layer 0 — the original bytes.** Every ingested artifact is hashed and kept verbatim in a content-addressed blob store (`.hylla/blobs/<sha256>`). The blob is the source of truth. Bytes never go into DGraph; graph nodes carry a `{hash, content-type, byte-length}` reference to the blob, not the content itself.
+- **Storage — one trait, two adapters from day one.** A single storage trait
+  is implemented by both a **DGraph** adapter and an embedded
+  [**flyta**](https://github.com/hylla-io/flyta) adapter (Graph + Keyword +
+  Vector + GraphRAG on Turso). flyta natively provides keyword and vector
+  indexes, so the search tools are thin projections over storage capabilities
+  rather than a bolted-on layer.
+- **Parsing — tree-sitter via [bage](https://github.com/hylla-io/bage).**
+  `bage` is the Rust tree-sitter parsing crate (consumed directly, no FFI, no
+  sidecar). It supplies structural nodes across ~20 grammars plus a text
+  fallback; config and vulnerability surfaces are text-only.
+- **Ingestion — lossless.** The original bytes are content-addressed and kept
+  verbatim; documents also keep per-page renders and a derived, cheap
+  structured extraction as a navigation aid. Losslessness at ingest is what
+  makes every later dial (extraction quality, embedding strategy, model tier)
+  meaningful.
+- **Versioning — real time-travel.** History rows are written on an atomic
+  apply with window-closing, so `as_of_version` reads reflect the graph as it
+  was. A persistent slug registry plus rename-alias edges keep node identity —
+  and the agent-written summaries and concept edges anchored to it — stable
+  across structural drift.
+- **Enrichment — agent-driven over MCP.** Summaries and concepts are produced
+  by an agent through an MCP tool trio (pull enrichment context → submit
+  grounded summary → submit concepts), scoped to containment edges and gated on
+  child-completeness. MCP *sampling* is treated as an optional fast path only,
+  never assumed.
+- **Surfaces.** A **Tauri v2 + SolidJS + TypeScript** desktop app (built from
+  scratch, with a small self-consistent design system) and an **MCP stdio**
+  server. The MCP surface is search-first: keyword + vector search, path and
+  neighborhood traversal, graph stats, and debriefs.
 
-**Layer 1 — per-page renders.** Every page is rendered to an image and stored as a blob alongside the original. This is visually lossless and multimodal by construction: equations, figures, two-column layout, tables — everything text extractors silently discard — is preserved at ingest time. MCP sampling can hand a page-image content block directly to a multimodal consumer model, token-free. The node model flows `doc.Doc` (raw blob ref) → `doc.Page` (page-image blob ref + extracted page text) → `doc.Section / Paragraph / Image / Figure / Table`.
+Verified dependency pins live in `docs/DEPENDENCIES.md` (owned by a separate
+research pass) — this README intentionally does not hardcode version numbers.
 
-**Layer 2 — structured extraction.** A best-effort markdown or structured text extraction sits on top of the image layer as a *derived*, cheap navigation aid. It is deliberately lossy — it exists to make the graph traversable without fetching blobs — and it never replaces or modifies the Layer 0 source. Tools are swappable behind a `ports.DocLoader` interface: go-pdfium (MIT, Go-native, no-GPU) for page rendering; MinerU (Apache, strongest on math/LaTeX) or Docling (MIT, strongest on tables) as sidecar extractors; EPUB keeps the zip and extracts XHTML and images directly, no OCR needed.
+## Honesty
 
-### Ingest expensive, consume cheap
+- **Security is a cat-and-mouse game.** Hylla does not claim to solve
+  vulnerability detection. Its value is JOINING findings across surfaces in the
+  graph — ingesting commodity scanner output (OSV-Scanner, govulncheck, zizmor,
+  hadolint, Trivy) as SARIF and correlating it — not re-detecting what those
+  tools already find. Coverage is partial and always catching up.
+- **Prompt-injection is a tracked, first-class open question**, not a solved
+  problem. It does not block shipping the core; mitigation is iterative.
+- Other open questions we want help on: re-examination (when to re-summarize as
+  code and knowledge change), human-in-the-loop, cross-domain edge quality, and
+  cheapest-model-first ingestion tiering.
 
-Ingestion is where you spend. You capture the original, the page images, and the structured extraction once, with whatever compute it takes, and you do it completely. After that, the lossless graph becomes cheap to consume: cheaper models can summarize, traverse the graph, sharpen edges, propose concept-node groupings, and surface cross-artifact connections — increasingly via the MCP surface where the consumer's own model does the heavy lifting, token-free, against blobs it can actually see.
+## Building (in development)
 
-The design bet is that a one-time, thorough ingest pays for itself the first time you ask a question that would otherwise require re-reading the source.
-
-### Goal: cheapest-model-first tiering (not yet built — community-open)
-
-The target behavior for ingestion is **cheap-first, escalate on failure**: try the cheapest model tier that can handle the artifact; promote to a more capable tier only when the cheaper tier fails or produces below-threshold output. This tiering strategy is **not yet implemented** — it is an open design problem and one of the places we most want community input. The tradeoffs (failure detection heuristics, tier boundaries, cost accounting) are non-trivial and we would rather get them right than ship a bad default.
-
-### Our default tiering (a belief, not a rule)
-
-While the detection heuristics and tier boundaries are still open problems (see above), the hylla-org has a working default we run for our own ingestion — stated here as a **belief**, not a specification, and certainly not an enforcement:
-
-1. **Cheap models do the initial hierarchical summaries.** Each node's summary only needs its own content plus its children's summaries in the prompt. That is exactly what the enforced bottom-up grounding provides, which means a cheap model has everything it needs and nothing more. It is a well-scoped, local task; we believe cheap models handle it well.
-
-2. **A mid-level model creates the concept nodes.** Per-artifact concept-group extraction, and then the cross-artifact concept nodes and edges, need more semantic judgment than plain summarization. We run a mid-tier model for this step in our own ingestion.
-
-3. **Concept connections are cross-checked with vector-similarity search over 5–10 variants.** This catches cross-artifact links that a single cheap pass might miss. Because the lossless graph makes re-running cheap, the cost of a few extra similarity passes is low and the recall gain is real.
-
-Hylla does **not enforce** which model does what. Nothing in the codebase or the protocol mandates this split — you can run a single model for everything, or invert the tiers entirely, and Hylla will not complain. This is simply the default we have settled on for the hylla-org's own use, and we are stating it openly so the community has a concrete starting point to react to, not because we believe it is optimal.
-
-We actively **welcome and encourage community discussion and input** on the cost/quality tiering problem. If you have run different splits, seen failure modes in cheap-model summarization, or have ideas on the right detection heuristics — open an issue or start a discussion. The goal is to get this right, not to defend a default.
-
-### Limitations (stated plainly)
-
-- **Multimodal capture must happen at ingest time.** You cannot cheaply reconstruct what was not captured. If page images were not rendered at ingest, a later re-index is needed — there is no retroactive losslessness.
-- **Cheap-model graph-directed edits are limited to text and code.** In the domain where Playwright, visual verification, or runtime behaviour matters, cheap models cannot substitute for the full verification stack. Graph-directed edits work well for text-form and code-form artifacts; visual/rendered surfaces require the multimodal pipeline and appropriate QA.
-
-## Repository layout
-
-```
-cmd/hylla/          CLI entrypoint
-internal/           implementation packages (ports, adapters, core, ...)
-magefile.go         build + test automation (mage targets)
-go.mod / go.sum     module: github.com/evanmschultz/hylla
-CLAUDE.md           project rules, orchestrator role boundaries, build discipline
-PLAN.md             cascade drop index
-SPEC.md             foundational rebuild specification
-workflow/drops/     per-drop planning, build, and QA artifacts
-```
-
-## Prerequisites
-
-- Go 1.26+
-- [Mage](https://magefile.org/) (`go install github.com/magefile/mage@v1.17.2`)
-- Docker (required for `mage check` — uses testcontainers for integration tests)
-
-## Common commands
+Hylla builds with **Cargo**. Docker is required for integration tests
+(testcontainers-backed DGraph); all paths use real infrastructure — no
+behavioral mocks.
 
 ```sh
-mage build       # compile the binary
-mage check       # full deterministic verification (format, vet, test, coverage)
-mage checkPkg <pkg>  # verify one package (used per-droplet during build)
-mage fix         # run gofumpt formatting
+cargo build              # compile the workspace
+cargo xtask ci           # full deterministic gate (fmt, clippy, test, coverage)
+cargo test               # fast-tier unit/integration tests
 ```
 
-**Never use raw `go build` / `go test` / `go vet`.** Always go through mage. See `mage -l` for the full target list.
+`cargo xtask ci` is the canonical merge gate — always run it rather than raw
+`cargo` sub-commands piecemeal. Integration tests that spin up real DGraph and
+live LLM/embedding providers are opt-in and require Docker (and provider
+credentials).
 
-## Design documents
+The workspace is organized as focused crates behind the hexagonal seam: a core
+ports crate; storage adapters (`storage-dgraph`, `storage-flyta`); ingest,
+enrichment, and concept-analogy crates; the MCP server; the CLI; the Tauri app;
+and an `xtask` build-automation crate.
 
-- `SPEC.md` — canonical rebuild specification (DROP_2, closed 2026-05-11).
-- `POLYGLOT_GDD_DESIGN_NOTES.md` — cross-drop design input for rebuild drops DROP_5 onward.
-- `CLAUDE.md` — orchestrator rules, agent bindings, tech stack, Go quality rules.
-- `AGENT_CASCADE_DESIGN.md` — cascade workflow concept source.
+## Reference
 
-## Branch history note
+- `docs/RUST_REWRITE_LESSONS.md` — experience report from the Go build and the
+  locked v2 decisions.
+- `docs/RUST_REWRITE_EVALUATION.md` — subsystem-by-subsystem KEEP/CHANGE/DROP
+  verdicts, Rust trait sketches, and the spec-delta.
+- `docs/legacy-reference/` — archival notes from the Go/Wails implementation.
+- `CLAUDE.md` — project constitution: methodology, product design constraints,
+  and contributor rules.
 
-The `polyglot-foundation` branch previously carried the old Hylla tree at root alongside the rebuild under a `next/` subdirectory. DROP_6.5 (2026-05-18) collapsed the rebuild to root and removed the old tree. Git history for earlier drops reflects the pre-collapse layout.
+---
+
+Hylla is built **in the open**, and we want the community building with us.
+Apache-2.0.
