@@ -1,0 +1,112 @@
+# Hylla — Verified Dependency Pins (Rust rewrite)
+
+> All versions below were confirmed via LIVE fetch (crates.io JSON API, npm registry, GitHub
+> releases, docs.rs) on **2026-07-07**. Per the always-latest-STABLE policy: these are the latest
+> STABLE releases; pre-releases are excluded. **Re-verify before pinning if consumed later** — the
+> Rust stable toolchain in particular bumps ~every 6 weeks. Never infer a version from memory.
+
+## Toolchain
+
+| Item | Pin | Notes |
+|---|---|---|
+| rustc (stable) | **1.95.0** | 1.96.0 stabilizes ~2026-07-09 — re-confirm after that date |
+| edition | **2024** | stabilized in 1.85.0; `edition = "2024"` |
+
+## Core + tooling
+
+| Crate | Pin | Notes |
+|---|---|---|
+| tokio | 1.52.3 | async runtime |
+| serde | 1.0.228 | `features = ["derive"]` |
+| serde_json | 1.0.150 | |
+| thiserror | 2.0.18 | v2 line (typed lib errors) |
+| anyhow | 1.0.103 | bin edges only |
+| clap | 4.6.1 | `features = ["derive"]` |
+| tracing | 0.1.44 | + tracing-subscriber 0.3.23 (`env-filter`) |
+| reqwest | 0.13.4 | **0.13 line** (past the familiar 0.12) — check feature/middleware changes |
+| sha2 | 0.11.0 | **fresh breaking bump** over 0.10 — verify RustCrypto Digest traits on first use |
+| xxhash-rust | 0.8.16 | enable `xxh3` feature; **xxHash64** is the bage region-anchor hash |
+| ignore | 0.4.27 | ripgrep's walker |
+| toml | 1.1.2 | crates.io shows `1.1.2+spec-1.1.0`; pin `"1.1.2"`. **1.x line** (past 0.8) |
+| camino | 1.2.4 | Utf8PathBuf |
+| insta | 1.48.0 | snapshot tests (+ cargo-insta) |
+| cargo-nextest | 0.9.140 | test runner (install-action) |
+| cargo-llvm-cov | 0.8.7 | coverage (70% floor) |
+| cargo-dist (`dist`) | 0.32.0 | release; CLI renamed to `dist` but crate/repo remain `cargo-dist`. The bare `dist` crate on crates.io is a 0.0.0 placeholder — do NOT use it |
+
+## Storage + search
+
+| Crate | Pin | Notes |
+|---|---|---|
+| **libsql** | 0.9.30 | **Embedded SQLite-fork, production-ready.** `default-features=false, features=["core"]` → in-process, no server/container. FTS5 (bundled SQLite) + native vector (`F32_BLOB` + `vector_top_k`). **In-process-testable with NO Docker** — the fast test tier. Newest overall is pre-release 0.10.0-pre.4 (excluded by policy) |
+| turso | 0.6.1 | The Rust SQLite rewrite (ex-"Limbo", renamed 2024). Native vector + tantivy FTS, in-process — but **still BETA**, not production-ready. Acceptable for experiments, risky for the storage core today |
+| ~~limbo~~ | 0.0.22 | superseded by `turso` — do not use |
+| tonic | 0.14.6 | for a **hand-rolled DGraph gRPC client** over api.proto |
+| prost | 0.14.4 | pairs with tonic 0.14 |
+| ~~dgraph-tonic~~ | 0.11.0 | **stale (2023), compat with DGraph v25.3.5 UNVERIFIED** — prefer hand-rolled tonic+prost |
+| tantivy | 0.26.1 | pure-Rust keyword/FTS, in-process (also what turso uses) |
+| usearch | 2.25.3 | mature C++-backed HNSW vector index (FFI) |
+| hnsw_rs | 0.3.4 | pure-Rust ANN (no FFI) alternative |
+
+## Parsing + docs
+
+| Crate | Pin | Notes |
+|---|---|---|
+| **bage** (`hylla-io/bage@main`) | 0.6.0 | git dep; edition 2024; single crate `bage`; uses tree-sitter 0.26.10. **Node contract in the repo's `HYLLA_NODE_CONTRACT.md`** |
+| tree-sitter (core) | 0.26.10 | Rust runtime bindings (ABI 14 & 15) |
+| tree-sitter-rust | 0.24.2 | |
+| tree-sitter-go | 0.25.0 | |
+| tree-sitter-python | 0.25.0 | |
+| tree-sitter-javascript | 0.25.0 | |
+| tree-sitter-typescript | 0.23.2 | version-skewed (0.23.x); TSX + TS |
+| tree-sitter-c | 0.24.2 | |
+| tree-sitter-cpp | 0.23.4 | |
+| tree-sitter-java | 0.23.5 | |
+| tree-sitter-ruby | 0.23.1 | oldest of the maintained set |
+| tree-sitter-bash | 0.25.1 | |
+| tree-sitter-json | 0.24.8 | |
+| tree-sitter-toml-ng | 0.7.0 | **use this** (maintained fork); original tree-sitter-toml 0.20.0 is unmaintained |
+| tree-sitter-html | 0.23.2 | |
+| tree-sitter-css | 0.25.0 | |
+| tree-sitter-md | 0.5.3 | MDeiml block/inline split |
+| tree-sitter-yaml | 0.7.2 | |
+| **pdfium-render** | 0.9.2 | **binding only — ships NO native lib.** Runtime dynamic-bind (default via `libloading`) to a per-platform pdfium |
+| pdfium-binaries (bblanchon) | chromium/7934 (PDFium 152.0.7934.0) | native lib source; per-platform `.tgz` (linux/mac/win/musl/wasm). An xtask step downloads the right asset per target triple; load at runtime |
+| lopdf / pdf-extract / pdf | 0.43.0 / 0.12.0 / 0.10.0 | pure-Rust fallback (no native dep) if pdfium bundling is deferred |
+
+## MCP + FE
+
+| Item | Pin | Notes |
+|---|---|---|
+| **rmcp** | 2.1.0 | official Rust MCP SDK; `features=["server"]`, stdio transport supported. **The repo README's `0.16.0` snippet is STALE — pin 2.1** |
+| tauri | 2.11.5 | + tauri-build 2.6.3 (versions independently) |
+| @tauri-apps/api | 2.11.1 | frontend IPC |
+| @tauri-apps/cli | 2.11.4 | |
+| solid-js | 1.9.14 | + vite-plugin-solid |
+| vite | 8.1.3 | Vite 8 major |
+| typescript | 6.0.3 | TS 6.0 line |
+| @playwright/test | 1.61.1 | drives a browser, NOT the Tauri WebView (see e2e note) |
+| tauri-driver | 2.0.6 | WebDriver proxy for real Tauri e2e |
+| sigma / graphology | 3.0.3 | WebGL graph renderer (candidate) |
+| @cosmograph/cosmos | 1.3.0 | GPU force graph, fastest for 10k+ nodes (candidate) |
+| d3-force | 3.0.0 | CPU force layout, ~1–2k nodes (candidate) |
+
+## Load-bearing rulings from research
+
+1. **`hylla-io/flyta` is NOT publicly accessible** (404; org has 8 repos — lagom, bage, stil,
+   stil-solid, hylla-planning, lykta, stil-swift, ro-vim — no flyta). gh is unauthenticated so
+   private-vs-nonexistent is indistinguishable. **Decision (default, pending dev):** the embedded
+   storage adapter targets **libsql 0.9.30** behind the `Storage` trait now (verified, in-process,
+   no Docker); flyta slots in later as another trait impl if/when the repo is made available. This
+   directly answers the kickoff's open question ("is flyta embeddable in-process for cargo test") —
+   **yes, an embedded SQLite-lineage engine is fully in-process-testable without Docker.**
+2. **DGraph client:** hand-roll a `tonic 0.14 + prost 0.14` client from the current api.proto rather
+   than adopting the stale unmaintained `dgraph-tonic`. DGraph stays the secondary adapter behind the
+   trait; `dgraph/standalone:v25.3.5` via testcontainers for its integration tier.
+3. **Pre-release policy:** libsql/turso newest artifacts are pre-releases; pinned latest STABLE.
+   Flag if pre-releases should count.
+4. **Tauri e2e reality:** Playwright canNOT drive the Tauri WebView (same false-PASS trap as the old
+   Wails/Astro standalone). Real Tauri e2e = **tauri-driver on Linux** (WebKitWebDriver + Xvfb) — the
+   blessed CI path. **macOS is unsupported by tauri-driver** (no WKWebView WebDriver) → macOS gets
+   manual visual smoke only. Fast FE unit/component tests can still run Playwright/Vitest against a
+   dev server, but must guard for binding-less false-positives.
