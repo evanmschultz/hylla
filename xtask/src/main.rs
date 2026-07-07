@@ -1,0 +1,175 @@
+//! Hylla gate runner (matklad `xtask` pattern).
+//!
+//! `cargo xtask ci` is the single merge gate: fmt-check + clippy(-D warnings) + tests +
+//! coverage floor. It intentionally shells out to the real cargo subcommands so the gate
+//! is identical locally and in CI. Missing optional tooling (`cargo-nextest`,
+//! `cargo-llvm-cov`) degrades to a *reported SKIP*, never a silent false PASS — per the
+//! project rule that a skipped tier must be visible.
+//!
+//! Subcommands:
+//!   ci        fmt --check → clippy -D warnings → test+coverage (floor 70%)
+//!   fmt       cargo fmt --all
+//!   lint      cargo clippy --all-targets --all-features -- -D warnings
+//!   test      cargo nextest run (fallback: cargo test)
+//!   coverage  cargo llvm-cov ... --fail-under-lines 70
+
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+
+/// Line-coverage floor enforced by the gate. A hard failure below this.
+const COVERAGE_FLOOR: u32 = 70;
+
+fn main() -> Result<()> {
+    let task = std::env::args().nth(1);
+    match task.as_deref() {
+        Some("ci") => ci(),
+        Some("fmt") => fmt(),
+        Some("lint") => lint(),
+        Some("test") => {
+            test()?;
+            Ok(())
+        }
+        Some("coverage") => coverage(),
+        other => {
+            eprintln!(
+                "unknown xtask '{}'.\nusage: cargo xtask <ci|fmt|lint|test|coverage>",
+                other.unwrap_or("<none>")
+            );
+            std::process::exit(2);
+        }
+    }
+}
+
+/// The aggregate merge gate.
+fn ci() -> Result<()> {
+    step("fmt --check", || {
+        run("cargo", &["fmt", "--all", "--", "--check"])
+    })?;
+    step("clippy -D warnings", || {
+        run(
+            "cargo",
+            &[
+                "clippy",
+                "--all-targets",
+                "--all-features",
+                "--workspace",
+                "--",
+                "-D",
+                "warnings",
+            ],
+        )
+    })?;
+    step("test + coverage", coverage)?;
+    println!("\n\x1b[32m✔ cargo xtask ci: all gates green\x1b[0m");
+    Ok(())
+}
+
+fn fmt() -> Result<()> {
+    run("cargo", &["fmt", "--all"])
+}
+
+fn lint() -> Result<()> {
+    run(
+        "cargo",
+        &[
+            "clippy",
+            "--all-targets",
+            "--all-features",
+            "--workspace",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    )
+}
+
+/// Run the test suite. Prefers `cargo-nextest`; degrades to `cargo test` with a loud SKIP
+/// notice so a missing runner is never mistaken for a green coverage tier.
+fn test() -> Result<bool> {
+    if have_cargo_subcommand("nextest") {
+        run(
+            "cargo",
+            &["nextest", "run", "--workspace", "--all-features", "--no-fail-fast"],
+        )?;
+        Ok(true)
+    } else {
+        eprintln!(
+            "\x1b[33m⚠ cargo-nextest not installed — falling back to `cargo test`. \
+             Install with `cargo install cargo-nextest` for the real gate.\x1b[0m"
+        );
+        run("cargo", &["test", "--workspace", "--all-features"])?;
+        Ok(false)
+    }
+}
+
+/// Enforce the line-coverage floor via `cargo-llvm-cov`. If it is not installed, run the
+/// tests anyway (so correctness is still gated) and report coverage as SKIPPED.
+fn coverage() -> Result<()> {
+    if !have_cargo_subcommand("llvm-cov") {
+        eprintln!(
+            "\x1b[33m⚠ cargo-llvm-cov not installed — running tests WITHOUT the {COVERAGE_FLOOR}% \
+             coverage floor. Coverage tier: SKIPPED (install `cargo install cargo-llvm-cov`).\x1b[0m"
+        );
+        test()?;
+        return Ok(());
+    }
+
+    let runner = if have_cargo_subcommand("nextest") {
+        "nextest"
+    } else {
+        "test"
+    };
+    // Collect coverage across the workspace, then enforce the floor on line coverage.
+    run(
+        "cargo",
+        &[
+            "llvm-cov",
+            "--no-report",
+            "--workspace",
+            "--all-features",
+            runner,
+        ],
+    )?;
+    run(
+        "cargo",
+        &[
+            "llvm-cov",
+            "report",
+            "--fail-under-lines",
+            &COVERAGE_FLOOR.to_string(),
+        ],
+    )
+    .with_context(|| format!("line coverage is below the {COVERAGE_FLOOR}% floor"))?;
+    Ok(())
+}
+
+/// Print a labeled step banner, run it, and stop the gate on the first failure.
+fn step(label: &str, f: impl FnOnce() -> Result<()>) -> Result<()> {
+    println!("\n\x1b[1m▶ {label}\x1b[0m");
+    f().with_context(|| format!("gate step failed: {label}"))
+}
+
+/// Run a command, inheriting stdio, and fail if it exits non-zero.
+fn run(program: &str, args: &[&str]) -> Result<()> {
+    let status = Command::new(program)
+        .args(args)
+        .status()
+        .with_context(|| format!("failed to spawn `{program} {}`", args.join(" ")))?;
+    if !status.success() {
+        bail!("`{program} {}` exited with {status}", args.join(" "));
+    }
+    Ok(())
+}
+
+/// Probe whether a `cargo <sub>` subcommand is available without running the suite.
+fn have_cargo_subcommand(sub: &str) -> bool {
+    Command::new("cargo")
+        .arg(sub)
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}

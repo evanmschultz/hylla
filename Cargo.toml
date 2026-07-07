@@ -1,0 +1,71 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/hylla-model",
+    "crates/hylla-storage",
+    "crates/hylla-storage-turso",
+    "crates/hylla-blob-fs",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+repository = "https://github.com/evanmschultz/hylla"
+authors = ["Evan Schultz <evan@hylla.io>"]
+
+# Verified-latest-STABLE pins live in docs/DEPENDENCIES.md (audited before each wave).
+# Member crates reference these with `{ workspace = true }`. Adding/updating a dep is an
+# orchestrator-only action — builders surface the need, never edit this table.
+[workspace.dependencies]
+# async runtime
+tokio = { version = "1.52", features = ["rt-multi-thread", "macros", "sync", "fs", "time"] }
+futures = "0.3"
+async-trait = "0.1"
+# serde / data
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.150", features = ["preserve_order"] }
+schemars = "0.8"
+toml = "1.1"
+# errors / logging
+thiserror = "2.0.18"
+anyhow = "1.0.103"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+# time / hashing / ids / paths
+time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
+sha2 = "0.11.0"
+xxhash-rust = { version = "0.8.16", features = ["xxh64", "xxh3"] }
+camino = { version = "1.2", features = ["serde1"] }
+smol_str = { version = "0.3", features = ["serde"] }
+# storage (embedded, in-process, no Docker) — see docs/dep-digests/flyta.md for why libsql, not flyta
+libsql = { version = "0.9.30", default-features = false, features = ["core"] }
+# parsing + region-anchored edit (library-first Rust crate) — see docs/dep-digests/bage.md
+bage = { git = "https://github.com/hylla-io/bage", tag = "v0.7.0" }
+# parallel parse
+rayon = "1.10"
+# fs walk (gitignore-aware)
+ignore = "0.4.27"
+# mcp
+rmcp = { version = "2.1", features = ["server", "transport-io"] }
+# http (embeddings / OpenAI-compat)
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-tls"] }
+# cli
+clap = { version = "4.6", features = ["derive"] }
+# dev / test
+insta = "1.48"
+tempfile = "3.27"
+pretty_assertions = "1.4"
+
+[workspace.lints.clippy]
+# -D warnings is applied in CI / xtask; these raise a few extras to warn locally.
+uninlined_format_args = "warn"
+
+[profile.dev]
+# Faster incremental test loops without sacrificing debuginfo for backtraces.
+opt-level = 0
+
+[profile.test]
+opt-level = 1
