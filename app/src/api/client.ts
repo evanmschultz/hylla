@@ -1,7 +1,11 @@
 import type {
+  ArtifactRef,
   ArtifactSummary,
+  EnrichmentCoverage,
   GraphView,
   GraphViewQuery,
+  IngestRequest,
+  IngestRunId,
   Page,
   SearchHit,
   SearchQuery,
@@ -13,8 +17,12 @@ import type {
  * default). Overridable at build time via `VITE_HYLLA_API_BASE` so
  * Playwright/CI can point at a differently-ported instance without an
  * app code change.
+ *
+ * Exported so `src/lib/events.ts` (the raw `EventSource` SSE seam, which
+ * has no `Transport` to go through) can target the same devserver instance
+ * without duplicating the env-var resolution.
  */
-const API_BASE: string =
+export const API_BASE: string =
   (import.meta.env.VITE_HYLLA_API_BASE as string | undefined) ??
   "http://127.0.0.1:4952";
 
@@ -108,6 +116,21 @@ export class ApiClient {
 
   graphView(query: GraphViewQuery): Promise<GraphView> {
     return this.transport.post<GraphView>("/graph_view", query);
+  }
+
+  /** Starts a code-only ingest run; progress/terminal state streams over
+   * SSE via `src/lib/events.ts#subscribeIngestEvents`, keyed by the
+   * returned run id. */
+  startIngest(request: IngestRequest): Promise<IngestRunId> {
+    return this.transport.post<IngestRunId>("/ingest", request);
+  }
+
+  /** Bottom-up-summary coverage for one artifact's scope. */
+  enrichmentCoverage(artifact: ArtifactRef): Promise<EnrichmentCoverage> {
+    return this.transport.get<EnrichmentCoverage>("/enrichment_coverage", {
+      artifact_id: artifact.artifact_id,
+      branch: artifact.branch,
+    });
   }
 }
 

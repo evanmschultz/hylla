@@ -138,3 +138,56 @@ export interface GraphView {
   truncated: boolean;
   communities: GraphCommunity[];
 }
+
+/**
+ * Wire types for `hylla_fe_api::FeApi`'s ingest + enrichment-coverage
+ * surface, mirroring `crates/hylla-fe-api/src/dto.rs`.
+ */
+
+/** `hylla_fe_api::dto::IngestRequest`. */
+export interface IngestRequest {
+  repo: string;
+  artifact: ArtifactRef;
+  version: number;
+}
+
+/** `hylla_fe_api::dto::IngestRunId` — a single-field newtype, so serde
+ * serializes it transparently as a bare JSON string. */
+export type IngestRunId = string;
+
+/** `hylla_fe_api::dto::IngestSummary`. */
+export interface IngestSummary {
+  files_walked: number;
+  files_ingested: number;
+  files_skipped: number;
+  nodes_written: number;
+  edges_written: number;
+  windows_closed: number;
+}
+
+/**
+ * `hylla_fe_api::dto::IngestStatus` — internally tagged on `state`
+ * (`#[serde(tag = "state", rename_all = "snake_case")]`).
+ *
+ * NOTE: the devserver's `IngestStatus::Failed(String)` variant cannot
+ * actually round-trip through `serde_json` (an internally-tagged enum
+ * cannot merge a bare-string newtype payload with its tag field — verified
+ * against the pinned serde/serde_json versions), so `ingest_events`
+ * degrades to an EMPTY SSE `data:` payload for a failed run rather than a
+ * `{"state":"failed",...}` object. `error` is kept optional here so a
+ * caller that DOES receive a well-formed failed payload can still read it,
+ * but `src/lib/events.ts` treats the empty-payload case as its own
+ * unclassified-failure branch rather than assuming this shape parses.
+ */
+export type IngestStatus =
+  | { state: "queued" }
+  | { state: "running" }
+  | ({ state: "completed" } & IngestSummary)
+  | { state: "failed"; error?: string };
+
+/** `hylla_fe_api::dto::EnrichmentCoverage`. */
+export interface EnrichmentCoverage {
+  total_nodes: number;
+  summarized_nodes: number;
+  coverage_ratio: number;
+}

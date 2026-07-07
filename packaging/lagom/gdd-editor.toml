@@ -8,33 +8,27 @@
 # concern from region-anchored graph edits).
 default-presence = "drop"
 
-# --- graph edit (mode-2 shadow-metadata staging) --------------------------
+# --- graph edit (file-first two-phase GDD edit leg) ------------------------
+#
+# The real server exposes exactly ONE edit tool, `hylla_graph_edit`
+# (crates/hylla-mcp/src/tools/gdd.rs) — a single wire call whose `op` field
+# selects edit_region/create_file/delete_file/move_file. There is no
+# per-operation tool split on the wire; keep-stanzas below must name only
+# tools that actually exist in `tools/list`.
 
-[tools.hylla_graph_edit_add_node]
+[tools.hylla_graph_edit]
 presence = "keep"
-description = "Stage a new node in the current shadow workspace."
-
-[tools.hylla_graph_edit_add_edge]
-presence = "keep"
-description = "Stage a new edge in the current shadow workspace."
-
-[tools.hylla_graph_edit_update_metadata]
-presence = "keep"
-description = "Stage a metadata update in the current shadow workspace."
-
-[tools.hylla_graph_edit_remove_edge]
-presence = "keep"
-description = "Stage an edge removal in the current shadow workspace."
+description = "File-first two-phase GDD edit leg: stage a region-anchored edit in the current shadow workspace."
 
 # --- shadow workspace lifecycle -------------------------------------------
+#
+# The real server implements shadow_copy/shadow_diff/shadow_merge only —
+# there is no `hylla_shadow_delete` tool (grep for `shadow_delete` across
+# crates/hylla-mcp/src/tools/*.rs returns zero matches).
 
 [tools.hylla_shadow_copy]
 presence = "keep"
 description = "Creates a shadow workspace from a live snapshot."
-
-[tools.hylla_shadow_delete]
-presence = "keep"
-description = "Discards a shadow workspace."
 
 [tools.hylla_shadow_diff]
 presence = "keep"

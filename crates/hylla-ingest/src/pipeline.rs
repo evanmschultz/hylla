@@ -9,10 +9,9 @@
 //! pure no-op rather than a partial side effect that needs cleaning up.
 
 use camino::{Utf8Path, Utf8PathBuf};
-use hylla_blob_fs::BlobStore;
 use hylla_doc::DocLoader;
 use hylla_model::{ArtifactRef, ChangeSet, Node, NodeId, Scope, Version};
-use hylla_storage::{ArtifactMeta, Storage, StorageError};
+use hylla_storage::{ArtifactMeta, BlobStore, Storage, StorageError};
 use thiserror::Error;
 
 use crate::builder::registry::NodeLookup;

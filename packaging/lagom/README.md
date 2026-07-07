@@ -15,9 +15,9 @@ surface per agent role:
 
 | Projection | Role | Keeps | Drops |
 |---|---|---|---|
-| [`researcher.toml`](./researcher.toml) | read-only exploration | search/nav/node/analytics/debrief tools | `hylla_ingest`, `hylla_graph_edit_*`, `hylla_shadow_*`, `hylla_submit_summary`, `hylla_submit_concepts` |
+| [`researcher.toml`](./researcher.toml) | read-only exploration | search/nav/node/analytics/debrief tools | `hylla_ingest`, `hylla_graph_edit`, `hylla_shadow_*`, `hylla_submit_summary`, `hylla_submit_concepts` |
 | [`enrichment.toml`](./enrichment.toml) | the agent-driven enrichment fleet | the enrichment trio (`hylla_enrichment_context`/`hylla_submit_summary`/`hylla_enrichment_ready`) + `hylla_search` + `hylla_node_full` | everything else |
-| [`gdd-editor.toml`](./gdd-editor.toml) | the GDD edit leg | `hylla_graph_edit_*`, `hylla_shadow_*`, `hylla_search`, `hylla_graph_nav` | `hylla_ingest`, `hylla_submit_concepts` |
+| [`gdd-editor.toml`](./gdd-editor.toml) | the GDD edit leg | `hylla_graph_edit` (the single file-first two-phase edit tool), `hylla_shadow_copy`/`hylla_shadow_diff`/`hylla_shadow_merge`, `hylla_search`, `hylla_graph_nav` | `hylla_ingest`, `hylla_submit_concepts` |
 
 Each file is a **sealed allowlist**: `default-presence = "drop"` means every
 `hylla_*` wire name lagom's spawn-time drift probe discovers on the upstream

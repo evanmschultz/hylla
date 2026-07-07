@@ -20,12 +20,12 @@
 //! rather than worked around by overloading an existing field.
 
 use camino::Utf8Path;
-use hylla_blob_fs::BlobStore;
 use hylla_doc::DocLoader;
 use hylla_model::{
     ArtifactRef, BlobRef, ConfidenceTier, Edge, Node, NodeCore, NodeId, NodeIdBuilder, Scope,
     Version, VersionWindow,
 };
+use hylla_storage::BlobStore;
 use thiserror::Error;
 
 /// Errors building a [`DocLoadOutput`] from a non-byte-addressable document.

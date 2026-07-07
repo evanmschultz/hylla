@@ -24,4 +24,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 hylla-fe-api = { path = "../../crates/hylla-fe-api" }
+hylla-model = { path = "../../crates/hylla-model" }
+hylla-storage = { path = "../../crates/hylla-storage" }
+hylla-storage-turso = { path = "../../crates/hylla-storage-turso" }
+hylla-search = { path = "../../crates/hylla-search" }
 

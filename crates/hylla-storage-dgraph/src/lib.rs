@@ -20,5 +20,7 @@ pub mod pb {
 }
 
 pub mod client;
+pub mod retry;
+pub mod schema;
 
 pub use client::{DgraphClient, DgraphClientError};

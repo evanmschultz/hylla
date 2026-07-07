@@ -3,11 +3,11 @@
 //! [`hylla_storage::Storage`].
 //!
 //! Per `docs/MVP_BUILD_PLAN.md` U7.1's acceptance line, this crate's `FeApi`
-//! surface is exactly: artifacts list, `graph_view` (decl-level granularity
-//! + folding info + concept communities), `search`, node detail,
-//! `graph_stats`, ingest start/progress, enrichment coverage — the fuller
-//! 17-method sketch in `docs/RUST_REWRITE_EVALUATION.md` is a later-wave
-//! superset, not this unit's scope.
+//! surface is exactly: artifacts list, `graph_view` (decl-level granularity,
+//! folding info, and concept communities), `search`, node detail,
+//! `graph_stats`, ingest start/progress, enrichment coverage. The fuller
+//! seventeen-method sketch in `docs/RUST_REWRITE_EVALUATION.md` is a
+//! later-wave superset, not this unit's scope.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -461,7 +461,14 @@ mod tests {
 
     async fn store() -> Arc<dyn Storage> {
         let storage = TursoStorage::open_in_memory().await.expect("open");
-        storage.ensure_schema().await.expect("ensure_schema");
+        // Fully-qualified: `Storage::ensure_schema` chains the FTS5/vector
+        // DDL on top of the inherent `TursoStorage::ensure_schema`'s base
+        // tables (see `hylla-storage-turso/src/lib.rs`'s trait-impl doc) —
+        // calling `storage.ensure_schema()` here would silently resolve to
+        // the inherent method by name resolution and leave search unusable.
+        Storage::ensure_schema(&storage)
+            .await
+            .expect("ensure_schema");
         Arc::new(storage)
     }
 
@@ -594,10 +601,6 @@ mod tests {
     #[tokio::test]
     async fn search_finds_a_node_by_exact_name() {
         let storage = store().await;
-        storage
-            .ensure_search_schema()
-            .await
-            .expect("ensure_search_schema");
         let api = LiveFeApi::new(storage.clone());
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());

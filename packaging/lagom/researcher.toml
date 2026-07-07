@@ -64,22 +64,10 @@ description = "Lists the debrief recipes available to this spawn (read-only)."
 [tools.hylla_ingest]
 presence = "drop"
 
-[tools.hylla_graph_edit_add_node]
-presence = "drop"
-
-[tools.hylla_graph_edit_add_edge]
-presence = "drop"
-
-[tools.hylla_graph_edit_update_metadata]
-presence = "drop"
-
-[tools.hylla_graph_edit_remove_edge]
+[tools.hylla_graph_edit]
 presence = "drop"
 
 [tools.hylla_shadow_copy]
-presence = "drop"
-
-[tools.hylla_shadow_delete]
 presence = "drop"
 
 [tools.hylla_shadow_diff]

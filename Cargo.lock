@@ -1513,6 +1513,7 @@ dependencies = [
  "camino",
  "hylla-blob-fs",
  "hylla-model",
+ "hylla-storage",
  "image",
  "pdfium-render",
  "pretty_assertions",
@@ -1551,6 +1552,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "camino",
  "futures",
  "hylla-concept",
  "hylla-config",

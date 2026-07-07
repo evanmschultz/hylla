@@ -5,11 +5,20 @@
 //! would corrupt every MCP client's JSON-RPC framing, so this is a hard
 //! acceptance gate for `hylla serve`, not a nice-to-have.
 
+use std::io::Write;
 use std::process::{Command, Stdio};
 
+use serde_json::json;
+
 /// Runs `hylla serve` against an in-memory (`:memory:`) config so the test
-/// touches no real filesystem state, immediately closes stdin (the
-/// documented EOF cancellation point — see `hylla_mcp::serve_stdio`'s doc),
+/// touches no real filesystem state, drives a minimal real
+/// `initialize`/`notifications/initialized` MCP handshake (rmcp's
+/// `ServiceExt::serve` only considers the connection established once
+/// `initialize` completes — an EOF on stdin BEFORE that point is reported as
+/// a real `ServeStdioError::Initialize`, not a clean shutdown, so this test
+/// completes the handshake first rather than asserting a false "immediate
+/// EOF exits cleanly" claim), then closes stdin (the documented EOF
+/// cancellation point post-handshake — see `hylla_mcp::serve_stdio`'s doc)
 /// and asserts every byte written to stdout parses as a JSON value while
 /// stderr carries this run's own tracing output.
 #[test]
@@ -27,10 +36,23 @@ fn serve_writes_only_json_rpc_to_stdout_and_logs_go_to_stderr() {
         .spawn()
         .expect("spawn hylla serve");
 
-    // Close stdin immediately: `serve_stdio`'s natural cancellation point is
-    // EOF on stdin, so dropping the write end here lets the process exit on
-    // its own rather than requiring a kill.
-    drop(child.stdin.take());
+    {
+        let mut stdin = child.stdin.take().expect("child stdin");
+        let init_params = json!({
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {"name": "stdout-purity-test", "version": "0.1.0"},
+        });
+        let init_request =
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": init_params});
+        writeln!(stdin, "{init_request}").expect("write initialize request");
+        let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        writeln!(stdin, "{initialized}").expect("write initialized notification");
+        stdin.flush().expect("flush stdin");
+        // `stdin` drops here, closing the write end: `serve_stdio`'s
+        // natural cancellation point (EOF on stdin) is reached only AFTER
+        // the handshake above completed, letting the process exit cleanly.
+    }
 
     let output = child
         .wait_with_output()
@@ -44,13 +66,16 @@ fn serve_writes_only_json_rpc_to_stdout_and_logs_go_to_stderr() {
     );
 
     // Stdout protocol purity: every non-empty line must be valid JSON (the
-    // MCP JSON-RPC framing) — never a log line, a banner, or free text. No
-    // client ever sent a request here, so the strongest available
-    // assertion for an unattended handshake-less run is "stdout is either
-    // empty or, if not, every line is well-formed JSON" — a stray log line
-    // would fail the JSON parse and fail this test.
+    // MCP JSON-RPC framing, here the real `initialize` response) — never a
+    // log line, a banner, or free text. A stray log line would fail the
+    // JSON parse and fail this test.
     let stdout = String::from_utf8(output.stdout).expect("stdout is valid utf8");
-    for line in stdout.lines().filter(|l| !l.trim().is_empty()) {
+    let stdout_lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert!(
+        !stdout_lines.is_empty(),
+        "expected at least the initialize response on stdout"
+    );
+    for line in &stdout_lines {
         serde_json::from_str::<serde_json::Value>(line).unwrap_or_else(|e| {
             panic!("stdout line is not valid JSON-RPC (protocol purity violated): {line:?}: {e}")
         });

@@ -52,12 +52,12 @@ pub async fn open_storage(config_path: Option<&Utf8Path>) -> anyhow::Result<Turs
             .await
             .context("open in-memory libsql storage")?
     } else {
-        if let Some(parent) = std::path::Path::new(&db_path.value).parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).with_context(|| {
-                    format!("create parent directory for db path {}", db_path.value)
-                })?;
-            }
+        if let Some(parent) = std::path::Path::new(&db_path.value).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!("create parent directory for db path {}", db_path.value)
+            })?;
         }
         TursoStorage::open_local(&db_path.value)
             .await

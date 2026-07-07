@@ -7,9 +7,9 @@
 
 use bage::parser::Lang;
 use camino::Utf8PathBuf;
-use hylla_blob_fs::BlobStore;
 use hylla_doc::DocLoader;
 use hylla_model::{ArtifactRef, Edge, Node, Version};
+use hylla_storage::BlobStore;
 use thiserror::Error;
 
 use crate::builder::code::{BuildError, CodeBuilder};

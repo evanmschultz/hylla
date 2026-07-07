@@ -10,11 +10,12 @@ authors.workspace = true
 
 [dependencies]
 hylla-model = { path = "../hylla-model" }
+hylla-storage = { path = "../hylla-storage" }
 hylla-blob-fs = { path = "../hylla-blob-fs" }
+async-trait = { workspace = true }
 pdfium-render = { workspace = true }
 image = { workspace = true }
 tokio = { workspace = true }
-async-trait = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 camino = { workspace = true }

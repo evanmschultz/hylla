@@ -18,6 +18,7 @@ hylla-enrich = { path = "../hylla-enrich" }
 hylla-concept = { path = "../hylla-concept" }
 hylla-config = { path = "../hylla-config" }
 axum = { workspace = true }
+camino = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }

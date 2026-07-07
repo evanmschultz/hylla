@@ -24,14 +24,23 @@
 //!    insertion misattribution above: an untouched declaration's identity
 //!    never depends on its position.
 //! 2. **Ordinal fallback**, restricted to blocks the content pass did NOT
-//!    match, numbered only among OTHER unmatched same-`(parent, kind)`
-//!    siblings (a content-matched sibling never consumes an ordinal slot).
-//!    This is what still recognizes an in-place rename (the content pass
-//!    can never match a renamed decl — its bytes changed). If the ordinal
-//!    fallback's recorded prior slug was ALREADY claimed this ingest by a
-//!    content match (a stale ordinal anchor pointing at a slot the real
+//!    match, resolved a WHOLE `(parent, kind)` group at once rather than
+//!    block-by-block — see [`resolve_unmatched_group`]'s doc for why a
+//!    single running counter is still not enough: a brand-new sibling
+//!    inserted BEFORE a renamed one at the same level would otherwise
+//!    "steal" the renamed decl's ordinal slot (the new decl inherits the
+//!    old stable id and a fabricated `renamed-to` edge, while the actually-
+//!    renamed decl mints a fresh identity — exactly backwards). If the
+//!    group resolution's claimed prior slug was ALREADY claimed this
+//!    ingest by a content match (a stale anchor pointing at a slot the real
 //!    owner already resolved through signal 1), that evidence is discarded
 //!    and the candidate mints a fresh identity instead of a false rename.
+//!    Slot claims within a group are made by name-similarity ONLY when a
+//!    candidate is the UNIQUE best match on both sides — a tie (two
+//!    candidates equally similar to one prior slot, or vice versa) is
+//!    NEVER broken by falling back to source position, since that is
+//!    exactly the misattribution shape above wearing a different hat; a
+//!    genuine tie mints a fresh identity for every party to it instead.
 
 use std::collections::{HashMap, HashSet};
 
@@ -157,11 +166,14 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
         let mut resolved_ids: Vec<NodeId> = Vec::with_capacity(parsed.blocks.len());
         let mut dedup = SlugDeduper::new();
         let mut import_targets: HashSet<String> = HashSet::new();
-        // Ordinal counted only among blocks the content pass left unmatched
-        // (module doc, signal 2) — a content-matched sibling never consumes
-        // a slot here, so it can never bump an unrelated candidate onto its
-        // recorded anchor.
-        let mut unmatched_ordinal: HashMap<(Option<usize>, String), u32> = HashMap::new();
+        // `dedup.next` must run exactly once per block, in ascending
+        // source-index order, regardless of whether that call happens at
+        // the block's own turn in this loop or earlier — via a group
+        // resolution lookahead (see `resolve_unmatched_group`'s doc). This
+        // cache is what makes "compute once, read many times" safe.
+        let mut candidate_slugs: HashMap<usize, String> = HashMap::new();
+        let mut resolved_groups: HashSet<(Option<usize>, String)> = HashSet::new();
+        let mut slot_decisions: HashMap<usize, SlotDecision> = HashMap::new();
 
         for (i, block) in parsed.blocks.iter().enumerate() {
             let pos: &BlockPos = &positions[i];
@@ -171,53 +183,76 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
             };
 
             let dedup_scope = format!("{}#{}", parent_segments.join("/"), block.kind);
-            let candidate_slug = dedup.next(&dedup_scope, &block.name);
 
             // `renamed_from`, once `Some`, is the OLD slug this block's
             // primary id must alias FROM — the only case that mints a
             // `renamed-to` edge.
-            let (stable_slug, renamed_from, anchor_write): (
-                String,
-                Option<String>,
-                Option<NodeId>,
-            ) = if let Some(prior_slug) = &content_matches[i] {
-                // Signal 1 hit: unchanged content, no rename, no
-                // ordinal anchor needed for this block.
-                (prior_slug.clone(), None, None)
-            } else {
-                let ordinal_key = (pos.parent, block.kind.clone());
-                let ordinal = *unmatched_ordinal.entry(ordinal_key.clone()).or_insert(0);
-                unmatched_ordinal.insert(ordinal_key, ordinal + 1);
+            let (stable_slug, renamed_from): (String, Option<String>) =
+                if let Some(prior_slug) = &content_matches[i] {
+                    // Signal 1 hit: unchanged content, no rename, no
+                    // ordinal anchor needed for this block. Still advance
+                    // the dedup counter for this block's own name so a
+                    // later unmatched same-named sibling gets the correct
+                    // disambiguating suffix.
+                    candidate_slugs
+                        .entry(i)
+                        .or_insert_with(|| dedup.next(&dedup_scope, &block.name));
+                    (prior_slug.clone(), None)
+                } else {
+                    // Signal 2: resolve this block's WHOLE (parent, kind)
+                    // group together, the first time any member of it is
+                    // reached — see `resolve_unmatched_group`'s doc for why
+                    // per-block greedy ordinal matching alone is
+                    // insufficient.
+                    let group_key = (pos.parent, block.kind.clone());
+                    if !resolved_groups.contains(&group_key) {
+                        resolved_groups.insert(group_key.clone());
 
-                let mut anchor_segments = parent_segments.clone();
-                anchor_segments.push(format!("#{}-{}", block.kind, ordinal));
-                let anchor_id = ids::build_id(artifact, &anchor_segments);
+                        let member_indices: Vec<usize> = (0..parsed.blocks.len())
+                            .filter(|&j| {
+                                positions[j].parent == pos.parent
+                                    && parsed.blocks[j].kind == block.kind
+                                    && content_matches[j].is_none()
+                            })
+                            .collect();
 
-                let resolution =
-                    registry::resolve(self.reader, &scope, &anchor_id, &candidate_slug)
+                        let mut members: Vec<(usize, String)> =
+                            Vec::with_capacity(member_indices.len());
+                        for &j in &member_indices {
+                            let slug = candidate_slugs
+                                .entry(j)
+                                .or_insert_with(|| dedup.next(&dedup_scope, &parsed.blocks[j].name))
+                                .clone();
+                            members.push((j, slug));
+                        }
+
+                        let (decisions, anchor_nodes) = resolve_unmatched_group(
+                            self.reader,
+                            &scope,
+                            artifact,
+                            &parent_segments,
+                            &block.kind,
+                            &members,
+                            &consumed_slugs,
+                            version,
+                        )
                         .await
                         .map_err(BuildError::Registry)?;
+                        out.nodes.extend(anchor_nodes);
+                        slot_decisions.extend(decisions);
+                    }
 
-                match resolution {
-                    SlotResolution::New | SlotResolution::Stable => {
-                        (candidate_slug.clone(), None, Some(anchor_id))
-                    }
-                    SlotResolution::Renamed { prior_slug }
-                        if consumed_slugs.contains(&prior_slug) =>
-                    {
-                        // Stale evidence: `prior_slug` was already
-                        // claimed this ingest by a content-matched
-                        // sibling (module doc) — this ordinal anchor
-                        // belongs to a decl that has since moved
-                        // position, not to this candidate. Mint a
-                        // fresh identity instead of a false rename.
-                        (candidate_slug.clone(), None, Some(anchor_id))
-                    }
-                    SlotResolution::Renamed { prior_slug } => {
-                        (prior_slug.clone(), Some(prior_slug), Some(anchor_id))
-                    }
-                }
-            };
+                    let decision = slot_decisions.remove(&i).expect(
+                        "resolve_unmatched_group resolves every member of this block's group, \
+                         including this block, before any of them is read back",
+                    );
+                    (decision.stable_slug, decision.renamed_from)
+                };
+
+            let candidate_slug = candidate_slugs
+                .get(&i)
+                .cloned()
+                .expect("candidate_slug computed for every block above");
 
             let mut own_segments = parent_segments.clone();
             own_segments.push(stable_slug.clone());
@@ -229,14 +264,6 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
             let content_id = content_anchor_id(artifact, &file_segment, block);
             out.nodes
                 .push(anchor_node(&content_id, &scope, &stable_slug, version));
-            // The ordinal anchor (only minted on the signal-2 path) records
-            // the CURRENT name, not the stable slug, so a later stable
-            // re-ingest under the new name resolves `Stable`, not an
-            // endless repeated `Renamed`.
-            if let Some(anchor_id) = anchor_write {
-                out.nodes
-                    .push(anchor_node(&anchor_id, &scope, &candidate_slug, version));
-            }
 
             if renamed_from.is_some() {
                 // `id` already carries the prior (stable) slug; the alias
@@ -301,6 +328,209 @@ fn content_anchor_id(artifact: &ArtifactRef, file_segment: &str, block: &ParsedB
             ),
         ],
     )
+}
+
+/// One unmatched block's resolved identity within its `(parent, kind)`
+/// group, produced by [`resolve_unmatched_group`].
+struct SlotDecision {
+    /// The slug this block's primary [`NodeId`] must be built from — the
+    /// recorded prior slug if this block claimed a rename, else the
+    /// block's own current-name-derived candidate slug.
+    stable_slug: String,
+    /// `Some(old_slug)` only if this block claimed a rename (its recorded
+    /// prior slug differs from its own current name) — the only case that
+    /// mints a `renamed-to` alias edge.
+    renamed_from: Option<String>,
+}
+
+/// The shared leading-character run length between `a` and `b` — a cheap
+/// similarity score used by [`resolve_unmatched_group`] to disambiguate
+/// which of several unmatched candidates a recorded prior slug most likely
+/// belongs to. Chosen over full edit distance because it needs no extra
+/// dependency and cheaply captures the common "append/replace a suffix"
+/// rename shape (`foo` -> `foo2`, `Handler` -> `HandlerV2`); critically, an
+/// EXACT match (an unrenamed decl whose ordinal merely drifted) always
+/// scores maximally, so it always wins the greedy assignment below over any
+/// merely-partial-prefix contender.
+fn prefix_similarity(a: &str, b: &str) -> usize {
+    a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count()
+}
+
+/// Reads the raw slug recorded at `anchor_id` (if any), independent of any
+/// specific candidate's own name.
+///
+/// [`registry::resolve`] can only answer "is THIS candidate's name the one
+/// recorded here" (New/Stable/Renamed relative to a single candidate);
+/// [`resolve_unmatched_group`] needs the recorded name itself so it can
+/// compare it against EVERY candidate in the group, not just whichever one
+/// happens to share this anchor's ordinal position. Passing `""` — never a
+/// legal [`SlugDeduper`] output — as the probe candidate guarantees
+/// `registry::resolve` reports `Renamed` (never `Stable`) whenever an
+/// anchor exists, which is exactly the raw recorded value this needs.
+async fn probe_prior_slug<R: NodeLookup>(
+    reader: &R,
+    scope: &Scope,
+    anchor_id: &NodeId,
+) -> Result<Option<String>, R::Error> {
+    match registry::resolve(reader, scope, anchor_id, "").await? {
+        SlotResolution::New | SlotResolution::Stable => Ok(None),
+        SlotResolution::Renamed { prior_slug } => Ok(Some(prior_slug)),
+    }
+}
+
+/// Resolves EVERY unmatched block sharing one `(parent, kind)` group
+/// together, rather than block-by-block, so a same-level sibling insertion
+/// can never misattribute a genuinely renamed sibling's identity onto an
+/// unrelated new sibling purely because it happens to land at that
+/// sibling's old ordinal position.
+///
+/// # Why block-by-block ordinal matching alone is insufficient
+///
+/// A pure per-block, first-come ordinal probe (numbered by source position
+/// among unmatched siblings) cannot distinguish "the decl that used to be
+/// at slot 0 moved to slot 1 because something new was inserted before it"
+/// from "the decl that is now at slot 0 IS the one slot 0 used to record" —
+/// both look identical from position alone. This resolves the ambiguity
+/// with the only other signal available without a full content diff: name
+/// similarity ([`prefix_similarity`]). Every candidate in the group is
+/// scored against every LIVE (non-stale) recorded slot in the group, and
+/// slots are claimed one similarity level at a time (highest first); a
+/// pairing is only claimed when it is the UNIQUE candidate at that level on
+/// BOTH sides. A single unmatched candidate against a single live prior
+/// slot (e.g. `foo` -> `bar`, no shared prefix) is always unambiguous and
+/// claims normally — position is never consulted, deliberately: it is the
+/// exact signal that produces the misattribution this function exists to
+/// prevent, so a genuine tie mints a fresh identity for every party to it
+/// instead of guessing by position.
+///
+/// Each member's OWN naive ordinal position (its index within `members`,
+/// which is source order) is still what gets WRITTEN as its bookkeeping
+/// anchor for the next ingest — only which prior recorded slug a member is
+/// allowed to CLAIM changes.
+///
+/// Returns the resolved [`SlotDecision`] per block index plus every
+/// bookkeeping `registry.SlotAnchor` node this group's members write.
+#[allow(clippy::too_many_arguments)]
+async fn resolve_unmatched_group<R: NodeLookup>(
+    reader: &R,
+    scope: &Scope,
+    artifact: &ArtifactRef,
+    parent_segments: &[String],
+    kind: &str,
+    members: &[(usize, String)],
+    consumed_slugs: &HashSet<String>,
+    version: Version,
+) -> Result<(HashMap<usize, SlotDecision>, Vec<Node>), R::Error> {
+    let mut own_anchor_ids = Vec::with_capacity(members.len());
+    let mut prior_slugs: Vec<Option<String>> = Vec::with_capacity(members.len());
+    for ordinal in 0..members.len() {
+        let mut anchor_segments = parent_segments.to_vec();
+        anchor_segments.push(format!("#{kind}-{ordinal}"));
+        let anchor_id = ids::build_id(artifact, &anchor_segments);
+        let prior = probe_prior_slug(reader, scope, &anchor_id)
+            .await?
+            .filter(|slug| !consumed_slugs.contains(slug));
+        own_anchor_ids.push(anchor_id);
+        prior_slugs.push(prior);
+    }
+
+    // Score every (member, live prior slot) pair.
+    let mut scored: Vec<(usize, usize, usize)> = Vec::new();
+    for (member_pos, (_, candidate_slug)) in members.iter().enumerate() {
+        for (prior_ordinal, prior) in prior_slugs.iter().enumerate() {
+            if let Some(prior_slug) = prior {
+                scored.push((
+                    member_pos,
+                    prior_ordinal,
+                    prefix_similarity(candidate_slug, prior_slug),
+                ));
+            }
+        }
+    }
+
+    // Claim strictly by descending similarity score, processing one score
+    // level at a time, and ONLY when a (member, prior) pairing is the
+    // UNIQUE candidate on BOTH sides among what remains unclaimed at that
+    // score level — never by falling back to source position to break a
+    // genuine tie. A positional tie-break silently reproduces the exact
+    // misattribution this function exists to prevent (module doc): a
+    // brand-new sibling that happens to share AS MUCH name-similarity with
+    // a stale slot as the genuinely renamed sibling would otherwise "win"
+    // that slot purely because it landed at the slot's old ordinal
+    // position. When two-or-more candidates are equally good matches for
+    // one prior slot (or one candidate is equally close to two-or-more
+    // prior slots), there is no signal left to break the tie correctly —
+    // minting a fresh identity for every party to the tie is the fail-safe
+    // choice: it can under-detect a genuine rename in a truly ambiguous
+    // case, but it never fabricates a rename edge onto the wrong target.
+    let mut claimed_priors: HashSet<usize> = HashSet::new();
+    let mut claimed_members: HashSet<usize> = HashSet::new();
+    let mut claim: HashMap<usize, usize> = HashMap::new();
+
+    let mut score_levels: Vec<usize> = scored.iter().map(|&(_, _, score)| score).collect();
+    score_levels.sort_unstable();
+    score_levels.dedup();
+    for &score in score_levels.iter().rev() {
+        let round: Vec<(usize, usize)> = scored
+            .iter()
+            .filter(|&&(member_pos, prior_ordinal, s)| {
+                s == score
+                    && !claimed_members.contains(&member_pos)
+                    && !claimed_priors.contains(&prior_ordinal)
+            })
+            .map(|&(member_pos, prior_ordinal, _)| (member_pos, prior_ordinal))
+            .collect();
+
+        let mut member_counts: HashMap<usize, usize> = HashMap::new();
+        let mut prior_counts: HashMap<usize, usize> = HashMap::new();
+        for &(member_pos, prior_ordinal) in &round {
+            *member_counts.entry(member_pos).or_insert(0) += 1;
+            *prior_counts.entry(prior_ordinal).or_insert(0) += 1;
+        }
+
+        for (member_pos, prior_ordinal) in round {
+            if member_counts[&member_pos] == 1 && prior_counts[&prior_ordinal] == 1 {
+                claimed_members.insert(member_pos);
+                claimed_priors.insert(prior_ordinal);
+                claim.insert(member_pos, prior_ordinal);
+            }
+        }
+    }
+
+    let mut decisions = HashMap::with_capacity(members.len());
+    let mut anchor_nodes = Vec::with_capacity(members.len());
+    for (member_pos, (block_index, candidate_slug)) in members.iter().enumerate() {
+        // The bookkeeping anchor records the CURRENT name at this block's
+        // own naive ordinal position, so a later stable re-ingest under
+        // the new name resolves `Stable`, not an endless repeated
+        // `Renamed`.
+        anchor_nodes.push(anchor_node(
+            &own_anchor_ids[member_pos],
+            scope,
+            candidate_slug,
+            version,
+        ));
+
+        let decision = match claim.get(&member_pos) {
+            Some(&prior_ordinal) => {
+                let recorded = prior_slugs[prior_ordinal]
+                    .clone()
+                    .expect("a claimed prior slot always has a recorded slug");
+                let renamed_from = (recorded != *candidate_slug).then(|| recorded.clone());
+                SlotDecision {
+                    stable_slug: recorded,
+                    renamed_from,
+                }
+            }
+            None => SlotDecision {
+                stable_slug: candidate_slug.clone(),
+                renamed_from: None,
+            },
+        };
+        decisions.insert(*block_index, decision);
+    }
+
+    Ok((decisions, anchor_nodes))
 }
 
 fn file_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Version) -> Node {

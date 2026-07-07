@@ -16,7 +16,7 @@
 use std::future::Future;
 
 use camino::Utf8Path;
-use hylla_blob_fs::BlobStore;
+use hylla_storage::BlobStore;
 use pdfium_render::prelude::*;
 
 use crate::render::{render_config, render_page_to_png};
@@ -55,7 +55,7 @@ pub enum DocLoadError {
 
     /// Storing a Layer0/Layer1 blob failed.
     #[error("failed to store blob: {0}")]
-    Blob(#[from] hylla_blob_fs::BlobFsError),
+    Blob(#[from] hylla_storage::StorageError),
 }
 
 /// One page's Layer1 (rendered image) + Layer2 (extracted text) output.
@@ -171,26 +171,15 @@ impl DocLoader for PdfiumDocLoader {
             let image_ref = blobs.put(&png, "image/png").await?;
             pages.push(LoadedPage {
                 index,
-                image: to_model_blob_ref(image_ref),
+                image: image_ref,
                 text,
             });
         }
 
         Ok(LoadedDoc {
-            raw: to_model_blob_ref(raw_ref),
+            raw: raw_ref,
             pages,
         })
-    }
-}
-
-/// Converts `hylla_blob_fs`'s `String`-keyed `BlobRef` (that crate is
-/// intentionally decoupled from `hylla-model` — see its own module docs)
-/// into the `SmolStr`-keyed `hylla_model::BlobRef` shape graph nodes carry.
-fn to_model_blob_ref(blob: hylla_blob_fs::BlobRef) -> hylla_model::BlobRef {
-    hylla_model::BlobRef {
-        hash: blob.hash.into(),
-        content_type: blob.content_type.into(),
-        byte_len: blob.byte_len,
     }
 }
 

@@ -52,10 +52,17 @@ fn write_fixture(dir: &TempDir, content: &str) -> Utf8PathBuf {
 /// The primary node id `CodeBuilder` mints for the top-level `fn foo`
 /// declaration in `lib.rs`, under `artifact`.
 fn foo_decl_id(nodes: &[Node]) -> NodeId {
+    foo_decl_id_named(nodes, "foo")
+}
+
+/// The primary node id `CodeBuilder` mints for the top-level function
+/// declaration named `name`, generalizing [`foo_decl_id`] to fixtures with
+/// more than one top-level function.
+fn foo_decl_id_named(nodes: &[Node], name: &str) -> NodeId {
     nodes
         .iter()
-        .find(|n| n.core.kind.as_str() == "code.function_item" && n.core.name.as_str() == "foo")
-        .expect("foo decl node present")
+        .find(|n| n.core.kind.as_str() == "code.function_item" && n.core.name.as_str() == name)
+        .unwrap_or_else(|| panic!("{name} decl node present"))
         .core
         .id
         .clone()
@@ -433,4 +440,214 @@ async fn builder_code_sibling_insertion_above_unchanged_decls_does_not_misattrib
         .await
         .expect("bar's stable id still resolves at head");
     assert_eq!(head_bar.core.name.as_str(), "bar");
+}
+
+/// Regression for the QA-reported identity-fix verification: renaming a
+/// decl IN PLACE (`A` -> `A2`) in the SAME re-ingest that also inserts a
+/// brand-new sibling `B` BEFORE it must not let `B` "steal" `A`'s ordinal
+/// slot. `B`'s name has no shared prefix with `A`'s, so this is the
+/// unambiguous case `resolve_unmatched_group` must resolve purely by name
+/// similarity: `B` gets a FRESH id (never `A`'s), no `renamed-to` edge
+/// targets `B`, and `A` -> `A2` still keeps `A`'s stable id and mints its
+/// alias edge. v1 = `fn widgetHandler(){1}`; v2 = `fn totallyNewThing(){9}
+/// \nfn widgetHandlerV2(){1}` (`totallyNewThing` inserted above the renamed
+/// `widgetHandler` -> `widgetHandlerV2`).
+#[tokio::test]
+async fn builder_code_rename_plus_new_sibling_inserted_before_it_does_not_misattribute_identity() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/rename-plus-new-sibling", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    let dir = TempDir::new().unwrap();
+    let reader = StoreReader(&storage);
+
+    // Version 1: just `widgetHandler`.
+    let path = write_fixture(&dir, "fn widgetHandler() -> i32 {\n    1\n}\n");
+    let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
+    let out_v1 = CodeBuilder::new(&reader)
+        .build_file(&artifact, Version::new(1), &parsed_v1)
+        .await
+        .expect("build v1");
+    let a_id_v1 = foo_decl_id_named(&out_v1.nodes, "widgetHandler");
+    storage
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: out_v1.nodes,
+            edges: out_v1.edges,
+        })
+        .await
+        .expect("apply v1");
+
+    // Version 2: `totallyNewThing` (brand new, unrelated name) inserted
+    // ABOVE `widgetHandler`, which is renamed in place to
+    // `widgetHandlerV2` in the SAME re-ingest.
+    let path_v2 = write_fixture(
+        &dir,
+        "fn totallyNewThing() -> i32 {\n    9\n}\nfn widgetHandlerV2() -> i32 {\n    1\n}\n",
+    );
+    let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
+    let out_v2 = CodeBuilder::new(&reader)
+        .build_file(&artifact, Version::new(2), &parsed_v2)
+        .await
+        .expect("build v2");
+
+    let decl_nodes: Vec<_> = out_v2
+        .nodes
+        .iter()
+        .filter(|n| n.core.kind.as_str() == "code.function_item")
+        .collect();
+    assert_eq!(decl_nodes.len(), 2, "totallyNewThing, widgetHandlerV2");
+
+    let b_id_v2 = decl_nodes
+        .iter()
+        .find(|n| n.core.name.as_str() == "totallyNewThing")
+        .expect("totallyNewThing decl present")
+        .core
+        .id
+        .clone();
+    let a2_id_v2 = decl_nodes
+        .iter()
+        .find(|n| n.core.name.as_str() == "widgetHandlerV2")
+        .expect("widgetHandlerV2 decl present")
+        .core
+        .id
+        .clone();
+
+    // B must mint a FRESH id, never inheriting A's stable id.
+    assert_ne!(
+        b_id_v2, a_id_v1,
+        "the brand-new sibling must not inherit the renamed decl's stable id"
+    );
+    // A -> A2 must keep A's stable id.
+    assert_eq!(
+        a2_id_v2, a_id_v1,
+        "the in-place rename must keep the original stable id"
+    );
+
+    // Exactly one `renamed-to` edge, and it must originate from A's stable
+    // id — never target B.
+    let alias_edges: Vec<_> = out_v2
+        .edges
+        .iter()
+        .filter(|e| e.kind.as_str() == "renamed-to")
+        .collect();
+    assert_eq!(
+        alias_edges.len(),
+        1,
+        "exactly one rename alias edge — for the genuine rename only"
+    );
+    assert_eq!(alias_edges[0].from, a_id_v1);
+    assert_ne!(
+        alias_edges[0].to, b_id_v2,
+        "no fabricated renamed-to edge targeting the brand-new sibling"
+    );
+
+    storage
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: out_v2.nodes,
+            edges: out_v2.edges,
+        })
+        .await
+        .expect("apply v2");
+}
+
+/// A genuinely AMBIGUOUS ordinal-fallback tie must never be broken by
+/// falling back to source position (module doc + `resolve_unmatched_group`
+/// doc): when a brand-new sibling's name shares AS MUCH prefix-similarity
+/// with a stale recorded slug as the actually-renamed sibling does, neither
+/// candidate may claim the stale slot — both must mint fresh identities
+/// rather than let position silently pick a (possibly wrong) winner. v1 =
+/// `fn abc(){1}`; v2 = `fn abe(){2}\nfn abd(){1}` (`abc` was renamed in
+/// place to `abd`, and `abe` is a brand-new sibling inserted before it);
+/// `abe` and `abd` are equally prefix-similar to `abc` (2 shared leading
+/// chars each), so this is a genuine tie, not the unambiguous case the
+/// prior test covers.
+#[tokio::test]
+async fn builder_code_ambiguous_name_similarity_tie_mints_fresh_ids_for_both_never_guesses_by_position()
+ {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/ambiguous-tie", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    let dir = TempDir::new().unwrap();
+    let reader = StoreReader(&storage);
+
+    let path = write_fixture(&dir, "fn abc() -> i32 {\n    1\n}\n");
+    let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
+    let out_v1 = CodeBuilder::new(&reader)
+        .build_file(&artifact, Version::new(1), &parsed_v1)
+        .await
+        .expect("build v1");
+    let abc_id_v1 = foo_decl_id_named(&out_v1.nodes, "abc");
+    storage
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: out_v1.nodes,
+            edges: out_v1.edges,
+        })
+        .await
+        .expect("apply v1");
+
+    let path_v2 = write_fixture(
+        &dir,
+        "fn abe() -> i32 {\n    2\n}\nfn abd() -> i32 {\n    1\n}\n",
+    );
+    let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
+    let out_v2 = CodeBuilder::new(&reader)
+        .build_file(&artifact, Version::new(2), &parsed_v2)
+        .await
+        .expect("build v2");
+
+    let decl_nodes: Vec<_> = out_v2
+        .nodes
+        .iter()
+        .filter(|n| n.core.kind.as_str() == "code.function_item")
+        .collect();
+    assert_eq!(decl_nodes.len(), 2, "abe, abd");
+    let unique_ids: std::collections::HashSet<_> =
+        decl_nodes.iter().map(|n| n.core.id.clone()).collect();
+    assert_eq!(unique_ids.len(), 2, "abe and abd must resolve DISTINCT ids");
+
+    let abe_id_v2 = decl_nodes
+        .iter()
+        .find(|n| n.core.name.as_str() == "abe")
+        .expect("abe decl present")
+        .core
+        .id
+        .clone();
+    let abd_id_v2 = decl_nodes
+        .iter()
+        .find(|n| n.core.name.as_str() == "abd")
+        .expect("abd decl present")
+        .core
+        .id
+        .clone();
+
+    assert_ne!(
+        abe_id_v2, abc_id_v1,
+        "the brand-new abe must not inherit abc's id purely because it \
+         landed at abc's old ordinal position"
+    );
+    assert_ne!(
+        abd_id_v2, abc_id_v1,
+        "in a genuine tie the actually-renamed abd mints a fresh id too — \
+         fail-safe over a possibly-wrong guess"
+    );
+
+    assert!(
+        out_v2.edges.iter().all(|e| e.kind.as_str() != "renamed-to"),
+        "an ambiguous tie must never mint a renamed-to edge for either candidate"
+    );
+
+    storage
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: out_v2.nodes,
+            edges: out_v2.edges,
+        })
+        .await
+        .expect("apply v2");
 }

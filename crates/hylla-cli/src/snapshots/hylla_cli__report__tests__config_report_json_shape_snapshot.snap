@@ -1,0 +1,10 @@
+---
+source: crates/hylla-cli/src/report.rs
+assertion_line: 86
+expression: json
+---
+{
+  "kind": "Config",
+  "db_path": ".hylla/db.sqlite3",
+  "db_path_provenance": "built-in default"
+}
