@@ -71,17 +71,40 @@ CREATE INDEX IF NOT EXISTS idx_edges_identity
 "#;
 
 impl TursoStorage {
-    /// Idempotently creates every table/index this adapter's write side
-    /// needs. Safe to call on an already-initialized database (every
-    /// statement is `IF NOT EXISTS`), matching the
-    /// [`hylla_storage::Storage::ensure_schema`] contract this inherent
-    /// method will eventually satisfy.
+    /// Idempotently creates every table/index/trigger this adapter needs —
+    /// core (`artifacts`/`nodes`/`edges`), FTS5 keyword search (`nodes_fts` +
+    /// its sync triggers, `crate::search`), and the vector index
+    /// (`crate::vector`). Safe to call on an already-initialized database
+    /// (every statement across all three is `IF NOT EXISTS`), and this is
+    /// the ONE method any caller of this adapter should ever call: it is
+    /// what [`hylla_storage::Storage::ensure_schema`]'s trait impl delegates
+    /// to.
+    ///
+    /// Deliberately NOT split into "core schema only" here — an earlier
+    /// version of this method created only the three base tables, leaving
+    /// `nodes_fts`/the vector index uncreated for any caller that reached
+    /// this inherent method directly (rather than through
+    /// `<TursoStorage as Storage>::ensure_schema`, which additionally ran
+    /// [`TursoStorage::ensure_search_schema`]/[`TursoStorage::ensure_vector_schema`]).
+    /// Because Rust resolves `some_turso_storage.ensure_schema()` to this
+    /// inherent method in preference to the trait method of the same name
+    /// (inherent methods always win method-resolution over trait methods,
+    /// regardless of which traits are in scope), every such call site
+    /// silently got a database with no `nodes_fts` table — `hylla_search`
+    /// then failed with `no such table: nodes_fts` the first time anything
+    /// tried to search a CLI-created database. Rather than trust every
+    /// present and future call site to remember "always go through the
+    /// trait", this method now performs the full DDL itself, making the two
+    /// entry points equivalent and the historical footgun structurally
+    /// impossible.
     ///
     /// # Errors
-    /// Returns [`TursoError::Backend`] if the underlying `execute_batch`
+    /// Returns [`TursoError::Backend`] if any underlying `execute_batch`
     /// call fails (malformed SQL, IO failure).
     pub async fn ensure_schema(&self) -> Result<(), TursoError> {
         self.conn.execute_batch(SCHEMA_SQL).await?;
+        self.ensure_search_schema().await?;
+        self.ensure_vector_schema().await?;
         Ok(())
     }
 }
@@ -120,5 +143,41 @@ mod tests {
             let name: String = row.get(0).expect("name column");
             assert_eq!(name, table);
         }
+    }
+
+    /// The load-bearing regression proof for the inherent-vs-trait footgun
+    /// this module's doc comment describes: calling the CONCRETE
+    /// [`TursoStorage`]'s inherent `ensure_schema` via plain dot-syntax
+    /// (`storage.ensure_schema()`, exactly how a call site with only
+    /// `TursoStorage` — not `dyn Storage`/`impl Storage` — in scope resolves
+    /// the call) must ALSO create `nodes_fts`. If a future change reverted
+    /// this inherent method back to core-tables-only DDL (the historical bug
+    /// this whole module exists to fix), this test — unlike a test that goes
+    /// through `<TursoStorage as Storage>::ensure_schema`'s UFCS, which
+    /// redundantly reruns the search/vector DDL regardless of what the
+    /// inherent method does — would fail, because it exercises exactly the
+    /// dot-syntax call path the bug lived in.
+    #[tokio::test]
+    async fn inherent_dot_syntax_ensure_schema_also_creates_the_fts_table() {
+        let storage = TursoStorage::open_in_memory().await.expect("open");
+        // Deliberately dot-syntax, not `Storage::ensure_schema(&storage)` —
+        // this is the call shape the historical bug hid behind.
+        storage.ensure_schema().await.expect("ensure_schema");
+
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='nodes_fts'",
+                (),
+            )
+            .await
+            .expect("query sqlite_master");
+        let row = rows
+            .next()
+            .await
+            .expect("row fetch")
+            .expect("nodes_fts table was not created by the inherent ensure_schema");
+        let name: String = row.get(0).expect("name column");
+        assert_eq!(name, "nodes_fts");
     }
 }

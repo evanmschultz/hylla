@@ -21,6 +21,7 @@
 use anyhow::Context;
 use camino::Utf8Path;
 use hylla_config::Cascade;
+use hylla_storage::Storage;
 use hylla_storage_turso::TursoStorage;
 
 /// Built-in defaults, least-specific layer of every cascade this crate
@@ -63,8 +64,16 @@ pub async fn open_storage(config_path: Option<&Utf8Path>) -> anyhow::Result<Turs
             .await
             .with_context(|| format!("open libsql storage at {}", db_path.value))?
     };
-    storage
-        .ensure_schema()
+    // Fully-qualified `Storage::ensure_schema` (not `storage.ensure_schema()`)
+    // so this always resolves to the `hylla_storage::Storage` trait method
+    // rather than risking a future inherent method of the same name on a
+    // different backend silently shadowing it — the exact ambiguity that
+    // once left this call site's `nodes_fts` table uncreated (see
+    // `hylla_storage_turso::schema`'s `ensure_schema` doc comment for the
+    // full history). `TursoStorage`'s own inherent `ensure_schema` now runs
+    // the identical DDL, so this is defense-in-depth rather than the sole
+    // fix.
+    Storage::ensure_schema(&storage)
         .await
         .context("ensure storage schema")?;
     Ok(storage)
