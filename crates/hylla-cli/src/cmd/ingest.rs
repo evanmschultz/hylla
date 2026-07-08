@@ -1,19 +1,20 @@
 //! `hylla ingest <repo>` — walks a repo, structurally parses it, and lands
 //! it in the graph via [`hylla_ingest::IngestPipeline`].
 //!
-//! This CLI wires the pipeline with `doc_loader: None` (see
-//! [`hylla_ingest::IngestPipeline::new`]'s doc): binding the native pdfium
-//! library is an opt-in, platform-specific step (`docs/MVP_BUILD_PLAN.md`'s
-//! `HYLLA_PDFIUM_LIB_DIR` convention) this command does not attempt itself,
-//! so any PDF the walk encounters is reported as a `SkipReason::
-//! NoDocLoaderConfigured` skip rather than failing the whole ingest — this
-//! command is for code-first ingestion, and a doc-ingest-capable entry point
-//! is a later build unit's job.
+//! Binding the native pdfium library is opt-in and platform-specific: this
+//! command resolves the `doc.pdfium_lib_path` config key (`hylla-config`'s
+//! `HYLLA_DOC__PDFIUM_LIB_PATH` env convention) and, when set, binds
+//! [`PdfiumDocLoader`] at that path so PDFs in the walk are actually loaded.
+//! When the key is unset, `doc_loader` stays `None` and any PDF the walk
+//! encounters is reported as a `SkipReason::NoDocLoaderConfigured` skip
+//! rather than failing the whole ingest — the same behavior this command
+//! had before the key existed.
 
 use anyhow::Context;
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::Args;
 use hylla_blob_fs::FsBlobStore;
+use hylla_config::Resolved;
 use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::{IngestPipeline, IngestReport};
 use hylla_model::{ArtifactRef, Version};
@@ -50,15 +51,54 @@ pub async fn run(config_path: Option<&Utf8Path>, args: IngestArgs) -> anyhow::Re
     let version = Version::new(args.version.unwrap_or_else(default_version));
     let blobs = FsBlobStore::new(Utf8PathBuf::from(".hylla/blobs"));
 
-    // `doc_loader: None` — see module doc. The type parameter still needs a
-    // concrete `DocLoader` impl to satisfy `IngestPipeline`'s bound even
-    // though no value of it is ever constructed here.
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs);
+    let doc_loader = resolve_doc_loader(config_path)?;
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, doc_loader, blobs);
     let report = pipeline
         .ingest(&args.repo, artifact, version)
         .await
         .with_context(|| format!("ingest {}", args.repo))?;
     Ok(report)
+}
+
+/// Resolves `doc.pdfium_lib_path` from `config_path`'s cascade and, when
+/// set, binds [`PdfiumDocLoader`] at that path.
+///
+/// A binding failure (e.g. the configured path has no native pdfium
+/// library) is a loud, typed error via `anyhow::Context` — never silently
+/// falling back to "no doc loader" the way an unset key does, because the
+/// operator explicitly asked for PDF support and got a broken path instead.
+fn resolve_doc_loader(config_path: Option<&Utf8Path>) -> anyhow::Result<Option<PdfiumDocLoader>> {
+    let cascade = common::build_cascade(config_path)?;
+    let lib_path: Option<Resolved<String>> = cascade
+        .resolve_optional("doc.pdfium_lib_path")
+        .context("resolve doc.pdfium_lib_path")?;
+    let Some(lib_path) = lib_path else {
+        return Ok(None);
+    };
+    let loader = PdfiumDocLoader::bind_at(&pdfium_lib_dir(&lib_path.value)).with_context(|| {
+        format!(
+            "bind native pdfium library at doc.pdfium_lib_path={}",
+            lib_path.value
+        )
+    })?;
+    Ok(Some(loader))
+}
+
+/// [`PdfiumDocLoader::bind_at`] wants the DIRECTORY containing the native
+/// library, but `doc.pdfium_lib_path` (matching the value operators
+/// naturally have on hand — the full path to `libpdfium.dylib`/`.so`/`.dll`
+/// itself) may name the library file directly. When the configured path is
+/// an existing file, this resolves to its parent directory; otherwise the
+/// configured path is assumed to already be a directory.
+fn pdfium_lib_dir(configured: &str) -> Utf8PathBuf {
+    let path = Utf8Path::new(configured);
+    if path.is_file() {
+        path.parent()
+            .map(Utf8Path::to_owned)
+            .unwrap_or_else(|| path.to_owned())
+    } else {
+        path.to_owned()
+    }
 }
 
 fn default_version() -> i64 {
@@ -112,6 +152,71 @@ mod tests {
         assert!(
             report.nodes_written > 0,
             "expected real non-zero node count"
+        );
+    }
+
+    /// The load-bearing live-wiring proof: with `doc.pdfium_lib_path` set
+    /// (via `HYLLA_DOC__PDFIUM_LIB_PATH`, `hylla-config`'s standard nesting
+    /// convention) to the vendored native pdfium library, ingesting the
+    /// real two-PDF fixture corpus at `fixtures/papers` actually loads and
+    /// parses both PDFs — not skipped as `NoDocLoaderConfigured` — and
+    /// writes real, non-trivial node counts.
+    ///
+    /// Skips LOUDLY (never a false pass) when the vendored library isn't on
+    /// this machine, since this workspace does not check the native pdfium
+    /// binary into git (see `PdfiumDocLoader::bind_at`'s doc) — CI without
+    /// the vendored lib reports SKIP via `eprintln` + early return, not a
+    /// silently-green test that never actually exercised PDF loading.
+    #[tokio::test]
+    async fn ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs() {
+        let workspace_root = camino::Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let lib_path = workspace_root.join("vendor/pdfium/lib/libpdfium.dylib");
+        if !lib_path.exists() {
+            eprintln!(
+                "SKIP: vendored pdfium library not present at {lib_path} \
+                 (see PdfiumDocLoader::bind_at's doc for how to fetch it)"
+            );
+            return;
+        }
+        let papers_dir = workspace_root.join("fixtures/papers");
+
+        let config_dir = tempfile::tempdir().unwrap();
+        let config_path =
+            camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
+        std::fs::write(&config_path, "[storage]\ndb_path = \":memory:\"\n").unwrap();
+
+        // SAFETY: this test runs alone in its own `cargo nextest` process
+        // (nextest's default process-per-test isolation), so no other test
+        // in this binary races on the process environment while this one
+        // sets/reads it — the same guarantee `hylla-config`'s own
+        // `from_env`-reading tests document/rely on.
+        unsafe {
+            std::env::set_var("HYLLA_DOC__PDFIUM_LIB_PATH", lib_path.as_str());
+        }
+        let report = run(
+            Some(&config_path),
+            IngestArgs {
+                repo: papers_dir,
+                artifact_id: "github.com/hylla-io/pdf-wiring-fixture".to_string(),
+                branch: "main".to_string(),
+                version: Some(1),
+            },
+        )
+        .await;
+        // SAFETY: see above.
+        unsafe {
+            std::env::remove_var("HYLLA_DOC__PDFIUM_LIB_PATH");
+        }
+        let report = report.expect("ingest the real PDF fixture corpus with pdfium wired");
+
+        assert_eq!(report.files_ingested, 2, "both real PDFs must be loaded");
+        assert_eq!(
+            report.files_skipped, 0,
+            "no PDF should be skipped once doc.pdfium_lib_path is wired: {report:?}"
+        );
+        assert!(
+            report.nodes_written > 100,
+            "expected real non-trivial node count from two real papers, got: {report:?}"
         );
     }
 

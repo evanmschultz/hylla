@@ -5,12 +5,14 @@
 //! [`hylla_ingest::IngestPipeline`]: it walks `repo`, structurally parses it,
 //! and lands the batch through the storage port's sole `Storage::apply`
 //! primitive — unchanged from `hylla-cli`'s own `cmd::ingest::run` (see that
-//! module for the sibling CLI wiring this mirrors). `doc_loader: None` is
-//! used here for the same reason `hylla-cli` uses it: binding the native
-//! pdfium library is an opt-in, platform-specific step this tool does not
-//! attempt itself, so a PDF/EPUB the walk encounters is reported as a
-//! `SkipReason::NoDocLoaderConfigured` skip rather than failing the whole
-//! ingest.
+//! module for the sibling CLI wiring this mirrors). Like the CLI, this tool
+//! resolves the `doc.pdfium_lib_path` config key (`hylla-config`'s
+//! `HYLLA_DOC__PDFIUM_LIB_PATH` env convention) and binds
+//! [`PdfiumDocLoader`] at that path when set; this crate has no `--config`
+//! file of its own to thread through (unlike `hylla-cli`), so the cascade
+//! here is env-only. When the key is unset, `doc_loader` stays `None` and a
+//! PDF/EPUB the walk encounters is reported as a `SkipReason::
+//! NoDocLoaderConfigured` skip rather than failing the whole ingest.
 //!
 //! [`StorageAdapter`] exists because [`hylla_ingest::IngestPipeline`] is
 //! generic over an OWNED `S: Storage` (it stores the value directly, not
@@ -59,6 +61,15 @@ pub(crate) enum IngestToolError {
     /// guard, per-file build, or the batch apply/artifact-upsert).
     #[error(transparent)]
     Ingest(#[from] IngestError<DocLoadError>),
+    /// `doc.pdfium_lib_path` was set but binding the native pdfium library
+    /// at that path failed.
+    #[error(transparent)]
+    DocLoaderBind(#[from] DocLoadError),
+    /// Resolving `doc.pdfium_lib_path` from the config cascade failed for a
+    /// reason OTHER than the key being unset (unset resolves to `Ok(None)`
+    /// via `Cascade::resolve_optional` and is not an error at all).
+    #[error(transparent)]
+    Config(#[from] hylla_config::ConfigError),
 }
 
 impl From<IngestToolError> for rmcp::ErrorData {
@@ -251,13 +262,48 @@ impl HyllaServer {
         let blobs = FsBlobStore::new(Utf8PathBuf::from(blob_root));
 
         let storage = StorageAdapter(self.storage());
-        // `doc_loader: None` — see module doc. The type parameter still
-        // needs a concrete `DocLoader` impl to satisfy `IngestPipeline`'s
-        // bound even though no value of it is ever constructed here.
-        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs);
+        let doc_loader = resolve_doc_loader()?;
+        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, doc_loader, blobs);
 
         let report = pipeline.ingest(&repo, artifact, version).await?;
         Ok(report.into())
+    }
+}
+
+/// Resolves `doc.pdfium_lib_path` from an env-only cascade (see module doc
+/// for why this tool has no config-file layer of its own) and, when set,
+/// binds [`PdfiumDocLoader`] at that path.
+///
+/// A binding failure surfaces as [`IngestToolError::DocLoaderBind`] — never
+/// a silent fall-back to "no doc loader" — because the caller explicitly
+/// asked for PDF support via the env var and got a broken path instead.
+fn resolve_doc_loader() -> Result<Option<PdfiumDocLoader>, IngestToolError> {
+    let cascade = hylla_config::Cascade::standard("", None)?;
+    let lib_path: Option<hylla_config::Resolved<String>> =
+        cascade.resolve_optional("doc.pdfium_lib_path")?;
+    let Some(lib_path) = lib_path else {
+        return Ok(None);
+    };
+    let loader = PdfiumDocLoader::bind_at(&pdfium_lib_dir(&lib_path.value))?;
+    Ok(Some(loader))
+}
+
+/// [`PdfiumDocLoader::bind_at`] wants the DIRECTORY containing the native
+/// library, but `doc.pdfium_lib_path` (matching the value operators
+/// naturally have on hand — the full path to `libpdfium.dylib`/`.so`/`.dll`
+/// itself) may name the library file directly. When the configured path is
+/// an existing file, this resolves to its parent directory; otherwise the
+/// configured path is assumed to already be a directory. Mirrors
+/// `hylla-cli`'s `cmd::ingest::pdfium_lib_dir` — see that sibling for the
+/// full rationale.
+fn pdfium_lib_dir(configured: &str) -> camino::Utf8PathBuf {
+    let path = camino::Utf8Path::new(configured);
+    if path.is_file() {
+        path.parent()
+            .map(camino::Utf8Path::to_owned)
+            .unwrap_or_else(|| path.to_owned())
+    } else {
+        path.to_owned()
     }
 }
 
@@ -325,6 +371,65 @@ mod tests {
         assert_eq!(
             out.windows_closed, 0,
             "first-ever ingest has no prior window"
+        );
+    }
+
+    /// The live-wiring proof for the MCP side: with `HYLLA_DOC__
+    /// PDFIUM_LIB_PATH` set to the vendored native pdfium library, ingesting
+    /// the real two-PDF fixture corpus at `fixtures/papers` actually loads
+    /// both PDFs rather than skipping them.
+    ///
+    /// Skips LOUDLY (never a false pass) when the vendored library isn't on
+    /// this machine — mirrors `hylla-cli`'s `cmd::ingest` test of the same
+    /// name/shape.
+    #[tokio::test]
+    async fn tools_ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs() {
+        let workspace_root = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let lib_path = workspace_root.join("vendor/pdfium/lib/libpdfium.dylib");
+        if !lib_path.exists() {
+            eprintln!(
+                "SKIP: vendored pdfium library not present at {lib_path} \
+                 (see PdfiumDocLoader::bind_at's doc for how to fetch it)"
+            );
+            return;
+        }
+        let papers_dir = workspace_root.join("fixtures/papers").to_string();
+
+        let (server, blob_dir) = server().await;
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+
+        // SAFETY: this test runs alone in its own `cargo nextest` process
+        // (nextest's default process-per-test isolation) — see
+        // `hylla-config`'s own `from_env`-reading tests for the same
+        // rationale this crate's sibling CLI test also documents.
+        unsafe {
+            std::env::set_var("HYLLA_DOC__PDFIUM_LIB_PATH", lib_path.as_str());
+        }
+        let out = server
+            .run_ingest(IngestParams {
+                repo: papers_dir,
+                artifact_id: "github.com/hylla-io/mcp-pdf-wiring-fixture".into(),
+                branch: "main".into(),
+                version: 1,
+                blob_root: Some(blob_root),
+            })
+            .await;
+        // SAFETY: see above.
+        unsafe {
+            std::env::remove_var("HYLLA_DOC__PDFIUM_LIB_PATH");
+        }
+        let out = out.expect("ingest the real PDF fixture corpus with pdfium wired");
+
+        assert_eq!(out.files_ingested, 2, "both real PDFs must be loaded");
+        assert_eq!(
+            out.files_skipped, 0,
+            "no PDF should be skipped once doc.pdfium_lib_path is wired: {out:?}"
+        );
+        assert!(
+            out.nodes_written > 100,
+            "expected real non-trivial node count from two real papers, got: {out:?}"
         );
     }
 

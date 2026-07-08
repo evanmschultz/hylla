@@ -81,6 +81,27 @@ impl Cascade {
             provenance: raw.provenance,
         })
     }
+
+    /// Resolve + deserialize an OPTIONAL dotted key: `Ok(None)` when `key`
+    /// is absent from every layer, `Ok(Some(_))` when present.
+    ///
+    /// For keys like `doc.pdfium_lib_path` that a caller genuinely may not
+    /// configure (rather than every key needing a built-in default the way
+    /// `storage.db_path` has one), collapsing [`ConfigError::MissingKey`]
+    /// into `None` here is the ONLY place that happens — any OTHER failure
+    /// (e.g. a value present but the wrong shape, [`ConfigError::Deserialize`])
+    /// still propagates loudly, because that means the key WAS set, just
+    /// malformed, which is never the same as "not configured".
+    pub fn resolve_optional<T>(&self, key: &str) -> Result<Option<Resolved<T>>, ConfigError>
+    where
+        T: serde::de::DeserializeOwned,
+    {
+        match self.resolve(key) {
+            Ok(resolved) => Ok(Some(resolved)),
+            Err(ConfigError::MissingKey(_)) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -233,6 +254,72 @@ mod tests {
         // sanity: the key we didn't set is genuinely absent, proving this
         // ran against the real process env rather than a stub.
         assert!(std::env::var(key).is_err());
+    }
+
+    /// The key opt-in surface `doc.pdfium_lib_path` needs: absent from
+    /// every layer resolves to `Ok(None)`, never a `MissingKey` error a
+    /// caller would have to special-case.
+    #[test]
+    fn resolve_optional_returns_none_for_a_key_absent_from_every_layer() {
+        let mut cascade = Cascade::new();
+        cascade.push(default_layer());
+
+        let resolved: Option<Resolved<String>> =
+            cascade.resolve_optional("doc.pdfium_lib_path").unwrap();
+        assert_eq!(resolved, None);
+    }
+
+    /// When the optional key IS set (in any layer), `resolve_optional`
+    /// behaves exactly like `resolve`, keeping provenance.
+    #[test]
+    fn resolve_optional_returns_some_when_a_layer_sets_the_key() {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults("[doc]\npdfium_lib_path = \"/opt/pdfium\"\n").unwrap());
+
+        let resolved = cascade
+            .resolve_optional::<String>("doc.pdfium_lib_path")
+            .unwrap()
+            .expect("key is set in the default layer");
+        assert_eq!(resolved.value, "/opt/pdfium");
+        assert_eq!(resolved.provenance, Provenance::Default);
+    }
+
+    /// A key that IS set but to the wrong shape must still surface loudly
+    /// as `ConfigError::Deserialize` — `resolve_optional` only collapses
+    /// genuine absence into `None`, never a malformed present value.
+    #[test]
+    fn resolve_optional_still_propagates_a_deserialize_error_for_a_present_but_malformed_value() {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults("[doc]\npdfium_lib_path = 42\n").unwrap());
+
+        let err = cascade
+            .resolve_optional::<String>("doc.pdfium_lib_path")
+            .unwrap_err();
+        assert!(matches!(err, ConfigError::Deserialize { .. }));
+    }
+
+    /// The real `HYLLA_DOC__PDFIUM_LIB_PATH` env-var convention this key
+    /// uses: double-underscore nesting translates to `doc.pdfium_lib_path`
+    /// exactly the way `HYLLA_STORAGE__DB_PATH` translates to
+    /// `storage.db_path` (see `layers::tests` for the general translation
+    /// proof) — this test pins the SPECIFIC key this build unit adds.
+    #[test]
+    fn doc_pdfium_lib_path_env_var_resolves_via_the_standard_nesting_convention() {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::from_pairs(
+            vec![(
+                "HYLLA_DOC__PDFIUM_LIB_PATH".to_owned(),
+                "/vendor/pdfium/lib".to_owned(),
+            )]
+            .into_iter(),
+        ));
+
+        let resolved: Resolved<String> = cascade.resolve("doc.pdfium_lib_path").unwrap();
+        assert_eq!(resolved.value, "/vendor/pdfium/lib");
+        assert_eq!(
+            resolved.provenance,
+            Provenance::Env("HYLLA_DOC__PDFIUM_LIB_PATH".to_owned())
+        );
     }
 
     #[test]
