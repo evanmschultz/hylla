@@ -14,6 +14,7 @@
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 
+use crate::cursor::Cursor;
 use crate::ids::NodeId;
 use crate::scope::Scope;
 
@@ -24,9 +25,20 @@ use crate::scope::Scope;
 /// `imports` is the dedicated import-site facet (SPEC §5.9); `language`
 /// narrows to one ingested language's hits (SPEC §6.4: hits carry a
 /// `language` field, and per-language filtering is a documented consumer
-/// option). Both are `Option` rather than folded into `query` text so a
-/// caller can express "imports of glamour, Go only" without depending on
-/// tokenizer heuristics to infer facets from free text.
+/// option); `kind` is a **strict filter** (WHERE-clause exact-match, never a
+/// ranking boost) on the matched node's structural kind — a verified bake-off
+/// run showed `kind:"code.struct_item"` returning mixed kinds at identical
+/// keyword scores, because the prior kind-as-boost behavior only ever
+/// reordered results, never excluded a mismatched kind. All three are
+/// `Option` rather than folded into `query` text so a caller can express
+/// "imports of glamour, Go only, kind X" without depending on tokenizer
+/// heuristics to infer facets from free text.
+///
+/// `after` resumes a previously-truncated [`crate::Page`] (SPEC §1.1.22 NO
+/// SILENT CAPS: a page reported truncated must actually be walkable) — it
+/// carries whatever opaque [`Cursor`] the adapter's own `search` previously
+/// returned as `next_cursor`, and only that adapter's `search` may interpret
+/// it, mirroring every other `*_page` continuation in this crate.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SearchQuery {
     /// Free-text query string.
@@ -38,8 +50,14 @@ pub struct SearchQuery {
     pub imports: Option<SmolStr>,
     /// Restrict to one ingested language.
     pub language: Option<SmolStr>,
+    /// Strict structural-kind filter (exact match, e.g. `code.struct_item`);
+    /// `None` means every kind is a candidate.
+    pub kind: Option<SmolStr>,
     /// Restrict to one scope, or `None` for no scope filter.
     pub scope: Option<Scope>,
+    /// Resume a previously-truncated page from this cursor, or `None` for
+    /// the first page.
+    pub after: Option<Cursor>,
 }
 
 /// One search result.
@@ -77,6 +95,8 @@ mod tests {
         assert!(q.fields.is_empty());
         assert_eq!(q.imports, None);
         assert_eq!(q.language, None);
+        assert_eq!(q.kind, None);
+        assert_eq!(q.after, None);
     }
 
     #[test]
@@ -86,7 +106,9 @@ mod tests {
             fields: vec![SmolStr::from("name"), SmolStr::from("body")],
             imports: Some(SmolStr::from("github.com/charmbracelet/glamour")),
             language: Some(SmolStr::from("go")),
+            kind: Some(SmolStr::from("code.struct_item")),
             scope: None,
+            after: None,
         };
         assert_eq!(q.fields.len(), 2);
         assert_eq!(
@@ -94,6 +116,7 @@ mod tests {
             Some("github.com/charmbracelet/glamour")
         );
         assert_eq!(q.language.as_deref(), Some("go"));
+        assert_eq!(q.kind.as_deref(), Some("code.struct_item"));
     }
 
     #[test]
@@ -103,11 +126,30 @@ mod tests {
             fields: vec![SmolStr::from("name")],
             imports: None,
             language: Some(SmolStr::from("rust")),
+            kind: Some(SmolStr::from("code.struct_item")),
             scope: None,
+            after: None,
         };
         let json = serde_json::to_string(&q).unwrap();
         let back: SearchQuery = serde_json::from_str(&json).unwrap();
         assert_eq!(back, q);
+    }
+
+    #[test]
+    fn search_query_after_cursor_round_trips_through_serde() {
+        let q = SearchQuery {
+            query: "distinctivesearchtarget".to_string(),
+            fields: Vec::new(),
+            imports: None,
+            language: None,
+            kind: None,
+            scope: None,
+            after: Some(crate::Cursor::new("search-offset:20")),
+        };
+        let json = serde_json::to_string(&q).unwrap();
+        let back: SearchQuery = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, q);
+        assert_eq!(back.after.unwrap().as_str(), "search-offset:20");
     }
 
     #[test]

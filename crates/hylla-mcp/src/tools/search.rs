@@ -119,7 +119,14 @@ pub(crate) fn visible(scope: &crate::ScopeBinding, kind: &str, language: Option<
 }
 
 /// Wire params for `hylla_search`.
+///
+/// `deny_unknown_fields`: an extra/misspelled param (e.g. a caller sending
+/// `cursor` back before this unit added the field, or any future typo) must
+/// be a loud deserialization error, never a silently-dropped no-op field —
+/// SPEC §1.1.22 NO SILENT CAPS applies just as much to "the input you sent
+/// was ignored" as it does to output truncation.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SearchParams {
     /// Free-text query string.
     pub query: String,
@@ -134,12 +141,22 @@ pub struct SearchParams {
     /// Restrict to one ingested language.
     #[serde(default)]
     pub language: Option<String>,
+    /// Strict structural-kind filter (exact match, e.g.
+    /// `code.struct_item`) — a `WHERE`-clause exclusion, never a ranking
+    /// boost (bake-off fix: `kind` used to only reorder results, never
+    /// exclude a mismatched kind).
+    #[serde(default)]
+    pub kind: Option<String>,
     /// Restrict to one artifact — must be given together with `branch`.
     #[serde(default)]
     pub artifact_id: Option<String>,
     /// The artifact's branch — must be given together with `artifact_id`.
     #[serde(default)]
     pub branch: Option<String>,
+    /// Resume a previously-truncated page: the `next_cursor` a prior
+    /// `hylla_search` call returned. Omit for the first page.
+    #[serde(default)]
+    pub cursor: Option<String>,
 }
 
 /// One search hit, wire-shaped (plain strings, not `hylla_model` newtypes —
@@ -203,7 +220,9 @@ impl HyllaServer {
             fields: params.fields.into_iter().map(Into::into).collect(),
             imports: params.imports.map(Into::into),
             language: params.language.map(Into::into),
+            kind: params.kind.map(Into::into),
             scope,
+            after: params.cursor.map(hylla_model::Cursor::new),
         };
         let page = hylla_search::search(self.storage(), query).await?;
 
@@ -300,8 +319,10 @@ mod tests {
                 fields: Vec::new(),
                 imports: None,
                 language: None,
+                kind: None,
                 artifact_id: None,
                 branch: None,
+                cursor: None,
             })
             .await
             .expect("search");
@@ -328,8 +349,10 @@ mod tests {
                 fields: Vec::new(),
                 imports: None,
                 language: None,
+                kind: None,
                 artifact_id: None,
                 branch: None,
+                cursor: None,
             })
             .await
             .expect("search");
@@ -338,6 +361,104 @@ mod tests {
             out.items.is_empty(),
             "a code.Class hit must be dropped under a code.Function-only allow list"
         );
+    }
+
+    #[tokio::test]
+    async fn hylla_search_cursor_resumes_a_truncated_page_with_no_overlap() {
+        let artifact = artifact();
+        let total = 25;
+        let mut nodes = Vec::with_capacity(total);
+        for i in 0..total {
+            let mut n = node(&artifact, &format!("mcpcursor{i}.rs"), "code.Function", "x");
+            n.core.name = "mcpcursortargetterm".into();
+            nodes.push(n);
+        }
+        let server = server_with(nodes, ScopeBinding::unrestricted()).await;
+
+        let page1 = server
+            .run_search(SearchParams {
+                query: "mcpcursortargetterm".into(),
+                fields: Vec::new(),
+                imports: None,
+                language: None,
+                kind: None,
+                artifact_id: None,
+                branch: None,
+                cursor: None,
+            })
+            .await
+            .expect("page 1 search");
+        assert!(page1.truncated);
+        let cursor = page1
+            .next_cursor
+            .clone()
+            .expect("truncated page has a cursor");
+
+        let page2 = server
+            .run_search(SearchParams {
+                query: "mcpcursortargetterm".into(),
+                fields: Vec::new(),
+                imports: None,
+                language: None,
+                kind: None,
+                artifact_id: None,
+                branch: None,
+                cursor: Some(cursor),
+            })
+            .await
+            .expect("page 2 search");
+        assert!(!page2.truncated);
+        assert_eq!(page2.items.len(), 5);
+
+        let page1_ids: std::collections::HashSet<_> =
+            page1.items.iter().map(|h| h.id.clone()).collect();
+        assert!(
+            page2.items.iter().all(|h| !page1_ids.contains(&h.id)),
+            "page 2 must be byte-distinct from page 1, not a re-fetch of the same first page"
+        );
+    }
+
+    /// The bake-off bug this unit fixes, exercised through the wire tool: a
+    /// `kind` param must strictly exclude a mismatched kind, not merely
+    /// reorder it.
+    #[tokio::test]
+    async fn hylla_search_kind_param_returns_only_the_requested_kind() {
+        let artifact = artifact();
+        let struct_node = node(&artifact, "struct.rs", "code.struct_item", "mcpkindprobe");
+        let fn_node = node(&artifact, "fn.rs", "code.function_item", "mcpkindprobe");
+        let server = server_with(
+            vec![struct_node.clone(), fn_node],
+            ScopeBinding::unrestricted(),
+        )
+        .await;
+
+        let out = server
+            .run_search(SearchParams {
+                query: "mcpkindprobe".into(),
+                fields: Vec::new(),
+                imports: None,
+                language: None,
+                kind: Some("code.struct_item".into()),
+                artifact_id: None,
+                branch: None,
+                cursor: None,
+            })
+            .await
+            .expect("kind-filtered search");
+
+        assert_eq!(out.items.len(), 1);
+        assert_eq!(out.items[0].id, struct_node.core.id.to_string());
+        assert_eq!(out.items[0].kind, "code.struct_item");
+    }
+
+    #[tokio::test]
+    async fn hylla_search_tool_rejects_an_unknown_wire_param_instead_of_silently_ignoring_it() {
+        let err = serde_json::from_value::<SearchParams>(serde_json::json!({
+            "query": "anything",
+            "not_a_real_param": "xyz",
+        }))
+        .expect_err("an unknown field must fail deserialization, not be silently dropped");
+        assert!(err.to_string().contains("not_a_real_param"));
     }
 
     #[test]

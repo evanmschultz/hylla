@@ -19,18 +19,28 @@ use crate::{SearchError, imports, rank};
 /// 1. **Imports facet dispatch** — if `query.imports` is set, this is a
 ///    dedicated import-site lookup (SPEC §5.9), never a free-text search:
 ///    delegates entirely to [`imports::imports_find`], ignoring
-///    `query.query`.
+///    `query.query`. [`imports::imports_find`] has no `kind` parameter of its
+///    own (out of that unit's file scope), so `query.kind`, if set, is
+///    applied here as a strict post-filter on the facet's own result —
+///    still an exact-match exclusion, never a ranking boost.
 /// 2. **Qualified-identifier narrowing** — otherwise, if `query.query` looks
 ///    like a qualified reference (`pkg.Foo`, `pkg::Foo`), the text actually
 ///    sent to the storage adapter is narrowed to the last segment (`Foo`) —
 ///    the identifier itself is what the keyword index can usefully match,
-///    not the punctuated qualifier a caller wrote it with.
+///    not the punctuated qualifier a caller wrote it with. `query.kind` is
+///    passed straight through on `inner_query`, so the storage adapter
+///    applies it as its own strict `WHERE`-clause filter (see
+///    `hylla_storage_turso::search`) rather than this layer reimplementing
+///    it as a boost.
 /// 3. **Reranking** — [`rank::rerank`] reorders the returned page's items by
 ///    the original (unnarrowed) query text, applying the exact-match /
 ///    qualified-segment / behavior-over-data-carrier biases.
 ///
 /// The returned [`Page`]'s `truncated`/`next_cursor` are the adapter's own —
-/// this function never re-truncates or hides them.
+/// this function never re-truncates or hides them. `query.after` (a caller
+/// resuming a previously-truncated page) is likewise passed straight through
+/// on `inner_query` untouched — only the storage adapter that minted the
+/// cursor knows how to interpret it.
 ///
 /// # Errors
 /// Propagates any [`hylla_storage::StorageError`] from the underlying
@@ -40,7 +50,11 @@ pub async fn search(
     query: SearchQuery,
 ) -> Result<Page<SearchHit>, SearchError> {
     if let Some(import_name) = query.imports.as_deref() {
-        return imports::imports_find(storage, query.scope.as_ref(), import_name).await;
+        let mut page = imports::imports_find(storage, query.scope.as_ref(), import_name).await?;
+        if let Some(kind) = query.kind.as_deref() {
+            page.items.retain(|hit| hit.kind.as_str() == kind);
+        }
+        return Ok(page);
     }
 
     let segments = rank::tokenize_qualified(&query.query);
@@ -177,6 +191,91 @@ mod tests {
         );
     }
 
+    /// The bake-off bug this unit fixes: two nodes matching the same query
+    /// text at different kinds must not both surface once `kind` narrows the
+    /// request — this is a strict exclusion, never a ranking boost.
+    #[tokio::test]
+    async fn search_with_a_kind_filter_returns_only_that_exact_kind() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let struct_node = node(
+            &artifact,
+            "struct.rs",
+            "code.struct_item",
+            "kindfilterprobe",
+        );
+        let fn_node = node(&artifact, "fn.rs", "code.function_item", "kindfilterprobe");
+
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![struct_node.clone(), fn_node.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+
+        let query = SearchQuery {
+            query: "kindfilterprobe".to_string(),
+            kind: Some("code.struct_item".into()),
+            scope: Some(scope),
+            ..Default::default()
+        };
+        let page = search(&storage, query).await.expect("kind-filtered search");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, struct_node.core.id);
+        assert_eq!(page.items[0].kind.as_str(), "code.struct_item");
+    }
+
+    /// The imports facet has no `kind` parameter of its own — `kind` must
+    /// still apply as a strict post-filter on that branch.
+    #[tokio::test]
+    async fn search_kind_filter_also_applies_to_the_imports_facet_branch() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let importer = node(&artifact, "main.rs", "code.File", "main.rs");
+        let package = node(&artifact, "pkg-glamour", "code.Import", "glamour");
+        let edge = hylla_model::Edge {
+            from: importer.core.id.clone(),
+            to: package.core.id.clone(),
+            kind: "imports".into(),
+            scope: scope.clone(),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 0.9,
+            confidence_tier: hylla_model::ConfidenceTier::Extracted,
+            version: VersionWindow::open(Version::new(1)),
+        };
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![importer.clone(), package],
+                edges: vec![edge],
+            })
+            .await
+            .expect("apply");
+
+        let query = SearchQuery {
+            query: "irrelevant".to_string(),
+            imports: Some("glamour".into()),
+            kind: Some("code.Class".into()),
+            scope: Some(scope),
+            ..Default::default()
+        };
+        let page = search(&storage, query)
+            .await
+            .expect("kind-filtered imports search");
+        assert!(
+            page.items.is_empty(),
+            "the importer's real kind (code.File) must be excluded by an unrelated kind filter"
+        );
+    }
+
     #[tokio::test]
     async fn search_dispatches_the_imports_facet_instead_of_free_text() {
         let storage = store().await;
@@ -214,6 +313,61 @@ mod tests {
         let page = search(&storage, query).await.expect("search");
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].id, importer.core.id);
+    }
+
+    #[tokio::test]
+    async fn search_threads_the_after_cursor_through_to_the_storage_adapter() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let total = 25;
+        let mut nodes = Vec::with_capacity(total);
+        for i in 0..total {
+            let mut n = node(
+                &artifact,
+                &format!("cursorthread{i}.rs"),
+                "code.Function",
+                "x",
+            );
+            n.core.name = "cursorthreadtargetterm".into();
+            nodes.push(n);
+        }
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes,
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+
+        let query = SearchQuery {
+            query: "cursorthreadtargetterm".to_string(),
+            scope: Some(scope.clone()),
+            ..Default::default()
+        };
+        let page1 = search(&storage, query).await.expect("page 1");
+        assert!(page1.truncated);
+        let cursor = page1.next_cursor.clone().expect("cursor");
+
+        let query2 = SearchQuery {
+            query: "cursorthreadtargetterm".to_string(),
+            scope: Some(scope),
+            after: Some(cursor),
+            ..Default::default()
+        };
+        let page2 = search(&storage, query2).await.expect("page 2");
+        assert!(!page2.truncated, "the remaining 5 rows fit on page 2");
+        assert_eq!(page2.items.len(), 5);
+
+        let page1_ids: std::collections::HashSet<_> =
+            page1.items.iter().map(|h| h.id.clone()).collect();
+        assert!(
+            page2.items.iter().all(|h| !page1_ids.contains(&h.id)),
+            "the thin `hylla_search::search` wrapper must not skip or repeat rows across a cursor-resumed page"
+        );
     }
 
     #[tokio::test]

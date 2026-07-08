@@ -41,6 +41,20 @@ pub struct GodNodesParams {
     /// Maximum number of ranked nodes to return; required (SPEC §1.1.22 NO
     /// SILENT CAPS — there is no default `limit`).
     pub limit: u32,
+    /// Explicit kind allow-list overriding the default behavior-carrier
+    /// filter (see [`hylla_search::analytics::is_behavior_carrier`]) — only
+    /// nodes whose kind exactly matches one of these are ranked. Ignored
+    /// when `include_all` is set. Empty (the default) means "use the
+    /// behavior-carrier default", never "match nothing".
+    #[serde(default)]
+    pub include_kinds: Vec<String>,
+    /// Rank every node touched by an edge regardless of kind, bypassing both
+    /// the default behavior-carrier filter and `include_kinds`. Off by
+    /// default: the bake-off bug this override exists for is exactly a
+    /// caller who *wants* the unfiltered view for once, not the everyday
+    /// case.
+    #[serde(default)]
+    pub include_all: bool,
 }
 
 /// One node's position in the global degree ranking, wire-shaped.
@@ -65,6 +79,12 @@ pub struct GodNodesOutput {
     pub items: Vec<NodeRankDto>,
     /// True when `limit` cut the ranking short.
     pub truncated: bool,
+    /// Which kind filter this ranking applied — SPEC §1.1.22 NO SILENT
+    /// CAPS: a caller must always be told whether they saw the default
+    /// behavior-carrier-only view, an `include_kinds` override, or the
+    /// fully unfiltered `include_all` ranking, never left to assume "every
+    /// node" when it wasn't.
+    pub kind_filter_applied: String,
 }
 
 /// Wire params for `hylla_shortest_path`.
@@ -194,14 +214,42 @@ impl HyllaServer {
     }
 }
 
+/// Renders a [`hylla_search::analytics::KindFilter`] as the human-readable
+/// string [`GodNodesOutput::kind_filter_applied`] reports — kept as a plain
+/// `String` on the DTO (rather than re-deriving `schemars`/`Serialize` for an
+/// upstream enum this crate doesn't own) while still stating exactly which
+/// filter ran, per this module's SPEC §1.1.22 no-silent-caps doc comment.
+fn describe_kind_filter(filter: &hylla_search::analytics::KindFilter) -> String {
+    use hylla_search::analytics::KindFilter;
+    match filter {
+        KindFilter::All => "include_all: every touched node, regardless of kind".to_string(),
+        KindFilter::Include { include_kinds } => {
+            format!("include_kinds override: {}", include_kinds.join(", "))
+        }
+        KindFilter::BehaviorCarrierDefault => {
+            "default: behavior-carrier kinds only (named code declarations + doc sections)"
+                .to_string()
+        }
+    }
+}
+
 impl HyllaServer {
     async fn run_god_nodes(&self, params: GodNodesParams) -> Result<GodNodesOutput, ToolError> {
         let scope = artifact_scope(params.artifact_id.as_deref(), params.branch.as_deref())?;
         let limit = NonZeroU32::new(params.limit).ok_or(ToolError::ZeroBound { field: "limit" })?;
 
-        let page = hylla_search::analytics::god_nodes(self.storage(), scope, limit).await?;
+        let result = hylla_search::analytics::god_nodes(
+            self.storage(),
+            scope,
+            limit,
+            &params.include_kinds,
+            params.include_all,
+        )
+        .await?;
+        let kind_filter_applied = describe_kind_filter(&result.kind_filter);
         let scope_binding = self.scope();
-        let items = page
+        let items = result
+            .page
             .items
             .into_iter()
             .filter(|rank| visible(scope_binding, &rank.kind, None))
@@ -216,7 +264,8 @@ impl HyllaServer {
 
         Ok(GodNodesOutput {
             items,
-            truncated: page.truncated,
+            truncated: result.page.truncated,
+            kind_filter_applied,
         })
     }
 
@@ -360,11 +409,80 @@ mod tests {
                 artifact_id: Some(artifact.artifact_id.to_string()),
                 branch: Some(artifact.branch.to_string()),
                 limit: 10,
+                include_kinds: Vec::new(),
+                include_all: false,
             })
             .await
             .expect("god_nodes");
         assert!(!out.truncated);
         assert_eq!(out.items[0].id, hub.core.id.to_string());
+        assert!(
+            out.kind_filter_applied.contains("default"),
+            "the tool must state which kind filter it applied: {}",
+            out.kind_filter_applied
+        );
+    }
+
+    /// The bake-off fix, exercised through the MCP tool: a data-grammar JSON
+    /// node with far higher raw degree than a real code decl must not win
+    /// the ranking by default, but `include_all` must recover it.
+    #[tokio::test]
+    async fn hylla_god_nodes_excludes_data_grammar_kinds_by_default_and_recovers_them_with_include_all()
+     {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let decl = node(&artifact, "real.rs", "code.function_item", "RealFunction");
+        let blob = node(&artifact, "blob.json", "code.object", "blob.json");
+        let leaf = node(&artifact, "leaf.rs", "code.function_item", "leaf");
+        let edges = vec![
+            edge(scope.clone(), &decl, &leaf),
+            edge(scope.clone(), &blob, &leaf),
+            edge(scope.clone(), &blob, &leaf),
+            edge(scope.clone(), &blob, &leaf),
+        ];
+        let server = server_with(
+            vec![decl.clone(), blob.clone(), leaf],
+            edges,
+            scope,
+            ScopeBinding::unrestricted(),
+        )
+        .await;
+
+        let default_params = GodNodesParams {
+            artifact_id: Some(artifact.artifact_id.to_string()),
+            branch: Some(artifact.branch.to_string()),
+            limit: 10,
+            include_kinds: Vec::new(),
+            include_all: false,
+        };
+        let default_out = server
+            .run_god_nodes(default_params)
+            .await
+            .expect("god_nodes default");
+        assert!(
+            default_out.items.iter().all(|i| i.kind != "code.object"),
+            "the JSON blob's data-grammar kind must not appear in the default ranking"
+        );
+
+        let include_all_params = GodNodesParams {
+            artifact_id: Some(artifact.artifact_id.to_string()),
+            branch: Some(artifact.branch.to_string()),
+            limit: 10,
+            include_kinds: Vec::new(),
+            include_all: true,
+        };
+        let include_all_out = server
+            .run_god_nodes(include_all_params)
+            .await
+            .expect("god_nodes include_all");
+        assert!(
+            include_all_out
+                .items
+                .iter()
+                .any(|i| i.kind == "code.object"),
+            "include_all must recover the JSON blob node"
+        );
+        assert!(include_all_out.kind_filter_applied.contains("include_all"));
     }
 
     #[tokio::test]
@@ -381,6 +499,8 @@ mod tests {
                 artifact_id: None,
                 branch: None,
                 limit: 0,
+                include_kinds: Vec::new(),
+                include_all: false,
             })
             .await
             .expect_err("limit=0 must be rejected");

@@ -18,6 +18,6 @@ pub mod shortest_path;
 pub mod stats;
 
 pub use community::{Community, get_community};
-pub use god_nodes::{NodeRank, god_nodes};
+pub use god_nodes::{GodNodesResult, KindFilter, NodeRank, god_nodes, is_behavior_carrier};
 pub use shortest_path::shortest_path;
 pub use stats::{GraphStats, graph_stats};

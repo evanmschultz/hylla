@@ -9,6 +9,19 @@
 //! considers every edge in scope; only the RETURNED page is bounded, via an
 //! explicit `limit` whose truncation is reported on the result the same way
 //! every other bounded storage read reports it.
+//!
+//! **Kind filter (bake-off fix):** a verified bake-off run against this
+//! repo's own history showed the top-10 `god_nodes` results were entirely
+//! `graphify-out/*.json` data blobs and a binary `.icns` icon (bage's
+//! `Lang::Text` line-per-block fallback on unparseable binary content) — real
+//! architecture (a `Storage` trait, `HyllaServer`, ...) never surfaced,
+//! because raw degree alone can't distinguish "a struct with 5 real callers"
+//! from "one giant JSON object's 5000 key/value pairs". [`god_nodes`]
+//! defaults the ranking to [`is_behavior_carrier`] kinds (named code
+//! declarations + doc sections) and requires an explicit
+//! `include_kinds`/`include_all` override to see anything else — never
+//! silently, since the result always reports which [`KindFilter`] it applied
+//! ([`GodNodesResult::kind_filter`]).
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -19,6 +32,105 @@ use hylla_storage::Storage;
 use serde::{Deserialize, Serialize};
 
 use crate::SearchError;
+
+/// Non-decl container/registry kinds excluded from the default ranking
+/// regardless of language — these are structural bookkeeping nodes
+/// (`hylla-ingest`'s file/import-target/slot-anchor/doc-container shapes),
+/// never a named unit of behavior a caller investigating "what's central
+/// here" is actually after.
+const EXCLUDED_EXACT_KINDS: &[&str] = &[
+    "code.File",
+    "code.ImportTarget",
+    "registry.SlotAnchor",
+    "doc.Doc",
+    "doc.File",
+    "doc.Page",
+];
+
+/// bage's own documented fallback markers (see `hylla_ingest::parser`'s
+/// `ParsedBlock::kind` doc comment) emitted when a language has no
+/// fine-grained decl grammar — a binary file routed through bage's
+/// `Lang::Text` line-per-block fallback (e.g. the bake-off's `.icns`) never
+/// carries a named declaration, only line/byte-range slices.
+const FALLBACK_BLOCK_KINDS: &[&str] = &["line", "range"];
+
+/// Structural/data-shape tree-sitter grammar node kinds shared across
+/// markup/data-language grammars (JSON/YAML/TOML/...) — these carry nested
+/// data shape, never named behavior, and are exactly what let the bake-off's
+/// `graphify-out/*.json` blobs dominate the un-filtered ranking.
+const DATA_GRAMMAR_BLOCK_KINDS: &[&str] = &[
+    "document",
+    "object",
+    "pair",
+    "array",
+    "string",
+    "number",
+    "true",
+    "false",
+    "null",
+    "comment",
+    "escape_sequence",
+    "block_mapping",
+    "block_mapping_pair",
+    "flow_mapping",
+    "flow_pair",
+    "flow_sequence",
+    "flow_node",
+    "block_sequence",
+    "block_sequence_item",
+    "table",
+    "table_array_element",
+    "key",
+    "value",
+];
+
+/// The kind filter [`god_nodes`] applied to reach its ranking — always
+/// present on [`GodNodesResult`] so a caller can tell whether they saw the
+/// default behavior-carrier-only view or an explicit override (SPEC
+/// §1.1.22 NO SILENT CAPS: a kind-filtered ranking must say so).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KindFilter {
+    /// `include_all` was set: every node touched by an edge was ranked,
+    /// regardless of kind.
+    All,
+    /// An explicit `include_kinds` allow-list was given: only nodes whose
+    /// kind exactly matches one of these were ranked.
+    Include {
+        /// The caller-supplied allow-list.
+        include_kinds: Vec<String>,
+    },
+    /// No override was given: only [`is_behavior_carrier`] kinds (named code
+    /// declarations + doc sections) were ranked — the default.
+    BehaviorCarrierDefault,
+}
+
+/// True for a structural `kind` worth centrality-ranking by default: a named
+/// code declaration (`code.function_item`, `code.struct_item`, ...) or a doc
+/// section (`doc.Section`) — never a data-grammar/blob/registry kind (see
+/// this module's doc comment for the bake-off bug this excludes).
+///
+/// `code.*` kinds are suffix-classified against bage's raw tree-sitter
+/// grammar node name (everything after the `code.` prefix `hylla-ingest`'s
+/// `decl_node` applies) rather than an exhaustive per-language allow-list,
+/// since that suffix varies per language grammar; the two deny-lists above
+/// cover the fallback and data-grammar shapes actually observed to dominate
+/// the un-filtered ranking. Any kind outside `code.*`/`doc.Section` (a
+/// `build.*`/`ci.*` manifest node, for instance) is excluded by default too —
+/// this is an allow-by-shape filter, not a deny-list alone.
+pub fn is_behavior_carrier(kind: &str) -> bool {
+    if EXCLUDED_EXACT_KINDS.contains(&kind) {
+        return false;
+    }
+    if kind == "doc.Section" {
+        return true;
+    }
+    match kind.strip_prefix("code.") {
+        Some(suffix) => {
+            !FALLBACK_BLOCK_KINDS.contains(&suffix) && !DATA_GRAMMAR_BLOCK_KINDS.contains(&suffix)
+        }
+        None => false,
+    }
+}
 
 /// One node's position in the global degree ranking.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,9 +155,32 @@ impl NodeRank {
     }
 }
 
+/// [`god_nodes`]'s result: the ranked page plus which [`KindFilter`] produced
+/// it — never a bare `Page<NodeRank>` a caller could mistake for "every
+/// touched node", since by default it is not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GodNodesResult {
+    /// The ranked, kind-filtered page.
+    pub page: Page<NodeRank>,
+    /// Which kind filter produced `page`.
+    pub kind_filter: KindFilter,
+}
+
 /// Ranks every node touched by an edge in `scope` (or the whole store when
 /// `scope` is `None`) by total degree, descending, returning at most `limit`
 /// entries.
+///
+/// Degree itself is always computed over every edge in scope (never
+/// kind-filtered — a data-carrier node's edges still count toward whatever
+/// real decl they connect), but the ranked *candidate list* is filtered by
+/// kind before the top-`limit` cut, per one of:
+///
+/// - `include_all: true` — every touched node is a candidate, regardless of
+///   kind (`include_kinds` is ignored in this case).
+/// - `include_kinds` non-empty — only nodes whose kind exactly matches one
+///   of these are candidates.
+/// - neither given — the default: only [`is_behavior_carrier`] kinds (named
+///   code declarations + doc sections) are candidates.
 ///
 /// Ties break on `id` ascending so the ranking is deterministic across
 /// calls, which matters for a bounded top-`limit` result: an unstable tie
@@ -58,7 +193,9 @@ pub async fn god_nodes(
     storage: &dyn Storage,
     scope: Option<Scope>,
     limit: NonZeroU32,
-) -> Result<Page<NodeRank>, SearchError> {
+    include_kinds: &[String],
+    include_all: bool,
+) -> Result<GodNodesResult, SearchError> {
     let mut in_degree: HashMap<NodeId, u64> = HashMap::new();
     let mut out_degree: HashMap<NodeId, u64> = HashMap::new();
 
@@ -89,7 +226,7 @@ pub async fn god_nodes(
     ids.sort();
     ids.dedup();
 
-    let mut ranked: Vec<NodeRank> = ids
+    let ranked: Vec<NodeRank> = ids
         .into_iter()
         .map(|id| {
             let (name, kind) = labels
@@ -108,6 +245,28 @@ pub async fn god_nodes(
         })
         .collect();
 
+    let kind_filter = if include_all {
+        KindFilter::All
+    } else if include_kinds.is_empty() {
+        KindFilter::BehaviorCarrierDefault
+    } else {
+        KindFilter::Include {
+            include_kinds: include_kinds.to_vec(),
+        }
+    };
+
+    let mut ranked: Vec<NodeRank> = match &kind_filter {
+        KindFilter::All => ranked,
+        KindFilter::Include { include_kinds } => ranked
+            .into_iter()
+            .filter(|rank| include_kinds.iter().any(|k| k.as_str() == rank.kind))
+            .collect(),
+        KindFilter::BehaviorCarrierDefault => ranked
+            .into_iter()
+            .filter(|rank| is_behavior_carrier(&rank.kind))
+            .collect(),
+    };
+
     ranked.sort_by(|a, b| {
         b.degree()
             .cmp(&a.degree())
@@ -115,13 +274,14 @@ pub async fn god_nodes(
     });
 
     let limit = limit.get() as usize;
-    if ranked.len() > limit {
+    let page = if ranked.len() > limit {
         let cursor = Cursor::new(format!("rank:{limit}"));
         ranked.truncate(limit);
-        Ok(Page::truncated(ranked, cursor))
+        Page::truncated(ranked, cursor)
     } else {
-        Ok(Page::complete(ranked))
-    }
+        Page::complete(ranked)
+    };
+    Ok(GodNodesResult { page, kind_filter })
 }
 
 #[cfg(test)]
@@ -201,13 +361,14 @@ mod tests {
             .expect("apply");
 
         let limit = NonZeroU32::new(10).unwrap();
-        let page = god_nodes(&storage, Some(scope), limit)
+        let result = god_nodes(&storage, Some(scope), limit, &[], false)
             .await
             .expect("god_nodes");
-        assert!(!page.truncated);
-        assert_eq!(page.items[0].id, hub.core.id, "the hub has degree 3");
-        assert_eq!(page.items[0].degree(), 3);
-        assert_eq!(page.items[0].name, "hub");
+        assert!(!result.page.truncated);
+        assert_eq!(result.page.items[0].id, hub.core.id, "the hub has degree 3");
+        assert_eq!(result.page.items[0].degree(), 3);
+        assert_eq!(result.page.items[0].name, "hub");
+        assert_eq!(result.kind_filter, KindFilter::BehaviorCarrierDefault);
     }
 
     #[tokio::test]
@@ -239,14 +400,116 @@ mod tests {
             .expect("apply");
 
         let limit = NonZeroU32::new(2).unwrap();
-        let page = god_nodes(&storage, Some(scope), limit)
+        let result = god_nodes(&storage, Some(scope), limit, &[], false)
             .await
             .expect("god_nodes");
         assert!(
-            page.truncated,
+            result.page.truncated,
             "6 ranked nodes over a limit of 2 must truncate"
         );
-        assert_eq!(page.items.len(), 2);
-        assert!(page.next_cursor.is_some());
+        assert_eq!(result.page.items.len(), 2);
+        assert!(result.page.next_cursor.is_some());
+    }
+
+    #[test]
+    fn is_behavior_carrier_allows_named_decls_and_doc_sections_but_not_data_grammar_kinds() {
+        assert!(is_behavior_carrier("code.function_item"));
+        assert!(is_behavior_carrier("code.struct_item"));
+        assert!(is_behavior_carrier("doc.Section"));
+
+        // The bake-off bug: JSON data-grammar shapes and bage's binary
+        // line/range fallback must never read as behavior-carrying.
+        assert!(!is_behavior_carrier("code.object"));
+        assert!(!is_behavior_carrier("code.pair"));
+        assert!(!is_behavior_carrier("code.array"));
+        assert!(!is_behavior_carrier("code.line"));
+        assert!(!is_behavior_carrier("code.range"));
+
+        // Structural/registry/container kinds are never a "central" unit of
+        // behavior either.
+        assert!(!is_behavior_carrier("code.File"));
+        assert!(!is_behavior_carrier("code.ImportTarget"));
+        assert!(!is_behavior_carrier("registry.SlotAnchor"));
+        assert!(!is_behavior_carrier("doc.Doc"));
+        assert!(!is_behavior_carrier("doc.File"));
+        assert!(!is_behavior_carrier("doc.Page"));
+    }
+
+    /// The bake-off's exact repro shape: a real code declaration and a fat
+    /// JSON blob's data-grammar nodes compete for the same ranking — by
+    /// default only the code decl surfaces; `include_all` recovers the blob
+    /// too.
+    #[tokio::test]
+    async fn god_nodes_ranks_the_code_decl_first_by_default_and_only_surfaces_the_json_blob_with_include_all()
+     {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let mut decl = node(&artifact, "real.rs", "RealFunction");
+        decl.core.kind = "code.function_item".into();
+        let mut blob_object = node(&artifact, "blob.json#object", "blob.json");
+        blob_object.core.kind = "code.object".into();
+        let mut blob_pair_a = node(&artifact, "blob.json#pair-a", "a");
+        blob_pair_a.core.kind = "code.pair".into();
+        let mut blob_pair_b = node(&artifact, "blob.json#pair-b", "b");
+        blob_pair_b.core.kind = "code.pair".into();
+
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![
+                    decl.clone(),
+                    blob_object.clone(),
+                    blob_pair_a.clone(),
+                    blob_pair_b.clone(),
+                ],
+                edges: vec![
+                    // The JSON blob's containment fan-out (5+ edges) would
+                    // outrank the single-edge code decl under raw degree
+                    // alone — the whole point of the kind filter.
+                    edge(scope.clone(), &blob_object, &blob_pair_a),
+                    edge(scope.clone(), &blob_object, &blob_pair_b),
+                    edge(scope.clone(), &blob_object, &decl),
+                    edge(scope.clone(), &blob_object, &decl),
+                    edge(scope.clone(), &blob_object, &decl),
+                ],
+            })
+            .await
+            .expect("apply");
+
+        let limit = NonZeroU32::new(10).unwrap();
+
+        let default_result = god_nodes(&storage, Some(scope.clone()), limit, &[], false)
+            .await
+            .expect("god_nodes default");
+        assert_eq!(
+            default_result.kind_filter,
+            KindFilter::BehaviorCarrierDefault
+        );
+        assert_eq!(
+            default_result.page.items.len(),
+            1,
+            "only the real code decl is behavior-carrier by default"
+        );
+        assert_eq!(default_result.page.items[0].id, decl.core.id);
+
+        let all_result = god_nodes(&storage, Some(scope), limit, &[], true)
+            .await
+            .expect("god_nodes include_all");
+        assert_eq!(all_result.kind_filter, KindFilter::All);
+        assert!(
+            all_result
+                .page
+                .items
+                .iter()
+                .any(|r| r.id == blob_object.core.id),
+            "include_all must surface the JSON blob's data-grammar node too"
+        );
+        assert_eq!(
+            all_result.page.items[0].id, blob_object.core.id,
+            "with every kind ranked, the blob's raw fan-out degree outranks the decl"
+        );
     }
 }

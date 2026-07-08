@@ -23,6 +23,15 @@
 //! by scope — a matched *historical* window must never surface as a search
 //! result.
 //!
+//! **Kind filter (bake-off fix):** a verified bake-off run showed
+//! `kind:"code.struct_item"` returning mixed kinds at identical bm25 scores
+//! — [`hylla_model::SearchQuery::kind`], when present, was not applied at
+//! all before this fix, so the caller-supplied kind was silently ignored
+//! rather than narrowing the result set. [`TursoStorage::search`] now applies
+//! it as a strict `n.kind = ?` SQL `WHERE` predicate (never a ranking
+//! boost/tiebreak) so a kind-filtered query can only ever return that exact
+//! kind.
+//!
 //! Known, honestly-documented limitations of this MVP unit (not silently
 //! papered over): [`hylla_model::SearchQuery::fields`] and `::imports` are
 //! not applied (this adapter indexes only `name`, and does not track
@@ -36,11 +45,26 @@
 //! [`TursoStorage::search`] rejects the request loudly with
 //! [`TursoError::UnsupportedLanguageFilter`] (SPEC §1.1.22 NO SILENT CAPS —
 //! a filter parameter that silently does nothing is exactly the failure
-//! class that invariant forbids). A
-//! truncated page's `next_cursor` cannot currently be resumed because
-//! [`hylla_model::SearchQuery`] itself has no `after` field to accept one —
-//! it still reports `truncated: true` honestly (SPEC §1.1.22 NO SILENT
-//! CAPS), it just cannot be walked further through this trait shape yet.
+//! class that invariant forbids).
+//!
+//! **Paging:** a truncated page's `next_cursor` is `"search-offset:N"` — an
+//! `OFFSET` into this same `ORDER BY relevance DESC` result set. Passing that
+//! token back as [`hylla_model::SearchQuery::after`] resumes exactly where
+//! the previous page stopped; a cursor this adapter did not itself produce
+//! (wrong prefix, non-numeric tail) is rejected loudly via
+//! [`TursoError::CorruptRow`] rather than silently resumed from offset zero
+//! (SPEC §1.1.22 NO SILENT CAPS).
+//!
+//! **Multi-word queries:** free text is split into whitespace tokens and
+//! sent as an FTS5 boolean-OR of individually-quoted phrases (each token
+//! double-quoted, doubling any embedded `"`, so no token can be
+//! reinterpreted as FTS5 operator syntax), alongside the whole query quoted
+//! as one phrase. A single-token query degenerates to exactly the old
+//! whole-string phrase match, unchanged. This recalls any row containing at
+//! least one query word (ranked union) while a row matching every word
+//! consecutively (the whole-phrase operand) still contributes the extra
+//! phrase-match weight bm25 gives it, so an exact/near-exact match still
+//! ranks highest.
 
 use hylla_model::{NodeId, NodeIdBuilder, Page, SearchHit, SearchQuery};
 use libsql::{Row, Value};
@@ -97,16 +121,22 @@ impl TursoStorage {
     /// `nodes` to filter to HEAD rows (and, when `q.scope` is set, to that
     /// scope only) — mirrors [`hylla_storage::Storage::search`].
     ///
-    /// `q.query` is bound as a quoted FTS5 phrase (rather than passed
-    /// through raw) so free text containing FTS5 query-syntax punctuation
-    /// (e.g. a hyphenated identifier like `distinctive-search-target-xyz123`)
-    /// is matched literally as its tokenized phrase instead of being parsed
-    /// as FTS5 operator syntax.
+    /// `q.query` is split into whitespace tokens and bound as an FTS5
+    /// boolean-OR of individually-quoted phrases (see this module's doc
+    /// comment) rather than passed through raw, so free text containing
+    /// FTS5 query-syntax punctuation (e.g. a hyphenated identifier like
+    /// `distinctive-search-target-xyz123`, or a multi-word query like
+    /// `trait Storage apply`) is matched literally/unioned instead of being
+    /// parsed as FTS5 operator syntax or an implicit exact-phrase AND.
+    ///
+    /// `q.after`, if set, resumes a previously-truncated page — see this
+    /// module's doc comment for the cursor contract.
     ///
     /// # Errors
     /// Returns [`TursoError::Backend`] on a libsql/FTS5 query failure,
     /// [`TursoError::CorruptRow`] if a matched row's `node_id` was not
-    /// written by this adapter's own [`crate::apply`], or
+    /// written by this adapter's own [`crate::apply`], or if `q.after` is
+    /// not a cursor this adapter itself produced, or
     /// [`TursoError::UnsupportedLanguageFilter`] if `q.language` is set —
     /// see this module's doc comment for why that facet cannot be silently
     /// ignored.
@@ -117,11 +147,16 @@ impl TursoStorage {
             });
         }
 
+        let offset = match &q.after {
+            Some(cursor) => parse_search_offset(cursor)?,
+            None => 0,
+        };
+
         let mut clauses = vec![
             "nodes_fts MATCH ?1".to_string(),
             "n.version_end IS NULL".to_string(),
         ];
-        let mut params: Vec<Value> = vec![Value::Text(fts5_phrase(&q.query))];
+        let mut params: Vec<Value> = vec![Value::Text(fts5_match_expr(&q.query))];
 
         if let Some(scope) = &q.scope {
             let (scope_kind, artifact_id, branch) = scope_columns(scope);
@@ -131,6 +166,14 @@ impl TursoStorage {
             params.push(Value::Text(artifact_id.to_string()));
             clauses.push("n.branch = ?".to_string());
             params.push(Value::Text(branch.to_string()));
+        }
+
+        if let Some(kind) = &q.kind {
+            // Strict exact-match filter, not a ranking boost — a
+            // kind-filtered query must only ever return that exact kind (see
+            // this module's doc comment for the bake-off bug this fixes).
+            clauses.push("n.kind = ?".to_string());
+            params.push(Value::Text(kind.to_string()));
         }
 
         // Fetch one more than the default limit so a real "more rows exist"
@@ -143,10 +186,12 @@ impl TursoStorage {
              JOIN nodes n ON n.rowid = nodes_fts.rowid
              WHERE {}
              ORDER BY relevance DESC
-             LIMIT ?",
+             LIMIT ? OFFSET ?",
             clauses.join(" AND ")
         );
         params.push(Value::Integer(fetch_limit));
+        #[allow(clippy::cast_possible_wrap)]
+        params.push(Value::Integer(offset as i64));
 
         let mut rows = self.conn.query(&sql, params).await?;
         let mut items = Vec::new();
@@ -154,7 +199,7 @@ impl TursoStorage {
             items.push(row_to_hit(&row)?);
         }
 
-        Ok(build_search_page(items))
+        Ok(build_search_page(items, offset))
     }
 }
 
@@ -166,18 +211,55 @@ fn fts5_phrase(query: &str) -> String {
     format!("\"{}\"", query.replace('"', "\"\""))
 }
 
+/// Builds the FTS5 `MATCH` right-hand side for `query`: a single-token query
+/// degenerates to the old whole-string phrase match unchanged; a multi-word
+/// query becomes a boolean-OR of the whole phrase (so an exact/near-exact
+/// consecutive match still contributes its bm25 phrase weight) unioned with
+/// each individually-quoted token (so a row containing any one query word is
+/// recalled at all — the bug this fixes: raw juxtaposed FTS5 tokens are an
+/// implicit AND, so `trait Storage` previously matched nothing unless both
+/// words appeared, quoted together, as one literal consecutive phrase).
+fn fts5_match_expr(query: &str) -> String {
+    let tokens: Vec<&str> = query.split_whitespace().collect();
+    if tokens.len() <= 1 {
+        return fts5_phrase(query);
+    }
+    let mut operands = Vec::with_capacity(tokens.len() + 1);
+    operands.push(fts5_phrase(query));
+    operands.extend(tokens.into_iter().map(fts5_phrase));
+    operands.join(" OR ")
+}
+
+/// The prefix a `"search-offset:N"` cursor token carries — see this module's
+/// doc comment for the paging contract.
+const SEARCH_OFFSET_PREFIX: &str = "search-offset:";
+
+/// Decodes a cursor previously produced by [`build_search_page`] back into
+/// the `OFFSET` to resume `search()` from.
+///
+/// # Errors
+/// [`TursoError::CorruptRow`] if `cursor` was not produced by this adapter's
+/// own encoding (wrong prefix, non-numeric tail) — a cursor is
+/// caller-supplied input, so a malformed one is reported loudly rather than
+/// silently resuming from offset zero.
+fn parse_search_offset(cursor: &hylla_model::Cursor) -> Result<usize, TursoError> {
+    let raw = cursor.as_str();
+    raw.strip_prefix(SEARCH_OFFSET_PREFIX)
+        .and_then(|tail| tail.parse::<usize>().ok())
+        .ok_or_else(|| TursoError::CorruptRow(format!("malformed search cursor: {raw:?}")))
+}
+
 /// Turns an over-fetched (`DEFAULT_SEARCH_LIMIT + 1`) batch into a
-/// `Page<SearchHit>`, mirroring `crate::page::build_page`'s truncation logic
-/// (kept separate rather than reused because that helper's `resume_key`
-/// closure is typed over `crate::cursor::ResumeKey`, which has no
-/// search-result variant — `SearchQuery` has no `after` field to resume
-/// with yet, so a search cursor's payload is honest-but-currently-unusable,
-/// documented on [`TursoStorage::search`]).
-fn build_search_page(mut items: Vec<SearchHit>) -> Page<SearchHit> {
+/// `Page<SearchHit>`, resuming from `offset` (0 on the first page) —
+/// mirrors `crate::page::build_page`'s truncation logic, kept separate
+/// because that helper's `resume_key` closure is typed over
+/// `crate::cursor::ResumeKey`, which has no offset-based search variant.
+fn build_search_page(mut items: Vec<SearchHit>, offset: usize) -> Page<SearchHit> {
     let limit = DEFAULT_SEARCH_LIMIT as usize;
     if items.len() > limit {
         items.truncate(limit);
-        let cursor = hylla_model::Cursor::new(format!("search-offset:{limit}"));
+        let next_offset = offset + limit;
+        let cursor = hylla_model::Cursor::new(format!("{SEARCH_OFFSET_PREFIX}{next_offset}"));
         Page::truncated(items, cursor)
     } else {
         Page::complete(items)
@@ -410,6 +492,168 @@ mod tests {
             "matching more rows than DEFAULT_SEARCH_LIMIT must report truncated, never silently"
         );
         assert!(page.next_cursor.is_some());
+    }
+
+    /// The bake-off bug this unit fixes: a multi-word natural-language query
+    /// must recall a node matching only a subset of its words (an implicit
+    /// FTS5 AND over raw juxtaposed tokens previously returned nothing for
+    /// `"trait Storage"` even though `"Storage"` alone hit).
+    #[tokio::test]
+    async fn multi_word_query_recalls_a_node_matching_only_some_of_its_words() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let mut target = make_node(&artifact, "storage_trait.rs", 1);
+        target.core.name = "Storage".into();
+        storage
+            .apply(make_changeset(scope.clone(), vec![target.clone()]))
+            .await
+            .expect("apply");
+
+        let single = SearchQuery {
+            query: "Storage".to_string(),
+            scope: Some(scope.clone()),
+            ..Default::default()
+        };
+        let single_page = storage.search(single).await.expect("single-word search");
+        assert!(
+            single_page.items.iter().any(|h| h.id == target.core.id),
+            "the single-word query must recall the node (sanity baseline)"
+        );
+
+        let multi = SearchQuery {
+            query: "trait Storage apply".to_string(),
+            scope: Some(scope),
+            ..Default::default()
+        };
+        let multi_page = storage.search(multi).await.expect("multi-word search");
+        assert!(
+            multi_page.items.iter().any(|h| h.id == target.core.id),
+            "a multi-word natural-language query must still recall a node matching only one of its words, not implicitly AND every token"
+        );
+    }
+
+    #[tokio::test]
+    async fn search_cursor_pages_through_more_than_the_default_limit_with_no_overlap() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let total = (DEFAULT_SEARCH_LIMIT as usize) + 5;
+        let mut nodes = Vec::with_capacity(total);
+        for i in 0..total {
+            let mut n = make_node(&artifact, &format!("cursorprobe{i}"), 1);
+            n.core.name = "cursorpagingtargetterm".into();
+            nodes.push(n);
+        }
+        storage
+            .apply(make_changeset(scope.clone(), nodes))
+            .await
+            .expect("apply the over-limit fixture");
+
+        let page1 = storage
+            .search(SearchQuery {
+                query: "cursorpagingtargetterm".to_string(),
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .await
+            .expect("page 1 search");
+        assert!(page1.truncated);
+        let cursor = page1
+            .next_cursor
+            .clone()
+            .expect("truncated page has a cursor");
+
+        let page2 = storage
+            .search(SearchQuery {
+                query: "cursorpagingtargetterm".to_string(),
+                scope: Some(scope),
+                after: Some(cursor),
+                ..Default::default()
+            })
+            .await
+            .expect("page 2 search");
+
+        assert_eq!(page2.items.len(), 5, "the remaining 5 rows land on page 2");
+        assert!(!page2.truncated, "page 2 is the final page");
+
+        let page1_ids: std::collections::HashSet<_> =
+            page1.items.iter().map(|h| h.id.clone()).collect();
+        let page2_ids: std::collections::HashSet<_> =
+            page2.items.iter().map(|h| h.id.clone()).collect();
+        assert!(
+            page1_ids.is_disjoint(&page2_ids),
+            "page 2 must not repeat any hit already returned on page 1"
+        );
+    }
+
+    #[tokio::test]
+    async fn search_rejects_a_malformed_cursor_instead_of_silently_resuming_at_zero() {
+        let storage = store().await;
+        let q = SearchQuery {
+            query: "anything".to_string(),
+            after: Some(hylla_model::Cursor::new("not-a-search-cursor")),
+            ..Default::default()
+        };
+        let err = storage
+            .search(q)
+            .await
+            .expect_err("a cursor this adapter did not produce must be rejected loudly");
+        assert!(matches!(err, TursoError::CorruptRow(_)));
+    }
+
+    /// The bake-off bug this unit fixes: `kind` must be a strict WHERE-clause
+    /// filter, never a ranking boost — two nodes matching the same query text
+    /// at different kinds must not both surface once `kind` narrows the
+    /// request to one of them.
+    #[tokio::test]
+    async fn search_with_a_kind_filter_returns_only_that_exact_kind() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let mut struct_node = make_node(&artifact, "kindfiltertarget_struct", 1);
+        struct_node.core.name = "kindfiltertarget".into();
+        struct_node.core.kind = "code.struct_item".into();
+        let mut fn_node = make_node(&artifact, "kindfiltertarget_fn", 1);
+        fn_node.core.name = "kindfiltertarget".into();
+        fn_node.core.kind = "code.function_item".into();
+
+        storage
+            .apply(make_changeset(
+                scope.clone(),
+                vec![struct_node.clone(), fn_node.clone()],
+            ))
+            .await
+            .expect("apply");
+
+        let unfiltered = SearchQuery {
+            query: "kindfiltertarget".to_string(),
+            scope: Some(scope.clone()),
+            ..Default::default()
+        };
+        let unfiltered_page = storage.search(unfiltered).await.expect("unfiltered search");
+        assert_eq!(
+            unfiltered_page.items.len(),
+            2,
+            "sanity: both kinds match the same query text absent a kind filter"
+        );
+
+        let filtered = SearchQuery {
+            query: "kindfiltertarget".to_string(),
+            kind: Some("code.struct_item".into()),
+            scope: Some(scope),
+            ..Default::default()
+        };
+        let filtered_page = storage
+            .search(filtered)
+            .await
+            .expect("kind-filtered search");
+        assert_eq!(filtered_page.items.len(), 1);
+        assert_eq!(filtered_page.items[0].id, struct_node.core.id);
+        assert_eq!(filtered_page.items[0].kind.as_str(), "code.struct_item");
     }
 
     #[tokio::test]
