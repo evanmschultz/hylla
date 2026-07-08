@@ -1,14 +1,11 @@
 {
   "mcpServers": {
     "hylla": {
-      "command": "/Users/evanschultz/Documents/Code/hylla/hylla/main/bin/hylla",
+      "command": "/Users/evanschultz/Developer/hylla/hylla/main/target/release/hylla",
       "args": ["serve"],
       "env": {
-        "HYLLA_DGRAPH_ENDPOINT": "localhost:9080",
-        "HYLLA_DEBRIEFS_DIR": "/Users/evanschultz/Documents/Code/hylla/hylla/main/.hylla/debriefs/",
-        "HYLLA_EMBED_BASE_URL": "http://host.docker.internal:11434/v1",
-        "HYLLA_EMBED_MODEL": "qwen3-embedding:8b",
-        "HYLLA_EMBED_THRESHOLD": "0.60"
+        "HYLLA_STORAGE__DB_PATH": "/Users/evanschultz/Developer/hylla/hylla/main/.hylla/db.sqlite3",
+        "HYLLA_DOC__PDFIUM_LIB_PATH": "/Users/evanschultz/Developer/hylla/hylla/main/vendor/pdfium/lib/libpdfium.dylib"
       }
     },
     "graphify": {
