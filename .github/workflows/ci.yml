@@ -74,6 +74,10 @@ jobs:
               with:
                   components: rustfmt, clippy
 
+            # hylla-storage-dgraph's build.rs compiles proto/api.proto via prost-build.
+            - name: Install protoc
+              run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+
             - name: Cache cargo build artifacts
               uses: Swatinem/rust-cache@v2
 
@@ -157,6 +161,10 @@ jobs:
 
             - name: Install stable Rust toolchain
               uses: dtolnay/rust-toolchain@stable
+
+            # hylla-storage-dgraph's build.rs compiles proto/api.proto via prost-build.
+            - name: Install protoc
+              run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
 
             - name: Cache cargo build artifacts
               uses: Swatinem/rust-cache@v2
