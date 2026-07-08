@@ -68,6 +68,7 @@ async fn edit_then_changed_range_reingest_updates_graph_and_leaves_summary_untou
             kind: "code.Function".into(),
             name: "a".into(),
             locator: Some(locator_for(path.as_str(), GO_SRC, "func a() {}")),
+            content: None,
         },
         version: VersionWindow::open(Version::new(1)),
         enrichment: Some(Enrichment {
@@ -77,6 +78,7 @@ async fn edit_then_changed_range_reingest_updates_graph_and_leaves_summary_untou
             last_reviewed_at: None,
             review_pass: 2,
             status: EnrichmentStatus::Enriched,
+            summary: "a does the thing".to_string(),
         }),
     };
 
@@ -176,6 +178,7 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
             kind: "code.Struct".into(),
             name: "Widget".into(),
             locator: None,
+            content: None,
         },
         version: VersionWindow::open(Version::new(1)),
         enrichment: Some(Enrichment {
@@ -185,6 +188,7 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
             last_reviewed_at: None,
             review_pass: 1,
             status: EnrichmentStatus::Enriched,
+            summary: "Widget is a struct".to_string(),
         }),
     };
     let other_node = Node {
@@ -194,6 +198,7 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
             kind: "code.Function".into(),
             name: "Helper".into(),
             locator: None,
+            content: None,
         },
         version: VersionWindow::open(Version::new(1)),
         enrichment: None,

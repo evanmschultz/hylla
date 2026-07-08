@@ -37,6 +37,7 @@ pub fn make_node(artifact: &ArtifactRef, segment: &str, version: i64) -> Node {
             kind: "code.Function".into(),
             name: segment.into(),
             locator: None,
+            content: None,
         },
         version: VersionWindow::open(Version::new(version)),
         enrichment: None,

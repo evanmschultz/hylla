@@ -260,6 +260,7 @@ mod tests {
                 kind: "code.Function".into(),
                 name: "distinctive-search-target-xyz123".into(),
                 locator: None,
+                content: None,
             },
             version: VersionWindow::open(Version::new(1)),
             enrichment: None,

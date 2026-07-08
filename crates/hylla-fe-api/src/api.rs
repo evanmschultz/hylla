@@ -484,6 +484,7 @@ mod tests {
                 kind: kind.into(),
                 name: name.into(),
                 locator: None,
+                content: None,
             },
             version: VersionWindow::open(Version::new(1)),
             enrichment: None,

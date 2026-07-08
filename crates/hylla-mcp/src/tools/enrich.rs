@@ -136,6 +136,10 @@ pub struct ChildStatusDto {
     /// The child's current `enrichment_status`, if it has reached the
     /// pipeline at all.
     pub enrichment_status: Option<String>,
+    /// The child's grounded summary prose, once `enrichment_status` is
+    /// `enriched` — the actual grounding text a parent's own summary is
+    /// built from, not just the boolean fact that summarization happened.
+    pub summary: Option<String>,
 }
 
 /// `hylla_enrichment_context` output.
@@ -143,6 +147,12 @@ pub struct ChildStatusDto {
 pub struct EnrichmentContextOutput {
     /// The node this context was requested for.
     pub node_id: String,
+    /// The target node's own raw content (Layer2 page text for `doc.Page`
+    /// nodes; `None` for `code.*`/`doc.Section` nodes, whose text lives in
+    /// the source file at their locator's range instead) — the grounding
+    /// text an agent reads before writing this node's own summary, distinct
+    /// from `children`'s already-summarized text.
+    pub content: Option<String>,
     /// Its direct CONTAINMENT children, each with resolved eligibility and
     /// enrichment state — everything the containment-completeness gate
     /// [`hylla_submit_summary`](HyllaServer::hylla_submit_summary_tool)
@@ -155,6 +165,10 @@ pub struct EnrichmentContextOutput {
 pub struct SummarySubmissionParam {
     /// The node being summarized.
     pub node_id: String,
+    /// The grounded summary prose itself — the text an agent wrote after
+    /// reading this node's content and its containment children's
+    /// summaries via `hylla_enrichment_context`.
+    pub summary: String,
     /// `<algo-name>@<semver>` (or `human-curated`) identifying what produced
     /// this summary.
     pub algo_provenance: String,
@@ -306,6 +320,11 @@ impl HyllaServer {
                         (false, Some(ineligible_reason_str(reason).to_string()))
                     }
                 };
+                let summary = c
+                    .enrichment
+                    .as_ref()
+                    .filter(|e| e.status == hylla_model::EnrichmentStatus::Enriched)
+                    .map(|e| e.summary.clone());
                 ChildStatusDto {
                     id: c.id.to_string(),
                     name: c.name.to_string(),
@@ -318,12 +337,14 @@ impl HyllaServer {
                             "enrichment_ineligible".to_string()
                         }
                     }),
+                    summary,
                 }
             })
             .collect();
 
         Ok(EnrichmentContextOutput {
             node_id: ctx.node.core.id.to_string(),
+            content: ctx.node.core.content.clone(),
             children,
         })
     }
@@ -367,6 +388,7 @@ impl HyllaServer {
                     last_reviewed_at: None,
                     review_pass: 0,
                     status: hylla_model::EnrichmentStatus::Enriched,
+                    summary: item.summary,
                 },
             });
         }
@@ -445,6 +467,7 @@ mod tests {
                 kind: kind.into(),
                 name: segment.into(),
                 locator: None,
+                content: None,
             },
             version: VersionWindow::open(Version::new(1)),
             enrichment: None,
@@ -455,7 +478,14 @@ mod tests {
         ModelEdge {
             from: NodeIdBuilder::new(artifact).segment(from).build(),
             to: NodeIdBuilder::new(artifact).segment(to).build(),
-            kind: "code.contains".into(),
+            // The ONE canonical containment-edge kind real ingest writes (see
+            // `hylla_enrich::handlers::context::CONTAINS_KIND`) — this fixture
+            // previously used a stale `"code.contains"` domain-prefixed guess
+            // that `is_containment_kind` (exact-match, no suffix guessing)
+            // correctly does not recognize, which silently broke every test
+            // in this module that exercises the containment gate through the
+            // MCP tool layer.
+            kind: "contains".into(),
             scope: Scope::Artifact(artifact.clone()),
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
@@ -533,6 +563,7 @@ mod tests {
             branch: artifact.branch.to_string(),
             items: vec![SummarySubmissionParam {
                 node_id,
+                summary: "a grounded summary of this node".into(),
                 algo_provenance: "summarize@0.1.0".into(),
                 algo_version: "v1".into(),
             }],
@@ -589,6 +620,7 @@ mod tests {
                 branch: artifact.branch.to_string(),
                 items: vec![SummarySubmissionParam {
                     node_id: leaf.core.id.to_string(),
+                    summary: "a grounded summary of this node".into(),
                     algo_provenance: "summarize@0.1.0".into(),
                     algo_version: "v1".into(),
                 }],
@@ -604,6 +636,57 @@ mod tests {
                 .unwrap()
                 .contains("out-of-scope-write")
         );
+    }
+
+    /// The end-to-end proof for the summary-text bug this unit fixes: once a
+    /// child is submitted with real prose via `hylla_submit_summary`, the
+    /// PARENT's `hylla_enrichment_context` call surfaces that exact prose
+    /// (not just a boolean "summarized" flag) — the wire-level shape of the
+    /// live-proof step "hylla_enrichment_context on the doc root shows that
+    /// child's summary text".
+    #[tokio::test]
+    async fn hylla_enrichment_context_surfaces_a_summarized_childs_summary_text() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let parent = node(&artifact, "parent", "code.File");
+        let child = node(&artifact, "child", "code.Function");
+        let server = server_with(
+            vec![parent.clone(), child.clone()],
+            vec![contains_edge(&artifact, "parent", "child")],
+            scope,
+        )
+        .await;
+
+        let prose = "This function validates the incoming request payload.";
+        server
+            .run_submit_summary(SubmitSummaryParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                items: vec![SummarySubmissionParam {
+                    node_id: child.core.id.to_string(),
+                    summary: prose.into(),
+                    algo_provenance: "summarize@0.1.0".into(),
+                    algo_version: "v1".into(),
+                }],
+            })
+            .await
+            .expect("submit_summary call")
+            .outcomes[0]
+            .accepted
+            .then_some(())
+            .expect("child submission must be accepted");
+
+        let ctx = server
+            .run_enrichment_context(EnrichmentContextParams {
+                node_id: parent.core.id.to_string(),
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+            })
+            .await
+            .expect("enrichment_context");
+
+        assert_eq!(ctx.children.len(), 1);
+        assert_eq!(ctx.children[0].summary.as_deref(), Some(prose));
     }
 
     #[tokio::test]

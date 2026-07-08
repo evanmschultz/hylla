@@ -25,6 +25,9 @@ tracing = { workspace = true }
 [dev-dependencies]
 hylla-storage-turso = { path = "../hylla-storage-turso" }
 hylla-test-support = { path = "../hylla-test-support" }
+# real-ingest fixtures for the containment-gate regression (real data, not hand-built edges)
+hylla-ingest = { path = "../hylla-ingest" }
+hylla-blob-fs = { path = "../hylla-blob-fs" }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
 

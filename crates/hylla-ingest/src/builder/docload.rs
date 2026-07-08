@@ -131,8 +131,13 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
                 .segment(file_segment.clone())
                 .segment(page.index.to_string())
                 .build();
-            out.nodes
-                .push(page_node(&page_id, &scope, page.index, version));
+            out.nodes.push(page_node(
+                &page_id,
+                &scope,
+                page.index,
+                version,
+                page.text.clone(),
+            ));
             out.edges
                 .push(contains_edge(&doc_id, &page_id, &scope, version));
             out.pages.push(PageContent {
@@ -154,13 +159,22 @@ fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Version) ->
             kind: "doc.Doc".into(),
             name: file_segment.into(),
             locator: None,
+            content: None,
         },
         version: VersionWindow::open(version),
         enrichment: None,
     }
 }
 
-fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Version) -> Node {
+/// Builds one `doc.Page` node, persisting Layer2's extracted page text
+/// (SPEC §6.6.6) into `NodeCore.content` — page text has no byte-addressable
+/// locator to fall back on for later recall (`locator: None`, unlike
+/// code/markdown nodes, whose text is always reconstructible from the source
+/// file at their locator's range), so it must land in `content` directly or
+/// be lost after ingest. `content: None` (rather than `Some(String::new())`)
+/// for a page whose extraction yielded no text, so downstream readers/search
+/// see an honest "no text" rather than an indexable-but-empty string.
+fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Version, text: String) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -168,6 +182,7 @@ fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Version) -> Node
             kind: "doc.Page".into(),
             name: format!("page-{index}").into(),
             locator: None,
+            content: (!text.is_empty()).then_some(text),
         },
         version: VersionWindow::open(version),
         enrichment: None,

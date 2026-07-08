@@ -329,6 +329,7 @@ mod tests {
                 kind: kind.into(),
                 name: "a".into(),
                 locator: Some(locator(path)),
+                content: None,
             },
             version: VersionWindow::open(Version::new(1)),
             enrichment: None,

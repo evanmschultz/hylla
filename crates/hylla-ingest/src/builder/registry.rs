@@ -134,6 +134,7 @@ mod tests {
                 kind: "registry.SlotAnchor".into(),
                 name: slug.into(),
                 locator: None,
+                content: None,
             },
             version: VersionWindow::open(Version::new(1)),
             enrichment: None,

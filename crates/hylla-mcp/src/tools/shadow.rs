@@ -479,6 +479,7 @@ mod tests {
                 kind: kind.into(),
                 name: segment.into(),
                 locator: None,
+                content: None,
             },
             version: VersionWindow::open(Version::new(1)),
             enrichment: None,
@@ -489,7 +490,11 @@ mod tests {
         Edge {
             from: NodeIdBuilder::new(artifact).segment(from).build(),
             to: NodeIdBuilder::new(artifact).segment(to).build(),
-            kind: "code.contains".into(),
+            // The ONE canonical containment-edge kind real ingest writes
+            // (see `hylla_enrich::handlers::context::CONTAINS_KIND`) —
+            // matches `crate::tools::enrich`'s fixture fix for the same
+            // stale `"code.contains"` domain-prefixed guess.
+            kind: "contains".into(),
             scope: Scope::Artifact(artifact.clone()),
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,

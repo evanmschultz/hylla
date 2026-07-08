@@ -84,17 +84,27 @@ where
     Plan(#[from] PlanError),
 }
 
-/// Suffix shared by every domain's containment edge kind (`code.contains`,
-/// `doc.contains`, …) — see `docs/RUST_REWRITE_EVALUATION.md` "EDGES AT
-/// INGEST". Matching on the suffix (rather than an enumerated allow-list)
-/// keeps this crate agnostic to which domains exist, the same rationale
-/// [`crate::policy::DefaultEligibilityPolicy`] uses for kind-subtype
-/// matching.
-pub(crate) const CONTAINS_SUFFIX: &str = ".contains";
+/// The ONE canonical containment edge kind every producer (the code and doc
+/// builders in `hylla-ingest`, the fe-api graph-view seam) writes at ingest
+/// time — see `docs/RUST_REWRITE_EVALUATION.md` "EDGES AT INGEST" and
+/// `hylla_graph_stats`'s real `edges_by_kind` output, which shows the flat
+/// `"contains"` string, never a domain-prefixed `"code.contains"`/
+/// `"doc.contains"` variant. This crate previously matched on a
+/// `".contains"` SUFFIX (to stay agnostic across a domain-prefixed scheme
+/// that was never actually adopted); since `"contains".ends_with(".contains")`
+/// is false (the suffix is longer than the whole string it's supposedly a
+/// suffix of), that suffix check silently matched NOTHING against real
+/// ingest output — `containment_children` was always empty and the
+/// child-completeness gate accepted every submission unconditionally. Exact
+/// string equality against the one value ingest actually writes is both
+/// correct and the smallest fix; if a second containment kind is ever
+/// introduced, widen this match explicitly rather than reintroducing a
+/// suffix guess.
+pub(crate) const CONTAINS_KIND: &str = "contains";
 
-/// Whether `kind` is a containment edge kind in any domain.
+/// Whether `kind` is the containment edge kind.
 pub(crate) fn is_containment_kind(kind: &str) -> bool {
-    kind.ends_with(CONTAINS_SUFFIX)
+    kind == CONTAINS_KIND
 }
 
 /// Reads the EXACT containment children of `parent` — one filtered edge
@@ -172,7 +182,7 @@ pub async fn resolve_children<S: EnrichmentStore>(
 /// "ineligible counts as satisfied" — see [`Eligibility::satisfies_containment`]).
 pub fn gate_inputs(
     children: &[ChildStatus],
-) -> (Vec<NodeId>, HashMap<NodeId, &'static str>, HashSet<NodeId>) {
+) -> (Vec<NodeId>, HashMap<NodeId, &str>, HashSet<NodeId>) {
     let ids = children.iter().map(|c| c.id.clone()).collect();
     let mut summaries = HashMap::new();
     let mut ineligible = HashSet::new();
@@ -182,14 +192,21 @@ pub fn gate_inputs(
             ineligible.insert(child.id.clone());
             continue;
         }
-        match child.enrichment.as_ref().map(|e| e.status) {
-            Some(EnrichmentStatus::Enriched) => {
-                summaries.insert(child.id.clone(), "");
+        match child.enrichment.as_ref() {
+            Some(e) if e.status == EnrichmentStatus::Enriched => {
+                // The gate itself only checks presence (`GateError`'s
+                // signature is `&HashMap<NodeId, &str>`), but an agent-facing
+                // context view needs the actual prose — carrying the real
+                // `summary` text here (rather than the historical "" filler)
+                // is what lets `hylla_enrichment_context` show a parent
+                // "what did my child say", not just "did my child say
+                // something".
+                summaries.insert(child.id.clone(), e.summary.as_str());
             }
-            Some(EnrichmentStatus::EnrichmentIneligible) => {
+            Some(e) if e.status == EnrichmentStatus::EnrichmentIneligible => {
                 ineligible.insert(child.id.clone());
             }
-            None => {}
+            _ => {}
         }
     }
 
@@ -281,6 +298,7 @@ mod tests {
                 kind: kind.into(),
                 name: segment.into(),
                 locator: None,
+                content: None,
             },
             version: VersionWindow::open(Version::new(version)),
             enrichment: None,
@@ -291,7 +309,7 @@ mod tests {
         Edge {
             from: NodeIdBuilder::new(artifact).segment(from).build(),
             to: NodeIdBuilder::new(artifact).segment(to).build(),
-            kind: "code.contains".into(),
+            kind: CONTAINS_KIND.into(),
             scope: Scope::Artifact(artifact.clone()),
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
@@ -316,6 +334,7 @@ mod tests {
             last_reviewed_at: None,
             review_pass: 1,
             status: EnrichmentStatus::Enriched,
+            summary: "child_a does the thing".to_string(),
         });
         let unsummarized_child = node(&artifact, "child_b", "code.Function", 1);
 
@@ -347,6 +366,34 @@ mod tests {
         assert_eq!(
             by_id[&summarized_child.core.id].eligibility,
             Eligibility::Summarizable
+        );
+    }
+
+    #[tokio::test]
+    async fn enrichment_context_carries_the_targets_own_stored_content() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = DefaultEligibilityPolicy;
+
+        let mut page = node(&artifact, "doc.pdf/0", "doc.Page", 1);
+        page.core.content = Some("layer2 extracted page text".to_string());
+
+        let cs = ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: vec![page.clone()],
+            edges: Vec::new(),
+        };
+        storage.apply(cs).await.expect("apply");
+
+        let ctx = enrichment_context(&storage, &policy, &scope, &page.core.id)
+            .await
+            .expect("enrichment_context");
+
+        assert_eq!(
+            ctx.node.core.content.as_deref(),
+            Some("layer2 extracted page text")
         );
     }
 

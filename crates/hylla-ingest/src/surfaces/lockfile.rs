@@ -133,6 +133,7 @@ impl SurfaceWalker for LockfileWalker {
                     kind: format!("build.Lockfile.{ecosystem}").into(),
                     name: name.into(),
                     locator: Some(locator),
+                    content: None,
                 },
                 version: VersionWindow::open(version),
                 enrichment: None,

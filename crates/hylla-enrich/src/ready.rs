@@ -121,6 +121,7 @@ mod tests {
             kind: "code.Function".into(),
             name: "x".into(),
             locator: None,
+            content: None,
         }
     }
 

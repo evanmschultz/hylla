@@ -151,6 +151,7 @@ mod tests {
                 kind: "code.Function".into(),
                 name: "a".into(),
                 locator: Some(locator_for(path, SRC, "func a() {}")),
+                content: None,
             },
             version: VersionWindow::open(Version::new(1)),
             enrichment: Some(Enrichment {
@@ -160,6 +161,7 @@ mod tests {
                 last_reviewed_at: None,
                 review_pass: 1,
                 status: EnrichmentStatus::Enriched,
+                summary: "a does the thing".to_string(),
             }),
         }
     }

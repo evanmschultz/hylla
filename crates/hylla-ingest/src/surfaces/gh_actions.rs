@@ -143,6 +143,7 @@ impl SurfaceWalker for GhActionsWalker {
                     kind: "ci.Workflow".into(),
                     name: name.into(),
                     locator: Some(locator),
+                    content: None,
                 },
                 version: VersionWindow::open(version),
                 enrichment: None,

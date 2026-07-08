@@ -161,19 +161,21 @@ async fn apply_node(
         .map(serde_json::to_string)
         .transpose()?;
     let version_end = node.version.version_end.map(Version::value);
+    let content = node.core.content.clone();
 
     tx.execute(
         "INSERT INTO nodes
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
-             locator_json, version_start, version_end, enrichment_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             locator_json, version_start, version_end, enrichment_json, content)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT (scope_kind, artifact_id, branch, node_id, version_start) DO UPDATE SET
             kind = excluded.kind,
             name = excluded.name,
             file_path = excluded.file_path,
             locator_json = excluded.locator_json,
             version_end = excluded.version_end,
-            enrichment_json = excluded.enrichment_json",
+            enrichment_json = excluded.enrichment_json,
+            content = excluded.content",
         (
             scope_kind,
             artifact_id,
@@ -186,6 +188,7 @@ async fn apply_node(
             new_start,
             version_end,
             enrichment_json,
+            content,
         ),
     )
     .await?;
@@ -410,6 +413,7 @@ mod tests {
                 kind: "code.Function".into(),
                 name: "thing".into(),
                 locator: None,
+                content: None,
             },
             version: VersionWindow::open(Version::new(version_start)),
             enrichment: None,

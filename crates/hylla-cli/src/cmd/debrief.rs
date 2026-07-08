@@ -191,6 +191,7 @@ mod tests {
                 kind: "code.Function".into(),
                 name: segment.into(),
                 locator: None,
+                content: None,
             },
             version: VersionWindow::open(Version::new(1)),
             enrichment: None,

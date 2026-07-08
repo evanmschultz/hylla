@@ -61,6 +61,7 @@ fn code_node(name: &str, locator: Locator) -> Node {
             kind: "build.Workflow".into(),
             name: name.into(),
             locator: Some(locator),
+            content: None,
         },
         version: VersionWindow::open(Version::new(1)),
         enrichment: None,

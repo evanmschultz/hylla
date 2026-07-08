@@ -68,6 +68,7 @@ hylla.locator_json: string .
 hylla.version_start: int @index(int) .
 hylla.version_end: int @index(int) .
 hylla.enrichment_json: string .
+hylla.content: string .
 
 hylla.from_id: string @index(exact) .
 hylla.to_id: string @index(exact) .
@@ -97,6 +98,7 @@ type HyllaNode {
     hylla.version_start
     hylla.version_end
     hylla.enrichment_json
+    hylla.content
 }
 
 type HyllaEdge {

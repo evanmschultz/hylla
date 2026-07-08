@@ -1,0 +1,339 @@
+//! Fast integration tier (in-process libsql, real bage parse, real fixture
+//! repo, no Docker) — the load-bearing regression this unit exists to add:
+//! `hylla-enrich`'s containment gate exercised over a graph that came out of
+//! REAL ingest (`hylla-ingest` + `hylla-blob-fs`), not hand-built
+//! `contains`-kind edges. Every other test in this crate constructs its own
+//! nodes/edges directly (a legitimate unit-test shortcut for the gate logic
+//! itself), which is exactly why this fixed a real bug earlier in this unit's
+//! history: a hand-built fixture can silently encode the wrong edge-kind
+//! string and every test still passes. Ingesting an actual small repo and
+//! asking `containment_children` about a REAL parent node is the only way to
+//! prove the gate lines up with what `hylla-ingest`'s code builder actually
+//! writes at ingest time.
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use camino::Utf8PathBuf;
+use futures::stream::BoxStream;
+use hylla_enrich::handlers::context::containment_children;
+use hylla_enrich::{DefaultEligibilityPolicy, SummarySubmission, submit_summaries};
+use hylla_ingest::builder::code::CodeBuilder;
+use hylla_ingest::builder::registry::NodeLookup;
+use hylla_ingest::parser::FileParser;
+use hylla_model::{
+    ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, Enrichment,
+    EnrichmentStatus, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Version,
+};
+use hylla_storage::{Storage, StorageError};
+use hylla_storage_turso::TursoStorage;
+use pretty_assertions::assert_eq;
+use tempfile::TempDir;
+
+/// A thin `Arc<TursoStorage>` wrapper implementing `hylla_storage::Storage`
+/// by fully-qualified delegation to `TursoStorage`'s own trait impl.
+///
+/// This single shared handle plays THREE roles below: the `NodeLookup`
+/// `CodeBuilder` reads its slot registry through, the `Storage` the real
+/// build output is `apply()`-ed to, and (via [`RealStore`]) the
+/// `EnrichmentStore` `hylla-enrich`'s own handlers run against — the same
+/// underlying database throughout, so `containment_children`/
+/// `submit_summaries` see exactly what the real build wrote.
+#[derive(Clone)]
+struct SharedTurso(Arc<TursoStorage>);
+
+#[async_trait]
+impl Storage for SharedTurso {
+    async fn ensure_schema(&self) -> Result<(), hylla_storage::StorageError> {
+        <TursoStorage as Storage>::ensure_schema(&self.0).await
+    }
+
+    async fn upsert_artifact(
+        &self,
+        r: &ArtifactRef,
+        m: &hylla_storage::ArtifactMeta,
+    ) -> Result<(), hylla_storage::StorageError> {
+        <TursoStorage as Storage>::upsert_artifact(&self.0, r, m).await
+    }
+
+    async fn get_artifact(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<hylla_storage::ArtifactMeta, hylla_storage::StorageError> {
+        <TursoStorage as Storage>::get_artifact(&self.0, r).await
+    }
+
+    async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), hylla_storage::StorageError> {
+        <TursoStorage as Storage>::delete_artifact(&self.0, r).await
+    }
+
+    async fn list_artifacts(
+        &self,
+    ) -> Result<Vec<(ArtifactRef, hylla_storage::ArtifactMeta)>, hylla_storage::StorageError> {
+        <TursoStorage as Storage>::list_artifacts(&self.0).await
+    }
+
+    async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, hylla_storage::StorageError> {
+        <TursoStorage as Storage>::apply(&self.0, cs).await
+    }
+
+    async fn get_node(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+    ) -> Result<Node, hylla_storage::StorageError> {
+        <TursoStorage as Storage>::get_node(&self.0, scope, id).await
+    }
+
+    fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, hylla_storage::StorageError>> {
+        <TursoStorage as Storage>::nodes(&self.0, q)
+    }
+
+    async fn nodes_page(
+        &self,
+        q: NodeQuery,
+        limit: NonZeroU32,
+        after: Option<Cursor>,
+    ) -> Result<Page<Node>, hylla_storage::StorageError> {
+        <TursoStorage as Storage>::nodes_page(&self.0, q, limit, after).await
+    }
+
+    fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, hylla_storage::StorageError>> {
+        <TursoStorage as Storage>::edges(&self.0, q)
+    }
+
+    async fn edges_page(
+        &self,
+        q: EdgeQuery,
+        limit: NonZeroU32,
+        after: Option<Cursor>,
+    ) -> Result<Page<Edge>, hylla_storage::StorageError> {
+        <TursoStorage as Storage>::edges_page(&self.0, q, limit, after).await
+    }
+
+    async fn dep_drift(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Vec<DriftFinding>, hylla_storage::StorageError> {
+        <TursoStorage as Storage>::dep_drift(&self.0, r).await
+    }
+
+    async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, hylla_storage::StorageError> {
+        <TursoStorage as Storage>::search(&self.0, q).await
+    }
+
+    fn vector(&self) -> Option<&dyn hylla_storage::VectorIndex> {
+        <TursoStorage as Storage>::vector(&self.0)
+    }
+}
+
+/// Adapts [`SharedTurso`] to `hylla_ingest`'s narrow slot-registry read port
+/// — the same "missing node is `None`, not an error" bridge
+/// `hylla_ingest::pipeline`'s private `StorageNodeLookup` provides
+/// production callers; this crate builds its own copy here (that type isn't
+/// exported) purely to drive `CodeBuilder` directly against a real store
+/// without needing `hylla_ingest::IngestPipeline`'s doc-loader generic (which
+/// would require `hylla-doc` as a dev-dependency this crate does not carry).
+#[async_trait]
+impl NodeLookup for SharedTurso {
+    type Error = StorageError;
+
+    async fn lookup(&self, scope: &Scope, id: &NodeId) -> Result<Option<Node>, StorageError> {
+        match self.get_node(scope, id).await {
+            Ok(node) => Ok(Some(node)),
+            Err(StorageError::NodeNotFound { .. }) => Ok(None),
+            Err(other) => Err(other),
+        }
+    }
+}
+
+/// Adapts [`SharedTurso`] to `hylla_enrich::EnrichmentStore` — the narrow
+/// port `hylla-enrich`'s handlers depend on, mirroring the identical wrapper
+/// `hylla-mcp::tools::enrich::StorageAdapter` uses over its own
+/// `&dyn Storage`.
+struct RealStore(SharedTurso);
+
+#[async_trait]
+impl hylla_enrich::EnrichmentStore for RealStore {
+    type Error = hylla_storage::StorageError;
+
+    async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error> {
+        self.0.get_node(scope, id).await
+    }
+
+    fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, Self::Error>> {
+        self.0.nodes(q)
+    }
+
+    fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, Self::Error>> {
+        self.0.edges(q)
+    }
+
+    async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, Self::Error> {
+        self.0.apply(cs).await
+    }
+}
+
+/// A small, real Rust fixture repo: one file, two top-level functions — real
+/// bage parsing produces a `code.File` parent containing two `code.Function`
+/// children linked by real `contains` edges, not hand-built ones.
+fn fixture_repo() -> TempDir {
+    let dir = TempDir::new().expect("tempdir");
+    std::fs::write(
+        dir.path().join("lib.rs"),
+        "fn foo() -> i32 {\n    1\n}\n\nfn bar() -> i32 {\n    2\n}\n",
+    )
+    .expect("write lib.rs");
+    dir
+}
+
+fn utf8_root(dir: &TempDir) -> Utf8PathBuf {
+    Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("temp dir path is valid UTF-8")
+}
+
+#[tokio::test]
+async fn containment_children_recalls_real_ingested_children_and_gate_rejects_before_they_are_summarized()
+ {
+    let storage = TursoStorage::open_in_memory().await.expect("open");
+    Storage::ensure_schema(&storage)
+        .await
+        .expect("ensure_schema");
+    let shared = SharedTurso(Arc::new(storage));
+
+    let repo = fixture_repo();
+    let root = utf8_root(&repo);
+    let artifact = ArtifactRef::new("github.com/hylla-io/enrich-real-ingest-fixture", "main")
+        .expect("well-formed artifact ref");
+    let scope = Scope::Artifact(artifact.clone());
+
+    // Real bage parsing (`FileParser::parse_file`) + the real code builder
+    // (`CodeBuilder::build_file`), applied through the real storage
+    // `apply()` write primitive — the same `Route::Bage` path
+    // `hylla_ingest::runner::run_file` dispatches a `.rs` file through, just
+    // driven directly rather than via `IngestPipeline` (see
+    // [`SharedTurso`]'s `NodeLookup` impl doc for why).
+    let parser = FileParser::new();
+    let file_path = root.join("lib.rs");
+    let parsed = parser
+        .parse_file(&file_path)
+        .expect("real bage parse of the fixture file");
+    let build = CodeBuilder::new(&shared)
+        .build_file(&artifact, Version::new(1), &parsed)
+        .await
+        .expect("real CodeBuilder::build_file over the parsed fixture");
+    assert!(
+        !build.nodes.is_empty() && !build.edges.is_empty(),
+        "expected real non-zero node/edge output from the code builder, got {build:?}"
+    );
+
+    let cs = ChangeSet {
+        scope: scope.clone(),
+        evict_file_paths: Vec::new(),
+        nodes: build.nodes,
+        edges: build.edges,
+    };
+    shared.apply(cs).await.expect("apply the real build output");
+
+    // `shared` is the SAME store the real build output above just landed
+    // in — driving the enrichment handlers over this store means every
+    // node/edge `containment_children`/`submit_summaries` sees below is
+    // exactly what real ingest wrote, never a hand-built stand-in.
+    let store = RealStore(shared);
+
+    // The real `code.File` parent id `CodeBuilder::build_file` mints —
+    // `NodeIdBuilder::new(artifact).segment(parsed.file_path)`, the same
+    // convention every builder in this workspace uses (see
+    // `hylla_ingest::builder::code::file_node`).
+    let parent_id = hylla_model::NodeIdBuilder::new(&artifact)
+        .segment(parsed.file_path.as_str())
+        .build();
+
+    let children = containment_children(&store, &scope, &parent_id)
+        .await
+        .expect("containment_children over a real-ingested parent");
+    assert!(
+        !children.is_empty(),
+        "a real code.File parent must have real containment children from real bage parsing, \
+         got none — this is exactly the regression a hand-built fixture cannot catch"
+    );
+
+    // Builds a `SummarySubmission` for `node_id`: `status`/`review_due`/
+    // `review_pass` are placeholders `submit_summaries` overwrites itself
+    // once (if) the gate accepts this item (see `handlers::submit`'s module
+    // doc for why the handler, not the caller, owns those three fields).
+    fn submission(node_id: NodeId, summary: &str) -> SummarySubmission {
+        SummarySubmission {
+            node_id,
+            enrichment: Enrichment {
+                algo_provenance: "human-curated".into(),
+                algo_version: "v1".into(),
+                review_due: false,
+                last_reviewed_at: None,
+                review_pass: 0,
+                status: EnrichmentStatus::Enriched,
+                summary: summary.to_string(),
+            },
+        }
+    }
+
+    // The root-first rejection: submitting a summary for `lib.rs` before any
+    // of its real children are summarized must be rejected by the
+    // containment-completeness gate, typed, not silently accepted.
+    let policy = DefaultEligibilityPolicy;
+    let outcomes = submit_summaries(
+        &store,
+        &policy,
+        &scope,
+        vec![submission(
+            parent_id.clone(),
+            "lib.rs defines two arithmetic helper functions.",
+        )],
+    )
+    .await;
+
+    assert_eq!(outcomes.len(), 1);
+    assert!(
+        matches!(outcomes[0], hylla_enrich::SubmitOutcome::Rejected { .. }),
+        "submitting the parent before its real children are summarized must be rejected: {:?}",
+        outcomes[0]
+    );
+
+    // Now summarize every real child, then retry the parent — it must be
+    // accepted once its actual containment children are all satisfied.
+    let child_submissions = children
+        .iter()
+        .map(|child_id| {
+            submission(
+                child_id.clone(),
+                &format!("{child_id} does one arithmetic thing."),
+            )
+        })
+        .collect();
+    let child_outcomes = submit_summaries(&store, &policy, &scope, child_submissions).await;
+    assert!(
+        child_outcomes
+            .iter()
+            .all(|o| matches!(o, hylla_enrich::SubmitOutcome::Accepted { .. })),
+        "every real child (no unsatisfied containment deps of its own) must be accepted: {child_outcomes:?}"
+    );
+
+    let parent_outcomes = submit_summaries(
+        &store,
+        &policy,
+        &scope,
+        vec![submission(
+            parent_id.clone(),
+            "lib.rs defines two arithmetic helper functions.",
+        )],
+    )
+    .await;
+    assert!(
+        matches!(
+            parent_outcomes[0],
+            hylla_enrich::SubmitOutcome::Accepted { .. }
+        ),
+        "the parent must be accepted once every real containment child is summarized: {:?}",
+        parent_outcomes[0]
+    );
+}

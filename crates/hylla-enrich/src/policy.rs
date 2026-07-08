@@ -121,6 +121,7 @@ mod tests {
             kind: kind.into(),
             name: "x".into(),
             locator: None,
+            content: None,
         }
     }
 

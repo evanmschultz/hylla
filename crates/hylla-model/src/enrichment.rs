@@ -1,11 +1,24 @@
 //! Enrichment state — the 6 flat `enrichment_*` predicates every enriched
-//! node carries (SPEC §4.1.1, §6.3).
+//! node carries (SPEC §4.1.1, §6.3), plus the summary prose itself.
 //!
 //! Modeled as flat scalar fields on a struct, NOT a JSON blob: the Go MVP's
 //! rejected `enrichment_metadata` JSON-blob predicate made these fields
 //! unqueryable at the storage layer, which the rebuild explicitly reverses
 //! (`docs/RUST_REWRITE_EVALUATION.md` "no bytes/blobs in the graph" rule
 //! extended to "no opaque JSON blobs for queryable state" either).
+//!
+//! `summary` carries the grounded prose text itself — the Go MVP's
+//! `enrichment_summary` predicate (SPEC §4.1.1's "every node-level predicate"
+//! reference at SPEC.md:259 lists `summary` alongside the flat
+//! `enrichment_*` provenance fields). Without it, `hylla_submit_summary` had
+//! nowhere to put the text an agent actually wrote, and
+//! `hylla_enrichment_context` could report only THAT a child was summarized,
+//! never WHAT it said — defeating the whole point of bottom-up grounding
+//! (a parent's context pull needs its children's summary TEXT, not just a
+//! boolean). Kept on `Enrichment` (not a bare field on `Node`) because a
+//! summary is inherently part of the enrichment record's lifecycle: it does
+//! not exist before enrichment, and is overwritten together with
+//! `review_pass`/`status` on every re-review pass.
 
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
@@ -49,6 +62,10 @@ pub struct Enrichment {
     pub review_pass: u32,
     /// Whether this node is enriched or was classified ineligible.
     pub status: EnrichmentStatus,
+    /// The grounded summary prose itself, as accepted by
+    /// `hylla_submit_summary`. Empty for an `EnrichmentIneligible` node
+    /// (there is nothing to summarize a stub/anonymous-block node with).
+    pub summary: String,
 }
 
 #[cfg(test)]
@@ -79,10 +96,32 @@ mod tests {
             last_reviewed_at: Some(OffsetDateTime::UNIX_EPOCH),
             review_pass: 3,
             status: EnrichmentStatus::Enriched,
+            summary: "This function parses the config file.".to_string(),
         };
         let json = serde_json::to_string(&e).unwrap();
         let back: Enrichment = serde_json::from_str(&json).unwrap();
         assert_eq!(back, e);
+    }
+
+    #[test]
+    fn enrichment_summary_prose_survives_the_json_round_trip_verbatim() {
+        // The load-bearing regression proof for the bug this field exists to
+        // fix: the summary TEXT itself (not just the fact that a summary
+        // exists) must be exactly recoverable after a storage round-trip.
+        let prose = "Implements bottom-up recursive descent parsing for the \
+                     grammar defined in section 3.";
+        let e = Enrichment {
+            algo_provenance: SmolStr::from("summarize@0.1.0"),
+            algo_version: SmolStr::from("v1"),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: EnrichmentStatus::Enriched,
+            summary: prose.to_string(),
+        };
+        let json = serde_json::to_string(&e).unwrap();
+        let back: Enrichment = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.summary, prose);
     }
 
     #[test]

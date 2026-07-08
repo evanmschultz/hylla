@@ -91,6 +91,13 @@ pub struct NodeCore {
     /// Byte-range/hash locator bundle; `None` for non-byte-addressable
     /// content (PDF/EPUB pages, `Position == nil` per SPEC §6.6).
     pub locator: Option<Locator>,
+    /// Raw extracted text for nodes whose content is not reconstructible
+    /// from a byte-range locator into source (SPEC §6.6.6): PDF/EPUB page
+    /// text today. `None` for `code.*`/`concept.*` nodes, whose text lives
+    /// in the source file at `locator`'s range and would otherwise
+    /// duplicate storage (per the content-duplication invariant, SPEC
+    /// around line 55).
+    pub content: Option<String>,
 }
 
 impl Validate for NodeCore {
@@ -166,6 +173,7 @@ mod tests {
             kind: SmolStr::from("code.Function"),
             name: SmolStr::from("do_thing"),
             locator: Some(locator()),
+            content: None,
         }
     }
 

@@ -107,6 +107,7 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
         last_reviewed_at: None,
         review_pass: 1,
         status: EnrichmentStatus::Enriched,
+        summary: "foo does the thing".to_string(),
     });
     storage
         .apply(ChangeSet {

@@ -134,6 +134,7 @@ pub async fn submit_concepts(
                 kind: SmolStr::from("concept.Concept"),
                 name: SmolStr::from(slug.as_str()),
                 locator: None,
+                content: None,
             },
             version: VersionWindow::open(CONCEPT_VERSION),
             enrichment: None,

@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     version_start INTEGER NOT NULL,
     version_end INTEGER,
     enrichment_json TEXT,
+    content TEXT,
     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
 );
 

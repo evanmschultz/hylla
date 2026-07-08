@@ -162,6 +162,7 @@ pub async fn land_drift_findings(
                 kind: DRIFT_FINDING_NODE_KIND.into(),
                 name: format!("{}: {}", drift.package, drift_kind_rule_id(drift.kind)).into(),
                 locator: None,
+                content: None,
             },
             version: VersionWindow::open(version),
             enrichment: None,

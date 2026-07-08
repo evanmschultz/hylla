@@ -94,6 +94,7 @@ mod tests {
                 kind: SmolStr::from("code.Function"),
                 name: SmolStr::from(name),
                 locator: None,
+                content: None,
             },
             version: VersionWindow::open(Version::new(1)),
             enrichment: None,

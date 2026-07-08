@@ -489,6 +489,7 @@ async fn apply_node(
         .map(serde_json::to_string)
         .transpose()?;
     let version_end = node.version.version_end.map(Version::value);
+    let content = node.core.content.as_deref();
 
     let mut nquads = String::new();
     let mut closed = 0u64;
@@ -506,6 +507,7 @@ async fn apply_node(
                 locator_json.as_deref(),
                 version_end,
                 enrichment_json.as_deref(),
+                content,
             );
         }
         Some(row) => {
@@ -530,6 +532,7 @@ async fn apply_node(
                 locator_json.as_deref(),
                 version_end,
                 enrichment_json.as_deref(),
+                content,
             );
         }
         None => {
@@ -546,6 +549,7 @@ async fn apply_node(
                 locator_json.as_deref(),
                 version_end,
                 enrichment_json.as_deref(),
+                content,
             );
         }
     }
@@ -597,6 +601,7 @@ fn push_mutable_node_fields(
     locator_json: Option<&str>,
     version_end: Option<i64>,
     enrichment_json: Option<&str>,
+    content: Option<&str>,
 ) {
     let s = subject.render();
     out.push_str(&format!(
@@ -628,6 +633,12 @@ fn push_mutable_node_fields(
             dql_string_literal(ej)
         ));
     }
+    if let Some(c) = content {
+        out.push_str(&format!(
+            "{s} <hylla.content> {} .\n",
+            dql_string_literal(c)
+        ));
+    }
 }
 
 /// Appends N-Quads inserting a brand-new node row as a blank node
@@ -647,6 +658,7 @@ fn push_new_node(
     locator_json: Option<&str>,
     version_end: Option<i64>,
     enrichment_json: Option<&str>,
+    content: Option<&str>,
 ) {
     let identity = node_identity(scope_kind, artifact_id, branch, node_id, version_start);
     out.push_str(&format!(
@@ -682,6 +694,7 @@ fn push_new_node(
         locator_json,
         version_end,
         enrichment_json,
+        content,
     );
 }
 
@@ -881,6 +894,7 @@ mod tests {
                 kind: "code.Function".into(),
                 name: "thing".into(),
                 locator: None,
+                content: None,
             },
             version: VersionWindow::open(Version::new(version_start)),
             enrichment: None,

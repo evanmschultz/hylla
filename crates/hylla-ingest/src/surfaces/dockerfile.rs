@@ -118,6 +118,7 @@ impl SurfaceWalker for DockerfileWalker {
                     kind: "build.Dockerfile".into(),
                     name: name.into(),
                     locator: Some(locator),
+                    content: None,
                 },
                 version: VersionWindow::open(version),
                 enrichment: None,

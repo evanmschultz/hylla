@@ -33,7 +33,7 @@ use crate::schema::{dql_string_literal, scope_identity_segments};
 /// Predicates projected back for a full [`Node`] row (`reads.rs`).
 pub(crate) const NODE_FIELDS: &str = "hylla.identity hylla.scope_kind hylla.artifact_id \
      hylla.branch hylla.node_id hylla.kind hylla.name hylla.locator_json hylla.version_start \
-     hylla.version_end hylla.enrichment_json";
+     hylla.version_end hylla.enrichment_json hylla.content";
 
 /// Predicates projected back for a full [`Edge`] row (`reads.rs`).
 pub(crate) const EDGE_FIELDS: &str = "hylla.identity hylla.scope_kind hylla.artifact_id \
@@ -65,6 +65,8 @@ pub(crate) struct NodeRow {
     version_end: Option<i64>,
     #[serde(rename = "hylla.enrichment_json")]
     enrichment_json: Option<String>,
+    #[serde(rename = "hylla.content")]
+    content: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -296,6 +298,7 @@ pub(crate) fn row_to_node(row: NodeRow) -> Result<Node, DgraphError> {
             kind: row.kind.into(),
             name: row.name.into(),
             locator,
+            content: row.content,
         },
         version: VersionWindow {
             version_start: Version::new(row.version_start),

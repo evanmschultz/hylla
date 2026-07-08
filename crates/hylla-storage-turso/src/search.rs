@@ -15,7 +15,8 @@
 //! (today or in any future unit) is mirrored automatically, with zero
 //! Rust-side coupling between the two modules.
 //!
-//! `nodes_fts` indexes only `name` (bm25-ranked); `node_id` is carried
+//! `nodes_fts` indexes `name` and `content` (bm25-ranked across both,
+//! unqualified `MATCH` searches every indexed column); `node_id` is carried
 //! `UNINDEXED` purely so the trigger has an explicit rowid-keyed row to
 //! delete/replace. A search hit is reconstructed by joining back to `nodes`
 //! on `rowid` so `search()` can filter to HEAD (`version_end IS NULL`) and
@@ -54,16 +55,17 @@ use crate::{TursoError, TursoStorage, scope_columns};
 const SEARCH_SCHEMA_SQL: &str = r#"
 CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
     node_id UNINDEXED,
-    name
+    name,
+    content
 );
 
 CREATE TRIGGER IF NOT EXISTS nodes_fts_ai AFTER INSERT ON nodes BEGIN
-    INSERT INTO nodes_fts(rowid, node_id, name) VALUES (new.rowid, new.node_id, new.name);
+    INSERT INTO nodes_fts(rowid, node_id, name, content) VALUES (new.rowid, new.node_id, new.name, new.content);
 END;
 
 CREATE TRIGGER IF NOT EXISTS nodes_fts_au AFTER UPDATE ON nodes BEGIN
     DELETE FROM nodes_fts WHERE rowid = old.rowid;
-    INSERT INTO nodes_fts(rowid, node_id, name) VALUES (new.rowid, new.node_id, new.name);
+    INSERT INTO nodes_fts(rowid, node_id, name, content) VALUES (new.rowid, new.node_id, new.name, new.content);
 END;
 
 CREATE TRIGGER IF NOT EXISTS nodes_fts_ad AFTER DELETE ON nodes BEGIN

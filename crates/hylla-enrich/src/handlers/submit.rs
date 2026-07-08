@@ -154,6 +154,7 @@ mod tests {
                 kind: kind.into(),
                 name: segment.into(),
                 locator: None,
+                content: None,
             },
             version: VersionWindow::open(Version::new(version)),
             enrichment: None,
@@ -164,7 +165,7 @@ mod tests {
         Edge {
             from: NodeIdBuilder::new(artifact).segment(from).build(),
             to: NodeIdBuilder::new(artifact).segment(to).build(),
-            kind: "code.contains".into(),
+            kind: crate::handlers::context::CONTAINS_KIND.into(),
             scope: Scope::Artifact(artifact.clone()),
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
@@ -188,6 +189,7 @@ mod tests {
                 last_reviewed_at: None,
                 review_pass: 0,
                 status: EnrichmentStatus::Enriched,
+                summary: "a grounded summary of this node".to_string(),
             },
         }
     }
@@ -260,6 +262,7 @@ mod tests {
         assert_eq!(enrichment.status, EnrichmentStatus::Enriched);
         assert_eq!(enrichment.review_pass, 1);
         assert!(!enrichment.review_due);
+        assert_eq!(enrichment.summary, "a grounded summary of this node");
     }
 
     #[tokio::test]

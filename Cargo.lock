@@ -1531,6 +1531,8 @@ dependencies = [
  "async-trait",
  "camino",
  "futures",
+ "hylla-blob-fs",
+ "hylla-ingest",
  "hylla-model",
  "hylla-storage",
  "hylla-storage-turso",

@@ -30,7 +30,7 @@ use crate::page::build_page;
 use crate::{TursoError, TursoStorage, scope_columns};
 
 const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, kind, name, \
-     locator_json, version_start, version_end, enrichment_json";
+     locator_json, version_start, version_end, enrichment_json, content";
 
 const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, kind, \
      algo_provenance, confidence, confidence_tier, version_start, version_end";
@@ -424,6 +424,7 @@ fn row_to_node(row: &Row) -> Result<Node, TursoError> {
     let version_start: i64 = row.get(7)?;
     let version_end: Option<i64> = row.get(8)?;
     let enrichment_json: Option<String> = row.get(9)?;
+    let content: Option<String> = row.get(10)?;
 
     let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
     let id = parse_node_id(&node_id)?;
@@ -441,6 +442,7 @@ fn row_to_node(row: &Row) -> Result<Node, TursoError> {
             kind: kind.into(),
             name: name.into(),
             locator,
+            content,
         },
         version: VersionWindow {
             version_start: Version::new(version_start),

@@ -59,6 +59,10 @@ pub struct NodeFullOutput {
     /// Byte-range locator, if the node is byte-addressable (`None` for
     /// non-byte-addressable content like PDF/EPUB pages).
     pub locator: Option<LocatorDto>,
+    /// Raw extracted text (Layer2 page text for `doc.Page` nodes); `None`
+    /// for `code.*`/`doc.Section` nodes, whose text is reconstructible from
+    /// the source file at `locator`'s range instead.
+    pub content: Option<String>,
     /// The version this row became current at.
     pub version_start: i64,
     /// The version this row stopped being current at, or `None` if it is
@@ -67,6 +71,9 @@ pub struct NodeFullOutput {
     /// `enrichment_status` if this node has been enriched or marked
     /// ineligible, `None` if it hasn't reached the enrichment pipeline yet.
     pub enrichment_status: Option<String>,
+    /// This node's grounded summary prose, once `enrichment_status` is
+    /// `enriched`.
+    pub summary: Option<String>,
 }
 
 #[tool_router(router = read_tool_router, vis = "pub(crate)")]
@@ -115,8 +122,14 @@ impl HyllaServer {
                 start_line: l.start_line,
                 end_line: l.end_line,
             }),
+            content: node.core.content,
             version_start: node.version.version_start.value(),
             version_end: node.version.version_end.map(|v| v.value()),
+            summary: node
+                .enrichment
+                .as_ref()
+                .filter(|e| e.status == hylla_model::EnrichmentStatus::Enriched)
+                .map(|e| e.summary.clone()),
             enrichment_status: node.enrichment.map(|e| match e.status {
                 hylla_model::EnrichmentStatus::Enriched => "enriched".to_string(),
                 hylla_model::EnrichmentStatus::EnrichmentIneligible => {
@@ -152,6 +165,7 @@ mod tests {
                 kind: kind.into(),
                 name: name.into(),
                 locator: None,
+                content: None,
             },
             version: VersionWindow::open(Version::new(1)),
             enrichment: None,
@@ -195,6 +209,58 @@ mod tests {
         assert_eq!(out.name, "DoThing");
         assert_eq!(out.version_start, 1);
         assert_eq!(out.version_end, None);
+    }
+
+    #[tokio::test]
+    async fn hylla_node_full_surfaces_a_pages_stored_content_text() {
+        let artifact = artifact();
+        let mut target = node(&artifact, "doc.pdf/0", "doc.Page", "page-0");
+        target.core.content = Some("the extracted page body text".to_string());
+        let target_id = target.core.id.clone();
+        let server = server_with(target, ScopeBinding::unrestricted()).await;
+
+        let out = server
+            .run_node_full(NodeFullParams {
+                id: target_id.to_string(),
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+            })
+            .await
+            .expect("node_full");
+
+        assert_eq!(out.content.as_deref(), Some("the extracted page body text"));
+    }
+
+    #[tokio::test]
+    async fn hylla_node_full_surfaces_an_enriched_nodes_summary_text() {
+        let artifact = artifact();
+        let mut target = node(&artifact, "target.rs", "code.Function", "DoThing");
+        target.enrichment = Some(hylla_model::Enrichment {
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: hylla_model::EnrichmentStatus::Enriched,
+            summary: "Parses the input buffer into tokens.".to_string(),
+        });
+        let target_id = target.core.id.clone();
+        let server = server_with(target, ScopeBinding::unrestricted()).await;
+
+        let out = server
+            .run_node_full(NodeFullParams {
+                id: target_id.to_string(),
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+            })
+            .await
+            .expect("node_full");
+
+        assert_eq!(
+            out.summary.as_deref(),
+            Some("Parses the input buffer into tokens.")
+        );
+        assert_eq!(out.enrichment_status.as_deref(), Some("enriched"));
     }
 
     #[tokio::test]
