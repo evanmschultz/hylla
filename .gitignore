@@ -81,10 +81,8 @@ Thumbs.db
 .claude/agents/*
 !.claude/agents/*.md
 
-# graphify machine-local state (regenerated per host)
-graphify-out/.graphify_python
-graphify-out/.graphify_root
-graphify-out/.graphify_uncached.txt
+# graphify machine-local state (regenerated per host, never tracked — dev ruling 2026-07-10)
+graphify-out/
 
 # vendored native libs (downloaded per-host)
 vendor/

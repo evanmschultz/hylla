@@ -1,1 +1,0 @@
-{"nodes": [], "edges": [{"source": "icons_icon", "target": "public_tauri", "relation": "semantically_similar_to", "confidence": "INFERRED", "confidence_score": 0.95, "source_file": "app/src-tauri/icons/icon.png", "source_location": null, "weight": 1.0}], "hyperedges": []}
