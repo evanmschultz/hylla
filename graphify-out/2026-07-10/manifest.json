@@ -1,0 +1,1462 @@
+{
+  ".claude/settings.json": {
+    "mtime": 1783706543.9530048,
+    "ast_hash": "7fc41e2914d561878ff2c473d10ceb47",
+    "semantic_hash": ""
+  },
+  ".mcp.json": {
+    "mtime": 1783483342.1995964,
+    "ast_hash": "9f2bf1818b74eae796be0064da1ffe80",
+    "semantic_hash": "9f2bf1818b74eae796be0064da1ffe80"
+  },
+  "xtask/src/main.rs": {
+    "mtime": 1783409004.5142388,
+    "ast_hash": "876031b015e8009ec8fc24b8bac73f5f",
+    "semantic_hash": "876031b015e8009ec8fc24b8bac73f5f"
+  },
+  ".claude/agents/ta-closeout.md": {
+    "mtime": 1783703848.6884167,
+    "ast_hash": "09bf4143ef7b9855e539fbdc1301843e",
+    "semantic_hash": ""
+  },
+  ".claude/agents/ta-fe-builder.md": {
+    "mtime": 1783717847.452705,
+    "ast_hash": "a78c81aa097affdc326a9ad8a0fdf534",
+    "semantic_hash": ""
+  },
+  ".claude/agents/ta-fe-planning.md": {
+    "mtime": 1783717850.1904387,
+    "ast_hash": "e88bbf3d3ab5710798161d5c823d3537",
+    "semantic_hash": ""
+  },
+  ".claude/agents/ta-fe-qa-falsification.md": {
+    "mtime": 1783717858.7816508,
+    "ast_hash": "b8ab3aac647ec66ba38057a87dc4c4ee",
+    "semantic_hash": ""
+  },
+  ".claude/agents/ta-fe-qa-proof.md": {
+    "mtime": 1783717852.8975997,
+    "ast_hash": "b5bc8f9b0898548a8b20319a67fd8f10",
+    "semantic_hash": ""
+  },
+  ".claude/agents/ta-rs-builder.md": {
+    "mtime": 1783717815.5718732,
+    "ast_hash": "4bdbe456cf10c62b203266917c7f2adc",
+    "semantic_hash": ""
+  },
+  ".claude/agents/ta-rs-planning.md": {
+    "mtime": 1783717825.9373724,
+    "ast_hash": "17f7088581b38fb48dcb2747d3a1310a",
+    "semantic_hash": ""
+  },
+  ".claude/agents/ta-rs-qa-falsification.md": {
+    "mtime": 1783717831.1315982,
+    "ast_hash": "f039e0beeeb87136ad27e93cc00f523d",
+    "semantic_hash": ""
+  },
+  ".claude/agents/ta-rs-qa-proof.md": {
+    "mtime": 1783717844.1611824,
+    "ast_hash": "82073f8c065e5e6d01f15816f8df566b",
+    "semantic_hash": ""
+  },
+  ".github/workflows/ci.yml": {
+    "mtime": 1783482004.7337914,
+    "ast_hash": "170c9d944a4b9b9908ff0342f0078ca7",
+    "semantic_hash": "170c9d944a4b9b9908ff0342f0078ca7"
+  },
+  ".github/workflows/release.yml": {
+    "mtime": 1783397389.6732194,
+    "ast_hash": "ce2ab97edd830975d4f96eafe021a5f9",
+    "semantic_hash": "ce2ab97edd830975d4f96eafe021a5f9"
+  },
+  "CLAUDE.md": {
+    "mtime": 1783717808.852192,
+    "ast_hash": "598e960dbbf2942f9ba5afa7267e406c",
+    "semantic_hash": ""
+  },
+  "README.md": {
+    "mtime": 1783716420.54416,
+    "ast_hash": "c4581ed1a545b9f573890f4d066704b0",
+    "semantic_hash": ""
+  },
+  "REWRITE_KICKOFF.md": {
+    "mtime": 1783390327.7647085,
+    "ast_hash": "68fe42843ed463aa10e484fafa3d7677",
+    "semantic_hash": "68fe42843ed463aa10e484fafa3d7677"
+  },
+  "SPEC.md": {
+    "mtime": 1783489092.266797,
+    "ast_hash": "11b01471de98c47ae0f7ad20e1709711",
+    "semantic_hash": "11b01471de98c47ae0f7ad20e1709711"
+  },
+  "docs/DEPENDENCIES.md": {
+    "mtime": 1783716810.8728838,
+    "ast_hash": "27b3ae8ac5ddcd6aee9e4baf0717b499",
+    "semantic_hash": ""
+  },
+  "docs/RUST_REWRITE_EVALUATION.md": {
+    "mtime": 1783393725.4514132,
+    "ast_hash": "4f80f59a8eb0bf3cde9295e6ca5948ce",
+    "semantic_hash": "4f80f59a8eb0bf3cde9295e6ca5948ce"
+  },
+  "docs/RUST_REWRITE_LESSONS.md": {
+    "mtime": 1783393725.4516404,
+    "ast_hash": "ac93bf7f397f860855395da62cf90c39",
+    "semantic_hash": "ac93bf7f397f860855395da62cf90c39"
+  },
+  "docs/dep-digests/bage.md": {
+    "mtime": 1783403346.4464352,
+    "ast_hash": "3225c6b517e36004c7c6cc2569ef6f61",
+    "semantic_hash": "3225c6b517e36004c7c6cc2569ef6f61"
+  },
+  "docs/dep-digests/flyta.md": {
+    "mtime": 1783403363.9367118,
+    "ast_hash": "ce0dfa590aa1a4ea3c1ca2256cd171ea",
+    "semantic_hash": "ce0dfa590aa1a4ea3c1ca2256cd171ea"
+  },
+  "docs/legacy-reference/HYLLA_NODE_CONTRACT.md": {
+    "mtime": 1783393725.4433925,
+    "ast_hash": "c2682fdaeec2891b6a06e611d744f706",
+    "semantic_hash": "c2682fdaeec2891b6a06e611d744f706"
+  },
+  "docs/legacy-reference/MCP_TOOLS.md": {
+    "mtime": 1783392587.515314,
+    "ast_hash": "965ea152b25faa7dd90b5c8396ff3ed7",
+    "semantic_hash": "965ea152b25faa7dd90b5c8396ff3ed7"
+  },
+  "docs/legacy-reference/POLYGLOT_GDD_DESIGN_NOTES.md": {
+    "mtime": 1783393725.444325,
+    "ast_hash": "9beba2b658b62bbcfae53f26dd024a4d",
+    "semantic_hash": "9beba2b658b62bbcfae53f26dd024a4d"
+  },
+  "docs/legacy-reference/README_NOTES.md": {
+    "mtime": 1783392587.5187492,
+    "ast_hash": "9b47ee6fe1ee2f02294188bcad8f1cf0",
+    "semantic_hash": "9b47ee6fe1ee2f02294188bcad8f1cf0"
+  },
+  "docs/legacy-reference/TUI_GRAPH_EXPLORER_CONSENSUS_2026_04_01.md": {
+    "mtime": 1783392587.5221014,
+    "ast_hash": "a8b28073cf3fde920ff73178bd6d0b3a",
+    "semantic_hash": "a8b28073cf3fde920ff73178bd6d0b3a"
+  },
+  "docs/legacy-reference/VERSION_SNAPSHOT_LINEAGE_WORKLOG_2026_04_02.md": {
+    "mtime": 1783392587.5233998,
+    "ast_hash": "d9f7fc417fe96ddbbc56807dc78a9e2f",
+    "semantic_hash": "d9f7fc417fe96ddbbc56807dc78a9e2f"
+  },
+  "docs/legacy-reference/code_graph_architecture.md": {
+    "mtime": 1783393725.4502132,
+    "ast_hash": "4fa760ff640cc19e5da4698d482326a6",
+    "semantic_hash": "4fa760ff640cc19e5da4698d482326a6"
+  },
+  "docs/legacy-reference/investigation-layer-design-2026-06-15.md": {
+    "mtime": 1783393725.4519503,
+    "ast_hash": "462b634415244ae55fae86d326bc77d2",
+    "semantic_hash": "462b634415244ae55fae86d326bc77d2"
+  },
+  "app/package.json": {
+    "mtime": 1783445019.8194215,
+    "ast_hash": "ea0c860e528e67164ced77d8c3fe46e1",
+    "semantic_hash": "ea0c860e528e67164ced77d8c3fe46e1"
+  },
+  "app/playwright.config.ts": {
+    "mtime": 1783461752.7133117,
+    "ast_hash": "717ece8f7b81b4f3e6291c3cdf0e042a",
+    "semantic_hash": "717ece8f7b81b4f3e6291c3cdf0e042a"
+  },
+  "app/src-tauri/build.rs": {
+    "mtime": 1783408216.426236,
+    "ast_hash": "1be34a5c61c2c35365de3dab14298f0b",
+    "semantic_hash": "1be34a5c61c2c35365de3dab14298f0b"
+  },
+  "app/src-tauri/capabilities/default.json": {
+    "mtime": 1783408216.4264138,
+    "ast_hash": "d2b1ea61ac2075eb0d44587bf81ee127",
+    "semantic_hash": "d2b1ea61ac2075eb0d44587bf81ee127"
+  },
+  "app/src-tauri/gen/schemas/acl-manifests.json": {
+    "mtime": 1783443937.4148555,
+    "ast_hash": "e12fc02d1f43ed07a93573f4300d3256",
+    "semantic_hash": "e12fc02d1f43ed07a93573f4300d3256"
+  },
+  "app/src-tauri/gen/schemas/capabilities.json": {
+    "mtime": 1783443937.4209075,
+    "ast_hash": "b4b4509fac6d93c938aeea37674d7c0e",
+    "semantic_hash": "b4b4509fac6d93c938aeea37674d7c0e"
+  },
+  "app/src-tauri/gen/schemas/desktop-schema.json": {
+    "mtime": 1783443937.419539,
+    "ast_hash": "6975e4004d8ce9bf3b222a0e392476ce",
+    "semantic_hash": "6975e4004d8ce9bf3b222a0e392476ce"
+  },
+  "app/src-tauri/gen/schemas/macOS-schema.json": {
+    "mtime": 1783443937.419539,
+    "ast_hash": "6975e4004d8ce9bf3b222a0e392476ce",
+    "semantic_hash": "6975e4004d8ce9bf3b222a0e392476ce"
+  },
+  "app/src-tauri/src/lib.rs": {
+    "mtime": 1783456553.4507532,
+    "ast_hash": "86cae7c8279ffeffc103d8c3a044216d",
+    "semantic_hash": "86cae7c8279ffeffc103d8c3a044216d"
+  },
+  "app/src-tauri/src/main.rs": {
+    "mtime": 1783408216.42948,
+    "ast_hash": "84d6270fa0d45211c1386bd04bb002e8",
+    "semantic_hash": "84d6270fa0d45211c1386bd04bb002e8"
+  },
+  "app/src-tauri/tauri.conf.json": {
+    "mtime": 1783461746.8564785,
+    "ast_hash": "cabd4a73d96edc4fd5d5caf788f2f9d0",
+    "semantic_hash": "cabd4a73d96edc4fd5d5caf788f2f9d0"
+  },
+  "app/src/App.tsx": {
+    "mtime": 1783446788.8417785,
+    "ast_hash": "bdeaa3867dc86dc2ec599db1a4297236",
+    "semantic_hash": "bdeaa3867dc86dc2ec599db1a4297236"
+  },
+  "app/src/api/client.ts": {
+    "mtime": 1783466493.0974314,
+    "ast_hash": "2c1c48fd3918ab02a40a9eb357bb8f46",
+    "semantic_hash": "2c1c48fd3918ab02a40a9eb357bb8f46"
+  },
+  "app/src/api/types.ts": {
+    "mtime": 1783446658.0480113,
+    "ast_hash": "1e318d76f49510ca14b92a352e596ab2",
+    "semantic_hash": "1e318d76f49510ca14b92a352e596ab2"
+  },
+  "app/src/components/Coverage/CoverageView.tsx": {
+    "mtime": 1783466588.0856543,
+    "ast_hash": "addb5f8064a7fb0cc55e46c5bb4af7c6",
+    "semantic_hash": "addb5f8064a7fb0cc55e46c5bb4af7c6"
+  },
+  "app/src/components/Graph/GraphCanvas.tsx": {
+    "mtime": 1783445785.2360404,
+    "ast_hash": "32291a026c191979eafdf519c3f18ff5",
+    "semantic_hash": "32291a026c191979eafdf519c3f18ff5"
+  },
+  "app/src/components/Graph/GraphSidePanel.tsx": {
+    "mtime": 1783445182.3745892,
+    "ast_hash": "3bc71d8613203b3eee6d8ab57b9bb393",
+    "semantic_hash": "3bc71d8613203b3eee6d8ab57b9bb393"
+  },
+  "app/src/components/Graph/GraphView.tsx": {
+    "mtime": 1783445210.2187302,
+    "ast_hash": "f06d296d679a579d3fa75780c722f10a",
+    "semantic_hash": "f06d296d679a579d3fa75780c722f10a"
+  },
+  "app/src/components/Graph/NodeTree.tsx": {
+    "mtime": 1783445163.561711,
+    "ast_hash": "573d61246757565cdb5b4e45443dceee",
+    "semantic_hash": "573d61246757565cdb5b4e45443dceee"
+  },
+  "app/src/components/Ingest/IngestPanel.tsx": {
+    "mtime": 1783446738.758418,
+    "ast_hash": "65cb6dcf5714b55f8824e918f6fe6989",
+    "semantic_hash": "65cb6dcf5714b55f8824e918f6fe6989"
+  },
+  "app/src/env.d.ts": {
+    "mtime": 1783443848.7553582,
+    "ast_hash": "e7c0cc3dce304a617254b84a8f2b11d0",
+    "semantic_hash": "e7c0cc3dce304a617254b84a8f2b11d0"
+  },
+  "app/src/index.tsx": {
+    "mtime": 1783408216.4301677,
+    "ast_hash": "83c785e0bee1cb18fda17fe6803857e9",
+    "semantic_hash": "83c785e0bee1cb18fda17fe6803857e9"
+  },
+  "app/src/lib/events.ts": {
+    "mtime": 1783446686.4421186,
+    "ast_hash": "8a6b38de12f21ac32f098b22cf0b64ea",
+    "semantic_hash": "8a6b38de12f21ac32f098b22cf0b64ea"
+  },
+  "app/src/lib/layout.ts": {
+    "mtime": 1783446208.1246219,
+    "ast_hash": "ea3e504de8ccc8cba413098b828d3890",
+    "semantic_hash": "ea3e504de8ccc8cba413098b828d3890"
+  },
+  "app/src/ui/Alert.tsx": {
+    "mtime": 1783443810.7612033,
+    "ast_hash": "1276c8201c9f0ea00cd08ec2382d068e",
+    "semantic_hash": "1276c8201c9f0ea00cd08ec2382d068e"
+  },
+  "app/src/ui/Button.tsx": {
+    "mtime": 1783443781.0659788,
+    "ast_hash": "f1aba46b114882d78cc5d1972344e2f3",
+    "semantic_hash": "f1aba46b114882d78cc5d1972344e2f3"
+  },
+  "app/src/ui/Input.tsx": {
+    "mtime": 1783443788.1067967,
+    "ast_hash": "02032810b39bd8e4ae9e41bd0c4bfeec",
+    "semantic_hash": "02032810b39bd8e4ae9e41bd0c4bfeec"
+  },
+  "app/src/ui/Layout.tsx": {
+    "mtime": 1783443861.2357128,
+    "ast_hash": "0001cbb4cbb0d39649e18ad58ba7bd59",
+    "semantic_hash": "0001cbb4cbb0d39649e18ad58ba7bd59"
+  },
+  "app/src/ui/Panel.tsx": {
+    "mtime": 1783443794.2417982,
+    "ast_hash": "5040aabe5eeca25f54252e883b9f9799",
+    "semantic_hash": "5040aabe5eeca25f54252e883b9f9799"
+  },
+  "app/src/ui/Tag.tsx": {
+    "mtime": 1783443800.7974956,
+    "ast_hash": "c91d7eadd72effd2f5b5db11f638c21d",
+    "semantic_hash": "c91d7eadd72effd2f5b5db11f638c21d"
+  },
+  "app/src/views/ArtifactList.tsx": {
+    "mtime": 1783443884.6843824,
+    "ast_hash": "e54b0bde7359932942f90255d2817c81",
+    "semantic_hash": "e54b0bde7359932942f90255d2817c81"
+  },
+  "app/src/views/Search.tsx": {
+    "mtime": 1783443895.7261007,
+    "ast_hash": "ef75a94242c2649fd67ef7ab6a898904",
+    "semantic_hash": "ef75a94242c2649fd67ef7ab6a898904"
+  },
+  "app/src/vite-env.d.ts": {
+    "mtime": 1783408216.4302244,
+    "ast_hash": "0352474ba2918efe13895edbc3780d94",
+    "semantic_hash": "0352474ba2918efe13895edbc3780d94"
+  },
+  "app/tests/e2e/artifacts-and-search.spec.ts": {
+    "mtime": 1783466493.097616,
+    "ast_hash": "fa9d65e46edf6c56082c64200f2c8ca8",
+    "semantic_hash": "fa9d65e46edf6c56082c64200f2c8ca8"
+  },
+  "app/tests/e2e/backend-down.spec.ts": {
+    "mtime": 1783466493.0977542,
+    "ast_hash": "969dbfa9c8de672b923e636fe585a89f",
+    "semantic_hash": "969dbfa9c8de672b923e636fe585a89f"
+  },
+  "app/tests/e2e/graph.spec.ts": {
+    "mtime": 1783466493.0978823,
+    "ast_hash": "e5635024a5b265d86e14fdd8f8566d0d",
+    "semantic_hash": "e5635024a5b265d86e14fdd8f8566d0d"
+  },
+  "app/tests/ingest.spec.ts": {
+    "mtime": 1783466493.0980365,
+    "ast_hash": "959c9e04a5f5f0012489a04d01086162",
+    "semantic_hash": "959c9e04a5f5f0012489a04d01086162"
+  },
+  "app/tsconfig.json": {
+    "mtime": 1783408216.4302955,
+    "ast_hash": "2f0533a7dd86de7e6f9229f350af207c",
+    "semantic_hash": "2f0533a7dd86de7e6f9229f350af207c"
+  },
+  "app/tsconfig.node.json": {
+    "mtime": 1783408216.4303603,
+    "ast_hash": "767b2e9abe6452170cdc399ca052cfbc",
+    "semantic_hash": "767b2e9abe6452170cdc399ca052cfbc"
+  },
+  "app/vite.config.ts": {
+    "mtime": 1783466493.0981836,
+    "ast_hash": "86f35fe98c64f358227872dcd016c784",
+    "semantic_hash": "86f35fe98c64f358227872dcd016c784"
+  },
+  "crates/hylla-blob-fs/src/lib.rs": {
+    "mtime": 1783442134.8807464,
+    "ast_hash": "15ff8ad1ea3158550b45c05a59c62880",
+    "semantic_hash": "15ff8ad1ea3158550b45c05a59c62880"
+  },
+  "crates/hylla-blob-fs/src/store.rs": {
+    "mtime": 1783442143.7785335,
+    "ast_hash": "5d380df62f10c1fcebcaed5f7092b8eb",
+    "semantic_hash": "5d380df62f10c1fcebcaed5f7092b8eb"
+  },
+  "crates/hylla-checks/src/graphcheck.rs": {
+    "mtime": 1783433938.382547,
+    "ast_hash": "9db3c4bc034305ea48688ff0e29aed4f",
+    "semantic_hash": "9db3c4bc034305ea48688ff0e29aed4f"
+  },
+  "crates/hylla-checks/src/lib.rs": {
+    "mtime": 1783433897.1060445,
+    "ast_hash": "3a2b62330220e251de92a80e94817276",
+    "semantic_hash": "3a2b62330220e251de92a80e94817276"
+  },
+  "crates/hylla-checks/src/sarif_ingest.rs": {
+    "mtime": 1783473828.0578628,
+    "ast_hash": "3bc28368eeaeee887e87e2c4bdce5694",
+    "semantic_hash": "3bc28368eeaeee887e87e2c4bdce5694"
+  },
+  "crates/hylla-checks/src/topology.rs": {
+    "mtime": 1783433938.384305,
+    "ast_hash": "34733ff31eb3ea67b052eaf9498536d6",
+    "semantic_hash": "34733ff31eb3ea67b052eaf9498536d6"
+  },
+  "crates/hylla-checks/tests/sarif_ingest_fast.rs": {
+    "mtime": 1783473835.7783809,
+    "ast_hash": "81d74888b1a20791d7493c4fe8c3708c",
+    "semantic_hash": "81d74888b1a20791d7493c4fe8c3708c"
+  },
+  "crates/hylla-checks/tests/support/mod.rs": {
+    "mtime": 1783434114.0190847,
+    "ast_hash": "cfbbd2fcce9829df21493f3e384ed26a",
+    "semantic_hash": "cfbbd2fcce9829df21493f3e384ed26a"
+  },
+  "crates/hylla-checks/tests/topology_fast.rs": {
+    "mtime": 1783473628.7121549,
+    "ast_hash": "ca9b1c9649c18747b00ef966c09ddf0e",
+    "semantic_hash": "ca9b1c9649c18747b00ef966c09ddf0e"
+  },
+  "crates/hylla-cli/src/cmd/common.rs": {
+    "mtime": 1783468624.9076314,
+    "ast_hash": "cc8cc040d11a12dd9a0d2ab132d98459",
+    "semantic_hash": "cc8cc040d11a12dd9a0d2ab132d98459"
+  },
+  "crates/hylla-cli/src/cmd/config.rs": {
+    "mtime": 1783440103.5450447,
+    "ast_hash": "49c18e24d6f193e5244f22520fe7f0c1",
+    "semantic_hash": "49c18e24d6f193e5244f22520fe7f0c1"
+  },
+  "crates/hylla-cli/src/cmd/debrief.rs": {
+    "mtime": 1783473900.6200693,
+    "ast_hash": "6b530683f37eaf40189b9f74f70ce441",
+    "semantic_hash": "6b530683f37eaf40189b9f74f70ce441"
+  },
+  "crates/hylla-cli/src/cmd/ingest.rs": {
+    "mtime": 1783469690.0932176,
+    "ast_hash": "8f98b831a79e5a55fd9e5c0eb920c5d9",
+    "semantic_hash": "8f98b831a79e5a55fd9e5c0eb920c5d9"
+  },
+  "crates/hylla-cli/src/cmd/mod.rs": {
+    "mtime": 1783440240.2427905,
+    "ast_hash": "22a7d50cf4c699ca8f7ff5f9c003ed95",
+    "semantic_hash": "22a7d50cf4c699ca8f7ff5f9c003ed95"
+  },
+  "crates/hylla-cli/src/cmd/serve.rs": {
+    "mtime": 1783440196.8739915,
+    "ast_hash": "03405576b48896c332d21bf49419b6c6",
+    "semantic_hash": "03405576b48896c332d21bf49419b6c6"
+  },
+  "crates/hylla-cli/src/lib.rs": {
+    "mtime": 1783439715.6914012,
+    "ast_hash": "dd923381e007f421a0abbea14f5e1617",
+    "semantic_hash": "dd923381e007f421a0abbea14f5e1617"
+  },
+  "crates/hylla-cli/src/main.rs": {
+    "mtime": 1783440218.455305,
+    "ast_hash": "9e4aa385a1a5e0d33d3e6317e8ec6c28",
+    "semantic_hash": "9e4aa385a1a5e0d33d3e6317e8ec6c28"
+  },
+  "crates/hylla-cli/src/report.rs": {
+    "mtime": 1783440240.2431827,
+    "ast_hash": "6905c309da9e654a85e48d6dbe55d0a7",
+    "semantic_hash": "6905c309da9e654a85e48d6dbe55d0a7"
+  },
+  "crates/hylla-cli/tests/lagom_compat.rs": {
+    "mtime": 1783443387.1336977,
+    "ast_hash": "01b477f408c14ef5dab999339f6d4aec",
+    "semantic_hash": "01b477f408c14ef5dab999339f6d4aec"
+  },
+  "crates/hylla-cli/tests/search_after_cli_ingest.rs": {
+    "mtime": 1783467486.7444167,
+    "ast_hash": "fb80c6f202b593a8444fc855446a2265",
+    "semantic_hash": "fb80c6f202b593a8444fc855446a2265"
+  },
+  "crates/hylla-cli/tests/serve_stdout_purity.rs": {
+    "mtime": 1783452439.5923367,
+    "ast_hash": "576fc0a3e56ebd3203d01cc33ce634eb",
+    "semantic_hash": "576fc0a3e56ebd3203d01cc33ce634eb"
+  },
+  "crates/hylla-concept/src/analogy/prefilter.rs": {
+    "mtime": 1783432410.7604969,
+    "ast_hash": "4480f17a126f9fa529f0bb56e3479ade",
+    "semantic_hash": "4480f17a126f9fa529f0bb56e3479ade"
+  },
+  "crates/hylla-concept/src/analogy/threshold.rs": {
+    "mtime": 1783411229.5576122,
+    "ast_hash": "5aac0361d926b6642c00b31f391e8f2e",
+    "semantic_hash": "5aac0361d926b6642c00b31f391e8f2e"
+  },
+  "crates/hylla-concept/src/analogy/verdict.rs": {
+    "mtime": 1783430246.4198368,
+    "ast_hash": "2e53ed5311b0eb28e4d4949655d343f2",
+    "semantic_hash": "2e53ed5311b0eb28e4d4949655d343f2"
+  },
+  "crates/hylla-concept/src/candidate.rs": {
+    "mtime": 1783461979.5021532,
+    "ast_hash": "ee3801ea54a03f789a65e065a449d3f5",
+    "semantic_hash": "ee3801ea54a03f789a65e065a449d3f5"
+  },
+  "crates/hylla-concept/src/handlers/link.rs": {
+    "mtime": 1783433873.6562645,
+    "ast_hash": "825d1309c073fb01f0672fbfd9bc39b6",
+    "semantic_hash": "825d1309c073fb01f0672fbfd9bc39b6"
+  },
+  "crates/hylla-concept/src/handlers/submit.rs": {
+    "mtime": 1783473298.7427802,
+    "ast_hash": "8a276b01c9e6263d9fd81862fb0ce1b7",
+    "semantic_hash": "8a276b01c9e6263d9fd81862fb0ce1b7"
+  },
+  "crates/hylla-concept/src/lib.rs": {
+    "mtime": 1783433873.6571925,
+    "ast_hash": "df376073c768deda62836ffd538c3015",
+    "semantic_hash": "df376073c768deda62836ffd538c3015"
+  },
+  "crates/hylla-concept/src/mint.rs": {
+    "mtime": 1783410667.975023,
+    "ast_hash": "3f5f3d9bbbcc71e0e3ceb018e45f9d52",
+    "semantic_hash": "3f5f3d9bbbcc71e0e3ceb018e45f9d52"
+  },
+  "crates/hylla-concept/src/slug.rs": {
+    "mtime": 1783430886.5130827,
+    "ast_hash": "ed2bcac9233ff0db6c8e59574bb2f304",
+    "semantic_hash": "ed2bcac9233ff0db6c8e59574bb2f304"
+  },
+  "crates/hylla-concept/tests/analogy_llm.rs": {
+    "mtime": 1783430246.4224324,
+    "ast_hash": "3758f2d6a3ac431a7f46fef001cc8cfc",
+    "semantic_hash": "3758f2d6a3ac431a7f46fef001cc8cfc"
+  },
+  "crates/hylla-concept/tests/handlers_libsql.rs": {
+    "mtime": 1783434335.3325632,
+    "ast_hash": "6230e254d8537f91b0ecf5a3fa27d806",
+    "semantic_hash": "6230e254d8537f91b0ecf5a3fa27d806"
+  },
+  "crates/hylla-config/src/cascade.rs": {
+    "mtime": 1783469446.8174531,
+    "ast_hash": "23de5d660caa2e85f2e0e97f85a912ab",
+    "semantic_hash": "23de5d660caa2e85f2e0e97f85a912ab"
+  },
+  "crates/hylla-config/src/layers.rs": {
+    "mtime": 1783442113.757373,
+    "ast_hash": "143c16db9c836a24d1dd774a2ab1d84b",
+    "semantic_hash": "143c16db9c836a24d1dd774a2ab1d84b"
+  },
+  "crates/hylla-config/src/lib.rs": {
+    "mtime": 1783409005.4420316,
+    "ast_hash": "115112604f92a93a7854eedde7e35281",
+    "semantic_hash": "115112604f92a93a7854eedde7e35281"
+  },
+  "crates/hylla-config/src/provenance.rs": {
+    "mtime": 1783408925.9138038,
+    "ast_hash": "21b7cd45c8f165bbaeeb0e52b15fbc50",
+    "semantic_hash": "21b7cd45c8f165bbaeeb0e52b15fbc50"
+  },
+  "crates/hylla-config/src/thresholds.rs": {
+    "mtime": 1783409048.7120762,
+    "ast_hash": "0c083227981032770eb9b077d59e648e",
+    "semantic_hash": "0c083227981032770eb9b077d59e648e"
+  },
+  "crates/hylla-config/tests/cascade_and_thresholds.rs": {
+    "mtime": 1783409048.712867,
+    "ast_hash": "b001b97be583d676480069233be4ff37",
+    "semantic_hash": "b001b97be583d676480069233be4ff37"
+  },
+  "crates/hylla-debrief/src/group.rs": {
+    "mtime": 1783433871.3012185,
+    "ast_hash": "87b040de4b4eb2607deb6e779994ce98",
+    "semantic_hash": "87b040de4b4eb2607deb6e779994ce98"
+  },
+  "crates/hylla-debrief/src/lib.rs": {
+    "mtime": 1783433875.3638911,
+    "ast_hash": "5404d86c08fd557bbb7d3900855af846",
+    "semantic_hash": "5404d86c08fd557bbb7d3900855af846"
+  },
+  "crates/hylla-debrief/src/recipe.rs": {
+    "mtime": 1783433627.9300573,
+    "ast_hash": "4946870847a02fb50708f1530d79edde",
+    "semantic_hash": "4946870847a02fb50708f1530d79edde"
+  },
+  "crates/hylla-debrief/src/scope.rs": {
+    "mtime": 1783433644.077682,
+    "ast_hash": "4698ff45548a8eb48e72191e007743b8",
+    "semantic_hash": "4698ff45548a8eb48e72191e007743b8"
+  },
+  "crates/hylla-debrief/src/suggest.rs": {
+    "mtime": 1783433839.4569292,
+    "ast_hash": "390aebc5e240c4fca480820b8d79c8f3",
+    "semantic_hash": "390aebc5e240c4fca480820b8d79c8f3"
+  },
+  "crates/hylla-deps/src/drift.rs": {
+    "mtime": 1783435706.9945123,
+    "ast_hash": "afdfd879ca4960617d17a66c2aa90d65",
+    "semantic_hash": "afdfd879ca4960617d17a66c2aa90d65"
+  },
+  "crates/hylla-deps/src/join.rs": {
+    "mtime": 1783473303.965048,
+    "ast_hash": "e9390fa0f67ceb96e0cffd792e5491c9",
+    "semantic_hash": "e9390fa0f67ceb96e0cffd792e5491c9"
+  },
+  "crates/hylla-deps/src/lib.rs": {
+    "mtime": 1783435094.6329587,
+    "ast_hash": "8496cc8e495e4153d14f6db2e5cb75bb",
+    "semantic_hash": "8496cc8e495e4153d14f6db2e5cb75bb"
+  },
+  "crates/hylla-deps/src/manifest.rs": {
+    "mtime": 1783435326.815771,
+    "ast_hash": "fd87c282abfa40005f588388d28151ba",
+    "semantic_hash": "fd87c282abfa40005f588388d28151ba"
+  },
+  "crates/hylla-deps/tests/drift_and_join_fast.rs": {
+    "mtime": 1783473547.83905,
+    "ast_hash": "fcf5ff9216ec451aacff6a2a7d9fa90a",
+    "semantic_hash": "fcf5ff9216ec451aacff6a2a7d9fa90a"
+  },
+  "crates/hylla-doc/src/lib.rs": {
+    "mtime": 1783432566.147318,
+    "ast_hash": "4861498ae0f1fe967d72300295e34394",
+    "semantic_hash": "4861498ae0f1fe967d72300295e34394"
+  },
+  "crates/hylla-doc/src/loader.rs": {
+    "mtime": 1783447940.8410678,
+    "ast_hash": "86edf2879f43a9c7de70df232aff10ca",
+    "semantic_hash": "86edf2879f43a9c7de70df232aff10ca"
+  },
+  "crates/hylla-doc/src/render.rs": {
+    "mtime": 1783432293.3492422,
+    "ast_hash": "140c293ed3c95e82a1ed828851f6839c",
+    "semantic_hash": "140c293ed3c95e82a1ed828851f6839c"
+  },
+  "crates/hylla-doc/src/text.rs": {
+    "mtime": 1783432295.9767132,
+    "ast_hash": "884fe8d710008fffba50133097123eee",
+    "semantic_hash": "884fe8d710008fffba50133097123eee"
+  },
+  "crates/hylla-enrich/src/gate.rs": {
+    "mtime": 1783409425.6083117,
+    "ast_hash": "2c26e1ac168c0039cab93cb983d85a01",
+    "semantic_hash": "2c26e1ac168c0039cab93cb983d85a01"
+  },
+  "crates/hylla-enrich/src/handlers/context.rs": {
+    "mtime": 1783473849.3291306,
+    "ast_hash": "528fe9ed12f228dc9712a666ede7fa15",
+    "semantic_hash": "528fe9ed12f228dc9712a666ede7fa15"
+  },
+  "crates/hylla-enrich/src/handlers/ready.rs": {
+    "mtime": 1783473855.6677268,
+    "ast_hash": "205e6057751a20dd7535585b579fda07",
+    "semantic_hash": "205e6057751a20dd7535585b579fda07"
+  },
+  "crates/hylla-enrich/src/handlers/submit.rs": {
+    "mtime": 1783473861.983826,
+    "ast_hash": "17eba9aa26a7027544386cf38cb10bb9",
+    "semantic_hash": "17eba9aa26a7027544386cf38cb10bb9"
+  },
+  "crates/hylla-enrich/src/lib.rs": {
+    "mtime": 1783433785.316909,
+    "ast_hash": "8a3bb9c7ff6f7d4aaf58796d09e69155",
+    "semantic_hash": "8a3bb9c7ff6f7d4aaf58796d09e69155"
+  },
+  "crates/hylla-enrich/src/plan.rs": {
+    "mtime": 1783473866.9186954,
+    "ast_hash": "616af405f24770874d4d2ef88ef20193",
+    "semantic_hash": "616af405f24770874d4d2ef88ef20193"
+  },
+  "crates/hylla-enrich/src/policy.rs": {
+    "mtime": 1783473877.6163092,
+    "ast_hash": "6cc170e231ef7359a51e1999910d7141",
+    "semantic_hash": "6cc170e231ef7359a51e1999910d7141"
+  },
+  "crates/hylla-enrich/src/ready.rs": {
+    "mtime": 1783473883.1104136,
+    "ast_hash": "1748511a35a039c4129d37c78d803b3b",
+    "semantic_hash": "1748511a35a039c4129d37c78d803b3b"
+  },
+  "crates/hylla-enrich/src/scc.rs": {
+    "mtime": 1783410916.31444,
+    "ast_hash": "5cfa3ce8ae5d7f691193f1cf7bb2e3fa",
+    "semantic_hash": "5cfa3ce8ae5d7f691193f1cf7bb2e3fa"
+  },
+  "crates/hylla-enrich/tests/real_ingest_regression.rs": {
+    "mtime": 1783474538.6580346,
+    "ast_hash": "605b4564953c89e29c97747a843ef727",
+    "semantic_hash": "605b4564953c89e29c97747a843ef727"
+  },
+  "crates/hylla-fe-api/src/api.rs": {
+    "mtime": 1783473674.0313995,
+    "ast_hash": "1b49994a32e4c1c3845f1b62c90a3f3f",
+    "semantic_hash": "1b49994a32e4c1c3845f1b62c90a3f3f"
+  },
+  "crates/hylla-fe-api/src/bin/devserver.rs": {
+    "mtime": 1783452391.8877318,
+    "ast_hash": "8689a185ddddd6f2d31ab39cb7278431",
+    "semantic_hash": "8689a185ddddd6f2d31ab39cb7278431"
+  },
+  "crates/hylla-fe-api/src/dto.rs": {
+    "mtime": 1783443118.7185233,
+    "ast_hash": "f255eaada8bb45abb1622889b3290fec",
+    "semantic_hash": "f255eaada8bb45abb1622889b3290fec"
+  },
+  "crates/hylla-fe-api/src/lib.rs": {
+    "mtime": 1783443205.3674893,
+    "ast_hash": "b3c1520f90b77c5946648c50633fe15d",
+    "semantic_hash": "b3c1520f90b77c5946648c50633fe15d"
+  },
+  "crates/hylla-findings/src/finding.rs": {
+    "mtime": 1783409646.3027387,
+    "ast_hash": "a779431b5e6ba7b54e493ae4eed9c98c",
+    "semantic_hash": "a779431b5e6ba7b54e493ae4eed9c98c"
+  },
+  "crates/hylla-findings/src/lib.rs": {
+    "mtime": 1783430886.5137234,
+    "ast_hash": "d5335d0e4815118585ae8e905ef770fe",
+    "semantic_hash": "d5335d0e4815118585ae8e905ef770fe"
+  },
+  "crates/hylla-findings/src/sarif.rs": {
+    "mtime": 1783409793.8809254,
+    "ast_hash": "17601e6a1720aa8723920ed64777b558",
+    "semantic_hash": "17601e6a1720aa8723920ed64777b558"
+  },
+  "crates/hylla-findings/tests/fixtures/osv_scanner_real.sarif.json": {
+    "mtime": 1783410234.823354,
+    "ast_hash": "49e10e3c4577dd753d005addb358dd73",
+    "semantic_hash": "49e10e3c4577dd753d005addb358dd73"
+  },
+  "crates/hylla-findings/tests/fixtures/zizmor_real.sarif.json": {
+    "mtime": 1783410234.8301494,
+    "ast_hash": "3f5fdf7bade23807eb64453854bd7b5e",
+    "semantic_hash": "3f5fdf7bade23807eb64453854bd7b5e"
+  },
+  "crates/hylla-findings/tests/sarif_fixtures.rs": {
+    "mtime": 1783410585.0578675,
+    "ast_hash": "303716bd132490f31efa3aec35d8c467",
+    "semantic_hash": "303716bd132490f31efa3aec35d8c467"
+  },
+  "crates/hylla-gdd/src/coordinator.rs": {
+    "mtime": 1783411053.9029577,
+    "ast_hash": "7f5412e7a7c9bd71d4315ba3fee88a97",
+    "semantic_hash": "7f5412e7a7c9bd71d4315ba3fee88a97"
+  },
+  "crates/hylla-gdd/src/drift.rs": {
+    "mtime": 1783411053.9041445,
+    "ast_hash": "27a23d0b4d841a50719d553aecd6eb87",
+    "semantic_hash": "27a23d0b4d841a50719d553aecd6eb87"
+  },
+  "crates/hylla-gdd/src/lib.rs": {
+    "mtime": 1783438120.1208894,
+    "ast_hash": "88950c59a90d7049b6844305536aa28b",
+    "semantic_hash": "88950c59a90d7049b6844305536aa28b"
+  },
+  "crates/hylla-gdd/src/reingest.rs": {
+    "mtime": 1783473662.1982386,
+    "ast_hash": "49b81468b0afd69c1836988ec4d925b7",
+    "semantic_hash": "49b81468b0afd69c1836988ec4d925b7"
+  },
+  "crates/hylla-gdd/src/rename.rs": {
+    "mtime": 1783473667.7283132,
+    "ast_hash": "1eb663711c868c8463c4458550286843",
+    "semantic_hash": "1eb663711c868c8463c4458550286843"
+  },
+  "crates/hylla-gdd/src/resolve.rs": {
+    "mtime": 1783410185.8681111,
+    "ast_hash": "43bad51d81f70e38540c2eaccc25ecb2",
+    "semantic_hash": "43bad51d81f70e38540c2eaccc25ecb2"
+  },
+  "crates/hylla-gdd/tests/reingest.rs": {
+    "mtime": 1783473656.0928433,
+    "ast_hash": "de73bcdddf1c1235913842a429fbcadd",
+    "semantic_hash": "de73bcdddf1c1235913842a429fbcadd"
+  },
+  "crates/hylla-ingest/src/builder/code.rs": {
+    "mtime": 1783473489.9389324,
+    "ast_hash": "3a67b23c30f2dbf4e57ff42b60e34cb5",
+    "semantic_hash": "3a67b23c30f2dbf4e57ff42b60e34cb5"
+  },
+  "crates/hylla-ingest/src/builder/doc.rs": {
+    "mtime": 1783473501.7454214,
+    "ast_hash": "8de25a056c79d6db3b5ec767666b39eb",
+    "semantic_hash": "8de25a056c79d6db3b5ec767666b39eb"
+  },
+  "crates/hylla-ingest/src/builder/docload.rs": {
+    "mtime": 1783473519.859682,
+    "ast_hash": "a55e249c591ea043842b486688ab0462",
+    "semantic_hash": "a55e249c591ea043842b486688ab0462"
+  },
+  "crates/hylla-ingest/src/builder/ids.rs": {
+    "mtime": 1783433922.371982,
+    "ast_hash": "c10b073c4e143d68f446235b24ea6154",
+    "semantic_hash": "c10b073c4e143d68f446235b24ea6154"
+  },
+  "crates/hylla-ingest/src/builder/mod.rs": {
+    "mtime": 1783435750.61109,
+    "ast_hash": "074a4d4b60443781014293c2943ce99f",
+    "semantic_hash": "074a4d4b60443781014293c2943ce99f"
+  },
+  "crates/hylla-ingest/src/builder/registry.rs": {
+    "mtime": 1783473542.4959466,
+    "ast_hash": "210fefe137e707382a4773692d641e2f",
+    "semantic_hash": "210fefe137e707382a4773692d641e2f"
+  },
+  "crates/hylla-ingest/src/lib.rs": {
+    "mtime": 1783437670.6378932,
+    "ast_hash": "0f2e2578ec76e65fd518a94dff852a6c",
+    "semantic_hash": "0f2e2578ec76e65fd518a94dff852a6c"
+  },
+  "crates/hylla-ingest/src/parser.rs": {
+    "mtime": 1783430886.5143597,
+    "ast_hash": "45d4caf1c81573e2104f49c048e83fe2",
+    "semantic_hash": "45d4caf1c81573e2104f49c048e83fe2"
+  },
+  "crates/hylla-ingest/src/pipeline.rs": {
+    "mtime": 1783449890.2388349,
+    "ast_hash": "aa8b86d754cee71ad87acd553912f841",
+    "semantic_hash": "aa8b86d754cee71ad87acd553912f841"
+  },
+  "crates/hylla-ingest/src/report.rs": {
+    "mtime": 1783437591.025049,
+    "ast_hash": "d7c7e2ceac221ef0101909e5ea4eeedb",
+    "semantic_hash": "d7c7e2ceac221ef0101909e5ea4eeedb"
+  },
+  "crates/hylla-ingest/src/router.rs": {
+    "mtime": 1783450200.2443216,
+    "ast_hash": "f10bdf17b02c57f6178102b4b81a4442",
+    "semantic_hash": "f10bdf17b02c57f6178102b4b81a4442"
+  },
+  "crates/hylla-ingest/src/runner.rs": {
+    "mtime": 1783449892.789398,
+    "ast_hash": "4dc52cf49aa0dd907d38f83d307fe452",
+    "semantic_hash": "4dc52cf49aa0dd907d38f83d307fe452"
+  },
+  "crates/hylla-ingest/src/skiplist.rs": {
+    "mtime": 1783479641.1188564,
+    "ast_hash": "07378717f1f8825b487f6870c56f67e0",
+    "semantic_hash": "07378717f1f8825b487f6870c56f67e0"
+  },
+  "crates/hylla-ingest/src/surfaces/dockerfile.rs": {
+    "mtime": 1783473526.5959313,
+    "ast_hash": "3131282abd4e824b03d46e2966754fdb",
+    "semantic_hash": "3131282abd4e824b03d46e2966754fdb"
+  },
+  "crates/hylla-ingest/src/surfaces/gh_actions.rs": {
+    "mtime": 1783473532.0347428,
+    "ast_hash": "738fd66e92db327da306e99a36bab9d7",
+    "semantic_hash": "738fd66e92db327da306e99a36bab9d7"
+  },
+  "crates/hylla-ingest/src/surfaces/lockfile.rs": {
+    "mtime": 1783473537.8825862,
+    "ast_hash": "61b312f9f39d02e89bd83d35472eaa57",
+    "semantic_hash": "61b312f9f39d02e89bd83d35472eaa57"
+  },
+  "crates/hylla-ingest/src/walker.rs": {
+    "mtime": 1783411117.6982849,
+    "ast_hash": "3d023b798e5bf0d692de3902798a0805",
+    "semantic_hash": "3d023b798e5bf0d692de3902798a0805"
+  },
+  "crates/hylla-ingest/tests/builder_code.rs": {
+    "mtime": 1783472589.076413,
+    "ast_hash": "a1d288de87a9fabe07b702f74b6ce2a5",
+    "semantic_hash": "a1d288de87a9fabe07b702f74b6ce2a5"
+  },
+  "crates/hylla-ingest/tests/builder_doc.rs": {
+    "mtime": 1783436411.4662364,
+    "ast_hash": "70cd81dccc12dced96e5cab2228ed47c",
+    "semantic_hash": "70cd81dccc12dced96e5cab2228ed47c"
+  },
+  "crates/hylla-ingest/tests/pipeline.rs": {
+    "mtime": 1783437750.77306,
+    "ast_hash": "6bc2549e43f559716a0aa8fb7a256bc4",
+    "semantic_hash": "6bc2549e43f559716a0aa8fb7a256bc4"
+  },
+  "crates/hylla-llm/src/lib.rs": {
+    "mtime": 1783408926.9990582,
+    "ast_hash": "75ffb18b83a97b85f5c4d6a53575caba",
+    "semantic_hash": "75ffb18b83a97b85f5c4d6a53575caba"
+  },
+  "crates/hylla-llm/src/openai_compat.rs": {
+    "mtime": 1783430886.5146072,
+    "ast_hash": "307e8b703dd154570407af41d23658c0",
+    "semantic_hash": "307e8b703dd154570407af41d23658c0"
+  },
+  "crates/hylla-llm/src/traits.rs": {
+    "mtime": 1783408885.592314,
+    "ast_hash": "1294d4fb3b58d62bcd5dee7ffbb5b5ff",
+    "semantic_hash": "1294d4fb3b58d62bcd5dee7ffbb5b5ff"
+  },
+  "crates/hylla-llm/tests/fixtures/chat_completions_response.json": {
+    "mtime": 1783408846.1529188,
+    "ast_hash": "dd1ef97b36523273d7d4179ca356f4d6",
+    "semantic_hash": "dd1ef97b36523273d7d4179ca356f4d6"
+  },
+  "crates/hylla-llm/tests/fixtures/embeddings_response.json": {
+    "mtime": 1783408832.756579,
+    "ast_hash": "1eae159e56f462dd11a9e8336273467a",
+    "semantic_hash": "1eae159e56f462dd11a9e8336273467a"
+  },
+  "crates/hylla-llm/tests/ollama_live.rs": {
+    "mtime": 1783409004.5100026,
+    "ast_hash": "800b20180f8abb6cbef10941f50dbb8b",
+    "semantic_hash": "800b20180f8abb6cbef10941f50dbb8b"
+  },
+  "crates/hylla-mcp/src/error.rs": {
+    "mtime": 1783432199.2936556,
+    "ast_hash": "69c612c1e68f394a66a291d322b1e2a4",
+    "semantic_hash": "69c612c1e68f394a66a291d322b1e2a4"
+  },
+  "crates/hylla-mcp/src/filter.rs": {
+    "mtime": 1783437946.259931,
+    "ast_hash": "378408996549b6903adeac57983cfa1d",
+    "semantic_hash": "378408996549b6903adeac57983cfa1d"
+  },
+  "crates/hylla-mcp/src/lib.rs": {
+    "mtime": 1783455638.493252,
+    "ast_hash": "0b8832ee42a0266f2a151daf23a1492d",
+    "semantic_hash": "0b8832ee42a0266f2a151daf23a1492d"
+  },
+  "crates/hylla-mcp/src/registry.rs": {
+    "mtime": 1783442063.7474978,
+    "ast_hash": "3bc697de0a9b120ff0340628c5ee9ed2",
+    "semantic_hash": "3bc697de0a9b120ff0340628c5ee9ed2"
+  },
+  "crates/hylla-mcp/src/scope.rs": {
+    "mtime": 1783432052.374237,
+    "ast_hash": "551f4395abcf5864a86fdad8f59a1290",
+    "semantic_hash": "551f4395abcf5864a86fdad8f59a1290"
+  },
+  "crates/hylla-mcp/src/tools/analytics.rs": {
+    "mtime": 1783479664.7870307,
+    "ast_hash": "ddf2999a9d9f2d55c49bdecf491aedfc",
+    "semantic_hash": "ddf2999a9d9f2d55c49bdecf491aedfc"
+  },
+  "crates/hylla-mcp/src/tools/concepts.rs": {
+    "mtime": 1783438755.6815236,
+    "ast_hash": "163652c6e58e7174968547b66e6c818a",
+    "semantic_hash": "163652c6e58e7174968547b66e6c818a"
+  },
+  "crates/hylla-mcp/src/tools/debrief.rs": {
+    "mtime": 1783473690.5063813,
+    "ast_hash": "7cbe049154285701238c5b910b28121c",
+    "semantic_hash": "7cbe049154285701238c5b910b28121c"
+  },
+  "crates/hylla-mcp/src/tools/enrich.rs": {
+    "mtime": 1783473726.697529,
+    "ast_hash": "1dc26ea4669727144fede8f902670df1",
+    "semantic_hash": "1dc26ea4669727144fede8f902670df1"
+  },
+  "crates/hylla-mcp/src/tools/gdd.rs": {
+    "mtime": 1783473733.7878714,
+    "ast_hash": "684a78a4220416be7d8ca6aab16cedaf",
+    "semantic_hash": "684a78a4220416be7d8ca6aab16cedaf"
+  },
+  "crates/hylla-mcp/src/tools/ingest.rs": {
+    "mtime": 1783469626.990453,
+    "ast_hash": "f3f61cb40f48231e1bd816c969d1888b",
+    "semantic_hash": "f3f61cb40f48231e1bd816c969d1888b"
+  },
+  "crates/hylla-mcp/src/tools/link.rs": {
+    "mtime": 1783473740.0899425,
+    "ast_hash": "3746ee26681c265d10fed8c98ca5764f",
+    "semantic_hash": "3746ee26681c265d10fed8c98ca5764f"
+  },
+  "crates/hylla-mcp/src/tools/read.rs": {
+    "mtime": 1783474058.8380625,
+    "ast_hash": "f88cf864f963e53bbb862ac46f395dc1",
+    "semantic_hash": "f88cf864f963e53bbb862ac46f395dc1"
+  },
+  "crates/hylla-mcp/src/tools/search.rs": {
+    "mtime": 1783480593.8358672,
+    "ast_hash": "66752c17df8f1025c298dd66a3cb21c7",
+    "semantic_hash": "66752c17df8f1025c298dd66a3cb21c7"
+  },
+  "crates/hylla-mcp/src/tools/shadow.rs": {
+    "mtime": 1783473807.8162532,
+    "ast_hash": "5345ddcae1eea366fc69b428f75df9b6",
+    "semantic_hash": "5345ddcae1eea366fc69b428f75df9b6"
+  },
+  "crates/hylla-mcp/src/view.rs": {
+    "mtime": 1783442066.88862,
+    "ast_hash": "765732393017582fb586f40e298ce113",
+    "semantic_hash": "765732393017582fb586f40e298ce113"
+  },
+  "crates/hylla-model/src/artifact.rs": {
+    "mtime": 1783408329.1518118,
+    "ast_hash": "ef8f033e6a7d3c5e1fe522ea027d17f1",
+    "semantic_hash": "ef8f033e6a7d3c5e1fe522ea027d17f1"
+  },
+  "crates/hylla-model/src/blob.rs": {
+    "mtime": 1783408921.0848618,
+    "ast_hash": "2721f4e693741dd538e035cbaa068c32",
+    "semantic_hash": "2721f4e693741dd538e035cbaa068c32"
+  },
+  "crates/hylla-model/src/changeset.rs": {
+    "mtime": 1783473276.2214546,
+    "ast_hash": "8233631aa3551c6e877e470c7f21e12f",
+    "semantic_hash": "8233631aa3551c6e877e470c7f21e12f"
+  },
+  "crates/hylla-model/src/cursor.rs": {
+    "mtime": 1783409347.2566156,
+    "ast_hash": "99949c6ec4e8807abc5b88f125ecc3d7",
+    "semantic_hash": "99949c6ec4e8807abc5b88f125ecc3d7"
+  },
+  "crates/hylla-model/src/drift.rs": {
+    "mtime": 1783409014.793366,
+    "ast_hash": "60e04a3d93b7bb7fd83016a6c1f874e6",
+    "semantic_hash": "60e04a3d93b7bb7fd83016a6c1f874e6"
+  },
+  "crates/hylla-model/src/edge.rs": {
+    "mtime": 1783408999.9123154,
+    "ast_hash": "d0a881124747c32d3301fba211336e1d",
+    "semantic_hash": "d0a881124747c32d3301fba211336e1d"
+  },
+  "crates/hylla-model/src/enrichment.rs": {
+    "mtime": 1783471224.498242,
+    "ast_hash": "9d76a3b03f033979aafc0a11a900c10e",
+    "semantic_hash": "9d76a3b03f033979aafc0a11a900c10e"
+  },
+  "crates/hylla-model/src/ids.rs": {
+    "mtime": 1783408436.9319243,
+    "ast_hash": "ff2ae710ada1d40d0fae762b29aa4678",
+    "semantic_hash": "ff2ae710ada1d40d0fae762b29aa4678"
+  },
+  "crates/hylla-model/src/lib.rs": {
+    "mtime": 1783430886.515285,
+    "ast_hash": "281ac91aef1a69fb7f0de7c03d1fedd5",
+    "semantic_hash": "281ac91aef1a69fb7f0de7c03d1fedd5"
+  },
+  "crates/hylla-model/src/locator.rs": {
+    "mtime": 1783408905.7056284,
+    "ast_hash": "84c57ff13e1fd6107b95898e5e07572b",
+    "semantic_hash": "84c57ff13e1fd6107b95898e5e07572b"
+  },
+  "crates/hylla-model/src/node.rs": {
+    "mtime": 1783473248.9702613,
+    "ast_hash": "815e3c8687a9f6d5cb7151c73df3f411",
+    "semantic_hash": "815e3c8687a9f6d5cb7151c73df3f411"
+  },
+  "crates/hylla-model/src/page.rs": {
+    "mtime": 1783409363.5273347,
+    "ast_hash": "13822b7018730e5cdc0527ce1a320f43",
+    "semantic_hash": "13822b7018730e5cdc0527ce1a320f43"
+  },
+  "crates/hylla-model/src/query.rs": {
+    "mtime": 1783409381.3075702,
+    "ast_hash": "cec832b92fe8319d41ad92dfc214fcf0",
+    "semantic_hash": "cec832b92fe8319d41ad92dfc214fcf0"
+  },
+  "crates/hylla-model/src/report.rs": {
+    "mtime": 1783473280.6069634,
+    "ast_hash": "3ca048c0731273e5d4c0fb19e12985c2",
+    "semantic_hash": "3ca048c0731273e5d4c0fb19e12985c2"
+  },
+  "crates/hylla-model/src/scope.rs": {
+    "mtime": 1783408371.4718907,
+    "ast_hash": "ed27ed4245c9731435ed8e68cb86579e",
+    "semantic_hash": "ed27ed4245c9731435ed8e68cb86579e"
+  },
+  "crates/hylla-model/src/search_types.rs": {
+    "mtime": 1783480511.1098387,
+    "ast_hash": "3878f132190a99955ed4d2210346e3f7",
+    "semantic_hash": "3878f132190a99955ed4d2210346e3f7"
+  },
+  "crates/hylla-model/src/slug.rs": {
+    "mtime": 1783442079.4763267,
+    "ast_hash": "0cda0d35ffb3f4adbbd225a84659529e",
+    "semantic_hash": "0cda0d35ffb3f4adbbd225a84659529e"
+  },
+  "crates/hylla-model/src/version.rs": {
+    "mtime": 1783408436.932967,
+    "ast_hash": "864698371da9e5ef4f057a75c99d8e6d",
+    "semantic_hash": "864698371da9e5ef4f057a75c99d8e6d"
+  },
+  "crates/hylla-search/src/analytics/community.rs": {
+    "mtime": 1783473555.3206255,
+    "ast_hash": "bd6acff152bc53abcdd4cdebe671974e",
+    "semantic_hash": "bd6acff152bc53abcdd4cdebe671974e"
+  },
+  "crates/hylla-search/src/analytics/god_nodes.rs": {
+    "mtime": 1783479519.1203005,
+    "ast_hash": "72a269bc007eb60f38ccf4fd3ceee43b",
+    "semantic_hash": "72a269bc007eb60f38ccf4fd3ceee43b"
+  },
+  "crates/hylla-search/src/analytics/mod.rs": {
+    "mtime": 1783479459.0043054,
+    "ast_hash": "a075399030fd64f62559d48548a60146",
+    "semantic_hash": "a075399030fd64f62559d48548a60146"
+  },
+  "crates/hylla-search/src/analytics/shortest_path.rs": {
+    "mtime": 1783473565.1305866,
+    "ast_hash": "c806b8315eae752b684e594b466dd5d7",
+    "semantic_hash": "c806b8315eae752b684e594b466dd5d7"
+  },
+  "crates/hylla-search/src/analytics/stats.rs": {
+    "mtime": 1783473569.975082,
+    "ast_hash": "4fc20252df3f03e8119e16c65a7fc3f9",
+    "semantic_hash": "4fc20252df3f03e8119e16c65a7fc3f9"
+  },
+  "crates/hylla-search/src/imports.rs": {
+    "mtime": 1783473581.0059183,
+    "ast_hash": "b0f472e304d9285ed415a564fb483016",
+    "semantic_hash": "b0f472e304d9285ed415a564fb483016"
+  },
+  "crates/hylla-search/src/keyword.rs": {
+    "mtime": 1783480564.4393234,
+    "ast_hash": "2d9ce8164e86ce09d7387d3134c36b57",
+    "semantic_hash": "2d9ce8164e86ce09d7387d3134c36b57"
+  },
+  "crates/hylla-search/src/lib.rs": {
+    "mtime": 1783455388.7910247,
+    "ast_hash": "18421cfc99259b48ceb09abc18a008f9",
+    "semantic_hash": "18421cfc99259b48ceb09abc18a008f9"
+  },
+  "crates/hylla-search/src/rank.rs": {
+    "mtime": 1783434920.6126769,
+    "ast_hash": "748c46e0c89c6958f30b079fc9656375",
+    "semantic_hash": "748c46e0c89c6958f30b079fc9656375"
+  },
+  "crates/hylla-search/src/vector.rs": {
+    "mtime": 1783434909.2736285,
+    "ast_hash": "49717d8ac1f044c0f9a36541a017f368",
+    "semantic_hash": "49717d8ac1f044c0f9a36541a017f368"
+  },
+  "crates/hylla-storage-dgraph/build.rs": {
+    "mtime": 1783442355.4107502,
+    "ast_hash": "315c0fe7eb6b33c667145583f5f2aaa4",
+    "semantic_hash": "315c0fe7eb6b33c667145583f5f2aaa4"
+  },
+  "crates/hylla-storage-dgraph/src/apply.rs": {
+    "mtime": 1783474058.8662672,
+    "ast_hash": "094a497e6f8d2435178c136ff741ba48",
+    "semantic_hash": "094a497e6f8d2435178c136ff741ba48"
+  },
+  "crates/hylla-storage-dgraph/src/artifact.rs": {
+    "mtime": 1783457266.7568114,
+    "ast_hash": "c3879bdcbb463909cc4c849b595041dc",
+    "semantic_hash": "c3879bdcbb463909cc4c849b595041dc"
+  },
+  "crates/hylla-storage-dgraph/src/client.rs": {
+    "mtime": 1783457224.005683,
+    "ast_hash": "476d84dc70423444c6d628a88458ac9c",
+    "semantic_hash": "476d84dc70423444c6d628a88458ac9c"
+  },
+  "crates/hylla-storage-dgraph/src/dql.rs": {
+    "mtime": 1783473448.5795932,
+    "ast_hash": "12380de708f6c4b8f0d8cf4f2eb6e80f",
+    "semantic_hash": "12380de708f6c4b8f0d8cf4f2eb6e80f"
+  },
+  "crates/hylla-storage-dgraph/src/lib.rs": {
+    "mtime": 1783458244.0822706,
+    "ast_hash": "c2340e845bc846aa1791db10a5e9b730",
+    "semantic_hash": "c2340e845bc846aa1791db10a5e9b730"
+  },
+  "crates/hylla-storage-dgraph/src/reads.rs": {
+    "mtime": 1783473617.0174108,
+    "ast_hash": "d4852cbf5be0036d9d6ce4c5b6535392",
+    "semantic_hash": "d4852cbf5be0036d9d6ce4c5b6535392"
+  },
+  "crates/hylla-storage-dgraph/src/retry.rs": {
+    "mtime": 1783450742.8329787,
+    "ast_hash": "e7d92e58964dcacc83ebc2038398ef51",
+    "semantic_hash": "e7d92e58964dcacc83ebc2038398ef51"
+  },
+  "crates/hylla-storage-dgraph/src/schema.rs": {
+    "mtime": 1783473437.9988756,
+    "ast_hash": "6780c5a86914efaf5d283980349c9371",
+    "semantic_hash": "6780c5a86914efaf5d283980349c9371"
+  },
+  "crates/hylla-storage-dgraph/src/search.rs": {
+    "mtime": 1783473621.7753127,
+    "ast_hash": "ad6861880af9ecacaafb372953120fea",
+    "semantic_hash": "ad6861880af9ecacaafb372953120fea"
+  },
+  "crates/hylla-storage-dgraph/tests/contract.rs": {
+    "mtime": 1783459074.0397737,
+    "ast_hash": "f45e2f98a44d3e391718a14ccaed6ce9",
+    "semantic_hash": "f45e2f98a44d3e391718a14ccaed6ce9"
+  },
+  "crates/hylla-storage-turso/src/apply.rs": {
+    "mtime": 1783473592.0301514,
+    "ast_hash": "b0ebbadd437903b4fb00675d693771c1",
+    "semantic_hash": "b0ebbadd437903b4fb00675d693771c1"
+  },
+  "crates/hylla-storage-turso/src/artifact.rs": {
+    "mtime": 1783431658.3494744,
+    "ast_hash": "7885048450825ec60ebdc4dde6f25527",
+    "semantic_hash": "7885048450825ec60ebdc4dde6f25527"
+  },
+  "crates/hylla-storage-turso/src/cursor.rs": {
+    "mtime": 1783433083.9888034,
+    "ast_hash": "5f90ec50dc1fc4e1251f99fc9e8fc853",
+    "semantic_hash": "5f90ec50dc1fc4e1251f99fc9e8fc853"
+  },
+  "crates/hylla-storage-turso/src/lib.rs": {
+    "mtime": 1783434366.1557117,
+    "ast_hash": "218fdb072433923effd2278080cbb101",
+    "semantic_hash": "218fdb072433923effd2278080cbb101"
+  },
+  "crates/hylla-storage-turso/src/page.rs": {
+    "mtime": 1783432891.8566945,
+    "ast_hash": "5db80b6564c18ec585c672a45f711646",
+    "semantic_hash": "5db80b6564c18ec585c672a45f711646"
+  },
+  "crates/hylla-storage-turso/src/reads.rs": {
+    "mtime": 1783473368.280057,
+    "ast_hash": "5504ae721ede978d010a68281201d5cc",
+    "semantic_hash": "5504ae721ede978d010a68281201d5cc"
+  },
+  "crates/hylla-storage-turso/src/schema.rs": {
+    "mtime": 1783473340.871226,
+    "ast_hash": "afff787feffd1db8bc62e02723946e72",
+    "semantic_hash": "afff787feffd1db8bc62e02723946e72"
+  },
+  "crates/hylla-storage-turso/src/search.rs": {
+    "mtime": 1783480674.7349465,
+    "ast_hash": "85a63d95a6e5cd338ab91b4aab90b736",
+    "semantic_hash": "85a63d95a6e5cd338ab91b4aab90b736"
+  },
+  "crates/hylla-storage-turso/src/vector.rs": {
+    "mtime": 1783434475.7174828,
+    "ast_hash": "a133879a4b157d04e86f3ddaf989bd0e",
+    "semantic_hash": "a133879a4b157d04e86f3ddaf989bd0e"
+  },
+  "crates/hylla-storage-turso/tests/contract.rs": {
+    "mtime": 1783433837.1050217,
+    "ast_hash": "3d419c63fe4e8b110549f71335ca9c22",
+    "semantic_hash": "3d419c63fe4e8b110549f71335ca9c22"
+  },
+  "crates/hylla-storage/src/blob.rs": {
+    "mtime": 1783409927.9030273,
+    "ast_hash": "82ac107de2469264fd873602ce1c6bfb",
+    "semantic_hash": "82ac107de2469264fd873602ce1c6bfb"
+  },
+  "crates/hylla-storage/src/error.rs": {
+    "mtime": 1783409862.301202,
+    "ast_hash": "5ad45bac2a21337255b369e95869ffe5",
+    "semantic_hash": "5ad45bac2a21337255b369e95869ffe5"
+  },
+  "crates/hylla-storage/src/lib.rs": {
+    "mtime": 1783430886.5159757,
+    "ast_hash": "a3244a22d943beebffd1e5b8110656f7",
+    "semantic_hash": "a3244a22d943beebffd1e5b8110656f7"
+  },
+  "crates/hylla-storage/src/traits.rs": {
+    "mtime": 1783409916.6693795,
+    "ast_hash": "530e1b1b818563f3406dbfc7ad8ee450",
+    "semantic_hash": "530e1b1b818563f3406dbfc7ad8ee450"
+  },
+  "crates/hylla-test-support/src/containers.rs": {
+    "mtime": 1783455337.4162502,
+    "ast_hash": "9f4797b3c06932fce75e632d1d7296fe",
+    "semantic_hash": "9f4797b3c06932fce75e632d1d7296fe"
+  },
+  "crates/hylla-test-support/src/contract.rs": {
+    "mtime": 1783430246.4539099,
+    "ast_hash": "8e1b06d9421083cfcd865ec697ba2d34",
+    "semantic_hash": "8e1b06d9421083cfcd865ec697ba2d34"
+  },
+  "crates/hylla-test-support/src/fixtures.rs": {
+    "mtime": 1783473453.8133671,
+    "ast_hash": "6d0e2a24d458168c497ae6abca446da9",
+    "semantic_hash": "6d0e2a24d458168c497ae6abca446da9"
+  },
+  "crates/hylla-test-support/src/lib.rs": {
+    "mtime": 1783430886.5162446,
+    "ast_hash": "baeaf6d422543a327ea4c77b0c062c29",
+    "semantic_hash": "baeaf6d422543a327ea4c77b0c062c29"
+  },
+  "crates/hylla-test-support/tests/self_test.rs": {
+    "mtime": 1783431887.7121122,
+    "ast_hash": "4ecb9f1f9c2357649a6894b94f398656",
+    "semantic_hash": "4ecb9f1f9c2357649a6894b94f398656"
+  },
+  "DEV.md": {
+    "mtime": 1783574585.2879727,
+    "ast_hash": "4b72ef9152d9db3905f5008ee25d7b3e",
+    "semantic_hash": "4b72ef9152d9db3905f5008ee25d7b3e"
+  },
+  "FLYTA_REPLY.md": {
+    "mtime": 1783469401.7237341,
+    "ast_hash": "50aa274c4636bcd1b5c715a13329a02d",
+    "semantic_hash": "50aa274c4636bcd1b5c715a13329a02d"
+  },
+  "FLYTA_STATUS_AND_PLANS.md": {
+    "mtime": 1783467981.520569,
+    "ast_hash": "ea1d8ab66fb9f2a3da5aebb44e1145b6",
+    "semantic_hash": "ea1d8ab66fb9f2a3da5aebb44e1145b6"
+  },
+  "app/README.md": {
+    "mtime": 1783408216.4297056,
+    "ast_hash": "1209d34d2c3ae2cfaba935dc22abfc9a",
+    "semantic_hash": "1209d34d2c3ae2cfaba935dc22abfc9a"
+  },
+  "app/index.html": {
+    "mtime": 1783443924.1759367,
+    "ast_hash": "77c9c558e6632a663e8c3cf22a0e9a48",
+    "semantic_hash": "77c9c558e6632a663e8c3cf22a0e9a48"
+  },
+  "app/pnpm-workspace.yaml": {
+    "mtime": 1783443735.2648954,
+    "ast_hash": "b742abf2d03aa9d79c3290767176eb41",
+    "semantic_hash": "b742abf2d03aa9d79c3290767176eb41"
+  },
+  "docs/ANALOGY_OPENAI_RUN.md": {
+    "mtime": 1783488106.6166675,
+    "ast_hash": "64e1a9f567c0b08afc9cbdb7d73fd0f1",
+    "semantic_hash": "64e1a9f567c0b08afc9cbdb7d73fd0f1"
+  },
+  "docs/BAKEOFF.md": {
+    "mtime": 1783478005.7781205,
+    "ast_hash": "3dc75aa0f4be48dac18b16531c421219",
+    "semantic_hash": "3dc75aa0f4be48dac18b16531c421219"
+  },
+  "docs/HANDOFF_NEXT_SESSION.md": {
+    "mtime": 1783718699.217817,
+    "ast_hash": "d27b81dbda010a7e7c9f80694f767346",
+    "semantic_hash": ""
+  },
+  "docs/LLM_PARALLELISM_AUDIT.md": {
+    "mtime": 1783487632.4994562,
+    "ast_hash": "b4f1b27f7225607e4d236dfc79da502c",
+    "semantic_hash": "b4f1b27f7225607e4d236dfc79da502c"
+  },
+  "docs/MVP_BUILD_PLAN.md": {
+    "mtime": 1783489055.9983604,
+    "ast_hash": "85b8685aa7a431c3e1f78a1e7bf7cb7e",
+    "semantic_hash": "85b8685aa7a431c3e1f78a1e7bf7cb7e"
+  },
+  "docs/flyta-eval/algo_compare.md": {
+    "mtime": 1783455022.5314002,
+    "ast_hash": "1b40814de8f5193b04a30e7d5e580019",
+    "semantic_hash": "1b40814de8f5193b04a30e7d5e580019"
+  },
+  "docs/flyta-eval/contract_fit.md": {
+    "mtime": 1783455022.5318825,
+    "ast_hash": "8d181ae8b39f01bc15655386716a38f3",
+    "semantic_hash": "8d181ae8b39f01bc15655386716a38f3"
+  },
+  "docs/flyta-eval/soundness.md": {
+    "mtime": 1783455022.5323532,
+    "ast_hash": "8ac0c0c51c6b067f7dfe8c6e1e72ea14",
+    "semantic_hash": "8ac0c0c51c6b067f7dfe8c6e1e72ea14"
+  },
+  "docs/research/PAPER_PARSING_RESEARCH.md": {
+    "mtime": 1783489650.0331728,
+    "ast_hash": "96dc35baa415d0631e3f87c83ad79fd8",
+    "semantic_hash": "96dc35baa415d0631e3f87c83ad79fd8"
+  },
+  "packaging/lagom/README.md": {
+    "mtime": 1783452839.348842,
+    "ast_hash": "0d9748df36f2564487551afab0d4355a",
+    "semantic_hash": "0d9748df36f2564487551afab0d4355a"
+  },
+  "app/.playwright-mcp/v7_5-coverage-1280x800.png": {
+    "mtime": 1783466493.1118798,
+    "ast_hash": "61b59155254c466acceb10c33244072a",
+    "semantic_hash": "61b59155254c466acceb10c33244072a"
+  },
+  "app/.playwright-mcp/v7_5-coverage-375x667.png": {
+    "mtime": 1783466493.1120658,
+    "ast_hash": "5358f94538a8c44017cc587aea43108d",
+    "semantic_hash": "5358f94538a8c44017cc587aea43108d"
+  },
+  "app/.playwright-mcp/v7_5-coverage-768x1024.png": {
+    "mtime": 1783466493.1122234,
+    "ast_hash": "84cf4cc518033b85624e0157ba128e33",
+    "semantic_hash": "84cf4cc518033b85624e0157ba128e33"
+  },
+  "app/.playwright-mcp/v7_5-ingest-1280x800.png": {
+    "mtime": 1783466493.1123815,
+    "ast_hash": "196ee95ab9ee52c71260c2a8f4c9a900",
+    "semantic_hash": "196ee95ab9ee52c71260c2a8f4c9a900"
+  },
+  "app/.playwright-mcp/v7_5-ingest-375x667.png": {
+    "mtime": 1783466493.1125515,
+    "ast_hash": "ce96ebccac340b72f0bd82546c45bfb3",
+    "semantic_hash": "ce96ebccac340b72f0bd82546c45bfb3"
+  },
+  "app/.playwright-mcp/v7_5-ingest-768x1024.png": {
+    "mtime": 1783466493.1127126,
+    "ast_hash": "03722a2084738de7746d3b166dfb24a0",
+    "semantic_hash": "03722a2084738de7746d3b166dfb24a0"
+  },
+  "app/public/tauri.svg": {
+    "mtime": 1783408216.4305654,
+    "ast_hash": "f49b888a6830a38f02ffeb65891186b1",
+    "semantic_hash": "f49b888a6830a38f02ffeb65891186b1"
+  },
+  "app/public/vite.svg": {
+    "mtime": 1783408216.4307873,
+    "ast_hash": "8e3a10e157f75ada21ab742c022d5430",
+    "semantic_hash": "8e3a10e157f75ada21ab742c022d5430"
+  },
+  "app/src-tauri/icons/128x128.png": {
+    "mtime": 1783408216.426564,
+    "ast_hash": "fdd248e915476e6212afcb096c330992",
+    "semantic_hash": "fdd248e915476e6212afcb096c330992"
+  },
+  "app/src-tauri/icons/128x128@2x.png": {
+    "mtime": 1783408216.4267528,
+    "ast_hash": "fd32cf41af4c52d279b92e9c61676130",
+    "semantic_hash": "fd32cf41af4c52d279b92e9c61676130"
+  },
+  "app/src-tauri/icons/32x32.png": {
+    "mtime": 1783408216.4268658,
+    "ast_hash": "1344a8f2569a67c695807140fb49cf10",
+    "semantic_hash": "1344a8f2569a67c695807140fb49cf10"
+  },
+  "app/src-tauri/icons/Square107x107Logo.png": {
+    "mtime": 1783408216.4269965,
+    "ast_hash": "24754965fb63f23a0fad45db0ef2554b",
+    "semantic_hash": "24754965fb63f23a0fad45db0ef2554b"
+  },
+  "app/src-tauri/icons/Square142x142Logo.png": {
+    "mtime": 1783408216.427125,
+    "ast_hash": "55d92879c6bd61fc7e79a84e1dcc51f6",
+    "semantic_hash": "55d92879c6bd61fc7e79a84e1dcc51f6"
+  },
+  "app/src-tauri/icons/Square150x150Logo.png": {
+    "mtime": 1783408216.4272218,
+    "ast_hash": "6e41a89b0a2b484f3e7f1b3a5db65730",
+    "semantic_hash": "6e41a89b0a2b484f3e7f1b3a5db65730"
+  },
+  "app/src-tauri/icons/Square284x284Logo.png": {
+    "mtime": 1783408216.4273555,
+    "ast_hash": "b5f57838809a4d93eed8ef656ce7c2c4",
+    "semantic_hash": "b5f57838809a4d93eed8ef656ce7c2c4"
+  },
+  "app/src-tauri/icons/Square30x30Logo.png": {
+    "mtime": 1783408216.4274316,
+    "ast_hash": "7a18f38b895070303fda351bd8ae757d",
+    "semantic_hash": "7a18f38b895070303fda351bd8ae757d"
+  },
+  "app/src-tauri/icons/Square310x310Logo.png": {
+    "mtime": 1783408216.4275908,
+    "ast_hash": "eeabbd0c2b13960e089e468c20f99e51",
+    "semantic_hash": "eeabbd0c2b13960e089e468c20f99e51"
+  },
+  "app/src-tauri/icons/Square44x44Logo.png": {
+    "mtime": 1783408216.4276826,
+    "ast_hash": "42c67a38757b409cec4b6eb0c25c714c",
+    "semantic_hash": "42c67a38757b409cec4b6eb0c25c714c"
+  },
+  "app/src-tauri/icons/Square71x71Logo.png": {
+    "mtime": 1783408216.4277956,
+    "ast_hash": "0670843e2fc39a0e53817a47b2b3399d",
+    "semantic_hash": "0670843e2fc39a0e53817a47b2b3399d"
+  },
+  "app/src-tauri/icons/Square89x89Logo.png": {
+    "mtime": 1783408216.4278913,
+    "ast_hash": "2bfa099bf584686f0dd98cfafb10bda3",
+    "semantic_hash": "2bfa099bf584686f0dd98cfafb10bda3"
+  },
+  "app/src-tauri/icons/StoreLogo.png": {
+    "mtime": 1783408216.4279716,
+    "ast_hash": "02859e2326344ae7c9559f1af0abba34",
+    "semantic_hash": "02859e2326344ae7c9559f1af0abba34"
+  },
+  "app/src-tauri/icons/icon.png": {
+    "mtime": 1783408216.4293005,
+    "ast_hash": "3fa4420986811b429d7f1654da77ac3b",
+    "semantic_hash": "3fa4420986811b429d7f1654da77ac3b"
+  },
+  "app/src/assets/logo.svg": {
+    "mtime": 1783408216.4306722,
+    "ast_hash": "2be7a61a1b41e2d88c3130948efad4a3",
+    "semantic_hash": "2be7a61a1b41e2d88c3130948efad4a3"
+  },
+  ".claude/hooks/agent_audit.py": {
+    "mtime": 1783705663.2497592,
+    "ast_hash": "74277147677bd097c525b8f74a16446c",
+    "semantic_hash": ""
+  },
+  ".claude/hooks/subagent_gate.py": {
+    "mtime": 1783705812.9823437,
+    "ast_hash": "02450779e9c03532ab4f0bfe6df2fd8b",
+    "semantic_hash": ""
+  },
+  ".claude/skills/compress-docs/SKILL.md": {
+    "mtime": 1783716512.7944589,
+    "ast_hash": "7f54b90cdf38256fc12acd8c3c028a49",
+    "semantic_hash": ""
+  }
+}
