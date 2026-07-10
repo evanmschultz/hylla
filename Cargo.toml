@@ -8,7 +8,7 @@ exclude = ["app/src-tauri"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
-license = "MIT"
+license = "Apache-2.0"
 repository = "https://github.com/evanmschultz/hylla"
 authors = ["Evan Schultz <evan@hylla.io>"]
 
@@ -79,8 +79,19 @@ testcontainers = "0.27"
 uninlined_format_args = "warn"
 
 [profile.dev]
-# Faster incremental test loops without sacrificing debuginfo for backtraces.
+# Faster incremental test loops; line-tables-only keeps file:line backtraces while
+# dropping full DWARF — the dominant target/ disk cost (Cargo build-performance guide).
 opt-level = 0
+debug = "line-tables-only"
+
+# Dependencies get ZERO debuginfo (tonic/prost/tauri/libsql are the disk bulk).
+[profile.dev.package."*"]
+debug = false
+
+# Opt-in full-debug profile for real debugger sessions: cargo build --profile debugging
+[profile.debugging]
+inherits = "dev"
+debug = true
 
 [profile.test]
 opt-level = 1

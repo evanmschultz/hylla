@@ -29,3 +29,9 @@ hylla-storage = { path = "../../crates/hylla-storage" }
 hylla-storage-turso = { path = "../../crates/hylla-storage-turso" }
 hylla-search = { path = "../../crates/hylla-search" }
 
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
