@@ -13,7 +13,7 @@ worth investigating next — so a coding agent can trace an issue mechanically
 instead of hunting across code, docs, dependency manifests, lockfiles, CI, and
 prose by hand. **The agent reasons; Hylla informs.**
 
-> **Status:** v2 is a from-scratch **pure-Rust rewrite**, in active development.
+> **Status:** a from-scratch **pure-Rust rebuild**, in active development toward `v0.1.0`.
 > There is no installable binary yet. The prior Go/Wails implementation proved
 > the core mechanisms end-to-end (see `docs/RUST_REWRITE_LESSONS.md`); this
 > rewrite rebuilds them on a Rust workspace with a cleaner storage seam, real
@@ -144,7 +144,7 @@ and an `xtask` build-automation crate.
 ## Reference
 
 - `docs/RUST_REWRITE_LESSONS.md` — experience report from the Go build and the
-  locked v2 decisions.
+  locked rebuild decisions.
 - `docs/RUST_REWRITE_EVALUATION.md` — subsystem-by-subsystem KEEP/CHANGE/DROP
   verdicts, Rust trait sketches, and the spec-delta.
 - `docs/legacy-reference/` — archival notes from the Go/Wails implementation.
