@@ -2,11 +2,6 @@
   "permissions": {
     "allow": [
       "Bash(pnpm *)",
-      "Bash(go:*)",
-      "Bash(mage:*)",
-      "Bash(rm -r ui/frontend/node_modules)",
-      "Bash(rm ui/frontend/pnpm-lock.yaml)",
-      "Bash(./bin/agent-dispatch.sh *)",
       "Bash(git diff *)",
       "Bash(git status *)",
       "Bash(git log *)",
@@ -14,28 +9,48 @@
       "Bash(gh run *)"
     ],
     "deny": [
-      "Bash(go build:*)",
-      "Bash(go test:*)",
-      "Bash(go vet:*)",
-      "Bash(go run:*)",
-      "Bash(go install:*)",
-      "Bash(go fmt:*)",
-      "Bash(go tool:*)",
-      "Bash(go generate:*)",
-      "Bash(go work:*)",
-      "Bash(gofmt:*)",
-      "Bash(gofumpt:*)",
-      "Bash(gopls:*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/subagent_gate.py\""
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/agent_audit.py\""
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/agent_audit.py\""
+          }
+        ]
+      }
     ]
   },
   "enableAllProjectMcpServers": true,
   "enabledMcpjsonServers": [
-    "ta",
     "hylla"
   ],
   "enabledPlugins": {
     "context7@claude-plugins-official": true,
-    "gopls-lsp@claude-plugins-official": true,
     "playwright@claude-plugins-official": true
   }
 }

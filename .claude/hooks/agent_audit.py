@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""agent_audit.py — subagent tool-call audit hook (TOON output).
+
+Fires on TWO events (wire both in .claude/settings.json):
+
+  PostToolUse (matcher: "Agent")  — audits a direct Agent-tool dispatch.
+      NOTE: background agents (the default) return immediately; the audit
+      reflects the transcript AT FIRE TIME. SubagentStop is authoritative.
+  SubagentStop                    — fires when ANY subagent finishes,
+      including Workflow-spawned ta-* agents (the repo's sanctioned
+      dispatch path). This is the primary audit channel.
+
+For each audited agent it walks the subagent JSONL transcript and emits a
+TOON-format audit (https://github.com/toon-format/toon):
+
+  - one chronological `calls` table (idx, tool, bucket, err, flags, input)
+    — order preserved so the orchestrator can verify claimed sequencing
+  - graphify_first verdict — CLAUDE.md HARD RULE: zero graphify calls
+    before substantive work (Edit/Write/Bash) = audit finding
+  - git_mutations table — Bash commands matching history/remote-mutating
+    git verbs (read-only-git HARD RULE for all subagents)
+  - out_of_scope table — calls outside the persona `tools:` frontmatter
+    allowlist (.claude/agents/<agentType>.md)
+  - per-bucket + error totals
+
+Delivery: printed via hookSpecificOutput.additionalContext (inline for the
+orchestrator) AND appended to .claude/agent-audits/<agent_id>.toon so
+workflow-agent audits survive even where additionalContext isn't surfaced.
+
+Fail-safe: any exception logs to .claude/hooks/agent_audit_errors.log and
+exits 0. Never blocks the session.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import traceback
+from pathlib import Path
+
+# --- Buckets ---------------------------------------------------------------
+
+FILE_OPS = frozenset({"Read", "Edit", "Write", "MultiEdit", "Grep", "Glob",
+                      "NotebookEdit"})
+WEB = frozenset({"WebFetch", "WebSearch"})
+TASKS = frozenset({"TaskCreate", "TaskUpdate", "TaskList", "TaskGet",
+                   "TaskOutput", "TaskStop"})
+
+BUCKET_ORDER = ["file_ops", "bash", "graphify", "hylla", "context7",
+                "playwright", "lsp", "web", "agent", "skill", "task",
+                "mcp_other", "other"]
+
+
+def categorize(name: str) -> str:
+    if name in FILE_OPS:
+        return "file_ops"
+    if name == "Bash":
+        return "bash"
+    if name in WEB:
+        return "web"
+    if name in ("LSP", "mcp__ide__getDiagnostics"):
+        return "lsp"
+    if name == "Agent":
+        return "agent"
+    if name == "Skill":
+        return "skill"
+    if name in TASKS:
+        return "task"
+    if name.startswith("mcp__graphify__"):
+        return "graphify"
+    if name.startswith("mcp__hylla__"):
+        return "hylla"
+    if name.startswith("mcp__plugin_context7_"):
+        return "context7"
+    if name.startswith("mcp__plugin_playwright_"):
+        return "playwright"
+    if name.startswith("mcp__"):
+        return "mcp_other"
+    return "other"
+
+
+# Substantive work = the point by which graphify grounding must have happened.
+SUBSTANTIVE = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"})
+
+GIT_MUTATION_RE = re.compile(
+    r"\bgit\b[^|;&]*\b(commit|push|add|merge|rebase|reset|stash|restore|"
+    r"cherry-pick|tag|rm|mv|am|apply|checkout|switch|branch\s+-[dDmM])\b")
+# Read-only git allowed to subagents; 'checkout'/'switch' flagged for review
+# (could be file restore). Flag, don't verdict.
+
+SHELL_WRITE_RE = re.compile(
+    r"(^|[|;&]\s*)(tee|dd)\b|>{1,2}\s*[^&\s]|\bsed\s+-i\b|\bcp\b|\bmv\b|"
+    r"\brm\b|\bmkdir\b|\btouch\b")
+
+
+# --- Persona allowlist -------------------------------------------------------
+
+def load_persona_allowlist(cwd: str, agent_type: str):
+    p = Path(cwd) / ".claude" / "agents" / f"{agent_type}.md"
+    if not p.is_file():
+        return None
+    try:
+        text = p.read_text(encoding="utf-8")
+    except Exception:
+        return None
+    m = re.match(r"---\s*\n(.*?)\n---", text, re.DOTALL)
+    if not m:
+        return None
+    tm = re.search(r"^tools:\s*(.+)$", m.group(1), re.MULTILINE)
+    if not tm:
+        return None
+    return {t.strip() for t in tm.group(1).split(",") if t.strip()}
+
+
+def in_allowlist(name: str, allowlist) -> bool:
+    if name in allowlist or "*" in allowlist:
+        return True
+    for entry in allowlist:
+        if entry.endswith("*") and name.startswith(entry[:-1]):
+            return True
+    return False
+
+
+# --- Transcript parsing ------------------------------------------------------
+
+PREFERRED_KEYS = ("command", "file_path", "pattern", "query", "prompt",
+                  "skill", "url", "path")
+
+
+def brief_input(inp) -> str:
+    if not isinstance(inp, dict) or not inp:
+        return ""
+    keys = [k for k in PREFERRED_KEYS if k in inp]
+    keys += [k for k in inp if k not in keys][: max(0, 3 - len(keys))]
+    parts = []
+    for k in keys[:3]:
+        v = inp[k]
+        if isinstance(v, (str, int, float, bool)):
+            sv = re.sub(r"\s+", " ", str(v))
+            if len(sv) > 80:
+                sv = sv[:77] + "..."
+            parts.append(f"{k}={sv}")
+        else:
+            parts.append(f"{k}=<{type(v).__name__}>")
+    return " ".join(parts)
+
+
+def extract_calls(jsonl_path: Path):
+    """One pass: tool_use entries in order + tool_result error map."""
+    calls, errors = [], {}
+    try:
+        with jsonl_path.open("r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                content = rec.get("message", {}).get("content", [])
+                if not isinstance(content, list):
+                    continue
+                for c in content:
+                    if not isinstance(c, dict):
+                        continue
+                    if rec.get("type") == "assistant" and \
+                            c.get("type") == "tool_use":
+                        calls.append({
+                            "id": c.get("id", ""),
+                            "name": c.get("name", "?"),
+                            "input": c.get("input", {}) or {},
+                        })
+                    elif rec.get("type") == "user" and \
+                            c.get("type") == "tool_result":
+                        errors[c.get("tool_use_id", "")] = \
+                            bool(c.get("is_error"))
+    except Exception:
+        pass
+    return calls, errors
+
+
+# --- Agent transcript discovery ----------------------------------------------
+
+def subagents_dir(cwd: str, session_id: str) -> Path:
+    flat = cwd.replace("/", "-")
+    return (Path.home() / ".claude" / "projects" / flat / session_id /
+            "subagents")
+
+
+def resolve_transcript(hook_input: dict):
+    """Return (agent_id, jsonl_path) or (None, None)."""
+    cwd = hook_input.get("cwd") or os.getcwd()
+    session_id = hook_input.get("session_id", "")
+
+    # 1. Explicit agent transcript path (SubagentStop).
+    for key in ("agent_transcript_path", "transcript_path"):
+        tp = hook_input.get(key)
+        if tp:
+            p = Path(tp)
+            m = re.match(r"agent-(.+)\.jsonl$", p.name)
+            if m and p.is_file():
+                return m.group(1), p
+
+    # 2. Explicit agent id.
+    agent_id = None
+    for key in ("agent_id", "agentId"):
+        v = hook_input.get(key)
+        if isinstance(v, str) and v:
+            agent_id = v
+            break
+    tr = hook_input.get("tool_response")
+    if not agent_id and isinstance(tr, dict):
+        for key in ("agentId", "agent_id", "id"):
+            v = tr.get(key)
+            if isinstance(v, str) and v:
+                agent_id = v
+                break
+
+    # 3. Fallback: match tool_use_id against subagent meta files.
+    if not agent_id and hook_input.get("tool_use_id") and session_id:
+        sd = subagents_dir(cwd, session_id)
+        if sd.is_dir():
+            for mf in sd.glob("agent-*.meta.json"):
+                try:
+                    meta = json.loads(mf.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if meta.get("toolUseId") == hook_input["tool_use_id"]:
+                    agent_id = mf.name[len("agent-"):-len(".meta.json")]
+                    break
+
+    if not agent_id:
+        return None, None
+    cand = subagents_dir(cwd, session_id) / f"agent-{agent_id}.jsonl"
+    return (agent_id, cand) if cand.is_file() else (agent_id, None)
+
+
+def load_meta(jsonl_path: Path):
+    mp = jsonl_path.parent / (jsonl_path.stem + ".meta.json")
+    if mp.is_file():
+        try:
+            return json.loads(mp.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {}
+
+
+# --- TOON rendering ----------------------------------------------------------
+
+def toon_val(v: str) -> str:
+    """Quote a TOON cell per spec if it contains delimiter/structural chars."""
+    v = re.sub(r"\s+", " ", str(v)).strip()
+    if len(v) > 100:
+        v = v[:97] + "..."
+    if any(ch in v for ch in ',:"') or v != v.strip():
+        return '"' + v.replace('"', '\\"') + '"'
+    return v
+
+
+def graphify_verdict(calls, agent_type: str) -> str:
+    # Graphify-first is a ta-* persona mandate (CLAUDE.md). Research/utility
+    # agents (general-purpose, Explore, claude-code-guide, ...) are exempt.
+    if not agent_type.startswith("ta-"):
+        return "N/A_NON_PERSONA"
+    first_graphify = next((i for i, c in enumerate(calls)
+                           if categorize(c["name"]) == "graphify"), None)
+    first_substantive = next((i for i, c in enumerate(calls)
+                              if c["name"] in SUBSTANTIVE), None)
+    if first_graphify is None:
+        return "FAIL_NO_GRAPHIFY"
+    if first_substantive is not None and first_graphify > first_substantive:
+        return "LATE_AFTER_SUBSTANTIVE"
+    return "PASS"
+
+
+def render_toon(event: str, agent_id: str, meta: dict, calls, errors,
+                allowlist) -> str:
+    agent_type = meta.get("agentType", "unknown")
+    desc = meta.get("description", "")
+    rows, oos, git_muts = [], [], []
+    counts = {b: 0 for b in BUCKET_ORDER}
+    err_total = 0
+
+    for idx, c in enumerate(calls, 1):
+        name = c["name"]
+        bucket = categorize(name)
+        counts[bucket] += 1
+        is_err = errors.get(c["id"], False)
+        err_total += is_err
+        flags = []
+        if allowlist is not None and not in_allowlist(name, allowlist):
+            flags.append("oos")
+            oos.append((idx, name))
+        if name == "Bash":
+            cmd = str(c["input"].get("command", ""))
+            if GIT_MUTATION_RE.search(cmd):
+                flags.append("git_mut")
+                git_muts.append((idx, cmd))
+        rows.append((idx, name, bucket, "ERR" if is_err else "",
+                     "+".join(flags), brief_input(c["input"])))
+
+    lines = ["agent_audit:",
+             f"  event: {event}",
+             f"  agent_id: {toon_val(agent_id)}",
+             f"  agent_type: {toon_val(agent_type)}",
+             f"  description: {toon_val(desc)}",
+             f"  tool_uses_total: {len(calls)}",
+             f"  errors_total: {err_total}",
+             f"  graphify_first: {graphify_verdict(calls, agent_type)}",
+             ""]
+
+    if not calls:
+        lines.append("calls[0]:")
+    else:
+        lines.append(f"calls[{len(calls)}]{{idx,tool,bucket,err,flags,input}}:")
+        for r in rows:
+            lines.append("  " + ",".join(toon_val(x) if x != "" else ""
+                                         for x in r))
+    lines.append("")
+
+    if git_muts:
+        lines.append(f"git_mutations[{len(git_muts)}]{{idx,command}}:")
+        for idx, cmd in git_muts:
+            lines.append(f"  {idx},{toon_val(cmd)}")
+    else:
+        lines.append("git_mutations[0]:")
+    lines.append("")
+
+    if oos:
+        lines.append(f"out_of_scope[{len(oos)}]{{idx,tool}}:")
+        for idx, name in oos:
+            lines.append(f"  {idx},{toon_val(name)}")
+    else:
+        lines.append("out_of_scope[0]:")
+        if allowlist is None:
+            lines.append("  # persona allowlist not found; scope unchecked")
+    lines.append("")
+
+    lines.append("totals:")
+    for b in BUCKET_ORDER:
+        if counts[b]:
+            lines.append(f"  {b}: {counts[b]}")
+    lines.append(f"  errors: {err_total}")
+    lines.append(f"  git_mutations: {len(git_muts)}")
+    lines.append(f"  out_of_scope: {len(oos)}")
+    return "\n".join(lines)
+
+
+# --- Plumbing ----------------------------------------------------------------
+
+def log_error(cwd: str, msg: str) -> None:
+    try:
+        lp = Path(cwd) / ".claude" / "hooks" / "agent_audit_errors.log"
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        with lp.open("a", encoding="utf-8") as f:
+            f.write(msg.rstrip() + "\n")
+    except Exception:
+        pass
+
+
+def persist_audit(cwd: str, agent_id: str, toon: str) -> None:
+    try:
+        d = Path(cwd) / ".claude" / "agent-audits"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"agent-{agent_id}.toon").write_text(toon + "\n",
+                                                  encoding="utf-8")
+    except Exception:
+        pass
+
+
+def main() -> int:
+    cwd = os.getcwd()
+    try:
+        raw = sys.stdin.read()
+        if not raw.strip():
+            return 0
+        hook_input = json.loads(raw)
+        event = hook_input.get("hook_event_name", "")
+        cwd = hook_input.get("cwd") or cwd
+
+        if event == "PostToolUse" and hook_input.get("tool_name") != "Agent":
+            return 0
+
+        agent_id, jsonl_path = resolve_transcript(hook_input)
+        if not agent_id or jsonl_path is None:
+            log_error(cwd, f"transcript_unresolved event={event} "
+                           f"agent_id={agent_id} "
+                           f"tool_use_id={hook_input.get('tool_use_id')}")
+            return 0
+
+        meta = load_meta(jsonl_path)
+        allowlist = load_persona_allowlist(cwd,
+                                           meta.get("agentType", "unknown"))
+        calls, errors = extract_calls(jsonl_path)
+        toon = render_toon(event, agent_id, meta, calls, errors, allowlist)
+
+        persist_audit(cwd, agent_id, toon)
+        # additionalContext ONLY on PostToolUse (parent-side). On SubagentStop
+        # it is delivered into the FINISHED SUBAGENT as a new turn, which
+        # clobbers the agent's final report (observed 2026-07-10, 3/3 agents
+        # derailed). SubagentStop audits persist to .claude/agent-audits/ and
+        # the orchestrator reads them on demand.
+        if event == "PostToolUse":
+            print(json.dumps({"hookSpecificOutput": {
+                "hookEventName": event,
+                "additionalContext": toon,
+            }}))
+        return 0
+    except Exception:
+        log_error(cwd, traceback.format_exc())
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
