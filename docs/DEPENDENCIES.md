@@ -1,7 +1,7 @@
 # Hylla — Verified Dependency Pins (Rust rewrite)
 
 > All versions below were confirmed via LIVE fetch (crates.io JSON API, npm registry, GitHub
-> releases, docs.rs) on **2026-07-07**. Per the always-latest-STABLE policy: these are the latest
+> releases, docs.rs) on **2026-07-07** (rustc + bage rows re-verified **2026-07-10**). Per the always-latest-STABLE policy: these are the latest
 > STABLE releases; pre-releases are excluded. **Re-verify before pinning if consumed later** — the
 > Rust stable toolchain in particular bumps ~every 6 weeks. Never infer a version from memory.
 
@@ -9,7 +9,7 @@
 
 | Item | Pin | Notes |
 |---|---|---|
-| rustc (stable) | **1.95.0** | 1.96.0 stabilizes ~2026-07-09 — re-confirm after that date |
+| rustc (stable) | **1.97.0** | released 2026-07-09 (GitHub release + rust blog, verified 2026-07-10). `rust-toolchain.toml` floats `channel = "stable"` ✓. Local Homebrew rustc is 1.96.1 — `brew upgrade rust` when convenient |
 | edition | **2024** | stabilized in 1.85.0; `edition = "2024"` |
 
 ## Core + tooling
@@ -52,7 +52,7 @@
 
 | Crate | Pin | Notes |
 |---|---|---|
-| **bage** (`hylla-io/bage@main`) | 0.6.0 | git dep; edition 2024; single crate `bage`; uses tree-sitter 0.26.10. **Node contract in the repo's `HYLLA_NODE_CONTRACT.md`** |
+| **bage** (`hylla-io/bage`) | **0.7.0** (`tag = "v0.7.0"`, released 2026-07-07; latest, verified 2026-07-10) | git dep; edition 2024; single crate `bage`; uses tree-sitter 0.26.10. Matches `Cargo.toml` pin. **Node contract in the repo's `HYLLA_NODE_CONTRACT.md`** |
 | tree-sitter (core) | 0.26.10 | Rust runtime bindings (ABI 14 & 15) |
 | tree-sitter-rust | 0.24.2 | |
 | tree-sitter-go | 0.25.0 | |

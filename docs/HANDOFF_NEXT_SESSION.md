@@ -1,71 +1,101 @@
-# Hylla MVP — endgame handoff (living doc; finalize statuses at gate-green)
+# HANDOFF — next session (written 2026-07-10)
 
-> Written 2026-07-07 mid-endgame, updated as waves land. This is the post-compaction
-> resume point: read this + `docs/MVP_BUILD_PLAN.md` (rulings header + appended rulings)
-> before doing anything.
+> THE resume doc. Forward-looking only. Read with `docs/MVP_BUILD_PLAN.md` (rulings header).
+> Method: Workflow-tool orchestration, adversarial QA pairs, orchestrator-only git,
+> graphify-first grounding (now HARD RULE, see CLAUDE.md).
 
-## Dev-ruled sequence (2026-07-07, verbatim intent — do not reorder)
+## 0. Standing state
 
-1. **Finish MVP on `main` first** (endgame workflow → wave 8): all QA green, e2e dogfood
-   proven, `cargo xtask ci` green locally, **`gh run watch` green on GitHub**, pushed.
-2. **Add Hylla to the dev's system** (register the built `hylla serve` in `.mcp.json` /
-   user scope) and run the real-usage tests BEFORE any flyta work — we need a clear,
-   solid, metric-confirmed baseline of raw-libsql Hylla.
-3. **flyta exchange happens on a NEW BRANCH, only after main is fully finished.**
-   flyta = **libsql backend STRICTLY, never the Turso engine** (standing ruling).
-4. **No release until the metric verdict is in**: flyta-hybrid vs raw-libsql Hylla,
-   decided by measured comparison, not vibes.
-5. **During the flyta check**: log every flyta issue found, using BOTH the graphify MCP
-   AND the hylla MCP over the flyta codebase. This doubles as the hylla-vs-graphify
-   parity/advantage check on real codebases (the LESSONS §3 scorecard): if hylla is not
-   at least at parity AND showing advantages, that becomes work — find ways to make it
-   better before release.
+- **Internal MVP-milestone build shipped and proven** (2026-07-08): `main` pushed, GitHub CI
+  green; local `cargo xtask ci` 613/613 tests, 89.2% coverage; killer feature demonstrated
+  end-to-end (`docs/ANALOGY_OPENAI_RUN.md`). **Product is PRE-MVP, building toward `v0.1.0`** —
+  no successor/"v2" framing anywhere (dev ruling 2026-07-10 + SPEC line 15). Unchanged this
+  session — this session was governance + env.
+- This session (2026-07-10): full governance overhaul UNCOMMITTED; Fable rollout plan agreed;
+  big disk cleanup; Docker Desktop app lost to an interrupted cask upgrade (data intact — see §3).
 
-## State at last update (refresh before trusting)
+## 1. UNCOMMITTED TREE — commit first
 
-- Waves 1–5 + remediation: green through adversarial QA (see MVP_BUILD_PLAN + git log).
-  All 19 crates built; libsql adapter passes the full storage contract suite.
-- Endgame workflow (`hylla-mvp-endgame`) in flight: F1 DuplicateNodeId (FE-lane blocker),
-  F2 dgraph container stderr-readiness, F3–F5 dgraph client→apply→contract, F6 CLI finish,
-  F7 cleanup + budgeted-BFS shortest_path hardening, W7.2 tauri shell, W7.3–7.5 FE views
-  (Playwright via `pnpm test:e2e` against devserver `127.0.0.1:4952` — pinned).
-- Lagom projections (packaging/lagom/, three sealed roles + double-initialize compat
-  test) landed green. lagom wiring: `lagom serve --config <role>.toml -- hylla serve`.
-- flyta v0.2.0 verdict: STAY for MVP (fails as_of_version time-travel + whole-ChangeSet
-  atomicity; no find_edges; offset-only pagination). Hybrid tracks A (analytics) /
-  B (search fusion) / C (storage, gated on upstream fixes) recorded in MVP_BUILD_PLAN.
-  Eval digests: `docs/flyta-eval/*.md`. Q&A with flyta team answered (contract-suite
-  consumption, ChangeSet semantics, cursor contract, i64-verbatim version shim, SCC
-  leveling lift with attribution).
+Suggested split (subject-only conventional commits):
+- `chore(agents): graphify-first + comms protocol + tauri-era persona rewrite` — 9 rewritten
+  `.claude/agents/ta-*.md`, 4 deleted fe axis twins, CLAUDE.md rewrite+compression.
+- `chore(hooks): agent audit TOON hook + subagent git gate` — `.claude/hooks/agent_audit.py`
+  (patched: SubagentStop persist-only — inline additionalContext DERAILED subagent final reports,
+  3/3 observed; graphify verdict scoped ta-* only), `.claude/hooks/subagent_gate.py` (25/25 test
+  suite), PreToolUse wiring in `.claude/settings.json`.
+- `build: dev-profile debuginfo trim` — root `Cargo.toml` (`debug = "line-tables-only"` +
+  `[profile.dev.package."*"] debug = false` + opt-in `[profile.debugging]`), same appended to
+  `app/src-tauri/Cargo.toml`.
+- `chore: compress-docs skill` — `.claude/skills/compress-docs/` (+ copy at `../.claude/skills/`).
+- devcontainer deletion (hylla; tillsyn is its own repo) — fold into a `chore` commit.
+- `graphify-out/` rebuild (3938 nodes / 8700 edges / 232 communities, full corpus incl.
+  crates+app; auto-labeled).
+AFTER commit: `/graphify . --update` (persona deletions + new docs), per freshness rule.
 
-## Wave-8 checklist (the "last stuff" after compaction)
+## 2. Fable rollout — agreed, NOT executed
 
-- [ ] Endgame workflow returns → audit results, fix-round anything red.
-- [ ] `cargo xtask ci` full-workspace green (watch the 70% coverage floor; if
-      integration-heavy crates drag it, fix xtask per-crate floors — never bypass).
-- [ ] Killer-feature dogfood: `hylla` binary ingests THIS repo + `fixtures/papers/*.pdf`
-      (quant-ph-0702225 + 1708.00887); agent-driven enrichment fleet over MCP
-      (enrichment_ready → submit_summary bottom-up; gate must refuse-then-accept);
-      submit_concepts; analogy prefilter+judge via Ollama (qwen3-embedding:8b, per-model
-      thresholds from config); verify cross-domain analogous-to edges with provenance.
-- [ ] GDD dogfood: region-anchored edit via hylla_graph_edit (prepare/commit file-first,
-      graph write-back, Shifted/Conflict behaviors) on a real repo file.
-- [ ] FE at real corpus scale: graph view over the whole ingested repo (thousands of
-      nodes) — decl-level default, folding, names-not-IDs, concept communities. Leave a
-      seeded devserver running for the dev (`cargo run -p hylla-fe-api --bin devserver --
-      --seed-fixture`; UI `pnpm dev` in app/ → localhost:1420).
-- [ ] Graphify bake-off (U8.2): side-by-side on real code-understanding queries; hylla
-      must meet/beat the read-side scorecard (query/path/god-nodes/community/stats).
-- [ ] Ship hygiene: retarget `.mcp.json` hylla entry to the built binary (target/release
-      or `cargo run -p hylla-cli`), regenerated tool docs committed, QA minors folded.
-- [ ] Push; `gh run watch` green; THEN write/finalize this handoff + dev adds hylla to
-      their system config.
-- [ ] Only after all of the above: create the flyta branch and run the exchange per the
-      ruled sequence above.
+Tier matrix RATIFIED + ENCODED 2026-07-10 (items 1 + 5 DONE); execute remaining 2,3,4,6,7,8:
+1. ~~Model tiering~~ **DONE** — build + research tier matrices in CLAUDE.md §Model tiers (TOON
+   format), `tier` field added to both planning personas' output specs. Research floor = sonnet
+   (never haiku), fable = consequence-triggered; research dispatches always pass explicit `model:`.
+2. **Per-stage `effort`** in wave scripts (low mechanical / high falsification+planning). RATIFIED.
+3. **Schema-forced verdicts** — `agent(..., {schema})` for QA pass|fail + per-criterion evidence.
+   RATIFIED.
+4. **Saved wave workflow** `.claude/workflows/build-wave.md`: pipeline(units) → builder →
+   proof∥falsification (schema verdicts) → closeout, graphify-freshness pre-check + TOON-audit
+   read built in, **+ terminal audit-and-reflection phase** (what slowed/failed/improved → feed
+   back into governance docs) — dev-requested addition. RATIFIED.
+5. ~~TOON audit read~~ **DONE** — mandatory pre-verdict TOON-audit read encoded in CLAUDE.md
+   §Dispatch.
+6. **Nightly routine, 7:00 AM America/Los_Angeles** (via `/schedule`): `/graphify . --update` +
+   `cargo xtask ci` health + deps-freshness audit (latest-stable policy) + `cargo sweep
+   --recursive --time 7 ~/Developer/hylla` + `cargo llvm-cov clean --workspace`. Prereq:
+   `cargo install cargo-sweep` (0.8.0, unmaintained-but-functional; verify at install). RATIFIED.
+7. **Milestone `/code-review ultra` gate** pre-push-to-main, SIZE-GATED: proposal = only when push
+   touches >~400 prod LOC OR >8 files OR any storage/GDD/MCP contract surface; doc-only/trivial
+   skips. Dev wants it — CONFIRM thresholds.
+8. **Memory-file prune** — 8 superseded Go-era handoff files in
+   `~/.claude/projects/-Users-evanschultz-Developer-hylla-hylla/memory/` still recall-eligible;
+   dev consented delete; needs dev-run rm (`rm -rf`/bulk rm deny-listed for agents). Index
+   MEMORY.md already compressed −59%.
 
-## Standing constraints (unchanged)
+## 3. Open rulings / blocked
 
-Push to main authorized for this MVP run. Orchestrator-only: git, Cargo.toml, deps.
-Workflow-tool orchestration with adversarial QA pairs; audit tool streams; no behavioral
-mocks; no silent caps; latest-stable deps only; conventional single-line commits.
-Session-limit deaths: resume workflows from cache after reset (proven pattern).
+- **Task #1 (tracker): Ollama → OpenRouter LLM test tier.** BLOCKED on dev ruling: OpenAI-compat
+  system design (base-URL/auth config shape, per-model thresholds for remote model names,
+  embeddings provider, CI cost gating). DO NOT IMPLEMENT first. Context: all local Ollama models
+  deleted 2026-07-10; `ollama_live.rs` / `analogy_llm.rs` tier reports SKIP. Reference input:
+  `docs/legacy-reference/go-era-user-config.toml` (salvaged from deleted `~/.hylla` — Go-era
+  provider cascade w/ OpenRouter embeddings prewired, e.g. `qwen/qwen3-embedding-8b`).
+- **Docker Desktop app missing via INTERRUPTED CASK UPGRADE** (evidence:
+  `/opt/homebrew/Caskroom/docker-desktop/4.77.0,228796.upgrading`; app bundle gone, CLI gone).
+  DATA INTACT: `~/Library/Containers/com.docker.docker` (103G — all containers/images/volumes)
+  was NEVER deleted. Fix: `brew reinstall --cask docker-desktop`, launch, verify containers back,
+  THEN reclaim space properly from inside Docker (`docker system df` → selective prune + VM disk
+  shrink). NEVER delete the data dir.
+- **`~/.claude/hooks/pre_tooluse_block_subagent_git.sh`** — orphaned global git-blocker (wired
+  nowhere; superseded by project `subagent_gate.py`). Recommend delete; needs dev rm.
+- **`build.build-dir`** (stable 1.91; shared hashed build dir across worktrees) — adopt once
+  rust-analyzer support lands; watch rust-analyzer#20150.
+
+## 3.5 Optional dev-QoL (dev-ratified, do when convenient)
+
+- **`hylla` on PATH as the Rust binary** (Go-era `~/go/bin/hylla` purged 2026-07-10; `which hylla`
+  currently empty): `ln -s ~/Developer/hylla/hylla/main/target/release/hylla ~/.local/bin/hylla`.
+  Survives debug cleans; breaks only if `target/release` is cleaned → rebuild
+  `cargo build --release` (also required by `.mcp.json`'s hylla MCP entry).
+- `wails` + `mage` stay in `~/go/bin` — dev ruling: do NOT touch (other projects may use).
+
+## 4. Environment deltas this session (context only)
+
+- Global: rtk 0.43.0 rewired (`rtk hook claude` PreToolUse); `~/.claude/CLAUDE.md` trimmed to
+  graphify + `@RTK.md`; Go-era gopls-refresh hook + `Bash(mage:*)` allow removed; `typescript-lsp`
+  plugin enabled — **binary still missing**: `npm i -g typescript-language-server typescript`.
+- Project hooks live: `agent_audit.py` (TOON audits → `.claude/agent-audits/`),
+  `subagent_gate.py` (subagents read-only git, fail-closed, allow-list).
+- Disk: hylla `target/{debug,llvm-cov-target,doc}` + `app/src-tauri/target` cleaned; KEPT
+  `target/release` (hylla MCP binary per `.mcp.json`). First build post-clean recompiles world —
+  verify new dev profile keeps target/ small. flyta/bage/lagom cleaned by dev. Ollama + old HF/omlx
+  model caches cleaned by dev.
+- `compress-docs` skill installed (project + bare root); rollback = git (no `.original` backups);
+  non-git targets need explicit no-undo OK.

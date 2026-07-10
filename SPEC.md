@@ -2,6 +2,16 @@
 
 **Status**: draft 1, authored 2026-05-09 from the DROP_2 cascade synthesis (SKETCH.md draft 3 + research droplets 2.1 / 2.2 / 2.3 + GDD_IDEA.md + DROP_1 SKETCH §5 + §8 LOCKED + dev sign-off on 4 SPEC-content decisions during build-QA closeout).
 
+> **Rust-rewrite amendments (2026-07):** where this draft conflicts with the rewrite
+> rulings, the rulings win — canonical list in `docs/MVP_BUILD_PLAN.md` (header +
+> appended rulings), grounded in `docs/RUST_REWRITE_LESSONS.md`. Notable: §1.1.13
+> "no SQLite" is superseded (the embedded backend IS libsql behind the Storage trait);
+> §6.6.6 doc ingestion is amended by the **paper-hierarchy directive (2026-07-08)** —
+> papers get a code-mirroring section/paragraph containment hierarchy with
+> token-size-limited leaves and deterministic §6.9-style ordinal IDs (…/para-1,
+> /para-2), not page-only nodes; chunk-overlap policy decided from
+> `docs/research/PAPER_PARSING_RESEARCH.md` (open questions tracked there).
+
 **Hylla is pre-MVP.** This SPEC deliberately avoids successor-framing ("v2", "version 2", "next-gen Hylla", "Hylla 2", "second iteration", "successor", "Hylla successor", "Mark II", "revision 2"). The rebuild is *the design*; functionality parity is for internal continuity only.
 
 **Authoring**: orchestrator-authored markdown synthesis. Build-QA pair attacks this SPEC cold afterward per SKETCH §6.4.
