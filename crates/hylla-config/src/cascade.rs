@@ -136,11 +136,11 @@ mod tests {
         let mut cascade = Cascade::new();
         cascade.push(default_layer());
         cascade.push(Layer::from_pairs(
-            vec![("HYLLA_STORAGE__BACKEND".to_owned(), "dgraph".to_owned())].into_iter(),
+            vec![("HYLLA_STORAGE__BACKEND".to_owned(), "remote".to_owned())].into_iter(),
         ));
 
         let resolved: Resolved<String> = cascade.resolve("storage.backend").unwrap();
-        assert_eq!(resolved.value, "dgraph");
+        assert_eq!(resolved.value, "remote");
         assert_eq!(
             resolved.provenance,
             Provenance::Env("HYLLA_STORAGE__BACKEND".to_owned())

@@ -37,10 +37,10 @@ fn cascade_standard_env_beats_file_beats_defaults() {
     // env (simulated via from_pairs, exercising the real translation code
     // `from_env` wraps) is the most specific layer and wins over the file
     cascade.push(Layer::from_pairs(
-        vec![("HYLLA_STORAGE__BACKEND".to_owned(), "dgraph".to_owned())].into_iter(),
+        vec![("HYLLA_STORAGE__BACKEND".to_owned(), "remote".to_owned())].into_iter(),
     ));
     let resolved: hylla_config::Resolved<String> = cascade.resolve("storage.backend").unwrap();
-    assert_eq!(resolved.value, "dgraph");
+    assert_eq!(resolved.value, "remote");
     assert_eq!(
         resolved.provenance,
         Provenance::Env("HYLLA_STORAGE__BACKEND".to_owned())

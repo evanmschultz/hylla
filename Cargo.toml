@@ -52,11 +52,6 @@ pdfium-render = "0.9"
 image = "0.25"
 # findings interchange (SARIF 2.1.0)
 serde-sarif = "0.8"
-# dgraph adapter (hand-rolled client over api.proto)
-tonic = "0.14"
-prost = "0.14"
-prost-types = "0.14"
-prost-build = "0.14"
 # fe dev server (Playwright target over the real core)
 axum = "0.8"
 # fs walk (gitignore-aware)
@@ -72,7 +67,6 @@ clap = { version = "4.6", features = ["derive"] }
 insta = "1.48"
 tempfile = "3.27"
 pretty_assertions = "1.4"
-testcontainers = "0.27"
 
 [workspace.lints.clippy]
 # -D warnings is applied in CI / xtask; these raise a few extras to warn locally.
@@ -84,7 +78,7 @@ uninlined_format_args = "warn"
 opt-level = 0
 debug = "line-tables-only"
 
-# Dependencies get ZERO debuginfo (tonic/prost/tauri/libsql are the disk bulk).
+# Dependencies get ZERO debuginfo (tauri/libsql are the disk bulk).
 [profile.dev.package."*"]
 debug = false
 

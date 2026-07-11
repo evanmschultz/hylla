@@ -1,15 +1,14 @@
 //! `StorageError` — the one typed error enum every `Storage`/`BlobStore`
 //! adapter returns.
 //!
-//! The Go MVP's DGraph adapter leaned on substring-matching driver error
+//! The Go MVP's storage adapter leaned on substring-matching driver error
 //! text to distinguish "not found" from "backend broke" (see
 //! `RUST_REWRITE_EVALUATION.md` storage-model DROP item: "string-substring
-//! error detection... DGraph-shaped workarounds with no Rust-relational
-//! equivalent"). Every adapter-observable outcome this crate's callers need
-//! to branch on gets its own variant here instead: a missing artifact is
+//! error detection"). Every adapter-observable outcome this crate's callers
+//! need to branch on gets its own variant here instead: a missing artifact is
 //! never a zero-value `ArtifactMeta`, it is `StorageError::ArtifactNotFound`.
 //! Adapter-internal failures that callers cannot meaningfully branch on
-//! (a libsql I/O error, a DGraph transport error) are wrapped opaquely in
+//! (a libsql I/O error, an FTS index failure) are wrapped opaquely in
 //! [`StorageError::Backend`] rather than each adapter inventing its own
 //! error type that this crate would then have to know about.
 
@@ -54,7 +53,7 @@ pub enum StorageError {
 
     /// An adapter-internal failure (transport, driver, serialization) that
     /// callers cannot branch on by variant — wrapped opaquely so this crate
-    /// never needs to depend on `libsql`/`tonic`/etc. to express it.
+    /// never needs to depend on `libsql`/driver crates to express it.
     #[error("storage backend error: {0}")]
     Backend(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
 }

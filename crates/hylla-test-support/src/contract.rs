@@ -1,10 +1,11 @@
-//! `storage_contract_suite` — the ONE executable proof every `Storage`
-//! adapter (`hylla-storage-turso`, later `hylla-storage-dgraph`) must pass.
+//! `storage_contract_suite` — the ONE executable proof the `Storage`
+//! adapter (`hylla-storage-turso`) must pass.
 //!
-//! Written once here rather than duplicated per adapter so the port
-//! abstraction (SPEC: ONE trait, BOTH adapters) is provable by construction:
-//! if two backends both pass this exact function, they are interchangeable
-//! from a caller's point of view. Each check below asks for a FRESH store
+//! Written once here rather than inline in the adapter crate so the port
+//! abstraction (SPEC: `Storage` trait) is provable by construction: any
+//! backend that passes this exact function is interchangeable from a caller's
+//! point of view (the suite is the port's behavioral spec, ready for a second
+//! adapter if one is ever added). Each check below asks for a FRESH store
 //! (via `mk_fresh_store`) so a failure in one check can never contaminate
 //! another's fixture data.
 

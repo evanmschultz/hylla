@@ -1,6 +1,6 @@
 [package]
 name = "hylla-test-support"
-description = "Shared test substrate: storage contract suite, real-data fixtures, container bootstrap (never behavioral mocks)"
+description = "Shared test substrate: storage contract suite, real-data fixtures (never behavioral mocks)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,7 +21,6 @@ camino = { workspace = true }
 anyhow = { workspace = true }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
-testcontainers = { workspace = true }
 
 [lints]
 workspace = true

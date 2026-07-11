@@ -1,10 +1,10 @@
 //! `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` — the
 //! shadow-workspace lifecycle (SPEC §6.7.6.3).
 //!
-//! `hylla-storage` has no dedicated shadow schema/predicate-prefix (SPEC's
-//! "DGraph predicate-prefix-per-shadow default strategy" names a storage
-//! feature that does not exist yet — `Scope` has exactly two variants,
-//! `Artifact`/`Corpus`, no `Shadow`). Rather than invent that storage
+//! `hylla-storage` has no dedicated shadow schema/namespace (a
+//! prefix-per-shadow storage strategy would be a storage feature that does
+//! not exist yet — `Scope` has exactly two variants, `Artifact`/`Corpus`, no
+//! `Shadow`). Rather than invent that storage
 //! surface from inside this crate's file scope (out of bounds — that is
 //! `hylla-model`/`hylla-storage`'s job), this module models a shadow as a
 //! REAL, ordinary sibling branch of the same `artifact_id`

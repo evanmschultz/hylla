@@ -1,7 +1,7 @@
 //! `Page<T>` — the single truncation-reporting shape every bounded read
 //! returns.
 //!
-//! The Go MVP defaulted DGraph reads to `first:100` with no signal that a
+//! The Go MVP defaulted graph reads to `first:100` with no signal that a
 //! result had been cut off (`RUST_REWRITE_EVALUATION.md` "storage-model"
 //! CHANGE item; SPEC §1.1.22 NO SILENT CAPS). This rebuild's rule is: the
 //! *only* way a caller gets fewer rows than exist is an explicit

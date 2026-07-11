@@ -9,7 +9,7 @@
 //! time-travel: window-closing happens inside the atomic `apply()` (owned by
 //! `hylla-storage-turso`), and `as_of_version` reads must see closed rows.
 //! This module supplies the pure, storage-independent shape + the
-//! forward-only comparator both adapters and the storage layer share.
+//! forward-only comparator the storage adapter and layer share.
 
 use serde::{Deserialize, Serialize};
 

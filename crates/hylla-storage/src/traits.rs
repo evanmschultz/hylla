@@ -1,5 +1,6 @@
-//! The `Storage` port — the single trait every backend adapter
-//! (`hylla-storage-turso`, `hylla-storage-dgraph`) implements.
+//! The `Storage` port — the single trait the embedded backend adapter
+//! (`hylla-storage-turso`) implements. It stays a trait, not a concrete type,
+//! so the SPEC-planned storage seam remains a real dependency-inversion port.
 //!
 //! Per `docs/RUST_REWRITE_EVALUATION.md` storage-model CHANGE item, this
 //! collapses the Go MVP's five uncoordinated write methods into one atomic
@@ -48,7 +49,7 @@ pub struct ArtifactMeta {
 #[async_trait]
 pub trait Storage: Send + Sync {
     /// Idempotently creates/migrates whatever schema this adapter needs
-    /// (tables, FTS5 virtual tables, DGraph predicates). Safe to call on an
+    /// (tables, FTS5 virtual tables, vector indexes). Safe to call on an
     /// already-initialized store.
     async fn ensure_schema(&self) -> Result<(), StorageError>;
 

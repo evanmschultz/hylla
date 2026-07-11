@@ -1,9 +1,9 @@
 //! Self-test for [`hylla_test_support::storage_contract_suite`].
 //!
-//! Per the workspace's real-testcontainers-only policy, the suite itself
-//! must be proven correct against something before real adapters
-//! (`hylla-storage-turso`, later `hylla-storage-dgraph`) trust it. That
-//! "something" is a from-scratch, fully-functional in-memory [`Storage`]
+//! Per the workspace's real-backend-only test policy, the suite itself must
+//! be proven correct against something before the real adapter
+//! (`hylla-storage-turso`) trusts it. That "something" is a from-scratch,
+//! fully-functional in-memory [`Storage`]
 //! implementation built here — real forward-only/window-closing/pagination
 //! logic operating on real `hylla-model` values, not a stub that fakes a
 //! `Storage`-shaped API to make assertions trivially pass. If this file's

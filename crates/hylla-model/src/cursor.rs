@@ -2,11 +2,11 @@
 //!
 //! A `Page<T>` (see [`crate::page`]) carries `next_cursor: Option<Cursor>`
 //! instead of an offset/skip count: offsets silently re-scan or skip rows
-//! when the underlying data mutates between pages, and different storage
-//! adapters (libsql rowid-order vs DGraph UID-order) need different physical
-//! resume positions anyway. `Cursor` is deliberately an opaque newtype over a
+//! when the underlying data mutates between pages, and a storage adapter's
+//! physical resume position (a libsql rowid, a composite sort key) is its own
+//! concern anyway. `Cursor` is deliberately an opaque newtype over a
 //! string token — this crate does not know or care what a storage adapter
-//! encodes inside it (a rowid, a UID, a composite sort key); only the adapter
+//! encodes inside it (a rowid, a composite sort key); only the adapter
 //! that produced a cursor may interpret it.
 
 use serde::{Deserialize, Serialize};

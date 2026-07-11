@@ -1,6 +1,6 @@
 //! Runs `hylla_test_support::storage_contract_suite` against a real,
 //! in-process (no Docker) [`TursoStorage`] — the executable proof that this
-//! adapter honors the `Storage` port (SPEC: ONE trait, BOTH adapters).
+//! adapter honors the `Storage` port (SPEC: ONE trait, ONE adapter).
 //!
 //! This is an integration test (`tests/`, its own binary) rather than a
 //! `#[cfg(test)]` unit test because the contract suite lives in a separate

@@ -1,5 +1,6 @@
-//! The Storage port: the one trait every adapter (`hylla-storage-turso`,
-//! `hylla-storage-dgraph`) implements.
+//! The Storage port: the one trait the embedded adapter
+//! (`hylla-storage-turso`) implements. Kept a trait, not a concrete type, so
+//! the SPEC-planned storage seam stays a real dependency-inversion boundary.
 //!
 //! Per `docs/RUST_REWRITE_EVALUATION.md` ("storage-model" subsystem), this
 //! crate exists to collapse the Go MVP's five uncoordinated write methods
