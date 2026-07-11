@@ -108,8 +108,8 @@ DECIDED, load-bearing every wave. What Hylla IS:
   Summary can't land until every containment child summarized — bottom-up, no gaps. Enrichment
   **agent-driven by default** (tool trio + `hylla_enrichment_ready` dep-leveled batch feed); MCP
   sampling = optional fast path only (unavailable in Claude Code — confirmed live).
-- **Storage = ONE trait, BOTH adapters day-one:** DGraph AND embedded SQLite-lineage
-  (`hylla-io/flyta` / turso). Single atomic `apply(ChangeSet)` write; reads **cursor-drained by
+- **Storage = ONE trait, ONE adapter:** embedded SQLite-lineage (`hylla-io/flyta` / turso). Trait
+  stays (SPEC-planned seam). Single atomic `apply(ChangeSet)` write; reads **cursor-drained by
   default** — explicit `limit` = only truncation, always reported. Search tools = thin projections
   over storage search capability.
 - **Versioning = REAL time-travel.** Window-closing in atomic `apply()` (history rows exist),
@@ -179,8 +179,8 @@ only. Verified pins + sources: `docs/DEPENDENCIES.md`; audit before each wave.
 - **Language:** Rust (current stable + latest edition) · async on `tokio`.
 - **Workspace:** cargo workspace; crate-per-bounded-domain (see `docs/RUST_REWRITE_EVALUATION.md` §
   "Proposed Cargo Workspace Crates"). `xtask` (matklad pattern) = gate runner.
-- **Storage:** DGraph (`tonic`/`prost` over api.proto, `dgraph/standalone:v25.3.5` integration) +
-  embedded turso/`hylla-io/flyta`. Search via storage capability (FTS + vector).
+- **Storage:** embedded turso/`hylla-io/flyta` (in-process, no Docker). Search via storage
+  capability (FTS + vector).
 - **Parsing:** `hylla-io/bage@main` (tree-sitter). **Docs:** `pdfium-render` + bundled pdfium.
 - **LLM seam:** `Embedder` + `AnalogyJudge`/`ChatModel` traits; OpenAI-compat adapter (`reqwest` →
   Ollama) = default embeddings/judge path; MCP sampling optional-fast-path only.
@@ -198,8 +198,8 @@ only. Verified pins + sources: `docs/DEPENDENCIES.md`; audit before each wave.
   before push.
 - **Coverage floor = 70% (hard fail).** Env-gated tests: `#[ignore]` + nextest profiles → skipped
   tier reports SKIP, never false PASS.
-- **Integration tier opt-in** (real DGraph/Ollama via testcontainers) — run when change touches
-  live storage/provider/MCP behavior. `docker` must be up.
+- **Integration tier opt-in** (real Ollama/LLM providers) — run when change touches live
+  provider/MCP behavior.
 
 ## Rust Development Rules
 
@@ -216,11 +216,10 @@ only. Verified pins + sources: `docs/DEPENDENCIES.md`; audit before each wave.
   variants, never string-match; never swallow (`let _ =` needs why-comment).
 - **Concurrency:** bounded (`tokio` + limiter/`JoinSet`, no unbounded fire-and-forget); every task
   cancellable via passed token/`ctx`; cleanup on drop; `Send`+`Sync` explicit.
-- **Tests:** co-located `#[cfg(test)]` + `tests/`; `nextest`. **ALL storage paths = real
-  testcontainers (DGraph v25.3.5) + real bage parsing + real-data fixtures — NO behavioral
-  mock/fake/stub.** Fake OK ONLY as real-data provider or observation-only spy. LLM seam = Ollama
-  local + Claude Haiku (real, cheap), opt-in. Embedded turso in-process-testable without Docker
-  (fast tier) — verify.
+- **Tests:** co-located `#[cfg(test)]` + `tests/`; `nextest`. **ALL storage paths = real embedded
+  turso (in-process) + real bage parsing + real-data fixtures — NO behavioral mock/fake/stub.**
+  Fake OK ONLY as real-data provider or observation-only spy. LLM seam = Ollama local + Claude
+  Haiku (real, cheap), opt-in.
 - **Dependencies:** orch may `cargo add`/`cargo update` (always latest); agents NEVER (surface to
   orch). No speculative pre-adds.
 - **No silent caps anywhere:** every read cursor-drained; truncation explicit + reported.
@@ -252,7 +251,6 @@ only. Verified pins + sources: `docs/DEPENDENCIES.md`; audit before each wave.
 - Never run commands outside the project worktree root.
 - Never push to any remote without explicit request.
 - Secrets out of config — prefer env overrides.
-- Docker up before integration tests (testcontainers).
 
 ## Bare-Root & Worktree Discipline
 

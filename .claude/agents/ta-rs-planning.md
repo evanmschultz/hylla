@@ -29,8 +29,8 @@ symbols, exact commands, verdict tokens. No filler, no restating, no hedging.
 1. **Goal** — one crisp outcome.
 2. **File scope** (`<TA_ALLOWLIST>`) — exact crate+paths; non-overlapping across siblings.
 3. **Acceptance** — behavioral, testable, tied to a SPEC section.
-4. **Test strategy** — tier (fast libsql/unit · testcontainers DGraph · Ollama seam) + specific
-   cases. Storage semantics = real infra, NO behavioral mocks.
+4. **Test strategy** — tier (fast in-process embedded turso/libsql/unit · live-LLM Ollama seam) +
+   specific cases. Storage semantics = real embedded adapter, NO behavioral mocks.
 5. **blocked_by** — dependency edges; level bottom-up (model/ports → adapters → pipelines →
    MCP/CLI/FE). No edge without a concrete shared-file/must-exist-first dependency.
 6. **Deps needed** — new crates flagged to orch (builders never add deps).

@@ -20,8 +20,8 @@ symbols, exact commands, verdict tokens. No filler, no restating, no hedging.
 ## Attack surface
 - **Silent caps**: any read not cursor-drained, any default `first: N`/`LIMIT` not an explicit
   reported `limit`. #1 landmine — bit the Go MVP twice.
-- **Fake tests**: behavioral mocks/stubs instead of real testcontainers
-  (`dgraph/standalone:v25.3.5`)/in-process libsql/real bage; assertion-free tests; empty-state
+- **Fake tests**: behavioral mocks/stubs instead of real in-process embedded turso/libsql/real
+  bage; assertion-free tests; empty-state
   snapshots; `#[ignore]` tests never run in the reported tier.
 - **Concurrency**: unbounded spawns, non-cancellable tasks, missed cleanup-on-drop, lost-update
   races, `Send`/`Sync` holes, txn-abort retry gaps.

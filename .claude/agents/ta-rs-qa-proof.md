@@ -22,8 +22,8 @@ symbols, exact commands, verdict tokens. No filler, no restating, no hedging.
   changed symbol → criterion. Out-of-scope shipped code = finding.
 - **Gates green FOR REAL**: re-run `cargo nextest run -p`, `cargo clippy -- -D warnings`,
   `cargo fmt --check`, coverage if in scope. Paste actual output. Unrun gate = unverified.
-- **Test honesty**: storage/graph semantics on REAL testcontainers (`dgraph/standalone:v25.3.5`)
-  or real in-process libsql + real bage. Env-gated tiers report SKIP, never silent pass. 70%
+- **Test honesty**: storage/graph semantics on REAL in-process embedded turso/libsql (Docker-free)
+  + real bage. Env-gated tiers report SKIP, never silent pass. 70%
   floor on touched code or justified shortfall.
 - **Rustdoc + typed errors + no silent caps**: EVERY public item documented in dense telegraphic
   register (missing OR verbose-narrative = finding); `thiserror` variants branched not

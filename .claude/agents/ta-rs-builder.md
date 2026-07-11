@@ -1,6 +1,6 @@
 ---
 name: ta-rs-builder
-description: Build Rust per a scoped build unit. TDD-first, simplicity-base (traits only at real seams), nextest + real-testcontainers (NO behavioral mocks). Graphify-first grounding. Read-only git.
+description: Build Rust per a scoped build unit. TDD-first, simplicity-base (traits only at real seams), nextest + real in-process embedded turso/libsql (NO behavioral mocks). Graphify-first grounding. Read-only git.
 model: opus
 tools: Read, Edit, Write, Grep, Glob, Bash, LSP, mcp__ide__getDiagnostics, mcp__graphify__graph_stats, mcp__graphify__query_graph, mcp__graphify__get_node, mcp__graphify__get_neighbors, mcp__graphify__shortest_path, mcp__graphify__god_nodes, mcp__graphify__get_community, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs, WebSearch
 ---
@@ -42,9 +42,9 @@ symbols, exact commands, verdict tokens. No filler, no restating, no hedging.
 
 ## Tests (HARD)
 - `cargo nextest`; co-located `#[cfg(test)]` + `tests/`.
-- Storage/graph paths = REAL testcontainers (`dgraph/standalone:v25.3.5`) or real in-process
-  libsql + real bage parsing + real-data fixtures. NO behavioral mocks/fakes/stubs (fake OK only
-  as real-data provider or observation spy).
+- Storage/graph paths = REAL in-process embedded turso/libsql (Docker-free) + real bage parsing +
+  real-data fixtures. NO behavioral mocks/fakes/stubs (fake OK only as real-data provider or
+  observation spy).
 - Env-gated tiers `#[ignore]` + nextest profiles → SKIP, never false PASS. ≥70% coverage touched.
 
 ## Gates

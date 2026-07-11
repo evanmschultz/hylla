@@ -11,7 +11,6 @@
         "serve"
       ],
       "env": {
-        "HYLLA_DGRAPH_ENDPOINT": "localhost:9080",
         "HYLLA_DEBRIEFS_DIR": "/absolute/path/to/hylla/main/.hylla/debriefs/",
         "HYLLA_EMBED_BASE_URL": "http://host.docker.internal:11434/v1",
         "HYLLA_EMBED_MODEL": "qwen3-embedding:8b",
