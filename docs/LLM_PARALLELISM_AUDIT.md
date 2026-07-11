@@ -80,16 +80,13 @@ entire batch and discards every verdict already obtained (documented as intentio
 (`link.rs:143`).
 
 **No `JoinSet`, `Semaphore`, `buffer_unordered`, or `join_all` exists anywhere in the LLM path.**
-A workspace grep finds `tokio::spawn` only inside a `hylla-storage-dgraph` test
-(`crates/hylla-storage-dgraph/src/apply.rs:1055-1056`).
+A workspace grep finds no concurrency primitives on the LLM/concept/mint paths at all.
 
 ## Q3 — Retry / backoff / timeouts: **NO retry, NO Retry-After, NO request timeout on the HTTP path**
 
-- Workspace grep for `retry|backoff|Retry-After` (case-insensitive) hits **only**
-  `hylla-storage-dgraph` — `retry_aborted` / `retry::retry_on_aborted`
-  (`crates/hylla-storage-dgraph/src/apply.rs:30-32`, `artifact.rs:67`) — which retries DGraph
-  transaction aborts, not HTTP. Nothing in `hylla-llm`, `hylla-concept`, or `hylla-mcp` retries
-  anything.
+- Workspace grep for `retry|backoff|Retry-After` (case-insensitive) finds **nothing** on the
+  HTTP/LLM path — no retry, no backoff, no Retry-After handling. Nothing in `hylla-llm`,
+  `hylla-concept`, or `hylla-mcp` retries anything.
 - A 429/5xx maps directly to `LlmError::Status { status, body }` and propagates
   (`openai_compat.rs:116-121` and `:169-174`); no status is treated as retryable and the
   `Retry-After` header is never read (no header inspection exists at all — the response is

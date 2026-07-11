@@ -16,7 +16,7 @@ The explorer is now much closer to the intended model.
 - The split explorer render no longer overruns the chat pane width and corrupts borders.
 - Repo metadata is now surfaced as a first-class explorer root row.
 - Repo metadata now has stored project-snapshot lineage edges to versioned project nodes.
-- Repo overview queries now load nested `project_snapshots` under repo metadata without the duplicate-field Dgraph failure.
+- Repo overview queries now load nested `project_snapshots` under repo metadata without the duplicate-field graph-store failure.
 - Nested `project_snapshots` now honor the requested snapshot filter instead of leaking newer project rows into historical explorer views.
 - Project snapshot rows already use richer labels from snapshot descriptors when available.
 - Artifact list rows and artifact detail now strip the redundant `github.com/` host prefix.
@@ -116,7 +116,7 @@ Agreed fix:
 
 - migrate snapshot lineage to explicit `snapshot_*` node fields
 - reserve `version_*` for user-facing version semantics
-- add node-level semver and commit-time selector fields so Dgraph can answer one-call historical node queries
+- add node-level semver and commit-time selector fields so the graph store can answer one-call historical node queries
 
 ### 4. Node-Level Cost Rollups
 
@@ -137,16 +137,16 @@ Agreed direction:
 - add node-level LLM cost rollups later
 - do not invent fake structural parse/storage cost allocation in this slice
 
-### 5. Dgraph Instance-Aware Explorer
+### 5. Graph-Store Instance-Aware Explorer
 
 This is the next TUI slice after the current explorer/runtime stabilization is confirmed live.
 
 Desired behavior:
 
-- the TUI should make local Dgraph Docker instances explicit
-- each available Dgraph instance should have its own always-open explorer session
-- explorer sessions should appear and disappear automatically as named local Dgraph instances are created or destroyed
-- the user should be able to switch the attached Dgraph instance cleanly from the TUI
+- the TUI should make local graph-store instances explicit
+- each available graph-store instance should have its own always-open explorer session
+- explorer sessions should appear and disappear automatically as named local graph-store instances are created or destroyed
+- the user should be able to switch the attached graph-store instance cleanly from the TUI
 
 Terminology decision:
 

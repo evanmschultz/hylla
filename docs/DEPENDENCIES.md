@@ -41,9 +41,6 @@
 | **libsql** | 0.9.30 | **Embedded SQLite-fork, production-ready.** `default-features=false, features=["core"]` → in-process, no server/container. FTS5 (bundled SQLite) + native vector (`F32_BLOB` + `vector_top_k`). **In-process-testable with NO Docker** — the fast test tier. Newest overall is pre-release 0.10.0-pre.4 (excluded by policy) |
 | turso | 0.6.1 | The Rust SQLite rewrite (ex-"Limbo", renamed 2024). Native vector + tantivy FTS, in-process — but **still BETA**, not production-ready. Acceptable for experiments, risky for the storage core today |
 | ~~limbo~~ | 0.0.22 | superseded by `turso` — do not use |
-| tonic | 0.14.6 | for a **hand-rolled DGraph gRPC client** over api.proto |
-| prost | 0.14.4 | pairs with tonic 0.14 |
-| ~~dgraph-tonic~~ | 0.11.0 | **stale (2023), compat with DGraph v25.3.5 UNVERIFIED** — prefer hand-rolled tonic+prost |
 | tantivy | 0.26.1 | pure-Rust keyword/FTS, in-process (also what turso uses) |
 | usearch | 2.25.3 | mature C++-backed HNSW vector index (FFI) |
 | hnsw_rs | 0.3.4 | pure-Rust ANN (no FFI) alternative |
@@ -100,9 +97,10 @@
    no Docker); flyta slots in later as another trait impl if/when the repo is made available. This
    directly answers the kickoff's open question ("is flyta embeddable in-process for cargo test") —
    **yes, an embedded SQLite-lineage engine is fully in-process-testable without Docker.**
-2. **DGraph client:** hand-roll a `tonic 0.14 + prost 0.14` client from the current api.proto rather
-   than adopting the stale unmaintained `dgraph-tonic`. DGraph stays the secondary adapter behind the
-   trait; `dgraph/standalone:v25.3.5` via testcontainers for its integration tier.
+2. **Storage adapter (dev ruling 2026-07-10):** the prior graph-database backend is DROPPED from
+   the product. Storage = ONE trait, ONE adapter = embedded libsql (`hylla-io/flyta` lineage),
+   in-process — no server, no Docker, no container test tier. Storage contract suite runs vs the
+   embedded adapter; there is no integration container tier for storage.
 3. **Pre-release policy:** libsql/turso newest artifacts are pre-releases; pinned latest STABLE.
    Flag if pre-releases should count.
 4. **Tauri e2e reality:** Playwright canNOT drive the Tauri WebView (same false-PASS trap as the old

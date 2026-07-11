@@ -8,12 +8,12 @@
 ## 1. What was PROVEN working (keep the design)
 
 Each item below ran for real — not just unit-tested — during the 2026-07-06/07
-dogfood campaign (two real arXiv PDFs + this repo ingested into live DGraph,
-enrichment + concepts + analogy end to end).
+dogfood campaign (two real arXiv PDFs + this repo ingested into the live graph
+store, enrichment + concepts + analogy end to end).
 
 - **Hexagonal ports/adapters.** The StoragePort seam let the same pipeline run
-  against real DGraph, the observation-only test fakes, and (in v2) will map
-  directly onto Rust traits over DGraph or the custom turso fork. Never regretted.
+  against the real graph store and observation-only test fakes, and now maps
+  directly onto a Rust storage trait over the embedded libsql adapter. Never regretted.
 - **Lossless doc ingestion** (SPEC §6.6.6): content-addressed BlobStore +
   pdfium page render + per-page extracted text in `Core.Content`. 136 real pages
   round-tripped; page text was good enough to ground high-quality LLM summaries.
@@ -27,25 +27,26 @@ enrichment + concepts + analogy end to end).
   sampling driven by the server. 136 haiku-written summaries + 27 sonnet-identified
   concepts landed through these tools.
 - **Q2 one-global-concept-node-per-slug at corpus scope**: two artifacts writing
-  the same slug collapse onto ONE physical node (real-DGraph integration test +
-  live run). Idempotent uid-upserts on the identity triple are the mechanism.
+  the same slug collapse onto ONE physical node (real-storage integration test +
+  live run). Idempotent upserts on the identity triple are the mechanism.
 - **Cross-domain analogy edges minted with full provenance**: 3 `analogous-to`
   edges (INFERRED, `llm-pairwise-analogy@v0`, confidence recorded) connecting
   quantum-information ↔ differential-geometry concepts. The orbit-classification
   analogy (SLOCC classes = group-action orbits ↔ isospectral sets classified by
   spectral invariants) is a genuinely deep, non-surface connection.
-- **Concurrency hardening that only real infra finds**: DGraph aborted-txn retry
-  (`mutateWithAbortRetry`, fresh txn per attempt) and idempotent upserts were both
-  latent production bugs caught by real testcontainers integration, not unit tests.
-- **Real-testcontainers-only test policy** (no behavioral mocks): the de-fake
-  sweep + canned-data/observation-only fakes kept unit tests honest; every storage
-  semantic lives in integration tests against pinned `dgraph/standalone:v25.3.5`.
+- **Concurrency hardening that only real infra finds**: transaction retry (fresh
+  txn per attempt) and idempotent upserts were both latent production bugs caught by
+  real storage integration, not unit tests.
+- **Real-infra-only test policy** (no behavioral mocks): the de-fake sweep +
+  canned-data/observation-only fakes kept unit tests honest; every storage semantic
+  lives in integration tests against the embedded libsql adapter (in-process, no
+  Docker).
 - **Vuln JOIN slice** (dep.Module manifest/lock drift): all three drift kinds +
   cross-branch isolation proven; the JOIN executed live over real fixture manifests.
 
 ## 2. What DIDN'T work / bugs harvested (fix in v2 by construction)
 
-- **Silent default query limits are a landmine.** The dgraph adapter applies
+- **Silent default query limits are a landmine.** The Go-era storage adapter applied
   `first: 100` when Limit<=0. It bit us TWICE in one day: (1) the enrichment gate
   saw 10 phantom-unsummarized children on a 111-node artifact; (2) FE search scans
   only the first 100 of 7,230 nodes. **V2 rule: no silent caps anywhere — reads are
@@ -89,8 +90,9 @@ enrichment + concepts + analogy end to end).
   commit hashes.
 - **macOS bind-mount devcontainers are hostile infra**: EDEADLK/EAGAIN(-35) hit
   git reflog/index writes, pnpm's state checks, and vite dep-optimization under
-  load; DGraph got OOM-killed once. Mitigations that worked: tmpfs-staged FE
-  builds, reflog-disabled commits, retry loops, pinned shared containers.
+  load; a memory-heavy sidecar container got OOM-killed once. Mitigations that
+  worked: tmpfs-staged FE builds, reflog-disabled commits, retry loops. (Moot for
+  the current tree — storage is now embedded/in-process, no storage container.)
 
 ## 3. Graphify parity scorecard (v2 acceptance criteria)
 
@@ -125,8 +127,8 @@ of minted vs rejected pairs; track precision at fixed candidate budgets.
 
 ## 5. Architecture notes for the Rust build
 
-- Ports → traits 1:1; DGraph adapter and the custom turso adapter sit behind the
-  same storage trait. Forward-only versioning + identity-triple upserts carry over.
+- Ports → traits 1:1; the embedded libsql adapter sits behind the storage trait.
+  Forward-only versioning + identity-triple upserts carry over.
 - Keep wire-name discipline from day one (`hylla_debrief_*`; `skill` reserved for
   harness layer). Alias gates worked; plan them for any rename.
 - Agent-tool trio + enrichment_ready + search are the FIRST tools to build, not
@@ -147,12 +149,14 @@ of minted vs rejected pairs; track precision at fixed candidate budgets.
 - **Parser: bage is already rewritten in Rust** — `hylla-io/bage` `main` is the
   Rust crate (Go preserved on `go-legacy`); `HYLLA_NODE_CONTRACT.md` lives in that
   repo. hylla-rs consumes it directly; no FFI, no sidecar.
-- **Storage: BOTH adapters from day one** behind one Rust trait —
-  DGraph AND **flyta** (`hylla-io/flyta`: embedded Graph + Keyword + Vector +
-  GraphRAG engine on Turso). NOTE: flyta natively provides keyword + vector +
-  GraphRAG, which likely closes the §3 search gap at the storage layer — the v2
-  search tools should be designed as thin projections over flyta capabilities,
-  with the DGraph adapter implementing the same trait surface.
+- **Storage: ONE adapter behind one Rust trait** (dev ruling 2026-07-10, prior
+  graph-store backend dropped) — embedded **libsql** (0.9.30, SQLite/Turso lineage,
+  in-process, no Docker) is the sole adapter behind the `Storage` trait now;
+  `hylla-io/flyta` slots in later as another trait impl if/when the repo is made
+  available (see `docs/DEPENDENCIES.md`). NOTE: an embedded SQLite-lineage engine
+  natively provides keyword (FTS5) + vector search, which likely closes the §3
+  search gap at the storage layer — the v2 search tools should be designed as thin
+  projections over storage capabilities exposed through the storage trait surface.
 - **FE: Tauri + SolidJS + TypeScript, built from scratch. NO stil.** A small
   hand-rolled, self-consistent design system; clean/simple/pretty; the graph view
   must be designed against the §2 FE lessons (decl-level granularity, folding,
@@ -178,12 +182,12 @@ Second round of rulings (post-evaluation, 2026-07-07 — see
 
 ## 7. What ran, for the record (reproduction pointers)
 
-- Artifacts in DGraph: `github.com/evanmschultz/hylla@polyglot-foundation`
+- Artifacts in the graph store: `github.com/evanmschultz/hylla@polyglot-foundation`
   (7,230 structural nodes, unenriched), `arxiv.org/abs/quant-ph/0702225@main`
   (110 pages) and `arxiv.org/abs/1708.00887@main` (26 pages), both fully
   summarized (haiku fleet, 136 pages + 2 doc roots) with 27 corpus concepts,
   175 expresses edges and 3 analogous-to edges (qwen3-embedding:8b judge,
   threshold 0.60).
-- Stack recipe: `docker start hylla-dgraph` (data persists); `bin/hylla serve`
+- Stack recipe: embedded libsql store (in-process, no Docker); `bin/hylla serve`
   over stdio (env in `.mcp.json`); FE via `ui/frontend/scripts/e2e-headless.sh`
   → http://localhost:34917 → Graphs → "Corpus concepts".

@@ -23,7 +23,7 @@ Scope:
 - `version_start` / `version_end` are still populated from ingest snapshot counters.
 - repo metadata snapshot descriptors currently use snapshot counters as `VersionInt`.
 - the schema already has `version_semver_str` and `version_timestamp`, but they are not driving node filtering.
-- project snapshot lineage edges exist in Dgraph, but the explorer/query layer still behaves as if only the current snapshot matters.
+- project snapshot lineage edges exist in the graph store, but the explorer/query layer still behaves as if only the current snapshot matters.
 - repo metadata detail still uses a synthetic overview path instead of a deliberate full lineage detail view.
 - explorer lag still has local UI churn in addition to DB work.
 
@@ -31,10 +31,10 @@ Scope:
 
 ### Completed Or Partially Landed
 
-- added explicit `snapshot_*` fields to core node metadata and Dgraph schema
+- added explicit `snapshot_*` fields to core node metadata and graph-store schema
 - split structural write/close paths so code now writes separate `version_*` and `snapshot_*` fields in several storage paths
 - threaded snapshot selection through major explorer request types (`overview`, `node.full`, `refs.find`, `graph.nav`)
-- added repo metadata -> project snapshot lineage edges in Dgraph storage writes
+- added repo metadata -> project snapshot lineage edges in graph-store storage writes
 - added repo/project lineage overview query support
 - added initial explorer snapshot-aware cache identity and repo metadata rendering improvements
 - added initial in-place explorer refresh after ingest/update
@@ -88,7 +88,7 @@ Scope:
 - `mage checkPkg ./internal/cli`: passed after updating stale query expectations to match the intended snapshot-aware traversal model
 - `mage checkPkg ./internal/ingest/structural`: passed
 - `mage checkPkg ./internal/ingest/activation`: passed
-- `mage checkPkg ./internal/adapters/storage/dgraph`: passed
+- `mage checkPkg ./internal/adapters/storage/graphstore`: passed
 - `mage checkPkg ./internal/cli/tui`: passed
 - `mage checkPkg ./internal/cli/tui`: passed again after landing graph-nav stale-state and same-screen invalidation fixes
 - `mage fix`: passed again after the latest graph-mode structural fallback and process-log churn changes
@@ -335,7 +335,7 @@ Scope:
 
 ## Handoff Notes
 
-- focused package checks are green for `./internal/cli`, `./internal/ingest/structural`, `./internal/adapters/storage/dgraph`, and `./internal/cli/tui`
+- focused package checks are green for `./internal/cli`, `./internal/ingest/structural`, `./internal/adapters/storage/graphstore`, and `./internal/cli/tui`
 - the current source already contains partial semver/snapshot split work across storage, ingest, MCP, and TUI paths; do not revert it blindly
 - do not claim the repo/project lineage work is done until live browsing can show multiple project snapshots for one artifact branch without snapping back to latest
 - do not claim semver work is done until `version_*` is no longer carrying snapshot numbers anywhere in live paths

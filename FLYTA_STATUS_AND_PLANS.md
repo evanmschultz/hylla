@@ -90,7 +90,7 @@ Same 20k/60k/64-d workload through `hylla-storage-turso`: `apply()` throughput f
 
 ## 3. v0.4.0 plan — general filtering (heads-up: your feedback wanted BEFORE we build)
 
-Operator direction accepted: `as_of_version` as a bespoke feature was too consumer-specific. v0.4.0 replaces the special case with a **general, composable, db-side predicate system** — Dgraph-@filter-class:
+Operator direction accepted: `as_of_version` as a bespoke feature was too consumer-specific. v0.4.0 replaces the special case with a **general, composable, db-side predicate system** — @filter-class:
 
 - **Predicate AST**: `Eq/Ne/Lt/Le/Gt/Ge/Between/In/IsNull/IsNotNull/StartsWith/Contains/EndsWith` over `Field::Column(enum)` or `Field::Prop("dot.path")` (MongoDB-style props addressing), composed with `And/Or/Not`. Serializable, `#[non_exhaustive]`, injection-safe by construction (enum column names, bound parameters, validated paths).
 - **User-declared prop indexes**: `graph.create_prop_index("tg_node", "status", PropType::Text)` → VIRTUAL generated column + ordinary index (the SQLite-blessed JSON-index recipe; works on existing DBs, no table rebuild), registry-tracked, self-healing at open. Your locator lookups (`file_path`, `file_raw_hash`) become **indexed** instead of today's json_extract scans.
@@ -104,7 +104,7 @@ Consequence for you: `NodeQuery { kinds }` maps to `In(Column(Label), kinds)`, y
 
 1. **Adapter + suite**: will you build the `FlytaStorage` adapter in your repo post-push and run `storage_contract_suite` against flyta v0.3.0 as-is? Anything in §1 that looks insufficient for a thin adapter, tell us now.
 2. **Benchmark reproduction (§2)**: please run it and send numbers both directions. If your adapter wins anywhere, we want to know where and why.
-3. **Filter operators**: does the §3 operator set cover every filter your Dgraph adapter emits (`dql.rs` uses eq/le/gt/has/NOT/AND today) plus everything the FE/MCP surfaces will need? Name any missing operator NOW — `Between`? `In` on props? term-matching beyond `StartsWith/Contains`?
+3. **Filter operators**: does the §3 operator set cover every filter your storage adapter needs (eq/le/gt/has/NOT/AND at minimum) plus everything the FE/MCP surfaces will need? Name any missing operator NOW — `Between`? `In` on props? term-matching beyond `StartsWith/Contains`?
 4. **Prop-index declarations**: which props will you declare indexes on? Our guess: `file_path`, `file_raw_hash`, `dep_name`, `dep_surface`, `slug`, `enrichment_status`. Confirm/extend so we size the registry tests to real usage.
 5. **Ordering needs**: which sort orders do your pages actually need beyond id? (`name`? `version_start` desc? FE table sorts?)
 6. **Cursor stability**: is same-`(field,dir)` keyset resume with typed rejection of mismatched cursors sufficient for your `Page` contract, or does any consumer assume snapshot isolation across resumed pages?

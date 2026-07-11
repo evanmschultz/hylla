@@ -24,59 +24,59 @@ cd feature-x
 mage checkPkg ./internal/cli
 ```
 
-## Why there are no Dgraph Dockerfiles (yet)
+## Why there are no graph store Dockerfiles (yet)
 
-We run Dgraph using official Docker images. For development and tests, the project
-pulls a published `dgraph/standalone` image and runs it as a container. Because we
+We run graph store using official Docker images. For development and tests, the project
+pulls a published `graphstore/standalone` image and runs it as a container. Because we
 are not customizing the image, a local Dockerfile is unnecessary.
 
 If we later need a custom build (extra tooling, offline builds, or pinned internal
 images), we can add Dockerfiles and/or compose files then.
 
-## How Dgraph runs in tests (Testcontainers)
+## How graph store runs in tests (Embedded-storage)
 
-Integration tests use Testcontainers to start a Dgraph container on demand:
+Integration tests use Embedded-storage to start a graph store container on demand:
 
-- The test asks Docker to run a Dgraph image.
-- Testcontainers exposes the needed ports and waits for readiness.
+- The test asks Docker to run a graph store image.
+- Embedded-storage exposes the needed ports and waits for readiness.
 - The test then connects to the mapped host port.
 
-This means the Dgraph container only exists during the test run.
+This means the graph store container only exists during the test run.
 
-## Verifying Dgraph is running
+## Verifying graph store is running
 
-Hylla can start Dgraph automatically for several common local flows:
+Hylla can start graph store automatically for several common local flows:
 
 ```
 mage dev
-mage dgraph:clean
-mage dgraph:list
+mage graphstore:clean
+mage graphstore:list
 mage build
 ./hylla
-./hylla dgraph list
-./hylla dgraph start --name fantasy --grpc-port 9180 --http-port 8180
-hylla inspect --dgraph-start --source-dir .test-fixtures/hylla-fixture-go --enrichment-mode structural_only
-hylla mcp --transport streamablehttp --listen :7389 --endpoint /mcp --dgraph-start
+./hylla graphstore list
+./hylla graphstore start --name fantasy --grpc-port 9180 --http-port 8180
+hylla inspect --graphstore-start --source-dir .test-fixtures/hylla-fixture-go --enrichment-mode structural_only
+hylla mcp --transport streamablehttp --listen :7389 --endpoint /mcp --graphstore-start
 ```
 
 Manual checks are also fine:
 
 ```
-docker ps | grep hylla-dgraph
+docker ps | grep hylla-graphstore
 curl -sf http://localhost:8080/health
 ```
 
-## Managed local Dgraph instances
+## Managed local graph store instances
 
-The product CLI is now the primary operator surface for named local Dgraph instances:
+The product CLI is now the primary operator surface for named local graph store instances:
 
 ```bash
-./hylla dgraph list
-./hylla dgraph start --name local
-./hylla dgraph start --name fantasy --grpc-port 9180 --http-port 8180
-./hylla dgraph logs --name fantasy
-./hylla dgraph stop --name fantasy
-./hylla dgraph destroy --name fantasy
+./hylla graphstore list
+./hylla graphstore start --name local
+./hylla graphstore start --name fantasy --grpc-port 9180 --http-port 8180
+./hylla graphstore logs --name fantasy
+./hylla graphstore stop --name fantasy
+./hylla graphstore destroy --name fantasy
 ```
 
 Behavior notes:
@@ -84,56 +84,56 @@ Behavior notes:
 - all managed instances run under the same local Docker daemon; the instance name selects which container + volume pair Hylla should manage
 - the legacy default local instance is `local`, which is what `mage dev` uses
 - `local` keeps the legacy Docker names:
-  - container: `hylla-dgraph`
-  - volume: `hylla-dgraph-data`
+  - container: `hylla-graphstore`
+  - volume: `hylla-graphstore-data`
 - named instances use suffixed Docker resources:
-  - container: `hylla-dgraph-<name>`
-  - volume: `hylla-dgraph-data-<name>`
-- `./hylla dgraph stop --name <name>` stops and removes the container but preserves the volume
-- `./hylla dgraph destroy --name <name>` removes the container and volume without recreating the instance
-- `./hylla dgraph list` shows all managed local instances, including stopped ones
-- `./hylla dgraph start --name <name>` starts an existing instance or creates a new one
+  - container: `hylla-graphstore-<name>`
+  - volume: `hylla-graphstore-data-<name>`
+- `./hylla graphstore stop --name <name>` stops and removes the container but preserves the volume
+- `./hylla graphstore destroy --name <name>` removes the container and volume without recreating the instance
+- `./hylla graphstore list` shows all managed local instances, including stopped ones
+- `./hylla graphstore start --name <name>` starts an existing instance or creates a new one
 - when creating a new non-`local` instance, pass both `--grpc-port` and `--http-port` explicitly so the published ports are unambiguous
 
 Mage keeps only checkout-local contributor convenience around that model:
 
 ```bash
-mage dgraph:help
-mage dgraph:list
-mage dgraph:clean
+mage graphstore:help
+mage graphstore:list
+mage graphstore:clean
 ```
 
-- `mage dgraph:clean` removes the checkout-local `local` container and volume without recreating them
+- `mage graphstore:clean` removes the checkout-local `local` container and volume without recreating them
 - use the product CLI, not Mage, for named-instance lifecycle operations such as `start`, `stop`, `destroy`, and `logs`
 
-## Interactive TUI: Dgraph + MCP + Chat
+## Interactive TUI: graph store + MCP + Chat
 
 Running `hylla` without subcommands launches the Bubble Tea + Huh interactive
 menu. It can:
 
-- Start Dgraph Docker containers (custom name/image/ports/volume).
+- Start graph store Docker containers (custom name/image/ports/volume).
 - Run MCP servers (custom listen/endpoint).
-- Show running Dgraph containers, MCP servers, and ingest runs.
+- Show running graph store containers, MCP servers, and ingest runs.
 - View MCP logs, view ingest logs, or stop MCP servers.
 - Chat with a graph or the embedded Getting Started guide.
 - Manage API keys in `.hylla/.env`.
 - View the embedded README offline.
 
 `Inspect` in the UI/CLI means ingest:
-- It scans a repo snapshot and writes/refreshes graph data in the selected Dgraph graph.
+- It scans a repo snapshot and writes/refreshes graph data in the selected graph store graph.
 - In commands, `hylla inspect ...` is the ingest entrypoint.
 
 Notes:
 
 - The TUI stops any MCP servers it started when you exit, but it **does not**
   stop or remove Docker containers.
-- To connect ingest/MCP to a non-default Dgraph port, select “Custom address”
-  in the menu or pass `--dgraph-addr` on the CLI.
-- MCP graph selection only includes **running** Dgraph-backed graphs. Remote
+- To connect ingest/MCP to a non-default graph store port, select “Custom address”
+  in the menu or pass `--graphstore-addr` on the CLI.
+- MCP graph selection only includes **running** graph store-backed graphs. Remote
   graph backends are not yet exposed in the TUI.
-- Start new Dgraph containers from the main menu before launching ingest or MCP.
-- If Dgraph is unavailable, the TUI shows an error modal and prompts you to
-  return to the main menu to start Dgraph.
+- Start new graph store containers from the main menu before launching ingest or MCP.
+- If graph store is unavailable, the TUI shows an error modal and prompts you to
+  return to the main menu to start graph store.
 - If a port is already in use, Hylla shows an error modal and asks you to pick
   a different port.
 - MCP logs are viewable in a scrollable screen; press `s` there to stop a
@@ -187,9 +187,9 @@ Docker cleanup (manual when you intentionally go around Mage):
 - Stop a container: `docker stop <container>`
 - Remove a container + data: `docker rm <container>` and
   `docker volume rm <volume>`
-- List running containers: `docker ps -a | grep hylla-dgraph`
+- List running containers: `docker ps -a | grep hylla-graphstore`
 
-Removing a Dgraph container + volume is how you delete a graph’s stored data.
+Removing a graph store container + volume is how you delete a graph’s stored data.
 Hylla does not delete graphs automatically.
 
 ## Fixture strategy: source repo vs artifact roots
@@ -250,8 +250,8 @@ mage dev
 - `mage dev` is the canonical dev entrypoint
 - checkout-local dev uses the checkout's `.hylla/config.toml`
 - dev runtime files stay under the checkout-local `.hylla/`
-- `mage dev` keeps the existing checkout-local config settings, injects a separate dev Dgraph address at launch, and changes the default MCP listen address so dev can coexist with the stable dogfood runtime
-- `mage dev` starts a separate named Dgraph instance on `localhost:9180` / `localhost:8180` by default, instead of sharing the stable `localhost:9080` instance
+- `mage dev` keeps the existing checkout-local config settings, injects a separate dev graph store address at launch, and changes the default MCP listen address so dev can coexist with the stable dogfood runtime
+- `mage dev` starts a separate named graph store instance on `localhost:9180` / `localhost:8180` by default, instead of sharing the stable `localhost:9080` instance
 
 Codex/MCP ownership rule:
 
@@ -409,13 +409,13 @@ Notes:
 
 Consider adding Dockerfiles if:
 
-- We need custom Dgraph builds or sidecar tooling.
+- We need custom graph store builds or sidecar tooling.
 - CI requires fully offline builds with no registry access.
 - We want to pin image digests in-house for reproducibility.
 
 ## Test behavior note
 
-Dgraph integration tests will skip when Docker is unavailable. If Docker is
+graph store integration tests will skip when Docker is unavailable. If Docker is
 running, those tests will start a container and exercise schema install and
 version-interval queries.
 
@@ -529,11 +529,11 @@ To override the summary provider (uses provider_ref from config by default):
 HYLLA_SUMMARY_PROVIDER=openrouter mage inspect
 ```
 
-Under the hood this runs `hylla inspect --source-dir .test-fixtures/hylla-fixture-go --dgraph-start --enrichment-mode full_enrichment`.
+Under the hood this runs `hylla inspect --source-dir .test-fixtures/hylla-fixture-go --graphstore-start --enrichment-mode full_enrichment`.
 The inspect flow uses provider refs from your config; set
 `HYLLA_SUMMARY_PROVIDER=<provider_ref>` to override summaries.
 If you run the binary outside the repo root, set `HYLLA_SCHEMA_PATH` to the
-absolute path of `resources/schema/dgraph_v25.dql`.
+absolute path of `resources/schema/graphstore_v25.dql`.
 
 If you want structural-only inspection (no summaries/embeddings), run:
 
@@ -580,13 +580,13 @@ Version-selection behavior:
 2) Start Ratel:
 
 ```
-docker run --rm -p 8000:8000 dgraph/ratel:latest
+docker run --rm -p 8000:8000 graphstore/ratel:latest
 ```
 
-3) Find the Dgraph HTTP port and connect:
+3) Find the graph store HTTP port and connect:
 
 ```
-docker port hylla-dgraph-test 8080
+docker port hylla-graphstore-test 8080
 ```
 
 Open `http://localhost:8000`, click the connection (plug) icon, and set the
@@ -603,7 +603,7 @@ Connected graph view (Graph tab, replace the repo_id if needed):
     @filter(eq(repo_id, "github.com/evanmschultz/hylla-fixture-go") AND eq(version_end, 9223372036854775807))
     @recurse(depth: 6, loop: true) {
     uid
-    dgraph.type
+    graphstore.type
     repo_id
     id
     block_kind
@@ -627,7 +627,7 @@ Full JSON dump without embeddings (explicit fields, JSON tab):
 {
   projects(func: type(code.Project), first: 1000) {
     uid
-    dgraph.type
+    graphstore.type
     repo_id
     branch
     repo_ref
@@ -658,7 +658,7 @@ Full JSON dump without embeddings (explicit fields, JSON tab):
   }
   packages(func: type(code.Package), first: 5000) {
     uid
-    dgraph.type
+    graphstore.type
     repo_id
     branch
     repo_ref
@@ -692,7 +692,7 @@ Full JSON dump without embeddings (explicit fields, JSON tab):
   }
   blocks(func: type(code.Block), first: 20000) {
     uid
-    dgraph.type
+    graphstore.type
     repo_id
     branch
     repo_ref
@@ -745,7 +745,7 @@ Full JSON dump without embeddings (explicit fields, JSON tab):
   }
   metadata(func: type(repo.Metadata), first: 1000) {
     uid
-    dgraph.type
+    graphstore.type
     repo_id
     branch
     repo_ref
@@ -762,7 +762,7 @@ Full JSON dump without embeddings (explicit fields, JSON tab):
   }
   tasks(func: type(ingest.Task), first: 20000) {
     uid
-    dgraph.type
+    graphstore.type
     repo_id
     branch
     repo_ref
@@ -833,13 +833,13 @@ Cleanup when you are done:
 
 ```
 mage inspect and mage check* clean up temporary test state automatically unless
-HYLLA_KEEP_TEST_DGRAPH=1 or HYLLA_KEEP_TEST_REPOS=1 is set.
+HYLLA_KEEP_TEST_GRAPHSTORE=1 or HYLLA_KEEP_TEST_REPOS=1 is set.
 ```
 
 If you intentionally retain that state, clean it manually:
 
 ```
-docker rm -f hylla-dgraph-test
+docker rm -f hylla-graphstore-test
 rm -rf .test-fixtures
 ```
 
@@ -1176,7 +1176,7 @@ mage build
 ```
 
 If you want Ratel alongside that flow, start it separately and point it at the
-same Dgraph HTTP endpoint on `:8080`.
+same graph store HTTP endpoint on `:8080`.
 
 ### Codex local MCP config (optional)
 
@@ -1210,7 +1210,7 @@ Full tool and notification docs live in `docs/MCP_TOOLS.md`.
 
 ### Query language: DQL (single language)
 
-Hylla uses DQL as the single query language for MCP. DQL is the native Dgraph
+Hylla uses DQL as the single query language for MCP. DQL is the native graph store
 query language and provides the full graph feature set (facets, recurse,
 reverse edges, variable blocks). GraphQL is optional and deferred.
 
@@ -1251,7 +1251,7 @@ Search responses always return dedup metadata, even for single-source searches:
   - `score`: sum of per-source scores where each score is `(limit - rank + 1)`.
   - `total_hits`: total source hits merged into the node.
 - `search`: parameters used (sources, limit, node_type, keyword_fields, vector_field, deduped).
-- `response` / `responses`: raw Dgraph payload(s) for debugging.
+- `response` / `responses`: raw graph store payload(s) for debugging.
 
 Ordering is by `score` desc, then `total_hits` desc, then `id` asc.
 
@@ -1306,8 +1306,8 @@ after ingest tasks complete).
 Hylla supports multiple graphs (local + remote) but **requires explicit graph
 selection** when more than one graph is configured.
 
-- OSS does **not** use Dgraph multitenancy/namespaces.
-- Cross-graph queries are executed and merged by MCP, not by Dgraph.
+- OSS does **not** use graph store multitenancy/namespaces.
+- Cross-graph queries are executed and merged by MCP, not by graph store.
 - Repo-local graphs are auto-discovered by default and treated as the default
   graph for the current working directory (even when strict graph_ref is on).
 - Local discovery across other repos is opt-in via `discover_local_graphs`.
@@ -1324,7 +1324,7 @@ discover_local_graphs = false
 local_graph_paths = []
 
 [graphs.local]
-backend = "dgraph"
+backend = "graphstore"
 addr = "localhost:9080"
 graph_dir = ".hylla/graph"
 
@@ -1351,8 +1351,8 @@ addr = "localhost:9080"
 Optional fields:
 
 - `name` (explicit graph registry name)
-- `backend` (`dgraph` or `hylla`)
-- `addr` (Dgraph gRPC address)
+- `backend` (`graphstore` or `hylla`)
+- `addr` (graph store gRPC address)
 - `base_url` + `auth_env` (remote Hylla graphs)
 - `graph_dir` (graph data directory; defaults to the manifest directory)
 
@@ -1361,16 +1361,16 @@ can create a graph after MCP is running.
 
 #### Export/restore workflow (OSS sharing)
 
-OSS users should share graphs via **Dgraph export artifacts**, not raw Dgraph
+OSS users should share graphs via **graph store export artifacts**, not raw graph store
 data directories. Exports are portable across machines and avoid committing
 large, opaque storage files to git.
 
 Recommended flow:
 
-- Generate a Dgraph export from the local graph (Dgraph admin export).
+- Generate a graph store export from the local graph (graph store admin export).
 - Store the export artifact (compressed) in a shared location (release asset,
   artifact store, or file share), and commit only the manifest + pointer.
-- On a new machine, restore/import the export into a local Dgraph instance.
+- On a new machine, restore/import the export into a local graph store instance.
 
 Sharing between devs:
 
@@ -1381,7 +1381,7 @@ Sharing between devs:
 Enterprise can offer hosted graphs with optional export downloads, but export
 size/count limits belong in the hosted service (not OSS).
 
-`graph_dir` is intended to point at a repo-local graph bundle (Dgraph data dir)
+`graph_dir` is intended to point at a repo-local graph bundle (graph store data dir)
 so teams can share the graph alongside the repo when desired.
 
 #### Local discovery across repos (opt-in)
@@ -1405,7 +1405,7 @@ still requires an explicit `graph_ref`.
 
 #### Concurrency note
 
-Dgraph supports multiple clients concurrently; Hylla MCP assumes multiple
+graph store supports multiple clients concurrently; Hylla MCP assumes multiple
 agents can read/write the same graph at the same time.
 
 ### Auth model

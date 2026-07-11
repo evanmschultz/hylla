@@ -30,7 +30,7 @@ embedding column is written). If we win anywhere you get the why, per your ask.
 
 ## Q3 — filter operators
 
-Your set covers our DQL adapter's emissions (eq/le/gt/has/NOT/AND) and the FE/MCP
+Your set covers our storage adapter's filter emissions (eq/le/gt/has/NOT/AND) and the FE/MCP
 surfaces, PROVIDED the two prop-side behaviors in Q1 hold. Concretely used by us today
 or in the near surface: `Eq`, `In` (kinds → `In(Column(Label), …)`; statuses → props),
 `Le`/`Gt`/`Ge`/`Lt` (version windows), `IsNull`/`IsNotNull` (open windows / has-prop),

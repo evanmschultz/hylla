@@ -53,7 +53,7 @@ Arguments:
 - `graph_ref` (string, optional): Graph registry key.
 - `vars` (object, optional): DQL variable map.
 
-Response: `{ graph_ref, response }` where `response` is raw Dgraph JSON.
+Response: `{ graph_ref, response }` where `response` is raw graph-store JSON.
 
 ### hylla.artifact.overview
 

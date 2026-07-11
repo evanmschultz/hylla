@@ -56,7 +56,7 @@ reference-network + deterministic findings; the agent does the thinking.
 internal/check Pipeline → SARIF real; `hylla_debrief_run` / `hylla_debrief_list` live + scope-gated
 (old `hylla_skill_run` / `hylla_skill_list` remain as deprecated aliases, same handlers); Class-A
 checks now RUN over MCP via parser-backed Scope.Files + `lang.NewGoAnalyzer()`; GoAnalyzer
-has missing-package-doc + (new) blank-import + missing-decl-doc; `serve.go` wires `WithParser` + `WithDriftChecker`. (The §6.13 debrief recipe tools register via the separate `WithDebriefs` option — with `WithSkills` as its deprecated alias — but are NOT yet wired into the production `serve` path, pending a recipe-loading source: the tool definitions + alias gate exist, the production registration does not.) Also built: dep.Module nodes from go.mod/go.sum ingest; `ports.DriftChecker.DepDrift` + DGraph adapter; `hylla_vuln_drift` MCP tool; `App.DriftForArtifact` Wails binding; `DriftPanel` FE component (collapsible, shows DriftVersionMismatch / DriftMissingLock / DriftOrphanLock per artifact+branch).
+has missing-package-doc + (new) blank-import + missing-decl-doc; `serve.go` wires `WithParser` + `WithDriftChecker`. (The §6.13 debrief recipe tools register via the separate `WithDebriefs` option — with `WithSkills` as its deprecated alias — but are NOT yet wired into the production `serve` path, pending a recipe-loading source: the tool definitions + alias gate exist, the production registration does not.) Also built: dep.Module nodes from go.mod/go.sum ingest; `ports.DriftChecker.DepDrift` + graph-store adapter; `hylla_vuln_drift` MCP tool; `App.DriftForArtifact` Wails binding; `DriftPanel` FE component (collapsible, shows DriftVersionMismatch / DriftMissingLock / DriftOrphanLock per artifact+branch).
 
 **Gaps for tier-1 "connected investigation group":**
 1. Scope query is FLAT + SINGLE-KEY ("artifact" = whole-artifact node dump). NO
@@ -151,7 +151,7 @@ The three name candidates (uppslag, shelfmark, atlas) evaluated in earlier draft
 
 **Shipped since this doc was first authored:**
 - dep.Module nodes from go.mod/go.sum ingest (manifest + lock surfaces).
-- `ports.DriftChecker.DepDrift` + DGraph adapter (DriftVersionMismatch / DriftMissingLock / DriftOrphanLock).
+- `ports.DriftChecker.DepDrift` + graph-store adapter (DriftVersionMismatch / DriftMissingLock / DriftOrphanLock).
 - `hylla_vuln_drift` MCP tool + `App.DriftForArtifact` Wails binding + `DriftPanel` FE component.
 - `hylla_debrief_run` / `hylla_debrief_list` MCP tools; `hylla_skill_*` deprecated-alias gate.
 
@@ -189,7 +189,7 @@ surfaces first.
 
 This doc is the durable anchor (committed → survives compaction + container rebuild). Memory
 notes carry the one-liners: [[hylla-deterministic-provider-not-harness]],
-[[hylla-vuln-join-differentiator]], [[bage-polyglot-reality]], [[no-mocks-real-testcontainers-only]],
+[[hylla-vuln-join-differentiator]], [[bage-polyglot-reality]], [[no-mocks-real-infra-only]],
 [[hylla-concept-groups-killer-feature]]. ULTRACODE_STATUS.md LEFT-TO-DO points here.
 
 ## 9. 2026-06-15 dev redirect (DECISIONS + reprioritization)
@@ -218,8 +218,8 @@ notes carry the one-liners: [[hylla-deterministic-provider-not-harness]],
   vuln coverage.
 
 ### Reprioritized build order (post-redirect)
-1. **De-fake the test suite** (real DGraph testcontainers + real fixture repos/papers + table-driven;
-   Ollama/Haiku for the LLM seam) — [[no-mocks-real-testcontainers-only]]. Land item 3 first (done).
+1. **De-fake the test suite** (real graph-store integration + real fixture repos/papers + table-driven;
+   Ollama/Haiku for the LLM seam) — [[no-mocks-real-infra-only]]. Land item 3 first (done).
 2. **Hierarchical-summary enforcement** + **cross-domain concept groups across real papers** (the
    killer feature) — real paper fixtures, grounded bottom-up summaries, cross-paper concept edges.
 3. Neighborhood scope-key + `suggested_next`; remaining dep/config/CI/Docker nodes; ingest scanners as SARIF;
@@ -252,7 +252,7 @@ DISPARATE sources. Decisions:
   latest stable Haiku model ID + transitive deps (anthropic/openai-go in go.sum) before writing — no assumptions.
 
 ### Known doc contradictions to reconcile (this is what the reconciliation pass fixes)
-- CLAUDE.md "mocks ONLY for thin pass-through service units" ⟂ [[no-mocks-real-testcontainers-only]].
+- CLAUDE.md "mocks ONLY for thin pass-through service units" ⟂ [[no-mocks-real-infra-only]].
 - CLAUDE.md body = full cascade methodology ⟂ the LEAN+Workflow banner (cascade is historical).
 - SPEC §4.10/§1.1.18 per-artifact slug-join ⟂ Q2 global-concept-node.
 - "21 languages" ⟂ reality (20 grammars + text fallback).
@@ -311,7 +311,7 @@ DERIVED and NEVER replaces the source. Its role is fast, cheap navigation — no
 
 **Binary storage — content-addressed BlobStore.** Original bytes and page images live at
 `.hylla/blobs/<sha256>`. Graph nodes hold a `{hash, content-type, byte-length}` reference
-triple — **bytes are never stored in DGraph** (the rejected-JSON-blob rule is absolute).
+triple — **bytes are never stored in the graph store** (the rejected-JSON-blob rule is absolute).
 
 **Node model:**
 

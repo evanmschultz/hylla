@@ -73,12 +73,14 @@ node.
 Hylla is a **hexagonal Rust workspace** — ports as traits, adapters behind
 them, no speculative abstraction.
 
-- **Storage — one trait, two adapters from day one.** A single storage trait
-  is implemented by both a **DGraph** adapter and an embedded
+- **Storage — one trait, one embedded adapter.** A single storage trait is
+  implemented by an embedded
   [**flyta**](https://github.com/hylla-io/flyta) adapter (Graph + Keyword +
-  Vector + GraphRAG on Turso). flyta natively provides keyword and vector
-  indexes, so the search tools are thin projections over storage capabilities
-  rather than a bolted-on layer.
+  Vector + GraphRAG on Turso/libsql, in-process, no external server). flyta
+  natively provides keyword and vector indexes, so the search tools are thin
+  projections over storage capabilities rather than a bolted-on layer. Writes
+  land through a single atomic `apply(ChangeSet)`; reads are cursor-drained by
+  default (any truncation is an explicit, reported `limit`).
 - **Parsing — tree-sitter via [bage](https://github.com/hylla-io/bage).**
   `bage` is the Rust tree-sitter parsing crate (consumed directly, no FFI, no
   sidecar). It supplies structural nodes across ~20 grammars plus a text
@@ -121,9 +123,9 @@ research pass) — this README intentionally does not hardcode version numbers.
 
 ## Building (in development)
 
-Hylla builds with **Cargo**. Docker is required for integration tests
-(testcontainers-backed DGraph); all paths use real infrastructure — no
-behavioral mocks.
+Hylla builds with **Cargo**. No Docker is required — the embedded turso/libsql
+store runs in-process, so storage tests use a real store on a temp path; all
+paths use real infrastructure — no behavioral mocks.
 
 ```sh
 cargo build              # compile the workspace
@@ -132,12 +134,12 @@ cargo test               # fast-tier unit/integration tests
 ```
 
 `cargo xtask ci` is the canonical merge gate — always run it rather than raw
-`cargo` sub-commands piecemeal. Integration tests that spin up real DGraph and
-live LLM/embedding providers are opt-in and require Docker (and provider
-credentials).
+`cargo` sub-commands piecemeal. The storage tier runs in-process (no Docker);
+only live LLM/embedding provider integration tests are opt-in (and require
+provider credentials).
 
 The workspace is organized as focused crates behind the hexagonal seam: a core
-ports crate; storage adapters (`storage-dgraph`, `storage-flyta`); ingest,
+ports crate; the embedded storage adapter (`storage-flyta`); ingest,
 enrichment, and concept-analogy crates; the MCP server; the CLI; the Tauri app;
 and an `xtask` build-automation crate.
 

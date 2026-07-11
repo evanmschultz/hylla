@@ -374,8 +374,10 @@ one-paragraph-per-page tree.
 Nothing production-grade is Rust-embeddable; the clean-license sidecar picks are **GROBID
 0.9.0 (Apache-2.0)** — the only tool emitting native scholarly semantics (section tree,
 references, citation links; the reference/citation edges are a direct feed for Hylla's
-cross-artifact edge minting) — and/or **Docling (MIT)** for layout/tables/formulas. Both are
-Docker sidecars, consistent with Hylla's existing testcontainers posture. Avoid: marker
+cross-artifact edge minting) — and/or **Docling (MIT)** for layout/tables/formulas. Both run as
+Docker sidecars — a tradeoff to weigh now that Hylla is otherwise Docker-free (embedded libsql
+storage, no container-based test tiers); gate behind an optional feature/flag rather than a hard dependency.
+Avoid: marker
 (GPL + revenue-capped weights), pymupdf4llm (AGPL), Nougat (NC weights, dormant), LlamaParse
 (hosted, deprecated client); MinerU only after reading its custom license's added conditions.
 The adapter seam: both tiers emit the same `paper/section/paragraph` node shape, so Tier 2 is

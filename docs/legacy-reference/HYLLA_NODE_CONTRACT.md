@@ -1,7 +1,7 @@
 # Hylla ↔ Båge Node Contract
 
 > **Purpose.** This file is the load-bearing interface contract between **Hylla**
-> (the polyglot code-knowledge-graph on DGraph) and **Båge** (this project — the
+> (the polyglot code-knowledge-graph on the Go-era graph store) and **Båge** (this project — the
 > bidirectional code-graph + round-trip file editor). It enumerates the per-node
 > and per-file information Båge needs Hylla to persist so Båge can locate, display,
 > drift-check, and round-trip-edit the underlying source files **without re-parsing
@@ -155,15 +155,15 @@ side can replicate it bit-for-bit.
 
 ## 5. Read path — Båge ↔ Hylla (RESOLVED 2026-06-01)
 
-**Neither A (direct DGraph) nor B (MCP).** Integrated Båge reads the graph via an
+**Neither A (direct graph store) nor B (MCP).** Integrated Båge reads the graph via an
 **in-process port call into Hylla's `StoragePort`** — Hylla statically links Båge as a
 Go library (Hylla → Båge, never the reverse) and the dual-write coordinator translates
 node-ID ↔ locator at the boundary. (Standalone Båge runs with no graph at all.)
 
-**Consequence:** Hylla's `internal/adapters/storage/dgraph/schema.dql` predicate names
+**Consequence:** Hylla's Go-era storage-adapter schema predicate names
 are **NOT a frozen cross-repo API** — they stay internal to Hylla and may evolve. The
 contract Båge depends on is the locator/hash **DTO shape** crossing the `StoragePort`
-boundary (§1, §2, §4), not the DGraph predicate spelling. See Hylla SPEC §6.7.6.
+boundary (§1, §2, §4), not the storage-backend predicate spelling. See Hylla SPEC §6.7.6.
 
 ---
 
@@ -197,12 +197,12 @@ fully built and tested before any tree-sitter parser adapter ships:
    `NodeCore.{FilePath, RegionHash, ParentID, TailSymbol, Position *core.Position}` +
    `CodeNodeExt.{Signature, Visibility}` + `file_content_hash` placement + `Validate`
    rules (e.g. `Position != nil` requires `file_path != ""`).
-2. **Schema** (`internal/adapters/storage/dgraph/schema.dql`): add the predicates +
+2. **Schema** (Go-era storage-adapter schema): add the predicates +
    add them to the `Node` type block; index the ones Båge queries by (`file_path
    @index(hash)`, `tail_symbol @index(term)`, `parent_id @index(hash)`).
 3. **Adapter** (`node.go buildNodeDoc` project + `query.go jsonToNode` decode): carry
    every field through both directions.
-4. **Round-trip test** (`testcontainers-go` real DGraph v25.3.5 primary; `FakeStorage`
+4. **Round-trip test** (real Go-era graph-store integration primary; `FakeStorage`
    permitted only for port-contract-shape assertions such as `Validate()`, not the
    canonical round-trip): write a Node with a populated `Position` + hashes, read it
    back, assert equality. Proves the contract persists with **no parser involved**.

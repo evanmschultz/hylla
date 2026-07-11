@@ -18,10 +18,10 @@ Hylla is a deterministic knowledge-graph PROVIDER, not an agent harness. The MCP
 The killer feature — linking DISPARATE sources (code, papers, docs) via shared concept — uses LLM-judged analogy (Q1; ships in the first enrichment drop). Slug-match alone is insufficient for cross-domain links. Embeddings arrive later. Concept grouping is enforced via bottom-up hierarchical summaries grounded in ALL containment children (child-completeness gate; see Q2 and Part IV.2).
 
 **Q2 — ONE global physical concept node per slug at corpus scope (DECIDED; supersedes sec 4.10 + sec 1.1.18)**
-Concept identity = a single global physical DGraph node per slug at corpus scope. There are no per-artifact concept rows. The slug is the identity key; alias and external-ref mechanisms remain as described in Part V. SPEC §4.10 and §1.1.18 to be updated in the next SPEC-revision drop to reflect this.
+Concept identity = a single global physical graph store node per slug at corpus scope. There are no per-artifact concept rows. The slug is the identity key; alias and external-ref mechanisms remain as described in Part V. SPEC §4.10 and §1.1.18 to be updated in the next SPEC-revision drop to reflect this.
 
-**No-mocks rule — real `testcontainers` + real `bage` + real-data fixtures only (TIGHTENED)**
-Hylla tests use real testcontainers (DGraph v25.3.5), real `bage` integration, and real-data fixtures. No in-memory mock or fake test doubles. A "fake" is allowed ONLY as a real-data provider (e.g. a stub that serves fixture data read from disk, not synthetic values). The `FakeAlgorithmRegistry` pattern in DROP_10 is subject to this rule (see Part XII.2). LLM seam: Ollama + Haiku opt-in for tests that require a live model; never a fake model.
+**No-mocks rule — real in-process embedded storage + real `bage` + real-data fixtures only (TIGHTENED)**
+Hylla tests use real in-process embedded turso/libsql storage, real `bage` integration, and real-data fixtures. No in-memory mock or fake test doubles. A "fake" is allowed ONLY as a real-data provider (e.g. a stub that serves fixture data read from disk, not synthetic values). The `FakeAlgorithmRegistry` pattern in DROP_10 is subject to this rule (see Part XII.2). LLM seam: Ollama + Haiku opt-in for tests that require a live model; never a fake model.
 
 **Bage reality — 20 grammars + text fallback, not 21 languages; PHP/Swift/Kotlin absent (TIGHTENED)**
 `bage` ships 20 tree-sitter grammar bindings plus a plain-text fallback, NOT 21 language grammars. PHP, Swift, and Kotlin have NO `bage` grammar and fall through to `LangText` (unstructured). Config and vulnerability surfaces yield ZERO `Outline`-decl nodes (they require per-surface CST walkers not yet implemented). CSS carries a known false-positive bug in `Outline`-decl extraction; exclude CSS from `Outline`-decl ingest until upstream fix. Grammar-binding drops for PHP, Swift, and Kotlin must be completed before claiming MVP coverage for those languages.
@@ -55,7 +55,7 @@ When a child node is emitted (tier-2 promoted from inside a tier-1 parent, OR ti
   - Graph nav works in both directions via parent-child edges.
   - Concept-tag extraction can operate at the right granularity: prose-extraction LLM runs on DocstringBlock content; code-extraction runs on Function body content; both contribute concept-edges (one direct, one via the docstring child).
   - Token cost paid once during ingest (LLM call per node, not per duplicated text instance).
-- **Storage cost trade-off**: same text appears at parent + child in DGraph string storage. Cheap byte cost; gained query simplicity (every node self-contained for search, no substring-extraction logic).
+- **Storage cost trade-off**: same text appears at parent + child in graph store string storage. Cheap byte cost; gained query simplicity (every node self-contained for search, no substring-extraction logic).
 - **Doc-side generalizes too**: a Markdown Section's content includes its embedded CodeBlock text, Equation text, Citation text. Children carry their own. Same rule.
 
 ### I.2 Summary-policy rules — token-count floor + in-code-prose skip + per-kind override
@@ -133,7 +133,7 @@ Kind queries resolve hierarchically. `kinds_allow=[Function]` matches `Function`
 
 ### I.4 Issues honestly named
 
-- Storage cost grows ~10-20× for tier-2 ingestion (estimate, no measurement). DGraph handles this but ingest-time grows proportionally. Mitigated by tier-2's skip-LLM-summary rule (no per-tier-2-node LLM cost).
+- Storage cost grows ~10-20× for tier-2 ingestion (estimate, no measurement). graph store handles this but ingest-time grows proportionally. Mitigated by tier-2's skip-LLM-summary rule (no per-tier-2-node LLM cost).
 - Cross-function flow analysis (e.g. "does this `os.Open` reach a `Close` across function boundaries?") requires LSP + a flow-analysis pass. Tree-sitter alone gives the events; matching them requires more infrastructure. Plan for a heuristic-flow-analysis lane in post-MVP drops.
 - Per-language LSP availability varies. Languages without LSPs fall back to grammar-walk (lower-precision references). This is named explicitly in the LSP shipping strategy (Part III).
 - Tier-2 kind catalog grows open-ended as use cases expand. Each kind ADD is its own rebuild drop.
@@ -313,7 +313,7 @@ Open design question dev surfaced: when ingesting a Markdown / HTML / RST doc fi
 
 ### IV.5 Cross-language docs↔code edges
 
-A `README.md` mentioning "Convex optimization" produces concept-edges to a Python `def convex_relaxation()` AND a Go `func ConvexProject()` AND a Rust `fn convex_project()`. Same `concept_id`; shared via a single global concept node (per Q2 — ONE physical DGraph node per slug, corpus scope; SPEC sec 4.10 to be updated).
+A `README.md` mentioning "Convex optimization" produces concept-edges to a Python `def convex_relaxation()` AND a Go `func ConvexProject()` AND a Rust `fn convex_project()`. Same `concept_id`; shared via a single global concept node (per Q2 — ONE physical graph store node per slug, corpus scope; SPEC sec 4.10 to be updated).
 
 ### IV.6 SPEC sections to amend (Part IV)
 
@@ -368,7 +368,7 @@ The Hylla slug (`concept_id`) is THE JOIN KEY. External refs are auxiliary navig
 
 The concept registry IS a graph. `graph_edit.add_node(kind=Concept, slug=...)` lets a consumer add concepts. `graph_edit.add_edge(kind=concept-alias, source=alias-slug, target=canonical-slug)` registers aliases. Per-spawn capability tier gates who can add/edit.
 
-> **Q2 DECIDED (post-authoring):** Concept identity = ONE global physical DGraph node per slug at corpus scope. There are no per-artifact concept rows; the "per-artifact-rows" framing in earlier drafts is superseded. The slug remains the identity key; the alias/external-ref mechanism described in V.1.2–V.1.3 stays. SPEC §4.10 and §1.1.18 to be updated in the next SPEC-revision drop to reflect this.
+> **Q2 DECIDED (post-authoring):** Concept identity = ONE global physical graph store node per slug at corpus scope. There are no per-artifact concept rows; the "per-artifact-rows" framing in earlier drafts is superseded. The slug remains the identity key; the alias/external-ref mechanism described in V.1.2–V.1.3 stays. SPEC §4.10 and §1.1.18 to be updated in the next SPEC-revision drop to reflect this.
 
 ### V.2 SPEC sections to amend (Part V)
 
@@ -650,17 +650,17 @@ Registry shape (hexagonal): the `AlgorithmRegistry` port interface lives at `int
 
 ---
 
-## Part X — Shadow-graph implementation: DGraph predicate-prefix-per-shadow
+## Part X — Shadow-graph implementation: graph store predicate-prefix-per-shadow
 
 ### X.1 The recommendation
 
-DGraph predicate-prefix-per-shadow as the default shadow-graph implementation. Each shadow is a namespace prefix on DGraph predicates. Shadow.copy = allocate new prefix + duplicate predicates with new prefix. Shadow.merge = re-prefix back to canonical. Shadow.delete = drop predicates under prefix.
+graph store predicate-prefix-per-shadow as the default shadow-graph implementation. Each shadow is a namespace prefix on graph store predicates. Shadow.copy = allocate new prefix + duplicate predicates with new prefix. Shadow.merge = re-prefix back to canonical. Shadow.delete = drop predicates under prefix.
 
 ### X.2 Why
 
 - Preserves DQL semantics within shadow (every query works inside shadow scope).
 - Cheap shadow spawn (no DB instance creation).
-- DGraph 25 designed for this predicate-namespace pattern.
+- graph store 25 designed for this predicate-namespace pattern.
 - Bulk-merge slowness acceptable for GDD merge use case (merges infrequent relative to reads).
 
 ### X.3 Caveat
@@ -675,11 +675,11 @@ DGraph predicate-prefix-per-shadow as the default shadow-graph implementation. E
 
 ### X.4 Fallback
 
-If DGraph namespaces don't pass validation: application-layer overlay (lightweight; loses DQL inside shadow; diff/merge logic in Hylla code). NOT separate-DGraph-instance-per-shadow (heavy; doesn't scale).
+If graph store namespaces don't pass validation: application-layer overlay (lightweight; loses DQL inside shadow; diff/merge logic in Hylla code). NOT separate-graph store-instance-per-shadow (heavy; doesn't scale).
 
 ### X.5 SPEC sections to amend (Part X)
 
-- **NEW §1.1.X or §3.X** — shadow-graph implementation strategy declared as DGraph predicate-prefix; fallback to app-layer overlay if validation fails.
+- **NEW §1.1.X or §3.X** — shadow-graph implementation strategy declared as graph store predicate-prefix; fallback to app-layer overlay if validation fails.
 
 ---
 
@@ -738,12 +738,12 @@ Each is a separate rebuild drop with its own SKETCH → plan → build → QA cy
 #### Foundation layer (sequential, blocking)
 
 1. **DROP_6 — `Logger` port (slog-backed)** (small, foundational; needed by all subsequent subsystems). Port shape: 4 log methods (Debug / Info / Warn / Error) + `With(keyvals ...any) Logger` for structured context propagation; setters moved to a `LoggerConfig` struct consumed at adapter construction (down from current tree's 10-method port at `main/internal/ports/logger.go`). Default adapter: `log/slog`-backed (stdlib; no Charm-log dependency). `NoOp` adapter for tests + quiet mode. **2-droplet split** per cohesion + ≤3-files/droplet soft rule: 6.1 port interface + NoOp adapter + tests; 6.2 slog adapter + tests (~270 LOC total across 5 files; 6.2 blocked by 6.1). TUIHandler / file-rotating handler / MCP-capture handler DEFERRED to their respective surface drops (TUI / ops / MCP service). Full port-shape detail in Part XV.
-2. **DROP_7 — `StoragePort` interface (no implementation)** (interface declaration; sets contract for DGraph adapter later).
+2. **DROP_7 — `StoragePort` interface (no implementation)** (interface declaration; sets contract for graph store adapter later).
 3. **DROP_10 — Algorithm registry skeleton** (`AlgorithmRegistry` port interface at `internal/ports/algorithm.go` + DTOs + sentinel errors + table-driven unit tests (registry interface contract only; no in-memory fake doubles per no-mocks rule); first concrete in-memory adapter lands at `internal/adapters/algoregistry/` in a future drop; no algorithms registered yet).
 4. **DROP_9 — Concept registry + canonical-ID mechanism** (per V.1).
-5. **DROP_10 — Shadow-graph implementation (DGraph predicate-prefix; validation drop)** (per X.1; validates the recommendation against DGraph 25 namespaces).
-6. **DROP_11 — DGraph adapter (StoragePort concrete implementation)** (the actual persistence layer; required before any ingest drop).
-7. **DROP_11.5 — Configuration cascade engine** (TOML parser for L0-L3; DGraph mirror writer for L4; effective-config merger for L6; `hylla.config.show` + `hylla.config.reload` MCP tools per Part XIV).
+5. **DROP_10 — Shadow-graph implementation (graph store predicate-prefix; validation drop)** (per X.1; validates the recommendation against graph store 25 namespaces).
+6. **DROP_11 — graph store adapter (StoragePort concrete implementation)** (the actual persistence layer; required before any ingest drop).
+7. **DROP_11.5 — Configuration cascade engine** (TOML parser for L0-L3; graph store mirror writer for L4; effective-config merger for L6; `hylla.config.show` + `hylla.config.reload` MCP tools per Part XIV).
 
 #### Doc adapter layer (parallel after foundation)
 
@@ -839,9 +839,9 @@ Suggested ordering on Track 2 (parallel with Track 1's foundation drops above):
 | **§6.10 (NEW)** | Token-count-aware splitting | VI.6 |
 | **§6.X (NEW)** | Linter + formatter responsibility model | VII.7 |
 | **§1.1.3 + §3.1.3** | Add `file_write_mode` sub-axis; name mode 3 as planned future | VII.7, VIII.4 |
-| **§3.X or §1.1.X (NEW)** | Shadow-graph implementation: DGraph predicate-prefix-per-shadow with app-layer fallback | X.5 |
-| **NEW §3.1.X "Configuration cascade"** | 7-layer cascade (L0 compile-time → L6 per-spawn-ephemeral); most-specific wins; TOML-canonical + DGraph-mirror | XIV.9 |
-| **NEW §1.1.X invariant** | Config is git-trackable; canonical source is TOML; DGraph mirror is read-only-queryable; SQLite explicitly NOT used for config | XIV.9 |
+| **§3.X or §1.1.X (NEW)** | Shadow-graph implementation: graph store predicate-prefix-per-shadow with app-layer fallback | X.5 |
+| **NEW §3.1.X "Configuration cascade"** | 7-layer cascade (L0 compile-time → L6 per-spawn-ephemeral); most-specific wins; TOML-canonical + graph store-mirror | XIV.9 |
+| **NEW §1.1.X invariant** | Config is git-trackable; canonical source is TOML; graph store mirror is read-only-queryable; SQLite explicitly NOT used for config | XIV.9 |
 | **NEW §5.X MCP config surface** | `hylla.config.show` + `hylla.config.reload` + `shadow.config.isolate`; NO `hylla.config.set` in MVP; future: L4.5 runtime-overrides + validation | XIV.9 |
 | **§3.1.6 graph-registry** | Confirm `[graphs.<key>]` sections are the L3 home | XIV.9 |
 
@@ -887,30 +887,30 @@ Where config values (the §3.1.3 tuple sub-axes from Part XIII, including `summa
 | Layer | Scope | Lifetime | Store | Examples |
 |---|---|---|---|---|
 | **L0 Compile-time defaults** | All Hylla installs | Hylla binary version | Go source | `token_floor=50`, default model IDs |
-| **L1 System TOML** | All projects for this user | Until user edits | `~/.hylla/config.toml` | DGraph endpoint, LSP paths, default model endpoints |
+| **L1 System TOML** | All projects for this user | Until user edits | `~/.hylla/config.toml` | graph store endpoint, LSP paths, default model endpoints |
 | **L2 Project TOML** | One project | Project repo lifetime | `<repo>/.hylla/config.toml` (git-tracked) | Project-default ingest exclusions, project-default `summary_policy` |
 | **L3 Per-graph TOML section** | One graph-registry key | Same as L2 | `[graphs.<key>]` and `[graphs.<key>.<axis>]` tables in L2 file | Per-graph `summary_policy`, per-graph LSP set, per-graph `enrichment_mode` |
-| **L4 DGraph mirror** | One graph | Until next config reload | DGraph node `kind=ProjectConfig` per graph, with `version_start/version_end` | Read-only queryable mirror of L0-L3; supports time-travel + audit |
-| **L5 Shadow config (optional)** | One shadow | Shadow lifetime | DGraph node `kind=ShadowConfig` in shadow's namespace prefix (Part X) | Stricter linting for this planning session, different `summary_policy` for a one-off shadow |
+| **L4 graph store mirror** | One graph | Until next config reload | graph store node `kind=ProjectConfig` per graph, with `version_start/version_end` | Read-only queryable mirror of L0-L3; supports time-travel + audit |
+| **L5 Shadow config (optional)** | One shadow | Shadow lifetime | graph store node `kind=ShadowConfig` in shadow's namespace prefix (Part X) | Stricter linting for this planning session, different `summary_policy` for a one-off shadow |
 | **L6 Per-spawn tuple** | One MCP session | Spawn lifetime (ephemeral) | Process memory | Consumer-passed args at MCP-server init |
 
 **Precedence**: most-specific wins. L6 > L5 > L4 > L3 > L2 > L1 > L0. Effective config object built at MCP-server-init time + cached for the spawn lifetime.
 
 ### XIV.2 Bootstrap discipline
 
-L0 + L1 are **mandatorily file-based**. Hylla must read DGraph endpoint, default storage path, and LSP paths BEFORE DGraph is running. DGraph-only or SQLite-only would create a chicken-egg bootstrap. TOML at the base layer is non-negotiable.
+L0 + L1 are **mandatorily file-based**. Hylla must read graph store endpoint, default storage path, and LSP paths BEFORE graph store is running. graph store-only or SQLite-only would create a chicken-egg bootstrap. TOML at the base layer is non-negotiable.
 
 ### XIV.3 Storage choice rationale
 
-| Property | TOML-only (rejected) | DGraph-only (rejected) | Hybrid (CHOSEN) |
+| Property | TOML-only (rejected) | graph store-only (rejected) | Hybrid (CHOSEN) |
 |---|---|---|---|
 | Git-trackable | ✓ | ✗ | ✓ (TOML canonical) |
-| Queryable via MCP | ✗ | ✓ | ✓ (DGraph mirror) |
-| Time-travel | ✗ | ✓ | ✓ (DGraph mirror has `version_start/end`) |
+| Queryable via MCP | ✗ | ✓ | ✓ (graph store mirror) |
+| Time-travel | ✗ | ✓ | ✓ (graph store mirror has `version_start/end`) |
 | Bootstrap-friendly | ✓ | ✗ | ✓ |
 | Per-graph isolated | ✓ | ✓ | ✓ |
 
-SQLite explicitly rejected — adds a dependency without solving anything TOML + DGraph doesn't already solve.
+SQLite explicitly rejected — adds a dependency without solving anything TOML + graph store doesn't already solve.
 
 ### XIV.4 Time-travel on config is REAL
 
@@ -922,11 +922,11 @@ Use cases:
 - "When did this graph switch from `embeddings_only` to `full_enrichment`?" → query config history.
 - Tillsyn-style programmatic config edits need forensic history.
 
-DGraph mirror's `version_start/version_end` carries the history; TOML reloads bump the mirror's version.
+graph store mirror's `version_start/version_end` carries the history; TOML reloads bump the mirror's version.
 
 ### XIV.5 Write surface — MVP is minimal
 
-**MVP MCP surface**: `hylla.config.show` (read-only effective merged config; returns per-key source layer) + `hylla.config.reload` (re-reads TOML files + refreshes DGraph mirror). **NO** `hylla.config.set` MCP tool.
+**MVP MCP surface**: `hylla.config.show` (read-only effective merged config; returns per-key source layer) + `hylla.config.reload` (re-reads TOML files + refreshes graph store mirror). **NO** `hylla.config.set` MCP tool.
 
 Why no write tool in MVP:
 
@@ -935,11 +935,11 @@ Why no write tool in MVP:
 - Concurrent-write concurrency isn't a problem yet (single-writer pattern via file edit).
 - Wails desktop app + Tillsyn + CLI already have file-write capability; they don't need Hylla to be their TOML writer.
 
-**Post-MVP**: if usage shows real friction (Wails desktop GUI-driven config changes without file edits), add a writable runtime-override layer (L4.5 in the cascade) that lives in DGraph and overrides TOML-mirror at read time. TOML stays canonical for repo-shipped settings; runtime-overrides are ephemeral-or-persistent-per-consumer-choice. Captured as a planned future axis; not in MVP.
+**Post-MVP**: if usage shows real friction (Wails desktop GUI-driven config changes without file edits), add a writable runtime-override layer (L4.5 in the cascade) that lives in graph store and overrides TOML-mirror at read time. TOML stays canonical for repo-shipped settings; runtime-overrides are ephemeral-or-persistent-per-consumer-choice. Captured as a planned future axis; not in MVP.
 
 ### XIV.6 Shadow config — inherit by default, opt-in isolate
 
-Per Part X (DGraph predicate-prefix-per-shadow), shadows have their own namespace. Shadow config:
+Per Part X (graph store predicate-prefix-per-shadow), shadows have their own namespace. Shadow config:
 
 - **Default behavior**: inherit from parent graph. Shadow has empty config; queries fall through to parent graph's effective config. Override-on-specific-key in shadow namespace (`kind=ShadowConfig` node with just the keys the shadow overrides). Matches the per-spawn cascade pattern; no special case.
 - **Opt-in `shadow.config.isolate(shadow_id)` MCP tool**: copies the parent graph's full effective config into the shadow's namespace at the call moment, freezing the shadow's config against later parent changes. Useful for shadows that need multi-day stability (long-running planning sessions across config-tightening events).
@@ -981,7 +981,7 @@ Per-graph config-validation rules (e.g. forbid `enrichment_mode=structural_only`
   per_kind = { Section = true, Paragraph = false }
   ```
 
-- **L4** DGraph node:
+- **L4** graph store node:
 
   ```
   kind=ProjectConfig
@@ -998,9 +998,9 @@ Effective value at runtime for that spawn: 20 (L6 wins).
 
 ### XIV.9 SPEC sections to amend (Part XIV)
 
-- **NEW §3.1.X "Configuration cascade"** — names the 7-layer cascade + precedence + the TOML-canonical / DGraph-mirror split.
+- **NEW §3.1.X "Configuration cascade"** — names the 7-layer cascade + precedence + the TOML-canonical / graph store-mirror split.
 - **§3.1.6 graph-registry pattern** — confirm `[graphs.<key>]` sections are the L3 home (already the current-tree pattern; just make it explicit).
-- **NEW §1.1.X invariant** — "config is git-trackable; canonical source is TOML; DGraph mirror is read-only-queryable; SQLite is explicitly NOT used for config." Prevents the temptation to store config-only-in-DGraph and lose project-portability.
+- **NEW §1.1.X invariant** — "config is git-trackable; canonical source is TOML; graph store mirror is read-only-queryable; SQLite is explicitly NOT used for config." Prevents the temptation to store config-only-in-graph store and lose project-portability.
 - **NEW §5.X MCP config surface** — `hylla.config.show` + `hylla.config.reload` + `shadow.config.isolate`. NO `hylla.config.set` in MVP. Future axes: L4.5 runtime-overrides + validation surface.
 
 ---
@@ -1285,13 +1285,13 @@ Non-code corpora (markdown docs, research papers, doc-format extensions per 5.1'
 
 #### XVII.2.4 — Concurrent multi-graph + multi-artifact dispatch (multi-tenant primitives REMOVED; former model retired per dev decision 2026-05-14)
 
-Single-DB model. Hylla uses one DGraph instance. "Graphs" partition data via predicate-field discriminator (`graph_key` on nodes; `[graphs.<key>]` config sections per §XIV.1 L3). DGraph namespace separation NOT used; `scope_binding.tenant_id` REMOVED; per-tenant goroutine quota REMOVED.
+Single-DB model. Hylla uses one graph store instance. "Graphs" partition data via predicate-field discriminator (`graph_key` on nodes; `[graphs.<key>]` config sections per §XIV.1 L3). graph store namespace separation NOT used; `scope_binding.tenant_id` REMOVED; per-tenant goroutine quota REMOVED.
 
 - **Graph identity**: predicate-field discriminator on nodes (existing 5.2 `core.GraphConfig` pattern + `graph_key` node-level field).
 - **Artifact identity**: per-artifact via `artifact_ref` + `scope_binding.artifact_allow`.
 - **Concurrent ingestion across graphs/artifacts**: each graph or artifact runs its own ready queue; shared worker pool from XVII.2.2. Dispatch fairness: process-level round-robin without per-tenant weighting (`dispatch_priority` removed — YAGNI).
-- **Concurrent reads across graphs/artifacts**: per-query goroutines pull from a shared DB connection pool. DGraph adapter (DROP_11) MUST support concurrent read AND write per §1.1.17 (d).
-- **Falsifiable**: a Hylla rebuild that ships `tenant_id` per-spawn axis, OR uses DGraph Enterprise namespace isolation for routine multi-graph operation.
+- **Concurrent reads across graphs/artifacts**: per-query goroutines pull from a shared DB connection pool. graph store adapter (DROP_11) MUST support concurrent read AND write per §1.1.17 (d).
+- **Falsifiable**: a Hylla rebuild that ships `tenant_id` per-spawn axis, OR uses graph store Enterprise namespace isolation for routine multi-graph operation.
 
 OSS-first: open data shared via single Hylla instance, OR consumers self-host. Closed-source teams self-host their own Hylla instance — isolation is at the instance level, not within an instance.
 
@@ -1301,8 +1301,8 @@ Authored as a falsification clause in §1.1.17, restated here for execution-mode
 
 - StoragePort implementations MUST support concurrent reads AND concurrent writes. Implementation may use batching for write optimization but MUST NOT block reads during write batches.
 - Write batching strategy is implementation choice (e.g. per-cascade-level batched mutation, or per-second time-windowed batches) — falsifiable case is write batching that BLOCKS reads.
-- DGraph adapter (DROP_11) is the canonical StoragePort impl; its connection pool is sized configurable per environment (CLI: small pool, ~10; remote service: large pool for concurrent multi-graph multi-user access).
-- Read replicas: future capability, not MVP. DGraph cluster setup with leader/follower is post-MVP.
+- graph store adapter (DROP_11) is the canonical StoragePort impl; its connection pool is sized configurable per environment (CLI: small pool, ~10; remote service: large pool for concurrent multi-graph multi-user access).
+- Read replicas: future capability, not MVP. graph store cluster setup with leader/follower is post-MVP.
 - Falsifiable per §1.1.17 (d).
 
 ### XVII.3 — Tuple sub-axis additions (§3.1.3 expansion via open-registry semantics from 5.2's §3.3)
@@ -1441,7 +1441,7 @@ Per OWNERSHIP_CONTRACT.md §1:
 
 ### XIX.0 — REVISED 2026-05-13 — refined-hybrid (c') per Stream A research + dev decision
 
-**The Part XIX content below is the journey; the load-bearing current position is the refined-hybrid (c') summary in this XIX.0 block + DROP_5.3 SKETCH R3 §7.** Stream A research (`workflow/drops/DROP_5_SPEC_REVISION/DROP_5.3_CONCEPT_EXTRACTION_AND_CASCADE/RESEARCH/dgraph_v25_dep_shape.md`) discovered current Hylla DOES use `@facets` at the storage-adapter layer (schema-file-only analysis missed this). The "Option B" framing in XIX.3 below is partially-correct but Go-influenced. Three polyglot corrections lock the final shape:
+**The Part XIX content below is the journey; the load-bearing current position is the refined-hybrid (c') summary in this XIX.0 block + DROP_5.3 SKETCH R3 §7.** Stream A research (`workflow/drops/DROP_5_SPEC_REVISION/DROP_5.3_CONCEPT_EXTRACTION_AND_CASCADE/RESEARCH/graphstore_v25_dep_shape.md`) discovered current Hylla DOES use `@facets` at the storage-adapter layer (schema-file-only analysis missed this). The "Option B" framing in XIX.3 below is partially-correct but Go-influenced. Three polyglot corrections lock the final shape:
 
 - **CORRECTION 1 — 3-way universal trichotomy** (REPLACES XIX.4's `project_internal/stdlib/external` if read alongside current Hylla's 4-way `deps_project/deps_package/deps_third_party/deps_stdlib`). hylla-next adopts `deps_internal / deps_stdlib / deps_external` — language-agnostic, polyglot across code AND doc corpora.
 - **CORRECTION 2 — `code.depends_on_package` collapses to facet `dep_target_kind`** on `code.depends_on`. Current Hylla's separate `code.depends_on_package` predicate is Go-influenced; hylla-next removes it; facet carries the package/module/function/type distinction.
@@ -1479,7 +1479,7 @@ Polyglot rebuild adds TWO ports:
 
 ### XIX.3 — Dep model: edge facets + target node attributes (Option B, current-Hylla pattern)
 
-Source nodes carry NO `deps` slice. Deps live as outbound `depends_on` edges in Dgraph with `@facets`. Target nodes carry shared attributes referenced by many incoming edges.
+Source nodes carry NO `deps` slice. Deps live as outbound `depends_on` edges in graph store with `@facets`. Target nodes carry shared attributes referenced by many incoming edges.
 
 **PER-EDGE FACETS** (on the `depends_on` predicate, per-relationship info):
 
@@ -1495,14 +1495,14 @@ Source nodes carry NO `deps` slice. Deps live as outbound `depends_on` edges in 
 
 **PER-TARGET NODE ATTRIBUTES** (on target node, shared across incoming edges):
 
-- `target_id` + Dgraph UID
+- `target_id` + graph store UID
 - `target_kind`: `Module` | `Package` | `Function` | `Method` | `Paper` | `Doc` | `Paragraph` | `Concept` | `Binary` | etc.
 - `target_language`: `go` | `python` | `en` | `""` (lang-agnostic)
 - `is_stdlib` bool (target IS stdlib; meaningful for code modules only)
 - `resolved_version` string
 - `canonical_metadata`: registry URL, ISBN, DOI prefix, module path, etc.
 
-**Cost rationale**: Dgraph optimizes graph traversal; `@facets` directive surfaces edge metadata in the SAME query as edge traversal — not a separate db call. Target deduplication (Module(cobra) stored once, referenced by many edges) wins on storage + update efficiency. Pay the cost in TRAVERSAL, not in storage.
+**Cost rationale**: graph store optimizes graph traversal; `@facets` directive surfaces edge metadata in the SAME query as edge traversal — not a separate db call. Target deduplication (Module(cobra) stored once, referenced by many edges) wins on storage + update efficiency. Pay the cost in TRAVERSAL, not in storage.
 
 ### XIX.4 — dep_kind trichotomy (lang-agnostic)
 
@@ -1536,7 +1536,7 @@ Per dev clarification 2026-05-12: this enables future dead-code-detection algori
 - **in-project node** (dep_kind=`project_internal`)
 - **UNDECLARED but present** — compile-error candidate; fail-loud per standing principle.
 
-**Reconciliation** surfaces drift candidates (declared-but-unused, used-but-not-declared, version mismatch). All queryable via Dgraph `@facets`.
+**Reconciliation** surfaces drift candidates (declared-but-unused, used-but-not-declared, version mismatch). All queryable via graph store `@facets`.
 
 ### XIX.7 — Cross-language deps (MVP schema; phased detection)
 
@@ -1558,7 +1558,7 @@ Schema supports day-one via `is_cross_language: true` + `target_language` facet/
 
 ### XIX.8 — Cross-graph + cross-artifact + external-non-ingested
 
-**Cross-graph edges** (per dev's "biology and math" concept-mapping example): `target_id` namespaced (e.g. `graph:biology/concept:dna-replication`). Concept-edges traverse graph boundaries naturally via Dgraph predicate-prefix-per-shadow (5.6 territory).
+**Cross-graph edges** (per dev's "biology and math" concept-mapping example): `target_id` namespaced (e.g. `graph:biology/concept:dna-replication`). Concept-edges traverse graph boundaries naturally via graph store predicate-prefix-per-shadow (5.6 territory).
 
 **Cross-artifact**: `target_id` namespaced with artifact version (e.g. `github.com/foo/bar@v1.2.3:internal/baz/Func`). A node in `hylla@main` can `depends_on` a node in `tillsyn@v2.1`.
 
@@ -1685,7 +1685,7 @@ This makes line numbers a *display convenience*, not the locator — so the XX.7
 |---|---|---|
 | Layer 4 (byte-range + xxHash drift gate) | Bit-for-bit deterministic given identical bytes. | **Stable across edits** — node ID is the stable handle; byte range refreshed on incremental re-ingest; `file_raw_hash` gates byte-offset validity, `file_norm_hash` classifies drift. Round-trip-safe. |
 
-Authoritative contract: SPEC §6.7.5 + §6.7.6 (coordinator) + §6.7.7 (rename) (Hylla side) + `bage/main/HYLLA_NODE_CONTRACT.md` (Båge-consumer side). markitdown (researched 2026-05-27) is confirmed one-way docx→md with zero locators — usable for read-only ingest, NOT for write-back; docx/OOXML round-trip stays out of scope and carries `Position == nil`. **Read path RESOLVED (dev decision 2026-06-01):** integrated Båge reads via an in-process `StoragePort` call (NOT raw DGraph, NOT MCP), so DGraph predicate names stay internal and need not be frozen as a cross-repo API — SPEC §6.7.6.
+Authoritative contract: SPEC §6.7.5 + §6.7.6 (coordinator) + §6.7.7 (rename) (Hylla side) + `bage/main/HYLLA_NODE_CONTRACT.md` (Båge-consumer side). markitdown (researched 2026-05-27) is confirmed one-way docx→md with zero locators — usable for read-only ingest, NOT for write-back; docx/OOXML round-trip stays out of scope and carries `Position == nil`. **Read path RESOLVED (dev decision 2026-06-01):** integrated Båge reads via an in-process `StoragePort` call (NOT raw graph store, NOT MCP), so graph store predicate names stay internal and need not be frozen as a cross-repo API — SPEC §6.7.6.
 
 **Owner:** a parser-independent **node-locator-contract drop** (DTO + schema.dql + adapter project/decode + round-trip test + SPEC §6.7.5 amendment), sequenced BEFORE the per-language parser-adapter drops that populate the bundle via Båge's `ParserPort`. (Read-path question RESOLVED 2026-06-01 — in-process `StoragePort`; predicate names stay internal; see HYLLA_NODE_CONTRACT.md §5 + SPEC §6.7.6.)
 

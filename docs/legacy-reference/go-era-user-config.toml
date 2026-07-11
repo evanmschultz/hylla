@@ -6,7 +6,7 @@
 # Comparison providers are prewired below:
 # - OpenRouter embeddings:    qwen/qwen3-embedding-8b
 
-[dgraph]
+[graph_store]
 addr = "localhost:9080"
 
 [mcp]
@@ -18,7 +18,7 @@ strict_graph_ref = true
 
 [graphs.local]
 addr = "localhost:9080"
-backend = "dgraph"
+backend = "graph_store"
 graph_dir = ".hylla/graph"
 
 # TODO: Remote Hylla graphs are not yet wired into the TUI.

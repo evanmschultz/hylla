@@ -57,8 +57,8 @@ Exactly what you'd want if the question is "what governs this project."
 **hylla** (`hylla_god_nodes limit=10`, no scope filter): **all 10 results are noise** —
 `graphify-out/graph.json` parsed as generic JSON AST nodes (`links` out_degree 5169, `nodes`
 out_degree 3260), `graphify-out/cache/semantic/*.json` cache blobs (out_degree 632/592/549/414),
-`app/src-tauri/icons/icon.icns` (out_degree 463 — a binary icon file!), and
-`crates/hylla-storage-dgraph/proto/api.proto` (out_degree 276). **Zero real Rust abstractions**
+`app/src-tauri/icons/icon.icns` (out_degree 463 — a binary icon file!) and other
+config/blob artifacts. **Zero real Rust abstractions**
 (no `Storage` trait, no `HyllaServer`, no CLI `Commands` enum) make the top 10. Verified via
 `hylla_graph_stats`: `code.pair` (generic JSON key-value nodes) is the single largest node kind at
 17,762, and `registry.SlotAnchor` (a positional-locator shadow node minted per real node) is

@@ -49,8 +49,7 @@ The 5 "load-bearing open questions" the eval doc flagged are already resolved by
 **Per-wave orchestrator pre-step (governance, not a build unit):** scaffold each NEW crate's `Cargo.toml` + add the workspace `members` entry + wire the workspace deps listed for that wave BEFORE dispatching builders. Builders never touch any `Cargo.toml`.
 
 **Test tiers (naming used in every acceptance block):**
-- **fast** = in-process libsql + real bage parse + real-data fixtures, runs in default `cargo nextest run`.
-- **dgraph** = `#[ignore]`-gated, real testcontainers `dgraph/standalone:v25.3.5`, run via `cargo nextest run --run-ignored ignored-only -p <crate>` with Docker up.
+- **fast** = in-process libsql + real bage parse + real-data fixtures, runs in default `cargo nextest run`. There is NO storage container tier — storage is embedded/in-process only.
 - **llm** = `#[ignore]`-gated real Ollama (`/v1`) + Haiku opt-in; never a behavioral mock.
 - **playwright** = FE e2e against the real axum devserver / tauri-driver.
 - Gate = `cargo xtask ci` (fmt + clippy -D + nextest + llvm-cov floor 70%). NO behavioral mocks anywhere; fakes only as real-data providers or observation spies.
@@ -65,10 +64,7 @@ The 5 "load-bearing open questions" the eval doc flagged are already resolved by
 | `serde-sarif` | latest stable (UNVERIFIED maint — verify) | hylla-findings | Wave 5 |
 | `pdfium-render` | 0.9.x | hylla-doc | Wave 2 |
 | `image` | latest stable | hylla-doc | Wave 2 |
-| `tonic` + `prost` + `prost-types` | latest stable | hylla-storage-dgraph | Wave 6 |
-| `prost-build` (build-dep) | latest stable | hylla-storage-dgraph | Wave 6 |
 | `axum` | latest stable | hylla-fe-api | Wave 7 |
-| `testcontainers` (+ `testcontainers-modules` if used) — **dev-dep** | latest stable | hylla-test-support, dgraph crate | Wave 1 (test-support) / Wave 6 |
 | `uuid` (feature `v4`) | latest stable | hylla-model (RunId), hylla-mcp | Wave 1 |
 | `tauri` + `tauri-build` | 2.11.x | app/src-tauri (SEPARATE Cargo, not workspace member) | Wave 7 |
 
@@ -80,7 +76,7 @@ Already present (reuse `{ workspace = true }`): tokio, futures, async-trait, ser
 
 ## WAVE 1 — model + storage trait + contract suite + libsql adapter + config
 
-**Goal:** the hexagonal foundation — pure data shapes, the single `Storage`/`BlobStore` trait surface, the executable contract suite both adapters must pass, the libsql adapter passing it (real time-travel + no-silent-caps + FTS/vector), and the sole config reader.
+**Goal:** the hexagonal foundation — pure data shapes, the single `Storage`/`BlobStore` trait surface, the executable contract suite the storage adapter must pass, the libsql adapter passing it (real time-travel + no-silent-caps + FTS/vector), and the sole config reader.
 
 | id | name | crate(s) | file scope | acceptance (test cmd) | blocked_by | deps |
 |---|---|---|---|---|---|---|
@@ -88,7 +84,7 @@ Already present (reuse `{ workspace = true }`): tokio, futures, async-trait, ser
 | U1.2 | model-graph | hylla-model | `src/{node,edge,enrichment,locator,blob,drift}.rs` | NodeCore/Node/Edge with 6 flat `enrichment_*` predicates + `algo_provenance`/`confidence`/`confidence_tier`(EXTRACTED/INFERRED/AMBIGUOUS); locator bundle (file_path,start/end byte/line/col,region_hash,file_raw_hash,file_norm_hash all xxHash64); `Validate()` all-or-nothing (zero writes if any item invalid); BlobRef={hash,content-type,byte-len}. `cargo nextest run -p hylla-model` | U1.1 | — |
 | U1.3 | model-read | hylla-model | `src/{query,page,cursor,changeset,report,search_types}.rs` | `Page{items,next_cursor,truncated}`; NodeQuery/EdgeQuery carry `as_of_version:Option`; SearchQuery has plural `fields`+`imports` facet+`language`; `ChangeSet{scope,evict_file_paths,nodes,edges}`; ApplyReport. Truncated flag serde round-trips. `cargo nextest run -p hylla-model` | U1.2 | — |
 | U1.4 | storage-trait | hylla-storage | `src/{lib,error,traits,blob}.rs` | `Storage` trait exactly per eval sketch (`apply` sole write; `nodes`/`edges` BoxStream default + `*_page(NonZeroU32,Option<Cursor>)`; `search`; `vector()->Option<&dyn VectorIndex>`); `BlobStore` trait; typed `StorageError` (thiserror, NO string-match — `ErrArtifactNotFound` variant). Compiles, no impl. `cargo nextest run -p hylla-storage` | U1.3 | — |
-| U1.5 | storage-contract-suite | hylla-test-support (NEW) | `src/{lib,contract,fixtures,containers}.rs` | Generic `storage_contract_suite<S>(mk)` async fn asserting: apply atomicity (all-or-nothing on validation fail), get_node/stream/page parity, cursor-drain completeness, **no-silent-cap** (unlimited stream returns ALL of a >100-row fixture; only explicit limit truncates + sets `truncated`), forward-only reject, `as_of_version` returns closed history row, search+vector recall. Container bootstrap helper (dgraph, for Wave 6). Compiles + self-test on a trivial in-mem impl. `cargo nextest run -p hylla-test-support` | U1.4 | testcontainers(dev) |
+| U1.5 | storage-contract-suite | hylla-test-support (NEW) | `src/{lib,contract,fixtures}.rs` | Generic `storage_contract_suite<S>(mk)` async fn asserting: apply atomicity (all-or-nothing on validation fail), get_node/stream/page parity, cursor-drain completeness, **no-silent-cap** (unlimited stream returns ALL of a >100-row fixture; only explicit limit truncates + sets `truncated`), forward-only reject, `as_of_version` returns closed history row, search+vector recall. Compiles + self-test on a trivial in-mem impl. `cargo nextest run -p hylla-test-support` | U1.4 | — |
 | U1.6 | blob-fs | hylla-blob-fs | `src/{lib,store}.rs` | content-addressed `.hylla/blobs/<sha256>` put/get; dedup (same bytes→one file); returns `{hash,content-type,byte-len}`; rejects bytes-in-graph. `cargo nextest run -p hylla-blob-fs` | U1.2, U1.4 | — |
 | U1.7 | turso-apply+schema | hylla-storage-turso | `src/{lib,schema,apply,artifact}.rs` | libsql in-process; `ensure_schema`; `apply(ChangeSet)` in ONE txn with **window-closing** (identity-triple upsert closes prior `version_end`, opens new row — history row physically exists); artifact CRUD returns `ErrArtifactNotFound` not zero-nil. fast integration: apply→history row present. `cargo nextest run -p hylla-storage-turso` | U1.4 | libsql |
 | U1.8 | turso-reads | hylla-storage-turso | `src/{reads,cursor,page}.rs` | `nodes`/`edges` streams cursor-drained (no `first:100`); `*_page` honors NonZeroU32 + emits Cursor + `truncated`; `get_node`; `as_of_version` reads see closed rows. fast: >100-node fixture fully drained. `cargo nextest run -p hylla-storage-turso` | U1.7 | — |
@@ -181,19 +177,10 @@ Already present (reuse `{ workspace = true }`): tokio, futures, async-trait, ser
 
 ---
 
-## WAVE 6 — DGraph adapter (second backend behind the same trait)
-
-**Goal:** the DGraph adapter passing the identical `storage_contract_suite`, proving the port abstraction — testcontainers tier only.
-
-| id | name | crate(s) | file scope | acceptance (test cmd) | blocked_by | deps |
-|---|---|---|---|---|---|---|
-| U6.1 | dgraph-client | hylla-storage-dgraph (NEW) | `build.rs`, `src/{lib,client,proto}.rs`, `proto/api.proto` | hand-rolled tonic/prost client from DGraph `api.proto` (build.rs `prost-build`); connection + `ensure_schema`. dgraph tier: `#[ignore]` connect+schema against `dgraph/standalone:v25.3.5` via test-support container helper. `cargo nextest run -p hylla-storage-dgraph --run-ignored ignored-only` (Docker up) | U1.4 | tonic, prost, prost-types, prost-build |
-| U6.2 | dgraph-apply | hylla-storage-dgraph | `src/{apply,artifact,retry}.rs` | `apply(ChangeSet)` with aborted-txn retry (fresh txn/attempt) + idempotent identity-triple upserts + window-closing (`@filter` CAS not `@if`, loud on silent no-op); artifact CRUD. dgraph tier: apply→history rows; concurrent apply idempotent. `cargo nextest run -p hylla-storage-dgraph --run-ignored ignored-only` | U6.1 | — |
-| U6.3 | dgraph-reads+search | hylla-storage-dgraph | `src/{reads,search,dql}.rs`, `tests/contract.rs` | cursor-drained nodes/edges pages+streams (no silent cap), `as_of_version`, DQL escape hatch, search projection. **RUNS `storage_contract_suite` and passes** — same suite as libsql. dgraph tier. `cargo nextest run -p hylla-storage-dgraph --run-ignored ignored-only` | U6.2, U1.5 | — |
-
-**Parallelism map:** strictly serial L0 `U6.1` → L1 `U6.2` → L2 `U6.3` (shared proto/client state).
-
-**Exit gate:** `cargo xtask ci` green (unit tier); with Docker up, `storage_contract_suite` passes against real DGraph identically to libsql — the port abstraction is proven on both backends.
+> **WAVE 6 REMOVED (dev ruling 2026-07-10):** the prior graph-database backend is dropped from the
+> product. Storage = ONE trait, ONE embedded libsql adapter (proven in Wave 1). There is no
+> second-backend wave; the port abstraction stands on the single adapter. Wave numbering below is
+> unchanged (no renumber — Waves 7/8 are cross-referenced).
 
 ---
 
@@ -222,8 +209,8 @@ Already present (reuse `{ workspace = true }`): tokio, futures, async-trait, ser
 | id | name | crate(s)/scope | acceptance | blocked_by | deps |
 |---|---|---|---|---|---|
 | U8.1 | hylla-ingest recipe | `.claude/` or `packaging/` harness skill wrapping ingest→summary-fleet→concepts→link→verify (Workflow scripts port unchanged) | recipe runs end-to-end against a live `hylla serve` and lands summaries+concepts+analogy edges on a real corpus. | Waves 3,4 | — |
-| U8.2 | graphify bake-off | `docs/` + `tests/e2e/bakeoff.rs` (or xtask target) | ingest+enrich THIS repo; blind side-by-side vs graphify on real code-understanding questions ("how does hylla entry work?" returns the right nodes); track concept-edge precision@budget. Acceptance = hylla matches/beats graphify on the read-side analytics scorecard (query_graph/shortest_path/god_nodes/community/stats). | U8.1, Wave 6 | — |
-| U8.3 | full-integration + flyta re-check + push | xtask ci integration lane; `docs/DEPENDENCIES.md` flyta re-eval | `cargo xtask ci` green with dgraph+llm tiers run (Docker+Ollama up); re-check flyta vs libsql per the standing ruling; **orchestrator** commits + pushes (consent-gated). | U8.1, U8.2, all waves | — |
+| U8.2 | graphify bake-off | `docs/` + `tests/e2e/bakeoff.rs` (or xtask target) | ingest+enrich THIS repo; blind side-by-side vs graphify on real code-understanding questions ("how does hylla entry work?" returns the right nodes); track concept-edge precision@budget. Acceptance = hylla matches/beats graphify on the read-side analytics scorecard (query_graph/shortest_path/god_nodes/community/stats). | U8.1 | — |
+| U8.3 | full-integration + flyta re-check + push | xtask ci integration lane; `docs/DEPENDENCIES.md` flyta re-eval | `cargo xtask ci` green with the llm tier run (Ollama up); re-check flyta vs libsql per the standing ruling; **orchestrator** commits + pushes (consent-gated). | U8.1, U8.2, all waves | — |
 
 **Exit gate:** blind bake-off shows parity-or-better on the graphify read-side scorecard; killer feature demonstrated on ≥2 disparate corpora with per-model thresholds; `cargo xtask ci` green across all tiers; orchestrator push on explicit consent.
 
@@ -235,8 +222,8 @@ Already present (reuse `{ workspace = true }`): tokio, futures, async-trait, ser
 - **Merged eval's `hylla-parsers` grammar-registry crate INTO `hylla-ingest`** — bage's `Adapter::new()` already registers all 20 grammars; a separate registry crate would be speculative abstraction. Hylla owns only the ParsedFile→node/edge mapping.
 - **`hylla-search` = analytics + ranking projection, not a tantivy index** — libsql bakes FTS5+vector into `libsql-sys` unconditionally (verified), so search is a `Storage::search` method; `hylla-search` holds only the ranking/imports/analytics projections. Dropped tantivy from the plan.
 - **Folded eval's `hylla-edit` file-leg crate into `hylla-gdd`** — bage's `session::Session`/`editor::Editor` ARE the file leg (prepare/commit/rollback + WAL + OCC). A separate hylla-edit would duplicate bage. `hylla-gdd` is just the coordinator + reingester.
-- **Split model into 3 units and each storage adapter into apply/reads/search units** to stay under the ~1200 LOC / ~8 file atomicity ceiling.
-- **DGraph (Wave 6) kept after MCP/CLI (Wave 4) and GDD (Wave 5)** per the orchestrator's sketch — the whole product is provable on libsql (fast tier) end-to-end before the second backend; DGraph then re-runs the identical contract suite to prove the port.
+- **Split model into 3 units and the storage adapter into apply/reads/search units** to stay under the ~1200 LOC / ~8 file atomicity ceiling.
+- **No second storage backend (dev ruling 2026-07-10):** the prior graph-DB backend is dropped; the whole product is proven on the embedded libsql adapter (fast tier) end-to-end. The port abstraction stands on the single adapter + the contract suite.
 
 **Genuine forks — orchestrator must rule before the dependent wave (do not let a builder silently pick):**
 1. **LSP reference edges (§1.1.11 "LSP required from day one").** The Go-era SPEC mandates LSP for cross-file ref/dep edges; the lessons doc does NOT force it into slice one, and bage exposes an `lsp` module + `Editor{lsp_command}`. **My recommendation: MVP builds containment + import edges structurally (tree-sitter) tagged INFERRED, and DEFERS LSP-resolved cross-file reference edges to a Wave-5-or-later fast-follow.** This is a scope decision that gates U2.3 edge completeness — rule before Wave 2.
@@ -250,8 +237,7 @@ Already present (reuse `{ workspace = true }`): tokio, futures, async-trait, ser
 - `serde-sarif` maintenance/version currency → verify before Wave 5 add.
 
 **Standing risks (mitigations already in plan):**
-- macOS bind-mount devcontainer hostility (EDEADLK/EAGAIN, DGraph OOM) — keep DGraph resource caps + named volumes; DGraph tier is opt-in so it never blocks the fast loop.
-- Coverage floor 70% is workspace-aggregate in the current xtask — a heavy integration-only crate (dgraph, tauri) could drag it; if it does, that's an xtask fix (per-crate floor), never a bypass.
+- Coverage floor 70% is workspace-aggregate in the current xtask — a heavy integration-only crate (tauri) could drag it; if it does, that's an xtask fix (per-crate floor), never a bypass.
 
 Relevant paths: `/Users/evanschultz/Developer/hylla/hylla/main/Cargo.toml` (authoritative crate names + pins), `/Users/evanschultz/Developer/hylla/hylla/main/docs/dep-digests/bage.md` (bage v0.7.0 API surface), `/Users/evanschultz/Developer/hylla/hylla/main/xtask/src/main.rs` (the `cargo xtask ci` gate), `/Users/evanschultz/Developer/hylla/hylla/main/docs/legacy-reference/HYLLA_NODE_CONTRACT.md` (node contract reference).
 
@@ -260,10 +246,8 @@ Relevant paths: `/Users/evanschultz/Developer/hylla/hylla/main/Cargo.toml` (auth
 ## Orchestrator-provisioned local assets (pre-downloaded, gitignored)
 
 - **pdfium native lib (mac-arm64)**: `vendor/pdfium/lib/libpdfium.dylib` (bblanchon chromium/7934). Doc tests should honor `HYLLA_PDFIUM_LIB` env override and default to that path; absent lib = loud #[ignore]-style SKIP, never silent pass.
-- **DGraph api.proto**: `crates/hylla-storage-dgraph/proto/api.proto` (dgraph-io/dgo main). protoc is on PATH.
 - **Dogfood corpora**: `fixtures/papers/quant-ph-0702225.pdf` + `fixtures/papers/1708.00887.pdf` (the Go-era killer-feature pair).
 - **Ollama live** at http://localhost:11434 with qwen3-embedding:8b (llm tier: HYLLA_TEST_OLLAMA=1).
-- **DGraph image** dgraph/standalone:v25.3.5 already pulled (docker up).
 
 - **FE endpoints (pinned ruling)**: Vite dev/Playwright UI = http://localhost:1420 (HMR 1421, scaffold default). The `hylla-fe-api` axum devserver MUST default-bind **127.0.0.1:4952** (override env `HYLLA_FE_API_ADDR`) — U7.1 builds to this; Playwright and the Tauri shell point at it.
 
