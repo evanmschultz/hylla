@@ -239,7 +239,7 @@ Already present (reuse `{ workspace = true }`): tokio, futures, async-trait, ser
 **Standing risks (mitigations already in plan):**
 - Coverage floor 70% is workspace-aggregate in the current xtask — a heavy integration-only crate (tauri) could drag it; if it does, that's an xtask fix (per-crate floor), never a bypass.
 
-Relevant paths: `/Users/evanschultz/Developer/hylla/hylla/main/Cargo.toml` (authoritative crate names + pins), `/Users/evanschultz/Developer/hylla/hylla/main/docs/dep-digests/bage.md` (bage v0.7.0 API surface), `/Users/evanschultz/Developer/hylla/hylla/main/xtask/src/main.rs` (the `cargo xtask ci` gate), `/Users/evanschultz/Developer/hylla/hylla/main/docs/legacy-reference/HYLLA_NODE_CONTRACT.md` (node contract reference).
+Relevant paths: `/Users/evanschultz/Developer/hylla/hylla/main/Cargo.toml` (authoritative crate names + pins), `/Users/evanschultz/Developer/hylla/hylla/main/docs/dep-digests/bage.md` (bage v0.7.0 API surface), `/Users/evanschultz/Developer/hylla/hylla/main/xtask/src/main.rs` (the `cargo xtask ci` gate); node contract = `HYLLA_NODE_CONTRACT.md` in the bage repo (verify vs bage@main).
 
 ---
 

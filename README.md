@@ -149,7 +149,6 @@ and an `xtask` build-automation crate.
   locked rebuild decisions.
 - `docs/RUST_REWRITE_EVALUATION.md` — subsystem-by-subsystem KEEP/CHANGE/DROP
   verdicts, Rust trait sketches, and the spec-delta.
-- `docs/legacy-reference/` — archival notes from the Go/Wails implementation.
 - `CLAUDE.md` — project constitution: methodology, product design constraints,
   and contributor rules.
 

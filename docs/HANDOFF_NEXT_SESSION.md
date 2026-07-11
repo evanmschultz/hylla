@@ -65,8 +65,8 @@ Tier matrix RATIFIED + ENCODED 2026-07-10 (items 1 + 5 DONE); execute remaining 
   system design (base-URL/auth config shape, per-model thresholds for remote model names,
   embeddings provider, CI cost gating). DO NOT IMPLEMENT first. Context: all local Ollama models
   deleted 2026-07-10; `ollama_live.rs` / `analogy_llm.rs` tier reports SKIP. Reference input:
-  `docs/legacy-reference/go-era-user-config.toml` (salvaged from deleted `~/.hylla` — Go-era
-  provider cascade w/ OpenRouter embeddings prewired, e.g. `qwen/qwen3-embedding-8b`).
+  Go-era user config (provider cascade w/ OpenRouter embeddings prewired, e.g.
+  `qwen/qwen3-embedding-8b`) — in git history (`docs/legacy-reference/`, deleted 2026-07-10).
 - **Docker Desktop app missing via INTERRUPTED CASK UPGRADE** (evidence:
   `/opt/homebrew/Caskroom/docker-desktop/4.77.0,228796.upgrading`; app bundle gone, CLI gone).
   DATA INTACT: `~/Library/Containers/com.docker.docker` (103G — all containers/images/volumes)

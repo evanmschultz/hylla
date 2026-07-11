@@ -148,8 +148,8 @@ repo/spec/architecture context. Order:
    `Grep`/`Glob` locate, `Read` exact bytes.
 3. **External/library semantics:** Context7 + `docs.rs` + `cargo doc`. Verify vs pinned version in
    `docs/DEPENDENCIES.md`, not memory.
-4. **bage node contract:** `HYLLA_NODE_CONTRACT.md` in bage repo (`docs/legacy-reference/` mirror =
-   Go-era snapshot — reference only, verify vs bage@main).
+4. **bage node contract:** `HYLLA_NODE_CONTRACT.md` lives in the bage repo — always verify vs
+   bage@main.
 
 Bash searches: prefer `rg` over `grep` (2-10× faster, gitignore-aware); add `--no-ignore` when the
 target is gitignored (`target/`, caches) — rg silently skips those by default. The Grep TOOL is
@@ -242,7 +242,7 @@ only. Verified pins + sources: `docs/DEPENDENCIES.md`; audit before each wave.
   Full list: evaluation doc.
 - `app/` — Tauri v2 desktop app (`src-tauri/` + SolidJS TS frontend).
 - `xtask/` — gate runner bin crate.
-- `docs/` — `RUST_REWRITE_*`, `DEPENDENCIES.md`, `legacy-reference/` (Go-era snapshots).
+- `docs/` — `RUST_REWRITE_*`, `DEPENDENCIES.md` (Go-era history lives in git, not the tree).
 - `SPEC.md` — the product spec.
 
 ## Safety
