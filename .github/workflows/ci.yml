@@ -1,11 +1,7 @@
 # Hylla CI — pure-Rust rewrite.
 #
-# Two tiers:
-#   * fast    — Docker-free. fmt + clippy + tests + coverage against the
-#               embedded turso/flyta storage adapter. Runs on every PR/push.
-#   * integration — opt-in. Real DGraph (dgraph/standalone:v25.3.5) round-trips.
-#               Runs only on workflow_dispatch opt-in or when a storage/dgraph
-#               adapter crate changes, so ordinary PRs stay fast + Docker-free.
+# One tier: fast — Docker-free. fmt + clippy + tests + coverage against the
+# embedded turso/flyta storage adapter. Runs on every PR/push.
 #
 # Tool versions are intentionally NOT pinned here: dtolnay/rust-toolchain@stable
 # tracks the current stable Rust, and taiki-e/install-action fetches the latest
@@ -20,12 +16,6 @@ on:
         branches:
             - main
     workflow_dispatch:
-        inputs:
-            run_integration:
-                description: Run the opt-in DGraph integration tier
-                required: false
-                default: false
-                type: boolean
 
 concurrency:
     group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -38,28 +28,6 @@ env:
     COVERAGE_FLOOR: "70"
 
 jobs:
-    # Decide whether the opt-in integration tier should run for this event.
-    # Path-filter so a storage/dgraph adapter change auto-triggers real DGraph
-    # round-trips; everything else stays on the fast, Docker-free tier.
-    changes:
-        runs-on: ubuntu-latest
-        outputs:
-            integration: ${{ steps.filter.outputs.integration }}
-        steps:
-            - name: Checkout
-              uses: actions/checkout@v5
-
-            - name: Detect integration-relevant changes
-              uses: dorny/paths-filter@v3
-              id: filter
-              with:
-                  filters: |
-                      integration:
-                        - 'crates/hylla-storage/**'
-                        - 'crates/hylla-storage-dgraph/**'
-                        - 'crates/hylla-storage-turso/**'
-                        - '.github/workflows/ci.yml'
-
     # Fast tier: format, lint, test, and coverage against the embedded
     # turso/flyta adapter. No Docker, no service containers.
     fast:
@@ -73,10 +41,6 @@ jobs:
               uses: dtolnay/rust-toolchain@stable
               with:
                   components: rustfmt, clippy
-
-            # hylla-storage-dgraph's build.rs compiles proto/api.proto via prost-build.
-            - name: Install protoc
-              run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
 
             - name: Cache cargo build artifacts
               uses: Swatinem/rust-cache@v2
@@ -119,62 +83,3 @@ jobs:
                   name: coverage-lcov
                   path: lcov.info
                   if-no-files-found: ignore
-
-    # Opt-in integration tier: real DGraph round-trips.
-    #
-    # Gate: runs only on explicit workflow_dispatch opt-in, or when a
-    # storage/dgraph adapter crate changed. Ordinary PRs skip it entirely.
-    #
-    # A DGraph service container (dgraph/standalone:v25.3.5) is provided for the
-    # integration suite. NOTE: if the Rust adapter's integration tests use
-    # testcontainers-rs, they spawn their OWN DGraph container via the runner's
-    # Docker daemon and ignore this service block — in that case the service
-    # container is harmless redundancy. Tests that target a pre-provisioned
-    # endpoint should read HYLLA_DGRAPH_ADDR (verify the actual env knob).
-    integration:
-        name: integration (real DGraph)
-        needs: changes
-        if: >-
-            needs.changes.outputs.integration == 'true' ||
-            (github.event_name == 'workflow_dispatch' && inputs.run_integration)
-        runs-on: ubuntu-latest
-        timeout-minutes: 45
-        services:
-            dgraph:
-                image: dgraph/standalone:v25.3.5
-                ports:
-                    - 8080:8080
-                    - 9080:9080
-                options: >-
-                    --health-cmd "curl -f http://localhost:8080/health || exit 1"
-                    --health-interval 10s
-                    --health-timeout 5s
-                    --health-retries 18
-                    --health-start-period 30s
-        env:
-            # Consumed by adapter tests that target the service container above.
-            # testcontainers-rs-based tests self-provision and ignore this.
-            HYLLA_DGRAPH_ADDR: localhost:9080
-        steps:
-            - name: Checkout
-              uses: actions/checkout@v5
-
-            - name: Install stable Rust toolchain
-              uses: dtolnay/rust-toolchain@stable
-
-            # hylla-storage-dgraph's build.rs compiles proto/api.proto via prost-build.
-            - name: Install protoc
-              run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-
-            - name: Cache cargo build artifacts
-              uses: Swatinem/rust-cache@v2
-
-            - name: Install cargo-nextest
-              uses: taiki-e/install-action@v2
-              with:
-                  tool: cargo-nextest
-
-            # Real DGraph round-trips. Adjust the filter to the crate's actual
-            # integration-test convention (feature flag vs. nextest filterset).
-            - name: Run integration tests (real DGraph)
-              run: cargo nextest run --workspace --all-features --no-fail-fast
