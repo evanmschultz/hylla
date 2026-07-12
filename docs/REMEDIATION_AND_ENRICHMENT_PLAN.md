@@ -67,7 +67,31 @@ U5 fixes the registry surface; "fully working" needs more than hygiene:
 | G0 | **GDD gap inventory** (planning unit, fable): SPEC GDD surface (§6.7.6 two-phase dual-write coordinator, region-anchored edits, xxHash64 anchor contract vs bage, mode-2/shadow surfaces behind the 5 registry ghosts) vs current hylla-gdd/hylla-mcp implementation → dependency-leveled build units w/ acceptance | M | — (first) |
 | G1..Gn | emitted by G0 | ? | G0 |
 
-## Open rulings (dev) — R1–R9
+## Open rulings — ALL RESOLVED (Wave 0, 2026-07-12; dev delegated R2–R5 settle-from-recs)
+
+- **R1 RESOLVED**: thinking/summary agents = external harnesses headless (claude/codex/omp,
+  generic tuple); embeddings = own openai-compat adapter w/ auth ({auth_mode, key_env_var,
+  base_url}), user-configured in FE → settings.db. Auth unit folds into E4 + persistence lane.
+- **R2 RESOLVED**: code-node embed input = name+signature+slice COMPOSITE, computed from
+  locator-sliced bytes at ingest, NOT persisted into NodeCore.content (files stay source of
+  truth; no storage growth; pages keep persisting content as today).
+- **R3 RESOLVED**: per-model dim from config at schema-ensure; ONE embeddings table per corpus
+  w/ dim + model-id recorded in meta; model switch = fail-loud mismatch + explicit re-embed
+  command (§1.1.25-conformant).
+- **R4 RESOLVED**: chunk params = hylla-config keys (defaults 500–1000 chars paragraph-aligned,
+  neighbor overlap); boundary driver MVP = paragraph heuristic; §7.3 DM-LLM stays dormant.
+- **R5 RESOLVED**: widen ready-frontier to {contains, imports} NOW (ImportTarget stubs
+  ineligible⇒satisfied — no deadlock); revisit when §6.7 dep-membership lands.
+- **R6 RESOLVED**: concept-summary durable home = settings-independent; folded into E6 design
+  under persistence split (corpus data → hylla.db; see PLATFORM_VISION ruling). Concrete column
+  choice at E6 planning w/ storage owner.
+- **R7 RESOLVED**: cross-artifact = end-of-ingest hook + schedulable trigger via workflow engine
+  (`cross_artifact.trigger = ingest|schedule|both` config keys) — engine is in-product now
+  (tillsyn merge), no external cron needed.
+- **R8 RESOLVED**: fence = ⟪HYLLA_DATA⟫/⟪/HYLLA_DATA⟫ verbatim; helper home hylla-llm.
+- **R9 RESOLVED**: §7.2 worker pool DEFERRED (DEFERRED.md RD1).
+
+### Original ruling texts (R1–R9) — retained for context
 
 1. **R1 / Task #1 (standing blocker): LLM provider.** OpenRouter vs Ollama-only default for
    Embedder + judge. `openai_compat` has ZERO api-key support today — any hosted provider forces
