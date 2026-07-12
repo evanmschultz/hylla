@@ -5,8 +5,7 @@
 > locked decisions). Every claim below is grounded in file:line evidence gathered read-only.
 >
 > **STORAGE RULING SUPERSEDES (dev, 2026-07-10):** the prior graph-database backend is DROPPED
-> from the product. Storage = ONE trait, ONE adapter = embedded libsql (crate `hylla-storage-turso`,
-> rename to `hylla-storage-libsql` = unit N1, pending),
+> from the product. Storage = ONE trait, ONE adapter = embedded libsql (crate `hylla-storage-libsql`),
 > in-process — no server, no Docker, no container-based storage test
 > tier. Wherever the analysis below weighs a graph-DB secondary adapter, dual-backend contract
 > asymmetries, a container storage tier, or graph-DB connection config, read it as HISTORICAL v1
@@ -128,7 +127,7 @@ The v1 storage layer's architecture is fundamentally sound and its hexagonal sea
 CRATE LAYOUT
 - `hylla-model`: pure data shapes (Node, Edge, Scope, BlobRef, DriftFinding, Cursor, Page). No IO deps.
 - `hylla-storage`: the `Storage` + `BlobStore` traits, `StorageError`, `ChangeSet`, `ApplyReport`, and a reusable CONTRACT TEST SUITE (a `#[macro_export]` or generic fn taking `impl Storage`) that proves the `Storage` port against the embedded adapter (and any future trait impl) — this replaces the Go fake-parity problem by construction.
-- `hylla-storage-turso` (rename to `hylla-storage-libsql` = unit N1, pending): the SOLE adapter — embedded libsql (in-process, no container). (Current crate name is legacy; wraps libsql.) No second backend crate (graph-DB backend dropped 2026-07-10).
+- `hylla-storage-libsql`: the SOLE adapter — embedded libsql (in-process, no container). (Current crate name is legacy; wraps libsql.) No second backend crate (graph-DB backend dropped 2026-07-10).
 - `hylla-blob-fs`: filesystem content-addressed blob store (sha2 crate).
 
 DATA SHAPES (key deltas from Go)
@@ -1533,7 +1532,7 @@ SPEC v2 TABLE OF CONTENTS — per-section disposition (V=validated keep, C=chang
 §12 Deferred — keep; 12.13/12.14-12.16 re-anchored to the Båge fork; 12.17 community questions V; 12.18 C (tiering updated with validated data)
 
 RUST DESIGN SKETCH (workspace `hylla/`):
-crates: hylla-core (ArtifactRef{artifact_id,branch}, Version{start,end:Option}, NodeCore, Node{core, ext:NodeExt enum Code/Doc/Concept/Paper — enum replaces Go's 4 nullable pointers, kind↔ext mismatch unrepresentable}, Edge{source,target,relation_kind,algo_provenance,confidence,confidence_tier,metadata,version}, thiserror error enums) · hylla-storage (trait) · hylla-storage-turso (embedded libsql, sole adapter; rename to hylla-storage-libsql = unit N1, pending) · hylla-ingest (tree-sitter native + per-grammar crates; DocLoader for PDF/EPUB) · hylla-enrich (gate + ready-queue: tokio + petgraph tarjan_scc) · hylla-search (tantivy keyword; vector index — home TBD, see open Q) · hylla-mcp (stdio server) · hylla-cli (clap) · app/ (Tauri v2, TS frontend, no stil).
+crates: hylla-core (ArtifactRef{artifact_id,branch}, Version{start,end:Option}, NodeCore, Node{core, ext:NodeExt enum Code/Doc/Concept/Paper — enum replaces Go's 4 nullable pointers, kind↔ext mismatch unrepresentable}, Edge{source,target,relation_kind,algo_provenance,confidence,confidence_tier,metadata,version}, thiserror error enums) · hylla-storage (trait) · hylla-storage-libsql (embedded libsql, sole adapter) · hylla-ingest (tree-sitter native + per-grammar crates; DocLoader for PDF/EPUB) · hylla-enrich (gate + ready-queue: tokio + petgraph tarjan_scc) · hylla-search (tantivy keyword; vector index — home TBD, see open Q) · hylla-mcp (stdio server) · hylla-cli (clap) · app/ (Tauri v2, TS frontend, no stil).
 
 Key traits:
   #[async_trait] trait Storage: Send+Sync {
@@ -1629,7 +1628,7 @@ hylla/                     # cargo workspace
   crates/
     hylla-core/            # domain types (ArtifactRef, Node, Edge, provenance)
     hylla-ports/           # traits only: StoragePort, BlobStore, ChatModel, Embedder
-    hylla-storage-turso/   # embedded libsql adapter — SOLE backend (rename to hylla-storage-libsql = unit N1, pending)
+    hylla-storage-libsql/  # embedded libsql adapter — SOLE backend
     hylla-ingest/ hylla-mcp/ hylla-cli/
     hylla-test-support/    # dev-dependency crate: fixtures + CONTRACT SUITES (no container bootstrap — storage is in-process)
   xtask/                   # gate runner (plain bin crate, matklad pattern)
@@ -1647,7 +1646,7 @@ where S: StoragePort, F: Fn() -> Fut, Fut: Future<Output = S>
 { /* upsert idempotency (Q2 slug collapse), forward-only versioning,
      cursor-drain-no-silent-cap, containment-gate reads, concurrent-write retry */ }
 
-// hylla-storage-turso/tests/contract.rs  (crate renames to hylla-storage-libsql = unit N1, pending)
+// hylla-storage-libsql/tests/contract.rs
 #[tokio::test] async fn libsql_contract() { storage_contract_suite(mk_libsql).await }   // in-process, default tier
 ```
 The suite MUST encode the two bugs real infra caught in v1 (transaction retry under concurrent writers; idempotent identity-triple upsert) plus the no-silent-limit rule (LESSONS §2) as executable contract clauses — the embedded adapter passes them all on every `cargo test` or the trait is lying.

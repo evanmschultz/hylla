@@ -58,7 +58,7 @@ main; lanes rebase onto main after each wave merge.
 - **Wave 0 (main, orch + small units):** remaining rulings w/ dev · SPEC amendments (§1.1.20
   harness-layer, veracity §2-Δ, workflow-format §, data-dirs/settings §, harness §) · N1 rename ·
   edge_family/relation_kind implementation unit (spec'd §2.10, code = Edge.kind today) · E-fixes
-  (hylla-fe-api prod turso dep → devserver bin; bin [features] carving; EMBEDDING_DIM=8 →
+  (hylla-fe-api prod storage-adapter dep → devserver bin; bin [features] carving; EMBEDDING_DIM=8 →
   configurable per R3) · **Track Q wave-0 units (audit 2026-07-12)** · spawn worktrees.
 
 ### Track Q — quality/refactor (audit-sourced 2026-07-12; full reports in workflow journal)

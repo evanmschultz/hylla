@@ -27,7 +27,7 @@ pre-step complete).
 
 ---
 
-Grounded. The workspace Cargo.toml already resolves the eval doc's crate-naming fork (`hylla-model`, `hylla-storage-turso` — rename to `hylla-storage-libsql` = unit N1, pending — for libsql) and pins every dep. Here is the executable build plan.
+Grounded. The workspace Cargo.toml already resolves the eval doc's crate-naming fork (`hylla-model`, `hylla-storage-libsql` for libsql) and pins every dep. Here is the executable build plan.
 
 ---
 
@@ -38,12 +38,12 @@ Grounded. The workspace Cargo.toml already resolves the eval doc's crate-naming 
 The 5 "load-bearing open questions" the eval doc flagged are already resolved by `RUST_REWRITE_LESSONS.md §6` and the workspace Cargo.toml — this plan builds to the resolutions, not the questions:
 
 1. **Edit leg = IN** (Wave 5, first-slice product identity).
-2. **Embedded backend = libsql 0.9.30 now** (`hylla-storage-turso` crate name is legacy; wraps libsql; rename to `hylla-storage-libsql` = unit N1, pending). No second adapter (dev ruling 2026-07-12). FTS5 + vector are baked into `libsql-sys` unconditionally — search is a **thin projection over the storage trait**, not a separate index engine.
+2. **Embedded backend = libsql 0.9.30 now** (`hylla-storage-libsql`; wraps libsql). No second adapter (dev ruling 2026-07-12). FTS5 + vector are baked into `libsql-sys` unconditionally — search is a **thin projection over the storage trait**, not a separate index engine.
 3. **Node-ID = persistent slug registry** (stable-on-first-encounter, store-backed) + rename alias edges (§6.9).
 4. **Versioning = REAL time-travel** — window-closing inside atomic `apply()`; `as_of_version` reads return history rows.
 5. **PDF = pdfium bundled per-platform** (pdfium-render, tag `chromium/7934`).
 
-**Crate naming is authoritative from the live `Cargo.toml`**, which supersedes the eval doc's synthesis inconsistency (`hylla-model` not `hylla-core`; `hylla-storage-turso`, rename to `hylla-storage-libsql` = unit N1, pending).
+**Crate naming is authoritative from the live `Cargo.toml`**, which supersedes the eval doc's synthesis inconsistency (`hylla-model` not `hylla-core`; `hylla-storage-libsql`).
 
 **Per-wave orchestrator pre-step (governance, not a build unit):** scaffold each NEW crate's `Cargo.toml` + add the workspace `members` entry + wire the workspace deps listed for that wave BEFORE dispatching builders. Builders never touch any `Cargo.toml`.
 
@@ -85,14 +85,14 @@ Already present (reuse `{ workspace = true }`): tokio, futures, async-trait, ser
 | U1.4 | storage-trait | hylla-storage | `src/{lib,error,traits,blob}.rs` | `Storage` trait exactly per eval sketch (`apply` sole write; `nodes`/`edges` BoxStream default + `*_page(NonZeroU32,Option<Cursor>)`; `search`; `vector()->Option<&dyn VectorIndex>`); `BlobStore` trait; typed `StorageError` (thiserror, NO string-match — `ErrArtifactNotFound` variant). Compiles, no impl. `cargo nextest run -p hylla-storage` | U1.3 | — |
 | U1.5 | storage-contract-suite | hylla-test-support (NEW) | `src/{lib,contract,fixtures}.rs` | Generic `storage_contract_suite<S>(mk)` async fn asserting: apply atomicity (all-or-nothing on validation fail), get_node/stream/page parity, cursor-drain completeness, **no-silent-cap** (unlimited stream returns ALL of a >100-row fixture; only explicit limit truncates + sets `truncated`), forward-only reject, `as_of_version` returns closed history row, search+vector recall. Compiles + self-test on a trivial in-mem impl. `cargo nextest run -p hylla-test-support` | U1.4 | — |
 | U1.6 | blob-fs | hylla-blob-fs | `src/{lib,store}.rs` | content-addressed `.hylla/blobs/<sha256>` put/get; dedup (same bytes→one file); returns `{hash,content-type,byte-len}`; rejects bytes-in-graph. `cargo nextest run -p hylla-blob-fs` | U1.2, U1.4 | — |
-| U1.7 | libsql-apply+schema | hylla-storage-turso | `src/{lib,schema,apply,artifact}.rs` | libsql in-process; `ensure_schema`; `apply(ChangeSet)` in ONE txn with **window-closing** (identity-triple upsert closes prior `version_end`, opens new row — history row physically exists); artifact CRUD returns `ErrArtifactNotFound` not zero-nil. fast integration: apply→history row present. `cargo nextest run -p hylla-storage-turso` | U1.4 | libsql |
-| U1.8 | libsql-reads | hylla-storage-turso | `src/{reads,cursor,page}.rs` | `nodes`/`edges` streams cursor-drained (no `first:100`); `*_page` honors NonZeroU32 + emits Cursor + `truncated`; `get_node`; `as_of_version` reads see closed rows. fast: >100-node fixture fully drained. `cargo nextest run -p hylla-storage-turso` | U1.7 | — |
-| U1.9 | libsql-search+vector | hylla-storage-turso | `src/{search,vector}.rs`, `tests/contract.rs` | FTS5 virtual table keyword search + libsql `FLOAT32(n)`/`libsql_vector_idx`/`vector_top_k` vector search behind `search()`+`vector()`; `language` field on hits. **RUNS `storage_contract_suite` and passes.** `cargo nextest run -p hylla-storage-turso` (incl. a real `CREATE VIRTUAL TABLE ... USING fts5` smoke — FTS5 syntax UNVERIFIED live, prove here). | U1.8, U1.5 | — |
+| U1.7 | libsql-apply+schema | hylla-storage-libsql | `src/{lib,schema,apply,artifact}.rs` | libsql in-process; `ensure_schema`; `apply(ChangeSet)` in ONE txn with **window-closing** (identity-triple upsert closes prior `version_end`, opens new row — history row physically exists); artifact CRUD returns `ErrArtifactNotFound` not zero-nil. fast integration: apply→history row present. `cargo nextest run -p hylla-storage-libsql` | U1.4 | libsql |
+| U1.8 | libsql-reads | hylla-storage-libsql | `src/{reads,cursor,page}.rs` | `nodes`/`edges` streams cursor-drained (no `first:100`); `*_page` honors NonZeroU32 + emits Cursor + `truncated`; `get_node`; `as_of_version` reads see closed rows. fast: >100-node fixture fully drained. `cargo nextest run -p hylla-storage-libsql` | U1.7 | — |
+| U1.9 | libsql-search+vector | hylla-storage-libsql | `src/{search,vector}.rs`, `tests/contract.rs` | FTS5 virtual table keyword search + libsql `FLOAT32(n)`/`libsql_vector_idx`/`vector_top_k` vector search behind `search()`+`vector()`; `language` field on hits. **RUNS `storage_contract_suite` and passes.** `cargo nextest run -p hylla-storage-libsql` (incl. a real `CREATE VIRTUAL TABLE ... USING fts5` smoke — FTS5 syntax UNVERIFIED live, prove here). | U1.8, U1.5 | — |
 | U1.10 | config | hylla-config (NEW) | `src/{lib,layers,cascade,provenance,thresholds}.rs` | SOLE reader of `std::env`/TOML; fail-loud layered cascade (most-specific-wins, provenance-tracked); **per-model embed/judge thresholds** live here (never a constant); `deny_unknown_fields`. Missing required key = loud error, never silent default. `cargo nextest run -p hylla-config` | U1.1 | — |
 
 **Parallelism map:** L0 `U1.1` → L1 `U1.2 ∥ U1.10` → L2 `U1.3` → L3 `U1.4` → L4 `U1.5 ∥ U1.6 ∥ U1.7` → L5 `U1.8` → L6 `U1.9`. (U1.10 can float from L1 onward.)
 
-**Exit gate:** `cargo xtask ci` green; `hylla-storage-turso` passes the full `storage_contract_suite`; a >100-row read returns every row (no silent cap); a history row exists after a second apply and `as_of_version` returns it.
+**Exit gate:** `cargo xtask ci` green; `hylla-storage-libsql` passes the full `storage_contract_suite`; a >100-row read returns every row (no silent cap); a history row exists after a second apply and `as_of_version` returns it.
 
 ---
 
@@ -263,6 +263,6 @@ Relevant paths: `/Users/evanschultz/Developer/hylla/hylla/main/Cargo.toml` (auth
 
 - **Hardening task (from the eval, OUR bug)**: hylla-search shortest_path.rs materializes every edge in scope into an in-memory petgraph per call — no budget, no depth cap (OOM instead of report). Apply a batched IN-query frontier BFS + node_budget + loud budget-exceeded error (batched frontier-BFS pattern from the 2026-07 storage-engine eval, git history). Fix before wave-8 close.
 
-- **Storage naming ruling (dev, 2026-07-12): libsql is the sole backend, libsql-only naming.** Crate `hylla-storage-turso` is legacy naming for the libsql-embedded adapter — rename to `hylla-storage-libsql` RATIFIED 2026-07-12 as build unit N1 (pending execution).
+- **Storage naming ruling (dev, 2026-07-12): libsql is the sole backend, libsql-only naming.** Crate renamed to `hylla-storage-libsql` (unit N1, EXECUTED 2026-07-12).
 
 - **Paper hierarchy directive (dev, 2026-07-08 — supersedes doc→page-only ingestion, SPEC §6.6.6 amended by this ruling):** one page per node is far too coarse. Papers get a code-mirroring containment hierarchy — paper/section/paragraph(-chunk) — with token-size-limited leaf chunks and deterministic §6.9-style IDs using integer ordinals (…/para-1, /para-2; stable-on-first-encounter registry semantics apply). Chunk-overlap policy is NOT ruled yet: decide from the research report docs/research/PAPER_PARSING_RESEARCH.md (best practices + open questions incl. an empirical overlap A/B on our corpus). Page nodes may remain as the lossless render/text layer beneath or beside sections — design call next session.

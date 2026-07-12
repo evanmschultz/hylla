@@ -121,9 +121,9 @@ The `?` on `run_file` also aborts the whole repo ingest on the first failing fil
 
 **Apply batching: exactly ONE `ChangeSet` per repo ingest**, accumulated across all files and
 landed in a single `storage.apply(cs)` (`pipeline.rs:188-194`), followed by one
-`upsert_artifact` (`pipeline.rs:196-205`). On the turso adapter that apply is one
+`upsert_artifact` (`pipeline.rs:196-205`). On the libsql adapter that apply is one
 `TransactionBehavior::Immediate` libsql transaction
-(`crates/hylla-storage-turso/src/apply.rs:85-88`), with evictions ordered before inserts inside it
+(`crates/hylla-storage-libsql/src/apply.rs:85-88`), with evictions ordered before inserts inside it
 (`apply.rs:94-110`) — a true single-writer atomic batch.
 
 **Ordering invariants (what must stay ordered vs. what could parallelize):**
@@ -147,7 +147,7 @@ landed in a single `storage.apply(cs)` (`pipeline.rs:188-194`), followed by one
   `ts::Parser` per `parse` call** (`parser.rs:339-349`, `:352-364`, `&self` receiver), matching
   the one-parser-per-thread tree-sitter rule. `FileParser` is built once per pipeline
   (`pipeline.rs:104`, `:122`) and `parse_file(&self, ...)` (`parser.rs:121`) is shareable.
-- *The apply MUST remain a single ordered writer.* libsql/turso is a single-connection
+- *The apply MUST remain a single ordered writer.* libsql is a single-connection
   single-writer (`Immediate` transaction, one `self.conn`); parallelizing applies per-file would
   both break the repo-atomic ChangeSet ruling and serialize on the writer anyway. Parallel
   parse/build feeding ONE accumulated ChangeSet (or a few large sub-batches applied sequentially)
@@ -253,7 +253,7 @@ run today.
   Per-file `build_file` internals stay sequential (parent-before-children + `SlugDeduper` order,
   `code.rs:156-160`, `:207-212`) — parallelism is strictly ACROSS files, which is safe because
   registry lookups only see prior-committed state (`pipeline.rs:77-90`).
-- Keep ONE repo-level `ChangeSet` + single `apply` (the atomicity ruling and the turso
+- Keep ONE repo-level `ChangeSet` + single `apply` (the atomicity ruling and the libsql
   single-writer both demand it). If peak memory on huge repos becomes a concern, the relaxation
   is a few large ordered sub-batches applied sequentially — never concurrent applies.
 - Decide error policy explicitly: today the first bad file aborts the repo (`pipeline.rs:175`);

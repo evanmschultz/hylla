@@ -70,7 +70,7 @@ env[6]{id,what,why_open,action}:
 ## Wave-0-scheduled (NOT deferred — listed so nothing slips between docs)
 
 RUSTSEC/GHSA sweep on rquickjs before DEPENDENCIES pin · R2–R5 settle from existing plan recs ·
-E-fixes (fe-api prod turso dep → devserver bin; bin [features] carving; EMBEDDING_DIM=8 →
+E-fixes (fe-api prod storage-adapter dep → devserver bin; bin [features] carving; EMBEDDING_DIM=8 →
 configurable) · petgraph dead-dep check in hylla-search · hylla-mcp gdd.rs:253 temp_dir
 prod-vs-test check · SPEC amendments batch.
 

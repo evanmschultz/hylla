@@ -138,8 +138,7 @@ only live LLM/embedding provider integration tests are opt-in (and require
 provider credentials).
 
 The workspace is organized as focused crates behind the hexagonal seam: a core
-ports crate; the embedded libsql storage adapter (`hylla-storage-turso`, rename
-to `hylla-storage-libsql` = unit N1, pending); ingest,
+ports crate; the embedded libsql storage adapter (`hylla-storage-libsql`); ingest,
 enrichment, and concept-analogy crates; the MCP server; the CLI; the Tauri app;
 and an `xtask` build-automation crate.
 

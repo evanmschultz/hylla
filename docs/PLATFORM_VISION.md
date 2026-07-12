@@ -142,7 +142,7 @@ Full synthesis: session scratchpad; per-agent reports in workflow journal. Verdi
   (sole path authority); `hylla.db` corpus + separate `settings.db` (settings+workflows+templates,
   relational); dev/prod = `-dev` suffix via `cfg!(debug_assertions)` + `HYLLA_DATA_DIR` escape
   hatch (VS Code portable pattern).
-- **E SoC + indexing.** 20 crates, ports/adapters clean; ONE leak: hylla-fe-api pins turso in
+- **E SoC + indexing.** 20 crates, ports/adapters clean; ONE leak: hylla-fe-api pins the storage adapter in
   prod deps (fix: move to devserver bin). Fat single bin, no [features] gating. Indexing TODAY:
   FTS5 + triggers HEAD-only; libsql native ANN w/ HARDCODED dim=8, embeddings table
   version-less; traversal = app-level batched BFS. as_of_version = node/edge streams ONLY.

@@ -23,8 +23,8 @@
 - graphify current: 3642 nodes / 7633 edges / 352 communities (hot-reloads on mtime).
 - DGraph + testcontainers: PURGED repo-wide (committed 2026-07-10/12).
 - turso/flyta: PURGED from all prose; flyta files deleted (correspondence, eval, dep-digest).
-  Sole surviving 'turso' = literal crate name `hylla-storage-turso` (rename = unit N1, ratified,
-  NOT executed) + external turso-crate rows in DEPENDENCIES comparison table.
+  N1 rename EXECUTED 2026-07-12 (`hylla-storage-libsql`); remaining 'turso' = external
+  turso-crate rows in DEPENDENCIES comparison table + historical citations.
 - Zizmor fixture = verbatim zizmor 1.26.1 capture of current ci.yml (7 findings); hylla-findings
   + hylla-checks tests aligned, green.
 - `hylla-gdd/src/drift.rs` deleted (dev-approved; coordinator owns conflict classification).
@@ -39,8 +39,8 @@
 - **U5**: registry↔router bidirectional parity; spec-check 5 ghost GDD wire names (SPEC-planned →
   mark `planned`, else delete); add `hylla_graph_edit`. **GDD must be FULLY working pre-MVP** —
   G0 inventory unit scopes that.
-- **N1**: rename `hylla-storage-turso`→`hylla-storage-libsql` (+`TursoStorage`→`LibsqlStorage`,
-  `TursoError`→`LibsqlError`); full site list in plan Track N (dir + 12 manifests + ~55 code
+- **N1 EXECUTED 2026-07-12** (c5f8b98): `hylla-storage-turso`→`hylla-storage-libsql` +symbols;
+  full site list was in plan Track N (dir + 12 manifests + ~55 code
   sites; root Cargo.toml is glob — no member edit).
 - **E1**: per-node-type prompt template system (dev ruling — NO generic prompt; code per block
   kind, papers per level, concepts per phase; fence + register; fail-loud on missing type).
