@@ -106,3 +106,22 @@
    blessed CI path. **macOS is unsupported by tauri-driver** (no WKWebView WebDriver) → macOS gets
    manual visual smoke only. Fast FE unit/component tests can still run Playwright/Vitest against a
    dev server, but must guard for binding-less false-positives.
+
+### rquickjs — sandboxed workflow-hook JS runtime (RUSTSEC-swept 2026-07-12, fable research)
+
+- **Crate:** `rquickjs = "0.12.1"` (latest stable, released 2026-07-06)
+- **Source:** https://crates.io/crates/rquickjs · https://github.com/DelSkayn/rquickjs ·
+  https://docs.rs/rquickjs/0.12.1
+- **License:** MIT
+- **Backend:** quickjs-ng v0.15.1 (vendored git submodule, SOLE backend since rquickjs 0.9.0 —
+  no bellard option, no selector feature). Rationale: ng has tagged-release cadence (~4–6 wk),
+  CVE fixes land in releases (0.9.0, 0.12.0); bellard has no release discipline.
+- **Advisory status (verified 2026-07-12):** ZERO open. No RUSTSEC entry (404 on
+  rustsec.org/packages/rquickjs.html; OSV crates.io query zero results). Historical:
+  format-string UB in `Exception::throw_type` fixed 0.4.2 (GHSA-q3gg-m8hr-h4x4 via surrealdb,
+  CVSS 8.5). quickjs-ng CVE-2024-13903 / CVE-2026-0822 / CVE-2026-1144 / CVE-2026-1145 all
+  fixed ≤ ng 0.12.0 < bundled 0.15.1. Bellard CVEs (CVE-2025-69653 etc.) N/A — backend is ng.
+- **Sandbox guardrails (Runtime, all present in 0.12.1, ALL FOUR mandatory at hook-runtime
+  construction):** `set_memory_limit(usize)` · `set_max_stack_size(usize)` ·
+  `set_interrupt_handler(...)` (return true = halt; ops budget lives here) ·
+  `set_gc_threshold(usize)`.
