@@ -90,18 +90,16 @@
 
 ## Load-bearing rulings from research
 
-1. **`hylla-io/flyta` is NOT publicly accessible** (404; org has 8 repos — lagom, bage, stil,
-   stil-solid, hylla-planning, lykta, stil-swift, ro-vim — no flyta). gh is unauthenticated so
-   private-vs-nonexistent is indistinguishable. **Decision (default, pending dev):** the embedded
-   storage adapter targets **libsql 0.9.30** behind the `Storage` trait now (verified, in-process,
-   no Docker); flyta slots in later as another trait impl if/when the repo is made available. This
-   directly answers the kickoff's open question ("is flyta embeddable in-process for cargo test") —
-   **yes, an embedded SQLite-lineage engine is fully in-process-testable without Docker.**
+1. **Embedded storage engine:** the adapter targets **libsql 0.9.30** behind the `Storage`
+   trait (verified, in-process, no Docker). A once-considered second embedded-engine project was
+   dropped entirely (dev ruling 2026-07-12) — libsql is the sole backend. Answers the kickoff's
+   open question: **an embedded SQLite-lineage engine is fully in-process-testable without
+   Docker.**
 2. **Storage adapter (dev ruling 2026-07-10):** the prior graph-database backend is DROPPED from
-   the product. Storage = ONE trait, ONE adapter = embedded libsql (`hylla-io/flyta` lineage),
-   in-process — no server, no Docker, no container test tier. Storage contract suite runs vs the
+   the product. Storage = ONE trait, ONE adapter = embedded libsql (sole backend, dev ruling
+   2026-07-12), in-process — no server, no Docker, no container test tier. Storage contract suite runs vs the
    embedded adapter; there is no integration container tier for storage.
-3. **Pre-release policy:** libsql/turso newest artifacts are pre-releases; pinned latest STABLE.
+3. **Pre-release policy:** libsql's newest artifacts are pre-releases; pinned latest STABLE.
    Flag if pre-releases should count.
 4. **Tauri e2e reality:** Playwright canNOT drive the Tauri WebView (same false-PASS trap as the old
    Wails/Astro standalone). Real Tauri e2e = **tauri-driver on Linux** (WebKitWebDriver + Xvfb) — the

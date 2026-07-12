@@ -74,9 +74,8 @@ Hylla is a **hexagonal Rust workspace** — ports as traits, adapters behind
 them, no speculative abstraction.
 
 - **Storage — one trait, one embedded adapter.** A single storage trait is
-  implemented by an embedded
-  [**flyta**](https://github.com/hylla-io/flyta) adapter (Graph + Keyword +
-  Vector + GraphRAG on Turso/libsql, in-process, no external server). flyta
+  implemented by an embedded **libsql** adapter (Graph + Keyword + Vector +
+  GraphRAG on libsql, in-process, no external server). libsql
   natively provides keyword and vector indexes, so the search tools are thin
   projections over storage capabilities rather than a bolted-on layer. Writes
   land through a single atomic `apply(ChangeSet)`; reads are cursor-drained by
@@ -123,7 +122,7 @@ research pass) — this README intentionally does not hardcode version numbers.
 
 ## Building (in development)
 
-Hylla builds with **Cargo**. No Docker is required — the embedded turso/libsql
+Hylla builds with **Cargo**. No Docker is required — the embedded libsql
 store runs in-process, so storage tests use a real store on a temp path; all
 paths use real infrastructure — no behavioral mocks.
 
@@ -139,7 +138,8 @@ only live LLM/embedding provider integration tests are opt-in (and require
 provider credentials).
 
 The workspace is organized as focused crates behind the hexagonal seam: a core
-ports crate; the embedded storage adapter (`storage-flyta`); ingest,
+ports crate; the embedded libsql storage adapter (`hylla-storage-turso`, rename
+to `hylla-storage-libsql` = unit N1, pending); ingest,
 enrichment, and concept-analogy crates; the MCP server; the CLI; the Tauri app;
 and an `xtask` build-automation crate.
 

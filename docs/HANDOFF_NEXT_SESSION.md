@@ -95,7 +95,7 @@ Tier matrix RATIFIED + ENCODED 2026-07-10 (items 1 + 5 DONE); execute remaining 
   `subagent_gate.py` (subagents read-only git, fail-closed, allow-list).
 - Disk: hylla `target/{debug,llvm-cov-target,doc}` + `app/src-tauri/target` cleaned; KEPT
   `target/release` (hylla MCP binary per `.mcp.json`). First build post-clean recompiles world —
-  verify new dev profile keeps target/ small. flyta/bage/lagom cleaned by dev. Ollama + old HF/omlx
+  verify new dev profile keeps target/ small. sibling-repo targets (bage/lagom) cleaned by dev. Ollama + old HF/omlx
   model caches cleaned by dev.
 - `compress-docs` skill installed (project + bare root); rollback = git (no `.original` backups);
   non-git targets need explicit no-undo OK.

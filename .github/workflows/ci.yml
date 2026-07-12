@@ -1,7 +1,7 @@
 # Hylla CI — pure-Rust rewrite.
 #
 # One tier: fast — Docker-free. fmt + clippy + tests + coverage against the
-# embedded turso/flyta storage adapter. Runs on every PR/push.
+# embedded libsql storage adapter. Runs on every PR/push.
 #
 # Tool versions are intentionally NOT pinned here: dtolnay/rust-toolchain@stable
 # tracks the current stable Rust, and taiki-e/install-action fetches the latest
@@ -29,7 +29,7 @@ env:
 
 jobs:
     # Fast tier: format, lint, test, and coverage against the embedded
-    # turso/flyta adapter. No Docker, no service containers.
+    # libsql adapter. No Docker, no service containers.
     fast:
         name: fast (fmt · clippy · test · coverage)
         runs-on: ubuntu-latest
@@ -59,7 +59,7 @@ jobs:
             # Single aggregate gate `cargo xtask ci` when an xtask workspace
             # member exists; otherwise run nextest under llvm-cov directly and
             # enforce the coverage floor. The fast tier exercises only the
-            # embedded turso/flyta adapter (no Docker).
+            # embedded libsql adapter (no Docker).
             - name: Test + coverage
               run: |
                   set -euo pipefail

@@ -5,8 +5,9 @@
 > locked decisions). Every claim below is grounded in file:line evidence gathered read-only.
 >
 > **STORAGE RULING SUPERSEDES (dev, 2026-07-10):** the prior graph-database backend is DROPPED
-> from the product. Storage = ONE trait, ONE adapter = embedded libsql (`hylla-io/flyta` lineage,
-> crate `hylla-storage-turso`), in-process — no server, no Docker, no container-based storage test
+> from the product. Storage = ONE trait, ONE adapter = embedded libsql (crate `hylla-storage-turso`,
+> rename to `hylla-storage-libsql` = unit N1, pending),
+> in-process — no server, no Docker, no container-based storage test
 > tier. Wherever the analysis below weighs a graph-DB secondary adapter, dual-backend contract
 > asymmetries, a container storage tier, or graph-DB connection config, read it as HISTORICAL v1
 > evidence: the KEEP/CHANGE/DROP reasoning about invariants (upserts, forward-only, no-silent-caps,
@@ -36,7 +37,7 @@
 **Cross-report contradictions to resolve:**
 - Pagination ownership: storage-model CHANGEs to stream-by-default reads with explicit-limit-only truncation ('kill defaultQueryLimit=100 and the cursorless port read contract'), while enrichment-agent-tools KEEPs 'pagination-drain semantics: exhaustive cursor reads' as a consumer pattern (yet DROPs the drain helpers), and ingest-parsing simultaneously KEEPs the storedFileHashes drain-to-exhaustion defense and CHANGEs it away ('runner's pagination loop disappears'). One digest must own truncation semantics; drain-as-consumer-pattern is obsolete the moment the trait streams.
 - Enrichment digest relitigates a DECIDED constraint: dev ruled 'summaries/concepts stay agent-driven via MCP tools', but its QUESTIONS still ask whether the server-driven drive.rs fast path ships and whether an MCP-sampling Summarizer should be 'built now behind capability probe' — while its own DROP list removes MCP sampling as a first-class backend. Internally and externally inconsistent; should collapse to 'agent-driven only, fast path deferred'.
-- Vector/search capability strength: storage-model CHANGE asserts search+vector become first-class trait capabilities 'from day one', but its own question retreats to Option-based capability probes pending the turso fork; concept-analogy's embed-once persisted-vector pipeline hard-depends on vector being guaranteed. The single embedded libsql adapter provides native vector, so this joint constraint is satisfied — but no digest explicitly owned it. (Historically framed as a second-backend-lacks-vector risk; moot post-2026-07-10 single-adapter ruling.)
+- Vector/search capability strength: storage-model CHANGE asserts search+vector become first-class trait capabilities 'from day one', but its own question retreats to Option-based capability probes pending libsql vector-capability confirmation; concept-analogy's embed-once persisted-vector pipeline hard-depends on vector being guaranteed. The single embedded libsql adapter provides native vector, so this joint constraint is satisfied — but no digest explicitly owned it. (Historically framed as a second-backend-lacks-vector risk; moot post-2026-07-10 single-adapter ruling.)
 - ID stability vs staleness wiring: ingest-parsing leaves node-ID stability as an open dev fork (pure stateless builders vs stable-slug-on-first-encounter), but enrichment-agent-tools' CHANGE to wire review_due re-enrichment (§4.14) and concept-analogy's artifact-scoped expresses edges both presuppose stable node identity across re-ingest. If the dev picks pure builders (v1 behavior), summaries orphan and expresses edges dangle on every rename/insertion — the digests decide dependent halves of one decision independently.
 - Concept-summary ownership gap: concept-analogy REQUIRES agent-authored concept summaries (fixing Core.Summary==label), but enrichment-agent-tools' gate and tool trio are containment-scoped over artifact nodes; corpus-scope concept nodes have no containment children, so neither digest specifies which tool/gate governs concept-summary submission (hylla_submit_summary's gate would trivially pass or reject them).
 - Hash decision surfaced twice with different framings: storage-model asks whether anything pins xxHash64 (schema continuity) while ingest-parsing conditions the same choice on bage edit-leg interop (blake3 if free). Same single decision — should be answered once via the edit-leg ruling.
@@ -93,10 +94,10 @@ The v1 storage layer's architecture is fundamentally sound and its hexagonal sea
   - **v2:** async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport>; ChangeSet { scope, evict_file_paths: Vec<String>, nodes: Vec<Node>, edges: Vec<Edge> } — the per-file ingest unit. Embedded libsql adapter: ONE transaction, all-or-nothing, forward-only guard folded into the upsert statement itself (INSERT ... ON CONFLICT(artifact_id,branch,node_id) DO UPDATE ... WHERE excluded.version >= nodes.version — no read-before-write, no abort-retry loop at all). ApplyReport still reports exactly what committed/failed; contract tests assert the report is exact.
   - evidence: storage/batch.go:12-21 (semaphore fan-out rationale), ports/storage.go:813-826, storage/node.go:166-195 (per-write lookup txn)
 - **ListArtifacts full-node scan + client-side dedup -> server-side distinct / artifact-table read** — the Go listArtifacts query fetches artifact_id+branch of EVERY current node (7,230 rows live) and dedups in a Go map — O(N) over the wire for a distinct-set question.
-  - **v2:** Turso: SELECT ... FROM artifacts (metadata table is authoritative) or SELECT DISTINCT artifact_id, branch FROM nodes. Return Vec<(ArtifactRef, ArtifactMeta)> so the FE picker gets metadata in one call instead of ListArtifacts + N ReadArtifact.
+  - **v2:** libsql: SELECT ... FROM artifacts (metadata table is authoritative) or SELECT DISTINCT artifact_id, branch FROM nodes. Return Vec<(ArtifactRef, ArtifactMeta)> so the FE picker gets metadata in one call instead of ListArtifacts + N ReadArtifact.
   - evidence: storage/query.go:298-363
 - **DepDrift: keep on the trait but allow full pushdown; drop the fetch-everything + Go-side JOIN as the mandated shape** — drift.go fetches ALL current rows for the artifact with no kind filter (the Go depDrift query has no dep.* filter; kind filtering happens client-side at drift.go:171-173) then groups in Go — justified for the v1 graph store's missing GROUP BY, but a relational backend does this in one self-join. The port method (DriftChecker) is right; the implementation strategy must be adapter-chosen.
-  - **v2:** async fn dep_drift(&self, r: &ArtifactRef) -> Result<Vec<DriftFinding>> on the Storage trait. Turso: single SQL FULL-OUTER-JOIN-style query on dep rows grouped by (name, ecosystem) across surface. Deterministic (module, kind) ordering stays a trait-level contract test.
+  - **v2:** async fn dep_drift(&self, r: &ArtifactRef) -> Result<Vec<DriftFinding>> on the Storage trait. libsql: single SQL FULL-OUTER-JOIN-style query on dep rows grouped by (name, ecosystem) across surface. Deterministic (module, kind) ordering stays a trait-level contract test.
   - evidence: storage/drift.go:7-14 (why Go-side JOIN), drift.go:53-61 (unfiltered fetch), drift.go:121-137
 - **JSON-string smuggling for structured values (BlobRef as JSON-encoded string predicate, Algo/Edge metadata as JSON strings) -> native representations** — encodeBlobRef/decodeBlobRef (node.go:629-657) and encodeMetadataString store structs as opaque strings inside graph-store predicates — unqueryable and a per-field custom codec. In a relational backend these are just columns / a JSON column.
   - **v2:** BlobRef = three real columns (blob_hash, blob_content_type, blob_byte_len) or an FK into a blobs table; metadata = serde_json::Value persisted in a JSON column (queryable via json_extract in SQLite lineage).
@@ -108,12 +109,12 @@ The v1 storage layer's architecture is fundamentally sound and its hexagonal sea
   - **v2:** async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>> (keyword/FTS over summary+content+docstring, scope + kind facets, explicit limit) and a VectorIndex capability: upsert_embeddings(Vec<(NodeKey, Vec<f32>)>) + nearest(filter, &[f32], k) -> Vec<(NodeKey, f32)>. libsql: FTS5 external-content table + native vector column (both compiled into libsql-sys; verified in 0.9.30).
   - evidence: RUST_REWRITE_LESSONS.md:54-59,104-113 (graphify parity table)
 - **Versioning honesty: version_end/OpenVersionEnd bi-temporal machinery either gets real or gets cut** — Every row carries version_end and every query filters eq(version_end, MAXINT64), but NO code path ever closes a window — WriteNode updates in place, so history rows never exist. node.go:358-362 admits the guard protects a hypothetical 'should the system ever accumulate bi-temporal history'. v2 must not carry write-only columns + a universal filter for a feature that doesn't exist.
-  - **v2:** Preferred: single monotonic version column + forward-only upsert guard; drop version_end entirely (schema and queries shrink everywhere). If the dev wants real time-travel: the turso adapter closes windows transactionally in apply() (UPDATE old SET version_end = new.version; INSERT new) — cheap in SQL, and AsOfVersion becomes a real query param. This is open question #1.
+  - **v2:** Preferred: single monotonic version column + forward-only upsert guard; drop version_end entirely (schema and queries shrink everywhere). If the dev wants real time-travel: the libsql adapter closes windows transactionally in apply() (UPDATE old SET version_end = new.version; INSERT new) — cheap in SQL, and AsOfVersion becomes a real query param. This is open question #1.
   - evidence: storage/node.go:126-152 (in-place update), node.go:356-362, core/artifact_ref.go:93-102 (OpenVersionEnd = MaxInt64), SPEC.md:598-606 (§3.7 time-travel deferral)
 
 ### DROP
 
-- **enforceForwardOnly standalone duplicate of the lookup-folded check** — node.go:464-513 is retained only as 'the isolated, directly-tested expression of the invariant' while WriteNode uses lookupNodeUpsert — duplicated logic kept for tests. In the turso adapter the invariant is one WHERE clause on the conflict-update; in Rust the contract test suite (run against the embedded adapter, and any future trait impl) replaces the mirror implementation.
+- **enforceForwardOnly standalone duplicate of the lookup-folded check** — node.go:464-513 is retained only as 'the isolated, directly-tested expression of the invariant' while WriteNode uses lookupNodeUpsert — duplicated logic kept for tests. In the libsql adapter the invariant is one WHERE clause on the conflict-update; in Rust the contract test suite (run against the embedded adapter, and any future trait impl) replaces the mirror implementation.
 - **Per-item goroutine fan-out + semaphore batch machinery (fanOutNodes/fanOutEdges, poolCapacity)** — batch.go:140-259 exists to satisfy the port's concurrency mandate on top of per-item transactions. The ChangeSet transactional apply removes the need; whatever parallelism the embedded adapter wants internally is its own business, not 100 lines of port-shaped scaffolding.
 - **txnFactory/readTxnFactory fake-injection hooks and the graph-store-txn sub-interface** — client.go:230-244 + node.go:515-546 exist so unit tests can exercise mutation paths without Docker. v2 policy stays real-backends-only, and the embedded libsql adapter is IN-PROCESS — it needs no container at all, so the fake-txn seam loses its reason to exist entirely (there is no container-backed path left).
 - **Silent 'Limit <= 0 means adapter default' and 'negative means no limit' semantics in NodeQuery/EdgeQuery** — ports/storage.go:713-716,763-766 document three overlapping meanings for one int; this ambiguity is precisely what produced the first:100 trap. Replaced by NonZeroU32 + stream-by-default; nothing to carry over.
@@ -127,7 +128,7 @@ The v1 storage layer's architecture is fundamentally sound and its hexagonal sea
 CRATE LAYOUT
 - `hylla-model`: pure data shapes (Node, Edge, Scope, BlobRef, DriftFinding, Cursor, Page). No IO deps.
 - `hylla-storage`: the `Storage` + `BlobStore` traits, `StorageError`, `ChangeSet`, `ApplyReport`, and a reusable CONTRACT TEST SUITE (a `#[macro_export]` or generic fn taking `impl Storage`) that proves the `Storage` port against the embedded adapter (and any future trait impl) — this replaces the Go fake-parity problem by construction.
-- `hylla-storage-turso`: the SOLE adapter — embedded libsql (in-process, no container). (Name is legacy; wraps libsql, not the turso beta engine.) No second backend crate (graph-DB backend dropped 2026-07-10).
+- `hylla-storage-turso` (rename to `hylla-storage-libsql` = unit N1, pending): the SOLE adapter — embedded libsql (in-process, no container). (Current crate name is legacy; wraps libsql.) No second backend crate (graph-DB backend dropped 2026-07-10).
 - `hylla-blob-fs`: filesystem content-addressed blob store (sha2 crate).
 
 DATA SHAPES (key deltas from Go)
@@ -174,7 +175,7 @@ pub trait Storage: Send + Sync {
     async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), StorageError>;
     async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError>;
 
-    /// The ONLY write primitive. Turso: one transaction, all-or-nothing.
+    /// The ONLY write primitive. libsql: one transaction, all-or-nothing.
     /// Embedded libsql: one atomic transaction; ApplyReport lists exactly what committed/failed. Never silent partial success.
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError>;
 
@@ -192,7 +193,7 @@ pub trait Storage: Send + Sync {
 pub struct ChangeSet { pub scope: Scope, pub evict_file_paths: Vec<String>, pub nodes: Vec<Node>, pub edges: Vec<Edge> }
 ```
 
-TURSO SCHEMA SKETCH (what makes relational first-class)
+LIBSQL SCHEMA SKETCH (what makes relational first-class)
 ```sql
 CREATE TABLE artifacts(artifact_id TEXT NOT NULL, branch TEXT NOT NULL, source_url TEXT, ingest_ts TEXT,
                        content_hash TEXT, description TEXT, PRIMARY KEY(artifact_id, branch));
@@ -218,7 +219,7 @@ CREATE INDEX idx_nodes_file ON nodes(artifact_id, branch, file_path);
 CREATE INDEX idx_nodes_slug ON nodes(slug) WHERE slug IS NOT NULL;
 CREATE TABLE edges(... UNIQUE(artifact_id, branch, src, dst, relation), ...);
 CREATE VIRTUAL TABLE nodes_fts USING fts5(summary, content, docstring, content='nodes', ...);
--- embeddings: turso/libSQL vector column, else a separate embeddings table + brute-force/HNSW sidecar.
+-- embeddings: libSQL vector column, else a separate embeddings table + brute-force/HNSW sidecar.
 ```
 Note the v1 model already fits relational perfectly: edges reference nodes by STRING ids (the Go-era schema file:84-85 source_node_id/target_node_id are string predicates — no cross-node references even in the v1 graph store), so v1 never used native graph traversal anyway. Keyset pagination = WHERE node_id > ?cursor ORDER BY node_id LIMIT ?n.
 
@@ -233,7 +234,7 @@ MIGRATION NOTE: live data is small (7,230 structural nodes + 2 papers, RUST_REWR
 - Backend priority (RESOLVED 2026-07-10): the embedded libsql adapter is the sole backend, in-process, containerless CI. Vector/search are native libsql capabilities (vector() -> Some). No second-adapter/proto-generation work.
 - ChangeSet atomicity (RESOLVED): one strict all-or-nothing libsql transaction with an exact ApplyReport — no cross-backend asymmetry to document.
 - Edge endpoints: string-ID joins (portable, and what v1 actually did). Path/traversal analytics (shortest_path, k-hop debriefs) are recursive CTEs on libsql. No native-UID-edge fork to weigh (single backend).
-- Your custom turso fork: what are you forking FOR (FTS5 completeness? vector index? concurrent readers? embedded replicas?)? The answer determines whether the storage trait can assume FTS + vector as guaranteed capabilities or must keep them behind Option<&dyn ...> capability probes.
+- libsql capability surface: which of FTS5 completeness, vector index, concurrent readers, embedded replicas are guaranteed? The answer determines whether the storage trait can assume FTS + vector as guaranteed capabilities or must keep them behind Option<&dyn ...> capability probes.
 - Dep/vuln extensibility: keep the closed NodeBody enum (add SARIF/vuln variants as they land, breaking-change-per-addition inside the workspace) or add a NodeBody::Extension { family: String, fields: serde_json::Value } escape hatch for surfaces not yet designed? Closed is safer; the escape hatch avoids workspace-wide recompiles when experimenting with new node families.
 - Hash algorithm continuity: region/file hashes are xxHash64 in Go (the Go-era schema file:37-39). Since data will be re-ingested rather than migrated, may v2 switch freely (e.g. xxh3), or does anything external (bage contract, fixture expectations) pin xxHash64?
 
@@ -1416,7 +1417,7 @@ pub enum FeError { InvalidRef{..}, NotFound{..}, Storage{..}, Unavailable{capabi
 
 ## spec-delta
 
-The SPEC's conceptual core survived contact with reality remarkably well: the killer-feature stack (enforced bottom-up summaries + child-completeness gate + one-global-concept-node + provenance-carrying analogy edges), the hexagonal port seam, lossless page-spine ingestion, forward-only versioning, and the deterministic-provider identity were all exercised live during the 2026-07-06/07 dogfood and should carry into SPEC v2 near-verbatim as Rust traits. Three areas are hard-invalidated by evidence: MCP sampling as the production LLM default (unavailable in Claude Code — agent-driven tool calls are the real protocol), label-only embeddings with universal thresholds (degenerate; v2 mandates prefilter+LLM-judge, concept summaries, per-model thresholds), and the absence of search (§5.9 was spec'd but unbuilt and is the #1 product gap — v2 promotes search-first plus graphify-parity read tools to invariants, alongside a new no-silent-caps invariant born from the first:100 bug). A large fraction of the SPEC (~40% by volume) is either Go-toolchain-specific (§1.1.2/1.1.12/1.1.19/§2/§8.5), stil/Wails/lykta consumer contracts voided by the Tauri decision, or elaborate never-exercised machinery (per-spawn dynamic-schema tuple, 7-layer cascade, mode-2 shadows, the entire Båge dual-write band — the last now structurally broken because Båge is a Go library a Rust binary cannot link). The no-SQLite invariant §1.1.13 must be formally rescinded since the decided turso fork is SQLite-lineage. The proposed SPEC v2 keeps the mission, graph model, execution model, and quality bars; regenerates §2 from the proven 18-tool surface as the parity baseline; adds five new invariants (no-silent-caps, search-first, agent-driven enrichment protocol, per-model thresholds, generated tool docs); and parks the GDD-edit band behind an explicit dev fork on Båge's future. Twelve decision forks remain that only the dev can settle, the biggest being Båge's fate, mode-2 shadow retention, and the vector-index home.
+The SPEC's conceptual core survived contact with reality remarkably well: the killer-feature stack (enforced bottom-up summaries + child-completeness gate + one-global-concept-node + provenance-carrying analogy edges), the hexagonal port seam, lossless page-spine ingestion, forward-only versioning, and the deterministic-provider identity were all exercised live during the 2026-07-06/07 dogfood and should carry into SPEC v2 near-verbatim as Rust traits. Three areas are hard-invalidated by evidence: MCP sampling as the production LLM default (unavailable in Claude Code — agent-driven tool calls are the real protocol), label-only embeddings with universal thresholds (degenerate; v2 mandates prefilter+LLM-judge, concept summaries, per-model thresholds), and the absence of search (§5.9 was spec'd but unbuilt and is the #1 product gap — v2 promotes search-first plus graphify-parity read tools to invariants, alongside a new no-silent-caps invariant born from the first:100 bug). A large fraction of the SPEC (~40% by volume) is either Go-toolchain-specific (§1.1.2/1.1.12/1.1.19/§2/§8.5), stil/Wails/lykta consumer contracts voided by the Tauri decision, or elaborate never-exercised machinery (per-spawn dynamic-schema tuple, 7-layer cascade, mode-2 shadows, the entire Båge dual-write band — the last now structurally broken because Båge is a Go library a Rust binary cannot link). The no-SQLite invariant §1.1.13 must be formally rescinded since the decided embedded libsql backend is SQLite-lineage. The proposed SPEC v2 keeps the mission, graph model, execution model, and quality bars; regenerates §2 from the proven 18-tool surface as the parity baseline; adds five new invariants (no-silent-caps, search-first, agent-driven enrichment protocol, per-model thresholds, generated tool docs); and parks the GDD-edit band behind an explicit dev fork on Båge's future. Twelve decision forks remain that only the dev can settle, the biggest being Båge's fate, mode-2 shadow retention, and the vector-index home.
 
 ### KEEP
 
@@ -1464,7 +1465,7 @@ The SPEC's conceptual core survived contact with reality remarkably well: the ki
   - evidence: docs/RUST_REWRITE_LESSONS.md:48-53; SPEC.md:270 (NodeQuery Limit/Cursor)
 - **§1.1.13 no-SQLite invariant + §4.7 graph-store-only storage shape** — Directly contradicted by the dev decision: storage behind a trait over embedded libsql (SQLite-lineage). §1.1.13 as written forbids the decided v2 backend
   - **v2:** Rescind §1.1.13; replace with: 'storage is exclusively behind the Storage trait; backend = the embedded libsql adapter; no backend type leaks into core.' §4.7 becomes backend-neutral: the §4.1/§4.1.1 predicate semantics are the contract, the adapter owns its physical schema (SQL + vector tables)
-  - evidence: SPEC.md:38 (§1.1.13); standing-rules dev decision (turso fork)
+  - evidence: SPEC.md:38 (§1.1.13); standing-rules dev decision (embedded libsql backend)
 - **§9.3 + §1.3/§1.4 FE consumer — Wails desktop (Astro/Solid + @hylla/stil) as architectural primary UI; §9.1 lykta TUI chain; §9.2 stil-swift** — Dev decision: FE = Tauri, built from scratch, NO stil design system. Also live-invalidated FE lessons: grid layout + full-path labels collapse at 100 nodes; FE was validated only against empty/fixture states until real data hit it
   - **v2:** §9.3 rewritten: Tauri v2 desktop app, greenfield UI (no stil/lykta/stil-solid deps), talking to the Rust core in-process (tauri::command) or via the same stdio MCP. KG-view requirements from the lessons become spec text: force-directed/clustered layout, decl-level default granularity with block folding, names not IDs, concept groups rendered as communities, continuous real-scale dogfood as a QA gate
   - evidence: docs/RUST_REWRITE_LESSONS.md:77-82; SPEC.md:2012-2033; standing-rules dev decision (Tauri, no stil)
@@ -1507,7 +1508,7 @@ SPEC v2 TABLE OF CONTENTS — per-section disposition (V=validated keep, C=chang
 
 §1 Mission + invariants
   1.1 mission text — V (verbatim)
-  1.1.1 stdio-only — V · 1.1.2 polyglot tree-sitter — C (native Rust bindings; no CGO/zig text) · 1.1.3 GDD primitives core — U (mode-2 shadow-metadata + graph_edit/shadow families NEVER built; dev decides keep-declared vs cut) · 1.1.4 primitives-not-policy — V · 1.1.5 hexagonal — V (traits 1:1) · 1.1.6 consumer gating — V principle / U machinery · 1.1.7 token-efficiency — SPLIT: (a)-(c) keep; dynamic per-spawn schema-generation UNBUILT → U · 1.1.8 0.x forever — V · 1.1.9 Apache-2.0 — V · 1.1.10 clean-slate-from-contracts — V (now Go→Rust) · 1.1.11 LSP-day-one — U (the Go build shipped a working graph WITHOUT LSP; §6.7.8 confidence-tiering carried the load — dev decides whether LSP stays an invariant or a Tier-A enhancement) · 1.1.12 single-binary — C (musl static; trivial) · 1.1.13 no-SQLite — D/REWRITE (contradicted by turso-fork decision; new text: storage only behind the Storage trait) · 1.1.14 never-runs-tests — V · 1.1.15 TOML-canonical config — V minus SQLite clause · 1.1.16 scope-gate on reads — V principle (kind filtering exercised) / U tunneling contract · 1.1.17 concurrent-by-construction — V (ready-queue + abort-retry validated; perf numbers stay as targets) · 1.1.18 slug stability + Q2 one-global-node — V (live-proven) · 1.1.19 logger — C (tracing, not slog) · 1.1.20 deterministic provider — V, with sampling framing rewritten (agent-driven default) · 1.1.21 killer feature + gate — V (live-proven)
+  1.1.1 stdio-only — V · 1.1.2 polyglot tree-sitter — C (native Rust bindings; no CGO/zig text) · 1.1.3 GDD primitives core — U (mode-2 shadow-metadata + graph_edit/shadow families NEVER built; dev decides keep-declared vs cut) · 1.1.4 primitives-not-policy — V · 1.1.5 hexagonal — V (traits 1:1) · 1.1.6 consumer gating — V principle / U machinery · 1.1.7 token-efficiency — SPLIT: (a)-(c) keep; dynamic per-spawn schema-generation UNBUILT → U · 1.1.8 0.x forever — V · 1.1.9 Apache-2.0 — V · 1.1.10 clean-slate-from-contracts — V (now Go→Rust) · 1.1.11 LSP-day-one — U (the Go build shipped a working graph WITHOUT LSP; §6.7.8 confidence-tiering carried the load — dev decides whether LSP stays an invariant or a Tier-A enhancement) · 1.1.12 single-binary — C (musl static; trivial) · 1.1.13 no-SQLite — D/REWRITE (contradicted by embedded-libsql decision; new text: storage only behind the Storage trait) · 1.1.14 never-runs-tests — V · 1.1.15 TOML-canonical config — V minus SQLite clause · 1.1.16 scope-gate on reads — V principle (kind filtering exercised) / U tunneling contract · 1.1.17 concurrent-by-construction — V (ready-queue + abort-retry validated; perf numbers stay as targets) · 1.1.18 slug stability + Q2 one-global-node — V (live-proven) · 1.1.19 logger — C (tracing, not slog) · 1.1.20 deterministic provider — V, with sampling framing rewritten (agent-driven default) · 1.1.21 killer feature + gate — V (live-proven)
   NEW invariants: 1.1.22 NO SILENT CAPS (cursor-drained reads; explicit limit only; truncation reported) · 1.1.23 SEARCH-FIRST (keyword+vector over summaries+content from day one; graphify-parity tools) · 1.1.24 AGENT-DRIVEN ENRICHMENT PROTOCOL is the default write path (context/submit_summary/submit_concepts/enrichment_ready) · 1.1.25 PER-MODEL THRESHOLDS (no universal similarity constants; models.<algo>.threshold cascade keys) · 1.1.26 GENERATED TOOL DOCS (docs from the registered tool table; status docs carry commit hashes)
   1.2 soft invariants — coverage floors keep (cargo-llvm-cov); 1.2.4 summary-policy rules keep-declared (U: fine-grained per-kind machinery unexercised — the live run summarized pages+roots only) · 1.3/1.4 — C (Tauri primary; Swift/Wails/lykta roadmap removed)
 
@@ -1532,7 +1533,7 @@ SPEC v2 TABLE OF CONTENTS — per-section disposition (V=validated keep, C=chang
 §12 Deferred — keep; 12.13/12.14-12.16 re-anchored to the Båge fork; 12.17 community questions V; 12.18 C (tiering updated with validated data)
 
 RUST DESIGN SKETCH (workspace `hylla/`):
-crates: hylla-core (ArtifactRef{artifact_id,branch}, Version{start,end:Option}, NodeCore, Node{core, ext:NodeExt enum Code/Doc/Concept/Paper — enum replaces Go's 4 nullable pointers, kind↔ext mismatch unrepresentable}, Edge{source,target,relation_kind,algo_provenance,confidence,confidence_tier,metadata,version}, thiserror error enums) · hylla-storage (trait) · hylla-storage-turso (embedded libsql, sole adapter) · hylla-ingest (tree-sitter native + per-grammar crates; DocLoader for PDF/EPUB) · hylla-enrich (gate + ready-queue: tokio + petgraph tarjan_scc) · hylla-search (tantivy keyword; vector index — home TBD, see open Q) · hylla-mcp (stdio server) · hylla-cli (clap) · app/ (Tauri v2, TS frontend, no stil).
+crates: hylla-core (ArtifactRef{artifact_id,branch}, Version{start,end:Option}, NodeCore, Node{core, ext:NodeExt enum Code/Doc/Concept/Paper — enum replaces Go's 4 nullable pointers, kind↔ext mismatch unrepresentable}, Edge{source,target,relation_kind,algo_provenance,confidence,confidence_tier,metadata,version}, thiserror error enums) · hylla-storage (trait) · hylla-storage-turso (embedded libsql, sole adapter; rename to hylla-storage-libsql = unit N1, pending) · hylla-ingest (tree-sitter native + per-grammar crates; DocLoader for PDF/EPUB) · hylla-enrich (gate + ready-queue: tokio + petgraph tarjan_scc) · hylla-search (tantivy keyword; vector index — home TBD, see open Q) · hylla-mcp (stdio server) · hylla-cli (clap) · app/ (Tauri v2, TS frontend, no stil).
 
 Key traits:
   #[async_trait] trait Storage: Send+Sync {
@@ -1628,17 +1629,17 @@ hylla/                     # cargo workspace
   crates/
     hylla-core/            # domain types (ArtifactRef, Node, Edge, provenance)
     hylla-ports/           # traits only: StoragePort, BlobStore, ChatModel, Embedder
-    hylla-storage-flyta/   # embedded flyta/libsql adapter (hylla-io/flyta) — SOLE backend
+    hylla-storage-turso/   # embedded libsql adapter — SOLE backend (rename to hylla-storage-libsql = unit N1, pending)
     hylla-ingest/ hylla-mcp/ hylla-cli/
     hylla-test-support/    # dev-dependency crate: fixtures + CONTRACT SUITES (no container bootstrap — storage is in-process)
   xtask/                   # gate runner (plain bin crate, matklad pattern)
 ```
 
 TEST TIERS (two, all visible in reports)
-1. default (`cargo test` / `cargo nextest run`): unit tests + Mem* contract tests + the FULL storage contract suite against the embedded flyta/libsql adapter (in-process). No Docker, no network, no container storage tier — the storage semantics run here on every test.
+1. default (`cargo test` / `cargo nextest run`): unit tests + Mem* contract tests + the FULL storage contract suite against the embedded libsql adapter (in-process). No Docker, no network, no container storage tier — the storage semantics run here on every test.
 2. live-llm (`cargo xtask live-llm`, `#[ignore = "ollama"]`): real Ollama chat+embed via OpenAI-compatible endpoint; fails loud if OLLAMA_BASE_URL unset when explicitly invoked. This is the only opt-in tier.
 
-CONTRACT SUITE — the mechanism that gives the turso/flyta backend equivalent proof
+CONTRACT SUITE — the mechanism that gives the embedded libsql backend equivalent proof
 ```rust
 // hylla-test-support
 pub async fn storage_contract_suite<S, F, Fut>(mk: F)
@@ -1646,8 +1647,8 @@ where S: StoragePort, F: Fn() -> Fut, Fut: Future<Output = S>
 { /* upsert idempotency (Q2 slug collapse), forward-only versioning,
      cursor-drain-no-silent-cap, containment-gate reads, concurrent-write retry */ }
 
-// hylla-storage-flyta/tests/contract.rs
-#[tokio::test] async fn flyta_contract() { storage_contract_suite(mk_flyta).await }   // in-process, default tier
+// hylla-storage-turso/tests/contract.rs  (crate renames to hylla-storage-libsql = unit N1, pending)
+#[tokio::test] async fn libsql_contract() { storage_contract_suite(mk_libsql).await }   // in-process, default tier
 ```
 The suite MUST encode the two bugs real infra caught in v1 (transaction retry under concurrent writers; idempotent identity-triple upsert) plus the no-silent-limit rule (LESSONS §2) as executable contract clauses — the embedded adapter passes them all on every `cargo test` or the trait is lying.
 
@@ -1672,7 +1673,7 @@ CI SHAPE (.github/workflows/ci.yml)
 - job `live-llm` (workflow_dispatch + weekly cron only, never per-push): provision Ollama + tiny pinned model, `cargo xtask live-llm`. NO `if: false` anywhere, ever — deferred jobs are deleted and tracked as issues.
 
 FAKE POLICY (single canonical text, lives in SPEC; CLAUDE.md links, never restates)
-Class 1 REAL: all storage/parser/LLM semantics tested against real adapters (embedded flyta/libsql = default tier, in-process; Ollama = opt-in live-llm tier).
+Class 1 REAL: all storage/parser/LLM semantics tested against real adapters (embedded libsql = default tier, in-process; Ollama = opt-in live-llm tier).
 Class 2 MEM CONTRACT IMPL (`MemBlobStore`, `MemSlugRegistry` — `Mem` prefix, never `Fake`/`Mock`/`Stub`): full real-contract implementation over memory; permitted ONLY while the shared contract suite passes against it AND all real adapters.
 Class 3 RECORDER: preset return values + call capture, zero input-dependent branching; service-seam tests only.
 FORBIDDEN: scripted expectations, input-derived responses, fake models. Naming is enforced by a clippy-adjacent xtask grep (deny `Fake|Mock|Stub` identifiers).

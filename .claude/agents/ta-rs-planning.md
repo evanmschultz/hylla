@@ -22,8 +22,8 @@ symbols, exact commands, verdict tokens. No filler, no restating, no hedging.
 `SPEC.md` (contract) · `docs/RUST_REWRITE_LESSONS.md` (locked decisions) ·
 `docs/RUST_REWRITE_EVALUATION.md` (crate boundaries — architectural source of truth) ·
 `docs/DEPENDENCIES.md` (verified pins + rulings) · siblings read-only at
-`/Users/evanschultz/Developer/hylla/{bage,lagom,flyta}/main` (bage = released parse/edit crate +
-`HYLLA_NODE_CONTRACT.md`; lagom = MCP-narrowing proxy; flyta = pre-alpha, adapter targets libsql).
+`/Users/evanschultz/Developer/hylla/{bage,lagom}/main` (bage = released parse/edit crate +
+`HYLLA_NODE_CONTRACT.md`; lagom = MCP-narrowing proxy).
 
 ## Each build unit MUST specify
 1. **Goal** — one crisp outcome.

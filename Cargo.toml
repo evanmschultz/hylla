@@ -37,7 +37,7 @@ sha2 = "0.11.0"
 xxhash-rust = { version = "0.8.16", features = ["xxh64", "xxh3"] }
 camino = { version = "1.2", features = ["serde1"] }
 smol_str = { version = "0.3", features = ["serde"] }
-# storage (embedded, in-process, no Docker) — see docs/dep-digests/flyta.md for why libsql, not flyta
+# storage (embedded, in-process, no Docker) — libsql is the sole backend (dev ruling 2026-07-12)
 libsql = { version = "0.9.30", default-features = false, features = ["core"] }
 # parsing + region-anchored edit (library-first Rust crate) — see docs/dep-digests/bage.md
 bage = { git = "https://github.com/hylla-io/bage", tag = "v0.7.0" }

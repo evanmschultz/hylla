@@ -152,7 +152,7 @@ of minted vs rejected pairs; track precision at fixed candidate budgets.
 - **Storage: ONE adapter behind one Rust trait** (dev ruling 2026-07-10, prior
   graph-store backend dropped) — embedded **libsql** (0.9.30, SQLite/Turso lineage,
   in-process, no Docker) is the sole adapter behind the `Storage` trait now;
-  `hylla-io/flyta` slots in later as another trait impl if/when the repo is made
+  no second adapter planned (dev ruling 2026-07-12: libsql only; prior slot-in-later idea dropped, repo never made
   available (see `docs/DEPENDENCIES.md`). NOTE: an embedded SQLite-lineage engine
   natively provides keyword (FTS5) + vector search, which likely closes the §3
   search gap at the storage layer — the v2 search tools should be designed as thin

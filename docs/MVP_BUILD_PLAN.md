@@ -19,16 +19,15 @@ Rulings on the plan's open forks, made before dispatch — builders build to the
    `check_drift`/`DriftStatus` live in `bage::edit` (not `bage::region`); data grammars
    (JSON/YAML/TOML/XML/HTML/CSS) DO produce outline entries (digest gotcha was wrong).
    reqwest 0.13 renamed `rustls-tls` → `rustls` (workspace already fixed).
-6. **flyta: NOT the MVP embedded backend** (re-verified: `flyta-query` is an empty lib,
-   GraphRagStore port unimplemented, untagged). libsql ruling stands; flyta re-checked at
-   wave 8 per the standing directive.
+6. **Second embedded-engine candidate DROPPED entirely** (dev ruling 2026-07-12). libsql is
+   the sole backend; the earlier wave-8 re-check directive is void.
 
 All crate scaffolds + workspace deps for every wave are already landed (orchestrator
 pre-step complete).
 
 ---
 
-Grounded. The workspace Cargo.toml already resolves the eval doc's crate-naming fork (`hylla-model`, `hylla-storage-turso` for libsql) and pins every dep. Here is the executable build plan.
+Grounded. The workspace Cargo.toml already resolves the eval doc's crate-naming fork (`hylla-model`, `hylla-storage-turso` — rename to `hylla-storage-libsql` = unit N1, pending — for libsql) and pins every dep. Here is the executable build plan.
 
 ---
 
@@ -39,12 +38,12 @@ Grounded. The workspace Cargo.toml already resolves the eval doc's crate-naming 
 The 5 "load-bearing open questions" the eval doc flagged are already resolved by `RUST_REWRITE_LESSONS.md §6` and the workspace Cargo.toml — this plan builds to the resolutions, not the questions:
 
 1. **Edit leg = IN** (Wave 5, first-slice product identity).
-2. **Embedded backend = libsql 0.9.30 now** (`hylla-storage-turso` crate name is legacy; it wraps libsql). flyta re-checked at Wave 8. FTS5 + vector are baked into `libsql-sys` unconditionally — search is a **thin projection over the storage trait**, not a separate index engine.
+2. **Embedded backend = libsql 0.9.30 now** (`hylla-storage-turso` crate name is legacy; wraps libsql; rename to `hylla-storage-libsql` = unit N1, pending). No second adapter (dev ruling 2026-07-12). FTS5 + vector are baked into `libsql-sys` unconditionally — search is a **thin projection over the storage trait**, not a separate index engine.
 3. **Node-ID = persistent slug registry** (stable-on-first-encounter, store-backed) + rename alias edges (§6.9).
 4. **Versioning = REAL time-travel** — window-closing inside atomic `apply()`; `as_of_version` reads return history rows.
 5. **PDF = pdfium bundled per-platform** (pdfium-render, tag `chromium/7934`).
 
-**Crate naming is authoritative from the live `Cargo.toml`**, which supersedes the eval doc's synthesis inconsistency (`hylla-model` not `hylla-core`; `hylla-storage-turso` not `hylla-storage-flyta`).
+**Crate naming is authoritative from the live `Cargo.toml`**, which supersedes the eval doc's synthesis inconsistency (`hylla-model` not `hylla-core`; `hylla-storage-turso`, rename to `hylla-storage-libsql` = unit N1, pending).
 
 **Per-wave orchestrator pre-step (governance, not a build unit):** scaffold each NEW crate's `Cargo.toml` + add the workspace `members` entry + wire the workspace deps listed for that wave BEFORE dispatching builders. Builders never touch any `Cargo.toml`.
 
@@ -86,9 +85,9 @@ Already present (reuse `{ workspace = true }`): tokio, futures, async-trait, ser
 | U1.4 | storage-trait | hylla-storage | `src/{lib,error,traits,blob}.rs` | `Storage` trait exactly per eval sketch (`apply` sole write; `nodes`/`edges` BoxStream default + `*_page(NonZeroU32,Option<Cursor>)`; `search`; `vector()->Option<&dyn VectorIndex>`); `BlobStore` trait; typed `StorageError` (thiserror, NO string-match — `ErrArtifactNotFound` variant). Compiles, no impl. `cargo nextest run -p hylla-storage` | U1.3 | — |
 | U1.5 | storage-contract-suite | hylla-test-support (NEW) | `src/{lib,contract,fixtures}.rs` | Generic `storage_contract_suite<S>(mk)` async fn asserting: apply atomicity (all-or-nothing on validation fail), get_node/stream/page parity, cursor-drain completeness, **no-silent-cap** (unlimited stream returns ALL of a >100-row fixture; only explicit limit truncates + sets `truncated`), forward-only reject, `as_of_version` returns closed history row, search+vector recall. Compiles + self-test on a trivial in-mem impl. `cargo nextest run -p hylla-test-support` | U1.4 | — |
 | U1.6 | blob-fs | hylla-blob-fs | `src/{lib,store}.rs` | content-addressed `.hylla/blobs/<sha256>` put/get; dedup (same bytes→one file); returns `{hash,content-type,byte-len}`; rejects bytes-in-graph. `cargo nextest run -p hylla-blob-fs` | U1.2, U1.4 | — |
-| U1.7 | turso-apply+schema | hylla-storage-turso | `src/{lib,schema,apply,artifact}.rs` | libsql in-process; `ensure_schema`; `apply(ChangeSet)` in ONE txn with **window-closing** (identity-triple upsert closes prior `version_end`, opens new row — history row physically exists); artifact CRUD returns `ErrArtifactNotFound` not zero-nil. fast integration: apply→history row present. `cargo nextest run -p hylla-storage-turso` | U1.4 | libsql |
-| U1.8 | turso-reads | hylla-storage-turso | `src/{reads,cursor,page}.rs` | `nodes`/`edges` streams cursor-drained (no `first:100`); `*_page` honors NonZeroU32 + emits Cursor + `truncated`; `get_node`; `as_of_version` reads see closed rows. fast: >100-node fixture fully drained. `cargo nextest run -p hylla-storage-turso` | U1.7 | — |
-| U1.9 | turso-search+vector | hylla-storage-turso | `src/{search,vector}.rs`, `tests/contract.rs` | FTS5 virtual table keyword search + libsql `FLOAT32(n)`/`libsql_vector_idx`/`vector_top_k` vector search behind `search()`+`vector()`; `language` field on hits. **RUNS `storage_contract_suite` and passes.** `cargo nextest run -p hylla-storage-turso` (incl. a real `CREATE VIRTUAL TABLE ... USING fts5` smoke — FTS5 syntax UNVERIFIED live, prove here). | U1.8, U1.5 | — |
+| U1.7 | libsql-apply+schema | hylla-storage-turso | `src/{lib,schema,apply,artifact}.rs` | libsql in-process; `ensure_schema`; `apply(ChangeSet)` in ONE txn with **window-closing** (identity-triple upsert closes prior `version_end`, opens new row — history row physically exists); artifact CRUD returns `ErrArtifactNotFound` not zero-nil. fast integration: apply→history row present. `cargo nextest run -p hylla-storage-turso` | U1.4 | libsql |
+| U1.8 | libsql-reads | hylla-storage-turso | `src/{reads,cursor,page}.rs` | `nodes`/`edges` streams cursor-drained (no `first:100`); `*_page` honors NonZeroU32 + emits Cursor + `truncated`; `get_node`; `as_of_version` reads see closed rows. fast: >100-node fixture fully drained. `cargo nextest run -p hylla-storage-turso` | U1.7 | — |
+| U1.9 | libsql-search+vector | hylla-storage-turso | `src/{search,vector}.rs`, `tests/contract.rs` | FTS5 virtual table keyword search + libsql `FLOAT32(n)`/`libsql_vector_idx`/`vector_top_k` vector search behind `search()`+`vector()`; `language` field on hits. **RUNS `storage_contract_suite` and passes.** `cargo nextest run -p hylla-storage-turso` (incl. a real `CREATE VIRTUAL TABLE ... USING fts5` smoke — FTS5 syntax UNVERIFIED live, prove here). | U1.8, U1.5 | — |
 | U1.10 | config | hylla-config (NEW) | `src/{lib,layers,cascade,provenance,thresholds}.rs` | SOLE reader of `std::env`/TOML; fail-loud layered cascade (most-specific-wins, provenance-tracked); **per-model embed/judge thresholds** live here (never a constant); `deny_unknown_fields`. Missing required key = loud error, never silent default. `cargo nextest run -p hylla-config` | U1.1 | — |
 
 **Parallelism map:** L0 `U1.1` → L1 `U1.2 ∥ U1.10` → L2 `U1.3` → L3 `U1.4` → L4 `U1.5 ∥ U1.6 ∥ U1.7` → L5 `U1.8` → L6 `U1.9`. (U1.10 can float from L1 onward.)
@@ -218,7 +217,7 @@ Already present (reuse `{ workspace = true }`): tokio, futures, async-trait, ser
 |---|---|---|---|---|---|
 | U8.1 | hylla-ingest recipe | `.claude/` or `packaging/` harness skill wrapping ingest→summary-fleet→concepts→link→verify (Workflow scripts port unchanged) | recipe runs end-to-end against a live `hylla serve` and lands summaries+concepts+analogy edges on a real corpus. | Waves 3,4 | — |
 | U8.2 | graphify bake-off | `docs/` + `tests/e2e/bakeoff.rs` (or xtask target) | ingest+enrich THIS repo; blind side-by-side vs graphify on real code-understanding questions ("how does hylla entry work?" returns the right nodes); track concept-edge precision@budget. Acceptance = hylla matches/beats graphify on the read-side analytics scorecard (query_graph/shortest_path/god_nodes/community/stats). | U8.1 | — |
-| U8.3 | full-integration + flyta re-check + push | xtask ci integration lane; `docs/DEPENDENCIES.md` flyta re-eval | `cargo xtask ci` green with the llm tier run (Ollama up); re-check flyta vs libsql per the standing ruling; **orchestrator** commits + pushes (consent-gated). | U8.1, U8.2, all waves | — |
+| U8.3 | full-integration + push | xtask ci integration lane | `cargo xtask ci` green with the llm tier run (Ollama up); **orchestrator** commits + pushes (consent-gated). | U8.1, U8.2, all waves | — |
 
 **Exit gate:** blind bake-off shows parity-or-better on the graphify read-side scorecard; killer feature demonstrated on ≥2 disparate corpora with per-model thresholds; `cargo xtask ci` green across all tiers; orchestrator push on explicit consent.
 
@@ -262,9 +261,8 @@ Relevant paths: `/Users/evanschultz/Developer/hylla/hylla/main/Cargo.toml` (auth
 - **Lagom integration (dev directive, 2026-07-07)**: lagom v0.1.0 is READY and is part of the MVP MCP story from the start — ship first-class lagom projection configs narrowing the Hylla MCP surface per agent role (read-only researcher; enrichment fleet: enrichment trio + search only; GDD editor: edit tools + search, no ingest), under packaging/lagom/, plus a documented .mcp.json wiring of lagom-wrapping-`hylla serve`. Hylla-native ScopeBinding stays the in-server gate; lagom is the consumer-side sealed sandbox on top. See scratchpad preflight/lagom_digest.md.
 - **bage v0.7.0 confirmed fully ready** (main is code-identical to the tag).
 
-- **flyta v0.2.0 ruling (2026-07-07, adversarial eval — digests in scratchpad flyta-eval/)**: STAY on hylla-storage-turso for MVP; flyta fails 2 SPEC-load-bearing contract checks (no node-level as_of_version time-travel — current-only by its own docs; add_nodes/add_edges are two txns, no whole-ChangeSet atomicity) + no find_edges + offset/limit-only pagination. Post-push hybrid tracks: A) flyta (Libsql backend ONLY, Turso backend is experimental) as additive analytics engine (PPR/Louvain/centrality/PCST) behind search/debrief ports; B) flyta BM25+dense+RRF fusion behind the search port; C) full storage adapter GATED on upstream landing time-travel + one-txn apply + find_edges, then contract.rs decides. hylla-storage-turso survives in full.
-- **Hardening task (from the eval, OUR bug)**: hylla-search shortest_path.rs materializes every edge in scope into an in-memory petgraph per call — no budget, no depth cap (OOM instead of report). Copy flyta traverse.rs pattern: batched IN-query frontier BFS + node_budget + loud budget-exceeded error. Fix before wave-8 close.
+- **Hardening task (from the eval, OUR bug)**: hylla-search shortest_path.rs materializes every edge in scope into an in-memory petgraph per call — no budget, no depth cap (OOM instead of report). Apply a batched IN-query frontier BFS + node_budget + loud budget-exceeded error (batched frontier-BFS pattern from the 2026-07 storage-engine eval, git history). Fix before wave-8 close.
 
-- **Standing ruling (dev, 2026-07-07): flyta = libsql backend STRICTLY, always — even at full adoption.** The Turso-engine backend is never on Hylla's path (any tier, any track). All flyta hybrid tracks (A analytics / B search fusion / C storage) assume Backend::Libsql only. Note: our crate name `hylla-storage-turso` is legacy naming for the libsql-embedded adapter — consider renaming to `hylla-storage-libsql` post-MVP to kill the ambiguity.
+- **Storage naming ruling (dev, 2026-07-12): libsql is the sole backend, libsql-only naming.** Crate `hylla-storage-turso` is legacy naming for the libsql-embedded adapter — rename to `hylla-storage-libsql` RATIFIED 2026-07-12 as build unit N1 (pending execution).
 
 - **Paper hierarchy directive (dev, 2026-07-08 — supersedes doc→page-only ingestion, SPEC §6.6.6 amended by this ruling):** one page per node is far too coarse. Papers get a code-mirroring containment hierarchy — paper/section/paragraph(-chunk) — with token-size-limited leaf chunks and deterministic §6.9-style IDs using integer ordinals (…/para-1, /para-2; stable-on-first-encounter registry semantics apply). Chunk-overlap policy is NOT ruled yet: decide from the research report docs/research/PAPER_PARSING_RESEARCH.md (best practices + open questions incl. an empirical overlap A/B on our corpus). Page nodes may remain as the lossless render/text layer beneath or beside sections — design call next session.
