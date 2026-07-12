@@ -107,6 +107,17 @@
    manual visual smoke only. Fast FE unit/component tests can still run Playwright/Vitest against a
    dev server, but must guard for binding-less false-positives.
 
+### Wave-1 lane pins (verified crates.io/GitHub 2026-07-12, orch-added in lane worktrees)
+
+- **dirs 6.0.0** (2025-01-12, MIT/Apache-2.0) — platform data dirs, hylla-config only
+  (persistence lane; sole-path-authority invariant). https://crates.io/crates/dirs
+- **tokio-util 0.7.18** (2026-01-04) — CancellationToken for hylla-harness spawn engine.
+  https://crates.io/crates/tokio-util
+- **url 2.5.8** (2026-01-05, serde feature) — ApiConfig.base_url typing, hylla-harness.
+  https://crates.io/crates/url
+- **lagom-core git-pin `hylla-io/lagom` tag v0.1.0** (tag verified via ls-remote 2026-07-12;
+  not on crates.io; own-org git-pin = allowed class) — MintRecord/mint/refire gatekeeper seam.
+
 ### rquickjs — sandboxed workflow-hook JS runtime (RUSTSEC-swept 2026-07-12, fable research)
 
 - **Crate:** `rquickjs = "0.12.1"` (latest stable, released 2026-07-06)
