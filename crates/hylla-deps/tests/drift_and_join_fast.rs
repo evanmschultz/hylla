@@ -6,8 +6,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use hylla_deps::{CargoManifestParser, DriftKind, ManifestParser};
 use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Edge, Node, NodeCore, NodeId, NodeIdBuilder, Scope,
-    Version, VersionWindow,
+    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId,
+    NodeIdBuilder, Scope, Version, VersionWindow,
 };
 use hylla_storage_libsql::LibsqlStorage;
 use pretty_assertions::assert_eq;
@@ -36,7 +36,8 @@ fn flags_edge(from: &NodeId, to: &NodeId, artifact: &ArtifactRef) -> Edge {
     Edge {
         from: from.clone(),
         to: to.clone(),
-        kind: "flags".into(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("flags".into()),
         scope: Scope::Artifact(artifact.clone()),
         algo_provenance: "test-fixture@0.0.0".into(),
         confidence: 0.7,

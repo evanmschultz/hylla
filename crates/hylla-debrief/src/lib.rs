@@ -163,7 +163,8 @@ mod tests {
         cs.edges = vec![hylla_model::Edge {
             from: a.core.id.clone(),
             to: b.core.id.clone(),
-            kind: "imports".into(),
+            edge_family: hylla_model::EdgeFamily::DependsOn,
+            relation_kind: Some("imports".into()),
             scope: Scope::Artifact(artifact.clone()),
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,

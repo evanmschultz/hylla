@@ -92,8 +92,8 @@ pub async fn get_community(storage: &dyn Storage) -> Result<Vec<Community>, Sear
 #[cfg(test)]
 mod tests {
     use hylla_model::{
-        ArtifactRef, ChangeSet, ConfidenceTier, Edge, Node, NodeCore, NodeIdBuilder, Version,
-        VersionWindow,
+        ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
+        Version, VersionWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
@@ -140,7 +140,8 @@ mod tests {
         Edge {
             from: from.core.id.clone(),
             to: to.core.id.clone(),
-            kind: EXPRESSES_EDGE_KIND.into(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some(EXPRESSES_EDGE_KIND.into()),
             scope,
             algo_provenance: "human-curated".into(),
             confidence: 1.0,

@@ -243,7 +243,8 @@ mod tests {
         let edge = hylla_model::Edge {
             from: importer.core.id.clone(),
             to: package.core.id.clone(),
-            kind: "imports".into(),
+            edge_family: hylla_model::EdgeFamily::DependsOn,
+            relation_kind: Some("imports".into()),
             scope: scope.clone(),
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
@@ -287,7 +288,8 @@ mod tests {
         let edge = hylla_model::Edge {
             from: importer.core.id.clone(),
             to: package.core.id.clone(),
-            kind: "imports".into(),
+            edge_family: hylla_model::EdgeFamily::DependsOn,
+            relation_kind: Some("imports".into()),
             scope: scope.clone(),
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,

@@ -106,7 +106,7 @@ pub async fn imports_find(
 #[cfg(test)]
 mod tests {
     use hylla_model::{
-        ArtifactRef, ChangeSet, ConfidenceTier, Edge, HashHex, Locator, Node, NodeCore,
+        ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, HashHex, Locator, Node, NodeCore,
         NodeIdBuilder, Version, VersionWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
@@ -168,7 +168,8 @@ mod tests {
         Edge {
             from: from.core.id.clone(),
             to: to.core.id.clone(),
-            kind: IMPORTS_EDGE_KIND.into(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some(IMPORTS_EDGE_KIND.into()),
             scope,
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
@@ -251,7 +252,8 @@ mod tests {
         let calls_edge = Edge {
             from: caller.core.id.clone(),
             to: callee.core.id.clone(),
-            kind: "calls".into(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("calls".into()),
             scope: scope.clone(),
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,

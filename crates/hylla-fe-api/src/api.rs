@@ -25,7 +25,7 @@ use hylla_ingest::parser::FileParser;
 use hylla_ingest::router::Route;
 use hylla_ingest::walker;
 use hylla_model::{
-    ArtifactRef, ChangeSet, EdgeQuery, Node, NodeId, NodeQuery, Page, Scope, SearchHit,
+    ArtifactRef, ChangeSet, EdgeFamily, EdgeQuery, Node, NodeId, NodeQuery, Page, Scope, SearchHit,
     SearchQuery, Version,
 };
 use hylla_search::analytics::GraphStats;
@@ -312,7 +312,7 @@ impl FeApi for LiveFeApi {
 
         let has_children_from: std::collections::HashSet<&NodeId> = edges
             .iter()
-            .filter(|e| e.kind.as_str() == "contains")
+            .filter(|e| e.edge_family == EdgeFamily::Contains)
             .map(|e| &e.from)
             .collect();
 
@@ -559,7 +559,8 @@ mod tests {
         let contains = hylla_model::Edge {
             from: parent.core.id.clone(),
             to: child.core.id.clone(),
-            kind: "contains".into(),
+            edge_family: hylla_model::EdgeFamily::Contains,
+            relation_kind: None,
             scope: scope.clone(),
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 1.0,
@@ -638,7 +639,8 @@ mod tests {
         let calls = hylla_model::Edge {
             from: a.core.id.clone(),
             to: b.core.id.clone(),
-            kind: "calls".into(),
+            edge_family: hylla_model::EdgeFamily::DependsOn,
+            relation_kind: Some("calls".into()),
             scope: scope.clone(),
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,

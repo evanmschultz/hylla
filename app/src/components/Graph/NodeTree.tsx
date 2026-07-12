@@ -1,7 +1,7 @@
 import type { JSX } from "solid-js";
 import { For, Show, createMemo } from "solid-js";
 import type { GraphNode, GraphView } from "../../api/types";
-import { CONTAINS_EDGE_KIND } from "../../lib/layout";
+import { CONTAINS_EDGE_FAMILY } from "../../lib/layout";
 import "./NodeTree.css";
 
 export interface NodeTreeProps {
@@ -26,7 +26,7 @@ function buildTree(view: GraphView): TreeShape {
   const childrenOf = new Map<string, string[]>();
   const hasParent = new Set<string>();
   for (const edge of view.edges) {
-    if (edge.kind !== CONTAINS_EDGE_KIND) continue;
+    if (edge.edge_family !== CONTAINS_EDGE_FAMILY) continue;
     const kids = childrenOf.get(edge.from) ?? [];
     kids.push(edge.to);
     childrenOf.set(edge.from, kids);

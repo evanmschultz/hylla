@@ -73,7 +73,7 @@ pub async fn graph_stats(
         stats.edge_count += 1;
         *stats
             .edges_by_kind
-            .entry(edge.kind.to_string())
+            .entry(edge.label().to_string())
             .or_insert(0) += 1;
         *stats
             .edges_by_confidence_tier
@@ -98,7 +98,8 @@ fn confidence_tier_label(tier: ConfidenceTier) -> &'static str {
 #[cfg(test)]
 mod tests {
     use hylla_model::{
-        ArtifactRef, ChangeSet, Edge, Node, NodeCore, NodeIdBuilder, Version, VersionWindow,
+        ArtifactRef, ChangeSet, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder, Version,
+        VersionWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
@@ -128,7 +129,8 @@ mod tests {
         Edge {
             from: from.core.id.clone(),
             to: to.core.id.clone(),
-            kind: kind.into(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some(kind.into()),
             scope,
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,

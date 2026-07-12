@@ -5,8 +5,8 @@ mod support;
 
 use hylla_checks::{GodObjectCheck, GraphCheck};
 use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Edge, Node, NodeCore, NodeId, NodeIdBuilder, Scope,
-    Version, VersionWindow,
+    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId,
+    NodeIdBuilder, Scope, Version, VersionWindow,
 };
 use hylla_storage::Storage;
 use pretty_assertions::assert_eq;
@@ -35,7 +35,8 @@ fn edge(from: &NodeId, to: &NodeId, scope: &Scope) -> Edge {
     Edge {
         from: from.clone(),
         to: to.clone(),
-        kind: "calls".into(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("calls".into()),
         scope: scope.clone(),
         algo_provenance: "tree-sitter@0.1.0".into(),
         confidence: 0.9,

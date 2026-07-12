@@ -45,7 +45,7 @@ pub fn suggest_next(group: &GraphGroup) -> Vec<SuggestedNext> {
         if !visited.contains(&edge.to) {
             candidates
                 .entry(edge.to.clone())
-                .or_insert_with(|| edge.kind.to_string());
+                .or_insert_with(|| edge.label().to_string());
         }
     }
 
@@ -63,7 +63,7 @@ mod tests {
     use std::num::NonZeroU32;
 
     use hylla_model::{
-        ArtifactRef, ConfidenceTier, Edge, NodeIdBuilder, Scope, Version, VersionWindow,
+        ArtifactRef, ConfidenceTier, Edge, EdgeFamily, NodeIdBuilder, Scope, Version, VersionWindow,
     };
     use pretty_assertions::assert_eq;
 
@@ -81,7 +81,8 @@ mod tests {
         Edge {
             from,
             to,
-            kind: kind.into(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some(kind.into()),
             scope: Scope::Artifact(artifact()),
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,

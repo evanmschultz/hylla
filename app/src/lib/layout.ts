@@ -15,12 +15,12 @@ import {
   forceX,
   forceY,
 } from "d3-force";
-import type { GraphEdge, GraphView } from "../api/types";
+import { type GraphEdge, type GraphView, edgeLabel } from "../api/types";
 
-/** The relationship kind `hylla-ingest`'s `CodeBuilder` uses for
- * parent -> child structural containment (SPEC §6.7.5's block hierarchy).
- * Folding operates over exactly this edge kind. */
-export const CONTAINS_EDGE_KIND = "contains";
+/** The `edge_family` discriminator for parent -> child structural
+ * containment (SPEC §4.1:672, §6.7.5's block hierarchy). Folding operates
+ * over exactly this edge family. */
+export const CONTAINS_EDGE_FAMILY = "contains";
 
 /** One node positioned by {@link computeLayout}, carrying only what
  * `GraphCanvas` needs to draw + hit-test it (never the full wire `GraphNode`,
@@ -79,7 +79,7 @@ export function visibleNodeIds(
   const childrenOf = new Map<string, string[]>();
   const hasParent = new Set<string>();
   for (const edge of view.edges) {
-    if (edge.kind !== CONTAINS_EDGE_KIND) continue;
+    if (edge.edge_family !== CONTAINS_EDGE_FAMILY) continue;
     const kids = childrenOf.get(edge.from) ?? [];
     kids.push(edge.to);
     childrenOf.set(edge.from, kids);
@@ -110,7 +110,7 @@ export function visibleNodeIds(
 function nodesWithChildren(edges: GraphEdge[]): Set<string> {
   const withChildren = new Set<string>();
   for (const edge of edges) {
-    if (edge.kind === CONTAINS_EDGE_KIND) withChildren.add(edge.from);
+    if (edge.edge_family === CONTAINS_EDGE_FAMILY) withChildren.add(edge.from);
   }
   return withChildren;
 }
@@ -174,8 +174,8 @@ export function computeLayout(
     });
 
   const links: LaidOutLink[] = visibleEdges
-    .filter((e) => e.kind !== CONTAINS_EDGE_KIND)
-    .map((e) => ({ source: e.from, target: e.to, kind: e.kind }));
+    .filter((e) => e.edge_family !== CONTAINS_EDGE_FAMILY)
+    .map((e) => ({ source: e.from, target: e.to, kind: edgeLabel(e) }));
 
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
   const simLinks = links

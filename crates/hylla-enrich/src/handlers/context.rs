@@ -22,8 +22,8 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use hylla_model::{
-    ApplyReport, ChangeSet, Edge, EdgeQuery, Enrichment, EnrichmentStatus, Node, NodeId, NodeQuery,
-    Scope,
+    ApplyReport, ChangeSet, Edge, EdgeFamily, EdgeQuery, Enrichment, EnrichmentStatus, Node,
+    NodeId, NodeQuery, Scope,
 };
 use smol_str::SmolStr;
 use thiserror::Error;
@@ -84,27 +84,11 @@ where
     Plan(#[from] PlanError),
 }
 
-/// The ONE canonical containment edge kind every producer (the code and doc
-/// builders in `hylla-ingest`, the fe-api graph-view seam) writes at ingest
-/// time — see `docs/RUST_REWRITE_EVALUATION.md` "EDGES AT INGEST" and
-/// `hylla_graph_stats`'s real `edges_by_kind` output, which shows the flat
-/// `"contains"` string, never a domain-prefixed `"code.contains"`/
-/// `"doc.contains"` variant. This crate previously matched on a
-/// `".contains"` SUFFIX (to stay agnostic across a domain-prefixed scheme
-/// that was never actually adopted); since `"contains".ends_with(".contains")`
-/// is false (the suffix is longer than the whole string it's supposedly a
-/// suffix of), that suffix check silently matched NOTHING against real
-/// ingest output — `containment_children` was always empty and the
-/// child-completeness gate accepted every submission unconditionally. Exact
-/// string equality against the one value ingest actually writes is both
-/// correct and the smallest fix; if a second containment kind is ever
-/// introduced, widen this match explicitly rather than reintroducing a
-/// suffix guess.
-pub(crate) const CONTAINS_KIND: &str = "contains";
-
-/// Whether `kind` is the containment edge kind.
-pub(crate) fn is_containment_kind(kind: &str) -> bool {
-    kind == CONTAINS_KIND
+/// Whether `edge` is a structural containment edge — the sole
+/// [`EdgeFamily::Contains`] family (§4.1:672). Family-typed, so no string
+/// match: a `depends_on` verb can never be mistaken for containment.
+pub(crate) fn is_containment_edge(edge: &Edge) -> bool {
+    edge.edge_family == EdgeFamily::Contains
 }
 
 /// Reads the EXACT containment children of `parent` — one filtered edge
@@ -123,7 +107,7 @@ pub async fn containment_children<S: EnrichmentStore>(
     let mut children = Vec::new();
     while let Some(edge) = stream.next().await {
         let edge = edge.map_err(HandlerError::Store)?;
-        if is_containment_kind(edge.kind.as_str()) {
+        if is_containment_edge(&edge) {
             children.push(edge.to);
         }
     }
@@ -309,7 +293,8 @@ mod tests {
         Edge {
             from: NodeIdBuilder::new(artifact).segment(from).build(),
             to: NodeIdBuilder::new(artifact).segment(to).build(),
-            kind: CONTAINS_KIND.into(),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
             scope: Scope::Artifact(artifact.clone()),
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,

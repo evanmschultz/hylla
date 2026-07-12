@@ -446,8 +446,8 @@ mod tests {
     use std::sync::Arc;
 
     use hylla_model::{
-        ArtifactRef, ConfidenceTier, Edge as ModelEdge, Node as ModelNode, NodeCore, NodeIdBuilder,
-        Version, VersionWindow,
+        ArtifactRef, ConfidenceTier, Edge as ModelEdge, EdgeFamily, Node as ModelNode, NodeCore,
+        NodeIdBuilder, Version, VersionWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
@@ -478,14 +478,11 @@ mod tests {
         ModelEdge {
             from: NodeIdBuilder::new(artifact).segment(from).build(),
             to: NodeIdBuilder::new(artifact).segment(to).build(),
-            // The ONE canonical containment-edge kind real ingest writes (see
-            // `hylla_enrich::handlers::context::CONTAINS_KIND`) — this fixture
-            // previously used a stale `"code.contains"` domain-prefixed guess
-            // that `is_containment_kind` (exact-match, no suffix guessing)
-            // correctly does not recognize, which silently broke every test
-            // in this module that exercises the containment gate through the
-            // MCP tool layer.
-            kind: "contains".into(),
+            // The ONE canonical containment family real ingest writes
+            // (`EdgeFamily::Contains`, relation_kind None) — the containment
+            // gate keys on the family, so this fixture must set it exactly.
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
             scope: Scope::Artifact(artifact.clone()),
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,

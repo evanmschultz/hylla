@@ -173,7 +173,8 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use hylla_model::{
-        ChangeSet, ConfidenceTier, Edge, Node, NodeCore, NodeIdBuilder, Version, VersionWindow,
+        ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder, Version,
+        VersionWindow,
     };
     use pretty_assertions::assert_eq;
 
@@ -202,7 +203,8 @@ mod tests {
         Edge {
             from: from.core.id.clone(),
             to: to.core.id.clone(),
-            kind: "imports".into(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("imports".into()),
             scope: Scope::Artifact(artifact.clone()),
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,

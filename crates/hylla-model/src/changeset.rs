@@ -133,6 +133,34 @@ mod tests {
     }
 
     #[test]
+    fn one_invalid_edge_fails_the_whole_batch() {
+        use crate::edge::{ConfidenceTier, Edge, EdgeError, EdgeFamily};
+
+        let artifact = artifact();
+        let from = NodeIdBuilder::new(&artifact).segment("a").build();
+        let to = NodeIdBuilder::new(&artifact).segment("b").build();
+        let mut cs = empty_changeset();
+        // depends_on WITHOUT a relation_kind — family-conditional invariant
+        // must reject at the ChangeSet gate, all-or-nothing.
+        cs.edges.push(Edge {
+            from,
+            to,
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: None,
+            scope: Scope::Artifact(artifact),
+            algo_provenance: SmolStr::from("tree-sitter@0.1.0"),
+            confidence: 0.9,
+            confidence_tier: ConfidenceTier::Extracted,
+            version: VersionWindow::open(Version::new(1)),
+        });
+
+        assert_eq!(
+            cs.validate().unwrap_err(),
+            ChangeSetError::Edge(EdgeError::RelationKindRequired)
+        );
+    }
+
+    #[test]
     fn evict_file_paths_carries_camino_paths() {
         let mut cs = empty_changeset();
         cs.evict_file_paths.push(Utf8PathBuf::from("src/old.rs"));

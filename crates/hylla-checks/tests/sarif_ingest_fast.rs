@@ -152,10 +152,7 @@ async fn zizmor_sarif_lands_finding_nodes_edged_to_the_real_workflow_nodes() {
             .collect()
             .await
     };
-    let flag_edges: Vec<_> = all_edges
-        .iter()
-        .filter(|e| e.kind.as_str() == "flags")
-        .collect();
+    let flag_edges: Vec<_> = all_edges.iter().filter(|e| e.label() == "flags").collect();
     assert_eq!(flag_edges.len(), 7);
     assert!(
         flag_edges.iter().all(|e| e.to == ci_node.core.id),
@@ -299,7 +296,7 @@ async fn same_rule_at_two_locations_keeps_stable_identity_across_reordering() {
                 })
                 .map(|r| r.expect("edge read"))
                 .filter(|e| {
-                    let matches = e.kind.as_str() == "flags" && e.to == target;
+                    let matches = e.label() == "flags" && e.to == target;
                     async move { matches }
                 })
                 .collect()

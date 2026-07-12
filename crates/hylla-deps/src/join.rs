@@ -19,8 +19,8 @@ use camino::Utf8PathBuf;
 use futures::StreamExt;
 use hylla_findings::{Finding, FindingError, Severity, SourceLocation};
 use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeQuery, Node, NodeCore, NodeId, NodeIdBuilder,
-    NodeQuery, Scope, Version, VersionWindow,
+    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, Node, NodeCore, NodeId,
+    NodeIdBuilder, NodeQuery, Scope, Version, VersionWindow,
 };
 use hylla_storage::{Storage, StorageError};
 use thiserror::Error;
@@ -172,7 +172,8 @@ pub async fn land_drift_findings(
             edges.push(Edge {
                 from: finding_id,
                 to: target.clone(),
-                kind: FLAGS_EDGE_KIND.into(),
+                edge_family: EdgeFamily::DependsOn,
+                relation_kind: Some(FLAGS_EDGE_KIND.into()),
                 scope: scope.clone(),
                 algo_provenance: DRIFT_PROVENANCE.into(),
                 confidence: 1.0,

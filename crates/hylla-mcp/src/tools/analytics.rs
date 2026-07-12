@@ -328,8 +328,8 @@ mod tests {
     use std::sync::Arc;
 
     use hylla_model::{
-        ArtifactRef, ChangeSet, ConfidenceTier, Edge, Node, NodeCore, NodeIdBuilder, Scope,
-        Version, VersionWindow,
+        ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
+        Scope, Version, VersionWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
@@ -360,7 +360,8 @@ mod tests {
         Edge {
             from: from.core.id.clone(),
             to: to.core.id.clone(),
-            kind: "calls".into(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("calls".into()),
             scope,
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
@@ -584,7 +585,8 @@ mod tests {
         let expresses = Edge {
             from: member.core.id.clone(),
             to: concept.core.id.clone(),
-            kind: "expresses".into(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("expresses".into()),
             scope: Scope::Artifact(artifact.clone()),
             algo_provenance: "human-curated".into(),
             confidence: 1.0,

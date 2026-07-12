@@ -45,8 +45,8 @@
 use std::collections::{HashMap, HashSet};
 
 use hylla_model::{
-    ArtifactRef, ConfidenceTier, Edge, Node, NodeCore, NodeId, NodeIdBuilder, Scope, SlugDeduper,
-    Version, VersionWindow,
+    ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId, NodeIdBuilder, Scope,
+    SlugDeduper, Version, VersionWindow,
 };
 use thiserror::Error;
 
@@ -672,7 +672,8 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) ->
     Edge {
         from: from.clone(),
         to: to.clone(),
-        kind: "contains".into(),
+        edge_family: EdgeFamily::Contains,
+        relation_kind: None,
         scope: scope.clone(),
         algo_provenance: "hylla-ingest.code_builder@0.1.0".into(),
         confidence: 1.0,
@@ -685,7 +686,8 @@ fn import_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) -> E
     Edge {
         from: from.clone(),
         to: to.clone(),
-        kind: "imports".into(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
         scope: scope.clone(),
         algo_provenance: "hylla-ingest.imports@0.1.0".into(),
         confidence: 0.6,
@@ -698,7 +700,11 @@ fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) -> E
     Edge {
         from: from.clone(),
         to: to.clone(),
-        kind: "renamed-to".into(),
+        // Rename-alias edges (§6.9) carry the `renamed-to` verb; the three
+        // structural families offer no dedicated alias family, so they ride
+        // the open-enumeration `depends_on` verb slot.
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("renamed-to".into()),
         scope: scope.clone(),
         algo_provenance: "hylla-ingest.rename_registry@0.1.0".into(),
         confidence: 0.8,

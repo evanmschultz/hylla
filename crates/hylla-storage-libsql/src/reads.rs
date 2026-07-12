@@ -20,8 +20,8 @@ use std::num::NonZeroU32;
 
 use futures::stream::{BoxStream, try_unfold};
 use hylla_model::{
-    ArtifactRef, ConfidenceTier, Cursor, Edge, EdgeQuery, Enrichment, Locator, Node, NodeCore,
-    NodeId, NodeIdBuilder, NodeQuery, Page, Scope, Version, VersionWindow,
+    ArtifactRef, ConfidenceTier, Cursor, Edge, EdgeFamily, EdgeQuery, Enrichment, Locator, Node,
+    NodeCore, NodeId, NodeIdBuilder, NodeQuery, Page, Scope, Validate, Version, VersionWindow,
 };
 use libsql::{Connection, Row, Value};
 
@@ -32,8 +32,8 @@ use crate::{LibsqlError, LibsqlStorage, scope_columns};
 const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, kind, name, \
      locator_json, version_start, version_end, enrichment_json, content";
 
-const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, kind, \
-     algo_provenance, confidence, confidence_tier, version_start, version_end";
+const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, edge_family, \
+     relation_kind, algo_provenance, confidence, confidence_tier, version_start, version_end";
 
 impl LibsqlStorage {
     /// Reads one node by `id` within `scope`, at HEAD (the currently-open
@@ -135,7 +135,8 @@ impl LibsqlStorage {
             ResumeKey::Edge(
                 e.from.as_str().to_string(),
                 e.to.as_str().to_string(),
-                e.kind.to_string(),
+                e.edge_family.as_str().to_string(),
+                e.relation_kind.as_deref().unwrap_or("").to_string(),
             )
         }))
     }
@@ -231,9 +232,15 @@ fn edge_predicates(q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
         params.push(Value::Text(branch.to_string()));
     }
 
+    // `EdgeQuery.kinds` filters by the edge's semantic LABEL — the
+    // `relation_kind` verb when present, else the `edge_family` token
+    // (mirrors `Edge::label`). The split into two physical columns is
+    // transparent to callers, who still pass `imports`/`contains`/etc.
     if !q.kinds.is_empty() {
         let placeholders = vec!["?"; q.kinds.len()].join(", ");
-        clauses.push(format!("kind IN ({placeholders})"));
+        clauses.push(format!(
+            "COALESCE(NULLIF(relation_kind, ''), edge_family) IN ({placeholders})"
+        ));
         for kind in &q.kinds {
             params.push(Value::Text(kind.to_string()));
         }
@@ -305,24 +312,27 @@ fn nodes_sql(q: &NodeQuery, after: Option<&str>, limit: Option<i64>) -> (String,
 }
 
 /// Builds the full SQL + params for an `edges` read — mirrors
-/// [`nodes_sql`], ordered by `(from_id, to_id, kind)` and resuming via a
-/// SQLite row-value comparison against that same tuple (the ordering +
-/// resume-key shape `cursor.rs`'s [`ResumeKey::Edge`] assumes).
+/// [`nodes_sql`], ordered by the `(from_id, to_id, edge_family,
+/// relation_kind)` edge identity and resuming via a SQLite row-value
+/// comparison against that same tuple (the ordering + resume-key shape
+/// `cursor.rs`'s [`ResumeKey::Edge`] assumes).
 fn edges_sql(
     q: &EdgeQuery,
-    after: Option<&(String, String, String)>,
+    after: Option<&(String, String, String, String)>,
     limit: Option<i64>,
 ) -> (String, Vec<Value>) {
     let (mut clauses, mut params) = edge_predicates(q);
-    if let Some((from, to, kind)) = after {
-        clauses.push("(from_id, to_id, kind) > (?, ?, ?)".to_string());
+    if let Some((from, to, edge_family, relation_kind)) = after {
+        clauses.push("(from_id, to_id, edge_family, relation_kind) > (?, ?, ?, ?)".to_string());
         params.push(Value::Text(from.clone()));
         params.push(Value::Text(to.clone()));
-        params.push(Value::Text(kind.clone()));
+        params.push(Value::Text(edge_family.clone()));
+        params.push(Value::Text(relation_kind.clone()));
     }
 
     let mut sql = format!(
-        "SELECT {EDGE_COLUMNS} FROM edges {} ORDER BY from_id ASC, to_id ASC, kind ASC",
+        "SELECT {EDGE_COLUMNS} FROM edges {} \
+         ORDER BY from_id ASC, to_id ASC, edge_family ASC, relation_kind ASC",
         where_clause(&clauses)
     );
     if let Some(limit) = limit {
@@ -460,22 +470,30 @@ fn row_to_edge(row: &Row) -> Result<Edge, LibsqlError> {
     let branch: String = row.get(2)?;
     let from_id: String = row.get(3)?;
     let to_id: String = row.get(4)?;
-    let kind: String = row.get(5)?;
-    let algo_provenance: String = row.get(6)?;
-    let confidence: f64 = row.get(7)?;
-    let confidence_tier: String = row.get(8)?;
-    let version_start: i64 = row.get(9)?;
-    let version_end: Option<i64> = row.get(10)?;
+    let edge_family: String = row.get(5)?;
+    let relation_kind: String = row.get(6)?;
+    let algo_provenance: String = row.get(7)?;
+    let confidence: f64 = row.get(8)?;
+    let confidence_tier: String = row.get(9)?;
+    let version_start: i64 = row.get(10)?;
+    let version_end: Option<i64> = row.get(11)?;
 
     let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
     let from = parse_node_id(&from_id)?;
     let to = parse_node_id(&to_id)?;
+    let edge_family = EdgeFamily::from_token(&edge_family).ok_or_else(|| {
+        LibsqlError::CorruptRow(format!("unknown stored edge_family: {edge_family:?}"))
+    })?;
+    // Empty-string sentinel decodes back to `None` (contains /
+    // defines_value_of); any non-empty value is the `depends_on` verb.
+    let relation_kind = (!relation_kind.is_empty()).then(|| relation_kind.into());
     let confidence_tier = confidence_tier_from_str(&confidence_tier)?;
 
-    Ok(Edge {
+    let edge = Edge {
         from,
         to,
-        kind: kind.into(),
+        edge_family,
+        relation_kind,
         scope,
         algo_provenance: algo_provenance.into(),
         #[allow(clippy::cast_possible_truncation)]
@@ -485,7 +503,13 @@ fn row_to_edge(row: &Row) -> Result<Edge, LibsqlError> {
             version_start: Version::new(version_start),
             version_end: version_end.map(Version::new),
         },
-    })
+    };
+    // Fail loud: never yield a family/relation_kind combo the model rejects —
+    // a corrupt row (e.g. relation_kind stored on a `contains` edge) surfaces
+    // as CorruptRow, not a silently-invalid Edge handed to callers.
+    edge.validate()
+        .map_err(|e| LibsqlError::CorruptRow(format!("invalid stored edge: {e}")))?;
+    Ok(edge)
 }
 
 #[cfg(test)]
@@ -519,7 +543,8 @@ mod tests {
         Edge {
             from: from_id,
             to: to_id,
-            kind: "imports".into(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("imports".into()),
             scope: Scope::Artifact(artifact.clone()),
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
@@ -712,6 +737,150 @@ mod tests {
             .expect("first edge page");
         assert_eq!(page.items.len(), 1);
         assert!(page.truncated);
+    }
+
+    /// A `contains` edge (family `Contains`, `relation_kind` None) and a
+    /// `depends_on` edge (family `DependsOn`, verb `Some`) survive a full
+    /// write→read round-trip with BOTH discriminator columns intact — the
+    /// empty-string relation_kind sentinel decodes back to `None`.
+    #[tokio::test]
+    async fn edge_family_and_relation_kind_round_trip() {
+        let storage = store().await;
+        let artifact = artifact();
+        let a = make_node(&artifact, "a", 1);
+        let b = make_node(&artifact, "b", 1);
+
+        let from = NodeIdBuilder::new(&artifact).segment("a").build();
+        let to = NodeIdBuilder::new(&artifact).segment("b").build();
+        let contains = Edge {
+            from: from.clone(),
+            to: to.clone(),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "structural-ingest@v1".into(),
+            confidence: 1.0,
+            confidence_tier: Tier::Extracted,
+            version: VersionWindow::open(Version::new(1)),
+        };
+        // Same (from, to) as `contains` but a distinct family+verb — must
+        // persist as a SEPARATE row (identity now includes both columns).
+        let imports = edge_between(&artifact, "a", "b", 1);
+
+        let mut cs = make_changeset(Scope::Artifact(artifact.clone()), vec![a, b]);
+        cs.edges = vec![contains, imports];
+        apply(&storage, cs).await;
+
+        let mut got: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("stream item"))
+            .collect()
+            .await;
+        got.sort_by_key(|e| e.edge_family.as_str());
+        assert_eq!(got.len(), 2, "both edges coexist under distinct identity");
+        assert_eq!(got[0].edge_family, EdgeFamily::Contains);
+        assert_eq!(got[0].relation_kind, None);
+        assert_eq!(got[1].edge_family, EdgeFamily::DependsOn);
+        assert_eq!(got[1].relation_kind.as_deref(), Some("imports"));
+    }
+
+    /// Read-path fail-loud: a row whose stored family/relation_kind combo the
+    /// model rejects (here a `contains` edge carrying a verb — impossible via
+    /// `apply`, only reachable through raw corruption) surfaces as
+    /// [`LibsqlError::CorruptRow`], never as a silently-invalid `Edge`.
+    #[tokio::test]
+    async fn read_rejects_invalid_family_relation_kind_combo() {
+        let storage = store().await;
+        let artifact = artifact();
+        let a = make_node(&artifact, "a", 1);
+        let b = make_node(&artifact, "b", 1);
+        let contains = Edge {
+            from: NodeIdBuilder::new(&artifact).segment("a").build(),
+            to: NodeIdBuilder::new(&artifact).segment("b").build(),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "structural-ingest@v1".into(),
+            confidence: 1.0,
+            confidence_tier: Tier::Extracted,
+            version: VersionWindow::open(Version::new(1)),
+        };
+        let mut cs = make_changeset(Scope::Artifact(artifact.clone()), vec![a, b]);
+        cs.edges = vec![contains];
+        apply(&storage, cs).await;
+
+        // Corrupt the row out-of-band: a verb on a `contains` edge — a combo
+        // `Edge::validate` forbids and `apply` can never produce.
+        storage
+            .conn
+            .execute(
+                "UPDATE edges SET relation_kind = 'imports' WHERE edge_family = 'contains'",
+                (),
+            )
+            .await
+            .expect("raw corrupt update");
+
+        let err = storage
+            .edges(EdgeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                ..Default::default()
+            })
+            .map(|r| r.expect_err("corrupt combo must reject"))
+            .next()
+            .await
+            .expect("one stream item");
+        assert!(matches!(err, LibsqlError::CorruptRow(_)));
+    }
+
+    /// Forward-only versioning is keyed on the new
+    /// `(from, to, edge_family, relation_kind)` identity: rewriting the SAME
+    /// depends_on edge at a later version closes the prior window, and an
+    /// `as_of_version` read still resolves the historical row.
+    #[tokio::test]
+    async fn edge_time_travel_survives_family_split() {
+        let storage = store().await;
+        let artifact = artifact();
+        let a = make_node(&artifact, "a", 1);
+        let b = make_node(&artifact, "b", 1);
+        let mut cs = make_changeset(Scope::Artifact(artifact.clone()), vec![a, b]);
+        cs.edges = vec![edge_between(&artifact, "a", "b", 1)];
+        apply(&storage, cs).await;
+
+        // v2 of the SAME edge identity (confidence bumped) closes v1's window.
+        let mut v2 = edge_between(&artifact, "a", "b", 2);
+        v2.confidence = 0.5;
+        let a2 = make_node(&artifact, "a", 2);
+        let b2 = make_node(&artifact, "b", 2);
+        let mut cs2 = make_changeset(Scope::Artifact(artifact.clone()), vec![a2, b2]);
+        cs2.edges = vec![v2];
+        apply(&storage, cs2).await;
+
+        let head: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            })
+            .map(|r| r.expect("head"))
+            .collect()
+            .await;
+        assert_eq!(head.len(), 1, "HEAD sees exactly one open row");
+        assert!((head[0].confidence - 0.5).abs() < f32::EPSILON);
+
+        let historical: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                as_of_version: Some(Version::new(1)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("as_of"))
+            .collect()
+            .await;
+        assert_eq!(historical.len(), 1, "as_of(1) resolves the closed v1 row");
+        assert!((historical[0].confidence - 0.9).abs() < f32::EPSILON);
+        assert_eq!(historical[0].relation_kind.as_deref(), Some("imports"));
     }
 
     #[tokio::test]

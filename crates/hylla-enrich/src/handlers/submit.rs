@@ -130,7 +130,8 @@ async fn submit_one<S: EnrichmentStore>(
 #[cfg(test)]
 mod tests {
     use hylla_model::{
-        ArtifactRef, ConfidenceTier, Edge, Node, NodeCore, NodeIdBuilder, Version, VersionWindow,
+        ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder, Version,
+        VersionWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use hylla_test_support::fixtures::test_artifact;
@@ -165,7 +166,8 @@ mod tests {
         Edge {
             from: NodeIdBuilder::new(artifact).segment(from).build(),
             to: NodeIdBuilder::new(artifact).segment(to).build(),
-            kind: crate::handlers::context::CONTAINS_KIND.into(),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
             scope: Scope::Artifact(artifact.clone()),
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,

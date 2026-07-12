@@ -102,16 +102,25 @@ export interface GraphNode {
 
 export type ConfidenceTier = "EXTRACTED" | "INFERRED" | "AMBIGUOUS";
 
-/** `hylla_model::Edge`. */
+/** `hylla_model::Edge`. `edge_family` = structural discriminator
+ * (`contains` / `depends_on` / `defines_value_of`); `relation_kind` = the
+ * dependency verb, populated ONLY on `depends_on` rows, `null` otherwise. */
 export interface GraphEdge {
   from: string;
   to: string;
-  kind: string;
+  edge_family: string;
+  relation_kind: string | null;
   scope: Scope;
   algo_provenance: string;
   confidence: number;
   confidence_tier: ConfidenceTier;
   version: GraphVersionWindow;
+}
+
+/** Human-facing relation label: mirrors Rust `Edge::label()` — the
+ * `relation_kind` verb when present, else the `edge_family` token. */
+export function edgeLabel(edge: GraphEdge): string {
+  return edge.relation_kind ?? edge.edge_family;
 }
 
 /** `hylla_search::analytics::Community` — one concept group. */

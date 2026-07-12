@@ -13,8 +13,8 @@
 use futures::StreamExt;
 use hylla_findings::{Finding, FindingError, SourceLocation};
 use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Edge, Node, NodeCore, NodeIdBuilder, NodeQuery, Scope,
-    Version, VersionWindow,
+    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
+    NodeQuery, Scope, Version, VersionWindow,
 };
 use hylla_storage::{Storage, StorageError};
 use thiserror::Error;
@@ -166,7 +166,8 @@ pub async fn land_findings(
             cs_edges.push(Edge {
                 from: finding_id,
                 to: target.core.id.clone(),
-                kind: FLAGS_EDGE_KIND.into(),
+                edge_family: EdgeFamily::DependsOn,
+                relation_kind: Some(FLAGS_EDGE_KIND.into()),
                 scope: scope.clone(),
                 algo_provenance: SARIF_INGEST_PROVENANCE.into(),
                 confidence: 0.7,

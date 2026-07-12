@@ -145,7 +145,7 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
     let alias_edges: Vec<_> = out_v2
         .edges
         .iter()
-        .filter(|e| e.kind.as_str() == "renamed-to")
+        .filter(|e| e.label() == "renamed-to")
         .collect();
     assert_eq!(
         alias_edges.len(),
@@ -250,7 +250,7 @@ async fn builder_code_stable_reingest_of_an_unrenamed_decl_keeps_the_same_id_and
 
     assert_eq!(id_v1, id_v2, "an unrenamed decl keeps the same id");
     assert!(
-        out_v2.edges.iter().all(|e| e.kind.as_str() != "renamed-to"),
+        out_v2.edges.iter().all(|e| e.label() != "renamed-to"),
         "no rename alias edge is minted when nothing was renamed"
     );
 }
@@ -295,7 +295,7 @@ async fn builder_code_containment_and_import_edges_are_built_with_the_right_prov
     let contains = out
         .edges
         .iter()
-        .find(|e| e.kind.as_str() == "contains" && e.to == method_id)
+        .find(|e| e.label() == "contains" && e.to == method_id)
         .expect("contains edge from the impl block to its method");
     assert_eq!(contains.from, impl_id);
     assert_eq!(
@@ -306,7 +306,7 @@ async fn builder_code_containment_and_import_edges_are_built_with_the_right_prov
     let import = out
         .edges
         .iter()
-        .find(|e| e.kind.as_str() == "imports")
+        .find(|e| e.label() == "imports")
         .expect("an imports edge for the use_declaration");
     assert_eq!(
         import.confidence_tier,
@@ -416,7 +416,7 @@ async fn builder_code_sibling_insertion_above_unchanged_decls_does_not_misattrib
 
     // No fabricated `renamed-to` edges: nothing was actually renamed.
     assert!(
-        out_v2.edges.iter().all(|e| e.kind.as_str() != "renamed-to"),
+        out_v2.edges.iter().all(|e| e.label() != "renamed-to"),
         "inserting an unrelated new sibling must never mint a rename alias edge"
     );
 
@@ -530,7 +530,7 @@ async fn builder_code_rename_plus_new_sibling_inserted_before_it_does_not_misatt
     let alias_edges: Vec<_> = out_v2
         .edges
         .iter()
-        .filter(|e| e.kind.as_str() == "renamed-to")
+        .filter(|e| e.label() == "renamed-to")
         .collect();
     assert_eq!(
         alias_edges.len(),
@@ -638,7 +638,7 @@ async fn builder_code_ambiguous_name_similarity_tie_mints_fresh_ids_for_both_nev
     );
 
     assert!(
-        out_v2.edges.iter().all(|e| e.kind.as_str() != "renamed-to"),
+        out_v2.edges.iter().all(|e| e.label() != "renamed-to"),
         "an ambiguous tie must never mint a renamed-to edge for either candidate"
     );
 

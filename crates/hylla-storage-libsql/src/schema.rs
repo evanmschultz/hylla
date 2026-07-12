@@ -58,17 +58,18 @@ CREATE TABLE IF NOT EXISTS edges (
     branch TEXT NOT NULL,
     from_id TEXT NOT NULL,
     to_id TEXT NOT NULL,
-    kind TEXT NOT NULL,
+    edge_family TEXT NOT NULL,
+    relation_kind TEXT NOT NULL DEFAULT '',
     algo_provenance TEXT NOT NULL,
     confidence REAL NOT NULL,
     confidence_tier TEXT NOT NULL,
     version_start INTEGER NOT NULL,
     version_end INTEGER,
-    PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, kind, version_start)
+    PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
 );
 
 CREATE INDEX IF NOT EXISTS idx_edges_identity
-    ON edges (scope_kind, artifact_id, branch, from_id, to_id, kind);
+    ON edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind);
 "#;
 
 impl LibsqlStorage {

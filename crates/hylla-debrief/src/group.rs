@@ -15,6 +15,8 @@ use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroU32;
 
+#[cfg(test)]
+use hylla_model::EdgeFamily;
 use hylla_model::{Edge, NodeId, Scope};
 
 /// The graph-read capability [`build_graph_group`] needs: given a scope and
@@ -98,7 +100,7 @@ pub async fn build_graph_group<S: GraphSource>(
 
         let outgoing = source.outgoing_edges(scope, &id).await?;
         for edge in outgoing {
-            if !edge_kinds.is_empty() && !edge_kinds.iter().any(|k| k == edge.kind.as_str()) {
+            if !edge_kinds.is_empty() && !edge_kinds.iter().any(|k| k == edge.label()) {
                 continue;
             }
             let next = edge.to.clone();
@@ -159,7 +161,8 @@ mod tests {
         Edge {
             from,
             to,
-            kind: kind.into(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some(kind.into()),
             scope: Scope::Artifact(artifact()),
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,

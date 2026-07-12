@@ -11,7 +11,7 @@
 use futures::StreamExt;
 use hylla_model::{EdgeQuery, NodeCore, NodeId, NodeQuery, Scope};
 
-use crate::handlers::context::{EnrichmentStore, HandlerError, is_containment_kind};
+use crate::handlers::context::{EnrichmentStore, HandlerError, is_containment_edge};
 use crate::plan::EnrichmentPlan;
 use crate::policy::{Eligibility, EligibilityPolicy};
 use crate::ready::{EnrichState, ReadyBatch};
@@ -54,7 +54,7 @@ pub async fn enrichment_ready<S: EnrichmentStore>(
     let mut deps: Vec<(NodeId, NodeId)> = Vec::new();
     while let Some(edge) = edge_stream.next().await {
         let edge = edge.map_err(HandlerError::Store)?;
-        if is_containment_kind(edge.kind.as_str()) {
+        if is_containment_edge(&edge) {
             deps.push((edge.from, edge.to));
         }
     }
@@ -66,8 +66,8 @@ pub async fn enrichment_ready<S: EnrichmentStore>(
 #[cfg(test)]
 mod tests {
     use hylla_model::{
-        ArtifactRef, ChangeSet, ConfidenceTier, Edge, Enrichment, EnrichmentStatus, Node, NodeCore,
-        NodeIdBuilder, Version, VersionWindow,
+        ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus,
+        Node, NodeCore, NodeIdBuilder, Version, VersionWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use hylla_test_support::fixtures::test_artifact;
@@ -102,7 +102,8 @@ mod tests {
         Edge {
             from: NodeIdBuilder::new(artifact).segment(from).build(),
             to: NodeIdBuilder::new(artifact).segment(to).build(),
-            kind: crate::handlers::context::CONTAINS_KIND.into(),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
             scope: Scope::Artifact(artifact.clone()),
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,

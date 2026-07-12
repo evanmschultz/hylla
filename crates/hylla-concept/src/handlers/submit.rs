@@ -10,8 +10,8 @@
 //! actual `Storage::get_node`/`Storage::apply` IO.
 
 use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Edge, Node, NodeCore, NodeId, NodeIdBuilder, Scope,
-    Version, VersionWindow,
+    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId,
+    NodeIdBuilder, Scope, Version, VersionWindow,
 };
 use hylla_storage::{Storage, StorageError};
 use smol_str::SmolStr;
@@ -154,7 +154,8 @@ pub async fn submit_concepts(
             .map(|from| Edge {
                 from: from.clone(),
                 to: concept_id.clone(),
-                kind: SmolStr::from("expresses"),
+                edge_family: EdgeFamily::DependsOn,
+                relation_kind: Some(SmolStr::from("expresses")),
                 scope: Scope::Artifact(artifact.clone()),
                 algo_provenance: SmolStr::from(HUMAN_CURATED_PROVENANCE),
                 confidence: 1.0,

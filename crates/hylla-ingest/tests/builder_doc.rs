@@ -100,7 +100,7 @@ async fn builder_doc_markdown_fixture_yields_a_nested_section_chain_with_slugs()
     assert!(
         out.edges
             .iter()
-            .any(|e| e.kind.as_str() == "contains" && e.to == usage_id),
+            .any(|e| e.label() == "contains" && e.to == usage_id),
         "Usage is contains-linked from its parent"
     );
 }
@@ -239,7 +239,7 @@ async fn builder_doc_heading_rename_reingest_keeps_the_primary_id_and_mints_an_a
     let alias_edges: Vec<_> = out_v2
         .edges
         .iter()
-        .filter(|e| e.kind.as_str() == "renamed-to")
+        .filter(|e| e.label() == "renamed-to")
         .collect();
     assert_eq!(alias_edges.len(), 1, "exactly one rename alias edge");
     assert_eq!(alias_edges[0].from, overview_id);
@@ -350,7 +350,7 @@ async fn builder_doc_pdf_fixture_yields_doc_and_page_nodes_with_blob_refs_and_pa
     let contains = out
         .edges
         .iter()
-        .find(|e| e.kind.as_str() == "contains" && e.from == doc_node.core.id)
+        .find(|e| e.label() == "contains" && e.from == doc_node.core.id)
         .expect("contains edge from doc.Doc to its page");
     assert_eq!(contains.to, page_nodes[0].core.id);
 

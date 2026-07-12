@@ -12,8 +12,8 @@ use camino::Utf8PathBuf;
 use futures::StreamExt as _;
 use hylla_gdd::{RenamePlan, reingest_changeset, rename_changeset};
 use hylla_model::{
-    ArtifactRef, ConfidenceTier, Edge, Enrichment, EnrichmentStatus, HashHex, Locator, Node,
-    NodeCore, NodeIdBuilder, Scope, Version, VersionWindow,
+    ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus, HashHex, Locator,
+    Node, NodeCore, NodeIdBuilder, Scope, Version, VersionWindow,
 };
 use hylla_storage_libsql::LibsqlStorage;
 
@@ -206,7 +206,8 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
     let touching = Edge {
         from: other_id.clone(),
         to: old_id.clone(),
-        kind: "references".into(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("references".into()),
         scope: scope.clone(),
         algo_provenance: "tree-sitter@0.1.0".into(),
         confidence: 0.95,

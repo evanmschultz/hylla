@@ -23,8 +23,8 @@ use hylla_concept::handlers::{SubmitConceptRequest, link_corpus, submit_concepts
 use hylla_config::ThresholdTable;
 use hylla_llm::{AnalogyJudge, ConceptCard, Embedder, LlmError, Verdict};
 use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Cursor, DriftFinding, Edge, EdgeQuery, Node, NodeId,
-    NodeQuery, Page, Scope, SearchHit, SearchQuery, Version, VersionWindow,
+    ArtifactRef, ChangeSet, ConfidenceTier, Cursor, DriftFinding, Edge, EdgeFamily, EdgeQuery,
+    Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Version, VersionWindow,
 };
 use hylla_storage::{ArtifactMeta, Storage, StorageError, VectorIndex};
 use hylla_storage_libsql::LibsqlStorage;
@@ -506,7 +506,8 @@ async fn link_corpus_preserves_a_human_curated_edge_and_demotes_the_losing_candi
     let human_edge = Edge {
         from,
         to,
-        kind: SmolStr::from("analogous-to"),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some(SmolStr::from("analogous-to")),
         scope: Scope::Corpus,
         algo_provenance: SmolStr::from(hylla_concept::HUMAN_CURATED_PROVENANCE),
         confidence: 1.0,

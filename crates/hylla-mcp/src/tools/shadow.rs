@@ -460,7 +460,7 @@ impl HyllaServer {
 mod tests {
     use std::sync::Arc;
 
-    use hylla_model::{ConfidenceTier, NodeCore, NodeIdBuilder};
+    use hylla_model::{ConfidenceTier, EdgeFamily, NodeCore, NodeIdBuilder};
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
@@ -490,11 +490,11 @@ mod tests {
         Edge {
             from: NodeIdBuilder::new(artifact).segment(from).build(),
             to: NodeIdBuilder::new(artifact).segment(to).build(),
-            // The ONE canonical containment-edge kind real ingest writes
-            // (see `hylla_enrich::handlers::context::CONTAINS_KIND`) —
-            // matches `crate::tools::enrich`'s fixture fix for the same
-            // stale `"code.contains"` domain-prefixed guess.
-            kind: "contains".into(),
+            // The ONE canonical containment family real ingest writes
+            // (`EdgeFamily::Contains`, relation_kind None) — matches
+            // `crate::tools::enrich`'s fixture for the same structural edge.
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
             scope: Scope::Artifact(artifact.clone()),
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,

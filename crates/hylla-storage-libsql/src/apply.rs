@@ -207,7 +207,12 @@ async fn apply_edge(
 ) -> Result<u64, LibsqlError> {
     let from_id = edge.from.as_str();
     let to_id = edge.to.as_str();
-    let kind = edge.kind.as_str();
+    let edge_family = edge.edge_family.as_str();
+    // Empty-string sentinel encodes `relation_kind = None` (contains /
+    // defines_value_of). Stored NOT NULL so it participates in the identity
+    // PRIMARY KEY — a NULL there would be treated as distinct per row by
+    // SQLite and break forward-only window-closing for non-depends_on edges.
+    let relation_kind = edge.relation_kind.as_deref().unwrap_or("");
     let new_start = edge.version.version_start.value();
 
     let closed = close_open_edge_window(
@@ -217,7 +222,8 @@ async fn apply_edge(
         branch,
         from_id,
         to_id,
-        kind,
+        edge_family,
+        relation_kind,
         new_start,
     )
     .await?;
@@ -226,10 +232,10 @@ async fn apply_edge(
 
     tx.execute(
         "INSERT INTO edges
-            (scope_kind, artifact_id, branch, from_id, to_id, kind,
+            (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
              algo_provenance, confidence, confidence_tier, version_start, version_end)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-         ON CONFLICT (scope_kind, artifact_id, branch, from_id, to_id, kind, version_start)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+         ON CONFLICT (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
          DO UPDATE SET
             algo_provenance = excluded.algo_provenance,
             confidence = excluded.confidence,
@@ -241,7 +247,8 @@ async fn apply_edge(
             branch,
             from_id,
             to_id,
-            kind,
+            edge_family,
+            relation_kind,
             edge.algo_provenance.as_str(),
             f64::from(edge.confidence),
             confidence_tier_str(edge.confidence_tier),
@@ -327,9 +334,10 @@ async fn close_open_node_window(
 }
 
 /// Edge counterpart of [`close_open_node_window`] — identical shape, keyed
-/// on the edge identity triple `(from_id, to_id, kind)` instead of a single
-/// `node_id`. See that function's doc comment for why the open row is looked
-/// up and validated explicitly rather than relying on a raw `<` filter.
+/// on the edge identity tuple `(from_id, to_id, edge_family, relation_kind)`
+/// instead of a single `node_id`. See that function's doc comment for why the
+/// open row is looked up and validated explicitly rather than relying on a
+/// raw `<` filter.
 ///
 /// # Errors
 /// [`LibsqlError::Version`] under the same condition as
@@ -342,16 +350,25 @@ async fn close_open_edge_window(
     branch: &str,
     from_id: &str,
     to_id: &str,
-    kind: &str,
+    edge_family: &str,
+    relation_kind: &str,
     new_start: i64,
 ) -> Result<u64, LibsqlError> {
     let mut rows = tx
         .query(
             "SELECT version_start FROM edges
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-               AND from_id = ?4 AND to_id = ?5 AND kind = ?6
+               AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
                AND version_end IS NULL",
-            (scope_kind, artifact_id, branch, from_id, to_id, kind),
+            (
+                scope_kind,
+                artifact_id,
+                branch,
+                from_id,
+                to_id,
+                edge_family,
+                relation_kind,
+            ),
         )
         .await?;
 
@@ -369,8 +386,8 @@ async fn close_open_edge_window(
     tx.execute(
         "UPDATE edges SET version_end = ?1
          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-           AND from_id = ?5 AND to_id = ?6 AND kind = ?7
-           AND version_start = ?8 AND version_end IS NULL",
+           AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
+           AND version_start = ?9 AND version_end IS NULL",
         (
             new_start,
             scope_kind,
@@ -378,7 +395,8 @@ async fn close_open_edge_window(
             branch,
             from_id,
             to_id,
-            kind,
+            edge_family,
+            relation_kind,
             open_start,
         ),
     )

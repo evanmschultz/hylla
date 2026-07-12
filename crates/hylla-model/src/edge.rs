@@ -9,6 +9,8 @@
 //! `INFERRED` (LLM/heuristic — used when no LSP or crossing a code↔non-code
 //! boundary), `AMBIGUOUS` (multiple unresolved candidates).
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 use thiserror::Error;
@@ -17,6 +19,72 @@ use crate::ids::NodeId;
 use crate::node::Validate;
 use crate::scope::Scope;
 use crate::version::VersionWindow;
+
+/// Structural edge-table family discriminator (SPEC §4.1:672, §6.7:1513).
+///
+/// Every edge carries exactly one family — the single physical edge table's
+/// primary discriminator. `relation_kind` (the dependency verb) is populated
+/// ONLY on [`EdgeFamily::DependsOn`] rows and is `None` on the other two
+/// (§4.1:673 — relation_kind refines `depends_on` only). Family-conditional
+/// validation lives in [`Edge::validate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeFamily {
+    /// Structural containment (package→file, `doc.Doc`→`doc.Section`).
+    /// `relation_kind` is always `None`.
+    Contains,
+    /// Dependency/reference relationship refined by a `relation_kind` verb
+    /// (`imports`, `calls`, `cites`, `analogous-to`, …). `relation_kind` is
+    /// always `Some`.
+    DependsOn,
+    /// Value-definition edge (a symbol defines a constant/enum value).
+    /// `relation_kind` is always `None`.
+    DefinesValueOf,
+}
+
+impl EdgeFamily {
+    /// Stable storage/wire token (`contains` / `depends_on` /
+    /// `defines_value_of`) — matches the §6.7:1513 family names and the
+    /// serde `snake_case` rename, so JSON and SQL agree byte-for-byte.
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EdgeFamily::Contains => "contains",
+            EdgeFamily::DependsOn => "depends_on",
+            EdgeFamily::DefinesValueOf => "defines_value_of",
+        }
+    }
+
+    /// Parses a storage/wire token back into a family — inverse of
+    /// [`Self::as_str`]. Unknown tokens return `None` (caller fails loud).
+    #[must_use]
+    pub fn from_token(token: &str) -> Option<Self> {
+        match token {
+            "contains" => Some(EdgeFamily::Contains),
+            "depends_on" => Some(EdgeFamily::DependsOn),
+            "defines_value_of" => Some(EdgeFamily::DefinesValueOf),
+            _ => None,
+        }
+    }
+
+    /// Whether an edge of this family carries a `relation_kind` verb — `true`
+    /// only for [`EdgeFamily::DependsOn`] (§4.1:673).
+    #[must_use]
+    pub fn carries_relation_kind(&self) -> bool {
+        // Explicit per-family arms (no wildcard): a future 4th family fails to
+        // compile here until its relation_kind stance is spelled out.
+        match self {
+            EdgeFamily::DependsOn => true,
+            EdgeFamily::Contains | EdgeFamily::DefinesValueOf => false,
+        }
+    }
+}
+
+impl fmt::Display for EdgeFamily {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// Coarse trust bucket for how an edge was sourced (SPEC §6.7.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,9 +104,21 @@ pub enum ConfidenceTier {
 /// Errors validating an [`Edge`].
 #[derive(Debug, Error, PartialEq)]
 pub enum EdgeError {
-    /// `kind` names the relationship (e.g. `imports`, `analogous-to`).
-    #[error("edge kind must not be empty")]
-    EmptyKind,
+    /// A [`EdgeFamily::DependsOn`] edge MUST name its dependency verb; the
+    /// `relation_kind` refines `depends_on` rows (SPEC §4.1:673, §2.10:298).
+    #[error("depends_on edge requires a non-empty relation_kind")]
+    RelationKindRequired,
+    /// `relation_kind` was `Some` but empty on a `depends_on` edge — empty is
+    /// never a valid verb (family-conditional, not unconditional non-empty).
+    #[error("edge relation_kind must not be empty")]
+    EmptyRelationKind,
+    /// `relation_kind` was set on a non-`depends_on` family — it is `NULL` on
+    /// `contains` / `defines_value_of` rows (SPEC §4.1:673).
+    #[error("{family} edge must not carry a relation_kind")]
+    RelationKindForbidden {
+        /// The offending non-`depends_on` family.
+        family: EdgeFamily,
+    },
     /// Every edge must declare what produced it — `<algo>@<semver>` or
     /// `human-curated` (SPEC §4.1).
     #[error("edge algo_provenance must not be empty")]
@@ -56,8 +136,13 @@ pub struct Edge {
     pub from: NodeId,
     /// Target node.
     pub to: NodeId,
-    /// Relationship kind (e.g. `imports`, `contains`, `analogous-to`).
-    pub kind: SmolStr,
+    /// Structural edge-table family — the primary discriminator (§4.1:672).
+    pub edge_family: EdgeFamily,
+    /// Dependency verb refining `depends_on` rows (e.g. `imports`, `calls`,
+    /// `analogous-to`); `None` on `contains` / `defines_value_of` (§4.1:673).
+    /// Invariant enforced in [`Edge::validate`]: `Some` iff
+    /// `edge_family == DependsOn`.
+    pub relation_kind: Option<SmolStr>,
     /// Where this edge lives: one artifact, or corpus-wide (concept edges).
     pub scope: Scope,
     /// `<algo-name>@<semver>` or `human-curated` — what produced this edge.
@@ -71,12 +156,34 @@ pub struct Edge {
     pub version: VersionWindow,
 }
 
+impl Edge {
+    /// The semantic relation name for display/grouping: the `relation_kind`
+    /// verb when present, else the family token. Lets callers that only need
+    /// a human-facing label stay agnostic to the family/verb split.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        self.relation_kind
+            .as_deref()
+            .unwrap_or_else(|| self.edge_family.as_str())
+    }
+}
+
 impl Validate for Edge {
     type Error = EdgeError;
 
     fn validate(&self) -> Result<(), EdgeError> {
-        if self.kind.is_empty() {
-            return Err(EdgeError::EmptyKind);
+        // Family-conditional: relation_kind is Some(non-empty) IFF DependsOn
+        // (§4.1:673, §2.10:298) — both directions fail loud.
+        // Explicit per-family arms (no wildcard): a future 4th family fails to
+        // compile until its relation_kind stance is spelled out here.
+        match (self.edge_family, self.relation_kind.as_deref()) {
+            (EdgeFamily::DependsOn, None) => return Err(EdgeError::RelationKindRequired),
+            (EdgeFamily::DependsOn, Some("")) => return Err(EdgeError::EmptyRelationKind),
+            (EdgeFamily::DependsOn, Some(_)) => {}
+            (family @ (EdgeFamily::Contains | EdgeFamily::DefinesValueOf), Some(_)) => {
+                return Err(EdgeError::RelationKindForbidden { family });
+            }
+            (EdgeFamily::Contains | EdgeFamily::DefinesValueOf, None) => {}
         }
         if self.algo_provenance.is_empty() {
             return Err(EdgeError::EmptyAlgoProvenance);
@@ -106,7 +213,8 @@ mod tests {
         Edge {
             from,
             to,
-            kind: SmolStr::from("imports"),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some(SmolStr::from("imports")),
             scope: Scope::Artifact(artifact),
             algo_provenance: SmolStr::from("tree-sitter@0.1.0"),
             confidence: 0.9,
@@ -121,10 +229,71 @@ mod tests {
     }
 
     #[test]
-    fn empty_kind_is_rejected() {
+    fn contains_family_with_no_relation_kind_validates() {
         let mut e = edge();
-        e.kind = SmolStr::default();
-        assert_eq!(e.validate().unwrap_err(), EdgeError::EmptyKind);
+        e.edge_family = EdgeFamily::Contains;
+        e.relation_kind = None;
+        assert!(e.validate().is_ok());
+    }
+
+    #[test]
+    fn depends_on_without_relation_kind_is_rejected() {
+        let mut e = edge();
+        e.relation_kind = None;
+        assert_eq!(e.validate().unwrap_err(), EdgeError::RelationKindRequired);
+    }
+
+    #[test]
+    fn depends_on_empty_relation_kind_is_rejected() {
+        let mut e = edge();
+        e.relation_kind = Some(SmolStr::default());
+        assert_eq!(e.validate().unwrap_err(), EdgeError::EmptyRelationKind);
+    }
+
+    #[test]
+    fn relation_kind_on_contains_is_rejected() {
+        let mut e = edge();
+        e.edge_family = EdgeFamily::Contains;
+        e.relation_kind = Some(SmolStr::from("imports"));
+        assert_eq!(
+            e.validate().unwrap_err(),
+            EdgeError::RelationKindForbidden {
+                family: EdgeFamily::Contains
+            }
+        );
+    }
+
+    #[test]
+    fn label_prefers_relation_kind_then_family() {
+        let mut e = edge();
+        assert_eq!(e.label(), "imports");
+        e.edge_family = EdgeFamily::Contains;
+        e.relation_kind = None;
+        assert_eq!(e.label(), "contains");
+    }
+
+    #[test]
+    fn edge_family_tokens_round_trip() {
+        for f in [
+            EdgeFamily::Contains,
+            EdgeFamily::DependsOn,
+            EdgeFamily::DefinesValueOf,
+        ] {
+            assert_eq!(EdgeFamily::from_token(f.as_str()), Some(f));
+        }
+        assert_eq!(EdgeFamily::from_token("bogus"), None);
+    }
+
+    #[test]
+    fn edge_family_serializes_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&EdgeFamily::DependsOn).unwrap(),
+            "\"depends_on\""
+        );
+        assert_eq!(
+            serde_json::to_string(&EdgeFamily::DefinesValueOf).unwrap(),
+            "\"defines_value_of\""
+        );
     }
 
     #[test]

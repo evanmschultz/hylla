@@ -133,7 +133,8 @@ pub async fn link_corpus(
         let candidate_edge = hylla_model::Edge {
             from: from.clone(),
             to: to.clone(),
-            kind: SmolStr::from(ANALOGOUS_TO),
+            edge_family: hylla_model::EdgeFamily::DependsOn,
+            relation_kind: Some(SmolStr::from(ANALOGOUS_TO)),
             scope: Scope::Corpus,
             algo_provenance: algo_provenance.clone(),
             confidence: accepted.verdict.confidence,
@@ -146,7 +147,7 @@ pub async fn link_corpus(
         edges_to_write.push(minted.canonical);
         outcome.accepted += 1;
         if let Some(mut demoted) = minted.demoted_candidate {
-            demoted.kind = SmolStr::from(ANALOGOUS_TO_CANDIDATE);
+            demoted.relation_kind = Some(SmolStr::from(ANALOGOUS_TO_CANDIDATE));
             edges_to_write.push(demoted);
             outcome.demoted += 1;
         }

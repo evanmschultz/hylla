@@ -22,8 +22,8 @@
 use camino::Utf8Path;
 use hylla_doc::DocLoader;
 use hylla_model::{
-    ArtifactRef, BlobRef, ConfidenceTier, Edge, Node, NodeCore, NodeId, NodeIdBuilder, Scope,
-    Version, VersionWindow,
+    ArtifactRef, BlobRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId, NodeIdBuilder,
+    Scope, Version, VersionWindow,
 };
 use hylla_storage::BlobStore;
 use thiserror::Error;
@@ -193,7 +193,8 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) ->
     Edge {
         from: from.clone(),
         to: to.clone(),
-        kind: "contains".into(),
+        edge_family: EdgeFamily::Contains,
+        relation_kind: None,
         scope: scope.clone(),
         algo_provenance: "hylla-ingest.docload_builder@0.1.0".into(),
         confidence: 1.0,

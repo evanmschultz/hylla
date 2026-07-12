@@ -13,6 +13,8 @@
 //! same identity, and the migrated edge has a different one) — that is
 //! precisely the "no orphaned edges" contract this module exists to keep.
 
+#[cfg(test)]
+use hylla_model::EdgeFamily;
 use hylla_model::{ChangeSet, Edge, ModelError, Node, NodeId, Scope, Version, VersionWindow};
 use thiserror::Error;
 
@@ -132,7 +134,8 @@ mod tests {
         Edge {
             from: from.clone(),
             to: to.clone(),
-            kind: "imports".into(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("imports".into()),
             scope: Scope::Artifact(artifact()),
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,

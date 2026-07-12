@@ -30,8 +30,8 @@ use bage::parser::{Adapter, Lang, Node as MdNode, ParseError, ParserPort as Bage
 use bage::region::hash_region;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
-    ArtifactRef, ConfidenceTier, Edge, HashHex, Locator, LocatorError, Node, NodeCore, NodeId,
-    NodeIdBuilder, Scope, SlugDeduper, Version, VersionWindow, derive_slug,
+    ArtifactRef, ConfidenceTier, Edge, EdgeFamily, HashHex, Locator, LocatorError, Node, NodeCore,
+    NodeId, NodeIdBuilder, Scope, SlugDeduper, Version, VersionWindow, derive_slug,
 };
 use thiserror::Error;
 
@@ -362,7 +362,8 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) ->
     Edge {
         from: from.clone(),
         to: to.clone(),
-        kind: "contains".into(),
+        edge_family: EdgeFamily::Contains,
+        relation_kind: None,
         scope: scope.clone(),
         algo_provenance: "hylla-ingest.doc_builder@0.1.0".into(),
         confidence: 1.0,
@@ -375,7 +376,9 @@ fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) -> E
     Edge {
         from: from.clone(),
         to: to.clone(),
-        kind: "renamed-to".into(),
+        // Rename-alias edge (§6.9) — see code builder's rename_edge note.
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("renamed-to".into()),
         scope: scope.clone(),
         algo_provenance: "hylla-ingest.doc_rename_registry@0.1.0".into(),
         confidence: 0.8,
