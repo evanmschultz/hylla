@@ -77,6 +77,12 @@ prod-vs-test check · SPEC amendments batch.
 ## Audit follow-ups (from 2026-07-12 quality audit; too deep for Wave 0/1 — do not lose)
 
 ```toon
+audit_fu_extra[2]{id,what,why_deferred,unblocked_by}:
+  AF5,"prod std::env::set_var plumbing (hylla-cli ingest.rs:216,230 + hylla-mcp tools/ingest.rs set HYLLA_DOC__PDFIUM_LIB_PATH for hylla-doc loader)","env-as-IPC violates sole-env-reader SPIRIT (guard covers reads only); pre-existing, works; proper fix = explicit pdfium path param through config/loader API","small refactor unit any wave; touches hylla-doc loader signature"
+  AF6,"builders repeatedly leave rustfmt-dirty code (2 lane gates failed fmt-only)","process nit; fix = fmt-before-done clause now standard in spawn prompts","monitor; if recurs after clause, add PostToolUse fmt hook"
+```
+
+```toon
 audit_fu[4]{id,what,why_deferred,unblocked_by}:
   AF1,"fuzz SARIF + PDF ingest w/ hostile inputs","audit was static-read only; untrusted-input panic behavior on malformed bytes unverified (memory-amplification on huge PDFs unconfirmed)","gdd-e2e lane hardening slot (Wave 4) — cargo-fuzz targets on sarif_ingest + doc loader"
   AF2,"rust-analyzer pub-item cross-crate dead-code sweep","audit confirmed dead DEPS only; dead pub ITEMS need findReferences per symbol across 20 crates","scripted LSP sweep unit, any idle wave"
