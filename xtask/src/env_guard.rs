@@ -1,0 +1,565 @@
+//! Gate: `std::env::var`/`var_os`/`vars`/`vars_os` reads are banned outside
+//! `hylla-config`, the SOLE env/config reader (HYLLA.md §10, SPEC §14.3's
+//! "no `std::env` read outside hylla-config" acceptance clause).
+//!
+//! A textual scan, not a `syn`-based AST walk (no new deps; agents may not
+//! `cargo add` — orchestrator-only) — good enough for a merge-gate lint:
+//! doc-comment lines (`///`, `//!`, `//`) are skipped entirely (so a
+//! docstring merely *mentioning* `std::env::var` never trips it, see
+//! `hylla-fe-api/src/bin/devserver.rs`'s `resolve_addr` doc), and a
+//! brace-depth tracker skips anything nested under a `#[cfg(test)]` item —
+//! tests are allowed to read real env vars directly (e.g. `HYLLA_TEST_OLLAMA`
+//! opt-in gates), per the exemption list below.
+//!
+//! Exemptions (all four apply independently):
+//! 1. `crates/hylla-config/**` — the one legitimate reader.
+//! 2. Any file under a `tests/` directory (integration test binaries).
+//! 3. Any line nested inside a `#[cfg(test)]`-attributed item/module.
+//! 4. `env::args`/`env::args_os` (process argv, not an env var read) is
+//!    never flagged — only `var`/`var_os`/`vars`/`vars_os`.
+//!
+//! `xtask` itself is exempt by construction: [`scan_roots`] only walks
+//! `crates/*/src` and `app/src-tauri/src`, never `xtask/`.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+
+/// One offending `env::var*`/`env::vars*` call site found outside the
+/// allowed reader.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Violation {
+    pub file: PathBuf,
+    pub line: usize,
+    pub text: String,
+}
+
+/// The banned call-site substrings. Matching on `env::var(` (rather than
+/// requiring the `std::` prefix) also catches the common `use std::env;`
+/// + bare `env::var(...)` call-site style used across the workspace.
+const BANNED_SUBSTRINGS: &[&str] = &["env::var(", "env::var_os(", "env::vars(", "env::vars_os("];
+
+/// Runs the gate: scans the workspace, prints every violation, and returns
+/// `Err` (failing the `ci` step) if any were found.
+pub fn check(workspace_root: &Path) -> Result<()> {
+    let violations = scan(workspace_root)?;
+    if violations.is_empty() {
+        println!("env-guard: no std::env::var/vars reads outside hylla-config");
+        return Ok(());
+    }
+    eprintln!(
+        "\x1b[31menv-guard: {} disallowed std::env::var/vars read(s) outside hylla-config:\x1b[0m",
+        violations.len()
+    );
+    for v in &violations {
+        eprintln!("  {}:{}: {}", v.file.display(), v.line, v.text.trim());
+    }
+    anyhow::bail!(
+        "std::env is read outside hylla-config (SPEC §14.3): route these through \
+         hylla_config::Cascade instead, or move the call into a #[cfg(test)]/tests/ block"
+    );
+}
+
+/// Scans the workspace and returns every violation found (empty = clean).
+/// Exposed separately from [`check`] so the xtask self-test (plant a
+/// violation, assert it's caught, remove it) can assert on the returned
+/// list instead of parsing stdout.
+pub fn scan(workspace_root: &Path) -> Result<Vec<Violation>> {
+    let mut violations = Vec::new();
+    for root in scan_roots(workspace_root) {
+        if !root.is_dir() {
+            continue;
+        }
+        let mut files = Vec::new();
+        collect_rs_files(&root, &mut files)?;
+        for file in files {
+            if is_exempt_path(&file) {
+                continue;
+            }
+            violations.extend(scan_file(&file)?);
+        }
+    }
+    Ok(violations)
+}
+
+/// The directories the gate scans: every crate's `src/` plus the Tauri
+/// edge's `src/` (the app also must route through `hylla-config`).
+/// `xtask/` and `app/src-tauri` build scripts outside `src/` are never
+/// walked at all.
+fn scan_roots(workspace_root: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let crates_dir = workspace_root.join("crates");
+    if let Ok(entries) = std::fs::read_dir(&crates_dir) {
+        for entry in entries.flatten() {
+            let src = entry.path().join("src");
+            if src.is_dir() {
+                roots.push(src);
+            }
+        }
+    }
+    roots.push(workspace_root.join("app").join("src-tauri").join("src"));
+    roots
+}
+
+/// Recursively collects every `.rs` file under `dir`.
+fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    for entry in std::fs::read_dir(dir).with_context(|| format!("read_dir {}", dir.display()))? {
+        let entry = entry?;
+        let path = entry.path();
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            collect_rs_files(&path, out)?;
+        } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Exemption (1) `hylla-config/**` and (2) any `tests/` directory —
+/// checked on the path itself, not the file contents.
+fn is_exempt_path(path: &Path) -> bool {
+    let components: Vec<_> = path
+        .components()
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect();
+    components.contains(&"hylla-config") || components.contains(&"tests")
+}
+
+/// Lexer carry-state for the brace-depth tracker: the token context the
+/// scanner is inside AT A LINE BOUNDARY. Only `{`/`}` seen in [`Lex::Code`]
+/// move nesting depth — braces inside string/char literals and comments are
+/// inert. Without this, a stray `let s = "{";` (or a `/* } */`) inside a
+/// `#[cfg(test)]` module net-imbalanced the counter and leaked the test
+/// exemption past the module's real closing brace, hiding a later PROD
+/// `std::env::var`.
+#[derive(Clone, Copy)]
+enum Lex {
+    /// Ordinary code — braces count, literals/comments open here.
+    Code,
+    /// Inside a normal/byte string (`"…"`); may span lines via `\`-EOL.
+    Str,
+    /// Inside a raw string (`r#"…"#`); payload = the `#` hash width.
+    RawStr(usize),
+    /// Inside a block comment (`/* … */`); payload = nest depth (they nest).
+    Block(u32),
+}
+
+/// An identifier char — used to keep `for`/`error` from being mistaken for a
+/// `r`/`b` string prefix.
+fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Does a raw-string closer (`hashes` `#`) sit at `chars[at..]`?
+fn raw_close_matches(chars: &[char], at: usize, hashes: usize) -> bool {
+    (0..hashes).all(|k| chars.get(at + k) == Some(&'#'))
+}
+
+/// Try to open a string at `i`: normal `"`, byte `b"`, raw `r#"…`, or
+/// byte-raw `br#"…`. Returns the new carry + consumed char count, else `None`.
+fn try_open_string(chars: &[char], i: usize) -> Option<(Lex, usize)> {
+    let mut k = i;
+    if chars.get(k) == Some(&'b') {
+        k += 1;
+    }
+    if chars.get(k) == Some(&'r') {
+        // raw string: `r` then `#`* then `"`; a non-`"` tail = not a string.
+        let mut h = k + 1;
+        let mut hashes = 0;
+        while chars.get(h) == Some(&'#') {
+            hashes += 1;
+            h += 1;
+        }
+        return (chars.get(h) == Some(&'"')).then_some((Lex::RawStr(hashes), h + 1 - i));
+    }
+    if chars.get(k) == Some(&'"') {
+        return Some((Lex::Str, k + 1 - i));
+    }
+    None
+}
+
+/// If a char literal starts at `i` (`chars[i] == '\''`), return the index
+/// just past its closing quote; `None` = a lifetime tick, not a literal. A
+/// literal may itself contain `{`/`}` (`'{'`, `'\u{7F}'`) — those must not
+/// count toward depth.
+fn char_literal_end(chars: &[char], i: usize) -> Option<usize> {
+    if chars.get(i + 1) == Some(&'\\') {
+        // Escaped: '\n', '\'', '\u{7F}', …
+        let mut k = i + 2;
+        if chars.get(k) == Some(&'u') {
+            while k < chars.len() && chars[k] != '}' {
+                k += 1;
+            }
+            if k < chars.len() {
+                k += 1; // past `}`
+            }
+        } else {
+            k += 1; // past the single escaped char
+        }
+        return (chars.get(k) == Some(&'\'')).then_some(k + 1);
+    }
+    // Simple `'x'` (x may be `{`/`}`); anything else at i+2 = a lifetime.
+    (chars.get(i + 2) == Some(&'\'')).then_some(i + 3)
+}
+
+/// Scans one file's lines for banned `env::var*`/`env::vars*` call sites,
+/// skipping (3) comment lines and anything nested inside a `#[cfg(test)]`
+/// item, and never flagging (4) `env::args`/`env::args_os`.
+fn scan_file(path: &Path) -> Result<Vec<Violation>> {
+    let content =
+        std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+
+    let mut violations = Vec::new();
+    // `depth` = current `{`/`}` nesting depth. `test_scope_depth` = Some(d)
+    // once a `#[cfg(test)]`-attributed item opened its block at depth `d`
+    // (i.e. reached depth `d + 1`); every line while `depth > d` is exempt.
+    // Cleared once `depth` falls back to `d`. `lex` carries string/comment
+    // context across line boundaries so literal braces never move `depth`.
+    let mut depth: i32 = 0;
+    let mut test_scope_depth: Option<i32> = None;
+    let mut pending_cfg_test = false;
+    let mut lex = Lex::Code;
+
+    for (idx, line) in content.lines().enumerate() {
+        // Line/violation heuristics apply ONLY when the line begins in code —
+        // a continuation line of a multi-line string or block comment is not
+        // scanned for `#[cfg(test)]` or banned reads, but its braces are still
+        // consumed (inertly) by the lexer below so `lex`/`depth` stay correct.
+        let line_starts_in_code = matches!(lex, Lex::Code);
+        if line_starts_in_code {
+            let trimmed = line.trim_start();
+
+            // (3a) A whole-line `//` comment contributes nothing.
+            if trimmed.starts_with("//") {
+                continue;
+            }
+
+            if trimmed.starts_with("#[cfg(test)]") {
+                pending_cfg_test = true;
+            } else if !trimmed.starts_with('#') && !trimmed.is_empty() {
+                let in_test_scope = test_scope_depth.is_some_and(|d| depth > d);
+                if !in_test_scope {
+                    for &pat in BANNED_SUBSTRINGS {
+                        if trimmed.contains(pat) {
+                            // `env::args`/`env::args_os` never match a `var`/
+                            // `vars` pattern, so (4) is satisfied by
+                            // BANNED_SUBSTRINGS itself.
+                            violations.push(Violation {
+                                file: path.to_path_buf(),
+                                line: idx + 1,
+                                text: line.to_string(),
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Lexer pass: adjust brace depth ONLY for code-context `{`/`}`, and
+        // latch a pending cfg(test) onto the depth at which its block opens.
+        let chars: Vec<char> = line.chars().collect();
+        let n = chars.len();
+        let mut i = 0;
+        while i < n {
+            match lex {
+                Lex::Block(nest) => {
+                    if chars[i] == '*' && i + 1 < n && chars[i + 1] == '/' {
+                        lex = if nest <= 1 {
+                            Lex::Code
+                        } else {
+                            Lex::Block(nest - 1)
+                        };
+                        i += 2;
+                    } else if chars[i] == '/' && i + 1 < n && chars[i + 1] == '*' {
+                        lex = Lex::Block(nest + 1);
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                Lex::Str => {
+                    if chars[i] == '\\' {
+                        i += 2; // skip the escaped char (incl. an escaped `"`)
+                    } else if chars[i] == '"' {
+                        lex = Lex::Code;
+                        i += 1;
+                    } else {
+                        i += 1;
+                    }
+                }
+                Lex::RawStr(hashes) => {
+                    if chars[i] == '"' && raw_close_matches(&chars, i + 1, hashes) {
+                        lex = Lex::Code;
+                        i += 1 + hashes;
+                    } else {
+                        i += 1;
+                    }
+                }
+                Lex::Code => {
+                    let c = chars[i];
+                    if c == '/' && i + 1 < n && chars[i + 1] == '/' {
+                        break; // rest of the line is a comment
+                    }
+                    if c == '/' && i + 1 < n && chars[i + 1] == '*' {
+                        lex = Lex::Block(1);
+                        i += 2;
+                        continue;
+                    }
+                    // String open — guard against a trailing identifier char
+                    // so `for`/`error`/`sub` don't misfire as `r`/`b` prefixes.
+                    let prefix_ok = i == 0 || !is_ident_char(chars[i - 1]);
+                    if prefix_ok && let Some((new_lex, consumed)) = try_open_string(&chars, i) {
+                        lex = new_lex;
+                        i += consumed;
+                        continue;
+                    }
+                    if c == '\'' {
+                        if let Some(next) = char_literal_end(&chars, i) {
+                            i = next; // char literal — its braces are inert
+                            continue;
+                        }
+                        i += 1; // a lifetime tick — ordinary code
+                        continue;
+                    }
+                    match c {
+                        '{' => {
+                            if pending_cfg_test && test_scope_depth.is_none() {
+                                test_scope_depth = Some(depth);
+                                pending_cfg_test = false;
+                            }
+                            depth += 1;
+                        }
+                        '}' => {
+                            depth -= 1;
+                            if let Some(d) = test_scope_depth
+                                && depth <= d
+                            {
+                                test_scope_depth = None;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+        }
+    }
+
+    Ok(violations)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    /// A plain, non-test, non-exempt `std::env::var` read is flagged.
+    #[test]
+    fn flags_a_bare_std_env_var_read_in_production_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let crates = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(&crates).unwrap();
+        write_file(
+            &crates.join("lib.rs"),
+            "pub fn oops() -> String {\n    std::env::var(\"HYLLA_FOO\").unwrap()\n}\n",
+        );
+
+        let violations = scan(dir.path()).unwrap();
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 2);
+    }
+
+    /// The same read inside `#[cfg(test)] mod tests { ... }` is exempt.
+    #[test]
+    fn does_not_flag_env_var_inside_a_cfg_test_module() {
+        let dir = tempfile::tempdir().unwrap();
+        let crates = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(&crates).unwrap();
+        write_file(
+            &crates.join("lib.rs"),
+            "pub fn real() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        let _ = std::env::var(\"HYLLA_TEST_X\");\n    }\n}\n",
+        );
+
+        assert!(scan(dir.path()).unwrap().is_empty());
+    }
+
+    /// A read after the `#[cfg(test)]` module has closed (back at module
+    /// depth 0) is NOT exempt — the scanner must close the exemption when
+    /// the block's closing brace is reached, not leak it for the rest of
+    /// the file.
+    #[test]
+    fn flags_env_var_appearing_after_a_closed_cfg_test_module() {
+        let dir = tempfile::tempdir().unwrap();
+        let crates = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(&crates).unwrap();
+        write_file(
+            &crates.join("lib.rs"),
+            "#[cfg(test)]\nmod tests {\n    fn t() {\n        let _ = std::env::var(\"X\");\n    }\n}\n\npub fn oops() -> String {\n    std::env::var(\"Y\").unwrap()\n}\n",
+        );
+
+        let violations = scan(dir.path()).unwrap();
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 9);
+    }
+
+    /// Files under `crates/hylla-config/src/**` are exempt regardless of
+    /// content — it is the sole legitimate reader.
+    #[test]
+    fn does_not_flag_hylla_config_crate() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates").join("hylla-config").join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        write_file(
+            &src.join("lib.rs"),
+            "pub fn real() -> String { std::env::var(\"HYLLA_DATA_DIR\").unwrap() }\n",
+        );
+
+        assert!(scan(dir.path()).unwrap().is_empty());
+    }
+
+    /// Files under any crate's `tests/` directory are exempt.
+    #[test]
+    fn does_not_flag_a_tests_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let tests_dir = dir.path().join("crates").join("hylla-fake").join("tests");
+        std::fs::create_dir_all(&tests_dir).unwrap();
+        write_file(
+            &tests_dir.join("it.rs"),
+            "#[test]\nfn t() { let _ = std::env::var(\"X\"); }\n",
+        );
+
+        assert!(scan(dir.path()).unwrap().is_empty());
+    }
+
+    /// `env::args`/`env::args_os` (process argv, not an env var) is never
+    /// flagged, even outside hylla-config.
+    #[test]
+    fn does_not_flag_env_args() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        write_file(
+            &src.join("main.rs"),
+            "fn main() { let _ = std::env::args(); }\n",
+        );
+
+        assert!(scan(dir.path()).unwrap().is_empty());
+    }
+
+    /// A doc comment merely mentioning `std::env::var` in prose (e.g.
+    /// explaining why a call site does NOT use it directly) is not flagged.
+    #[test]
+    fn does_not_flag_a_doc_comment_mentioning_env_var() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        write_file(
+            &src.join("lib.rs"),
+            "/// Never a direct `std::env::var` call per the sole-env-reader rule.\npub fn real() {}\n",
+        );
+
+        assert!(scan(dir.path()).unwrap().is_empty());
+    }
+
+    /// `check()` on a clean tree (no crates/app dirs present at all) is
+    /// `Ok`.
+    #[test]
+    fn check_is_ok_on_a_tree_with_nothing_to_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        check(dir.path()).unwrap();
+    }
+
+    /// `check()` returns `Err` when a violation is present — the load-
+    /// bearing "gate bites" proof at the unit level (the plant/remove
+    /// demonstration on the real tree is done separately, out of band).
+    #[test]
+    fn check_errs_when_a_violation_is_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        write_file(
+            &src.join("lib.rs"),
+            "fn oops() { let _ = std::env::var(\"X\"); }\n",
+        );
+
+        assert!(check(dir.path()).is_err());
+    }
+
+    /// The falsifier's exact repro: a net-imbalanced literal `{` in a string
+    /// inside `#[cfg(test)]` must NOT leak the exemption — the PROD
+    /// `std::env::var` after the module still flags. (Old brace counter
+    /// counted the string's `{`, offset depth, and hid the read.)
+    #[test]
+    fn flags_prod_env_var_after_cfg_test_module_with_string_literal_brace() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        write_file(
+            &src.join("lib.rs"),
+            "#[cfg(test)]\nmod tests {\n    fn t() {\n        let s = \"{\";\n        let _ = s;\n    }\n}\n\npub fn oops() -> String {\n    std::env::var(\"Y\").unwrap()\n}\n",
+        );
+
+        let violations = scan(dir.path()).unwrap();
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 10);
+    }
+
+    /// Balanced literal braces in a cfg(test) string are a control: the scope
+    /// closes normally and the prod read after it flags exactly once.
+    #[test]
+    fn balanced_string_braces_in_cfg_test_close_scope_normally() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        write_file(
+            &src.join("lib.rs"),
+            "#[cfg(test)]\nmod tests {\n    fn t() {\n        let s = \"{}\";\n        let _ = s;\n    }\n}\n\npub fn oops() -> String {\n    std::env::var(\"Y\").unwrap()\n}\n",
+        );
+
+        let violations = scan(dir.path()).unwrap();
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 10);
+    }
+
+    /// A raw string carrying an unbalanced `{` inside cfg(test) also must not
+    /// leak the exemption — raw-string braces are inert to the depth counter.
+    #[test]
+    fn flags_prod_env_var_after_cfg_test_with_raw_string_brace() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        write_file(
+            &src.join("lib.rs"),
+            "#[cfg(test)]\nmod tests {\n    fn t() {\n        let s = r#\"{ leak\"#;\n        let _ = s;\n    }\n}\n\npub fn oops() -> String {\n    std::env::var(\"Y\").unwrap()\n}\n",
+        );
+
+        let violations = scan(dir.path()).unwrap();
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 10);
+    }
+
+    /// A char literal holding a brace (`'{'`) inside cfg(test) is likewise
+    /// inert to the depth counter.
+    #[test]
+    fn flags_prod_env_var_after_cfg_test_with_char_literal_brace() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        write_file(
+            &src.join("lib.rs"),
+            "#[cfg(test)]\nmod tests {\n    fn t() {\n        let c = '{';\n        let _ = c;\n    }\n}\n\npub fn oops() -> String {\n    std::env::var(\"Y\").unwrap()\n}\n",
+        );
+
+        let violations = scan(dir.path()).unwrap();
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 10);
+    }
+
+    fn write_file(path: &Path, content: &str) {
+        let mut f = std::fs::File::create(path).unwrap();
+        f.write_all(content.as_bytes()).unwrap();
+    }
+}
