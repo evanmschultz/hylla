@@ -2,12 +2,12 @@
 //! (graphify parity: `docs/RUST_REWRITE_LESSONS.md`'s "shortest_path | none"
 //! row — v1 had no path tool at all).
 //!
-//! The previous implementation streamed EVERY edge in `scope` into an
-//! in-memory `petgraph` digraph before searching it — on a large corpus that
+//! A naive implementation would stream EVERY edge in `scope` into an
+//! in-memory adjacency structure before searching it — on a large corpus that
 //! materializes the whole scope's edge set per call with no cap, trading an
 //! OOM for a bounded report and violating SPEC §1.1.22 NO SILENT CAPS in
 //! spirit (a cap that crashes instead of reporting is not "no cap", it is a
-//! worse, undocumented one). This version instead runs a batched frontier
+//! worse, undocumented one). This implementation instead runs a batched frontier
 //! BFS: each round issues one [`hylla_storage::Storage::edges`] query PER
 //! frontier node (via [`EdgeQuery::from`], never the whole scope at once),
 //! so memory is bounded by the frontier width and the visited set, not the
@@ -155,7 +155,7 @@ mod tests {
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, Node, NodeCore, NodeIdBuilder, Version,
         VersionWindow,
     };
-    use hylla_storage_turso::TursoStorage;
+    use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -192,8 +192,8 @@ mod tests {
         }
     }
 
-    async fn store() -> TursoStorage {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+    async fn store() -> LibsqlStorage {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }
@@ -279,7 +279,7 @@ mod tests {
 
     /// Builds the `a -> b -> c -> d -> e` chain fixture shared by the
     /// bounded-search tests below.
-    async fn chain_of_five(storage: &TursoStorage, artifact: &ArtifactRef) -> Vec<Node> {
+    async fn chain_of_five(storage: &LibsqlStorage, artifact: &ArtifactRef) -> Vec<Node> {
         let scope = Scope::Artifact(artifact.clone());
         let names = ["a.rs", "b.rs", "c.rs", "d.rs", "e.rs"];
         let nodes: Vec<Node> = names.iter().map(|n| node(artifact, n)).collect();

@@ -11,7 +11,7 @@
 //! surface no enrichment handler touches). Per the hexagonal "smallest
 //! concrete design" rule, a domain crate defines exactly the port it needs;
 //! a storage adapter (or a thin wrapper over `hylla_storage::Storage`)
-//! implements it. `hylla_storage_turso::TursoStorage` satisfies this port's
+//! implements it. `hylla_storage_libsql::LibsqlStorage` satisfies this port's
 //! shape with its inherent `get_node`/`nodes`/`edges`/`apply` methods
 //! (matching signatures — see that crate's module doc), which is how this
 //! unit's fast integration tests exercise a REAL store.
@@ -38,7 +38,7 @@ use crate::policy::{Eligibility, EligibilityPolicy};
 /// the sole atomic write primitive.
 ///
 /// `Error` is an associated type (not a shared enum) so a concrete adapter's
-/// own typed error (e.g. `hylla_storage_turso::TursoError`) flows through
+/// own typed error (e.g. `hylla_storage_libsql::LibsqlError`) flows through
 /// unwrapped rather than this crate inventing a duplicate error hierarchy the
 /// port would otherwise have to know about.
 #[async_trait]
@@ -251,41 +251,41 @@ mod tests {
     use hylla_model::{
         ArtifactRef, ConfidenceTier, Edge, NodeCore, NodeIdBuilder, Version, VersionWindow,
     };
-    use hylla_storage_turso::TursoStorage;
+    use hylla_storage_libsql::LibsqlStorage;
     use hylla_test_support::fixtures::test_artifact;
     use pretty_assertions::assert_eq;
 
     use super::*;
     use crate::policy::DefaultEligibilityPolicy;
 
-    /// `TursoStorage`'s inherent `get_node`/`nodes`/`edges`/`apply` methods
+    /// `LibsqlStorage`'s inherent `get_node`/`nodes`/`edges`/`apply` methods
     /// already match this port's shape byte-for-byte (see that crate's
     /// module doc); this impl is `#[cfg(test)]`-only glue exercising a REAL
     /// libsql-backed store for this crate's fast integration tests, per the
     /// house rule against behavioral mocks.
     #[async_trait]
-    impl EnrichmentStore for TursoStorage {
-        type Error = hylla_storage_turso::TursoError;
+    impl EnrichmentStore for LibsqlStorage {
+        type Error = hylla_storage_libsql::LibsqlError;
 
         async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error> {
-            TursoStorage::get_node(self, scope, id).await
+            LibsqlStorage::get_node(self, scope, id).await
         }
 
         fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, Self::Error>> {
-            TursoStorage::nodes(self, q)
+            LibsqlStorage::nodes(self, q)
         }
 
         fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, Self::Error>> {
-            TursoStorage::edges(self, q)
+            LibsqlStorage::edges(self, q)
         }
 
         async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, Self::Error> {
-            TursoStorage::apply(self, cs).await
+            LibsqlStorage::apply(self, cs).await
         }
     }
 
-    async fn store() -> TursoStorage {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+    async fn store() -> LibsqlStorage {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }

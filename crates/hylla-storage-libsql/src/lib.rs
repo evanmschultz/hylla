@@ -2,7 +2,7 @@
 //! backend (SPEC "embedded backend = libsql 0.9.30 now" ruling,
 //! `docs/MVP_BUILD_PLAN.md` preamble).
 //!
-//! This crate builds [`TursoStorage`] up incrementally across Wave 1 units:
+//! This crate builds [`LibsqlStorage`] up incrementally across Wave 1 units:
 //! the prior unit (schema + apply + artifact bookkeeping) landed the write
 //! side — `ensure_schema`, the sole atomic `apply(ChangeSet)` primitive with
 //! REAL window-closing, and artifact CRUD. This unit (`reads`) lands the
@@ -10,10 +10,10 @@
 //! explicit-`limit` `nodes_page`/`edges_page`. Later units (`search`,
 //! `vector`) round out the remaining capability surface; only once every
 //! method the [`hylla_storage::Storage`] trait requires exists does a single
-//! `impl Storage for TursoStorage` block get written (deliberately deferred
+//! `impl Storage for LibsqlStorage` block get written (deliberately deferred
 //! rather than half-implementing an object-safe trait here).
 //!
-//! In the meantime `TursoStorage` exposes its behavior as inherent `async
+//! In the meantime `LibsqlStorage` exposes its behavior as inherent `async
 //! fn`s (plus two non-async `nodes`/`edges` stream methods) whose names and
 //! signatures already match the trait methods they will eventually satisfy,
 //! so wiring the trait later is a mechanical delegation rather than a
@@ -22,7 +22,7 @@
 //! This unit (`search`/`vector`) lands the last two capability methods
 //! (`search`, `vector`) plus `dep_drift`, so every method
 //! [`hylla_storage::Storage`] requires now exists — the `impl Storage for
-//! TursoStorage` block below is exactly that promised "mechanical
+//! LibsqlStorage` block below is exactly that promised "mechanical
 //! delegation", written once here rather than duplicated per module.
 
 pub mod apply;
@@ -51,11 +51,11 @@ use thiserror::Error;
 ///
 /// Mirrors [`hylla_storage::StorageError`]'s variant shapes (never
 /// string-matched by callers) so that the eventual `impl Storage for
-/// TursoStorage` can convert via [`From`] rather than re-deriving error
-/// semantics — see the [`From<TursoError> for hylla_storage::StorageError`]
+/// LibsqlStorage` can convert via [`From`] rather than re-deriving error
+/// semantics — see the [`From<LibsqlError> for hylla_storage::StorageError`]
 /// impl below.
 #[derive(Debug, Error)]
-pub enum TursoError {
+pub enum LibsqlError {
     /// `get_artifact` was asked for a key with no row — never a
     /// silently-returned zero-value `ArtifactMeta` (SPEC identity-triple
     /// round-trip contract).
@@ -135,7 +135,7 @@ pub enum TursoError {
         actual: usize,
     },
 
-    /// [`crate::search::TursoStorage::search`] was asked to filter by
+    /// [`crate::search::LibsqlStorage::search`] was asked to filter by
     /// [`hylla_model::SearchQuery::language`], but this adapter's `nodes`
     /// schema (`crate::schema`) carries no `language` column to filter on
     /// yet. Rather than silently ignoring the facet and returning
@@ -152,18 +152,18 @@ pub enum TursoError {
     },
 }
 
-impl From<TursoError> for hylla_storage::StorageError {
+impl From<LibsqlError> for hylla_storage::StorageError {
     /// Converts this adapter's typed errors into the storage-port's typed
     /// errors, preserving the variants callers can meaningfully branch on
     /// (`ArtifactNotFound`, `Validation`) and wrapping everything else
     /// opaquely in `Backend` — the same "callers branch on variant, adapters
     /// don't invent their own error type the port has to know about"
     /// contract `hylla_storage::StorageError`'s own doc comment describes.
-    fn from(err: TursoError) -> Self {
+    fn from(err: LibsqlError) -> Self {
         match err {
-            TursoError::ArtifactNotFound(r) => hylla_storage::StorageError::ArtifactNotFound(r),
-            TursoError::Validation(e) => hylla_storage::StorageError::Validation(e),
-            TursoError::NodeNotFound { scope, id } => {
+            LibsqlError::ArtifactNotFound(r) => hylla_storage::StorageError::ArtifactNotFound(r),
+            LibsqlError::Validation(e) => hylla_storage::StorageError::Validation(e),
+            LibsqlError::NodeNotFound { scope, id } => {
                 hylla_storage::StorageError::NodeNotFound { scope, id }
             }
             other => hylla_storage::StorageError::Backend(Box::new(other)),
@@ -178,19 +178,19 @@ impl From<TursoError> for hylla_storage::StorageError {
 /// can be freely cloned/shared behind an `Arc<dyn Storage>` once the trait is
 /// wired.
 #[derive(Clone)]
-pub struct TursoStorage {
+pub struct LibsqlStorage {
     pub(crate) conn: Connection,
 }
 
-impl TursoStorage {
+impl LibsqlStorage {
     /// Opens a purely in-memory database — the fast test tier's substrate
-    /// (SPEC "embedded turso should be in-process-testable without Docker").
+    /// (SPEC "embedded libsql should be in-process-testable without Docker").
     /// Nothing survives past the returned value being dropped.
     ///
     /// # Errors
-    /// Returns [`TursoError::Backend`] if libsql fails to open the
+    /// Returns [`LibsqlError::Backend`] if libsql fails to open the
     /// in-memory database or establish a connection.
-    pub async fn open_in_memory() -> Result<Self, TursoError> {
+    pub async fn open_in_memory() -> Result<Self, LibsqlError> {
         let db = Builder::new_local(":memory:").build().await?;
         let conn = db.connect()?;
         Ok(Self { conn })
@@ -199,9 +199,9 @@ impl TursoStorage {
     /// Opens (creating if absent) a local on-disk database file.
     ///
     /// # Errors
-    /// Returns [`TursoError::Backend`] if libsql fails to open the database
+    /// Returns [`LibsqlError::Backend`] if libsql fails to open the database
     /// file or establish a connection.
-    pub async fn open_local(path: impl AsRef<Path>) -> Result<Self, TursoError> {
+    pub async fn open_local(path: impl AsRef<Path>) -> Result<Self, LibsqlError> {
         let db = Builder::new_local(path).build().await?;
         let conn = db.connect()?;
         Ok(Self { conn })
@@ -219,9 +219,9 @@ impl TursoStorage {
 /// by a future storage extension), so it honestly reports "nothing tracked
 /// yet" via an empty `Vec` rather than a fabricated finding.
 #[async_trait]
-impl Storage for TursoStorage {
+impl Storage for LibsqlStorage {
     async fn ensure_schema(&self) -> Result<(), StorageError> {
-        TursoStorage::ensure_schema(self)
+        LibsqlStorage::ensure_schema(self)
             .await
             .map_err(StorageError::from)?;
         self.ensure_search_schema()
@@ -234,45 +234,46 @@ impl Storage for TursoStorage {
     }
 
     async fn upsert_artifact(&self, r: &ArtifactRef, m: &ArtifactMeta) -> Result<(), StorageError> {
-        TursoStorage::upsert_artifact(self, r, m)
+        LibsqlStorage::upsert_artifact(self, r, m)
             .await
             .map_err(StorageError::from)
     }
 
     async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
-        TursoStorage::get_artifact(self, r)
+        LibsqlStorage::get_artifact(self, r)
             .await
             .map_err(StorageError::from)
     }
 
     async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), StorageError> {
-        TursoStorage::delete_artifact(self, r)
+        LibsqlStorage::delete_artifact(self, r)
             .await
             .map_err(StorageError::from)
     }
 
     async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
-        TursoStorage::list_artifacts(self)
+        LibsqlStorage::list_artifacts(self)
             .await
             .map_err(StorageError::from)
     }
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
-        TursoStorage::apply(self, cs)
+        LibsqlStorage::apply(self, cs)
             .await
             .map_err(StorageError::from)
     }
 
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
-        TursoStorage::get_node(self, scope, id)
+        LibsqlStorage::get_node(self, scope, id)
             .await
             .map_err(StorageError::from)
     }
 
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
-        Box::pin(futures::StreamExt::map(TursoStorage::nodes(self, q), |r| {
-            r.map_err(StorageError::from)
-        }))
+        Box::pin(futures::StreamExt::map(
+            LibsqlStorage::nodes(self, q),
+            |r| r.map_err(StorageError::from),
+        ))
     }
 
     async fn nodes_page(
@@ -281,15 +282,16 @@ impl Storage for TursoStorage {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Node>, StorageError> {
-        TursoStorage::nodes_page(self, q, limit, after)
+        LibsqlStorage::nodes_page(self, q, limit, after)
             .await
             .map_err(StorageError::from)
     }
 
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
-        Box::pin(futures::StreamExt::map(TursoStorage::edges(self, q), |r| {
-            r.map_err(StorageError::from)
-        }))
+        Box::pin(futures::StreamExt::map(
+            LibsqlStorage::edges(self, q),
+            |r| r.map_err(StorageError::from),
+        ))
     }
 
     async fn edges_page(
@@ -298,7 +300,7 @@ impl Storage for TursoStorage {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Edge>, StorageError> {
-        TursoStorage::edges_page(self, q, limit, after)
+        LibsqlStorage::edges_page(self, q, limit, after)
             .await
             .map_err(StorageError::from)
     }
@@ -308,7 +310,7 @@ impl Storage for TursoStorage {
     }
 
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
-        TursoStorage::search(self, q)
+        LibsqlStorage::search(self, q)
             .await
             .map_err(StorageError::from)
     }
@@ -343,7 +345,7 @@ mod tests {
 
     #[tokio::test]
     async fn open_in_memory_succeeds_and_is_usable() {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         // A fresh in-memory connection can run an arbitrary statement —
         // proves the connection is live, not just constructed.
         storage

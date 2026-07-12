@@ -6,7 +6,7 @@
 //! Two rules drive every query built here:
 //!
 //! - **Cursor-drained by default, explicit-limit truncation only**
-//!   (SPEC §1.1.22 NO SILENT CAPS): [`TursoStorage::nodes`]/[`TursoStorage::edges`]
+//!   (SPEC §1.1.22 NO SILENT CAPS): [`LibsqlStorage::nodes`]/[`LibsqlStorage::edges`]
 //!   stream every matching row with no page-size cap of their own — a
 //!   caller draining the stream to completion sees everything. Only
 //!   `nodes_page`/`edges_page` ever return fewer than all matching rows, and
@@ -27,7 +27,7 @@ use libsql::{Connection, Row, Value};
 
 use crate::cursor::ResumeKey;
 use crate::page::build_page;
-use crate::{TursoError, TursoStorage, scope_columns};
+use crate::{LibsqlError, LibsqlStorage, scope_columns};
 
 const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, kind, name, \
      locator_json, version_start, version_end, enrichment_json, content";
@@ -35,16 +35,16 @@ const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, kind, name
 const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, kind, \
      algo_provenance, confidence, confidence_tier, version_start, version_end";
 
-impl TursoStorage {
+impl LibsqlStorage {
     /// Reads one node by `id` within `scope`, at HEAD (the currently-open
     /// window) — mirrors [`hylla_storage::Storage::get_node`], which takes
     /// no `as_of_version` (time-travel reads go through `nodes`/
     /// `nodes_page`'s `NodeQuery::as_of_version` instead).
     ///
     /// # Errors
-    /// [`TursoError::NodeNotFound`] if no open row matches — never a
+    /// [`LibsqlError::NodeNotFound`] if no open row matches — never a
     /// default-constructed `Node` (identity-triple round-trip contract).
-    pub async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, TursoError> {
+    pub async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, LibsqlError> {
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
         let sql = format!(
             "SELECT {NODE_COLUMNS} FROM nodes
@@ -58,7 +58,7 @@ impl TursoStorage {
 
         match rows.next().await? {
             Some(row) => row_to_node(&row),
-            None => Err(TursoError::NodeNotFound {
+            None => Err(LibsqlError::NodeNotFound {
                 scope: scope.clone(),
                 id: id.clone(),
             }),
@@ -68,7 +68,7 @@ impl TursoStorage {
     /// Streams every node matching `q`, cursor-drained internally — the
     /// DEFAULT read shape. A caller draining this to completion sees every
     /// matching row; there is no implicit page-size cap.
-    pub fn nodes(&self, q: NodeQuery) -> BoxStream<'static, Result<Node, TursoError>> {
+    pub fn nodes(&self, q: NodeQuery) -> BoxStream<'static, Result<Node, LibsqlError>> {
         let (sql, params) = nodes_sql(&q, None, None);
         Box::pin(row_stream(self.conn.clone(), sql, params, row_to_node))
     }
@@ -78,14 +78,14 @@ impl TursoStorage {
     /// explicitly.
     ///
     /// # Errors
-    /// [`TursoError::CorruptRow`] if `after` was not a cursor this adapter
+    /// [`LibsqlError::CorruptRow`] if `after` was not a cursor this adapter
     /// produced.
     pub async fn nodes_page(
         &self,
         q: NodeQuery,
         limit: NonZeroU32,
         after: Option<Cursor>,
-    ) -> Result<Page<Node>, TursoError> {
+    ) -> Result<Page<Node>, LibsqlError> {
         let after_id = after.as_ref().map(ResumeKey::node_id_from).transpose()?;
         let fetch_limit = i64::from(limit.get()) + 1;
         let (sql, params) = nodes_sql(&q, after_id.as_deref(), Some(fetch_limit));
@@ -101,26 +101,26 @@ impl TursoStorage {
         }))
     }
 
-    /// Streams every edge matching `q` — see [`TursoStorage::nodes`] for the
+    /// Streams every edge matching `q` — see [`LibsqlStorage::nodes`] for the
     /// cursor-drained-by-default contract this mirrors.
-    pub fn edges(&self, q: EdgeQuery) -> BoxStream<'static, Result<Edge, TursoError>> {
+    pub fn edges(&self, q: EdgeQuery) -> BoxStream<'static, Result<Edge, LibsqlError>> {
         let (sql, params) = edges_sql(&q, None, None);
         Box::pin(row_stream(self.conn.clone(), sql, params, row_to_edge))
     }
 
     /// Reads one bounded page of edges matching `q` — see
-    /// [`TursoStorage::nodes_page`] for the explicit-limit/`truncated`
+    /// [`LibsqlStorage::nodes_page`] for the explicit-limit/`truncated`
     /// contract this mirrors.
     ///
     /// # Errors
-    /// [`TursoError::CorruptRow`] if `after` was not a cursor this adapter
+    /// [`LibsqlError::CorruptRow`] if `after` was not a cursor this adapter
     /// produced.
     pub async fn edges_page(
         &self,
         q: EdgeQuery,
         limit: NonZeroU32,
         after: Option<Cursor>,
-    ) -> Result<Page<Edge>, TursoError> {
+    ) -> Result<Page<Edge>, LibsqlError> {
         let after_key = after.as_ref().map(ResumeKey::edge_key_from).transpose()?;
         let fetch_limit = i64::from(limit.get()) + 1;
         let (sql, params) = edges_sql(&q, after_key.as_ref(), Some(fetch_limit));
@@ -147,15 +147,15 @@ impl TursoStorage {
 /// exists).
 ///
 /// `Connection` is a cheap `Clone` over an internal `Arc` (see
-/// `TursoStorage::conn`'s own doc), so the stream owns its own handle rather
+/// `LibsqlStorage::conn`'s own doc), so the stream owns its own handle rather
 /// than borrowing `&self` — this is what lets the returned stream be
 /// `'static` instead of tied to `self`'s lifetime.
 fn row_stream<T>(
     conn: Connection,
     sql: String,
     params: Vec<Value>,
-    decode: fn(&Row) -> Result<T, TursoError>,
-) -> impl futures::Stream<Item = Result<T, TursoError>> {
+    decode: fn(&Row) -> Result<T, LibsqlError>,
+) -> impl futures::Stream<Item = Result<T, LibsqlError>> {
     try_unfold(
         RowStreamState::Pending { conn, sql, params },
         move |state| async move {
@@ -337,7 +337,7 @@ fn edges_sql(
 /// [`crate::scope_columns`].
 ///
 /// # Errors
-/// [`TursoError::CorruptRow`] if `scope_kind` is neither `"artifact"` nor
+/// [`LibsqlError::CorruptRow`] if `scope_kind` is neither `"artifact"` nor
 /// `"corpus"`, or the stored `artifact_id`/`branch` no longer construct a
 /// valid [`ArtifactRef`] — both would mean the row was written by something
 /// other than [`crate::apply`]'s own writer, which always stores
@@ -346,15 +346,15 @@ fn scope_from_columns(
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
-) -> Result<Scope, TursoError> {
+) -> Result<Scope, LibsqlError> {
     match scope_kind {
         "artifact" => {
             let r = ArtifactRef::new(artifact_id, branch)
-                .map_err(|e| TursoError::CorruptRow(e.to_string()))?;
+                .map_err(|e| LibsqlError::CorruptRow(e.to_string()))?;
             Ok(Scope::Artifact(r))
         }
         "corpus" => Ok(Scope::Corpus),
-        other => Err(TursoError::CorruptRow(format!(
+        other => Err(LibsqlError::CorruptRow(format!(
             "unknown stored scope_kind: {other:?}"
         ))),
     }
@@ -374,10 +374,10 @@ fn scope_from_columns(
 /// re-derives that exact same prefix+segment split and replays it through
 /// the real builder, so the reconstructed [`NodeId`] is byte-identical to
 /// the one [`crate::apply`] originally wrote, using only the public API.
-fn parse_node_id(raw: &str) -> Result<NodeId, TursoError> {
+fn parse_node_id(raw: &str) -> Result<NodeId, LibsqlError> {
     let at = raw
         .find('@')
-        .ok_or_else(|| TursoError::CorruptRow(format!("stored node id missing '@': {raw:?}")))?;
+        .ok_or_else(|| LibsqlError::CorruptRow(format!("stored node id missing '@': {raw:?}")))?;
     let artifact_id = &raw[..at];
     let after_at = &raw[at + 1..];
 
@@ -386,8 +386,8 @@ fn parse_node_id(raw: &str) -> Result<NodeId, TursoError> {
         None => (after_at, None),
     };
 
-    let artifact =
-        ArtifactRef::new(artifact_id, branch).map_err(|e| TursoError::CorruptRow(e.to_string()))?;
+    let artifact = ArtifactRef::new(artifact_id, branch)
+        .map_err(|e| LibsqlError::CorruptRow(e.to_string()))?;
     let builder = NodeIdBuilder::new(&artifact);
     Ok(match rest {
         Some(segment) => builder.segment(segment).build(),
@@ -399,21 +399,21 @@ fn parse_node_id(raw: &str) -> Result<NodeId, TursoError> {
 /// [`ConfidenceTier`] — the inverse of `crate::apply::confidence_tier_str`.
 ///
 /// # Errors
-/// [`TursoError::CorruptRow`] on any value other than the three the writer
+/// [`LibsqlError::CorruptRow`] on any value other than the three the writer
 /// ever stores (`crate::apply` is this column's only writer).
-fn confidence_tier_from_str(raw: &str) -> Result<ConfidenceTier, TursoError> {
+fn confidence_tier_from_str(raw: &str) -> Result<ConfidenceTier, LibsqlError> {
     match raw {
         "EXTRACTED" => Ok(ConfidenceTier::Extracted),
         "INFERRED" => Ok(ConfidenceTier::Inferred),
         "AMBIGUOUS" => Ok(ConfidenceTier::Ambiguous),
-        other => Err(TursoError::CorruptRow(format!(
+        other => Err(LibsqlError::CorruptRow(format!(
             "unknown stored confidence_tier: {other:?}"
         ))),
     }
 }
 
 /// Reconstructs a [`Node`] from one row of a `NODE_COLUMNS`-shaped `SELECT`.
-fn row_to_node(row: &Row) -> Result<Node, TursoError> {
+fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
     let scope_kind: String = row.get(0)?;
     let artifact_id: String = row.get(1)?;
     let branch: String = row.get(2)?;
@@ -454,7 +454,7 @@ fn row_to_node(row: &Row) -> Result<Node, TursoError> {
 
 /// Reconstructs an [`Edge`] from one row of an `EDGE_COLUMNS`-shaped
 /// `SELECT`.
-fn row_to_edge(row: &Row) -> Result<Edge, TursoError> {
+fn row_to_edge(row: &Row) -> Result<Edge, LibsqlError> {
     let scope_kind: String = row.get(0)?;
     let artifact_id: String = row.get(1)?;
     let branch: String = row.get(2)?;
@@ -499,8 +499,8 @@ mod tests {
 
     use super::*;
 
-    async fn store() -> TursoStorage {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+    async fn store() -> LibsqlStorage {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }
@@ -509,7 +509,7 @@ mod tests {
         test_artifact()
     }
 
-    async fn apply(storage: &TursoStorage, cs: ChangeSet) -> ApplyReport {
+    async fn apply(storage: &LibsqlStorage, cs: ChangeSet) -> ApplyReport {
         storage.apply(cs).await.expect("apply")
     }
 
@@ -537,7 +537,7 @@ mod tests {
             .get_node(&Scope::Artifact(artifact), &id)
             .await
             .unwrap_err();
-        assert!(matches!(err, TursoError::NodeNotFound { .. }));
+        assert!(matches!(err, LibsqlError::NodeNotFound { .. }));
     }
 
     #[tokio::test]
@@ -722,6 +722,6 @@ mod tests {
             .nodes_page(q, NonZeroU32::new(1).unwrap(), Some(Cursor::new("bogus")))
             .await
             .unwrap_err();
-        assert!(matches!(err, TursoError::CorruptRow(_)));
+        assert!(matches!(err, LibsqlError::CorruptRow(_)));
     }
 }

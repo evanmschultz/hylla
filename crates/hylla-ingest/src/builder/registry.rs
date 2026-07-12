@@ -20,12 +20,12 @@
 //!
 //! [`NodeLookup`] is a deliberately narrow port (one read method, not the
 //! full `hylla_storage::Storage` surface) so this module has no dependency
-//! on any concrete storage adapter — `hylla-storage-turso` is only a
+//! on any concrete storage adapter — `hylla-storage-libsql` is only a
 //! dev-dependency of this crate today (`docs/MVP_BUILD_PLAN.md`'s U2.3
 //! `blocked_by` excludes U1.9, which is what lands `impl Storage for
-//! TursoStorage`), so real in-process-libsql coverage comes from a
-//! test-local `impl NodeLookup for TursoStorage` instead of a production
-//! dependency on either `hylla-storage` or `hylla-storage-turso`.
+//! LibsqlStorage`), so real in-process-libsql coverage comes from a
+//! test-local `impl NodeLookup for LibsqlStorage` instead of a production
+//! dependency on either `hylla-storage` or `hylla-storage-libsql`.
 
 use hylla_model::{Node, NodeId, Scope};
 

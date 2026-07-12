@@ -253,7 +253,7 @@ mod tests {
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, Node, NodeCore, NodeIdBuilder, Scope,
         Version, VersionWindow,
     };
-    use hylla_storage_turso::TursoStorage;
+    use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -297,7 +297,7 @@ mod tests {
         scope: Scope,
         binding: ScopeBinding,
     ) -> HyllaServer {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {

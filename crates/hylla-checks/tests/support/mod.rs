@@ -1,21 +1,21 @@
 //! Test-only real-backend [`Storage`] adapter for hylla-checks' fast
 //! integration tier.
 //!
-//! `hylla-storage-turso::TursoStorage` does not implement
+//! `hylla-storage-libsql::LibsqlStorage` does not implement
 //! `hylla_storage::Storage` yet — that wiring is Wave 1's search/vector unit
 //! (`U1.9`), landed only once `search`/`vector` exist too. This crate's own
 //! blocked-by list only requires the read/apply surface (`U1.8`), which
 //! already exists as real `async fn`s hitting a real in-process libsql
-//! database (see `hylla_storage_turso`'s own module doc: "these stay
+//! database (see `hylla_storage_libsql`'s own module doc: "these stay
 //! inherent methods until every trait method exists... names and signatures
 //! already match the trait methods they will eventually satisfy").
 //!
 //! This wrapper is NOT a behavioral mock of `Storage`: every method
 //! `hylla_checks` actually calls (`ensure_schema`, `apply`, `get_node`,
 //! `nodes`, `nodes_page`, `edges`, `edges_page`, artifact bookkeeping)
-//! forwards straight to `TursoStorage`'s real implementation against a real
+//! forwards straight to `LibsqlStorage`'s real implementation against a real
 //! embedded database — the orphan rule just requires the delegation to live
-//! in a locally-defined type (`Storage` and `TursoStorage` are both foreign
+//! in a locally-defined type (`Storage` and `LibsqlStorage` are both foreign
 //! to this crate). The two `Storage` methods no adapter has built yet
 //! (`search`, `dep_drift`) and the `vector()` capability probe are never
 //! called by anything under test here, so they fail loudly / report
@@ -30,7 +30,7 @@ use hylla_model::{
     Scope, SearchHit, SearchQuery,
 };
 use hylla_storage::{ArtifactMeta, Storage, StorageError, VectorIndex};
-use hylla_storage_turso::TursoStorage;
+use hylla_storage_libsql::LibsqlStorage;
 use thiserror::Error;
 
 /// The error a stubbed capability this test wrapper does not back returns —
@@ -39,15 +39,15 @@ use thiserror::Error;
 #[error("{0} is not implemented by the fast-tier libsql adapter yet (Wave 1 U1.9)")]
 pub struct NotYetImplemented(pub &'static str);
 
-/// Wraps a real, in-process [`TursoStorage`] behind the `hylla_storage::Storage`
+/// Wraps a real, in-process [`LibsqlStorage`] behind the `hylla_storage::Storage`
 /// trait object hylla-checks' production code depends on.
-pub struct TestStore(TursoStorage);
+pub struct TestStore(LibsqlStorage);
 
 impl TestStore {
     /// Opens a fresh in-memory libsql database with schema applied — ready
     /// to use immediately, nothing shared across calls.
     pub async fn open() -> Self {
-        let storage = TursoStorage::open_in_memory()
+        let storage = LibsqlStorage::open_in_memory()
             .await
             .expect("open in-memory libsql database");
         storage

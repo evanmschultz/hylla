@@ -1,6 +1,6 @@
 //! Shared plumbing every subcommand needs: resolving the layered config
 //! cascade and opening the one storage backend the CLI currently supports
-//! (embedded libsql via `hylla-storage-turso` — SPEC "embedded backend =
+//! (embedded libsql via `hylla-storage-libsql` — SPEC "embedded backend =
 //! libsql now" ruling).
 //!
 //! Centralized here rather than duplicated per `cmd::*` module because
@@ -12,7 +12,7 @@
 //! Every fallible step here returns `anyhow::Result` (this whole crate is
 //! the bin edge — nothing outside `hylla-cli` consumes its error types —
 //! per the project's "thiserror for libraries, anyhow at bin edges" rule):
-//! `hylla_config::ConfigError`/`hylla_storage_turso::TursoError` are already
+//! `hylla_config::ConfigError`/`hylla_storage_libsql::LibsqlError` are already
 //! typed at their own crate boundary, and `anyhow::Context` layers a
 //! human-readable "what were we doing" string on top without discarding the
 //! underlying typed error (still reachable via `anyhow::Error::downcast_ref`
@@ -22,7 +22,7 @@ use anyhow::Context;
 use camino::Utf8Path;
 use hylla_config::Cascade;
 use hylla_storage::Storage;
-use hylla_storage_turso::TursoStorage;
+use hylla_storage_libsql::LibsqlStorage;
 
 /// Built-in defaults, least-specific layer of every cascade this crate
 /// builds. `storage.db_path` is the only key the CLI currently reads;
@@ -37,19 +37,19 @@ pub fn build_cascade(config_path: Option<&Utf8Path>) -> anyhow::Result<Cascade> 
 }
 
 /// Resolves `storage.db_path` from `config_path`'s cascade and opens a
-/// [`TursoStorage`] against it, creating the schema if this is a fresh
+/// [`LibsqlStorage`] against it, creating the schema if this is a fresh
 /// database. `":memory:"` opens the no-Docker in-process tier; any other
 /// value opens (creating if absent) that on-disk path, first ensuring its
 /// parent directory exists (the default `.hylla/db.sqlite3` path is
 /// relative to a directory the CLI does not otherwise guarantee exists).
-pub async fn open_storage(config_path: Option<&Utf8Path>) -> anyhow::Result<TursoStorage> {
+pub async fn open_storage(config_path: Option<&Utf8Path>) -> anyhow::Result<LibsqlStorage> {
     let cascade = build_cascade(config_path)?;
     let db_path: hylla_config::Resolved<String> = cascade
         .resolve("storage.db_path")
         .context("resolve storage.db_path")?;
 
     let storage = if db_path.value == ":memory:" {
-        TursoStorage::open_in_memory()
+        LibsqlStorage::open_in_memory()
             .await
             .context("open in-memory libsql storage")?
     } else {
@@ -60,7 +60,7 @@ pub async fn open_storage(config_path: Option<&Utf8Path>) -> anyhow::Result<Turs
                 format!("create parent directory for db path {}", db_path.value)
             })?;
         }
-        TursoStorage::open_local(&db_path.value)
+        LibsqlStorage::open_local(&db_path.value)
             .await
             .with_context(|| format!("open libsql storage at {}", db_path.value))?
     };
@@ -69,8 +69,8 @@ pub async fn open_storage(config_path: Option<&Utf8Path>) -> anyhow::Result<Turs
     // rather than risking a future inherent method of the same name on a
     // different backend silently shadowing it — the exact ambiguity that
     // once left this call site's `nodes_fts` table uncreated (see
-    // `hylla_storage_turso::schema`'s `ensure_schema` doc comment for the
-    // full history). `TursoStorage`'s own inherent `ensure_schema` now runs
+    // `hylla_storage_libsql::schema`'s `ensure_schema` doc comment for the
+    // full history). `LibsqlStorage`'s own inherent `ensure_schema` now runs
     // the identical DDL, so this is defense-in-depth rather than the sole
     // fix.
     Storage::ensure_schema(&storage)

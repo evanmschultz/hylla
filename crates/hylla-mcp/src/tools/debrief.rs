@@ -276,7 +276,7 @@ mod tests {
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, Node, NodeCore, NodeIdBuilder, Version,
         VersionWindow,
     };
-    use hylla_storage_turso::TursoStorage;
+    use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -316,7 +316,7 @@ mod tests {
 
     #[tokio::test]
     async fn hylla_debrief_list_returns_every_builtin_recipe() {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
@@ -340,7 +340,7 @@ mod tests {
             imports_edge(&artifact, &b, &c),
         ];
 
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -380,7 +380,7 @@ mod tests {
 
     #[tokio::test]
     async fn hylla_debrief_run_rejects_an_unknown_recipe_name() {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
         let artifact = artifact();

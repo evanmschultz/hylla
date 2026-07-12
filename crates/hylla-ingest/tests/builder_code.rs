@@ -1,6 +1,6 @@
 //! Fast integration tier (SPEC "fast" = in-process libsql, real bage parse,
 //! and real-data fixtures, no Docker): [`hylla_ingest::builder::code`]
-//! against a REAL [`TursoStorage`] backing the store-backed slot registry.
+//! against a REAL [`LibsqlStorage`] backing the store-backed slot registry.
 //!
 //! This is the acceptance test for U2.3 (`docs/MVP_BUILD_PLAN.md`): a
 //! renamed declaration re-ingest keeps its primary ID stable, mints a
@@ -14,31 +14,31 @@ use hylla_ingest::parser::FileParser;
 use hylla_model::{
     ArtifactRef, ChangeSet, Enrichment, EnrichmentStatus, Node, NodeId, NodeQuery, Scope, Version,
 };
-use hylla_storage_turso::{TursoError, TursoStorage};
+use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
 use tempfile::TempDir;
 
-/// Adapts [`TursoStorage::get_node`] (which errors on a missing row) to the
+/// Adapts [`LibsqlStorage::get_node`] (which errors on a missing row) to the
 /// `Option`-returning [`NodeLookup`] port `hylla-ingest`'s registry depends
 /// on — the real in-process-libsql implementor this crate's production code
 /// never references directly (see `hylla_ingest::builder::registry`'s
 /// module doc for why).
-struct StoreReader<'a>(&'a TursoStorage);
+struct StoreReader<'a>(&'a LibsqlStorage);
 
 #[async_trait::async_trait]
 impl NodeLookup for StoreReader<'_> {
-    type Error = TursoError;
+    type Error = LibsqlError;
 
-    async fn lookup(&self, scope: &Scope, id: &NodeId) -> Result<Option<Node>, TursoError> {
+    async fn lookup(&self, scope: &Scope, id: &NodeId) -> Result<Option<Node>, LibsqlError> {
         match self.0.get_node(scope, id).await {
             Ok(node) => Ok(Some(node)),
-            Err(TursoError::NodeNotFound { .. }) => Ok(None),
+            Err(LibsqlError::NodeNotFound { .. }) => Ok(None),
             Err(other) => Err(other),
         }
     }
 }
 
-async fn store() -> TursoStorage {
-    let storage = TursoStorage::open_in_memory().await.expect("open");
+async fn store() -> LibsqlStorage {
+    let storage = LibsqlStorage::open_in_memory().await.expect("open");
     storage.ensure_schema().await.expect("ensure_schema");
     storage
 }

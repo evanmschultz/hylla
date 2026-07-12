@@ -27,7 +27,7 @@
 //! `kind:"code.struct_item"` returning mixed kinds at identical bm25 scores
 //! — [`hylla_model::SearchQuery::kind`], when present, was not applied at
 //! all before this fix, so the caller-supplied kind was silently ignored
-//! rather than narrowing the result set. [`TursoStorage::search`] now applies
+//! rather than narrowing the result set. [`LibsqlStorage::search`] now applies
 //! it as a strict `n.kind = ?` SQL `WHERE` predicate (never a ranking
 //! boost/tiebreak) so a kind-filtered query can only ever return that exact
 //! kind.
@@ -42,8 +42,8 @@
 //! unpopulated output: for the same "no `language` column on `nodes`"
 //! reason, this adapter cannot honor it, and rather than silently returning
 //! every-language hits when a caller asked to narrow by language,
-//! [`TursoStorage::search`] rejects the request loudly with
-//! [`TursoError::UnsupportedLanguageFilter`] (SPEC §1.1.22 NO SILENT CAPS —
+//! [`LibsqlStorage::search`] rejects the request loudly with
+//! [`LibsqlError::UnsupportedLanguageFilter`] (SPEC §1.1.22 NO SILENT CAPS —
 //! a filter parameter that silently does nothing is exactly the failure
 //! class that invariant forbids).
 //!
@@ -52,7 +52,7 @@
 //! token back as [`hylla_model::SearchQuery::after`] resumes exactly where
 //! the previous page stopped; a cursor this adapter did not itself produce
 //! (wrong prefix, non-numeric tail) is rejected loudly via
-//! [`TursoError::CorruptRow`] rather than silently resumed from offset zero
+//! [`LibsqlError::CorruptRow`] rather than silently resumed from offset zero
 //! (SPEC §1.1.22 NO SILENT CAPS).
 //!
 //! **Multi-word queries:** free text is split into whitespace tokens and
@@ -69,11 +69,11 @@
 use hylla_model::{NodeId, NodeIdBuilder, Page, SearchHit, SearchQuery};
 use libsql::{Row, Value};
 
-use crate::{TursoError, TursoStorage, scope_columns};
+use crate::{LibsqlError, LibsqlStorage, scope_columns};
 
 /// The FTS5 virtual table + sync triggers, run once by
-/// [`TursoStorage::ensure_search_schema`]. Depends on `nodes` already
-/// existing (created by [`TursoStorage::ensure_schema`] in `crate::schema`),
+/// [`LibsqlStorage::ensure_search_schema`]. Depends on `nodes` already
+/// existing (created by [`LibsqlStorage::ensure_schema`] in `crate::schema`),
 /// so callers must run that first — [`crate::lib`]'s `impl Storage` wires
 /// the order.
 const SEARCH_SCHEMA_SQL: &str = r#"
@@ -105,14 +105,14 @@ END;
 /// surfaced).
 const DEFAULT_SEARCH_LIMIT: u32 = 20;
 
-impl TursoStorage {
+impl LibsqlStorage {
     /// Idempotently creates the FTS5 index + sync triggers. Safe to call on
     /// an already-initialized database.
     ///
     /// # Errors
-    /// Returns [`TursoError::Backend`] if the underlying `execute_batch`
+    /// Returns [`LibsqlError::Backend`] if the underlying `execute_batch`
     /// call fails.
-    pub async fn ensure_search_schema(&self) -> Result<(), TursoError> {
+    pub async fn ensure_search_schema(&self) -> Result<(), LibsqlError> {
         self.conn.execute_batch(SEARCH_SCHEMA_SQL).await?;
         Ok(())
     }
@@ -133,16 +133,16 @@ impl TursoStorage {
     /// module's doc comment for the cursor contract.
     ///
     /// # Errors
-    /// Returns [`TursoError::Backend`] on a libsql/FTS5 query failure,
-    /// [`TursoError::CorruptRow`] if a matched row's `node_id` was not
+    /// Returns [`LibsqlError::Backend`] on a libsql/FTS5 query failure,
+    /// [`LibsqlError::CorruptRow`] if a matched row's `node_id` was not
     /// written by this adapter's own [`crate::apply`], or if `q.after` is
     /// not a cursor this adapter itself produced, or
-    /// [`TursoError::UnsupportedLanguageFilter`] if `q.language` is set —
+    /// [`LibsqlError::UnsupportedLanguageFilter`] if `q.language` is set —
     /// see this module's doc comment for why that facet cannot be silently
     /// ignored.
-    pub async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, TursoError> {
+    pub async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, LibsqlError> {
         if let Some(language) = &q.language {
-            return Err(TursoError::UnsupportedLanguageFilter {
+            return Err(LibsqlError::UnsupportedLanguageFilter {
                 language: language.to_string(),
             });
         }
@@ -238,15 +238,15 @@ const SEARCH_OFFSET_PREFIX: &str = "search-offset:";
 /// the `OFFSET` to resume `search()` from.
 ///
 /// # Errors
-/// [`TursoError::CorruptRow`] if `cursor` was not produced by this adapter's
+/// [`LibsqlError::CorruptRow`] if `cursor` was not produced by this adapter's
 /// own encoding (wrong prefix, non-numeric tail) — a cursor is
 /// caller-supplied input, so a malformed one is reported loudly rather than
 /// silently resuming from offset zero.
-fn parse_search_offset(cursor: &hylla_model::Cursor) -> Result<usize, TursoError> {
+fn parse_search_offset(cursor: &hylla_model::Cursor) -> Result<usize, LibsqlError> {
     let raw = cursor.as_str();
     raw.strip_prefix(SEARCH_OFFSET_PREFIX)
         .and_then(|tail| tail.parse::<usize>().ok())
-        .ok_or_else(|| TursoError::CorruptRow(format!("malformed search cursor: {raw:?}")))
+        .ok_or_else(|| LibsqlError::CorruptRow(format!("malformed search cursor: {raw:?}")))
 }
 
 /// Turns an over-fetched (`DEFAULT_SEARCH_LIMIT + 1`) batch into a
@@ -274,10 +274,10 @@ fn build_search_page(mut items: Vec<SearchHit>, offset: usize) -> Page<SearchHit
 /// this one) carries its own copy of the same reconstruction logic. See
 /// `reads.rs`'s `parse_node_id` doc comment for why the split is safe: every
 /// stored `node_id` is always exactly what `NodeIdBuilder` itself produces.
-pub(crate) fn parse_node_id(raw: &str) -> Result<NodeId, TursoError> {
+pub(crate) fn parse_node_id(raw: &str) -> Result<NodeId, LibsqlError> {
     let at = raw
         .find('@')
-        .ok_or_else(|| TursoError::CorruptRow(format!("stored node id missing '@': {raw:?}")))?;
+        .ok_or_else(|| LibsqlError::CorruptRow(format!("stored node id missing '@': {raw:?}")))?;
     let artifact_id = &raw[..at];
     let after_at = &raw[at + 1..];
 
@@ -287,7 +287,7 @@ pub(crate) fn parse_node_id(raw: &str) -> Result<NodeId, TursoError> {
     };
 
     let artifact = hylla_model::ArtifactRef::new(artifact_id, branch)
-        .map_err(|e| TursoError::CorruptRow(e.to_string()))?;
+        .map_err(|e| LibsqlError::CorruptRow(e.to_string()))?;
     let builder = NodeIdBuilder::new(&artifact);
     Ok(match rest {
         Some(segment) => builder.segment(segment).build(),
@@ -296,7 +296,7 @@ pub(crate) fn parse_node_id(raw: &str) -> Result<NodeId, TursoError> {
 }
 
 /// Reconstructs one [`SearchHit`] from a `search()` result row.
-fn row_to_hit(row: &Row) -> Result<SearchHit, TursoError> {
+fn row_to_hit(row: &Row) -> Result<SearchHit, LibsqlError> {
     let node_id: String = row.get(0)?;
     let kind: String = row.get(1)?;
     let name: String = row.get(2)?;
@@ -324,8 +324,8 @@ mod tests {
 
     use super::*;
 
-    async fn store() -> TursoStorage {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+    async fn store() -> LibsqlStorage {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .ensure_search_schema()
@@ -341,7 +341,7 @@ mod tests {
     /// higher-level `search()` tests below.
     #[tokio::test]
     async fn fts5_virtual_table_creation_and_match_query_syntax_works_live() {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage
             .conn
             .execute_batch("CREATE VIRTUAL TABLE probe_fts USING fts5(body)")
@@ -601,7 +601,7 @@ mod tests {
             .search(q)
             .await
             .expect_err("a cursor this adapter did not produce must be rejected loudly");
-        assert!(matches!(err, TursoError::CorruptRow(_)));
+        assert!(matches!(err, LibsqlError::CorruptRow(_)));
     }
 
     /// The bake-off bug this unit fixes: `kind` must be a strict WHERE-clause
@@ -670,7 +670,7 @@ mod tests {
             .expect_err("a language filter this adapter cannot honor must error, not be ignored");
         assert!(matches!(
             err,
-            TursoError::UnsupportedLanguageFilter { language } if language == "go"
+            LibsqlError::UnsupportedLanguageFilter { language } if language == "go"
         ));
     }
 

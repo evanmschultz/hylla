@@ -1,4 +1,4 @@
-//! `TursoStorage::apply` — the sole write primitive, with real
+//! `LibsqlStorage::apply` — the sole write primitive, with real
 //! window-closing.
 //!
 //! Every node/edge write goes through the same two-step identity-triple
@@ -16,7 +16,7 @@
 use hylla_model::{ApplyReport, ChangeSet, ConfidenceTier, Edge, Node, Version, VersionWindow};
 use libsql::TransactionBehavior;
 
-use crate::{TursoError, TursoStorage, scope_columns};
+use crate::{LibsqlError, LibsqlStorage, scope_columns};
 
 /// Renders a [`ConfidenceTier`] as the string stored in the `edges.
 /// confidence_tier` column — matches the wire form
@@ -31,28 +31,28 @@ fn confidence_tier_str(tier: ConfidenceTier) -> &'static str {
     }
 }
 
-impl TursoStorage {
+impl LibsqlStorage {
     /// Applies `cs` atomically: every node/edge upsert and every file
     /// eviction in the batch lands, or none of it does.
     ///
     /// # Errors
-    /// - [`TursoError::Validation`] if any node/edge in `cs` fails its own
+    /// - [`LibsqlError::Validation`] if any node/edge in `cs` fails its own
     ///   validation (checked BEFORE any write, so a failure here guarantees
     ///   zero writes happened).
-    /// - [`TursoError::ScopeMismatch`] if a node/edge declares a `scope`
+    /// - [`LibsqlError::ScopeMismatch`] if a node/edge declares a `scope`
     ///   different from `cs.scope`.
-    /// - [`TursoError::EvictionRequiresVersion`] if `evict_file_paths` is
+    /// - [`LibsqlError::EvictionRequiresVersion`] if `evict_file_paths` is
     ///   non-empty but the batch carries no nodes/edges to derive a write
     ///   version from.
-    /// - [`TursoError::Backend`]/[`TursoError::Json`] on a libsql or
+    /// - [`LibsqlError::Backend`]/[`LibsqlError::Json`] on a libsql or
     ///   locator/enrichment serialization failure — the transaction is
     ///   dropped without committing, rolling back any partial work.
-    pub async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, TursoError> {
+    pub async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, LibsqlError> {
         cs.validate()?;
 
         for node in &cs.nodes {
             if node.core.scope != cs.scope {
-                return Err(TursoError::ScopeMismatch {
+                return Err(LibsqlError::ScopeMismatch {
                     expected: cs.scope.clone(),
                     actual: node.core.scope.clone(),
                 });
@@ -60,7 +60,7 @@ impl TursoStorage {
         }
         for edge in &cs.edges {
             if edge.scope != cs.scope {
-                return Err(TursoError::ScopeMismatch {
+                return Err(LibsqlError::ScopeMismatch {
                     expected: cs.scope.clone(),
                     actual: edge.scope.clone(),
                 });
@@ -78,7 +78,7 @@ impl TursoStorage {
             .max();
 
         if !cs.evict_file_paths.is_empty() && batch_version.is_none() {
-            return Err(TursoError::EvictionRequiresVersion);
+            return Err(LibsqlError::EvictionRequiresVersion);
         }
 
         let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
@@ -137,7 +137,7 @@ async fn apply_node(
     artifact_id: &str,
     branch: &str,
     node: &Node,
-) -> Result<u64, TursoError> {
+) -> Result<u64, LibsqlError> {
     let node_id = node.core.id.as_str();
     let new_start = node.version.version_start.value();
 
@@ -204,7 +204,7 @@ async fn apply_edge(
     artifact_id: &str,
     branch: &str,
     edge: &Edge,
-) -> Result<u64, TursoError> {
+) -> Result<u64, LibsqlError> {
     let from_id = edge.from.as_str();
     let to_id = edge.to.as_str();
     let kind = edge.kind.as_str();
@@ -265,11 +265,11 @@ async fn apply_edge(
 /// `INSERT` that follows create a SECOND open row for the same identity,
 /// which corrupts the crate's own "at most one open row per identity"
 /// invariant that real `as_of_version` reads depend on. Looking the open row
-/// up first lets a backward write fail loudly with [`TursoError::Version`]
+/// up first lets a backward write fail loudly with [`LibsqlError::Version`]
 /// instead.
 ///
 /// # Errors
-/// [`TursoError::Version`] if an open row exists whose `version_start` is
+/// [`LibsqlError::Version`] if an open row exists whose `version_start` is
 /// not strictly less than `new_start` (i.e. the write is backward or, if
 /// truly a duplicate of the SAME `version_start`, is left untouched here and
 /// handled by the caller's `ON CONFLICT` upsert instead of being treated as
@@ -282,7 +282,7 @@ async fn close_open_node_window(
     branch: &str,
     node_id: &str,
     new_start: i64,
-) -> Result<u64, TursoError> {
+) -> Result<u64, LibsqlError> {
     let mut rows = tx
         .query(
             "SELECT version_start FROM nodes
@@ -332,7 +332,7 @@ async fn close_open_node_window(
 /// up and validated explicitly rather than relying on a raw `<` filter.
 ///
 /// # Errors
-/// [`TursoError::Version`] under the same condition as
+/// [`LibsqlError::Version`] under the same condition as
 /// [`close_open_node_window`].
 #[allow(clippy::too_many_arguments)]
 async fn close_open_edge_window(
@@ -344,7 +344,7 @@ async fn close_open_edge_window(
     to_id: &str,
     kind: &str,
     new_start: i64,
-) -> Result<u64, TursoError> {
+) -> Result<u64, LibsqlError> {
     let mut rows = tx
         .query(
             "SELECT version_start FROM edges
@@ -394,8 +394,8 @@ mod tests {
 
     use super::*;
 
-    async fn store() -> TursoStorage {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+    async fn store() -> LibsqlStorage {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }
@@ -523,7 +523,7 @@ mod tests {
     /// Regression test for the adversarial-QA finding: applying a node at
     /// `version_start=5` (opening a row), then applying the SAME identity at
     /// `version_start=2` (backward) must be REJECTED with
-    /// `TursoError::Version`, and must leave exactly the original open row
+    /// `LibsqlError::Version`, and must leave exactly the original open row
     /// in place — never a second, simultaneously-open row for one identity.
     #[tokio::test]
     async fn backward_version_write_is_rejected_and_does_not_open_a_second_row() {
@@ -538,8 +538,8 @@ mod tests {
             .await
             .expect_err("backward write must be rejected");
         assert!(
-            matches!(err, TursoError::Version(_)),
-            "expected TursoError::Version, got {err:?}"
+            matches!(err, LibsqlError::Version(_)),
+            "expected LibsqlError::Version, got {err:?}"
         );
 
         let mut rows = storage
@@ -586,7 +586,7 @@ mod tests {
         node.core.scope = Scope::Artifact(other);
 
         let err = storage.apply(changeset_with(vec![node])).await.unwrap_err();
-        assert!(matches!(err, TursoError::ScopeMismatch { .. }));
+        assert!(matches!(err, LibsqlError::ScopeMismatch { .. }));
     }
 
     #[tokio::test]
@@ -596,7 +596,7 @@ mod tests {
         cs.evict_file_paths.push("src/old.rs".into());
 
         let err = storage.apply(cs).await.unwrap_err();
-        assert!(matches!(err, TursoError::EvictionRequiresVersion));
+        assert!(matches!(err, LibsqlError::EvictionRequiresVersion));
     }
 
     #[tokio::test]
@@ -606,7 +606,7 @@ mod tests {
         bad.core.name = Default::default();
 
         let err = storage.apply(changeset_with(vec![bad])).await.unwrap_err();
-        assert!(matches!(err, TursoError::Validation(_)));
+        assert!(matches!(err, LibsqlError::Validation(_)));
 
         let mut rows = storage.conn.query("SELECT * FROM nodes", ()).await.unwrap();
         assert!(

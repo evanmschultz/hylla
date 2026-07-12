@@ -1,7 +1,7 @@
 //! Fast-tier (in-process libsql, no Docker) integration coverage for U5.2:
 //! structural-only re-ingest from a real bage `EditResult`, and rename as a
 //! versioned bulk transition — both driven end-to-end through
-//! `TursoStorage::apply` so the assertions are against what actually landed
+//! `LibsqlStorage::apply` so the assertions are against what actually landed
 //! in storage, not just the pure `ChangeSet` builders.
 
 use bage::hashing::{XxHasher, norm_hash, raw_hash};
@@ -15,7 +15,7 @@ use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, Enrichment, EnrichmentStatus, HashHex, Locator, Node,
     NodeCore, NodeIdBuilder, Scope, Version, VersionWindow,
 };
-use hylla_storage_turso::TursoStorage;
+use hylla_storage_libsql::LibsqlStorage;
 
 const GO_SRC: &str = "package main\n\nfunc a() {}\n\nfunc b() {}\n";
 
@@ -40,8 +40,8 @@ fn locator_for(path: &str, src: &str, needle: &str) -> Locator {
     }
 }
 
-async fn store() -> TursoStorage {
-    let storage = TursoStorage::open_in_memory().await.expect("open");
+async fn store() -> LibsqlStorage {
+    let storage = LibsqlStorage::open_in_memory().await.expect("open");
     storage.ensure_schema().await.expect("ensure_schema");
     storage
 }

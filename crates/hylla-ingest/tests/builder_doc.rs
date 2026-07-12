@@ -1,7 +1,7 @@
 //! Fast integration tier (SPEC "fast" = in-process libsql, real bage parse,
 //! real markdown/PDF fixtures, no Docker) for U2.5's doc builders:
 //! [`hylla_ingest::builder::doc::DocBuilder`] (markdown §6.9 section
-//! slug-chain, rename alias) against a REAL [`TursoStorage`]-backed slot
+//! slug-chain, rename alias) against a REAL [`LibsqlStorage`]-backed slot
 //! registry, and [`hylla_ingest::builder::docload::DocLoadBuilder`]
 //! (`doc.Doc`->`doc.Page` spine) against a REAL `PdfiumDocLoader` +
 //! `FsBlobStore`.
@@ -9,30 +9,30 @@
 use camino::Utf8PathBuf;
 use hylla_ingest::builder::{DocBuilder, DocLoadBuilder, NodeLookup};
 use hylla_model::{ArtifactRef, Node, NodeId, Scope, Version};
-use hylla_storage_turso::{TursoError, TursoStorage};
+use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
 use tempfile::TempDir;
 
-/// Adapts [`TursoStorage::get_node`] to the `Option`-returning [`NodeLookup`]
+/// Adapts [`LibsqlStorage::get_node`] to the `Option`-returning [`NodeLookup`]
 /// port — identical bridge to `tests/builder_code.rs`'s own `StoreReader`
 /// (kept local rather than shared: each integration test binary is
 /// self-contained per this crate's existing convention).
-struct StoreReader<'a>(&'a TursoStorage);
+struct StoreReader<'a>(&'a LibsqlStorage);
 
 #[async_trait::async_trait]
 impl NodeLookup for StoreReader<'_> {
-    type Error = TursoError;
+    type Error = LibsqlError;
 
-    async fn lookup(&self, scope: &Scope, id: &NodeId) -> Result<Option<Node>, TursoError> {
+    async fn lookup(&self, scope: &Scope, id: &NodeId) -> Result<Option<Node>, LibsqlError> {
         match self.0.get_node(scope, id).await {
             Ok(node) => Ok(Some(node)),
-            Err(TursoError::NodeNotFound { .. }) => Ok(None),
+            Err(LibsqlError::NodeNotFound { .. }) => Ok(None),
             Err(other) => Err(other),
         }
     }
 }
 
-async fn store() -> TursoStorage {
-    let storage = TursoStorage::open_in_memory().await.expect("open");
+async fn store() -> LibsqlStorage {
+    let storage = LibsqlStorage::open_in_memory().await.expect("open");
     storage.ensure_schema().await.expect("ensure_schema");
     storage
 }

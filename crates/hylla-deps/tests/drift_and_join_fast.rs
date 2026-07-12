@@ -9,7 +9,7 @@ use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, Node, NodeCore, NodeId, NodeIdBuilder, Scope,
     Version, VersionWindow,
 };
-use hylla_storage_turso::TursoStorage;
+use hylla_storage_libsql::LibsqlStorage;
 use pretty_assertions::assert_eq;
 
 fn artifact() -> ArtifactRef {
@@ -91,7 +91,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 /// reads all three back JOINed on one graph, grouped by surface.
 #[tokio::test]
 async fn cross_surface_join_spans_deps_ci_and_docker_findings_on_one_graph() {
-    let storage = TursoStorage::open_in_memory()
+    let storage = LibsqlStorage::open_in_memory()
         .await
         .expect("open in-memory libsql database");
     storage

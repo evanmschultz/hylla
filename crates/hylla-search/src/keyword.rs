@@ -30,7 +30,7 @@ use crate::{SearchError, imports, rank};
 ///    not the punctuated qualifier a caller wrote it with. `query.kind` is
 ///    passed straight through on `inner_query`, so the storage adapter
 ///    applies it as its own strict `WHERE`-clause filter (see
-///    `hylla_storage_turso::search`) rather than this layer reimplementing
+///    `hylla_storage_libsql::search`) rather than this layer reimplementing
 ///    it as a boost.
 /// 3. **Reranking** — [`rank::rerank`] reorders the returned page's items by
 ///    the original (unnarrowed) query text, applying the exact-match /
@@ -79,7 +79,7 @@ mod tests {
     use hylla_model::{
         ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Scope, Version, VersionWindow,
     };
-    use hylla_storage_turso::TursoStorage;
+    use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -103,8 +103,8 @@ mod tests {
         }
     }
 
-    async fn store() -> TursoStorage {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+    async fn store() -> LibsqlStorage {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .ensure_search_schema()
@@ -395,7 +395,7 @@ mod tests {
         assert_eq!(page.items.len(), 1);
         // The field is present on every hit (compiles, always readable) even
         // though this adapter has no language data to populate it with yet —
-        // see `hylla-storage-turso/src/search.rs`'s documented limitation.
+        // see `hylla-storage-libsql/src/search.rs`'s documented limitation.
         assert_eq!(page.items[0].language, None);
     }
 }

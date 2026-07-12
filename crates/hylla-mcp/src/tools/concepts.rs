@@ -296,7 +296,7 @@ mod tests {
 
     use hylla_model::ArtifactRef;
     use hylla_model::NodeIdBuilder;
-    use hylla_storage_turso::TursoStorage;
+    use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -307,7 +307,7 @@ mod tests {
     }
 
     async fn server() -> HyllaServer {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
     }

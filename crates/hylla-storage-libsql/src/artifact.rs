@@ -2,7 +2,7 @@
 //!
 //! Mirrors [`hylla_storage::Storage`]'s `upsert_artifact`/`get_artifact`/
 //! `delete_artifact`/`list_artifacts` quartet. `get_artifact` returns the
-//! typed [`TursoError::ArtifactNotFound`] rather than a zero-value
+//! typed [`LibsqlError::ArtifactNotFound`] rather than a zero-value
 //! `ArtifactMeta` — the exact ambiguity the Go MVP's `ArtifactRef` module doc
 //! calls out as a repeated bug source (see `hylla_model::artifact` doc
 //! comment).
@@ -10,9 +10,9 @@
 use hylla_model::{ArtifactRef, Version};
 use hylla_storage::ArtifactMeta;
 
-use crate::{TursoError, TursoStorage};
+use crate::{LibsqlError, LibsqlStorage};
 
-impl TursoStorage {
+impl LibsqlStorage {
     /// Inserts or updates the bookkeeping row for `r`. An existing row (same
     /// `(artifact_id, branch)`) is overwritten in place — this is
     /// bookkeeping metadata, not versioned graph content, so it has no
@@ -20,12 +20,12 @@ impl TursoStorage {
     /// lives in the `nodes`/`edges` rows [`crate::apply`] writes).
     ///
     /// # Errors
-    /// Returns [`TursoError::Backend`] on a libsql driver failure.
+    /// Returns [`LibsqlError::Backend`] on a libsql driver failure.
     pub async fn upsert_artifact(
         &self,
         r: &ArtifactRef,
         m: &ArtifactMeta,
-    ) -> Result<(), TursoError> {
+    ) -> Result<(), LibsqlError> {
         self.conn
             .execute(
                 "INSERT INTO artifacts (artifact_id, branch, display_name, latest_version)
@@ -47,10 +47,10 @@ impl TursoStorage {
     /// Reads the bookkeeping row for `r`.
     ///
     /// # Errors
-    /// Returns [`TursoError::ArtifactNotFound`] if no row exists for `r` —
+    /// Returns [`LibsqlError::ArtifactNotFound`] if no row exists for `r` —
     /// never a silently-returned zero-value `ArtifactMeta` (identity-triple
     /// round-trip contract).
-    pub async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, TursoError> {
+    pub async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, LibsqlError> {
         let mut rows = self
             .conn
             .query(
@@ -68,7 +68,7 @@ impl TursoStorage {
                     latest_version: Version::new(latest_version),
                 })
             }
-            None => Err(TursoError::ArtifactNotFound(r.clone())),
+            None => Err(LibsqlError::ArtifactNotFound(r.clone())),
         }
     }
 
@@ -79,8 +79,8 @@ impl TursoStorage {
     /// evicted via `ChangeSet::evict_file_paths` through [`crate::apply`]).
     ///
     /// # Errors
-    /// Returns [`TursoError::Backend`] on a libsql driver failure.
-    pub async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), TursoError> {
+    /// Returns [`LibsqlError::Backend`] on a libsql driver failure.
+    pub async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), LibsqlError> {
         self.conn
             .execute(
                 "DELETE FROM artifacts WHERE artifact_id = ?1 AND branch = ?2",
@@ -93,12 +93,12 @@ impl TursoStorage {
     /// Lists every tracked artifact with its metadata in one call.
     ///
     /// # Errors
-    /// Returns [`TursoError::Backend`] on a libsql driver failure, or
-    /// [`TursoError::CorruptRow`] if a stored `(artifact_id, branch)` pair
+    /// Returns [`LibsqlError::Backend`] on a libsql driver failure, or
+    /// [`LibsqlError::CorruptRow`] if a stored `(artifact_id, branch)` pair
     /// can no longer construct a valid [`ArtifactRef`] (both fields are
     /// `NOT NULL` at the schema level, so this only fires if the row was
     /// written by something other than `upsert_artifact`).
-    pub async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, TursoError> {
+    pub async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, LibsqlError> {
         let mut rows = self
             .conn
             .query(
@@ -115,7 +115,7 @@ impl TursoStorage {
             let latest_version: i64 = row.get(3)?;
 
             let r = ArtifactRef::new(artifact_id, branch)
-                .map_err(|e| TursoError::CorruptRow(e.to_string()))?;
+                .map_err(|e| LibsqlError::CorruptRow(e.to_string()))?;
             out.push((
                 r,
                 ArtifactMeta {
@@ -134,8 +134,8 @@ mod tests {
 
     use super::*;
 
-    async fn store() -> TursoStorage {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+    async fn store() -> LibsqlStorage {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }
@@ -155,7 +155,7 @@ mod tests {
     async fn get_artifact_on_missing_row_returns_typed_not_found() {
         let storage = store().await;
         let err = storage.get_artifact(&artifact()).await.unwrap_err();
-        assert!(matches!(err, TursoError::ArtifactNotFound(r) if r == artifact()));
+        assert!(matches!(err, LibsqlError::ArtifactNotFound(r) if r == artifact()));
     }
 
     #[tokio::test]

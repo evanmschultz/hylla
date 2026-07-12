@@ -1,5 +1,5 @@
 //! Runs `hylla_test_support::storage_contract_suite` against a real,
-//! in-process (no Docker) [`TursoStorage`] — the executable proof that this
+//! in-process (no Docker) [`LibsqlStorage`] — the executable proof that this
 //! adapter honors the `Storage` port (SPEC: ONE trait, ONE adapter).
 //!
 //! This is an integration test (`tests/`, its own binary) rather than a
@@ -9,12 +9,12 @@
 //! surface any real consumer (FE API, MCP tool handlers, `GraphCheck::run`)
 //! would use, not this crate's internal inherent methods.
 
-use hylla_storage_turso::TursoStorage;
+use hylla_storage_libsql::LibsqlStorage;
 
 #[tokio::test]
-async fn turso_storage_passes_the_full_storage_contract_suite() {
+async fn libsql_storage_passes_the_full_storage_contract_suite() {
     hylla_test_support::storage_contract_suite(|| async {
-        TursoStorage::open_in_memory()
+        LibsqlStorage::open_in_memory()
             .await
             .expect("open_in_memory for a fresh contract-suite store")
     })

@@ -461,7 +461,7 @@ mod tests {
     use std::sync::Arc;
 
     use hylla_model::{ConfidenceTier, NodeCore, NodeIdBuilder};
-    use hylla_storage_turso::TursoStorage;
+    use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -504,7 +504,7 @@ mod tests {
     }
 
     async fn live_server(nodes: Vec<Node>, edges: Vec<Edge>, scope: Scope) -> HyllaServer {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -576,7 +576,7 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let leaf = node(&artifact, "leaf", "code.Function");
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {

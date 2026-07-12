@@ -453,17 +453,17 @@ impl FeApi for LiveFeApi {
 mod tests {
     use camino::Utf8PathBuf;
     use hylla_model::{ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, VersionWindow};
-    use hylla_storage_turso::TursoStorage;
+    use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
 
     use super::*;
 
     async fn store() -> Arc<dyn Storage> {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         // Fully-qualified: `Storage::ensure_schema` chains the FTS5/vector
-        // DDL on top of the inherent `TursoStorage::ensure_schema`'s base
-        // tables (see `hylla-storage-turso/src/lib.rs`'s trait-impl doc) —
+        // DDL on top of the inherent `LibsqlStorage::ensure_schema`'s base
+        // tables (see `hylla-storage-libsql/src/lib.rs`'s trait-impl doc) —
         // calling `storage.ensure_schema()` here would silently resolve to
         // the inherent method by name resolution and leave search unusable.
         Storage::ensure_schema(&storage)

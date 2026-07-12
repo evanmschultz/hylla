@@ -23,7 +23,7 @@ camino = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-hylla-storage-turso = { path = "../hylla-storage-turso" }
+hylla-storage-libsql = { path = "../hylla-storage-libsql" }
 hylla-test-support = { path = "../hylla-test-support" }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }

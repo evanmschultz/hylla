@@ -2,7 +2,7 @@
 //!
 //! Per the workspace's real-backend-only test policy, the suite itself must
 //! be proven correct against something before the real adapter
-//! (`hylla-storage-turso`) trusts it. That "something" is a from-scratch,
+//! (`hylla-storage-libsql`) trusts it. That "something" is a from-scratch,
 //! fully-functional in-memory [`Storage`]
 //! implementation built here — real forward-only/window-closing/pagination
 //! logic operating on real `hylla-model` values, not a stub that fakes a
@@ -58,7 +58,7 @@ struct InMemoryStorage {
 
 /// A batch tried to upsert an identity (`scope` + `NodeId`) at a version
 /// that is not strictly forward of the identity's current open version —
-/// the same forward-only-ingest guard `hylla-storage-turso` must also
+/// the same forward-only-ingest guard `hylla-storage-libsql` must also
 /// enforce (SPEC §3.1.13/§3.7).
 #[derive(Debug)]
 struct NotForwardError {

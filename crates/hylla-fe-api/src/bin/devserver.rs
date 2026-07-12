@@ -1,5 +1,5 @@
 //! The axum dev server: exposes [`hylla_fe_api::FeApi`] as JSON + SSE over a
-//! REAL libsql [`TursoStorage`] core, so Playwright never talks to a
+//! REAL libsql [`LibsqlStorage`] core, so Playwright never talks to a
 //! binding-less server backed by fixture data alone (the exact v1 Wails/
 //! Astro-devserver failure `docs/RUST_REWRITE_EVALUATION.md`'s fe-postmortem
 //! item calls out — `docs/MVP_BUILD_PLAN.md` U7.1).
@@ -30,7 +30,7 @@ use hylla_fe_api::{
 use hylla_model::{ArtifactRef, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
 use hylla_storage::Storage;
-use hylla_storage_turso::TursoStorage;
+use hylla_storage_libsql::LibsqlStorage;
 use serde::Deserialize;
 use std::convert::Infallible;
 use std::time::Duration;
@@ -244,10 +244,10 @@ async fn seed_fixture(api: &dyn FeApi) -> Result<(), BoxError> {
 async fn main() -> Result<(), BoxError> {
     tracing_subscriber::fmt::init();
 
-    let storage = TursoStorage::open_in_memory().await?;
+    let storage = LibsqlStorage::open_in_memory().await?;
     // Fully-qualified so this resolves to `Storage::ensure_schema` (the
     // aggregate migration chaining base + FTS5 search + vector DDL), not
-    // `TursoStorage`'s own inherent `ensure_schema` (base tables only) —
+    // `LibsqlStorage`'s own inherent `ensure_schema` (base tables only) —
     // Rust would otherwise silently prefer the inherent method by name
     // resolution, leaving `/search` unusable against a fresh store.
     Storage::ensure_schema(&storage).await?;

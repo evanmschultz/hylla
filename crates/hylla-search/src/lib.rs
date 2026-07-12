@@ -2,7 +2,7 @@
 //! `docs/RUST_REWRITE_EVALUATION.md` "mcp-surface" CHANGE item: search is
 //! promoted to the FIRST tool, not an afterthought).
 //!
-//! `hylla-search` is deliberately thin: `hylla-storage-turso` already bakes
+//! `hylla-search` is deliberately thin: `hylla-storage-libsql` already bakes
 //! FTS5 keyword ranking and a vector index into the adapter itself (per
 //! `docs/MVP_BUILD_PLAN.md`'s "Decisions I made" note — libsql bundles both
 //! unconditionally, so a separate `tantivy` index would duplicate storage).

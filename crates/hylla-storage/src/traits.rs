@@ -1,5 +1,5 @@
 //! The `Storage` port — the single trait the embedded backend adapter
-//! (`hylla-storage-turso`) implements. It stays a trait, not a concrete type,
+//! (`hylla-storage-libsql`) implements. It stays a trait, not a concrete type,
 //! so the SPEC-planned storage seam remains a real dependency-inversion port.
 //!
 //! Per `docs/RUST_REWRITE_EVALUATION.md` storage-model CHANGE item, this

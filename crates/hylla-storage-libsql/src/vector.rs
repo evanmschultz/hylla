@@ -3,7 +3,7 @@
 //!
 //! libsql's bundled SQLite fork ships native vector functions with no extra
 //! compile flag (per `tech_apis.md`'s pre-flight digest, itself grounded in
-//! the fork's own test suite + Turso's docs). This module reconciles the
+//! the fork's own test suite + libsql's docs). This module reconciles the
 //! exact literal tokens LIVE (see
 //! [`vector_column_index_and_top_k_syntax_works_live`], written first):
 //! `F32_BLOB(n)`/`FLOAT32(n)` as the column type, `vector(...)` to parse a
@@ -30,7 +30,7 @@ use hylla_storage::{StorageError, VectorIndex};
 use libsql::{Row, Value};
 
 use crate::search::parse_node_id;
-use crate::{TursoError, TursoStorage, scope_columns};
+use crate::{LibsqlError, LibsqlStorage, scope_columns};
 
 /// The fixed dimensionality this MVP unit's vector index is built for.
 ///
@@ -44,7 +44,7 @@ use crate::{TursoError, TursoStorage, scope_columns};
 pub(crate) const EMBEDDING_DIM: usize = 8;
 
 /// The `node_embeddings` table + its `libsql_vector_idx` ANN index, run once
-/// by [`TursoStorage::ensure_vector_schema`].
+/// by [`LibsqlStorage::ensure_vector_schema`].
 const VECTOR_SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS node_embeddings (
     scope_kind TEXT NOT NULL,
@@ -59,27 +59,27 @@ CREATE INDEX IF NOT EXISTS node_embeddings_vec_idx
     ON node_embeddings (libsql_vector_idx(embedding));
 "#;
 
-impl TursoStorage {
+impl LibsqlStorage {
     /// Idempotently creates the vector table + ANN index. Safe to call on an
     /// already-initialized database.
     ///
     /// # Errors
-    /// Returns [`TursoError::Backend`] if the underlying `execute_batch`
+    /// Returns [`LibsqlError::Backend`] if the underlying `execute_batch`
     /// call fails.
-    pub async fn ensure_vector_schema(&self) -> Result<(), TursoError> {
+    pub async fn ensure_vector_schema(&self) -> Result<(), LibsqlError> {
         self.conn.execute_batch(VECTOR_SCHEMA_SQL).await?;
         Ok(())
     }
 }
 
 #[async_trait]
-impl VectorIndex for TursoStorage {
+impl VectorIndex for LibsqlStorage {
     /// Returns the `k` nearest [`SearchHit`]s to `embedding` via
     /// `vector_top_k`, optionally restricted to `scope`.
     ///
     /// # Errors
     /// Returns [`StorageError::Backend`] wrapping
-    /// [`TursoError::EmbeddingDimensionMismatch`] if `embedding.len() !=
+    /// [`LibsqlError::EmbeddingDimensionMismatch`] if `embedding.len() !=
     /// EMBEDDING_DIM` — rejected loudly rather than silently padded or
     /// truncated, which would corrupt cosine-distance semantics. Also
     /// returns [`StorageError::Backend`] on a libsql/vector query failure.
@@ -90,7 +90,7 @@ impl VectorIndex for TursoStorage {
         scope: Option<&Scope>,
     ) -> Result<Vec<SearchHit>, StorageError> {
         if embedding.len() != EMBEDDING_DIM {
-            return Err(TursoError::EmbeddingDimensionMismatch {
+            return Err(LibsqlError::EmbeddingDimensionMismatch {
                 expected: EMBEDDING_DIM,
                 actual: embedding.len(),
             }
@@ -136,9 +136,9 @@ impl VectorIndex for TursoStorage {
                 .conn
                 .query("SELECT COUNT(*) FROM node_embeddings", ())
                 .await
-                .map_err(TursoError::from)?;
-            let total: i64 = match count_rows.next().await.map_err(TursoError::from)? {
-                Some(row) => row.get(0).map_err(TursoError::from)?,
+                .map_err(LibsqlError::from)?;
+            let total: i64 = match count_rows.next().await.map_err(LibsqlError::from)? {
+                Some(row) => row.get(0).map_err(LibsqlError::from)?,
                 None => 0,
             };
             if total == 0 {
@@ -165,16 +165,16 @@ impl VectorIndex for TursoStorage {
             .conn
             .query(&sql, params)
             .await
-            .map_err(TursoError::from)?;
+            .map_err(LibsqlError::from)?;
         let mut out = Vec::new();
-        while let Some(row) = rows.next().await.map_err(TursoError::from)? {
+        while let Some(row) = rows.next().await.map_err(LibsqlError::from)? {
             out.push(embedding_row_to_hit(&row).map_err(StorageError::from)?);
         }
         Ok(out)
     }
 }
 
-impl TursoStorage {
+impl LibsqlStorage {
     /// Inserts or overwrites one node's embedding, so tests (and, later,
     /// the LLM/enrich seam) can populate `node_embeddings` for real
     /// `top_k` recall — the write side this MVP unit needs to prove the
@@ -182,17 +182,17 @@ impl TursoStorage {
     /// `crate::apply` is later work (see this module's doc comment).
     ///
     /// # Errors
-    /// Returns [`TursoError::EmbeddingDimensionMismatch`] if
-    /// `embedding.len() != EMBEDDING_DIM`, or [`TursoError::Backend`] on a
+    /// Returns [`LibsqlError::EmbeddingDimensionMismatch`] if
+    /// `embedding.len() != EMBEDDING_DIM`, or [`LibsqlError::Backend`] on a
     /// libsql failure.
     pub async fn upsert_node_embedding(
         &self,
         scope: &Scope,
         node_id: &hylla_model::NodeId,
         embedding: &[f32],
-    ) -> Result<(), TursoError> {
+    ) -> Result<(), LibsqlError> {
         if embedding.len() != EMBEDDING_DIM {
-            return Err(TursoError::EmbeddingDimensionMismatch {
+            return Err(LibsqlError::EmbeddingDimensionMismatch {
                 expected: EMBEDDING_DIM,
                 actual: embedding.len(),
             });
@@ -234,7 +234,7 @@ fn vector_literal(embedding: &[f32]) -> String {
 /// the same reason (`vector_top_k` ranks by ordinal position, not an
 /// exposed distance column — see this module's doc comment on the
 /// capability-smoke-only scope of this unit).
-fn embedding_row_to_hit(row: &Row) -> Result<SearchHit, TursoError> {
+fn embedding_row_to_hit(row: &Row) -> Result<SearchHit, LibsqlError> {
     let node_id: String = row.get(0)?;
     let id = parse_node_id(&node_id)?;
     Ok(SearchHit {
@@ -253,8 +253,8 @@ mod tests {
 
     use super::*;
 
-    async fn store() -> TursoStorage {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+    async fn store() -> LibsqlStorage {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .ensure_vector_schema()
@@ -270,7 +270,7 @@ mod tests {
     /// `node_embeddings`'s real schema/columns).
     #[tokio::test]
     async fn vector_column_index_and_top_k_syntax_works_live() {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage
             .conn
             .execute_batch("CREATE TABLE probe_vec (v F32_BLOB(3))")

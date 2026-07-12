@@ -121,18 +121,18 @@ mod tests {
 
     use futures::TryStreamExt;
     use hylla_model::{ArtifactRef, EdgeQuery, NodeIdBuilder, Scope};
-    use hylla_storage_turso::TursoStorage;
+    use hylla_storage_libsql::LibsqlStorage;
     use hylla_test_support::fixtures::{make_changeset, make_node};
     use pretty_assertions::assert_eq;
 
     use super::*;
 
     /// Real, in-process (no Docker) libsql-backed `GraphSource` — this is
-    /// what wires `TursoStorage`'s own real `edges` read into
+    /// what wires `LibsqlStorage`'s own real `edges` read into
     /// `build_graph_group`'s port, proving the debrief flow against a real
     /// storage backend rather than a hand-rolled fixture graph.
-    impl GraphSource for TursoStorage {
-        type Error = hylla_storage_turso::TursoError;
+    impl GraphSource for LibsqlStorage {
+        type Error = hylla_storage_libsql::LibsqlError;
 
         async fn outgoing_edges(
             &self,
@@ -149,8 +149,8 @@ mod tests {
         }
     }
 
-    async fn seeded_store() -> (TursoStorage, ArtifactRef) {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+    async fn seeded_store() -> (LibsqlStorage, ArtifactRef) {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
 

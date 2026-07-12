@@ -18,7 +18,7 @@ timeout_ms = 5000
 fn cascade_standard_env_beats_file_beats_defaults() {
     let dir = tempfile::tempdir().unwrap();
     let path = Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-    std::fs::write(&path, "[storage]\nbackend = \"turso\"\n").unwrap();
+    std::fs::write(&path, "[storage]\nbackend = \"file-only\"\n").unwrap();
 
     let mut cascade = Cascade::new();
     cascade.push(Layer::defaults(DEFAULTS).unwrap());
@@ -26,7 +26,7 @@ fn cascade_standard_env_beats_file_beats_defaults() {
 
     // file overrides default
     let resolved: hylla_config::Resolved<String> = cascade.resolve("storage.backend").unwrap();
-    assert_eq!(resolved.value, "turso");
+    assert_eq!(resolved.value, "file-only");
     assert!(matches!(resolved.provenance, Provenance::File(_)));
 
     // a key untouched by the file still falls through to the default

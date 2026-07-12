@@ -1,5 +1,5 @@
 [package]
-name = "hylla-storage-turso"
+name = "hylla-storage-libsql"
 description = "Embedded storage adapter (libsql, in-process, no Docker) implementing the hylla-storage trait"
 version.workspace = true
 edition.workspace = true

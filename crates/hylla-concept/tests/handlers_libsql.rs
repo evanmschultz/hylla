@@ -2,11 +2,11 @@
 //! `hylla-concept`'s storage-backed handlers (`hylla_submit_concepts`,
 //! `link_corpus`).
 //!
-//! `hylla-storage-turso` has not yet grown its `impl
-//! hylla_storage::Storage for TursoStorage` block (deferred to its own
+//! `hylla-storage-libsql` has not yet grown its `impl
+//! hylla_storage::Storage for LibsqlStorage` block (deferred to its own
 //! `search`/`vector` unit — see that crate's `lib.rs` module doc). Until
-//! that lands, [`TursoAdapter`] below is the real bridge this test file
-//! needs: every method it implements delegates verbatim to `TursoStorage`'s
+//! that lands, [`LibsqlAdapter`] below is the real bridge this test file
+//! needs: every method it implements delegates verbatim to `LibsqlStorage`'s
 //! own already-real, already-unit-tested inherent methods (real libsql, no
 //! invented behavior). The handful of capabilities no adapter anywhere in
 //! the workspace has built yet (`search`, `vector`, `dep_drift`) are left
@@ -27,16 +27,16 @@ use hylla_model::{
     NodeQuery, Page, Scope, SearchHit, SearchQuery, Version, VersionWindow,
 };
 use hylla_storage::{ArtifactMeta, Storage, StorageError, VectorIndex};
-use hylla_storage_turso::TursoStorage;
+use hylla_storage_libsql::LibsqlStorage;
 use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
 
-/// See module doc: a real, delegating bridge from `TursoStorage`'s inherent
+/// See module doc: a real, delegating bridge from `LibsqlStorage`'s inherent
 /// methods to the `hylla_storage::Storage` port trait.
-struct TursoAdapter(TursoStorage);
+struct LibsqlAdapter(LibsqlStorage);
 
 #[async_trait]
-impl Storage for TursoAdapter {
+impl Storage for LibsqlAdapter {
     async fn ensure_schema(&self) -> Result<(), StorageError> {
         self.0.ensure_schema().await.map_err(Into::into)
     }
@@ -103,17 +103,17 @@ impl Storage for TursoAdapter {
 
     fn vector(&self) -> Option<&dyn VectorIndex> {
         // Truthful: this bridge backs no vector index (no unit has built
-        // TursoStorage's FTS5/vector capability yet).
+        // LibsqlStorage's FTS5/vector capability yet).
         None
     }
 }
 
-async fn store() -> TursoAdapter {
-    let s = TursoStorage::open_in_memory()
+async fn store() -> LibsqlAdapter {
+    let s = LibsqlStorage::open_in_memory()
         .await
         .expect("open in-memory");
     s.ensure_schema().await.expect("ensure_schema");
-    TursoAdapter(s)
+    LibsqlAdapter(s)
 }
 
 fn artifact(id: &str) -> ArtifactRef {

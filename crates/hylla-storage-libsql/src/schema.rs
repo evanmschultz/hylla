@@ -15,7 +15,7 @@
 //! `ChangeSet::evict_file_paths` can select "every currently-open node under
 //! this path" without joining back through the JSON locator column.
 
-use crate::{TursoError, TursoStorage};
+use crate::{LibsqlError, LibsqlStorage};
 
 /// The full schema DDL, run as one `execute_batch` call so table + index
 /// creation is atomic with respect to any concurrent reader (SQLite/libsql
@@ -71,7 +71,7 @@ CREATE INDEX IF NOT EXISTS idx_edges_identity
     ON edges (scope_kind, artifact_id, branch, from_id, to_id, kind);
 "#;
 
-impl TursoStorage {
+impl LibsqlStorage {
     /// Idempotently creates every table/index/trigger this adapter needs —
     /// core (`artifacts`/`nodes`/`edges`), FTS5 keyword search (`nodes_fts` +
     /// its sync triggers, `crate::search`), and the vector index
@@ -85,9 +85,9 @@ impl TursoStorage {
     /// version of this method created only the three base tables, leaving
     /// `nodes_fts`/the vector index uncreated for any caller that reached
     /// this inherent method directly (rather than through
-    /// `<TursoStorage as Storage>::ensure_schema`, which additionally ran
-    /// [`TursoStorage::ensure_search_schema`]/[`TursoStorage::ensure_vector_schema`]).
-    /// Because Rust resolves `some_turso_storage.ensure_schema()` to this
+    /// `<LibsqlStorage as Storage>::ensure_schema`, which additionally ran
+    /// [`LibsqlStorage::ensure_search_schema`]/[`LibsqlStorage::ensure_vector_schema`]).
+    /// Because Rust resolves `some_libsql_storage.ensure_schema()` to this
     /// inherent method in preference to the trait method of the same name
     /// (inherent methods always win method-resolution over trait methods,
     /// regardless of which traits are in scope), every such call site
@@ -100,9 +100,9 @@ impl TursoStorage {
     /// impossible.
     ///
     /// # Errors
-    /// Returns [`TursoError::Backend`] if any underlying `execute_batch`
+    /// Returns [`LibsqlError::Backend`] if any underlying `execute_batch`
     /// call fails (malformed SQL, IO failure).
-    pub async fn ensure_schema(&self) -> Result<(), TursoError> {
+    pub async fn ensure_schema(&self) -> Result<(), LibsqlError> {
         self.conn.execute_batch(SCHEMA_SQL).await?;
         self.ensure_search_schema().await?;
         self.ensure_vector_schema().await?;
@@ -116,7 +116,7 @@ mod tests {
 
     #[tokio::test]
     async fn ensure_schema_is_idempotent() {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("first ensure_schema");
         // Calling it again must not error (every statement is IF NOT EXISTS).
         storage.ensure_schema().await.expect("second ensure_schema");
@@ -124,7 +124,7 @@ mod tests {
 
     #[tokio::test]
     async fn schema_creates_all_three_tables() {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
 
         for table in ["artifacts", "nodes", "edges"] {
@@ -148,19 +148,19 @@ mod tests {
 
     /// The load-bearing regression proof for the inherent-vs-trait footgun
     /// this module's doc comment describes: calling the CONCRETE
-    /// [`TursoStorage`]'s inherent `ensure_schema` via plain dot-syntax
+    /// [`LibsqlStorage`]'s inherent `ensure_schema` via plain dot-syntax
     /// (`storage.ensure_schema()`, exactly how a call site with only
-    /// `TursoStorage` — not `dyn Storage`/`impl Storage` — in scope resolves
+    /// `LibsqlStorage` — not `dyn Storage`/`impl Storage` — in scope resolves
     /// the call) must ALSO create `nodes_fts`. If a future change reverted
     /// this inherent method back to core-tables-only DDL (the historical bug
     /// this whole module exists to fix), this test — unlike a test that goes
-    /// through `<TursoStorage as Storage>::ensure_schema`'s UFCS, which
+    /// through `<LibsqlStorage as Storage>::ensure_schema`'s UFCS, which
     /// redundantly reruns the search/vector DDL regardless of what the
     /// inherent method does — would fail, because it exercises exactly the
     /// dot-syntax call path the bug lived in.
     #[tokio::test]
     async fn inherent_dot_syntax_ensure_schema_also_creates_the_fts_table() {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         // Deliberately dot-syntax, not `Storage::ensure_schema(&storage)` —
         // this is the call shape the historical bug hid behind.
         storage.ensure_schema().await.expect("ensure_schema");

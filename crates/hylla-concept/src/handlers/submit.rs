@@ -29,7 +29,7 @@ use crate::slug::ConceptSlug;
 /// (equal-version upsert is never a forward-only rewind) is subtle and
 /// load-bearing — port it verbatim"): writing every concept node at the SAME
 /// `version_start` means a re-submit of the same slug is an in-place
-/// idempotent upsert in `hylla-storage-turso`'s `apply()`, never a
+/// idempotent upsert in `hylla-storage-libsql`'s `apply()`, never a
 /// forward-only rejection or a spurious new history row.
 const CONCEPT_VERSION: Version = Version(1);
 

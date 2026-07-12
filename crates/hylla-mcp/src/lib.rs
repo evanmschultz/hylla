@@ -244,16 +244,16 @@ pub async fn serve_stdio(server: HyllaServer) -> Result<(), ServeStdioError> {
 mod tests {
     use std::sync::Arc;
 
-    use hylla_storage_turso::TursoStorage;
+    use hylla_storage_libsql::LibsqlStorage;
 
     use super::*;
 
     /// A real (not mocked) in-memory storage fixture — the fast, no-Docker
-    /// tier `hylla-storage-turso` is built for (per this crate's own
+    /// tier `hylla-storage-libsql` is built for (per this crate's own
     /// `docs/DEPENDENCIES.md` ruling), used here only to give `HyllaServer`
     /// a real `Arc<dyn Storage>` to hold.
     async fn test_storage() -> Arc<dyn hylla_storage::Storage> {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         Arc::new(storage)
     }

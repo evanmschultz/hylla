@@ -311,7 +311,7 @@ fn pdfium_lib_dir(configured: &str) -> camino::Utf8PathBuf {
 mod tests {
     use std::sync::Arc;
 
-    use hylla_storage_turso::TursoStorage;
+    use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -330,7 +330,7 @@ mod tests {
     }
 
     async fn server() -> (HyllaServer, tempfile::TempDir) {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let blob_dir = tempfile::tempdir().expect("blob tempdir");
         (
@@ -483,7 +483,7 @@ mod tests {
     /// (a privileged, `full`-tier-only tool) actually uses.
     #[tokio::test]
     async fn hylla_ingest_tool_rejects_a_denied_wire_name_before_running() {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let mut binding = ScopeBinding::unrestricted();
         binding.tools_deny = std::collections::HashSet::from([String::from("hylla_ingest")]);

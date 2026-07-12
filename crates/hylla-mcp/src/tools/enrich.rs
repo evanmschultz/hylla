@@ -69,7 +69,7 @@ impl From<EnrichToolError> for rmcp::ErrorData {
 /// associated-`Error`-typed, narrow port — see that crate's own module doc
 /// for why) rather than `dyn hylla_storage::Storage` directly, so this
 /// server needs exactly this one-line forwarding impl to run them against
-/// its real storage backend. `TursoStorage`'s inherent methods already match
+/// its real storage backend. `LibsqlStorage`'s inherent methods already match
 /// this port's shape byte-for-byte (per `hylla-enrich`'s own doc), and so
 /// does `hylla_storage::Storage`'s trait signature — this wrapper exists
 /// only because `dyn Storage` cannot itself carry an associated `Error`
@@ -449,7 +449,7 @@ mod tests {
         ArtifactRef, ConfidenceTier, Edge as ModelEdge, Node as ModelNode, NodeCore, NodeIdBuilder,
         Version, VersionWindow,
     };
-    use hylla_storage_turso::TursoStorage;
+    use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -499,7 +499,7 @@ mod tests {
         edges: Vec<ModelEdge>,
         scope: Scope,
     ) -> HyllaServer {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {
@@ -598,7 +598,7 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let leaf = node(&artifact, "leaf", "code.Function");
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .apply(ChangeSet {

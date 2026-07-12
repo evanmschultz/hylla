@@ -12,7 +12,7 @@
 //! outside this crate consumes its error types), which is exactly the case
 //! the project's error-handling rule carves out for `anyhow`; the typed
 //! errors from every library crate this CLI calls into (`hylla-config`,
-//! `hylla-model`, `hylla-storage-turso`, `hylla-debrief`, `hylla-ingest`,
+//! `hylla-model`, `hylla-storage-libsql`, `hylla-debrief`, `hylla-ingest`,
 //! `hylla-mcp`) stay fully reachable via `anyhow::Error::downcast_ref` (see
 //! `cmd::ingest`'s and `cmd::debrief`'s own tests) — `anyhow` layers
 //! human-readable context without erasing them.

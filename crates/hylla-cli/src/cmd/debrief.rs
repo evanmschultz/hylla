@@ -10,7 +10,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use clap::Args;
 use hylla_debrief::{GraphSource, Recipe, ScopeRegistry, run_debrief};
 use hylla_model::{ArtifactRef, EdgeQuery, NodeId, Scope};
-use hylla_storage_turso::{TursoError, TursoStorage};
+use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
 use serde::Serialize;
 
 use crate::cmd::common;
@@ -68,17 +68,17 @@ pub struct DebriefReport {
 /// SILENT CAPS — this is cursor-draining, not truncation).
 const EDGE_DRAIN_PAGE_SIZE: u32 = 500;
 
-/// Adapts `&TursoStorage` to [`GraphSource`] — the same one-line-forwarding
+/// Adapts `&LibsqlStorage` to [`GraphSource`] — the same one-line-forwarding
 /// pattern `hylla-mcp`'s own `hylla_debrief_run` tool uses, duplicated here
 /// (rather than shared) because `hylla-mcp`'s adapter is private to that
 /// crate and this CLI has no dependency-direction reason to expose it.
-/// Drains `TursoStorage::edges_page` in a loop (rather than the `Storage`
+/// Drains `LibsqlStorage::edges_page` in a loop (rather than the `Storage`
 /// trait's `edges()` `BoxStream`) so this crate never needs `futures` as a
 /// direct dependency for a single call site.
-struct StorageSource<'a>(&'a TursoStorage);
+struct StorageSource<'a>(&'a LibsqlStorage);
 
 impl GraphSource for StorageSource<'_> {
-    type Error = TursoError;
+    type Error = LibsqlError;
 
     async fn outgoing_edges(
         &self,
@@ -239,7 +239,7 @@ mod tests {
         )
         .unwrap();
 
-        let storage = TursoStorage::open_in_memory().await.unwrap();
+        let storage = LibsqlStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         storage
             .apply(ChangeSet {

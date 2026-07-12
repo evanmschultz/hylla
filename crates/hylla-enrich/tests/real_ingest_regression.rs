@@ -27,12 +27,12 @@ use hylla_model::{
     EnrichmentStatus, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Version,
 };
 use hylla_storage::{Storage, StorageError};
-use hylla_storage_turso::TursoStorage;
+use hylla_storage_libsql::LibsqlStorage;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 
-/// A thin `Arc<TursoStorage>` wrapper implementing `hylla_storage::Storage`
-/// by fully-qualified delegation to `TursoStorage`'s own trait impl.
+/// A thin `Arc<LibsqlStorage>` wrapper implementing `hylla_storage::Storage`
+/// by fully-qualified delegation to `LibsqlStorage`'s own trait impl.
 ///
 /// This single shared handle plays THREE roles below: the `NodeLookup`
 /// `CodeBuilder` reads its slot registry through, the `Storage` the real
@@ -41,12 +41,12 @@ use tempfile::TempDir;
 /// underlying database throughout, so `containment_children`/
 /// `submit_summaries` see exactly what the real build wrote.
 #[derive(Clone)]
-struct SharedTurso(Arc<TursoStorage>);
+struct SharedLibsql(Arc<LibsqlStorage>);
 
 #[async_trait]
-impl Storage for SharedTurso {
+impl Storage for SharedLibsql {
     async fn ensure_schema(&self) -> Result<(), hylla_storage::StorageError> {
-        <TursoStorage as Storage>::ensure_schema(&self.0).await
+        <LibsqlStorage as Storage>::ensure_schema(&self.0).await
     }
 
     async fn upsert_artifact(
@@ -54,28 +54,28 @@ impl Storage for SharedTurso {
         r: &ArtifactRef,
         m: &hylla_storage::ArtifactMeta,
     ) -> Result<(), hylla_storage::StorageError> {
-        <TursoStorage as Storage>::upsert_artifact(&self.0, r, m).await
+        <LibsqlStorage as Storage>::upsert_artifact(&self.0, r, m).await
     }
 
     async fn get_artifact(
         &self,
         r: &ArtifactRef,
     ) -> Result<hylla_storage::ArtifactMeta, hylla_storage::StorageError> {
-        <TursoStorage as Storage>::get_artifact(&self.0, r).await
+        <LibsqlStorage as Storage>::get_artifact(&self.0, r).await
     }
 
     async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), hylla_storage::StorageError> {
-        <TursoStorage as Storage>::delete_artifact(&self.0, r).await
+        <LibsqlStorage as Storage>::delete_artifact(&self.0, r).await
     }
 
     async fn list_artifacts(
         &self,
     ) -> Result<Vec<(ArtifactRef, hylla_storage::ArtifactMeta)>, hylla_storage::StorageError> {
-        <TursoStorage as Storage>::list_artifacts(&self.0).await
+        <LibsqlStorage as Storage>::list_artifacts(&self.0).await
     }
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, hylla_storage::StorageError> {
-        <TursoStorage as Storage>::apply(&self.0, cs).await
+        <LibsqlStorage as Storage>::apply(&self.0, cs).await
     }
 
     async fn get_node(
@@ -83,11 +83,11 @@ impl Storage for SharedTurso {
         scope: &Scope,
         id: &NodeId,
     ) -> Result<Node, hylla_storage::StorageError> {
-        <TursoStorage as Storage>::get_node(&self.0, scope, id).await
+        <LibsqlStorage as Storage>::get_node(&self.0, scope, id).await
     }
 
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, hylla_storage::StorageError>> {
-        <TursoStorage as Storage>::nodes(&self.0, q)
+        <LibsqlStorage as Storage>::nodes(&self.0, q)
     }
 
     async fn nodes_page(
@@ -96,11 +96,11 @@ impl Storage for SharedTurso {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Node>, hylla_storage::StorageError> {
-        <TursoStorage as Storage>::nodes_page(&self.0, q, limit, after).await
+        <LibsqlStorage as Storage>::nodes_page(&self.0, q, limit, after).await
     }
 
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, hylla_storage::StorageError>> {
-        <TursoStorage as Storage>::edges(&self.0, q)
+        <LibsqlStorage as Storage>::edges(&self.0, q)
     }
 
     async fn edges_page(
@@ -109,26 +109,26 @@ impl Storage for SharedTurso {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Edge>, hylla_storage::StorageError> {
-        <TursoStorage as Storage>::edges_page(&self.0, q, limit, after).await
+        <LibsqlStorage as Storage>::edges_page(&self.0, q, limit, after).await
     }
 
     async fn dep_drift(
         &self,
         r: &ArtifactRef,
     ) -> Result<Vec<DriftFinding>, hylla_storage::StorageError> {
-        <TursoStorage as Storage>::dep_drift(&self.0, r).await
+        <LibsqlStorage as Storage>::dep_drift(&self.0, r).await
     }
 
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, hylla_storage::StorageError> {
-        <TursoStorage as Storage>::search(&self.0, q).await
+        <LibsqlStorage as Storage>::search(&self.0, q).await
     }
 
     fn vector(&self) -> Option<&dyn hylla_storage::VectorIndex> {
-        <TursoStorage as Storage>::vector(&self.0)
+        <LibsqlStorage as Storage>::vector(&self.0)
     }
 }
 
-/// Adapts [`SharedTurso`] to `hylla_ingest`'s narrow slot-registry read port
+/// Adapts [`SharedLibsql`] to `hylla_ingest`'s narrow slot-registry read port
 /// — the same "missing node is `None`, not an error" bridge
 /// `hylla_ingest::pipeline`'s private `StorageNodeLookup` provides
 /// production callers; this crate builds its own copy here (that type isn't
@@ -136,7 +136,7 @@ impl Storage for SharedTurso {
 /// without needing `hylla_ingest::IngestPipeline`'s doc-loader generic (which
 /// would require `hylla-doc` as a dev-dependency this crate does not carry).
 #[async_trait]
-impl NodeLookup for SharedTurso {
+impl NodeLookup for SharedLibsql {
     type Error = StorageError;
 
     async fn lookup(&self, scope: &Scope, id: &NodeId) -> Result<Option<Node>, StorageError> {
@@ -148,11 +148,11 @@ impl NodeLookup for SharedTurso {
     }
 }
 
-/// Adapts [`SharedTurso`] to `hylla_enrich::EnrichmentStore` — the narrow
+/// Adapts [`SharedLibsql`] to `hylla_enrich::EnrichmentStore` — the narrow
 /// port `hylla-enrich`'s handlers depend on, mirroring the identical wrapper
 /// `hylla-mcp::tools::enrich::StorageAdapter` uses over its own
 /// `&dyn Storage`.
-struct RealStore(SharedTurso);
+struct RealStore(SharedLibsql);
 
 #[async_trait]
 impl hylla_enrich::EnrichmentStore for RealStore {
@@ -195,11 +195,11 @@ fn utf8_root(dir: &TempDir) -> Utf8PathBuf {
 #[tokio::test]
 async fn containment_children_recalls_real_ingested_children_and_gate_rejects_before_they_are_summarized()
  {
-    let storage = TursoStorage::open_in_memory().await.expect("open");
+    let storage = LibsqlStorage::open_in_memory().await.expect("open");
     Storage::ensure_schema(&storage)
         .await
         .expect("ensure_schema");
-    let shared = SharedTurso(Arc::new(storage));
+    let shared = SharedLibsql(Arc::new(storage));
 
     let repo = fixture_repo();
     let root = utf8_root(&repo);
@@ -212,7 +212,7 @@ async fn containment_children_recalls_real_ingested_children_and_gate_rejects_be
     // `apply()` write primitive — the same `Route::Bage` path
     // `hylla_ingest::runner::run_file` dispatches a `.rs` file through, just
     // driven directly rather than via `IngestPipeline` (see
-    // [`SharedTurso`]'s `NodeLookup` impl doc for why).
+    // [`SharedLibsql`]'s `NodeLookup` impl doc for why).
     let parser = FileParser::new();
     let file_path = root.join("lib.rs");
     let parsed = parser

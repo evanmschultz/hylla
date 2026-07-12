@@ -1,5 +1,5 @@
 //! `storage_contract_suite` — the ONE executable proof the `Storage`
-//! adapter (`hylla-storage-turso`) must pass.
+//! adapter (`hylla-storage-libsql`) must pass.
 //!
 //! Written once here rather than inline in the adapter crate so the port
 //! abstraction (SPEC: `Storage` trait) is provable by construction: any
@@ -26,7 +26,7 @@ use crate::fixtures::{
 ///
 /// `mk_fresh_store` is a factory (not a single instance) because the suite
 /// needs several independent, empty stores — an adapter under test typically
-/// supplies something like `|| async { TursoStorage::in_memory().await }`.
+/// supplies something like `|| async { LibsqlStorage::in_memory().await }`.
 pub async fn storage_contract_suite<S, F, Fut>(mk_fresh_store: F)
 where
     S: Storage,

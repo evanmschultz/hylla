@@ -10,11 +10,11 @@ use hylla_blob_fs::FsBlobStore;
 use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::pipeline::{IngestError, IngestPipeline};
 use hylla_model::{ArtifactRef, Version};
-use hylla_storage_turso::TursoStorage;
+use hylla_storage_libsql::LibsqlStorage;
 use tempfile::TempDir;
 
-async fn store() -> TursoStorage {
-    let storage = TursoStorage::open_in_memory().await.expect("open");
+async fn store() -> LibsqlStorage {
+    let storage = LibsqlStorage::open_in_memory().await.expect("open");
     storage.ensure_schema().await.expect("ensure_schema");
     storage
 }

@@ -5,7 +5,7 @@
 //! Playwright e2e target) exposes over HTTP/SSE. Per this crate's doc
 //! (`hylla_fe_api::lib`), neither front end ever opens a second, parallel
 //! path to `hylla_storage`: both hold the same `Arc<dyn FeApi>` built once
-//! at startup over a real libsql-backed `hylla_storage_turso::TursoStorage`.
+//! at startup over a real libsql-backed `hylla_storage_libsql::LibsqlStorage`.
 //!
 //! Each `#[tauri::command]` here is a one-line wrapper around a plain
 //! `*_impl` async fn that takes `&AppState` rather than `tauri::State<'_,
@@ -24,7 +24,7 @@ use hylla_fe_api::{
 use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
 use hylla_storage::Storage;
-use hylla_storage_turso::TursoStorage;
+use hylla_storage_libsql::LibsqlStorage;
 use tauri::{Manager, State};
 
 /// Tauri-managed app state: one shared `Arc<dyn FeApi>`, `manage()`d once at
@@ -160,15 +160,15 @@ async fn enrichment_coverage(
 }
 
 /// Builds the real, libsql-backed [`AppState`] this app `manage()`s at
-/// startup: the same `TursoStorage::open_in_memory`, `Storage::ensure_schema`,
+/// startup: the same `LibsqlStorage::open_in_memory`, `Storage::ensure_schema`,
 /// and `LiveFeApi::new` construction `hylla-fe-api/src/bin/devserver.rs` uses,
 /// so the desktop shell and the axum Playwright target build identically
 /// shaped storage state.
 async fn build_state() -> Result<AppState, Box<dyn std::error::Error>> {
-    let storage = TursoStorage::open_in_memory().await?;
+    let storage = LibsqlStorage::open_in_memory().await?;
     // Fully-qualified so this resolves to `Storage::ensure_schema` (the
     // aggregate migration chaining base + FTS5 search + vector DDL), not
-    // `TursoStorage`'s own inherent `ensure_schema` — see the identical
+    // `LibsqlStorage`'s own inherent `ensure_schema` — see the identical
     // comment in `hylla-fe-api/src/bin/devserver.rs` for why the
     // fully-qualified call matters here.
     Storage::ensure_schema(&storage).await?;
@@ -210,8 +210,8 @@ mod tests {
 
     use super::*;
 
-    async fn state() -> (AppState, Arc<TursoStorage>) {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+    async fn state() -> (AppState, Arc<LibsqlStorage>) {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         Storage::ensure_schema(&storage)
             .await
             .expect("ensure_schema");

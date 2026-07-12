@@ -26,7 +26,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 hylla-fe-api = { path = "../../crates/hylla-fe-api" }
 hylla-model = { path = "../../crates/hylla-model" }
 hylla-storage = { path = "../../crates/hylla-storage" }
-hylla-storage-turso = { path = "../../crates/hylla-storage-turso" }
+hylla-storage-libsql = { path = "../../crates/hylla-storage-libsql" }
 hylla-search = { path = "../../crates/hylla-search" }
 
 

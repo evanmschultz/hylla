@@ -39,13 +39,13 @@ pub async fn vector_search(
 mod tests {
     use std::num::NonZeroU32;
 
-    use hylla_storage_turso::TursoStorage;
+    use hylla_storage_libsql::LibsqlStorage;
 
     use super::*;
 
     #[tokio::test]
     async fn vector_search_delegates_to_the_real_adapter_capability() {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
             .ensure_vector_schema()
@@ -57,7 +57,7 @@ mod tests {
         let k = NonZeroU32::new(3).expect("3 is non-zero");
         // No embeddings have been written yet (write-side wiring is future
         // work per this module's `vector.rs` sibling in
-        // `hylla-storage-turso`) — this proves `vector_search` reaches the
+        // `hylla-storage-libsql`) — this proves `vector_search` reaches the
         // real capability and gets a real (empty, not an error) answer
         // rather than silently failing to call it at all.
         let hits = vector_search(dyn_storage, &embedding, k, None)
@@ -68,7 +68,7 @@ mod tests {
 
     #[tokio::test]
     async fn vector_search_probes_the_real_capability_as_present() {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let dyn_storage: &dyn Storage = &storage;
         assert!(

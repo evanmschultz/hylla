@@ -40,7 +40,7 @@ const IMPORT_HIT_SCORE: f32 = 1.0;
 /// node itself.
 ///
 /// Edge liveness is best-effort, not transactional with node liveness:
-/// `hylla-storage-turso`'s `apply()` evicts a file's *nodes* by closing their
+/// `hylla-storage-libsql`'s `apply()` evicts a file's *nodes* by closing their
 /// version windows but never retracts `imports` edges that pointed at (or
 /// from) that file — so an ordinary re-ingest/delete can leave a dangling
 /// `imports` edge whose `to` or `from` no longer resolves via `get_node`
@@ -93,7 +93,7 @@ pub async fn imports_find(
             // SPEC §6.4 wants `language` present on every hit; this
             // adapter-facing projection carries whatever the storage layer
             // tracks, which today is nothing (see
-            // `hylla-storage-turso/src/search.rs`'s own documented
+            // `hylla-storage-libsql/src/search.rs`'s own documented
             // limitation) — `None` here for the same honest reason.
             language: None,
             score: IMPORT_HIT_SCORE,
@@ -109,7 +109,7 @@ mod tests {
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, HashHex, Locator, Node, NodeCore,
         NodeIdBuilder, Version, VersionWindow,
     };
-    use hylla_storage_turso::TursoStorage;
+    use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -135,7 +135,7 @@ mod tests {
 
     /// Like [`node`] but with a real [`Locator`] whose `file_path` matches
     /// `file_path` — needed to reproduce the dangling-edge eviction path,
-    /// which is keyed on `nodes.file_path` (`hylla-storage-turso`'s
+    /// which is keyed on `nodes.file_path` (`hylla-storage-libsql`'s
     /// `apply()` only evicts nodes carrying a locator).
     fn node_with_locator(artifact: &ArtifactRef, segment: &str, kind: &str, name: &str) -> Node {
         let hash = HashHex::parse("0000000000000001").unwrap();
@@ -177,8 +177,8 @@ mod tests {
         }
     }
 
-    async fn store() -> TursoStorage {
-        let storage = TursoStorage::open_in_memory().await.expect("open");
+    async fn store() -> LibsqlStorage {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
     }

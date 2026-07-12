@@ -1,4 +1,4 @@
-//! Turso-adapter opaque continuation-token encoding for `nodes_page`/
+//! libsql-adapter opaque continuation-token encoding for `nodes_page`/
 //! `edges_page`.
 //!
 //! [`hylla_model::Cursor`] is deliberately an opaque newtype (see its own
@@ -12,7 +12,7 @@
 
 use hylla_model::Cursor;
 
-use crate::TursoError;
+use crate::LibsqlError;
 
 /// The unit-separator byte (`\x1f`) delimits this token's fields.
 ///
@@ -51,16 +51,16 @@ impl ResumeKey {
     /// node page back into the `node_id` to resume after.
     ///
     /// # Errors
-    /// [`TursoError::CorruptRow`] if `cursor` was not produced by this
+    /// [`LibsqlError::CorruptRow`] if `cursor` was not produced by this
     /// adapter's node encoding (wrong tag, wrong field count) — a cursor is
     /// caller-supplied input, so a malformed one is reported loudly rather
     /// than silently resuming from the wrong position.
-    pub(crate) fn node_id_from(cursor: &Cursor) -> Result<String, TursoError> {
+    pub(crate) fn node_id_from(cursor: &Cursor) -> Result<String, LibsqlError> {
         let raw = cursor.as_str();
         let mut parts = raw.splitn(2, SEP);
         match (parts.next(), parts.next()) {
             (Some("n"), Some(id)) if !id.is_empty() => Ok(id.to_string()),
-            _ => Err(TursoError::CorruptRow(format!(
+            _ => Err(LibsqlError::CorruptRow(format!(
                 "malformed node page cursor: {raw:?}"
             ))),
         }
@@ -71,9 +71,9 @@ impl ResumeKey {
     /// after.
     ///
     /// # Errors
-    /// [`TursoError::CorruptRow`] under the same condition as
+    /// [`LibsqlError::CorruptRow`] under the same condition as
     /// [`Self::node_id_from`].
-    pub(crate) fn edge_key_from(cursor: &Cursor) -> Result<(String, String, String), TursoError> {
+    pub(crate) fn edge_key_from(cursor: &Cursor) -> Result<(String, String, String), LibsqlError> {
         let raw = cursor.as_str();
         let mut parts = raw.split(SEP);
         match (
@@ -88,7 +88,7 @@ impl ResumeKey {
             {
                 Ok((from.to_string(), to.to_string(), kind.to_string()))
             }
-            _ => Err(TursoError::CorruptRow(format!(
+            _ => Err(LibsqlError::CorruptRow(format!(
                 "malformed edge page cursor: {raw:?}"
             ))),
         }
@@ -124,20 +124,20 @@ mod tests {
         let cursor =
             ResumeKey::Edge("a".to_string(), "b".to_string(), "imports".to_string()).into_cursor();
         let err = ResumeKey::node_id_from(&cursor).unwrap_err();
-        assert!(matches!(err, TursoError::CorruptRow(_)));
+        assert!(matches!(err, LibsqlError::CorruptRow(_)));
     }
 
     #[test]
     fn edge_decode_rejects_a_node_cursor() {
         let cursor = ResumeKey::Node("x".to_string()).into_cursor();
         let err = ResumeKey::edge_key_from(&cursor).unwrap_err();
-        assert!(matches!(err, TursoError::CorruptRow(_)));
+        assert!(matches!(err, LibsqlError::CorruptRow(_)));
     }
 
     #[test]
     fn node_decode_rejects_a_foreign_cursor() {
         let foreign = Cursor::new("rowid:42");
         let err = ResumeKey::node_id_from(&foreign).unwrap_err();
-        assert!(matches!(err, TursoError::CorruptRow(_)));
+        assert!(matches!(err, LibsqlError::CorruptRow(_)));
     }
 }
