@@ -670,7 +670,7 @@ Every cross-artifact edge carries:
 - `source_node_id` — node in artifact A.
 - `target_node_id` — node in artifact B (may equal A for intra-artifact edges).
 - `edge_family` — structural edge-table discriminator, one of the three universal families `{ contains, depends_on, defines_value_of }` (§6.7). Every edge row carries exactly one.
-- `relation_kind` — dependency verb refining `depends_on` rows (e.g. `implements`, `cites`, `references`, `calls`, `imports`, `extends`, `analogous-to`, `prerequisite-of`, `concept-shared`, `algorithm-instance-of`); `NULL` for `contains` / `defines_value_of` rows. Open enumeration; rebuild ships defaults but consumers can register new relation kinds.
+- `relation_kind` — dependency verb refining `depends_on` rows (e.g. `implements`, `cites`, `references`, `calls`, `imports`, `extends`, `analogous-to`, `prerequisite-of`, `concept-shared`, `algorithm-instance-of`); `NULL` for `contains` / `defines_value_of` rows (physical encoding in the libsql adapter = '' sentinel, see §6.7 — model surfaces `Option::None`). Open enumeration; rebuild ships defaults but consumers can register new relation kinds.
 - `algo_provenance` — the algorithm that COMPUTED the edge (e.g. `embedding-cosine@v0.3.1`, `concept-tag-jaccard@v0.1.0`, `human-curated`). Required field; lets queries filter by trust level + reproduce the computation.
 - `confidence` — `[0.0, 1.0]` numeric. Algorithm-emitted edges carry computed confidence; human-curated edges default to `1.0`.
 - `confidence_tier` — categorical edge-derivation tier (per §6.7.8): `EXTRACTED` (tree-sitter structural OR LSP-semantic — exact, high trust), `INFERRED` (LLM/heuristic — used when no LSP is available or across the code↔non-code boundary; carries a lower numeric `confidence`), `AMBIGUOUS` (multiple candidate resolutions or unresolvable). Records *how* the edge was derived so consumers trust-filter by derivation method, complementing the numeric `confidence` and `algo_provenance`. (graphify-informed + the Båge LSP-absence model, §6.7.8.)
@@ -1511,7 +1511,13 @@ A single physical edge table holds every edge. Two discriminator columns: `edge_
 edges(source_node_id, target_node_id, edge_family, relation_kind, ...)  -- single physical edge table
   INDEX (target_node_id)                                                -- inbound (reverse) traversal
   edge_family    ∈ { contains, depends_on, defines_value_of }           -- three universal families; every row carries one
-  relation_kind  = dependency verb, populated on depends_on rows, NULL otherwise
+  relation_kind  = dependency verb, populated on depends_on rows, absent otherwise.
+                   PHYSICAL ENCODING (ratified 2026-07-12): the libsql adapter stores "absent"
+                   as the EMPTY STRING '' (NOT SQL NULL) because relation_kind participates in
+                   the edge identity PK and NULL-in-PK is per-row-distinct in SQLite — it would
+                   break forward-only window-closing. The model surfaces Option::None; ''↔None
+                   at the adapter boundary. Raw-SQL consumers use relation_kind = '' (never
+                   IS NULL).
 ```
 
 The `depends_on_package` distinction (current-tree schema) COLLAPSES to the `dep_target_kind` edge attribute (package/module/function/type) on `depends_on` rows.
