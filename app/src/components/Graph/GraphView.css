@@ -1,7 +1,0 @@
-.hy-graph-view__body {
-  display: flex;
-  gap: var(--space-3);
-  align-items: stretch;
-  height: 70vh;
-  margin-top: var(--space-4);
-}

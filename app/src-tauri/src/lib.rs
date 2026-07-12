@@ -1,265 +1,285 @@
-//! Tauri v2 desktop shell command surface.
-//!
-//! Thin `#[tauri::command]` wrappers over `Arc<dyn hylla_fe_api::FeApi>` —
-//! the same port `hylla-fe-api`'s axum devserver (`bin/devserver.rs`, the
-//! Playwright e2e target) exposes over HTTP/SSE. Per this crate's doc
-//! (`hylla_fe_api::lib`), neither front end ever opens a second, parallel
-//! path to `hylla_storage`: both hold the same `Arc<dyn FeApi>` built once
-//! at startup over a real libsql-backed `hylla_storage_libsql::LibsqlStorage`.
-//!
-//! Each `#[tauri::command]` here is a one-line wrapper around a plain
-//! `*_impl` async fn that takes `&AppState` rather than `tauri::State<'_,
-//! AppState>`: `tauri::State`'s inner field is private with no public
-//! constructor outside a live `tauri::App` (only reachable via the `test`
-//! Cargo feature, which this crate's `Cargo.toml` does not enable), so
-//! factoring the real logic into a plain fn is what keeps it unit-testable
-//! against a real `FeApi` without booting a full Tauri runtime.
+pub mod modules;
 
-use std::sync::Arc;
+use modules::{agent, fs, git, history, lsp, net, pty, secrets, shell, workspace};
+use std::sync::Mutex;
+use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+#[cfg(target_os = "macos")]
+use tauri::{PhysicalPosition, WindowEvent};
+use tauri_plugin_window_state::StateFlags;
 
-use hylla_fe_api::{
-    ArtifactSummary, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestRequest,
-    IngestRunId, IngestStatus, LiveFeApi, NodeDetail,
-};
-use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit, SearchQuery};
-use hylla_search::analytics::GraphStats;
-use hylla_storage::Storage;
-use hylla_storage_libsql::LibsqlStorage;
-use tauri::{Manager, State};
+/// Drained on first read so HMR / re-mounts can't replay the launch dir.
+#[derive(Default)]
+struct LaunchDir(Mutex<Option<String>>);
 
-/// Tauri-managed app state: one shared `Arc<dyn FeApi>`, `manage()`d once at
-/// startup and injected into every command via `tauri::State`.
-pub struct AppState {
-    api: Arc<dyn FeApi>,
-}
-
-/// Maps a [`FeError`] to its `Display` text for the Tauri IPC boundary:
-/// `#[tauri::command]` return errors must be `Serialize`, and `FeError` (a
-/// `thiserror` enum owned by `hylla-fe-api`) intentionally isn't one — the
-/// SolidJS side surfaces this string via `[data-tone="error"]`, matching the
-/// axum devserver's own `{"error": "<message>"}` `IntoResponse` shape in
-/// spirit (same `FeError::to_string()` text, different envelope).
-fn to_wire_err(err: FeError) -> String {
-    err.to_string()
-}
-
-async fn list_artifacts_impl(state: &AppState) -> Result<Vec<ArtifactSummary>, String> {
-    state.api.list_artifacts().await.map_err(to_wire_err)
-}
-
-/// Lists every artifact storage tracks, for the FE's artifact picker.
 #[tauri::command]
-async fn list_artifacts(state: State<'_, AppState>) -> Result<Vec<ArtifactSummary>, String> {
-    list_artifacts_impl(&state).await
+fn get_launch_dir(state: State<'_, LaunchDir>) -> Option<String> {
+    state.0.lock().expect("LaunchDir mutex poisoned").take()
 }
 
-async fn graph_view_impl(state: &AppState, query: GraphViewQuery) -> Result<GraphView, String> {
-    state.api.graph_view(query).await.map_err(to_wire_err)
+fn parse_launch_dir() -> Option<String> {
+    for arg in std::env::args().skip(1) {
+        if arg.starts_with('-') {
+            continue;
+        }
+        let Ok(canon) = std::fs::canonicalize(&arg) else {
+            continue;
+        };
+        if !canon.is_dir() {
+            continue;
+        }
+        return Some(crate::modules::fs::to_canon(&canon));
+    }
+    None
 }
 
-/// A filtered, decl-level-by-default graph view for the FE's graph canvas.
 #[tauri::command]
-async fn graph_view(
-    state: State<'_, AppState>,
-    query: GraphViewQuery,
-) -> Result<GraphView, String> {
-    graph_view_impl(&state, query).await
+async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Result<(), String> {
+    let url_path = match tab.as_deref() {
+        Some(t) if !t.is_empty() => format!("settings.html?tab={}", t),
+        _ => "settings.html".to_string(),
+    };
+
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.set_always_on_top(true);
+        let _ = window.show();
+        let _ = window.set_focus();
+        if let Some(t) = tab.as_deref().filter(|s| !s.is_empty()) {
+            // emit() serializes via JSON — no string-escape footgun, unlike
+            // eval() with format!(). Frontend listens via Tauri event API.
+            let _ = window.emit("terax:settings-tab", t);
+        }
+        return Ok(());
+    }
+
+    let builder = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App(url_path.into()))
+        .title("Settings")
+        .inner_size(900.0, 700.0)
+        .min_inner_size(820.0, 620.0)
+        .resizable(true)
+        .visible(false)
+        // Keep settings above the main app window so it doesn't get hidden
+        // when the user clicks back into the editor or terminal (#33).
+        .always_on_top(true);
+
+    // Tie lifecycle to the main window so settings minimizes/closes with it.
+    // macOS: skip parent() — child + always_on_top leaves the settings webview
+    // behind the main window except while the parent is being dragged (#33).
+    #[cfg(not(target_os = "macos"))]
+    let builder = if let Some(main) = app.get_webview_window("main") {
+        builder.parent(&main).map_err(|e| e.to_string())?
+    } else {
+        builder
+    };
+
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+
+    // On Linux/Windows we render our own titlebar, so drop native chrome
+    // and make the window transparent.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let builder = builder.decorations(false).transparent(true);
+
+    let window = builder.build().map_err(|e| e.to_string())?;
+
+    // Some Linux compositors (GNOME/Mutter with CSD-by-default) ignore the
+    // builder-time decorations flag — re-assert it after realize.
+    #[cfg(target_os = "linux")]
+    {
+        let _ = window.set_decorations(false);
+    }
+
+    #[cfg(target_os = "macos")]
+    if let Some(main) = app.get_webview_window("main") {
+        if let (Ok(main_pos), Ok(main_size), Ok(settings_size)) = (
+            main.outer_position(),
+            main.outer_size(),
+            window.outer_size(),
+        ) {
+            let x = main_pos.x
+                + ((main_size.width as i32).saturating_sub(settings_size.width as i32)) / 2;
+            let y = main_pos.y
+                + ((main_size.height as i32).saturating_sub(settings_size.height as i32)) / 2;
+            let _ = window.set_position(PhysicalPosition::new(x, y));
+        } else {
+            let _ = window.center();
+        }
+    }
+
+    Ok(())
 }
 
-async fn search_impl(state: &AppState, query: SearchQuery) -> Result<Page<SearchHit>, String> {
-    state.api.search(query).await.map_err(to_wire_err)
-}
-
-/// Runs a search-first query for the FE's search box.
-#[tauri::command]
-async fn search(state: State<'_, AppState>, query: SearchQuery) -> Result<Page<SearchHit>, String> {
-    search_impl(&state, query).await
-}
-
-async fn node_detail_impl(
-    state: &AppState,
-    scope: Scope,
-    id: NodeId,
-) -> Result<NodeDetail, String> {
-    state.api.node_detail(scope, id).await.map_err(to_wire_err)
-}
-
-/// One node's full detail (itself plus every incoming/outgoing edge) for the
-/// FE's node inspector panel.
-#[tauri::command]
-async fn node_detail(
-    state: State<'_, AppState>,
-    scope: Scope,
-    id: NodeId,
-) -> Result<NodeDetail, String> {
-    node_detail_impl(&state, scope, id).await
-}
-
-async fn graph_stats_impl(state: &AppState, scope: Option<Scope>) -> Result<GraphStats, String> {
-    state.api.graph_stats(scope).await.map_err(to_wire_err)
-}
-
-/// Whole-scope (or whole-store) graph counts for the FE's status bar.
-#[tauri::command]
-async fn graph_stats(
-    state: State<'_, AppState>,
-    scope: Option<Scope>,
-) -> Result<GraphStats, String> {
-    graph_stats_impl(&state, scope).await
-}
-
-async fn ingest_start_impl(
-    state: &AppState,
-    request: IngestRequest,
-) -> Result<IngestRunId, String> {
-    state.api.ingest_start(request).await.map_err(to_wire_err)
-}
-
-/// Starts a code-only ingest run in the background, for the FE's ingest
-/// dialog.
-#[tauri::command]
-async fn ingest_start(
-    state: State<'_, AppState>,
-    request: IngestRequest,
-) -> Result<IngestRunId, String> {
-    ingest_start_impl(&state, request).await
-}
-
-async fn ingest_status_impl(state: &AppState, run_id: IngestRunId) -> Result<IngestStatus, String> {
-    state.api.ingest_status(&run_id).await.map_err(to_wire_err)
-}
-
-/// Polls the current state of an [`ingest_start`]-issued run.
-#[tauri::command]
-async fn ingest_status(
-    state: State<'_, AppState>,
-    run_id: IngestRunId,
-) -> Result<IngestStatus, String> {
-    ingest_status_impl(&state, run_id).await
-}
-
-async fn enrichment_coverage_impl(
-    state: &AppState,
-    artifact: ArtifactRef,
-) -> Result<EnrichmentCoverage, String> {
-    state
-        .api
-        .enrichment_coverage(artifact)
-        .await
-        .map_err(to_wire_err)
-}
-
-/// Bottom-up-summary coverage for one artifact's scope, for the FE's
-/// enrichment status view.
-#[tauri::command]
-async fn enrichment_coverage(
-    state: State<'_, AppState>,
-    artifact: ArtifactRef,
-) -> Result<EnrichmentCoverage, String> {
-    enrichment_coverage_impl(&state, artifact).await
-}
-
-/// Builds the real, libsql-backed [`AppState`] this app `manage()`s at
-/// startup: the same `LibsqlStorage::open_in_memory`, `Storage::ensure_schema`,
-/// and `LiveFeApi::new` construction `hylla-fe-api/src/bin/devserver.rs` uses,
-/// so the desktop shell and the axum Playwright target build identically
-/// shaped storage state.
-async fn build_state() -> Result<AppState, Box<dyn std::error::Error>> {
-    let storage = LibsqlStorage::open_in_memory().await?;
-    // Fully-qualified so this resolves to `Storage::ensure_schema` (the
-    // aggregate migration chaining base + FTS5 search + vector DDL), not
-    // `LibsqlStorage`'s own inherent `ensure_schema` — see the identical
-    // comment in `hylla-fe-api/src/bin/devserver.rs` for why the
-    // fully-qualified call matters here.
-    Storage::ensure_schema(&storage).await?;
-    let storage: Arc<dyn Storage> = Arc::new(storage);
-    let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(storage));
-    Ok(AppState { api })
-}
-
-/// Runs the Tauri desktop app: builds the real [`AppState`], `manage()`s it,
-/// and registers every command above via `generate_handler!`.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    #[cfg(windows)]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(String::as_str) == Some("__terax_notify") {
+            if let (Some(agent), Some(event)) = (args.get(2), args.get(3)) {
+                agent::emit_conout_marker(agent, event);
+            }
+            use std::io::Write;
+            let mut out = std::io::stdout();
+            let _ = out.write_all(b"{}");
+            let _ = out.flush();
+            std::process::exit(0);
+        }
+    }
+
+    let cli_dir = parse_launch_dir();
+    workspace::init_launch_cwd(cli_dir.as_deref());
+
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "linux")]
+    let builder = builder.plugin(tauri_plugin_clipboard_manager::init());
+    builder
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        // Skip restoring VISIBLE — frontend calls window.show() after first
+        // paint so the user never sees a transparent window-shadow flash on
+        // Windows/Linux.
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(StateFlags::all() & !StateFlags::VISIBLE)
+                .build(),
+        )
+        .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(tauri_plugin_store::Builder::new().build())
+        .plugin(tauri_plugin_os::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .level(tauri_plugin_log::log::LevelFilter::Info)
+                .build(),
+        )
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
-            let state = tauri::async_runtime::block_on(build_state())
-                .expect("a real libsql-backed FeApi state must construct at startup");
-            app.manage(state);
+        .setup(|_app| {
+            // macOS skips parent() for the settings window, so tie its lifecycle
+            // to the main window here instead. Other platforms keep parent().
+            #[cfg(target_os = "macos")]
+            if let Some(main) = _app.get_webview_window("main") {
+                let handle = _app.handle().clone();
+                main.on_window_event(move |event| {
+                    if matches!(
+                        event,
+                        WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+                    ) {
+                        if let Some(settings) = handle.get_webview_window("settings") {
+                            let _ = settings.close();
+                        }
+                    }
+                });
+            }
             Ok(())
         })
+        .manage(pty::PtyState::default())
+        .manage(shell::ShellState::default())
+        .manage(secrets::SecretsState::default())
+        .manage(fs::watch::FsWatchState::default())
+        .manage(history::HistoryState::default())
+        .manage(lsp::LspState::default())
+        .manage(fs::grep::ContentSearchState::default())
+        .manage({
+            let registry = workspace::WorkspaceRegistry::default();
+            workspace::bootstrap_registry(&registry);
+            if let Some(ref launch_dir) = cli_dir {
+                let _ = registry.authorize(launch_dir);
+            }
+            registry
+        })
+        .manage(LaunchDir(Mutex::new(cli_dir)))
         .invoke_handler(tauri::generate_handler![
-            list_artifacts,
-            graph_view,
-            search,
-            node_detail,
-            graph_stats,
-            ingest_start,
-            ingest_status,
-            enrichment_coverage,
+            pty::pty_open,
+            pty::pty_write,
+            pty::pty_resize,
+            pty::pty_close,
+            pty::pty_close_all,
+            pty::pty_has_foreground_process,
+            pty::pty_has_foreground_job,
+            pty::pty_shell_name,
+            pty::pty_list_shells,
+            fs::tree::list_subdirs,
+            fs::tree::fs_read_dir,
+            fs::file::fs_read_file,
+            fs::file::fs_write_file,
+            fs::file::fs_stat,
+            fs::file::fs_canonicalize,
+            fs::mutate::fs_create_file,
+            fs::mutate::fs_create_dir,
+            fs::mutate::fs_rename,
+            fs::mutate::fs_delete,
+            fs::mutate::fs_copy,
+            fs::watch::fs_watch_add,
+            fs::watch::fs_watch_remove,
+            lsp::lsp_detect,
+            lsp::lsp_host_pid,
+            lsp::lsp_resolve_root,
+            lsp::lsp_spawn,
+            lsp::lsp_send,
+            lsp::lsp_kill,
+            fs::search::fs_search,
+            fs::search::fs_list_files,
+            fs::grep::fs_grep,
+            fs::grep::fs_grep_interactive,
+            fs::grep::fs_glob,
+            git::commands::git_resolve_repo,
+            git::commands::git_panel_snapshot,
+            git::commands::git_status,
+            git::commands::git_diff,
+            git::commands::git_diff_content,
+            git::commands::git_stage,
+            git::commands::git_unstage,
+            git::commands::git_discard,
+            git::commands::git_commit,
+            git::commands::git_fetch,
+            git::commands::git_pull_ff_only,
+            git::commands::git_push,
+            git::commands::git_log,
+            git::commands::git_show_commit,
+            git::commands::git_commit_files,
+            git::commands::git_commit_file_diff,
+            git::commands::git_remote_url,
+            git::commands::git_list_branches,
+            git::commands::git_checkout_branch,
+            shell::shell_run_command,
+            shell::shell_session_open,
+            shell::shell_session_run,
+            shell::shell_session_close,
+            shell::shell_bg_spawn,
+            shell::shell_bg_logs,
+            shell::shell_bg_kill,
+            shell::shell_bg_list,
+            workspace::wsl_list_distros,
+            workspace::wsl_default_distro,
+            workspace::wsl_home,
+            workspace::workspace_authorize,
+            workspace::workspace_current_dir,
+            get_launch_dir,
+            open_settings_window,
+            agent::agent_enable_hooks,
+            agent::agent_hooks_status,
+            secrets::secrets_get,
+            secrets::secrets_set,
+            secrets::secrets_delete,
+            secrets::secrets_get_all,
+            net::lm_ping,
+            net::ai_http_request,
+            net::ai_http_stream,
+            history::history_suggest,
+            history::history_commands,
+            history::history_record,
+            history::history_list,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
-}
-
-#[cfg(test)]
-mod tests {
-    use hylla_model::{ArtifactRef, Version};
-    use hylla_storage::ArtifactMeta;
-
-    use super::*;
-
-    async fn state() -> (AppState, Arc<LibsqlStorage>) {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
-        Storage::ensure_schema(&storage)
-            .await
-            .expect("ensure_schema");
-        let storage = Arc::new(storage);
-        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(storage.clone()));
-        (AppState { api }, storage)
-    }
-
-    /// Invokes `list_artifacts`'s real command logic (`list_artifacts_impl`,
-    /// the plain-fn body every `#[tauri::command]` wrapper here delegates
-    /// to) against a real in-memory libsql-backed `FeApi` — this unit's
-    /// acceptance line: "a unit test invoking one command handler against
-    /// the real FeApi".
-    #[tokio::test]
-    async fn list_artifacts_command_reports_every_tracked_artifact_via_a_real_fe_api() {
-        let (state, storage) = state().await;
-        let artifact = ArtifactRef::new("github.com/hylla-io/tauri-shell-fixture", "main").unwrap();
-        storage
-            .upsert_artifact(
-                &artifact,
-                &ArtifactMeta {
-                    display_name: "fixture".to_string(),
-                    latest_version: Version::new(1),
-                },
-            )
-            .await
-            .expect("upsert_artifact");
-
-        let rows = list_artifacts_impl(&state)
-            .await
-            .expect("list_artifacts_impl");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].artifact, artifact);
-        assert_eq!(rows[0].meta.display_name, "fixture");
-    }
-
-    /// `enrichment_coverage_impl` on a scope with no nodes never
-    /// divides-by-zero and reports a typed error string, matching
-    /// `hylla_fe_api::FeApi::enrichment_coverage`'s own contract.
-    #[tokio::test]
-    async fn enrichment_coverage_command_is_zero_for_an_empty_scope() {
-        let (state, _storage) = state().await;
-        let artifact = ArtifactRef::new("github.com/hylla-io/coverage-fixture", "main").unwrap();
-
-        let coverage = enrichment_coverage_impl(&state, artifact)
-            .await
-            .expect("enrichment_coverage_impl");
-        assert_eq!(coverage.total_nodes, 0);
-        assert_eq!(coverage.coverage_ratio, 0.0);
-    }
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            // Servers exit on stdin EOF, but destructors are not guaranteed
+            // on process exit; kill explicitly.
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app.try_state::<lsp::LspState>() {
+                    state.kill_all();
+                }
+            }
+        });
 }
