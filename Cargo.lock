@@ -1462,7 +1462,6 @@ dependencies = [
  "hylla-test-support",
  "ignore",
  "pretty_assertions",
- "rayon",
  "serde",
  "serde_json",
  "smol_str",
@@ -1533,7 +1532,6 @@ dependencies = [
  "smol_str",
  "thiserror 2.0.18",
  "time",
- "uuid",
  "xxhash-rust",
 ]
 
@@ -1546,7 +1544,6 @@ dependencies = [
  "hylla-storage",
  "hylla-storage-turso",
  "hylla-test-support",
- "petgraph",
  "pretty_assertions",
  "serde",
  "serde_json",
@@ -1594,7 +1591,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "camino",
  "futures",
  "hylla-model",
  "hylla-storage",

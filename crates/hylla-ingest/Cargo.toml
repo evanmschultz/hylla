@@ -15,7 +15,6 @@ hylla-blob-fs = { path = "../hylla-blob-fs" }
 hylla-doc = { path = "../hylla-doc" }
 bage = { workspace = true }
 ignore = { workspace = true }
-rayon = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }
