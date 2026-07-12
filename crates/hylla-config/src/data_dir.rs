@@ -1,0 +1,442 @@
+//! Data-directory resolution — the SOLE authority for where Hylla's on-disk
+//! state lives (SPEC §14.3).
+//!
+//! Kills the legacy cwd-relative `.hylla/db.sqlite3` default and Tauri's
+//! zero-persistence in-memory open: every db/blob path in the workspace
+//! resolves HERE, through the same fail-loud, provenance-tracked
+//! [`crate::Cascade`] that owns env/config reads.
+//!
+//! Precedence for the root directory (most specific first):
+//!
+//! 1. Cascade key `data_dir` (= `HYLLA_DATA_DIR` env / `data_dir` TOML, via
+//!    the standard [`crate::layers`] translation) — used **verbatim**, no
+//!    `-dev` suffix ever. This is the portable-mode / explicit escape hatch;
+//!    an operator who names a directory means exactly that directory.
+//! 2. `fed_base` — the base dir a Tauri edge feeds in (its `app_data_dir`).
+//! 3. Platform default — [`dirs::data_dir`]`/`[`HYLLA_APP_ID`].
+//!
+//! For (2) and (3) ONLY, dev builds (`cfg!(debug_assertions)`) append `-dev`
+//! to the resolved root's LEAF so repo-cloners never collide with an
+//! installed release's data. The explicit `data_dir` key is never suffixed.
+//!
+//! Files inside the root: `hylla.db` (corpus), `settings.db`, `blobs/`. The
+//! most-specific `storage.db_path` override still wins for the corpus db
+//! only (reported via provenance); `settings.db` and `blobs/` always stay
+//! under the resolved root. The `:memory:` sentinel is preserved verbatim.
+
+use camino::{Utf8Path, Utf8PathBuf};
+
+use crate::ConfigError;
+use crate::provenance::Provenance;
+
+/// The platform application identifier — MUST match the Tauri bundle
+/// `identifier` in `app/src-tauri/tauri.conf.json` so a Tauri-fed
+/// `app_data_dir` and the platform-computed default resolve to the same
+/// root when no explicit override is present.
+pub const HYLLA_APP_ID: &str = "io.hylla.app";
+
+/// The cascade key holding an explicit, verbatim data-directory override
+/// (`HYLLA_DATA_DIR` env / `data_dir` TOML).
+const DATA_DIR_KEY: &str = "data_dir";
+
+/// The cascade key holding a most-specific corpus-db path override.
+const DB_PATH_KEY: &str = "storage.db_path";
+
+/// The `:memory:` in-process sentinel — an ephemeral libsql db, never a
+/// filesystem path; passed through unchanged.
+const MEMORY_SENTINEL: &str = ":memory:";
+
+/// Where a resolved [`DataDirs`] field came from.
+///
+/// Distinct from [`Provenance`] because a data path can originate from the
+/// cascade (carrying its own layer provenance), from a Tauri-fed base, from
+/// the platform default, or be derived under an already-resolved root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathProvenance {
+    /// Root: the cascade `data_dir` key, used verbatim (no `-dev` suffix).
+    /// Inner = the layer that supplied the key.
+    DataDirKey(Provenance),
+    /// Root: a Tauri-fed base (`app_data_dir`); `-dev` leaf suffix applied
+    /// in debug builds.
+    FedBase,
+    /// Root: the platform default [`dirs::data_dir`]`/`[`HYLLA_APP_ID`];
+    /// `-dev` leaf suffix applied in debug builds.
+    PlatformDefault,
+    /// A file/dir placed under the already-resolved root (the default
+    /// `hylla.db`, `settings.db`, `blobs/`).
+    UnderRoot,
+    /// Corpus db: an explicit `storage.db_path` override, used verbatim.
+    /// Inner = the layer that supplied the key.
+    DbPathOverride(Provenance),
+    /// Corpus db: the `:memory:` in-process sentinel.
+    Memory,
+}
+
+/// A resolved path paired with the reason it has the value it has.
+///
+/// `path` is a `:memory:` sentinel string rather than a real path only when
+/// [`PathProvenance::Memory`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedPath {
+    /// The resolved absolute (or verbatim-override / sentinel) path.
+    pub path: Utf8PathBuf,
+    /// Why `path` is what it is.
+    pub provenance: PathProvenance,
+}
+
+/// The fully-resolved set of Hylla data paths (SPEC §14.3), each carrying
+/// its own provenance so a diagnostic can explain every location.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataDirs {
+    /// The root directory all default state lives under.
+    pub root: ResolvedPath,
+    /// The corpus database (`hylla.db` under `root`, unless a
+    /// `storage.db_path` override or `:memory:` sentinel applies).
+    pub corpus_db: ResolvedPath,
+    /// The settings database — always `settings.db` under `root`, never
+    /// affected by a `storage.db_path` override.
+    pub settings_db: ResolvedPath,
+    /// The content-addressed blob store directory (`blobs/` under `root`).
+    pub blobs: ResolvedPath,
+}
+
+/// Resolve all Hylla data paths from a config cascade plus an optional
+/// Tauri-fed base directory.
+///
+/// See the module docs for the full precedence contract. Every failure is a
+/// typed [`ConfigError`]; there is no silent default anywhere — a missing
+/// platform data dir or a non-UTF-8 platform path is a loud error, not a
+/// guessed path.
+pub fn resolve_data_dirs(
+    cascade: &crate::Cascade,
+    fed_base: Option<&Utf8Path>,
+) -> Result<DataDirs, ConfigError> {
+    let root = resolve_root(cascade, fed_base)?;
+    let corpus_db = resolve_corpus_db(cascade, &root.path)?;
+    let settings_db = ResolvedPath {
+        path: root.path.join("settings.db"),
+        provenance: PathProvenance::UnderRoot,
+    };
+    let blobs = ResolvedPath {
+        path: root.path.join("blobs"),
+        provenance: PathProvenance::UnderRoot,
+    };
+    Ok(DataDirs {
+        root,
+        corpus_db,
+        settings_db,
+        blobs,
+    })
+}
+
+/// Resolve the root directory per the module precedence contract.
+fn resolve_root(
+    cascade: &crate::Cascade,
+    fed_base: Option<&Utf8Path>,
+) -> Result<ResolvedPath, ConfigError> {
+    // 1. Explicit `data_dir` key wins, verbatim, never suffixed. A present
+    //    but malformed value (non-string) still errors loudly via
+    //    `resolve_optional` — only genuine absence falls through.
+    if let Some(resolved) = cascade.resolve_optional::<String>(DATA_DIR_KEY)? {
+        // Empty/whitespace-only = cwd-relative resurrection under FALSE
+        // DataDirKey provenance; reject loudly, never use verbatim.
+        if resolved.value.trim().is_empty() {
+            return Err(ConfigError::EmptyPathValue {
+                key: DATA_DIR_KEY.to_owned(),
+            });
+        }
+        return Ok(ResolvedPath {
+            path: Utf8PathBuf::from(resolved.value),
+            provenance: PathProvenance::DataDirKey(resolved.provenance),
+        });
+    }
+
+    // 2. Tauri-fed base, with a `-dev` leaf suffix in debug builds.
+    if let Some(base) = fed_base {
+        return Ok(ResolvedPath {
+            path: suffix_leaf(base)?,
+            provenance: PathProvenance::FedBase,
+        });
+    }
+
+    // 3. Platform default `dirs::data_dir()/io.hylla.app`, `-dev` leaf in debug.
+    let std_base = dirs::data_dir().ok_or(ConfigError::NoPlatformDataDir)?;
+    let base =
+        Utf8PathBuf::from_path_buf(std_base).map_err(|path| ConfigError::NonUtf8Path { path })?;
+    Ok(ResolvedPath {
+        path: base.join(with_dev_suffix(HYLLA_APP_ID)),
+        provenance: PathProvenance::PlatformDefault,
+    })
+}
+
+/// Resolve the corpus db: a `storage.db_path` override (verbatim, or the
+/// `:memory:` sentinel) wins over the default `hylla.db` under `root`.
+fn resolve_corpus_db(
+    cascade: &crate::Cascade,
+    root: &Utf8Path,
+) -> Result<ResolvedPath, ConfigError> {
+    if let Some(resolved) = cascade.resolve_optional::<String>(DB_PATH_KEY)? {
+        // Empty/whitespace-only db path = SQLite private anonymous temp db
+        // (silent zero-persistence); reject loudly. `:memory:` is a distinct,
+        // explicit sentinel that survives the trim check untouched.
+        if resolved.value.trim().is_empty() {
+            return Err(ConfigError::EmptyPathValue {
+                key: DB_PATH_KEY.to_owned(),
+            });
+        }
+        let provenance = if resolved.value == MEMORY_SENTINEL {
+            PathProvenance::Memory
+        } else {
+            PathProvenance::DbPathOverride(resolved.provenance)
+        };
+        return Ok(ResolvedPath {
+            path: Utf8PathBuf::from(resolved.value),
+            provenance,
+        });
+    }
+    Ok(ResolvedPath {
+        path: root.join("hylla.db"),
+        provenance: PathProvenance::UnderRoot,
+    })
+}
+
+/// Append `-dev` to `leaf` in debug builds, leave it unchanged in release —
+/// so dev-mode data (repo-cloners) never collides with an installed release.
+fn with_dev_suffix(leaf: &str) -> String {
+    if cfg!(debug_assertions) {
+        format!("{leaf}-dev")
+    } else {
+        leaf.to_owned()
+    }
+}
+
+/// Return `base` with [`with_dev_suffix`] applied to its final component.
+///
+/// A path with no final component (e.g. a bare root `/`) is not a usable
+/// data-dir base — that is a loud [`ConfigError::EmptyFedBase`], never a
+/// silent fallback.
+fn suffix_leaf(base: &Utf8Path) -> Result<Utf8PathBuf, ConfigError> {
+    let leaf = base
+        .file_name()
+        .ok_or_else(|| ConfigError::EmptyFedBase(base.to_owned()))?;
+    let suffixed = with_dev_suffix(leaf);
+    Ok(match base.parent() {
+        Some(parent) => parent.join(suffixed),
+        None => Utf8PathBuf::from(suffixed),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Cascade;
+    use crate::layers::Layer;
+
+    /// Build a cascade from an explicit set of `HYLLA_`-prefixed pairs only
+    /// — no real process-env mutation (acceptance (f)).
+    fn cascade_from(pairs: &[(&str, &str)]) -> Cascade {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::from_pairs(
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+        ));
+        cascade
+    }
+
+    /// (a) An injected `HYLLA_DATA_DIR` is the root verbatim, with NO `-dev`
+    /// suffix even in a debug build, and carries env provenance.
+    #[test]
+    fn explicit_data_dir_is_verbatim_never_suffixed() {
+        let cascade = cascade_from(&[("HYLLA_DATA_DIR", "/custom/hylla/state")]);
+        let dirs = resolve_data_dirs(&cascade, None).expect("resolves");
+
+        assert_eq!(dirs.root.path, Utf8PathBuf::from("/custom/hylla/state"));
+        assert_eq!(
+            dirs.root.provenance,
+            PathProvenance::DataDirKey(Provenance::Env("HYLLA_DATA_DIR".to_owned()))
+        );
+        // No `-dev` leaf regardless of build profile.
+        assert!(!dirs.root.path.as_str().ends_with("-dev"));
+        // Files land under the verbatim root.
+        assert_eq!(
+            dirs.corpus_db.path,
+            Utf8PathBuf::from("/custom/hylla/state/hylla.db")
+        );
+        assert_eq!(dirs.corpus_db.provenance, PathProvenance::UnderRoot);
+        assert_eq!(
+            dirs.settings_db.path,
+            Utf8PathBuf::from("/custom/hylla/state/settings.db")
+        );
+        assert_eq!(
+            dirs.blobs.path,
+            Utf8PathBuf::from("/custom/hylla/state/blobs")
+        );
+    }
+
+    /// A fed_base is IGNORED when an explicit `data_dir` key is present —
+    /// the key is strictly more specific.
+    #[test]
+    fn explicit_data_dir_wins_over_fed_base() {
+        let cascade = cascade_from(&[("HYLLA_DATA_DIR", "/explicit")]);
+        let dirs = resolve_data_dirs(&cascade, Some(Utf8Path::new("/tauri/base"))).expect("ok");
+        assert_eq!(dirs.root.path, Utf8PathBuf::from("/explicit"));
+    }
+
+    /// (b) No override + platform default: in a debug build the root leaf is
+    /// `io.hylla.app-dev`; in release it is bare `io.hylla.app`.
+    #[test]
+    fn platform_default_root_leaf_carries_dev_suffix_in_debug() {
+        let cascade = Cascade::new();
+        let Ok(dirs) = resolve_data_dirs(&cascade, None) else {
+            // No platform data dir available (unusual CI) — the typed error
+            // path is exercised by other means; nothing to assert here.
+            return;
+        };
+        assert_eq!(dirs.root.provenance, PathProvenance::PlatformDefault);
+        let expected_leaf = with_dev_suffix(HYLLA_APP_ID);
+        assert_eq!(dirs.root.path.file_name(), Some(expected_leaf.as_str()));
+        if cfg!(debug_assertions) {
+            assert_eq!(dirs.root.path.file_name(), Some("io.hylla.app-dev"));
+        } else {
+            assert_eq!(dirs.root.path.file_name(), Some("io.hylla.app"));
+        }
+    }
+
+    /// (c) On macOS a fed_base equal to the platform-computed `app_data_dir`
+    /// resolves to the SAME root as the pure platform default — proving the
+    /// Tauri edge and the CLI agree when the bundle identifier matches.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fed_base_matches_platform_computed_root_when_identifier_matches() {
+        let std_base = dirs::data_dir().expect("macOS always has a data dir");
+        let base = Utf8PathBuf::from_path_buf(std_base).expect("utf8 home path");
+        let fed = base.join(HYLLA_APP_ID); // exactly what Tauri app_data_dir yields
+
+        let via_fed =
+            resolve_data_dirs(&Cascade::new(), Some(fed.as_path())).expect("fed resolves");
+        let via_platform = resolve_data_dirs(&Cascade::new(), None).expect("platform resolves");
+
+        assert_eq!(via_fed.root.path, via_platform.root.path);
+        assert_eq!(via_fed.root.provenance, PathProvenance::FedBase);
+        assert_eq!(
+            via_platform.root.provenance,
+            PathProvenance::PlatformDefault
+        );
+    }
+
+    /// (d) A `storage.db_path` override sets the corpus db verbatim (with
+    /// its provenance) while `settings.db` stays under the resolved root.
+    #[test]
+    fn db_path_override_moves_corpus_db_only_not_settings() {
+        let cascade = cascade_from(&[
+            ("HYLLA_DATA_DIR", "/root"),
+            ("HYLLA_STORAGE__DB_PATH", "/elsewhere/corpus.sqlite3"),
+        ]);
+        let dirs = resolve_data_dirs(&cascade, None).expect("ok");
+
+        assert_eq!(
+            dirs.corpus_db.path,
+            Utf8PathBuf::from("/elsewhere/corpus.sqlite3")
+        );
+        assert_eq!(
+            dirs.corpus_db.provenance,
+            PathProvenance::DbPathOverride(Provenance::Env("HYLLA_STORAGE__DB_PATH".to_owned()))
+        );
+        // settings.db is unaffected by the corpus override.
+        assert_eq!(
+            dirs.settings_db.path,
+            Utf8PathBuf::from("/root/settings.db")
+        );
+        assert_eq!(dirs.settings_db.provenance, PathProvenance::UnderRoot);
+    }
+
+    /// The `:memory:` sentinel is preserved verbatim as the corpus db with
+    /// [`PathProvenance::Memory`]; settings still land on disk under root.
+    #[test]
+    fn memory_sentinel_is_preserved_verbatim() {
+        let cascade = cascade_from(&[
+            ("HYLLA_DATA_DIR", "/root"),
+            ("HYLLA_STORAGE__DB_PATH", ":memory:"),
+        ]);
+        let dirs = resolve_data_dirs(&cascade, None).expect("ok");
+
+        assert_eq!(dirs.corpus_db.path, Utf8PathBuf::from(":memory:"));
+        assert_eq!(dirs.corpus_db.provenance, PathProvenance::Memory);
+        assert_eq!(
+            dirs.settings_db.path,
+            Utf8PathBuf::from("/root/settings.db")
+        );
+    }
+
+    /// fed_base leaf gets the `-dev` suffix in debug builds (and no suffix
+    /// in release), while its parent is preserved.
+    #[test]
+    fn fed_base_leaf_is_dev_suffixed_in_debug() {
+        let dirs = resolve_data_dirs(&Cascade::new(), Some(Utf8Path::new("/data/io.hylla.app")))
+            .expect("ok");
+        assert_eq!(dirs.root.provenance, PathProvenance::FedBase);
+        if cfg!(debug_assertions) {
+            assert_eq!(dirs.root.path, Utf8PathBuf::from("/data/io.hylla.app-dev"));
+        } else {
+            assert_eq!(dirs.root.path, Utf8PathBuf::from("/data/io.hylla.app"));
+        }
+    }
+
+    /// (e) A present-but-malformed `data_dir` (non-string) surfaces loudly
+    /// as a typed `ConfigError::Deserialize`, never a silent platform
+    /// fallback.
+    #[test]
+    fn malformed_data_dir_value_is_a_loud_typed_error() {
+        // `42` infers to an integer via `infer_value`; deserializing into
+        // String fails loudly rather than being ignored.
+        let cascade = cascade_from(&[("HYLLA_DATA_DIR", "42")]);
+        let err = resolve_data_dirs(&cascade, None).unwrap_err();
+        assert!(matches!(err, ConfigError::Deserialize { key, .. } if key == "data_dir"));
+    }
+
+    /// A bare-root fed_base with no final component is a loud typed error.
+    #[test]
+    fn empty_fed_base_leaf_is_a_loud_typed_error() {
+        let err = resolve_data_dirs(&Cascade::new(), Some(Utf8Path::new("/"))).unwrap_err();
+        assert!(matches!(err, ConfigError::EmptyFedBase(_)));
+    }
+
+    /// An empty `HYLLA_DATA_DIR` is a loud `EmptyPathValue`, never a verbatim
+    /// cwd-relative root under FALSE `DataDirKey` provenance.
+    #[test]
+    fn empty_data_dir_value_is_a_loud_typed_error() {
+        let cascade = cascade_from(&[("HYLLA_DATA_DIR", "")]);
+        let err = resolve_data_dirs(&cascade, None).unwrap_err();
+        assert!(matches!(err, ConfigError::EmptyPathValue { key } if key == "data_dir"));
+    }
+
+    /// A whitespace-only `HYLLA_DATA_DIR` is rejected the same way (a trimmed
+    /// empty string is still zero-persistence).
+    #[test]
+    fn whitespace_only_data_dir_value_is_a_loud_typed_error() {
+        let cascade = cascade_from(&[("HYLLA_DATA_DIR", "   ")]);
+        let err = resolve_data_dirs(&cascade, None).unwrap_err();
+        assert!(matches!(err, ConfigError::EmptyPathValue { key } if key == "data_dir"));
+    }
+
+    /// An empty `storage.db_path` is a loud `EmptyPathValue`, never a silent
+    /// SQLite private anonymous temp db (zero persistence).
+    #[test]
+    fn empty_db_path_value_is_a_loud_typed_error() {
+        let cascade = cascade_from(&[("HYLLA_DATA_DIR", "/root"), ("HYLLA_STORAGE__DB_PATH", "")]);
+        let err = resolve_data_dirs(&cascade, None).unwrap_err();
+        assert!(matches!(err, ConfigError::EmptyPathValue { key } if key == "storage.db_path"));
+    }
+
+    /// A whitespace-only `storage.db_path` is rejected identically.
+    #[test]
+    fn whitespace_only_db_path_value_is_a_loud_typed_error() {
+        let cascade = cascade_from(&[
+            ("HYLLA_DATA_DIR", "/root"),
+            ("HYLLA_STORAGE__DB_PATH", "\t "),
+        ]);
+        let err = resolve_data_dirs(&cascade, None).unwrap_err();
+        assert!(matches!(err, ConfigError::EmptyPathValue { key } if key == "storage.db_path"));
+    }
+}
