@@ -68,42 +68,56 @@ fn code_node(name: &str, locator: Locator) -> Node {
     }
 }
 
-/// A real zizmor run over two workflow files (`ci.yml`: 3 findings,
-/// `release.yml`: 2 findings) reports 5 findings total; ingesting both
-/// workflow nodes must land a `flags` edge from every one of them to the
-/// right file.
+/// A real zizmor 1.26.1 run over `ci.yml` reports 7 findings — 1
+/// `artipacked`, 1 `excessive-permissions`, 5 `unpinned-uses` — all on that
+/// one workflow file (severities: 2 `warning`, 5 `error`); ingesting the
+/// workflow node must land a `flags` edge from every finding to it.
 #[tokio::test]
 async fn zizmor_sarif_lands_finding_nodes_edged_to_the_real_workflow_nodes() {
     let store = TestStore::open().await;
     let artifact = artifact();
 
     let ci_node = code_node("ci.yml", locator("ci.yml", 1, 200));
-    let release_node = code_node("release.yml", locator("release.yml", 1, 200));
     store
         .apply(ChangeSet {
             scope: Scope::Artifact(artifact.clone()),
             evict_file_paths: Vec::new(),
-            nodes: vec![ci_node.clone(), release_node.clone()],
+            nodes: vec![ci_node.clone()],
             edges: Vec::new(),
         })
         .await
-        .expect("seed the fixture workflow nodes");
+        .expect("seed the fixture workflow node");
 
     let findings = load_findings("zizmor_real.sarif.json");
     assert_eq!(
         findings.len(),
-        5,
-        "the real zizmor fixture carries 5 findings"
+        7,
+        "the real zizmor 1.26.1 fixture carries 7 findings over ci.yml"
     );
+    let unpinned_uses = findings
+        .iter()
+        .filter(|f| f.rule_id == "zizmor/unpinned-uses")
+        .count();
+    assert_eq!(unpinned_uses, 5, "5 unpinned action refs in ci.yml");
+    let artipacked = findings
+        .iter()
+        .filter(|f| f.rule_id == "zizmor/artipacked")
+        .count();
+    assert_eq!(artipacked, 1);
+    let excessive_permissions = findings
+        .iter()
+        .filter(|f| f.rule_id == "zizmor/excessive-permissions")
+        .count();
+    assert_eq!(excessive_permissions, 1);
 
     let report = hylla_checks::land_findings(&store, &artifact, Version::new(2), &findings)
         .await
         .expect("landing real zizmor findings");
 
-    assert_eq!(report.findings_landed, 5);
+    assert_eq!(report.findings_landed, 7);
     assert_eq!(
-        report.findings_edged, 5,
-        "every finding resolves to one of the two workflow nodes"
+        report.findings_edged, 7,
+        "every finding resolves to the ci.yml workflow node"
     );
     assert_eq!(report.findings_unmatched, 0);
 
@@ -125,7 +139,7 @@ async fn zizmor_sarif_lands_finding_nodes_edged_to_the_real_workflow_nodes() {
         .iter()
         .filter(|n| n.core.kind.as_str() == "checks.Finding")
         .collect();
-    assert_eq!(finding_nodes.len(), 5);
+    assert_eq!(finding_nodes.len(), 7);
 
     let all_edges: Vec<_> = {
         use futures::StreamExt;
@@ -142,12 +156,10 @@ async fn zizmor_sarif_lands_finding_nodes_edged_to_the_real_workflow_nodes() {
         .iter()
         .filter(|e| e.kind.as_str() == "flags")
         .collect();
-    assert_eq!(flag_edges.len(), 5);
+    assert_eq!(flag_edges.len(), 7);
     assert!(
-        flag_edges
-            .iter()
-            .all(|e| e.to == ci_node.core.id || e.to == release_node.core.id),
-        "every flags edge must target one of the two real workflow nodes"
+        flag_edges.iter().all(|e| e.to == ci_node.core.id),
+        "every flags edge must target the real ci.yml workflow node"
     );
 }
 

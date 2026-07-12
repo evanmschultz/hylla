@@ -35,7 +35,7 @@
                                       "Key": "jobs"
                                     },
                                     {
-                                      "Key": "changes"
+                                      "Key": "fast"
                                     },
                                     {
                                       "Key": "steps"
@@ -54,17 +54,17 @@
                         },
                         "physicalLocation": {
                           "artifactLocation": {
-                            "uri": "ci.yml"
+                            "uri": ".github/workflows/ci.yml"
                           },
                           "region": {
                             "endColumn": 40,
-                            "endLine": 50,
+                            "endLine": 38,
                             "snippet": {
                               "text": "name: Checkout\n              uses: actions/checkout@v5"
                             },
                             "sourceLanguage": "yaml",
                             "startColumn": 15,
-                            "startLine": 49
+                            "startLine": 37
                           }
                         }
                       }
@@ -96,7 +96,7 @@
                             "Key": "jobs"
                           },
                           {
-                            "Key": "changes"
+                            "Key": "fast"
                           },
                           {
                             "Key": "steps"
@@ -115,17 +115,17 @@
               },
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "ci.yml"
+                  "uri": ".github/workflows/ci.yml"
                 },
                 "region": {
                   "endColumn": 40,
-                  "endLine": 50,
+                  "endLine": 38,
                   "snippet": {
                     "text": "name: Checkout\n              uses: actions/checkout@v5"
                   },
                   "sourceLanguage": "yaml",
                   "startColumn": 15,
-                  "startLine": 49
+                  "startLine": 37
                 }
               }
             }
@@ -147,6 +147,55 @@
                 {
                   "locations": [
                     {
+                      "importance": "important",
+                      "location": {
+                        "logicalLocations": [
+                          {
+                            "properties": {
+                              "symbolic": {
+                                "annotation": "this job",
+                                "feature_kind": "Normal",
+                                "key": {
+                                  "Local": {
+                                    "given_path": ".github/workflows/ci.yml"
+                                  }
+                                },
+                                "kind": "Related",
+                                "route": {
+                                  "route": [
+                                    {
+                                      "Key": "jobs"
+                                    },
+                                    {
+                                      "Key": "fast"
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        ],
+                        "message": {
+                          "text": "this job"
+                        },
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": ".github/workflows/ci.yml"
+                          },
+                          "region": {
+                            "endColumn": 1,
+                            "endLine": 86,
+                            "snippet": {
+                              "text": "    fast:\n        name: fast (fmt · clippy · test · coverage)\n        runs-on: ubuntu-latest\n        steps:\n            - name: Checkout\n              uses: actions/checkout@v5\n\n            - name: Install stable Rust toolchain\n              uses: dtolnay/rust-toolchain@stable\n              with:\n                  components: rustfmt, clippy\n\n            - name: Cache cargo build artifacts\n              uses: Swatinem/rust-cache@v2\n\n            - name: Install cargo-nextest + cargo-llvm-cov\n              uses: taiki-e/install-action@v2\n              with:\n                  tool: cargo-nextest,cargo-llvm-cov\n\n            - name: cargo fmt --check\n              run: cargo fmt --all -- --check\n\n            - name: cargo clippy (deny warnings)\n              run: cargo clippy --all-targets --all-features -- -D warnings\n\n            # Single aggregate gate `cargo xtask ci` when an xtask workspace\n            # member exists; otherwise run nextest under llvm-cov directly and\n            # enforce the coverage floor. The fast tier exercises only the\n            # embedded turso/flyta adapter (no Docker).\n            - name: Test + coverage\n              run: |\n                  set -euo pipefail\n                  if cargo metadata --no-deps --format-version 1 \\\n                      | jq -e '.packages[] | select(.name == \"xtask\")' >/dev/null 2>&1; then\n                    echo \"xtask detected → running aggregate gate: cargo xtask ci\"\n                    cargo xtask ci\n                  else\n                    echo \"no xtask → running cargo-nextest under cargo-llvm-cov\"\n                    echo \"coverage floor: ${COVERAGE_FLOOR}%\"\n                    cargo llvm-cov --no-report --locked --all-features --workspace \\\n                        nextest --no-fail-fast\n                    cargo llvm-cov report --lcov --output-path lcov.info\n                    cargo llvm-cov report --fail-under-lines \"${COVERAGE_FLOOR}\"\n                  fi\n\n            - name: Upload coverage report\n              if: always()\n              uses: actions/upload-artifact@v4\n              with:\n                  name: coverage-lcov\n                  path: lcov.info\n                  if-no-files-found: ignore\n"
+                            },
+                            "sourceLanguage": "yaml",
+                            "startColumn": 5,
+                            "startLine": 33
+                          }
+                        }
+                      }
+                    },
+                    {
                       "importance": "essential",
                       "location": {
                         "logicalLocations": [
@@ -162,7 +211,14 @@
                                 },
                                 "kind": "Primary",
                                 "route": {
-                                  "route": []
+                                  "route": [
+                                    {
+                                      "Key": "jobs"
+                                    },
+                                    {
+                                      "Key": "fast"
+                                    }
+                                  ]
                                 }
                               }
                             }
@@ -173,17 +229,17 @@
                         },
                         "physicalLocation": {
                           "artifactLocation": {
-                            "uri": "ci.yml"
+                            "uri": ".github/workflows/ci.yml"
                           },
                           "region": {
                             "endColumn": 1,
                             "endLine": 86,
                             "snippet": {
-                              "text": "name: ci\n\non:\n    pull_request:\n    push:\n        branches:\n            - main\n    workflow_dispatch:\n\nconcurrency:\n    group: ci-${{ github.workflow }}-${{ github.ref }}\n    cancel-in-progress: true\n\nenv:\n    CARGO_TERM_COLOR: always\n    RUST_BACKTRACE: 1\n    # Coverage floor for the fast tier when no xtask aggregate gate exists.\n    COVERAGE_FLOOR: \"70\"\n\njobs:\n    # Fast tier: format, lint, test, and coverage against the embedded\n    # turso/flyta adapter. No Docker, no service containers.\n    fast:\n        name: fast (fmt \u00b7 clippy \u00b7 test \u00b7 coverage)\n        runs-on: ubuntu-latest\n        steps:\n            - name: Checkout\n              uses: actions/checkout@v5\n\n            - name: Install stable Rust toolchain\n              uses: dtolnay/rust-toolchain@stable\n              with:\n                  components: rustfmt, clippy\n\n            - name: Cache cargo build artifacts\n              uses: Swatinem/rust-cache@v2\n\n            - name: Install cargo-nextest + cargo-llvm-cov\n              uses: taiki-e/install-action@v2\n              with:\n                  tool: cargo-nextest,cargo-llvm-cov\n\n            - name: cargo fmt --check\n              run: cargo fmt --all -- --check\n\n            - name: cargo clippy (deny warnings)\n              run: cargo clippy --all-targets --all-features -- -D warnings\n\n            # Single aggregate gate `cargo xtask ci` when an xtask workspace\n            # member exists; otherwise run nextest under llvm-cov directly and\n            # enforce the coverage floor. The fast tier exercises only the\n            # embedded turso/flyta adapter (no Docker).\n            - name: Test + coverage\n              run: |\n                  set -euo pipefail\n                  if cargo metadata --no-deps --format-version 1 \\\n                      | jq -e '.packages[] | select(.name == \"xtask\")' >/dev/null 2>&1; then\n                    echo \"xtask detected \u2192 running aggregate gate: cargo xtask ci\"\n                    cargo xtask ci\n                  else\n                    echo \"no xtask \u2192 running cargo-nextest under cargo-llvm-cov\"\n                    echo \"coverage floor: ${COVERAGE_FLOOR}%\"\n                    cargo llvm-cov --no-report --locked --all-features --workspace \\\n                        nextest --no-fail-fast\n                    cargo llvm-cov report --lcov --output-path lcov.info\n                    cargo llvm-cov report --fail-under-lines \"${COVERAGE_FLOOR}\"\n                  fi\n\n            - name: Upload coverage report\n              if: always()\n              uses: actions/upload-artifact@v4\n              with:\n                  name: coverage-lcov\n                  path: lcov.info\n                  if-no-files-found: ignore\n"
+                              "text": "    fast:\n        name: fast (fmt · clippy · test · coverage)\n        runs-on: ubuntu-latest\n        steps:\n            - name: Checkout\n              uses: actions/checkout@v5\n\n            - name: Install stable Rust toolchain\n              uses: dtolnay/rust-toolchain@stable\n              with:\n                  components: rustfmt, clippy\n\n            - name: Cache cargo build artifacts\n              uses: Swatinem/rust-cache@v2\n\n            - name: Install cargo-nextest + cargo-llvm-cov\n              uses: taiki-e/install-action@v2\n              with:\n                  tool: cargo-nextest,cargo-llvm-cov\n\n            - name: cargo fmt --check\n              run: cargo fmt --all -- --check\n\n            - name: cargo clippy (deny warnings)\n              run: cargo clippy --all-targets --all-features -- -D warnings\n\n            # Single aggregate gate `cargo xtask ci` when an xtask workspace\n            # member exists; otherwise run nextest under llvm-cov directly and\n            # enforce the coverage floor. The fast tier exercises only the\n            # embedded turso/flyta adapter (no Docker).\n            - name: Test + coverage\n              run: |\n                  set -euo pipefail\n                  if cargo metadata --no-deps --format-version 1 \\\n                      | jq -e '.packages[] | select(.name == \"xtask\")' >/dev/null 2>&1; then\n                    echo \"xtask detected → running aggregate gate: cargo xtask ci\"\n                    cargo xtask ci\n                  else\n                    echo \"no xtask → running cargo-nextest under cargo-llvm-cov\"\n                    echo \"coverage floor: ${COVERAGE_FLOOR}%\"\n                    cargo llvm-cov --no-report --locked --all-features --workspace \\\n                        nextest --no-fail-fast\n                    cargo llvm-cov report --lcov --output-path lcov.info\n                    cargo llvm-cov report --fail-under-lines \"${COVERAGE_FLOOR}\"\n                  fi\n\n            - name: Upload coverage report\n              if: always()\n              uses: actions/upload-artifact@v4\n              with:\n                  name: coverage-lcov\n                  path: lcov.info\n                  if-no-files-found: ignore\n"
                             },
                             "sourceLanguage": "yaml",
-                            "startColumn": 1,
-                            "startLine": 11
+                            "startColumn": 5,
+                            "startLine": 33
                           }
                         }
                       }
@@ -210,7 +266,14 @@
                       },
                       "kind": "Primary",
                       "route": {
-                        "route": []
+                        "route": [
+                          {
+                            "Key": "jobs"
+                          },
+                          {
+                            "Key": "fast"
+                          }
+                        ]
                       }
                     }
                   }
@@ -221,17 +284,17 @@
               },
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "ci.yml"
+                  "uri": ".github/workflows/ci.yml"
                 },
                 "region": {
                   "endColumn": 1,
                   "endLine": 86,
                   "snippet": {
-                    "text": "name: ci\n\non:\n    pull_request:\n    push:\n        branches:\n            - main\n    workflow_dispatch:\n\nconcurrency:\n    group: ci-${{ github.workflow }}-${{ github.ref }}\n    cancel-in-progress: true\n\nenv:\n    CARGO_TERM_COLOR: always\n    RUST_BACKTRACE: 1\n    # Coverage floor for the fast tier when no xtask aggregate gate exists.\n    COVERAGE_FLOOR: \"70\"\n\njobs:\n    # Fast tier: format, lint, test, and coverage against the embedded\n    # turso/flyta adapter. No Docker, no service containers.\n    fast:\n        name: fast (fmt \u00b7 clippy \u00b7 test \u00b7 coverage)\n        runs-on: ubuntu-latest\n        steps:\n            - name: Checkout\n              uses: actions/checkout@v5\n\n            - name: Install stable Rust toolchain\n              uses: dtolnay/rust-toolchain@stable\n              with:\n                  components: rustfmt, clippy\n\n            - name: Cache cargo build artifacts\n              uses: Swatinem/rust-cache@v2\n\n            - name: Install cargo-nextest + cargo-llvm-cov\n              uses: taiki-e/install-action@v2\n              with:\n                  tool: cargo-nextest,cargo-llvm-cov\n\n            - name: cargo fmt --check\n              run: cargo fmt --all -- --check\n\n            - name: cargo clippy (deny warnings)\n              run: cargo clippy --all-targets --all-features -- -D warnings\n\n            # Single aggregate gate `cargo xtask ci` when an xtask workspace\n            # member exists; otherwise run nextest under llvm-cov directly and\n            # enforce the coverage floor. The fast tier exercises only the\n            # embedded turso/flyta adapter (no Docker).\n            - name: Test + coverage\n              run: |\n                  set -euo pipefail\n                  if cargo metadata --no-deps --format-version 1 \\\n                      | jq -e '.packages[] | select(.name == \"xtask\")' >/dev/null 2>&1; then\n                    echo \"xtask detected \u2192 running aggregate gate: cargo xtask ci\"\n                    cargo xtask ci\n                  else\n                    echo \"no xtask \u2192 running cargo-nextest under cargo-llvm-cov\"\n                    echo \"coverage floor: ${COVERAGE_FLOOR}%\"\n                    cargo llvm-cov --no-report --locked --all-features --workspace \\\n                        nextest --no-fail-fast\n                    cargo llvm-cov report --lcov --output-path lcov.info\n                    cargo llvm-cov report --fail-under-lines \"${COVERAGE_FLOOR}\"\n                  fi\n\n            - name: Upload coverage report\n              if: always()\n              uses: actions/upload-artifact@v4\n              with:\n                  name: coverage-lcov\n                  path: lcov.info\n                  if-no-files-found: ignore\n"
+                    "text": "    fast:\n        name: fast (fmt · clippy · test · coverage)\n        runs-on: ubuntu-latest\n        steps:\n            - name: Checkout\n              uses: actions/checkout@v5\n\n            - name: Install stable Rust toolchain\n              uses: dtolnay/rust-toolchain@stable\n              with:\n                  components: rustfmt, clippy\n\n            - name: Cache cargo build artifacts\n              uses: Swatinem/rust-cache@v2\n\n            - name: Install cargo-nextest + cargo-llvm-cov\n              uses: taiki-e/install-action@v2\n              with:\n                  tool: cargo-nextest,cargo-llvm-cov\n\n            - name: cargo fmt --check\n              run: cargo fmt --all -- --check\n\n            - name: cargo clippy (deny warnings)\n              run: cargo clippy --all-targets --all-features -- -D warnings\n\n            # Single aggregate gate `cargo xtask ci` when an xtask workspace\n            # member exists; otherwise run nextest under llvm-cov directly and\n            # enforce the coverage floor. The fast tier exercises only the\n            # embedded turso/flyta adapter (no Docker).\n            - name: Test + coverage\n              run: |\n                  set -euo pipefail\n                  if cargo metadata --no-deps --format-version 1 \\\n                      | jq -e '.packages[] | select(.name == \"xtask\")' >/dev/null 2>&1; then\n                    echo \"xtask detected → running aggregate gate: cargo xtask ci\"\n                    cargo xtask ci\n                  else\n                    echo \"no xtask → running cargo-nextest under cargo-llvm-cov\"\n                    echo \"coverage floor: ${COVERAGE_FLOOR}%\"\n                    cargo llvm-cov --no-report --locked --all-features --workspace \\\n                        nextest --no-fail-fast\n                    cargo llvm-cov report --lcov --output-path lcov.info\n                    cargo llvm-cov report --fail-under-lines \"${COVERAGE_FLOOR}\"\n                  fi\n\n            - name: Upload coverage report\n              if: always()\n              uses: actions/upload-artifact@v4\n              with:\n                  name: coverage-lcov\n                  path: lcov.info\n                  if-no-files-found: ignore\n"
                   },
                   "sourceLanguage": "yaml",
-                  "startColumn": 1,
-                  "startLine": 11
+                  "startColumn": 5,
+                  "startLine": 33
                 }
               }
             }
@@ -280,7 +343,7 @@
                                       "Key": "jobs"
                                     },
                                     {
-                                      "Key": "changes"
+                                      "Key": "fast"
                                     },
                                     {
                                       "Key": "steps"
@@ -302,17 +365,17 @@
                         },
                         "physicalLocation": {
                           "artifactLocation": {
-                            "uri": "ci.yml"
+                            "uri": ".github/workflows/ci.yml"
                           },
                           "region": {
                             "endColumn": 40,
-                            "endLine": 50,
+                            "endLine": 38,
                             "snippet": {
                               "text": "actions/checkout@v5"
                             },
                             "sourceLanguage": "yaml",
                             "startColumn": 21,
-                            "startLine": 50
+                            "startLine": 38
                           }
                         }
                       }
@@ -351,7 +414,7 @@
                             "Key": "jobs"
                           },
                           {
-                            "Key": "changes"
+                            "Key": "fast"
                           },
                           {
                             "Key": "steps"
@@ -373,17 +436,17 @@
               },
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "ci.yml"
+                  "uri": ".github/workflows/ci.yml"
                 },
                 "region": {
                   "endColumn": 40,
-                  "endLine": 50,
+                  "endLine": 38,
                   "snippet": {
                     "text": "actions/checkout@v5"
                   },
                   "sourceLanguage": "yaml",
                   "startColumn": 21,
-                  "startLine": 50
+                  "startLine": 38
                 }
               }
             }
@@ -405,63 +468,24 @@
                 {
                   "locations": [
                     {
-                      "importance": "important",
-                      "location": {
-                        "logicalLocations": [
-                          {
-                            "properties": {
-                              "symbolic": {
-                                "annotation": "generally used when publishing artifacts generated at runtime",
-                                "feature_kind": "Normal",
-                                "key": {
-                                  "Local": {
-                                    "given_path": ".github/workflows/release.yml"
-                                  }
-                                },
-                                "kind": "Related",
-                                "route": {
-                                  "route": [
-                                    {
-                                      "Key": "on"
-                                    }
-                                  ]
-                                }
-                              }
-                            }
-                          }
-                        ],
-                        "message": {
-                          "text": "generally used when publishing artifacts generated at runtime"
-                        },
-                        "physicalLocation": {
-                          "artifactLocation": {
-                            "uri": "release.yml"
-                          },
-                          "region": {
-                            "endColumn": 29,
-                            "endLine": 28,
-                            "snippet": {
-                              "text": "on:\n    push:\n        tags:\n            - \"v*\"\n    workflow_dispatch:\n        inputs:\n            tag:\n                description: Existing tag to (re)build a release for\n                required: false\n                type: string"
-                            },
-                            "sourceLanguage": "yaml",
-                            "startColumn": 1,
-                            "startLine": 19
-                          }
-                        }
-                      }
-                    },
-                    {
                       "importance": "essential",
                       "location": {
                         "logicalLocations": [
                           {
                             "properties": {
                               "symbolic": {
-                                "annotation": "enables caching by default",
-                                "feature_kind": "Normal",
+                                "annotation": "action is not pinned to a hash (required by blanket policy)",
+                                "feature_kind": {
+                                  "Subfeature": {
+                                    "after": 0,
+                                    "fragment": {
+                                      "Raw": "dtolnay/rust-toolchain@stable"
+                                    }
+                                  }
+                                },
                                 "key": {
                                   "Local": {
-                                    "given_path": ".github/workflows/release.yml"
+                                    "given_path": ".github/workflows/ci.yml"
                                   }
                                 },
                                 "kind": "Primary",
@@ -471,13 +495,13 @@
                                       "Key": "jobs"
                                     },
                                     {
-                                      "Key": "cli"
+                                      "Key": "fast"
                                     },
                                     {
                                       "Key": "steps"
                                     },
                                     {
-                                      "Index": 2
+                                      "Index": 1
                                     },
                                     {
                                       "Key": "uses"
@@ -489,21 +513,21 @@
                           }
                         ],
                         "message": {
-                          "text": "enables caching by default"
+                          "text": "action is not pinned to a hash (required by blanket policy)"
                         },
                         "physicalLocation": {
                           "artifactLocation": {
-                            "uri": "release.yml"
+                            "uri": ".github/workflows/ci.yml"
                           },
                           "region": {
-                            "endColumn": 43,
-                            "endLine": 69,
+                            "endColumn": 50,
+                            "endLine": 41,
                             "snippet": {
-                              "text": "              uses: Swatinem/rust-cache@v2"
+                              "text": "dtolnay/rust-toolchain@stable"
                             },
                             "sourceLanguage": "yaml",
-                            "startColumn": 15,
-                            "startLine": 69
+                            "startColumn": 21,
+                            "startLine": 41
                           }
                         }
                       }
@@ -521,221 +545,18 @@
                 {
                   "properties": {
                     "symbolic": {
-                      "annotation": "enables caching by default",
-                      "feature_kind": "Normal",
-                      "key": {
-                        "Local": {
-                          "given_path": ".github/workflows/release.yml"
-                        }
-                      },
-                      "kind": "Primary",
-                      "route": {
-                        "route": [
-                          {
-                            "Key": "jobs"
-                          },
-                          {
-                            "Key": "cli"
-                          },
-                          {
-                            "Key": "steps"
-                          },
-                          {
-                            "Index": 2
-                          },
-                          {
-                            "Key": "uses"
-                          }
-                        ]
-                      }
-                    }
-                  }
-                }
-              ],
-              "message": {
-                "text": "enables caching by default"
-              },
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "release.yml"
-                },
-                "region": {
-                  "endColumn": 43,
-                  "endLine": 69,
-                  "snippet": {
-                    "text": "              uses: Swatinem/rust-cache@v2"
-                  },
-                  "sourceLanguage": "yaml",
-                  "startColumn": 15,
-                  "startLine": 69
-                }
-              }
-            }
-          ],
-          "message": {
-            "text": "runtime artifacts potentially vulnerable to a cache poisoning attack: enables caching by default"
-          },
-          "properties": {
-            "zizmor/confidence": "Low",
-            "zizmor/persona": "Regular",
-            "zizmor/severity": "High"
-          },
-          "ruleId": "zizmor/cache-poisoning"
-        },
-        {
-          "codeFlows": [
-            {
-              "threadFlows": [
-                {
-                  "locations": [
-                    {
-                      "importance": "important",
-                      "location": {
-                        "logicalLocations": [
-                          {
-                            "properties": {
-                              "symbolic": {
-                                "annotation": "this step",
-                                "feature_kind": "Normal",
-                                "key": {
-                                  "Local": {
-                                    "given_path": ".github/workflows/release.yml"
-                                  }
-                                },
-                                "kind": "Related",
-                                "route": {
-                                  "route": [
-                                    {
-                                      "Key": "jobs"
-                                    },
-                                    {
-                                      "Key": "publish-cli"
-                                    },
-                                    {
-                                      "Key": "steps"
-                                    },
-                                    {
-                                      "Index": 1
-                                    },
-                                    {
-                                      "Key": "name"
-                                    }
-                                  ]
-                                }
-                              }
-                            }
-                          }
-                        ],
-                        "message": {
-                          "text": "this step"
-                        },
-                        "physicalLocation": {
-                          "artifactLocation": {
-                            "uri": "release.yml"
-                          },
-                          "region": {
-                            "endColumn": 45,
-                            "endLine": 107,
-                            "snippet": {
-                              "text": "name: Attach to GitHub release"
-                            },
-                            "sourceLanguage": "yaml",
-                            "startColumn": 15,
-                            "startLine": 107
-                          }
-                        }
-                      }
-                    },
-                    {
-                      "importance": "essential",
-                      "location": {
-                        "logicalLocations": [
-                          {
-                            "properties": {
-                              "symbolic": {
-                                "annotation": "use `gh release` in a script step",
-                                "feature_kind": {
-                                  "Subfeature": {
-                                    "after": 0,
-                                    "fragment": {
-                                      "Raw": "softprops/action-gh-release@v2"
-                                    }
-                                  }
-                                },
-                                "key": {
-                                  "Local": {
-                                    "given_path": ".github/workflows/release.yml"
-                                  }
-                                },
-                                "kind": "Primary",
-                                "route": {
-                                  "route": [
-                                    {
-                                      "Key": "jobs"
-                                    },
-                                    {
-                                      "Key": "publish-cli"
-                                    },
-                                    {
-                                      "Key": "steps"
-                                    },
-                                    {
-                                      "Index": 1
-                                    },
-                                    {
-                                      "Key": "uses"
-                                    }
-                                  ]
-                                }
-                              }
-                            }
-                          }
-                        ],
-                        "message": {
-                          "text": "use `gh release` in a script step"
-                        },
-                        "physicalLocation": {
-                          "artifactLocation": {
-                            "uri": "release.yml"
-                          },
-                          "region": {
-                            "endColumn": 51,
-                            "endLine": 108,
-                            "snippet": {
-                              "text": "softprops/action-gh-release@v2"
-                            },
-                            "sourceLanguage": "yaml",
-                            "startColumn": 21,
-                            "startLine": 108
-                          }
-                        }
-                      }
-                    }
-                  ]
-                }
-              ]
-            }
-          ],
-          "kind": "review",
-          "level": "note",
-          "locations": [
-            {
-              "logicalLocations": [
-                {
-                  "properties": {
-                    "symbolic": {
-                      "annotation": "use `gh release` in a script step",
+                      "annotation": "action is not pinned to a hash (required by blanket policy)",
                       "feature_kind": {
                         "Subfeature": {
                           "after": 0,
                           "fragment": {
-                            "Raw": "softprops/action-gh-release@v2"
+                            "Raw": "dtolnay/rust-toolchain@stable"
                           }
                         }
                       },
                       "key": {
                         "Local": {
-                          "given_path": ".github/workflows/release.yml"
+                          "given_path": ".github/workflows/ci.yml"
                         }
                       },
                       "kind": "Primary",
@@ -745,7 +566,7 @@
                             "Key": "jobs"
                           },
                           {
-                            "Key": "publish-cli"
+                            "Key": "fast"
                           },
                           {
                             "Key": "steps"
@@ -763,34 +584,490 @@
                 }
               ],
               "message": {
-                "text": "use `gh release` in a script step"
+                "text": "action is not pinned to a hash (required by blanket policy)"
               },
               "physicalLocation": {
                 "artifactLocation": {
-                  "uri": "release.yml"
+                  "uri": ".github/workflows/ci.yml"
                 },
                 "region": {
-                  "endColumn": 51,
-                  "endLine": 108,
+                  "endColumn": 50,
+                  "endLine": 41,
                   "snippet": {
-                    "text": "softprops/action-gh-release@v2"
+                    "text": "dtolnay/rust-toolchain@stable"
                   },
                   "sourceLanguage": "yaml",
                   "startColumn": 21,
-                  "startLine": 108
+                  "startLine": 41
                 }
               }
             }
           ],
           "message": {
-            "text": "action functionality is already included by the runner: use `gh release` in a script step"
+            "text": "unpinned action reference: action is not pinned to a hash (required by blanket policy)"
           },
           "properties": {
             "zizmor/confidence": "High",
             "zizmor/persona": "Regular",
-            "zizmor/severity": "Informational"
+            "zizmor/severity": "High"
           },
-          "ruleId": "zizmor/superfluous-actions"
+          "ruleId": "zizmor/unpinned-uses"
+        },
+        {
+          "codeFlows": [
+            {
+              "threadFlows": [
+                {
+                  "locations": [
+                    {
+                      "importance": "essential",
+                      "location": {
+                        "logicalLocations": [
+                          {
+                            "properties": {
+                              "symbolic": {
+                                "annotation": "action is not pinned to a hash (required by blanket policy)",
+                                "feature_kind": {
+                                  "Subfeature": {
+                                    "after": 0,
+                                    "fragment": {
+                                      "Raw": "Swatinem/rust-cache@v2"
+                                    }
+                                  }
+                                },
+                                "key": {
+                                  "Local": {
+                                    "given_path": ".github/workflows/ci.yml"
+                                  }
+                                },
+                                "kind": "Primary",
+                                "route": {
+                                  "route": [
+                                    {
+                                      "Key": "jobs"
+                                    },
+                                    {
+                                      "Key": "fast"
+                                    },
+                                    {
+                                      "Key": "steps"
+                                    },
+                                    {
+                                      "Index": 2
+                                    },
+                                    {
+                                      "Key": "uses"
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        ],
+                        "message": {
+                          "text": "action is not pinned to a hash (required by blanket policy)"
+                        },
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": ".github/workflows/ci.yml"
+                          },
+                          "region": {
+                            "endColumn": 43,
+                            "endLine": 46,
+                            "snippet": {
+                              "text": "Swatinem/rust-cache@v2"
+                            },
+                            "sourceLanguage": "yaml",
+                            "startColumn": 21,
+                            "startLine": 46
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "kind": "fail",
+          "level": "error",
+          "locations": [
+            {
+              "logicalLocations": [
+                {
+                  "properties": {
+                    "symbolic": {
+                      "annotation": "action is not pinned to a hash (required by blanket policy)",
+                      "feature_kind": {
+                        "Subfeature": {
+                          "after": 0,
+                          "fragment": {
+                            "Raw": "Swatinem/rust-cache@v2"
+                          }
+                        }
+                      },
+                      "key": {
+                        "Local": {
+                          "given_path": ".github/workflows/ci.yml"
+                        }
+                      },
+                      "kind": "Primary",
+                      "route": {
+                        "route": [
+                          {
+                            "Key": "jobs"
+                          },
+                          {
+                            "Key": "fast"
+                          },
+                          {
+                            "Key": "steps"
+                          },
+                          {
+                            "Index": 2
+                          },
+                          {
+                            "Key": "uses"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ],
+              "message": {
+                "text": "action is not pinned to a hash (required by blanket policy)"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": ".github/workflows/ci.yml"
+                },
+                "region": {
+                  "endColumn": 43,
+                  "endLine": 46,
+                  "snippet": {
+                    "text": "Swatinem/rust-cache@v2"
+                  },
+                  "sourceLanguage": "yaml",
+                  "startColumn": 21,
+                  "startLine": 46
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "unpinned action reference: action is not pinned to a hash (required by blanket policy)"
+          },
+          "properties": {
+            "zizmor/confidence": "High",
+            "zizmor/persona": "Regular",
+            "zizmor/severity": "High"
+          },
+          "ruleId": "zizmor/unpinned-uses"
+        },
+        {
+          "codeFlows": [
+            {
+              "threadFlows": [
+                {
+                  "locations": [
+                    {
+                      "importance": "essential",
+                      "location": {
+                        "logicalLocations": [
+                          {
+                            "properties": {
+                              "symbolic": {
+                                "annotation": "action is not pinned to a hash (required by blanket policy)",
+                                "feature_kind": {
+                                  "Subfeature": {
+                                    "after": 0,
+                                    "fragment": {
+                                      "Raw": "taiki-e/install-action@v2"
+                                    }
+                                  }
+                                },
+                                "key": {
+                                  "Local": {
+                                    "given_path": ".github/workflows/ci.yml"
+                                  }
+                                },
+                                "kind": "Primary",
+                                "route": {
+                                  "route": [
+                                    {
+                                      "Key": "jobs"
+                                    },
+                                    {
+                                      "Key": "fast"
+                                    },
+                                    {
+                                      "Key": "steps"
+                                    },
+                                    {
+                                      "Index": 3
+                                    },
+                                    {
+                                      "Key": "uses"
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        ],
+                        "message": {
+                          "text": "action is not pinned to a hash (required by blanket policy)"
+                        },
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": ".github/workflows/ci.yml"
+                          },
+                          "region": {
+                            "endColumn": 46,
+                            "endLine": 49,
+                            "snippet": {
+                              "text": "taiki-e/install-action@v2"
+                            },
+                            "sourceLanguage": "yaml",
+                            "startColumn": 21,
+                            "startLine": 49
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "kind": "fail",
+          "level": "error",
+          "locations": [
+            {
+              "logicalLocations": [
+                {
+                  "properties": {
+                    "symbolic": {
+                      "annotation": "action is not pinned to a hash (required by blanket policy)",
+                      "feature_kind": {
+                        "Subfeature": {
+                          "after": 0,
+                          "fragment": {
+                            "Raw": "taiki-e/install-action@v2"
+                          }
+                        }
+                      },
+                      "key": {
+                        "Local": {
+                          "given_path": ".github/workflows/ci.yml"
+                        }
+                      },
+                      "kind": "Primary",
+                      "route": {
+                        "route": [
+                          {
+                            "Key": "jobs"
+                          },
+                          {
+                            "Key": "fast"
+                          },
+                          {
+                            "Key": "steps"
+                          },
+                          {
+                            "Index": 3
+                          },
+                          {
+                            "Key": "uses"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ],
+              "message": {
+                "text": "action is not pinned to a hash (required by blanket policy)"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": ".github/workflows/ci.yml"
+                },
+                "region": {
+                  "endColumn": 46,
+                  "endLine": 49,
+                  "snippet": {
+                    "text": "taiki-e/install-action@v2"
+                  },
+                  "sourceLanguage": "yaml",
+                  "startColumn": 21,
+                  "startLine": 49
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "unpinned action reference: action is not pinned to a hash (required by blanket policy)"
+          },
+          "properties": {
+            "zizmor/confidence": "High",
+            "zizmor/persona": "Regular",
+            "zizmor/severity": "High"
+          },
+          "ruleId": "zizmor/unpinned-uses"
+        },
+        {
+          "codeFlows": [
+            {
+              "threadFlows": [
+                {
+                  "locations": [
+                    {
+                      "importance": "essential",
+                      "location": {
+                        "logicalLocations": [
+                          {
+                            "properties": {
+                              "symbolic": {
+                                "annotation": "action is not pinned to a hash (required by blanket policy)",
+                                "feature_kind": {
+                                  "Subfeature": {
+                                    "after": 0,
+                                    "fragment": {
+                                      "Raw": "actions/upload-artifact@v4"
+                                    }
+                                  }
+                                },
+                                "key": {
+                                  "Local": {
+                                    "given_path": ".github/workflows/ci.yml"
+                                  }
+                                },
+                                "kind": "Primary",
+                                "route": {
+                                  "route": [
+                                    {
+                                      "Key": "jobs"
+                                    },
+                                    {
+                                      "Key": "fast"
+                                    },
+                                    {
+                                      "Key": "steps"
+                                    },
+                                    {
+                                      "Index": 7
+                                    },
+                                    {
+                                      "Key": "uses"
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        ],
+                        "message": {
+                          "text": "action is not pinned to a hash (required by blanket policy)"
+                        },
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": ".github/workflows/ci.yml"
+                          },
+                          "region": {
+                            "endColumn": 47,
+                            "endLine": 81,
+                            "snippet": {
+                              "text": "actions/upload-artifact@v4"
+                            },
+                            "sourceLanguage": "yaml",
+                            "startColumn": 21,
+                            "startLine": 81
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "kind": "fail",
+          "level": "error",
+          "locations": [
+            {
+              "logicalLocations": [
+                {
+                  "properties": {
+                    "symbolic": {
+                      "annotation": "action is not pinned to a hash (required by blanket policy)",
+                      "feature_kind": {
+                        "Subfeature": {
+                          "after": 0,
+                          "fragment": {
+                            "Raw": "actions/upload-artifact@v4"
+                          }
+                        }
+                      },
+                      "key": {
+                        "Local": {
+                          "given_path": ".github/workflows/ci.yml"
+                        }
+                      },
+                      "kind": "Primary",
+                      "route": {
+                        "route": [
+                          {
+                            "Key": "jobs"
+                          },
+                          {
+                            "Key": "fast"
+                          },
+                          {
+                            "Key": "steps"
+                          },
+                          {
+                            "Index": 7
+                          },
+                          {
+                            "Key": "uses"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ],
+              "message": {
+                "text": "action is not pinned to a hash (required by blanket policy)"
+              },
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": ".github/workflows/ci.yml"
+                },
+                "region": {
+                  "endColumn": 47,
+                  "endLine": 81,
+                  "snippet": {
+                    "text": "actions/upload-artifact@v4"
+                  },
+                  "sourceLanguage": "yaml",
+                  "startColumn": 21,
+                  "startLine": 81
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "unpinned action reference: action is not pinned to a hash (required by blanket policy)"
+          },
+          "properties": {
+            "zizmor/confidence": "High",
+            "zizmor/persona": "Regular",
+            "zizmor/severity": "High"
+          },
+          "ruleId": "zizmor/unpinned-uses"
         }
       ],
       "tool": {
@@ -835,34 +1112,6 @@
               "helpUri": "https://docs.zizmor.sh/audits/#unpinned-uses",
               "id": "zizmor/unpinned-uses",
               "name": "unpinned-uses",
-              "properties": {
-                "tags": [
-                  "security"
-                ]
-              }
-            },
-            {
-              "help": {
-                "markdown": "`cache-poisoning`: runtime artifacts potentially vulnerable to a cache poisoning attack\n\nDocs: <https://docs.zizmor.sh/audits/#cache-poisoning>",
-                "text": "runtime artifacts potentially vulnerable to a cache poisoning attack"
-              },
-              "helpUri": "https://docs.zizmor.sh/audits/#cache-poisoning",
-              "id": "zizmor/cache-poisoning",
-              "name": "cache-poisoning",
-              "properties": {
-                "tags": [
-                  "security"
-                ]
-              }
-            },
-            {
-              "help": {
-                "markdown": "`superfluous-actions`: action functionality is already included by the runner\n\nDocs: <https://docs.zizmor.sh/audits/#superfluous-actions>",
-                "text": "action functionality is already included by the runner"
-              },
-              "helpUri": "https://docs.zizmor.sh/audits/#superfluous-actions",
-              "id": "zizmor/superfluous-actions",
-              "name": "superfluous-actions",
               "properties": {
                 "tags": [
                   "security"

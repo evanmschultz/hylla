@@ -6,8 +6,9 @@
 //! OSV-Scanner/zizmor sample fixture" — actual tool output, not a shape we
 //! invented — so this integration test loads the two fixtures captured
 //! under `tests/fixtures/` (a real `osv-scanner` run over this repo's
-//! `Cargo.lock`, and a real `zizmor` run over its GitHub Actions workflows)
-//! and proves both the ingest (`from_sarif`) and the `to_sarif` round trip
+//! `Cargo.lock`, and a real `zizmor` 1.26.1 run over this repo's
+//! `.github/workflows/ci.yml`) and proves both the ingest (`from_sarif`)
+//! and the `to_sarif` round trip
 //! survive real-world SARIF, which is noisier than the SARIF 2.1.0 spec's
 //! minimal shape (extra empty arrays, `-1` sentinel indices, `codeFlows`,
 //! `partialFingerprints`, etc.).
@@ -63,24 +64,31 @@ fn from_sarif_ingests_the_real_osv_scanner_fixture() {
     }
 }
 
-/// A real `zizmor` run over two workflow files reports five findings across
-/// four distinct rule kinds and three severities (`note`/`warning`/`error`)
-/// — a richer, more representative sample than the single-result OSV
-/// fixture above.
+/// A real `zizmor` 1.26.1 run over this repo's `ci.yml` reports seven
+/// findings across three distinct rule kinds (`artipacked`,
+/// `excessive-permissions`, `unpinned-uses`) at two severities
+/// (`warning`/`error`) — a multi-result, multi-rule, multi-severity sample
+/// richer than the single-result OSV fixture above.
 #[test]
 fn from_sarif_ingests_the_real_zizmor_fixture() {
     let sarif = load_fixture("zizmor_real.sarif.json");
     let findings = from_sarif(&sarif).expect("real zizmor output is falsifiable");
 
-    assert_eq!(findings.len(), 5);
+    assert_eq!(findings.len(), 7);
     assert!(findings.iter().all(|f| f.tool_name == "zizmor"));
 
     let rule_ids: Vec<&str> = findings.iter().map(|f| f.rule_id.as_str()).collect();
     assert!(rule_ids.contains(&"zizmor/artipacked"));
-    assert!(rule_ids.contains(&"zizmor/cache-poisoning"));
     assert!(rule_ids.contains(&"zizmor/excessive-permissions"));
     assert!(rule_ids.contains(&"zizmor/unpinned-uses"));
-    assert!(rule_ids.contains(&"zizmor/superfluous-actions"));
+    // `unpinned-uses` fires once per unpinned `uses:` — five of the seven.
+    assert_eq!(
+        rule_ids
+            .iter()
+            .filter(|id| **id == "zizmor/unpinned-uses")
+            .count(),
+        5
+    );
 
     // zizmor resolves every finding to a workflow file even without a
     // byte-precise region, so every location must still be present.
@@ -97,9 +105,10 @@ fn from_sarif_ingests_the_real_zizmor_fixture() {
     }
 
     let severities: Vec<Severity> = findings.iter().map(|f| f.level).collect();
-    assert!(severities.contains(&Severity::Note));
     assert!(severities.contains(&Severity::Warning));
     assert!(severities.contains(&Severity::Error));
+    // No `note`-level results in this capture; the mix is warning + error.
+    assert!(!severities.contains(&Severity::Note));
 }
 
 /// The round trip through `to_sarif`/`from_sarif` must be lossless for
@@ -112,7 +121,7 @@ fn to_sarif_round_trips_real_fixture_findings() {
     let mut findings: Vec<Finding> = Vec::new();
     findings.extend(from_sarif(&load_fixture("osv_scanner_real.sarif.json")).unwrap());
     findings.extend(from_sarif(&load_fixture("zizmor_real.sarif.json")).unwrap());
-    assert_eq!(findings.len(), 6);
+    assert_eq!(findings.len(), 8);
 
     let sarif = to_sarif(&findings);
     let json = serde_json::to_string(&sarif).expect("re-serialized SARIF is valid JSON");
