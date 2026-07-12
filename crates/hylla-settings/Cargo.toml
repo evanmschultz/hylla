@@ -1,0 +1,24 @@
+# hylla-settings — settings.db (settings, harness tuples, prompt templates, workflow defs).
+# Direct libsql (corpus Storage trait NOT reused — single-impl, per YAGNI + SPEC §14.3).
+# Deps kept slim: Q4 sidecar-friendly.
+[package]
+name = "hylla-settings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+libsql = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+camino = { workspace = true }
+time = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+pretty_assertions = { workspace = true }
