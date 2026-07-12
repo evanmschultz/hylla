@@ -13,7 +13,9 @@
 //! `ChangeSet` lands atomically or not at all (SPEC "the sole atomic write
 //! primitive" ruling).
 
-use hylla_model::{ApplyReport, ChangeSet, ConfidenceTier, Edge, Node, Version, VersionWindow};
+use hylla_model::{
+    ApplyReport, ChangeSet, ConfidenceTier, Edge, EnrichmentStatus, Node, Version, VersionWindow,
+};
 use libsql::TransactionBehavior;
 
 use crate::{LibsqlError, LibsqlStorage, scope_columns};
@@ -28,6 +30,17 @@ fn confidence_tier_str(tier: ConfidenceTier) -> &'static str {
         ConfidenceTier::Extracted => "EXTRACTED",
         ConfidenceTier::Inferred => "INFERRED",
         ConfidenceTier::Ambiguous => "AMBIGUOUS",
+    }
+}
+
+/// Renders an [`EnrichmentStatus`] as the string stored in the promoted
+/// `nodes.enrichment_status` column — byte-identical to the value's own
+/// `snake_case` serde rename inside `enrichment_json`, so the queryable
+/// column and the lossless blob never disagree on the wire spelling.
+fn enrichment_status_str(status: EnrichmentStatus) -> &'static str {
+    match status {
+        EnrichmentStatus::Enriched => "enriched",
+        EnrichmentStatus::EnrichmentIneligible => "enrichment_ineligible",
     }
 }
 
@@ -160,14 +173,24 @@ async fn apply_node(
         .as_ref()
         .map(serde_json::to_string)
         .transpose()?;
+    // Promoted queryable projections of the enrichment record — written from
+    // the same `Option<Enrichment>` as `enrichment_json` (their source of
+    // truth) so a filter over these columns can never disagree with the blob.
+    let enrichment_status = node
+        .enrichment
+        .as_ref()
+        .map(|e| enrichment_status_str(e.status));
+    let review_due = node.enrichment.as_ref().map(|e| i64::from(e.review_due));
+    let review_pass = node.enrichment.as_ref().map(|e| i64::from(e.review_pass));
     let version_end = node.version.version_end.map(Version::value);
     let content = node.core.content.clone();
 
     tx.execute(
         "INSERT INTO nodes
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
-             locator_json, version_start, version_end, enrichment_json, content)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             locator_json, version_start, version_end, enrichment_json,
+             enrichment_status, review_due, review_pass, content)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT (scope_kind, artifact_id, branch, node_id, version_start) DO UPDATE SET
             kind = excluded.kind,
             name = excluded.name,
@@ -175,6 +198,9 @@ async fn apply_node(
             locator_json = excluded.locator_json,
             version_end = excluded.version_end,
             enrichment_json = excluded.enrichment_json,
+            enrichment_status = excluded.enrichment_status,
+            review_due = excluded.review_due,
+            review_pass = excluded.review_pass,
             content = excluded.content",
         (
             scope_kind,
@@ -188,6 +214,9 @@ async fn apply_node(
             new_start,
             version_end,
             enrichment_json,
+            enrichment_status,
+            review_due,
+            review_pass,
             content,
         ),
     )
@@ -407,7 +436,9 @@ async fn close_open_edge_window(
 
 #[cfg(test)]
 mod tests {
-    use hylla_model::{ArtifactRef, NodeCore, NodeIdBuilder, Scope, VersionWindow};
+    use hylla_model::{
+        ArtifactRef, Enrichment, EnrichmentStatus, NodeCore, NodeIdBuilder, Scope, VersionWindow,
+    };
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -630,6 +661,120 @@ mod tests {
         assert!(
             rows.next().await.unwrap().is_none(),
             "zero writes on validation failure"
+        );
+    }
+
+    /// Builds an enriched node under a distinct identity `segment`, carrying a
+    /// fully-populated [`Enrichment`] record for round-trip / filter proofs.
+    fn enriched_node(segment: &str, status: EnrichmentStatus, review_pass: u32) -> Node {
+        let artifact = artifact();
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact).segment(segment).build(),
+                scope: Scope::Artifact(artifact),
+                kind: "code.Function".into(),
+                name: segment.into(),
+                locator: None,
+                content: None,
+            },
+            version: VersionWindow::open(Version::new(1)),
+            enrichment: Some(Enrichment {
+                algo_provenance: "summarize@0.1.0".into(),
+                algo_version: "v1".into(),
+                review_due: matches!(status, EnrichmentStatus::Enriched),
+                last_reviewed_at: None,
+                review_pass,
+                status,
+                summary: format!("grounded summary for {segment}"),
+            }),
+        }
+    }
+
+    /// ACCEPTANCE (U3): the promoted `enrichment_status` column filters at the
+    /// storage layer — `WHERE enrichment_status = 'enriched'` returns ONLY the
+    /// enriched node, never the ineligible one, without deserializing any
+    /// blob. Proves the column is real, populated by `apply`, and selective.
+    #[tokio::test]
+    async fn where_enrichment_status_filters_correctly() {
+        let storage = store().await;
+        storage
+            .apply(changeset_with(vec![
+                enriched_node("enriched_fn", EnrichmentStatus::Enriched, 2),
+                enriched_node("stub_fn", EnrichmentStatus::EnrichmentIneligible, 0),
+            ]))
+            .await
+            .expect("apply two enriched nodes");
+
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT node_id, review_due, review_pass FROM nodes
+                 WHERE enrichment_status = ?1",
+                ["enriched"],
+            )
+            .await
+            .expect("filter by enrichment_status");
+
+        let row = rows
+            .next()
+            .await
+            .unwrap()
+            .expect("one enriched row matches");
+        let node_id: String = row.get(0).unwrap();
+        let review_due: i64 = row.get(1).unwrap();
+        let review_pass: i64 = row.get(2).unwrap();
+        assert!(
+            node_id.ends_with("enriched_fn"),
+            "matched the enriched node, got {node_id}"
+        );
+        assert_eq!(review_due, 1, "promoted review_due mirrors the record");
+        assert_eq!(review_pass, 2, "promoted review_pass mirrors the record");
+        assert!(
+            rows.next().await.unwrap().is_none(),
+            "the ineligible node must NOT match enrichment_status = 'enriched'"
+        );
+
+        // Symmetric proof the other bucket is also selectable.
+        let mut ineligible = storage
+            .conn
+            .query(
+                "SELECT COUNT(*) FROM nodes WHERE enrichment_status = ?1",
+                ["enrichment_ineligible"],
+            )
+            .await
+            .expect("filter ineligible");
+        let count: i64 = ineligible.next().await.unwrap().unwrap().get(0).unwrap();
+        assert_eq!(count, 1, "exactly the one ineligible node");
+    }
+
+    /// The full [`Enrichment`] struct survives an `apply` → `get_node` round
+    /// trip byte-for-byte — the promoted columns are a redundant query
+    /// surface, NOT a replacement, so hydration still comes losslessly from
+    /// `enrichment_json` (summary prose, provenance, timestamps intact).
+    #[tokio::test]
+    async fn enrichment_round_trips_losslessly_through_storage() {
+        let storage = store().await;
+        let node = enriched_node("round_trip_fn", EnrichmentStatus::Enriched, 7);
+        let expected = node.enrichment.clone();
+
+        storage
+            .apply(changeset_with(vec![node]))
+            .await
+            .expect("apply enriched node");
+
+        let back = storage
+            .get_node(
+                &Scope::Artifact(artifact()),
+                &NodeIdBuilder::new(&artifact())
+                    .segment("round_trip_fn")
+                    .build(),
+            )
+            .await
+            .expect("read enriched node back");
+
+        assert_eq!(
+            back.enrichment, expected,
+            "the whole Enrichment record must round-trip losslessly via enrichment_json"
         );
     }
 }

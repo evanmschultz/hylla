@@ -14,6 +14,16 @@
 //! optional [`hylla_model::Locator`] when present) purely so
 //! `ChangeSet::evict_file_paths` can select "every currently-open node under
 //! this path" without joining back through the JSON locator column.
+//!
+//! `enrichment_status`/`review_due`/`review_pass` are likewise projections of
+//! the node's [`hylla_model::Enrichment`] record, promoted out of the
+//! `enrichment_json` blob into real columns so enrichment state is queryable
+//! at the storage layer (`WHERE enrichment_status = ?`) — making
+//! `hylla_model::enrichment`'s "no opaque JSON blobs for queryable state"
+//! rule TRUE rather than aspirational. `enrichment_json` stays the lossless
+//! source of truth that [`crate::reads::row_to_node`] hydrates from; the
+//! promoted columns are a redundant filter/index surface only, written from
+//! the SAME record on every upsert so they can never drift.
 
 use crate::{LibsqlError, LibsqlStorage};
 
@@ -41,6 +51,9 @@ CREATE TABLE IF NOT EXISTS nodes (
     version_start INTEGER NOT NULL,
     version_end INTEGER,
     enrichment_json TEXT,
+    enrichment_status TEXT,
+    review_due INTEGER,
+    review_pass INTEGER,
     content TEXT,
     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
 );
@@ -70,6 +83,33 @@ CREATE TABLE IF NOT EXISTS edges (
 
 CREATE INDEX IF NOT EXISTS idx_edges_identity
     ON edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind);
+"#;
+
+/// The three promoted enrichment columns, `(name, sql_type, json_path)`,
+/// added additively to a pre-existing `nodes` table by
+/// [`LibsqlStorage::ensure_enrichment_columns`]. Kept in sync with the
+/// `CREATE TABLE nodes` DDL above (fresh databases get them there directly).
+/// `json_path` is the `json_extract` path into `enrichment_json` used to
+/// backfill the column for rows written before it existed — it MUST mirror
+/// [`crate::apply`]'s projection (`enrichment_status_str(e.status)` ⇒
+/// `$.status`, `i64::from(e.review_due)` ⇒ `$.review_due`, `e.review_pass`
+/// ⇒ `$.review_pass`) so a backfilled column byte-matches a freshly upserted
+/// one (`Enrichment` has no struct-level `rename_all`; `EnrichmentStatus` is
+/// `snake_case`, so `json_extract` yields the same `enriched`/`0`/`1` values).
+const ENRICHMENT_COLUMNS: &[(&str, &str, &str)] = &[
+    ("enrichment_status", "TEXT", "$.status"),
+    ("review_due", "INTEGER", "$.review_due"),
+    ("review_pass", "INTEGER", "$.review_pass"),
+];
+
+/// Creates the index over the promoted `enrichment_status` column. Run
+/// AFTER [`LibsqlStorage::ensure_enrichment_columns`] — a database created
+/// before those columns existed only grows them via `ALTER TABLE`, so the
+/// index (which names `enrichment_status`) cannot be part of the base
+/// `SCHEMA_SQL` batch or it would reference a not-yet-added column on upgrade.
+const ENRICHMENT_INDEX_SQL: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_nodes_enrichment_status
+    ON nodes (scope_kind, artifact_id, branch, enrichment_status);
 "#;
 
 impl LibsqlStorage {
@@ -105,8 +145,75 @@ impl LibsqlStorage {
     /// call fails (malformed SQL, IO failure).
     pub async fn ensure_schema(&self) -> Result<(), LibsqlError> {
         self.conn.execute_batch(SCHEMA_SQL).await?;
+        self.ensure_enrichment_columns().await?;
+        self.conn.execute_batch(ENRICHMENT_INDEX_SQL).await?;
         self.ensure_search_schema().await?;
         self.ensure_vector_schema().await?;
+        Ok(())
+    }
+
+    /// Additively grows a pre-existing `nodes` table with the promoted
+    /// enrichment columns ([`ENRICHMENT_COLUMNS`]) AND backfills each freshly
+    /// added column from the lossless `enrichment_json` blob. Fresh databases
+    /// already carry the columns from `CREATE TABLE nodes`; this only fires
+    /// for a database opened before the columns existed. Idempotent: it reads
+    /// `pragma_table_info('nodes')` first and only `ALTER TABLE ... ADD
+    /// COLUMN`s a column that is genuinely absent (SQLite has no
+    /// `ADD COLUMN IF NOT EXISTS`, and re-adding an existing column is a hard
+    /// error, so the presence check is load-bearing, not a micro-optimization).
+    ///
+    /// **Backfill is load-bearing, not cosmetic (U3):** a just-added column is
+    /// `NULL` on every pre-existing row, so `WHERE enrichment_status = ?`
+    /// would forever miss blob-enriched rows written before the upgrade
+    /// (historical rows never re-upsert at the same `version_start`, so the
+    /// drift is permanent, not self-healing) — silently returning wrong filter
+    /// results and falsifying the schema doc's "can never drift" claim. Each
+    /// added column is therefore backfilled via `json_extract(enrichment_json,
+    /// <path>)`, mirroring [`crate::apply`]'s projection exactly (see
+    /// [`ENRICHMENT_COLUMNS`]). Only ADDED columns are backfilled — a column
+    /// that already existed carries live upsert-written values that must not be
+    /// clobbered.
+    ///
+    /// # Errors
+    /// Returns [`LibsqlError::Backend`] if the `pragma_table_info` query, any
+    /// `ALTER TABLE`, or the backfill `UPDATE` fails.
+    async fn ensure_enrichment_columns(&self) -> Result<(), LibsqlError> {
+        let mut existing = std::collections::HashSet::new();
+        let mut rows = self
+            .conn
+            .query("SELECT name FROM pragma_table_info('nodes')", ())
+            .await?;
+        while let Some(row) = rows.next().await? {
+            existing.insert(row.get::<String>(0)?);
+        }
+        let mut added: Vec<(&str, &str)> = Vec::new();
+        for (name, sql_type, json_path) in ENRICHMENT_COLUMNS {
+            if !existing.contains(*name) {
+                self.conn
+                    .execute(
+                        &format!("ALTER TABLE nodes ADD COLUMN {name} {sql_type}"),
+                        (),
+                    )
+                    .await?;
+                added.push((name, json_path));
+            }
+        }
+        if !added.is_empty() {
+            // Backfill the newly-added columns from the blob source of truth
+            // for every row that carries an `enrichment_json` — one UPDATE,
+            // scoped to the columns this call actually added.
+            let set_clause = added
+                .iter()
+                .map(|(name, path)| format!("{name} = json_extract(enrichment_json, '{path}')"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.conn
+                .execute(
+                    &format!("UPDATE nodes SET {set_clause} WHERE enrichment_json IS NOT NULL"),
+                    (),
+                )
+                .await?;
+        }
         Ok(())
     }
 }
@@ -181,5 +288,99 @@ mod tests {
             .expect("nodes_fts table was not created by the inherent ensure_schema");
         let name: String = row.get(0).expect("name column");
         assert_eq!(name, "nodes_fts");
+    }
+
+    /// U3 upgrade-path proof: a blob-enriched row written into a
+    /// `nodes` table shaped BEFORE the promoted enrichment columns existed
+    /// must become visible to `WHERE enrichment_status = ?` after
+    /// [`LibsqlStorage::ensure_schema`] runs — i.e. `ensure_enrichment_columns`
+    /// backfills the just-added columns from `enrichment_json`, not merely
+    /// `ALTER`s them into existence NULL. Without the backfill this row stays
+    /// permanently invisible to the promoted-column filter (it never
+    /// re-upserts at the same `version_start`).
+    #[tokio::test]
+    async fn ensure_schema_backfills_promoted_columns_on_upgrade() {
+        use hylla_model::{Enrichment, EnrichmentStatus};
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+
+        // Pre-upgrade `nodes` shape: the base columns WITHOUT
+        // enrichment_status/review_due/review_pass (exactly the DDL a database
+        // created before those columns landed carries).
+        storage
+            .conn
+            .execute_batch(
+                r#"
+                CREATE TABLE nodes (
+                    scope_kind TEXT NOT NULL,
+                    artifact_id TEXT NOT NULL,
+                    branch TEXT NOT NULL,
+                    node_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    file_path TEXT,
+                    locator_json TEXT,
+                    version_start INTEGER NOT NULL,
+                    version_end INTEGER,
+                    enrichment_json TEXT,
+                    content TEXT,
+                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+                );
+                "#,
+            )
+            .await
+            .expect("seed pre-upgrade nodes table");
+
+        // A blob-enriched row, serialized exactly as `apply` writes
+        // `enrichment_json`, so the backfill's `json_extract` projection is
+        // proven byte-compatible with the real write path.
+        let enrichment = Enrichment {
+            algo_provenance: "llm-summary@v1".into(),
+            algo_version: "v1".into(),
+            review_due: true,
+            last_reviewed_at: None,
+            review_pass: 7,
+            status: EnrichmentStatus::Enriched,
+            summary: "grounded".into(),
+        };
+        let blob = serde_json::to_string(&enrichment).expect("serialize enrichment");
+        storage
+            .conn
+            .execute(
+                "INSERT INTO nodes
+                    (scope_kind, artifact_id, branch, node_id, kind, name,
+                     version_start, enrichment_json)
+                 VALUES ('CORPUS', 'a', 'main', 'n1', 'code.Function', 'f',
+                     1, ?1)",
+                [blob],
+            )
+            .await
+            .expect("insert blob-enriched row");
+
+        // The upgrade: adds the columns AND backfills them.
+        storage
+            .ensure_schema()
+            .await
+            .expect("ensure_schema upgrade");
+
+        // The promoted-column filter now sees the row, with values matching
+        // the blob (`enriched` / `review_due=1` / `review_pass=7`).
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT enrichment_status, review_due, review_pass FROM nodes
+                 WHERE enrichment_status = 'enriched'",
+                (),
+            )
+            .await
+            .expect("filter query");
+        let row = rows
+            .next()
+            .await
+            .expect("row fetch")
+            .expect("backfilled row must be visible to enrichment_status filter");
+        assert_eq!(row.get::<String>(0).expect("status"), "enriched");
+        assert_eq!(row.get::<i64>(1).expect("review_due"), 1);
+        assert_eq!(row.get::<i64>(2).expect("review_pass"), 7);
     }
 }
