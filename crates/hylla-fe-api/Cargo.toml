@@ -11,7 +11,11 @@ authors.workspace = true
 [dependencies]
 hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
-hylla-storage-libsql = { path = "../hylla-storage-libsql" }
+# Contract-crate purity: the libsql adapter is NOT a mandatory prod dep of the
+# FeApi surface. Only the `devserver` bin binds a concrete adapter; gate it
+# behind the `devserver` feature (+ [[bin]] required-features). Tests use the
+# adapter via dev-dependencies, independent of this optional prod dep.
+hylla-storage-libsql = { path = "../hylla-storage-libsql", optional = true }
 hylla-ingest = { path = "../hylla-ingest" }
 hylla-search = { path = "../hylla-search" }
 hylla-enrich = { path = "../hylla-enrich" }
@@ -28,8 +32,20 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
+[features]
+# Enables the axum `devserver` bin (binds a concrete `LibsqlStorage` core).
+# Kept off the default set so `cargo check -p hylla-fe-api` links no adapter.
+devserver = ["dep:hylla-storage-libsql"]
+
+[[bin]]
+name = "devserver"
+required-features = ["devserver"]
+
 [dev-dependencies]
 hylla-test-support = { path = "../hylla-test-support" }
+# Real adapter for the crate's #[cfg(test)] suite (api.rs), independent of the
+# optional prod dep gated by the `devserver` feature.
+hylla-storage-libsql = { path = "../hylla-storage-libsql" }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
 
