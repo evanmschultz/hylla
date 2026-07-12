@@ -1,0 +1,95 @@
+# Remediation + Enrichment Implementation Plan (2026-07-12)
+
+> Forward-looking. Built from: Go-era-carryover audit (19-agent wave, adversarially verified,
+> 2026-07-12) + enrichment-parallelism gap analysis (fable, same day) vs
+> `docs/ENRICHMENT_PARALLELISM.md` (canonical dev ruling). **NOT dispatched — dev discussion
+> gate first.** Ratified rulings folded in: U7 = option (b) sync-return; U5 = spec-check ghosts;
+> GDD fully working = pre-MVP requirement.
+
+## 0. Already DONE this session (no unit needed)
+
+- DGraph + testcontainers purge (repo-wide, committed, `cargo xtask ci` green 580/580, 94.3%).
+- `docs/legacy-reference/` deleted post-audit; all citations fixed.
+- U6: `hylla-gdd/src/drift.rs` deleted + fallout fixed (proof-QA pass, 31/31 green).
+- Zizmor fixture = genuine zizmor 1.26.1 capture over current ci.yml (7 real findings,
+  provenance claim true again). NOTE: proof-QA re-verify pending (wave script bug) — fold into
+  next wave's gate.
+- SPEC: parallel-enrichment ruling folded (§6.3.2, §6.3.3, §6.6.7, §4.11.1, §7.1 strengthened,
+  tool pair→trio); §1.1.22–§1.1.26 invariants added (were CLAUDE.md-only — drift killed).
+
+## Track A — Go-era remediation (audit findings, 13 confirmed / 0 high)
+
+Verdict was: clean break substantially achieved; remediation net-NEGATIVE LOC.
+
+| Unit | Goal | Scope | Acceptance (gate) | Size | Tier | blocked_by |
+|------|------|-------|-------------------|------|------|-----------|
+| U1 | single-source `whole_file_locator` (3 byte-identical copies of NEVER-DRIFT xxHash64 derivation) | hylla-ingest/src/surfaces/{gh_actions,dockerfile,lockfile,locator(new)}.rs | `rg 'fn whole_file_locator'` → 1 hit; surface tests green; hash values unchanged | S | sonnet | — |
+| U2 | ONE corpus-concept sentinel constructor (prod `__corpus__@concepts/` vs fixtures' swapped `concepts@corpus/` — drift live) | hylla-concept submit.rs (export const+fn), hylla-search community.rs:110, hylla-mcp analytics.rs:568 (+dep edges — orch wires) | `rg 'ArtifactRef::new\("(__corpus__\|concepts\|corpus)"'` → 1 hit; fixtures mint prod shape | S | sonnet build / opus proof | — |
+| U3 | promote enrichment blob → queryable columns (`enrichment_status`, `review_due`, `review_pass`); make enrichment.rs docstring true | hylla-storage-turso schema.rs/apply/reads, hylla-model enrichment.rs (doc) | SQL `WHERE enrichment_status=?` provable; lossless round-trip; contract suite green | M | opus + fable fals (storage invariant) | — |
+| U4 | FE surfaces truncation + cursor (§1.1.22 at the UI) | app/src/views/Search.tsx, app/src/api/types.ts (+client) | Playwright vs live devserver: >20 seeded nodes → truncation affordance + page-2 fetch | M | opus (Playwright mandatory) | — |
+| U5 | registry↔router parity, gdd category (RULED: spec-check each of the 5 ghost names → SPEC-planned ⇒ keep marked `planned`/non-callable, else delete; add `hylla_graph_edit`; bidirectional parity test) | hylla-mcp registry.rs, lib.rs parity test, generate_docs | parity test bidirectional green; tools/list + docs show graph_edit, zero ghosts callable | M | opus + fable fals (MCP contract) | — |
+| U7 | fe-api ingest **RULED (b)**: delete fake-async — sync `ingest_start` returns `IngestSummary` directly; run-map/`IngestStatus::{Queued,Running}`/SSE-poll machinery deleted; trait doc made true | hylla-fe-api api.rs, dto.rs, devserver SSE route | `rg 'Queued\|next_run_id' hylla-fe-api` → 0; FE ingest flow green via Playwright | M | opus | — |
+| U8 | typed FeError surface (kill stringize-to-Backend(io::Error); typed Ingest/NonForwardReingest variants; per-file skip reasons on IngestSummary; malformed node-id → 400 not IngestRunNotFound) | hylla-fe-api api.rs/dto.rs/devserver (+hylla-ingest SkipReason variant) | forward-only reject = typed 409/400; skip path+cause asserted; malformed-id 400 | M | opus | U7 |
+| U9 | community e2e actually runs (kill perma-`test.skip`; seed real concept via submit path) | app/tests/e2e/graph.spec.ts, e2e seed fixture | Playwright shows test EXECUTED + passing vs live backend | S | opus (Playwright) | U2 |
+
+## Track B — Enrichment parallelism (gap closure vs ENRICHMENT_PARALLELISM.md)
+
+**Already conformant (verified, no work):** scheduler IS per-node ready-NOW (`ready.rs:90`
+per-unit dep-set predicate, level never consulted for dispatch; multi-root independence tested
+vs real turso; SCC collapse; ineligible-counts-satisfied deadlock guard; child-completeness gate
+single-sourced; `hylla_enrichment_ready` recomputes live — never a level batch). The
+"dep-leveled batch" problem was DOC LANGUAGE, now fixed in SPEC/plan. Analogy
+prefilter+verdict+per-model thresholds conformant.
+
+| Unit | Ruling pt | Goal | Scope sketch | Size | blocked_by |
+|------|-----------|------|--------------|------|-----------|
+| E1 | §4.2 | prompt injection fence: shared `fence_untrusted()` helper (clause-before-fence, ⟪HYLLA_DATA⟫ default) + retrofit the ONE existing prompt (verdict.rs:168) + mandatory for all future templates | hylla-llm/src/fence.rs (new), hylla-concept verdict.rs | S | fence-token ruling (soft — default = doc's tokens) |
+| E2 | §2.1 | structural phase hyper-parallel: bounded JoinSet over files (today: file-serial for-loop, rayon declared-never-used), single-writer apply, cancellation, deterministic report | hylla-ingest pipeline.rs/runner.rs | M | — |
+| E3 | §2.2 | ready-frontier gates on deps too, not just containment: widen to {contains, imports} (ImportTarget stubs = ineligible ⇒ satisfied, no deadlock) | hylla-enrich handlers/ready.rs, context.rs, policy.rs | S | ruling R5 (edge-kind set / sequencing vs §6.7 dep table) |
+| E4 | §2.1/§6.3.2 | embeddings on content AT NODE CREATION: Storage port embedding write, kill EMBEDDING_DIM=8 placeholder (per-model dim via config), batch-embed at ingest structural-exit | hylla-storage traits.rs, hylla-storage-turso vector/schema, hylla-ingest pipeline | L | **Task #1 provider ruling** + R2 (code embed input) + R3 (dim/table shape) |
+| E5 | §3 | paper chunk nodes: deterministic paragraph-aligned chunker (500–1000 chars, neighbor overlap), `doc.Chunk` nodes, ids `artifact/file/page/chunk-n` (section segment inserted when section detection lands) | hylla-ingest builder/chunk.rs (new), docload.rs | M | R4 (chunk-param ownership) |
+| E6 | §2.3 | concept EXTRACT phase (agent-driven, §1.1.24): durable concept-summary home; `hylla_concept_extract_ready` feed (artifacts whose frontier is empty); search-first convergence (FTS now, vector after E4) | hylla-model, hylla-storage-turso, hylla-concept handlers, hylla-mcp | L | R6 (summary home); E4 for vector half |
+| E7 | §2.4 | REFINEMENT phase: per-concept examine w/ members → merge/split/repoint/prune as ChangeSets (registry alias edges preserve one-node-per-slug), concept→concept edges | hylla-concept refine.rs (new) + handlers + MCP tools | L | E6, E1 |
+| E8 | §2.5 | CROSS-ARTIFACT standing pass: corpus-wide, auto third-party-dep concept nodes from shared ImportTarget/lockfile nodes (≥2 artifacts), end-of-ingest hook + schedulable trigger, config surface | hylla-concept cross_artifact.rs (new), trigger plumbing, hylla-config keys | L | E6/E7, R7 (cadence/host), Task #1 |
+
+## Track C — GDD fully working pre-MVP (dev ruling 2026-07-12)
+
+U5 fixes the registry surface; "fully working" needs more than hygiene:
+
+| Unit | Goal | Size | blocked_by |
+|------|------|------|-----------|
+| G0 | **GDD gap inventory** (planning unit, fable): SPEC GDD surface (§6.7.6 two-phase dual-write coordinator, region-anchored edits, xxHash64 anchor contract vs bage, mode-2/shadow surfaces behind the 5 registry ghosts) vs current hylla-gdd/hylla-mcp implementation → dependency-leveled build units w/ acceptance | M | — (first) |
+| G1..Gn | emitted by G0 | ? | G0 |
+
+## Open rulings (dev) — R1–R9
+
+1. **R1 / Task #1 (standing blocker): LLM provider.** OpenRouter vs Ollama-only default for
+   Embedder + judge. `openai_compat` has ZERO api-key support today — any hosted provider forces
+   an auth unit first. Blocks E4, E8.
+2. **R2: code-node embedding input.** (i) persist source slice into `NodeCore.content` at ingest
+   (simple, storage growth) vs (ii) embed from locator-sliced bytes, don't persist vs
+   (iii) name+signature+slice composite. Pages already persist content.
+3. **R3: embedding dim/table shape.** Per-model dim from config at schema-ensure (one table per
+   corpus) vs dim-tagged rows vs table-per-model. Interacts w/ §1.1.25.
+4. **R4: chunking params ownership.** Hardcoded (500–1000, overlap-N) vs `hylla-config` keys.
+   Boundary driver MVP: paragraph heuristic (rec) vs dormant §7.3 DM-LLM.
+5. **R5: ready-frontier dep edge kinds.** {contains} today vs {contains, imports} now
+   (near-no-op) vs wait for §6.7 dep-membership + decl-level dep edges (real change). Sequencing.
+6. **R6: concept-summary durable home.** `NodeCore.content` on concept node vs `Enrichment.summary`
+   reuse vs new column. Blocks E6→E7→E8 chain.
+7. **R7: cross-artifact cadence + host.** External schedule (cron/launchd → CLI) + end-of-ingest
+   hook only, vs in-process background task while MCP server lives. Config keys
+   (`cross_artifact.trigger = ingest|schedule|both`).
+8. **R8: fence tokens.** Adopt ⟪HYLLA_DATA⟫/⟪/HYLLA_DATA⟫ verbatim (rec) or dev alternative;
+   helper home hylla-llm (rec) vs per-crate.
+9. **R9: §7.2 server-driven fast-path worker pool.** Build alongside agent-driven default, or
+   defer until MCP-sampling fast path lands (rec: defer; agent-driven path conformant without it).
+
+## Wave order (proposal — discussion gate before dispatch)
+
+- **Pre-wave**: dev rules R1–R9 (R1 highest-leverage; R5/R8 have safe defaults).
+- **Wave R1**: U1 ∥ U2 ∥ U3(fable-fals) ∥ U5(fable-fals) ∥ E1 ∥ E2 ∥ G0 — all disjoint.
+- **Wave R2**: U7 ∥ U4 ∥ E3 ∥ E5 ∥ U9(post-U2) + G-units from G0.
+- **Wave R3**: U8(post-U7) ∥ E4(post-R1/R2/R3 rulings).
+- **Wave R4**: E6 → E7 → E8 (chain; E6 can co-run with Wave R3 given R6).
+- Every wave: `cargo xtask ci` + graphify refresh + TOON audits + adversarial pairs per CLAUDE.md.
