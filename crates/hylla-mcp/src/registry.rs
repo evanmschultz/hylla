@@ -47,6 +47,13 @@ pub struct ToolSpec {
     /// True if this tool can mutate graph/config state (vs. a pure read) —
     /// mutating tools are the ones `ScopeBinding::check_write` gates.
     pub mutating: bool,
+    /// SPEC-committed surface (§1.1.3) whose `#[tool]` implementation is not
+    /// yet wired: documented as part of the committed surface but NEVER
+    /// routed/callable. The §1.1.26 bidirectional-parity contract keys on
+    /// this — a `planned` entry MUST have no routed impl, a live (`!planned`)
+    /// entry MUST have one. Flip to `false` in the same change that lands the
+    /// routed `#[tool]` method.
+    pub planned: bool,
 }
 
 /// The full committed `hylla_*` tool surface (SPEC digest §2), grouped by
@@ -58,144 +65,179 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Hybrid keyword+vector search over the graph.",
         category: ToolCategory::Read,
         mutating: false,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_node_full",
         summary: "Full detail for a single node.",
         category: ToolCategory::Read,
         mutating: false,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_graph_nav",
         summary: "Multi-hop, cross-artifact graph navigation with scope tunneling.",
         category: ToolCategory::Read,
         mutating: false,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_imports_find",
         summary: "Reverse-lookup: artifacts importing a given import path.",
         category: ToolCategory::Read,
         mutating: false,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_god_nodes",
         summary: "Ranks nodes by total edge degree, scope-filtered, bounded by an explicit limit.",
         category: ToolCategory::Read,
         mutating: false,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_shortest_path",
         summary: "Finds the fewest-hops directed path between two nodes, scope-filtered.",
         category: ToolCategory::Read,
         mutating: false,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_graph_stats",
         summary: "Exhaustive node/edge counts by kind and confidence tier for a scope.",
         category: ToolCategory::Read,
         mutating: false,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_community",
         summary: "Lists corpus concept groups as communities with their member nodes.",
         category: ToolCategory::Read,
         mutating: false,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_enrichment_context",
         summary: "Returns a node's CONTAINMENT children + their summaries as grounding.",
         category: ToolCategory::Enrichment,
         mutating: false,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_submit_summary",
         summary: "Writes a grounded summary; rejected if any CONTAINMENT child is unsummarized.",
         category: ToolCategory::Enrichment,
         mutating: true,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_enrichment_ready",
         summary: "Returns the current dep-leveled ready-queue frontier for enrichment.",
         category: ToolCategory::Enrichment,
         mutating: false,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_submit_concepts",
         summary: "Submits LLM-judged cross-domain concept links for a node.",
         category: ToolCategory::Concept,
         mutating: true,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_link_corpus",
         summary: "Runs the embeddings-prefilter + LLM-pairwise-verdict analogy pipeline and mints analogous-to edges.",
         category: ToolCategory::Concept,
         mutating: true,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_debrief_run",
         summary: "Runs a named .hylla/debriefs/ recipe.",
         category: ToolCategory::Debrief,
         mutating: false,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_debrief_list",
         summary: "Lists the debrief recipes available to the current spawn.",
         category: ToolCategory::Debrief,
         mutating: false,
+        planned: false,
     },
+    ToolSpec {
+        wire_name: "hylla_graph_edit",
+        summary: "File-first two-phase GDD edit leg (edit_region live; create/delete/move-file legs staged).",
+        category: ToolCategory::Gdd,
+        mutating: true,
+        planned: false,
+    },
+    // The four §1.1.3-LOCKED Mode-2 `hylla.graph_edit.*` metadata legs +
+    // `hylla.shadow.delete` are SPEC-committed surface (§1.1.3, §6.7 shadow
+    // discriminator) with no routed `#[tool]` yet — kept `planned` so they
+    // document the committed surface WITHOUT being callable (§1.1.26).
     ToolSpec {
         wire_name: "hylla_graph_edit_add_node",
         summary: "Mode-2 shadow-metadata: stage a new node.",
         category: ToolCategory::Gdd,
         mutating: true,
+        planned: true,
     },
     ToolSpec {
         wire_name: "hylla_graph_edit_add_edge",
         summary: "Mode-2 shadow-metadata: stage a new edge.",
         category: ToolCategory::Gdd,
         mutating: true,
+        planned: true,
     },
     ToolSpec {
         wire_name: "hylla_graph_edit_update_metadata",
         summary: "Mode-2 shadow-metadata: stage a metadata update.",
         category: ToolCategory::Gdd,
         mutating: true,
+        planned: true,
     },
     ToolSpec {
         wire_name: "hylla_graph_edit_remove_edge",
         summary: "Mode-2 shadow-metadata: stage an edge removal.",
         category: ToolCategory::Gdd,
         mutating: true,
+        planned: true,
     },
     ToolSpec {
         wire_name: "hylla_shadow_copy",
         summary: "Creates a shadow workspace from a live snapshot.",
         category: ToolCategory::Gdd,
         mutating: true,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_shadow_delete",
         summary: "Discards a shadow workspace.",
         category: ToolCategory::Gdd,
         mutating: true,
+        planned: true,
     },
     ToolSpec {
         wire_name: "hylla_shadow_diff",
         summary: "Diffs a shadow workspace against its live parent.",
         category: ToolCategory::Gdd,
         mutating: false,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_shadow_merge",
         summary: "Promotes a shadow workspace to live as one new snapshot.",
         category: ToolCategory::Gdd,
         mutating: true,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_ingest",
         summary: "Privileged: ingests an artifact into the graph (full tier only).",
         category: ToolCategory::Ingest,
         mutating: true,
+        planned: false,
     },
 ];
 

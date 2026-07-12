@@ -78,14 +78,16 @@ impl From<IngestToolError> for rmcp::ErrorData {
     }
 }
 
-/// Borrows `&dyn hylla_storage::Storage` (what [`HyllaServer::storage`]
-/// hands out) as an OWNED value implementing the full [`Storage`] port —
-/// see the module doc for why [`hylla_ingest::IngestPipeline`] needs this
-/// rather than a `dyn Storage` directly.
-struct StorageAdapter<'a>(&'a dyn Storage);
+/// Wraps `Arc<dyn hylla_storage::Storage>` (what
+/// [`HyllaServer::storage_arc`] clones out) as an OWNED, `'static` value
+/// implementing the full [`Storage`] port — see the module doc for why
+/// [`hylla_ingest::IngestPipeline`] needs this rather than a `dyn Storage`
+/// directly, plus its E2 fan-out requires a `'static` storage handle it can
+/// share across spawned build workers.
+struct StorageAdapter(std::sync::Arc<dyn Storage>);
 
 #[async_trait]
-impl Storage for StorageAdapter<'_> {
+impl Storage for StorageAdapter {
     async fn ensure_schema(&self) -> Result<(), StorageError> {
         self.0.ensure_schema().await
     }
@@ -261,7 +263,7 @@ impl HyllaServer {
         let blob_root = params.blob_root.unwrap_or_else(|| ".hylla/blobs".into());
         let blobs = FsBlobStore::new(Utf8PathBuf::from(blob_root));
 
-        let storage = StorageAdapter(self.storage());
+        let storage = StorageAdapter(self.storage_arc());
         let doc_loader = resolve_doc_loader()?;
         let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, doc_loader, blobs);
 

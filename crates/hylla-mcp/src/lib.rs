@@ -107,6 +107,14 @@ impl HyllaServer {
     pub fn storage(&self) -> &dyn hylla_storage::Storage {
         self.storage.as_ref()
     }
+
+    /// An owned, `'static` clone of the storage handle — what
+    /// [`hylla_ingest::IngestPipeline`] needs now that its build fan-out
+    /// shares storage across `Send + 'static` `JoinSet` workers (a borrow
+    /// cannot cross a spawned task boundary).
+    pub(crate) fn storage_arc(&self) -> std::sync::Arc<dyn hylla_storage::Storage> {
+        std::sync::Arc::clone(&self.storage)
+    }
 }
 
 impl HyllaServer {
@@ -395,6 +403,72 @@ mod tests {
             crate::registry::find("hylla_ingest").is_some(),
             "hylla_ingest is live/callable but missing from registry::REGISTRY"
         );
+    }
+
+    /// SPEC §1.1.26 GENERATED TOOL DOCS — the load-bearing bidirectional
+    /// registry↔router parity gate (U5). Proved in BOTH directions against
+    /// the live summed router (not `registry::REGISTRY` echoing itself):
+    ///   (1) every routed/callable wire name is a `!planned` registry entry —
+    ///       no routed tool is absent from the registry, none is mislabeled
+    ///       `planned`;
+    ///   (2) every `!planned` registry entry is routed — no live entry is a
+    ///       ghost;
+    ///   (3) every `planned` registry entry is NOT routed — a §1.1.3-committed
+    ///       surface with no impl yet is documented but never callable.
+    /// This is the single test that would have caught both the `hylla_graph_edit`
+    /// routed-but-unregistered gap and any future ghost regression.
+    #[tokio::test]
+    async fn registry_and_router_are_in_bidirectional_parity() {
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await);
+        let routed: std::collections::HashSet<String> = server
+            .visible_router_tools()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect();
+
+        // Direction 1: every callable tool is a live (non-planned) registry entry.
+        for name in &routed {
+            let spec = crate::registry::find(name)
+                .unwrap_or_else(|| panic!("routed tool {name} absent from registry::REGISTRY"));
+            assert!(
+                !spec.planned,
+                "routed tool {name} is callable but flagged `planned` in the registry"
+            );
+        }
+
+        // Direction 2 + planned-ghost invariant: registry drives router presence.
+        for spec in crate::registry::REGISTRY {
+            if spec.planned {
+                assert!(
+                    !routed.contains(spec.wire_name),
+                    "planned ghost {} is callable through the router",
+                    spec.wire_name
+                );
+            } else {
+                assert!(
+                    routed.contains(spec.wire_name),
+                    "live registry entry {} has no routed implementation",
+                    spec.wire_name
+                );
+            }
+        }
+
+        // Sanity: the exact §1.1.3-committed planned surface (4 Mode-2
+        // graph_edit legs + shadow.delete) is present-and-non-callable, and
+        // hylla_graph_edit is present-and-callable — the concrete U5 outcome.
+        for ghost in [
+            "hylla_graph_edit_add_node",
+            "hylla_graph_edit_add_edge",
+            "hylla_graph_edit_update_metadata",
+            "hylla_graph_edit_remove_edge",
+            "hylla_shadow_delete",
+        ] {
+            let spec = crate::registry::find(ghost).expect("planned ghost registered");
+            assert!(spec.planned, "{ghost} must stay planned");
+            assert!(!routed.contains(ghost), "{ghost} must not be callable");
+        }
+        let ge = crate::registry::find("hylla_graph_edit").expect("hylla_graph_edit registered");
+        assert!(!ge.planned && routed.contains("hylla_graph_edit"));
     }
 
     /// The other half of SPEC §1.1.7: even a caller that already knows a
