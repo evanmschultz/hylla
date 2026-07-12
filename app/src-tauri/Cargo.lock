@@ -119,9 +119,12 @@ checksum = "2a4385e2e34eb35d6b3efe798b9eb88096925d87726c0798709bf56d9ed84af3"
 name = "app"
 version = "0.1.0"
 dependencies = [
+ "camino",
+ "hylla-config",
  "hylla-fe-api",
  "hylla-model",
  "hylla-search",
+ "hylla-settings",
  "hylla-storage",
  "hylla-storage-libsql",
  "serde",
@@ -129,6 +132,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-opener",
+ "tempfile",
  "tokio",
 ]
 
@@ -2229,6 +2233,7 @@ name = "hylla-config"
 version = "0.1.0"
 dependencies = [
  "camino",
+ "dirs",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -2286,7 +2291,6 @@ dependencies = [
  "hylla-model",
  "hylla-search",
  "hylla-storage",
- "hylla-storage-libsql",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -2356,6 +2360,19 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "hylla-settings"
+version = "0.1.0"
+dependencies = [
+ "camino",
+ "libsql",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "time",
+ "tokio",
 ]
 
 [[package]]

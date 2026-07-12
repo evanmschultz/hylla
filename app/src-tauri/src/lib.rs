@@ -17,20 +17,31 @@
 
 use std::sync::Arc;
 
+use camino::Utf8PathBuf;
+use hylla_config::{Cascade, Layer, resolve_data_dirs};
 use hylla_fe_api::{
     ArtifactSummary, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestRequest,
     IngestRunId, IngestStatus, LiveFeApi, NodeDetail,
 };
 use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
+use hylla_settings::SettingsDb;
 use hylla_storage::Storage;
 use hylla_storage_libsql::LibsqlStorage;
 use tauri::{Manager, State};
 
-/// Tauri-managed app state: one shared `Arc<dyn FeApi>`, `manage()`d once at
-/// startup and injected into every command via `tauri::State`.
+/// Tauri-managed app state: one shared `Arc<dyn FeApi>` plus the open
+/// `settings.db` handle, `manage()`d once at startup and injected into every
+/// command via `tauri::State`.
 pub struct AppState {
     api: Arc<dyn FeApi>,
+    /// The migrated `settings.db` handle, held open for the app's lifetime so
+    /// the persistent seam (harness tuples / prompt templates / workflow defs,
+    /// HYLLA.md §1 persistence split) stays live. No command reads it yet —
+    /// the harness/workflow crates that consume it land later — so it is
+    /// unused-but-alive by design, not dead code.
+    #[allow(dead_code)]
+    settings: SettingsDb,
 }
 
 /// Maps a [`FeError`] to its `Display` text for the Tauri IPC boundary:
@@ -159,13 +170,52 @@ async fn enrichment_coverage(
     enrichment_coverage_impl(&state, artifact).await
 }
 
-/// Builds the real, libsql-backed [`AppState`] this app `manage()`s at
-/// startup: the same `LibsqlStorage::open_in_memory`, `Storage::ensure_schema`,
-/// and `LiveFeApi::new` construction `hylla-fe-api/src/bin/devserver.rs` uses,
-/// so the desktop shell and the axum Playwright target build identically
-/// shaped storage state.
-async fn build_state() -> Result<AppState, Box<dyn std::error::Error>> {
-    let storage = LibsqlStorage::open_in_memory().await?;
+/// Builds the config cascade that governs on-disk path resolution: env-only
+/// (`Layer::from_env`), the `HYLLA_DATA_DIR` / `HYLLA_STORAGE__DB_PATH` escape
+/// hatches HYLLA.md §1's persistence split promises. No defaults/TOML layer is
+/// needed — [`resolve_data_dirs`] reads only `data_dir` + `storage.db_path`,
+/// both optional (absence = fall through to the Tauri-fed base).
+fn build_cascade() -> Cascade {
+    let mut cascade = Cascade::new();
+    cascade.push(Layer::from_env());
+    cascade
+}
+
+/// PERSISTENT-SEAM entry point (SPEC §14.3 / HYLLA.md §1 persistence split):
+/// builds the real, on-disk-backed [`AppState`] from an optional Tauri-fed
+/// `app_data_dir`.
+///
+/// A PURE function of `app_data_dir` + process env — takes no `tauri::App`, so
+/// it is unit-testable without a live Tauri runtime (acceptance (a)). Path
+/// authority lives ENTIRELY in `hylla-config`: `hylla_config::resolve_data_dirs`
+/// maps the fed base (or, absent it, the platform default) to the corpus
+/// `hylla.db` + `settings.db` under one root, appending a `-dev` leaf suffix in
+/// debug builds so repo-cloners never collide with an installed release
+/// (acceptance (b)). This shell NEVER computes paths itself.
+///
+/// SEAM CONTRACT (must survive the terax `app/` swap):
+/// - The Tauri bundle `identifier` MUST stay `io.hylla.app` — it is what
+///   `app.path().app_data_dir()` derives the fed base from, and
+///   `hylla_config::HYLLA_APP_ID` (the platform-default leaf) must match it so
+///   a fed base and the CLI's platform default resolve to the SAME root.
+/// - `src-tauri` path-deps `hylla-config` + `hylla-storage-libsql` +
+///   `hylla-settings` — the seam is these three, nothing terax-specific.
+///
+/// Creates the resolved root dir (Tauri does not guarantee `app_data_dir`
+/// exists on first run) before opening either db, so a fresh install is a loud
+/// create, never a silent open-failure.
+async fn build_state_with(
+    app_data_dir: Option<Utf8PathBuf>,
+) -> Result<AppState, Box<dyn std::error::Error>> {
+    let cascade = build_cascade();
+    let dirs = resolve_data_dirs(&cascade, app_data_dir.as_deref())?;
+
+    // Tauri's `app_data_dir` (and the platform default) may not exist yet;
+    // `settings.db` always lands under `root` and the default `hylla.db` too,
+    // so materialize the root before any open. create_dir_all is idempotent.
+    std::fs::create_dir_all(dirs.root.path.as_std_path())?;
+
+    let storage = LibsqlStorage::open_local(&dirs.corpus_db.path).await?;
     // Fully-qualified so this resolves to `Storage::ensure_schema` (the
     // aggregate migration chaining base + FTS5 search + vector DDL), not
     // `LibsqlStorage`'s own inherent `ensure_schema` — see the identical
@@ -173,19 +223,31 @@ async fn build_state() -> Result<AppState, Box<dyn std::error::Error>> {
     // fully-qualified call matters here.
     Storage::ensure_schema(&storage).await?;
     let storage: Arc<dyn Storage> = Arc::new(storage);
+
+    // Open + migrate `settings.db` at the same persistent root; the handle is
+    // held on `AppState` for the app's lifetime.
+    let settings = SettingsDb::open(&dirs.settings_db.path).await?;
+
     let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(storage));
-    Ok(AppState { api })
+    Ok(AppState { api, settings })
 }
 
-/// Runs the Tauri desktop app: builds the real [`AppState`], `manage()`s it,
+/// Runs the Tauri desktop app: resolves the real platform `app_data_dir`,
+/// builds the persistent [`AppState`] via [`build_state_with`], `manage()`s it,
 /// and registers every command above via `generate_handler!`.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let state = tauri::async_runtime::block_on(build_state())
-                .expect("a real libsql-backed FeApi state must construct at startup");
+            // Feed the REAL platform `app_data_dir` (derived from the
+            // `io.hylla.app` bundle identifier) into the pure builder; a
+            // non-UTF-8 data dir is a loud typed error, never a guessed path.
+            let app_data_dir = app.path().app_data_dir()?;
+            let app_data_dir = Utf8PathBuf::from_path_buf(app_data_dir)
+                .map_err(|p| format!("non-UTF-8 app_data_dir: {}", p.display()))?;
+            let state = tauri::async_runtime::block_on(build_state_with(Some(app_data_dir)))
+                .expect("a real on-disk libsql-backed FeApi state must construct at startup");
             app.manage(state);
             Ok(())
         })
@@ -205,6 +267,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    use hylla_config::PathProvenance;
     use hylla_model::{ArtifactRef, Version};
     use hylla_storage::ArtifactMeta;
 
@@ -217,7 +280,73 @@ mod tests {
             .expect("ensure_schema");
         let storage = Arc::new(storage);
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(storage.clone()));
-        (AppState { api }, storage)
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        (AppState { api, settings }, storage)
+    }
+
+    /// Acceptance (a): `build_state_with(Some(base))` twice sequentially, with
+    /// an on-disk write between the two, and the second open reads the first
+    /// session's persisted corpus write — proving the seam is real on-disk
+    /// libsql, not the retired `open_in_memory`. The between-write goes through
+    /// a direct `LibsqlStorage` handle (not the `FeApi`) because `FeApi` has no
+    /// cheap non-ingest corpus write path.
+    #[tokio::test]
+    async fn build_state_with_persists_corpus_writes_across_sequential_reopens() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let dirs = resolve_data_dirs(&build_cascade(), Some(base.as_path())).expect("resolve");
+
+        // Session one: materialize the persistent db + schema on disk.
+        let state1 = build_state_with(Some(base.clone())).await.expect("open 1");
+        assert!(
+            list_artifacts_impl(&state1).await.expect("list 1").is_empty(),
+            "fresh corpus starts empty"
+        );
+        drop(state1);
+
+        // A prior session writes to the SAME persistent corpus db, then closes.
+        {
+            let storage = LibsqlStorage::open_local(&dirs.corpus_db.path)
+                .await
+                .expect("open corpus");
+            Storage::ensure_schema(&storage).await.expect("schema");
+            let artifact = ArtifactRef::new("github.com/hylla-io/persist-fixture", "main").unwrap();
+            storage
+                .upsert_artifact(
+                    &artifact,
+                    &ArtifactMeta {
+                        display_name: "persist".to_string(),
+                        latest_version: Version::new(1),
+                    },
+                )
+                .await
+                .expect("upsert");
+        }
+
+        // Session two: the same seam sees session one's persisted write.
+        let state2 = build_state_with(Some(base)).await.expect("open 2");
+        let rows = list_artifacts_impl(&state2).await.expect("list 2");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].meta.display_name, "persist");
+    }
+
+    /// Acceptance (b): a debug build resolves a `-dev`-suffixed root under the
+    /// fed base, and `build_state_with` actually materializes both dbs there.
+    #[tokio::test]
+    async fn build_state_with_resolves_dev_suffixed_root_and_creates_both_dbs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let dirs = resolve_data_dirs(&build_cascade(), Some(base.as_path())).expect("resolve");
+
+        let _state = build_state_with(Some(base)).await.expect("open");
+
+        // The `-dev` leaf only applies to a fed base (an ambient
+        // `HYLLA_DATA_DIR` would win verbatim — then this assertion is inapt).
+        if cfg!(debug_assertions) && dirs.root.provenance == PathProvenance::FedBase {
+            assert!(dirs.root.path.as_str().ends_with("io.hylla.app-dev"));
+        }
+        assert!(dirs.corpus_db.path.exists(), "corpus hylla.db created");
+        assert!(dirs.settings_db.path.exists(), "settings.db created");
     }
 
     /// Invokes `list_artifacts`'s real command logic (`list_artifacts_impl`,
