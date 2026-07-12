@@ -30,7 +30,8 @@ pub mod handlers {
 
     pub use link::{LinkCorpusError, LinkCorpusOutcome, link_corpus};
     pub use submit::{
-        SubmitConceptOutcome, SubmitConceptRequest, SubmitConceptsError, submit_concepts,
+        SubmitConceptOutcome, SubmitConceptRequest, SubmitConceptsError, corpus_concept_namespace,
+        submit_concepts,
     };
 }
 

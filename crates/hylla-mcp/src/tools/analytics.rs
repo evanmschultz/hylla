@@ -327,6 +327,7 @@ impl HyllaServer {
 mod tests {
     use std::sync::Arc;
 
+    use hylla_concept::handlers::corpus_concept_namespace;
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
         Scope, Version, VersionWindow,
@@ -566,7 +567,7 @@ mod tests {
     #[tokio::test]
     async fn hylla_community_lists_a_concept_with_its_members() {
         let artifact = artifact();
-        let concept_artifact = ArtifactRef::new("concepts", "corpus").unwrap();
+        let concept_artifact = corpus_concept_namespace();
         let concept = Node {
             core: NodeCore {
                 id: NodeIdBuilder::new(&concept_artifact)

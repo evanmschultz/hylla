@@ -1540,6 +1540,7 @@ name = "hylla-search"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "hylla-concept",
  "hylla-model",
  "hylla-storage",
  "hylla-storage-libsql",

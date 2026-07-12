@@ -40,7 +40,17 @@ const CONCEPT_VERSION: Version = Version(1);
 /// used ONLY to give every concept id a stable string prefix — it plays no
 /// part in scoping, which is carried entirely by `Scope::Corpus` on the node
 /// itself.
-fn concept_namespace() -> ArtifactRef {
+///
+/// **Single source of truth (unit U2):** this fn body is the ONLY place the
+/// two corpus-concept namespace segments are ever paired directly. Every
+/// other consumer of the corpus-concept id prefix — `hylla-search`'s
+/// `get_community` fixtures, `hylla-mcp`'s analytics fixtures, and any
+/// future one — MUST call [`corpus_concept_namespace`] instead of minting
+/// its own `ArtifactRef`. Two crates independently hardcoded the pair with
+/// the segments SWAPPED (`artifact_id` and `branch` transposed), building an
+/// id that silently diverges from prod's — drift this constructor makes
+/// structurally impossible.
+pub fn corpus_concept_namespace() -> ArtifactRef {
     ArtifactRef::new("__corpus__", "concepts").expect("static valid ArtifactRef")
 }
 
@@ -48,7 +58,7 @@ fn concept_namespace() -> ArtifactRef {
 /// same slug always derives the same id, which is what makes
 /// [`submit_concepts`]'s `get_node` convergence lookup work.
 pub fn concept_node_id(slug: &ConceptSlug) -> NodeId {
-    NodeIdBuilder::new(&concept_namespace())
+    NodeIdBuilder::new(&corpus_concept_namespace())
         .segment(slug.as_str())
         .build()
 }

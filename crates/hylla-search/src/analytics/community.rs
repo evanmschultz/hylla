@@ -104,10 +104,19 @@ mod tests {
         ArtifactRef::new("github.com/hylla-io/community-fixture", "main").unwrap()
     }
 
+    /// Corpus-concept `ArtifactRef` namespace — the single source of truth is
+    /// `hylla_concept::handlers::corpus_concept_namespace()`
+    /// (`hylla-concept/src/handlers/submit.rs`), imported via the U2
+    /// `[dev-dependencies]` `hylla-concept` entry so this fixture can NEVER
+    /// drift from prod's segment pairing (`__corpus__@concepts/<slug>`).
+    fn concept_artifact() -> ArtifactRef {
+        hylla_concept::handlers::corpus_concept_namespace()
+    }
+
     fn concept_node(slug: &str) -> Node {
         Node {
             core: NodeCore {
-                id: NodeIdBuilder::new(&ArtifactRef::new("concepts", "corpus").unwrap())
+                id: NodeIdBuilder::new(&concept_artifact())
                     .segment(slug)
                     .build(),
                 scope: Scope::Corpus,
