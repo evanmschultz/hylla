@@ -1,3 +1,4 @@
+pub mod hylla;
 pub mod modules;
 
 use modules::{agent, fs, git, history, lsp, net, pty, secrets, shell, workspace};
@@ -189,6 +190,9 @@ pub fn run() {
             registry
         })
         .manage(LaunchDir(Mutex::new(cli_dir)))
+        // Hylla graph backend: one real libsql-backed `FeApi`, built once,
+        // alongside terax's own managed states. Additive — terax untouched.
+        .manage(hylla::init_state())
         .invoke_handler(tauri::generate_handler![
             pty::pty_open,
             pty::pty_write,
@@ -270,6 +274,14 @@ pub fn run() {
             history::history_commands,
             history::history_record,
             history::history_list,
+            hylla::hylla_list_artifacts,
+            hylla::hylla_graph_view,
+            hylla::hylla_search,
+            hylla::hylla_node_detail,
+            hylla::hylla_graph_stats,
+            hylla::hylla_ingest_start,
+            hylla::hylla_ingest_status,
+            hylla::hylla_enrichment_coverage,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

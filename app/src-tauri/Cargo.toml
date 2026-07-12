@@ -44,10 +44,26 @@ reqwest = { version = "0.12", default-features = false, features = [
 ] }
 bytes = "1"
 futures-util = "0.3"
-tokio = { version = "1", default-features = false, features = ["rt"] }
+# rt-multi-thread + sync added for Hylla: `block_on` a real libsql-backed
+# FeApi at startup (see src/hylla.rs). Additive to terax's own `rt` use.
+tokio = { version = "1", default-features = false, features = [
+	"rt",
+	"rt-multi-thread",
+	"sync",
+] }
 tempfile = "3"
 notify = "8.2.0"
 which = "8.0.4"
+
+# Hylla graph backend, consumed as path deps from the workspace at ../../crates
+# (app/ is excluded from that workspace; own Cargo.lock). Crate name stays
+# `terax` for now — de-branding rename is a later pass.
+hylla-fe-api = { path = "../../crates/hylla-fe-api" }
+hylla-model = { path = "../../crates/hylla-model" }
+hylla-storage = { path = "../../crates/hylla-storage" }
+hylla-storage-libsql = { path = "../../crates/hylla-storage-libsql" }
+hylla-search = { path = "../../crates/hylla-search" }
+hylla-config = { path = "../../crates/hylla-config" }
 
 [dev-dependencies]
 proptest = "1"
