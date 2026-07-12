@@ -72,6 +72,15 @@ After an artifact's concept pass:
 
 1. **Register**: prompts AND produced summaries use the concise information-dense rules (Comms
    Protocol register). No filler in prompts; no narrative bloat in stored summaries.
+1b. **Per-node-type prompt templates (dev ruling 2026-07-12)**: ONE generic prompt is forbidden.
+   Every node type gets its OWN template stating specifically what is needed and what goes on for
+   that type — code: per BLOCK KIND (function, method, struct/class, trait/interface, module,
+   file, const/static, macro, test, config-block, …); papers: per level (chunk, section, page,
+   whole-paper); concepts: per phase (extract, refine/merge-split-repoint, cross-artifact judge);
+   plus embed-input and analogy-judge templates. Templates share the fence contract (§4.2) and
+   register rule; the TASK body is type-specific. Template set is registered/enumerable (mirrors
+   §1.1.26 generated-docs spirit) so a missing type fails loud, never falls back silently to a
+   generic prompt.
 2. **Injection guard**: every prompt that interpolates gathered content (code, chunk text,
    child summaries, search results) MUST fence it behind an explicit delimiter contract, e.g.:
 
@@ -94,5 +103,7 @@ After an artifact's concept pass:
 - Any scheduler that holds a ready node because a LEVEL is incomplete → violation (§1.1.17(c)).
 - Any node lacking a content embedding at structural-phase exit → violation (§2.1).
 - Any prompt template interpolating corpus content without the fence contract → violation (§4).
+- Any node type summarized/judged via a generic fallback prompt instead of its registered
+  type-specific template → violation (§4.1b).
 - Any paper ingested without chunk-level nodes + deterministic hierarchical IDs → violation (§3).
 - Cross-artifact pass not schedulable → violation (§2.5).
