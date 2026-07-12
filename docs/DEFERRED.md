@@ -1,0 +1,91 @@
+# DEFERRED LEDGER — single source for everything postponed (est. 2026-07-12)
+
+> HARD RULE: anything deferred/eval-gated/waiting lands HERE with (a) what, (b) WHY deferred,
+> (c) what unblocks it. Reviewed at every wave close + milestone. Remove only when shipped or
+> dev-killed. Plan docs stay forward-looking; this is the don't-forget file.
+
+## Product roadmap (deliberately post-MVP — dev-ruled 2026-07-12)
+
+```toon
+roadmap[5]{id,what,why_deferred,unblocked_by}:
+  RM9,"drill-down ingestion (code deps N layers; paper refs N layers)","needs dedicated design phase (layer semantics, budget, vuln-join surface) before any build","MVP complete + design unit w/ dev review"
+  RM10,"db sharding / multi-db files","ALL four index mechanisms single-file-assuming today (FTS5 bm25 non-comparable across files, per-file ANN, BFS stops at shard boundary, per-file version monotonicity) — cross-cutting redesign not adapter tweak","post-MVP redesign unit; Q-future: cross-shard embedding+graph indexing"
+  RM11,"NebulaGraph adapter","community v3.8.0 lacks native vector+FTS (v5 = Enterprise-only), server-only cluster breaks embedded/no-Docker tenet, nGQL has no transactions (apply() atomicity), Rust clients stale","nebula community reaching vector/FTS/txn parity OR product need; seam guard held NOW (no libsql-FTS5/transaction assumptions in callers)"
+  RM12,"concept-mapping + weight refinement loop","continual-improvement track, not a shippable unit","post-MVP cadence"
+  RM13,"mobile app + rmux/tmux over ssh (tailscale)","depends on stable desktop MVP + api surface","MVP shipped"
+```
+
+## Eval-gated (built behind flag; promotion blocked on evidence)
+
+```toon
+eval_gated[3]{id,what,why_gated,promotion_gate}:
+  EG1,"TrustRank veracity propagation (weights layer 2)","propagation quality uncalibrated; wrong weights bias traversal corpus-wide","blind eval + per-model threshold calibration (SPEC §1.1.25); propagation edge-family decision (see OQ2)"
+  EG2,"bage unit-level fusion promotion to default","genuine novelty, zero prior art; unit-alignment precision on prose unproven","blind eval beats naive judge-compose baseline at precision@budget"
+  EG3,"MCP sampling fast path for enrichment","unavailable in Claude Code (confirmed live); agent-driven = default write path (SPEC §1.1.24)","host support materializing; default stays agent-driven"
+```
+
+## Ruled deferrals (dev rulings, standing)
+
+```toon
+ruled[3]{id,what,why,revisit}:
+  RD1,"SPEC §7.2 worker pool (R9)","dev ruling 2026-07-12: defer; per-node ready-NOW feed suffices","if enrichment throughput proves insufficient at real corpus scale"
+  RD2,"deno_core (TS-first) + wasmtime (guest-lang-agnostic) workflow runtimes","rquickjs ratified: small binary + no-JIT attack surface; fallbacks documented not built","TS-first authoring or multi-language guests becoming firm requirements"
+  RD3,"terax upstream tracking","hard fork ratified; churn 122-293 commits/mo + bus-factor 1 makes chasing losing game","selective cherry-picks only, when a specific upstream fix is worth it (upstream = local remote)"
+```
+
+## Open questions blocking specific units (answer before/during owning lane)
+
+```toon
+open_q[6]{id,q,owning_lane,needed_for}:
+  OQ1,"Retraction Watch dataset LICENSE (CC0 unconfirmed)","weights","BEFORE bundling/redistributing RW data; verify at gitlab.com/crossref/retraction-watch-data"
+  OQ2,"veracity propagation edge family: containment vs analogy (retracted paper → concepts grounded in it)","weights","EG1 design; SPEC silent today"
+  OQ3,"RetractionNature→veracity mapping table (Retraction/Correction/Concern/Reinstatement scores)","weights","retraction ingest unit"
+  OQ4,"DOI-keyed external Paper identity vs slug registry (§6.9) keying","weights+ingest","retraction ingest joins to corpus nodes"
+  OQ5,"MAST taxonomy canonical category wording (two versions seen)","workflow-engine","verify arXiv:2503.13657 PDF before quoting in SPEC/docs"
+  OQ6,"tillsyn RESTART/PLAN_V0.1.0.md (502 ln) + BEST_OF_CURRENT.md + INVENTORY unread","workflow-engine","mine design IP (MCP tool naming, event taxonomy) before engine planning"
+```
+
+## Upstream bugs we route around (watch for fixes)
+
+```toon
+upstream[4]{id,what,workaround,fix_signal}:
+  UB1,"codex --json/--output-schema broken with MCP servers active (openai/codex#15451)","parse non-schema output OR disable MCP for JSON runs","issue closed upstream"
+  UB2,"claude CLAUDE_CONFIG_DIR undocumented + local .claude leak (anthropics/claude-code#3833)","isolation via --bare -p --settings --mcp-config (+API key; bare skips OAuth)","documented config-root override"
+  UB3,"omp auto-inherits ~/.claude+~/.codex MCP config on first run","harness wrapper seeds clean profile BEFORE first run; isolation e2e regression test","upstream opt-out flag"
+  UB4,"claude CLI + OpenRouter base_url: unsupported/unknown","claude default profile = subscription/Anthropic only; OpenRouter via omp/codex profiles","upstream support"
+```
+
+## Environment / housekeeping (small, forgettable — hence here)
+
+```toon
+env[6]{id,what,why_open,action}:
+  HK1,"~10 unpushed commits on local main","push = consent-gated, dev has not asked","dev says push"
+  HK2,"nightly routine via /schedule (Fable rollout item 6)","never set up","dev opts in"
+  HK3,"/code-review ultra milestone size-gate thresholds (rollout item 7)","unconfirmed","confirm at first milestone review"
+  HK4,"memory-file prune of superseded Go-era handoffs (rollout item 8)","dev-run rm required","dev runs rm"
+  HK5,"typescript-language-server missing globally (`npm i -g typescript-language-server typescript`)","plugin enabled but dead — matters once app/ is TS-heavy (terax fork!)","install before fe-terax lane"
+  HK6,"graph has 3 self-loop edges (doc concept extraction)","cosmetic health-check flag","next full graphify rebuild"
+```
+
+## Wave-0-scheduled (NOT deferred — listed so nothing slips between docs)
+
+RUSTSEC/GHSA sweep on rquickjs before DEPENDENCIES pin · R2–R5 settle from existing plan recs ·
+E-fixes (fe-api prod turso dep → devserver bin; bin [features] carving; EMBEDDING_DIM=8 →
+configurable) · petgraph dead-dep check in hylla-search · hylla-mcp gdd.rs:253 temp_dir
+prod-vs-test check · SPEC amendments batch.
+
+## Audit follow-ups (from 2026-07-12 quality audit; too deep for Wave 0/1 — do not lose)
+
+```toon
+audit_fu[4]{id,what,why_deferred,unblocked_by}:
+  AF1,"fuzz SARIF + PDF ingest w/ hostile inputs","audit was static-read only; untrusted-input panic behavior on malformed bytes unverified (memory-amplification on huge PDFs unconfirmed)","gdd-e2e lane hardening slot (Wave 4) — cargo-fuzz targets on sarif_ingest + doc loader"
+  AF2,"rust-analyzer pub-item cross-crate dead-code sweep","audit confirmed dead DEPS only; dead pub ITEMS need findReferences per symbol across 20 crates","scripted LSP sweep unit, any idle wave"
+  AF3,"cargo-bloat per-crate byte snapshot + CI diff","cargo-bloat not installed during audit; size deltas are estimates","install + snapshot at Q3 (xtask size gate) landing; then diff in CI"
+  AF4,"MCP stdio param-validation depth (rmcp deser boundary: every tool param range/size-bounded?)","only tool-layer files sampled in audit","U5 registry-parity unit touches same surface — fold check in"
+```
+
+## Pre-existing open quality questions (carried from CLAUDE.md, still live)
+
+Cross-domain edge precision (blind eval + precision@budget) · PDF section hierarchy (flat
+doc→page today) · prompt-injection hardening (fence ⟪HYLLA_DATA⟫ ratified; adversarial eval
+pending) · human-in-the-loop curation surface.
