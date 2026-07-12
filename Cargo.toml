@@ -89,3 +89,9 @@ debug = true
 
 [profile.test]
 opt-level = 1
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
