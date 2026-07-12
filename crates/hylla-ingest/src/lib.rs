@@ -3,6 +3,7 @@
 //! Scaffold stub — the wave-2 build fills this crate.
 
 pub mod builder;
+pub mod cancel;
 pub mod parser;
 pub mod pipeline;
 pub mod report;
@@ -18,15 +19,19 @@ pub mod surfaces {
 
     pub mod dockerfile;
     pub mod gh_actions;
+    mod locator;
     pub mod lockfile;
 }
 pub mod walker;
 
+pub use cancel::CancelToken;
 pub use parser::{FileParser, ParseFileError, ParsedBlock, ParsedFile};
 pub use pipeline::{IngestError, IngestPipeline};
 pub use report::{IngestReport, SkipReason, SkippedFile};
 pub use router::Route;
-pub use runner::{FileBuildOutput, FileOutcome, RunFileError, run_file};
+pub use runner::{
+    BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file, run_file,
+};
 pub use surfaces::dockerfile::{DockerfileError, DockerfileWalker};
 pub use surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
 pub use surfaces::lockfile::{LockfileError, LockfileWalker};

@@ -50,6 +50,47 @@ where
     DocLoad(#[from] DocLoadBuildError<LE>),
 }
 
+/// Errors building one `Route::Bage` file (code decl-tree or markdown
+/// §6.9 section-chain) — the `DocLoader`-free subset of [`RunFileError`] that
+/// [`run_bage_file`] can produce. Split out so the parallel ingest workers
+/// (which never touch the non-`Send` `DocLoader`) carry a concrete,
+/// `Send`-safe error across the task boundary; folds back into
+/// [`RunFileError`] via [`From`] on the serial edge.
+#[derive(Debug, Error)]
+pub enum BageBuildError<RE>
+where
+    RE: std::error::Error + Send + Sync + 'static,
+{
+    /// [`FileParser::parse_file`] failed for a bage-routed non-markdown file.
+    #[error("parse {path}: {source}")]
+    Parse {
+        /// The file that failed to parse.
+        path: Utf8PathBuf,
+        #[source]
+        source: ParseFileError,
+    },
+    /// [`CodeBuilder::build_file`] failed.
+    #[error(transparent)]
+    Code(#[from] BuildError<RE>),
+    /// [`DocBuilder::build_file`] (markdown) failed.
+    #[error(transparent)]
+    Doc(#[from] DocBuildError<RE>),
+}
+
+impl<RE, LE> From<BageBuildError<RE>> for RunFileError<RE, LE>
+where
+    RE: std::error::Error + Send + Sync + 'static,
+    LE: std::error::Error + Send + Sync + 'static,
+{
+    fn from(err: BageBuildError<RE>) -> Self {
+        match err {
+            BageBuildError::Parse { path, source } => RunFileError::Parse { path, source },
+            BageBuildError::Code(e) => RunFileError::Code(e),
+            BageBuildError::Doc(e) => RunFileError::Doc(e),
+        }
+    }
+}
+
 /// The nodes/edges/blob-tally one walked file's build produced.
 #[derive(Debug, Default)]
 pub struct FileBuildOutput {
@@ -124,32 +165,69 @@ where
                 blobs_stored,
             }))
         }
+        Route::Bage(_) => Ok(FileOutcome::Built(
+            run_bage_file(parser, code_reader, artifact, version, walked).await?,
+        )),
+    }
+}
+
+/// Builds one `Route::Bage` file — markdown via [`DocBuilder`]'s §6.9
+/// section-chain, every other bage language via [`FileParser`] +
+/// [`CodeBuilder`] — the `DocLoader`-free core [`run_file`]'s bage arm
+/// delegates to. Kept separate (no `DocLoader` type param, concrete
+/// [`BageBuildError`]) so the parallel ingest workers can call it inside
+/// `Send + 'static` `JoinSet` tasks; `run_file` folds its error back into
+/// [`RunFileError`] via [`From`].
+///
+/// # Panics
+/// [`Route::Doc`] is not a bage route and never reaches here — the ingest
+/// pipeline partitions doc files onto the serial [`run_file`] path (the
+/// `DocLoader` is not `Send`), so a `Route::Doc` argument is a caller bug.
+///
+/// # Errors
+/// Propagates [`BageBuildError`] from whichever builder this file dispatches
+/// to.
+pub async fn run_bage_file<R>(
+    parser: &FileParser,
+    code_reader: &R,
+    artifact: &ArtifactRef,
+    version: Version,
+    walked: &WalkedFile,
+) -> Result<FileBuildOutput, BageBuildError<R::Error>>
+where
+    R: NodeLookup,
+{
+    match walked.route {
         Route::Bage(Lang::Markdown) => {
             let out = DocBuilder::new(code_reader)
                 .build_file(artifact, version, &walked.path)
                 .await?;
-            Ok(FileOutcome::Built(FileBuildOutput {
+            Ok(FileBuildOutput {
                 nodes: out.nodes,
                 edges: out.edges,
                 blobs_stored: 0,
-            }))
+            })
         }
         Route::Bage(_) => {
-            let parsed = parser
-                .parse_file(&walked.path)
-                .map_err(|source| RunFileError::Parse {
-                    path: walked.path.clone(),
-                    source,
-                })?;
+            let parsed =
+                parser
+                    .parse_file(&walked.path)
+                    .map_err(|source| BageBuildError::Parse {
+                        path: walked.path.clone(),
+                        source,
+                    })?;
             let out = CodeBuilder::new(code_reader)
                 .build_file(artifact, version, &parsed)
                 .await?;
-            Ok(FileOutcome::Built(FileBuildOutput {
+            Ok(FileBuildOutput {
                 nodes: out.nodes,
                 edges: out.edges,
                 blobs_stored: 0,
-            }))
+            })
         }
+        Route::Doc => unreachable!(
+            "run_bage_file only handles Route::Bage; Route::Doc is routed to run_file's serial path"
+        ),
     }
 }
 

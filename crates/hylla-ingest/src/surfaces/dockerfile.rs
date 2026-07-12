@@ -5,18 +5,16 @@
 //! separate flat walker rather than routing through the main structural
 //! ingest walk in [`crate::walker`].
 
-use bage::hashing::{XxHasher, norm_hash, raw_hash};
-use bage::region::hash_region;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
-    ArtifactRef, HashHex, Locator, LocatorError, Node, NodeCore, NodeIdBuilder, Scope, Version,
-    VersionWindow,
+    ArtifactRef, LocatorError, Node, NodeCore, NodeIdBuilder, Scope, Version, VersionWindow,
 };
 use ignore::WalkBuilder;
 use thiserror::Error;
 
 use crate::builder::BuildOutput;
 use crate::surfaces::gh_actions::SurfaceWalker;
+use crate::surfaces::locator::whole_file_locator;
 
 /// Errors building Dockerfile surface nodes.
 #[derive(Debug, Error)]
@@ -127,38 +125,6 @@ impl SurfaceWalker for DockerfileWalker {
 
         Ok(out)
     }
-}
-
-/// Builds a [`Locator`] spanning the entire file — see
-/// [`super::gh_actions::whole_file_locator`]'s doc for why this small helper
-/// is deliberately duplicated per surface-walker module rather than shared.
-fn whole_file_locator(path: &Utf8Path, src: &[u8]) -> Result<Locator, LocatorError> {
-    let hasher = XxHasher;
-    let raw = HashHex::parse(raw_hash(&hasher, src))
-        .expect("bage XxHasher always emits a well-formed 16-char hex digest");
-    let norm = HashHex::parse(norm_hash(&hasher, src))
-        .expect("bage XxHasher always emits a well-formed 16-char hex digest");
-    let region = HashHex::parse(hash_region(src, 0, src.len()))
-        .expect("bage region_hash is always a well-formed 16-char hex digest");
-    let end_line = src.iter().filter(|&&b| b == b'\n').count() as u32 + 1;
-    let end_col = match src.iter().rposition(|&b| b == b'\n') {
-        Some(i) => (src.len() - (i + 1)) as u32,
-        None => src.len() as u32,
-    };
-    let locator = Locator {
-        file_path: path.to_owned(),
-        start_byte: 0,
-        end_byte: src.len() as u64,
-        start_line: 1,
-        start_col: 0,
-        end_line,
-        end_col,
-        region_hash: region,
-        file_raw_hash: raw,
-        file_norm_hash: norm,
-    };
-    locator.validate()?;
-    Ok(locator)
 }
 
 #[cfg(test)]
