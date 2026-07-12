@@ -6,10 +6,6 @@
 //!
 //! - [`resolve`] — `NodeId` → the bage `Region`/`FileAnchor` shapes
 //!   `Session` consumes, via the [`resolve::NodeLocatorResolver`] port.
-//! - [`drift`] — typed wrappers over bage's two drift judgments
-//!   (`region::resolve`'s per-region OCC status, `edit::check_drift`'s
-//!   whole-file classification) so callers branch on Hylla enums instead of
-//!   bage's string `reason` field.
 //! - [`coordinator`] — the [`coordinator::Coordinator`] itself: resolves a
 //!   `NodeId`, drives `prepare`/`commit`, and rolls back on a rejected
 //!   commit so a failed edit never leaves a dangling WAL intent.
@@ -21,7 +17,6 @@
 //!   touching edge in the same atomic `ChangeSet` so none is left orphaned.
 
 pub mod coordinator;
-pub mod drift;
 pub mod reingest;
 pub mod rename;
 pub mod resolve;
