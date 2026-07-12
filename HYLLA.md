@@ -1,0 +1,269 @@
+# HYLLA.md — the constitution
+
+> Loaded as agent memory from the workspace root by ANY harness (`CLAUDE.md` / `AGENTS.md` are
+> one-line pointer stubs to this file). Also the project's living architecture doc — read it
+> before making changes. **If anything conflicts, HYLLA.md wins.**
+> Read-first set: `docs/MVP_EXECUTION_PLAN.md` (active plan) · `docs/PLATFORM_VISION.md`
+> (ratified rulings) · `docs/DEFERRED.md` (everything postponed + why) ·
+> `docs/RUST_REWRITE_LESSONS.md` · `docs/DEPENDENCIES.md` (verified pins).
+
+## 1. What Hylla is
+
+Local-first knowledge-graph workbench: ingest code/docs/papers into a versioned graph
+(embedded libsql), enrich bottom-up with grounded summaries, map cross-domain concepts, serve
+grounded context to AI agents over MCP — plus an agent-orchestration layer (workflows, fusion,
+audit) and a Tauri desktop app (terax fork). Users bring their own harnesses (Claude Code,
+Codex, omp, …) and API keys; Hylla builds no LLM infrastructure.
+
+Decided, load-bearing every wave:
+
+- **Provider-not-decider CORE (SPEC §1.1.20, amended 2026-07-12).** The core crates supply
+  grounded graph context; debriefs return graph-group + findings + `suggested_next` + UNKNOWNS —
+  never verdicts. The HARNESS LAYER (workflow engine, harness runner, fusion, audit) sits in
+  separate crates ON TOP; provider purity is a core-crate-boundary invariant, not a repo-wide
+  ban.
+- **Debrief = graph-pull primitive** (plural debriefs; wire names `hylla_debrief_*`; no legacy
+  `hylla_skill_*`).
+- **Concept mapping = cross-domain concept groups**: embeddings PREFILTER + LLM pairwise
+  VERDICT (both, never slug-match) over ENFORCED bottom-up summaries grounded in ALL containment
+  children. ONE global concept node per slug at corpus scope. Per-model thresholds, never
+  universal constants.
+- **Summary enforcement**: `hylla_enrichment_context` + `hylla_submit_summary` +
+  `hylla_enrichment_ready` (ready-NOW per-node feed, never level batches), containment-scoped
+  child-completeness gate. Enrichment agent-driven by default (§1.1.24); MCP sampling = optional
+  fast path only.
+- **Storage = ONE trait, ONE adapter: embedded libsql.** Single atomic `apply(ChangeSet)`;
+  reads cursor-drained by default; explicit `limit` = only truncation, always reported. Search
+  tools = thin projections over storage search capability. Nebula seam guard: no caller assumes
+  libsql-FTS5/free-transaction semantics; tolerate vector-less adapters.
+- **Versioning = REAL time-travel**: window-closing in atomic `apply()`, `as_of_version` reads,
+  forward-only ingest, identity-triple upserts, persistent slug registry + rename alias edges.
+- **Weighted graph (ratified 2026-07-12)**: `veracity` (durable external fact, DOI-keyed
+  retraction sources, via `apply()`) ≠ `confidence` (provenance trust) ≠ `activation`
+  (usage reinforce/decay, NON-versioned side-table, never through `apply()`). Rerank blends all
+  three + UCB exploration bonus. TrustRank propagation = eval-gated (DEFERRED.md EG1).
+- **GDD edit leg ships in slice one**: file-first two-phase dual-write coordinator,
+  region-anchored edits, xxHash64 anchor contract vs bage. **Product goal: agents edit through
+  Hylla's bage-based GDD tools, never their built-in file tools.**
+- **Workflows (ratified)**: declarative typed DAG skeleton (serde JSON, settings.db,
+  FE-renderable, auto-triggers typed agents) + rquickjs-sandboxed JS hooks (capability-scoped:
+  injected hylla ops only; ops/memory/timeout caps). Fusion = both paths user-selectable
+  (naive judge-compose + bage unit-level); per-agent contribution % logged; end-of-workflow
+  audit agent (MAST taxonomy).
+- **Harness runner (ratified)**: thinking/summary agents = external harnesses run HEADLESS in
+  isolated tmp dirs w/ own settings + own lagom-based MCP servers (no parent inheritance —
+  defeat omp auto-inherit). 10-field tuple config in settings.db: prefix|cmd|headless_cmd|args|
+  env{}|cwd|config_dir+MCP-seed|output_mode|timeout_ms|api{auth_mode,key_env_var,base_url}.
+  Embeddings = own openai-compat adapter (user-configured); everything customizable.
+- **Persistence split (ratified)**: corpus `hylla.db` + separate `settings.db` (settings,
+  harness tuples, prompt templates, workflow defs) in platform `app_data_dir`, resolved through
+  hylla-config (sole path authority); dev mode = `-dev` suffix via `cfg!(debug_assertions)` +
+  `HYLLA_DATA_DIR` escape hatch.
+- **Prompts fully customizable**: per node-TYPE × ACTION registered templates (NO generic
+  fallback — missing type = fail-loud), editable FE + orch MCP, persisted in settings.db;
+  untrusted content fenced ⟪HYLLA_DATA⟫ (helper in hylla-llm).
+- **FIVE INVARIANTS (SPEC §1.1.22–26)**: NO SILENT CAPS · SEARCH-FIRST · AGENT-DRIVEN
+  ENRICHMENT default · PER-MODEL THRESHOLDS · GENERATED TOOL DOCS.
+- **Vulnerability = cross-surface JOIN** of SARIF findings (OSV-Scanner/govulncheck/zizmor/
+  hadolint/Trivy), not re-detection.
+- Open quality questions tracked in `docs/DEFERRED.md` — deferred ≠ forgotten.
+
+## 2. Stack + check commands
+
+Rust stable latest edition · tokio · cargo workspace (crate-per-bounded-domain, root glob
+members) · embedded libsql (FTS5 + native ANN) · `hylla-io/bage@main` tree-sitter parsing ·
+pdfium-render + bundled pdfium · rmcp stdio MCP · clap CLI (`--json`) · **FE = Tauri v2 +
+React 19 + TS (terax v0.8.5 hard-fork in `app/`, Apache-2.0 attribution kept; xterm.js,
+CodeMirror 6, Tailwind v4, shadcn, Zustand)** · Playwright e2e · rquickjs workflow hooks ·
+ONE `hylla-config` crate = sole reader of env/config (fail-loud, provenance-tracked cascade).
+
+```bash
+cargo xtask ci      # merge gate: fmt + clippy -D warnings + nextest + 70% coverage floor (hard)
+                    #   + storage contract suite + size budget
+cargo check --locked -q          # quick sanity
+cargo nextest run -p <crate>     # focused tests
+```
+
+**Dependency policy:** absolute latest STABLE of every dep; `latest` buggy → fix root cause,
+never downgrade; `[patch]`/git-rev = security/forks only; verified pins + sources in
+`docs/DEPENDENCIES.md`; audit before each wave. Orch may `cargo add`/`update`; agents NEVER
+(surface to orch). **NEVER assume a "latest" version** — verify the concrete artifact
+(crates.io/docs.rs/GitHub release) and cite it.
+
+## 3. Quality bar — production-grade or it does not ship
+
+Every change is judged against ALL of these, not just "it works":
+
+- **Correctness**: invariant-locking tests for core subsystems (storage apply/versioning, GDD
+  anchors, MCP contract, enrichment gates, slug registry); no behavioral mocks — real libsql,
+  real bage, real-data fixtures; env-gated tiers report SKIP, never false PASS.
+- **Performance**: bounded concurrency (limiter/JoinSet), cursor-drained reads, no unbounded
+  fire-and-forget; fast good code beats clever code.
+- **Security**: reduced attack surface; capability-scoped sandbox for hooks; fenced untrusted
+  content; typed input validation at every parse boundary (SARIF/PDF/MCP/config); no secrets in
+  config (env overrides); see `SECURITY.md`.
+- **Size**: small-ish fast binary. Budget (xtask-enforced): full CLI ≤30 MiB (target 26),
+  slim sidecar ≤22 MiB; JS bundle keeps terax size-limit budgets. Honest floor ~20 MiB
+  (libsql-ffi + rustls) — no vanity chasing.
+- **Architecture**: smallest concrete design; YAGNI restrains speculation, NOT the spec —
+  fully-planned spec'd features get their designed structure completely; traits-as-ports ONLY at
+  real seams (≥2 impls existing or SPEC-planned: storage, LLM, parser); fail-loud ALWAYS (no
+  silent precedence/shadowing/default-coercion); always lean clean + consistent end-states.
+
+## 4. Comms protocol (HARD RULE — all agents, both directions)
+
+Extremely concise; sacrifice grammar for concision. Hyper-technical, maximum information
+density: `file:line`, symbols, exact commands, verdict tokens. Applies to every spawn prompt AND
+every report/verdict/closing comment. No filler, no restating, no hedging.
+
+## 5. Coordination model — LEAN + Workflow orchestration
+
+- **Parent session = orchestrator.** All other roles = subagents via the **Workflow tool**
+  (build→adversarial-review pipelines). NEVER direct `Agent(subagent_type:'ta-...')`; wrap even
+  1 task in a 1-item Workflow. Personas = `.claude/agents/ta-*.md` (`tools:` frontmatter = hard
+  allowlist); persona registry loads from session cwd — bare-root sessions use the
+  `.claude/agents` symlink → `main/.claude/agents`; if `agentType:'ta-*'` errors "not found",
+  fall back to `general-purpose` + inline the persona clauses.
+- **Orchestrator NEVER writes production Rust/TS.** Plans, routes, dispatches, audits agent
+  output vs real tool-call stream, transitions state, commits. Writes ONLY governance/docs,
+  config, task records.
+- **Work tracking = built-in Task tools** (TaskCreate/TaskUpdate/TaskList).
+- **Auto-advance**; STOP only for: design fork docs can't resolve · hard blocker ·
+  destructive/outward action (push, PR, remote delete) · QA verdict needing human ruling.
+- Adversarial review = parallel pair (proof ∥ falsification) after EVERY dispatch. Audit the
+  tool-call stream — self-reported "pass" is not authoritative; stream missing required
+  edits/tests = didn't happen → re-dispatch. Read TOON audits (`.claude/agent-audits/*.toon`)
+  before accepting verdicts. Zero graphify-first calls = process violation. **Known subagent
+  failure mode: StructuredOutput stub ("test"/"a"/"b" placeholders) — check every structured
+  result for stub values; stub = re-dispatch with anti-stub clause.**
+- Personas/tiers:
+
+```toon
+personas[5]{role,rs,fe}:
+  planning,ta-rs-planning,ta-fe-planning
+  qa-proof,ta-rs-qa-proof,ta-fe-qa-proof
+  qa-falsification,ta-rs-qa-falsification,ta-fe-qa-falsification
+  builder,ta-rs-builder,ta-fe-builder
+  closeout,ta-closeout,ta-closeout
+build_tiers[4]{tier,use}:
+  haiku,"mechanical sweeps: fixtures, inventories, lint triage, doc-chunk extraction"
+  sonnet,"small well-specified units (≤~50 LOC, crisp acceptance) + proof-QA gate re-runs"
+  opus,"DEFAULT (persona floor): builders, proof QA, closeout"
+  fable,"ESCALATION: planning/decomposition, falsification on RISKY units (storage/GDD/MCP contract, concurrency, invariants), design forks, cross-unit synthesis, milestone review"
+research_tiers[3]{tier,use}:
+  sonnet,"FLOOR — never haiku: version checks, doc lookups, install confirmation"
+  opus,"DEFAULT: multi-source research, tool evals, comparisons with a rec"
+  fable,"CONSEQUENCE-triggered: output lands in docs/DEPENDENCIES.md, SPEC, or a dev ruling"
+```
+
+Planner RECOMMENDS tier; orch RATIFIES at dispatch; no self-escalation. `effort` orthogonal.
+Research dispatches ALWAYS pass explicit `model:`. Anti-fabrication clauses
+(tool-call-per-claim / quote-actual / verify-existence / block-not-invent / self-audit)
+mandatory in every research spawn at every tier.
+
+## 6. Git — orchestrator-only (HARD RULE)
+
+Orchestrator = SOLE actor for history/state-mutating git (commit, push, add/stage, merge,
+rebase, reset, checkout, branch, tag, stash, restore, mv). Subagents: read-only git
+(diff/status/log/show) — unconditional, overrides any spawn instruction. Enforcement:
+`.claude/hooks/subagent_gate.py` + persona allowlists + spawn clauses + orch stream audit.
+Never push without explicit request. Commit format: conventional `type(scope): message`,
+subject-line ONLY, ≤~72 chars, lowercase except proper nouns/acronyms; doesn't fit = split.
+
+## 7. Code understanding — GRAPHIFY-FIRST (HARD RULE)
+
+`graphify-out/graph.json` = repo knowledge graph, MANDATORY first stop. Order: (1) graphify MCP
+(`graph_stats` → `query_graph` → walk) to LOCATE, then Read real bytes — graph augments, never
+replaces bytes; (2) live Rust via rust-analyzer LSP + Grep/Glob + Read; (3) external semantics
+via Context7 + docs.rs vs pinned versions; (4) bage node contract = `HYLLA_NODE_CONTRACT.md` in
+bage repo @main. Prefer `rg` (add `--no-ignore` for gitignored targets).
+
+**Freshness:** orch refreshes via `/graphify . --update` (a) after EVERY commit, (b) before
+dispatching any wave when tracked files are newer than graph.json. MCP hot-reloads on mtime.
+Hylla = the PRODUCT — never the agents' code-understanding tool.
+
+## 8. Rust development rules
+
+- Errors: `thiserror` typed/library, `anyhow` bin edges only; wrap with context; branch typed
+  variants, never string-match; never swallow (`let _ =` needs why-comment).
+- Concurrency: bounded (tokio + limiter/JoinSet); every task cancellable; cleanup on drop;
+  `Send`+`Sync` explicit. Outbound HTTP clients ALWAYS set timeout + connect_timeout.
+- Tests: co-located `#[cfg(test)]` + `tests/`; nextest. Storage paths = real embedded libsql +
+  real bage + real-data fixtures — NO behavioral mock/fake/stub. LLM seam = Ollama local +
+  cheap real API, opt-in.
+- Docstrings MANDATORY, dense (rustdoc; TSDoc in app/): telegraphic, why > what. Missing OR
+  verbose-narrative = QA finding.
+- No silent caps anywhere. Reference lookups (Context7/docs.rs) before unfamiliar APIs and
+  after any failure. Idiomatic naming/module layout/import grouping.
+
+## 9. FE rules (Tauri + React + Playwright)
+
+- FE QA = Playwright vs REAL backend (never binding-less standalone Vite — silent false-PASS).
+  Orch passes live-backend URL into FE spawns. Verdict ≠ pass without recorded Playwright run.
+- Error surfaces: assert `[role="alert"]`/`[data-tone="error"]`, not just console.
+- Graph view dogfooded at real corpus scale (thousands of nodes), never empty/fixture states.
+- Keep terax's JS size-limit budgets enforced in `app/` CI.
+
+## 10. Architecture map (per-crate; invariants inline)
+
+```toon
+crates[20]{crate,role,invariants_gotchas}:
+  hylla-model,"NodeCore/Edge/ChangeSet/VersionWindow/search types (leaf, no hylla deps)","Edge.kind = relation identity today (§2.10 edge_family/relation_kind unit pending); confidence=provenance trust ≠ veracity; ChangeSet = ONLY write unit, validate-all-before-any-write, single scope; VersionWindow half-open, end=None=HEAD, forward-only per (artifact,branch)"
+  hylla-config,"SOLE env/config reader; layered cascade (defaults < TOML < env)","fail-loud, provenance-tracked; db paths resolve HERE (storage.db_path; platform app_data_dir + -dev suffix + HYLLA_DATA_DIR per persistence ruling)"
+  hylla-storage,"Storage trait (port)","atomic apply(ChangeSet); Option<VectorIndex> capability probe; opaque Cursor; adapter-blended search(); as_of_version on node/edge streams (search/vector/path = HEAD-only today)"
+  hylla-storage-libsql,"the ONE adapter (renamed from -turso, unit N1)","FTS5 vtable + triggers; native ANN (dim from config per R3 — was hardcoded 8); bound params + fts5_phrase quote-doubling = injection-safe; contract suite must stay green"
+  hylla-ingest,"structural ingest: surfaces (gh_actions/dockerfile/lockfile), pipeline/runner","whole_file_locator single-sourced (U1); E2 = bounded JoinSet parallelism, single-writer apply; forward-only reject typed"
+  hylla-doc,"lossless doc ingestion: BlobStore (content-addressed), pdfium page render + per-page text","pdfium = OnceCell global, separate 6.8MiB dylib; paper chunks (E5) = paragraph-aligned 500-1000 chars per R4 config keys"
+  hylla-enrich,"ready-NOW per-node feed, child-completeness gate, eligibility policy","ready.rs per-unit dep-set predicate — level NEVER consulted; ineligible-counts-satisfied deadlock guard; R5: frontier widens to {contains,imports}"
+  hylla-concept,"concept extract/refine/cross-artifact, analogy prefilter+verdict","ONE concept node per slug at corpus scope; corpus sentinel single-sourced (U2); per-model thresholds"
+  hylla-llm,"Embedder/ChatModel/AnalogyJudge traits + openai-compat adapter; fence + prompt registry (E1)","client MUST set timeouts (Q5); auth = {auth_mode,key_env_var,base_url}; fence_untrusted() clause-before-fence ⟪HYLLA_DATA⟫; per-type templates, NO generic fallback"
+  hylla-search,"FTS/vector/community projections, batched-BFS shortest_path, rerank","SearchHit.score adapter-defined; weighted rerank (veracity·trust·activation+UCB) lands here; activation side-table owned here, NEVER via apply()"
+  hylla-findings,"SARIF ingest","serde-typed; validate() before use; fuzz pending (AF1)"
+  hylla-checks,"graph checks (zizmor fixture = real 1.26.1 capture)","GraphCheck trait = planned extension point"
+  hylla-deps,"dependency graph surfaces","cross-surface JOIN posture"
+  hylla-edit + hylla-gdd,"GDD edit leg: two-phase dual-write coordinator, region anchors","xxHash64 anchor contract vs bage; rollback swallow has why-comment; G0 inventory scopes completion"
+  hylla-mcp,"rmcp stdio server, tool registry, debriefs, generated docs","registry↔router bidirectional parity (U5); wire names hylla_debrief_*; view.rs let _ writeln needs why-comments (Q6)"
+  hylla-cli,"clap bin `hylla`, typed Report seam, --json","db default .hylla/db.sqlite3 relative cwd (until persistence lane); feature matrix llm/doc/serve/gdd = Q4"
+  hylla-fe-api,"FE contract crate","U7: sync ingest_start (fake-async deleted); storage adapter dep belongs in devserver bin ONLY (task #8); typed FeError (U8)"
+  hylla-test-support,"real-data fixtures, shared harnesses","NO behavioral mocks by construction"
+  xtask,"gate runner: ci, size (Q3)","fix broken targets, never bypass"
+  app/,"terax fork (Tauri v2 + React 19), excluded from workspace","hylla crates consumed as path deps from src-tauri; keep LICENSE+attribution; size-limit budgets stay"
+```
+
+New crates landing per plan: hylla-settings (settings.db), hylla-harness (+lagom gate),
+hylla-workflow (+fusion, audit). Full lane/wave detail: `docs/MVP_EXECUTION_PLAN.md`.
+
+## 11. Known gotchas
+
+- Homebrew `rust` shadows rustup → `xtask ci` fails "llvm-tools-preview not found"; check
+  `which rustc` for `(Homebrew)`; workaround `PATH="$HOME/.cargo/bin:$PATH"`.
+- graphify `detect_incremental` reports `deleted=0` even after deletions — pass deleted paths
+  manually as `prune_sources`; shrink guard (#479) on doc consolidation → verify delta then
+  `force=True`.
+- Persona registry loads from session cwd — bare-root sessions need `.claude/agents` symlink
+  (exists); `ta-*` not found → general-purpose + inlined clauses.
+- Subagent StructuredOutput stub failure ("test" placeholders) — verify + re-dispatch.
+- React 19 strict-mode double-mounts (terax-inherited FE); SolidJS-era notes are obsolete.
+- codex `--json`+`--output-schema` broken w/ MCP active (#15451); claude isolation =
+  `--bare -p --settings --mcp-config` (needs API key); omp auto-inherits ~/.claude+~/.codex MCP
+  on first run — seed clean profile FIRST.
+- `pkill -f` kills other sessions — track exact PIDs. Single-line Bash only (multi-line params
+  trigger prompts; payloads → file + execute). No wall-clock estimates — work-volume metrics
+  only.
+
+## 12. Safety + bare-root discipline
+
+- Never delete files/dirs without explicit approval (bulk deletes: ask "deleting X, confirm?").
+- Never run commands outside the project worktree root. Never push without explicit request.
+- Secrets out of config — env overrides; key NAMES persist in settings.db, values stay in env.
+- Bare repo one level up = orchestration root; primary worktree `main/`; sibling lanes =
+  parallel branches. Confirm `pwd` before edits/tests/commits. Worktree completion
+  (fetch/pull/merge/rebase/push/remove/branch -d) = consent-gated. rust-analyzer targets active
+  worktree — resync after switching.
+
+## 13. Recovery after session restart
+
+1. `git status` + `git log --oneline -20`. 2. `TaskList`. 3. Re-read HYLLA.md +
+`docs/MVP_EXECUTION_PLAN.md` + `docs/DEFERRED.md` + `docs/DEPENDENCIES.md`.
+4. `cargo xtask ci` to confirm green. Memory at
+`~/.claude/projects/<encoded-cwd>/memory/MEMORY.md` = standing rules + handoff.

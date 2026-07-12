@@ -1,0 +1,47 @@
+# Contributing to Hylla
+
+Thanks for your interest. Hylla is maintained by a small team with limited review bandwidth:
+**alignment matters more than volume.** A 10-minute conversation saves a 500-line PR that
+doesn't fit the roadmap.
+
+## Before you write code
+
+- **Discuss first** for anything beyond a small fix: open an issue describing the problem and
+  your intended approach. Pull requests with significant unsolicited changes will be closed
+  without detailed review.
+- Read `HYLLA.md` — it is the living constitution (quality bar, conventions, architecture map)
+  and wins over anything that conflicts with it.
+- Check `docs/DEFERRED.md` before proposing something we may have deliberately postponed.
+
+## Ground rules
+
+- **One PR = one logical change.** Only change what's needed; no drive-by refactors.
+- **Core-subsystem changes must add an invariant-locking test.** The most common way a PR breaks
+  Hylla is a local fix with global blast radius — storage `apply()`/versioning, GDD region
+  anchors, MCP tool contract, enrichment gates, slug registry. Review alone does not catch
+  these. A test does.
+- **No behavioral mocks.** Storage paths test against real embedded libsql; parsing against real
+  bage; fixtures are real data. Fakes only as real-data providers or observation-only spies.
+- **Docstrings are mandatory and dense.** Every public item gets rustdoc (TSDoc in `app/`):
+  telegraphic, why > what, zero filler. Missing or padded docstrings both fail review.
+- **Dependencies:** latest stable only; no new heavy dependency (>5 MB compiled Rust-side,
+  >50 KB gzip in the client bundle) without written justification. Pins live in
+  `docs/DEPENDENCIES.md`.
+- **AI-generated code is welcome if you have demonstrably read and understood it.** Low-effort
+  generated PRs that weren't read by their author will be closed.
+
+## Workflow
+
+- Branch prefixes: `feat/` `fix/` `refactor/` `test/` `chore/` `docs/` `perf/` `security/`.
+- Commits and PR titles: conventional `type(scope): message`, subject line only, ≤72 chars,
+  lowercase except proper nouns/acronyms. The PR title becomes the squash commit.
+- Merge gate: `cargo xtask ci` — fmt, clippy `-D warnings`, nextest, **70% coverage floor
+  (hard fail)**, storage contract suite, size budget. Fix the gate, never bypass it.
+- FE changes: Playwright against a real backend is required evidence; screenshots for anything
+  visual.
+- If you changed an MCP tool signature or a `#[tauri::command]`, call it out in the PR body so
+  callers update in lockstep.
+
+## Security issues
+
+Never as public issues — see [SECURITY.md](SECURITY.md).
