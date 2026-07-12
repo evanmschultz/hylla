@@ -91,7 +91,7 @@ async fn chat_analogy_judge_round_trips_against_real_ollama() {
     require_ollama_opt_in();
 
     let chat = OpenAiCompat::new("http://localhost:11434/v1", "qwen3:30b");
-    let judge = ChatAnalogyJudge::new(chat, "qwen3:30b", "v0.1.0");
+    let judge = ChatAnalogyJudge::new(chat, "qwen3:30b");
 
     let a = ConceptCard {
         slug: "binary-search",
