@@ -196,3 +196,21 @@ different-dir NFD-sibling trust extension, outside the same-dir bar; T2 canonica
 T1 (settings substrate) COMMITTED fec418c on lane-persistence. T2 (MCP refusal gate — MUST
 fs::canonicalize repo root before trust_check), T3 (CLI prompt), T4 (Tauri dialog) = post-merge
 units. Trust popup SUBSTRATE done.
+
+## DL-16 · V2b landed in three parts; F1 window-overlap must-fix in progress; F2→V7
+V2b (kill GDD committed +1 mints, wire working band) shipped as: V2b-STORAGE (Close op on
+advance_working_set for mid-session deletes, committed d4918b6, proof+falsification PASS 98/98) +
+V2b-1 whole-file legs + V2b-2 edit_region fold (both in gdd.rs/reingest.rs, uncommitted). V2b-2
+proof PASS confirmed all four rulings (a in-place no-history / b zero committed mints on session
+path / c mid-session close visible at prior committed as_of / d typed CAS at MCP boundary + typed
+GddToolError::WorkingAdvance replacing stringly CasDrift). Falsification found F1 (MUST-FIX, now
+in flight): whole-file create/move legs mint working seqs without consulting the identity's CLOSED
+working-row history → legal session create→edit→delete→create overlaps windows, and
+create→delete→create at identical version_start RESURRECTS the closed row via ON CONFLICT DO
+UPDATE. Fix: mint above the identity's max consumed working seq in the band. F3 (silent band-drop)
+→ typed reject folded in. F2 (delete/move unlink disk before graph write, no graph-leg CAS →
+stranded divergence on concurrent edit) ROUTED TO V7 reconcile (rustdoc note at site).
+PROCESS LESSON (logged): I ran V2b-1 ∥ V2b-STORAGE in ONE worktree — the parallel
+advance_working_set signature change broke V2b-1's sibling compiles mid-run (gates BLOCKED, code
+was fine). Units editing shared crates in one worktree must SERIALIZE (or use isolated
+worktrees); the pipeline should have sequenced STORAGE→legs.
