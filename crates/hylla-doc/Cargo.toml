@@ -20,6 +20,7 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 camino = { workspace = true }
 tracing = { workspace = true }
+lopdf = "0.44.0"
 
 [dev-dependencies]
 tempfile = { workspace = true }
