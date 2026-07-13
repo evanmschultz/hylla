@@ -268,3 +268,20 @@ post-fix. LESSON: I over-specified a guard without understanding the band-0 crea
 model; the adversarial builder caught it — exactly the anti-sycophancy discipline the method
 enforces. Primary fix (ingest committed-band + release→mapping routing) in tree, green 289/289,
 independent falsification of the data-loss closure pending before commit.
+
+## DL-20 · V-band0 verified+committed (702b7fc); create/move-after-ingest HIGH must-fix uncovered
+V-band0 primary fix independently proof+fable-falsification PASS — data-loss structurally closed
+(ingest committed-band, caller version→mapping), committed 702b7fc. The falsifier surfaced a HIGH
+adjacent bug that DL-18/V6 turned into the COMMON path: create_file/move_file mint working(band,
+seq) but WRITE via storage.apply(), and V7's reject_working_band guard (correct: apply=committed
+only) TYPED-REJECTS working-band once head band>=1 → create/move-after-ingest structurally broken,
+and disk bytes are written before the graph apply so a reject diverges disk/graph. Escaped because
+only band-0 create/move were tested (test gap). This is the guard I mandated (V7) colliding with
+the create/move legs (V2b) — the guard is right, the legs are wrong to use apply() for working
+writes. FIX (G-open, in flight): add an Open op to advance_working_set (insert fresh open
+working-band row, atomic, typed conflict on existing open row); route create/move through it not
+apply(); reorder graph-write-before-disk so a reject strands nothing. Plus G-encoding (MODERATE):
+MCP/fe-api recorded the caller's RAW i64 release version while CLI bit-packs semver → V4 resolver
+mis-orders mixed encodings; fix = one encoding (bit-pack) across all ingest entrypoints. Minor
+notes deferred: next_committed_snapshot triplicated (single-source candidate), stale docstrings
+apply.rs:233/reconcile.rs:44, fe-api forward-only stringly error + no pre-ingest reconcile sweep.
