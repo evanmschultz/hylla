@@ -66,6 +66,14 @@ upstream[4]{id,what,workaround,fix_signal}:
   UB4,"claude CLI + OpenRouter base_url: unsupported/unknown","claude default profile = subscription/Anthropic only; OpenRouter via omp/codex profiles","upstream support"
 ```
 
+## Trust-substrate residuals (DL-14, accepted for MVP)
+
+```toon
+trust_resid[2]{id,what,why_accepted,revisit}:
+  TR1,"trust-path matching applies NFC + Unicode SIMPLE case-fold only; locale-specific folds (ß↔ss, İ↔i, etc.) NOT applied","those graphemes name DIFFERENT directories on mainstream filesystems (APFS/NTFS) so no same-dir false-trust hole; full locale fold = ICU-scale dep, YAGNI for MVP; trust gates the user's OWN repos + T2 fs::canonicalize is the enforcement-point defense","a filesystem that folds them to one dir enters scope, OR full-fold demanded"
+  TR2,"settings-layer trust match is lexical (no symlink resolution) — pre-clone path recording needs it","enforcement point (T2 MCP gate) fs::canonicalize()s the real existing repo root before trust_check, closing the symlink escape where it matters","T2 must carry the canonicalize step (DL-12); if a caller gates without it, re-open"
+```
+
 ## Environment / housekeeping (small, forgettable — hence here)
 
 ```toon
