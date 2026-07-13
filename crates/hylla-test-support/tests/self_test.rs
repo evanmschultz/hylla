@@ -470,7 +470,7 @@ async fn storage_contract_suite_passes_against_a_real_in_memory_storage() {
 #[tokio::test]
 async fn default_advance_working_impls_are_unsupported() {
     use hylla_model::{ArtifactRef, HashHex, NodeIdBuilder, Scope, Snapshot, SnapshotWindow};
-    use hylla_storage::WorkingAdvance;
+    use hylla_storage::{WorkingAdvance, WorkingSetOp};
 
     let store: &dyn Storage = &InMemoryStorage::new();
     let artifact = ArtifactRef::new("github.com/hylla-io/f2", "main").expect("ref");
@@ -496,7 +496,9 @@ async fn default_advance_working_impls_are_unsupported() {
         Err(StorageError::WorkingAdvanceUnsupported)
     ));
     assert!(matches!(
-        store.advance_working_set(vec![req()]).await,
+        store
+            .advance_working_set(vec![WorkingSetOp::Advance(req())])
+            .await,
         Err(StorageError::WorkingAdvanceUnsupported)
     ));
 }

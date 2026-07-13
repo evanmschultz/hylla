@@ -16,7 +16,8 @@ use std::num::NonZeroU32;
 use futures::StreamExt;
 use hylla_model::{Cursor, HashHex, NodeQuery, Scope, SearchQuery, Snapshot};
 use hylla_storage::{
-    SnapshotVersion, Storage, StorageError, WorkingAdvance, WorkingAdvanceConflict,
+    SnapshotVersion, Storage, StorageError, WorkingAdvance, WorkingAdvanceConflict, WorkingClose,
+    WorkingSetOp,
 };
 
 use crate::fixtures::{
@@ -122,16 +123,16 @@ where
     }
     let reports = store
         .advance_working_set(vec![
-            WorkingAdvance {
+            WorkingSetOp::Advance(WorkingAdvance {
                 node: make_located_node(&artifact, "set-a", 0, REGION_HEX),
                 expected_snapshot: committed,
                 expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
-            },
-            WorkingAdvance {
+            }),
+            WorkingSetOp::Advance(WorkingAdvance {
                 node: make_located_node(&artifact, "set-b", 0, REGION_HEX),
                 expected_snapshot: committed,
                 expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
-            },
+            }),
         ])
         .await
         .expect("set advance commits atomically");
@@ -153,16 +154,16 @@ where
     // A duplicate identity in one fold is a typed reject naming the node.
     let dup = store
         .advance_working_set(vec![
-            WorkingAdvance {
+            WorkingSetOp::Advance(WorkingAdvance {
                 node: make_located_node(&artifact, "set-a", 0, REGION_HEX),
                 expected_snapshot: Snapshot::working(2, 1).expect("working(2,1)"),
                 expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
-            },
-            WorkingAdvance {
+            }),
+            WorkingSetOp::Advance(WorkingAdvance {
                 node: make_located_node(&artifact, "set-a", 0, REGION_HEX),
                 expected_snapshot: Snapshot::working(2, 1).expect("working(2,1)"),
                 expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
-            },
+            }),
         ])
         .await;
     assert!(
@@ -174,6 +175,40 @@ where
             })
         ),
         "a fold naming one identity twice must reject with DuplicateNode"
+    );
+
+    // CLOSE op (DL-11) through the port: seed a fresh committed located row,
+    // close it in a fold, and prove the typed report + HEAD invisibility. Only
+    // reached on a CAPABLE adapter (the incapable path returned early above).
+    let close_seed = make_located_node(&artifact, "close-target", committed.value(), REGION_HEX);
+    let close_id = close_seed.core.id.clone();
+    store
+        .apply(make_changeset(scope.clone(), vec![close_seed]))
+        .await
+        .expect("seed committed close-target");
+    let closed = store
+        .advance_working_set(vec![WorkingSetOp::Close(WorkingClose {
+            scope: scope.clone(),
+            id: close_id.clone(),
+            expected_snapshot: committed,
+            expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
+        })])
+        .await
+        .expect("close fold commits");
+    assert_eq!(closed.len(), 1, "one report per close op");
+    assert!(
+        closed[0].closed && !closed[0].first_edit && closed[0].windows_closed == 1,
+        "close: closed=true, first_edit=false, windows_closed=1"
+    );
+    assert_eq!(
+        closed[0].new_snapshot,
+        Snapshot::working(2, 1).expect("working(2,1)"),
+        "close of committed(2) closes AT working(2,1)"
+    );
+    let head = store.get_node(&scope, &close_id).await;
+    assert!(
+        matches!(head, Err(StorageError::NodeNotFound { .. })),
+        "a closed node (DL-11 delete) must be invisible at HEAD"
     );
 }
 

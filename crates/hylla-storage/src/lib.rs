@@ -20,5 +20,5 @@ pub use blob::BlobStore;
 pub use error::{StorageError, WorkingAdvanceConflict};
 pub use traits::{
     ArtifactMeta, CasExpectation, SnapshotVersion, Storage, VectorIndex, WorkingAdvance,
-    WorkingAdvanceReport,
+    WorkingAdvanceReport, WorkingClose, WorkingSetOp,
 };

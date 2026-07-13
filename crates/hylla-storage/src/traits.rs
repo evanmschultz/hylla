@@ -128,20 +128,124 @@ pub struct WorkingAdvance {
     pub expected_region_hash: HashHex,
 }
 
-/// Outcome of a [`Storage::advance_working`] call.
+/// A window-CLOSE leg of a GDD working-band fold (DL-11) — a mid-session
+/// deletion. Unlike [`WorkingAdvance`] it mints NO successor row: the target's
+/// single open row is closed at `working(N, next seq)` so the node is INVISIBLE
+/// at HEAD yet still resolvable at a prior committed `as_of` (its committed
+/// history stays intact — the deletion lives entirely in the working band until
+/// `hylla_gdd_commit` re-stamps it).
+///
+/// Carries only the identity + CAS expectation (no new `Node`): a delete has no
+/// new content to write, so requiring a well-formed successor node would be
+/// dead weight and would force the caller to fabricate one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkingClose {
+    /// The scope selecting the open row to close (with `id`).
+    pub scope: Scope,
+    /// Identity of the node whose open row is closed.
+    pub id: NodeId,
+    /// The snapshot the currently-open row MUST still carry for the CAS to
+    /// pass — `committed(N)` when closing a committed row, `working(N, seq)`
+    /// when closing an already-working row (DL-11 close-of-committed and
+    /// close-of-working both legal).
+    pub expected_snapshot: Snapshot,
+    /// The `region_hash` the open row's locator MUST still anchor — the
+    /// per-node content OCC gate (§6.7.6.1); a concurrent edit changes it.
+    pub expected_region_hash: HashHex,
+}
+
+/// One entry in an [`Storage::advance_working_set`] fold — the op discriminant
+/// (DL-11) distinguishing an in-band ADVANCE (edit) from a window CLOSE
+/// (mid-session delete). An enum, never a bool, so the two legs carry exactly
+/// their own inputs ([`WorkingAdvance`] a full successor node, [`WorkingClose`]
+/// only an identity + CAS) and a mixed fold is expressed by construction.
+///
+/// `large_enum_variant` is allowed deliberately: `Advance` (a full `Node`) is
+/// the HOT, dominant fold entry; boxing it to shrink `Close`'s padding would
+/// add a heap allocation per edit on the common path to save bytes only on the
+/// rarer delete — the wrong trade for an edit-loop primitive.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkingSetOp {
+    /// Advance the node's working state in place / open its first working row
+    /// (existing [`Storage::advance_working`] semantics).
+    Advance(WorkingAdvance),
+    /// Close the node's open window at `working(N, next seq)` with NO successor
+    /// row (a mid-session deletion, DL-11).
+    Close(WorkingClose),
+}
+
+impl WorkingSetOp {
+    /// The scope selecting this op's target open row — shared by both legs so
+    /// the fold's dedup/CAS key is uniform across advances and closes.
+    #[must_use]
+    pub fn scope(&self) -> &Scope {
+        match self {
+            Self::Advance(a) => &a.node.core.scope,
+            Self::Close(c) => &c.scope,
+        }
+    }
+
+    /// Identity of this op's target node.
+    #[must_use]
+    pub fn id(&self) -> &NodeId {
+        match self {
+            Self::Advance(a) => &a.node.core.id,
+            Self::Close(c) => &c.id,
+        }
+    }
+
+    /// The snapshot the open row must still carry for this op's CAS to pass.
+    #[must_use]
+    pub fn expected_snapshot(&self) -> Snapshot {
+        match self {
+            Self::Advance(a) => a.expected_snapshot,
+            Self::Close(c) => c.expected_snapshot,
+        }
+    }
+
+    /// The `region_hash` the open row's locator must still anchor.
+    #[must_use]
+    pub fn expected_region_hash(&self) -> &HashHex {
+        match self {
+            Self::Advance(a) => &a.expected_region_hash,
+            Self::Close(c) => &c.expected_region_hash,
+        }
+    }
+
+    /// `true` for a [`WorkingSetOp::Close`] — the write leg mints no successor
+    /// row and the report is flagged `closed`.
+    #[must_use]
+    pub fn is_close(&self) -> bool {
+        matches!(self, Self::Close(_))
+    }
+}
+
+/// Outcome of one op in a [`Storage::advance_working`]/[`advance_working_set`]
+/// fold.
+///
+/// [`advance_working_set`]: Storage::advance_working_set
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkingAdvanceReport {
-    /// The working snapshot the row now carries after the advance:
-    /// `working(N,1)` on the first edit, `working(N, seq+1)` in place.
+    /// For an advance: the working snapshot the row now carries
+    /// (`working(N,1)` first edit, `working(N, seq+1)` in place). For a
+    /// CLOSE: the `working(N, next seq)` the window was closed AT (the row no
+    /// longer exists at HEAD).
     pub new_snapshot: Snapshot,
-    /// `true` when this advance was the session's FIRST edit (a committed row
-    /// was closed and ONE working row inserted); `false` for an in-place
-    /// advance (no new row).
+    /// `true` only when an ADVANCE opened the session's FIRST edit (a committed
+    /// row closed + ONE working row inserted); `false` for an in-place advance
+    /// AND for every close (a close never inserts a row).
     pub first_edit: bool,
-    /// Version windows this advance closed: `1` on the first edit (the
-    /// committed row), `0` for an in-place advance (the band-wide
-    /// "no per-edit history rows" invariant, DL-5(c)).
+    /// Version windows this op closed: `1` on a first-edit advance (the
+    /// committed row) or a close (DL-11), `0` for an in-place advance (the
+    /// band-wide "no per-edit history rows" invariant, DL-5(c)).
     pub windows_closed: u64,
+    /// `true` when this op was a [`WorkingSetOp::Close`] — the node's open
+    /// window was closed with NO successor row (mid-session delete, DL-11).
+    /// Distinguishes a close (`first_edit=false, windows_closed=1`) from a
+    /// first-edit advance (`first_edit=true, windows_closed=1`) explicitly,
+    /// never by inference on the other two fields.
+    pub closed: bool,
 }
 
 /// The storage port: schema lifecycle, artifact bookkeeping, the sole atomic
@@ -285,37 +389,41 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkingAdvanceUnsupported)
     }
 
-    /// Advances a WHOLE SET of GDD working-band edits — one intersection fold
-    /// (DL-9) — in ONE atomic transaction: every node's per-node semantics are
-    /// exactly [`Storage::advance_working`] (first edit closes committed +
-    /// inserts one working row; in-place UPDATEs the open working row), but
-    /// ALL nodes land together or none do.
+    /// Advances a WHOLE SET of GDD working-band ops — one intersection fold
+    /// (DL-9/DL-11) — in ONE atomic transaction. Each [`WorkingSetOp`] is
+    /// either an ADVANCE (per-node semantics exactly [`Storage::advance_working`]
+    /// — first edit closes committed + inserts one working row; in-place UPDATEs
+    /// the open working row) or a CLOSE (a mid-session deletion: the open row's
+    /// window is closed at `working(N, next seq)` with NO successor row, so the
+    /// node is invisible at HEAD but still resolvable at a prior committed
+    /// `as_of`, DL-11). A mixed fold of advances + closes commits together or
+    /// not at all.
     ///
-    /// Order of operations is VALIDATE-ALL-BEFORE-ANY-WRITE: every node's CAS
-    /// (expected snapshot + `region_hash` + open-row state) and node-field
-    /// validation are checked FIRST; only if the entire set passes does any
-    /// row get written. Any single failure aborts with a typed error naming
-    /// the offending node ([`StorageError::WorkingAdvance`] carrying a
-    /// [`crate::error::WorkingAdvanceConflict`], or
+    /// Order of operations is VALIDATE-ALL-BEFORE-ANY-WRITE: every op's CAS
+    /// (expected snapshot + `region_hash` + open-row state) and — for an
+    /// advance — node-field validation are checked FIRST; only if the entire
+    /// set passes does any row get written. Any single failure aborts with a
+    /// typed error naming the offending node ([`StorageError::WorkingAdvance`]
+    /// carrying a [`crate::error::WorkingAdvanceConflict`], or
     /// [`StorageError::Validation`]) and ZERO writes across the whole set —
     /// the all-or-nothing contract `apply` has, extended to the working band.
     ///
-    /// The returned reports align 1:1 with `reqs` (input order), so a caller
-    /// reads each node's `first_edit`/`new_snapshot`/`windows_closed` back.
+    /// The returned reports align 1:1 with `ops` (input order); a close's
+    /// report carries `closed=true`, `first_edit=false`, `windows_closed=1`.
     ///
     /// # Errors
-    /// - [`StorageError::WorkingAdvanceEmptySet`] if `reqs` is empty (a
-    ///   no-node fold is a caller bug, never a silent success).
+    /// - [`StorageError::WorkingAdvanceEmptySet`] if `ops` is empty (a
+    ///   no-op fold is a caller bug, never a silent success).
     /// - [`StorageError::WorkingAdvance`] with
     ///   [`crate::error::WorkingAdvanceConflict::DuplicateNode`] if one node
-    ///   identity appears twice in `reqs` (ambiguous double-advance).
+    ///   identity appears twice in `ops` (ambiguous double-op).
     /// - [`StorageError::WorkingAdvance`]/[`StorageError::Validation`] for any
-    ///   node's CAS drift or invalid fields — zero writes for the whole set.
+    ///   op's CAS drift or invalid fields — zero writes for the whole set.
     /// - [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — the
     ///   embedded libsql adapter OVERRIDES this with the real batch primitive.
     async fn advance_working_set(
         &self,
-        _reqs: Vec<WorkingAdvance>,
+        _ops: Vec<WorkingSetOp>,
     ) -> Result<Vec<WorkingAdvanceReport>, StorageError> {
         Err(StorageError::WorkingAdvanceUnsupported)
     }

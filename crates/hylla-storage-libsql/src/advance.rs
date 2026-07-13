@@ -20,31 +20,45 @@
 //! [`crate::apply::LibsqlStorage::apply_cas`]'s gate, but the mutation is an
 //! in-place `UPDATE` of `version_start`, deliberately NOT the close+insert of
 //! `apply` (which would create the history row this primitive exists to avoid).
+//!
+//! [`advance_working_set`](LibsqlStorage::advance_working_set) also folds in a
+//! CLOSE op (DL-11 — a mid-session deletion): the target's single open row is
+//! window-closed at `working(N, next seq)` with NO successor row, so the node
+//! goes INVISIBLE at HEAD yet stays resolvable at a prior committed `as_of`
+//! (its committed history is untouched — the delete lives in the working band
+//! until `hylla_gdd_commit` re-stamps it). Close shares the exact same CAS
+//! (expected snapshot + `region_hash`) as an advance; only the write leg
+//! differs (a bare window-close, no insert/UPDATE-of-content). Advances and
+//! closes mix freely in ONE all-or-nothing fold.
 
 use std::collections::HashSet;
 
-use hylla_model::{ChangeSetError, Locator, Node, Snapshot, SnapshotWindow, Validate};
-use hylla_storage::{WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport};
+use hylla_model::{ChangeSetError, Locator, NodeId, Snapshot, SnapshotWindow, Validate};
+use hylla_storage::{WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingSetOp};
 use libsql::{Transaction, TransactionBehavior};
 
 use crate::{LibsqlError, LibsqlStorage, scope_columns};
 
-/// Builds a [`LibsqlError::WorkingAdvance`] for `node`'s identity with the
-/// typed `conflict` discriminant — the one place the CAS rejects are minted so
-/// the `id` is never forgotten.
-fn advance_conflict(node: &Node, conflict: WorkingAdvanceConflict) -> LibsqlError {
+/// Builds a [`LibsqlError::WorkingAdvance`] for `id`'s identity with the typed
+/// `conflict` discriminant — the one place the CAS rejects are minted so the
+/// `id` is never forgotten. Keyed on `NodeId` (not the whole op) so an advance
+/// and a close mint an identically-shaped, node-named reject.
+fn advance_conflict(id: &NodeId, conflict: WorkingAdvanceConflict) -> LibsqlError {
     LibsqlError::WorkingAdvance {
-        id: node.core.id.clone(),
+        id: id.clone(),
         conflict,
     }
 }
 
-/// Derives the NEW working snapshot (+`first_edit`) an advance moves to, so
-/// seq exhaustion (`seq == SCALE-1`) fails LOUD via `Snapshot::working`'s range
-/// guard BEFORE any row is touched — never a silent wrap into band N+1. A
-/// committed expectation opens seq 1 (first edit); a working expectation bumps
-/// the seq by one in the same band (in-place). Pure/pre-transaction so the set
-/// path can reject a doomed fold before opening its write lock.
+/// Derives the NEW working snapshot (+`first_edit`) an op moves to — for an
+/// advance the row's new `version_start`, for a close the `working(N, next
+/// seq)` its window is closed AT. Seq exhaustion (`seq == SCALE-1`) fails LOUD
+/// via `Snapshot::working`'s range guard, never a silent wrap into band N+1. A
+/// committed expectation opens seq 1 (`first_edit`); a working expectation
+/// bumps the seq by one in the same band. PURE: no DB access — but invoked
+/// inside [`validate_and_plan`] under the fold's IMMEDIATE write lock, so its
+/// reject (like every CAS reject) still lands BEFORE any [`execute_plan`] write
+/// across the whole fold (validate-all-before-any-write).
 fn derive_new_snapshot(expected: Snapshot) -> Result<(Snapshot, bool), LibsqlError> {
     if expected.is_working() {
         let seq = expected.value() % Snapshot::SCALE;
@@ -73,20 +87,23 @@ struct AdvancePlan {
     carried_enrichment: Option<String>,
 }
 
-/// CAS read leg for ONE node: reads its single open row under `tx`'s write lock
-/// and checks BOTH the working snapshot AND the `region_hash` (plus the
-/// exactly-one-open-row identity invariant), returning an [`AdvancePlan`] on
-/// success or a typed [`LibsqlError::WorkingAdvance`] naming the offending node
-/// on drift. Performs NO writes, so a failure here (in the set path, before any
-/// `execute_plan`) guarantees zero writes across the fold.
+/// CAS read leg for ONE op (advance OR close): reads its single open row under
+/// `tx`'s write lock and checks BOTH the working snapshot AND the `region_hash`
+/// (plus the exactly-one-open-row identity invariant), returning an
+/// [`AdvancePlan`] on success or a typed [`LibsqlError::WorkingAdvance`] naming
+/// the offending node on drift. Identical CAS for both ops — a close of a
+/// committed row validates its committed state, a close of a working row
+/// validates its seq, exactly as an advance does. Performs NO writes, so a
+/// failure here (before any `execute_plan`) guarantees zero writes across the
+/// fold.
 async fn validate_and_plan(
     tx: &Transaction,
-    req: &WorkingAdvance,
+    op: &WorkingSetOp,
 ) -> Result<AdvancePlan, LibsqlError> {
-    let node = &req.node;
-    let (scope_kind, artifact_id, branch) = scope_columns(&node.core.scope);
-    let node_id = node.core.id.as_str();
-    let expected = req.expected_snapshot;
+    let id = op.id();
+    let (scope_kind, artifact_id, branch) = scope_columns(op.scope());
+    let node_id = id.as_str();
+    let expected = op.expected_snapshot();
 
     let (new_snapshot, first_edit) = derive_new_snapshot(expected)?;
 
@@ -102,7 +119,7 @@ async fn validate_and_plan(
         .await?;
 
     let Some(row) = rows.next().await? else {
-        return Err(advance_conflict(node, WorkingAdvanceConflict::NoOpenRow));
+        return Err(advance_conflict(id, WorkingAdvanceConflict::NoOpenRow));
     };
     let open_start: i64 = row.get(0)?;
     let locator_json: Option<String> = row.get(1)?;
@@ -113,14 +130,14 @@ async fn validate_and_plan(
     // one.
     if rows.next().await?.is_some() {
         return Err(advance_conflict(
-            node,
+            id,
             WorkingAdvanceConflict::MultipleOpenRows,
         ));
     }
 
     if open_start != expected.value() {
         return Err(advance_conflict(
-            node,
+            id,
             WorkingAdvanceConflict::StaleSeq {
                 expected: expected.value(),
                 actual: open_start,
@@ -129,14 +146,14 @@ async fn validate_and_plan(
     }
 
     let Some(json) = &locator_json else {
-        return Err(advance_conflict(node, WorkingAdvanceConflict::NoLocator));
+        return Err(advance_conflict(id, WorkingAdvanceConflict::NoLocator));
     };
     let open_locator: Locator = serde_json::from_str(json)?;
-    if open_locator.region_hash != req.expected_region_hash {
+    if &open_locator.region_hash != op.expected_region_hash() {
         return Err(advance_conflict(
-            node,
+            id,
             WorkingAdvanceConflict::RegionHash {
-                expected: req.expected_region_hash.as_str().to_string(),
+                expected: op.expected_region_hash().as_str().to_string(),
                 actual: open_locator.region_hash.as_str().to_string(),
             },
         ));
@@ -150,18 +167,45 @@ async fn validate_and_plan(
     })
 }
 
-/// Write leg for ONE already-validated node: performs the first-edit close +
-/// insert or the in-place UPDATE under `tx`, returning the windows this node
-/// closed (`1` first edit, `0` in place). MUST only run after every node in the
-/// fold has passed [`validate_and_plan`].
+/// Write leg for ONE already-validated op: an advance's first-edit close+insert
+/// or in-place UPDATE, or a CLOSE's bare window-close (no successor row),
+/// returning the windows this op closed (`1` first-edit or close, `0` in-place
+/// advance). MUST only run after every op in the fold has passed
+/// [`validate_and_plan`].
 async fn execute_plan(
     tx: &Transaction,
-    req: &WorkingAdvance,
+    op: &WorkingSetOp,
     plan: &AdvancePlan,
 ) -> Result<u64, LibsqlError> {
+    let (scope_kind, artifact_id, branch) = scope_columns(op.scope());
+    let node_id = op.id().as_str();
+    let new_snapshot = plan.new_snapshot;
+
+    // CLOSE (DL-11 mid-session delete): close the open row's window at
+    // `working(N, next seq)` with NO successor row — the node is invisible at
+    // HEAD (`version_end IS NOT NULL`) yet still resolvable at a prior committed
+    // `as_of`. The forward guard runs through the domain model (never a raw
+    // `<`); the `version_start = open_start` guard makes a 0-row close
+    // impossible (the CAS already proved the open row), never silent.
+    let WorkingSetOp::Advance(req) = op else {
+        SnapshotWindow::open(op.expected_snapshot()).close(new_snapshot)?;
+        tx.execute(
+            "UPDATE nodes SET version_end = ?1
+             WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
+               AND version_start = ?6 AND version_end IS NULL",
+            (
+                new_snapshot.value(),
+                scope_kind,
+                artifact_id,
+                branch,
+                node_id,
+                plan.open_start,
+            ),
+        )
+        .await?;
+        return Ok(1);
+    };
     let node = &req.node;
-    let (scope_kind, artifact_id, branch) = scope_columns(&node.core.scope);
-    let node_id = node.core.id.as_str();
 
     // New-row content from the caller's NEW node (mirrors `apply_node`'s
     // projection of the optional locator into `file_path`/`locator_json`).
@@ -179,7 +223,6 @@ async fn execute_plan(
     let new_content = node.core.content.clone();
     let kind = node.core.kind.as_str();
     let name = node.core.name.as_str();
-    let new_snapshot = plan.new_snapshot;
 
     if plan.first_edit {
         // FIRST edit: close the committed row at working(N,1) (forward guard
@@ -285,7 +328,9 @@ impl LibsqlStorage {
         &self,
         req: WorkingAdvance,
     ) -> Result<WorkingAdvanceReport, LibsqlError> {
-        let mut reports = self.advance_working_set(vec![req]).await?;
+        let mut reports = self
+            .advance_working_set(vec![WorkingSetOp::Advance(req)])
+            .await?;
         // A one-element fold yields exactly one report; anything else is an
         // internal contract break, never a silent empty/oversized result.
         Ok(reports
@@ -293,57 +338,66 @@ impl LibsqlStorage {
             .expect("advance_working_set returns exactly one report per one-element fold"))
     }
 
-    /// Advances a WHOLE SET of GDD working-band edits — one intersection fold
-    /// (DL-9) — in ONE `IMMEDIATE` transaction, all-or-nothing. Per-node
-    /// semantics are exactly [`Self::advance_working`]; see
-    /// [`hylla_storage::Storage::advance_working_set`] for the port contract.
+    /// Advances/closes a WHOLE SET of GDD working-band ops — one intersection
+    /// fold (DL-9/DL-11) — in ONE `IMMEDIATE` transaction, all-or-nothing. Each
+    /// [`WorkingSetOp`] is an ADVANCE (per-node semantics exactly
+    /// [`Self::advance_working`]) or a CLOSE (a mid-session delete: close the
+    /// open row at `working(N, next seq)`, no successor row); advances and
+    /// closes mix freely. See [`hylla_storage::Storage::advance_working_set`]
+    /// for the port contract.
     ///
     /// Order is VALIDATE-ALL-BEFORE-ANY-WRITE: empty-set / duplicate-identity /
-    /// node-field validation reject BEFORE the transaction opens; then every
-    /// node's CAS ([`validate_and_plan`]) runs under the write lock, and only
-    /// once the ENTIRE set validates does any [`execute_plan`] write fire — so
-    /// a single late drift drops the transaction with ZERO writes across the
-    /// whole fold. Reports align 1:1 with `reqs` (input order).
+    /// node-field validation (advances only — a close has no new node) reject
+    /// BEFORE the transaction opens; then every op's CAS
+    /// ([`validate_and_plan`]) runs under the write lock, and only once the
+    /// ENTIRE set validates does any [`execute_plan`] write fire — so a single
+    /// late drift drops the transaction with ZERO writes across the whole fold.
+    /// Reports align 1:1 with `ops` (input order); a close's report carries
+    /// `closed=true`, `first_edit=false`, `windows_closed=1`.
     ///
     /// # Errors
     /// - [`LibsqlError::WorkingAdvanceEmptySet`] on an empty fold.
     /// - [`LibsqlError::WorkingAdvance`] with
     ///   [`WorkingAdvanceConflict::DuplicateNode`] if one identity appears
-    ///   twice, or any per-node CAS drift discriminant.
-    /// - [`LibsqlError::Validation`] on any node's invalid fields;
+    ///   twice (across advances AND closes), or any per-op CAS drift
+    ///   discriminant.
+    /// - [`LibsqlError::Validation`] on any advance's invalid node fields;
     ///   [`LibsqlError::Snapshot`] on seq exhaustion;
     ///   [`LibsqlError::Backend`]/[`LibsqlError::Json`] on a backend failure.
     pub async fn advance_working_set(
         &self,
-        reqs: Vec<WorkingAdvance>,
+        ops: Vec<WorkingSetOp>,
     ) -> Result<Vec<WorkingAdvanceReport>, LibsqlError> {
         // An empty fold is a caller bug, not a silent zero-node success.
-        if reqs.is_empty() {
+        if ops.is_empty() {
             return Err(LibsqlError::WorkingAdvanceEmptySet);
         }
 
-        // Reject a fold that names one identity twice: a double-advance in one
-        // atomic call is ambiguous (which edit wins, at what seq). Keyed on the
-        // PHYSICAL identity columns (matching the row uniqueness the SQL
+        // Reject a fold that names one identity twice (advance OR close): a
+        // double-op on one identity in one atomic call is ambiguous. Keyed on
+        // the PHYSICAL identity columns (matching the row uniqueness the SQL
         // enforces), all BEFORE any write.
-        let mut seen: HashSet<(&str, &str, &str, &str)> = HashSet::with_capacity(reqs.len());
-        for req in &reqs {
-            let (scope_kind, artifact_id, branch) = scope_columns(&req.node.core.scope);
-            if !seen.insert((scope_kind, artifact_id, branch, req.node.core.id.as_str())) {
+        let mut seen: HashSet<(&str, &str, &str, &str)> = HashSet::with_capacity(ops.len());
+        for op in &ops {
+            let (scope_kind, artifact_id, branch) = scope_columns(op.scope());
+            if !seen.insert((scope_kind, artifact_id, branch, op.id().as_str())) {
                 return Err(advance_conflict(
-                    &req.node,
+                    op.id(),
                     WorkingAdvanceConflict::DuplicateNode,
                 ));
             }
         }
 
-        // Validate every NEW node before opening the transaction: a bad edit is
-        // a zero-write reject for the whole fold, never a half-written row.
-        for req in &reqs {
-            req.node
-                .validate()
-                .map_err(ChangeSetError::from)
-                .map_err(LibsqlError::Validation)?;
+        // Validate every ADVANCE's NEW node before opening the transaction: a
+        // bad edit is a zero-write reject for the whole fold. A CLOSE carries no
+        // new node (nothing to validate — it only closes an existing window).
+        for op in &ops {
+            if let WorkingSetOp::Advance(req) = op {
+                req.node
+                    .validate()
+                    .map_err(ChangeSetError::from)
+                    .map_err(LibsqlError::Validation)?;
+            }
         }
 
         let tx = self
@@ -351,21 +405,25 @@ impl LibsqlStorage {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
 
-        // VALIDATE ALL (every node's CAS) BEFORE ANY write — a late failure
+        // VALIDATE ALL (every op's CAS) BEFORE ANY write — a late failure
         // returns here and drops `tx`, leaving zero writes across the fold.
-        let mut plans = Vec::with_capacity(reqs.len());
-        for req in &reqs {
-            plans.push(validate_and_plan(&tx, req).await?);
+        let mut plans = Vec::with_capacity(ops.len());
+        for op in &ops {
+            plans.push(validate_and_plan(&tx, op).await?);
         }
 
-        // Whole set validated → write every node, then commit atomically.
-        let mut reports = Vec::with_capacity(reqs.len());
-        for (req, plan) in reqs.iter().zip(&plans) {
-            let windows_closed = execute_plan(&tx, req, plan).await?;
+        // Whole set validated → write every op, then commit atomically.
+        let mut reports = Vec::with_capacity(ops.len());
+        for (op, plan) in ops.iter().zip(&plans) {
+            let windows_closed = execute_plan(&tx, op, plan).await?;
+            let closed = op.is_close();
             reports.push(WorkingAdvanceReport {
                 new_snapshot: plan.new_snapshot,
-                first_edit: plan.first_edit,
+                // A close never inserts a row, so it is never a `first_edit`
+                // even when it closes a committed row (plan.first_edit is set).
+                first_edit: !closed && plan.first_edit,
                 windows_closed,
+                closed,
             });
         }
 
@@ -380,7 +438,7 @@ mod tests {
         ArtifactRef, ChangeSet, Enrichment, EnrichmentStatus, HashHex, Locator, Node, NodeCore,
         NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotWindow,
     };
-    use hylla_storage::{WorkingAdvance, WorkingAdvanceConflict};
+    use hylla_storage::{WorkingAdvance, WorkingAdvanceConflict, WorkingClose, WorkingSetOp};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -443,6 +501,57 @@ mod tests {
             expected_snapshot: expected,
             expected_region_hash: HashHex::parse(region_hex).unwrap(),
         }
+    }
+
+    /// [`adv`] wrapped as a [`WorkingSetOp::Advance`] fold entry.
+    fn adv_op(
+        a: &ArtifactRef,
+        segment: &str,
+        expected: Snapshot,
+        region_hex: &str,
+    ) -> WorkingSetOp {
+        WorkingSetOp::Advance(adv(a, segment, expected, region_hex))
+    }
+
+    /// Builds a [`WorkingSetOp::Close`] fold entry for `segment` expecting the
+    /// open row at `expected`, anchoring `region_hex` (DL-11 mid-session
+    /// delete).
+    fn close_op(
+        a: &ArtifactRef,
+        segment: &str,
+        expected: Snapshot,
+        region_hex: &str,
+    ) -> WorkingSetOp {
+        WorkingSetOp::Close(WorkingClose {
+            scope: Scope::Artifact(a.clone()),
+            id: NodeIdBuilder::new(a).segment(segment).build(),
+            expected_snapshot: expected,
+            expected_region_hash: HashHex::parse(region_hex).unwrap(),
+        })
+    }
+
+    /// The single OPEN row's `(version_start, name, content)` for `id`, or
+    /// `None` when the identity has no open row (e.g. after a close). Lets the
+    /// zero-write assertions check field-level state, not just row counts.
+    async fn open_row_fields(
+        store: &LibsqlStorage,
+        id: &str,
+    ) -> Option<(i64, String, Option<String>)> {
+        let mut rows = store
+            .conn
+            .query(
+                "SELECT version_start, name, content FROM nodes
+                 WHERE node_id = ?1 AND version_end IS NULL",
+                [id],
+            )
+            .await
+            .expect("open-row query");
+        let row = rows.next().await.expect("row")?;
+        Some((
+            row.get(0).expect("version_start"),
+            row.get(1).expect("name"),
+            row.get(2).expect("content"),
+        ))
     }
 
     async fn fresh() -> (LibsqlStorage, ArtifactRef) {
@@ -808,9 +917,9 @@ mod tests {
 
         let reports = store
             .advance_working_set(vec![
-                adv(&a, "c", Snapshot::committed(2).unwrap(), REGION_A),
-                adv(&a, "w1", Snapshot::working(2, 1).unwrap(), REGION_A),
-                adv(&a, "w2", Snapshot::working(2, 3).unwrap(), REGION_A),
+                adv_op(&a, "c", Snapshot::committed(2).unwrap(), REGION_A),
+                adv_op(&a, "w1", Snapshot::working(2, 1).unwrap(), REGION_A),
+                adv_op(&a, "w2", Snapshot::working(2, 3).unwrap(), REGION_A),
             ])
             .await
             .expect("mixed fold commits atomically");
@@ -858,10 +967,10 @@ mod tests {
         let bad_id = NodeIdBuilder::new(&a).segment("s1").build();
         let err = store
             .advance_working_set(vec![
-                adv(&a, "s0", Snapshot::working(2, 2).unwrap(), REGION_A),
+                adv_op(&a, "s0", Snapshot::working(2, 2).unwrap(), REGION_A),
                 // s1 expects an EARLIER seq than the open row → StaleSeq.
-                adv(&a, "s1", Snapshot::working(2, 1).unwrap(), REGION_A),
-                adv(&a, "s2", Snapshot::working(2, 2).unwrap(), REGION_A),
+                adv_op(&a, "s1", Snapshot::working(2, 1).unwrap(), REGION_A),
+                adv_op(&a, "s2", Snapshot::working(2, 2).unwrap(), REGION_A),
             ])
             .await
             .expect_err("a stale seq must reject the whole fold");
@@ -873,12 +982,22 @@ mod tests {
             } if id == bad_id
         ));
 
+        // Field-level zero-write proof: every seed row is byte-intact — its
+        // open `version_start` still at working(2,2), its `name`/`content` the
+        // pre-fold seed values (an advance would have bumped the seq AND
+        // rewritten name→"{seg}-edit"/content).
+        let seed_start = Snapshot::working(2, 2).unwrap().value();
         for seg in ["s0", "s1", "s2"] {
             let id = NodeIdBuilder::new(&a).segment(seg).build();
             assert_eq!(
                 row_counts(&store, id.as_str()).await,
                 (1, 1, 1),
                 "{seg}: rejected fold wrote nothing"
+            );
+            assert_eq!(
+                open_row_fields(&store, id.as_str()).await,
+                Some((seed_start, seg.to_string(), Some(seg.to_string()))),
+                "{seg}: open row byte-intact (version_start/name/content unchanged)"
             );
         }
     }
@@ -899,10 +1018,10 @@ mod tests {
         let bad_id = NodeIdBuilder::new(&a).segment("r2").build();
         let err = store
             .advance_working_set(vec![
-                adv(&a, "r0", Snapshot::working(2, 1).unwrap(), REGION_A),
-                adv(&a, "r1", Snapshot::working(2, 1).unwrap(), REGION_A),
+                adv_op(&a, "r0", Snapshot::working(2, 1).unwrap(), REGION_A),
+                adv_op(&a, "r1", Snapshot::working(2, 1).unwrap(), REGION_A),
                 // r2 resolved REGION_B but the open row anchors REGION_A.
-                adv(&a, "r2", Snapshot::working(2, 1).unwrap(), REGION_B),
+                adv_op(&a, "r2", Snapshot::working(2, 1).unwrap(), REGION_B),
             ])
             .await
             .expect_err("a region_hash drift must reject the whole fold");
@@ -914,12 +1033,20 @@ mod tests {
             } if id == bad_id
         ));
 
+        // Field-level zero-write proof: each seed row untouched at working(2,1)
+        // with its seed name/content (an advance would bump seq + rewrite them).
+        let seed_start = Snapshot::working(2, 1).unwrap().value();
         for seg in ["r0", "r1", "r2"] {
             let id = NodeIdBuilder::new(&a).segment(seg).build();
             assert_eq!(
                 row_counts(&store, id.as_str()).await,
                 (1, 1, 1),
                 "{seg}: rejected fold wrote nothing"
+            );
+            assert_eq!(
+                open_row_fields(&store, id.as_str()).await,
+                Some((seed_start, seg.to_string(), Some(seg.to_string()))),
+                "{seg}: open row byte-intact (version_start/name/content unchanged)"
             );
         }
     }
@@ -949,8 +1076,8 @@ mod tests {
 
         let err = store
             .advance_working_set(vec![
-                adv(&a, "d", Snapshot::working(2, 1).unwrap(), REGION_A),
-                adv(&a, "d", Snapshot::working(2, 1).unwrap(), REGION_A),
+                adv_op(&a, "d", Snapshot::working(2, 1).unwrap(), REGION_A),
+                adv_op(&a, "d", Snapshot::working(2, 1).unwrap(), REGION_A),
             ])
             .await
             .expect_err("a duplicate identity must reject");
@@ -965,6 +1092,270 @@ mod tests {
             row_counts(&store, id.as_str()).await,
             (1, 1, 1),
             "duplicate reject wrote nothing"
+        );
+    }
+
+    /// Reads the `version_end` of the (single) row for `id`, or `None` when the
+    /// row is still open — the close-point assertion for a DL-11 delete.
+    async fn row_version_end(store: &LibsqlStorage, id: &str) -> Option<i64> {
+        let mut rows = store
+            .conn
+            .query("SELECT version_end FROM nodes WHERE node_id = ?1", [id])
+            .await
+            .expect("version_end query");
+        let row = rows.next().await.expect("row").expect("one row");
+        row.get(0).expect("version_end")
+    }
+
+    /// A mixed fold — 2 in-place advances + 1 CLOSE (DL-11) — commits in ONE
+    /// txn: the advances bump their seq, the close window-closes its target at
+    /// `working(N, next seq)` with NO successor row, and reports align 1:1.
+    #[tokio::test]
+    async fn set_two_advances_and_one_close_commit_atomically() {
+        let (store, a) = fresh().await;
+        for (seg, snap) in [("w1", (2, 1)), ("w2", (2, 2)), ("cw", (2, 1))] {
+            let v = Snapshot::working(snap.0, snap.1).unwrap().value();
+            store
+                .apply(changeset(&a, located_node(&a, seg, v, seg, REGION_A)))
+                .await
+                .expect("seed working");
+        }
+
+        let reports = store
+            .advance_working_set(vec![
+                adv_op(&a, "w1", Snapshot::working(2, 1).unwrap(), REGION_A),
+                adv_op(&a, "w2", Snapshot::working(2, 2).unwrap(), REGION_A),
+                close_op(&a, "cw", Snapshot::working(2, 1).unwrap(), REGION_A),
+            ])
+            .await
+            .expect("mixed advance+close fold commits atomically");
+
+        assert_eq!(reports.len(), 3, "one report per op, input-aligned");
+        // Advances: in-place, no window closed.
+        assert!(!reports[0].closed && !reports[0].first_edit && reports[0].windows_closed == 0);
+        assert_eq!(reports[0].new_snapshot, Snapshot::working(2, 2).unwrap());
+        assert!(!reports[1].closed && reports[1].windows_closed == 0);
+        assert_eq!(reports[1].new_snapshot, Snapshot::working(2, 3).unwrap());
+        // Close: closed flag set, one window closed, NEVER a first_edit.
+        assert!(
+            reports[2].closed && !reports[2].first_edit && reports[2].windows_closed == 1,
+            "close: closed=true, first_edit=false, windows_closed=1"
+        );
+        assert_eq!(
+            reports[2].new_snapshot,
+            Snapshot::working(2, 2).unwrap(),
+            "close of working(2,1) closes AT working(2,2)"
+        );
+
+        // Advances unchanged in row count; the close leaves ONE closed row.
+        for seg in ["w1", "w2"] {
+            let id = NodeIdBuilder::new(&a).segment(seg).build();
+            assert_eq!(row_counts(&store, id.as_str()).await, (1, 1, 1));
+        }
+        let cw_id = NodeIdBuilder::new(&a).segment("cw").build();
+        assert_eq!(
+            row_counts(&store, cw_id.as_str()).await,
+            (1, 0, 1),
+            "close mints no successor row: one row, zero open"
+        );
+        assert_eq!(open_row_fields(&store, cw_id.as_str()).await, None);
+        assert_eq!(
+            row_version_end(&store, cw_id.as_str()).await,
+            Some(Snapshot::working(2, 2).unwrap().value()),
+            "closed AT working(2,2)"
+        );
+        // Invisible at HEAD.
+        let err = store
+            .get_node(&Scope::Artifact(a.clone()), &cw_id)
+            .await
+            .expect_err("closed node must be invisible at HEAD");
+        assert!(matches!(err, LibsqlError::NodeNotFound { .. }));
+    }
+
+    /// One STALE close in a fold of 3 → typed `StaleSeq` naming the close's
+    /// node and ZERO writes across the fold (advances AND the close untouched).
+    #[tokio::test]
+    async fn set_one_stale_close_names_node_and_writes_nothing() {
+        let (store, a) = fresh().await;
+        for seg in ["a0", "cw", "a2"] {
+            let v = Snapshot::working(2, 2).unwrap().value();
+            store
+                .apply(changeset(&a, located_node(&a, seg, v, seg, REGION_A)))
+                .await
+                .expect("seed working");
+        }
+
+        let bad_id = NodeIdBuilder::new(&a).segment("cw").build();
+        let err = store
+            .advance_working_set(vec![
+                adv_op(&a, "a0", Snapshot::working(2, 2).unwrap(), REGION_A),
+                // cw expects an EARLIER seq than the open row → StaleSeq.
+                close_op(&a, "cw", Snapshot::working(2, 1).unwrap(), REGION_A),
+                adv_op(&a, "a2", Snapshot::working(2, 2).unwrap(), REGION_A),
+            ])
+            .await
+            .expect_err("a stale close must reject the whole fold");
+        assert!(matches!(
+            err,
+            LibsqlError::WorkingAdvance {
+                id,
+                conflict: WorkingAdvanceConflict::StaleSeq { .. },
+            } if id == bad_id
+        ));
+
+        // Zero writes: every row still open at working(2,2), field-intact — the
+        // close in particular did NOT close its window.
+        let seed_start = Snapshot::working(2, 2).unwrap().value();
+        for seg in ["a0", "cw", "a2"] {
+            let id = NodeIdBuilder::new(&a).segment(seg).build();
+            assert_eq!(row_counts(&store, id.as_str()).await, (1, 1, 1));
+            assert_eq!(
+                open_row_fields(&store, id.as_str()).await,
+                Some((seed_start, seg.to_string(), Some(seg.to_string()))),
+                "{seg}: rejected fold left the row byte-intact"
+            );
+        }
+    }
+
+    /// Close-of-COMMITTED-row (DL-11): the committed row is closed at
+    /// `working(N,1)` with NO successor — invisible at HEAD, yet still resolved
+    /// by `as_of committed(N)` (its committed history is intact).
+    #[tokio::test]
+    async fn close_of_committed_row_invisible_at_head_visible_at_committed_as_of() {
+        let (store, a) = fresh().await;
+        let committed = Snapshot::committed(2).unwrap().value();
+        store
+            .apply(changeset(
+                &a,
+                located_node(&a, "n", committed, "at-committed", REGION_A),
+            ))
+            .await
+            .expect("seed committed");
+        let id = NodeIdBuilder::new(&a).segment("n").build();
+
+        let mut reports = store
+            .advance_working_set(vec![close_op(
+                &a,
+                "n",
+                Snapshot::committed(2).unwrap(),
+                REGION_A,
+            )])
+            .await
+            .expect("close of committed row");
+        let report = reports.pop().expect("one report");
+        assert!(
+            report.closed && !report.first_edit && report.windows_closed == 1,
+            "close of committed: closed=true, first_edit=false, windows_closed=1"
+        );
+        assert_eq!(report.new_snapshot, Snapshot::working(2, 1).unwrap());
+
+        // One row, zero open, and it is a COMMITTED-band row (its
+        // `version_start` is committed(2), a SCALE multiple) — just closed.
+        assert_eq!(row_counts(&store, id.as_str()).await, (1, 0, 0));
+        assert_eq!(
+            row_version_end(&store, id.as_str()).await,
+            Some(Snapshot::working(2, 1).unwrap().value()),
+        );
+
+        // Invisible at HEAD.
+        let err = store
+            .get_node(&Scope::Artifact(a.clone()), &id)
+            .await
+            .expect_err("closed node invisible at HEAD");
+        assert!(matches!(err, LibsqlError::NodeNotFound { .. }));
+
+        // Still resolved at as_of committed(2): window [committed(2),
+        // working(2,1)) contains committed(2).
+        let as_of = NodeQuery {
+            scope: Some(Scope::Artifact(a.clone())),
+            as_of_version: Some(Snapshot::committed(2).unwrap()),
+            ..Default::default()
+        };
+        let seen: Vec<_> = futures::StreamExt::collect::<Vec<_>>(futures::StreamExt::map(
+            store.nodes(as_of),
+            |r| r.expect("row"),
+        ))
+        .await;
+        let node = seen
+            .iter()
+            .find(|n| n.core.id == id)
+            .expect("committed row visible at as_of committed(2)");
+        assert_eq!(node.core.name.as_str(), "at-committed");
+        assert_eq!(node.version.version_start, Snapshot::committed(2).unwrap());
+    }
+
+    /// Close-of-WORKING-row (DL-11): an already-working row is closed at
+    /// `working(N, seq+1)` with no successor — invisible at HEAD.
+    #[tokio::test]
+    async fn close_of_working_row_invisible_at_head() {
+        let (store, a) = fresh().await;
+        let seed = Snapshot::working(2, 3).unwrap().value();
+        store
+            .apply(changeset(&a, located_node(&a, "w", seed, "w", REGION_A)))
+            .await
+            .expect("seed working");
+        let id = NodeIdBuilder::new(&a).segment("w").build();
+
+        let mut reports = store
+            .advance_working_set(vec![close_op(
+                &a,
+                "w",
+                Snapshot::working(2, 3).unwrap(),
+                REGION_A,
+            )])
+            .await
+            .expect("close of working row");
+        let report = reports.pop().expect("one report");
+        assert!(report.closed && !report.first_edit && report.windows_closed == 1);
+        assert_eq!(
+            report.new_snapshot,
+            Snapshot::working(2, 4).unwrap(),
+            "close of working(2,3) closes AT working(2,4)"
+        );
+
+        assert_eq!(row_counts(&store, id.as_str()).await, (1, 0, 1));
+        assert_eq!(
+            row_version_end(&store, id.as_str()).await,
+            Some(Snapshot::working(2, 4).unwrap().value()),
+        );
+        let err = store
+            .get_node(&Scope::Artifact(a.clone()), &id)
+            .await
+            .expect_err("closed working node invisible at HEAD");
+        assert!(matches!(err, LibsqlError::NodeNotFound { .. }));
+    }
+
+    /// A fold naming one identity as BOTH an advance and a close is a typed
+    /// `DuplicateNode` reject with zero writes — no ambiguous double-op.
+    #[tokio::test]
+    async fn set_duplicate_identity_across_advance_and_close_rejected() {
+        let (store, a) = fresh().await;
+        let v = Snapshot::working(2, 1).unwrap().value();
+        store
+            .apply(changeset(&a, located_node(&a, "d", v, "d", REGION_A)))
+            .await
+            .expect("seed working");
+        let id = NodeIdBuilder::new(&a).segment("d").build();
+
+        let err = store
+            .advance_working_set(vec![
+                adv_op(&a, "d", Snapshot::working(2, 1).unwrap(), REGION_A),
+                close_op(&a, "d", Snapshot::working(2, 1).unwrap(), REGION_A),
+            ])
+            .await
+            .expect_err("advance+close on one identity must reject");
+        assert!(matches!(
+            err,
+            LibsqlError::WorkingAdvance {
+                id: got,
+                conflict: WorkingAdvanceConflict::DuplicateNode,
+            } if got == id
+        ));
+        // Zero writes: the row is byte-intact at its seed state.
+        assert_eq!(row_counts(&store, id.as_str()).await, (1, 1, 1));
+        assert_eq!(
+            open_row_fields(&store, id.as_str()).await,
+            Some((v, "d".to_string(), Some("d".to_string()))),
         );
     }
 }

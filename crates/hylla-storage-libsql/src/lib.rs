@@ -47,7 +47,7 @@ use hylla_model::{
 };
 use hylla_storage::{
     ArtifactMeta, CasExpectation, SnapshotVersion, Storage, StorageError, VectorIndex,
-    WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport,
+    WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingSetOp,
 };
 use libsql::{Builder, Connection};
 use thiserror::Error;
@@ -369,9 +369,9 @@ impl Storage for LibsqlStorage {
 
     async fn advance_working_set(
         &self,
-        reqs: Vec<WorkingAdvance>,
+        ops: Vec<WorkingSetOp>,
     ) -> Result<Vec<WorkingAdvanceReport>, StorageError> {
-        LibsqlStorage::advance_working_set(self, reqs)
+        LibsqlStorage::advance_working_set(self, ops)
             .await
             .map_err(StorageError::from)
     }
