@@ -158,9 +158,12 @@ Every change is judged against ALL of these, not just "it works":
 - **Hardening**: reduced attack surface; capability-scoped sandbox for hooks; fenced untrusted
   content; typed input validation at every parse boundary (SARIF/PDF/MCP/config); no secrets in
   config (env overrides); see `SECURITY.md`.
-- **Size**: small-ish fast binary. Budget (xtask-enforced): full CLI ≤30 MiB (target 26),
-  slim sidecar ≤22 MiB; JS bundle keeps terax size-limit budgets. Honest floor ~20 MiB
-  (libsql-ffi + rustls) — no vanity chasing.
+- **Size**: small-ish fast binary as a CONSEQUENCE of good YAGNI code — never a gate that
+  blocks needed capability (dev-ruled 2026-07-13: functionality/usability/correctness FIRST,
+  optimize later). Budget (xtask-enforced, adjustable when capability needs it): full CLI
+  ≤30 MiB (target 26), slim sidecar ≤22 MiB; JS bundle keeps terax size-limit budgets — bumping
+  them for the graph-rendering stack is AUTHORIZED. Honest floor ~20 MiB (libsql-ffi + rustls +
+  tree-sitter — deliberate) — no vanity chasing.
 - **Architecture**: smallest concrete design; YAGNI restrains speculation, NOT the spec —
   fully-planned spec'd features get their designed structure completely; traits-as-ports ONLY at
   real seams (≥2 impls existing or SPEC-planned: storage, LLM, parser); fail-loud ALWAYS (no
@@ -257,7 +260,10 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
 - FE QA = Playwright vs REAL backend (never binding-less standalone Vite — silent false-PASS).
   Orch passes live-backend URL into FE spawns. Verdict ≠ pass without recorded Playwright run.
 - Error surfaces: assert `[role="alert"]`/`[data-tone="error"]`, not just console.
-- Graph view dogfooded at real corpus scale (thousands of nodes), never empty/fixture states.
+- Graph view = a PROPER navigable knowledge-graph rendering (WebGL-grade, D2): fast layout +
+  pan/zoom/select/expand nav at real corpus scale (thousands of nodes), never empty/fixture
+  states; research real React/WebGL graph stacks FIRST and pick best — right deps > small
+  bundle (size-limit bump authorized); never port the old Solid renderer.
 - Keep terax's JS size-limit budgets enforced in `app/` CI.
 
 ## 10. Architecture map (per-crate; invariants inline)

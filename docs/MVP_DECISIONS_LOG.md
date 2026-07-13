@@ -1,0 +1,69 @@
+# MVP DECISIONS LOG — ultracode run (started 2026-07-13)
+
+> Dev mandate 2026-07-13: race to MVP feature-complete; orch makes all non-architectural calls
+> unilaterally, LOGS every decision + reasoning HERE, and reviews the whole ledger with dev at
+> MVP-complete. Only serious architectural/concept forks stop the run. Format: one entry per
+> decision, newest last. This file is the audit trail — never prune, only append.
+
+## DL-1 · Trust-boundary surface split codified (dev-ruled, orch-worded)
+Ingestion MAY target untrusted sources (deps/third-party/PDFs): clone + static analysis ONLY,
+never executes code, never `git status`-class exec-capable git ops. GDD/editing = trusted
+(dev-owned) repos ONLY, gated by a VS Code-style trust popup (dirs+repos persisted in
+settings.db); on trusted repos git status/LSP/format are wanted GDD-IDE features. QA discipline:
+falsifiers never hunt untrusted-exec vulns on GDD paths (trusted by definition); they DO hunt
+ingest/static-analysis/PDF surfaces. Committed: HYLLA.md §1, DEFERRED RM20 (fa33911, 396875c).
+
+## DL-2 · pdfium plan amended: wasm-first OUT, subprocess+OS-sandbox PRIMARY (research-verified)
+SPEC §12.24's load-bearing claim "pdfium-render supports wasm target" = FALSE for wasmtime
+(browser-only wasm-bindgen; crate issue #159; no public WASI pdfium; RLBox precedent = 5 modest
+C libs). PRIMARY = slim hylla-pdf-worker subprocess w/ per-OS sandbox (Landlock+seccomp /
+Seatbelt / AppContainer — Chrome's actual pdfium model). WASI = contingent research track.
+Signature-AV pre-scan REJECTED as primary (blind to novel pdfium exploits — 5/64 VT zero-day
+datapoint; ClamAV = GPL + ~107 MiB DBs + stale bindings). MVP-adjacent unit instead: pure-Rust
+structural pre-parse gate (lopdf, MIT) + caps + pdfid-style flags surfaced as typed warnings to
+the trust popup. Committed: SPEC §12.24 + DEFERRED RM22 (396875c). Sources in research record
+(workflow wfp0b2yw1).
+
+## DL-3 · V6 builder precedence decision RATIFIED
+Explicit `--release-version` takes documented precedence over auto git first-parent ordinal for
+mapping.version; git_hash always recorded from head_provenance; non-git + no flags = NO mapping
+row (never a default-coerced version). Documented in rustdoc, no silent precedence. Reason:
+explicit user intent > derived identity; absence ≠ zero.
+
+## DL-4 · V6 falsification REFUTE-1 accepted → fix round before commit
+`parse_release_version` ran only inside `record_release_mapping`, AFTER pipeline.ingest — a
+malformed/overflow release version consumed a committed band irrecoverably (write-once +
+monotonic) with zero mapping rows. Violates validate-all-before-any-write. Fix: parse up-front
+in run() before any write; add CLI-level git-repo ordinal/hash mapping test (falsifier MINOR).
+ROUTE-V7 finding (dirty tree w/o --allow-dirty records HEAD-hash mapping row = provenance lie)
+confirmed as V7 scope — V7 prompt will carry it explicitly.
+
+## DL-5 · V2 re-split V2a→V2b + three fork rulings (orch-ruled under mandate)
+Builder BLOCKED honestly: F5 in-place working advance needs a NEW storage primitive (current
+apply() always INSERTs history rows on window change). Ratified: V2a = Storage trait + libsql
+in-place working-advance primitive, CAS on (advancing seq + region_hash), contract-suite locked,
+fable falsification. V2b = wire hylla-gdd/hylla-mcp legs, kill +1 mint (gdd.rs:533 + :386).
+Fork rulings: (a) GDD session identity = INFERRED FROM ROW STATE (open row committed → first
+edit: close at working(N,1) + insert ONE working row; open row working → in-place advance) —
+Phase A has no session object by design. (b) Whole-file create/delete/move legs mid-session land
+in the WORKING band (never mint committed snapshots — committed band ↔ real commit/ingest events
+only; hylla_gdd_commit re-stamps all working rows). (c) "No per-edit history rows" = BAND-WIDE
+invariant: any working-band row (siblings from reingest intersection included) advances in
+place; a committed sibling first touched in-session closes once → working row → in-place.
+Reasoning: all three follow from F5's text + the three-tier temporal model's committed-band
+semantics; alternatives (per-edit committed mints, sibling history rows) recreate the exact bug
+V2 kills.
+
+## DL-6 · SPEC.md graph re-extraction: thin sample rejected, deep re-extract forced
+Incremental graph update re-extracted SPEC.md into 11 nodes (agent sampled headings) vs ~180
+prior — same info-loss failure mode DISCUSSIONS §1 flagged on fe-terax. Rejected the shrink;
+dispatched a dedicated full-coverage extraction (180 nodes / 212 edges, all 2497 lines read).
+Shrink-guard force only after delta verified confined to re-extracted files.
+
+## DL-7 · Size/functionality posture (dev-ruled, orch-worded into docs)
+Goal = functionality, usability, correctness FIRST; "smallish" binary is a consequence of good
+YAGNI code, not a gate that blocks needed capability. Rust core stays large-ish (tree-sitter,
+LSP, libsql — deliberate). FE graph rendering: pick the RIGHT WebGL stack for a proper navigable
+KG at corpus scale, research-first; bumping terax size-limit JS budgets is AUTHORIZED when the
+right dep needs it. Optimize later; never at the expense of working-right now. HYLLA.md §3/§9
+amended to match.
