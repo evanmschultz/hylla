@@ -5,7 +5,7 @@ import type {
   GraphView,
   GraphViewQuery,
   IngestRequest,
-  IngestRunId,
+  IngestSummary,
   Page,
   SearchHit,
   SearchQuery,
@@ -17,15 +17,11 @@ import type {
  * default). Defaults to `""` (same-origin, relative paths) rather than the
  * devserver's own origin: the devserver has no `tower_http::cors::CorsLayer`
  * (fixing that is a `crates/hylla-fe-api` change, out of this FE lane's
- * authority), so a cross-origin `fetch`/`EventSource` from the Vite dev
- * origin would be CORS-blocked. `vite.config.ts`'s `server.proxy` forwards
- * every route this client/`src/lib/events.ts` calls to the devserver
- * same-process, so a relative path never leaves the page's origin.
- * Overridable via `VITE_HYLLA_API_BASE` for a differently-ported instance.
- *
- * Exported so `src/lib/events.ts` (the raw `EventSource` SSE seam, which
- * has no `Transport` to go through) can target the same devserver instance
- * without duplicating the env-var resolution.
+ * authority), so a cross-origin `fetch` from the Vite dev origin would be
+ * CORS-blocked. `vite.config.ts`'s `server.proxy` forwards every route
+ * this client calls to the devserver same-process, so a relative path
+ * never leaves the page's origin. Overridable via `VITE_HYLLA_API_BASE`
+ * for a differently-ported instance.
  */
 export const API_BASE: string =
   (import.meta.env.VITE_HYLLA_API_BASE as string | undefined) ?? "";
@@ -130,11 +126,11 @@ export class ApiClient {
     return this.transport.post<GraphView>("/graph_view", query);
   }
 
-  /** Starts a code-only ingest run; progress/terminal state streams over
-   * SSE via `src/lib/events.ts#subscribeIngestEvents`, keyed by the
-   * returned run id. */
-  startIngest(request: IngestRequest): Promise<IngestRunId> {
-    return this.transport.post<IngestRunId>("/ingest", request);
+  /** Runs a code-only ingest SYNCHRONOUSLY, resolving with the terminal
+   * `IngestSummary` once the batch has landed (U7: no run handle, no SSE
+   * polling — a failure rejects this promise). */
+  startIngest(request: IngestRequest): Promise<IngestSummary> {
+    return this.transport.post<IngestSummary>("/ingest", request);
   }
 
   /** Bottom-up-summary coverage for one artifact's scope. */

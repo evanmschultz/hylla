@@ -18,4 +18,4 @@ pub mod traits;
 
 pub use blob::BlobStore;
 pub use error::StorageError;
-pub use traits::{ArtifactMeta, Storage, VectorIndex};
+pub use traits::{ArtifactMeta, CasExpectation, Storage, VectorIndex};

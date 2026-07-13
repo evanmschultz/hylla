@@ -10,7 +10,7 @@
 //! the FE-specific COMPOSITE shapes those crates have no reason to know
 //! about: an artifact-picker summary, a graph-view request/response
 //! envelope (decl-level filtering + folding + concept-community info), a
-//! node-detail envelope, and the ingest run bookkeeping shapes.
+//! node-detail envelope, and the sync ingest request/summary shapes.
 
 use camino::Utf8PathBuf;
 use hylla_model::{ArtifactRef, Edge, ModelError, Node, NodeId, Scope};
@@ -36,9 +36,13 @@ pub enum FeError {
     /// An `ArtifactRef`/other domain-value construction failed on FE input.
     #[error(transparent)]
     InvalidInput(#[from] ModelError),
-    /// `ingest_status` was asked for a run id this process never started
-    /// (or that has since been forgotten) — never a fabricated `Queued`.
-    #[error("no ingest run with id {0}")]
+    /// A FE-supplied identifier did not resolve to a known entity.
+    ///
+    /// NOTE (U8): this variant's name is a historical artifact of the
+    /// deleted run-handle machinery; U8 replaces it with a purpose-named
+    /// typed variant (malformed node-id → 400). Retained verbatim here so
+    /// U7 stays a pure fake-async deletion.
+    #[error("not found: {0}")]
     IngestRunNotFound(String),
 }
 
@@ -158,17 +162,6 @@ pub struct IngestRequest {
     pub version: i64,
 }
 
-/// A stable handle to one [`crate::api::FeApi::ingest_start`] run, used to
-/// poll/stream [`IngestStatus`].
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct IngestRunId(pub String);
-
-impl std::fmt::Display for IngestRunId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
 /// Counts from one completed ingest run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct IngestSummary {
@@ -185,26 +178,6 @@ pub struct IngestSummary {
     pub edges_written: u64,
     /// Version windows closed by the batch `apply` (re-ingest churn).
     pub windows_closed: u64,
-}
-
-/// The current state of one ingest run — the shape
-/// `crate::api::FeApi::ingest_status` returns and the devserver's SSE
-/// endpoint streams until it reaches a terminal (`Completed`/`Failed`)
-/// state.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum IngestStatus {
-    /// Accepted, not yet running.
-    Queued,
-    /// Walking/parsing/building is in progress.
-    Running,
-    /// Finished successfully.
-    Completed(IngestSummary),
-    /// Finished with an error; the message is this run's terminal
-    /// [`FeError`]'s `Display` text (never a swallowed failure — a failed
-    /// run is always visible via this variant, not a silently-stuck
-    /// `Running`).
-    Failed(String),
 }
 
 /// Enrichment (bottom-up summary) coverage for one artifact.
@@ -273,11 +246,5 @@ mod tests {
     fn parse_node_id_round_trips_a_plain_string() {
         let id = parse_node_id("github.com/me/foo@main/lib.rs").expect("parses");
         assert_eq!(id.as_str(), "github.com/me/foo@main/lib.rs");
-    }
-
-    #[test]
-    fn ingest_run_id_displays_its_raw_string() {
-        let id = IngestRunId("ingest-1".to_string());
-        assert_eq!(id.to_string(), "ingest-1");
     }
 }

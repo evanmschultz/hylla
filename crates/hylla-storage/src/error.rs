@@ -51,6 +51,21 @@ pub enum StorageError {
     #[error("changeset failed validation, no writes performed: {0}")]
     Validation(#[from] hylla_model::ChangeSetError),
 
+    /// `apply_cas` found the target node's open row no longer matches its
+    /// [`crate::CasExpectation`] (SPEC §6.7.6.2): it was concurrently mutated,
+    /// evicted, or returned to a prior content value (ABA, caught by
+    /// `version_start`) between the GDD file-edit resolve and the graph-leg
+    /// write. A LOUD failure with zero writes — never a silent no-op that
+    /// would leave the landed file edit orphaned from its graph projection.
+    #[error("CAS drift on node {id}: {detail}")]
+    CasDrift {
+        /// The node whose open row failed the compare-and-set.
+        id: NodeId,
+        /// Which field drifted (version_start / region_hash / no open row),
+        /// for diagnostics — callers branch on the VARIANT, never this text.
+        detail: String,
+    },
+
     /// An adapter-internal failure (transport, driver, serialization) that
     /// callers cannot branch on by variant — wrapped opaquely so this crate
     /// never needs to depend on `libsql`/driver crates to express it.

@@ -43,7 +43,7 @@ use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, ChangeSetError, Cursor, DriftFinding, Edge, EdgeQuery,
     ModelError, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery,
 };
-use hylla_storage::{ArtifactMeta, Storage, StorageError, VectorIndex};
+use hylla_storage::{ArtifactMeta, CasExpectation, Storage, StorageError, VectorIndex};
 use libsql::{Builder, Connection};
 use thiserror::Error;
 
@@ -122,6 +122,19 @@ pub enum LibsqlError {
     #[error("failed to (de)serialize a stored JSON column: {0}")]
     Json(#[from] serde_json::Error),
 
+    /// `apply_cas`'s compare-and-set predicate did not hold (SPEC §6.7.6.2):
+    /// the target node's open row drifted (concurrent mutation, eviction, or
+    /// ABA caught by `version_start`) between the GDD file-edit resolve and
+    /// the graph write. Loud, zero writes — mirrors
+    /// [`hylla_storage::StorageError::CasDrift`].
+    #[error("CAS drift on node {id}: {detail}")]
+    CasDrift {
+        /// The node whose open row failed the compare-and-set.
+        id: NodeId,
+        /// Which field drifted, for diagnostics (callers branch on variant).
+        detail: String,
+    },
+
     /// [`crate::vector`]'s `top_k`/`upsert_node_embedding` was given an
     /// embedding whose length does not match this adapter's fixed
     /// `F32_BLOB` vector-index dimension. Rejected loudly rather than
@@ -165,6 +178,9 @@ impl From<LibsqlError> for hylla_storage::StorageError {
             LibsqlError::Validation(e) => hylla_storage::StorageError::Validation(e),
             LibsqlError::NodeNotFound { scope, id } => {
                 hylla_storage::StorageError::NodeNotFound { scope, id }
+            }
+            LibsqlError::CasDrift { id, detail } => {
+                hylla_storage::StorageError::CasDrift { id, detail }
             }
             other => hylla_storage::StorageError::Backend(Box::new(other)),
         }
@@ -259,6 +275,16 @@ impl Storage for LibsqlStorage {
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
         LibsqlStorage::apply(self, cs)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn apply_cas(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+    ) -> Result<ApplyReport, StorageError> {
+        LibsqlStorage::apply_cas(self, cs, expect)
             .await
             .map_err(StorageError::from)
     }

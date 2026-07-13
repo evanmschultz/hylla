@@ -233,6 +233,63 @@ impl Storage for InMemoryStorage {
         Ok(report)
     }
 
+    async fn apply_cas(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+    ) -> Result<ApplyReport, StorageError> {
+        let mut cs = cs;
+        // A real in-memory compare-and-set (SPEC §6.7.6.2), not a stub: the
+        // edited node's open row must still match `expect` on BOTH
+        // `version_start` (closes ABA) AND `region_hash` (content anchor), or
+        // the write is refused LOUD with `CasDrift` — mirroring the libsql
+        // adapter's gate so this harness double keeps the same contract.
+        {
+            let inner = self
+                .inner
+                .lock()
+                .expect("self-test mutex is never poisoned");
+            let open = inner
+                .rows
+                .iter()
+                .find(|row| row.node.version.is_open() && row.node.core.id == expect.node_id);
+            let Some(row) = open else {
+                return Err(StorageError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "no open row for node identity".to_string(),
+                });
+            };
+            if row.node.version.version_start != expect.expected_version_start {
+                return Err(StorageError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "version_start drifted".to_string(),
+                });
+            }
+            let region = row.node.core.locator.as_ref().map(|l| &l.region_hash);
+            if region != Some(&expect.expected_region_hash) {
+                return Err(StorageError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "region_hash drifted".to_string(),
+                });
+            }
+
+            // Enrichment graft (trait contract): a concurrent in-place summary
+            // submit is invisible to the gate above, so the batch's enrichment
+            // is replaced by each identity's CURRENT open-row enrichment —
+            // mirroring the libsql adapter's same-transaction graft.
+            for node in &mut cs.nodes {
+                if let Some(open) = inner.rows.iter().find(|row| {
+                    row.node.version.is_open()
+                        && row.node.core.scope == node.core.scope
+                        && row.node.core.id == node.core.id
+                }) {
+                    node.enrichment = open.node.enrichment.clone();
+                }
+            }
+        }
+        self.apply(cs).await
+    }
+
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
         self.inner
             .lock()

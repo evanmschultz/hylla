@@ -53,7 +53,10 @@ pub enum IneligibleReason {
     AnonymousBlock,
     /// A reference to code/content outside this artifact's scope (external
     /// library, stdlib stub) that Hylla did not ingest the body of, so there
-    /// is nothing to summarize.
+    /// is nothing to summarize. Also the synthetic `code.ImportTarget` stub an
+    /// import edge points at (R5 ready-frontier widening): it carries only a
+    /// target name — no locator, no body — so it is ineligible and therefore
+    /// counts satisfied, letting an `imports` dep never deadlock the frontier.
     ExternalStub,
     /// The node has no content to ground a summary in (e.g. an empty file).
     NoContent,
@@ -77,7 +80,8 @@ pub trait EligibilityPolicy: Send + Sync {
 /// subtype (SPEC §6.9 kind strings are `<domain>.<Subtype>`, e.g.
 /// `code.Function`, `doc.Section`).
 ///
-/// Anonymous blocks and external stubs are ineligible; every other kind
+/// Anonymous blocks, external stubs, and import-target stubs are ineligible;
+/// every other kind
 /// (declarations, files, packages, doc sections/pages) is summarizable. This
 /// is a denylist rather than an allowlist deliberately: the alternative (an
 /// allowlist of every decl kind across 20+ languages) is exactly the
@@ -100,7 +104,9 @@ impl EligibilityPolicy for DefaultEligibilityPolicy {
     fn classify(&self, node: &NodeCore) -> Eligibility {
         match Self::subtype(node.kind.as_str()) {
             "Block" | "AnonymousBlock" => Eligibility::Ineligible(IneligibleReason::AnonymousBlock),
-            "ExternalStub" | "Stub" => Eligibility::Ineligible(IneligibleReason::ExternalStub),
+            "ExternalStub" | "Stub" | "ImportTarget" => {
+                Eligibility::Ineligible(IneligibleReason::ExternalStub)
+            }
             _ => Eligibility::Summarizable,
         }
     }
@@ -176,6 +182,18 @@ mod tests {
         let policy = DefaultEligibilityPolicy;
         assert_eq!(
             policy.classify(&node_with_kind("code.ExternalStub")),
+            Eligibility::Ineligible(IneligibleReason::ExternalStub)
+        );
+    }
+
+    #[test]
+    fn import_target_stubs_are_ineligible() {
+        // R5: an `imports` dep resolves to a synthetic `code.ImportTarget`
+        // stub (name-only, no body) — it must classify ineligible so it
+        // counts satisfied and never deadlocks the widened ready frontier.
+        let policy = DefaultEligibilityPolicy;
+        assert_eq!(
+            policy.classify(&node_with_kind("code.ImportTarget")),
             Eligibility::Ineligible(IneligibleReason::ExternalStub)
         );
     }

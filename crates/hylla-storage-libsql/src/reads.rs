@@ -211,6 +211,15 @@ fn node_predicates(q: &NodeQuery) -> (Vec<String>, Vec<Value>) {
         }
     }
 
+    // Denormalized `file_path` equality (SPEC §6.7.5:1589) — with `scope`
+    // present this rides `idx_nodes_open_by_file` (scope triple + file_path,
+    // partial on `version_end IS NULL`), the index backing the GDD
+    // intersection re-ingest's "every open node in this file" read.
+    if let Some(file_path) = &q.file_path {
+        clauses.push("file_path = ?".to_string());
+        params.push(Value::Text(file_path.as_str().to_string()));
+    }
+
     push_version_predicate(&mut clauses, &mut params, q.as_of_version);
 
     (clauses, params)
@@ -612,6 +621,72 @@ mod tests {
 
         assert_eq!(seen.len(), 137);
         assert_eq!(seen, expected);
+    }
+
+    /// The GDD intersection-re-ingest read: a `file_path` filter returns
+    /// EVERY open node whose locator points at that file, and no node from a
+    /// sibling file — the "pull the whole file's nodes to refresh their drift
+    /// hashes" query (SPEC §6.7.5:1623).
+    #[tokio::test]
+    async fn file_path_filter_selects_only_that_files_nodes() {
+        use hylla_model::{HashHex, Locator, NodeCore, NodeIdBuilder};
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let with_file = |seg: &str, path: &str| Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact).segment(seg).build(),
+                scope: scope.clone(),
+                kind: "code.Function".into(),
+                name: seg.into(),
+                locator: Some(Locator {
+                    file_path: path.into(),
+                    start_byte: 0,
+                    end_byte: 1,
+                    start_line: 1,
+                    start_col: 0,
+                    end_line: 1,
+                    end_col: 1,
+                    region_hash: HashHex::parse("0000000000000001").unwrap(),
+                    file_raw_hash: HashHex::parse("0000000000000002").unwrap(),
+                    file_norm_hash: HashHex::parse("0000000000000003").unwrap(),
+                }),
+                content: None,
+            },
+            version: VersionWindow::open(Version::new(1)),
+            enrichment: None,
+        };
+
+        apply(
+            &storage,
+            make_changeset(
+                scope.clone(),
+                vec![
+                    with_file("a.go/x", "a.go"),
+                    with_file("a.go/y", "a.go"),
+                    with_file("b.go/z", "b.go"),
+                ],
+            ),
+        )
+        .await;
+
+        let hits: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope),
+                file_path: Some("a.go".into()),
+                ..Default::default()
+            })
+            .map(|r| r.expect("stream item"))
+            .collect()
+            .await;
+
+        assert_eq!(hits.len(), 2, "only a.go's two nodes");
+        assert!(
+            hits.iter()
+                .all(|n| n.core.locator.as_ref().unwrap().file_path.as_str() == "a.go")
+        );
     }
 
     #[tokio::test]

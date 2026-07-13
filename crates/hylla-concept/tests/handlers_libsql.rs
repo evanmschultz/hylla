@@ -61,6 +61,14 @@ impl Storage for LibsqlAdapter {
         self.0.apply(cs).await.map_err(Into::into)
     }
 
+    async fn apply_cas(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+    ) -> Result<hylla_model::ApplyReport, StorageError> {
+        self.0.apply_cas(cs, expect).await.map_err(Into::into)
+    }
+
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
         self.0.get_node(scope, id).await.map_err(Into::into)
     }

@@ -25,15 +25,30 @@ use hylla_storage::Storage;
 use hylla_storage_libsql::LibsqlStorage;
 
 /// Built-in defaults, least-specific layer of every cascade this crate
-/// builds. `storage.db_path` is the only key the CLI currently reads;
-/// `":memory:"` is accepted as a literal sentinel for the no-Docker,
-/// nothing-persisted fast tier (tests use it to avoid touching disk).
-const DEFAULT_CONFIG_TOML: &str = "[storage]\ndb_path = \".hylla/db.sqlite3\"\n";
+/// builds. `storage.db_path` (`":memory:"` = the no-Docker, nothing-persisted
+/// fast tier tests use) and `gdd.wal_dir` (the durable home the server-owned
+/// GDD edit-session WAL recovers from on startup, SPEC §6.7.6) are the keys
+/// the CLI reads.
+const DEFAULT_CONFIG_TOML: &str =
+    "[storage]\ndb_path = \".hylla/db.sqlite3\"\n[gdd]\nwal_dir = \".hylla/gdd-wal\"\n";
 
 /// Builds the standard three-layer cascade (built-in defaults < an optional
 /// `--config` TOML file < the process environment) every subcommand shares.
 pub fn build_cascade(config_path: Option<&Utf8Path>) -> anyhow::Result<Cascade> {
     Cascade::standard(DEFAULT_CONFIG_TOML, config_path).context("resolve hylla config cascade")
+}
+
+/// Resolves `gdd.wal_dir` — the durable home the server-owned GDD
+/// edit-session WAL lives in and recovers from on startup (SPEC §6.7.6). The
+/// directory is NOT created here: bage creates it lazily on first WAL append
+/// and `HyllaServer::recover_gdd` tolerates its absence, so a fresh install
+/// that never edits never materializes it.
+pub fn resolve_gdd_wal_dir(config_path: Option<&Utf8Path>) -> anyhow::Result<String> {
+    let cascade = build_cascade(config_path)?;
+    let wal_dir: hylla_config::Resolved<String> = cascade
+        .resolve("gdd.wal_dir")
+        .context("resolve gdd.wal_dir")?;
+    Ok(wal_dir.value)
 }
 
 /// Resolves `storage.db_path` from `config_path`'s cascade and opens a

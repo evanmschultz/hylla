@@ -112,6 +112,14 @@ impl Storage for StorageAdapter {
         self.0.apply(cs).await
     }
 
+    async fn apply_cas(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+    ) -> Result<ApplyReport, StorageError> {
+        self.0.apply_cas(cs, expect).await
+    }
+
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
         self.0.get_node(scope, id).await
     }

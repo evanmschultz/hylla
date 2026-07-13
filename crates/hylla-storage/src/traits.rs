@@ -18,8 +18,8 @@ use std::num::NonZeroU32;
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use hylla_model::{
-    ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, Node, NodeId,
-    NodeQuery, Page, Scope, SearchHit, SearchQuery,
+    ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, HashHex, Node,
+    NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Version,
 };
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +38,39 @@ pub struct ArtifactMeta {
     pub display_name: String,
     /// The highest version this artifact has been ingested at.
     pub latest_version: hylla_model::Version,
+}
+
+/// The graph-leg compare-and-set expectation for one GDD edit (SPEC
+/// §6.7.6.2).
+///
+/// A GDD file edit lands file-first; the graph leg then re-ingests the edited
+/// node in a SEPARATE short transaction ([`Storage::apply_cas`]). Between the
+/// `node_id → locator` resolve and that graph write, another writer could
+/// have mutated the same node. This expectation is the compare-and-set
+/// predicate that closes that window: the write proceeds ONLY if the node's
+/// currently-open row still matches BOTH fields — otherwise the drift is a
+/// LOUD [`crate::StorageError::CasDrift`], never a silent no-op that orphans
+/// the already-landed file edit from its graph projection.
+///
+/// - `expected_version_start` — the node's monotonic snapshot lineage
+///   (§3.1.2, forward-only §3.1.13). This is what closes ABA: content
+///   A→B→A returns `region_hash` to its original value, but every STRUCTURAL
+///   mutation bumps `version_start`, so a stale expectation can never match a
+///   round-tripped row. (Enrichment submits write in place at the SAME
+///   `version_start` and are invisible to this gate — which is why
+///   [`Storage::apply_cas`] grafts the open row's enrichment inside its own
+///   transaction instead of trusting the batch's.)
+/// - `expected_region_hash` — the content anchor: the pre-edit `region_hash`
+///   the file leg was resolved against. A concurrent edit to THIS node
+///   changes it (§6.7.6.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CasExpectation {
+    /// Identity of the node the CAS gates.
+    pub node_id: NodeId,
+    /// The `version_start` the node's open row must still carry.
+    pub expected_version_start: Version,
+    /// The `region_hash` the node's open-row locator must still carry.
+    pub expected_region_hash: HashHex,
 }
 
 /// The storage port: schema lifecycle, artifact bookkeeping, the sole atomic
@@ -79,6 +112,35 @@ pub trait Storage: Send + Sync {
     /// `ChangeSet::validate`/`StorageError::Validation`) before issuing any
     /// write.
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError>;
+
+    /// The GDD graph-leg compare-and-set variant of [`Storage::apply`] (SPEC
+    /// §6.7.6.2): applies `cs` atomically ONLY if the node named by `expect`
+    /// still matches its [`CasExpectation`] — same `version_start` AND same
+    /// `region_hash` on its currently-open row.
+    ///
+    /// The gate and the batch write run in ONE `BEGIN IMMEDIATE` transaction
+    /// so no concurrent commit can slip between the check and the write
+    /// (single-writer TOCTOU closure, §6.7.6.2). A drifted node fails LOUD
+    /// with [`StorageError::CasDrift`] and writes nothing — never a silent
+    /// no-op that would orphan the already-landed file edit. Adapters retry a
+    /// bounded number of times on transient lock contention, each on a fresh
+    /// transaction.
+    ///
+    /// `cs` must contain the node identified by `expect.node_id` (this is the
+    /// structural re-ingest of a GDD edit).
+    ///
+    /// Enrichment channel: `hylla_submit_summary` writes enrichment IN PLACE
+    /// at an unchanged `version_start`, invisible to the version/region gate.
+    /// Adapters therefore re-read each batch node's currently-open enrichment
+    /// inside the SAME transaction and carry it into the write ("structural
+    /// re-ingest never touches enrichment" enforced at commit time), so a
+    /// concurrent summary submit is never silently reverted by a batch built
+    /// from a stale read.
+    async fn apply_cas(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+    ) -> Result<ApplyReport, StorageError>;
 
     /// Reads one node by id within `scope`.
     ///

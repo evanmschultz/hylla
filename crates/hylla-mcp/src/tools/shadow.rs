@@ -215,6 +215,7 @@ impl HyllaServer {
         let mut nodes = self.storage().nodes(NodeQuery {
             scope: Some(source_scope.clone()),
             kinds: Vec::new(),
+            file_path: None,
             as_of_version: None,
         });
         while let Some(node) = nodes.next().await {
@@ -346,6 +347,7 @@ impl HyllaServer {
         let mut nodes = self.storage().nodes(NodeQuery {
             scope: Some(scope),
             kinds: Vec::new(),
+            file_path: None,
             as_of_version: None,
         });
         while let Some(node) = nodes.next().await {
@@ -381,6 +383,7 @@ impl HyllaServer {
         let mut nodes = self.storage().nodes(NodeQuery {
             scope: Some(shadow_scope.clone()),
             kinds: Vec::new(),
+            file_path: None,
             as_of_version: None,
         });
         while let Some(node) = nodes.next().await {

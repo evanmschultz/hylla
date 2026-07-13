@@ -14,10 +14,10 @@
 
 use std::path::PathBuf;
 
-use bage::hashing::XxHasher;
+use bage::hashing::{XxHasher, raw_hash};
 use bage::parser::Adapter;
 use bage::region::{self, EditResult};
-use bage::session::{Session, SessionError};
+use bage::session::{DeleteResult, MoveResult, Session, SessionError};
 use hylla_model::NodeId;
 use thiserror::Error;
 
@@ -37,11 +37,64 @@ pub enum CoordinatorError {
     /// (SPEC §8.3/§8.4).
     #[error("region_hash conflict for {path:?}: {reason}")]
     RegionConflict { path: String, reason: String },
+    /// A destructive whole-file op (delete/move) was gated by an
+    /// `expected_raw_hash` that no longer matches the live bytes — bage
+    /// refuses to discard or relocate content the caller did not see. A hard
+    /// reject: nothing is unlinked/moved (SPEC §8.1 drift anchor).
+    #[error("raw_hash drift for {path:?}: live bytes no longer match expected")]
+    Drift { path: String },
+    /// A `create_file` (or a `move_file` destination) target already exists —
+    /// bage never clobbers, the non-existence anchor is absolute. A hard
+    /// reject: nothing is written.
+    #[error("target already exists: {path:?}")]
+    Exists { path: String },
+    /// A `delete_file`/`move_file` source path does not exist — nothing to
+    /// operate on, distinct from a drift reject.
+    #[error("target does not exist: {path:?}")]
+    NotFound { path: String },
     /// Any other bage session failure (format/lint/parse/WAL/IO) — passed
     /// through unwrapped so a caller that needs finer detail can still
     /// branch on `SessionError`'s own typed variants.
     #[error("session: {0}")]
     Session(#[source] SessionError),
+    /// Reading the file back after a committed edit failed — the edit landed,
+    /// but the post-edit bytes the graph fold must ground itself in are
+    /// unobtainable. Loud, never a silent fold over guessed content.
+    #[error("post-edit read-back of {path:?}: {source}")]
+    PostEditRead {
+        /// The just-edited file.
+        path: String,
+        /// The underlying IO failure.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The file's bytes changed between the committed edit and the read-back
+    /// (an external writer raced the commit): the returned `EditResult`'s
+    /// hashes no longer describe the live file, so the graph fold cannot
+    /// proceed. Loud typed reject; the caller re-resolves and retries.
+    #[error(
+        "post-edit read-back of {path:?} no longer matches the committed file hash \
+         (external concurrent mutation)"
+    )]
+    PostEditDrift {
+        /// The just-edited file.
+        path: String,
+    },
+}
+
+/// A committed region edit plus the VERIFIED live post-edit file bytes: the
+/// read-back is hash-checked against the `EditResult`'s own
+/// `new_file_raw_hash`, so `post_bytes` is guaranteed to be exactly the file
+/// state the result describes — the grounding
+/// `hylla_gdd::reingest_intersection_changeset` requires (SPEC §6.7.5:1623
+/// re-ingest from live post-edit bytes).
+#[derive(Debug)]
+pub struct AppliedEdit {
+    /// bage's write-back contract for the landed edit (SPEC §8.2).
+    pub result: EditResult,
+    /// The live post-edit file bytes, verified against
+    /// `result.new_file_raw_hash`.
+    pub post_bytes: Vec<u8>,
 }
 
 /// Reclassifies a raw [`SessionError`] into [`CoordinatorError`], pulling
@@ -52,50 +105,82 @@ fn classify(err: SessionError) -> CoordinatorError {
         SessionError::Conflict { path, reason } => {
             CoordinatorError::RegionConflict { path, reason }
         }
+        SessionError::Drift { path } => CoordinatorError::Drift { path },
+        SessionError::Exists { path } => CoordinatorError::Exists { path },
+        SessionError::NotFound { path } => CoordinatorError::NotFound { path },
         other => CoordinatorError::Session(other),
     }
 }
 
-/// Coordinates a single region-anchored edit against a `NodeId`.
+/// Coordinates region-anchored edits + whole-file legs against `NodeId`s.
 ///
-/// Owns one `bage::session::Session` (and therefore one WAL directory) plus
-/// the [`NodeLocatorResolver`] that turns a `NodeId` into the `Locator` the
-/// edit is anchored against.
+/// Owns exactly ONE long-lived `bage::session::Session` (and therefore one
+/// durable WAL home) for the whole process. Server-owned lifecycle (G2):
+/// the single shared `Session` is what makes same-file cross-call
+/// serialization work — bage's per-file lock map lives inside the `Session`,
+/// so two edits to the same file serialize ONLY when they go through the
+/// SAME `Session` instance (a fresh per-call `Session` would carry its own
+/// empty lock map and let concurrent same-file writers interleave, SPEC
+/// §6.7.6.1). The resolver is NOT owned — it is passed per [`apply_edit`]
+/// call, since the node→locator lookup is request-scoped (the caller already
+/// holds the node it fetched) while the WAL-backed `Session` is not.
 pub struct Coordinator {
     session: Session,
-    resolver: Box<dyn NodeLocatorResolver>,
 }
 
 impl Coordinator {
-    /// Builds a coordinator with a fresh `Session` rooted at `wal_dir`,
-    /// using bage's real tree-sitter `Adapter` and `XxHasher` — the exact
-    /// combination `hylla-ingest` used to produce the locators this
-    /// coordinator resolves edits against, so region hashes always agree.
-    pub fn new(wal_dir: impl Into<PathBuf>, resolver: Box<dyn NodeLocatorResolver>) -> Self {
+    /// Builds a coordinator with one `Session` rooted at the durable
+    /// `wal_dir`, using bage's real tree-sitter `Adapter` and `XxHasher` —
+    /// the exact combination `hylla-ingest` used to produce the locators this
+    /// coordinator resolves edits against, so region hashes always agree. The
+    /// directory need not exist: bage's WAL append creates it lazily and
+    /// [`recover`](Self::recover) tolerates its absence.
+    pub fn new(wal_dir: impl Into<PathBuf>) -> Self {
         Self {
             session: Session::new(Box::new(Adapter::new()), Box::new(XxHasher), wal_dir.into()),
-            resolver,
         }
+    }
+
+    /// Startup crash-recovery (G2, SPEC §6.7.6 step 5): replays any WAL
+    /// intent left dangling by a process that crashed between a prepare and
+    /// its commit, converging every affected file back to a consistent state
+    /// and clearing the WAL so no intent replays twice. A no-op (never an
+    /// error) when the WAL home is empty or absent — the common clean-start
+    /// case — so it is always safe to call once before serving.
+    pub fn recover(&self) -> Result<(), CoordinatorError> {
+        self.session
+            .recover(&self.session.wal_dir)
+            .map_err(classify)
     }
 
     /// Applies a single region-anchored edit to `node_id`'s current
     /// locator, replacing its span with `new_text`.
     ///
-    /// Resolves `node_id` to a `Locator`, converts it to the `Region`/
-    /// `FileAnchor` pair bage needs, then drives `prepare` → `commit`. An
-    /// `Exact` or `Shifted` resolve inside bage proceeds (`Shifted` lands at
-    /// the NEW offset, never the stale one — bage's no-lost-update
-    /// contract); a `Conflict`/`Ambiguous` resolve is a hard reject
-    /// surfaced as [`CoordinatorError::RegionConflict`]. If `commit` itself
-    /// rejects (e.g. a concurrent writer raced this one under the file
-    /// lock), the plan's WAL intent is rolled back before returning the
-    /// error.
+    /// Resolves `node_id` via `resolver` to a `Locator`, converts it to the
+    /// `Region`/`FileAnchor` pair bage needs, then drives `prepare` →
+    /// `commit`. An `Exact` or `Shifted` resolve inside bage proceeds
+    /// (`Shifted` lands at the NEW offset, never the stale one — bage's
+    /// no-lost-update contract); a `Conflict`/`Ambiguous` resolve is a hard
+    /// reject surfaced as [`CoordinatorError::RegionConflict`]. `commit`
+    /// re-resolves under this `Session`'s per-file lock, so a concurrent
+    /// same-file writer that raced this one either serializes behind it or,
+    /// if the winner already rewrote the region, hard-rejects here — never a
+    /// silent interleave (SPEC §6.7.6.1). On a commit reject the plan's WAL
+    /// intent is rolled back before returning the error.
+    ///
+    /// Returns the [`AppliedEdit`] pair: the `EditResult` plus the live
+    /// post-edit bytes read back and VERIFIED against
+    /// `new_file_raw_hash` — a read-back that no longer matches (an external
+    /// writer raced the commit) is a loud
+    /// [`CoordinatorError::PostEditDrift`], never silently-mismatched
+    /// grounding for the graph fold.
     pub fn apply_edit(
         &self,
+        resolver: &dyn NodeLocatorResolver,
         node_id: &NodeId,
         new_text: impl Into<String>,
-    ) -> Result<EditResult, CoordinatorError> {
-        let locator = self.resolver.locate(node_id)?;
+    ) -> Result<AppliedEdit, CoordinatorError> {
+        let locator = resolver.locate(node_id)?;
         let edit = region::Edit {
             region: locator_to_region(&locator),
             new_text: new_text.into(),
@@ -108,7 +193,19 @@ impl Coordinator {
             .map_err(classify)?;
 
         match self.session.commit(&plan) {
-            Ok(mut results) => Ok(results.remove(0)),
+            Ok(mut results) => {
+                let result = results.remove(0);
+                let post_bytes = std::fs::read(&result.path).map_err(|source| {
+                    CoordinatorError::PostEditRead {
+                        path: result.path.clone(),
+                        source,
+                    }
+                })?;
+                if raw_hash(&XxHasher, &post_bytes) != result.new_file_raw_hash {
+                    return Err(CoordinatorError::PostEditDrift { path: result.path });
+                }
+                Ok(AppliedEdit { result, post_bytes })
+            }
             Err(err) => {
                 // Best-effort cleanup: commit already failed, so a secondary
                 // rollback failure has nothing new to tell the caller — the
@@ -117,6 +214,58 @@ impl Coordinator {
                 Err(classify(err))
             }
         }
+    }
+
+    /// Creates a new file at `path` with `content`, returning the whole-file
+    /// [`EditResult`] (byte/line span + recomputed hashes over the entire new
+    /// bytes) a caller folds into a freshly-minted file [`hylla_model::Node`].
+    ///
+    /// Whole-file legs need no `NodeId` resolve — bage's `create_file` is
+    /// self-contained (its own per-file lock + WAL, no `prepare`/`commit`
+    /// pair), so this bypasses the resolver entirely. A pre-existing path is a
+    /// hard [`CoordinatorError::Exists`] reject (no clobber, SPEC §8.1); a
+    /// format/lint/parse-floor failure over `content` rejects with nothing
+    /// written.
+    pub fn create_file(&self, path: &str, content: &str) -> Result<EditResult, CoordinatorError> {
+        self.session
+            .create_file(path, content, None)
+            .map_err(classify)
+    }
+
+    /// Deletes `path`, gated by `expected_raw_hash`, returning the confirmed
+    /// [`DeleteResult`] a caller uses to close the file node's version window.
+    ///
+    /// A live-bytes drift from `expected_raw_hash` is a hard
+    /// [`CoordinatorError::Drift`] reject that unlinks NOTHING (bage never
+    /// discards bytes the caller did not see); a missing path is
+    /// [`CoordinatorError::NotFound`].
+    pub fn delete_file(
+        &self,
+        path: &str,
+        expected_raw_hash: &str,
+    ) -> Result<DeleteResult, CoordinatorError> {
+        self.session
+            .delete_file(path, expected_raw_hash)
+            .map_err(classify)
+    }
+
+    /// Relocates `from` to `to`, preserving the bytes unchanged, returning the
+    /// [`MoveResult`] whose `dest` carries the destination's whole-file
+    /// [`EditResult`].
+    ///
+    /// Gated by the source `expected_raw_hash` (drift = hard
+    /// [`CoordinatorError::Drift`] reject) and destination non-existence
+    /// (clobber = [`CoordinatorError::Exists`] reject). On any reject NOTHING
+    /// moves.
+    pub fn move_file(
+        &self,
+        from: &str,
+        to: &str,
+        expected_raw_hash: &str,
+    ) -> Result<MoveResult, CoordinatorError> {
+        self.session
+            .move_file(from, to, expected_raw_hash)
+            .map_err(classify)
     }
 }
 
@@ -161,10 +310,17 @@ mod tests {
         }
     }
 
-    fn coordinator_with(wal_dir: &std::path::Path, node: NodeId, locator: Locator) -> Coordinator {
+    /// Builds a coordinator over `wal_dir` plus a one-entry resolver for
+    /// `node` — the resolver is now a per-call argument (server-owned session,
+    /// request-scoped resolver), so tests carry it alongside the coordinator.
+    fn coordinator_with(
+        wal_dir: &std::path::Path,
+        node: NodeId,
+        locator: Locator,
+    ) -> (Coordinator, InMemoryLocatorResolver) {
         let mut resolver = InMemoryLocatorResolver::new();
         resolver.insert(node, locator);
-        Coordinator::new(wal_dir.to_path_buf(), Box::new(resolver))
+        (Coordinator::new(wal_dir.to_path_buf()), resolver)
     }
 
     fn read(path: &camino::Utf8Path) -> String {
@@ -180,15 +336,75 @@ mod tests {
 
         let node = node_id("main.go/a");
         let locator = locator_for(path.as_str(), GO_SRC, "func a() {}");
-        let coordinator = coordinator_with(wal_dir.path(), node.clone(), locator);
+        let (coordinator, resolver) = coordinator_with(wal_dir.path(), node.clone(), locator);
 
-        let result = coordinator
-            .apply_edit(&node, "func a() { return }")
+        let applied = coordinator
+            .apply_edit(&resolver, &node, "func a() { return }")
             .unwrap();
 
-        assert_eq!(result.path, path.as_str());
+        assert_eq!(applied.result.path, path.as_str());
         let live = read(&path);
         assert!(live.contains("func a() { return }"), "{live}");
+        assert_eq!(
+            applied.post_bytes,
+            live.as_bytes(),
+            "returned post-edit bytes ARE the live file"
+        );
+    }
+
+    /// G2 crash-recovery (SPEC §6.7.6 step 5): a process that crashes AFTER a
+    /// prepare recorded its WAL intent but BEFORE the matching commit leaves a
+    /// dangling intent in the durable WAL home. On restart a fresh
+    /// `Coordinator` over the SAME home `recover()`s it: the source file
+    /// converges back to its pre-edit bytes (prepare stages nothing live, so
+    /// there is no half-applied edit) and the WAL is cleared so no intent can
+    /// ever replay twice — leaving nothing for the graph leg (which never ran,
+    /// since commit never ran) to be inconsistent with.
+    #[test]
+    fn recover_converges_a_dangling_prepared_intent_and_clears_the_wal() {
+        use bage::region;
+
+        use crate::resolve::{locator_to_anchor, locator_to_region};
+
+        let dir = tempfile::tempdir().unwrap();
+        // A DURABLE WAL home that outlives the "crashed" session — this is the
+        // server-owned config-driven home in production; here a tempdir that
+        // both the pre-crash and post-restart coordinators point at.
+        let wal_dir = tempfile::tempdir().unwrap();
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("main.go")).unwrap();
+        fs::write(&path, GO_SRC).unwrap();
+
+        let locator = locator_for(path.as_str(), GO_SRC, "func a() {}");
+
+        // "Session 1": prepare records the WAL intent, then the process
+        // crashes — modelled by dropping the plan without committing.
+        let wal_log = wal_dir.path().join("wal.log");
+        {
+            let crashed = Coordinator::new(wal_dir.path().to_path_buf());
+            let edit = region::Edit {
+                region: locator_to_region(&locator),
+                new_text: "func a() { return }".into(),
+            };
+            let anchor = locator_to_anchor(&locator);
+            let _plan = crashed
+                .session
+                .prepare(&[edit], std::slice::from_ref(&anchor))
+                .unwrap();
+            assert!(wal_log.exists(), "prepare persisted a WAL intent");
+            assert_eq!(read(&path), GO_SRC, "prepare stages nothing to the file");
+            // `crashed` (and `_plan`) drop here with the intent still on disk.
+        }
+
+        // "Restart": a fresh Coordinator over the SAME durable WAL home
+        // recovers the dangling intent.
+        let restarted = Coordinator::new(wal_dir.path().to_path_buf());
+        restarted.recover().unwrap();
+
+        assert_eq!(read(&path), GO_SRC, "file converged to its pre-edit bytes");
+        assert!(!wal_log.exists(), "no dangling intent survives recovery");
+        // Idempotent: a second recover over the now-clean home is a no-op.
+        restarted.recover().unwrap();
+        assert_eq!(read(&path), GO_SRC);
     }
 
     #[test]
@@ -207,15 +423,17 @@ mod tests {
         // Anchored against the pre-header source, so the stale offset is
         // wrong on disk but the region_hash still matches the shifted node.
         let locator = locator_for(path.as_str(), GO_SRC, "func c() {}");
-        let coordinator = coordinator_with(wal_dir.path(), node.clone(), locator);
+        let (coordinator, resolver) = coordinator_with(wal_dir.path(), node.clone(), locator);
 
-        let result = coordinator.apply_edit(&node, "func c() { _ = 0 }").unwrap();
+        let applied = coordinator
+            .apply_edit(&resolver, &node, "func c() { _ = 0 }")
+            .unwrap();
 
         let live = read(&path);
         assert!(live.contains("func c() { _ = 0 }"), "{live}");
         assert!(live.starts_with("// header\n"), "{live}");
         assert_ne!(
-            result.changed_start,
+            applied.result.changed_start,
             GO_SRC.find("func c() {}").unwrap(),
             "must land at the shifted offset, not the stale one"
         );
@@ -233,10 +451,10 @@ mod tests {
 
         let node = node_id("main.go/a");
         let locator = locator_for(path.as_str(), GO_SRC, "func a() {}");
-        let coordinator = coordinator_with(wal_dir.path(), node.clone(), locator);
+        let (coordinator, resolver) = coordinator_with(wal_dir.path(), node.clone(), locator);
 
         let err = coordinator
-            .apply_edit(&node, "func a() { return }")
+            .apply_edit(&resolver, &node, "func a() { return }")
             .unwrap_err();
 
         assert!(
@@ -263,14 +481,134 @@ mod tests {
 
         let node = node_id("notes.txt/dup");
         let locator = locator_for(path.as_str(), original, "dup\n");
-        let coordinator = coordinator_with(wal_dir.path(), node.clone(), locator);
+        let (coordinator, resolver) = coordinator_with(wal_dir.path(), node.clone(), locator);
 
-        let err = coordinator.apply_edit(&node, "replaced\n").unwrap_err();
+        let err = coordinator
+            .apply_edit(&resolver, &node, "replaced\n")
+            .unwrap_err();
 
         assert!(
             matches!(err, CoordinatorError::RegionConflict { .. }),
             "{err}"
         );
         assert_eq!(read(&path), live_src);
+    }
+
+    /// A `Coordinator` for the whole-file legs — they address files by path,
+    /// not by a resolved `NodeId`, so no resolver is involved at all.
+    fn bare_coordinator(wal_dir: &std::path::Path) -> Coordinator {
+        Coordinator::new(wal_dir.to_path_buf())
+    }
+
+    #[test]
+    fn create_file_lands_new_bytes_and_returns_whole_file_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let wal_dir = tempfile::tempdir().unwrap();
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("new.go")).unwrap();
+        let coordinator = bare_coordinator(wal_dir.path());
+
+        let result = coordinator.create_file(path.as_str(), GO_SRC).unwrap();
+
+        assert_eq!(result.path, path.as_str());
+        assert_eq!(result.changed_start, 0);
+        assert_eq!(result.changed_end, GO_SRC.len());
+        assert_eq!(read(&path), GO_SRC);
+        assert_eq!(
+            result.new_file_raw_hash,
+            raw_hash(&XxHasher, GO_SRC.as_bytes()),
+            "whole-file raw_hash matches the landed bytes"
+        );
+    }
+
+    #[test]
+    fn create_file_on_existing_path_is_a_typed_exists_reject() {
+        let dir = tempfile::tempdir().unwrap();
+        let wal_dir = tempfile::tempdir().unwrap();
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("main.go")).unwrap();
+        fs::write(&path, GO_SRC).unwrap();
+        let coordinator = bare_coordinator(wal_dir.path());
+
+        let err = coordinator
+            .create_file(path.as_str(), "package other\n")
+            .unwrap_err();
+
+        assert!(matches!(err, CoordinatorError::Exists { .. }), "{err}");
+        assert_eq!(read(&path), GO_SRC, "no clobber — original preserved");
+    }
+
+    #[test]
+    fn delete_file_with_stale_raw_hash_hard_rejects_touching_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let wal_dir = tempfile::tempdir().unwrap();
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("main.go")).unwrap();
+        fs::write(&path, GO_SRC).unwrap();
+        let coordinator = bare_coordinator(wal_dir.path());
+
+        // A raw_hash the live bytes do NOT match — bage must refuse to unlink.
+        let stale = raw_hash(&XxHasher, b"package different\n");
+        let err = coordinator.delete_file(path.as_str(), &stale).unwrap_err();
+
+        assert!(matches!(err, CoordinatorError::Drift { .. }), "{err}");
+        assert!(path.exists(), "the file was NOT unlinked");
+        assert_eq!(read(&path), GO_SRC);
+    }
+
+    #[test]
+    fn delete_file_with_matching_raw_hash_unlinks_and_confirms_the_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let wal_dir = tempfile::tempdir().unwrap();
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("main.go")).unwrap();
+        fs::write(&path, GO_SRC).unwrap();
+        let coordinator = bare_coordinator(wal_dir.path());
+
+        let expected = raw_hash(&XxHasher, GO_SRC.as_bytes());
+        let result = coordinator.delete_file(path.as_str(), &expected).unwrap();
+
+        assert_eq!(result.path, path.as_str());
+        assert_eq!(result.raw_hash, expected);
+        assert!(!path.exists(), "the file was unlinked");
+    }
+
+    #[test]
+    fn move_file_relocates_bytes_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let wal_dir = tempfile::tempdir().unwrap();
+        let from = Utf8PathBuf::from_path_buf(dir.path().join("old.go")).unwrap();
+        let to = Utf8PathBuf::from_path_buf(dir.path().join("new.go")).unwrap();
+        fs::write(&from, GO_SRC).unwrap();
+        let coordinator = bare_coordinator(wal_dir.path());
+
+        let expected = raw_hash(&XxHasher, GO_SRC.as_bytes());
+        let result = coordinator
+            .move_file(from.as_str(), to.as_str(), &expected)
+            .unwrap();
+
+        assert_eq!(result.from, from.as_str());
+        assert_eq!(result.dest.path, to.as_str());
+        assert!(!from.exists(), "source unlinked");
+        assert_eq!(read(&to), GO_SRC, "bytes relocated unchanged");
+        assert_eq!(
+            result.dest.new_file_raw_hash, expected,
+            "moved bytes keep their raw_hash"
+        );
+    }
+
+    #[test]
+    fn move_file_with_stale_source_raw_hash_hard_rejects_touching_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let wal_dir = tempfile::tempdir().unwrap();
+        let from = Utf8PathBuf::from_path_buf(dir.path().join("old.go")).unwrap();
+        let to = Utf8PathBuf::from_path_buf(dir.path().join("new.go")).unwrap();
+        fs::write(&from, GO_SRC).unwrap();
+        let coordinator = bare_coordinator(wal_dir.path());
+
+        let stale = raw_hash(&XxHasher, b"package different\n");
+        let err = coordinator
+            .move_file(from.as_str(), to.as_str(), &stale)
+            .unwrap_err();
+
+        assert!(matches!(err, CoordinatorError::Drift { .. }), "{err}");
+        assert!(from.exists(), "source preserved");
+        assert!(!to.exists(), "destination never created");
     }
 }

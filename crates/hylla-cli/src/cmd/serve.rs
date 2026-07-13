@@ -26,7 +26,18 @@ use crate::cmd::common;
 /// note), not this command's; this CLI serves the full surface directly.
 pub async fn run(config_path: Option<&Utf8Path>) -> anyhow::Result<()> {
     let storage = common::open_storage(config_path).await?;
-    let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+    // The durable, config-resolved WAL home the GDD edit-session recovers
+    // from — one home for the whole process, unlike the retired per-call
+    // scratch dir (SPEC §6.7.6, G2).
+    let wal_dir = common::resolve_gdd_wal_dir(config_path)?;
+    let server =
+        HyllaServer::with_gdd_wal(ScopeBinding::unrestricted(), Arc::new(storage), wal_dir);
+    // Startup crash-recovery: converge any edit-session intent a prior
+    // process left dangling BEFORE serving (SPEC §6.7.6 step 5). Fail loud —
+    // a WAL that cannot be recovered must not be silently served over.
+    server
+        .recover_gdd()
+        .context("recover GDD edit-session WAL on startup")?;
 
     tracing::info!("hylla: serving MCP over stdio");
     hylla_mcp::serve_stdio(server)

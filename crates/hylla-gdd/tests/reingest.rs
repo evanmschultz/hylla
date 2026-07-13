@@ -10,10 +10,12 @@ use bage::region::hash_region;
 use bage::session::Session;
 use camino::Utf8PathBuf;
 use futures::StreamExt as _;
-use hylla_gdd::{RenamePlan, reingest_changeset, rename_changeset};
+use hylla_gdd::{
+    RenamePlan, reingest_changeset, reingest_intersection_changeset, rename_changeset,
+};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus, HashHex, Locator,
-    Node, NodeCore, NodeIdBuilder, Scope, Version, VersionWindow,
+    Node, NodeCore, NodeId, NodeIdBuilder, Scope, Version, VersionWindow,
 };
 use hylla_storage_libsql::LibsqlStorage;
 
@@ -277,4 +279,618 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
             .any(|e| e.from == other_id && e.to == new_id),
         "the migrated edge must reference the new identity"
     );
+}
+
+/// Drives one real bage edit of `node`'s region on the live `path`, returning
+/// the genuine `EditResult` (same two-phase protocol the Coordinator uses).
+fn bage_edit(locator: &Locator, new_text: &str) -> bage::region::EditResult {
+    let wal = tempfile::tempdir().unwrap();
+    let session = Session::new(
+        Box::new(Adapter::new()),
+        Box::new(XxHasher),
+        wal.path().into(),
+    );
+    let plan = session
+        .prepare(
+            &[bage::region::Edit {
+                region: hylla_gdd::resolve::locator_to_region(locator),
+                new_text: new_text.to_string(),
+            }],
+            std::slice::from_ref(&hylla_gdd::resolve::locator_to_anchor(locator)),
+        )
+        .unwrap();
+    session.commit(&plan).unwrap().remove(0)
+}
+
+/// G3 acceptance (end-to-end, real bage + in-process libsql): a multi-decl
+/// file with graph nodes for `func a` and `func b`. Editing `a` (grows it)
+/// must, in the SAME re-ingest, (1) refresh sibling `b`'s denormalized
+/// `file_raw_hash` to the LIVE file's bytes and (2) shift b's byte offsets, so
+/// a SECOND edit on `b` resolves `Exact` (lands at b's stored offset), not
+/// `Shifted` off a stale hash/offset.
+#[tokio::test]
+async fn intersection_reingest_keeps_siblings_exact_after_an_edit() {
+    let src_dir = tempfile::tempdir().unwrap();
+    let path = Utf8PathBuf::from_path_buf(src_dir.path().join("main.go")).unwrap();
+    std::fs::write(&path, GO_SRC).unwrap();
+
+    let artifact = artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let a_id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+    let b_id = NodeIdBuilder::new(&artifact).segment("main.go/b").build();
+
+    let mk = |id: NodeId, needle: &str| Node {
+        core: NodeCore {
+            id,
+            scope: scope.clone(),
+            kind: "code.Function".into(),
+            name: needle.into(),
+            locator: Some(locator_for(path.as_str(), GO_SRC, needle)),
+            content: None,
+        },
+        version: VersionWindow::open(Version::new(1)),
+        enrichment: None,
+    };
+
+    let storage = store().await;
+    storage
+        .apply(hylla_model::ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: vec![
+                mk(a_id.clone(), "func a() {}"),
+                mk(b_id.clone(), "func b() {}"),
+            ],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed a + b");
+
+    // Edit `a` on the live file → real EditResult, then intersection re-ingest.
+    let a_loc = storage
+        .get_node(&scope, &a_id)
+        .await
+        .unwrap()
+        .core
+        .locator
+        .unwrap();
+    let edit = bage_edit(&a_loc, "func a() { return }");
+
+    let file_nodes: Vec<Node> = storage
+        .nodes(hylla_model::NodeQuery {
+            scope: Some(scope.clone()),
+            file_path: Some(path.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("row"))
+        .collect()
+        .await;
+    let post = std::fs::read(&path).expect("live post-edit bytes");
+    let cs = reingest_intersection_changeset(
+        scope.clone(),
+        &a_id,
+        &file_nodes,
+        &edit,
+        &post,
+        Version::new(2),
+    )
+    .expect("intersection changeset");
+    storage
+        .apply(cs)
+        .await
+        .expect("apply intersection reingest");
+
+    // (1) Sibling b's stored file_raw_hash now matches the LIVE file bytes.
+    let live = std::fs::read(&path).unwrap();
+    let live_raw = raw_hash(&XxHasher, &live);
+    let b_after = storage.get_node(&scope, &b_id).await.unwrap();
+    let b_loc = b_after.core.locator.clone().unwrap();
+    assert_eq!(
+        b_loc.file_raw_hash.as_str(),
+        live_raw,
+        "sibling file_raw_hash must match live bytes post-edit"
+    );
+    assert_eq!(b_after.version.version_start, Version::new(2));
+
+    // (2) A second edit on b resolves Exact — it lands at b's STORED offset
+    // (Shifted resolution would land at a different offset than stored).
+    let edit_b = bage_edit(&b_loc, "func b() { return }");
+    assert_eq!(
+        edit_b.changed_start, b_loc.start_byte as usize,
+        "second edit resolves Exact at b's stored offset, not Shifted"
+    );
+    let live2 = std::fs::read_to_string(&path).unwrap();
+    assert!(live2.contains("func a() { return }"), "{live2}");
+    assert!(live2.contains("func b() { return }"), "{live2}");
+}
+
+/// Builds one open-at-v1 node over `src`'s `[s, e)` span for the QA fixtures
+/// below — locator hashes grounded in the real pre-edit bytes.
+fn qa_node(
+    artifact: &ArtifactRef,
+    path: &Utf8PathBuf,
+    src: &str,
+    seg: &str,
+    kind: &str,
+    name: &str,
+    (s, e): (usize, usize),
+) -> Node {
+    Node {
+        core: NodeCore {
+            id: NodeIdBuilder::new(artifact).segment(seg).build(),
+            scope: Scope::Artifact(artifact.clone()),
+            kind: kind.into(),
+            name: name.into(),
+            locator: Some(Locator {
+                file_path: path.clone(),
+                start_byte: s as u64,
+                end_byte: e as u64,
+                start_line: 1,
+                start_col: 0,
+                end_line: 1,
+                end_col: 0,
+                region_hash: HashHex::parse(hash_region(src.as_bytes(), s, e)).unwrap(),
+                file_raw_hash: HashHex::parse(raw_hash(&XxHasher, src.as_bytes())).unwrap(),
+                file_norm_hash: HashHex::parse(norm_hash(&XxHasher, src.as_bytes())).unwrap(),
+            }),
+            content: None,
+        },
+        version: VersionWindow::open(Version::new(1)),
+        enrichment: None,
+    }
+}
+
+/// G3-R2 residual acceptance (independent QA repro, REAL bage Session edit +
+/// in-process libsql — no hand-built `EditResult`): `struct S; impl S {..}`,
+/// a whole-file edit DELETES `struct S`. At HEAD the struct node's window is
+/// CLOSED at next_version (name-only matching used to refresh it onto the
+/// impl's span), the impl node is refreshed from live post-edit bytes, and no
+/// two open rows share a span.
+#[tokio::test]
+async fn qa_deleting_struct_closes_window_at_head_with_no_duplicate_spans() {
+    const RS_SRC: &str = "struct S;\n\nimpl S {\n    fn m(&self) -> i32 {\n        1\n    }\n}\n";
+    let src_dir = tempfile::tempdir().unwrap();
+    let path = Utf8PathBuf::from_path_buf(src_dir.path().join("lib.rs")).unwrap();
+    std::fs::write(&path, RS_SRC).unwrap();
+
+    let artifact = artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let file_node = qa_node(
+        &artifact,
+        &path,
+        RS_SRC,
+        "lib.rs",
+        "code.source_file",
+        "lib.rs",
+        (0, RS_SRC.len()),
+    );
+    let st = qa_node(
+        &artifact,
+        &path,
+        RS_SRC,
+        "lib.rs/S",
+        "code.struct_item",
+        "S",
+        (0, "struct S;".len()),
+    );
+    let imp = qa_node(
+        &artifact,
+        &path,
+        RS_SRC,
+        "lib.rs/impl",
+        "code.impl_item",
+        "S",
+        (
+            RS_SRC.find("impl S").unwrap(),
+            RS_SRC.rfind('}').unwrap() + 1,
+        ),
+    );
+    let (file_id, st_id, imp_id) = (
+        file_node.core.id.clone(),
+        st.core.id.clone(),
+        imp.core.id.clone(),
+    );
+
+    let storage = store().await;
+    storage
+        .apply(hylla_model::ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: vec![file_node.clone(), st, imp],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed file + struct + impl");
+
+    // REAL whole-file bage edit that deletes `struct S;` — impl survives.
+    let post_text = RS_SRC.replacen("struct S;\n\n", "", 1);
+    let edit = bage_edit(file_node.core.locator.as_ref().unwrap(), &post_text);
+    let post = std::fs::read(&path).expect("live post-edit bytes");
+    assert_eq!(post, post_text.as_bytes(), "bage committed the deletion");
+
+    let file_nodes: Vec<Node> = storage
+        .nodes(hylla_model::NodeQuery {
+            scope: Some(scope.clone()),
+            file_path: Some(path.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("row"))
+        .collect()
+        .await;
+    let cs = reingest_intersection_changeset(
+        scope.clone(),
+        &file_id,
+        &file_nodes,
+        &edit,
+        &post,
+        Version::new(2),
+    )
+    .expect("intersection fold");
+    storage.apply(cs).await.expect("apply intersection");
+
+    // Struct node: gone at HEAD, window closed at v2, v1 row still queryable.
+    assert!(
+        storage.get_node(&scope, &st_id).await.is_err(),
+        "deleted struct must not be HEAD"
+    );
+    let closed = storage
+        .nodes(hylla_model::NodeQuery {
+            scope: Some(scope.clone()),
+            as_of_version: Some(Version::new(1)),
+            file_path: Some(path.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("row"))
+        .collect::<Vec<Node>>()
+        .await
+        .into_iter()
+        .find(|n| n.core.id == st_id)
+        .expect("struct row visible as_of v1");
+    assert_eq!(
+        closed.version.version_end,
+        Some(Version::new(2)),
+        "struct window CLOSED at next_version"
+    );
+
+    // Impl node: open at HEAD, span + hash grounded in live post-edit bytes.
+    let imp_after = storage.get_node(&scope, &imp_id).await.expect("impl HEAD");
+    assert!(imp_after.version.is_open());
+    let li = imp_after.core.locator.as_ref().unwrap();
+    assert_eq!(li.start_byte, post_text.find("impl S").unwrap() as u64);
+    assert_eq!(
+        li.region_hash.as_str(),
+        hash_region(&post, li.start_byte as usize, li.end_byte as usize),
+        "impl refreshed from live bytes, not the dead struct's span"
+    );
+
+    // HEAD invariant: one open row per identity, no two open rows share a span.
+    let head: Vec<Node> = storage
+        .nodes(hylla_model::NodeQuery {
+            scope: Some(scope.clone()),
+            file_path: Some(path.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("row"))
+        .collect()
+        .await;
+    let mut spans: Vec<(u64, u64)> = head
+        .iter()
+        .map(|n| {
+            let l = n.core.locator.as_ref().unwrap();
+            (l.start_byte, l.end_byte)
+        })
+        .collect();
+    let mut ids: Vec<String> = head.iter().map(|n| n.core.id.to_string()).collect();
+    let (span_count, id_count) = (spans.len(), ids.len());
+    spans.sort_unstable();
+    spans.dedup();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(spans.len(), span_count, "no two open rows share a span");
+    assert_eq!(ids.len(), id_count, "one open row per identity");
+}
+
+/// G3-R2 residual falsification (same-name SAME-kind collision): two
+/// `function_item` declarations both named `m` (an impl method and a free fn)
+/// survive a whole-file edit. The contained fold must fail loud with
+/// [`hylla_gdd::ReingestError::AmbiguousContained`] `count: 2` — never pick
+/// one silently.
+#[tokio::test]
+async fn qa_two_same_kind_same_name_survivors_fail_loud() {
+    const RS_SRC: &str =
+        "impl S {\n    fn m(&self) -> i32 {\n        1\n    }\n}\n\nfn m() -> i32 {\n    2\n}\n";
+    let src_dir = tempfile::tempdir().unwrap();
+    let path = Utf8PathBuf::from_path_buf(src_dir.path().join("lib.rs")).unwrap();
+    std::fs::write(&path, RS_SRC).unwrap();
+
+    let artifact = artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let file_node = qa_node(
+        &artifact,
+        &path,
+        RS_SRC,
+        "lib.rs",
+        "code.source_file",
+        "lib.rs",
+        (0, RS_SRC.len()),
+    );
+    let method = qa_node(
+        &artifact,
+        &path,
+        RS_SRC,
+        "lib.rs/impl/m",
+        "code.function_item",
+        "m",
+        (
+            RS_SRC.find("fn m(&self)").unwrap(),
+            RS_SRC.find("\n    }").unwrap() + "\n    }".len(),
+        ),
+    );
+    let file_id = file_node.core.id.clone();
+
+    // Whole-file edit that keeps BOTH `m` declarations alive.
+    let post_text = RS_SRC.replacen("1\n", "3\n", 1);
+    let edit = bage_edit(file_node.core.locator.as_ref().unwrap(), &post_text);
+    let post = std::fs::read(&path).unwrap();
+
+    let err = reingest_intersection_changeset(
+        scope,
+        &file_id,
+        &[file_node, method],
+        &edit,
+        &post,
+        Version::new(2),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            hylla_gdd::ReingestError::AmbiguousContained { count: 2, .. }
+        ),
+        "{err}"
+    );
+}
+
+/// G3-R2 terminal regression (cross-scope same-name same-kind DELETION):
+/// an impl method `m` and a free fn `m` both exist; the edit deletes the
+/// METHOD. The surviving free `m` is a same-(name, kind) candidate for the
+/// dead method node — the old scope-blind key silently refreshed the dead
+/// method onto the free fn's span (duplicate-span open rows at HEAD, the
+/// exact G3-R2 bug class one scope deeper). The fully-qualified
+/// (scope-chain, name, kind) key + cross-node contention (the free node
+/// owns its verbatim-surviving block by content hash) must CLOSE the dead
+/// method and refresh ONLY the free fn.
+#[tokio::test]
+async fn qa_cross_scope_deletion_must_not_refresh_onto_the_other_scopes_decl() {
+    const RS_SRC: &str =
+        "impl S {\n    fn m(&self) -> i32 {\n        1\n    }\n}\n\nfn m() -> i32 {\n    2\n}\n";
+    let src_dir = tempfile::tempdir().unwrap();
+    let path = Utf8PathBuf::from_path_buf(src_dir.path().join("lib.rs")).unwrap();
+    std::fs::write(&path, RS_SRC).unwrap();
+
+    let artifact = artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let file_node = qa_node(
+        &artifact,
+        &path,
+        RS_SRC,
+        "lib.rs",
+        "code.source_file",
+        "lib.rs",
+        (0, RS_SRC.len()),
+    );
+    let method = qa_node(
+        &artifact,
+        &path,
+        RS_SRC,
+        "lib.rs/impl/m",
+        "code.function_item",
+        "m",
+        (
+            RS_SRC.find("fn m(&self)").unwrap(),
+            RS_SRC.find("\n    }").unwrap() + "\n    }".len(),
+        ),
+    );
+    let free = qa_node(
+        &artifact,
+        &path,
+        RS_SRC,
+        "lib.rs/m",
+        "code.function_item",
+        "m",
+        (RS_SRC.find("fn m() -> i32").unwrap(), RS_SRC.len() - 1),
+    );
+    let (file_id, method_id, free_id) = (
+        file_node.core.id.clone(),
+        method.core.id.clone(),
+        free.core.id.clone(),
+    );
+
+    // Whole-file edit deleting ONLY the method — the free fn survives.
+    let post_text = RS_SRC.replacen(
+        "impl S {\n    fn m(&self) -> i32 {\n        1\n    }\n}",
+        "impl S {}",
+        1,
+    );
+    let edit = bage_edit(file_node.core.locator.as_ref().unwrap(), &post_text);
+    let post = std::fs::read(&path).unwrap();
+
+    let cs = reingest_intersection_changeset(
+        scope,
+        &file_id,
+        &[file_node, method, free],
+        &edit,
+        &post,
+        Version::new(2),
+    )
+    .expect("scope-aware fold resolves the cross-scope deletion, no loud arm needed");
+
+    let out_method = cs
+        .nodes
+        .iter()
+        .find(|n| n.core.id == method_id)
+        .expect("method row present");
+    assert!(
+        !out_method.version.is_open(),
+        "deleted method must CLOSE, not refresh onto the free fn's span"
+    );
+    assert_eq!(out_method.version.version_end, Some(Version::new(2)));
+    let out_free = cs.nodes.iter().find(|n| n.core.id == free_id).unwrap();
+    assert!(out_free.version.is_open(), "free fn survives");
+    let lf = out_free.core.locator.as_ref().unwrap();
+    assert_eq!(
+        lf.start_byte,
+        post_text.find("fn m() -> i32").unwrap() as u64,
+        "free fn refreshed to its live post-edit span"
+    );
+    let open_spans: Vec<(u64, u64)> = cs
+        .nodes
+        .iter()
+        .filter(|n| n.version.is_open())
+        .map(|n| {
+            let l = n.core.locator.as_ref().unwrap();
+            (l.start_byte, l.end_byte)
+        })
+        .collect();
+    let mut deduped = open_spans.clone();
+    deduped.sort_unstable();
+    deduped.dedup();
+    assert_eq!(
+        deduped.len(),
+        open_spans.len(),
+        "no two open rows share a span: {open_spans:?}"
+    );
+}
+
+/// G3-R1/G5-2 acceptance (end-to-end, REAL nested decls: bage Coordinator +
+/// in-process libsql): a Rust `impl` block (outer) containing a method
+/// (inner). Editing the INNER method must recompute the ENCLOSING outer
+/// node's `region_hash` from the live post-edit bytes — so a SECOND
+/// `apply_edit` on the OUTER node resolves `Exact` and lands, where the old
+/// stale-hash carry-over made bage hard-reject a legitimate edit.
+#[tokio::test]
+async fn enclosing_node_stays_editable_after_an_inner_edit() {
+    const RS_SRC: &str = "struct S;\n\nimpl S {\n    fn m(&self) -> i32 {\n        1\n    }\n}\n";
+    let src_dir = tempfile::tempdir().unwrap();
+    let wal_dir = tempfile::tempdir().unwrap();
+    let path = Utf8PathBuf::from_path_buf(src_dir.path().join("lib.rs")).unwrap();
+    std::fs::write(&path, RS_SRC).unwrap();
+
+    let artifact = artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let outer_id = NodeIdBuilder::new(&artifact).segment("lib.rs/impl").build();
+    let inner_id = NodeIdBuilder::new(&artifact).segment("lib.rs/m").build();
+
+    let outer_span = (
+        RS_SRC.find("impl S").unwrap(),
+        RS_SRC.rfind('}').unwrap() + 1,
+    );
+    let inner_span = (
+        RS_SRC.find("fn m").unwrap(),
+        RS_SRC.find("\n    }").unwrap() + "\n    }".len(),
+    );
+    let mk = |id: NodeId, kind: &str, name: &str, (s, e): (usize, usize)| Node {
+        core: NodeCore {
+            id,
+            scope: scope.clone(),
+            kind: kind.into(),
+            name: name.into(),
+            locator: Some(Locator {
+                file_path: path.clone(),
+                start_byte: s as u64,
+                end_byte: e as u64,
+                start_line: 1,
+                start_col: 0,
+                end_line: 1,
+                end_col: 0,
+                region_hash: HashHex::parse(hash_region(RS_SRC.as_bytes(), s, e)).unwrap(),
+                file_raw_hash: HashHex::parse(raw_hash(&XxHasher, RS_SRC.as_bytes())).unwrap(),
+                file_norm_hash: HashHex::parse(norm_hash(&XxHasher, RS_SRC.as_bytes())).unwrap(),
+            }),
+            content: None,
+        },
+        version: VersionWindow::open(Version::new(1)),
+        enrichment: None,
+    };
+
+    let storage = store().await;
+    storage
+        .apply(hylla_model::ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: vec![
+                mk(outer_id.clone(), "code.impl_item", "S", outer_span),
+                mk(inner_id.clone(), "code.function_item", "m", inner_span),
+            ],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed outer + inner");
+
+    let coordinator = hylla_gdd::Coordinator::new(wal_dir.path().to_path_buf());
+
+    // Edit the INNER method through the real coordinator.
+    let inner_node = storage.get_node(&scope, &inner_id).await.unwrap();
+    let mut resolver = hylla_gdd::resolve::InMemoryLocatorResolver::new();
+    resolver.insert(inner_id.clone(), inner_node.core.locator.clone().unwrap());
+    let applied = coordinator
+        .apply_edit(
+            &resolver,
+            &inner_id,
+            "fn m(&self) -> i32 {\n        2\n    }",
+        )
+        .expect("inner edit lands");
+
+    // Fold the intersection: outer is ENCLOSING → recomputed region_hash.
+    let file_nodes: Vec<Node> = storage
+        .nodes(hylla_model::NodeQuery {
+            scope: Some(scope.clone()),
+            file_path: Some(path.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("row"))
+        .collect()
+        .await;
+    let cs = reingest_intersection_changeset(
+        scope.clone(),
+        &inner_id,
+        &file_nodes,
+        &applied.result,
+        &applied.post_bytes,
+        Version::new(2),
+    )
+    .expect("intersection fold with an enclosing ancestor succeeds");
+    storage.apply(cs).await.expect("apply intersection");
+
+    // The stored outer hash now fingerprints the LIVE post-edit outer bytes.
+    let outer_after = storage.get_node(&scope, &outer_id).await.unwrap();
+    let outer_loc = outer_after.core.locator.clone().unwrap();
+    let live = std::fs::read(&path).unwrap();
+    assert_eq!(
+        outer_loc.region_hash.as_str(),
+        hash_region(
+            &live,
+            outer_loc.start_byte as usize,
+            outer_loc.end_byte as usize
+        ),
+        "enclosing region_hash recomputed from live post-edit bytes"
+    );
+
+    // THE regression: a second edit on the OUTER node resolves Exact and
+    // LANDS (the stale carry-over hash used to hard-reject here).
+    let mut resolver2 = hylla_gdd::resolve::InMemoryLocatorResolver::new();
+    resolver2.insert(outer_id.clone(), outer_loc.clone());
+    let applied2 = coordinator
+        .apply_edit(
+            &resolver2,
+            &outer_id,
+            "impl S {\n    fn m(&self) -> i32 {\n        3\n    }\n}",
+        )
+        .expect("outer edit resolves Exact off the recomputed hash");
+    assert_eq!(
+        applied2.result.changed_start, outer_loc.start_byte as usize,
+        "outer edit landed Exact at its stored offset"
+    );
+    let live2 = std::fs::read_to_string(&path).unwrap();
+    assert!(live2.contains("        3"), "{live2}");
 }

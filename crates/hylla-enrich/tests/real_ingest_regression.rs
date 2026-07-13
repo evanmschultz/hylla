@@ -78,6 +78,14 @@ impl Storage for SharedLibsql {
         <LibsqlStorage as Storage>::apply(&self.0, cs).await
     }
 
+    async fn apply_cas(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+    ) -> Result<ApplyReport, hylla_storage::StorageError> {
+        <LibsqlStorage as Storage>::apply_cas(&self.0, cs, expect).await
+    }
+
     async fn get_node(
         &self,
         scope: &Scope,

@@ -9,6 +9,7 @@
 //! including a closed history row — rather than always returning latest
 //! state as the Go MVP effectively did despite carrying the column.
 
+use camino::Utf8PathBuf;
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 
@@ -31,6 +32,12 @@ pub struct NodeQuery {
     /// Restrict to these structural kinds (e.g. `code.Function`), or empty
     /// for no kind filter.
     pub kinds: Vec<SmolStr>,
+    /// Restrict to nodes whose locator points at this `file_path`, or `None`
+    /// for no file filter. Backed by the denormalized indexed `file_path`
+    /// column (SPEC §6.7.5:1589) — the read the GDD intersection re-ingest
+    /// (§6.7.5:1623) pulls EVERY open node in an edited file with, to refresh
+    /// each one's file-level drift hashes + shifted offsets after one edit.
+    pub file_path: Option<Utf8PathBuf>,
     /// Read as of this version (time-travel), or `None` for HEAD.
     pub as_of_version: Option<Version>,
 }
@@ -70,7 +77,23 @@ mod tests {
         let q = NodeQuery::default();
         assert_eq!(q.scope, None);
         assert!(q.kinds.is_empty());
+        assert_eq!(q.file_path, None);
         assert_eq!(q.as_of_version, None);
+    }
+
+    #[test]
+    fn node_query_carries_a_file_path_filter() {
+        let q = NodeQuery {
+            file_path: Some(Utf8PathBuf::from("src/main.rs")),
+            ..Default::default()
+        };
+        assert_eq!(
+            q.file_path.as_deref().map(|p| p.as_str()),
+            Some("src/main.rs")
+        );
+        let json = serde_json::to_string(&q).unwrap();
+        let back: NodeQuery = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, q);
     }
 
     #[test]

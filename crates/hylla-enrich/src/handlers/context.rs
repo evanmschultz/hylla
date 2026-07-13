@@ -91,6 +91,16 @@ pub(crate) fn is_containment_edge(edge: &Edge) -> bool {
     edge.edge_family == EdgeFamily::Contains
 }
 
+/// Whether `edge` is an `imports` dependency — a [`EdgeFamily::DependsOn`]
+/// edge whose `relation_kind` verb is exactly `imports` (§4.1:673). This is
+/// the second edge kind the ready frontier gates on (R5): `from` (the
+/// importer) cannot enrich until `to` (the imported target) is satisfied.
+/// Family+verb-typed, so a `calls`/`cites`/`renamed-to` verb is never
+/// mistaken for an import ordering constraint.
+pub(crate) fn is_import_edge(edge: &Edge) -> bool {
+    edge.edge_family == EdgeFamily::DependsOn && edge.relation_kind.as_deref() == Some("imports")
+}
+
 /// Reads the EXACT containment children of `parent` — one filtered edge
 /// stream keyed on `from = parent`, never a full-scope node scan (the O(n)
 /// gate-read defect this rebuild fixes by construction).

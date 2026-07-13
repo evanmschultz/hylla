@@ -5,13 +5,11 @@
 //! Per `docs/MVP_BUILD_PLAN.md` U7.1's acceptance line, this crate's `FeApi`
 //! surface is exactly: artifacts list, `graph_view` (decl-level granularity,
 //! folding info, and concept communities), `search`, node detail,
-//! `graph_stats`, ingest start/progress, enrichment coverage. The fuller
+//! `graph_stats`, synchronous ingest, enrichment coverage. The fuller
 //! seventeen-method sketch in `docs/RUST_REWRITE_EVALUATION.md` is a
 //! later-wave superset, not this unit's scope.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Json;
@@ -33,7 +31,7 @@ use hylla_storage::{ArtifactMeta, Storage, StorageError};
 
 use crate::dto::{
     ArtifactSummary, EnrichmentCoverage, FeError, GraphNode, GraphView, GraphViewQuery,
-    IngestRequest, IngestRunId, IngestStatus, IngestSummary, NodeDetail, passes_decl_level_filter,
+    IngestRequest, IngestSummary, NodeDetail, passes_decl_level_filter,
 };
 
 /// The FE-facing capability surface: everything the axum devserver /
@@ -62,17 +60,12 @@ pub trait FeApi: Send + Sync {
     /// Whole-scope (or whole-store, if `scope` is `None`) graph counts.
     async fn graph_stats(&self, scope: Option<Scope>) -> Result<GraphStats, FeError>;
 
-    /// Starts a code-only ingest run in the background, returning a handle
-    /// to poll/stream via [`FeApi::ingest_status`].
-    async fn ingest_start(&self, req: IngestRequest) -> Result<IngestRunId, FeError>;
-
-    /// The current state of a run started via [`FeApi::ingest_start`].
-    ///
-    /// # Errors
-    /// [`FeError::IngestRunNotFound`] if `id` was never issued by this
-    /// process (there is no persistence across restarts — a run handle is
-    /// process-lifetime, matching the devserver's own in-memory scope).
-    async fn ingest_status(&self, id: &IngestRunId) -> Result<IngestStatus, FeError>;
+    /// Runs a code-only ingest SYNCHRONOUSLY and returns its terminal
+    /// [`IngestSummary`] — the call resolves only once the batch `apply`
+    /// has landed (or the run has failed as `Err`). No background task, no
+    /// run handle, no status polling: the returned summary IS the outcome,
+    /// so a failure can never present as a silently-stuck run.
+    async fn ingest_start(&self, req: IngestRequest) -> Result<IngestSummary, FeError>;
 
     /// Bottom-up-summary coverage for one artifact's scope.
     async fn enrichment_coverage(
@@ -248,33 +241,13 @@ async fn run_code_ingest(
 /// (future) Tauri command shim hold.
 pub struct LiveFeApi {
     storage: Arc<dyn Storage>,
-    ingest_runs: Mutex<HashMap<IngestRunId, IngestStatus>>,
-    next_run_id: AtomicU64,
 }
 
 impl LiveFeApi {
     /// Builds a `LiveFeApi` over `storage`. Callers are responsible for
     /// having already called `storage.ensure_schema()`.
     pub fn new(storage: Arc<dyn Storage>) -> Self {
-        Self {
-            storage,
-            ingest_runs: Mutex::new(HashMap::new()),
-            next_run_id: AtomicU64::new(1),
-        }
-    }
-
-    /// Runs [`run_code_ingest`] synchronously against this instance's
-    /// storage and returns the resulting [`IngestSummary`]/error — the
-    /// blocking-call half of `ingest_start`'s spawn-and-poll shape, split
-    /// out so tests can call it directly without a background task.
-    async fn ingest_now(&self, req: &IngestRequest) -> Result<IngestSummary, FeError> {
-        run_code_ingest(
-            self.storage.as_ref(),
-            &req.repo,
-            req.artifact.clone(),
-            Version::new(req.version),
-        )
-        .await
+        Self { storage }
     }
 }
 
@@ -380,42 +353,14 @@ impl FeApi for LiveFeApi {
         Ok(hylla_search::analytics::graph_stats(self.storage.as_ref(), scope).await?)
     }
 
-    async fn ingest_start(&self, req: IngestRequest) -> Result<IngestRunId, FeError> {
-        let seq = self.next_run_id.fetch_add(1, Ordering::SeqCst);
-        let run_id = IngestRunId(format!("ingest-{seq}"));
-        {
-            let mut runs = self
-                .ingest_runs
-                .lock()
-                .expect("ingest_runs mutex is never held across an await point");
-            runs.insert(run_id.clone(), IngestStatus::Running);
-        }
-
-        let outcome = self.ingest_now(&req).await;
-
-        let status = match outcome {
-            Ok(summary) => IngestStatus::Completed(summary),
-            Err(err) => IngestStatus::Failed(err.to_string()),
-        };
-        {
-            let mut runs = self
-                .ingest_runs
-                .lock()
-                .expect("ingest_runs mutex is never held across an await point");
-            runs.insert(run_id.clone(), status);
-        }
-
-        Ok(run_id)
-    }
-
-    async fn ingest_status(&self, id: &IngestRunId) -> Result<IngestStatus, FeError> {
-        let runs = self
-            .ingest_runs
-            .lock()
-            .expect("ingest_runs mutex is never held across an await point");
-        runs.get(id)
-            .cloned()
-            .ok_or_else(|| FeError::IngestRunNotFound(id.0.clone()))
+    async fn ingest_start(&self, req: IngestRequest) -> Result<IngestSummary, FeError> {
+        run_code_ingest(
+            self.storage.as_ref(),
+            &req.repo,
+            req.artifact.clone(),
+            Version::new(req.version),
+        )
+        .await
     }
 
     async fn enrichment_coverage(
@@ -746,20 +691,14 @@ mod tests {
         let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
 
         let artifact = ArtifactRef::new("github.com/hylla-io/ingest-fixture", "main").unwrap();
-        let run_id = api
+        let summary = api
             .ingest_start(IngestRequest {
                 repo,
                 artifact: artifact.clone(),
                 version: 1,
             })
             .await
-            .expect("ingest_start");
-
-        let status = api.ingest_status(&run_id).await.expect("ingest_status");
-        let summary = match status {
-            IngestStatus::Completed(summary) => summary,
-            other => panic!("expected Completed, got {other:?}"),
-        };
+            .expect("ingest_start returns the terminal summary synchronously");
         assert_eq!(summary.files_ingested, 1);
         assert!(summary.nodes_written > 0);
 
@@ -768,17 +707,6 @@ mod tests {
             .await
             .expect("graph_stats");
         assert!(stats.nodes_by_kind.contains_key("code.function_item"));
-    }
-
-    #[tokio::test]
-    async fn ingest_status_on_an_unknown_run_id_is_a_typed_not_found() {
-        let storage = store().await;
-        let api = LiveFeApi::new(storage);
-        let err = api
-            .ingest_status(&IngestRunId("does-not-exist".to_string()))
-            .await
-            .expect_err("unknown run id must error");
-        assert!(matches!(err, FeError::IngestRunNotFound(_)));
     }
 
     #[tokio::test]
@@ -800,16 +728,14 @@ mod tests {
 
         let dir = TempDir::new().expect("tempdir");
         let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
-        let run_id = api
+        let err = api
             .ingest_start(IngestRequest {
                 repo,
                 artifact,
                 version: 1,
             })
             .await
-            .expect("ingest_start always returns a run id");
-
-        let status = api.ingest_status(&run_id).await.expect("ingest_status");
-        assert!(matches!(status, IngestStatus::Failed(_)));
+            .expect_err("non-forward re-ingest must fail synchronously");
+        assert!(matches!(err, FeError::Storage(_)));
     }
 }
