@@ -1,0 +1,42 @@
+//! Typed errors for `audit.db` operations.
+//!
+//! `thiserror`-derived, library-grade (no `anyhow`): callers branch on the
+//! variant, never string-match. Driver failures wrap their source; domain
+//! failures carry the context needed to act.
+
+use thiserror::Error;
+
+/// Everything an `audit.db` call can fail with.
+#[derive(Debug, Error)]
+pub enum AuditError {
+    /// The opened database's `PRAGMA user_version` is newer than this build
+    /// knows how to read. Refusing loudly (rather than reading a v(N+1) file
+    /// through v(N) code) prevents silent misinterpretation of columns a
+    /// future migration added or reshaped.
+    #[error("audit.db schema version {found} is newer than supported version {supported}")]
+    UnsupportedSchemaVersion {
+        /// The `user_version` actually found in the file.
+        found: i64,
+        /// The highest version this build's migrations produce.
+        supported: i64,
+    },
+
+    /// [`crate::AuditDb::promote`] was handed a run whose `run_id` is empty.
+    /// The `run_id` is the caller-supplied UUIDv7 primary key that every
+    /// tool-call and contribution row references; an empty key would collapse
+    /// distinct runs onto one PK. Rejected fail-loud before any write.
+    #[error("run_id must be non-empty (caller supplies the UUIDv7 primary key)")]
+    EmptyRunId,
+
+    /// A row read back from storage could not be reconstructed into a valid
+    /// domain value (unknown column shape, out-of-range integer). This crate is
+    /// the sole writer of every column, so this signals real corruption —
+    /// surfaced loudly, never coerced to a default.
+    #[error("stored audit row failed to reconstruct a valid value: {0}")]
+    CorruptRow(String),
+
+    /// An underlying libsql driver failure (SQL, IO, or a constraint violation
+    /// — e.g. a duplicate `run_id` PK on a re-`promote`).
+    #[error("audit.db backend error: {0}")]
+    Backend(#[from] libsql::Error),
+}

@@ -100,6 +100,25 @@ pub struct DataDirs {
     pub blobs: ResolvedPath,
 }
 
+impl DataDirs {
+    /// The audit database (`audit.db` under [`DataDirs::root`]) — Hylla's THIRD
+    /// db, distinct from the corpus `hylla.db` and `settings.db` (SPEC §14.5:
+    /// per-agent tool-call audit stream, its own retention window). Always
+    /// resolves under the root, NEVER affected by a `storage.db_path` override
+    /// (that key moves the CORPUS db only), mirroring [`DataDirs::settings_db`].
+    ///
+    /// A method rather than an eager struct field on purpose: it is a pure
+    /// function of the already-resolved root, so it is ADDITIVE — external
+    /// literal `DataDirs { .. }` constructions keep compiling without a churn
+    /// edit in every consumer crate.
+    pub fn audit_db(&self) -> ResolvedPath {
+        ResolvedPath {
+            path: self.root.path.join("audit.db"),
+            provenance: PathProvenance::UnderRoot,
+        }
+    }
+}
+
 /// Resolve all Hylla data paths from a config cascade plus an optional
 /// Tauri-fed base directory.
 ///
@@ -349,6 +368,24 @@ mod tests {
             Utf8PathBuf::from("/root/settings.db")
         );
         assert_eq!(dirs.settings_db.provenance, PathProvenance::UnderRoot);
+    }
+
+    /// `audit.db` always lands under the resolved root and is NOT moved by a
+    /// `storage.db_path` override (that key relocates the corpus db only) — the
+    /// audit db is the third, independent database.
+    #[test]
+    fn audit_db_is_under_root_and_ignores_corpus_db_override() {
+        let cascade = cascade_from(&[
+            ("HYLLA_DATA_DIR", "/root"),
+            ("HYLLA_STORAGE__DB_PATH", "/elsewhere/corpus.sqlite3"),
+        ]);
+        let dirs = resolve_data_dirs(&cascade, None).expect("ok");
+        let audit = dirs.audit_db();
+        assert_eq!(audit.path, Utf8PathBuf::from("/root/audit.db"));
+        assert_eq!(audit.provenance, PathProvenance::UnderRoot);
+        // Distinct file from every sibling db.
+        assert_ne!(audit.path, dirs.corpus_db.path);
+        assert_ne!(audit.path, dirs.settings_db.path);
     }
 
     /// The `:memory:` sentinel is preserved verbatim as the corpus db with

@@ -1,0 +1,23 @@
+# hylla-audit — audit.db (per-agent tool-call audit stream, SPEC §14.5).
+# The THIRD database, distinct from corpus hylla.db + settings.db.
+# Direct libsql (corpus Storage trait NOT reused — audit is not the versioned
+# graph, has no ChangeSet write model; reusing the port = YAGNI ceremony).
+[package]
+name = "hylla-audit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+libsql = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+camino = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile = { workspace = true }
+pretty_assertions = { workspace = true }
