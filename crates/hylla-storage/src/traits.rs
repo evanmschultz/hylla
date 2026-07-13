@@ -102,6 +102,48 @@ pub struct CasExpectation {
     pub expected_region_hash: HashHex,
 }
 
+/// One in-progress GDD working-band edit to apply via
+/// [`Storage::advance_working`] (F5 substrate, DL-5 ruling).
+///
+/// The edit's SESSION IDENTITY is inferred from the target's open-row state,
+/// not carried here: whether this is a session's first edit (committed open
+/// row) or an in-place advance (working open row) is decided by the adapter
+/// from `expected_snapshot`, so a caller cannot desync a session flag from the
+/// actual row band.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkingAdvance {
+    /// The NEW state of the edited node. Its identity (`core.id` + `core.scope`)
+    /// selects the open row to advance; its `core` fields (name/kind/locator/
+    /// content) become the row's new content. `version` is IGNORED — the new
+    /// working snapshot is DERIVED (see [`Storage::advance_working`]), never
+    /// trusted from the caller, so a wrong band/seq is unspoofable.
+    pub node: Node,
+    /// The snapshot the currently-open row MUST still carry for the CAS to
+    /// pass: `committed(N)` on a session's FIRST edit, `working(N, seq)` on
+    /// every subsequent in-place advance.
+    pub expected_snapshot: Snapshot,
+    /// The `region_hash` the open row's locator MUST still anchor — the
+    /// per-node content OCC gate (§6.7.6.1); a concurrent edit to this node
+    /// changes it.
+    pub expected_region_hash: HashHex,
+}
+
+/// Outcome of a [`Storage::advance_working`] call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkingAdvanceReport {
+    /// The working snapshot the row now carries after the advance:
+    /// `working(N,1)` on the first edit, `working(N, seq+1)` in place.
+    pub new_snapshot: Snapshot,
+    /// `true` when this advance was the session's FIRST edit (a committed row
+    /// was closed and ONE working row inserted); `false` for an in-place
+    /// advance (no new row).
+    pub first_edit: bool,
+    /// Version windows this advance closed: `1` on the first edit (the
+    /// committed row), `0` for an in-place advance (the band-wide
+    /// "no per-edit history rows" invariant, DL-5(c)).
+    pub windows_closed: u64,
+}
+
 /// The storage port: schema lifecycle, artifact bookkeeping, the sole atomic
 /// write primitive, cursor-drained + paged reads, dependency drift, and the
 /// search/vector capability surface.
@@ -196,6 +238,52 @@ pub trait Storage: Send + Sync {
         cs: ChangeSet,
         expect: CasExpectation,
     ) -> Result<ApplyReport, StorageError>;
+
+    /// Advances a GDD working-band edit for one node IN PLACE (F5 substrate,
+    /// DL-5 ruling) — the primitive that keeps an in-progress edit session
+    /// from minting a new committed snapshot (or ANY history row) per
+    /// keystroke.
+    ///
+    /// Session identity is INFERRED FROM ROW STATE (DL-5(a)), never a session
+    /// handle:
+    /// - open row COMMITTED (`version_start` on a band boundary) ⇒ FIRST edit:
+    ///   the committed row is closed at `working(N,1)` and ONE new working row
+    ///   is inserted at `working(N,1)` — the only history row an edit session
+    ///   ever creates. Enrichment carries forward from the committed row.
+    /// - open row already WORKING ⇒ IN-PLACE advance: the open working row is
+    ///   `UPDATE`d to `working(N, seq+1)` with the new fields; NO new row and
+    ///   enrichment untouched (the band-wide "no per-edit history rows"
+    ///   invariant, DL-5(c)).
+    ///
+    /// CAS (BOTH fields, never string-matched): the write proceeds ONLY if the
+    /// open row still carries `expected_snapshot` AND its locator still anchors
+    /// `expected_region_hash`. A stale snapshot or a drifted `region_hash` is a
+    /// LOUD [`StorageError::WorkingAdvance`] carrying a typed
+    /// [`crate::error::WorkingAdvanceConflict`] discriminant and ZERO writes —
+    /// never the silent 0-row no-op an in-place `UPDATE ... WHERE
+    /// version_start = ?` would otherwise become.
+    ///
+    /// The new working snapshot is DERIVED (`working(N,1)` on first edit,
+    /// `working(N, seq+1)` in place), not taken from `req.node.version`: the
+    /// caller cannot supply a wrong band/seq, and seq exhaustion
+    /// (`seq == SCALE-1`) fails LOUD via `Snapshot::working`'s range guard
+    /// rather than silently wrapping into the next committed band.
+    ///
+    /// # Errors
+    /// - [`StorageError::WorkingAdvance`] on CAS drift (stale seq / region_hash
+    ///   mismatch / no-or-multiple open rows / open row has no locator).
+    /// - [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — an
+    ///   adapter that does not back the GDD working band inherits a fail-loud
+    ///   reject; the embedded libsql adapter OVERRIDES this method with the
+    ///   real primitive.
+    /// - [`StorageError::Validation`] on invalid new node fields;
+    ///   [`StorageError::Backend`] on a backend or seq-overflow failure.
+    async fn advance_working(
+        &self,
+        _req: WorkingAdvance,
+    ) -> Result<WorkingAdvanceReport, StorageError> {
+        Err(StorageError::WorkingAdvanceUnsupported)
+    }
 
     /// Reads one node by id within `scope`.
     ///

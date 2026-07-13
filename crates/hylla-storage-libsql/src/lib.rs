@@ -25,6 +25,7 @@
 //! LibsqlStorage` block below is exactly that promised "mechanical
 //! delegation", written once here rather than duplicated per module.
 
+pub mod advance;
 pub mod apply;
 pub mod artifact;
 pub mod cursor;
@@ -46,6 +47,7 @@ use hylla_model::{
 };
 use hylla_storage::{
     ArtifactMeta, CasExpectation, SnapshotVersion, Storage, StorageError, VectorIndex,
+    WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport,
 };
 use libsql::{Builder, Connection};
 use thiserror::Error;
@@ -132,6 +134,20 @@ pub enum LibsqlError {
         snapshot: i64,
     },
 
+    /// [`crate::advance::LibsqlStorage::advance_working`]'s compare-and-set did
+    /// not hold (F5 substrate, DL-5): the GDD working-band edit's target open
+    /// row drifted its working snapshot / `region_hash`, or was evicted /
+    /// duplicated / lost its locator. Loud, zero writes — mirrors
+    /// [`hylla_storage::StorageError::WorkingAdvance`], carrying the same typed
+    /// [`hylla_storage::WorkingAdvanceConflict`] discriminant callers branch on.
+    #[error("working-advance conflict on node {id}: {conflict}")]
+    WorkingAdvance {
+        /// The node whose open row failed the compare-and-set.
+        id: NodeId,
+        /// Which invariant the open row violated (typed, branchable).
+        conflict: WorkingAdvanceConflict,
+    },
+
     /// An adapter-internal libsql failure (driver, SQL syntax, IO).
     #[error("libsql backend error: {0}")]
     Backend(#[from] libsql::Error),
@@ -202,6 +218,9 @@ impl From<LibsqlError> for hylla_storage::StorageError {
             }
             LibsqlError::SnapshotVersionConflict { artifact, snapshot } => {
                 hylla_storage::StorageError::SnapshotVersionConflict { artifact, snapshot }
+            }
+            LibsqlError::WorkingAdvance { id, conflict } => {
+                hylla_storage::StorageError::WorkingAdvance { id, conflict }
             }
             other => hylla_storage::StorageError::Backend(Box::new(other)),
         }
@@ -325,6 +344,15 @@ impl Storage for LibsqlStorage {
         expect: CasExpectation,
     ) -> Result<ApplyReport, StorageError> {
         LibsqlStorage::apply_cas(self, cs, expect)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn advance_working(
+        &self,
+        req: WorkingAdvance,
+    ) -> Result<WorkingAdvanceReport, StorageError> {
+        LibsqlStorage::advance_working(self, req)
             .await
             .map_err(StorageError::from)
     }

@@ -81,11 +81,80 @@ pub enum StorageError {
         snapshot: i64,
     },
 
+    /// [`crate::traits::Storage::advance_working`]'s compare-and-set did not
+    /// hold (F5 substrate, DL-5): the open row the GDD working-band edit
+    /// targeted drifted its working snapshot or its `region_hash`, or was
+    /// evicted / duplicated / lost its locator between the caller's read and
+    /// the advance. A LOUD, zero-write reject carrying a typed
+    /// [`WorkingAdvanceConflict`] discriminant — callers branch on the
+    /// discriminant, NEVER on `Display` text — never the silent 0-row no-op an
+    /// in-place `UPDATE ... WHERE version_start = ?` would otherwise become.
+    #[error("working-advance conflict on node {id}: {conflict}")]
+    WorkingAdvance {
+        /// The node whose open row failed the compare-and-set.
+        id: NodeId,
+        /// Which invariant the open row violated (typed, branchable).
+        conflict: WorkingAdvanceConflict,
+    },
+
+    /// [`crate::traits::Storage::advance_working`]'s DEFAULT reject: an adapter
+    /// that does not back the GDD working band (any storage double that is not
+    /// the embedded libsql adapter) inherits a fail-loud "unsupported" rather
+    /// than a silent success. The embedded adapter OVERRIDES the trait method
+    /// with the real in-place primitive and never returns this.
+    #[error("working-advance is not supported by this storage adapter")]
+    WorkingAdvanceUnsupported,
+
     /// An adapter-internal failure (transport, driver, serialization) that
     /// callers cannot branch on by variant — wrapped opaquely so this crate
     /// never needs to depend on `libsql`/driver crates to express it.
     #[error("storage backend error: {0}")]
     Backend(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+}
+
+/// The typed discriminant of a [`StorageError::WorkingAdvance`] — the specific
+/// invariant the open row violated when [`crate::traits::Storage::advance_working`]
+/// ran its compare-and-set (SPEC §6.7.6.1/§6.7.6.2, DL-5). Kept a separate,
+/// exhaustively-branchable enum (never a free-text `detail` string) so a GDD
+/// caller can react per case — retry on `StaleSeq`, re-anchor on `RegionHash`,
+/// fail the session on a corrupt-lineage `MultipleOpenRows` — without ever
+/// string-matching.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum WorkingAdvanceConflict {
+    /// The open row's stored working snapshot is not the one the caller
+    /// expected — a concurrent advance moved the seq (or a stale handle). ABA
+    /// is closed by this same check: content A→B→A restores `region_hash` but
+    /// every advance bumps the seq, so a stale expectation can never match.
+    #[error("stale working seq: open row carries snapshot {actual}, caller expected {expected}")]
+    StaleSeq {
+        /// The packed working snapshot the caller's expectation carried.
+        expected: i64,
+        /// The packed working snapshot the open row actually carries.
+        actual: i64,
+    },
+    /// The open row's locator anchors a different `region_hash` than the
+    /// caller resolved against — a concurrent edit changed this node's content
+    /// (§6.7.6.1).
+    #[error("region_hash drift: open row anchors {actual}, caller expected {expected}")]
+    RegionHash {
+        /// The `region_hash` the caller's expectation carried.
+        expected: String,
+        /// The `region_hash` the open row's locator actually anchors.
+        actual: String,
+    },
+    /// No open row exists for the node identity — it was evicted or never
+    /// ingested, so there is nothing to advance.
+    #[error("no open row for the node identity (evicted or never ingested)")]
+    NoOpenRow,
+    /// More than one open row shares the identity — corrupt version lineage
+    /// (the crate's "at most one open row per identity" invariant is broken);
+    /// surfaced loudly rather than advancing an arbitrary one.
+    #[error("multiple open rows for the node identity (corrupt version lineage)")]
+    MultipleOpenRows,
+    /// The open row carries no locator, so there is no `region_hash` to anchor
+    /// the content CAS against.
+    #[error("open row has no locator to anchor a region_hash compare-and-set against")]
+    NoLocator,
 }
 
 #[cfg(test)]
