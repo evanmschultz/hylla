@@ -19,6 +19,6 @@ pub mod traits;
 pub use blob::BlobStore;
 pub use error::{StorageError, WorkingAdvanceConflict};
 pub use traits::{
-    ArtifactMeta, CasExpectation, SnapshotVersion, Storage, VectorIndex, WorkingAdvance,
-    WorkingAdvanceReport, WorkingClose, WorkingSetOp,
+    ArtifactMeta, CasExpectation, PromoteReport, PromoteWorking, ReconcileReport, SnapshotVersion,
+    Storage, VectorIndex, WorkingAdvance, WorkingAdvanceReport, WorkingClose, WorkingSetOp,
 };

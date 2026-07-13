@@ -248,6 +248,105 @@ pub struct WorkingAdvanceReport {
     pub closed: bool,
 }
 
+/// Request to promote a finished GDD session's working band to a committed
+/// snapshot (F6/F7 ruling) — the THIRD write entrypoint alongside
+/// [`Storage::apply`]/[`Storage::apply_cas`], NOT a general write unit
+/// (`ChangeSet` stays the only general one). A commit collapses the ephemeral
+/// working band `N` into durable committed band `N+1` in ONE atomic step.
+///
+/// The band `N` is the session's working band (every in-progress edit rows at
+/// `working(N, seq)`); the promotion re-stamps its OPEN working rows to
+/// `committed(N+1)` and drops its CLOSED working residue — see
+/// [`Storage::promote_working`] for the exact row semantics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromoteWorking {
+    /// The artifact+branch whose working band is being committed. Selects the
+    /// `scope_kind='artifact'` rows the promotion touches (GDD edits are always
+    /// artifact-scoped code).
+    pub artifact: ArtifactRef,
+    /// The working band `N` being promoted. Its OPEN working rows
+    /// (`version_start ∈ (N*SCALE, (N+1)*SCALE)`, `version_end IS NULL`)
+    /// re-stamp to `committed(N+1)`; its CLOSED working rows (session residue)
+    /// are DELETED. Fail-loud on a band whose `committed(N+1)` overflows.
+    pub band: i64,
+    /// The release-identity `i64` recorded in the write-once `snapshot_versions`
+    /// mapping at `committed(N+1)`, or `None` for an artifact with no release
+    /// notion (§3.1.2.1). Storage stays int-domain (F12) — the packed release
+    /// value is carried opaquely, never interpreted here.
+    pub version: Option<i64>,
+    /// The display/prerelease label carried alongside the packed release value
+    /// (never itself packed), or `None`.
+    pub label: Option<String>,
+    /// The source commit hash provenance for the promoted snapshot, or `None`
+    /// for a non-git commit.
+    pub git_hash: Option<String>,
+}
+
+/// Outcome of a [`Storage::promote_working`] commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromoteReport {
+    /// The committed snapshot the band promoted to (`committed(N+1)`) — the key
+    /// the `snapshot_versions` mapping was recorded at.
+    pub committed_snapshot: Snapshot,
+    /// Count of OPEN working rows re-stamped from the working band to
+    /// `committed(N+1)` (the edits/creates that become the new committed state).
+    pub rows_promoted: u64,
+    /// Count of CLOSED working residue rows DELETED (mid-session
+    /// create-then-delete / edit-then-delete states that never commit — SPEC:
+    /// "uncommitted GDD-only states do not persist"). A closed COMMITTED-band
+    /// row (a pre-session committed row closed by a first-edit or a delete)
+    /// is NOT residue and is never counted here — it stays as durable history.
+    pub residue_deleted: u64,
+}
+
+/// Outcome of a [`Storage::reconcile_working_band`] pre-ingest sweep (V7).
+///
+/// Working-band rows (`version_start`/`version_end` OFF a committed `SCALE`
+/// boundary) are the on-disk residue of a GDD edit session that crashed or was
+/// abandoned before `hylla_gdd_commit`/abandon ran. An ingest must never let
+/// those partials survive into the new committed graph, so the sweep RESTORES
+/// committed HEAD (re-opens any committed row a first-edit closed into the
+/// working band) and DELETES every working row — reporting the EXACT counts so
+/// nothing is silently discarded (SPEC §1.1.22 NO SILENT CAPS): the caller sees
+/// precisely what stranded state was cleaned.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ReconcileReport {
+    /// Working rows DELETED — open working edits AND closed mid-session residue
+    /// (create-then-delete / edit-then-delete states that never committed).
+    pub working_rows_removed: u64,
+    /// Committed rows whose working-band close was UNDONE (`version_end`
+    /// re-opened to `NULL`): the first-edit-closed originals restored to
+    /// committed HEAD, so the abandoned session leaves no gap where its
+    /// pre-edit node used to be.
+    pub committed_rows_reopened: u64,
+    /// Working BANDS found strictly AHEAD of the artifact's recorded committed
+    /// head band — the band-ahead crash residual (an `apply`/`upsert_artifact`
+    /// non-atomicity signature: content wrote a band the artifact head never
+    /// advanced to). Reported DISTINCTLY (never folded into the removal count)
+    /// so this fail-loud signal survives the clean; ascending, deduped.
+    pub bands_ahead: Vec<i64>,
+}
+
+impl ReconcileReport {
+    /// The empty sweep — nothing stranded. The DEFAULT-trait return for a
+    /// working-band-less adapter: it has no working rows BY CONSTRUCTION, so an
+    /// empty report is truthful, not a swallowed capability.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    /// `true` when the sweep found and cleaned nothing (no working rows, no
+    /// re-opens, no band-ahead residue) — the steady-state expectation for an
+    /// ingest that follows a clean commit/abandon.
+    #[must_use]
+    pub fn is_clean(&self) -> bool {
+        self.working_rows_removed == 0
+            && self.committed_rows_reopened == 0
+            && self.bands_ahead.is_empty()
+    }
+}
+
 /// The storage port: schema lifecycle, artifact bookkeeping, the sole atomic
 /// write primitive, cursor-drained + paged reads, dependency drift, and the
 /// search/vector capability surface.
@@ -462,6 +561,82 @@ pub trait Storage: Send + Sync {
         // a lint-suppressed stub; an unsupported adapter never answers.
         let _ = (scope, id, band);
         Err(StorageError::WorkingAdvanceUnsupported)
+    }
+
+    /// Promotes a finished GDD session's working band `N` to committed band
+    /// `N+1` in ONE atomic transaction (F6/F7 ruling) — the THIRD write
+    /// entrypoint (alongside [`Storage::apply`]/[`Storage::apply_cas`];
+    /// `ChangeSet` stays the only GENERAL write unit). This is what
+    /// `hylla_gdd_commit` (V3b) drives when a git commit lands: the ephemeral
+    /// working states become the next durable version, all-or-nothing.
+    ///
+    /// Three effects, atomic:
+    /// - RE-STAMP every OPEN working row of band `N`
+    ///   (`version_start ∈ (N*SCALE, (N+1)*SCALE)`, `version_end IS NULL`) to
+    ///   `committed(N+1)` — the edits and session-created nodes become the new
+    ///   committed HEAD. No new PK collision: band `N+1` is a fresh, never-yet-
+    ///   written committed band.
+    /// - DELETE the band's CLOSED working residue
+    ///   (`version_start` in the band, `version_end IS NOT NULL`) — a
+    ///   create-then-delete / edit-then-delete node that never reached commit
+    ///   does NOT persist (SPEC). A CLOSED *committed*-band row
+    ///   (`version_start = committed(N)`, closed by a first-edit or a
+    ///   mid-session delete) is NOT residue and is kept as durable history, so
+    ///   an `as_of committed(N)` read still resolves the pre-session node.
+    /// - RECORD the write-once `snapshot_versions` mapping at `committed(N+1)`
+    ///   (`version`/`label`/`git_hash`), the same fail-loud key
+    ///   [`Storage::record_snapshot_version`] enforces.
+    ///
+    /// A SECOND promote of the same band is a typed
+    /// [`StorageError::SnapshotVersionConflict`] with ZERO writes: after the
+    /// first promote the band has no open working rows and no residue, but the
+    /// mapping row already exists — the write-once mapping IS the double-commit
+    /// guard (never a silent no-op that would re-open the retired band).
+    ///
+    /// Only the `nodes` table carries a working band, so only `nodes` rows are
+    /// promoted; edges land committed via [`Storage::apply`] and have no working
+    /// residue.
+    ///
+    /// # Errors
+    /// - [`StorageError::SnapshotVersionConflict`] if band `N+1`'s mapping was
+    ///   already recorded (double-commit) — zero writes.
+    /// - [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — an
+    ///   adapter that does not back the GDD working band inherits a fail-loud
+    ///   reject; the embedded libsql adapter OVERRIDES this with the real
+    ///   atomic primitive.
+    /// - [`StorageError::Backend`] on a backend or `committed(N+1)` band
+    ///   overflow (fail-loud, never a silent wrap).
+    async fn promote_working(&self, _req: PromoteWorking) -> Result<PromoteReport, StorageError> {
+        Err(StorageError::WorkingAdvanceUnsupported)
+    }
+
+    /// Sweeps stranded GDD working-band rows for `r` BEFORE an ingest applies
+    /// (V7 reconcile — the ratified recovery path for a crashed/abandoned edit
+    /// session, F2 disk/graph divergence, and band-ahead crash residual). A
+    /// partial working state can never survive an ingest, so this runs at the
+    /// ingest entry, re-opens any committed row a first-edit closed into the
+    /// working band, deletes every working row, and REPORTS the exact counts
+    /// (see [`ReconcileReport`] — NO SILENT CAP).
+    ///
+    /// `head_band` is the artifact's currently-recorded committed head band
+    /// (`0` on a first ingest, no artifact row yet) — used ONLY to flag rows
+    /// stranded in a band AHEAD of it ([`ReconcileReport::bands_ahead`]).
+    ///
+    /// Idempotent: a second call with no interleaving edit sweeps nothing and
+    /// returns [`ReconcileReport::empty`].
+    ///
+    /// DEFAULT = `Ok(ReconcileReport::empty())`: an adapter that does not back
+    /// the GDD working band has no stranded working rows to sweep, so an empty
+    /// report is the truthful answer (NOT the fail-loud `Unsupported` the
+    /// working-band WRITE methods return — a read-that-finds-nothing is not a
+    /// missing capability). The embedded libsql adapter OVERRIDES this with the
+    /// real row surgery.
+    async fn reconcile_working_band(
+        &self,
+        _r: &ArtifactRef,
+        _head_band: i64,
+    ) -> Result<ReconcileReport, StorageError> {
+        Ok(ReconcileReport::empty())
     }
 
     /// Reads one node by id within `scope`.

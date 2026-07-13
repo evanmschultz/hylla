@@ -31,7 +31,9 @@ pub mod artifact;
 pub mod cursor;
 pub mod mapping;
 pub mod page;
+pub mod promote;
 pub mod reads;
+pub mod reconcile;
 pub mod schema;
 pub mod search;
 pub mod vector;
@@ -46,8 +48,9 @@ use hylla_model::{
     ModelError, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery,
 };
 use hylla_storage::{
-    ArtifactMeta, CasExpectation, SnapshotVersion, Storage, StorageError, VectorIndex,
-    WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingSetOp,
+    ArtifactMeta, CasExpectation, PromoteReport, PromoteWorking, ReconcileReport, SnapshotVersion,
+    Storage, StorageError, VectorIndex, WorkingAdvance, WorkingAdvanceConflict,
+    WorkingAdvanceReport, WorkingSetOp,
 };
 use libsql::{Builder, Connection};
 use thiserror::Error;
@@ -107,6 +110,26 @@ pub enum LibsqlError {
         "evict_file_paths is non-empty but the changeset has no nodes/edges to establish a write version"
     )]
     EvictionRequiresVersion,
+
+    /// A [`hylla_model::ChangeSet`] — the GENERAL, non-GDD write unit — carried
+    /// a node/edge whose `version_start` lands in a GDD *working band*: at or
+    /// above band 1 (`>= SCALE`) AND off a committed `SCALE` boundary
+    /// (`% SCALE != 0`). Rejected LOUD, zero writes. This predicate is
+    /// BYTE-IDENTICAL to [`crate::reconcile`]'s destroy filter, so a
+    /// `ChangeSet` write here is exactly the residue the NEXT ingest's
+    /// `reconcile_working_band` would silently sweep — data loss waiting to
+    /// happen (the F1 shadow-merge raw `v.value()+1` class). Working-band rows
+    /// are legitimate ONLY through `advance_working`/`promote_working` (the GDD
+    /// edit leg); legacy RAW sub-`SCALE` band-0 snapshots (`Snapshot::new(1..)`,
+    /// still emitted by the MCP/fe-api ingest paths) are committed content, are
+    /// NOT working-band, and pass — matching what `reconcile` spares.
+    #[error(
+        "apply rejected: version_start {version_start} is a GDD working band (>= SCALE, off a committed boundary); ChangeSet writes must land committed — working-band writes go through advance_working/promote_working"
+    )]
+    WorkingBandApply {
+        /// The offending packed `version_start`.
+        version_start: i64,
+    },
 
     /// A snapshot-window transition was invalid (e.g. attempting to close a
     /// window at a non-forward snapshot).
@@ -383,6 +406,22 @@ impl Storage for LibsqlStorage {
         band: i64,
     ) -> Result<Option<i64>, StorageError> {
         LibsqlStorage::max_working_seq_in_band(self, scope, id, band)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn promote_working(&self, req: PromoteWorking) -> Result<PromoteReport, StorageError> {
+        LibsqlStorage::promote_working(self, req)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn reconcile_working_band(
+        &self,
+        r: &ArtifactRef,
+        head_band: i64,
+    ) -> Result<ReconcileReport, StorageError> {
+        LibsqlStorage::reconcile_working_band(self, r, head_band)
             .await
             .map_err(StorageError::from)
     }
