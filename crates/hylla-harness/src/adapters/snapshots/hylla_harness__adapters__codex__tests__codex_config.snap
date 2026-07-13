@@ -1,0 +1,13 @@
+---
+source: crates/hylla-harness/src/adapters/codex.rs
+assertion_line: 232
+expression: "prep.seed_files[0].contents"
+---
+approval_policy = "never"
+
+[mcp_servers."hylla"]
+command = "lagom"
+args = ["serve", "--stdio"]
+
+[mcp_servers."hylla".env]
+"HYLLA_MODE" = "gate"

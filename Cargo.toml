@@ -63,6 +63,11 @@ rmcp = { version = "2.1", features = ["server", "transport-io"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "http2"] }
 # cli
 clap = { version = "4.6", features = ["derive"] }
+# harness runner (lane; verified crates.io 2026-07-12)
+tokio-util = "0.7.18"
+url = { version = "2.5.8", features = ["serde"] }
+# MCP gatekeeper (own org; git-pin = allowed class, not on crates.io)
+lagom-core = { git = "https://github.com/hylla-io/lagom", tag = "v0.1.0" }
 # dev / test
 insta = "1.48"
 tempfile = "3.27"
