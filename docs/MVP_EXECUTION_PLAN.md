@@ -1,4 +1,4 @@
-# MVP EXECUTION PLAN — parallel worktrees (drafted 2026-07-12, discussion-gated)
+# MVP EXECUTION PLAN — parallel worktrees (drafted 2026-07-12; ACTIVE — wave-0 done, wave-1 built on lanes, merge consent-gated)
 
 > Integrates `docs/PLATFORM_VISION.md` (items 1–8 = MVP scope; 9–13 roadmap-excluded) with
 > `docs/REMEDIATION_AND_ENRICHMENT_PLAN.md` (tracks A U1–U9, B E1–E8, N N1, C GDD). Method
@@ -19,9 +19,12 @@ upstream remote for cherry-picks; **current `app/` deletion APPROVED** · weight
 1+3 in MVP, TrustRank propagation eval-gated · D data-dir rec · C 10-field tuple · R8 fence
 ⟪HYLLA_DATA⟫ · R9 defer stands · R6 → settings.db · R7 → workflow engine.
 
-REMAINING pre-wave: R2–R5 settled at Wave 0 from existing plan recs · dev GO to dispatch.
+Pre-wave rulings resolved (R1–R9, e4615f2). RATIFIED 2026-07-12/13: versioning/GDD rulings
+R-A–R-K (snapshot/version split, scaled GDD working snapshots, hylla_gdd_commit, typed query
+predicates, branch model, lagom pinning, enforcement, crash recovery, roadmap adds, CLI
+timestamp-default killed) — executed as Track V units below.
 
-## 1. Workflow definition format (rec, pending ratify)
+## 1. Workflow definition format (RATIFIED)
 
 **Hybrid**: declarative typed DAG skeleton (serde JSON, stored in settings.db, statically
 validated, renderable in FE graph/kanban, auto-triggers typed agents) + sandboxed **JS hooks via
@@ -31,7 +34,7 @@ fan-out producers, custom fusion/judge reducers. Hook capability model = inject-
 Why rquickjs over deno_core: small binary + fast builds in Tauri (V8 = heavy), no-JIT = smaller
 attack surface; JS = max LLM-authoring reliability (kills Starlark option). deno_core = fallback
 if TS-first/throughput ever dominates; wasmtime = fallback if guest-lang-agnostic required.
-Pre-ratify: RUSTSEC/GHSA sweep on rquickjs → docs/DEPENDENCIES.md pin.
+(rquickjs 0.12.1 pinned with advisory sweep, c3bd2c6.)
 
 ## 2. Worktree lanes
 
@@ -40,17 +43,31 @@ merges to main consent-gated per Bare-Root discipline. Branch = lane name.
 
 ```toon
 lanes[7]{lane,surface,units,depends_on}:
-  lane/core-remediation,"existing crates (mcp,fe-api,registry,enrich,zizmor…)","U1 U2 U3 U5 E1 E2 G0 then U7 U4 E3 E5 U9 G-units",main-after-wave-0
+  lane/core-remediation,"existing crates (mcp,fe-api,registry,enrich,zizmor…)","U1 U2 U3 U5 E1 E2 G0 then U7 U4 E3 E5 U9 G-units; then V1–V7 versioning redesign (PRE-MERGE, wave-1 close); ArtifactRef{artifact_id,branch} mandatory non-empty (one db, branch as filterable — NEVER artifact-copy-per-branch); graph/GDD tools expose branch+snapshot/version filter params uniformly for lagom pinning",main-after-wave-0
   lane/fe-terax,"app/ (terax snapshot) + FE TS only","vendor v0.8.5 snapshot; strip terax-app-specific; wire src-tauri→hylla path-deps; boot vs real backend; then panes: graph/search/artifact/settings-UI/kanban",wave-0(app-deletion consent)
   lane/persistence,"hylla-config + NEW hylla-settings","app_data_dir cascade; settings.db schema (settings, harness tuples, prompt templates, workflow defs); dev/prod -dev suffix + HYLLA_DATA_DIR; Tauri open_in_memory→persistent; migration for .hylla/",wave-0
-  lane/harness,"NEW hylla-harness (+lagom gate)","10-field tuple; headless spawn (claude --bare -p / codex exec+CODEX_HOME / omp profile); tmp-dir isolation defeating MCP inherit; per-run MCP seed; output_mode parsers; lagom MintRecord gatekeeper; claude+codex+omp default profiles",persistence(schema)
+  lane/harness,"NEW hylla-harness (+lagom gate)","10-field tuple; headless spawn (claude --bare -p / codex exec+CODEX_HOME / omp profile); tmp-dir isolation defeating MCP inherit; per-run MCP seed; output_mode parsers; lagom MintRecord gatekeeper; claude+codex+omp default profiles; lagom policies pin branch + snapshot/version bounds as FIXED tool args per spawn (agents structurally cannot read OR write other branches); default hylla-agent profiles DENY built-in Read/Edit/Write AND raw git (GDD MCP = only file surface, hylla_gdd_commit = only commit surface)",persistence(schema)
   lane/workflow-engine,"NEW hylla-workflow (+fusion, audit) + NEW audit.db store","DAG serde schema; rquickjs hook runtime (caps, injected ops); engine (resume, typed-agent triggers); kanban event stream; fusion naive path; bage unit-fusion (eval-gated flag); contribution-% log; MAST-style audit agent; tool-call audit persistence (§14.5): rundir transcript→audit.db on completion, config retention window + GC, per-workflow/agent/run query surface (§1.1.31); ALL hylla-internal agents (enrichment/summary + concept-mapping) spawn via hylla-harness isolated rundirs (§1.1.30) — wire that spawn path here + in enrich/concept integration",harness+persistence
   lane/weights,"hylla-model hylla-storage-libsql hylla-search hylla-ingest","veracity f32 on NodeCore+Edge via apply(); Crossref-RW/OpenAlex retraction ingest; trust TrustRank side-table (incremental); activation side-table (non-versioned, hylla-search-owned); rerank score·g·h·r + UCB; per-model thresholds",wave-0(N1 + edge_family unit ordering)
   lane/gdd-e2e,"gdd/edit crates + tests/ + xtask","GDD leg completion (G-units after G0); Playwright suites vs live backend @ dogfood scale; harness smoke e2e (env-gated); xtask e2e target; NO-builtin-file-tools enforcement test (agents use GDD tools only)",core-remediation(G0)
 ```
 
+### Track V — versioning redesign Phase A (RATIFIED 2026-07-12/13; lane/core-remediation, PRE-MERGE wave-1 close)
+
+```toon
+v_units[7]{id,unit,detail}:
+  V1,"snapshot/version rename + version axis","code Version(i64)→Snapshot repo-wide; NEW Version = release identity i64: semver bit-pack major<<42|minor<<21|patch fail-loud overflow, prerelease label-only; git-hash→first-parent commit ordinal per (artifact,branch), raw hash kept as provenance, fail-loud on shallow clone; persisted snapshot↔version mapping table"
+  V2,"GDD scaled-i64 working states","working = N*SCALE+seq (SCALE~10^6), committed = integer*SCALE; working rows UPDATEd in place (no per-edit history rows); CAS/ABA keys on advancing working seq + region_hash; supersedes gdd.rs next_version per-edit integer minting (BUG)"
+  V3,"hylla_gdd_commit MCP tool (MVP)","git commit runs THROUGH Hylla; hash→ordinal mapping recorded; pre-session rows close at (N+1)*SCALE; ALL working residue deleted; ONE atomic apply; abandon = delete working rows + git restore; path change = new id + close old — closed old id persists ONLY if it reached a committed snapshot, uncommitted GDD-only states deleted"
+  V4,"typed query predicates","as_of_version→comparison predicates (snapshot =/<=/>=/</>, version ranges, git-hash-range→ordinal range); as_of = sugar; consumer scenario: time-travel deps context (query dep version project actually uses, replaces context7-style lookups)"
+  V5,"interim contained-arm (Phase A until G6/G9)","edit leg stays live-graph; contained-arm ambiguity = typed fail-loud error; PROBE4 container-spans-whole-range-closes-live-child = real bug, fix NOW; PROBE5 un-ignored per F2"
+  V6,"CLI snapshot default","unix-timestamp default KILLED → ingest-count semantics"
+  V7,"ingest reconcile + dirty-tree guard","stranded working rows → fail-loud report + auto-clean before apply (partials can never survive); dirty-git-tree ingest = typed reject default + explicit allow_dirty override; external-commit DETECTION = roadmap only"
+```
+
 Conflict management: workspace `Cargo.toml` is glob (new crates = no member edits); hylla-model
-touched ONLY by lane/weights + edge_family unit (sequence those); SPEC.md/docs = orch-only on
+touched by lane/weights + edge_family + V1 ArtifactRef/Snapshot rename (sequence: V1 lands at
+wave-1 close pre-merge; weights rebases onto merged main); SPEC.md/docs = orch-only on
 main; lanes rebase onto main after each wave merge.
 
 ## 3. Wave order
@@ -77,7 +94,7 @@ q_units[6]{id,unit,wave,detail}:
   Q6,"single-impl trait triage",1,"NodeLocatorResolver/EnrichmentStore/ScopeProvider/EligibilityPolicy/GraphCheck all 1-impl-0-doubles; verify vs SPEC seam list; collapse non-seams (prime suspect: EnrichmentStore duplicating Storage); + why-comments mcp/view.rs:45-49 let _ writeln"
 ```
 
-Q1/Q2 = Wave 0 (mechanical, orch-dispatched sonnet/haiku tier). Q3–Q6 = core-remediation lane
+Q1/Q2 DONE wave-0 (4c5ee6a, 5dc4bdf). Q3–Q6 = core-remediation lane
 Wave 1. Fuzzing hostile SARIF/PDF + rust-analyzer pub-item dead-code sweep + cargo-bloat
 snapshot → DEFERRED.md (tracked, scheduled with gdd-e2e lane).
 
@@ -89,10 +106,17 @@ g_units[3]{id,unit,wave,detail}:
   GV2,"community files",0,"CONTRIBUTING.md (alignment>volume, discuss-first, one-PR-one-change, invariant-locking test for core changes, AI-code-must-be-read, branch prefixes, heavy-dep justification) + SECURITY.md (security@hylla.io, 3-field report, in/out-scope: workspace+src-tauri+MCP, honest can't-promise: agents-run-with-your-perms + providers-see-data) + CODE_OF_CONDUCT.md (short covenant + ladder). KEEP stricter divergences: 70% coverage floor, dense-docstring mandate"
   GV3,"CI hygiene",1,"cargo-machete advisory job (would've auto-caught Q1); keep terax .size-limit.json JS budget enforced in app/ (fe-terax lane) alongside Q3 rust size gate; win+mac platform matrix w/ nextest retries; dependabot + PR/issue templates + CODEOWNERS; SKIP coderabbit (own review machinery). Blocking-vs-advisory split adopted: correctness/lint/size block, audit/dead-code advise"
 ```
-- **Wave 1 (4 lanes parallel):** core-remediation R1-wave units ∥ fe-terax vendor+boot ∥
-  persistence ∥ harness.
+- **Wave 1 — BUILT on lanes; close-out remaining:** V1–V7 versioning redesign on
+  lane/core-remediation → core recommit clean (660cf68 provisional) → consolidated 4-lane merge
+  to main (order core→persistence→harness→fe-terax, CONSENT-GATED; root Cargo.toml unions lane
+  deps: dirs 6.0.0, tokio-util 0.7.18, url 2.5.8, lagom-core git-tag v0.1.0; fix U7 app-shell
+  IngestRunId/IngestStatus break at fork swap) → GV3 CI hygiene.
 - **Wave 2 (5 lanes parallel):** core-remediation R2-wave ∥ workflow-engine ∥ weights ∥ fe-terax
-  panes ∥ gdd-e2e G-units.
+  panes ∥ gdd-e2e G-units ∥ crash-recovery units (ratified): GDD session WAL + stale-seq detect
+  → resume/abandon (gdd-e2e lane); structural-ingest run journal → wipe+redo on crash (weights
+  lane, owns hylla-ingest); enrichment per-node durable completion → ready feed re-emits ONLY
+  incomplete nodes on restart, never re-spend tokens on done summaries, + crash-recovery test
+  locking it (core-remediation lane).
 - **Wave 3:** E4 embeddings-at-creation (own adapter) ∥ E6→E7→E8 concept phases ∥ integration
   merges to main.
 - **Wave 4 (single lane, main):** full e2e hardening — Playwright @ real corpus scale, harness
@@ -109,8 +133,10 @@ Every merge to main: `cargo xtask ci` green + graphify refresh + TOON audit revi
 - Workflow engine: golden DAG runs + resume-replay determinism tests; rquickjs hook cap tests
   (fs/net/env denied, timeout/memory trip).
 - Fusion: blind eval, naive-vs-bage-fusion precision@budget before bage path promotes.
-- Storage: contract suite stays; weights = real-libsql tests incl. as_of_version untouched by
-  activation writes.
+- Storage: contract suite stays; weights = real-libsql tests incl. snapshot/version comparison
+  predicates (as_of sugar) untouched by activation writes.
+- Crash recovery: kill-mid-run tests for GDD sessions (WAL resume/abandon), ingest (journal
+  wipe+redo), enrichment (incomplete-only re-emit) — universal per ruling.
 - GDD invariant: e2e proving agents complete edit tasks with GDD tools ONLY (builtin file tools
   gated).
 
@@ -118,4 +144,7 @@ Every merge to main: `cargo xtask ci` green + graphify refresh + TOON audit revi
 
 Roadmap 9–13 (drill-down, sharding — indexing redesign documented as future cross-cutting,
 nebula adapter, concept refinement loop, mobile). Nebula seam = one guard only (no
-libsql-FTS5/transaction assumptions in callers).
+libsql-FTS5/transaction assumptions in callers). Ratified roadmap adds (DEFERRED.md RM14–16):
+fuller semver-ordering algorithm (community input invited) · back-in-time ingest of older
+versions writ large · external-commit detection/reconcile · optional `hylla gdd install-hooks`
+pre-commit guard (defense-in-depth).

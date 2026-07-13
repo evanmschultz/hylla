@@ -1,8 +1,8 @@
-# PLATFORM VISION — capture 2026-07-12 (discussion-gated)
+# PLATFORM VISION — capture 2026-07-12 — RULINGS RATIFIED; execution live per docs/MVP_EXECUTION_PLAN.md
 
-> Dev trickle-in session 2026-07-12. Capture + research doc; NOTHING dispatches for build until
-> dev GO. Numbering mirrors dev's (N.) items. Supersedes nothing yet — candidate spec-deltas
-> flagged inline as **SPEC-Δ**.
+> Ratified rulings doc of record. Capture sections (§1–§8) = historical context; RULINGS
+> sections = authoritative. Superseded tillsyn RESTART decisions 3+11 + the SolidJS ruling.
+> Numbering mirrors dev's (N.) items.
 
 ## 1. Terax = FE base
 
@@ -13,8 +13,8 @@
 - Dev stance: terax wholesale as base — terminal + theming kept verbatim; harness-agent side-panel
   wanted (direct agent-on-your-data chat, project-free OK); Hylla graph db = foundation UNDER it;
   our panes (graph/search/artifact) built ON TOP.
-- **Tension (open ruling): React 19 (terax) vs locked SolidJS.** Orch rec: hard-fork terax as app
-  base, adopt React 19 stack, supersede SolidJS decision — see discussion in session log.
+- RESOLVED (see RULINGS): React 19 (terax) vs locked SolidJS — hard-fork terax as app base,
+  React 19 stack adopted, SolidJS decision superseded.
 - Apache-2.0 compliance on any fork/vendor: retain LICENSE, attribution, state changes (no NOTICE
   file upstream).
 - **SPEC-Δ candidate**: FE stack section (Tauri v2 + SolidJS → Tauri v2 + React 19 terax fork).
@@ -29,12 +29,16 @@
   (prefix = env/launcher e.g. omlx/ollama; cmd = codex/claude; headless-cmd = `-p`/`exec`/etc,
   user expected to know their harness; args; api info).
 - Execution model: thinking agents run HEADLESS in `~tmp/`-style isolated dirs, each with own
-  settings + own **lagom-based MCP servers** → gate-kept, context-limited, no parent MCP
-  inheritance. Users burn their own subscriptions/API keys → zero Hylla-side LLM infra.
+  settings + own **lagom-based MCP servers** → lagom DUAL PURPOSE (R-F): context minimality
+  (everything the agent needs) AND authority gating (structurally nothing more, reads included);
+  orchs/users minting policies right IS the security model — that is the name's meaning.
+  Policies pin branch + snapshot/version bounds as fixed tool args per spawn (R-E); no parent
+  MCP inheritance. Users burn their own subscriptions/API keys → zero Hylla-side LLM infra.
 - Defaults built in: codex + claude-code subscription profiles; omp → OpenRouter w/ reasonable
   good open-source model. Ingestion = mid-tier cheaper model on subscription profiles. GDD agentic
   workflow defaults TBD. **EVERYTHING fully customizable.**
-- Settings persistence: settings libsql db file — discuss whether more than one file needed (→ §4).
+- Settings persistence: settings libsql db file — RESOLVED (→ §4 + RULINGS: settings.db /
+  hylla.db / audit.db).
 
 ## 3. Prompts fully customizable
 
@@ -44,8 +48,8 @@ persisted in settings location.
 ## 4. Separate persistence db file(s)
 
 Settings + workflows + anything persisting across sessions / reusable = separate db file(s) from
-corpus graph db. Open: one `settings.db` vs split (settings / workflows / prompt-templates);
-research best practice.
+corpus graph db. RESOLVED (see RULINGS): one relational `settings.db` + corpus `hylla.db` +
+durable `audit.db`.
 
 ## 5. Workflows + tillsyn absorbed into Hylla
 
@@ -63,8 +67,11 @@ research best practice.
 - End-of-workflow **audit agent**: reviews every agent's tool calls, fusion contribution %,
   classifies weaknesses (prompting issue vs model issue) → full report to orch. Feeds continual
   optimization.
-- **HARD GOAL**: NO agent uses built-in read/edit/create file tools — hylla GDD (bage-based) tools
-  ONLY, always. Enforced, not advisory.
+- **HARD GOAL (R-G)**: hylla-spawned agent profiles deny built-in Read/Edit/Write AND raw git;
+  hylla GDD (bage-based) tools = ONLY file surface; `hylla_gdd_commit` MCP tool = ONLY commit
+  surface (git commit runs THROUGH Hylla, hash→ordinal recorded). Optional
+  `hylla gdd install-hooks` pre-commit guard = roadmap defense-in-depth. Dirty-git-tree ingest =
+  typed reject + explicit `allow_dirty` override. Enforced, not advisory.
 
 ## 6. Weighted graph — "brain" dynamics
 
@@ -81,9 +88,8 @@ TODAY?**
 
 ## 8. NebulaGraph capability parity (flip-switch future)
 
-NOT adding nebula now. Requirement NOW: storage trait/capability surface covers everything nebula
-offers (graph + vector + …) so future adapter = switch-flip. Research capability matrix vs current
-embedded-libsql surface.
+NOT adding nebula now. SUPERSEDED by finding F: NO ACTION — trait already seam-proof; hold the
+vector-less-adapter guard only.
 
 ## ROADMAP (plan-later, design-before-build)
 
@@ -95,15 +101,9 @@ embedded-libsql surface.
 12. Concept-mapping + weight refinement — continual.
 13. Mobile app; rmux/tmux connectivity over ssh (tailscale).
 
-## Open questions (dev + research)
+## Open questions
 
-- Repo separation of concerns: db | server | mcp | fe properly separated? Best Rust patterns,
-  least code, small fast binary? (audit in flight)
-- Terax openai-compat support present? (determines §2 branch)
-- What is `omp` exactly + its headless invocation? (research in flight)
-- Harness tuple shape final form; per-harness MCP config injection mechanics.
-- One settings db vs several.
-- SolidJS → React 19 ruling (§1 tension).
+None — all 2026-07-12 items resolved by findings A–H + RULINGS below.
 
 ## RESEARCH FINDINGS (workflow `platform-vision-research`, 2026-07-12)
 
@@ -144,8 +144,9 @@ Full synthesis: session scratchpad; per-agent reports in workflow journal. Verdi
   hatch (VS Code portable pattern).
 - **E SoC + indexing.** 20 crates, ports/adapters clean; ONE leak: hylla-fe-api pins the storage adapter in
   prod deps (fix: move to devserver bin). Fat single bin, no [features] gating. Indexing TODAY:
-  FTS5 + triggers HEAD-only; libsql native ANN w/ HARDCODED dim=8, embeddings table
-  version-less; traversal = app-level batched BFS. as_of_version = node/edge streams ONLY.
+  FTS5 + triggers HEAD-only; libsql native ANN (dim from config — R3 landed; was hardcoded 8 at capture), embeddings table
+  version-less; traversal = app-level batched BFS. as_of_version = node/edge streams ONLY
+  (renamed to typed comparison predicates per R-D; as_of = sugar).
   Sharding breaks all four → future cross-cutting redesign (roadmap §10), not adapter tweak.
 - **F nebula — NO ACTION.** Trait already seam-proof (Option<VectorIndex> probe, opaque Cursor,
   adapter-blended search). Nebula community = v3.8.0, FTS needs external ES, zero native vector
@@ -181,7 +182,10 @@ Full synthesis: session scratchpad; per-agent reports in workflow journal. Verdi
   gating/audit) on top of provider-pure core; SPEC §1.1.20 amended — provider invariant survives
   at the CORE crate boundary; supersedes tillsyn RESTART decisions 3+11.
 - **RATIFIED: persistence = relational `settings.db`** (separate libsql file: settings + harness
-  tuples + prompt templates + workflow definitions). Corpus `hylla.db` separate.
+  tuples + prompt templates + workflow definitions). Corpus `hylla.db` separate. THIRD db:
+  durable `audit.db` (SPEC §1.1.31) — every hylla-spawned agent's full tool-call stream,
+  settable retention, queryable per workflow/agent/run; rundir transcript promotes to audit.db
+  on completion before GC.
 - **RATIFIED: omp = omp.sh** (Pi fork) — an EXAMPLE harness, not special; generic tuple covers
   any harness. Isolation wrapper must defeat its .claude/.codex MCP auto-inherit.
 - **RATIFIED: fusion = BOTH paths, user-selectable** — OpenRouter-style naive backbone AND bage
@@ -200,6 +204,45 @@ Full synthesis: session scratchpad; per-agent reports in workflow journal. Verdi
   activation reinforce/decay + rerank); TrustRank propagation = eval-gated, per-model calibration
   before it biases traversal.
 - **RATIFIED (bundle):** D data-dir rec (app_data_dir → hylla-config, hylla.db/settings.db split,
-  `-dev` suffix, HYLLA_DATA_DIR, Tauri persistent) · harness tuple 10-field expansion · R8 fence
-  ⟪HYLLA_DATA⟫ · R9 defer stands.
-- Execution: `docs/MVP_EXECUTION_PLAN.md` (worktree lanes + waves). R2–R5 settle at Wave 0.
+  `-dev` suffix, HYLLA_DATA_DIR, Tauri persistent) · harness tuple 10-field expansion (cwd =
+  RunDir-relative only, cwd-escape designed out per SPEC §1.1.30) · R8 fence ⟪HYLLA_DATA⟫ · R9
+  defer stands.
+
+## RULINGS (2026-07-12/13 versioning session — R-A..R-K)
+
+- **R-A Snapshot/Version split**: code `Version(i64)` → `Snapshot`; NEW `Version` = release
+  identity i64 (semver bit-pack `major<<42|minor<<21|patch`, fail-loud overflow, prerelease
+  label-only; git-hash → first-parent commit ordinal per (artifact,branch), raw hash =
+  provenance; fail-loud shallow clone). Persisted snapshot↔version mapping table.
+- **R-B GDD working states**: scaled i64 snapshots (`N*SCALE+seq`, SCALE~10^6); committed =
+  integer×SCALE; working rows UPDATEd in place (no per-edit history); CAS/ABA on advancing seq
+  + region_hash; promotion = `hylla_gdd_commit` MCP tool (MVP) — git commit THROUGH Hylla,
+  hash→ordinal recorded, pre-session rows close at (N+1)×SCALE, working residue deleted, ONE
+  atomic apply. Abandon = delete working rows + git restore. External-commit detection =
+  roadmap; ingest = reconcile path (stranded working rows → fail-loud report + auto-clean
+  pre-apply; partials never survive). Path change = new id + close old; old id persists ONLY if
+  it reached a committed snapshot.
+- **R-C**: gdd.rs per-edit integer minting (`next_version = head.max(node_max)+1`) = BUG,
+  superseded. Interim Phase A (until G6/G9): edit leg live-graph; contained-arm ambiguity =
+  typed fail-loud; PROBE4 fixed now; PROBE5 un-ignored per F2.
+- **R-D Query semantics**: `as_of_version` → typed comparison predicates (snapshot
+  =/&lt;=/&gt;=/&lt;/&gt;, version ranges, git-hash-range → ordinal range); `as_of` = sugar. Named
+  scenario: time-travel deps context (query the dep version your project actually uses).
+- **R-E Branches**: `ArtifactRef{artifact_id,branch}` mandatory non-empty; ONE db, branch =
+  filterable, NEVER artifact-copy-per-branch. Lagom pins branch + snapshot/version bounds as
+  fixed tool args per spawn. Graph/GDD tools expose these filter params uniformly.
+- **R-F Lagom dual purpose**: context minimality AND authority gating (reads included); minting
+  policies right = the security model.
+- **R-G Enforcement**: profiles deny built-in Read/Edit/Write + raw git; GDD MCP = only file
+  surface; `hylla_gdd_commit` = only commit surface; install-hooks guard = roadmap; dirty-tree
+  ingest = typed reject + `allow_dirty`.
+- **R-H Crash recovery universal**: GDD = WAL + stale-seq detect → resume/abandon; structural
+  ingest = atomic apply + run journal → wipe+redo; enrichment = per-node durable completion →
+  ready feed re-emits ONLY incomplete nodes (never re-spend tokens) + crash-recovery test locks
+  this.
+- **R-I Roadmap adds**: fuller semver-ordering algo (community input invited) · back-in-time
+  ingest of older versions · external-commit detection/reconcile.
+- **R-J**: CLI Unix-timestamp default snapshot KILLED — ingest-count semantics.
+- Execution: `docs/MVP_EXECUTION_PLAN.md` (worktree lanes + waves + Track V). R2–R5 settled at
+  Wave 0; Wave-1 lanes green (92.33/93.02/93.08, orch-verified), 4-lane merge + push
+  consent-gated.

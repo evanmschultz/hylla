@@ -79,9 +79,9 @@
 | tauri | 2.11.5 | + tauri-build 2.6.3 (versions independently) |
 | @tauri-apps/api | 2.11.1 | frontend IPC |
 | @tauri-apps/cli | 2.11.4 | |
-| solid-js | 1.9.14 | + vite-plugin-solid |
-| vite | 8.1.3 | Vite 8 major |
-| typescript | 6.0.3 | TS 6.0 line |
+| ~~solid-js~~ | ~~1.9.14~~ | SUPERSEDED: FE = React 19 terax fork (dev ruling 2026-07-12); Solid rows historical |
+| vite | 8.1.3 | Vite 8 major — pinned for the Solid FE; re-verify vs app/ terax toolchain before relying on it |
+| typescript | 6.0.3 | TS 6.0 line — pinned for the Solid FE; re-verify vs app/ terax toolchain before relying on it |
 | @playwright/test | 1.61.1 | drives a browser, NOT the Tauri WebView (see e2e note) |
 | tauri-driver | 2.0.6 | WebDriver proxy for real Tauri e2e |
 | sigma / graphology | 3.0.3 | WebGL graph renderer (candidate) |
@@ -107,7 +107,7 @@
    manual visual smoke only. Fast FE unit/component tests can still run Playwright/Vitest against a
    dev server, but must guard for binding-less false-positives.
 
-### Wave-1 lane pins (verified crates.io/GitHub 2026-07-12, orch-added in lane worktrees)
+### Wave-1 lane pins (verified crates.io/GitHub 2026-07-12, orch-added in lane worktrees; union into root workspace Cargo.toml at 4-lane merge)
 
 - **dirs 6.0.0** (2025-01-12, MIT/Apache-2.0) — platform data dirs, hylla-config only
   (persistence lane; sole-path-authority invariant). https://crates.io/crates/dirs

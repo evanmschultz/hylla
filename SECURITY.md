@@ -23,7 +23,8 @@ Pre-1.0: only the latest release receives security fixes.
 - Prompt-injection paths: anything that lets corpus content escape the ⟪HYLLA_DATA⟫ fence or
   steer an agent's tool calls.
 - The harness-runner isolation boundary (a spawned agent reading config/MCP servers it was not
-  given).
+  given, escaping its lagom-pinned branch/snapshot bounds, bypassing the built-in-tool/git
+  deny, or reaching files outside the GDD MCP surface).
 
 ## Not in scope
 
@@ -41,6 +42,16 @@ Pre-1.0: only the latest release receives security fixes.
   time limits).
 - Spawned agents run headless in isolated directories with their own settings and gate-kept MCP
   servers.
+- Lagom gating is dual-purpose by design: context minimality (everything the agent needs) AND
+  authority gating (structurally nothing more — reads included). Orchestrators/users minting
+  policies correctly IS the security model.
+- Hylla-spawned agent profiles deny built-in Read/Edit/Write AND raw git; the gated GDD MCP is
+  the only file surface and `hylla_gdd_commit` the only commit surface. Optional
+  `hylla gdd install-hooks` pre-commit guard = defense-in-depth. Dirty-git-tree ingest is a
+  typed reject by default (explicit `allow_dirty` override).
+- Branch confinement: lagom policies pin branch + snapshot/version bounds as fixed tool args
+  per spawn — agents structurally cannot read or write other branches (one db, branch as
+  filterable; never artifact-copy-per-branch).
 - Untrusted corpus content is fenced (⟪HYLLA_DATA⟫) before reaching any model prompt.
 - Dependency policy: latest stable everything, verified pins in `docs/DEPENDENCIES.md`,
   advisory scanning in CI.

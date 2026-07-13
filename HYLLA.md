@@ -36,15 +36,30 @@ Decided, load-bearing every wave:
   reads cursor-drained by default; explicit `limit` = only truncation, always reported. Search
   tools = thin projections over storage search capability. Nebula seam guard: no caller assumes
   libsql-FTS5/free-transaction semantics; tolerate vector-less adapters.
-- **Versioning = REAL time-travel**: window-closing in atomic `apply()`, `as_of_version` reads,
-  forward-only ingest, identity-triple upserts, persistent slug registry + rename alias edges.
+- **Versioning = REAL time-travel**: window-closing in atomic `apply()`, typed temporal
+  predicates (snapshot =/&lt;=/&gt;=/&lt;/&gt;, version ranges, git-hash-range→ordinal; `as_of` = sugar —
+  was `as_of_version`), forward-only ingest, identity-triple upserts, persistent slug registry +
+  rename alias edges. **Three-tier temporal model (ratified 2026-07-13)**: `Snapshot` =
+  ingest-count i64 (old code `Version` renamed) ≠ `Version` = release identity i64 (semver
+  bit-pack `major<<42|minor<<21|patch`, fail-loud overflow, prerelease = label only; git-hash →
+  first-parent ordinal per (artifact,branch), raw hash kept as provenance, fail-loud shallow
+  clone) + persisted snapshot↔version mapping table. Branches: `ArtifactRef{artifact_id,branch}`
+  mandatory non-empty; ONE db, branch = filterable — NEVER artifact-copy-per-branch.
 - **Weighted graph (ratified 2026-07-12)**: `veracity` (durable external fact, DOI-keyed
   retraction sources, via `apply()`) ≠ `confidence` (provenance trust) ≠ `activation`
   (usage reinforce/decay, NON-versioned side-table, never through `apply()`). Rerank blends all
   three + UCB exploration bonus. TrustRank propagation = eval-gated (DEFERRED.md EG1).
 - **GDD edit leg ships in slice one**: file-first two-phase dual-write coordinator,
   region-anchored edits, xxHash64 anchor contract vs bage. **Product goal: agents edit through
-  Hylla's bage-based GDD tools, never their built-in file tools.**
+  Hylla's bage-based GDD tools, never their built-in file tools.** GDD working states = scaled
+  i64 snapshots (`N*SCALE+seq`, SCALE~10^6; committed = integer×SCALE); working rows UPDATEd in
+  place (no per-edit history); CAS/ABA = advancing seq + region_hash; promotion =
+  `hylla_gdd_commit` MCP tool (MVP — git commit runs THROUGH Hylla, hash→ordinal recorded,
+  pre-session rows close at (N+1)×SCALE, working residue deleted, ONE atomic apply); abandon =
+  delete working rows + git restore; external-commit detection = roadmap, ingest = reconcile
+  path (stranded working rows → fail-loud report + auto-clean). Per-edit integer minting =
+  superseded BUG (gdd.rs next_version); Phase A interim until G6/G9: live-graph edit leg,
+  contained-arm ambiguity = typed fail-loud error.
 - **Workflows (ratified)**: declarative typed DAG skeleton (serde JSON, settings.db,
   FE-renderable, auto-triggers typed agents) + rquickjs-sandboxed JS hooks (capability-scoped:
   injected hylla ops only; ops/memory/timeout caps). Fusion = both paths user-selectable
@@ -53,8 +68,14 @@ Decided, load-bearing every wave:
 - **Harness runner + universal agent isolation (ratified; SPEC §1.1.30, §14.1)**: EVERY agent
   Hylla launches — workflow, fusion, judge, AND hylla-internal enrichment/summary +
   concept-mapping — runs in its OWN short-lived isolated tmp dir w/ own settings.json + own
-  lagom-gated MCP config, no parent inheritance. Internal agents reach code ONLY via the gated
-  GDD MCP — never a real-project `cwd` (`cwd` = RunDir-relative only; cwd-escape designed out).
+  lagom-gated MCP config, no parent inheritance. **Lagom = DUAL purpose**: context minimality
+  (everything the agent needs) AND authority gating (structurally nothing more, READS included);
+  minting policies right IS the security model — policies pin branch + snapshot/version bounds
+  as fixed tool args → agents structurally cannot read OR write other branches. Internal agents reach code ONLY via the gated
+  GDD MCP — never a real-project `cwd` (`cwd` = RunDir-relative only; cwd-escape designed out);
+  agent profiles deny built-in Read/Edit/Write AND raw git — GDD MCP = only file surface,
+  `hylla_gdd_commit` = only commit surface; dirty-git-tree ingest = typed reject default +
+  explicit `allow_dirty`.
   ONLY the orchestrating consumer harness runs from project cwd. Isolation-by-construction =
   the security model (orphan reap, config non-inherit, cwd-escape all structural). 10-field
   tuple in settings.db; secrets = NAMES persist, resolved values spawn-time-only never
@@ -67,6 +88,10 @@ Decided, load-bearing every wave:
   harness tuples, prompt templates, workflow defs) in platform `app_data_dir`, resolved through
   hylla-config (sole path authority); dev mode = `-dev` suffix via `cfg!(debug_assertions)` +
   `HYLLA_DATA_DIR` escape hatch.
+- **Crash recovery universal (ratified 2026-07-13)**: GDD sessions = WAL + stale-seq detect →
+  resume/abandon; structural ingest = atomic apply + run journal → wipe+redo; enrichment =
+  per-node durable completion → ready feed re-emits ONLY incomplete nodes on restart (never
+  re-spend tokens on done summaries) + crash-recovery test locks this.
 - **Prompts fully customizable**: per node-TYPE × ACTION registered templates (NO generic
   fallback — missing type = fail-loud), editable FE + orch MCP, persisted in settings.db;
   untrusted content fenced ⟪HYLLA_DATA⟫ (helper in hylla-llm).
@@ -216,22 +241,22 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
 
 ```toon
 crates[20]{crate,role,invariants_gotchas}:
-  hylla-model,"NodeCore/Edge/ChangeSet/VersionWindow/search types (leaf, no hylla deps)","Edge.kind = relation identity today (§2.10 edge_family/relation_kind unit pending); confidence=provenance trust ≠ veracity; ChangeSet = ONLY write unit, validate-all-before-any-write, single scope; VersionWindow half-open, end=None=HEAD, forward-only per (artifact,branch)"
+  hylla-model,"NodeCore/Edge/ChangeSet/VersionWindow/search types (leaf, no hylla deps)","Edge.kind = relation identity today (§2.10 edge_family/relation_kind unit pending); confidence=provenance trust ≠ veracity; ChangeSet = ONLY write unit, validate-all-before-any-write, single scope; VersionWindow→SnapshotWindow rename pending (Phase A: Snapshot=ingest-count i64 ≠ Version=release identity i64 + mapping table) half-open, end=None=HEAD, forward-only per (artifact,branch); ArtifactRef{artifact_id,branch} mandatory non-empty"
   hylla-config,"SOLE env/config reader; layered cascade (defaults < TOML < env)","fail-loud, provenance-tracked; db paths resolve HERE (storage.db_path; platform app_data_dir + -dev suffix + HYLLA_DATA_DIR per persistence ruling)"
-  hylla-storage,"Storage trait (port)","atomic apply(ChangeSet); Option<VectorIndex> capability probe; opaque Cursor; adapter-blended search(); as_of_version on node/edge streams (search/vector/path = HEAD-only today)"
+  hylla-storage,"Storage trait (port)","atomic apply(ChangeSet); Option<VectorIndex> capability probe; opaque Cursor; adapter-blended search(); typed temporal predicates on node/edge streams (snapshot/version/ordinal comparisons; as_of = sugar — was as_of_version; search/vector/path = HEAD-only today)"
   hylla-storage-libsql,"the ONE adapter (renamed from -turso, unit N1)","FTS5 vtable + triggers; native ANN (dim from config per R3 — was hardcoded 8); bound params + fts5_phrase quote-doubling = injection-safe; contract suite must stay green"
-  hylla-ingest,"structural ingest: surfaces (gh_actions/dockerfile/lockfile), pipeline/runner","whole_file_locator single-sourced (U1); E2 = bounded JoinSet parallelism, single-writer apply; forward-only reject typed"
+  hylla-ingest,"structural ingest: surfaces (gh_actions/dockerfile/lockfile), pipeline/runner","whole_file_locator single-sourced (U1); E2 = bounded JoinSet parallelism, single-writer apply; forward-only reject typed; dirty-git-tree ingest = typed reject + allow_dirty override; run journal → wipe+redo on crash"
   hylla-doc,"lossless doc ingestion: BlobStore (content-addressed), pdfium page render + per-page text","pdfium = OnceCell global, separate 6.8MiB dylib; paper chunks (E5) = paragraph-aligned 500-1000 chars per R4 config keys"
-  hylla-enrich,"ready-NOW per-node feed, child-completeness gate, eligibility policy","ready.rs per-unit dep-set predicate — level NEVER consulted; ineligible-counts-satisfied deadlock guard; R5: frontier widens to {contains,imports}"
+  hylla-enrich,"ready-NOW per-node feed, child-completeness gate, eligibility policy","ready.rs per-unit dep-set predicate — level NEVER consulted; ineligible-counts-satisfied deadlock guard; R5: frontier widens to {contains,imports}; per-node durable completion — restart re-emits ONLY incomplete (crash-recovery test)"
   hylla-concept,"concept extract/refine/cross-artifact, analogy prefilter+verdict","ONE concept node per slug at corpus scope; corpus sentinel single-sourced (U2); per-model thresholds"
   hylla-llm,"Embedder/ChatModel/AnalogyJudge traits + openai-compat adapter; fence + prompt registry (E1)","client MUST set timeouts (Q5); auth = {auth_mode,key_env_var,base_url}; fence_untrusted() clause-before-fence ⟪HYLLA_DATA⟫; per-type templates, NO generic fallback"
   hylla-search,"FTS/vector/community projections, batched-BFS shortest_path, rerank","SearchHit.score adapter-defined; weighted rerank (veracity·trust·activation+UCB) lands here; activation side-table owned here, NEVER via apply()"
   hylla-findings,"SARIF ingest","serde-typed; validate() before use; fuzz pending (AF1)"
   hylla-checks,"graph checks (zizmor fixture = real 1.26.1 capture)","GraphCheck trait = planned extension point"
   hylla-deps,"dependency graph surfaces","cross-surface JOIN posture"
-  hylla-edit + hylla-gdd,"GDD edit leg: two-phase dual-write coordinator, region anchors","xxHash64 anchor contract vs bage; rollback swallow has why-comment; G0 inventory scopes completion"
-  hylla-mcp,"rmcp stdio server, tool registry, debriefs, generated docs","registry↔router bidirectional parity (U5); wire names hylla_debrief_*; view.rs let _ writeln needs why-comments (Q6)"
-  hylla-cli,"clap bin `hylla`, typed Report seam, --json","db default .hylla/db.sqlite3 relative cwd (until persistence lane); feature matrix llm/doc/serve/gdd = Q4"
+  hylla-edit + hylla-gdd,"GDD edit leg: two-phase dual-write coordinator, region anchors","xxHash64 anchor contract vs bage; rollback swallow has why-comment; G0 inventory scopes completion; gdd.rs next_version per-edit mint = superseded BUG — Phase A interim until G6/G9: live-graph leg, typed contained-arm error, PROBE4 fixed, PROBE5 un-ignored per F2"
+  hylla-mcp,"rmcp stdio server, tool registry, debriefs, generated docs","registry↔router bidirectional parity (U5); wire names hylla_debrief_*; hylla_gdd_commit = sole commit surface (MVP, Phase A); view.rs let _ writeln needs why-comments (Q6)"
+  hylla-cli,"clap bin `hylla`, typed Report seam, --json","db default .hylla/db.sqlite3 relative cwd (until persistence lane); feature matrix llm/doc/serve/gdd = Q4; Unix-timestamp default snapshot (cmd/ingest.rs) KILLED per ruling → ingest-count semantics, Phase A code fix"
   hylla-fe-api,"FE contract crate","U7: sync ingest_start (fake-async deleted); storage adapter dep belongs in devserver bin ONLY (task #8); typed FeError (U8)"
   hylla-test-support,"real-data fixtures, shared harnesses","NO behavioral mocks by construction"
   xtask,"gate runner: ci, size (Q3)","fix broken targets, never bypass"

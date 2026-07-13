@@ -7,12 +7,15 @@
 ## Product roadmap (deliberately post-MVP — dev-ruled 2026-07-12)
 
 ```toon
-roadmap[5]{id,what,why_deferred,unblocked_by}:
+roadmap[8]{id,what,why_deferred,unblocked_by}:
   RM9,"drill-down ingestion (code deps N layers; paper refs N layers)","needs dedicated design phase (layer semantics, budget, vuln-join surface) before any build","MVP complete + design unit w/ dev review"
-  RM10,"db sharding / multi-db files","ALL four index mechanisms single-file-assuming today (FTS5 bm25 non-comparable across files, per-file ANN, BFS stops at shard boundary, per-file version monotonicity) — cross-cutting redesign not adapter tweak","post-MVP redesign unit; Q-future: cross-shard embedding+graph indexing"
+  RM10,"db sharding / multi-db files","ALL four index mechanisms single-file-assuming today (FTS5 bm25 non-comparable across files, per-file ANN, BFS stops at shard boundary, per-file snapshot monotonicity) — cross-cutting redesign not adapter tweak","post-MVP redesign unit; Q-future: cross-shard embedding+graph indexing"
   RM11,"NebulaGraph adapter","community v3.8.0 lacks native vector+FTS (v5 = Enterprise-only), server-only cluster breaks embedded/no-Docker tenet, nGQL has no transactions (apply() atomicity), Rust clients stale","nebula community reaching vector/FTS/txn parity OR product need; seam guard held NOW (no libsql-FTS5/transaction assumptions in callers)"
   RM12,"concept-mapping + weight refinement loop","continual-improvement track, not a shippable unit","post-MVP cadence"
   RM13,"mobile app + rmux/tmux over ssh (tailscale)","depends on stable desktop MVP + api surface","MVP shipped"
+  RM14,"fuller semver-ordering algorithm (beyond major<<42|minor<<21|patch bit-pack; prerelease ordering in label only today) — community input explicitly invited (ratified 2026-07-13)","MVP bit-pack suffices for release ordering; full precedence (prerelease chains, build metadata) needs its own design track","V1 versioning shipped + community RFC"
+  RM15,"back-in-time/go-back ingest of older versions writ large (relaxes SPEC §3.7 forward-only; SPEC §12.20 = the SPEC-side carrier)","forward-only + as_of time-travel reads cover MVP; retro-ingest needs snapshot-allocation + window-rewrite design","dedicated design unit post-MVP"
+  RM16,"external-commit detection/reconcile (commits made outside hylla_gdd_commit) + optional 'hylla gdd install-hooks' pre-commit guard (defense-in-depth, SPEC §12.21)","MVP = ingest reconcile path only: stranded working rows → fail-loud report + auto-clean before apply; proactive detection = roadmap","post-MVP; watcher overlaps SPEC §12.15"
 ```
 
 ## Eval-gated (built behind flag; promotion blocked on evidence)
@@ -36,7 +39,7 @@ ruled[3]{id,what,why,revisit}:
 ## Open questions blocking specific units (answer before/during owning lane)
 
 ```toon
-open_q[6]{id,q,owning_lane,needed_for}:
+open_q[8]{id,q,owning_lane,needed_for}:
   OQ1,"Retraction Watch dataset LICENSE (CC0 unconfirmed)","weights","BEFORE bundling/redistributing RW data; verify at gitlab.com/crossref/retraction-watch-data"
   OQ2,"veracity propagation edge family: containment vs analogy (retracted paper → concepts grounded in it)","weights","EG1 design; SPEC silent today"
   OQ3,"RetractionNature→veracity mapping table (Retraction/Correction/Concern/Reinstatement scores)","weights","retraction ingest unit"
@@ -61,12 +64,12 @@ upstream[4]{id,what,workaround,fix_signal}:
 
 ```toon
 env[6]{id,what,why_open,action}:
-  HK1,"~10 unpushed commits on local main","push = consent-gated, dev has not asked","dev says push"
+  HK1,"35 unpushed commits on local main (2026-07-13 count)","push = consent-gated, dev has not asked","dev says push"
   HK2,"nightly routine via /schedule (Fable rollout item 6)","never set up","dev opts in"
   HK3,"/code-review ultra milestone size-gate thresholds (rollout item 7)","unconfirmed","confirm at first milestone review"
   HK4,"memory-file prune of superseded Go-era handoffs (rollout item 8)","dev-run rm required","dev runs rm"
-  HK5,"typescript-language-server missing globally (`npm i -g typescript-language-server typescript`)","plugin enabled but dead — matters once app/ is TS-heavy (terax fork!)","install before fe-terax lane"
-  HK6,"graph has 3 self-loop edges (doc concept extraction)","cosmetic health-check flag","next full graphify rebuild"
+  HK5,"typescript-language-server missing globally (`npm i -g typescript-language-server typescript`)","plugin enabled but dead — matters once app/ is TS-heavy (terax fork!)","install before next FE wave (fe-terax check already ran without it)"
+  HK6,"graph has 3 self-loop edges (doc concept extraction)","cosmetic health-check flag","rebuild done 2026-07-13 — verify self-loops gone, then close row"
 ```
 
 ## Wave-0-scheduled (NOT deferred — listed so nothing slips between docs)
@@ -74,7 +77,8 @@ env[6]{id,what,why_open,action}:
 RUSTSEC/GHSA sweep on rquickjs before DEPENDENCIES pin · R2–R5 settle from existing plan recs ·
 E-fixes (fe-api prod storage-adapter dep → devserver bin; bin [features] carving; EMBEDDING_DIM=8 →
 configurable) · petgraph dead-dep check in hylla-search · hylla-mcp gdd.rs:253 temp_dir
-prod-vs-test check · SPEC amendments batch.
+prod-vs-test check · SPEC amendments batch. Lane-complete per HYLLA.md §10 (R3/R4/R5,
+EMBEDDING_DIM) — prune this block at 4-lane merge (main code still hardcoded until then).
 
 ## Audit follow-ups (from 2026-07-12 quality audit; too deep for Wave 0/1 — do not lose)
 
