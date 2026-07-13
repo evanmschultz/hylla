@@ -22,8 +22,12 @@ Decided, load-bearing every wave:
   never verdicts. The HARNESS LAYER (workflow engine, harness runner, fusion, audit) sits in
   separate crates ON TOP; provider purity is a core-crate-boundary invariant, not a repo-wide
   ban.
-- **Debrief = graph-pull primitive** (plural debriefs; wire names `hylla_debrief_*`; no legacy
-  `hylla_skill_*`).
+- **Skill = graph-pull/graph-nav primitive** (RENAME RATIFIED 2026-07-13: debrief→skill, back to
+  standard language; the old "debrief" coinage is dropped). Target wire names `hylla_skill_*`,
+  crate `hylla-skill` (was `hylla-debrief`), `Recipe`→skill def. Sweep (docs + code, ATOMIC) =
+  plan unit Sk1; until Sk1 lands, existing `hylla_debrief_*` names remain in code/SPEC — no
+  half-rename. Skills traverse the static graph (tier-1 + tier-2 nodes, §6.2) to surface state
+  and prevent-before-it-happens findings (e.g. resource opened, never released), never verdicts.
 - **Concept mapping = cross-domain concept groups**: embeddings PREFILTER + LLM pairwise
   VERDICT (both, never slug-match) over ENFORCED bottom-up summaries grounded in ALL containment
   children. ONE global concept node per slug at corpus scope. Per-model thresholds, never

@@ -52,6 +52,28 @@ lanes[7]{lane,surface,units,depends_on}:
   lane/gdd-e2e,"gdd/edit crates + tests/ + xtask","GDD leg completion (G-units after G0); Playwright suites vs live backend @ dogfood scale; harness smoke e2e (env-gated); xtask e2e target; NO-builtin-file-tools enforcement test (agents use GDD tools only)",core-remediation(G0)
 ```
 
+### Track S — static-analysis substrate (REQUIRED per SPEC §6.7.8/§6.2, currently UNBUILT; wave-2)
+
+The declaration-level graph EXISTS today (bage outline → node per declaration block, system-created
+`contains`/import edges — NOT LLM-authored; polyglot via tree-sitter). MISSING = the tier-2
+resource-site layer that makes prevention-by-graph-nav possible ("memory opened at X, used at
+Y, never released"). This is unbuilt-REQUIRED, not new scope.
+
+```toon
+s_units[4]{id,unit,detail}:
+  S1,"bage tier-2 node contract","extend hylla-io/bage (OURS) node contract to emit sub-declaration resource/lifecycle/concurrency sites as tier-2 blocks: Allocation, ResourceAcquisition, ResourceRelease, EarlyReturn, Panic/Throw, Defer/Finally, Spawn, lock/unlock (§6.2 MVP set); opt-in per language adapter; declaration-level floor unchanged"
+  S2,"tier-2 ingest emission","hylla-ingest persists tier-2 nodes with contains parent-child + content-duplication invariant (§6.2); tier-2 = summary_required=false (§1.2.4.4 — NO LLM summary on sub-symbol nodes; summaries stay on tier-1 functions/methods/classes); three-tier edge sourcing (§6.7.8: LSP > tree-sitter-heuristic > LLM-last-resort — structural edges NEVER LLM)"
+  S3,"§6.12 static checks","graph-nav analyzers over tier-2: resource open/close pairing (missing ResourceRelease), lock/unlock balance, concurrency; findings surfaced via skills (§6.13), never verdicts"
+  S4,"drill-down deps (RM9 slice)","traverse open-source dep graph N layers (workflows, lockfiles) so a poisoned dep surface is navigable → dev pivots/pins the dep"
+```
+
+### Track Sk — debrief→skill rename (RATIFIED 2026-07-13; back to standard language)
+
+```toon
+sk_units[1]{id,unit,detail}:
+  Sk1,"debrief→skill sweep (ATOMIC docs+code)","crate hylla-debrief→hylla-skill; wire names hylla_debrief_*→hylla_skill_*; Recipe→skill def; SPEC §6.13/§7 + all docs; registry↔router parity stays green; single atomic rename — no half-state"
+```
+
 ### Track V — versioning redesign Phase A (RATIFIED 2026-07-12/13; lane/core-remediation, PRE-MERGE wave-1 close)
 
 ```toon
