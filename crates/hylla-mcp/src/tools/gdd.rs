@@ -38,6 +38,7 @@ use hylla_model::{
     ArtifactRef, HashHex, Locator, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope,
     Snapshot, SnapshotWindow,
 };
+use hylla_settings::TrustDecision;
 use hylla_storage::{
     StorageError, WorkingAdvanceConflict, WorkingClose, WorkingOpen, WorkingSetOp,
 };
@@ -63,10 +64,30 @@ pub(crate) enum GddToolError {
     #[error(transparent)]
     Model(#[from] hylla_model::ModelError),
     /// The target node's `kind` is not writable under the caller's scope
-    /// binding — reuses [`McpError`]'s canonical `out-of-scope-write` shape
-    /// (SPEC §1.1.16) rather than a locally-duplicated variant.
+    /// binding, OR the target repo path is not `Trusted` (DL-1/DL-10/DL-12) —
+    /// both reuse [`McpError`]'s canonical typed shapes (`out-of-scope-write`,
+    /// `trust_required`) rather than locally-duplicated variants, so their
+    /// wire mapping stays single-sourced in `error.rs`.
     #[error(transparent)]
     Scope(#[from] McpError),
+    /// The persisted trust lookup itself failed (settings.db driver error, or
+    /// a canonicalized path that is somehow root/relative — both fail LOUD, an
+    /// unverifiable trust answer is never coerced to `Trusted`).
+    #[error(transparent)]
+    Trust(#[from] hylla_settings::SettingsError),
+    /// Canonicalizing a leg's target path (to close the symlink escape BEFORE
+    /// the lexical trust check, DL-12) failed for a reason other than the leaf
+    /// not yet existing (which the gate tolerates by anchoring on the existing
+    /// parent). The path cannot be safely trust-checked, so the leg fails LOUD
+    /// rather than proceeding against an unresolved path.
+    #[error("cannot canonicalize target path {path:?} for the trust check: {source}")]
+    TrustPath {
+        /// The raw path that could not be canonicalized.
+        path: String,
+        /// The underlying IO failure.
+        #[source]
+        source: std::io::Error,
+    },
     /// The target node has no [`hylla_model::Locator`] — it is not
     /// byte-addressable (e.g. a PDF page, SPEC §6.6), so there is no region
     /// a file-leg edit can anchor against.
@@ -314,6 +335,11 @@ impl HyllaServer {
             .clone()
             .ok_or_else(|| GddToolError::NotByteAddressable(node_id.to_string()))?;
 
+        // DL-1/DL-10/DL-12: refuse an untrusted repo BEFORE the coordinator
+        // touches disk. Canonicalizes the node's real file path first, so a
+        // symlinked path cannot escape the trusted subtree.
+        self.trust_gate(locator.file_path.as_str()).await?;
+
         let mut resolver = InMemoryLocatorResolver::new();
         resolver.insert(node_id.clone(), locator);
 
@@ -403,6 +429,8 @@ impl HyllaServer {
         path: String,
         content: String,
     ) -> Result<GraphEditOutput, GddToolError> {
+        // DL-1/DL-10/DL-12: refuse an untrusted repo BEFORE bage writes bytes.
+        self.trust_gate(&path).await?;
         let kind = file_node_kind(&path);
         self.scope().check_write(kind)?;
 
@@ -490,6 +518,9 @@ impl HyllaServer {
         path: String,
         expected_raw_hash: String,
     ) -> Result<GraphEditOutput, GddToolError> {
+        // DL-1/DL-10/DL-12: refuse an untrusted repo BEFORE the drift gate /
+        // graph close / disk unlink — no state is read or mutated first.
+        self.trust_gate(&path).await?;
         let nodes = self.open_nodes_at(&scope, &path).await?;
         // Scope-gate every kind before ANY mutation (SPEC §1.1.16).
         for n in &nodes {
@@ -573,6 +604,11 @@ impl HyllaServer {
         to: String,
         expected_raw_hash: String,
     ) -> Result<GraphEditOutput, GddToolError> {
+        // DL-1/DL-10/DL-12: BOTH endpoints must be trusted — a relocate reads
+        // the source AND writes bytes at the destination — checked BEFORE any
+        // coordinator/disk op.
+        self.trust_gate(&from).await?;
+        self.trust_gate(&to).await?;
         let to_kind = file_node_kind(&to);
         self.scope().check_write(to_kind)?;
         let from_nodes = self.open_nodes_at(&scope, &from).await?;
@@ -743,6 +779,86 @@ impl HyllaServer {
         }
         Ok(out)
     }
+
+    /// DL-1/DL-10/DL-12 trust gate: REFUSES a GDD leg whose target filesystem
+    /// path is not explicitly `Trusted`, BEFORE any coordinator/disk mutation.
+    ///
+    /// Order is load-bearing: `fs::canonicalize` FIRST (resolving symlinks +
+    /// `..` to the real existing path), THEN [`TrustGate::decision`]. The trust
+    /// table matches purely LEXICALLY (A4), so a raw `/trusted/link/evil.go`
+    /// where `link` symlinks outside the tree would lexically resolve
+    /// `Trusted`; canonicalizing first collapses that escape. A not-yet-existing
+    /// leaf (create / move-destination) anchors on its existing PARENT so the
+    /// prefix's symlinks are still resolved ([`canonicalize_for_trust`]).
+    ///
+    /// `Unknown` (no recorded consent) AND `Denied` BOTH refuse with the typed
+    /// [`McpError::UntrustedRepo`] (`trust_required` wire tag) — a headless
+    /// Hylla-spawned agent has no TTY and can never self-grant. An ABSENT gate
+    /// (`self.trust() == None`) is treated as `Unknown`: GDD fails CLOSED until
+    /// a trust store is wired, never open.
+    async fn trust_gate(&self, path: &str) -> Result<(), GddToolError> {
+        let canonical = canonicalize_for_trust(path)?;
+        let decision = match self.trust() {
+            Some(gate) => gate.decision(&canonical).await?,
+            None => TrustDecision::Unknown,
+        };
+        match decision {
+            TrustDecision::Trusted => Ok(()),
+            denied_or_unknown => Err(GddToolError::Scope(McpError::UntrustedRepo {
+                path: canonical.into_string(),
+                decision: denied_or_unknown,
+            })),
+        }
+    }
+}
+
+/// Canonicalizes `path` to its real on-disk form (resolving symlinks + `..`)
+/// for the DL-12 trust check. A create / move-destination leaf need not exist
+/// yet: on `NotFound`, canonicalize the existing PARENT (which resolves every
+/// symlink in the prefix — the escape vector) and re-attach the not-yet-present
+/// final component. Any other IO failure — or a non-UTF-8 canonical path — is a
+/// LOUD [`GddToolError::TrustPath`]; an unresolvable path is never trust-checked
+/// against its raw (potentially symlinked) form.
+fn canonicalize_for_trust(path: &str) -> Result<Utf8PathBuf, GddToolError> {
+    let raw = std::path::Path::new(path);
+    let real = match std::fs::canonicalize(raw) {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let parent = raw.parent().ok_or_else(|| GddToolError::TrustPath {
+                path: path.to_string(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "no parent directory to anchor the trust check on",
+                ),
+            })?;
+            let file = raw.file_name().ok_or_else(|| GddToolError::TrustPath {
+                path: path.to_string(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "path has no final component",
+                ),
+            })?;
+            std::fs::canonicalize(parent)
+                .map_err(|source| GddToolError::TrustPath {
+                    path: path.to_string(),
+                    source,
+                })?
+                .join(file)
+        }
+        Err(source) => {
+            return Err(GddToolError::TrustPath {
+                path: path.to_string(),
+                source,
+            });
+        }
+    };
+    Utf8PathBuf::from_path_buf(real).map_err(|bad| GddToolError::TrustPath {
+        path: bad.to_string_lossy().into_owned(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "canonical path is not valid UTF-8",
+        ),
+    })
 }
 
 /// Classifies a path to the graph file-node `kind` a whole-file leg mints:
@@ -827,11 +943,33 @@ mod tests {
         ChangeSet, HashHex, Locator, Node as ModelNode, NodeCore, NodeId, NodeIdBuilder,
         SnapshotPredicate, SnapshotWindow,
     };
+    use hylla_settings::{SettingsDb, TrustKind};
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::ScopeBinding;
+    use crate::{ScopeBinding, TrustGate};
+
+    /// A [`TrustGate`] that trusts the CANONICALIZED system temp dir, so every
+    /// gdd test's `tempfile::tempdir()` path resolves `Trusted` through the T2
+    /// gate (the trusted-repo pass-through, DL-1). Canonicalized on the STORED
+    /// side too so the macOS `/var`→`/private/var` symlink matches the tool's
+    /// own canonicalized query.
+    async fn temp_trust() -> TrustGate {
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        let canon = std::fs::canonicalize(std::env::temp_dir()).expect("canonicalize temp dir");
+        let utf8 = Utf8PathBuf::from_path_buf(canon).expect("utf8 temp dir");
+        db.trust_set(&utf8, TrustKind::Dir, TrustDecision::Trusted)
+            .await
+            .expect("trust temp dir");
+        TrustGate::new(db)
+    }
+
+    /// A [`TrustGate`] over an EMPTY trust table: every path resolves `Unknown`
+    /// — the headless-agent refusal path (DL-1/DL-10).
+    async fn empty_trust() -> TrustGate {
+        TrustGate::new(SettingsDb::open_in_memory().await.expect("settings db"))
+    }
 
     // A real bage-parity fixture: these hash literals were computed by
     // running bage's own `hashing::raw_hash`/`hashing::norm_hash` and
@@ -892,7 +1030,7 @@ mod tests {
             })
             .await
             .expect("apply");
-        HyllaServer::new(binding, Arc::new(storage))
+        HyllaServer::new(binding, Arc::new(storage)).with_trust(temp_trust().await)
     }
 
     /// The load-bearing acceptance behavior: an `edit_region` edit
@@ -1089,7 +1227,7 @@ mod tests {
     async fn empty_server(binding: ScopeBinding) -> HyllaServer {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
-        HyllaServer::new(binding, Arc::new(storage))
+        HyllaServer::new(binding, Arc::new(storage)).with_trust(temp_trust().await)
     }
 
     fn params(artifact: &ArtifactRef, leg: GraphEditLeg) -> GraphEditParams {
@@ -1223,7 +1361,8 @@ mod tests {
             )
             .await
             .expect("artifact HEAD at committed(1)");
-        let server = HyllaServer::new(binding, Arc::new(storage.clone()));
+        let server =
+            HyllaServer::new(binding, Arc::new(storage.clone())).with_trust(temp_trust().await);
         (server, storage)
     }
 
@@ -1853,7 +1992,8 @@ mod tests {
             )
             .await
             .expect("artifact HEAD at committed(1)");
-        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(temp_trust().await);
 
         server
             .run_graph_edit(params(
@@ -2134,7 +2274,8 @@ mod tests {
             })
             .await
             .expect("seed impl + method nodes");
-        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(temp_trust().await);
 
         let edit = |node_id: String, new_text: &str| {
             server.run_graph_edit(GraphEditParams {
@@ -2336,7 +2477,8 @@ mod tests {
             })
             .await
             .expect("seed five siblings");
-        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(temp_trust().await);
 
         for text in ["func a() { return 1 }", "func a() { _ = 2 }", "func a() {}"] {
             server
@@ -2435,7 +2577,8 @@ mod tests {
             })
             .await
             .expect("seed impl + method");
-        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(temp_trust().await);
 
         server
             .run_graph_edit(params(
@@ -2711,5 +2854,225 @@ mod tests {
             "dest opens above its own closed delete row (working(0,2)), not at seq 1"
         );
         assert_no_overlap_for(&server, &scope, &dst_id, &dst_str, 4).await;
+    }
+
+    // ---- T2 trust gate (DL-1/DL-10/DL-12) ----
+
+    /// The load-bearing refusal: with a trust gate that trusts NOTHING (empty
+    /// table → `Unknown`), EVERY gdd leg — edit_region, create_file,
+    /// delete_file, move_file — refuses with the typed
+    /// `McpError::UntrustedRepo{decision: Unknown}` and writes NOTHING to disk.
+    /// A headless agent cannot self-grant, so `Unknown` is a hard refuse.
+    #[tokio::test]
+    async fn tools_gdd_untrusted_repo_refuses_every_leg_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("main.go");
+        std::fs::write(&existing, SRC).unwrap();
+        let existing_str = existing.to_str().unwrap().to_string();
+        let new_path = dir.path().join("new.go");
+        let new_str = new_path.to_str().unwrap().to_string();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(id.clone(), scope.clone(), &existing_str, "code.Function");
+
+        // Storage seeded so edit_region can RESOLVE the node (a storage read is
+        // fine); the trust gate over an empty table refuses before any fs write.
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![n],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(empty_trust().await);
+
+        // edit_region — file bytes untouched.
+        let err = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return }".into(),
+                },
+            ))
+            .await
+            .expect_err("edit_region on untrusted repo must refuse");
+        assert!(
+            matches!(
+                err,
+                GddToolError::Scope(McpError::UntrustedRepo {
+                    decision: TrustDecision::Unknown,
+                    ..
+                })
+            ),
+            "{err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&existing).unwrap(),
+            SRC,
+            "edit_region wrote nothing"
+        );
+
+        // create_file — nothing created.
+        let err = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: new_str.clone(),
+                    content: SRC.into(),
+                },
+            ))
+            .await
+            .expect_err("create_file on untrusted repo must refuse");
+        assert!(
+            matches!(err, GddToolError::Scope(McpError::UntrustedRepo { .. })),
+            "{err}"
+        );
+        assert!(!new_path.exists(), "create_file wrote nothing");
+
+        // delete_file — nothing unlinked.
+        let err = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::DeleteFile {
+                    path: existing_str.clone(),
+                    expected_raw_hash: RAW_HASH.into(),
+                },
+            ))
+            .await
+            .expect_err("delete_file on untrusted repo must refuse");
+        assert!(
+            matches!(err, GddToolError::Scope(McpError::UntrustedRepo { .. })),
+            "{err}"
+        );
+        assert!(existing.exists(), "delete_file unlinked nothing");
+
+        // move_file — nothing relocated.
+        let err = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::MoveFile {
+                    from: existing_str.clone(),
+                    to: new_str.clone(),
+                    expected_raw_hash: RAW_HASH.into(),
+                },
+            ))
+            .await
+            .expect_err("move_file on untrusted repo must refuse");
+        assert!(
+            matches!(err, GddToolError::Scope(McpError::UntrustedRepo { .. })),
+            "{err}"
+        );
+        assert!(
+            existing.exists() && !new_path.exists(),
+            "move_file relocated nothing"
+        );
+    }
+
+    /// A DEEPER `Denied` decision (not merely absent) also refuses, carrying
+    /// `decision: Denied` — a carved-out untrusted hole is honored even if a
+    /// shallower trust exists (deepest-ancestor-wins from T1).
+    #[tokio::test]
+    async fn tools_gdd_denied_repo_refuses_with_denied_decision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.go");
+        let path_str = path.to_str().unwrap().to_string();
+        let artifact = artifact();
+
+        let canon = std::fs::canonicalize(dir.path()).unwrap();
+        let db = SettingsDb::open_in_memory().await.unwrap();
+        db.trust_set(
+            Utf8PathBuf::from_path_buf(canon).unwrap(),
+            TrustKind::Dir,
+            TrustDecision::Denied,
+        )
+        .await
+        .unwrap();
+
+        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(TrustGate::new(db));
+
+        let err = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: path_str,
+                    content: SRC.into(),
+                },
+            ))
+            .await
+            .expect_err("create on a denied repo must refuse");
+        assert!(
+            matches!(
+                err,
+                GddToolError::Scope(McpError::UntrustedRepo {
+                    decision: TrustDecision::Denied,
+                    ..
+                })
+            ),
+            "{err}"
+        );
+        assert!(!path.exists(), "denied create wrote nothing");
+    }
+
+    /// DL-12: the gate CANONICALIZES before the (lexical) trust check. Only the
+    /// REAL canonical repo root is trusted; the leg is driven through a SYMLINK
+    /// path that is NOT lexically under the trusted root. Canonicalization
+    /// resolves the symlink FIRST, so the create resolves `Trusted` and lands —
+    /// proving the symlink-escape is closed (had the raw lexical path been
+    /// checked, it would have been `Unknown` and refused).
+    #[tokio::test]
+    async fn tools_gdd_trust_gate_canonicalizes_symlinked_repo_root_before_check() {
+        let real = tempfile::tempdir().unwrap();
+        let link_parent = tempfile::tempdir().unwrap();
+        let link = link_parent.path().join("link");
+        std::os::unix::fs::symlink(real.path(), &link).unwrap();
+
+        // Trust ONLY the real canonical root — never the symlink path.
+        let canon_real = std::fs::canonicalize(real.path()).unwrap();
+        let db = SettingsDb::open_in_memory().await.unwrap();
+        db.trust_set(
+            Utf8PathBuf::from_path_buf(canon_real).unwrap(),
+            TrustKind::Dir,
+            TrustDecision::Trusted,
+        )
+        .await
+        .unwrap();
+
+        let artifact = artifact();
+        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(TrustGate::new(db));
+
+        // The leaf does not exist yet, so the gate anchors on the (symlinked)
+        // parent, canonicalizes IT to the real root, and finds it trusted.
+        let via_link = link.join("new.go");
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: via_link.to_str().unwrap().to_string(),
+                    content: SRC.into(),
+                },
+            ))
+            .await
+            .expect("symlinked path canonicalizes to the trusted real root");
+
+        // Bytes landed at the REAL location the symlink resolves to.
+        assert_eq!(
+            std::fs::read_to_string(real.path().join("new.go")).unwrap(),
+            SRC,
+            "create landed under the real canonical root"
+        );
     }
 }

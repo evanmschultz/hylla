@@ -22,6 +22,7 @@ camino = { workspace = true }
 hylla-gdd = { path = "../hylla-gdd" }
 hylla-llm = { path = "../hylla-llm" }
 hylla-config = { path = "../hylla-config" }
+hylla-settings = { path = "../hylla-settings" }
 rmcp = { workspace = true }
 schemars = { workspace = true }
 uuid = { workspace = true }

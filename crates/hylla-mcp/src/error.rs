@@ -9,12 +9,29 @@
 //! `to_string()`. [`McpError`] also converts into rmcp's wire-level
 //! [`rmcp::ErrorData`] so tool handlers can `?`-propagate it directly.
 
+use hylla_settings::TrustDecision;
 use thiserror::Error;
 
 /// Errors raised by the scope gate, the tool registry/view layer, or the
 /// graph-nav tunneling primitive.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum McpError {
+    /// A GDD/edit tool (`hylla_graph_edit.*`) targeted a repo path that the
+    /// persisted trust table does not mark `Trusted` (DL-1/DL-10/DL-12).
+    /// Raised BEFORE any byte is written. Both `Denied` and `Unknown` (no
+    /// recorded consent) refuse: a headless Hylla-spawned agent has no TTY and
+    /// can never self-grant filesystem trust, so anything short of an explicit
+    /// human `Trusted` fails LOUD here. `path` is the CANONICALIZED
+    /// (symlink-resolved) real path checked — never the raw lexical input — so
+    /// the message names exactly what was denied.
+    #[error("trust-required: repo path `{path}` is not trusted (decision: {decision:?})")]
+    UntrustedRepo {
+        /// The canonicalized real path that failed the trust gate.
+        path: String,
+        /// The recorded decision — `Denied` or `Unknown`, never `Trusted`.
+        decision: TrustDecision,
+    },
+
     /// A write op (`hylla_graph_edit.*`) targeted a `kind` the caller's
     /// [`crate::scope::ScopeBinding`] does not permit — SPEC §1.1.16: write
     /// ops are "symmetrically scope-gated, raising `out-of-scope-write`
@@ -55,6 +72,9 @@ impl From<McpError> for rmcp::ErrorData {
     fn from(err: McpError) -> Self {
         let data = Some(serde_json::json!({ "hylla_error": variant_tag(&err) }));
         match &err {
+            McpError::UntrustedRepo { .. } => {
+                rmcp::ErrorData::invalid_params(err.to_string(), data)
+            }
             McpError::OutOfScopeWrite { .. } => {
                 rmcp::ErrorData::invalid_params(err.to_string(), data)
             }
@@ -72,6 +92,7 @@ impl From<McpError> for rmcp::ErrorData {
 /// human-readable `Display` text (which callers must never substring-match).
 fn variant_tag(err: &McpError) -> &'static str {
     match err {
+        McpError::UntrustedRepo { .. } => "trust_required",
         McpError::OutOfScopeWrite { .. } => "out-of-scope-write",
         McpError::ToolNotEnabled { .. } => "tool-not-enabled",
         McpError::FilteredCycleDetected { .. } => "filtered-cycle-detected",
@@ -119,6 +140,10 @@ mod tests {
     #[test]
     fn each_variant_maps_to_a_distinct_tag() {
         let tags = [
+            variant_tag(&McpError::UntrustedRepo {
+                path: "/x".into(),
+                decision: TrustDecision::Unknown,
+            }),
             variant_tag(&McpError::OutOfScopeWrite { kind: "x".into() }),
             variant_tag(&McpError::ToolNotEnabled {
                 wire_name: "x".into(),
@@ -129,5 +154,20 @@ mod tests {
         ];
         let unique: std::collections::HashSet<_> = tags.iter().collect();
         assert_eq!(unique.len(), tags.len());
+    }
+
+    /// The T2 trust-gate wire contract: an `UntrustedRepo` refusal converts to
+    /// rmcp `invalid_params` carrying the distinct machine tag `trust_required`
+    /// (so a client branches on the typed condition, never substring-matches
+    /// the message).
+    #[test]
+    fn untrusted_repo_carries_the_trust_required_tag() {
+        let err = McpError::UntrustedRepo {
+            path: "/w/proj".into(),
+            decision: TrustDecision::Unknown,
+        };
+        let data: rmcp::ErrorData = err.into();
+        let payload = data.data.expect("error data must carry the variant tag");
+        assert_eq!(payload["hylla_error"], "trust_required");
     }
 }

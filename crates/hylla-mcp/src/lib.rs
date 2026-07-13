@@ -64,6 +64,38 @@ pub mod tools {
 pub use error::McpError;
 pub use scope::ScopeBinding;
 
+/// The persisted-trust source GDD/edit tools consult before touching the
+/// filesystem (DL-1/DL-10/DL-12). A thin newtype over one open `settings.db`
+/// handle — deliberately NOT a trait: there is exactly ONE trust store
+/// (settings.db `trusted_paths`), so a port would be speculative (HYLLA.md §3).
+///
+/// The gate answers a RAW [`hylla_settings::TrustDecision`]; the mandatory
+/// `fs::canonicalize`-first step (closing the symlink escape the trust table's
+/// purely-lexical matching leaves open, DL-12) lives in the GDD tool layer that
+/// owns the filesystem, NOT here.
+#[derive(Clone)]
+pub struct TrustGate {
+    db: hylla_settings::SettingsDb,
+}
+
+impl TrustGate {
+    /// Wraps an open `settings.db` handle as the GDD trust source.
+    pub fn new(db: hylla_settings::SettingsDb) -> Self {
+        Self { db }
+    }
+
+    /// The persisted decision for an ALREADY-CANONICALIZED absolute path — the
+    /// caller MUST have resolved symlinks + `..` first (DL-12). Delegates to
+    /// [`hylla_settings::SettingsDb::trust_check`] (deepest-ancestor-wins, NFC +
+    /// case-fold; `Unknown` when no ancestor is recorded, never coerced).
+    pub(crate) async fn decision(
+        &self,
+        canonical: &camino::Utf8Path,
+    ) -> Result<hylla_settings::TrustDecision, hylla_settings::SettingsError> {
+        self.db.trust_check(canonical).await
+    }
+}
+
 /// The Hylla MCP server: one [`ScopeBinding`] bound for the lifetime of the
 /// spawn (SPEC §1.1.6 — gating is chosen once, per consumer, not
 /// per-request), one storage backend, plus whatever `#[tool]`-tagged tool
@@ -87,6 +119,12 @@ pub struct HyllaServer {
     scope: std::sync::Arc<ScopeBinding>,
     storage: std::sync::Arc<dyn hylla_storage::Storage>,
     gdd: std::sync::Arc<hylla_gdd::Coordinator>,
+    /// The GDD/edit trust gate (DL-1/DL-10/DL-12). `None` = no trust store
+    /// wired: GDD legs fail CLOSED (treated as `Unknown` → refuse), never
+    /// open — a headless agent can never self-grant. Production wires a real
+    /// [`TrustGate`] via [`HyllaServer::with_trust`]; read-only servers that
+    /// never edit leave it `None`.
+    trust: Option<TrustGate>,
 }
 
 impl std::fmt::Debug for HyllaServer {
@@ -134,7 +172,20 @@ impl HyllaServer {
             scope: std::sync::Arc::new(scope),
             storage,
             gdd: std::sync::Arc::new(hylla_gdd::Coordinator::new(wal_dir.into())),
+            trust: None,
         }
+    }
+
+    /// Wires the persisted-trust gate (DL-1/DL-10/DL-12) every GDD/edit leg
+    /// consults before touching disk. Builder-style so the existing
+    /// [`HyllaServer::new`]/[`HyllaServer::with_gdd_wal`] signatures — used by
+    /// read-only servers and every non-GDD tool test — stay untouched; only a
+    /// server that must serve GDD attaches a [`TrustGate`]. Absent, GDD legs
+    /// fail closed (refuse as `Unknown`).
+    #[must_use]
+    pub fn with_trust(mut self, gate: TrustGate) -> Self {
+        self.trust = Some(gate);
+        self
     }
 
     /// Replays any GDD edit-session WAL intent a prior process left dangling
@@ -155,6 +206,12 @@ impl HyllaServer {
     /// The scope binding this server enforces on every read/write/list.
     pub fn scope(&self) -> &ScopeBinding {
         &self.scope
+    }
+
+    /// The GDD/edit trust gate, if one is wired. `None` = fail-closed: GDD
+    /// legs refuse as `Unknown` (DL-1/DL-10/DL-12).
+    pub(crate) fn trust(&self) -> Option<&TrustGate> {
+        self.trust.as_ref()
     }
 
     /// The storage backend every tool method reads/writes through.
