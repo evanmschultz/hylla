@@ -1,0 +1,44 @@
+//! Headless harness runner (SPEC §14.1). Scaffold — units H1..H9 fill in
+//! profile/rundir/spawn/adapters/parse/gate/defaults.
+//!
+//! ## Settings boundary (unit H8)
+//!
+//! This crate owns the [`profile::HarnessProfile`] type + its validation/defaults;
+//! `hylla-settings` (a sibling crate, SPEC §14.3) owns the `settings.db` relational table that
+//! persists harness tuples. **No crate dependency crosses either direction** — `hylla-harness`
+//! does not depend on `hylla-settings` or `hylla-config`, and `hylla-settings` does not depend on
+//! this crate's Rust types. The two sides are wired exclusively through typed `serde`
+//! (de)serialization: see [`settings_boundary`] for the canonical `HarnessProfile ⇄
+//! serde_json::Value` conversion fns a higher wiring layer (bin/service/glue crate) calls.
+//!
+//! Env resolution follows the same no-cross-dep discipline: this crate reads no `std::env`
+//! anywhere (`hylla-config` is the sole env authority per the workspace invariant); every caller
+//! — including whatever wires `hylla-settings` rows into a spawned [`profile::HarnessProfile`] —
+//! injects an already-resolved `env` map rather than asking this crate to resolve one.
+
+pub mod adapters;
+pub mod defaults;
+pub mod gate;
+pub mod outcome;
+pub mod parse;
+pub mod profile;
+pub mod rundir;
+pub mod settings_boundary;
+pub mod spawn;
+
+pub use adapters::{
+    AdapterError, ClaudeAdapter, CodexAdapter, HarnessAdapter, HarnessKind, OmpAdapter,
+    PreparedSpawn, SeedFile, adapter_for,
+};
+pub use defaults::{default_claude, default_codex, default_ingestion, default_omp};
+pub use gate::{
+    GateError, MintRecord, MintedGate, Policy, ResolvedPolicy, ToolDef, UpstreamCommand, load_mint,
+    mint_and_seed, mint_gate, persist_mint, refire, seed_mcp_config, verify_narrows,
+};
+pub use outcome::{OutcomeError, OutcomeStatus, RunEvent, RunOutcome, Usage};
+pub use parse::{ClaudeJsonParser, CodexJsonlParser, TextParser, parser_for_mode};
+pub use profile::{
+    ApiConfig, AuthMode, ConfigSeed, HarnessProfile, HarnessProfileError, OutputMode,
+};
+pub use settings_boundary::{from_settings_json, to_settings_json};
+pub use spawn::{LineParser, RawLineParser, SpawnEngine, SpawnError, SpawnRequest};

@@ -1,0 +1,278 @@
+//! Codex CLI adapter — `codex exec` with `CODEX_HOME`-isolated config.
+//!
+//! Isolation mechanism (verified vs installed `codex-cli 0.144.1`,
+//! `codex exec --help` run 2026-07-12): a fresh `CODEX_HOME=<run>/codex-home`
+//! env points codex at a generated `config.toml` (codex loads
+//! `$CODEX_HOME/config.toml`; auth also resolves under `CODEX_HOME`), so zero
+//! parent `~/.codex` state is inherited. MCP servers land as `[mcp_servers.*]`
+//! tables in that generated config. `codex exec --help` (0.144.1) confirms:
+//! `--json` (JSONL events), `--output-schema <FILE>`, `-c key=value`,
+//! `-C/--cd <DIR>`, `--sandbox`, `--dangerously-bypass-approvals-and-sandbox`,
+//! `--ignore-user-config`. The default profile
+//! ([`crate::defaults::default_codex`]) already carries `exec --json` in
+//! `headless_cmd`; the engine sets the child cwd, so this adapter adds no `-C`.
+//!
+//! ## Known codex bugs handled
+//!
+//! - **#15451** — `--json` + `--output-schema` emit BROKEN output while MCP
+//!   servers are active. If the profile requests a schema (`--output-schema` in
+//!   `args`) AND `mcp_seed` carries ≥1 server,
+//!   [`prepare`](CodexAdapter::prepare) returns
+//!   [`AdapterError::CodexSchemaWithMcp`] (fail-loud, not a silently-corrupt
+//!   run). Ref: <https://github.com/openai/codex/issues/15451> (verify status
+//!   vs 0.144.1 before relaxing).
+//! - **#24135** — MCP tool calls are auto-CANCELLED in `exec` because the
+//!   approval prompt cannot be answered (stdin closed). Mitigation WITHOUT
+//!   dropping the OS sandbox: the generated `config.toml` sets
+//!   `approval_policy = "never"`, so MCP calls proceed unattended inside the
+//!   tmp-dir + `--sandbox` + lagom containment (SPEC §14.1). We do NOT default
+//!   to `--dangerously-bypass-approvals-and-sandbox` (would forfeit the
+//!   sandbox). Ref: <https://github.com/openai/codex/issues/24135> (verify vs
+//!   0.144.1 before relaxing).
+//!
+//! Generated argv (after `prefix ++ cmd ++ headless_cmd`, e.g. `codex exec
+//! --json`): `++ args ++ <prompt>` (prompt = final positional; `codex exec`
+//! reads its prompt from argv). `CODEX_HOME` is injected into the env.
+
+use serde_json::{Map, Value};
+
+use super::support::{base_argv, mcp_servers, resolve_cwd, spawn_request};
+use super::{AdapterError, HarnessAdapter, HarnessKind, PreparedSpawn, SeedFile};
+use crate::profile::HarnessProfile;
+use crate::rundir::SeededRunDir;
+
+/// The codex adapter (zero-sized).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CodexAdapter;
+
+impl HarnessAdapter for CodexAdapter {
+    fn kind(&self) -> HarnessKind {
+        HarnessKind::Codex
+    }
+
+    fn prepare(
+        &self,
+        profile: &HarnessProfile,
+        run: &SeededRunDir,
+        prompt: &str,
+    ) -> Result<PreparedSpawn, AdapterError> {
+        let servers = mcp_servers(&profile.config_seed.mcp_seed)?;
+
+        // codex #15451: --output-schema is broken with active MCP servers.
+        let requests_schema = profile.args.iter().any(|a| a == "--output-schema");
+        if requests_schema && !servers.is_empty() {
+            return Err(AdapterError::CodexSchemaWithMcp);
+        }
+
+        let codex_home = run.codex_home();
+        let config_path = codex_home.join("config.toml");
+        let cwd = resolve_cwd(profile, run);
+
+        let mut argv = base_argv(profile);
+        argv.extend(profile.args.iter().cloned());
+        // Prompt = final positional argument (codex exec reads it from argv).
+        argv.push(prompt.to_string());
+
+        // Inject CODEX_HOME on top of the caller-resolved env (which may carry
+        // the CODEX_API_KEY value — that stays in env, never in the config file).
+        let mut env = profile.env.clone();
+        env.insert("CODEX_HOME".to_string(), codex_home.as_str().to_string());
+
+        let request = spawn_request(argv, env, cwd, profile, run);
+
+        Ok(PreparedSpawn {
+            request,
+            seed_files: vec![SeedFile {
+                path: config_path,
+                contents: render_config_toml(&servers),
+            }],
+        })
+    }
+}
+
+/// Render the generated `$CODEX_HOME/config.toml`: `approval_policy = "never"`
+/// (the #24135 mitigation) plus one `[mcp_servers."<name>"]` table per seeded
+/// server (`command`, optional `args`, optional `env`). Credential-free — the
+/// seed carries only Hylla-generated, secret-free server specs. String values
+/// are emitted as TOML basic strings via JSON escaping (a valid encoding for the
+/// command/arg/env content MCP specs carry).
+fn render_config_toml(servers: &Map<String, Value>) -> String {
+    let mut out = String::from("approval_policy = \"never\"\n");
+    for (name, spec) in servers {
+        out.push_str(&format!("\n[mcp_servers.{}]\n", toml_key(name)));
+        if let Some(Value::String(cmd)) = spec.get("command") {
+            out.push_str(&format!("command = {}\n", toml_str(cmd)));
+        }
+        if let Some(Value::Array(args)) = spec.get("args") {
+            let rendered: Vec<String> = args
+                .iter()
+                .filter_map(Value::as_str)
+                .map(toml_str)
+                .collect();
+            out.push_str(&format!("args = [{}]\n", rendered.join(", ")));
+        }
+        if let Some(Value::Object(env)) = spec.get("env")
+            && !env.is_empty()
+        {
+            out.push_str(&format!("\n[mcp_servers.{}.env]\n", toml_key(name)));
+            for (k, v) in env {
+                if let Some(s) = v.as_str() {
+                    out.push_str(&format!("{} = {}\n", toml_key(k), toml_str(s)));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A TOML quoted key (`"name"`) — always quoted so exotic server/env names are
+/// safe without a bare-key predicate.
+fn toml_key(k: &str) -> String {
+    toml_str(k)
+}
+
+/// A TOML basic string. JSON string encoding is a valid TOML basic-string
+/// encoding for the escapes MCP command/arg/env content uses.
+fn toml_str(s: &str) -> String {
+    serde_json::to_string(s).expect("string serializes")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use camino::Utf8PathBuf;
+    use pretty_assertions::assert_eq;
+    use serde_json::json;
+
+    use super::*;
+    use crate::profile::{ApiConfig, AuthMode, ConfigSeed, OutputMode};
+    use crate::rundir::RunDir;
+
+    const SECRET: &str = "codex-secret-key-value";
+
+    fn seeded() -> (tempfile::TempDir, SeededRunDir) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).expect("utf8");
+        let seeded = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(RunDir::new(&base, "run-codex").seed())
+            .expect("seed");
+        (tmp, seeded)
+    }
+
+    fn profile() -> HarnessProfile {
+        let mut env = BTreeMap::new();
+        env.insert("CODEX_API_KEY".to_string(), SECRET.to_string());
+        HarnessProfile {
+            prefix: vec![],
+            cmd: "codex".to_string(),
+            headless_cmd: vec!["exec".to_string(), "--json".to_string()],
+            args: vec![],
+            env,
+            cwd: None,
+            config_seed: ConfigSeed {
+                config_dir: Utf8PathBuf::from("/unused/codex"),
+                mcp_seed: json!({
+                    "mcpServers": {
+                        "hylla": { "command": "lagom", "args": ["serve", "--stdio"], "env": { "HYLLA_MODE": "gate" } }
+                    }
+                }),
+            },
+            output_mode: OutputMode::CodexJsonl,
+            timeout_ms: 120_000,
+            api: ApiConfig {
+                auth_mode: AuthMode::ApiKey,
+                key_env_var: "CODEX_API_KEY".to_string(),
+                base_url: None,
+            },
+        }
+    }
+
+    #[test]
+    fn argv_is_headless_cmd_plus_positional_prompt() {
+        let (_tmp, run) = seeded();
+        let prep = CodexAdapter
+            .prepare(&profile(), &run, "do-the-thing")
+            .unwrap();
+        assert_eq!(
+            prep.request.argv,
+            vec!["codex", "exec", "--json", "do-the-thing"]
+        );
+    }
+
+    #[test]
+    fn codex_home_env_points_into_run_dir() {
+        let (_tmp, run) = seeded();
+        let prep = CodexAdapter.prepare(&profile(), &run, "x").unwrap();
+        assert_eq!(
+            prep.request.env.get("CODEX_HOME").map(String::as_str),
+            Some(run.codex_home().as_str())
+        );
+    }
+
+    #[test]
+    fn generated_config_toml_is_credential_free_and_key_rides_env() {
+        let (_tmp, run) = seeded();
+        let prep = CodexAdapter.prepare(&profile(), &run, "x").unwrap();
+        assert_eq!(prep.seed_files.len(), 1);
+        let toml = &prep.seed_files[0];
+        assert_eq!(toml.path, run.codex_home().join("config.toml"));
+        assert!(
+            !toml.contents.contains(SECRET),
+            "config.toml leaked a secret"
+        );
+        assert_eq!(
+            prep.request.env.get("CODEX_API_KEY").map(String::as_str),
+            Some(SECRET)
+        );
+    }
+
+    #[test]
+    fn config_toml_renders_approval_policy_and_mcp_server() {
+        let (_tmp, run) = seeded();
+        let prep = CodexAdapter.prepare(&profile(), &run, "x").unwrap();
+        insta::assert_snapshot!("codex_config", prep.seed_files[0].contents);
+    }
+
+    #[test]
+    fn schema_with_active_mcp_is_typed_error_15451() {
+        let (_tmp, run) = seeded();
+        let mut p = profile();
+        p.args = vec![
+            "--output-schema".to_string(),
+            "/tmp/schema.json".to_string(),
+        ];
+        assert_eq!(
+            CodexAdapter.prepare(&p, &run, "x").unwrap_err(),
+            AdapterError::CodexSchemaWithMcp
+        );
+    }
+
+    #[test]
+    fn schema_allowed_when_no_mcp_servers() {
+        let (_tmp, run) = seeded();
+        let mut p = profile();
+        p.config_seed.mcp_seed = json!({ "mcpServers": {} });
+        p.args = vec![
+            "--output-schema".to_string(),
+            "/tmp/schema.json".to_string(),
+        ];
+        // No servers ⇒ #15451 does not apply ⇒ schema passes through to argv.
+        let prep = CodexAdapter.prepare(&p, &run, "x").unwrap();
+        assert!(prep.request.argv.iter().any(|a| a == "--output-schema"));
+    }
+
+    #[test]
+    fn null_mcp_seed_hard_fails() {
+        let (_tmp, run) = seeded();
+        let mut p = profile();
+        p.config_seed.mcp_seed = Value::Null;
+        assert_eq!(
+            CodexAdapter.prepare(&p, &run, "x").unwrap_err(),
+            AdapterError::MissingMcpSeed
+        );
+    }
+}

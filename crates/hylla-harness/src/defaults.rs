@@ -1,0 +1,250 @@
+//! Default [`HarnessProfile`]s for the three ship-with harnesses (SPEC §14.1
+//! "Defaults ship for claude+codex (subscription) and omp (OpenRouter, good
+//! OSS model); ingestion default = mid-tier cheaper model") — unit H7.
+//!
+//! Every fn here returns a profile that already passes [`HarnessProfile::validate`].
+//! Path-shaped fields the profile cannot know in isolation — [`ConfigSeed::config_dir`],
+//! [`HarnessProfile::cwd`] — are left as caller-fill placeholders: the spawn engine (H4)
+//! overwrites them with a [`crate::rundir::SeededRunDir`]'s per-run paths before spawn.
+//! `env` is likewise left empty — this crate reads no `std::env` (`hylla-config` is the
+//! sole env authority; the caller resolves+injects `env`, per module docs on
+//! [`crate::profile`] and [`crate::rundir`]).
+//!
+//! Model IDs are pinned snapshots verified live against provider docs on 2026-07-12
+//! (never assumed from training data — see citations per constant below).
+
+use std::collections::BTreeMap;
+
+use camino::Utf8PathBuf;
+use url::Url;
+
+use crate::profile::{ApiConfig, AuthMode, ConfigSeed, HarnessProfile, OutputMode};
+
+/// Claude Sonnet 5 API ID — Anthropic's current speed/intelligence-balanced tier,
+/// dateless pinned snapshot (Claude 4.6+ generation ID scheme; still a pinned snapshot,
+/// not an evergreen alias). Verified: `platform.claude.com/docs/en/about-claude/models/overview`
+/// (fetched 2026-07-12), "Claude API ID" row = `claude-sonnet-5`.
+const CLAUDE_DEFAULT_MODEL: &str = "claude-sonnet-5";
+
+/// OpenRouter slug for GLM 5.2 (Z.ai) — the current open-weight quality leader per
+/// OpenRouter's own June 2026 open-weight roundup, used here as omp's "good OSS model".
+/// Verified: `openrouter.ai/z-ai/glm-5.2` model page (fetched 2026-07-12) +
+/// `openrouter.ai/blog/insights/the-open-weight-models-that-matter-june-2026/`.
+const OMP_DEFAULT_MODEL: &str = "z-ai/glm-5.2";
+
+/// OpenRouter slug for DeepSeek V4 Flash — an efficiency-optimized MoE model (284B
+/// total / 13B activated params) priced well below [`OMP_DEFAULT_MODEL`], used as the
+/// mid-tier cheaper ingestion default (SPEC §14.1: "ingestion default = mid-tier cheaper
+/// model"). Verified: `openrouter.ai/deepseek/deepseek-v4-flash` model page (fetched
+/// 2026-07-12).
+const INGESTION_DEFAULT_MODEL: &str = "deepseek/deepseek-v4-flash";
+
+/// Env var NAME carrying an OpenRouter API key (never the value — [`ApiConfig::key_env_var`]
+/// docs). Conventional name OpenRouter's own docs use for OpenAI-compat client setup.
+const OPENROUTER_API_KEY_ENV_VAR: &str = "OPENROUTER_API_KEY";
+
+/// OpenRouter's OpenAI-compatible base URL. Verified: `openrouter.ai/docs/api-reference/overview`
+/// (fetched 2026-07-12).
+fn openrouter_base_url() -> Url {
+    Url::parse("https://openrouter.ai/api/v1").expect("static OpenRouter base URL is valid")
+}
+
+/// Default `HarnessProfile` for Claude Code, subscription-authenticated.
+///
+/// **No `base_url` ever** — Claude Code's subscription auth path only speaks to
+/// Anthropic's own endpoint; pointing it at OpenRouter is unsupported (SPEC UB4).
+/// `--bare -p` = full isolation tier (skips hooks/skills/plugins/`.mcp.json`/`CLAUDE.md`/
+/// `~/.claude` discovery; PLAN_V0.1.0.md decision 7); `--output-format stream-json` pairs
+/// with [`OutputMode::ClaudeJson`]. Path-bearing isolation flags (`--settings`,
+/// `--mcp-config`, `--strict-mcp-config`, `--append-system-prompt-file`) are NOT included
+/// here — they need a [`crate::rundir::SeededRunDir`]'s generated paths, so the spawn
+/// adapter (H4) appends them at spawn time, not this default.
+pub fn default_claude() -> HarnessProfile {
+    HarnessProfile {
+        prefix: Vec::new(),
+        cmd: "claude".to_string(),
+        headless_cmd: vec![
+            "--bare".to_string(),
+            "-p".to_string(),
+            "--output-format".to_string(),
+            "stream-json".to_string(),
+        ],
+        args: vec!["--model".to_string(), CLAUDE_DEFAULT_MODEL.to_string()],
+        env: BTreeMap::new(),
+        cwd: None,
+        config_seed: ConfigSeed {
+            config_dir: Utf8PathBuf::new(),
+            mcp_seed: serde_json::json!({ "mcpServers": {} }),
+        },
+        output_mode: OutputMode::ClaudeJson,
+        timeout_ms: 300_000,
+        api: ApiConfig {
+            auth_mode: AuthMode::Subscription,
+            key_env_var: String::new(),
+            base_url: None,
+        },
+    }
+}
+
+/// Default `HarnessProfile` for Codex, subscription (ChatGPT-auth) mode.
+///
+/// `codex exec --json` pairs with [`OutputMode::CodexJsonl`] (H4 applies the `#15451`
+/// `--json`+`--output-schema`+MCP workaround). No `--model` arg: ChatGPT-authenticated
+/// Codex sessions auto-track OpenAI's current recommended model rather than needing one
+/// pinned (verified via `developers.openai.com/codex/models` + Codex CLI docs, fetched
+/// 2026-07-12) — pinning here would silently drift from what "subscription default"
+/// actually means for this harness. `--output-schema <path>` (run-specific) is appended
+/// by the H4 adapter, like claude's path-bearing flags.
+pub fn default_codex() -> HarnessProfile {
+    HarnessProfile {
+        prefix: Vec::new(),
+        cmd: "codex".to_string(),
+        headless_cmd: vec!["exec".to_string(), "--json".to_string()],
+        args: Vec::new(),
+        env: BTreeMap::new(),
+        cwd: None,
+        config_seed: ConfigSeed {
+            config_dir: Utf8PathBuf::new(),
+            mcp_seed: serde_json::json!({ "mcpServers": {} }),
+        },
+        output_mode: OutputMode::CodexJsonl,
+        timeout_ms: 300_000,
+        api: ApiConfig {
+            auth_mode: AuthMode::Subscription,
+            key_env_var: String::new(),
+            base_url: None,
+        },
+    }
+}
+
+/// Default `HarnessProfile` for omp (oh-my-pi), OpenRouter-backed with a good OSS model.
+///
+/// `auth_mode = ApiKey`, `key_env_var` carries only the env-var NAME
+/// ([`OPENROUTER_API_KEY_ENV_VAR`]) — never a key value (`ApiConfig::key_env_var` docs).
+/// `-p` = one-shot headless mode (`omp -p`; RESEARCH_SYNTHESIS_2026-07-07.md §2 table).
+/// `--model` resolves against omp's bundled model catalog (verified:
+/// `github.com/can1357/oh-my-pi/blob/main/docs/models.md`, fetched 2026-07-12).
+/// `output_mode = Text`: omp's structured NDJSON-RPC (`--mode rpc`) has no dedicated
+/// [`OutputMode`] variant yet (H5 scope: an `OmpRpc` parser lands with the omp adapter
+/// unit); `Text` is the safe placeholder — whole stdout folds into one terminal
+/// `RunEvent::Result`, never silently misparsed as another harness's format.
+pub fn default_omp() -> HarnessProfile {
+    HarnessProfile {
+        prefix: Vec::new(),
+        cmd: "omp".to_string(),
+        headless_cmd: vec!["-p".to_string()],
+        args: vec!["--model".to_string(), OMP_DEFAULT_MODEL.to_string()],
+        env: BTreeMap::new(),
+        cwd: None,
+        config_seed: ConfigSeed {
+            config_dir: Utf8PathBuf::new(),
+            mcp_seed: serde_json::json!({ "mcpServers": {} }),
+        },
+        output_mode: OutputMode::Text,
+        timeout_ms: 300_000,
+        api: ApiConfig {
+            auth_mode: AuthMode::ApiKey,
+            key_env_var: OPENROUTER_API_KEY_ENV_VAR.to_string(),
+            base_url: Some(openrouter_base_url()),
+        },
+    }
+}
+
+/// Default `HarnessProfile` for ingestion workloads — same omp/OpenRouter transport as
+/// [`default_omp`], swapped to [`INGESTION_DEFAULT_MODEL`]: a mid-tier model priced well
+/// below the general-purpose OSS default, matched to ingestion's higher-volume,
+/// lower-per-call-stakes workload (SPEC §14.1: "ingestion default = mid-tier cheaper
+/// model"). A longer `timeout_ms` accommodates larger batch documents than an
+/// interactive `default_omp` turn.
+pub fn default_ingestion() -> HarnessProfile {
+    HarnessProfile {
+        args: vec!["--model".to_string(), INGESTION_DEFAULT_MODEL.to_string()],
+        timeout_ms: 600_000,
+        ..default_omp()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::profile::AuthMode;
+
+    #[test]
+    fn all_defaults_pass_validate() {
+        for (name, profile) in [
+            ("claude", default_claude()),
+            ("codex", default_codex()),
+            ("omp", default_omp()),
+            ("ingestion", default_ingestion()),
+        ] {
+            assert_eq!(profile.validate(), Ok(()), "{name} default must validate");
+        }
+    }
+
+    #[test]
+    fn claude_default_carries_no_base_url() {
+        assert_eq!(
+            default_claude().api.base_url,
+            None,
+            "SPEC UB4: no claude+OpenRouter"
+        );
+    }
+
+    #[test]
+    fn claude_default_is_subscription_auth() {
+        assert_eq!(default_claude().api.auth_mode, AuthMode::Subscription);
+    }
+
+    #[test]
+    fn codex_default_is_subscription_auth_with_no_base_url() {
+        let p = default_codex();
+        assert_eq!(p.api.auth_mode, AuthMode::Subscription);
+        assert_eq!(p.api.base_url, None);
+    }
+
+    #[test]
+    fn omp_default_is_api_key_mode_with_name_only_env_var() {
+        let p = default_omp();
+        assert_eq!(p.api.auth_mode, AuthMode::ApiKey);
+        assert_eq!(p.api.key_env_var, OPENROUTER_API_KEY_ENV_VAR);
+        // Name only — never a secret value.
+        assert!(!p.api.key_env_var.contains("sk-"));
+        assert_eq!(p.api.base_url, Some(openrouter_base_url()));
+    }
+
+    #[test]
+    fn ingestion_default_is_cheaper_than_omp_default_model() {
+        let omp = default_omp();
+        let ingestion = default_ingestion();
+        assert_ne!(
+            omp.args, ingestion.args,
+            "ingestion must pin a different model"
+        );
+        assert!(
+            ingestion
+                .args
+                .contains(&INGESTION_DEFAULT_MODEL.to_string())
+        );
+        // Same transport as omp: OpenRouter, api-key auth, name-only env var.
+        assert_eq!(ingestion.api.auth_mode, AuthMode::ApiKey);
+        assert_eq!(ingestion.api.key_env_var, OPENROUTER_API_KEY_ENV_VAR);
+    }
+
+    #[test]
+    fn defaults_carry_no_secret_env_values() {
+        for profile in [
+            default_claude(),
+            default_codex(),
+            default_omp(),
+            default_ingestion(),
+        ] {
+            let json = serde_json::to_string(&profile).unwrap();
+            assert!(
+                !json.contains("sk-"),
+                "no API key value literal in a default profile"
+            );
+        }
+    }
+}

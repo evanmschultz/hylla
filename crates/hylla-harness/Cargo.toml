@@ -1,0 +1,27 @@
+# hylla-harness — headless external-harness runner (SPEC §14.1): 10-field tuple model,
+# isolated run dirs, spawn engine, per-harness adapters, output parsers, lagom gate seam.
+# Reads NO std::env (hylla-config = sole env authority); no hylla-settings dep (typed serde
+# boundary instead — see H8).
+[package]
+name = "hylla-harness"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+tokio = { workspace = true, features = ["process", "signal", "io-util"] }
+tokio-util = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+camino = { workspace = true }
+url = { workspace = true }
+lagom-core = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+pretty_assertions = { workspace = true }
+insta = { workspace = true }
