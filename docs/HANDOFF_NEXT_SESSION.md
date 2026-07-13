@@ -1,23 +1,42 @@
-# HANDOFF — next session (rewritten 2026-07-13, Track V L1 CLOSED, STOP-before-merge)
+# HANDOFF — next session (rewritten 2026-07-13, 4-LANE MERGE COMPLETE + GREEN, wave-2 begun)
 
 > THE resume doc. Method (HYLLA.md HARD RULES): Workflow-tool orchestration, adversarial QA
 > pairs (proof ∥ fable-falsification), orchestrator-only git, graphify-first, isolated-agent +
-> audit rulings, tool-stream honesty audit before trusting any verdict.
+> audit rulings, tool-stream honesty audit before trusting any verdict. FULL decision trail =
+> `docs/MVP_DECISIONS_LOG.md` (DL-1..DL-22); wave-2 unit decks = `docs/WAVE2_PLAN.md`.
 
 ## 0. WHERE WE ARE + THE STANDING DIRECTIVE
 
-**Standing directive (dev, 2026-07-13):** ultracode the branches → **merge back to a green `main`
-FIRST** → THEN methodical single-lane MVP close-out from `main` (no over-parallelizing) → THEN a
-**JOINT dev+orch e2e battle-test** to the finish line. **HARD GATE: a HANDOFF happens BEFORE any
-lane merge.** (This doc is that handoff. Do NOT start the 4-lane merge without dev go.)
+**Standing directive (dev, 2026-07-13, escalated):** "ultracode this to MVP feature complete.
+ONLY stop for serious architectural or concept questions. get this shit done." + "merge ALL
+branches too." Autonomous race-to-feature-complete; log every decision, review with dev at
+MVP-complete. (Supersedes the earlier "methodical, don't over-parallelize, joint battle-test"
+pacing — dev explicitly re-authorized full-speed autonomous + the merge.)
 
-**Done this session:** graphify rebuilt all 5 worktrees (STEP-0 mandate); full investigation +
-dev discussion; the rulings in §1; the fe-persona + release.yml contradiction fixes; and **Track V
-L1 CLOSED on lane-core** (§2), independently gate-verified (414 tests pass, clippy clean — orch
-re-ran, not agent-reported).
+**DONE this session (all committed on `main`, all adversarially proof+fable-falsification green):**
+- **Track V COMPLETE** (versioning core): L2 (working-band GDD: single/batch/Close/Open advance
+  primitives, CLI+MCP+fe-api ingest committed-band, all GDD legs off apply()), L3 (promote_working,
+  typed temporal predicates + MCP-layer version/hash range resolution, reconcile + dirty-tree guard
+  + systemic apply() working-band reject), homogeneous version encoding (semver-bitpack XOR NULL),
+  canonical-semver fail-loud. lane-core `xtask ci` green 93.93%.
+- **4-LANE MERGE COMPLETE + INTEGRATION-CI GREEN** (94.06% coverage, 989 tests, all gates):
+  `117b16c` core → `4ba99b0` persistence (CLI app_data_dir + Track V woven) → `bdc1fdf` harness
+  (dep-union) → `bdb5a62` fe-terax (terax fork app swap + U7 src-tauri reconcile, on-disk
+  persistence preserved) → `acc7296` env-guard terax-scope fix. Old Solid FE removed. Graph
+  refreshed on merged main (9837 nodes, local/gitignored).
+- Trust popup SUBSTRATE (T1, on lane-persistence pre-merge `fec418c`, now merged): trusted_paths
+  table + NFC/case-fold trust_check, root reject, 38/38 tests, 3 falsification rounds.
+- Doc rulings DL-1..DL-22 + WAVE2_PLAN committed.
 
-**NOT started (waiting on dev / this handoff):** Track V L2 + L3, lane-core `xtask ci` + graphify
-refresh, the 4-lane merge. See §4.
+**DEV FLAGS (review at MVP-complete — non-blocking, logged):** DL-22 (git-ordinal ingest records
+version=NULL for a homogeneous comparable column vs a discriminator-column design = RM14 territory
+— confirm or ask for discriminator) · DL-18/BC1 (deferred ~60-file band-consistency sweep of
+additive node types) · DL-19 (I over-specified a sub-SCALE guard; builder correctly refused —
+band-0 is legit create-before-ingest).
+
+**IN PROGRESS / NOT STARTED:** wave-2 (task #9) — see WAVE2_PLAN.md. V3b hylla_gdd_commit MCP tool
+deferred (task #10; promote_working primitive landed, needs Storage handle on HyllaServer). Push
+NOT done (consent-gated — main ahead of origin by the whole session).
 
 ## 1. SESSION RULINGS — ALL of them (nothing forgotten). Each has a memory entry.
 
