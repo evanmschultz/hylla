@@ -1,6 +1,13 @@
 //! `hylla ingest <repo>` — walks a repo, structurally parses it, and lands
 //! it in the graph via [`hylla_ingest::IngestPipeline`].
 //!
+//! The ingest snapshot is auto-derived by ingest-count (next committed band
+//! after the artifact's current max; first ingest = band 1) — the KILLED
+//! unix-timestamp default is gone. Release identity is a SEPARATE axis:
+//! optional `--release-version`/`--release-label` (plus a git repo's auto
+//! first-parent ordinal + hash) is recorded write-once in the snapshot↔version
+//! mapping, except for `--allow-dirty` ingests (F11), which claim none.
+//!
 //! Binding the native pdfium library is opt-in and platform-specific: this
 //! command resolves the `doc.pdfium_lib_path` config key (`hylla-config`'s
 //! `HYLLA_DOC__PDFIUM_LIB_PATH` env convention) and, when set, binds
@@ -16,8 +23,10 @@ use clap::Args;
 use hylla_blob_fs::FsBlobStore;
 use hylla_config::Resolved;
 use hylla_doc::PdfiumDocLoader;
-use hylla_ingest::{IngestPipeline, IngestReport};
-use hylla_model::{ArtifactRef, Snapshot};
+use hylla_ingest::{GitError, IngestPipeline, IngestReport, head_provenance};
+use hylla_model::{ArtifactRef, Snapshot, Version};
+use hylla_storage::{SnapshotVersion, Storage, StorageError};
+use hylla_storage_libsql::LibsqlStorage;
 
 use crate::cmd::common;
 
@@ -33,31 +42,181 @@ pub struct IngestArgs {
     /// The branch/edition/revision line this ingest pins to.
     #[arg(long, default_value = "main")]
     pub branch: String,
-    /// Forward-only version number for this ingest (SPEC §3.1.13
-    /// forward-only re-ingest guard). Defaults to the current Unix
-    /// timestamp in seconds, which is monotonically forward across
-    /// successive real-world invocations without the caller having to track
-    /// a counter by hand.
+    /// Semantic release version (`major.minor.patch`) to record for this
+    /// ingest's auto snapshot in the snapshot↔version mapping (F9). Optional:
+    /// a git repo still records its first-parent ordinal as the version, and a
+    /// non-git ingest with no release flags records no mapping row at all.
+    /// Bit-packed via [`Version::from_semver`] (fail-loud when a component is
+    /// ≥ 2^21); takes documented precedence over the auto git ordinal. Any
+    /// prerelease/build tail goes in `--release-label`, never here.
     #[arg(long)]
-    pub version: Option<i64>,
+    pub release_version: Option<String>,
+    /// Prerelease/build/display label (`rc.1`, `build.7`, …) recorded in the
+    /// mapping row's `label` column (F9). ORDER-NEUTRAL — never itself packed
+    /// into the release identity.
+    #[arg(long)]
+    pub release_label: Option<String>,
+    /// Ingest without recording any snapshot↔version mapping row (F11): a
+    /// dirty work tree matches no commit, so claiming a release identity for
+    /// it would be a lie. Suppresses the row even when `--release-version` is
+    /// given; no effect on non-git ingests (which already record no row).
+    #[arg(long)]
+    pub allow_dirty: bool,
 }
 
-/// Ingests `args.repo` at `args.artifact_id`/`args.branch`/`args.version`
-/// through the storage backend `config_path`'s cascade resolves.
+/// Ingests `args.repo` at `args.artifact_id`/`args.branch` through the storage
+/// backend `config_path`'s cascade resolves, at the auto ingest-count snapshot,
+/// then records the optional snapshot↔version mapping.
 pub async fn run(config_path: Option<&Utf8Path>, args: IngestArgs) -> anyhow::Result<IngestReport> {
+    // Validate + bit-pack `--release-version` FIRST, before ANY write (before
+    // `pipeline.ingest` consumes a committed band). The mapping row is recorded
+    // AFTER a successful ingest, but parsing must fail BEFORE it: a malformed or
+    // overflowing `--release-version` used to error only inside
+    // `record_release_mapping`, AFTER `ingest` had already committed a band that
+    // no retry could reclaim (write-once). Parsing up-front keeps the band
+    // uncommitted on a bad flag. Documented precedence over the auto git ordinal
+    // is preserved: the packed value wins in `record_release_mapping`.
+    let release_version = args
+        .release_version
+        .as_deref()
+        .map(parse_release_version)
+        .transpose()?
+        .map(Version::value);
+
     let storage = common::open_storage(config_path).await?;
     let artifact = ArtifactRef::new(args.artifact_id, args.branch)
         .context("construct ArtifactRef from --artifact-id/--branch")?;
-    let version = Snapshot::new(args.version.unwrap_or_else(default_version));
+
+    // Default snapshot = ingest-count (band N+1 after the artifact's current
+    // max; first ingest = band 1). Replaces the KILLED unix-timestamp default
+    // so snapshots stay dense + monotonic per (artifact_id, branch).
+    let snapshot = next_committed_snapshot(&storage, &artifact).await?;
     let blobs = FsBlobStore::new(Utf8PathBuf::from(".hylla/blobs"));
 
     let doc_loader = resolve_doc_loader(config_path)?;
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, doc_loader, blobs);
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs);
     let report = pipeline
-        .ingest(&args.repo, artifact, version)
+        .ingest(&args.repo, artifact.clone(), snapshot)
         .await
         .with_context(|| format!("ingest {}", args.repo))?;
+
+    // Mapping recorded AFTER a successful ingest so a failed ingest never
+    // leaves a stray write-once row that could not later be rewritten.
+    record_release_mapping(
+        &storage,
+        &artifact,
+        snapshot,
+        &args.repo,
+        release_version,
+        args.release_label,
+        args.allow_dirty,
+    )
+    .await?;
     Ok(report)
+}
+
+/// Next COMMITTED ingest snapshot for `artifact`: band `N+1` where `N` is the
+/// artifact's currently-recorded max committed band, or band `1` for a first
+/// ingest (no artifact row yet). Ingest-count semantics (three-tier temporal
+/// model) — the killed unix-timestamp default is gone, so repeat ingests
+/// advance by exactly one dense band instead of jumping by wall-clock seconds.
+/// Fail-loud on any storage read error or band overflow; never a coerced
+/// snapshot. The result is strictly forward of `latest_version`, so the
+/// pipeline's own forward-only guard always admits it.
+async fn next_committed_snapshot(
+    storage: &LibsqlStorage,
+    artifact: &ArtifactRef,
+) -> anyhow::Result<Snapshot> {
+    let next_band = match Storage::get_artifact(storage, artifact).await {
+        Ok(meta) => meta
+            .latest_version
+            .band()
+            .checked_add(1)
+            .context("committed snapshot band overflow computing next ingest snapshot")?,
+        Err(StorageError::ArtifactNotFound(_)) => 1,
+        Err(other) => {
+            return Err(anyhow::Error::new(other)
+                .context("read artifact latest_version for default ingest snapshot"));
+        }
+    };
+    Snapshot::committed(next_band).context("construct next committed ingest snapshot")
+}
+
+/// Parses a bare `major.minor.patch` release string into the bit-packed release
+/// identity ([`Version`], V1b). Fail-loud (F9): exactly three dot-separated
+/// `u32` components, each `< 2^21`; a prerelease/build tail belongs in
+/// `--release-label`, so `1.2.3-rc.1` is a loud error, never a silently
+/// truncated `1.2.3`.
+fn parse_release_version(s: &str) -> anyhow::Result<Version> {
+    let parts: Vec<&str> = s.split('.').collect();
+    let [major, minor, patch] = parts.as_slice() else {
+        anyhow::bail!(
+            "--release-version must be exactly `major.minor.patch` (got {s:?}); \
+             put any prerelease/build tail in --release-label"
+        );
+    };
+    let component = |name: &str, raw: &str| -> anyhow::Result<u32> {
+        raw.parse::<u32>()
+            .with_context(|| format!("--release-version {name} component {raw:?} is not a u32"))
+    };
+    Version::from_semver(
+        component("major", major)?,
+        component("minor", minor)?,
+        component("patch", patch)?,
+    )
+    .context("pack --release-version (each component must be < 2^21)")
+}
+
+/// Records the write-once snapshot↔version mapping row for this ingest, or
+/// nothing when there is no release identity to claim.
+///
+/// F11: `allow_dirty` ingests record NO row (dirty tree matches no commit).
+/// Otherwise git provenance is resolved via [`head_provenance`] (a non-git root
+/// is fine — `None`, no hash; any other git error is fail-loud). The recorded
+/// `version` is the pre-validated `--release-version` bit-pack when given
+/// (documented precedence over the auto ordinal), else the git first-parent
+/// ordinal, else `None`. A non-git ingest with no release flags claims nothing →
+/// no row. Duplicate `(artifact, snapshot)` is a loud
+/// [`StorageError::SnapshotVersionConflict`].
+///
+/// `release_version` arrives ALREADY validated + bit-packed (an `i64` from
+/// [`parse_release_version`] hoisted to the top of [`run`]) — this fn performs
+/// NO further parse, so a malformed flag can never reach here after a committed
+/// band exists.
+async fn record_release_mapping(
+    storage: &LibsqlStorage,
+    artifact: &ArtifactRef,
+    snapshot: Snapshot,
+    repo: &Utf8Path,
+    release_version: Option<i64>,
+    release_label: Option<String>,
+    allow_dirty: bool,
+) -> anyhow::Result<()> {
+    if allow_dirty {
+        return Ok(());
+    }
+    let provenance = match head_provenance(repo) {
+        Ok(prov) => Some(prov),
+        Err(GitError::NotAGitRepo { .. }) => None,
+        Err(other) => {
+            return Err(anyhow::Error::new(other)
+                .context("resolve git HEAD provenance for snapshot↔version mapping"));
+        }
+    };
+    let version = release_version.or_else(|| provenance.as_ref().map(|p| p.ordinal));
+    let git_hash = provenance.map(|p| p.hash);
+    if version.is_none() && release_label.is_none() && git_hash.is_none() {
+        return Ok(());
+    }
+    let mapping = SnapshotVersion {
+        snapshot,
+        version,
+        label: release_label,
+        git_hash,
+    };
+    Storage::record_snapshot_version(storage, artifact, &mapping)
+        .await
+        .map_err(|e| anyhow::Error::new(e).context("record snapshot↔version mapping row"))
 }
 
 /// Resolves `doc.pdfium_lib_path` from `config_path`'s cascade and, when
@@ -101,13 +260,6 @@ fn pdfium_lib_dir(configured: &str) -> Utf8PathBuf {
     }
 }
 
-fn default_version() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock is not before the Unix epoch")
-        .as_secs() as i64
-}
-
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
@@ -140,7 +292,9 @@ mod tests {
                 repo,
                 artifact_id: "github.com/hylla-io/cli-ingest-fixture".to_string(),
                 branch: "main".to_string(),
-                version: Some(1),
+                release_version: None,
+                release_label: None,
+                allow_dirty: false,
             },
         )
         .await
@@ -199,7 +353,9 @@ mod tests {
                 repo: papers_dir,
                 artifact_id: "github.com/hylla-io/pdf-wiring-fixture".to_string(),
                 branch: "main".to_string(),
-                version: Some(1),
+                release_version: None,
+                release_label: None,
+                allow_dirty: false,
             },
         )
         .await;
@@ -244,7 +400,9 @@ mod tests {
                 repo,
                 artifact_id: String::new(),
                 branch: "main".to_string(),
-                version: Some(1),
+                release_version: None,
+                release_label: None,
+                allow_dirty: false,
             },
         )
         .await
@@ -252,6 +410,292 @@ mod tests {
         assert_eq!(
             err.downcast_ref::<hylla_model::ModelError>(),
             Some(&hylla_model::ModelError::EmptyArtifactId)
+        );
+    }
+
+    /// Writes a `hylla.toml` pointing `storage.db_path` at a real on-disk
+    /// libsql file — used so successive `run` calls (and a post-run read-back
+    /// handle) all share ONE database, which `:memory:` cannot provide.
+    fn write_file_db_config(db_path: &std::path::Path) -> camino::Utf8PathBuf {
+        let config_dir = tempfile::tempdir().unwrap();
+        // Leak the tempdir so the config file outlives this helper; the OS
+        // reclaims it at process exit (nextest runs each test in its own).
+        let config_dir = Box::leak(Box::new(config_dir));
+        let config_path =
+            camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
+        std::fs::write(
+            &config_path,
+            format!("[storage]\ndb_path = \"{}\"\n", db_path.display()),
+        )
+        .unwrap();
+        config_path
+    }
+
+    fn tiny_repo() -> (tempfile::TempDir, camino::Utf8PathBuf) {
+        let repo_dir = tempfile::tempdir().unwrap();
+        std::fs::write(repo_dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let repo = camino::Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).unwrap();
+        (repo_dir, repo)
+    }
+
+    /// Default snapshot = ingest-count (NOT the killed unix-timestamp): two
+    /// successive ingests of the same repo into ONE real on-disk libsql db
+    /// advance the artifact's recorded snapshot by exactly one committed band
+    /// (1 → 2), monotonic per (artifact, branch).
+    #[tokio::test]
+    async fn default_snapshot_is_monotonic_ingest_count_across_repeat_ingests() {
+        let (_repo_dir, repo) = tiny_repo();
+        let data_dir = tempfile::tempdir().unwrap();
+        let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"));
+
+        let mk = || IngestArgs {
+            repo: repo.clone(),
+            artifact_id: "github.com/hylla-io/monotonic".to_string(),
+            branch: "main".to_string(),
+            release_version: None,
+            release_label: None,
+            allow_dirty: false,
+        };
+        let artifact = ArtifactRef::new("github.com/hylla-io/monotonic", "main").unwrap();
+
+        run(Some(&config_path), mk()).await.expect("first ingest");
+        let storage = common::open_storage(Some(&config_path)).await.unwrap();
+        assert_eq!(
+            Storage::get_artifact(&storage, &artifact)
+                .await
+                .unwrap()
+                .latest_version,
+            Snapshot::committed(1).unwrap(),
+            "first ingest lands committed band 1"
+        );
+        drop(storage);
+
+        run(Some(&config_path), mk()).await.expect("second ingest");
+        let storage = common::open_storage(Some(&config_path)).await.unwrap();
+        assert_eq!(
+            Storage::get_artifact(&storage, &artifact)
+                .await
+                .unwrap()
+                .latest_version,
+            Snapshot::committed(2).unwrap(),
+            "repeat ingest advances by exactly one band (ingest-count, not timestamp)"
+        );
+    }
+
+    /// `--release-version 1.2.3` on a NON-git fixture records ONE write-once
+    /// mapping row whose `version` is the bit-packed identity; `git_hash`/
+    /// `label` stay `None`, keyed at the auto ingest-count snapshot (band 1).
+    #[tokio::test]
+    async fn release_version_bitpacks_into_a_write_once_mapping_row() {
+        let (_repo_dir, repo) = tiny_repo();
+        let data_dir = tempfile::tempdir().unwrap();
+        let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"));
+
+        run(
+            Some(&config_path),
+            IngestArgs {
+                repo,
+                artifact_id: "github.com/hylla-io/release".to_string(),
+                branch: "main".to_string(),
+                release_version: Some("1.2.3".to_string()),
+                release_label: None,
+                allow_dirty: false,
+            },
+        )
+        .await
+        .expect("ingest with a release version");
+
+        let storage = common::open_storage(Some(&config_path)).await.unwrap();
+        let artifact = ArtifactRef::new("github.com/hylla-io/release", "main").unwrap();
+        let rows = Storage::snapshot_versions(&storage, &artifact)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "one mapping row: {rows:?}");
+        let row = &rows[0];
+        assert_eq!(row.snapshot, Snapshot::committed(1).unwrap());
+        assert_eq!(
+            row.version,
+            Some(Version::from_semver(1, 2, 3).unwrap().value())
+        );
+        assert_eq!(row.label, None);
+        assert_eq!(row.git_hash, None, "non-git fixture claims no hash");
+    }
+
+    /// `--release-label` with NO `--release-version` records a `version: None`
+    /// row carrying just the order-neutral label (F9 label-only path).
+    #[tokio::test]
+    async fn release_label_only_records_a_version_null_labelled_row() {
+        let (_repo_dir, repo) = tiny_repo();
+        let data_dir = tempfile::tempdir().unwrap();
+        let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"));
+
+        run(
+            Some(&config_path),
+            IngestArgs {
+                repo,
+                artifact_id: "github.com/hylla-io/labelled".to_string(),
+                branch: "main".to_string(),
+                release_version: None,
+                release_label: Some("rc.1".to_string()),
+                allow_dirty: false,
+            },
+        )
+        .await
+        .expect("ingest with a release label only");
+
+        let storage = common::open_storage(Some(&config_path)).await.unwrap();
+        let artifact = ArtifactRef::new("github.com/hylla-io/labelled", "main").unwrap();
+        let rows = Storage::snapshot_versions(&storage, &artifact)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "one mapping row: {rows:?}");
+        assert_eq!(rows[0].version, None, "label-only claims no release value");
+        assert_eq!(rows[0].label, Some("rc.1".to_string()));
+        assert_eq!(rows[0].git_hash, None);
+    }
+
+    /// F11: `allow_dirty` records NO mapping row even when `--release-version`
+    /// is supplied — a dirty tree matches no commit, so it claims no release
+    /// identity. `snapshot_versions` stays empty.
+    #[tokio::test]
+    async fn allow_dirty_records_no_mapping_row_even_with_release_version() {
+        let (_repo_dir, repo) = tiny_repo();
+        let data_dir = tempfile::tempdir().unwrap();
+        let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"));
+
+        run(
+            Some(&config_path),
+            IngestArgs {
+                repo,
+                artifact_id: "github.com/hylla-io/dirty".to_string(),
+                branch: "main".to_string(),
+                release_version: Some("9.9.9".to_string()),
+                release_label: Some("rc.1".to_string()),
+                allow_dirty: true,
+            },
+        )
+        .await
+        .expect("ingest with allow_dirty");
+
+        let storage = common::open_storage(Some(&config_path)).await.unwrap();
+        let artifact = ArtifactRef::new("github.com/hylla-io/dirty", "main").unwrap();
+        let rows = Storage::snapshot_versions(&storage, &artifact)
+            .await
+            .unwrap();
+        assert!(rows.is_empty(), "allow_dirty must record no row: {rows:?}");
+    }
+
+    /// REFUTE-1 lock: a malformed/overflowing `--release-version` is rejected
+    /// BEFORE `pipeline.ingest` runs, so NO committed band is consumed — the
+    /// artifact must be ABSENT after the error. Guards against the pre-fix
+    /// ordering where parsing happened only inside `record_release_mapping`,
+    /// AFTER `ingest` had already committed a band that write-once mapping could
+    /// never later reclaim. `2097152.0.0` = component ≥ 2^21 (a typed overflow),
+    /// exercising the pack path, not just the split path.
+    #[tokio::test]
+    async fn malformed_release_version_rejected_before_any_write_leaves_no_artifact() {
+        let (_repo_dir, repo) = tiny_repo();
+        let data_dir = tempfile::tempdir().unwrap();
+        let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"));
+        let artifact = ArtifactRef::new("github.com/hylla-io/overflow", "main").unwrap();
+
+        let err = run(
+            Some(&config_path),
+            IngestArgs {
+                repo,
+                artifact_id: "github.com/hylla-io/overflow".to_string(),
+                branch: "main".to_string(),
+                release_version: Some("2097152.0.0".to_string()),
+                release_label: None,
+                allow_dirty: false,
+            },
+        )
+        .await
+        .expect_err("component >= 2^21 must be rejected up-front");
+        assert!(
+            format!("{err:#}").contains("release-version"),
+            "error is the release-version pack failure: {err:#}"
+        );
+
+        // Band never consumed: the artifact row does not exist. If parsing had
+        // (as in the pre-fix code) run AFTER `ingest`, band 1 would be committed
+        // and `get_artifact` would succeed.
+        let storage = common::open_storage(Some(&config_path)).await.unwrap();
+        let missing = Storage::get_artifact(&storage, &artifact).await;
+        assert!(
+            matches!(missing, Err(StorageError::ArtifactNotFound(_))),
+            "malformed --release-version must not consume a band: {missing:?}"
+        );
+    }
+
+    /// Companion to the overflow case: a malformed (non-numeric) triple is ALSO
+    /// rejected before any write. Locks that the parse-before-ingest hoist
+    /// covers the whole `parse_release_version` fail surface, not one variant.
+    ///
+    /// GAP (honest): the git-repo mapping path — where no `--release-version` is
+    /// given and the recorded `version` is the auto first-parent ordinal plus
+    /// `git_hash` — is NOT covered at the CLI level here. Building a real git
+    /// fixture needs either a `gix` dev-dep (not present on `hylla-cli`, and
+    /// agents never add deps) or a `git` subprocess (forbidden in tests). That
+    /// path IS covered by `hylla-ingest`'s own `git.rs` provenance tests against
+    /// real fixtures; only the thin CLI wiring of it is unexercised.
+    #[tokio::test]
+    async fn non_numeric_release_version_rejected_before_any_write_leaves_no_artifact() {
+        let (_repo_dir, repo) = tiny_repo();
+        let data_dir = tempfile::tempdir().unwrap();
+        let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"));
+        let artifact = ArtifactRef::new("github.com/hylla-io/badver", "main").unwrap();
+
+        run(
+            Some(&config_path),
+            IngestArgs {
+                repo,
+                artifact_id: "github.com/hylla-io/badver".to_string(),
+                branch: "main".to_string(),
+                release_version: Some("1.2.x".to_string()),
+                release_label: None,
+                allow_dirty: false,
+            },
+        )
+        .await
+        .expect_err("non-numeric component must be rejected up-front");
+
+        let storage = common::open_storage(Some(&config_path)).await.unwrap();
+        assert!(
+            matches!(
+                Storage::get_artifact(&storage, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "malformed --release-version must not consume a band"
+        );
+    }
+
+    /// `parse_release_version` bit-packs a well-formed triple identically to
+    /// the model constructor, and fails LOUD (never a silent truncation) on a
+    /// wrong component count, a non-numeric component, a prerelease tail, and a
+    /// component ≥ 2^21.
+    #[test]
+    fn parse_release_version_round_trips_and_fails_loud() {
+        assert_eq!(
+            parse_release_version("1.2.3").unwrap().value(),
+            Version::from_semver(1, 2, 3).unwrap().value()
+        );
+        assert!(parse_release_version("1.2").is_err(), "too few components");
+        assert!(
+            parse_release_version("1.2.3.4").is_err(),
+            "too many components"
+        );
+        assert!(
+            parse_release_version("1.2.x").is_err(),
+            "non-numeric component"
+        );
+        assert!(
+            parse_release_version("1.2.3-rc.1").is_err(),
+            "prerelease tail belongs in --release-label"
+        );
+        assert!(
+            parse_release_version("2097152.0.0").is_err(),
+            "component >= 2^21 is a typed overflow"
         );
     }
 }
