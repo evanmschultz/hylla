@@ -232,3 +232,23 @@ destroys them — fix = shadow mints committed via ratified ctor + SYSTEMIC appl
 off-boundary working version_start from non-GDD writers (kills the whole raw-+1 class, same family
 as the V2b next_version mints); plus MCP/CLI reconcile-surfacing (NO SILENT CAPS). The apply-guard
 is the important systemic catch — any future raw +1 mint on a write path now fails loud.
+
+## DL-18 · Raw band-0 mints = systemic pre-existing gap; targeted data-loss closure + deferred sweep
+L3 COMMITTED (b90fe78 V3a promote_working, 051fc96 V4 typed predicates, 9d36615 V7
+reconcile+dirty-guard+apply working-band reject) — all proof+fable-falsification green, full lane
+380/380 + 781 workspace. The V7 falsifier surfaced a DEEPER pre-existing class (NOT a regression):
+the SCALE-band temporal model was only wired into CLI ingest (V6) + the GDD legs; MANY other write
+paths still mint raw `Snapshot::new(1)`/`new(N)` band-0 snapshots — MCP ingest (ingest.rs:443,498),
+fe-api ingest (api.rs:361,434+), enrich handlers, concept mint, debrief, sarif_ingest (~raw across
+~10 prod files). REACHABLE DATA-LOSS is narrow: raw-ingested (MCP/fe-api) graph → GDD edit
+misclassifies the sub-SCALE row as already-working → in-place UPDATE destroys content, no history;
+promote_working(band 0) would delete raw closed rows as residue. RULED (two-part):
+(1) TARGETED CLOSURE (now, focused unit V-band0): MCP + fe-api ingest mint committed-band via the
+    V6 next_committed_snapshot pattern (kill raw band-0 at the ingest entrypoints); GDD advance +
+    promote classifiers FAIL-LOUD (typed) on a sub-SCALE expected snapshot instead of
+    misclassifying — belt+suspenders. Closes the GDD-editable data-loss surface.
+(2) DEFERRED SYSTEMIC SWEEP (band-consistency): the enrich/concept/debrief/sarif raw mints don't
+    hit the GDD-edit-destroys path (distinct additive node types, not GDD-edited), so they are
+    correctness DEBT not a data-loss blocker — dogfood-first (finish working app, harden after).
+    Tracked in DEFERRED as a mechanical band-consistency sweep unit. Rationale: sweeping ~60 files
+    now stalls the merge; the reachable harm is closed by (1); the debt is logged not forgotten.

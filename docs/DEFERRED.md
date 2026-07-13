@@ -66,6 +66,13 @@ upstream[4]{id,what,workaround,fix_signal}:
   UB4,"claude CLI + OpenRouter base_url: unsupported/unknown","claude default profile = subscription/Anthropic only; OpenRouter via omp/codex profiles","upstream support"
 ```
 
+## Band-consistency sweep (DL-18, deferred systemic correctness debt)
+
+```toon
+band_sweep[1]{id,what,why_deferred,unblocked_by}:
+  BC1,"raw Snapshot::new(1)/new(N) band-0 mints across enrich handlers (context/ready/submit), concept mint.rs, debrief (group/lib/suggest), sarif_ingest, + any non-CLI/non-GDD write path — convert to committed-band (N*SCALE) via the ratified Snapshot::committed ctor so the WHOLE graph is band-consistent under the SCALE model","these node types are additive + NOT GDD-edited, so they do NOT trigger the GDD-edit-destroys data-loss class (that reachable surface is CLOSED by DL-18 part 1: MCP/fe-api ingest committed-band + GDD/promote sub-SCALE fail-loud); a ~60-file mechanical sweep now would stall the merge — dogfood-first","post-merge mechanical sweep unit; grep Snapshot::new across crates, convert prod (non-test) sites, re-run contract suite"
+```
+
 ## Trust-substrate residuals (DL-14, accepted for MVP)
 
 ```toon
