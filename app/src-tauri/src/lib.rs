@@ -1,5 +1,6 @@
 pub mod hylla;
 pub mod modules;
+pub mod trust;
 
 use modules::{agent, fs, git, history, lsp, net, pty, secrets, shell, workspace};
 use std::sync::Mutex;
@@ -279,8 +280,12 @@ pub fn run() {
             hylla::hylla_search,
             hylla::hylla_node_detail,
             hylla::hylla_graph_stats,
+            hylla::hylla_graph_head,
             hylla::hylla_ingest_start,
             hylla::hylla_enrichment_coverage,
+            trust::hylla_trust_check,
+            trust::hylla_trust_set,
+            trust::hylla_trust_list,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

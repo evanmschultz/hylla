@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use camino::Utf8PathBuf;
-use hylla_config::{Cascade, Layer, resolve_data_dirs};
+use hylla_config::{resolve_data_dirs, Cascade, Layer};
 use hylla_fe_api::{
     ArtifactSummary, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestRequest,
     IngestSummary, LiveFeApi, NodeDetail,
@@ -23,7 +23,7 @@ use hylla_fe_api::{
 use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::SettingsDb;
-use hylla_storage::Storage;
+use hylla_storage::{GraphHead, Storage};
 use hylla_storage_libsql::LibsqlStorage;
 use tauri::State;
 
@@ -34,11 +34,19 @@ pub struct HyllaState {
     api: Arc<dyn FeApi>,
     /// The migrated `settings.db` handle, held open for the app's lifetime so
     /// the persistent seam (harness tuples / prompt templates / workflow defs,
-    /// HYLLA.md §1 persistence split) stays live. No command reads it yet — the
-    /// harness/workflow crates that consume it land later — so it is
-    /// unused-but-alive by design, not dead code.
-    #[allow(dead_code)]
+    /// HYLLA.md §1 persistence split) stays live. Read by the trust authority
+    /// surface ([`crate::trust`]) via [`HyllaState::settings`]; more consumers
+    /// (harness/workflow crates) land later.
     settings: SettingsDb,
+}
+
+impl HyllaState {
+    /// Borrows the open `settings.db` handle. The trust authority surface
+    /// ([`crate::trust`]) gates GDD/edit trust decisions through it; kept an
+    /// accessor (not a `pub` field) so the handle stays module-owned.
+    pub(crate) fn settings(&self) -> &SettingsDb {
+        &self.settings
+    }
 }
 
 /// Maps [`FeError`] to its `Display` text for the IPC boundary: command errors
@@ -116,6 +124,21 @@ pub async fn hylla_graph_stats(
     scope: Option<Scope>,
 ) -> Result<GraphStats, String> {
     graph_stats_impl(&state, scope).await
+}
+
+async fn graph_head_impl(state: &HyllaState, scope: Option<Scope>) -> Result<GraphHead, String> {
+    state.api.graph_head(scope).await.map_err(to_wire_err)
+}
+
+/// O(1) live-growth poll marker (open node/edge counts + max open snapshot)
+/// for the FE's cheap ingest-progress poll (F1) — never opens a node/edge
+/// drain, unlike `hylla_graph_stats`.
+#[tauri::command]
+pub async fn hylla_graph_head(
+    state: State<'_, HyllaState>,
+    scope: Option<Scope>,
+) -> Result<GraphHead, String> {
+    graph_head_impl(&state, scope).await
 }
 
 async fn ingest_start_impl(
@@ -256,7 +279,10 @@ mod tests {
         // Session one: materialize the persistent db + schema on disk.
         let state1 = build_state_with(Some(base.clone())).await.expect("open 1");
         assert!(
-            list_artifacts_impl(&state1).await.expect("list 1").is_empty(),
+            list_artifacts_impl(&state1)
+                .await
+                .expect("list 1")
+                .is_empty(),
             "fresh corpus starts empty"
         );
         drop(state1);
@@ -329,6 +355,49 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].artifact, artifact);
         assert_eq!(rows[0].meta.display_name, "fixture");
+    }
+
+    /// `graph_head_impl` on an empty store reports the default (zeroed)
+    /// marker, then STRICTLY advances (node_count > 0, max_snapshot grows)
+    /// after a real `ingest_start_impl` write — locks the FE1 cheap-poll
+    /// seam through the Tauri handler, matching
+    /// `graph_head_grows_across_a_real_ingest` in `hylla-fe-api`.
+    /// `upsert_artifact` alone (the prior fixture) never touches
+    /// `nodes`/`edges` — `graph_head` reads ONLY those tables — so a real
+    /// ingest is required to exercise growth, not just non-regression.
+    #[tokio::test]
+    async fn graph_head_command_advances_after_a_real_write() {
+        let (state, _storage) = state().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/graph-head-fixture", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let before = graph_head_impl(&state, Some(scope.clone()))
+            .await
+            .expect("graph_head_impl before");
+        assert_eq!(before, GraphHead::default(), "empty store = zero marker");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        ingest_start_impl(
+            &state,
+            IngestRequest {
+                repo,
+                artifact,
+                version: "0.0.1".into(),
+            },
+        )
+        .await
+        .expect("ingest_start_impl");
+
+        let after = graph_head_impl(&state, Some(scope))
+            .await
+            .expect("graph_head_impl after");
+        assert!(after.node_count > 0, "ingest grew the node count");
+        assert!(
+            after.max_snapshot > before.max_snapshot,
+            "ingest strictly advanced max_snapshot"
+        );
     }
 
     /// `enrichment_coverage_impl` on an empty scope never divides-by-zero and
