@@ -150,6 +150,15 @@ impl Storage for TestStore {
         Err(StorageError::Backend(Box::new(NotYetImplemented("search"))))
     }
 
+    async fn graph_head(
+        &self,
+        scope: Option<Scope>,
+    ) -> Result<hylla_storage::GraphHead, StorageError> {
+        // Real delegation to the in-process libsql adapter's O(1) aggregate,
+        // never a fabricated marker — this crate exercises the live-head seam.
+        self.0.graph_head(scope).await.map_err(Into::into)
+    }
+
     fn vector(&self) -> Option<&dyn VectorIndex> {
         None
     }

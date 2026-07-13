@@ -20,7 +20,7 @@ use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, Node, NodeId,
     NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot, SnapshotPredicate,
 };
-use hylla_storage::{ArtifactMeta, SnapshotVersion, Storage, StorageError, VectorIndex};
+use hylla_storage::{ArtifactMeta, GraphHead, SnapshotVersion, Storage, StorageError, VectorIndex};
 
 /// One stored row: a real `Node` plus the monotonic insertion sequence used
 /// as this in-memory backend's cursor encoding.
@@ -466,6 +466,34 @@ impl Storage for InMemoryStorage {
             })
             .collect();
         Ok(Page::complete(hits))
+    }
+
+    async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
+        let inner = self
+            .inner
+            .lock()
+            .expect("self-test mutex is never poisoned");
+        // Open (HEAD) rows only — the SAME `version.is_open()` HEAD predicate
+        // every other read here uses, matching the libsql adapter's
+        // `version_end IS NULL`; a closed history row never inflates the marker.
+        let mut node_count: u64 = 0;
+        let mut max_snapshot: i64 = 0;
+        for row in inner
+            .rows
+            .iter()
+            .filter(|row| row.node.version.is_open())
+            .filter(|row| scope.as_ref().is_none_or(|s| &row.node.core.scope == s))
+        {
+            node_count += 1;
+            max_snapshot = max_snapshot.max(row.node.version.version_start.value());
+        }
+        // This backend stores NO edges (see `edges`), so `edge_count` is a
+        // truthful 0 for its own state — never a fabricated count.
+        Ok(GraphHead {
+            node_count,
+            edge_count: 0,
+            max_snapshot,
+        })
     }
 
     fn vector(&self) -> Option<&dyn VectorIndex> {

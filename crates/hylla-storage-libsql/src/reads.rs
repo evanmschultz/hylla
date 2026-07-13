@@ -29,6 +29,8 @@ use hylla_model::{
 };
 use libsql::{Connection, Row, Value};
 
+use hylla_storage::GraphHead;
+
 use crate::cursor::ResumeKey;
 use crate::page::build_page;
 use crate::{LibsqlError, LibsqlStorage, scope_columns};
@@ -114,6 +116,71 @@ impl LibsqlStorage {
             }
         }
         Ok(max)
+    }
+
+    /// Backs [`hylla_storage::Storage::graph_head`]: the cheap O(1) live-head
+    /// marker for `scope` — open (HEAD) node/edge counts + the greatest open
+    /// `version_start`, via ONE `COUNT`/`MAX` aggregate per table, never a row
+    /// drain (that would defeat a poll marker's whole point).
+    ///
+    /// `version_end IS NULL` restricts to the currently-open window — the SAME
+    /// HEAD predicate `get_node`/`nodes(snapshot=None)` use — so a closed
+    /// history row never inflates a count, and a re-ingest that closes then
+    /// reopens windows advances `max_snapshot`. `max_snapshot` folds the max
+    /// over BOTH tables so an edges-only write (a new relationship between
+    /// existing nodes) still moves the marker. Empty scope → all-zero
+    /// (`COALESCE(MAX, 0)`), never a `NULL`/error.
+    ///
+    /// # Errors
+    /// [`LibsqlError::Backend`] on a driver/transport failure.
+    pub async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, LibsqlError> {
+        let (node_count, node_max) = self.head_count_max("nodes", scope.as_ref()).await?;
+        let (edge_count, edge_max) = self.head_count_max("edges", scope.as_ref()).await?;
+        Ok(GraphHead {
+            node_count,
+            edge_count,
+            max_snapshot: node_max.max(edge_max),
+        })
+    }
+
+    /// Runs the `SELECT COUNT(*), COALESCE(MAX(version_start), 0)` open-window
+    /// aggregate for one `table`, optionally scope-filtered. `table` is one of
+    /// two hardcoded call-site literals (`"nodes"`/`"edges"`) — never caller
+    /// input — so interpolating it is injection-safe; every VALUE is a bound
+    /// param, matching this module's zero-string-interpolation posture.
+    async fn head_count_max(
+        &self,
+        table: &str,
+        scope: Option<&Scope>,
+    ) -> Result<(u64, i64), LibsqlError> {
+        let mut clauses = vec!["version_end IS NULL".to_string()];
+        let mut params: Vec<Value> = Vec::new();
+        if let Some(scope) = scope {
+            let (scope_kind, artifact_id, branch) = scope_columns(scope);
+            clauses.push("scope_kind = ?".to_string());
+            params.push(Value::Text(scope_kind.to_string()));
+            clauses.push("artifact_id = ?".to_string());
+            params.push(Value::Text(artifact_id.to_string()));
+            clauses.push("branch = ?".to_string());
+            params.push(Value::Text(branch.to_string()));
+        }
+        let sql = format!(
+            "SELECT COUNT(*), COALESCE(MAX(version_start), 0) FROM {table} WHERE {}",
+            clauses.join(" AND ")
+        );
+        let mut rows = self.conn.query(&sql, params).await?;
+        // A `COUNT`/`MAX` aggregate over any (even empty) table always yields
+        // exactly one row — a missing row means a driver-level failure, surfaced
+        // loud rather than defaulted to zero.
+        let row = rows.next().await?.ok_or_else(|| {
+            LibsqlError::CorruptRow(format!("aggregate over {table} returned no row"))
+        })?;
+        let count: i64 = row.get(0)?;
+        // COUNT(*) is always >= 0; cast to the u64 the count field carries.
+        #[allow(clippy::cast_sign_loss)]
+        let count = count as u64;
+        let max: i64 = row.get(1)?;
+        Ok((count, max))
     }
 
     /// Streams every node matching `q`, cursor-drained internally — the
@@ -1240,6 +1307,104 @@ mod tests {
         assert_eq!(historical.len(), 1, "at(1) resolves the closed v1 row");
         assert!((historical[0].confidence - 0.9).abs() < f32::EPSILON);
         assert_eq!(historical[0].relation_kind.as_deref(), Some("imports"));
+    }
+
+    /// `graph_head` reports the OPEN node/edge counts + the greatest open
+    /// `version_start` in scope, via the aggregate — the F1 poll marker.
+    #[tokio::test]
+    async fn graph_head_reports_open_counts_and_max_snapshot() {
+        let storage = store().await;
+        let artifact = artifact();
+        let a = make_node(&artifact, "a", 1);
+        let b = make_node(&artifact, "b", 1);
+        let e = edge_between(&artifact, "a", "b", 1);
+        let mut cs = make_changeset(Scope::Artifact(artifact.clone()), vec![a, b]);
+        cs.edges = vec![e];
+        apply(&storage, cs).await;
+
+        let head = storage
+            .graph_head(Some(Scope::Artifact(artifact)))
+            .await
+            .expect("graph_head");
+        assert_eq!(head.node_count, 2);
+        assert_eq!(head.edge_count, 1);
+        assert_eq!(head.max_snapshot, 1);
+    }
+
+    /// The F1 contract: an ingest BETWEEN two `graph_head` calls moves both the
+    /// counts and `max_snapshot`, and with no write in between the marker is
+    /// byte-identical (a stable poll skips the expensive `graph_view`
+    /// refetch).
+    #[tokio::test]
+    async fn graph_head_moves_on_ingest_and_is_stable_without_writes() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        apply(
+            &storage,
+            make_changeset(scope.clone(), vec![make_node(&artifact, "a", 1)]),
+        )
+        .await;
+        let before = storage.graph_head(Some(scope.clone())).await.expect("head");
+        assert_eq!(before.node_count, 1);
+        assert_eq!(before.max_snapshot, 1);
+
+        // A forward ingest of a new identity at snapshot 2.
+        apply(
+            &storage,
+            make_changeset(scope.clone(), vec![make_node(&artifact, "b", 2)]),
+        )
+        .await;
+        let after = storage.graph_head(Some(scope.clone())).await.expect("head");
+        assert_eq!(after.node_count, 2, "count grew");
+        assert_eq!(after.max_snapshot, 2, "max_snapshot advanced");
+        assert_ne!(before, after, "an ingest moves the marker");
+
+        // No write between two polls ⇒ identical marker (stable poll).
+        let steady = storage.graph_head(Some(scope)).await.expect("head");
+        assert_eq!(after, steady, "steady state repeats the same marker");
+    }
+
+    /// A CLOSED history row (a re-ingested identity's prior window) never
+    /// inflates the count — `graph_head` aggregates the OPEN window only,
+    /// distinguishing it from a blunt whole-table scan and locking that a poll
+    /// marker tracks live HEAD, not accumulated history.
+    #[tokio::test]
+    async fn graph_head_counts_only_the_open_window() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        // v1 then v2 of the SAME identity: apply closes v1's window at 2.
+        apply(
+            &storage,
+            make_changeset(scope.clone(), vec![make_node(&artifact, "thing", 1)]),
+        )
+        .await;
+        apply(
+            &storage,
+            make_changeset(scope.clone(), vec![make_node(&artifact, "thing", 2)]),
+        )
+        .await;
+
+        let head = storage.graph_head(Some(scope)).await.expect("head");
+        assert_eq!(head.node_count, 1, "closed v1 row excluded, only open v2");
+        assert_eq!(head.max_snapshot, 2, "open window's version_start");
+    }
+
+    /// An empty scope is an all-zero marker (`COALESCE(MAX, 0)`), never a
+    /// `NULL`/error.
+    #[tokio::test]
+    async fn graph_head_on_empty_scope_is_zero() {
+        let storage = store().await;
+        let head = storage
+            .graph_head(Some(Scope::Artifact(artifact())))
+            .await
+            .expect("head");
+        assert_eq!(head.node_count, 0);
+        assert_eq!(head.edge_count, 0);
+        assert_eq!(head.max_snapshot, 0);
     }
 
     #[tokio::test]

@@ -192,6 +192,13 @@ impl Storage for StorageAdapter {
         self.0.search(q).await
     }
 
+    async fn graph_head(
+        &self,
+        scope: Option<Scope>,
+    ) -> Result<hylla_storage::GraphHead, StorageError> {
+        self.0.graph_head(scope).await
+    }
+
     fn vector(&self) -> Option<&dyn VectorIndex> {
         self.0.vector()
     }

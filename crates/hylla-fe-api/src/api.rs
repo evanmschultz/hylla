@@ -27,7 +27,7 @@ use hylla_model::{
     SearchQuery, Snapshot,
 };
 use hylla_search::analytics::GraphStats;
-use hylla_storage::{ArtifactMeta, SnapshotVersion, Storage, StorageError};
+use hylla_storage::{ArtifactMeta, GraphHead, SnapshotVersion, Storage, StorageError};
 
 use crate::dto::{
     ArtifactSummary, EnrichmentCoverage, FeError, GraphNode, GraphView, GraphViewQuery,
@@ -59,6 +59,15 @@ pub trait FeApi: Send + Sync {
 
     /// Whole-scope (or whole-store, if `scope` is `None`) graph counts.
     async fn graph_stats(&self, scope: Option<Scope>) -> Result<GraphStats, FeError>;
+
+    /// Cheap O(1) live-head marker for `scope` (or whole store when `None`):
+    /// [`GraphHead`] open node/edge counts + max open snapshot via a single
+    /// aggregate, NOT a node drain. The FE live-growth seam (F1): poll this
+    /// cheaply, refetch the expensive [`FeApi::graph_view`] only when it
+    /// moves — and it moves for ANY writer sharing the db (out-of-process
+    /// MCP/CLI ingest, GDD commit), which a process-lifetime `ingest_status`
+    /// signal structurally cannot observe.
+    async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, FeError>;
 
     /// Runs a code-only ingest SYNCHRONOUSLY and returns its terminal
     /// [`IngestSummary`] — the call resolves only once the batch `apply`
@@ -375,6 +384,10 @@ impl FeApi for LiveFeApi {
         Ok(hylla_search::analytics::graph_stats(self.storage.as_ref(), scope).await?)
     }
 
+    async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, FeError> {
+        Ok(self.storage.graph_head(scope).await?)
+    }
+
     async fn ingest_start(&self, req: IngestRequest) -> Result<IngestSummary, FeError> {
         // Bit-pack the release identity FIRST — before ANY ingest write —
         // through the shared semver→`Version` encoding (the exact path CLI/MCP
@@ -443,13 +456,169 @@ impl FeApi for LiveFeApi {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use camino::Utf8PathBuf;
-    use hylla_model::{ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, SnapshotWindow};
+    use futures::stream::BoxStream;
+    use hylla_model::{
+        ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, Node, NodeCore,
+        NodeIdBuilder, SnapshotWindow,
+    };
+    use hylla_storage::{
+        CasExpectation, PromoteReport, PromoteWorking, ReconcileReport, VectorIndex,
+        WorkingAdvance, WorkingAdvanceReport, WorkingSetOp,
+    };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
 
     use super::*;
+
+    /// Observation spy over a REAL `Arc<dyn Storage>` (no behavioral mock — it
+    /// delegates every call), counting how many times the DRAINING
+    /// `nodes`/`edges` streams are opened. Used to prove the F1 poll marker
+    /// `graph_head` stays O(1): it must route to `Storage::graph_head` and
+    /// never open a node/edge drain.
+    struct DrainSpy {
+        inner: Arc<dyn Storage>,
+        node_streams: AtomicUsize,
+        edge_streams: AtomicUsize,
+    }
+
+    impl DrainSpy {
+        fn new(inner: Arc<dyn Storage>) -> Self {
+            Self {
+                inner,
+                node_streams: AtomicUsize::new(0),
+                edge_streams: AtomicUsize::new(0),
+            }
+        }
+        fn node_streams(&self) -> usize {
+            self.node_streams.load(Ordering::SeqCst)
+        }
+        fn edge_streams(&self) -> usize {
+            self.edge_streams.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl Storage for DrainSpy {
+        async fn ensure_schema(&self) -> Result<(), StorageError> {
+            self.inner.ensure_schema().await
+        }
+        async fn upsert_artifact(
+            &self,
+            r: &ArtifactRef,
+            m: &ArtifactMeta,
+        ) -> Result<(), StorageError> {
+            self.inner.upsert_artifact(r, m).await
+        }
+        async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
+            self.inner.get_artifact(r).await
+        }
+        async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), StorageError> {
+            self.inner.delete_artifact(r).await
+        }
+        async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
+            self.inner.list_artifacts().await
+        }
+        async fn record_snapshot_version(
+            &self,
+            r: &ArtifactRef,
+            mapping: &SnapshotVersion,
+        ) -> Result<(), StorageError> {
+            self.inner.record_snapshot_version(r, mapping).await
+        }
+        async fn snapshot_versions(
+            &self,
+            r: &ArtifactRef,
+        ) -> Result<Vec<SnapshotVersion>, StorageError> {
+            self.inner.snapshot_versions(r).await
+        }
+        async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+            self.inner.apply(cs).await
+        }
+        async fn apply_cas(
+            &self,
+            cs: ChangeSet,
+            expect: CasExpectation,
+        ) -> Result<ApplyReport, StorageError> {
+            self.inner.apply_cas(cs, expect).await
+        }
+        async fn advance_working(
+            &self,
+            req: WorkingAdvance,
+        ) -> Result<WorkingAdvanceReport, StorageError> {
+            self.inner.advance_working(req).await
+        }
+        async fn advance_working_set(
+            &self,
+            ops: Vec<WorkingSetOp>,
+        ) -> Result<Vec<WorkingAdvanceReport>, StorageError> {
+            self.inner.advance_working_set(ops).await
+        }
+        async fn max_working_seq_in_band(
+            &self,
+            scope: &Scope,
+            id: &NodeId,
+            band: i64,
+        ) -> Result<Option<i64>, StorageError> {
+            self.inner.max_working_seq_in_band(scope, id, band).await
+        }
+        async fn promote_working(
+            &self,
+            req: PromoteWorking,
+        ) -> Result<PromoteReport, StorageError> {
+            self.inner.promote_working(req).await
+        }
+        async fn reconcile_working_band(
+            &self,
+            r: &ArtifactRef,
+            head_band: i64,
+        ) -> Result<ReconcileReport, StorageError> {
+            self.inner.reconcile_working_band(r, head_band).await
+        }
+        async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
+            self.inner.get_node(scope, id).await
+        }
+        fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
+            self.node_streams.fetch_add(1, Ordering::SeqCst);
+            self.inner.nodes(q)
+        }
+        async fn nodes_page(
+            &self,
+            q: NodeQuery,
+            limit: NonZeroU32,
+            after: Option<Cursor>,
+        ) -> Result<Page<Node>, StorageError> {
+            self.inner.nodes_page(q, limit, after).await
+        }
+        fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+            self.edge_streams.fetch_add(1, Ordering::SeqCst);
+            self.inner.edges(q)
+        }
+        async fn edges_page(
+            &self,
+            q: EdgeQuery,
+            limit: NonZeroU32,
+            after: Option<Cursor>,
+        ) -> Result<Page<Edge>, StorageError> {
+            self.inner.edges_page(q, limit, after).await
+        }
+        async fn dep_drift(&self, r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
+            self.inner.dep_drift(r).await
+        }
+        async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
+            self.inner.graph_head(scope).await
+        }
+        async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
+            self.inner.search(q).await
+        }
+        fn vector(&self) -> Option<&dyn VectorIndex> {
+            self.inner.vector()
+        }
+    }
 
     async fn store() -> Arc<dyn Storage> {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
@@ -856,6 +1025,74 @@ mod tests {
                 .expect("snapshot_versions")
                 .is_empty(),
             "malformed version left no mapping row"
+        );
+    }
+
+    /// F1 through the real FE path: `graph_head` before an ingest is the
+    /// empty marker; after, its counts + `max_snapshot` have grown — the exact
+    /// change signal the FE polls to decide whether to refetch `graph_view`.
+    #[tokio::test]
+    async fn graph_head_grows_across_a_real_ingest() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+        let artifact = ArtifactRef::new("github.com/hylla-io/head-fixture", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let before = api.graph_head(Some(scope.clone())).await.expect("head");
+        assert_eq!(before, GraphHead::default(), "empty store = zero marker");
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        api.ingest_start(IngestRequest {
+            repo,
+            artifact,
+            version: "0.0.1".into(),
+        })
+        .await
+        .expect("ingest_start");
+
+        let after = api.graph_head(Some(scope)).await.expect("head");
+        assert!(after.node_count > 0, "ingest grew the node count");
+        assert!(
+            after.max_snapshot > before.max_snapshot,
+            "ingest advanced max_snapshot"
+        );
+    }
+
+    /// `graph_head` is the CHEAP poll target: locked by an observation spy
+    /// (real-storage-backed, per the no-behavioral-mocks rule) proving
+    /// `LiveFeApi::graph_head` routes to the O(1) `Storage::graph_head`
+    /// aggregate and NEVER opens the draining `nodes`/`edges` streams
+    /// `graph_view`/`graph_stats` use — the property that lets the FE poll it
+    /// frequently.
+    #[tokio::test]
+    async fn graph_head_never_opens_a_node_or_edge_drain() {
+        let real = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        real.apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: vec![node(&artifact, "a.rs", "code.Function", "a")],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("apply");
+
+        let spy = Arc::new(DrainSpy::new(real));
+        let api = LiveFeApi::new(spy.clone());
+        let head = api.graph_head(Some(scope)).await.expect("graph_head");
+        assert_eq!(head.node_count, 1);
+        assert_eq!(
+            spy.node_streams(),
+            0,
+            "graph_head must NOT open a node drain"
+        );
+        assert_eq!(
+            spy.edge_streams(),
+            0,
+            "graph_head must NOT open an edge drain"
         );
     }
 

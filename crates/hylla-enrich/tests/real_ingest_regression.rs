@@ -146,6 +146,13 @@ impl Storage for SharedLibsql {
         <LibsqlStorage as Storage>::search(&self.0, q).await
     }
 
+    async fn graph_head(
+        &self,
+        scope: Option<Scope>,
+    ) -> Result<hylla_storage::GraphHead, hylla_storage::StorageError> {
+        <LibsqlStorage as Storage>::graph_head(&self.0, scope).await
+    }
+
     fn vector(&self) -> Option<&dyn hylla_storage::VectorIndex> {
         <LibsqlStorage as Storage>::vector(&self.0)
     }

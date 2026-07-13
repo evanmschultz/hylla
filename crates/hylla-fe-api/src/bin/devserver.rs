@@ -27,7 +27,7 @@ use hylla_fe_api::{
 };
 use hylla_model::{ArtifactRef, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
-use hylla_storage::Storage;
+use hylla_storage::{GraphHead, Storage};
 use hylla_storage_libsql::LibsqlStorage;
 use serde::Deserialize;
 
@@ -156,6 +156,18 @@ async fn graph_stats(
     Ok(Json(state.api.graph_stats(params.scope()?).await?))
 }
 
+/// `GET /graph_head`: the cheap O(1) live-growth poll marker (F1). Same
+/// `ScopeParams` shape as `/graph_stats` (both absent = corpus scope). The FE
+/// polls this and refetches `/graph_view` only when the returned
+/// [`GraphHead`] changes — catching out-of-process ingests a
+/// process-lifetime status signal would miss.
+async fn graph_head(
+    State(state): State<AppState>,
+    Query(params): Query<ScopeParams>,
+) -> Result<Json<GraphHead>, FeError> {
+    Ok(Json(state.api.graph_head(params.scope()?).await?))
+}
+
 async fn enrichment_coverage(
     State(state): State<AppState>,
     Query(params): Query<ScopeParams>,
@@ -223,6 +235,7 @@ async fn main() -> Result<(), BoxError> {
         .route("/search", post(search))
         .route("/node", get(node_detail))
         .route("/graph_stats", get(graph_stats))
+        .route("/graph_head", get(graph_head))
         .route("/enrichment_coverage", get(enrichment_coverage))
         .route("/ingest", post(ingest_start))
         .with_state(state);

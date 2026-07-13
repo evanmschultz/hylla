@@ -406,6 +406,42 @@ impl ReconcileReport {
     }
 }
 
+/// Cheap O(1) live-head marker for one scope — the poll target of the FE
+/// live-growth seam (F1).
+///
+/// Computed by a single `COUNT`/`MAX` aggregate over the OPEN (HEAD) window
+/// (`version_end IS NULL`), NEVER a cursor-drain of `nodes`/`edges`: a poll
+/// marker must stay O(1) so the FE can hit it frequently and refetch the
+/// expensive `graph_view` only when this value moves. Because it reads the
+/// db itself (not a process-lifetime in-memory `ingest_status` signal), it
+/// picks up writes from ANY writer sharing the db — an MCP/CLI ingest or a
+/// GDD promotion running in a separate process.
+///
+/// All three fields together form a GROWTH token, NOT a general change token: a
+/// forward ingest raises `max_snapshot` and (usually) the counts; an eviction
+/// drops a count while leaving `max_snapshot`; an edges-only relationship write
+/// moves `edge_count`/`max_snapshot` without touching `node_count`; a GDD
+/// promotion bumps `max_snapshot`. What it CANNOT see is an enrichment-in-place
+/// update: `hylla_submit_summary` writes a summary via `apply`'s
+/// `ON CONFLICT ... DO UPDATE` at the SAME `version_start`, mutating a node's
+/// CONTENT while its open-row identity, count, and `version_start` all stay put
+/// — so two polls can return an identical `GraphHead` while node bodies changed
+/// underneath. Identical `GraphHead` therefore ⇒ no GROWTH (no new nodes/edges,
+/// no forward snapshot), NEVER ⇒ "nothing changed". The FE MUST NOT poll this to
+/// detect enrichment landing; a later enrichment-aware signal (or a deliberate
+/// forward-snapshot bump) covers that seam.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GraphHead {
+    /// Open (HEAD) node count in scope.
+    pub node_count: u64,
+    /// Open (HEAD) edge count in scope.
+    pub edge_count: u64,
+    /// Greatest open-window `version_start` across open nodes AND edges in
+    /// scope (Snapshot domain — the Track V packed `i64`), or `0` for an
+    /// empty scope. Advances on any forward ingest / GDD promotion.
+    pub max_snapshot: i64,
+}
+
 /// The storage port: schema lifecycle, artifact bookkeeping, the sole atomic
 /// write primitive, cursor-drained + paged reads, dependency drift, and the
 /// search/vector capability surface.
@@ -741,6 +777,14 @@ pub trait Storage: Send + Sync {
     /// current manifest/lockfile surface (SPEC §6.12 vuln cross-surface
     /// JOIN).
     async fn dep_drift(&self, r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError>;
+
+    /// Cheap O(1) [`GraphHead`] live-head marker for `scope` (or the whole
+    /// store when `None`): open node/edge counts + max open `version_start`,
+    /// computed by a single aggregate query, NOT by draining `nodes`/`edges`.
+    /// Backs the FE live-growth poll (F1) — refetch this cheaply, refetch
+    /// `graph_view` only when it moves, catching writes from ANY process
+    /// sharing the db (which a process-lifetime `ingest_status` cannot).
+    async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError>;
 
     /// Runs `q` against the storage-backed search capability (keyword
     /// and/or vector, adapter-defined blend), returning one bounded page of

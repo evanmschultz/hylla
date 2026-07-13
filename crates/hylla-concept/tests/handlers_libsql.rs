@@ -127,6 +127,15 @@ impl Storage for LibsqlAdapter {
         unimplemented!("search is not exercised by hylla-concept's handler tests")
     }
 
+    async fn graph_head(
+        &self,
+        scope: Option<Scope>,
+    ) -> Result<hylla_storage::GraphHead, StorageError> {
+        // Real delegation to the inherent libsql aggregate; error mapped into
+        // the trait's `StorageError` like every other read here.
+        self.0.graph_head(scope).await.map_err(Into::into)
+    }
+
     fn vector(&self) -> Option<&dyn VectorIndex> {
         // Truthful: this bridge backs no vector index (no unit has built
         // LibsqlStorage's FTS5/vector capability yet).

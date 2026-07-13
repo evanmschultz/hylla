@@ -48,8 +48,8 @@ use hylla_model::{
     ModelError, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery,
 };
 use hylla_storage::{
-    ArtifactMeta, CasExpectation, PromoteReport, PromoteWorking, ReconcileReport, SnapshotVersion,
-    Storage, StorageError, VectorIndex, WorkingAdvance, WorkingAdvanceConflict,
+    ArtifactMeta, CasExpectation, GraphHead, PromoteReport, PromoteWorking, ReconcileReport,
+    SnapshotVersion, Storage, StorageError, VectorIndex, WorkingAdvance, WorkingAdvanceConflict,
     WorkingAdvanceReport, WorkingSetOp,
 };
 use libsql::{Builder, Connection};
@@ -472,6 +472,12 @@ impl Storage for LibsqlStorage {
 
     async fn dep_drift(&self, _r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
         Ok(Vec::new())
+    }
+
+    async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
+        LibsqlStorage::graph_head(self, scope)
+            .await
+            .map_err(StorageError::from)
     }
 
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
