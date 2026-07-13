@@ -41,7 +41,7 @@ use hylla_doc::{DocLoadError, PdfiumDocLoader};
 use hylla_ingest::{IngestError, IngestPipeline, SkipReason, SkippedFile};
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, DriftFinding, Edge, EdgeQuery, Node, NodeId, NodeQuery,
-    Page, Scope, SearchHit, SearchQuery, Version,
+    Page, Scope, SearchHit, SearchQuery, Snapshot,
 };
 use hylla_storage::{ArtifactMeta, Storage, StorageError, VectorIndex};
 use rmcp::handler::server::wrapper::{Json, Parameters};
@@ -266,7 +266,7 @@ impl HyllaServer {
 impl HyllaServer {
     async fn run_ingest(&self, params: IngestParams) -> Result<IngestOutput, IngestToolError> {
         let artifact = ArtifactRef::new(&params.artifact_id, &params.branch)?;
-        let version = Version::new(params.version);
+        let version = Snapshot::new(params.version);
         let repo = Utf8PathBuf::from(params.repo);
         let blob_root = params.blob_root.unwrap_or_else(|| ".hylla/blobs".into());
         let blobs = FsBlobStore::new(Utf8PathBuf::from(blob_root));

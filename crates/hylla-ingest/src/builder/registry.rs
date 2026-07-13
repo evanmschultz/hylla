@@ -100,7 +100,7 @@ mod tests {
     use std::convert::Infallible;
     use std::sync::Mutex;
 
-    use hylla_model::{ArtifactRef, NodeCore, NodeIdBuilder, Version, VersionWindow};
+    use hylla_model::{ArtifactRef, NodeCore, NodeIdBuilder, Snapshot, SnapshotWindow};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -136,7 +136,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }

@@ -20,7 +20,7 @@ use futures::StreamExt;
 use hylla_findings::{Finding, FindingError, Severity, SourceLocation};
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, Node, NodeCore, NodeId,
-    NodeIdBuilder, NodeQuery, Scope, Version, VersionWindow,
+    NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage::{Storage, StorageError};
 use thiserror::Error;
@@ -116,7 +116,7 @@ fn drift_reason(drift: &DepDrift) -> String {
 pub async fn land_drift_findings(
     store: &dyn Storage,
     artifact: &ArtifactRef,
-    version: Version,
+    version: Snapshot,
     manifest_file: &Utf8PathBuf,
     drifts: &[DepDrift],
     target_for_package: &HashMap<String, NodeId>,
@@ -164,7 +164,7 @@ pub async fn land_drift_findings(
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(version),
+            version: SnapshotWindow::open(version),
             enrichment: None,
         });
 
@@ -178,7 +178,7 @@ pub async fn land_drift_findings(
                 algo_provenance: DRIFT_PROVENANCE.into(),
                 confidence: 1.0,
                 confidence_tier: ConfidenceTier::Extracted,
-                version: VersionWindow::open(version),
+                version: SnapshotWindow::open(version),
             });
             edged += 1;
         }

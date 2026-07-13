@@ -15,7 +15,7 @@
 
 #[cfg(test)]
 use hylla_model::EdgeFamily;
-use hylla_model::{ChangeSet, Edge, ModelError, Node, NodeId, Scope, Version, VersionWindow};
+use hylla_model::{ChangeSet, Edge, ModelError, Node, NodeId, Scope, Snapshot, SnapshotWindow};
 use thiserror::Error;
 
 /// Errors building a rename [`ChangeSet`].
@@ -23,7 +23,7 @@ use thiserror::Error;
 pub enum RenameError {
     /// `next_version` was not strictly forward of the node's (or one of its
     /// edges') current open `version_start` — propagated from
-    /// [`VersionWindow::close`], the same forward-only guard the storage
+    /// [`SnapshotWindow::close`], the same forward-only guard the storage
     /// `apply()` layer itself enforces.
     #[error(transparent)]
     NonForwardVersion(#[from] ModelError),
@@ -44,7 +44,7 @@ pub struct RenamePlan {
     pub new_id: NodeId,
     /// The version this whole transition lands at — strictly forward of
     /// `old`'s (and every touching edge's) current `version_start`.
-    pub next_version: Version,
+    pub next_version: Snapshot,
     /// Every edge whose `from` or `to` is `old.core.id` (both directions;
     /// the caller may pass either endpoint's edges or both).
     pub touching_edges: Vec<Edge>,
@@ -74,7 +74,7 @@ pub fn rename_changeset(plan: RenamePlan) -> Result<ChangeSet, RenameError> {
 
     let mut open_new_node = old.clone();
     open_new_node.core.id = new_id.clone();
-    open_new_node.version = VersionWindow::open(next_version);
+    open_new_node.version = SnapshotWindow::open(next_version);
 
     let nodes = vec![close_old_node, open_new_node];
 
@@ -91,7 +91,7 @@ pub fn rename_changeset(plan: RenamePlan) -> Result<ChangeSet, RenameError> {
         if migrated.to == old.core.id {
             migrated.to = new_id.clone();
         }
-        migrated.version = VersionWindow::open(next_version);
+        migrated.version = SnapshotWindow::open(next_version);
         edges.push(migrated);
     }
 
@@ -125,7 +125,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(version)),
+            version: SnapshotWindow::open(Snapshot::new(version)),
             enrichment: None,
         }
     }
@@ -140,7 +140,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(version)),
+            version: SnapshotWindow::open(Snapshot::new(version)),
         }
     }
 
@@ -153,19 +153,19 @@ mod tests {
             scope: old.core.scope.clone(),
             old: old.clone(),
             new_id: new_id.clone(),
-            next_version: Version::new(2),
+            next_version: Snapshot::new(2),
             touching_edges: Vec::new(),
         })
         .unwrap();
 
         assert_eq!(cs.nodes.len(), 2);
         let closed = cs.nodes.iter().find(|n| n.core.id == old.core.id).unwrap();
-        assert_eq!(closed.version.version_start, Version::new(1));
-        assert_eq!(closed.version.version_end, Some(Version::new(2)));
+        assert_eq!(closed.version.version_start, Snapshot::new(1));
+        assert_eq!(closed.version.version_end, Some(Snapshot::new(2)));
 
         let opened = cs.nodes.iter().find(|n| n.core.id == new_id).unwrap();
         assert!(opened.version.is_open());
-        assert_eq!(opened.version.version_start, Version::new(2));
+        assert_eq!(opened.version.version_start, Snapshot::new(2));
         assert_eq!(opened.core.kind, old.core.kind, "kind carries forward");
     }
 
@@ -183,7 +183,7 @@ mod tests {
             scope: old.core.scope.clone(),
             old: old.clone(),
             new_id: new_id.clone(),
-            next_version: Version::new(2),
+            next_version: Snapshot::new(2),
             touching_edges: vec![out_edge.clone(), in_edge.clone()],
         })
         .unwrap();
@@ -215,7 +215,7 @@ mod tests {
         assert!(
             closed
                 .iter()
-                .all(|e| e.version.version_end == Some(Version::new(2)))
+                .all(|e| e.version.version_end == Some(Snapshot::new(2)))
         );
     }
 
@@ -228,7 +228,7 @@ mod tests {
             scope: old.core.scope.clone(),
             old,
             new_id,
-            next_version: Version::new(5),
+            next_version: Snapshot::new(5),
             touching_edges: Vec::new(),
         })
         .unwrap_err();

@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_doc::DocLoader;
-use hylla_model::{ArtifactRef, ChangeSet, Edge, Node, NodeId, Scope, Version};
+use hylla_model::{ArtifactRef, ChangeSet, Edge, Node, NodeId, Scope, Snapshot};
 use hylla_storage::{ArtifactMeta, BlobStore, Storage, StorageError};
 use thiserror::Error;
 use tokio::task::JoinSet;
@@ -178,7 +178,7 @@ where
         &self,
         repo: &Utf8Path,
         artifact: ArtifactRef,
-        version: Version,
+        version: Snapshot,
     ) -> Result<IngestReport, IngestError<L::Error>>
     where
         S: 'static,
@@ -199,7 +199,7 @@ where
         &self,
         repo: &Utf8Path,
         artifact: ArtifactRef,
-        version: Version,
+        version: Snapshot,
         cancel: &CancelToken,
     ) -> Result<IngestReport, IngestError<L::Error>>
     where
@@ -217,7 +217,7 @@ where
         &self,
         repo: &Utf8Path,
         artifact: ArtifactRef,
-        version: Version,
+        version: Snapshot,
         cancel: &CancelToken,
         concurrency: usize,
     ) -> Result<IngestReport, IngestError<L::Error>>
@@ -498,14 +498,14 @@ mod tests {
         let (b1, _d1) = blob_store();
         let serial = pipeline(store().await, b1);
         let serial_report = serial
-            .ingest_inner(&root, artifact.clone(), Version::new(1), &cancel, 1)
+            .ingest_inner(&root, artifact.clone(), Snapshot::new(1), &cancel, 1)
             .await
             .expect("serial ingest");
 
         let (b8, _d8) = blob_store();
         let parallel = pipeline(store().await, b8);
         let parallel_report = parallel
-            .ingest_inner(&root, artifact.clone(), Version::new(1), &cancel, 8)
+            .ingest_inner(&root, artifact.clone(), Snapshot::new(1), &cancel, 8)
             .await
             .expect("parallel ingest");
 
@@ -535,7 +535,7 @@ mod tests {
 
         let p = pipeline(storage, blobs);
         let err = p
-            .ingest_with_cancel(&root, artifact.clone(), Version::new(1), &cancel)
+            .ingest_with_cancel(&root, artifact.clone(), Snapshot::new(1), &cancel)
             .await
             .expect_err("a pre-cancelled ingest must not succeed");
         assert!(matches!(err, IngestError::Cancelled), "got {err:?}");

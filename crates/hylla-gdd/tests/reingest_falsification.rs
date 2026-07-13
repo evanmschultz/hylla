@@ -13,7 +13,7 @@ use bage::region::hash_region;
 use bage::session::Session;
 use camino::Utf8PathBuf;
 use hylla_model::{
-    ArtifactRef, HashHex, Locator, Node, NodeCore, NodeIdBuilder, Scope, Version, VersionWindow,
+    ArtifactRef, HashHex, Locator, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
 
 fn artifact() -> ArtifactRef {
@@ -89,7 +89,7 @@ fn mk_node(
             }),
             content: None,
         },
-        version: VersionWindow::open(Version::new(1)),
+        version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
     }
 }
@@ -198,7 +198,7 @@ async fn probe_trait_impl_scoped_deletion_resolves_by_chain_alone() {
         &[file_node, impl_foo, impl_bar, m_foo, m_bar],
         &edit,
         &post,
-        Version::new(2),
+        Snapshot::new(2),
     )
     .expect("trait-impl scopes resolve by chain, no contention needed");
 
@@ -291,7 +291,7 @@ async fn probe_module_scoped_deletion_resolves_by_chain_alone() {
         &[file_node, mod_a, mod_b, m_a, m_b],
         &edit,
         &post,
-        Version::new(2),
+        Snapshot::new(2),
     )
     .expect("module scopes resolve by chain alone");
 
@@ -363,7 +363,7 @@ async fn probe_three_level_same_name_middle_deletion_fails_loud() {
         &[file_node, outer, mid, inner],
         &edit,
         &post,
-        Version::new(2),
+        Snapshot::new(2),
     )
     .expect_err("genuinely ambiguous middle-deletion must fail LOUD, never guess");
     assert!(
@@ -439,7 +439,7 @@ async fn probe_container_spanning_whole_changed_range_must_not_close_live_child(
         &[file_node, inner, m],
         &edit,
         &post,
-        Version::new(2),
+        Snapshot::new(2),
     )
     .expect("fold succeeds");
 
@@ -510,7 +510,7 @@ async fn probe_wrapping_in_a_new_module_must_not_keep_the_old_identity() {
         &[file_node, mod_a, m],
         &edit,
         &post,
-        Version::new(2),
+        Snapshot::new(2),
     )
     .expect("fold succeeds");
 

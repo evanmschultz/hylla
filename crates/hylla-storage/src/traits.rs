@@ -19,7 +19,7 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, HashHex, Node,
-    NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Version,
+    NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
 };
 use serde::{Deserialize, Serialize};
 
@@ -37,7 +37,7 @@ pub struct ArtifactMeta {
     /// Human-readable label for the artifact (e.g. a repo's display name).
     pub display_name: String,
     /// The highest version this artifact has been ingested at.
-    pub latest_version: hylla_model::Version,
+    pub latest_version: hylla_model::Snapshot,
 }
 
 /// The graph-leg compare-and-set expectation for one GDD edit (SPEC
@@ -68,7 +68,7 @@ pub struct CasExpectation {
     /// Identity of the node the CAS gates.
     pub node_id: NodeId,
     /// The `version_start` the node's open row must still carry.
-    pub expected_version_start: Version,
+    pub expected_version_start: Snapshot,
     /// The `region_hash` the node's open-row locator must still carry.
     pub expected_region_hash: HashHex,
 }
@@ -240,12 +240,12 @@ mod tests {
 
     #[test]
     fn artifact_meta_serde_round_trips() {
-        use hylla_model::Version;
+        use hylla_model::Snapshot;
         use pretty_assertions::assert_eq;
 
         let m = ArtifactMeta {
             display_name: "foo".to_string(),
-            latest_version: Version::new(3),
+            latest_version: Snapshot::new(3),
         };
         let json = serde_json::to_string(&m).unwrap();
         let back: ArtifactMeta = serde_json::from_str(&json).unwrap();

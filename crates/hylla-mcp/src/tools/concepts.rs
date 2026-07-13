@@ -227,7 +227,7 @@ impl HyllaServer {
         let outcomes = hylla_concept::handlers::submit_concepts(
             self.storage(),
             &artifact,
-            hylla_model::Version::new(params.edge_version),
+            hylla_model::Snapshot::new(params.edge_version),
             requests,
         )
         .await?;

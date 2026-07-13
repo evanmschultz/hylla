@@ -8,7 +8,7 @@
 use bage::parser::Lang;
 use camino::Utf8PathBuf;
 use hylla_doc::DocLoader;
-use hylla_model::{ArtifactRef, Edge, Node, Version};
+use hylla_model::{ArtifactRef, Edge, Node, Snapshot};
 use hylla_storage::BlobStore;
 use thiserror::Error;
 
@@ -139,7 +139,7 @@ pub async fn run_file<R, L, B>(
     doc_loader: Option<&L>,
     blobs: &B,
     artifact: &ArtifactRef,
-    version: Version,
+    version: Snapshot,
     walked: &WalkedFile,
 ) -> Result<FileOutcome, RunFileError<R::Error, L::Error>>
 where
@@ -191,7 +191,7 @@ pub async fn run_bage_file<R>(
     parser: &FileParser,
     code_reader: &R,
     artifact: &ArtifactRef,
-    version: Version,
+    version: Snapshot,
     walked: &WalkedFile,
 ) -> Result<FileBuildOutput, BageBuildError<R::Error>>
 where
@@ -313,7 +313,7 @@ mod tests {
             None,
             &blobs,
             &artifact(),
-            Version::new(1),
+            Snapshot::new(1),
             &walked,
         )
         .await
@@ -353,7 +353,7 @@ mod tests {
             None,
             &blobs,
             &artifact(),
-            Version::new(1),
+            Snapshot::new(1),
             &walked,
         )
         .await
@@ -394,7 +394,7 @@ mod tests {
             None,
             &blobs,
             &artifact(),
-            Version::new(1),
+            Snapshot::new(1),
             &walked,
         )
         .await

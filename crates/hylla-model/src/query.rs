@@ -1,11 +1,11 @@
 //! `NodeQuery` / `EdgeQuery` — the filter shapes shared by every storage read
 //! path (`nodes`/`nodes_page`/`edges`/`edges_page`).
 //!
-//! Both queries carry `as_of_version: Option<Version>` because real
+//! Both queries carry `as_of_version: Option<Snapshot>` because real
 //! time-travel is a locked ruling for this rebuild (`RUST_REWRITE_LESSONS.md`
 //! §6, `docs/MVP_BUILD_PLAN.md` preamble item 4): a read with `as_of_version
 //! = None` sees HEAD (the currently-open window), and a read with
-//! `Some(v)` must resolve to whichever row's `VersionWindow` contains `v` —
+//! `Some(v)` must resolve to whichever row's `SnapshotWindow` contains `v` —
 //! including a closed history row — rather than always returning latest
 //! state as the Go MVP effectively did despite carrying the column.
 
@@ -15,7 +15,7 @@ use smol_str::SmolStr;
 
 use crate::ids::NodeId;
 use crate::scope::Scope;
-use crate::version::Version;
+use crate::snapshot::Snapshot;
 
 /// Filters a `nodes`/`nodes_page` storage read.
 ///
@@ -39,7 +39,7 @@ pub struct NodeQuery {
     /// each one's file-level drift hashes + shifted offsets after one edit.
     pub file_path: Option<Utf8PathBuf>,
     /// Read as of this version (time-travel), or `None` for HEAD.
-    pub as_of_version: Option<Version>,
+    pub as_of_version: Option<Snapshot>,
 }
 
 /// Filters an `edges`/`edges_page` storage read.
@@ -61,7 +61,7 @@ pub struct EdgeQuery {
     /// target.
     pub to: Option<NodeId>,
     /// Read as of this version (time-travel), or `None` for HEAD.
-    pub as_of_version: Option<Version>,
+    pub as_of_version: Option<Snapshot>,
 }
 
 #[cfg(test)]
@@ -99,10 +99,10 @@ mod tests {
     #[test]
     fn node_query_carries_as_of_version() {
         let q = NodeQuery {
-            as_of_version: Some(Version::new(7)),
+            as_of_version: Some(Snapshot::new(7)),
             ..Default::default()
         };
-        assert_eq!(q.as_of_version, Some(Version::new(7)));
+        assert_eq!(q.as_of_version, Some(Snapshot::new(7)));
     }
 
     #[test]
@@ -121,19 +121,19 @@ mod tests {
         let q = EdgeQuery {
             from: Some(a.clone()),
             to: Some(b.clone()),
-            as_of_version: Some(Version::new(3)),
+            as_of_version: Some(Snapshot::new(3)),
             ..Default::default()
         };
         assert_eq!(q.from, Some(a));
         assert_eq!(q.to, Some(b));
-        assert_eq!(q.as_of_version, Some(Version::new(3)));
+        assert_eq!(q.as_of_version, Some(Snapshot::new(3)));
     }
 
     #[test]
     fn node_query_serde_round_trips() {
         let q = NodeQuery {
             kinds: vec![SmolStr::from("code.Function")],
-            as_of_version: Some(Version::new(1)),
+            as_of_version: Some(Snapshot::new(1)),
             ..Default::default()
         };
         let json = serde_json::to_string(&q).unwrap();

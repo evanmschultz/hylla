@@ -15,7 +15,7 @@
 
 use hylla_model::{
     ApplyReport, ChangeSet, ConfidenceTier, Edge, Enrichment, EnrichmentStatus, Locator, Node,
-    Version, VersionWindow,
+    Snapshot, SnapshotWindow,
 };
 use hylla_storage::CasExpectation;
 use libsql::{Transaction, TransactionBehavior};
@@ -213,7 +213,7 @@ impl LibsqlStorage {
 /// - [`LibsqlError::Validation`] if `cs` fails its own validation.
 /// - [`LibsqlError::ScopeMismatch`] if any node/edge declares a foreign scope.
 /// - [`LibsqlError::EvictionRequiresVersion`] if evictions carry no version.
-fn validate_batch(cs: &ChangeSet) -> Result<Option<Version>, LibsqlError> {
+fn validate_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, LibsqlError> {
     cs.validate()?;
 
     for node in &cs.nodes {
@@ -236,7 +236,7 @@ fn validate_batch(cs: &ChangeSet) -> Result<Option<Version>, LibsqlError> {
     // The version this batch writes at, derived from its own content — an
     // eviction with no accompanying nodes/edges has no version to close prior
     // windows at, so it is rejected rather than guessed.
-    let batch_version: Option<Version> = cs
+    let batch_version: Option<Snapshot> = cs
         .nodes
         .iter()
         .map(|n| n.version.version_start)
@@ -255,7 +255,7 @@ fn validate_batch(cs: &ChangeSet) -> Result<Option<Version>, LibsqlError> {
 /// Returns the total number of version windows this batch closed.
 ///
 /// # Errors
-/// [`LibsqlError::Version`] on a backward write, [`LibsqlError::Backend`]/
+/// [`LibsqlError::Snapshot`] on a backward write, [`LibsqlError::Backend`]/
 /// [`LibsqlError::Json`] on a libsql or serialization failure.
 async fn write_batch(
     tx: &Transaction,
@@ -263,7 +263,7 @@ async fn write_batch(
     scope_kind: &str,
     artifact_id: &str,
     branch: &str,
-    batch_version: Option<Version>,
+    batch_version: Option<Snapshot>,
 ) -> Result<u64, LibsqlError> {
     let mut windows_closed: u64 = 0;
 
@@ -467,7 +467,7 @@ async fn apply_node(
         .map(|e| enrichment_status_str(e.status));
     let review_due = node.enrichment.as_ref().map(|e| i64::from(e.review_due));
     let review_pass = node.enrichment.as_ref().map(|e| i64::from(e.review_pass));
-    let version_end = node.version.version_end.map(Version::value);
+    let version_end = node.version.version_end.map(Snapshot::value);
     let content = node.core.content.clone();
 
     tx.execute(
@@ -542,7 +542,7 @@ async fn apply_edge(
     )
     .await?;
 
-    let version_end = edge.version.version_end.map(Version::value);
+    let version_end = edge.version.version_end.map(Snapshot::value);
 
     tx.execute(
         "INSERT INTO edges
@@ -579,18 +579,18 @@ async fn apply_edge(
 /// new write is strictly forward of it, closes it. Returns 0/1 closed rows.
 ///
 /// This performs the forward-only check EXPLICITLY (via
-/// [`VersionWindow::close`], the domain model's own guard) rather than
+/// [`SnapshotWindow::close`], the domain model's own guard) rather than
 /// relying on a `WHERE version_start < ?1` filter on the `UPDATE` — that
 /// filter alone silently no-ops (0 rows affected, no error) on a backward or
 /// duplicate write, leaving the stale row open and letting the unconditional
 /// `INSERT` that follows create a SECOND open row for the same identity,
 /// which corrupts the crate's own "at most one open row per identity"
 /// invariant that real `as_of_version` reads depend on. Looking the open row
-/// up first lets a backward write fail loudly with [`LibsqlError::Version`]
+/// up first lets a backward write fail loudly with [`LibsqlError::Snapshot`]
 /// instead.
 ///
 /// # Errors
-/// [`LibsqlError::Version`] if an open row exists whose `version_start` is
+/// [`LibsqlError::Snapshot`] if an open row exists whose `version_start` is
 /// not strictly less than `new_start` (i.e. the write is backward or, if
 /// truly a duplicate of the SAME `version_start`, is left untouched here and
 /// handled by the caller's `ON CONFLICT` upsert instead of being treated as
@@ -627,7 +627,7 @@ async fn close_open_node_window(
 
     // Enforce forward-only via the domain model's own guard — never a raw
     // comparison re-derived here.
-    VersionWindow::open(Version::new(open_start)).close(Version::new(new_start))?;
+    SnapshotWindow::open(Snapshot::new(open_start)).close(Snapshot::new(new_start))?;
 
     tx.execute(
         "UPDATE nodes SET version_end = ?1
@@ -654,7 +654,7 @@ async fn close_open_node_window(
 /// raw `<` filter.
 ///
 /// # Errors
-/// [`LibsqlError::Version`] under the same condition as
+/// [`LibsqlError::Snapshot`] under the same condition as
 /// [`close_open_node_window`].
 #[allow(clippy::too_many_arguments)]
 async fn close_open_edge_window(
@@ -695,7 +695,7 @@ async fn close_open_edge_window(
         return Ok(0);
     }
 
-    VersionWindow::open(Version::new(open_start)).close(Version::new(new_start))?;
+    SnapshotWindow::open(Snapshot::new(open_start)).close(Snapshot::new(new_start))?;
 
     tx.execute(
         "UPDATE edges SET version_end = ?1
@@ -722,7 +722,7 @@ async fn close_open_edge_window(
 #[cfg(test)]
 mod tests {
     use hylla_model::{
-        ArtifactRef, Enrichment, EnrichmentStatus, NodeCore, NodeIdBuilder, Scope, VersionWindow,
+        ArtifactRef, Enrichment, EnrichmentStatus, NodeCore, NodeIdBuilder, Scope, SnapshotWindow,
     };
     use pretty_assertions::assert_eq;
 
@@ -749,7 +749,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(version_start)),
+            version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
         }
     }
@@ -857,7 +857,7 @@ mod tests {
     /// Regression test for the adversarial-QA finding: applying a node at
     /// `version_start=5` (opening a row), then applying the SAME identity at
     /// `version_start=2` (backward) must be REJECTED with
-    /// `LibsqlError::Version`, and must leave exactly the original open row
+    /// `LibsqlError::Snapshot`, and must leave exactly the original open row
     /// in place — never a second, simultaneously-open row for one identity.
     #[tokio::test]
     async fn backward_version_write_is_rejected_and_does_not_open_a_second_row() {
@@ -872,8 +872,8 @@ mod tests {
             .await
             .expect_err("backward write must be rejected");
         assert!(
-            matches!(err, LibsqlError::Version(_)),
-            "expected LibsqlError::Version, got {err:?}"
+            matches!(err, LibsqlError::Snapshot(_)),
+            "expected LibsqlError::Snapshot, got {err:?}"
         );
 
         let mut rows = storage
@@ -962,7 +962,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: Some(Enrichment {
                 algo_provenance: "summarize@0.1.0".into(),
                 algo_version: "v1".into(),
@@ -1100,7 +1100,7 @@ mod tests {
                 }),
                 content: None,
             },
-            version: VersionWindow::open(Version::new(version_start)),
+            version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
         }
     }
@@ -1113,7 +1113,7 @@ mod tests {
         use hylla_model::HashHex;
         CasExpectation {
             node_id: located_id(),
-            expected_version_start: Version::new(version_start),
+            expected_version_start: Snapshot::new(version_start),
             expected_region_hash: HashHex::parse(region_hex).unwrap(),
         }
     }
@@ -1157,7 +1157,7 @@ mod tests {
         assert_eq!(report.windows_closed, 1, "the v1 window closed");
 
         let head = open_row(&storage).await;
-        assert_eq!(head.version.version_start, Version::new(2));
+        assert_eq!(head.version.version_start, Snapshot::new(2));
         assert_eq!(
             head.core.locator.unwrap().region_hash.as_str(),
             REGION_B,
@@ -1194,7 +1194,7 @@ mod tests {
         // Not orphaned: HEAD is still the concurrent v2/B write, and no v3 row
         // was created — exactly two rows total (closed v1 + open v2).
         let head = open_row(&storage).await;
-        assert_eq!(head.version.version_start, Version::new(2));
+        assert_eq!(head.version.version_start, Snapshot::new(2));
         assert_eq!(head.core.locator.unwrap().region_hash.as_str(), REGION_B);
         assert_eq!(
             total_rows(&storage).await,
@@ -1234,7 +1234,7 @@ mod tests {
         assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
         assert_eq!(
             open_row(&storage).await.version.version_start,
-            Version::new(3),
+            Snapshot::new(3),
             "HEAD untouched by the rejected ABA CAS"
         );
     }
@@ -1259,7 +1259,7 @@ mod tests {
         assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
         assert_eq!(
             open_row(&storage).await.version.version_start,
-            Version::new(1),
+            Snapshot::new(1),
             "untouched v1 row survives"
         );
     }
@@ -1341,7 +1341,7 @@ mod tests {
         ] {
             let id = NodeIdBuilder::new(&artifact()).segment(segment).build();
             let head = storage.get_node(&scope, &id).await.expect("HEAD row");
-            assert_eq!(head.version.version_start, Version::new(2));
+            assert_eq!(head.version.version_start, Snapshot::new(2));
             assert_eq!(
                 head.enrichment.as_ref().map(|e| e.summary.as_str()),
                 Some(summary),

@@ -93,7 +93,7 @@ pub async fn get_community(storage: &dyn Storage) -> Result<Vec<Community>, Sear
 mod tests {
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
-        Version, VersionWindow,
+        Snapshot, SnapshotWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
@@ -125,7 +125,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }
@@ -140,7 +140,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }
@@ -155,7 +155,7 @@ mod tests {
             algo_provenance: "human-curated".into(),
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }
 

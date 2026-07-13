@@ -9,7 +9,7 @@ use camino::Utf8PathBuf;
 use hylla_blob_fs::FsBlobStore;
 use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::pipeline::{IngestError, IngestPipeline};
-use hylla_model::{ArtifactRef, Version};
+use hylla_model::{ArtifactRef, Snapshot};
 use hylla_storage_libsql::LibsqlStorage;
 use tempfile::TempDir;
 
@@ -70,7 +70,7 @@ async fn ingest_pipeline_ingests_a_real_multi_lang_fixture_repo_with_non_zero_co
     let artifact = ArtifactRef::new("github.com/me/fixture", "main").unwrap();
 
     let report = pipeline
-        .ingest(&root, artifact.clone(), Version::new(1))
+        .ingest(&root, artifact.clone(), Snapshot::new(1))
         .await
         .expect("first ingest succeeds");
 
@@ -110,12 +110,12 @@ async fn ingest_pipeline_rejects_a_re_ingest_at_a_non_forward_version() {
     let artifact = ArtifactRef::new("github.com/me/fixture-forward", "main").unwrap();
 
     pipeline
-        .ingest(&root, artifact.clone(), Version::new(5))
+        .ingest(&root, artifact.clone(), Snapshot::new(5))
         .await
         .expect("first ingest at version 5 succeeds");
 
     let err = pipeline
-        .ingest(&root, artifact.clone(), Version::new(3))
+        .ingest(&root, artifact.clone(), Snapshot::new(3))
         .await
         .expect_err("re-ingest at a lower version must be rejected");
 
@@ -143,12 +143,12 @@ async fn rejected_reingest_is_a_pure_no_op_against_storage() {
     let artifact = ArtifactRef::new("github.com/me/fixture-noop", "main").unwrap();
 
     pipeline
-        .ingest(&root, artifact.clone(), Version::new(2))
+        .ingest(&root, artifact.clone(), Snapshot::new(2))
         .await
         .expect("first ingest at version 2 succeeds");
 
     pipeline
-        .ingest(&root, artifact.clone(), Version::new(1))
+        .ingest(&root, artifact.clone(), Snapshot::new(1))
         .await
         .expect_err("backward re-ingest must be rejected");
 
@@ -157,7 +157,7 @@ async fn rejected_reingest_is_a_pure_no_op_against_storage() {
     // in place) — proving the rejected call left no corrupted intermediate
     // state behind for the next valid ingest to trip over.
     let third = pipeline
-        .ingest(&root, artifact.clone(), Version::new(3))
+        .ingest(&root, artifact.clone(), Snapshot::new(3))
         .await
         .expect("a forward ingest after a rejected backward one still succeeds");
     assert!(

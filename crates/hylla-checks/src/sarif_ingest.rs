@@ -14,7 +14,7 @@ use futures::StreamExt;
 use hylla_findings::{Finding, FindingError, SourceLocation};
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
-    NodeQuery, Scope, Version, VersionWindow,
+    NodeQuery, Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage::{Storage, StorageError};
 use thiserror::Error;
@@ -82,7 +82,7 @@ pub struct LandReport {
 pub async fn land_findings(
     store: &dyn Storage,
     artifact: &ArtifactRef,
-    version: Version,
+    version: Snapshot,
     findings: &[Finding],
 ) -> Result<LandReport, IngestError> {
     if findings.is_empty() {
@@ -158,7 +158,7 @@ pub async fn land_findings(
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(version),
+            version: SnapshotWindow::open(version),
             enrichment: None,
         });
 
@@ -172,7 +172,7 @@ pub async fn land_findings(
                 algo_provenance: SARIF_INGEST_PROVENANCE.into(),
                 confidence: 0.7,
                 confidence_tier: ConfidenceTier::Inferred,
-                version: VersionWindow::open(version),
+                version: SnapshotWindow::open(version),
             });
             edged += 1;
         } else {
@@ -266,7 +266,7 @@ mod tests {
                 locator: Some(locator),
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }

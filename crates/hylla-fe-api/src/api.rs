@@ -24,7 +24,7 @@ use hylla_ingest::router::Route;
 use hylla_ingest::walker;
 use hylla_model::{
     ArtifactRef, ChangeSet, EdgeFamily, EdgeQuery, Node, NodeId, NodeQuery, Page, Scope, SearchHit,
-    SearchQuery, Version,
+    SearchQuery, Snapshot,
 };
 use hylla_search::analytics::GraphStats;
 use hylla_storage::{ArtifactMeta, Storage, StorageError};
@@ -144,7 +144,7 @@ async fn run_code_ingest(
     storage: &dyn Storage,
     repo: &Utf8Path,
     artifact: ArtifactRef,
-    version: Version,
+    version: Snapshot,
 ) -> Result<IngestSummary, FeError> {
     match storage.get_artifact(&artifact).await {
         Ok(meta) if !version.is_forward_from(meta.latest_version) => {
@@ -358,7 +358,7 @@ impl FeApi for LiveFeApi {
             self.storage.as_ref(),
             &req.repo,
             req.artifact.clone(),
-            Version::new(req.version),
+            Snapshot::new(req.version),
         )
         .await
     }
@@ -397,7 +397,7 @@ impl FeApi for LiveFeApi {
 #[cfg(test)]
 mod tests {
     use camino::Utf8PathBuf;
-    use hylla_model::{ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, VersionWindow};
+    use hylla_model::{ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, SnapshotWindow};
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
@@ -431,7 +431,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }
@@ -446,7 +446,7 @@ mod tests {
                 &artifact,
                 &ArtifactMeta {
                     display_name: "fixture".to_string(),
-                    latest_version: Version::new(1),
+                    latest_version: Snapshot::new(1),
                 },
             )
             .await
@@ -510,7 +510,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 1.0,
             confidence_tier: hylla_model::ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         };
         storage
             .apply(ChangeSet {
@@ -590,7 +590,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: hylla_model::ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         };
         storage
             .apply(ChangeSet {
@@ -720,7 +720,7 @@ mod tests {
                 &artifact,
                 &ArtifactMeta {
                     display_name: "fixture".to_string(),
-                    latest_version: Version::new(5),
+                    latest_version: Snapshot::new(5),
                 },
             )
             .await

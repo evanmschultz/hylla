@@ -37,7 +37,7 @@ const ANALOGOUS_TO: &str = "analogous-to";
 const ANALOGOUS_TO_CANDIDATE: &str = "analogous-to-candidate";
 /// The fixed corpus-scope version every analogy edge is written at — same
 /// idempotent-re-run rationale as `handlers::submit::CONCEPT_VERSION`.
-const ANALOGY_VERSION: hylla_model::Version = hylla_model::Version(1);
+const ANALOGY_VERSION: hylla_model::Snapshot = hylla_model::Snapshot(1);
 
 /// Counts describing what [`link_corpus`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -139,7 +139,7 @@ pub async fn link_corpus(
             algo_provenance: algo_provenance.clone(),
             confidence: accepted.verdict.confidence,
             confidence_tier: hylla_model::ConfidenceTier::Inferred,
-            version: hylla_model::VersionWindow::open(ANALOGY_VERSION),
+            version: hylla_model::SnapshotWindow::open(ANALOGY_VERSION),
         };
         let existing = lookup_existing_edge(store, &from, &to).await?;
         let minted = mint_or_resolve(existing, candidate_edge);

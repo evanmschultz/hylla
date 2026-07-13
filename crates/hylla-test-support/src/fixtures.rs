@@ -9,7 +9,7 @@
 //! parsing in its own crate).
 
 use hylla_model::{
-    ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Scope, Version, VersionWindow,
+    ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
 
 /// A stable fixture artifact identity every contract-suite check can reuse.
@@ -39,7 +39,7 @@ pub fn make_node(artifact: &ArtifactRef, segment: &str, version: i64) -> Node {
             locator: None,
             content: None,
         },
-        version: VersionWindow::open(Version::new(version)),
+        version: SnapshotWindow::open(Snapshot::new(version)),
         enrichment: None,
     }
 }

@@ -15,7 +15,7 @@ use hylla_gdd::{
 };
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus, HashHex, Locator,
-    Node, NodeCore, NodeId, NodeIdBuilder, Scope, Version, VersionWindow,
+    Node, NodeCore, NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage_libsql::LibsqlStorage;
 
@@ -72,7 +72,7 @@ async fn edit_then_changed_range_reingest_updates_graph_and_leaves_summary_untou
             locator: Some(locator_for(path.as_str(), GO_SRC, "func a() {}")),
             content: None,
         },
-        version: VersionWindow::open(Version::new(1)),
+        version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: Some(Enrichment {
             algo_provenance: "summarize@0.1.0".into(),
             algo_version: "v1".into(),
@@ -115,7 +115,7 @@ async fn edit_then_changed_range_reingest_updates_graph_and_leaves_summary_untou
     let mut results = session.commit(&plan).unwrap();
     let edit_result = results.remove(0);
 
-    let cs = reingest_changeset(scope.clone(), &original, &edit_result, Version::new(2))
+    let cs = reingest_changeset(scope.clone(), &original, &edit_result, Snapshot::new(2))
         .expect("build reingest changeset");
     storage.apply(cs).await.expect("apply reingest");
 
@@ -137,14 +137,14 @@ async fn edit_then_changed_range_reingest_updates_graph_and_leaves_summary_untou
         edit_result.new_region_hash
     );
     assert!(updated.version.is_open());
-    assert_eq!(updated.version.version_start, Version::new(2));
+    assert_eq!(updated.version.version_start, Snapshot::new(2));
 
     // The OLD (v1) row is still queryable historically — real time-travel,
     // not an overwrite.
     let historical = storage
         .nodes(hylla_model::NodeQuery {
             scope: Some(scope),
-            as_of_version: Some(Version::new(1)),
+            as_of_version: Some(Snapshot::new(1)),
             ..Default::default()
         })
         .next()
@@ -182,7 +182,7 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
             locator: None,
             content: None,
         },
-        version: VersionWindow::open(Version::new(1)),
+        version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: Some(Enrichment {
             algo_provenance: "summarize@0.1.0".into(),
             algo_version: "v1".into(),
@@ -202,7 +202,7 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
             locator: None,
             content: None,
         },
-        version: VersionWindow::open(Version::new(1)),
+        version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
     };
     let touching = Edge {
@@ -214,7 +214,7 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
         algo_provenance: "tree-sitter@0.1.0".into(),
         confidence: 0.95,
         confidence_tier: ConfidenceTier::Extracted,
-        version: VersionWindow::open(Version::new(1)),
+        version: SnapshotWindow::open(Snapshot::new(1)),
     };
 
     let storage = store().await;
@@ -235,7 +235,7 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
         scope: scope.clone(),
         old: old_node.clone(),
         new_id: new_id.clone(),
-        next_version: Version::new(2),
+        next_version: Snapshot::new(2),
         touching_edges: vec![touching.clone()],
     })
     .expect("build rename changeset");
@@ -328,7 +328,7 @@ async fn intersection_reingest_keeps_siblings_exact_after_an_edit() {
             locator: Some(locator_for(path.as_str(), GO_SRC, needle)),
             content: None,
         },
-        version: VersionWindow::open(Version::new(1)),
+        version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
     };
 
@@ -372,7 +372,7 @@ async fn intersection_reingest_keeps_siblings_exact_after_an_edit() {
         &file_nodes,
         &edit,
         &post,
-        Version::new(2),
+        Snapshot::new(2),
     )
     .expect("intersection changeset");
     storage
@@ -390,7 +390,7 @@ async fn intersection_reingest_keeps_siblings_exact_after_an_edit() {
         live_raw,
         "sibling file_raw_hash must match live bytes post-edit"
     );
-    assert_eq!(b_after.version.version_start, Version::new(2));
+    assert_eq!(b_after.version.version_start, Snapshot::new(2));
 
     // (2) A second edit on b resolves Exact — it lands at b's STORED offset
     // (Shifted resolution would land at a different offset than stored).
@@ -435,7 +435,7 @@ fn qa_node(
             }),
             content: None,
         },
-        version: VersionWindow::open(Version::new(1)),
+        version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
     }
 }
@@ -523,7 +523,7 @@ async fn qa_deleting_struct_closes_window_at_head_with_no_duplicate_spans() {
         &file_nodes,
         &edit,
         &post,
-        Version::new(2),
+        Snapshot::new(2),
     )
     .expect("intersection fold");
     storage.apply(cs).await.expect("apply intersection");
@@ -536,7 +536,7 @@ async fn qa_deleting_struct_closes_window_at_head_with_no_duplicate_spans() {
     let closed = storage
         .nodes(hylla_model::NodeQuery {
             scope: Some(scope.clone()),
-            as_of_version: Some(Version::new(1)),
+            as_of_version: Some(Snapshot::new(1)),
             file_path: Some(path.clone()),
             ..Default::default()
         })
@@ -548,7 +548,7 @@ async fn qa_deleting_struct_closes_window_at_head_with_no_duplicate_spans() {
         .expect("struct row visible as_of v1");
     assert_eq!(
         closed.version.version_end,
-        Some(Version::new(2)),
+        Some(Snapshot::new(2)),
         "struct window CLOSED at next_version"
     );
 
@@ -639,7 +639,7 @@ async fn qa_two_same_kind_same_name_survivors_fail_loud() {
         &[file_node, method],
         &edit,
         &post,
-        Version::new(2),
+        Snapshot::new(2),
     )
     .unwrap_err();
     assert!(
@@ -721,7 +721,7 @@ async fn qa_cross_scope_deletion_must_not_refresh_onto_the_other_scopes_decl() {
         &[file_node, method, free],
         &edit,
         &post,
-        Version::new(2),
+        Snapshot::new(2),
     )
     .expect("scope-aware fold resolves the cross-scope deletion, no loud arm needed");
 
@@ -734,7 +734,7 @@ async fn qa_cross_scope_deletion_must_not_refresh_onto_the_other_scopes_decl() {
         !out_method.version.is_open(),
         "deleted method must CLOSE, not refresh onto the free fn's span"
     );
-    assert_eq!(out_method.version.version_end, Some(Version::new(2)));
+    assert_eq!(out_method.version.version_end, Some(Snapshot::new(2)));
     let out_free = cs.nodes.iter().find(|n| n.core.id == free_id).unwrap();
     assert!(out_free.version.is_open(), "free fn survives");
     let lf = out_free.core.locator.as_ref().unwrap();
@@ -809,7 +809,7 @@ async fn enclosing_node_stays_editable_after_an_inner_edit() {
             }),
             content: None,
         },
-        version: VersionWindow::open(Version::new(1)),
+        version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
     };
 
@@ -857,7 +857,7 @@ async fn enclosing_node_stays_editable_after_an_inner_edit() {
         &file_nodes,
         &applied.result,
         &applied.post_bytes,
-        Version::new(2),
+        Snapshot::new(2),
     )
     .expect("intersection fold with an enclosing ancestor succeeds");
     storage.apply(cs).await.expect("apply intersection");

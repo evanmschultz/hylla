@@ -145,7 +145,7 @@ mod tests {
     use std::sync::Arc;
 
     use hylla_model::{
-        ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Scope, Version, VersionWindow,
+        ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
@@ -167,7 +167,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }

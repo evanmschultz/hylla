@@ -26,7 +26,8 @@ use std::collections::HashMap;
 
 use futures::StreamExt;
 use hylla_model::{
-    ArtifactRef, ChangeSet, Edge, EdgeQuery, Node, NodeId, NodeQuery, Scope, Version, VersionWindow,
+    ArtifactRef, ChangeSet, Edge, EdgeQuery, Node, NodeId, NodeQuery, Scope, Snapshot,
+    SnapshotWindow,
 };
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -237,7 +238,7 @@ impl HyllaServer {
                     scope: dest_scope.clone(),
                     ..node.core
                 },
-                version: VersionWindow::open(Version::new(1)),
+                version: SnapshotWindow::open(Snapshot::new(1)),
                 enrichment: node.enrichment,
             });
         }
@@ -260,7 +261,7 @@ impl HyllaServer {
                 from: from.clone(),
                 to: to.clone(),
                 scope: dest_scope.clone(),
-                version: VersionWindow::open(Version::new(1)),
+                version: SnapshotWindow::open(Snapshot::new(1)),
                 ..edge
             });
         }
@@ -370,7 +371,7 @@ impl HyllaServer {
 
         // Existing live version_starts, so a merged node closes its prior
         // window (real time-travel) instead of overwriting it in place.
-        let live_versions: HashMap<NodeId, Version> = self
+        let live_versions: HashMap<NodeId, Snapshot> = self
             .collect_by_suffix(live_scope.clone(), &params.artifact_id, &params.branch)
             .await?
             .into_values()
@@ -400,8 +401,8 @@ impl HyllaServer {
             );
             let next_version = live_versions
                 .get(&live_id)
-                .map(|v| Version::new(v.value() + 1))
-                .unwrap_or(Version::new(1));
+                .map(|v| Snapshot::new(v.value() + 1))
+                .unwrap_or(Snapshot::new(1));
             id_map.insert(node.core.id.clone(), live_id.clone());
             merged_nodes.push(Node {
                 core: hylla_model::NodeCore {
@@ -409,7 +410,7 @@ impl HyllaServer {
                     scope: live_scope.clone(),
                     ..node.core
                 },
-                version: VersionWindow::open(next_version),
+                version: SnapshotWindow::open(next_version),
                 enrichment: node.enrichment,
             });
         }
@@ -432,7 +433,7 @@ impl HyllaServer {
                 from: from.clone(),
                 to: to.clone(),
                 scope: live_scope.clone(),
-                version: VersionWindow::open(Version::new(1)),
+                version: SnapshotWindow::open(Snapshot::new(1)),
                 ..edge
             });
         }
@@ -484,7 +485,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }
@@ -502,7 +503,7 @@ mod tests {
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }
 
@@ -635,7 +636,7 @@ mod tests {
             .build();
         renamed.core.scope = shadow_scope.clone();
         renamed.core.name = "renamed".into();
-        renamed.version = VersionWindow::open(Version::new(1));
+        renamed.version = SnapshotWindow::open(Snapshot::new(1));
         let added = node(&shadow_artifact, "brand-new", "code.Function");
         server
             .storage()
@@ -712,7 +713,7 @@ mod tests {
             .expect("existing node still resolvable live");
         assert_eq!(
             promoted_existing.version.version_start,
-            Version::new(2),
+            Snapshot::new(2),
             "merge closed the prior window and opened a new one"
         );
 
@@ -722,6 +723,6 @@ mod tests {
             .get_node(&live_scope, &new_id)
             .await
             .expect("brand-new shadow node landed live");
-        assert_eq!(promoted_new.version.version_start, Version::new(1));
+        assert_eq!(promoted_new.version.version_start, Snapshot::new(1));
     }
 }

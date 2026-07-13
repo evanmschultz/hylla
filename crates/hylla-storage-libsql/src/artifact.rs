@@ -7,7 +7,7 @@
 //! calls out as a repeated bug source (see `hylla_model::artifact` doc
 //! comment).
 
-use hylla_model::{ArtifactRef, Version};
+use hylla_model::{ArtifactRef, Snapshot};
 use hylla_storage::ArtifactMeta;
 
 use crate::{LibsqlError, LibsqlStorage};
@@ -65,7 +65,7 @@ impl LibsqlStorage {
                 let latest_version: i64 = row.get(1)?;
                 Ok(ArtifactMeta {
                     display_name,
-                    latest_version: Version::new(latest_version),
+                    latest_version: Snapshot::new(latest_version),
                 })
             }
             None => Err(LibsqlError::ArtifactNotFound(r.clone())),
@@ -120,7 +120,7 @@ impl LibsqlStorage {
                 r,
                 ArtifactMeta {
                     display_name,
-                    latest_version: Version::new(latest_version),
+                    latest_version: Snapshot::new(latest_version),
                 },
             ));
         }
@@ -147,7 +147,7 @@ mod tests {
     fn meta(name: &str, version: i64) -> ArtifactMeta {
         ArtifactMeta {
             display_name: name.to_string(),
-            latest_version: Version::new(version),
+            latest_version: Snapshot::new(version),
         }
     }
 

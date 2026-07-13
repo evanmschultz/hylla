@@ -21,7 +21,7 @@ use std::num::NonZeroU32;
 use futures::stream::{BoxStream, try_unfold};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Cursor, Edge, EdgeFamily, EdgeQuery, Enrichment, Locator, Node,
-    NodeCore, NodeId, NodeIdBuilder, NodeQuery, Page, Scope, Validate, Version, VersionWindow,
+    NodeCore, NodeId, NodeIdBuilder, NodeQuery, Page, Scope, Snapshot, SnapshotWindow, Validate,
 };
 use libsql::{Connection, Row, Value};
 
@@ -275,7 +275,7 @@ fn edge_predicates(q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
 fn push_version_predicate(
     clauses: &mut Vec<String>,
     params: &mut Vec<Value>,
-    as_of: Option<Version>,
+    as_of: Option<Snapshot>,
 ) {
     match as_of {
         Some(v) => {
@@ -463,9 +463,9 @@ fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
             locator,
             content,
         },
-        version: VersionWindow {
-            version_start: Version::new(version_start),
-            version_end: version_end.map(Version::new),
+        version: SnapshotWindow {
+            version_start: Snapshot::new(version_start),
+            version_end: version_end.map(Snapshot::new),
         },
         enrichment,
     })
@@ -508,9 +508,9 @@ fn row_to_edge(row: &Row) -> Result<Edge, LibsqlError> {
         #[allow(clippy::cast_possible_truncation)]
         confidence: confidence as f32,
         confidence_tier,
-        version: VersionWindow {
-            version_start: Version::new(version_start),
-            version_end: version_end.map(Version::new),
+        version: SnapshotWindow {
+            version_start: Snapshot::new(version_start),
+            version_end: version_end.map(Snapshot::new),
         },
     };
     // Fail loud: never yield a family/relation_kind combo the model rejects —
@@ -526,7 +526,7 @@ mod tests {
     use std::num::NonZeroU32;
 
     use futures::StreamExt;
-    use hylla_model::{ApplyReport, ArtifactRef, ChangeSet, ConfidenceTier as Tier, Version};
+    use hylla_model::{ApplyReport, ArtifactRef, ChangeSet, ConfidenceTier as Tier, Snapshot};
     use hylla_test_support::fixtures::{make_changeset, make_many_nodes, make_node, test_artifact};
     use pretty_assertions::assert_eq;
 
@@ -558,7 +558,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: Tier::Extracted,
-            version: VersionWindow::open(Version::new(version)),
+            version: SnapshotWindow::open(Snapshot::new(version)),
         }
     }
 
@@ -655,7 +655,7 @@ mod tests {
                 }),
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         };
 
@@ -759,7 +759,7 @@ mod tests {
         let mut historical: Vec<Node> = storage
             .nodes(NodeQuery {
                 scope: Some(Scope::Artifact(artifact.clone())),
-                as_of_version: Some(Version::new(1)),
+                as_of_version: Some(Snapshot::new(1)),
                 ..Default::default()
             })
             .map(|r| r.expect("stream item"))
@@ -768,8 +768,8 @@ mod tests {
         assert_eq!(historical.len(), 1);
         let row = historical.remove(0);
         assert_eq!(row.core.name.as_str(), "v1-name");
-        assert_eq!(row.version.version_start, Version::new(1));
-        assert_eq!(row.version.version_end, Some(Version::new(2)));
+        assert_eq!(row.version.version_start, Snapshot::new(1));
+        assert_eq!(row.version.version_end, Some(Snapshot::new(2)));
     }
 
     #[tokio::test]
@@ -836,7 +836,7 @@ mod tests {
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
             confidence_tier: Tier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         };
         // Same (from, to) as `contains` but a distinct family+verb — must
         // persist as a SEPARATE row (identity now includes both columns).
@@ -881,7 +881,7 @@ mod tests {
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
             confidence_tier: Tier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         };
         let mut cs = make_changeset(Scope::Artifact(artifact.clone()), vec![a, b]);
         cs.edges = vec![contains];
@@ -947,7 +947,7 @@ mod tests {
         let historical: Vec<Edge> = storage
             .edges(EdgeQuery {
                 scope: Some(Scope::Artifact(artifact)),
-                as_of_version: Some(Version::new(1)),
+                as_of_version: Some(Snapshot::new(1)),
                 ..Default::default()
             })
             .map(|r| r.expect("as_of"))

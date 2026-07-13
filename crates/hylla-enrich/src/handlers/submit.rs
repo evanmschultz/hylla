@@ -130,8 +130,8 @@ async fn submit_one<S: EnrichmentStore>(
 #[cfg(test)]
 mod tests {
     use hylla_model::{
-        ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder, Version,
-        VersionWindow,
+        ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder, Snapshot,
+        SnapshotWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use hylla_test_support::fixtures::test_artifact;
@@ -157,7 +157,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(version)),
+            version: SnapshotWindow::open(Snapshot::new(version)),
             enrichment: None,
         }
     }
@@ -172,7 +172,7 @@ mod tests {
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(version)),
+            version: SnapshotWindow::open(Snapshot::new(version)),
         }
     }
 

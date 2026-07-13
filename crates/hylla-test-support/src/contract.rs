@@ -14,7 +14,7 @@ use std::future::Future;
 use std::num::NonZeroU32;
 
 use futures::StreamExt;
-use hylla_model::{Cursor, NodeQuery, Scope, SearchQuery, Version};
+use hylla_model::{Cursor, NodeQuery, Scope, SearchQuery, Snapshot};
 use hylla_storage::Storage;
 
 use crate::fixtures::{
@@ -292,7 +292,7 @@ where
 
     let as_of_v1 = NodeQuery {
         scope: Some(scope),
-        as_of_version: Some(Version::new(1)),
+        as_of_version: Some(Snapshot::new(1)),
         ..Default::default()
     };
     let v1_nodes: Vec<_> = store

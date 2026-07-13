@@ -15,7 +15,7 @@ use std::fs;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
-    ArtifactRef, LocatorError, Node, NodeCore, NodeIdBuilder, Scope, Version, VersionWindow,
+    ArtifactRef, LocatorError, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
 use thiserror::Error;
 
@@ -38,7 +38,7 @@ pub trait SurfaceWalker {
         &self,
         root: &Utf8Path,
         artifact: &ArtifactRef,
-        version: Version,
+        version: Snapshot,
     ) -> Result<BuildOutput, Self::Error>;
 }
 
@@ -88,7 +88,7 @@ impl SurfaceWalker for GhActionsWalker {
         &self,
         root: &Utf8Path,
         artifact: &ArtifactRef,
-        version: Version,
+        version: Snapshot,
     ) -> Result<BuildOutput, GhActionsError> {
         let dir = root.join(".github").join("workflows");
         let mut out = BuildOutput::default();
@@ -143,7 +143,7 @@ impl SurfaceWalker for GhActionsWalker {
                     locator: Some(locator),
                     content: None,
                 },
-                version: VersionWindow::open(version),
+                version: SnapshotWindow::open(version),
                 enrichment: None,
             });
         }
@@ -168,7 +168,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
         let out = GhActionsWalker
-            .walk(&root, &artifact(), Version::new(1))
+            .walk(&root, &artifact(), Snapshot::new(1))
             .expect("missing workflows dir is not an error");
         assert!(out.nodes.is_empty());
     }
@@ -184,7 +184,7 @@ mod tests {
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
 
         let out = GhActionsWalker
-            .walk(&root, &artifact(), Version::new(1))
+            .walk(&root, &artifact(), Snapshot::new(1))
             .expect("walk workflows dir");
 
         assert_eq!(out.nodes.len(), 2);

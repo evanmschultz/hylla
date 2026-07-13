@@ -176,7 +176,7 @@ pub struct IngestSummary {
     pub nodes_written: u64,
     /// Edges written by the batch `apply`.
     pub edges_written: u64,
-    /// Version windows closed by the batch `apply` (re-ingest churn).
+    /// Snapshot windows closed by the batch `apply` (re-ingest churn).
     pub windows_closed: u64,
 }
 

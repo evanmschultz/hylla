@@ -30,7 +30,7 @@ use camino::Utf8Path;
 use hylla_doc::DocLoader;
 use hylla_model::{
     ArtifactRef, BlobRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId, NodeIdBuilder,
-    Scope, Version, VersionWindow,
+    Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage::BlobStore;
 use thiserror::Error;
@@ -124,7 +124,7 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
     pub async fn build_file<B: BlobStore>(
         &self,
         artifact: &ArtifactRef,
-        version: Version,
+        version: Snapshot,
         file_path: &Utf8Path,
         blobs: &B,
     ) -> Result<DocLoadOutput, DocLoadBuildError<L::Error>> {
@@ -195,7 +195,7 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
     }
 }
 
-fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Version) -> Node {
+fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -205,7 +205,7 @@ fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Version) ->
             locator: None,
             content: None,
         },
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
         enrichment: None,
     }
 }
@@ -218,7 +218,7 @@ fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Version) ->
 /// be lost after ingest. `content: None` (rather than `Some(String::new())`)
 /// for a page whose extraction yielded no text, so downstream readers/search
 /// see an honest "no text" rather than an indexable-but-empty string.
-fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Version, text: String) -> Node {
+fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Snapshot, text: String) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -228,12 +228,12 @@ fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Version, text: S
             locator: None,
             content: (!text.is_empty()).then_some(text),
         },
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
         enrichment: None,
     }
 }
 
-fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) -> Edge {
+fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
     Edge {
         from: from.clone(),
         to: to.clone(),
@@ -243,6 +243,6 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) ->
         algo_provenance: "hylla-ingest.docload_builder@0.1.0".into(),
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
     }
 }

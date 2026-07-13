@@ -29,7 +29,8 @@ use bage::inspect::{self, Block, OpenedFile};
 use bage::parser::{Adapter, Lang, ParseError, ParserPort as _};
 use bage::region::{EditResult, hash_region};
 use hylla_model::{
-    ChangeSet, HashHex, HashHexError, LocatorError, ModelError, Node, Scope, Version, VersionWindow,
+    ChangeSet, HashHex, HashHexError, LocatorError, ModelError, Node, Scope, Snapshot,
+    SnapshotWindow,
 };
 use hylla_storage::CasExpectation;
 use thiserror::Error;
@@ -218,7 +219,7 @@ pub enum ReingestError {
 pub fn reingest_node(
     existing: &Node,
     edit: &EditResult,
-    next_version: Version,
+    next_version: Snapshot,
 ) -> Result<Node, ReingestError> {
     let mut node = existing.clone();
     let locator = node
@@ -243,7 +244,7 @@ pub fn reingest_node(
     locator.file_norm_hash = HashHex::parse(edit.new_file_norm_hash.as_str())?;
     locator.validate()?;
 
-    node.version = VersionWindow::open(next_version);
+    node.version = SnapshotWindow::open(next_version);
     Ok(node)
 }
 
@@ -257,7 +258,7 @@ pub fn reingest_changeset(
     scope: Scope,
     existing: &Node,
     edit: &EditResult,
-    next_version: Version,
+    next_version: Snapshot,
 ) -> Result<ChangeSet, ReingestError> {
     let node = reingest_node(existing, edit, next_version)?;
     Ok(ChangeSet {
@@ -353,7 +354,7 @@ pub fn reingest_intersection_changeset(
     same_file_nodes: &[Node],
     edit: &EditResult,
     post_bytes: &[u8],
-    next_version: Version,
+    next_version: Snapshot,
 ) -> Result<ChangeSet, ReingestError> {
     // Changed range in GRAPH coordinates = the edited node's CURRENT span; the
     // delta is how much longer/shorter its region became.
@@ -453,7 +454,7 @@ fn fold_sibling(
     old_end: u64,
     byte_delta: i64,
     line_delta: i64,
-    next_version: Version,
+    next_version: Snapshot,
 ) -> Result<SiblingFold, ReingestError> {
     let mut node = sibling.clone();
     let id = node.core.id.clone();
@@ -520,7 +521,7 @@ fn fold_sibling(
     locator.file_norm_hash = HashHex::parse(edit.new_file_norm_hash.as_str())?;
     locator.validate()?;
 
-    node.version = VersionWindow::open(next_version);
+    node.version = SnapshotWindow::open(next_version);
     Ok(SiblingFold::Folded(Box::new(node)))
 }
 
@@ -568,7 +569,7 @@ fn reingest_contained_group(
     post_bytes: &[u8],
     old_start: u64,
     old_end: u64,
-    next_version: Version,
+    next_version: Snapshot,
 ) -> Result<Vec<Node>, ReingestError> {
     if contained.is_empty() {
         return Ok(Vec::new());
@@ -818,7 +819,7 @@ fn refresh_from_block(
     block: &Block,
     edit: &EditResult,
     post_bytes: &[u8],
-    next_version: Version,
+    next_version: Snapshot,
 ) -> Result<Node, ReingestError> {
     let mut node = sibling.clone();
     let locator = node
@@ -836,13 +837,13 @@ fn refresh_from_block(
     locator.file_raw_hash = HashHex::parse(edit.new_file_raw_hash.as_str())?;
     locator.file_norm_hash = HashHex::parse(edit.new_file_norm_hash.as_str())?;
     locator.validate()?;
-    node.version = VersionWindow::open(next_version);
+    node.version = SnapshotWindow::open(next_version);
     Ok(node)
 }
 
 /// Closes a contained node the edit deleted: version window closed
 /// forward-only at `next_version` (history row remains), locator untouched.
-fn close_deleted(sibling: &Node, next_version: Version) -> Result<Node, ReingestError> {
+fn close_deleted(sibling: &Node, next_version: Snapshot) -> Result<Node, ReingestError> {
     let mut closed = sibling.clone();
     closed.version = sibling.version.close(next_version)?;
     Ok(closed)
@@ -1021,7 +1022,7 @@ mod tests {
                 locator: Some(locator_for(path, SRC, "func a() {}")),
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: Some(Enrichment {
                 algo_provenance: "summarize@0.1.0".into(),
                 algo_version: "v1".into(),
@@ -1063,7 +1064,7 @@ mod tests {
         let existing = enriched_node(path);
         let edit = edit_result(path, "func a() { return }");
 
-        let updated = reingest_node(&existing, &edit, Version::new(2)).unwrap();
+        let updated = reingest_node(&existing, &edit, Snapshot::new(2)).unwrap();
 
         assert_eq!(updated.core.id, existing.core.id, "identity is unchanged");
         assert_eq!(updated.core.kind, existing.core.kind);
@@ -1085,7 +1086,7 @@ mod tests {
         );
 
         assert!(updated.version.is_open());
-        assert_eq!(updated.version.version_start, Version::new(2));
+        assert_eq!(updated.version.version_start, Snapshot::new(2));
     }
 
     #[test]
@@ -1094,7 +1095,7 @@ mod tests {
         existing.core.locator = None;
         let edit = edit_result("main.go", "func a() { return }");
 
-        let err = reingest_node(&existing, &edit, Version::new(2)).unwrap_err();
+        let err = reingest_node(&existing, &edit, Snapshot::new(2)).unwrap_err();
         assert!(matches!(err, ReingestError::NotByteAddressable(_)));
     }
 
@@ -1103,7 +1104,7 @@ mod tests {
         let existing = enriched_node("main.go");
         let edit = edit_result("other.go", "func a() { return }");
 
-        let err = reingest_node(&existing, &edit, Version::new(2)).unwrap_err();
+        let err = reingest_node(&existing, &edit, Snapshot::new(2)).unwrap_err();
         assert!(matches!(err, ReingestError::PathMismatch { .. }));
     }
 
@@ -1119,7 +1120,7 @@ mod tests {
                 locator: Some(locator_for(path, SRC, needle)),
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }
@@ -1143,7 +1144,7 @@ mod tests {
             &[a.clone(), b.clone()],
             &edit,
             post.as_bytes(),
-            Version::new(2),
+            Snapshot::new(2),
         )
         .unwrap();
 
@@ -1158,7 +1159,7 @@ mod tests {
         );
         assert_eq!(lb.file_raw_hash.as_str(), edit.new_file_raw_hash);
         assert_eq!(lb.file_norm_hash.as_str(), edit.new_file_norm_hash);
-        assert_eq!(out_b.version.version_start, Version::new(2));
+        assert_eq!(out_b.version.version_start, Snapshot::new(2));
 
         let out_a = cs.nodes.iter().find(|n| n.core.id == a.core.id).unwrap();
         assert_eq!(
@@ -1185,7 +1186,7 @@ mod tests {
             &[a, pkg.clone()],
             &edit,
             post.as_bytes(),
-            Version::new(2),
+            Snapshot::new(2),
         )
         .unwrap();
 
@@ -1213,7 +1214,7 @@ mod tests {
             &[b],
             &edit,
             post.as_bytes(),
-            Version::new(2),
+            Snapshot::new(2),
         )
         .unwrap_err();
         assert!(matches!(err, ReingestError::EditedNodeAbsent(_)));
@@ -1240,7 +1241,7 @@ mod tests {
             &[a, straddler],
             &edit,
             post.as_bytes(),
-            Version::new(2),
+            Snapshot::new(2),
         )
         .unwrap_err();
         assert!(matches!(err, ReingestError::AmbiguousOverlap { .. }));
@@ -1272,7 +1273,7 @@ mod tests {
             &[a, outer.clone()],
             &edit,
             post.as_bytes(),
-            Version::new(2),
+            Snapshot::new(2),
         )
         .unwrap();
 
@@ -1331,7 +1332,7 @@ mod tests {
                 }),
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         };
         let imp = mk("lib.rs/impl", "code.impl_item", "S", impl_start, impl_end);
@@ -1357,13 +1358,13 @@ mod tests {
             &[imp.clone(), m.clone()],
             &edit,
             post.as_bytes(),
-            Version::new(2),
+            Snapshot::new(2),
         )
         .expect("contained child is re-ingested, not rejected");
 
         let out_m = cs.nodes.iter().find(|n| n.core.id == m.core.id).unwrap();
         assert!(out_m.version.is_open(), "surviving child stays open");
-        assert_eq!(out_m.version.version_start, Version::new(2));
+        assert_eq!(out_m.version.version_start, Snapshot::new(2));
         let lm = out_m.core.locator.as_ref().unwrap();
         let live_m_start = post.find("fn m").unwrap();
         assert_eq!(lm.start_byte, live_m_start as u64, "re-parsed live span");
@@ -1407,7 +1408,7 @@ mod tests {
             &[imp, m.clone()],
             &edit2,
             post2.as_bytes(),
-            Version::new(2),
+            Snapshot::new(2),
         )
         .expect("deleted child closes, never errors");
         let out_m2 = cs2.nodes.iter().find(|n| n.core.id == m.core.id).unwrap();
@@ -1415,7 +1416,7 @@ mod tests {
             !out_m2.version.is_open(),
             "deleted child's window is CLOSED at next_version"
         );
-        assert_eq!(out_m2.version.version_end, Some(Version::new(2)));
+        assert_eq!(out_m2.version.version_end, Some(Snapshot::new(2)));
     }
 
     /// G3-R2 residual regression (verifier repro): `struct S; impl S {..}`,
@@ -1455,7 +1456,7 @@ mod tests {
                 }),
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         };
         // Edited node spans the whole file, so both decls fold as CONTAINED.
@@ -1488,7 +1489,7 @@ mod tests {
             &[outer.clone(), st.clone(), imp.clone()],
             &edit,
             post.as_bytes(),
-            Version::new(2),
+            Snapshot::new(2),
         )
         .unwrap();
 
@@ -1497,7 +1498,7 @@ mod tests {
             !out_st.version.is_open(),
             "deleted struct node's window is CLOSED, not refreshed onto the impl span"
         );
-        assert_eq!(out_st.version.version_end, Some(Version::new(2)));
+        assert_eq!(out_st.version.version_end, Some(Snapshot::new(2)));
 
         let out_imp = cs.nodes.iter().find(|n| n.core.id == imp.core.id).unwrap();
         assert!(out_imp.version.is_open(), "impl node untouched by deletion");
@@ -1573,7 +1574,7 @@ mod tests {
                 }),
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         };
         let outer = mk("lib.rs/outer", "code.source_file", "lib.rs", 0, src.len());
@@ -1601,7 +1602,7 @@ mod tests {
             &[outer, legacy],
             &edit,
             post.as_bytes(),
-            Version::new(2),
+            Snapshot::new(2),
         )
         .unwrap_err();
         assert!(
@@ -1651,7 +1652,7 @@ mod tests {
                 }),
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         };
         let outer = mk("lib.rs/outer", "code.source_file", "lib.rs", (0, src.len()));
@@ -1684,7 +1685,7 @@ mod tests {
             &[outer.clone(), imp.clone(), method.clone(), free.clone()],
             &edit,
             post.as_bytes(),
-            Version::new(2),
+            Snapshot::new(2),
         )
         .expect("chain-qualified fold resolves without contention");
 
@@ -1753,7 +1754,7 @@ mod tests {
             &[a, b],
             &edit,
             post.as_bytes(),
-            Version::new(2),
+            Snapshot::new(2),
         )
         .unwrap_err();
         assert!(
@@ -1785,7 +1786,7 @@ mod tests {
             &[a, b],
             &edit,
             post.as_bytes(),
-            Version::new(2),
+            Snapshot::new(2),
         )
         .unwrap_err();
         assert!(
@@ -1801,7 +1802,7 @@ mod tests {
         let edit = edit_result(path, "func a() { return }");
         let scope = existing.core.scope.clone();
 
-        let cs = reingest_changeset(scope.clone(), &existing, &edit, Version::new(2)).unwrap();
+        let cs = reingest_changeset(scope.clone(), &existing, &edit, Snapshot::new(2)).unwrap();
 
         assert_eq!(cs.scope, scope);
         assert_eq!(cs.nodes.len(), 1);

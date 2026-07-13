@@ -63,7 +63,8 @@ mod tests {
     use std::num::NonZeroU32;
 
     use hylla_model::{
-        ArtifactRef, ConfidenceTier, Edge, EdgeFamily, NodeIdBuilder, Scope, Version, VersionWindow,
+        ArtifactRef, ConfidenceTier, Edge, EdgeFamily, NodeIdBuilder, Scope, Snapshot,
+        SnapshotWindow,
     };
     use pretty_assertions::assert_eq;
 
@@ -87,7 +88,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }
 

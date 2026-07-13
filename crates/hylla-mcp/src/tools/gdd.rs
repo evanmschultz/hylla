@@ -34,7 +34,7 @@ use hylla_gdd::{
 };
 use hylla_model::{
     ArtifactRef, ChangeSet, HashHex, Locator, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery,
-    Scope, Version, VersionWindow,
+    Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage::StorageError;
 use rmcp::handler::server::wrapper::{Json, Parameters};
@@ -54,7 +54,7 @@ pub(crate) enum GddToolError {
     Storage(#[from] hylla_storage::StorageError),
     /// A `hylla-model` invariant rejected the request: `ArtifactRef::new` on
     /// an empty `artifact_id`/`branch`, or a non-forward
-    /// [`hylla_model::VersionWindow::close`] when closing a whole-file leg's
+    /// [`hylla_model::SnapshotWindow::close`] when closing a whole-file leg's
     /// node windows.
     #[error(transparent)]
     Model(#[from] hylla_model::ModelError),
@@ -383,7 +383,7 @@ impl HyllaServer {
         // one durable WAL home + one per-file lock map for every leg.
         let edit = self.gdd().create_file(&path, &content)?;
 
-        let next = Version::new(self.artifact_head(&artifact).await? + 1);
+        let next = Snapshot::new(self.artifact_head(&artifact).await? + 1);
         let node_id = NodeIdBuilder::new(&artifact).segment(path.as_str()).build();
         let locator = whole_file_locator_from(&edit)?;
         let node = Node {
@@ -395,7 +395,7 @@ impl HyllaServer {
                 locator: Some(locator),
                 content: None,
             },
-            version: VersionWindow::open(next),
+            version: SnapshotWindow::open(next),
             enrichment: None,
         };
         self.storage()
@@ -500,7 +500,7 @@ impl HyllaServer {
                 locator: Some(locator),
                 content: None,
             },
-            version: VersionWindow::open(next),
+            version: SnapshotWindow::open(next),
             enrichment: None,
         });
         self.storage()
@@ -534,14 +534,14 @@ impl HyllaServer {
         &self,
         artifact: &ArtifactRef,
         nodes: &[Node],
-    ) -> Result<Version, GddToolError> {
+    ) -> Result<Snapshot, GddToolError> {
         let head = self.artifact_head(artifact).await?;
         let node_max = nodes
             .iter()
             .map(|n| n.version.version_start.value())
             .max()
             .unwrap_or(0);
-        Ok(Version::new(head.max(node_max) + 1))
+        Ok(Snapshot::new(head.max(node_max) + 1))
     }
 
     /// Every open (HEAD) node under `path` in `scope`, cursor-drained — the
@@ -623,7 +623,7 @@ mod tests {
 
     use hylla_model::{
         ChangeSet, HashHex, Locator, Node as ModelNode, NodeCore, NodeId, NodeIdBuilder,
-        VersionWindow,
+        SnapshotWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
@@ -673,7 +673,7 @@ mod tests {
                 locator: Some(locator(path)),
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }
@@ -745,7 +745,7 @@ mod tests {
             out.new_region_hash,
             "the graph's own locator reflects the landed edit"
         );
-        assert_eq!(updated.version.version_start, Version::new(2));
+        assert_eq!(updated.version.version_start, Snapshot::new(2));
     }
 
     /// G2 same-file cross-call serialization (SPEC §6.7.6.1): two edit_region
@@ -823,7 +823,7 @@ mod tests {
 
         // The graph advanced exactly one version — a single winning commit.
         let updated = server.storage().get_node(&scope, &id).await.unwrap();
-        assert_eq!(updated.version.version_start, Version::new(2));
+        assert_eq!(updated.version.version_start, Snapshot::new(2));
     }
 
     /// SPEC §1.1.16: a write targeting a `kind` outside the caller's scope
@@ -869,7 +869,7 @@ mod tests {
         let unchanged = server.storage().get_node(&scope, &id).await.unwrap();
         assert_eq!(
             unchanged.version.version_start,
-            Version::new(1),
+            Snapshot::new(1),
             "no reingest happened"
         );
     }
@@ -1161,7 +1161,7 @@ mod tests {
         // The edited file's nodes sit at v10, but a LATER ingest run advanced
         // the artifact HEAD to 11 (other files) — the edit must land at 12.
         let mut n = node(id.clone(), scope.clone(), &path_str, "code.Function");
-        n.version = VersionWindow::open(Version::new(10));
+        n.version = SnapshotWindow::open(Snapshot::new(10));
         let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
         server
             .storage()
@@ -1169,7 +1169,7 @@ mod tests {
                 &artifact,
                 &ArtifactMeta {
                     display_name: "fixture".into(),
-                    latest_version: Version::new(11),
+                    latest_version: Snapshot::new(11),
                 },
             )
             .await
@@ -1190,7 +1190,7 @@ mod tests {
         let updated = server.storage().get_node(&scope, &id).await.unwrap();
         assert_eq!(
             updated.version.version_start,
-            Version::new(12),
+            Snapshot::new(12),
             "edit writes past max(artifact_head=11, node_max=10)"
         );
     }
@@ -1248,7 +1248,7 @@ mod tests {
                 locator: Some(block.locator.clone()),
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         };
 

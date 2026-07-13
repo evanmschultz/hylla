@@ -11,7 +11,7 @@
 
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId,
-    NodeIdBuilder, Scope, Version, VersionWindow,
+    NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage::{Storage, StorageError};
 use smol_str::SmolStr;
@@ -31,7 +31,7 @@ use crate::slug::ConceptSlug;
 /// `version_start` means a re-submit of the same slug is an in-place
 /// idempotent upsert in `hylla-storage-libsql`'s `apply()`, never a
 /// forward-only rejection or a spurious new history row.
-const CONCEPT_VERSION: Version = Version(1);
+const CONCEPT_VERSION: Snapshot = Snapshot(1);
 
 /// The identity namespace concept-node ids are built under.
 ///
@@ -119,7 +119,7 @@ pub enum SubmitConceptsError {
 pub async fn submit_concepts(
     store: &dyn Storage,
     artifact: &ArtifactRef,
-    edge_version: Version,
+    edge_version: Snapshot,
     requests: Vec<SubmitConceptRequest>,
 ) -> Result<Vec<SubmitConceptOutcome>, SubmitConceptsError> {
     let mut outcomes = Vec::with_capacity(requests.len());
@@ -146,7 +146,7 @@ pub async fn submit_concepts(
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(CONCEPT_VERSION),
+            version: SnapshotWindow::open(CONCEPT_VERSION),
             enrichment: None,
         };
         store
@@ -170,7 +170,7 @@ pub async fn submit_concepts(
                 algo_provenance: SmolStr::from(HUMAN_CURATED_PROVENANCE),
                 confidence: 1.0,
                 confidence_tier: ConfidenceTier::Extracted,
-                version: VersionWindow::open(edge_version),
+                version: SnapshotWindow::open(edge_version),
             })
             .collect();
         let expresses_written = edges.len() as u64;

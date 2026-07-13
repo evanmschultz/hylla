@@ -18,7 +18,7 @@ use thiserror::Error;
 use crate::ids::NodeId;
 use crate::node::Validate;
 use crate::scope::Scope;
-use crate::version::VersionWindow;
+use crate::snapshot::SnapshotWindow;
 
 /// Structural edge-table family discriminator (SPEC §4.1:672, §6.7:1513).
 ///
@@ -153,7 +153,7 @@ pub struct Edge {
     pub confidence_tier: ConfidenceTier,
     /// The `(version_start, version_end)` lineage window this edge is valid
     /// for.
-    pub version: VersionWindow,
+    pub version: SnapshotWindow,
 }
 
 impl Edge {
@@ -204,7 +204,7 @@ mod tests {
     use super::*;
     use crate::artifact::ArtifactRef;
     use crate::ids::NodeIdBuilder;
-    use crate::version::Version;
+    use crate::snapshot::Snapshot;
 
     fn edge() -> Edge {
         let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
@@ -219,7 +219,7 @@ mod tests {
             algo_provenance: SmolStr::from("tree-sitter@0.1.0"),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }
 

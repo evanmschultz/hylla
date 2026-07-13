@@ -46,7 +46,7 @@ use std::collections::{HashMap, HashSet};
 
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId, NodeIdBuilder, Scope,
-    SlugDeduper, Version, VersionWindow,
+    SlugDeduper, Snapshot, SnapshotWindow,
 };
 use thiserror::Error;
 
@@ -124,7 +124,7 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
     pub async fn build_file(
         &self,
         artifact: &ArtifactRef,
-        version: Version,
+        version: Snapshot,
         parsed: &ParsedFile,
     ) -> Result<BuildOutput, BuildError<R::Error>> {
         let scope = Scope::Artifact(artifact.clone());
@@ -489,7 +489,7 @@ async fn resolve_unmatched_group<R: NodeLookup>(
     kind: &str,
     members: &[(usize, String)],
     consumed_slugs: &HashSet<String>,
-    version: Version,
+    version: Snapshot,
 ) -> Result<(HashMap<usize, SlotDecision>, Vec<Node>), R::Error> {
     let mut own_anchor_ids = Vec::with_capacity(members.len());
     let mut prior_slugs: Vec<Option<String>> = Vec::with_capacity(members.len());
@@ -603,7 +603,7 @@ async fn resolve_unmatched_group<R: NodeLookup>(
     Ok((decisions, anchor_nodes))
 }
 
-fn file_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Version) -> Node {
+fn file_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -613,12 +613,12 @@ fn file_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Version) -
             locator: None,
             content: None,
         },
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
         enrichment: None,
     }
 }
 
-fn anchor_node(id: &NodeId, scope: &Scope, stable_slug: &str, version: Version) -> Node {
+fn anchor_node(id: &NodeId, scope: &Scope, stable_slug: &str, version: Snapshot) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -628,7 +628,7 @@ fn anchor_node(id: &NodeId, scope: &Scope, stable_slug: &str, version: Version) 
             locator: None,
             content: None,
         },
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
         enrichment: None,
     }
 }
@@ -637,7 +637,7 @@ fn decl_node(
     id: &NodeId,
     scope: &Scope,
     block: &crate::parser::ParsedBlock,
-    version: Version,
+    version: Snapshot,
 ) -> Node {
     Node {
         core: NodeCore {
@@ -648,12 +648,12 @@ fn decl_node(
             locator: Some(block.locator.clone()),
             content: None,
         },
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
         enrichment: None,
     }
 }
 
-fn import_target_node(id: &NodeId, scope: &Scope, target: &str, version: Version) -> Node {
+fn import_target_node(id: &NodeId, scope: &Scope, target: &str, version: Snapshot) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -663,12 +663,12 @@ fn import_target_node(id: &NodeId, scope: &Scope, target: &str, version: Version
             locator: None,
             content: None,
         },
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
         enrichment: None,
     }
 }
 
-fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) -> Edge {
+fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
     Edge {
         from: from.clone(),
         to: to.clone(),
@@ -678,11 +678,11 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) ->
         algo_provenance: "hylla-ingest.code_builder@0.1.0".into(),
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
     }
 }
 
-fn import_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) -> Edge {
+fn import_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
     Edge {
         from: from.clone(),
         to: to.clone(),
@@ -692,11 +692,11 @@ fn import_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) -> E
         algo_provenance: "hylla-ingest.imports@0.1.0".into(),
         confidence: 0.6,
         confidence_tier: ConfidenceTier::Inferred,
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
     }
 }
 
-fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) -> Edge {
+fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
     Edge {
         from: from.clone(),
         to: to.clone(),
@@ -709,6 +709,6 @@ fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) -> E
         algo_provenance: "hylla-ingest.rename_registry@0.1.0".into(),
         confidence: 0.8,
         confidence_tier: ConfidenceTier::Inferred,
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
     }
 }

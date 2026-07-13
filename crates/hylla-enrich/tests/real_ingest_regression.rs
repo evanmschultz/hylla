@@ -24,7 +24,7 @@ use hylla_ingest::builder::registry::NodeLookup;
 use hylla_ingest::parser::FileParser;
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, Enrichment,
-    EnrichmentStatus, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Version,
+    EnrichmentStatus, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
 };
 use hylla_storage::{Storage, StorageError};
 use hylla_storage_libsql::LibsqlStorage;
@@ -227,7 +227,7 @@ async fn containment_children_recalls_real_ingested_children_and_gate_rejects_be
         .parse_file(&file_path)
         .expect("real bage parse of the fixture file");
     let build = CodeBuilder::new(&shared)
-        .build_file(&artifact, Version::new(1), &parsed)
+        .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .expect("real CodeBuilder::build_file over the parsed fixture");
     assert!(

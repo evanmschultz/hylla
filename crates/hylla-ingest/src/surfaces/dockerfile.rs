@@ -7,7 +7,7 @@
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
-    ArtifactRef, LocatorError, Node, NodeCore, NodeIdBuilder, Scope, Version, VersionWindow,
+    ArtifactRef, LocatorError, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
 use ignore::WalkBuilder;
 use thiserror::Error;
@@ -64,7 +64,7 @@ impl SurfaceWalker for DockerfileWalker {
         &self,
         root: &Utf8Path,
         artifact: &ArtifactRef,
-        version: Version,
+        version: Snapshot,
     ) -> Result<BuildOutput, DockerfileError> {
         let mut builder = WalkBuilder::new(root.as_std_path());
         builder.sort_by_file_name(|a, b| a.cmp(b));
@@ -118,7 +118,7 @@ impl SurfaceWalker for DockerfileWalker {
                     locator: Some(locator),
                     content: None,
                 },
-                version: VersionWindow::open(version),
+                version: SnapshotWindow::open(version),
                 enrichment: None,
             });
         }
@@ -161,7 +161,7 @@ mod tests {
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
 
         let out = DockerfileWalker
-            .walk(&root, &artifact(), Version::new(1))
+            .walk(&root, &artifact(), Snapshot::new(1))
             .expect("walk repo tree");
 
         assert_eq!(out.nodes.len(), 2);
@@ -189,7 +189,7 @@ mod tests {
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
 
         let out = DockerfileWalker
-            .walk(&root, &artifact(), Version::new(1))
+            .walk(&root, &artifact(), Snapshot::new(1))
             .expect("walk repo tree");
 
         assert_eq!(

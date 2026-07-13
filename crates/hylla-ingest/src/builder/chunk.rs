@@ -26,8 +26,8 @@
 //! mirrors the spec defaults so a config-free path still chunks sanely.
 
 use hylla_model::{
-    ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId, Scope, Version,
-    VersionWindow,
+    ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId, Scope, Snapshot,
+    SnapshotWindow,
 };
 use thiserror::Error;
 
@@ -160,7 +160,7 @@ pub fn build_page_chunks(
     scope: &Scope,
     page_id: &NodeId,
     page_segments: &[String],
-    version: Version,
+    version: Snapshot,
     page_text: &str,
     params: &ChunkParams,
 ) -> ChunkBuildOutput {
@@ -306,7 +306,7 @@ fn overlap_tail(prev: &str, overlap: usize) -> String {
 /// One `doc.Chunk` leaf. `locator: None` because page-extracted text has no
 /// byte range in the source file (see module doc); its text lives in
 /// `content` so summarization/embedding can read it directly.
-fn chunk_node(id: &NodeId, scope: &Scope, name: &str, content: String, version: Version) -> Node {
+fn chunk_node(id: &NodeId, scope: &Scope, name: &str, content: String, version: Snapshot) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -316,12 +316,12 @@ fn chunk_node(id: &NodeId, scope: &Scope, name: &str, content: String, version: 
             locator: None,
             content: Some(content),
         },
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
         enrichment: None,
     }
 }
 
-fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) -> Edge {
+fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
     Edge {
         from: from.clone(),
         to: to.clone(),
@@ -331,7 +331,7 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) ->
         algo_provenance: "hylla-ingest.chunk_builder@0.1.0".into(),
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
     }
 }
 
@@ -460,7 +460,7 @@ mod tests {
             &scope,
             &page_id,
             &segments,
-            Version::new(1),
+            Snapshot::new(1),
             &text,
             &p,
         );
@@ -469,7 +469,7 @@ mod tests {
             &scope,
             &page_id,
             &segments,
-            Version::new(1),
+            Snapshot::new(1),
             &text,
             &p,
         );
@@ -492,7 +492,7 @@ mod tests {
             &scope,
             &page_id,
             &segments,
-            Version::new(1),
+            Snapshot::new(1),
             &text,
             &ChunkParams::new(500, 1000, 0).unwrap(),
         );

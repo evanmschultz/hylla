@@ -79,7 +79,7 @@ mod tests {
     use crate::artifact::ArtifactRef;
     use crate::ids::NodeIdBuilder;
     use crate::node::NodeCore;
-    use crate::version::{Version, VersionWindow};
+    use crate::snapshot::{Snapshot, SnapshotWindow};
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/me/foo", "main").unwrap()
@@ -96,7 +96,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }
@@ -151,7 +151,7 @@ mod tests {
             algo_provenance: SmolStr::from("tree-sitter@0.1.0"),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         });
 
         assert_eq!(

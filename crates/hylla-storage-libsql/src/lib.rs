@@ -103,10 +103,10 @@ pub enum LibsqlError {
     )]
     EvictionRequiresVersion,
 
-    /// A version-window transition was invalid (e.g. attempting to close a
-    /// window at a non-forward version).
-    #[error("version window transition invalid: {0}")]
-    Version(#[from] ModelError),
+    /// A snapshot-window transition was invalid (e.g. attempting to close a
+    /// window at a non-forward snapshot).
+    #[error("snapshot window transition invalid: {0}")]
+    Snapshot(#[from] ModelError),
 
     /// A row read back from storage could not be reconstructed into a valid
     /// domain value — an invariant this crate itself is responsible for

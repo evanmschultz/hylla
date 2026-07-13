@@ -78,7 +78,7 @@ pub async fn enrichment_ready<S: EnrichmentStore>(
 mod tests {
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus,
-        Node, NodeCore, NodeIdBuilder, Version, VersionWindow,
+        Node, NodeCore, NodeIdBuilder, Snapshot, SnapshotWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use hylla_test_support::fixtures::test_artifact;
@@ -104,7 +104,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(version)),
+            version: SnapshotWindow::open(Snapshot::new(version)),
             enrichment: None,
         }
     }
@@ -119,7 +119,7 @@ mod tests {
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(version)),
+            version: SnapshotWindow::open(Snapshot::new(version)),
         }
     }
 
@@ -133,7 +133,7 @@ mod tests {
             algo_provenance: "hylla-ingest.imports@0.1.0".into(),
             confidence: 0.6,
             confidence_tier: ConfidenceTier::Inferred,
-            version: VersionWindow::open(Version::new(version)),
+            version: SnapshotWindow::open(Snapshot::new(version)),
         }
     }
 

@@ -107,7 +107,7 @@ pub async fn imports_find(
 mod tests {
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, HashHex, Locator, Node, NodeCore,
-        NodeIdBuilder, Version, VersionWindow,
+        NodeIdBuilder, Snapshot, SnapshotWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
@@ -128,7 +128,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }
@@ -159,7 +159,7 @@ mod tests {
                 }),
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }
@@ -174,7 +174,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }
 
@@ -258,7 +258,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         };
 
         storage
@@ -319,7 +319,7 @@ mod tests {
                 scope: scope.clone(),
                 evict_file_paths: vec!["main.rs".into()],
                 nodes: vec![Node {
-                    version: VersionWindow::open(Version::new(2)),
+                    version: SnapshotWindow::open(Snapshot::new(2)),
                     ..bump
                 }],
                 edges: Vec::new(),

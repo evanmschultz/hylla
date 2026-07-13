@@ -17,7 +17,7 @@ use hylla_blob_fs::FsBlobStore;
 use hylla_config::Resolved;
 use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::{IngestPipeline, IngestReport};
-use hylla_model::{ArtifactRef, Version};
+use hylla_model::{ArtifactRef, Snapshot};
 
 use crate::cmd::common;
 
@@ -48,7 +48,7 @@ pub async fn run(config_path: Option<&Utf8Path>, args: IngestArgs) -> anyhow::Re
     let storage = common::open_storage(config_path).await?;
     let artifact = ArtifactRef::new(args.artifact_id, args.branch)
         .context("construct ArtifactRef from --artifact-id/--branch")?;
-    let version = Version::new(args.version.unwrap_or_else(default_version));
+    let version = Snapshot::new(args.version.unwrap_or_else(default_version));
     let blobs = FsBlobStore::new(Utf8PathBuf::from(".hylla/blobs"));
 
     let doc_loader = resolve_doc_loader(config_path)?;

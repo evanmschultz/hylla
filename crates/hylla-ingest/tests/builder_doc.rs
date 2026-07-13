@@ -8,7 +8,7 @@
 
 use camino::Utf8PathBuf;
 use hylla_ingest::builder::{DocBuilder, DocLoadBuilder, NodeLookup};
-use hylla_model::{ArtifactRef, Node, NodeId, Scope, Version};
+use hylla_model::{ArtifactRef, Node, NodeId, Scope, Snapshot};
 use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
 use tempfile::TempDir;
 
@@ -56,7 +56,7 @@ async fn builder_doc_markdown_fixture_yields_a_nested_section_chain_with_slugs()
     );
 
     let out = DocBuilder::new(&reader)
-        .build_file(&artifact, Version::new(1), &path)
+        .build_file(&artifact, Snapshot::new(1), &path)
         .await
         .expect("build markdown file");
 
@@ -123,7 +123,7 @@ async fn builder_doc_preamble_before_first_heading_does_not_mint_a_phantom_secti
     );
 
     let out = DocBuilder::new(&reader)
-        .build_file(&artifact, Version::new(1), &path)
+        .build_file(&artifact, Snapshot::new(1), &path)
         .await
         .expect("build markdown file with preamble");
 
@@ -169,7 +169,7 @@ async fn builder_doc_headless_markdown_yields_no_phantom_section() {
     let path = write_markdown(&dir, "Just a paragraph, no heading at all.\n");
 
     let out = DocBuilder::new(&reader)
-        .build_file(&artifact, Version::new(1), &path)
+        .build_file(&artifact, Snapshot::new(1), &path)
         .await
         .expect("build headless markdown file");
 
@@ -194,7 +194,7 @@ async fn builder_doc_heading_rename_reingest_keeps_the_primary_id_and_mints_an_a
 
     let path_v1 = write_markdown(&dir, "# Title\n\n## Overview\n\nBody.\n");
     let out_v1 = DocBuilder::new(&reader)
-        .build_file(&artifact, Version::new(1), &path_v1)
+        .build_file(&artifact, Snapshot::new(1), &path_v1)
         .await
         .expect("build v1");
     let overview_id = out_v1
@@ -219,7 +219,7 @@ async fn builder_doc_heading_rename_reingest_keeps_the_primary_id_and_mints_an_a
     // v2 renames "Overview" -> "Summary" in place.
     let path_v2 = write_markdown(&dir, "# Title\n\n## Summary\n\nBody.\n");
     let out_v2 = DocBuilder::new(&reader)
-        .build_file(&artifact, Version::new(2), &path_v2)
+        .build_file(&artifact, Snapshot::new(2), &path_v2)
         .await
         .expect("build v2");
 
@@ -321,7 +321,7 @@ async fn builder_doc_pdf_fixture_yields_doc_and_page_nodes_with_blob_refs_and_pa
 
     let artifact = ArtifactRef::new("github.com/me/doc-pdf", "main").unwrap();
     let out = DocLoadBuilder::new(&loader)
-        .build_file(&artifact, Version::new(1), &pdf_path, &blobs)
+        .build_file(&artifact, Snapshot::new(1), &pdf_path, &blobs)
         .await
         .expect("build pdf doc load output");
 

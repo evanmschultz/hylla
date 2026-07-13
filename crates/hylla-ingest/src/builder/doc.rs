@@ -31,7 +31,7 @@ use bage::region::hash_region;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, HashHex, Locator, LocatorError, Node, NodeCore,
-    NodeId, NodeIdBuilder, Scope, SlugDeduper, Version, VersionWindow, derive_slug,
+    NodeId, NodeIdBuilder, Scope, SlugDeduper, Snapshot, SnapshotWindow, derive_slug,
 };
 use thiserror::Error;
 
@@ -101,7 +101,7 @@ impl<'r, R: NodeLookup> DocBuilder<'r, R> {
     pub async fn build_file(
         &self,
         artifact: &ArtifactRef,
-        version: Version,
+        version: Snapshot,
         file_path: &Utf8Path,
     ) -> Result<DocBuildOutput, DocBuildError<R::Error>> {
         let src = std::fs::read(file_path).map_err(|source| DocBuildError::Read {
@@ -307,7 +307,7 @@ fn node_text(n: &MdNode, src: &[u8]) -> String {
         .to_string()
 }
 
-fn file_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Version) -> Node {
+fn file_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -317,12 +317,12 @@ fn file_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Version) -
             locator: None,
             content: None,
         },
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
         enrichment: None,
     }
 }
 
-fn anchor_node(id: &NodeId, scope: &Scope, stable_slug: &str, version: Version) -> Node {
+fn anchor_node(id: &NodeId, scope: &Scope, stable_slug: &str, version: Snapshot) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -332,7 +332,7 @@ fn anchor_node(id: &NodeId, scope: &Scope, stable_slug: &str, version: Version) 
             locator: None,
             content: None,
         },
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
         enrichment: None,
     }
 }
@@ -342,7 +342,7 @@ fn section_node(
     scope: &Scope,
     title: &str,
     locator: Locator,
-    version: Version,
+    version: Snapshot,
 ) -> Node {
     Node {
         core: NodeCore {
@@ -353,12 +353,12 @@ fn section_node(
             locator: Some(locator),
             content: None,
         },
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
         enrichment: None,
     }
 }
 
-fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) -> Edge {
+fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
     Edge {
         from: from.clone(),
         to: to.clone(),
@@ -368,11 +368,11 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) ->
         algo_provenance: "hylla-ingest.doc_builder@0.1.0".into(),
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
     }
 }
 
-fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) -> Edge {
+fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
     Edge {
         from: from.clone(),
         to: to.clone(),
@@ -383,6 +383,6 @@ fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) -> E
         algo_provenance: "hylla-ingest.doc_rename_registry@0.1.0".into(),
         confidence: 0.8,
         confidence_tier: ConfidenceTier::Inferred,
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
     }
 }

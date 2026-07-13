@@ -10,8 +10,8 @@
 mod support;
 
 use hylla_model::{
-    ArtifactRef, ChangeSet, HashHex, Locator, Node, NodeCore, NodeIdBuilder, Scope, Version,
-    VersionWindow,
+    ArtifactRef, ChangeSet, HashHex, Locator, Node, NodeCore, NodeIdBuilder, Scope, Snapshot,
+    SnapshotWindow,
 };
 use hylla_storage::Storage;
 use pretty_assertions::assert_eq;
@@ -63,7 +63,7 @@ fn code_node(name: &str, locator: Locator) -> Node {
             locator: Some(locator),
             content: None,
         },
-        version: VersionWindow::open(Version::new(1)),
+        version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
     }
 }
@@ -110,7 +110,7 @@ async fn zizmor_sarif_lands_finding_nodes_edged_to_the_real_workflow_nodes() {
         .count();
     assert_eq!(excessive_permissions, 1);
 
-    let report = hylla_checks::land_findings(&store, &artifact, Version::new(2), &findings)
+    let report = hylla_checks::land_findings(&store, &artifact, Snapshot::new(2), &findings)
         .await
         .expect("landing real zizmor findings");
 
@@ -182,7 +182,7 @@ async fn osv_scanner_sarif_lands_and_edges_by_basename_only() {
     let findings = load_findings("osv_scanner_real.sarif.json");
     assert_eq!(findings.len(), 1);
 
-    let report = hylla_checks::land_findings(&store, &artifact, Version::new(2), &findings)
+    let report = hylla_checks::land_findings(&store, &artifact, Snapshot::new(2), &findings)
         .await
         .expect("landing real osv-scanner findings");
 
@@ -215,7 +215,7 @@ async fn a_finding_with_no_resolvable_target_lands_unmatched_not_dropped() {
     let report = hylla_checks::land_findings(
         &store,
         &artifact,
-        Version::new(1),
+        Snapshot::new(1),
         std::slice::from_ref(&finding),
     )
     .await
@@ -314,7 +314,7 @@ async fn same_rule_at_two_locations_keeps_stable_identity_across_reordering() {
     let report_1 = hylla_checks::land_findings(
         &store,
         &artifact,
-        Version::new(2),
+        Snapshot::new(2),
         &[finding_ci.clone(), finding_release.clone()],
     )
     .await
@@ -337,7 +337,7 @@ async fn same_rule_at_two_locations_keeps_stable_identity_across_reordering() {
     hylla_checks::land_findings(
         &store,
         &artifact,
-        Version::new(3),
+        Snapshot::new(3),
         &[finding_release, finding_ci],
     )
     .await
@@ -386,7 +386,7 @@ async fn empty_findings_batch_is_a_no_op() {
     let store = TestStore::open().await;
     let artifact = artifact();
 
-    let report = hylla_checks::land_findings(&store, &artifact, Version::new(1), &[])
+    let report = hylla_checks::land_findings(&store, &artifact, Snapshot::new(1), &[])
         .await
         .expect("empty batch");
     assert_eq!(report, hylla_checks::LandReport::default());
