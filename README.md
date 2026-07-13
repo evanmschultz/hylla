@@ -109,11 +109,11 @@ research pass) — this README intentionally does not hardcode version numbers.
 
 ## Honesty
 
-- **Security is a cat-and-mouse game.** Hylla does not claim to solve
-  vulnerability detection. Its value is JOINING findings across surfaces in the
-  graph — ingesting commodity scanner output (OSV-Scanner, govulncheck, zizmor,
-  hadolint, Trivy) as SARIF and correlating it — not re-detecting what those
-  tools already find. Coverage is partial and always catching up.
+- **Reducing attack surface is a cat-and-mouse game.** Hylla does not claim to
+  solve vulnerability detection. Its value is JOINING findings across surfaces in
+  the graph — ingesting commodity scanner output (OSV-Scanner, govulncheck,
+  zizmor, hadolint, Trivy) as SARIF and correlating it — not re-detecting what
+  those tools already find. Coverage is partial and always catching up.
 - **Prompt-injection is a tracked, first-class open question**, not a solved
   problem. It does not block shipping the core; mitigation is iterative.
 - Other open questions we want help on: re-examination (when to re-summarize as

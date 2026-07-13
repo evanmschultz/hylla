@@ -31,7 +31,7 @@
 - Execution model: thinking agents run HEADLESS in `~tmp/`-style isolated dirs, each with own
   settings + own **lagom-based MCP servers** → lagom DUAL PURPOSE (R-F): context minimality
   (everything the agent needs) AND authority gating (structurally nothing more, reads included);
-  orchs/users minting policies right IS the security model — that is the name's meaning.
+  orchs/users minting policies right IS the authority model — that is the name's meaning.
   Policies pin branch + snapshot/version bounds as fixed tool args per spawn (R-E); no parent
   MCP inheritance. Users burn their own subscriptions/API keys → zero Hylla-side LLM infra.
 - Defaults built in: codex + claude-code subscription profiles; omp → OpenRouter w/ reasonable
@@ -232,7 +232,7 @@ Full synthesis: session scratchpad; per-agent reports in workflow journal. Verdi
   filterable, NEVER artifact-copy-per-branch. Lagom pins branch + snapshot/version bounds as
   fixed tool args per spawn. Graph/GDD tools expose these filter params uniformly.
 - **R-F Lagom dual purpose**: context minimality AND authority gating (reads included); minting
-  policies right = the security model.
+  policies right = the authority model.
 - **R-G Enforcement**: profiles deny built-in Read/Edit/Write + raw git; GDD MCP = only file
   surface; `hylla_gdd_commit` = only commit surface; install-hooks guard = roadmap; dirty-tree
   ingest = typed reject + `allow_dirty`.

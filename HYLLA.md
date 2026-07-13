@@ -77,14 +77,14 @@ Decided, load-bearing every wave:
   concept-mapping — runs in its OWN short-lived isolated tmp dir w/ own settings.json + own
   lagom-gated MCP config, no parent inheritance. **Lagom = DUAL purpose**: context minimality
   (everything the agent needs) AND authority gating (structurally nothing more, READS included);
-  minting policies right IS the security model — policies pin branch + snapshot/version bounds
+  minting policies right IS the authority model — policies pin branch + snapshot/version bounds
   as fixed tool args → agents structurally cannot read OR write other branches. Internal agents reach code ONLY via the gated
   GDD MCP — never a real-project `cwd` (`cwd` = RunDir-relative only; cwd-escape designed out);
   agent profiles deny built-in Read/Edit/Write AND raw git — GDD MCP = only file surface,
   `hylla_gdd_commit` = only commit surface; dirty-git-tree ingest = typed reject default +
   explicit `allow_dirty`.
   ONLY the orchestrating consumer harness runs from project cwd. Isolation-by-construction =
-  the security model (orphan reap, config non-inherit, cwd-escape all structural). 10-field
+  the authority model (orphan reap, config non-inherit, cwd-escape all structural). 10-field
   tuple in settings.db; secrets = NAMES persist, resolved values spawn-time-only never
   serialized. Embeddings = own openai-compat adapter (user-configured); everything customizable.
 - **Agent tool-call audit (ratified; SPEC §1.1.31, §14.5)**: every hylla-spawned agent's full
@@ -125,7 +125,7 @@ cargo nextest run -p <crate>     # focused tests
 ```
 
 **Dependency policy:** absolute latest STABLE of every dep; `latest` buggy → fix root cause,
-never downgrade; `[patch]`/git-rev = security/forks only; verified pins + sources in
+never downgrade; `[patch]`/git-rev = vuln-fix/forks only; verified pins + sources in
 `docs/DEPENDENCIES.md`; audit before each wave. Orch may `cargo add`/`update`; agents NEVER
 (surface to orch). **NEVER assume a "latest" version** — verify the concrete artifact
 (crates.io/docs.rs/GitHub release) and cite it.
@@ -139,7 +139,7 @@ Every change is judged against ALL of these, not just "it works":
   real bage, real-data fixtures; env-gated tiers report SKIP, never false PASS.
 - **Performance**: bounded concurrency (limiter/JoinSet), cursor-drained reads, no unbounded
   fire-and-forget; fast good code beats clever code.
-- **Security**: reduced attack surface; capability-scoped sandbox for hooks; fenced untrusted
+- **Hardening**: reduced attack surface; capability-scoped sandbox for hooks; fenced untrusted
   content; typed input validation at every parse boundary (SARIF/PDF/MCP/config); no secrets in
   config (env overrides); see `SECURITY.md`.
 - **Size**: small-ish fast binary. Budget (xtask-enforced): full CLI ≤30 MiB (target 26),

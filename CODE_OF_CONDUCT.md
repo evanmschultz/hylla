@@ -21,6 +21,8 @@ Escalation ladder, at maintainer discretion:
 
 ## Reporting
 
-Email **evan@hylla.io** with subject `[Hylla conduct]`. Reports are handled privately.
+Email **‹CONTACT-ADDRESS-TBD›** with subject `[Hylla conduct]` (maintainer must set a real,
+routable address before any public release — this is a placeholder, not a live inbox). Reports
+are handled privately.
 
 Inspired by the Contributor Covenant, kept deliberately short.

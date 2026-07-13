@@ -2,7 +2,8 @@
 
 ## Reporting a vulnerability
 
-Email **security@hylla.io**. Do not open a public issue. Include:
+Email **‹CONTACT-ADDRESS-TBD›** (maintainer must set a real, routable address before any public
+release — this is a placeholder, not a live inbox). Do not open a public issue. Include:
 
 1. What the issue is and what it lets an attacker do.
 2. Steps to reproduce (a small PoC is great).
