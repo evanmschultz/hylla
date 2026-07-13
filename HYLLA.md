@@ -104,15 +104,19 @@ Decided, load-bearing every wave:
   untrusted content fenced ⟪HYLLA_DATA⟫ (helper in hylla-llm).
 - **FIVE INVARIANTS (SPEC §1.1.22–26)**: NO SILENT CAPS · SEARCH-FIRST · AGENT-DRIVEN
   ENRICHMENT default · PER-MODEL THRESHOLDS · GENERATED TOOL DOCS.
-- **Trust boundary (ratified 2026-07-13, amended same day)**: Hylla-as-db = STATIC ANALYSIS
-  ONLY — never executes ingested code (ingest git reader = pure-Rust gix `Options::isolated()`,
-  no subprocess — F2 REVERSED; untrusted content always fenced ⟪HYLLA_DATA⟫). GDD/editing =
-  TRUSTED (dev-owned) code ONLY, NEVER untrusted — enforced by an MVP **trust popup** (user
-  approves before Hylla operates on a repo/artifact; marking persisted in settings.db; GDD/edit
-  tools refuse on untrusted). bage LSP/format/lang-tools = core GDD-IDE features, trusted-code-
-  only by the same gate. pdfium hostile-PDF class: pure-Rust pre-parse gate (MVP wave-2) +
-  subprocess+OS-sandbox worker (roadmap RM22 — wasm-first AMENDED OUT, premise false; SPEC
-  §12.24).
+- **Trust boundary (ratified 2026-07-13, amended same day)**: TWO surfaces, distinct rules.
+  (1) **Ingestion** — MAY target untrusted sources (deps, third-party repos, arbitrary PDFs):
+  git clone + STATIC ANALYSIS ONLY, NEVER runs code and NEVER runs code-executing git ops
+  (no `git status`-class ops on untrusted; ingest git reader = pure-Rust gix
+  `Options::isolated()`, no subprocess — F2 REVERSED; untrusted content always fenced
+  ⟪HYLLA_DATA⟫). (2) **GDD/editing** — TRUSTED (dev-owned/actively-worked) repos ONLY, NEVER
+  untrusted; gated by an MVP **trust popup** (VS Code/Claude Code-style "do you trust this?";
+  dirs+repos persisted in settings.db; GDD/edit tools refuse on untrusted). On trusted repos,
+  git status/LSP/format (bage GDD-IDE tools) are legitimate wanted features. QA discipline:
+  falsifiers do NOT hunt untrusted-repo exec vulns on GDD paths (trusted by definition); they
+  DO hunt them on ingest/static-analysis/PDF surfaces. pdfium hostile-PDF class: pure-Rust
+  pre-parse gate (MVP wave-2) + subprocess+OS-sandbox worker (roadmap RM22 — wasm-first
+  AMENDED OUT, premise false; SPEC §12.24).
 - **Comms/metrics rigor (ratified 2026-07-13)**: all outward docs/claims = paper posture — only
   what we've DONE, reproducible methodology (record method + data for every published metric),
   acknowledged gaps, no grand claims; GDD harness-drift caveat stated where relevant.
