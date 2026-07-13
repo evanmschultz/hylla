@@ -11,12 +11,20 @@
 //! tests are allowed to read real env vars directly (e.g. `HYLLA_TEST_OLLAMA`
 //! opt-in gates), per the exemption list below.
 //!
-//! Exemptions (all four apply independently):
+//! Exemptions (all five apply independently):
 //! 1. `crates/hylla-config/**` — the one legitimate reader.
 //! 2. Any file under a `tests/` directory (integration test binaries).
 //! 3. Any line nested inside a `#[cfg(test)]`-attributed item/module.
 //! 4. `env::args`/`env::args_os` (process argv, not an env var read) is
 //!    never flagged — only `var`/`var_os`/`vars`/`vars_os`.
+//! 5. `app/src-tauri/src/modules/**` — the vendored terax fork's OWN
+//!    terminal-emulation modules (pty/shell_init, lsp/env, workspace,
+//!    history, agent). WHY: `app/` is a hard-fork excluded from the cargo
+//!    workspace (HYLLA.md §10); those modules read SHELL/PATH/ZDOTDIR/
+//!    HISTFILE/APPDIR/etc. to EMULATE a terminal — terax's own env
+//!    conventions, not hylla config. The HYLLA integration edge
+//!    (`app/src-tauri/src/hylla.rs`, `lib.rs`) stays GUARDED: it must
+//!    still route env through `hylla-config` (SPEC §14.3).
 //!
 //! `xtask` itself is exempt by construction: [`scan_roots`] only walks
 //! `crates/*/src` and `app/src-tauri/src`, never `xtask/`.
@@ -116,14 +124,24 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-/// Exemption (1) `hylla-config/**` and (2) any `tests/` directory —
-/// checked on the path itself, not the file contents.
+/// Exemption (1) `hylla-config/**`, (2) any `tests/` directory, and (5)
+/// the terax fork's own `app/src-tauri/src/modules/**` terminal-emulation
+/// modules — checked on the path itself, not the file contents. The
+/// `src-tauri`-anchored `modules` segment keeps the exemption from leaking
+/// to any crate that happens to name a dir `modules`, and leaves the HYLLA
+/// integration edge (`app/src-tauri/src/hylla.rs`, `lib.rs`) guarded.
 fn is_exempt_path(path: &Path) -> bool {
     let components: Vec<_> = path
         .components()
         .filter_map(|c| c.as_os_str().to_str())
         .collect();
-    components.contains(&"hylla-config") || components.contains(&"tests")
+    if components.contains(&"hylla-config") || components.contains(&"tests") {
+        return true;
+    }
+    // (5) `.../src-tauri/.../modules/...`: terax-fork modules only.
+    let tauri = components.iter().position(|&c| c == "src-tauri");
+    let modules = components.iter().position(|&c| c == "modules");
+    matches!((tauri, modules), (Some(t), Some(m)) if m > t)
 }
 
 /// Lexer carry-state for the brace-depth tracker: the token context the
@@ -556,6 +574,51 @@ mod tests {
         let violations = scan(dir.path()).unwrap();
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].line, 10);
+    }
+
+    /// Exemption (5), both directions: a read under the terax fork's
+    /// `app/src-tauri/src/modules/**` is exempt, but the HYLLA integration
+    /// edge (`app/src-tauri/src/hylla.rs`) is NOT — it must still route env
+    /// through hylla-config (SPEC §14.3) — and `crates/*/src` stays guarded.
+    #[test]
+    fn terax_modules_exempt_but_hylla_edge_and_crates_still_guarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let modules = dir
+            .path()
+            .join("app")
+            .join("src-tauri")
+            .join("src")
+            .join("modules")
+            .join("pty");
+        std::fs::create_dir_all(&modules).unwrap();
+        write_file(
+            &modules.join("shell_init.rs"),
+            "pub fn shell() { let _ = std::env::var(\"SHELL\"); }\n",
+        );
+        // HYLLA integration edge — sibling of modules/, MUST stay guarded.
+        let edge = dir.path().join("app").join("src-tauri").join("src");
+        write_file(
+            &edge.join("hylla.rs"),
+            "pub fn cfg() { let _ = std::env::var(\"HYLLA_DATA_DIR\"); }\n",
+        );
+        // Ordinary crate src — MUST stay guarded.
+        let crate_src = dir.path().join("crates").join("hylla-fake").join("src");
+        std::fs::create_dir_all(&crate_src).unwrap();
+        write_file(
+            &crate_src.join("lib.rs"),
+            "pub fn oops() { let _ = std::env::var(\"X\"); }\n",
+        );
+
+        let violations = scan(dir.path()).unwrap();
+        // modules read exempt; hylla.rs + crate read both flagged.
+        assert_eq!(violations.len(), 2);
+        let files: Vec<_> = violations
+            .iter()
+            .map(|v| v.file.file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert!(files.contains(&"hylla.rs"));
+        assert!(files.contains(&"lib.rs"));
+        assert!(!files.contains(&"shell_init.rs"));
     }
 
     fn write_file(path: &Path, content: &str) {
