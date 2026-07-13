@@ -338,3 +338,17 @@ genuinely DISJOINT non-port crates parallelize in one worktree; (c) otherwise us
 F1 fix completes the graph_head rollout to all implementors + fixes the growth-token doc bug
 (graph_head is a GROWTH marker: new nodes/edges/forward snapshots — in-place enrichment upserts at
 the same version_start are invisible to it; FE must not use it to detect enrichment changes).
+
+## DL-24 · Dev rulings at handoff review (2026-07-13, pre-ultracode-resume)
+Dev answered the standing flags + scope/push questions:
+- **DL-22 REVERSED — build the discriminator-column design NOW.** Git ordinals become
+  range-queryable AS versions at MVP: `snapshot_versions` gains a version-scheme discriminator
+  (semver-bitpack | git-ordinal), V4 resolvers order per-scheme, never cross-scheme. Pulls the
+  RM14 slice forward; version=NULL interim (DL-22) is superseded once the unit lands. Unit =
+  SERIAL (storage schema + V4 resolver + all ingest entrypoints), fable falsification.
+- **BC1 band-consistency sweep pulled INTO wave-2 (not deferred).** ~60-file mechanical sweep:
+  raw `Snapshot::new(N)` prod mints in enrich/concept/debrief/sarif + any non-CLI/non-GDD write
+  path → ratified `Snapshot::committed` ctor; contract suite re-run. Run EARLY, before
+  workflow/weights lanes build on those paths.
+- **Track S CONFIRMED in-MVP** (S1–S4, per plan wave-2 slot after Sk1).
+- **Push policy: standing consent — push main now + after each green group.**
