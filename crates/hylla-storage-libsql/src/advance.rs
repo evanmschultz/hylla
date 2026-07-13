@@ -30,11 +30,24 @@
 //! (expected snapshot + `region_hash`) as an advance; only the write leg
 //! differs (a bare window-close, no insert/UPDATE-of-content). Advances and
 //! closes mix freely in ONE all-or-nothing fold.
+//!
+//! [`advance_working_set`](LibsqlStorage::advance_working_set) also folds in an
+//! OPEN op (DL-9 — a mid-session file CREATE / `move` DESTINATION): it INSERTs
+//! the FIRST working row for an identity that has NO open row yet, at the
+//! caller-derived `working(N, seq)`. It is the create/move-dest write path that
+//! keeps a whole-file leg off `apply`'s committed-only guard (which typed-rejects
+//! any working-band `version_start` once the artifact has committed history).
+//! Unlike an advance/close it runs no prior-row CAS — its gate is open-row
+//! ABSENCE (an existing open row is a LOUD [`WorkingAdvanceConflict::AlreadyOpen`]
+//! reject). Opens, advances, and closes mix freely in ONE all-or-nothing fold
+//! (a `move` is one Open for the destination + one Close per source row).
 
 use std::collections::HashSet;
 
 use hylla_model::{ChangeSetError, Locator, NodeId, Snapshot, SnapshotWindow, Validate};
-use hylla_storage::{WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingSetOp};
+use hylla_storage::{
+    WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingOpen, WorkingSetOp,
+};
 use libsql::{Transaction, TransactionBehavior};
 
 use crate::{LibsqlError, LibsqlStorage, scope_columns};
@@ -100,6 +113,13 @@ async fn validate_and_plan(
     tx: &Transaction,
     op: &WorkingSetOp,
 ) -> Result<AdvancePlan, LibsqlError> {
+    // OPEN (DL-9 create / move-dest): no prior-row CAS — assert open-row ABSENCE
+    // and plan a fresh INSERT at the caller-derived working snapshot. Handled
+    // first so the CAS read below never runs on an op with no row to anchor.
+    if let WorkingSetOp::Open(o) = op {
+        return validate_and_plan_open(tx, o).await;
+    }
+
     let id = op.id();
     let (scope_kind, artifact_id, branch) = scope_columns(op.scope());
     let node_id = id.as_str();
@@ -167,11 +187,119 @@ async fn validate_and_plan(
     })
 }
 
+/// CAS-less read leg for ONE [`WorkingSetOp::Open`] (DL-9 create / move-dest):
+/// asserts the identity has NO open row under `tx`'s write lock — the
+/// anti-clobber gate an open runs INSTEAD of a prior-row compare-and-set (there
+/// is no prior row to anchor a snapshot/`region_hash` against). An existing open
+/// row is a typed [`WorkingAdvanceConflict::AlreadyOpen`] reject naming the node;
+/// otherwise it plans a fresh INSERT at the node's caller-derived
+/// `version.version_start` (honored verbatim — see [`WorkingOpen`]), carrying the
+/// node's OWN enrichment blob (a create's is normally `None`). Performs NO
+/// writes, so a reject here (before any `execute_plan`) guarantees zero writes
+/// across the fold.
+async fn validate_and_plan_open(
+    tx: &Transaction,
+    o: &WorkingOpen,
+) -> Result<AdvancePlan, LibsqlError> {
+    let id = &o.node.core.id;
+    let (scope_kind, artifact_id, branch) = scope_columns(&o.node.core.scope);
+
+    // Anti-clobber gate: the identity must have NO open row (an open mints the
+    // FIRST working row for a fresh/previously-closed identity). Read under the
+    // transaction's write lock so the check-then-insert is race-free.
+    let mut rows = tx
+        .query(
+            "SELECT 1 FROM nodes
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+               AND version_end IS NULL",
+            (scope_kind, artifact_id, branch, id.as_str()),
+        )
+        .await?;
+    if rows.next().await?.is_some() {
+        return Err(advance_conflict(id, WorkingAdvanceConflict::AlreadyOpen));
+    }
+
+    Ok(AdvancePlan {
+        new_snapshot: o.node.version.version_start,
+        // An open closes no committed row and mints no history close — it is
+        // neither a first-edit advance nor an in-place one.
+        first_edit: false,
+        // No prior open row to guard on; the write leg is a plain INSERT.
+        open_start: 0,
+        // The fresh node's OWN enrichment (projected via the shared json_extract
+        // INSERT), not carried from a prior row — a create has no predecessor.
+        carried_enrichment: o
+            .node
+            .enrichment
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?,
+    })
+}
+
+/// INSERTs one FRESH open working row for `node` at `new_snapshot`, projecting
+/// its `enrichment_json` into the queryable `enrichment_status`/`review_due`/
+/// `review_pass` columns via the SAME `json_extract` shape `apply` uses (so a
+/// filter over those columns can never disagree with the blob). Shared by an
+/// advance's first-edit close+insert and an OPEN's create/move-dest insert — the
+/// two write legs that mint a brand-new working row. A plain INSERT (never an
+/// upsert): the caller already proved the target `version_start` is free (a
+/// first edit closed the committed row; an open asserted no open row and lands
+/// strictly above closed history), so a PK collision here is a real invariant
+/// break the backend surfaces LOUD rather than a silent `DO UPDATE` resurrection.
+async fn insert_working_row(
+    tx: &Transaction,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    node: &hylla_model::Node,
+    new_snapshot: Snapshot,
+    enrichment_json: Option<String>,
+) -> Result<(), LibsqlError> {
+    let file_path = node
+        .core
+        .locator
+        .as_ref()
+        .map(|l| l.file_path.as_str().to_string());
+    let locator_json = node
+        .core
+        .locator
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    tx.execute(
+        "INSERT INTO nodes
+            (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
+             locator_json, version_start, version_end, enrichment_json,
+             enrichment_status, review_due, review_pass, content)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10,
+             json_extract(?10, '$.status'),
+             json_extract(?10, '$.review_due'),
+             json_extract(?10, '$.review_pass'),
+             ?11)",
+        (
+            scope_kind,
+            artifact_id,
+            branch,
+            node.core.id.as_str(),
+            node.core.kind.as_str(),
+            node.core.name.as_str(),
+            file_path,
+            locator_json,
+            new_snapshot.value(),
+            enrichment_json,
+            node.core.content.clone(),
+        ),
+    )
+    .await?;
+    Ok(())
+}
+
 /// Write leg for ONE already-validated op: an advance's first-edit close+insert
-/// or in-place UPDATE, or a CLOSE's bare window-close (no successor row),
-/// returning the windows this op closed (`1` first-edit or close, `0` in-place
-/// advance). MUST only run after every op in the fold has passed
-/// [`validate_and_plan`].
+/// or in-place UPDATE, a CLOSE's bare window-close (no successor row), or an
+/// OPEN's fresh INSERT (no window closed). Returns the windows this op closed
+/// (`1` first-edit or close, `0` in-place advance or open). MUST only run after
+/// every op in the fold has passed [`validate_and_plan`].
 async fn execute_plan(
     tx: &Transaction,
     op: &WorkingSetOp,
@@ -181,127 +309,124 @@ async fn execute_plan(
     let node_id = op.id().as_str();
     let new_snapshot = plan.new_snapshot;
 
-    // CLOSE (DL-11 mid-session delete): close the open row's window at
-    // `working(N, next seq)` with NO successor row — the node is invisible at
-    // HEAD (`version_end IS NOT NULL`) yet still resolvable at a prior committed
-    // `as_of`. The forward guard runs through the domain model (never a raw
-    // `<`); the `version_start = open_start` guard makes a 0-row close
-    // impossible (the CAS already proved the open row), never silent.
-    let WorkingSetOp::Advance(req) = op else {
-        SnapshotWindow::open(op.expected_snapshot()).close(new_snapshot)?;
-        tx.execute(
-            "UPDATE nodes SET version_end = ?1
-             WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
-               AND version_start = ?6 AND version_end IS NULL",
-            (
-                new_snapshot.value(),
+    match op {
+        // OPEN (DL-9 create / move-dest): INSERT the FIRST working row for the
+        // identity at its caller-derived snapshot. No window closed (there was
+        // no prior open row — the anti-clobber gate proved it), so this cannot
+        // collide with an existing row.
+        WorkingSetOp::Open(o) => {
+            insert_working_row(
+                tx,
                 scope_kind,
                 artifact_id,
                 branch,
-                node_id,
-                plan.open_start,
-            ),
-        )
-        .await?;
-        return Ok(1);
-    };
-    let node = &req.node;
-
-    // New-row content from the caller's NEW node (mirrors `apply_node`'s
-    // projection of the optional locator into `file_path`/`locator_json`).
-    let new_file_path = node
-        .core
-        .locator
-        .as_ref()
-        .map(|l| l.file_path.as_str().to_string());
-    let new_locator_json = node
-        .core
-        .locator
-        .as_ref()
-        .map(serde_json::to_string)
-        .transpose()?;
-    let new_content = node.core.content.clone();
-    let kind = node.core.kind.as_str();
-    let name = node.core.name.as_str();
-
-    if plan.first_edit {
-        // FIRST edit: close the committed row at working(N,1) (forward guard
-        // via the domain model, never a raw `<`), then insert ONE new working
-        // row carrying the committed row's enrichment forward (structural edit
-        // never mints or drops enrichment). The promoted enrichment columns are
-        // projected from the SAME carried blob via `json_extract`,
-        // byte-identical to `apply`'s projection (proven by `schema`'s backfill
-        // test), so they can never disagree with it.
-        SnapshotWindow::open(req.expected_snapshot).close(new_snapshot)?;
-        tx.execute(
-            "UPDATE nodes SET version_end = ?1
-             WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
-               AND version_start = ?6 AND version_end IS NULL",
-            (
-                new_snapshot.value(),
-                scope_kind,
-                artifact_id,
-                branch,
-                node_id,
-                plan.open_start,
-            ),
-        )
-        .await?;
-        tx.execute(
-            "INSERT INTO nodes
-                (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
-                 locator_json, version_start, version_end, enrichment_json,
-                 enrichment_status, review_due, review_pass, content)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10,
-                 json_extract(?10, '$.status'),
-                 json_extract(?10, '$.review_due'),
-                 json_extract(?10, '$.review_pass'),
-                 ?11)",
-            (
-                scope_kind,
-                artifact_id,
-                branch,
-                node_id,
-                kind,
-                name,
-                new_file_path,
-                new_locator_json,
-                new_snapshot.value(),
+                &o.node,
+                new_snapshot,
                 plan.carried_enrichment.clone(),
-                new_content,
-            ),
-        )
-        .await?;
-        Ok(1)
-    } else {
-        // IN-PLACE advance: UPDATE the open working row's snapshot + content
-        // fields; NO new row (the identity's row count is unchanged) and the
-        // enrichment columns are left intact (a working edit never rewrites
-        // enrichment). The `version_start = ?` guard makes the UPDATE a no-op
-        // only if the CAS already rejected — which it cannot have — so a 0-row
-        // update is impossible, not silent.
-        tx.execute(
-            "UPDATE nodes
-                SET version_start = ?1, kind = ?2, name = ?3, file_path = ?4,
-                    locator_json = ?5, content = ?6
-             WHERE scope_kind = ?7 AND artifact_id = ?8 AND branch = ?9 AND node_id = ?10
-               AND version_start = ?11 AND version_end IS NULL",
-            (
-                new_snapshot.value(),
-                kind,
-                name,
-                new_file_path,
-                new_locator_json,
-                new_content,
+            )
+            .await?;
+            Ok(0)
+        }
+
+        // CLOSE (DL-11 mid-session delete): close the open row's window at
+        // `working(N, next seq)` with NO successor row — the node is invisible
+        // at HEAD (`version_end IS NOT NULL`) yet still resolvable at a prior
+        // committed `as_of`. The forward guard runs through the domain model
+        // (never a raw `<`); the `version_start = open_start` guard makes a
+        // 0-row close impossible (the CAS already proved the open row).
+        WorkingSetOp::Close(_) => {
+            SnapshotWindow::open(op.expected_snapshot()).close(new_snapshot)?;
+            tx.execute(
+                "UPDATE nodes SET version_end = ?1
+                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
+                   AND version_start = ?6 AND version_end IS NULL",
+                (
+                    new_snapshot.value(),
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    node_id,
+                    plan.open_start,
+                ),
+            )
+            .await?;
+            Ok(1)
+        }
+
+        WorkingSetOp::Advance(req) if plan.first_edit => {
+            // FIRST edit: close the committed row at working(N,1) (forward guard
+            // via the domain model, never a raw `<`), then insert ONE new
+            // working row carrying the committed row's enrichment forward
+            // (structural edit never mints or drops enrichment).
+            SnapshotWindow::open(req.expected_snapshot).close(new_snapshot)?;
+            tx.execute(
+                "UPDATE nodes SET version_end = ?1
+                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4 AND node_id = ?5
+                   AND version_start = ?6 AND version_end IS NULL",
+                (
+                    new_snapshot.value(),
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    node_id,
+                    plan.open_start,
+                ),
+            )
+            .await?;
+            insert_working_row(
+                tx,
                 scope_kind,
                 artifact_id,
                 branch,
-                node_id,
-                plan.open_start,
-            ),
-        )
-        .await?;
-        Ok(0)
+                &req.node,
+                new_snapshot,
+                plan.carried_enrichment.clone(),
+            )
+            .await?;
+            Ok(1)
+        }
+
+        WorkingSetOp::Advance(req) => {
+            // IN-PLACE advance: UPDATE the open working row's snapshot + content
+            // fields; NO new row (the identity's row count is unchanged) and the
+            // enrichment columns are left intact (a working edit never rewrites
+            // enrichment). The `version_start = ?` guard makes a 0-row update
+            // impossible (the CAS already proved the open row), never silent.
+            let node = &req.node;
+            let new_file_path = node
+                .core
+                .locator
+                .as_ref()
+                .map(|l| l.file_path.as_str().to_string());
+            let new_locator_json = node
+                .core
+                .locator
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?;
+            tx.execute(
+                "UPDATE nodes
+                    SET version_start = ?1, kind = ?2, name = ?3, file_path = ?4,
+                        locator_json = ?5, content = ?6
+                 WHERE scope_kind = ?7 AND artifact_id = ?8 AND branch = ?9 AND node_id = ?10
+                   AND version_start = ?11 AND version_end IS NULL",
+                (
+                    new_snapshot.value(),
+                    node.core.kind.as_str(),
+                    node.core.name.as_str(),
+                    new_file_path,
+                    new_locator_json,
+                    node.core.content.clone(),
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    node_id,
+                    plan.open_start,
+                ),
+            )
+            .await?;
+            Ok(0)
+        }
     }
 }
 
@@ -388,13 +513,18 @@ impl LibsqlStorage {
             }
         }
 
-        // Validate every ADVANCE's NEW node before opening the transaction: a
-        // bad edit is a zero-write reject for the whole fold. A CLOSE carries no
-        // new node (nothing to validate — it only closes an existing window).
+        // Validate every ADVANCE's / OPEN's NEW node before opening the
+        // transaction: a bad edit/create is a zero-write reject for the whole
+        // fold. A CLOSE carries no new node (nothing to validate — it only
+        // closes an existing window).
         for op in &ops {
-            if let WorkingSetOp::Advance(req) = op {
-                req.node
-                    .validate()
+            let new_node = match op {
+                WorkingSetOp::Advance(req) => Some(&req.node),
+                WorkingSetOp::Open(o) => Some(&o.node),
+                WorkingSetOp::Close(_) => None,
+            };
+            if let Some(node) = new_node {
+                node.validate()
                     .map_err(ChangeSetError::from)
                     .map_err(LibsqlError::Validation)?;
             }
@@ -438,7 +568,9 @@ mod tests {
         ArtifactRef, ChangeSet, Enrichment, EnrichmentStatus, HashHex, Locator, Node, NodeCore,
         NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
     };
-    use hylla_storage::{WorkingAdvance, WorkingAdvanceConflict, WorkingClose, WorkingSetOp};
+    use hylla_storage::{
+        WorkingAdvance, WorkingAdvanceConflict, WorkingClose, WorkingOpen, WorkingSetOp,
+    };
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -527,6 +659,26 @@ mod tests {
             id: NodeIdBuilder::new(a).segment(segment).build(),
             expected_snapshot: expected,
             expected_region_hash: HashHex::parse(region_hex).unwrap(),
+        })
+    }
+
+    /// Builds a [`WorkingSetOp::Open`] fold entry for `segment` opening a fresh
+    /// row at `open_at` (DL-9 create / move-dest). The node's `version_start` is
+    /// the snapshot it opens at, honored verbatim by the adapter.
+    fn open_op(
+        a: &ArtifactRef,
+        segment: &str,
+        open_at: Snapshot,
+        region_hex: &str,
+    ) -> WorkingSetOp {
+        WorkingSetOp::Open(WorkingOpen {
+            node: located_node(
+                a,
+                segment,
+                open_at.value(),
+                &format!("{segment}-new"),
+                region_hex,
+            ),
         })
     }
 
@@ -1356,6 +1508,133 @@ mod tests {
         assert_eq!(
             open_row_fields(&store, id.as_str()).await,
             Some((v, "d".to_string(), Some("d".to_string()))),
+        );
+    }
+
+    /// OPEN (DL-9 create / move-dest): inserts the FIRST working row for a fresh
+    /// identity at the caller-derived snapshot, honored verbatim — one open row,
+    /// no window closed, `first_edit`/`closed` false.
+    #[tokio::test]
+    async fn open_inserts_a_fresh_working_row() {
+        let (store, a) = fresh().await;
+        let id = NodeIdBuilder::new(&a).segment("n").build();
+
+        let mut reports = store
+            .advance_working_set(vec![open_op(
+                &a,
+                "n",
+                Snapshot::working(1, 1).unwrap(),
+                REGION_A,
+            )])
+            .await
+            .expect("open a fresh working row");
+        let r = reports.pop().expect("one report");
+        assert!(
+            !r.closed && !r.first_edit && r.windows_closed == 0,
+            "open: closed=false, first_edit=false, windows_closed=0"
+        );
+        assert_eq!(r.new_snapshot, Snapshot::working(1, 1).unwrap());
+
+        // Exactly one open working row carrying the caller's snapshot + fields.
+        assert_eq!(row_counts(&store, id.as_str()).await, (1, 1, 1));
+        assert_eq!(
+            open_row_fields(&store, id.as_str()).await,
+            Some((
+                Snapshot::working(1, 1).unwrap().value(),
+                "n-new".to_string(),
+                Some("n-new".to_string()),
+            )),
+        );
+    }
+
+    /// OPEN over an identity that ALREADY has an open row is a typed
+    /// `AlreadyOpen` reject (the anti-clobber gate) with ZERO writes — the seed
+    /// row is byte-intact.
+    #[tokio::test]
+    async fn open_over_existing_open_row_is_typed_reject_and_writes_nothing() {
+        let (store, a) = fresh().await;
+        let seed = Snapshot::working(1, 1).unwrap().value();
+        store
+            .seed_raw(changeset(&a, located_node(&a, "n", seed, "seed", REGION_A)))
+            .await
+            .expect("seed an open working row");
+        let id = NodeIdBuilder::new(&a).segment("n").build();
+
+        let err = store
+            .advance_working_set(vec![open_op(
+                &a,
+                "n",
+                Snapshot::working(1, 2).unwrap(),
+                REGION_A,
+            )])
+            .await
+            .expect_err("opening over an existing open row must reject");
+        assert!(matches!(
+            err,
+            LibsqlError::WorkingAdvance {
+                id: got,
+                conflict: WorkingAdvanceConflict::AlreadyOpen,
+            } if got == id
+        ));
+
+        assert_eq!(row_counts(&store, id.as_str()).await, (1, 1, 1));
+        assert_eq!(
+            open_row_fields(&store, id.as_str()).await,
+            Some((seed, "seed".to_string(), Some("seed".to_string()))),
+            "rejected open wrote nothing",
+        );
+    }
+
+    /// A move-shaped fold — CLOSE the source open row + OPEN a fresh destination
+    /// — commits in ONE atomic txn: the source goes to zero open rows (closed),
+    /// the destination gains one fresh open working row, reports align 1:1.
+    #[tokio::test]
+    async fn set_close_source_and_open_dest_commit_atomically() {
+        let (store, a) = fresh().await;
+        store
+            .seed_raw(changeset(
+                &a,
+                located_node(
+                    &a,
+                    "src",
+                    Snapshot::working(1, 1).unwrap().value(),
+                    "src",
+                    REGION_A,
+                ),
+            ))
+            .await
+            .expect("seed source open row");
+
+        let reports = store
+            .advance_working_set(vec![
+                close_op(&a, "src", Snapshot::working(1, 1).unwrap(), REGION_A),
+                open_op(&a, "dst", Snapshot::working(1, 2).unwrap(), REGION_A),
+            ])
+            .await
+            .expect("close-source + open-dest fold commits atomically");
+
+        assert_eq!(reports.len(), 2, "one report per op, input-aligned");
+        assert!(
+            reports[0].closed && reports[0].windows_closed == 1,
+            "source closed"
+        );
+        assert!(
+            !reports[1].closed && !reports[1].first_edit && reports[1].windows_closed == 0,
+            "dest opened, no window closed"
+        );
+        assert_eq!(reports[1].new_snapshot, Snapshot::working(1, 2).unwrap());
+
+        let src_id = NodeIdBuilder::new(&a).segment("src").build();
+        let dst_id = NodeIdBuilder::new(&a).segment("dst").build();
+        assert_eq!(
+            row_counts(&store, src_id.as_str()).await,
+            (1, 0, 1),
+            "source: one closed working row, zero open"
+        );
+        assert_eq!(
+            row_counts(&store, dst_id.as_str()).await,
+            (1, 1, 1),
+            "dest: one fresh open working row"
         );
     }
 }

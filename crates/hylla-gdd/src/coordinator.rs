@@ -232,6 +232,49 @@ impl Coordinator {
             .map_err(classify)
     }
 
+    /// Verifies `path`'s live bytes STILL hash to `expected_raw_hash` WITHOUT
+    /// mutating disk — [`Self::delete_file`]'s drift gate DECOUPLED from the
+    /// unlink.
+    ///
+    /// Why decoupled: the delete leg must run its graph-close BEFORE the
+    /// destructive disk op (so a rejected working-band fold never strands an
+    /// unlink with an orphaned open node), yet a stale-hash drift must still
+    /// hard-reject touching NEITHER graph NOR disk. This pre-gate lets the leg
+    /// reject drift up front, before the graph close fires. Uses the SAME plain
+    /// [`std::fs::read`] + [`XxHasher`] `raw_hash` bage's own gate uses, so a
+    /// pass here and the re-check inside the subsequent `delete_file` agree —
+    /// barring an external writer racing in the tiny window between (the
+    /// file-first residual every leg tolerates, backstopped by V7 reconcile).
+    ///
+    /// A missing path is [`CoordinatorError::NotFound`]; a live-hash mismatch is
+    /// [`CoordinatorError::Drift`]; any other read IO error maps through the
+    /// shared [`classify`] path exactly as bage's `read_for_anchor` would.
+    pub fn verify_raw_hash(
+        &self,
+        path: &str,
+        expected_raw_hash: &str,
+    ) -> Result<(), CoordinatorError> {
+        let live = std::fs::read(path).map_err(|e| {
+            classify(if e.kind() == std::io::ErrorKind::NotFound {
+                SessionError::NotFound {
+                    path: path.to_string(),
+                }
+            } else {
+                SessionError::Io {
+                    op: "read",
+                    path: path.to_string(),
+                    source: e,
+                }
+            })
+        })?;
+        if raw_hash(&XxHasher, &live) != expected_raw_hash {
+            return Err(CoordinatorError::Drift {
+                path: path.to_string(),
+            });
+        }
+        Ok(())
+    }
+
     /// Deletes `path`, gated by `expected_raw_hash`, returning the confirmed
     /// [`DeleteResult`] a caller uses to close the file node's version window.
     ///
@@ -567,6 +610,49 @@ mod tests {
         assert_eq!(result.path, path.as_str());
         assert_eq!(result.raw_hash, expected);
         assert!(!path.exists(), "the file was unlinked");
+    }
+
+    #[test]
+    fn verify_raw_hash_passes_on_match_and_never_unlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let wal_dir = tempfile::tempdir().unwrap();
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("main.go")).unwrap();
+        fs::write(&path, GO_SRC).unwrap();
+        let coordinator = bare_coordinator(wal_dir.path());
+
+        let expected = raw_hash(&XxHasher, GO_SRC.as_bytes());
+        coordinator
+            .verify_raw_hash(path.as_str(), &expected)
+            .expect("matching hash verifies");
+        // Non-destructive: the drift gate decoupled from the unlink leaves bytes.
+        assert!(path.exists(), "verify never unlinks");
+        assert_eq!(read(&path), GO_SRC);
+    }
+
+    #[test]
+    fn verify_raw_hash_rejects_drift_touching_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let wal_dir = tempfile::tempdir().unwrap();
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("main.go")).unwrap();
+        fs::write(&path, GO_SRC).unwrap();
+        let coordinator = bare_coordinator(wal_dir.path());
+
+        let stale = raw_hash(&XxHasher, b"package different\n");
+        let err = coordinator
+            .verify_raw_hash(path.as_str(), &stale)
+            .unwrap_err();
+        assert!(matches!(err, CoordinatorError::Drift { .. }), "{err}");
+        assert!(path.exists(), "drift verify touches nothing");
+    }
+
+    #[test]
+    fn verify_raw_hash_maps_missing_path_to_not_found() {
+        let wal_dir = tempfile::tempdir().unwrap();
+        let coordinator = bare_coordinator(wal_dir.path());
+        let err = coordinator
+            .verify_raw_hash("/no/such/path/main.go", "0000000000000000")
+            .unwrap_err();
+        assert!(matches!(err, CoordinatorError::NotFound { .. }), "{err}");
     }
 
     #[test]

@@ -35,10 +35,12 @@ use hylla_gdd::reingest::reingest_intersection_working_set;
 use hylla_gdd::resolve::InMemoryLocatorResolver;
 use hylla_gdd::{CoordinatorError, EditResult, Lang, ReingestError};
 use hylla_model::{
-    ArtifactRef, ChangeSet, HashHex, Locator, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery,
-    Scope, Snapshot, SnapshotWindow,
+    ArtifactRef, HashHex, Locator, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope,
+    Snapshot, SnapshotWindow,
 };
-use hylla_storage::{StorageError, WorkingAdvanceConflict};
+use hylla_storage::{
+    StorageError, WorkingAdvanceConflict, WorkingClose, WorkingOpen, WorkingSetOp,
+};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -264,10 +266,7 @@ impl HyllaServer {
             GraphEditLeg::DeleteFile {
                 path,
                 expected_raw_hash,
-            } => {
-                self.run_delete_file(scope, artifact, path, expected_raw_hash)
-                    .await
-            }
+            } => self.run_delete_file(scope, path, expected_raw_hash).await,
             GraphEditLeg::MoveFile {
                 from,
                 to,
@@ -371,12 +370,7 @@ impl HyllaServer {
         self.storage()
             .advance_working_set(ops)
             .await
-            .map_err(|e| match e {
-                StorageError::WorkingAdvance { id, conflict } => {
-                    GddToolError::WorkingAdvance { id, conflict }
-                }
-                other => GddToolError::Storage(other),
-            })?;
+            .map_err(map_working_set_err)?;
 
         Ok(GraphEditOutput {
             node_id: node_id.to_string(),
@@ -412,15 +406,28 @@ impl HyllaServer {
         let kind = file_node_kind(&path);
         self.scope().check_write(kind)?;
 
+        let node_id = NodeIdBuilder::new(&artifact).segment(path.as_str()).build();
+
+        // V7 divergence guard: reject a create over an identity that ALREADY has
+        // an open row BEFORE bage touches disk, so a graph-leg conflict never
+        // strands created bytes on disk with no graph node (the F2 disk/graph
+        // divergence class). This moves the common conflict AHEAD of the disk
+        // mutation; the atomic `Open` op below re-checks open-row absence under
+        // the write lock, so a row appearing between this pre-check and the fold
+        // is still caught LOUD (`AlreadyOpen`), leaving at most the same
+        // file-first residual `edit_region` accepts.
+        if self.storage().get_node(&scope, &node_id).await.is_ok() {
+            return Err(GddToolError::Exists { path });
+        }
+
         // Whole-file legs run through the same server-owned coordinator (G2):
-        // one durable WAL home + one per-file lock map for every leg.
+        // one durable WAL home + one per-file lock map for every leg. Runs AFTER
+        // the pre-check so the common reject never leaves created bytes behind.
         let edit = self.gdd().create_file(&path, &content)?;
 
-        // Mint ABOVE any CLOSED history this identity already holds in the band
+        // Open ABOVE any CLOSED history this identity already holds in the band
         // (a prior create→delete on the same path), not blindly at seq 1: a
-        // fixed seq-1 open would overlap / resurrect the closed delete row
-        // `apply()`'s open-row-only guard cannot see (V2b-F1).
-        let node_id = NodeIdBuilder::new(&artifact).segment(path.as_str()).build();
+        // fixed seq-1 open would overlap / resurrect a closed delete row (V2b-F1).
         let start = self
             .next_working(&artifact, &scope, &[], std::slice::from_ref(&node_id))
             .await?;
@@ -437,66 +444,100 @@ impl HyllaServer {
             version: SnapshotWindow::open(start),
             enrichment: None,
         };
+
+        // Graph leg: OPEN a fresh working-band row via `advance_working_set`, NOT
+        // `apply`. `apply`'s V7 committed-only guard TYPED-REJECTS a working-band
+        // `version_start` once the artifact has committed history (head band
+        // >= 1) — the common post-ingest path — so a create-after-ingest went
+        // through `apply` would fail structurally. The `Open` op writes the
+        // working row directly (DL-9).
         self.storage()
-            .apply(ChangeSet {
-                scope,
-                evict_file_paths: Vec::new(),
-                nodes: vec![node],
-                edges: Vec::new(),
-            })
-            .await?;
+            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node })])
+            .await
+            .map_err(map_working_set_err)?;
 
         Ok(whole_file_output(node_id, &edit))
     }
 
-    /// The `delete_file` leg: drift-gated unlink through the Coordinator, then
-    /// closes the version window of every open node under the path.
+    /// The `delete_file` leg: closes the version window of every open node under
+    /// the path via a WORKING-BAND fold, THEN drift-gated unlinks through the
+    /// Coordinator — graph-close BEFORE the destructive disk op.
     ///
-    /// A stale `expected_raw_hash` is a hard [`GddToolError::Drift`] reject
-    /// that touches NEITHER disk NOR graph (the drift check runs before any
-    /// graph write). Every open node's kind is scope-gated BEFORE the unlink.
+    /// Routed through `advance_working_set` [`WorkingSetOp::Close`], NEVER `apply`
+    /// (mirrors `move`'s source-close): `apply`'s V7 committed-only guard
+    /// TYPED-REJECTS a node whose open row carries a WORKING-band `version_start`
+    /// — the created-or-edited-after-ingest class (`working(1, seq)`) — so a
+    /// delete-after-ingest driven through `apply` would fail the graph write AFTER
+    /// the disk unlink, unlinking the file then leaving the node open at HEAD
+    /// (the F2 disk/graph divergence). Each node's `Close` CAS-anchors its OWN
+    /// open row's snapshot + `region_hash` and closes at its OWN derived
+    /// `working(N, seq+1)` (a committed open row closes at `working(N, 1)`; an
+    /// already-working row — a create/edit this session — at `working(N, seq+1)`),
+    /// so a created-this-session node closes cleanly too. NO successor row (DL-11):
+    /// the deletion is VISIBLE at HEAD yet the node stays readable at any prior
+    /// committed `as_of`; `hylla_gdd_commit` re-stamps the band later.
     ///
-    /// Each node's window closes at [`Self::next_working`] — a WORKING snapshot
-    /// in the artifact's current committed band — with NO successor row (DL-11):
-    /// a mid-session deletion is VISIBLE at HEAD (the closed window is gone from
-    /// the open-row HEAD read) yet the node stays readable at any prior
-    /// committed `as_of`. NEVER a committed mint (kills the old committed close).
+    /// Ordering is divergence-free (never `move`'s file-first residual): (1) an
+    /// UNLOCATED node fails LOUD before ANY mutation; (2) [`Self::gdd`]'s
+    /// non-destructive [`hylla_gdd::Coordinator::verify_raw_hash`] hard-rejects a
+    /// stale `expected_raw_hash` touching NEITHER graph NOR disk; (3) the atomic
+    /// working-band fold closes the graph — a rejected fold (CAS drift) leaves the
+    /// file PRESENT and the node OPEN; (4) only then does bage unlink. Every open
+    /// node's kind is scope-gated BEFORE any mutation (SPEC §1.1.16).
     async fn run_delete_file(
         &self,
         scope: Scope,
-        artifact: ArtifactRef,
         path: String,
         expected_raw_hash: String,
     ) -> Result<GraphEditOutput, GddToolError> {
         let nodes = self.open_nodes_at(&scope, &path).await?;
-        // Scope-gate every kind before the destructive unlink (SPEC §1.1.16).
+        // Scope-gate every kind before ANY mutation (SPEC §1.1.16).
         for n in &nodes {
             self.scope().check_write(n.core.kind.as_str())?;
         }
 
-        let deleted = self.gdd().delete_file(&path, &expected_raw_hash)?;
-
-        // V7: this leg has already unlinked the file on disk (`delete_file`
-        // above) before the graph write below, and the graph close carries no
-        // CAS — a concurrent edit could strand divergence. Reconcile path routed
-        // to V7 (F2), out of scope here.
-        if !nodes.is_empty() {
-            let next = self.next_working(&artifact, &scope, &nodes, &[]).await?;
-            let mut closed = Vec::with_capacity(nodes.len());
-            for n in &nodes {
-                let mut c = n.clone();
-                c.version = n.version.close(next)?;
-                closed.push(c);
-            }
-            self.storage()
-                .apply(ChangeSet {
-                    scope,
-                    evict_file_paths: Vec::new(),
-                    nodes: closed,
-                    edges: Vec::new(),
-                })
-                .await?;
+        // Build the working-band CLOSE fold BEFORE touching disk: an UNLOCATED
+        // node (no `region_hash` to CAS) is a typed fail-loud HERE, ahead of the
+        // unlink (mirrors `move`'s source-close). Each open row closes at its own
+        // derived working snapshot via the CAS on its current snapshot + hash.
+        let mut ops = Vec::with_capacity(nodes.len());
+        for n in &nodes {
+            let region_hash = n
+                .core
+                .locator
+                .as_ref()
+                .ok_or_else(|| GddToolError::NotByteAddressable(n.core.id.to_string()))?
+                .region_hash
+                .clone();
+            ops.push(WorkingSetOp::Close(WorkingClose {
+                scope: scope.clone(),
+                id: n.core.id.clone(),
+                expected_snapshot: n.version.version_start,
+                expected_region_hash: region_hash,
+            }));
         }
+
+        // Drift gate WITHOUT unlinking, ahead of the graph close: a stale hash
+        // rejects touching neither graph nor disk (keeps the graph node open on
+        // drift), so the close below never fires on a drifted delete.
+        self.gdd().verify_raw_hash(&path, &expected_raw_hash)?;
+
+        // Graph close BEFORE the disk unlink: a rejected working-band fold leaves
+        // the file present AND the node open — never a stranded unlink. Empty when
+        // no graph node exists under the path (a bare on-disk file); then only the
+        // unlink runs and no graph reject is possible.
+        if !ops.is_empty() {
+            self.storage()
+                .advance_working_set(ops)
+                .await
+                .map_err(map_working_set_err)?;
+        }
+
+        // Disk unlink LAST — only after the graph close committed. bage re-checks
+        // the drift gate under its per-file lock; an external writer racing the
+        // tiny window since `verify_raw_hash` is the file-first residual every leg
+        // tolerates (V7 reconcile backstop), never a single-writer divergence.
+        let deleted = self.gdd().delete_file(&path, &expected_raw_hash)?;
 
         Ok(GraphEditOutput {
             node_id: String::new(),
@@ -507,18 +548,23 @@ impl HyllaServer {
         })
     }
 
-    /// The `move_file` leg: drift-gated relocate through the Coordinator, then
-    /// closes the source path's open nodes and mints a fresh whole-file node
-    /// at the destination in the same atomic graph batch.
+    /// The `move_file` leg: drift-gated relocate through the Coordinator, then a
+    /// SINGLE atomic working-band fold (`advance_working_set`) that CLOSEs the
+    /// source path's open nodes and OPENs a fresh whole-file node at the
+    /// destination — never `apply` (whose V7 committed-only guard rejects a
+    /// working-band open once the artifact has committed history, the create/
+    /// move-after-ingest break this unit fixes).
     ///
     /// Migrating the identities of the source file's CONTAINED nodes (so their
     /// edges survive under the new path) is G10's rename composition; a bare
     /// move here reflects the file as a single whole-file node.
     ///
-    /// Both legs land at ONE [`Self::next_working`] WORKING snapshot: the source
-    /// nodes close there and the destination node opens there — a mid-session
-    /// relocate in the current committed band, NEVER a committed mint (DL-9).
-    /// `hylla_gdd_commit` re-stamps the pair into the next committed band later.
+    /// The destination OPENs at [`Self::next_working`] (a WORKING snapshot in the
+    /// current committed band, above the source seqs AND any closed dest history,
+    /// V2b-F1); each source CLOSEs at its OWN `working(N, seq+1)` derived by the
+    /// fold — for the common single-source relocate these coincide, so the source
+    /// closes exactly where the destination opens. A mid-session relocate, NEVER a
+    /// committed mint (DL-9); `hylla_gdd_commit` re-stamps the band later.
     async fn run_move_file(
         &self,
         scope: Scope,
@@ -534,26 +580,30 @@ impl HyllaServer {
             self.scope().check_write(n.core.kind.as_str())?;
         }
 
-        // V7: like `delete_file`, the disk relocate (`move_file` above) precedes
-        // this uncommitted graph write with no graph-leg CAS — concurrent-edit
-        // divergence reconcile is routed to V7 (F2), out of scope here.
+        let to_id = NodeIdBuilder::new(&artifact).segment(to.as_str()).build();
+
+        // V7 divergence guard (as `create_file`): reject a move whose
+        // DESTINATION identity already has an open row BEFORE bage relocates on
+        // disk, so a graph-leg conflict never strands relocated bytes.
+        if self.storage().get_node(&scope, &to_id).await.is_ok() {
+            return Err(GddToolError::Exists { path: to });
+        }
+
+        // V7: the disk relocate precedes the uncommitted graph fold below; a
+        // source-row drift between the `open_nodes_at` read and the atomic fold
+        // is refused LOUD (`WorkingAdvance`) after the relocate landed — the same
+        // file-first residual `edit_region` accepts. Full two-phase rollback is
+        // routed to V7 (F2), out of scope here.
         let moved = self.gdd().move_file(&from, &to, &expected_raw_hash)?;
 
         // The destination identity may hold CLOSED history (a move INTO a
-        // previously-deleted path): the shared close/open snapshot must clear
-        // it too, so `to_id` rides as a `fresh_ids` consult (V2b-F1).
-        let to_id = NodeIdBuilder::new(&artifact).segment(to.as_str()).build();
+        // previously-deleted path): `to_id` rides as a `fresh_ids` consult so its
+        // open lands ABOVE that closed window AND above the source seqs (V2b-F1).
         let next = self
             .next_working(&artifact, &scope, &from_nodes, std::slice::from_ref(&to_id))
             .await?;
-        let mut nodes = Vec::with_capacity(from_nodes.len() + 1);
-        for n in &from_nodes {
-            let mut c = n.clone();
-            c.version = n.version.close(next)?;
-            nodes.push(c);
-        }
         let locator = whole_file_locator_from(&moved.dest)?;
-        nodes.push(Node {
+        let dest = Node {
             core: NodeCore {
                 id: to_id.clone(),
                 scope: scope.clone(),
@@ -564,15 +614,37 @@ impl HyllaServer {
             },
             version: SnapshotWindow::open(next),
             enrichment: None,
-        });
+        };
+
+        // ONE atomic working-band fold (DL-9/DL-11): CLOSE each source open row +
+        // OPEN the destination, all-or-nothing. Routed through
+        // `advance_working_set`, NOT `apply` — a source CREATED-then-moved carries
+        // a working `version_start` `apply`'s V7 guard rejects, and the
+        // destination is a working-band OPEN `apply` rejects once the artifact has
+        // committed history. Each source Close CAS-anchors its own open row's
+        // snapshot + `region_hash` (whole-file/contained source nodes are always
+        // located); a lone unlocated source is a typed fail-loud.
+        let mut ops = Vec::with_capacity(from_nodes.len() + 1);
+        for n in &from_nodes {
+            let region_hash = n
+                .core
+                .locator
+                .as_ref()
+                .ok_or_else(|| GddToolError::NotByteAddressable(n.core.id.to_string()))?
+                .region_hash
+                .clone();
+            ops.push(WorkingSetOp::Close(WorkingClose {
+                scope: scope.clone(),
+                id: n.core.id.clone(),
+                expected_snapshot: n.version.version_start,
+                expected_region_hash: region_hash,
+            }));
+        }
+        ops.push(WorkingSetOp::Open(WorkingOpen { node: dest }));
         self.storage()
-            .apply(ChangeSet {
-                scope,
-                evict_file_paths: Vec::new(),
-                nodes,
-                edges: Vec::new(),
-            })
-            .await?;
+            .advance_working_set(ops)
+            .await
+            .map_err(map_working_set_err)?;
 
         Ok(whole_file_output(to_id, &moved.dest))
     }
@@ -716,6 +788,23 @@ fn whole_file_locator_from(edit: &EditResult) -> Result<Locator, GddToolError> {
         .validate()
         .map_err(|e| GddToolError::Reingest(e.into()))?;
     Ok(locator)
+}
+
+/// Maps an [`Storage::advance_working_set`] failure into the tool's typed error:
+/// a working-band CAS drift keeps its branchable [`GddToolError::WorkingAdvance`]
+/// (`id` + `conflict` — incl. `AlreadyOpen` for an open-leg clobber the caller
+/// re-resolves against), every other storage failure stays opaque
+/// [`GddToolError::Storage`]. One place so the three legs that drive
+/// `advance_working_set` (edit_region fold, create, move) branch identically.
+///
+/// [`Storage::advance_working_set`]: hylla_storage::Storage::advance_working_set
+fn map_working_set_err(e: StorageError) -> GddToolError {
+    match e {
+        StorageError::WorkingAdvance { id, conflict } => {
+            GddToolError::WorkingAdvance { id, conflict }
+        }
+        other => GddToolError::Storage(other),
+    }
 }
 
 /// A whole-file leg's [`GraphEditOutput`] over the minted/relocated node and
@@ -1115,6 +1204,246 @@ mod tests {
         assert!(!path.exists(), "no file was created");
     }
 
+    /// A server whose artifact HEAD sits at `committed(1)` (an ingest ran), so
+    /// `head_band == 1` — the common post-ingest state where `apply`'s V7
+    /// committed-only guard TYPED-REJECTS a working-band mint. Whole-file
+    /// create/move legs must route their working-band writes through
+    /// `advance_working_set` (the `Open` op), never `apply`, to survive here.
+    async fn server_after_ingest(binding: ScopeBinding) -> (HyllaServer, LibsqlStorage) {
+        use hylla_storage::ArtifactMeta;
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .upsert_artifact(
+                &artifact(),
+                &ArtifactMeta {
+                    display_name: "fixture".into(),
+                    latest_version: Snapshot::committed(1).unwrap(),
+                },
+            )
+            .await
+            .expect("artifact HEAD at committed(1)");
+        let server = HyllaServer::new(binding, Arc::new(storage.clone()));
+        (server, storage)
+    }
+
+    /// THE core fix: `create_file` AFTER an ingest (artifact head band 1) is NOT
+    /// structurally rejected. The node OPENs at `working(1, 1)` — a working-band
+    /// mint `apply`'s V7 guard would reject — via the `Open` op, and disk + graph
+    /// stay consistent (bytes on disk, an open HEAD node pointing at them).
+    #[tokio::test]
+    async fn tools_gdd_create_file_after_ingest_opens_working_band_not_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.go");
+        let path_str = path.to_str().unwrap().to_string();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let (server, _storage) = server_after_ingest(ScopeBinding::unrestricted()).await;
+
+        let out = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: path_str.clone(),
+                    content: SRC.to_string(),
+                },
+            ))
+            .await
+            .expect("create-after-ingest must NOT be structurally rejected");
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), SRC, "bytes landed");
+        let id = NodeIdBuilder::new(&artifact)
+            .segment(path_str.as_str())
+            .build();
+        assert_eq!(out.node_id, id.to_string());
+        let minted = server
+            .storage()
+            .get_node(&scope, &id)
+            .await
+            .expect("minted node open at HEAD");
+        // Opens at working(head_band=1, 1) — the working-band mint apply() rejects.
+        assert_eq!(
+            minted.version.version_start,
+            Snapshot::working(1, 1).unwrap(),
+            "create-after-ingest opens working(1, 1)"
+        );
+        assert!(
+            minted.version.version_start.is_working() && minted.version.is_open(),
+            "an OPEN working-band node, never a committed mint"
+        );
+        assert_eq!(
+            minted.core.locator.as_ref().unwrap().file_path.as_str(),
+            path_str,
+            "the minted node points at the created file"
+        );
+    }
+
+    /// `move_file` AFTER an ingest: the source (an ingested committed node) is
+    /// relocated and the DESTINATION OPENs at `working(1, 1)` in the current
+    /// committed band via the `Open` op — the whole fold (source Close + dest
+    /// Open) rides `advance_working_set`, never `apply`'s committed-only path.
+    #[tokio::test]
+    async fn tools_gdd_move_file_after_ingest_dest_opens_working_band() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("old.go");
+        let to = dir.path().join("new.go");
+        std::fs::write(&from, SRC).unwrap();
+        let from_str = from.to_str().unwrap().to_string();
+        let to_str = to.to_str().unwrap().to_string();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let from_id = NodeIdBuilder::new(&artifact)
+            .segment(from_str.as_str())
+            .build();
+
+        // Seed the source as a COMMITTED (ingested) file node at committed(1)
+        // whose locator anchors SRC's real hashes (RAW_HASH), + head band 1.
+        let (server, storage) = server_after_ingest(ScopeBinding::unrestricted()).await;
+        let mut seeded = node(from_id.clone(), scope.clone(), &from_str, "code.File");
+        seeded.version = SnapshotWindow::open(Snapshot::committed(1).unwrap());
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![seeded],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed committed source node");
+
+        let out = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::MoveFile {
+                    from: from_str,
+                    to: to_str.clone(),
+                    expected_raw_hash: RAW_HASH.to_string(),
+                },
+            ))
+            .await
+            .expect("move-after-ingest must NOT be structurally rejected");
+
+        assert!(!from.exists(), "source unlinked");
+        assert_eq!(
+            std::fs::read_to_string(&to).unwrap(),
+            SRC,
+            "bytes relocated"
+        );
+        let to_id = NodeIdBuilder::new(&artifact)
+            .segment(to_str.as_str())
+            .build();
+        assert_eq!(out.node_id, to_id.to_string());
+        let dest = server
+            .storage()
+            .get_node(&scope, &to_id)
+            .await
+            .expect("destination node open at HEAD");
+        assert_eq!(
+            dest.version.version_start,
+            Snapshot::working(1, 1).unwrap(),
+            "dest opens working(1, 1) in the committed head band"
+        );
+        assert!(dest.version.version_start.is_working() && dest.version.is_open());
+        // Source window closed — invisible at HEAD.
+        assert!(
+            matches!(
+                server.storage().get_node(&scope, &from_id).await,
+                Err(StorageError::NodeNotFound { .. })
+            ),
+            "source node window closed"
+        );
+    }
+
+    /// `create_file` then `edit_region` AFTER an ingest keeps the file in the
+    /// WORKING band throughout: the create OPENs at `working(1, 1)`, the edit
+    /// advances it IN PLACE to `working(1, 2)` — never a committed mint mid
+    /// session (`hylla_gdd_commit` re-stamps the band later).
+    #[tokio::test]
+    async fn tools_gdd_create_then_edit_after_ingest_stays_in_working_band() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.go");
+        let path_str = path.to_str().unwrap().to_string();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let (server, _storage) = server_after_ingest(ScopeBinding::unrestricted()).await;
+        let id = NodeIdBuilder::new(&artifact)
+            .segment(path_str.as_str())
+            .build();
+
+        create(&server, &artifact, &path_str, SRC).await; // opens working(1, 1)
+        let created = server.storage().get_node(&scope, &id).await.unwrap();
+        assert_eq!(
+            created.version.version_start,
+            Snapshot::working(1, 1).unwrap(),
+            "create opens working(1, 1) after ingest"
+        );
+
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "package main\n\nfunc a() { return }\n\nfunc b() {}\n".into(),
+                },
+            ))
+            .await
+            .expect("edit the created whole-file node");
+
+        let edited = server.storage().get_node(&scope, &id).await.unwrap();
+        assert!(
+            edited.version.version_start.is_working(),
+            "the file stays in the working band after the edit"
+        );
+        assert_eq!(
+            edited.version.version_start,
+            Snapshot::working(1, 2).unwrap(),
+            "edit advances the created node IN PLACE to working(1, 2)"
+        );
+    }
+
+    /// V7 divergence safety: a `create_file` whose graph identity ALREADY has an
+    /// open row (a divergent state — an open node with no file on disk) is
+    /// rejected BEFORE bage writes any bytes, so the reject leaves NO stranded
+    /// disk bytes. The pre-check forecloses the F2 disk/graph divergence the old
+    /// disk-first-then-`apply`-reject path created.
+    #[tokio::test]
+    async fn tools_gdd_create_over_open_identity_rejects_leaving_no_stranded_disk_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("live.go");
+        let path_str = path.to_str().unwrap().to_string();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact)
+            .segment(path_str.as_str())
+            .build();
+        // A graph node is already OPEN at this identity, yet no file exists on
+        // disk — the exact divergence a graph-write reject must not deepen.
+        let existing = node(id.clone(), scope.clone(), &path_str, "code.File");
+        let server = server_with(existing, scope.clone(), ScopeBinding::unrestricted()).await;
+        assert!(!path.exists(), "precondition: no file on disk");
+
+        let err = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: path_str.clone(),
+                    content: SRC.to_string(),
+                },
+            ))
+            .await
+            .expect_err("create over an open identity must reject");
+        assert!(matches!(err, GddToolError::Exists { .. }), "{err}");
+        // No stranded disk bytes: the reject aborted before the disk mutation.
+        assert!(!path.exists(), "no file written before the graph reject");
+        // The pre-existing node is byte-intact.
+        let unchanged = server.storage().get_node(&scope, &id).await.unwrap();
+        assert_eq!(unchanged.version.version_start, Snapshot::new(1));
+    }
+
     /// `delete_file` with a raw_hash the live bytes do NOT match is a hard
     /// drift reject: neither the file nor its graph node is touched.
     #[tokio::test]
@@ -1148,6 +1477,328 @@ mod tests {
         assert!(
             server.storage().get_node(&scope, &id).await.is_ok(),
             "the graph node is still open"
+        );
+    }
+
+    /// THE G-sweep fix: `delete_file` AFTER an ingest of a node CREATED THIS
+    /// SESSION (open row at `working(1, 1)`, the class `apply`'s V7 committed-only
+    /// guard REJECTS) closes cleanly via the working-band `Close` fold — the file
+    /// is unlinked and the node's window closes at `working(1, 2)` with no
+    /// successor row. Before the fix this delete drove `apply`, which typed-
+    /// rejected the working-band close AFTER the disk unlink → file gone, node
+    /// left open at HEAD (F2 disk/graph divergence).
+    #[tokio::test]
+    async fn tools_gdd_delete_after_ingest_of_created_node_closes_via_working_band() {
+        use futures::StreamExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.go");
+        let path_str = path.to_str().unwrap().to_string();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact)
+            .segment(path_str.as_str())
+            .build();
+        let (server, _storage) = server_after_ingest(ScopeBinding::unrestricted()).await;
+
+        create(&server, &artifact, &path_str, SRC).await; // opens working(1, 1)
+        assert_eq!(
+            server
+                .storage()
+                .get_node(&scope, &id)
+                .await
+                .unwrap()
+                .version
+                .version_start,
+            Snapshot::working(1, 1).unwrap(),
+            "created-after-ingest node opens working(1, 1)"
+        );
+
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::DeleteFile {
+                    path: path_str.clone(),
+                    expected_raw_hash: RAW_HASH.to_string(),
+                },
+            ))
+            .await
+            .expect("delete of a created-this-session working-band node must close cleanly");
+
+        assert!(!path.exists(), "file unlinked on graph success");
+        assert!(
+            matches!(
+                server.storage().get_node(&scope, &id).await,
+                Err(StorageError::NodeNotFound { .. })
+            ),
+            "node gone at HEAD"
+        );
+        // Closed at working(1, 2) — resolvable at its create as_of working(1, 1).
+        let at: Vec<Node> = server
+            .storage()
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::at(Snapshot::working(1, 1).unwrap())),
+                ..Default::default()
+            })
+            .map(|r| r.expect("row"))
+            .collect()
+            .await;
+        let closed = at
+            .iter()
+            .find(|n| n.core.id == id)
+            .expect("deleted created node still resolvable at its create as_of");
+        assert_eq!(
+            closed.version.version_end,
+            Some(Snapshot::working(1, 2).unwrap()),
+            "window closed at working(1, 2), no successor row (DL-11)"
+        );
+    }
+
+    /// The falsifier's create→edit→delete-after-ingest e2e: EVERY leg stays in
+    /// the WORKING band and NONE is rejected by `apply`'s V7 committed-only guard.
+    /// create opens `working(1, 1)`; edit advances it IN PLACE to `working(1, 2)`;
+    /// delete closes that working row at `working(1, 3)` (file unlinked). The
+    /// whole chain lives in the working band until `hylla_gdd_commit` re-stamps it.
+    #[tokio::test]
+    async fn tools_gdd_create_edit_delete_after_ingest_all_working_band() {
+        use futures::StreamExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.go");
+        let path_str = path.to_str().unwrap().to_string();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact)
+            .segment(path_str.as_str())
+            .build();
+        let (server, _storage) = server_after_ingest(ScopeBinding::unrestricted()).await;
+
+        create(&server, &artifact, &path_str, SRC).await; // working(1, 1)
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "package main\n\nfunc a() { return }\n\nfunc b() {}\n".into(),
+                },
+            ))
+            .await
+            .expect("edit the created node after ingest, working band");
+
+        let edited = server.storage().get_node(&scope, &id).await.unwrap();
+        assert_eq!(
+            edited.version.version_start,
+            Snapshot::working(1, 2).unwrap(),
+            "edit advances the created node IN PLACE to working(1, 2)"
+        );
+        // Delete drift-gates on the CURRENT live hash the edit rewrote.
+        let raw = edited
+            .core
+            .locator
+            .as_ref()
+            .unwrap()
+            .file_raw_hash
+            .as_str()
+            .to_string();
+
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::DeleteFile {
+                    path: path_str.clone(),
+                    expected_raw_hash: raw,
+                },
+            ))
+            .await
+            .expect("delete after edit, working band, NO apply-guard reject");
+
+        assert!(!path.exists(), "file unlinked");
+        assert!(
+            matches!(
+                server.storage().get_node(&scope, &id).await,
+                Err(StorageError::NodeNotFound { .. })
+            ),
+            "node gone at HEAD after the working-band delete"
+        );
+        // Closed at working(1, 3), resolvable at its post-edit as_of working(1, 2).
+        let at: Vec<Node> = server
+            .storage()
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::at(Snapshot::working(1, 2).unwrap())),
+                ..Default::default()
+            })
+            .map(|r| r.expect("row"))
+            .collect()
+            .await;
+        let closed = at
+            .iter()
+            .find(|n| n.core.id == id)
+            .expect("deleted node resolvable at its post-edit as_of");
+        assert_eq!(
+            closed.version.version_end,
+            Some(Snapshot::working(1, 3).unwrap()),
+            "edited-then-deleted node closes at working(1, 3)"
+        );
+    }
+
+    /// Full mid-session lifecycle AFTER an ingest — create→edit→delete then a
+    /// fresh create→move — every leg a WORKING-band write through the primitive,
+    /// none rejected by `apply`'s V7 guard. Proves the whole GDD file-op surface
+    /// (not just delete) is guard-safe once the artifact has committed history.
+    #[tokio::test]
+    async fn tools_gdd_full_session_create_edit_delete_move_after_ingest_no_apply_reject() {
+        let dir = tempfile::tempdir().unwrap();
+        let f1 = dir.path().join("f1.go");
+        let f2 = dir.path().join("f2.go");
+        let f3 = dir.path().join("f3.go");
+        let f1_str = f1.to_str().unwrap().to_string();
+        let f2_str = f2.to_str().unwrap().to_string();
+        let f3_str = f3.to_str().unwrap().to_string();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let (server, _storage) = server_after_ingest(ScopeBinding::unrestricted()).await;
+
+        let f1_id = NodeIdBuilder::new(&artifact)
+            .segment(f1_str.as_str())
+            .build();
+        let f3_id = NodeIdBuilder::new(&artifact)
+            .segment(f3_str.as_str())
+            .build();
+
+        // create f1 → working(1, 1); edit f1 → working(1, 2); delete f1.
+        create(&server, &artifact, &f1_str, SRC).await;
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: f1_id.to_string(),
+                    new_text: "package main\n\nfunc a() { return }\n\nfunc b() {}\n".into(),
+                },
+            ))
+            .await
+            .expect("edit f1");
+        let raw_f1 = server
+            .storage()
+            .get_node(&scope, &f1_id)
+            .await
+            .unwrap()
+            .core
+            .locator
+            .unwrap()
+            .file_raw_hash
+            .as_str()
+            .to_string();
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::DeleteFile {
+                    path: f1_str.clone(),
+                    expected_raw_hash: raw_f1,
+                },
+            ))
+            .await
+            .expect("delete f1 (working band)");
+        assert!(!f1.exists());
+        assert!(matches!(
+            server.storage().get_node(&scope, &f1_id).await,
+            Err(StorageError::NodeNotFound { .. })
+        ));
+
+        // create f2 → working(1, 1); move f2 → f3 (dest opens working(1, 2)).
+        create(&server, &artifact, &f2_str, SRC).await;
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::MoveFile {
+                    from: f2_str.clone(),
+                    to: f3_str.clone(),
+                    expected_raw_hash: RAW_HASH.to_string(),
+                },
+            ))
+            .await
+            .expect("move f2 → f3 (working band)");
+
+        assert!(!f2.exists(), "move source unlinked");
+        assert_eq!(
+            std::fs::read_to_string(&f3).unwrap(),
+            SRC,
+            "bytes relocated"
+        );
+        let dest = server.storage().get_node(&scope, &f3_id).await.unwrap();
+        assert_eq!(
+            dest.version.version_start,
+            Snapshot::working(1, 2).unwrap(),
+            "move destination opens working(1, 2) in the committed head band"
+        );
+        assert!(dest.version.version_start.is_working() && dest.version.is_open());
+    }
+
+    /// Divergence invariant under a delete racing a same-file edit: whatever the
+    /// outcome, the file's on-disk presence EQUALS the node's open-at-HEAD state —
+    /// never a stranded unlink with an orphaned open node, and never a closed node
+    /// with the bytes still on disk. The graph close runs BEFORE the disk unlink,
+    /// so a rejected delete graph-write (the edit won the working-band CAS, or the
+    /// edit changed the bytes so the drift gate rejects) leaves the file PRESENT
+    /// and the node OPEN; a winning delete closes the node THEN unlinks. The
+    /// invariant holds regardless of which leg wins, so the assertion is
+    /// race-outcome-independent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn tools_gdd_delete_racing_edit_never_diverges() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.go");
+        let path_str = path.to_str().unwrap().to_string();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact)
+            .segment(path_str.as_str())
+            .build();
+        let server = empty_server(ScopeBinding::unrestricted()).await;
+
+        create(&server, &artifact, &path_str, SRC).await; // node open working(0, 1)
+
+        let del = {
+            let server = server.clone();
+            let artifact = artifact.clone();
+            let path_str = path_str.clone();
+            tokio::spawn(async move {
+                server
+                    .run_graph_edit(params(
+                        &artifact,
+                        GraphEditLeg::DeleteFile {
+                            path: path_str,
+                            expected_raw_hash: RAW_HASH.to_string(),
+                        },
+                    ))
+                    .await
+            })
+        };
+        let edt = {
+            let server = server.clone();
+            let artifact = artifact.clone();
+            let id = id.clone();
+            tokio::spawn(async move {
+                server
+                    .run_graph_edit(params(
+                        &artifact,
+                        GraphEditLeg::EditRegion {
+                            node_id: id.to_string(),
+                            new_text: "package main\n\nfunc a() { _ = 1 }\n\nfunc b() {}\n".into(),
+                        },
+                    ))
+                    .await
+            })
+        };
+        let (_d, _e) = tokio::join!(del, edt);
+
+        // The anti-divergence invariant: bytes-present iff node-open. No stranded
+        // state on either the winning or the rejected path.
+        let file_present = path.exists();
+        let node_open = server.storage().get_node(&scope, &id).await.is_ok();
+        assert_eq!(
+            file_present, node_open,
+            "delete/edit race left divergence: file_present={file_present} node_open={node_open}"
         );
     }
 

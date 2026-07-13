@@ -154,35 +154,69 @@ pub struct WorkingClose {
     pub expected_region_hash: HashHex,
 }
 
-/// One entry in an [`Storage::advance_working_set`] fold — the op discriminant
-/// (DL-11) distinguishing an in-band ADVANCE (edit) from a window CLOSE
-/// (mid-session delete). An enum, never a bool, so the two legs carry exactly
-/// their own inputs ([`WorkingAdvance`] a full successor node, [`WorkingClose`]
-/// only an identity + CAS) and a mixed fold is expressed by construction.
+/// An OPEN leg of a GDD working-band fold — inserts the FIRST working row for a
+/// node identity that currently has NO open row (a mid-session file CREATE, or a
+/// `move` DESTINATION), at the caller-derived `working(N, seq)`.
 ///
-/// `large_enum_variant` is allowed deliberately: `Advance` (a full `Node`) is
-/// the HOT, dominant fold entry; boxing it to shrink `Close`'s padding would
-/// add a heap allocation per edit on the common path to save bytes only on the
-/// rarer delete — the wrong trade for an edit-loop primitive.
+/// Unlike [`WorkingAdvance`]/[`WorkingClose`] (which CAS a node's EXISTING open
+/// row) an open asserts the ABSENCE of one: an existing open row for the
+/// identity is a typed [`crate::error::WorkingAdvanceConflict::AlreadyOpen`]
+/// reject, never a silent second-open that would break the one-open-row-per-
+/// identity invariant. It carries NO `expected_snapshot`/`region_hash` CAS —
+/// there is no prior row to anchor against; the open-row-absence check IS the
+/// anti-clobber gate.
+///
+/// The opened snapshot is TAKEN VERBATIM from `node.version.version_start`
+/// (never DERIVED as an advance's is): a create/move-dest has no prior row to
+/// bump from, so the caller derives it via `next_working` — which consults the
+/// identity's CLOSED history to land STRICTLY ABOVE a prior create→delete
+/// (V2b-F1) and is already range-validated by [`Snapshot::working`]. It is a
+/// working-band snapshot by that construction (a create is an uncommitted
+/// mid-session mint; a committed mint is `apply`/`promote_working`'s job).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkingOpen {
+    /// The NEW node to insert. Its identity (`core.id` + `core.scope`) selects
+    /// the must-be-ABSENT open row; its `core` fields become the new row's
+    /// content; its `version.version_start` is the working snapshot it opens at
+    /// (honored verbatim, `version_end` MUST be `None` — an open row).
+    pub node: Node,
+}
+
+/// One entry in an [`Storage::advance_working_set`] fold — the op discriminant
+/// (DL-9/DL-11) distinguishing an in-band ADVANCE (edit), a window CLOSE
+/// (mid-session delete), and an OPEN (mid-session create / move destination).
+/// An enum, never a bool/flag, so each leg carries exactly its own inputs
+/// ([`WorkingAdvance`]/[`WorkingOpen`] a full node, [`WorkingClose`] only an
+/// identity + CAS) and a mixed fold is expressed by construction.
+///
+/// `large_enum_variant` is allowed deliberately: `Advance`/`Open` (a full
+/// `Node`) are the HOT fold entries; boxing them to shrink `Close`'s padding
+/// would add a heap allocation per edit on the common path to save bytes only on
+/// the rarer delete — the wrong trade for an edit-loop primitive.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkingSetOp {
     /// Advance the node's working state in place / open its first working row
-    /// (existing [`Storage::advance_working`] semantics).
+    /// off an EXISTING open row (existing [`Storage::advance_working`]
+    /// semantics).
     Advance(WorkingAdvance),
     /// Close the node's open window at `working(N, next seq)` with NO successor
     /// row (a mid-session deletion, DL-11).
     Close(WorkingClose),
+    /// Open the FIRST working row for a node identity that has NO open row (a
+    /// mid-session create / move destination, DL-9) — see [`WorkingOpen`].
+    Open(WorkingOpen),
 }
 
 impl WorkingSetOp {
-    /// The scope selecting this op's target open row — shared by both legs so
-    /// the fold's dedup/CAS key is uniform across advances and closes.
+    /// The scope selecting this op's target open row — shared by all legs so
+    /// the fold's dedup/CAS key is uniform across advances, closes, and opens.
     #[must_use]
     pub fn scope(&self) -> &Scope {
         match self {
             Self::Advance(a) => &a.node.core.scope,
             Self::Close(c) => &c.scope,
+            Self::Open(o) => &o.node.core.scope,
         }
     }
 
@@ -192,24 +226,42 @@ impl WorkingSetOp {
         match self {
             Self::Advance(a) => &a.node.core.id,
             Self::Close(c) => &c.id,
+            Self::Open(o) => &o.node.core.id,
         }
     }
 
     /// The snapshot the open row must still carry for this op's CAS to pass.
+    /// For an [`WorkingSetOp::Open`] there is NO prior row to CAS — this returns
+    /// the snapshot the fresh row OPENS at (`node.version.version_start`); the
+    /// open leg's gate is open-row ABSENCE, not this value, and the CAS callers
+    /// (advance/close) never route an open through it.
     #[must_use]
     pub fn expected_snapshot(&self) -> Snapshot {
         match self {
             Self::Advance(a) => a.expected_snapshot,
             Self::Close(c) => c.expected_snapshot,
+            Self::Open(o) => o.node.version.version_start,
         }
     }
 
-    /// The `region_hash` the open row's locator must still anchor.
+    /// The `region_hash` the open row's locator must still anchor. For an
+    /// [`WorkingSetOp::Open`] there is no prior row to anchor — this returns the
+    /// fresh node's OWN locator `region_hash` (whole-file create/move-dest nodes
+    /// are always located); the open leg never runs a region CAS, so this is
+    /// never consulted as a gate for an open.
     #[must_use]
     pub fn expected_region_hash(&self) -> &HashHex {
         match self {
             Self::Advance(a) => &a.expected_region_hash,
             Self::Close(c) => &c.expected_region_hash,
+            Self::Open(o) => {
+                &o.node
+                    .core
+                    .locator
+                    .as_ref()
+                    .expect("a WorkingSetOp::Open node is a located whole-file create/move-dest")
+                    .region_hash
+            }
         }
     }
 
@@ -218,6 +270,13 @@ impl WorkingSetOp {
     #[must_use]
     pub fn is_close(&self) -> bool {
         matches!(self, Self::Close(_))
+    }
+
+    /// `true` for a [`WorkingSetOp::Open`] — the write leg INSERTs a fresh open
+    /// row and asserts open-row absence rather than running a CAS.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        matches!(self, Self::Open(_))
     }
 }
 

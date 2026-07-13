@@ -156,6 +156,17 @@ pub enum WorkingAdvanceConflict {
     /// ingested, so there is nothing to advance.
     #[error("no open row for the node identity (evicted or never ingested)")]
     NoOpenRow,
+    /// A [`crate::WorkingSetOp::Open`] (mid-session file CREATE / move
+    /// DESTINATION) targeted an identity that ALREADY has an open row — the
+    /// anti-clobber gate an open asserts (there is no prior row to advance, so
+    /// finding one is a live-path/divergence collision, not a silent overwrite).
+    /// The whole-file create/move legs pre-check this BEFORE touching disk, so a
+    /// caller normally never sees it; it remains the LOUD fold-time reject for a
+    /// row that appeared between that pre-check and the atomic open.
+    #[error(
+        "an open row already exists for the node identity (cannot open a fresh working row over it)"
+    )]
+    AlreadyOpen,
     /// More than one open row shares the identity — corrupt version lineage
     /// (the crate's "at most one open row per identity" invariant is broken);
     /// surfaced loudly rather than advancing an arbitrary one.
