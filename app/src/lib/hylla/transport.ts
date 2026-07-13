@@ -1,0 +1,160 @@
+/**
+ * Dual-transport substrate for the Hylla FE client: a Tauri `invoke` leg (when
+ * the app runs inside the desktop shell) and an HTTP-to-devserver leg (Vite
+ * dev / Playwright / browser). WHY two legs behind one seam: the Playwright e2e
+ * target is the axum devserver, never the Tauri IPC — but the shipped app talks
+ * IPC. Keeping the transport choice HERE lets `client.ts` express one identical
+ * typed surface regardless (HYLLA.md §9 FE seam).
+ *
+ * Errors are typed ({@link HyllaClientError}) and never swallowed — the React
+ * layer surfaces `.message` via a `[role="alert"]`/`[data-tone="error"]` node.
+ */
+
+import { invoke } from "@tauri-apps/api/core";
+
+/**
+ * Failure category for a {@link HyllaClientError} — branch on this, never on
+ * the message string (mirrors the Rust `thiserror` typed-variant policy):
+ * - `network`: the HTTP request never got a response (fetch threw / offline).
+ * - `http`: a response arrived with a non-2xx status (see `.status`).
+ * - `tauri`: an `invoke` call rejected (backend command returned `Err`).
+ * - `decode`: a 2xx/ok body failed to parse as the expected JSON shape.
+ */
+export type HyllaClientErrorKind = "network" | "http" | "tauri" | "decode";
+
+/**
+ * Every way a Hylla client call can fail, as ONE typed error. Carries the
+ * originating `kind` (branchable), the HTTP `status` for `kind === "http"`, and
+ * the underlying `cause` for chaining — so a caller never string-matches a
+ * message to recover the failure mode.
+ */
+export class HyllaClientError extends Error {
+  /** Branchable failure category. */
+  readonly kind: HyllaClientErrorKind;
+  /** HTTP status code, present only for `kind === "http"`. */
+  readonly status?: number;
+  /**
+   * The underlying failure this wraps (fetch throw / invoke rejection / parse
+   * error). Own field rather than the ES2022 `Error.cause` option — the lib
+   * target is ES2020, whose `Error` ctor takes no options bag.
+   */
+  readonly cause?: unknown;
+
+  /**
+   * @param kind branchable {@link HyllaClientErrorKind}
+   * @param message human-facing text (surfaced in `[role="alert"]`)
+   * @param opts `status` for http failures, `cause` for chaining
+   */
+  constructor(
+    kind: HyllaClientErrorKind,
+    message: string,
+    opts?: { status?: number; cause?: unknown },
+  ) {
+    super(message);
+    this.name = "HyllaClientError";
+    this.kind = kind;
+    this.status = opts?.status;
+    this.cause = opts?.cause;
+  }
+}
+
+/**
+ * The chosen wire path. `tauri` carries no config (the global `invoke` binds to
+ * the host shell); `http` pins the devserver base URL. A discriminated union so
+ * `client.ts` branches with an exhaustive `switch` (a future 3rd transport
+ * fails to compile until every op handles it).
+ */
+export type Transport = { kind: "tauri" } | { kind: "http"; baseUrl: string };
+
+/** Built-in devserver base URL — the pinned FE endpoint (docs/MVP_BUILD_PLAN.md). */
+export const DEFAULT_FE_API_URL = "http://127.0.0.1:4952";
+
+/**
+ * True when running inside the Tauri shell. Detection = presence of the
+ * `__TAURI_INTERNALS__` global the runtime injects (v2's canonical probe) —
+ * absent in Vite dev, the browser, and vitest's node env, all of which take the
+ * HTTP leg. Guarded for a `globalThis` with no such key rather than assuming a
+ * DOM `window`, so it is safe to call under node.
+ */
+export function isTauriRuntime(): boolean {
+  return typeof globalThis !== "undefined" && "__TAURI_INTERNALS__" in globalThis;
+}
+
+/**
+ * Resolves the devserver base URL: the `VITE_HYLLA_FE_API_URL` build/dev env
+ * override, else {@link DEFAULT_FE_API_URL}. Read via `import.meta.env` (Vite's
+ * sole env surface); a blank/undefined value falls through to the default
+ * rather than binding an empty origin (fail-safe, not fail-silent — the default
+ * is a real reachable endpoint).
+ */
+export function resolveFeApiUrl(): string {
+  const fromEnv = import.meta.env?.VITE_HYLLA_FE_API_URL;
+  return typeof fromEnv === "string" && fromEnv.length > 0 ? fromEnv : DEFAULT_FE_API_URL;
+}
+
+/** Query params for an HTTP GET — `undefined` values are dropped, never sent as "". */
+export type HttpQuery = Record<string, string | undefined>;
+
+/**
+ * Low-level HTTP call against the devserver. `body` present ⇒ POST JSON;
+ * else GET with `query`. Every non-2xx becomes a `kind: "http"`
+ * {@link HyllaClientError} (with the status + response text), a fetch throw a
+ * `kind: "network"`, and a JSON parse failure a `kind: "decode"` — so no
+ * failure ever returns a bogus value or is swallowed.
+ *
+ * @typeParam T the decoded response shape (caller-asserted against the Rust DTO)
+ */
+export async function httpRequest<T>(
+  baseUrl: string,
+  path: string,
+  opts?: { query?: HttpQuery; body?: unknown },
+): Promise<T> {
+  const url = new URL(path, baseUrl);
+  if (opts?.query) {
+    for (const [k, v] of Object.entries(opts.query)) {
+      if (v !== undefined) url.searchParams.set(k, v);
+    }
+  }
+  const hasBody = opts?.body !== undefined;
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: hasBody ? "POST" : "GET",
+      headers: hasBody ? { "content-type": "application/json" } : undefined,
+      body: hasBody ? JSON.stringify(opts?.body) : undefined,
+    });
+  } catch (cause) {
+    throw new HyllaClientError("network", `request to ${url.pathname} failed`, { cause });
+  }
+  if (!res.ok) {
+    const detail = await res.text().catch(() => "");
+    throw new HyllaClientError("http", `${res.status} ${url.pathname}: ${detail}`, {
+      status: res.status,
+    });
+  }
+  try {
+    return (await res.json()) as T;
+  } catch (cause) {
+    throw new HyllaClientError("decode", `malformed JSON from ${url.pathname}`, { cause });
+  }
+}
+
+/**
+ * Low-level Tauri command call. Wraps an `invoke` rejection (the backend
+ * `FeError` display string crosses the IPC boundary as a plain string) into a
+ * `kind: "tauri"` {@link HyllaClientError}, so both legs raise the SAME typed
+ * error type to `client.ts`.
+ *
+ * @typeParam T the command's return shape (matches the Rust command signature)
+ */
+export async function tauriInvoke<T>(
+  command: string,
+  args?: Record<string, unknown>,
+): Promise<T> {
+  try {
+    return await invoke<T>(command, args);
+  } catch (cause) {
+    const message = typeof cause === "string" ? cause : `invoke ${command} failed`;
+    throw new HyllaClientError("tauri", message, { cause });
+  }
+}

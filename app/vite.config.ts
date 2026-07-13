@@ -57,6 +57,9 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
       input: {
         main: path.resolve(__dirname, "index.html"),
         settings: path.resolve(__dirname, "settings.html"),
+        // Separate production window entry (FE1a). Own eager bundle; the heavy
+        // sigma/graphology stack loads on demand via the 'graph' chunk below.
+        graph: path.resolve(__dirname, "graph.html"),
       },
       // Oxc drops `debugger` by default. These calls return undefined, so
       // marking them pure lets DCE strip them from production builds.
@@ -101,6 +104,18 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
           if (id.includes("@ai-sdk/groq")) return "ai-groq";
           if (id.includes("@ai-sdk/xai")) return "ai-xai";
           if (id.includes("@ai-sdk/")) return "ai-sdk-shared";
+
+          // Graph-render stack (sigma/graphology/@react-sigma) → one lazy
+          // 'sigma' chunk so it stays out of every eager window bundle and only
+          // loads when GraphPage mounts (FE1a). NOT named 'graph': that collides
+          // with the graph.html entry-chunk key → indistinguishable output names
+          // (both `graph-*.js`), which would defeat the eager size budget.
+          if (
+            id.includes("/sigma/") ||
+            id.includes("/graphology") ||
+            id.includes("@react-sigma/")
+          )
+            return "sigma";
 
           if (id.includes("/xterm/") || id.includes("@xterm/")) return "xterm";
           // Lang packs and legacy modes are dynamically imported by

@@ -12,9 +12,26 @@
     "gzip": true
   },
   {
+    "name": "graph window eager modulepreload (full dist/graph.html set; ai-sdk-shared+ai-cerebras=terax cross-window baseline, sigma/graphology lazy-absent; re-derive from dist/graph.html on eager-graph change)",
+    "path": [
+      "dist/assets/graph-*.js",
+      "dist/assets/react-*.js",
+      "dist/assets/radix-*.js",
+      "dist/assets/ai-cerebras-*.js",
+      "dist/assets/ai-sdk-shared-*.js",
+      "dist/assets/globals-*.js",
+      "dist/assets/spinner-*.js",
+      "dist/assets/utils-*.js",
+      "dist/assets/Loading03Icon-*.js",
+      "dist/assets/rolldown-runtime-*.js"
+    ],
+    "limit": "620 KB",
+    "gzip": true
+  },
+  {
     "name": "total client JS",
     "path": ["dist/assets/*.js"],
-    "limit": "1500 KB",
+    "limit": "1560 KB",
     "gzip": true
   }
 ]
