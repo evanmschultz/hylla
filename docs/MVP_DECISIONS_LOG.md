@@ -352,3 +352,25 @@ Dev answered the standing flags + scope/push questions:
   workflow/weights lanes build on those paths.
 - **Track S CONFIRMED in-MVP** (S1–S4, per plan wave-2 slot after Sk1).
 - **Push policy: standing consent — push main now + after each green group.**
+
+## DL-25 · V-disc plan ratified (3 serial units) + BC1 inventory truth: 3 prod sites, not ~60
+V-disc decomposition ratified (planner wf_2d89eee0): VD1 scheme model+storage → VD2 per-scheme
+resolvers → VD3 ingest ordinal recording. Serial dispatch satisfies DL-24 SERIAL (Q7). Rulings:
+- Q1: MCP/fe-api auto-git parity DEFERRED — no git-provenance path exists there (version =
+  mandatory semver param, tools/ingest.rs:227, api.rs:397); no caller can express auto-git MCP
+  ingest. VD1 stamps their rows SemverBitpack; DEFERRED.md row added at closeout.
+- Q2: paired `ReleaseStamp{scheme,value}` replaces `SnapshotVersion.version: Option<i64>` —
+  version-without-scheme unrepresentable (fail-loud by construction beats runtime invariant).
+- Q3: additive `ALTER TABLE ADD COLUMN scheme TEXT` on pre-existing tables + typed fail-loud
+  hydration error on version-without-scheme stale rows naming re-ingest (F8).
+- Q4: resolver scheme param Option — None auto-infers iff exactly one scheme present among
+  version-bearing rows, else typed AmbiguousScheme listing schemes (NO SILENT CAPS).
+- Q5: scheme filtering at MCP layer; storage persists scheme opaquely-typed, no storage query
+  param (F12, zero consumers = YAGNI).
+- Q6: typed bound enum `ReleaseBound{Semver(Version), Ordinal(i64)}` checked against scheme.
+BC1 inventory (sonnet, tool-verified): 287 `Snapshot::new` hits = 284 test/fixture + comments
+describing already-fixed patterns. LIVE prod sites = 3: mcp concepts.rs:230 (edge_version),
+mcp shadow.rs:241+264 (band-0 copy nodes/edges) — all feed storage.apply(). reingest.rs:562 =
+documented-inert throwaway that never reaches apply(): RULED EXEMPT with why-comment citing this
+inventory (mechanical conversion would alter the close-guard value). BC1 = small mechanical unit,
+folds into the Group 0 build workflow after VD3.
