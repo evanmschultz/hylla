@@ -83,3 +83,16 @@ then FA2 settle/determinism, strict-mode double-mount, incremental warm-start me
 smoke. Integration sketch + Zustand store shape + fe-api data contract recorded in the research
 synthesis (workflow wf_6a514011 journal). Known gap: no ingest delta endpoint in fe-api — may
 need a small unit (poll/refetch interim).
+
+## DL-9 · V2b re-split accepted: batch working-advance primitive (V2a2) before leg rewiring
+V2b builder blocked correctly: rule (c) band-wide in-place advance is unreachable with the
+single-node primitive — edit_region folds ALL open file-sibling nodes through ONE intersection
+ChangeSet/apply_cas (gdd.rs:337-353); looping single-node advances breaks the atomicity the
+concurrency suite locks. Ratified: V2a2 = `Storage::advance_working_set` — atomic set-advance in
+ONE txn; per node: first-touch committed→close at working(N,1)+insert ONE working row,
+already-working→in-place UPDATE; per-node CAS (seq+region_hash); validate-ALL-before-any-write;
+all-or-nothing. Folds falsifier findings F1 (contract-suite case exercising TRAIT-dispatch
+advance paths) + F2 (test the fail-loud WorkingAdvanceUnsupported default). F3 noted for the
+GDD caller: same-instance concurrent advances surface untyped Backend error (single-conn
+architecture, same as apply()) — GDD leg must serialize per artifact, documented not "fixed".
+V6+fixV6 committed 8ecbee2; V2a committed 8b7e56e (both proof+falsification green).
