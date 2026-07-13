@@ -108,6 +108,21 @@ impl Storage for StorageAdapter {
         self.0.list_artifacts().await
     }
 
+    async fn record_snapshot_version(
+        &self,
+        r: &ArtifactRef,
+        mapping: &hylla_storage::SnapshotVersion,
+    ) -> Result<(), StorageError> {
+        self.0.record_snapshot_version(r, mapping).await
+    }
+
+    async fn snapshot_versions(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Vec<hylla_storage::SnapshotVersion>, StorageError> {
+        self.0.snapshot_versions(r).await
+    }
+
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
         self.0.apply(cs).await
     }
