@@ -67,3 +67,19 @@ LSP, libsql — deliberate). FE graph rendering: pick the RIGHT WebGL stack for 
 KG at corpus scale, research-first; bumping terax size-limit JS budgets is AUTHORIZED when the
 right dep needs it. Optimize later; never at the expense of working-right now. HYLLA.md §3/§9
 amended to match.
+
+## DL-8 · FE graph-rendering stack RATIFIED: sigma.js v3 + graphology (research wf_6a514011)
+Winner: `sigma@3.0.3` (MIT, WebGL, active 2026) + `graphology@0.26.0` + `@react-sigma/core@5.0.6`
+(first-party React 19 bindings, verified peerDeps) + `graphology-layout-forceatlas2@0.10.1`
+(web-worker FA2 + Barnes-Hut). Production-proven at exactly our envelope (Gephi Lite v1.0 =
+10k nodes/20k edges on sigma). Runner-up/escape-hatch: `@cosmos.gl/graph` 3.3.0 (MIT, GPU
+layout) — same graphology data layer survives a renderer swap. DISQUALIFIED: @cosmograph/react
+(CC-BY-NC commercial license), deck.gl graph-layers (self-described semi-maintained). Rejected
+on fit: G6 5.x (WebGL leg unproven), react-force-graph (Canvas-2D + main-thread layout), pixi
+custom (2-4 KLOC bespoke, fallback only). Bundle +~180-230 kB min (~55-75 kB gz est.) — terax
+size-limit bump AUTHORIZED (DL-7), measure + enforce at new value. Build order: scale spike in
+real Tauri webview FIRST (10k/25k/50k synthetic; fail at 50k → cosmos.gl spike before app code),
+then FA2 settle/determinism, strict-mode double-mount, incremental warm-start merge, WebKitGTK
+smoke. Integration sketch + Zustand store shape + fe-api data contract recorded in the research
+synthesis (workflow wf_6a514011 journal). Known gap: no ingest delta endpoint in fe-api — may
+need a small unit (poll/refetch interim).
