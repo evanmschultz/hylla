@@ -69,33 +69,35 @@ the GDD leg misread it).
 NEW id; old id CLOSES (maintained iff it reached a committed/integer-promoted snapshot). NO
 implicit move/refresh.
 
-## 2. Lane state — 3 lanes + core-wave-1 COMMITTED & gate-green; core-wave-2 UNCOMMITTED
+## 2. Worktrees + branches — COMPLETE map (all committed; NONE merged; NONE pushed)
 
-All lanes are sibling git worktrees off bare root (`~/Developer/hylla/hylla/`), branches NOT
-merged to `main` (merge = consent-gated, NOT yet requested). `main` HEAD = `44a9bca`. Worktree
-paths (all persist on disk across sessions — `git worktree list` to confirm):
-`main/` · `lane-core/` (core-remediation) · `lane-persistence/` · `lane-harness/` ·
-`lane-fe-terax/`.
-**Uncommitted work is SAFE, not lost:** lane-core's 36 uncommitted Wave-2 files live in that
-worktree's working tree on disk — a fresh session sees them via `git -C lane-core status`. They
-are NOT in git history yet (see §3 decision).
+Bare orchestration repo = `~/Developer/hylla/hylla/` (no working tree). FIVE local branches, each
+with its own worktree (all persist on disk — `git worktree list`). NO branch is merged to `main`
+(consent-gated). `origin/main` exists; `main` is **ahead 34, unpushed** (push consent-gated, not
+requested). Every lane tree is CLEAN (0 uncommitted) as of this handoff.
 
 ```toon
-lanes[5]{lane,branch,state,head,ci}:
-  fe-terax,lane/fe-terax,"terax v0.8.5 vendored + hylla-wired","b2c3507","pnpm build+typecheck+size green; cargo check src-tauri green"
-  persistence,lane/persistence,"COMPLETE 5 commits","7987920","xtask ci green 92.33%"
-  harness,lane/harness,"COMPLETE, 5 falsifier findings+Clone residual fixed","9a78f30","xtask ci green 93.02%"
-  core-wave1,lane/core-remediation,"U1 U2 U3 U5 E1 E2 COMMITTED","014fc7e","xtask ci green 92.64%"
-  core-wave2,lane/core-remediation,"U7 E3 E5 G1 G2 G4 G5 + G3(partial) UNCOMMITTED","(uncommitted on 014fc7e)","xtask ci green ~93.6% BUT 2 ignored corruption tripwires — see §3"
+worktrees[6]{path,branch,head,purpose,state}:
+  ~/Developer/hylla/hylla/,"(bare)","—","orchestration root — no working tree, run git ops from a worktree","n/a"
+  ~/Developer/hylla/hylla/main/,main,"c0866cd (this doc bumps it)","integration target + ALL governance/docs/SPEC/HYLLA.md/DEPENDENCIES; where lanes merge","clean; ahead 34 of origin/main (unpushed)"
+  ~/Developer/hylla/hylla/lane-core/,lane/core-remediation,"660cf68","Go-era remediation (U1 U2 U3 U5 E1 E2) + enrichment (E3 E5) + GDD edit leg (G1 G2 G4 G5 + G3 partial)","clean; wave-1 solid+green; wave-2 CHECKPOINTED, G3 contained-arm PROVISIONAL (§1/§3) + 2 committed #[ignore] corruption tripwires"
+  ~/Developer/hylla/hylla/lane-persistence/,lane/persistence,"7987920","data-dir resolution (hylla-config) + hylla-settings crate (settings.db) + CLI rewire + Tauri persist seam + env-guard CI gate","COMPLETE, xtask ci green 92.33%"
+  ~/Developer/hylla/hylla/lane-harness/,lane/harness,"9a78f30","hylla-harness crate: isolated headless external-harness runner (rundir, spawn, claude/codex/omp adapters, output parsers, lagom gate)","COMPLETE, xtask ci green 93.02%"
+  ~/Developer/hylla/hylla/lane-fe-terax/,lane/fe-terax,"b2c3507","terax v0.8.5 vendored as FE base (app/) + src-tauri wired to hylla FeApi via path deps","build+typecheck+size green; cargo check src-tauri green"
 ```
+
+Merge order when consent given: core → persistence → harness → fe-terax (see §5 for the dep-union
++ U7 app-shell integration TODOs). lane-core wave-2 = a `chore` checkpoint (660cf68): the 7 solid
+units are durable; the G3 contained-arm + tripwires ride along, all superseded by the §1 redesign
+— reset the branch to 014fc7e if redoing that work from scratch.
 
 **INDEPENDENT VERACITY AUDIT STILL OWED (task #13, dev-required before any merge/handoff-as-done):**
 orch must re-run each lane's `xtask ci` ITSELF + spot-read real bytes to confirm agent claims
-match reality, BEFORE trusting the green reports above. NOT done this session (stopped at §1).
-Known caveat already found this way: the core-wave2 gate agent's "zero ignored tripwires" was a
-stale parallel-phase read — the worktree DOES carry 2 (§3). Trust nothing un-re-verified.
+match reality, BEFORE trusting the green states above. NOT done this session (stopped at §1).
+Caveat already caught this way: the core-wave2 gate agent's "zero ignored tripwires" was a stale
+parallel-phase read — the branch DOES carry 2 (§3). Trust nothing un-re-verified.
 
-## 3. core-wave-2 uncommitted detail
+## 3. core-wave-2 checkpoint detail (committed 660cf68 — provisional, NOT merge-ready)
 
 Solid + verified (adversarial pairs, real bage+libsql, no mocks): **U7** (fe-api sync ingest;
 NOTE app/src-tauri old-shell still refs deleted IngestRunId/IngestStatus — masked by
