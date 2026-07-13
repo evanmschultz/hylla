@@ -113,6 +113,7 @@
   "devDependencies": {
     "@babel/core": "^7.29.7",
     "@biomejs/biome": "^2.5.0",
+    "@playwright/test": "^1.61.1",
     "@rolldown/plugin-babel": "^0.2.3",
     "@size-limit/file": "^12.1.0",
     "@tailwindcss/vite": "^4.3.1",

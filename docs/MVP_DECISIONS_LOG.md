@@ -386,3 +386,26 @@ folds into the Group 0 build workflow after VD3.
   ctor). Re-verified: `rg -n 'Snapshot\([0-9]' crates/ --glob '!**/tests/**'` = only submit.rs:34,
   link.rs:40 (now committed) + snapshot.rs test-module rows (>:227 `#[cfg(test)]`). Zero remaining
   raw band-0 prod tuple mints.
+
+## DL-26 · Group 1 FE plan ratified (19 units, wf_1a6cc46d) + 8 rulings
+Deck: D1 devserver --db · D2 devserver trust/settings HTTP shims · B1 hylla_graph_head Tauri cmd ·
+T4a trust commands · FE0 typed dual-transport client · FE0e Playwright bootstrap · FE1a-e GraphView
+(entry/data/canvas/detail/e2e) · T4b-c trust dialog+e2e · FE2 search · FE3 artifacts · FE4a-c
+settings (commands/harness-UI/prompt-UI) · FE5 kanban BLOCKED. Rulings:
+- R1: graph surface = separate `app/graph.html` entry (terax settings.html idiom, lazy by
+  construction, zero churn in shared App.tsx/useTabs.ts Tab union) — NOT a main-window tab.
+- R2: D1/D2 route to ta-rs-builder (crates/ scope); orch added hylla-settings as optional dep
+  gated under fe-api `devserver` feature (contract-crate purity preserved).
+- R3: T4 trigger = FE-side pre-gate (client.trustCheck before ingestStart) — no fe-api/Tauri
+  path emits trust_required today (T2 gates MCP gdd only); revisit at FE GDD surface.
+- R4: P1b PdfGateWarning→T4 live wiring DEFERRED (no fe-api doc-ingest endpoint); T4b renders a
+  warnings prop so the surface is ready.
+- R5: @playwright/test dep + chromium = orch-added (done).
+- R6: size budgets — graph window eager ≤620KB gz, total 1500→1560KB gz; FE1a records measured
+  actuals; main-window eager 540KB UNCHANGED (hard).
+- R7: FE5 kanban confirmed blocked on W-track engine+events; re-enters planning there.
+- R8: workflow subagents lack graphify MCP tools — direct graph.json query is the accepted
+  fallback path (persona tooling flag noted).
+Env: typescript-language-server installed (HK5); devserver live :4952 + vite :1420; dogfood
+ingest of crates/ running. Dispatch: level-0 D1∥(B1)∥FE0∥FE1a → D2/T4a/FE0e → FE1b-e ∥ T4b-c →
+FE2∥FE3∥FE4a-c. fable falsification on FE1b/FE1c/T4b (store/render/authority risk).

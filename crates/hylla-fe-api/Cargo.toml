@@ -16,6 +16,8 @@ hylla-storage = { path = "../hylla-storage" }
 # behind the `devserver` feature (+ [[bin]] required-features). Tests use the
 # adapter via dev-dependencies, independent of this optional prod dep.
 hylla-storage-libsql = { path = "../hylla-storage-libsql", optional = true }
+# Devserver-only (D2): trust/settings HTTP shims for browser-context Playwright.
+hylla-settings = { path = "../hylla-settings", optional = true }
 hylla-ingest = { path = "../hylla-ingest" }
 hylla-search = { path = "../hylla-search" }
 hylla-enrich = { path = "../hylla-enrich" }
@@ -35,7 +37,7 @@ tracing-subscriber = { workspace = true }
 [features]
 # Enables the axum `devserver` bin (binds a concrete `LibsqlStorage` core).
 # Kept off the default set so `cargo check -p hylla-fe-api` links no adapter.
-devserver = ["dep:hylla-storage-libsql"]
+devserver = ["dep:hylla-storage-libsql", "dep:hylla-settings"]
 
 [[bin]]
 name = "devserver"

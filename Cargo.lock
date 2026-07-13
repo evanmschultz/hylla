@@ -2457,6 +2457,7 @@ dependencies = [
  "hylla-ingest",
  "hylla-model",
  "hylla-search",
+ "hylla-settings",
  "hylla-storage",
  "hylla-storage-libsql",
  "hylla-test-support",
