@@ -130,3 +130,18 @@ Ratified under the ultracode mandate (dev review at MVP-complete):
 - **Trust posture confirmed (deck flag 4)**: headless hylla-spawned agents can NEVER self-grant
   trust (Unknown → typed refuse, no TTY/dialog); trust is pre-seeded by the user surface only —
   intended §1.1.30 authority posture, to be locked by test in T2.
+
+## DL-11 · Mid-session deletions visible at HEAD; advance_working_set gains Close op; V2b tri-split
+V2b blocked round 2 on a real fork: edit_region intersection folds must CLOSE deleted contained
+children (reingest close_deleted path) but the batch primitive only had advance ops. RULED:
+deletions are visible MID-SESSION (Phase A = live-graph leg — deferring closes to commit would
+leave ghost nodes visible to skills/debriefs all session). Mechanism: per-entry op enum
+{Advance, Close} on advance_working_set; Close = window-close at working(N,seq), NO successor
+row, same all-or-nothing txn + CAS. Tri-split ratified: V2b-1 whole-file legs via apply() w/
+working-band windows (kills mints gdd.rs:386/435/485, self-contained) ∥ V2b-STORAGE (Close op +
+falsifier NITs: advance.rs:46 doc drift, strengthen stale-seq assert to field-level) → V2b-2
+edit_region fold→advance_working_set (kills gdd.rs:329 + next_version:533). rename.rs mints =
+G10 rename-composition, NOT on session path — ingest-mint carve-out stands. V2a2 committed
+25f9ff9 (proof + falsification PASS; falsifier ran its own mid-fold partial-write probes).
+Standing note (pre-existing, routed): single shared libsql Connection = same-process writers
+serialize; identical posture to apply(); GDD layer serializes per artifact.
