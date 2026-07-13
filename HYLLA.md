@@ -33,9 +33,9 @@ Decided, load-bearing every wave:
   child-completeness gate. Enrichment agent-driven by default (§1.1.24); MCP sampling = optional
   fast path only.
 - **Storage = ONE trait, ONE adapter: embedded libsql.** Single atomic `apply(ChangeSet)`;
-  write entrypoints = `apply` + `apply_cas` (GDD CAS) + `promote_working` (V3 atomic promotion:
-  re-stamp closes + open committed + delete working residue in ONE txn) — ChangeSet stays the
-  only GENERAL write unit;
+  write entrypoints = `apply` + `apply_cas` (GDD CAS) + `promote_working` (the GDD-commit
+  atomic promotion primitive — re-stamp closes + open committed + delete working residue in ONE
+  txn; built by Track V unit V3) — ChangeSet stays the only GENERAL write unit;
   reads cursor-drained by default; explicit `limit` = only truncation, always reported. Search
   tools = thin projections over storage search capability. Nebula seam guard: no caller assumes
   libsql-FTS5/free-transaction semantics; tolerate vector-less adapters.
