@@ -409,3 +409,26 @@ settings (commands/harness-UI/prompt-UI) · FE5 kanban BLOCKED. Rulings:
 Env: typescript-language-server installed (HK5); devserver live :4952 + vite :1420; dogfood
 ingest of crates/ running. Dispatch: level-0 D1∥(B1)∥FE0∥FE1a → D2/T4a/FE0e → FE1b-e ∥ T4b-c →
 FE2∥FE3∥FE4a-c. fable falsification on FE1b/FE1c/T4b (store/render/authority risk).
+
+## DL-27 · Wave-B halt at FE1b = cross-unit defects in landed wave-A code (QA working as designed)
+FE1b proof PASS (9 Playwright green, 3 viewports, live 64k corpus; self-consistency + live-growth
++ strict-mode locks) but fable falsifier REFUTED 3 rounds on defects OUTSIDE FE1b scope — the
+allowlist correctly blocked the builder from fixing them, so the loop could not converge:
+- F1 (MUST-FIX, FE0): transport.ts httpRequest has NO timeout/AbortSignal → hung request latches
+  useGraphData inFlight forever = permanent dead page, no alert (proven: stalled-route probe,
+  12s, alerts=0 spinner=1). Violates always-timeout (§8 spirit on FE seam).
+- F2 (MODERATE, FE0): client trust routes hallucinated vs D2 reality — GET /trust/check vs POST
+  /trust_check (+set/list drift) + envelope mismatch ({decision} object vs bare string). Proven
+  live 404. Latent (no consumer until T4b) — would false-fail T4b at first mount.
+- ENV-1: devserver serves no CORS headers → browser-origin (vite :1420) fetches to :4952 need
+  test-side header injection; real dev browsing hits CORS wall.
+- ENV-2: devserver POST /ingest intermittent 500 'cannot start a transaction within a
+  transaction' under concurrent poll load — shared single libsql conn across axum handlers
+  (same family as DL-11 standing note; devserver-local serialization needed).
+RULED: fix wave before resuming — FE0X (TS: transport AbortSignal.timeout w/ config default,
+trust route parity vs devserver.rs:353-355 + envelope types, main.tsx graph-root null cast →
+typed fail-loud) ∥ D3 (devserver: permissive dev CORS layer + write-serialization fixing ENV-2;
+dev-only bin). Then FE1b re-verify (proof+falsify vs tree), then FE1c→FE1d→T4b→e2e. FE1b builder
+scope excursion (GraphPage wiring + 2 test files, self-flagged) RATIFIED — §9 Playwright law
+makes store/hook untestable without a mount surface. store.ts selection-reconcile NIT → FE1c
+holds it (falsifier flagged; FE1c spec amended at dispatch).
