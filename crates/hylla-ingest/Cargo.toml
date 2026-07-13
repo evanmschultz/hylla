@@ -26,6 +26,7 @@ camino = { workspace = true }
 smol_str = { workspace = true }
 xxhash-rust = { workspace = true }
 tracing = { workspace = true }
+gix = { version = "0.85.0", default-features = false, features = ["revision", "status", "sha1"] }
 
 [dev-dependencies]
 hylla-storage-libsql = { path = "../hylla-storage-libsql" }

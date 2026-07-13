@@ -4,6 +4,7 @@
 
 pub mod builder;
 pub mod cancel;
+pub mod git;
 pub mod parser;
 pub mod pipeline;
 pub mod report;
@@ -25,6 +26,9 @@ pub mod surfaces {
 pub mod walker;
 
 pub use cancel::CancelToken;
+pub use git::{
+    CommitProvenance, GitError, first_parent_ordinal, head_hash, head_provenance, is_dirty,
+};
 pub use parser::{FileParser, ParseFileError, ParsedBlock, ParsedFile};
 pub use pipeline::{IngestError, IngestPipeline};
 pub use report::{IngestReport, SkipReason, SkippedFile};
