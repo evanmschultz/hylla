@@ -6,10 +6,12 @@
 //! port, so downstream ingest code depends on that trait rather than on
 //! `pdfium-render` directly. See [`loader`] for the full layer contract.
 
+pub mod gate;
 pub mod loader;
 pub mod render;
 pub mod text;
 
+pub use gate::{GateReport, PdfGateCaps, PdfGateError, PdfGateWarning, gate};
 pub use loader::{
     DocLoadError, DocLoader, LoadedDoc, LoadedPage, PDFIUM_MAC_ARM64_DOWNLOAD_URL, PdfiumDocLoader,
 };

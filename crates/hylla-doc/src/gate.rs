@@ -1,0 +1,619 @@
+//! Pure-Rust STRUCTURAL pre-parse gate: the hostile-PDF cheap-reject layer that
+//! runs on raw bytes BEFORE `pdfium-render` ever binds its native library
+//! (SPEC §12.24; HYLLA.md trust-boundary "pdfium hostile-PDF class").
+//!
+//! pdfium is a large C++ codebase parsing an adversarial format in-process; a
+//! malicious PDF that reaches it can trigger memory-unsafe bugs the pure-Rust
+//! layer above cannot contain. This gate is the first, cheapest line of
+//! defence: it parses only with pure-Rust [`lopdf`] and rejects the obvious
+//! hostile shapes (oversized files, object-count / page-count / nesting
+//! blow-ups, decompression bombs) with a TYPED, fail-loud error that always
+//! names both the cap and the observed value — NO silent caps
+//! (SPEC §1.1.22). Only a PDF that survives the gate is handed to pdfium, so
+//! the process-global pdfium `OnceCell` never initialises on a rejected input.
+//!
+//! It ALSO surfaces non-fatal *phishing/exfil* signals ([`PdfGateWarning`]) in
+//! the same single parse (zero extra work): JavaScript, auto-run actions,
+//! `/Launch`, embedded files, rich media, XFA, AcroForm, encryption. These
+//! NEVER block on their own — `pdfium-render` executes no JavaScript and takes
+//! no document actions, so their only value is as reportable signal for the
+//! caller/agent, carried out on [`GateReport`].
+//!
+//! Caps are checked cheap→expensive so a hostile file dies at the smallest
+//! possible cost: raw file size (no parse at all) → parse → object count →
+//! page count → structural nesting → decompression bombs (actual inflate).
+//!
+//! Default caps follow the norms used by hardened PDF tooling — Didier
+//! Stevens' `pdfid.py` / `pdf-parser.py` treat these same object names as the
+//! triage surface, and `pdfcpu`'s validator bounds object/page counts and
+//! stream expansion similarly; the concrete numbers here are conservative
+//! ceilings well above any legitimate document.
+
+use lopdf::{DecompressError, Document, LoadOptions, Object};
+
+/// Maximum raw file size accepted, in bytes (256 MiB). Above this a file is
+/// rejected without any parse — the cheapest possible reject. 256 MiB is far
+/// above a legitimate paper/report yet bounds the worst-case input handed to
+/// the (bounded) decompression walk below.
+pub const MAX_FILE_BYTES: usize = 268_435_456;
+
+/// Maximum number of indirect objects. A legitimate document has thousands;
+/// millions signal an object-count blow-up crafted to exhaust the parser.
+pub const MAX_OBJECT_COUNT: usize = 1_000_000;
+
+/// Maximum structural nesting depth (arrays/dictionaries within one object).
+/// Deeply nested containers are a classic parser stack-exhaustion vector; 32
+/// is already well beyond any real PDF's structural nesting.
+pub const MAX_NESTING_DEPTH: usize = 32;
+
+/// Maximum per-stream decompression expansion ratio (decompressed ÷ raw). A
+/// FlateDecode "zip bomb" inflates a few KiB into gigabytes; 100× is generous
+/// for real content while flagging pathological expansion.
+pub const MAX_DECOMPRESSION_RATIO: u64 = 100;
+
+/// Absolute per-stream decompressed-byte ceiling (1 GiB), enforced as a running
+/// budget across all streams. Bounds total inflate work regardless of ratio and
+/// backstops the per-stream limit passed into `lopdf`'s bomb-safe decoder.
+pub const MAX_TOTAL_DECOMPRESSED: usize = 1_073_741_824;
+
+/// Maximum page count. 10 000 pages exceeds any realistic ingested document and
+/// caps page-tree traversal cost downstream in pdfium.
+pub const MAX_PAGES: usize = 10_000;
+
+/// The tunable caps the gate enforces. [`PdfGateCaps::default`] uses the
+/// module's `MAX_*` constants; tests construct tighter caps to drive a specific
+/// violation from a small fixture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PdfGateCaps {
+    /// See [`MAX_FILE_BYTES`].
+    pub max_file_bytes: usize,
+    /// See [`MAX_OBJECT_COUNT`].
+    pub max_object_count: usize,
+    /// See [`MAX_NESTING_DEPTH`].
+    pub max_nesting_depth: usize,
+    /// See [`MAX_DECOMPRESSION_RATIO`].
+    pub max_decompression_ratio: u64,
+    /// See [`MAX_TOTAL_DECOMPRESSED`].
+    pub max_total_decompressed: usize,
+    /// See [`MAX_PAGES`].
+    pub max_pages: usize,
+}
+
+impl Default for PdfGateCaps {
+    fn default() -> Self {
+        Self {
+            max_file_bytes: MAX_FILE_BYTES,
+            max_object_count: MAX_OBJECT_COUNT,
+            max_nesting_depth: MAX_NESTING_DEPTH,
+            max_decompression_ratio: MAX_DECOMPRESSION_RATIO,
+            max_total_decompressed: MAX_TOTAL_DECOMPRESSED,
+            max_pages: MAX_PAGES,
+        }
+    }
+}
+
+/// A fatal gate rejection. Every variant names the cap AND the observed value
+/// (NO silent caps): the caller can always report exactly why a PDF was
+/// refused. Ordered/checked cheap→expensive by [`gate`].
+#[derive(Debug, thiserror::Error)]
+pub enum PdfGateError {
+    /// Raw file size exceeds [`PdfGateCaps::max_file_bytes`] — rejected before
+    /// any parse.
+    #[error("pdf too large: {bytes} bytes exceeds cap of {cap}")]
+    TooLarge {
+        /// Observed raw byte length.
+        bytes: usize,
+        /// The configured cap.
+        cap: usize,
+    },
+
+    /// Indirect-object count exceeds [`PdfGateCaps::max_object_count`].
+    #[error("pdf object count {count} exceeds cap of {cap}")]
+    ObjectCountExceeded {
+        /// Observed object count.
+        count: usize,
+        /// The configured cap.
+        cap: usize,
+    },
+
+    /// Structural nesting depth exceeds [`PdfGateCaps::max_nesting_depth`].
+    #[error("pdf nesting depth {depth} exceeds cap of {cap}")]
+    NestingTooDeep {
+        /// Observed depth at the point of rejection.
+        depth: usize,
+        /// The configured cap.
+        cap: usize,
+    },
+
+    /// A stream's decompression expansion exceeds
+    /// [`PdfGateCaps::max_decompression_ratio`], or total inflate would exceed
+    /// [`PdfGateCaps::max_total_decompressed`]. `ratio` is the observed
+    /// expansion (a true lower bound for the absolute-ceiling case); `cap` is
+    /// [`PdfGateCaps::max_decompression_ratio`].
+    #[error("pdf decompression bomb: expansion ratio {ratio} exceeds cap of {cap}")]
+    DecompressionBomb {
+        /// Observed (or lower-bound) decompressed ÷ raw expansion ratio.
+        ratio: u64,
+        /// The configured per-stream ratio cap.
+        cap: u64,
+    },
+
+    /// Page count exceeds [`PdfGateCaps::max_pages`].
+    #[error("pdf page count {pages} exceeds cap of {cap}")]
+    PageCountExceeded {
+        /// Observed page count.
+        pages: usize,
+        /// The configured cap.
+        cap: usize,
+    },
+
+    /// The bytes did not parse as a structurally valid PDF. Wraps the pure-Rust
+    /// [`lopdf`] parse error — a malformed document is rejected here, never
+    /// forwarded to pdfium.
+    #[error("pdf structure invalid: {0}")]
+    StructureInvalid(#[from] lopdf::Error),
+}
+
+/// A non-fatal phishing/exfil signal found during the gate's single parse.
+///
+/// Present on [`GateReport::warnings`]; NEVER blocks a load on its own —
+/// `pdfium-render` runs no JavaScript and takes no document actions, so these
+/// are reportable indicators, not exploitable-in-Hylla capabilities. Ordered by
+/// discriminant for deterministic reporting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PdfGateWarning {
+    /// Embedded JavaScript (`/JS` / `/JavaScript`).
+    JavaScript,
+    /// Auto-run action (`/AA` additional-actions or `/OpenAction`).
+    AutoAction,
+    /// `/Launch` action (spawns an external program in a viewer that honours it).
+    Launch,
+    /// Embedded file (`/EmbeddedFile` / `/EF`) — an exfil/drop vector.
+    EmbeddedFile,
+    /// Rich media / multimedia annotation (`/RichMedia`).
+    RichMedia,
+    /// XFA form (`/XFA`).
+    Xfa,
+    /// Interactive AcroForm (`/AcroForm`).
+    AcroForm,
+    /// The document is encrypted (`/Encrypt` in the trailer).
+    Encrypted,
+}
+
+/// The gate's success output: the phishing/exfil [`PdfGateWarning`]s observed.
+/// An empty `warnings` means a clean document.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GateReport {
+    /// Non-fatal signals, deduplicated and sorted for deterministic reporting.
+    pub warnings: Vec<PdfGateWarning>,
+}
+
+/// Runs the structural gate over `bytes` under `caps`, cheap→expensive.
+///
+/// Returns [`GateReport`] (with any non-fatal [`PdfGateWarning`]s) if the PDF is
+/// safe to hand to pdfium, or a typed [`PdfGateError`] naming the cap + observed
+/// value on the first violation. Pure Rust: no pdfium, no native code — so a
+/// rejected PDF never reaches the native parser.
+///
+/// # Errors
+/// Any [`PdfGateError`] variant; caps are evaluated in declared order so the
+/// cheapest applicable rejection wins.
+pub fn gate(bytes: &[u8], caps: &PdfGateCaps) -> Result<GateReport, PdfGateError> {
+    // 1. File size — cheapest possible reject: no parse at all.
+    if bytes.len() > caps.max_file_bytes {
+        return Err(PdfGateError::TooLarge {
+            bytes: bytes.len(),
+            cap: caps.max_file_bytes,
+        });
+    }
+
+    // 2. Parse with pure-Rust lopdf, bounding load-time stream decode (object/
+    //    xref streams decode eagerly) to the absolute ceiling so a bomb hidden
+    //    in a load-time stream cannot exhaust memory before our checks run.
+    let options = LoadOptions {
+        max_decompressed_size: Some(caps.max_total_decompressed),
+        ..Default::default()
+    };
+    let document = match Document::load_mem_with_options(bytes, options) {
+        Ok(document) => document,
+        // A load-time memory-limit hit IS a decompression bomb, not mere
+        // structural invalidity — report it as such with a true lower-bound
+        // ratio (>= ceiling / input size).
+        Err(lopdf::Error::Decompress(DecompressError::MemoryLimitExceeded { .. })) => {
+            let denom = (bytes.len() as u64).max(1);
+            return Err(PdfGateError::DecompressionBomb {
+                ratio: caps.max_total_decompressed as u64 / denom,
+                cap: caps.max_decompression_ratio,
+            });
+        }
+        Err(err) => return Err(PdfGateError::StructureInvalid(err)),
+    };
+
+    // 3. Object count — O(1) map length.
+    let count = document.objects.len();
+    if count > caps.max_object_count {
+        return Err(PdfGateError::ObjectCountExceeded {
+            count,
+            cap: caps.max_object_count,
+        });
+    }
+
+    // 4. Page count — page-tree traversal (lopdf guards reference cycles).
+    let pages = document.get_pages().len();
+    if pages > caps.max_pages {
+        return Err(PdfGateError::PageCountExceeded {
+            pages,
+            cap: caps.max_pages,
+        });
+    }
+
+    // 5. Structural nesting depth + warning collection in one iterative walk
+    //    (iterative, not recursive: a deeply nested hostile object must not
+    //    stack-overflow the very code meant to reject it).
+    let mut warnings = walk_structure(&document, caps)?;
+
+    // Encryption signal is sourced from the RAW bytes, not the parsed trailer:
+    // lopdf STRIPS `/Encrypt` after a successful empty-password decrypt
+    // (reader.rs), so a post-parse trailer check would miss the common case.
+    // The raw `/Encrypt` token survives regardless.
+    if raw_declares_encryption(bytes) {
+        push_unique(&mut warnings, PdfGateWarning::Encrypted);
+    }
+
+    // 6. Decompression bombs — the most expensive check (actual inflate), last.
+    check_decompression(&document, caps)?;
+
+    warnings.sort_unstable();
+    warnings.dedup();
+    Ok(GateReport { warnings })
+}
+
+/// Iteratively walks every object's structure, enforcing
+/// [`PdfGateCaps::max_nesting_depth`] and collecting [`PdfGateWarning`]s from
+/// dictionary keys and name values. References are leaves (each referent is a
+/// separate root object), so the walk cannot cycle.
+fn walk_structure(
+    document: &Document,
+    caps: &PdfGateCaps,
+) -> Result<Vec<PdfGateWarning>, PdfGateError> {
+    let mut warnings: Vec<PdfGateWarning> = Vec::new();
+    // Explicit stack of (object, depth): bounded, cannot overflow the thread
+    // stack the way recursion on hostile nesting would.
+    let mut stack: Vec<(&Object, usize)> =
+        document.objects.values().map(|obj| (obj, 1usize)).collect();
+
+    while let Some((obj, depth)) = stack.pop() {
+        if depth > caps.max_nesting_depth {
+            return Err(PdfGateError::NestingTooDeep {
+                depth,
+                cap: caps.max_nesting_depth,
+            });
+        }
+        match obj {
+            Object::Array(items) => {
+                for item in items {
+                    stack.push((item, depth + 1));
+                }
+            }
+            Object::Dictionary(dict) => {
+                scan_dict(dict, &mut warnings);
+                for (_key, value) in dict.iter() {
+                    stack.push((value, depth + 1));
+                }
+            }
+            Object::Stream(stream) => {
+                scan_dict(&stream.dict, &mut warnings);
+                for (_key, value) in stream.dict.iter() {
+                    stack.push((value, depth + 1));
+                }
+            }
+            Object::Name(name) => scan_name(name, &mut warnings),
+            _ => {}
+        }
+    }
+
+    // Trailer isn't an indirect object but can carry `/OpenAction`-style keys —
+    // scan it too. (Encryption is detected from raw bytes; see `gate`.)
+    scan_dict(&document.trailer, &mut warnings);
+
+    Ok(warnings)
+}
+
+/// Conservatively detects whether the raw bytes DECLARE encryption, by scanning
+/// for the `/Encrypt` trailer token. Sourced from raw bytes (not the parsed
+/// trailer) because lopdf removes `/Encrypt` after a successful empty-password
+/// decrypt; the token in the original bytes always survives. A non-fatal signal
+/// only, so the rare false positive (the literal bytes appearing inside an
+/// uncompressed content stream) is acceptable — it never blocks a load.
+fn raw_declares_encryption(bytes: &[u8]) -> bool {
+    const TOKEN: &[u8] = b"/Encrypt";
+    bytes.windows(TOKEN.len()).any(|w| w == TOKEN)
+}
+
+/// Flags [`PdfGateWarning`]s implied by a dictionary's KEYS (zero extra parse —
+/// the dict is already in memory).
+fn scan_dict(dict: &lopdf::Dictionary, warnings: &mut Vec<PdfGateWarning>) {
+    if dict.has(b"JS") || dict.has(b"JavaScript") {
+        push_unique(warnings, PdfGateWarning::JavaScript);
+    }
+    if dict.has(b"AA") || dict.has(b"OpenAction") {
+        push_unique(warnings, PdfGateWarning::AutoAction);
+    }
+    if dict.has(b"Launch") {
+        push_unique(warnings, PdfGateWarning::Launch);
+    }
+    if dict.has(b"EF") || dict.has(b"EmbeddedFile") || dict.has(b"EmbeddedFiles") {
+        push_unique(warnings, PdfGateWarning::EmbeddedFile);
+    }
+    if dict.has(b"RichMedia") {
+        push_unique(warnings, PdfGateWarning::RichMedia);
+    }
+    if dict.has(b"XFA") {
+        push_unique(warnings, PdfGateWarning::Xfa);
+    }
+    if dict.has(b"AcroForm") {
+        push_unique(warnings, PdfGateWarning::AcroForm);
+    }
+}
+
+/// Flags [`PdfGateWarning`]s implied by a name VALUE, e.g. the `/S /Launch`
+/// action subtype where the signal is the name, not a dictionary key.
+fn scan_name(name: &[u8], warnings: &mut Vec<PdfGateWarning>) {
+    match name {
+        b"JavaScript" => push_unique(warnings, PdfGateWarning::JavaScript),
+        b"Launch" => push_unique(warnings, PdfGateWarning::Launch),
+        b"EmbeddedFile" => push_unique(warnings, PdfGateWarning::EmbeddedFile),
+        b"RichMedia" => push_unique(warnings, PdfGateWarning::RichMedia),
+        _ => {}
+    }
+}
+
+/// Appends `warning` only if absent (keeps the pre-sort set small; final sort +
+/// dedup in [`gate`] guarantees deterministic output).
+fn push_unique(warnings: &mut Vec<PdfGateWarning>, warning: PdfGateWarning) {
+    if !warnings.contains(&warning) {
+        warnings.push(warning);
+    }
+}
+
+/// Walks every stream, enforcing the per-stream expansion ratio and the running
+/// total-decompressed budget. Each stream is decoded with lopdf's bomb-safe
+/// limit set to the REMAINING budget, so a single oversized stream (or the sum)
+/// fails loud rather than allocating unbounded.
+fn check_decompression(document: &Document, caps: &PdfGateCaps) -> Result<(), PdfGateError> {
+    let mut total: usize = 0;
+    for obj in document.objects.values() {
+        let Object::Stream(stream) = obj else {
+            continue;
+        };
+        let raw = stream.content.len();
+        if raw == 0 {
+            continue;
+        }
+        let remaining = caps.max_total_decompressed - total;
+        match stream.decompressed_content_with_limit(remaining) {
+            Ok(data) => {
+                let out = data.len();
+                let ratio = out as u64 / raw as u64;
+                if ratio > caps.max_decompression_ratio {
+                    return Err(PdfGateError::DecompressionBomb {
+                        ratio,
+                        cap: caps.max_decompression_ratio,
+                    });
+                }
+                // Bounded by `remaining`, so this can never exceed the ceiling.
+                total += out;
+            }
+            Err(lopdf::Error::Decompress(DecompressError::MemoryLimitExceeded { .. })) => {
+                // Absolute budget exhausted: a true lower-bound expansion ratio
+                // (>= remaining / raw) is reported — never a silent cap.
+                return Err(PdfGateError::DecompressionBomb {
+                    ratio: (remaining as u64 / raw as u64).max(caps.max_decompression_ratio + 1),
+                    cap: caps.max_decompression_ratio,
+                });
+            }
+            // Not a bomb: an image/other filter lopdf can't decode (e.g.
+            // DCTDecode) — we cannot measure its ratio, so we do not reject on
+            // it. Swallowed deliberately: undecodable ≠ hostile.
+            Err(_) => continue,
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use lopdf::{Document, Object, Stream, StringFormat, dictionary};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    /// Builds a minimal, structurally valid single-page PDF via lopdf and
+    /// returns its serialized bytes. Optional `body` closure mutates the
+    /// catalog/objects to inject a hostile shape or a warning signal before
+    /// serialization, so each test crafts exactly the bytes it exercises.
+    fn build_pdf(mutate: impl FnOnce(&mut Document, lopdf::ObjectId)) -> Vec<u8> {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let content = Stream::new(dictionary! {}, b"BT ET".to_vec());
+        let content_id = doc.add_object(content);
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+        });
+        let pages = dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        };
+        doc.objects.insert(pages_id, Object::Dictionary(pages));
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+
+        mutate(&mut doc, catalog_id);
+
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).expect("serialize fixture pdf");
+        bytes
+    }
+
+    #[test]
+    fn valid_pdf_passes_with_no_warnings() {
+        let bytes = build_pdf(|_, _| {});
+        let report = gate(&bytes, &PdfGateCaps::default()).expect("valid pdf passes gate");
+        assert_eq!(report.warnings, vec![]);
+    }
+
+    #[test]
+    fn oversized_file_rejected_before_parse() {
+        // Not even a PDF — proves the size check fires before any parse.
+        let bytes = vec![0u8; 1024];
+        let caps = PdfGateCaps {
+            max_file_bytes: 512,
+            ..Default::default()
+        };
+        match gate(&bytes, &caps) {
+            Err(PdfGateError::TooLarge { bytes: b, cap }) => {
+                assert_eq!(b, 1024);
+                assert_eq!(cap, 512);
+            }
+            other => panic!("expected TooLarge, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn object_count_cap_names_cap_and_observed() {
+        let bytes = build_pdf(|_, _| {});
+        let caps = PdfGateCaps {
+            max_object_count: 1,
+            ..Default::default()
+        };
+        match gate(&bytes, &caps) {
+            Err(PdfGateError::ObjectCountExceeded { count, cap }) => {
+                assert!(count > 1, "fixture has multiple objects, got {count}");
+                assert_eq!(cap, 1);
+            }
+            other => panic!("expected ObjectCountExceeded, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn page_count_cap_names_cap_and_observed() {
+        let bytes = build_pdf(|_, _| {});
+        let caps = PdfGateCaps {
+            max_pages: 0,
+            ..Default::default()
+        };
+        match gate(&bytes, &caps) {
+            Err(PdfGateError::PageCountExceeded { pages, cap }) => {
+                assert_eq!(pages, 1);
+                assert_eq!(cap, 0);
+            }
+            other => panic!("expected PageCountExceeded, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn deep_nesting_rejected_without_stack_overflow() {
+        // Inject a deeply nested array into the catalog so the structural walk
+        // must descend it; a tight cap proves the iterative walk rejects rather
+        // than recursing to overflow.
+        let bytes = build_pdf(|doc, catalog_id| {
+            let mut nested = Object::Array(vec![Object::Integer(0)]);
+            for _ in 0..64 {
+                nested = Object::Array(vec![nested]);
+            }
+            let catalog = doc
+                .get_dictionary_mut(catalog_id)
+                .expect("catalog dictionary");
+            catalog.set("Deep", nested);
+        });
+        let caps = PdfGateCaps {
+            max_nesting_depth: 8,
+            ..Default::default()
+        };
+        match gate(&bytes, &caps) {
+            Err(PdfGateError::NestingTooDeep { depth, cap }) => {
+                assert!(depth > 8, "observed depth exceeds cap, got {depth}");
+                assert_eq!(cap, 8);
+            }
+            other => panic!("expected NestingTooDeep, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn decompression_bomb_rejected_by_ratio() {
+        // 2 MiB of zeros FlateDecode-compresses to a few KiB → ratio well over
+        // 100×. Attach it as a real stream object so the gate's stream walk
+        // measures its expansion.
+        let bytes = build_pdf(|doc, _| {
+            let mut bomb = Stream::new(dictionary! {}, vec![b'0'; 2 * 1024 * 1024]);
+            bomb.compress().expect("compress bomb stream");
+            assert!(
+                bomb.dict.has(b"Filter"),
+                "bomb stream must actually be compressed"
+            );
+            doc.add_object(bomb);
+        });
+        match gate(&bytes, &PdfGateCaps::default()) {
+            Err(PdfGateError::DecompressionBomb { ratio, cap }) => {
+                assert!(ratio > cap, "observed ratio {ratio} exceeds cap {cap}");
+                assert_eq!(cap, MAX_DECOMPRESSION_RATIO);
+            }
+            other => panic!("expected DecompressionBomb, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn malformed_bytes_are_structure_invalid_not_panic() {
+        let bytes = b"%PDF-1.4\nthis is not a real pdf body and has no xref".to_vec();
+        match gate(&bytes, &PdfGateCaps::default()) {
+            Err(PdfGateError::StructureInvalid(_)) => {}
+            other => panic!("expected StructureInvalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn openaction_javascript_yields_exactly_those_warnings_and_still_passes() {
+        let bytes = build_pdf(|doc, catalog_id| {
+            let action = dictionary! {
+                "S" => "JavaScript",
+                "JS" => Object::String(b"app.alert('x')".to_vec(), StringFormat::Literal),
+            };
+            let action_id = doc.add_object(action);
+            let catalog = doc
+                .get_dictionary_mut(catalog_id)
+                .expect("catalog dictionary");
+            catalog.set("OpenAction", action_id);
+        });
+        let report = gate(&bytes, &PdfGateCaps::default())
+            .expect("phishing signals are non-fatal — still passes");
+        assert_eq!(
+            report.warnings,
+            vec![PdfGateWarning::JavaScript, PdfGateWarning::AutoAction],
+        );
+    }
+
+    #[test]
+    fn raw_encryption_token_detected_and_absent_from_clean_pdf() {
+        // Detector is sourced from raw bytes precisely because lopdf strips
+        // `/Encrypt` on a successful empty-password decrypt; assert both sides.
+        assert!(raw_declares_encryption(
+            b"trailer\n<< /Size 6 /Root 1 0 R /Encrypt 9 0 R >>\n"
+        ));
+        let clean = build_pdf(|_, _| {});
+        assert!(!raw_declares_encryption(&clean));
+    }
+
+    #[test]
+    fn clean_pdf_report_has_no_encrypted_warning() {
+        let bytes = build_pdf(|_, _| {});
+        let report = gate(&bytes, &PdfGateCaps::default()).expect("clean pdf passes");
+        assert!(!report.warnings.contains(&PdfGateWarning::Encrypted));
+    }
+}

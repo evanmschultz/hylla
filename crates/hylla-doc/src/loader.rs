@@ -19,6 +19,7 @@ use camino::Utf8Path;
 use hylla_storage::BlobStore;
 use pdfium_render::prelude::*;
 
+use crate::gate::{PdfGateCaps, PdfGateError, PdfGateWarning, gate};
 use crate::render::{render_config, render_page_to_png};
 use crate::text::extract_page_text;
 
@@ -56,6 +57,13 @@ pub enum DocLoadError {
     /// Storing a Layer0/Layer1 blob failed.
     #[error("failed to store blob: {0}")]
     Blob(#[from] hylla_storage::StorageError),
+
+    /// The pure-Rust structural pre-parse gate rejected these bytes as a hostile
+    /// PDF — this failure happens BEFORE pdfium binds, so the native library is
+    /// never handed an adversarial document (SPEC §12.24). See
+    /// [`crate::gate::PdfGateError`].
+    #[error("pdf rejected by structural gate: {0}")]
+    Gate(#[from] PdfGateError),
 }
 
 /// One page's Layer1 (rendered image) + Layer2 (extracted text) output.
@@ -78,6 +86,10 @@ pub struct LoadedDoc {
     pub raw: hylla_model::BlobRef,
     /// One entry per page, in document order.
     pub pages: Vec<LoadedPage>,
+    /// Non-fatal phishing/exfil signals the structural gate observed
+    /// (JavaScript, auto-actions, embedded files, …). Empty for a clean doc;
+    /// NEVER blocks a load on its own — carried for the caller/agent to report.
+    pub gate_warnings: Vec<PdfGateWarning>,
 }
 
 /// Port: loads a document's raw bytes into a [`LoadedDoc`], content-addressing
@@ -145,7 +157,14 @@ impl DocLoader for PdfiumDocLoader {
         bytes: Vec<u8>,
         blobs: &B,
     ) -> Result<LoadedDoc, DocLoadError> {
-        // Layer0 first, before parsing: stores the document's original
+        // Structural gate FIRST, on the raw bytes, BEFORE any pdfium touch or
+        // even the Layer0 store: a hostile PDF is rejected by pure-Rust lopdf so
+        // the process-global pdfium `OnceCell` never initialises on it and no
+        // blob is written for a doc we refuse (SPEC §12.24). Non-fatal warnings
+        // ride along on `GateReport`.
+        let report = gate(&bytes, &PdfGateCaps::default())?;
+
+        // Layer0 next, before rendering: stores the document's original
         // bytes unmodified. `put` only borrows `bytes`, so this happens
         // before `bytes` is moved into pdfium below — no defensive clone.
         let raw_ref = blobs.put(&bytes, "application/pdf").await?;
@@ -179,6 +198,7 @@ impl DocLoader for PdfiumDocLoader {
         Ok(LoadedDoc {
             raw: raw_ref,
             pages,
+            gate_warnings: report.warnings,
         })
     }
 }
