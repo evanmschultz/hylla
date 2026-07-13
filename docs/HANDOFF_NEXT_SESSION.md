@@ -1,77 +1,126 @@
-# HANDOFF — next session (written 2026-07-12)
+# HANDOFF — next session (rewritten 2026-07-12 EOD, mid-Wave-1)
 
-> THE resume doc. Forward-looking only. Method: Workflow-tool orchestration, adversarial QA
-> pairs, orchestrator-only git, graphify-first (all HARD RULES — CLAUDE.md).
+> THE resume doc. Forward-looking. Method: Workflow-tool orchestration, adversarial QA pairs,
+> orchestrator-only git, graphify-first, isolated-agent + tool-call-audit rulings (all HARD
+> RULES — HYLLA.md). Session stopped deliberately at an architectural finding (see §1).
 
-## 0. Read-first set (in order)
+## 0. Read-first (in order)
 
-1. `CLAUDE.md` — constitution (updated 2026-07-12: libsql-only, ready-NOW feed).
-2. `docs/REMEDIATION_AND_ENRICHMENT_PLAN.md` — **THE work plan**: tracks A (Go-era remediation
-   U1–U9), B (enrichment gaps E1–E8), N (N1 libsql rename), C (GDD pre-MVP, G0 first) + open
-   rulings R1–R9. **Discussion-gated: dev must say GO before any unit dispatches.**
-3. `docs/ENRICHMENT_PARALLELISM.md` — canonical dev ruling 2026-07-12 (per-node unblocking,
-   embeddings-at-creation, paper chunks, concept phases, per-node-type prompt templates +
-   injection fence).
-4. `docs/MVP_BUILD_PLAN.md` (rulings header) + `docs/DEPENDENCIES.md` (verified pins) +
-   `docs/RUST_REWRITE_LESSONS.md`.
+1. `HYLLA.md` — constitution (now canonical; CLAUDE.md/AGENTS.md = pointer stubs).
+2. **This §1 — the versioning/GDD-edit mismatch (BLOCKING design item, dev-flagged).**
+3. `docs/MVP_EXECUTION_PLAN.md` (lanes + waves + Track Q/G) · `docs/DEFERRED.md` (everything
+   postponed + OQ1–8) · `docs/GDD_GAP_INVENTORY.md` (G1–G12) · `docs/PLATFORM_VISION.md`
+   (ratified rulings) · `SPEC.md` §14 (platform layer) + §1.1.27–31 (new invariants).
 
-## 1. Standing state (2026-07-12 EOD)
+## 1. BLOCKING architectural finding — versioning ≠ per-edit (dev ruling 2026-07-12, NOT yet executed)
 
-- Tree CLEAN, `main` local at `docs: libsql-only storage naming repo-wide...`; **~10 commits
-  UNPUSHED** (push = consent-gated, dev has not asked).
-- `cargo xtask ci` GREEN (574 tests, 6 env-gated SKIPs, coverage >70 floor).
-- graphify current: 3642 nodes / 7633 edges / 352 communities (hot-reloads on mtime).
-- DGraph + testcontainers: PURGED repo-wide (committed 2026-07-10/12).
-- turso/flyta: PURGED from all prose; flyta files deleted (correspondence, eval, dep-digest).
-  N1 rename EXECUTED 2026-07-12 (`hylla-storage-libsql`); remaining 'turso' = external
-  turso-crate rows in DEPENDENCIES comparison table + historical citations.
-- Zizmor fixture = verbatim zizmor 1.26.1 capture of current ci.yml (7 findings); hylla-findings
-  + hylla-checks tests aligned, green.
-- `hylla-gdd/src/drift.rs` deleted (dev-approved; coordinator owns conflict classification).
-- SPEC updated: §1.1.22–§1.1.26 invariants added; §6.3.2 embeddings-at-creation; §6.3.3 prompt
-  contract (fence + per-type templates); §6.6.7 paper chunks; §4.11.1 concept phases; §7.1
-  per-node ready-NOW strengthened; edge model = edge_family + relation_kind (family-conditional
-  Edge.Validate per §2.10).
+**Dev's model (ratified, authoritative):** Hylla graph node IDs are ALWAYS path-deterministic.
+Path changes → NEW id; the OLD id's window is closed + maintained **ONLY IF that state reached a
+git/version COMMIT**. Time-traversal is by version-number OR git-hash. As a node's code updates
+across COMMITS: old version window closes, new opens, edges repoint. **Within a single
+uncommitted GDD edit session, a node created/changed before git/version commit is just REWRITTEN
+in place — Hylla does NOT persist graph versions that never reached a commit.**
 
-## 2. Ratified rulings NOT yet executed (work units, discussion-gated)
+**What the code does today (verified file:line):**
+- `crates/hylla-model/src/version.rs`: `Version` = "monotonic, CALLER-SUPPLIED snapshot version
+  number"; forward-only per (artifact,branch). ✅ MATCHES the model — version = a commit/snapshot.
+- `crates/hylla-ingest/src/pipeline.rs`: ingest takes `version` as a caller arg, rejects
+  non-forward vs recorded `latest_version`. ✅ MATCHES.
+- `crates/hylla-mcp/src/tools/gdd.rs:533-544` `next_version = max(artifact_head, node_max)+1`:
+  the GDD edit leg AUTO-MINTS A NEW VERSION WINDOW ON EVERY `edit_region`/whole-file leg. ❌
+  DIVERGES — treats each uncommitted edit as a persisted snapshot.
+- `rg git_hash|git_commit|commit_id crates/` → ZERO. Git-hash-anchored versioning (a defining
+  feature per dev) is UNBUILT; only the caller-supplied integer `Version` exists.
 
-- **U7 = option (b)**: fe-api ingest sync-return, delete fake-async run-map/SSE machinery.
-- **U5**: registry↔router bidirectional parity; spec-check 5 ghost GDD wire names (SPEC-planned →
-  mark `planned`, else delete); add `hylla_graph_edit`. **GDD must be FULLY working pre-MVP** —
-  G0 inventory unit scopes that.
-- **N1 EXECUTED 2026-07-12** (c5f8b98): `hylla-storage-turso`→`hylla-storage-libsql` +symbols;
-  full site list was in plan Track N (dir + 12 manifests + ~55 code
-  sites; root Cargo.toml is glob — no member edit).
-- **E1**: per-node-type prompt template system (dev ruling — NO generic prompt; code per block
-  kind, papers per level, concepts per phase; fence + register; fail-loud on missing type).
+**Consequence:** the entire G3/G5 contained-child re-ingest tar pit (4 fix→verify rounds, §3
+below) was built on the wrong premise that each edit persists a version. Under the correct model,
+uncommitted GDD edits rewrite the working graph in place → the "which stored node does this
+re-parsed block map to across N persisted per-edit versions" problem largely EVAPORATES, and CAS
+drift-detection keys on content/region_hash within the working state, not on an ever-incrementing
+per-edit `version_start`.
 
-## 3. Open rulings / blocked (dev must decide — R1–R9 detail in plan §Open rulings)
+**NEXT-SESSION FIRST TASK (discuss w/ dev, then execute):** redesign the GDD edit leg to
+rewrite-in-place until a commit boundary; version windows close only at git/version commit.
+Decide: (a) what a "commit" is for the working GDD store (git commit hook? explicit
+version-commit MCP op?); (b) git-hash anchoring — build now or stage (roadmap)? (c) re-scope G3
+contained-reingest + G5 CAS under the corrected model — much of rounds 2–4 complexity may be
+DELETED, not fixed. SPEC §6.7.x + §2.10 versioning text may need a delta making the
+commit-boundary-vs-per-edit distinction explicit (model is right; the GDD leg misread it).
 
-- **R1 / Task #1 (BIGGEST LEVER): LLM provider** (OpenRouter vs Ollama default; openai_compat has
-  ZERO auth support). Blocks E4 (embeddings-at-creation) + E8 (cross-artifact). Reference input:
-  Go-era user config in git history (`docs/legacy-reference/`, deleted 2026-07-10).
-- R2 code-embed input · R3 embedding dim/table shape · R4 chunk params ownership · R5 ready-
-  frontier edge kinds · R6 concept-summary durable home · R7 cross-artifact cadence/host ·
-  R8 fence tokens (rec: ⟪HYLLA_DATA⟫ verbatim) · R9 defer §7.2 worker pool (rec: defer).
-- Fable rollout remnants (2026-07-10 handoff): nightly routine via /schedule (item 6), milestone
-  /code-review ultra size-gate thresholds confirm (item 7), memory-file prune of superseded
-  Go-era handoffs (item 8, dev-run rm).
+**F2 sub-ruling (dev, folded in):** wrap-a-decl-in-new-scope (`a::m`→`a::b::m`) = path changed =
+NEW id; old id CLOSES (maintained iff it reached a commit). NO implicit move/refresh.
 
-## 4. Environment gotchas
+## 2. Lane state — 3 lanes + core-wave-1 COMMITTED & gate-green; core-wave-2 UNCOMMITTED
 
-- **Homebrew `rust` formula shadows rustup** when present (`/opt/homebrew/bin` first in PATH) →
-  `cargo xtask ci` fails "llvm-tools-preview not found". Check `which rustc` for `(Homebrew)`;
-  workaround `PATH="$HOME/.cargo/bin:$PATH"`. Dev uninstalled it 2026-07-12 (again) — it returns
-  as a brew dep; durable fix = PATH reorder in ~/.zshrc (dev's call). Memory file exists.
-- graphify update flow: `detect_incremental` reports `deleted=0` even after file deletions
-  (manifest quirk) — pass deleted paths MANUALLY as `prune_sources` to `build_merge`. Shrink
-  guard (#479) trips on doc re-extraction consolidation — verify delta = replaced files, then
-  `force=True`.
-- `typescript-language-server` binary still missing globally (`npm i -g typescript-language-server
-  typescript`) — typescript-lsp plugin enabled but dead until installed.
+All lanes are sibling git worktrees off bare root; branches NOT merged to `main` (merge =
+consent-gated, NOT yet requested). `main` HEAD = `5508489` (governance rulings).
 
-## 5. Wave order on GO (from plan)
+```toon
+lanes[5]{lane,branch,state,head,ci}:
+  fe-terax,lane/fe-terax,"terax v0.8.5 vendored + hylla-wired","b2c3507","pnpm build+typecheck+size green; cargo check src-tauri green"
+  persistence,lane/persistence,"COMPLETE 5 commits","7987920","xtask ci green 92.33%"
+  harness,lane/harness,"COMPLETE, 5 falsifier findings+Clone residual fixed","9a78f30","xtask ci green 93.02%"
+  core-wave1,lane/core-remediation,"U1 U2 U3 U5 E1 E2 COMMITTED","014fc7e","xtask ci green 92.64%"
+  core-wave2,lane/core-remediation,"U7 E3 E5 G1 G2 G4 G5 + G3(partial) UNCOMMITTED","(uncommitted on 014fc7e)","xtask ci green ~93.6% BUT 2 ignored corruption tripwires — see §3"
+```
 
-Pre-wave: rulings R1–R9. Wave R1: N1 ∥ U1 ∥ U2 ∥ U3(fable-fals) ∥ U5(fable-fals) ∥ E1 ∥ E2 ∥ G0.
-Wave R2: U7 ∥ U4 ∥ E3 ∥ E5 ∥ U9 + G-units. Wave R3: U8 ∥ E4. Wave R4: E6→E7→E8.
-Every wave: `cargo xtask ci` + graphify refresh + TOON audits + adversarial pairs.
+**INDEPENDENT VERACITY AUDIT STILL OWED (task #13, dev-required before any merge/handoff-as-done):**
+orch must re-run each lane's `xtask ci` ITSELF + spot-read real bytes to confirm agent claims
+match reality, BEFORE trusting the green reports above. NOT done this session (stopped at §1).
+Known caveat already found this way: the core-wave2 gate agent's "zero ignored tripwires" was a
+stale parallel-phase read — the worktree DOES carry 2 (§3). Trust nothing un-re-verified.
+
+## 3. core-wave-2 uncommitted detail
+
+Solid + verified (adversarial pairs, real bage+libsql, no mocks): **U7** (fe-api sync ingest;
+NOTE app/src-tauri old-shell still refs deleted IngestRunId/IngestStatus — masked by
+workspace-exclude, dies at terax-fork swap → fix at merge), **E3** (ready-frontier widened to
+{contains,imports}), **E5** (paper chunk nodes, config params), **G1** (whole-file legs), **G2**
+(WAL session lifecycle), **G4** (anchor-parity lock suite), **G5** (graph-leg CAS — but see §1:
+CAS-on-version premise is wrong under corrected model), and G3's enclosing/Shifted/version arms.
+
+**NOT solid — the tar pit:** `crates/hylla-gdd/tests/reingest_falsification.rs` (untracked) holds
+**2 `#[ignore]` failing tripwires** proving remaining SILENT-CORRUPTION paths in contained-child
+identity resolution: (F1) a container coinciding with the whole edited range → asymmetric
+exclusion → a LIVE child silently window-closed = data loss; (F2) resolved by dev ruling §1 (path
+change = new id, close old). Per §1, do NOT patch these round-5 — they are artifacts of the wrong
+per-edit-versioning premise; re-scope under the corrected model. reingest.rs contained-arm should
+become conservative fail-loud (ambiguity → typed error, never silent) until the redesign lands.
+
+## 4. Rulings ratified this session (in SPEC/HYLLA.md/docs — do not re-litigate)
+
+Terax React-19 hard-fork (SolidJS dropped) · tillsyn merges as harness layer (§1.1.20 amended) ·
+settings.db relational · fusion both-paths · workflow = hybrid DAG + rquickjs hooks · weighted
+graph layers 1+3 MVP (§1.1.27, §14.4) · edge_family/relation_kind (§2.10, ''-sentinel) ·
+**§1.1.30 every hylla-spawned agent isolated (own tmp dir+settings+lagom MCP; GDD-MCP-only, no
+real cwd)** · **§1.1.31/§14.5 full tool-call audit → audit.db, settable retention** · R1–R9
+resolved · Q1–Q6 quality/refactor (Q1/Q2 done wave-0) · GV1–GV3 governance (HYLLA.md inversion +
+community files + CI hygiene) done wave-0.
+
+## 5. Wave plan from here (post-§1 redesign)
+
+- **Wave-1 close:** §1 GDD-versioning redesign discussion+exec → core-wave2 recommit clean →
+  veracity audit (task#13) → consolidated 4-lane merge to main (order: core→persistence→harness→
+  fe-terax; resolve workspace Cargo.toml dep overlaps + the U7 app-shell fix at merge) — CONSENT-GATED.
+- **Wave-2:** fe-terax panes (graph/search/artifact/kanban/settings) · workflow-engine lane
+  (hylla-workflow + fusion + audit.db + hylla-internal-agent isolated-spawn wiring per §1.1.30) ·
+  weights lane (veracity+activation+rerank) · G-units G6–G12 · persistence P-unit integration.
+- **Wave-3:** E4 embeddings-at-creation · E6→E7→E8 concept phases.
+- **Wave-4:** full e2e hardening — Playwright @ corpus scale, harness isolation smoke, fusion
+  blind eval, GDD-tools-only enforcement e2e, AF1–AF6 (fuzz SARIF/PDF, cargo-bloat CI, etc).
+
+## 6. Env / process notes
+
+- Homebrew rust shadows rustup → `xtask ci` "llvm-tools-preview not found"; `PATH="$HOME/.cargo/
+  bin:$PATH"`. · Bare-root persona registry needs `.claude/agents` symlink (created this session).
+  · Subagent StructuredOutput stub failures (≥2 this session) — check for "test"/"a" placeholder
+  values, re-dispatch. · Builders left fmt-dirty twice → fmt-before-done clause now standard;
+  consider a PostToolUse fmt hook (DEFERRED AF6). · Graphify NOT rebuilt since commit 5508489 —
+  REBUILD FIRST next session (freshness rule + veracity audit).
+- ~30 unpushed commits across main + 4 lane branches; push consent-gated, dev has not asked.
+
+## 7. Open decisions queued for dev
+
+§1 GDD-versioning redesign (commit-boundary definition; git-hash build-now-vs-stage) · OQ7
+audit.db retention default · OQ8 consumer-driven vs hylla-driven enrichment spawn reconciliation ·
+4-lane merge consent · whether to push.
