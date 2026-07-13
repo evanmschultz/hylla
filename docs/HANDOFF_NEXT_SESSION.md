@@ -71,8 +71,14 @@ implicit move/refresh.
 
 ## 2. Lane state — 3 lanes + core-wave-1 COMMITTED & gate-green; core-wave-2 UNCOMMITTED
 
-All lanes are sibling git worktrees off bare root; branches NOT merged to `main` (merge =
-consent-gated, NOT yet requested). `main` HEAD = `5508489` (governance rulings).
+All lanes are sibling git worktrees off bare root (`~/Developer/hylla/hylla/`), branches NOT
+merged to `main` (merge = consent-gated, NOT yet requested). `main` HEAD = `44a9bca`. Worktree
+paths (all persist on disk across sessions — `git worktree list` to confirm):
+`main/` · `lane-core/` (core-remediation) · `lane-persistence/` · `lane-harness/` ·
+`lane-fe-terax/`.
+**Uncommitted work is SAFE, not lost:** lane-core's 36 uncommitted Wave-2 files live in that
+worktree's working tree on disk — a fresh session sees them via `git -C lane-core status`. They
+are NOT in git history yet (see §3 decision).
 
 ```toon
 lanes[5]{lane,branch,state,head,ci}:
@@ -120,7 +126,13 @@ community files + CI hygiene) done wave-0.
 
 - **Wave-1 close:** §1 GDD-versioning redesign discussion+exec → core-wave2 recommit clean →
   veracity audit (task#13) → consolidated 4-lane merge to main (order: core→persistence→harness→
-  fe-terax; resolve workspace Cargo.toml dep overlaps + the U7 app-shell fix at merge) — CONSENT-GATED.
+  fe-terax) — CONSENT-GATED. **Merge integration TODO (deps live on lane branches, NOT yet in
+  main root Cargo.toml; all pinned in DEPENDENCIES.md):** persistence adds `dirs="6.0.0"`; harness
+  adds `tokio-util="0.7.18"` + `url="2.5.8"` + `lagom-core` git-pin(tag v0.1.0); core adds
+  `hylla-concept` as a hylla-search DEV-dep. Root `Cargo.toml` workspace.dependencies must union
+  all of these at merge. Also fix the U7 app-shell break (app/src-tauri old shell refs deleted
+  IngestRunId/IngestStatus) — resolves when fe-terax fork's `app/` supersedes it, but the fork's
+  `hylla.rs` ingest_start wiring needs the sync signature too.
 - **Wave-2:** fe-terax panes (graph/search/artifact/kanban/settings) · workflow-engine lane
   (hylla-workflow + fusion + audit.db + hylla-internal-agent isolated-spawn wiring per §1.1.30) ·
   weights lane (veracity+activation+rerank) · G-units G6–G12 · persistence P-unit integration.
@@ -137,6 +149,11 @@ community files + CI hygiene) done wave-0.
   consider a PostToolUse fmt hook (DEFERRED AF6). · Graphify NOT rebuilt since commit 5508489 —
   REBUILD FIRST next session (freshness rule + veracity audit).
 - ~30 unpushed commits across main + 4 lane branches; push consent-gated, dev has not asked.
+- **Ephemeral (do NOT rely on next session):** this session's scratchpad + task-output files
+  (`/private/tmp/.../{scratchpad,tasks}`) hold the fable lane plans (persistence P1–P7, harness
+  H1–H9 unit specs + all falsification detail). They are session-scoped and will be GONE. Anything
+  load-bearing is already in committed code + `docs/GDD_GAP_INVENTORY.md` (G0) + this handoff; the
+  detailed unit rationale is recoverable only from the git diffs + commit messages now.
 
 ## 7. Open decisions queued for dev
 
