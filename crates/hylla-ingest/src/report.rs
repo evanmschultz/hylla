@@ -11,6 +11,7 @@
 //! tallied while actually building each file's output.
 
 use camino::Utf8PathBuf;
+use hylla_storage::ReconcileReport;
 use serde::{Deserialize, Serialize};
 
 /// Why one walked file was skipped rather than built into the graph.
@@ -79,6 +80,12 @@ pub struct IngestReport {
     /// call — a positive count on a re-ingest is the caller's proof real
     /// time-travel happened rather than an in-place overwrite.
     pub windows_closed: u64,
+    /// The V7 pre-ingest working-band sweep result (`ReconcileReport::empty`
+    /// on the steady-state clean path). A non-clean report means this ingest
+    /// found and cleaned residue from a crashed/abandoned GDD edit session
+    /// BEFORE applying — surfaced here so the recovery is never silent
+    /// (SPEC §1.1.22 NO SILENT CAPS), not folded into the write counts.
+    pub reconcile: ReconcileReport,
 }
 
 #[cfg(test)]
@@ -98,6 +105,7 @@ mod tests {
         assert_eq!(r.edges_written, 0);
         assert_eq!(r.blobs_stored, 0);
         assert_eq!(r.windows_closed, 0);
+        assert!(r.reconcile.is_clean());
     }
 
     #[test]
@@ -122,6 +130,7 @@ mod tests {
             edges_written: 5,
             blobs_stored: 0,
             windows_closed: 0,
+            reconcile: ReconcileReport::empty(),
         };
         let json = serde_json::to_string(&report).unwrap();
         let back: IngestReport = serde_json::from_str(&json).unwrap();

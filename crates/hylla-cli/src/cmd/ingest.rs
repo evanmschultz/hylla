@@ -95,8 +95,13 @@ pub async fn run(config_path: Option<&Utf8Path>, args: IngestArgs) -> anyhow::Re
 
     let doc_loader = resolve_doc_loader(config_path)?;
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs);
+    // Dirty-tree default-reject flows through the pipeline (ratified): a dirty
+    // work tree without `--allow-dirty` errors BEFORE any write, so
+    // `record_release_mapping` below never runs and no provenance-lying mapping
+    // row is recorded. `--allow-dirty` ingests the dirty tree and (F11) records
+    // no mapping row either.
     let report = pipeline
-        .ingest(&args.repo, artifact.clone(), snapshot)
+        .ingest_allow_dirty(&args.repo, artifact.clone(), snapshot, args.allow_dirty)
         .await
         .with_context(|| format!("ingest {}", args.repo))?;
 

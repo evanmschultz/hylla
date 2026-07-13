@@ -5,7 +5,7 @@
 //! upsert: (1) close any still-open row sharing this identity but an
 //! earlier `version_start` (an `UPDATE ... SET version_end = ...` that never
 //! deletes the row — the closed row physically remains, which is what makes
-//! `as_of_version` reads possible later), then (2) insert the new row (or,
+//! `as_of` reads possible later), then (2) insert the new row (or,
 //! if a row already exists at exactly this `version_start`, update it in
 //! place — a re-apply of the same version is idempotent, not a new history
 //! entry). Both steps for every node/edge in the batch, plus any
@@ -78,6 +78,7 @@ impl LibsqlStorage {
     ///   dropped without committing, rolling back any partial work.
     pub async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, LibsqlError> {
         let batch_version = validate_batch(&cs)?;
+        reject_working_band(&cs)?;
         let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
         let tx = self
             .conn
@@ -201,6 +202,70 @@ impl LibsqlStorage {
             }
         }
     }
+}
+
+#[cfg(test)]
+impl LibsqlStorage {
+    /// TEST-ONLY fixture seed: runs `cs` through the SAME `write_batch` column
+    /// path + window-close as [`LibsqlStorage::apply`] but WITHOUT the public
+    /// working-band guard ([`reject_working_band`]), so a test can construct
+    /// pre-existing GDD working-band rows — the crashed/abandoned-session
+    /// residue the guard forbids production writers from ever creating. Rows
+    /// land byte-identically to `apply`; only the guard is skipped. Never
+    /// compiled into the shipping adapter.
+    pub(crate) async fn seed_raw(&self, cs: ChangeSet) -> Result<(), LibsqlError> {
+        let batch_version = validate_batch(&cs)?;
+        let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        write_batch(&tx, &cs, scope_kind, artifact_id, branch, batch_version).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+/// `true` when `s` lands in a GDD *working band* — at or above band 1
+/// (`>= SCALE`) AND off a committed `SCALE` boundary (`% SCALE != 0`). This is
+/// BYTE-IDENTICAL to `reconcile_working_band`'s destroy predicate
+/// ([`crate::reconcile`]): a general `apply()` write landing here would be
+/// silently swept by the next ingest. Legacy RAW sub-`SCALE` band-0 snapshots
+/// (`Snapshot::new(1..)`, the MCP/fe-api ingest paths) are committed content,
+/// NOT working residue, and are deliberately EXCLUDED — the two guards must
+/// never disagree or reconcile would delete rows `apply` accepted.
+fn is_gdd_working_band(s: Snapshot) -> bool {
+    let v = s.value();
+    v >= Snapshot::SCALE && v % Snapshot::SCALE != 0
+}
+
+/// Rejects a [`ChangeSet`] (the GENERAL, non-GDD write unit) whose any
+/// node/edge `version_start` lands in a GDD working band — the systemic guard
+/// that closes the raw-`+1` mint class (F1): such a row is exactly what the
+/// next ingest's `reconcile_working_band` DESTROYS, so accepting it is silent
+/// data loss. Working-band writes are legitimate ONLY through
+/// `advance_working`/`promote_working` (the GDD leg), never `apply`. Checked
+/// BEFORE any write, so a rejection guarantees zero writes.
+///
+/// NOT applied to `apply_cas`: that is the GDD graph-leg CAS primitive and its
+/// working-band writes are the legitimate edit path this guard exempts.
+///
+/// # Errors
+/// [`LibsqlError::WorkingBandApply`] carrying the first offending
+/// `version_start`.
+fn reject_working_band(cs: &ChangeSet) -> Result<(), LibsqlError> {
+    let offender = cs
+        .nodes
+        .iter()
+        .map(|n| n.version.version_start)
+        .chain(cs.edges.iter().map(|e| e.version.version_start))
+        .find(|s| is_gdd_working_band(*s));
+    if let Some(s) = offender {
+        return Err(LibsqlError::WorkingBandApply {
+            version_start: s.value(),
+        });
+    }
+    Ok(())
 }
 
 /// Validates `cs` and derives the version this batch writes at — the shared
@@ -585,7 +650,7 @@ async fn apply_edge(
 /// duplicate write, leaving the stale row open and letting the unconditional
 /// `INSERT` that follows create a SECOND open row for the same identity,
 /// which corrupts the crate's own "at most one open row per identity"
-/// invariant that real `as_of_version` reads depend on. Looking the open row
+/// invariant that real `as_of` reads depend on. Looking the open row
 /// up first lets a backward write fail loudly with [`LibsqlError::Snapshot`]
 /// instead.
 ///
@@ -761,6 +826,49 @@ mod tests {
             nodes,
             edges: Vec::new(),
         }
+    }
+
+    /// F1 SYSTEMIC GUARD: a `ChangeSet` (the general, non-GDD write unit)
+    /// carrying a `version_start` in a GDD working band (`>= SCALE`, off a
+    /// committed boundary — here `committed(1) + 1 = N*SCALE + 1`) is rejected
+    /// LOUD and typed, with ZERO writes. It is precisely the residue
+    /// `reconcile_working_band` would sweep, so accepting it is silent data
+    /// loss; working-band writes go through `advance_working`/`promote_working`.
+    #[tokio::test]
+    async fn apply_rejects_a_working_band_version_start() {
+        let storage = store().await;
+        let working = Snapshot::committed(1).unwrap().value() + 1;
+        let err = storage
+            .apply(changeset_with(vec![node_at(working)]))
+            .await
+            .expect_err("working-band ChangeSet must be rejected");
+        assert!(
+            matches!(err, LibsqlError::WorkingBandApply { version_start } if version_start == working),
+            "typed WorkingBandApply carrying the offender, got {err:?}"
+        );
+        // Zero writes: the guard runs before the transaction opens.
+        let mut rows = storage
+            .conn
+            .query("SELECT COUNT(*) FROM nodes", ())
+            .await
+            .expect("count query");
+        let count: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
+        assert_eq!(count, 0, "rejected apply performed no writes");
+    }
+
+    /// The guard EXEMPTS committed writes: a `ChangeSet` on a committed `SCALE`
+    /// boundary (`% SCALE == 0`) applies normally. Paired with the existing
+    /// raw-band-0 tests (`node_at(1)`/`node_at(2)`, which the guard's `>= SCALE`
+    /// clause also passes), this proves the general write path is unregressed.
+    #[tokio::test]
+    async fn apply_accepts_a_committed_boundary_version_start() {
+        let storage = store().await;
+        let committed = Snapshot::committed(2).unwrap().value();
+        let report = storage
+            .apply(changeset_with(vec![node_at(committed)]))
+            .await
+            .expect("committed-boundary apply succeeds");
+        assert_eq!(report.nodes_written, 1);
     }
 
     /// The acceptance test this unit exists for: apply twice at increasing

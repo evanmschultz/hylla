@@ -18,7 +18,7 @@ use async_trait::async_trait;
 use futures::stream::{self, BoxStream, StreamExt};
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, Node, NodeId,
-    NodeQuery, Page, Scope, SearchHit, SearchQuery,
+    NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot, SnapshotPredicate,
 };
 use hylla_storage::{ArtifactMeta, SnapshotVersion, Storage, StorageError, VectorIndex};
 
@@ -26,7 +26,7 @@ use hylla_storage::{ArtifactMeta, SnapshotVersion, Storage, StorageError, Vector
 /// as this in-memory backend's cursor encoding.
 ///
 /// Both open (HEAD) and closed (historical) rows are kept — that is what
-/// makes `as_of_version` able to resolve a closed window instead of only
+/// makes an `at` (as_of) read able to resolve a closed window instead of only
 /// ever seeing the latest state.
 #[derive(Clone)]
 struct StoredRow {
@@ -120,9 +120,30 @@ impl InMemoryStorage {
                 if !q.kinds.is_empty() && !q.kinds.contains(&row.node.core.kind) {
                     return false;
                 }
-                match q.as_of_version {
+                // Mirror the real adapter's `push_snapshot_predicate`: HEAD =
+                // open window; `At` = point-in-time containment; the four
+                // inequalities compare the row's `version_start` birth clock AND
+                // are restricted to COMMITTED-band rows (`version_start % SCALE
+                // == 0`, `push_committed_only` in the libsql adapter) so in-flight
+                // GDD working-band edits never leak into a release-range/history
+                // read. Only the EXACT `At(v)` skips the committed-only guard, so
+                // a GDD session still reads its own working snapshot back.
+                let committed_only = row.node.version.version_start.value() % Snapshot::SCALE == 0;
+                match q.snapshot {
                     None => row.node.version.is_open(),
-                    Some(v) => row.node.version.contains(v),
+                    Some(SnapshotPredicate::At(v)) => row.node.version.contains(v),
+                    Some(SnapshotPredicate::Before(v)) => {
+                        committed_only && row.node.version.version_start < v
+                    }
+                    Some(SnapshotPredicate::AtOrBefore(v)) => {
+                        committed_only && row.node.version.version_start <= v
+                    }
+                    Some(SnapshotPredicate::After(v)) => {
+                        committed_only && row.node.version.version_start > v
+                    }
+                    Some(SnapshotPredicate::AtOrAfter(v)) => {
+                        committed_only && row.node.version.version_start >= v
+                    }
                 }
             })
             .cloned()

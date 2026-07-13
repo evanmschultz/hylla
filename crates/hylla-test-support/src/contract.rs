@@ -14,7 +14,7 @@ use std::future::Future;
 use std::num::NonZeroU32;
 
 use futures::StreamExt;
-use hylla_model::{Cursor, HashHex, NodeQuery, Scope, SearchQuery, Snapshot};
+use hylla_model::{Cursor, HashHex, NodeQuery, Scope, SearchQuery, Snapshot, SnapshotPredicate};
 use hylla_storage::{
     SnapshotVersion, Storage, StorageError, WorkingAdvance, WorkingAdvanceConflict, WorkingClose,
     WorkingSetOp,
@@ -43,7 +43,8 @@ where
     get_node_stream_page_parity(&mk_fresh_store).await;
     no_silent_cap_cursor_drain(&mk_fresh_store).await;
     forward_only_version_reject(&mk_fresh_store).await;
-    as_of_version_returns_closed_history_row(&mk_fresh_store).await;
+    at_predicate_returns_closed_history_row(&mk_fresh_store).await;
+    working_band_hidden_from_ranges_visible_to_exact_at(&mk_fresh_store).await;
     snapshot_version_mapping_roundtrip_and_conflict(&mk_fresh_store).await;
     working_advance_single_and_set_through_trait_object(&mk_fresh_store).await;
     search_and_vector_recall_smoke(&mk_fresh_store).await;
@@ -412,8 +413,8 @@ where
 
 /// Real time-travel: upserting the same identity at a later version must
 /// close the prior window (a physically-existing history row), and
-/// `as_of_version` reads must return that closed row, not HEAD.
-async fn as_of_version_returns_closed_history_row<S, F, Fut>(mk: &F)
+/// `at` (as_of) reads must return that closed row, not HEAD.
+async fn at_predicate_returns_closed_history_row<S, F, Fut>(mk: &F)
 where
     S: Storage,
     F: Fn() -> Fut,
@@ -458,12 +459,12 @@ where
     let head_node = head_nodes
         .iter()
         .find(|n| n.core.id == id)
-        .expect("HEAD (as_of_version=None) must still see the node");
+        .expect("HEAD (snapshot=None) must still see the node");
     assert_eq!(head_node.core.name.as_str(), "name-at-v2");
 
     let as_of_v1 = NodeQuery {
         scope: Some(scope),
-        as_of_version: Some(Snapshot::new(1)),
+        snapshot: Some(SnapshotPredicate::at(Snapshot::new(1))),
         ..Default::default()
     };
     let v1_nodes: Vec<_> = store
@@ -474,11 +475,127 @@ where
     let found = v1_nodes
         .iter()
         .find(|n| n.core.id == id)
-        .expect("as_of_version(1) must return the closed history row, not nothing");
+        .expect("at(1) must return the closed history row, not nothing");
     assert_eq!(
         found.core.name.as_str(),
         "name-at-v1",
-        "as_of_version must resolve to the row whose window CONTAINED the requested version, not HEAD"
+        "at(v) must resolve to the row whose window CONTAINED the requested snapshot, not HEAD"
+    );
+}
+
+/// F2 port invariant (F-NEW-2): a WORKING-band row (`version_start % SCALE !=
+/// 0`, an in-flight GDD edit) is INVISIBLE to every committed-range/history
+/// comparator (`Before`/`AtOrBefore`/`After`/`AtOrAfter`) yet still VISIBLE to
+/// the EXACT `At(working)` read. Locked HERE, in the port suite, so ANY adapter
+/// (the libsql adapter AND a future Nebula seam) is held to it — uncommitted
+/// keystrokes must never leak into a release range or a lagom-pinned
+/// snapshot-bound authority read, on any backend.
+///
+/// One identity, two windows: committed band 1 `[1·SCALE, working)` then the
+/// working `(1,1)` row a GDD first-edit `advance_working` mints
+/// `[1·SCALE+1, ∞)`, closing the committed window at the working snapshot. The
+/// working row arises ONLY via `advance_working` (the ratified model — a
+/// `ChangeSet` `apply` can no longer land a working band; the libsql adapter's
+/// guard rejects it), so an adapter that does NOT back the working band cannot
+/// host such a row at all: it returns [`StorageError::WorkingAdvanceUnsupported`]
+/// and this read invariant is vacuous for it (asserted then skipped, never a
+/// silent pass).
+async fn working_band_hidden_from_ranges_visible_to_exact_at<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+
+    let committed_snap = Snapshot::committed(1).expect("committed(1)");
+    // A GDD first-edit advance from committed band 1 mints working(1,1).
+    let working_snap = Snapshot::working(1, 1).expect("working(1,1)");
+
+    let mut committed =
+        make_located_node(&artifact, "band-thing", committed_snap.value(), REGION_HEX);
+    committed.core.name = "committed-v1".into();
+    store
+        .apply(make_changeset(scope.clone(), vec![committed]))
+        .await
+        .expect("apply committed band-1 row");
+
+    // The working row arises the ONLY way the ratified model permits: a GDD
+    // first-edit `advance_working` (never a `ChangeSet` apply, which the libsql
+    // guard now rejects). It closes the committed window at working(1,1). An
+    // adapter without the working band rejects loud — the invariant is vacuous
+    // there, so assert the typed reject and stop (SKIP, never a false pass).
+    let mut working = make_located_node(&artifact, "band-thing", 0, REGION_HEX);
+    working.core.name = "wip".into();
+    match store
+        .advance_working(WorkingAdvance {
+            node: working,
+            expected_snapshot: committed_snap,
+            expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
+        })
+        .await
+    {
+        Ok(report) => assert!(report.first_edit, "committed open row ⇒ first edit"),
+        Err(StorageError::WorkingAdvanceUnsupported) => return,
+        Err(other) => panic!("unexpected working-advance error: {other}"),
+    }
+
+    let names = |pred: Option<SnapshotPredicate>| {
+        let store = &store;
+        let scope = scope.clone();
+        async move {
+            let mut got: Vec<String> = store
+                .nodes(NodeQuery {
+                    scope: Some(scope),
+                    snapshot: pred,
+                    ..Default::default()
+                })
+                .map(|r| r.expect("stream item").core.name.to_string())
+                .collect()
+                .await;
+            got.sort();
+            got
+        }
+    };
+
+    // The working row's version_start (1·SCALE+5) falls inside each committed
+    // window, yet is excluded as working-band — only the committed row returns.
+    for (pred, label) in [
+        (
+            SnapshotPredicate::AtOrAfter(committed_snap),
+            ">= committed excludes working row",
+        ),
+        (
+            SnapshotPredicate::After(Snapshot::committed(0).expect("committed(0)")),
+            "> committed excludes working row",
+        ),
+        (
+            SnapshotPredicate::Before(Snapshot::committed(2).expect("committed(2)")),
+            "< committed excludes working row",
+        ),
+        (
+            SnapshotPredicate::AtOrBefore(Snapshot::committed(2).expect("committed(2)")),
+            "<= committed excludes working row",
+        ),
+    ] {
+        assert_eq!(names(Some(pred)).await, vec!["committed-v1"], "{label}");
+    }
+
+    // But the EXACT working snapshot resolves the working row — a GDD session
+    // reads its own in-flight state back.
+    assert_eq!(
+        names(Some(SnapshotPredicate::At(working_snap))).await,
+        vec!["wip"],
+        "At(working) sees the working-band row"
+    );
+    // And At(committed) still sees the now-closed committed row.
+    assert_eq!(
+        names(Some(SnapshotPredicate::At(committed_snap))).await,
+        vec!["committed-v1"],
+        "At(committed) sees the closed committed row"
     );
 }
 

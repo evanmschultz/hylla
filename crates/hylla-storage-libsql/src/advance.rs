@@ -436,7 +436,7 @@ impl LibsqlStorage {
 mod tests {
     use hylla_model::{
         ArtifactRef, ChangeSet, Enrichment, EnrichmentStatus, HashHex, Locator, Node, NodeCore,
-        NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotWindow,
+        NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
     };
     use hylla_storage::{WorkingAdvance, WorkingAdvanceConflict, WorkingClose, WorkingSetOp};
     use pretty_assertions::assert_eq;
@@ -591,7 +591,7 @@ mod tests {
         // the in-place path.
         let seed_snap = Snapshot::working(2, 1).unwrap().value();
         store
-            .apply(changeset(
+            .seed_raw(changeset(
                 &a,
                 located_node(&a, "n", seed_snap, "seed", REGION_A),
             ))
@@ -640,7 +640,7 @@ mod tests {
         let (store, a) = fresh().await;
         let committed = Snapshot::committed(2).unwrap().value();
         store
-            .apply(changeset(
+            .seed_raw(changeset(
                 &a,
                 located_node(&a, "n", committed, "committed", REGION_A),
             ))
@@ -689,7 +689,7 @@ mod tests {
         let (store, a) = fresh().await;
         let seed = Snapshot::working(2, 2).unwrap().value();
         store
-            .apply(changeset(&a, located_node(&a, "n", seed, "seed", REGION_A)))
+            .seed_raw(changeset(&a, located_node(&a, "n", seed, "seed", REGION_A)))
             .await
             .expect("seed");
         let id = NodeIdBuilder::new(&a).segment("n").build();
@@ -723,7 +723,7 @@ mod tests {
         let (store, a) = fresh().await;
         let seed = Snapshot::working(2, 1).unwrap().value();
         store
-            .apply(changeset(&a, located_node(&a, "n", seed, "seed", REGION_A)))
+            .seed_raw(changeset(&a, located_node(&a, "n", seed, "seed", REGION_A)))
             .await
             .expect("seed");
         let id = NodeIdBuilder::new(&a).segment("n").build();
@@ -757,7 +757,7 @@ mod tests {
         let (store, a) = fresh().await;
         let committed = Snapshot::committed(2).unwrap().value();
         store
-            .apply(changeset(
+            .seed_raw(changeset(
                 &a,
                 located_node(&a, "n", committed, "at-committed", REGION_A),
             ))
@@ -779,7 +779,7 @@ mod tests {
         let scope = Scope::Artifact(a.clone());
         let as_of = NodeQuery {
             scope: Some(scope.clone()),
-            as_of_version: Some(Snapshot::committed(2).unwrap()),
+            snapshot: Some(SnapshotPredicate::at(Snapshot::committed(2).unwrap())),
             ..Default::default()
         };
         let seen: Vec<_> = futures::StreamExt::collect::<Vec<_>>(futures::StreamExt::map(
@@ -822,7 +822,7 @@ mod tests {
         let (store, a) = fresh().await;
         let top = Snapshot::working(2, Snapshot::SCALE - 1).unwrap().value();
         store
-            .apply(changeset(&a, located_node(&a, "n", top, "seed", REGION_A)))
+            .seed_raw(changeset(&a, located_node(&a, "n", top, "seed", REGION_A)))
             .await
             .expect("seed top-of-band working row");
 
@@ -862,7 +862,7 @@ mod tests {
             summary: "grounded".into(),
         });
         store
-            .apply(changeset(&a, seed))
+            .seed_raw(changeset(&a, seed))
             .await
             .expect("seed enriched committed");
         let id = NodeIdBuilder::new(&a).segment("n").build();
@@ -895,7 +895,7 @@ mod tests {
         let (store, a) = fresh().await;
         // Seed: committed "c", already-working "w1"@(2,1), "w2"@(2,3).
         store
-            .apply(changeset(
+            .seed_raw(changeset(
                 &a,
                 located_node(
                     &a,
@@ -910,7 +910,7 @@ mod tests {
         for (seg, snap) in [("w1", (2, 1)), ("w2", (2, 3))] {
             let v = Snapshot::working(snap.0, snap.1).unwrap().value();
             store
-                .apply(changeset(&a, located_node(&a, seg, v, seg, REGION_A)))
+                .seed_raw(changeset(&a, located_node(&a, seg, v, seg, REGION_A)))
                 .await
                 .expect("seed working");
         }
@@ -959,7 +959,7 @@ mod tests {
         for seg in ["s0", "s1", "s2"] {
             let v = Snapshot::working(2, 2).unwrap().value();
             store
-                .apply(changeset(&a, located_node(&a, seg, v, seg, REGION_A)))
+                .seed_raw(changeset(&a, located_node(&a, seg, v, seg, REGION_A)))
                 .await
                 .expect("seed working");
         }
@@ -1010,7 +1010,7 @@ mod tests {
         for seg in ["r0", "r1", "r2"] {
             let v = Snapshot::working(2, 1).unwrap().value();
             store
-                .apply(changeset(&a, located_node(&a, seg, v, seg, REGION_A)))
+                .seed_raw(changeset(&a, located_node(&a, seg, v, seg, REGION_A)))
                 .await
                 .expect("seed working");
         }
@@ -1069,7 +1069,7 @@ mod tests {
         let (store, a) = fresh().await;
         let v = Snapshot::working(2, 1).unwrap().value();
         store
-            .apply(changeset(&a, located_node(&a, "d", v, "d", REGION_A)))
+            .seed_raw(changeset(&a, located_node(&a, "d", v, "d", REGION_A)))
             .await
             .expect("seed working");
         let id = NodeIdBuilder::new(&a).segment("d").build();
@@ -1116,7 +1116,7 @@ mod tests {
         for (seg, snap) in [("w1", (2, 1)), ("w2", (2, 2)), ("cw", (2, 1))] {
             let v = Snapshot::working(snap.0, snap.1).unwrap().value();
             store
-                .apply(changeset(&a, located_node(&a, seg, v, seg, REGION_A)))
+                .seed_raw(changeset(&a, located_node(&a, seg, v, seg, REGION_A)))
                 .await
                 .expect("seed working");
         }
@@ -1180,7 +1180,7 @@ mod tests {
         for seg in ["a0", "cw", "a2"] {
             let v = Snapshot::working(2, 2).unwrap().value();
             store
-                .apply(changeset(&a, located_node(&a, seg, v, seg, REGION_A)))
+                .seed_raw(changeset(&a, located_node(&a, seg, v, seg, REGION_A)))
                 .await
                 .expect("seed working");
         }
@@ -1225,7 +1225,7 @@ mod tests {
         let (store, a) = fresh().await;
         let committed = Snapshot::committed(2).unwrap().value();
         store
-            .apply(changeset(
+            .seed_raw(changeset(
                 &a,
                 located_node(&a, "n", committed, "at-committed", REGION_A),
             ))
@@ -1268,7 +1268,7 @@ mod tests {
         // working(2,1)) contains committed(2).
         let as_of = NodeQuery {
             scope: Some(Scope::Artifact(a.clone())),
-            as_of_version: Some(Snapshot::committed(2).unwrap()),
+            snapshot: Some(SnapshotPredicate::at(Snapshot::committed(2).unwrap())),
             ..Default::default()
         };
         let seen: Vec<_> = futures::StreamExt::collect::<Vec<_>>(futures::StreamExt::map(
@@ -1291,7 +1291,7 @@ mod tests {
         let (store, a) = fresh().await;
         let seed = Snapshot::working(2, 3).unwrap().value();
         store
-            .apply(changeset(&a, located_node(&a, "w", seed, "w", REGION_A)))
+            .seed_raw(changeset(&a, located_node(&a, "w", seed, "w", REGION_A)))
             .await
             .expect("seed working");
         let id = NodeIdBuilder::new(&a).segment("w").build();
@@ -1332,7 +1332,7 @@ mod tests {
         let (store, a) = fresh().await;
         let v = Snapshot::working(2, 1).unwrap().value();
         store
-            .apply(changeset(&a, located_node(&a, "d", v, "d", REGION_A)))
+            .seed_raw(changeset(&a, located_node(&a, "d", v, "d", REGION_A)))
             .await
             .expect("seed working");
         let id = NodeIdBuilder::new(&a).segment("d").build();

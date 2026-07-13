@@ -219,6 +219,34 @@ impl From<SkippedFile> for SkippedFileDto {
     }
 }
 
+/// The pre-ingest V7 working-band sweep result, wire-shaped — mirrors
+/// [`hylla_storage::ReconcileReport`] field-for-field (that type carries no
+/// `JsonSchema`, so this DTO gives the MCP surface its schema). A non-clean
+/// value means this ingest found and cleaned crashed/abandoned GDD edit
+/// residue BEFORE writing; surfacing it here (never folding it into the write
+/// counts) keeps the destructive sweep visible to the MCP caller (SPEC
+/// §1.1.22 NO SILENT CAPS).
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReconcileDto {
+    /// Working rows DELETED (open working edits + closed mid-session residue).
+    pub working_rows_removed: u64,
+    /// Committed rows whose working-band close was UNDONE, restoring HEAD.
+    pub committed_rows_reopened: u64,
+    /// Working BANDS found strictly ahead of the artifact head — the
+    /// non-atomicity fail-loud signal, reported distinctly.
+    pub bands_ahead: Vec<i64>,
+}
+
+impl From<hylla_storage::ReconcileReport> for ReconcileDto {
+    fn from(r: hylla_storage::ReconcileReport) -> Self {
+        Self {
+            working_rows_removed: r.working_rows_removed,
+            committed_rows_reopened: r.committed_rows_reopened,
+            bands_ahead: r.bands_ahead,
+        }
+    }
+}
+
 /// `hylla_ingest` output — real, non-zero counts of what this ingest call
 /// actually did (SPEC §1.1.22 NO SILENT CAPS), mirroring
 /// [`hylla_ingest::IngestReport`] field-for-field.
@@ -240,6 +268,10 @@ pub struct IngestOutput {
     pub blobs_stored: u64,
     /// Previously-open version windows closed by this ingest.
     pub windows_closed: u64,
+    /// The V7 pre-ingest working-band sweep result — clean on the steady-state
+    /// path; a non-clean value reports crashed/abandoned GDD edit residue this
+    /// ingest cleaned before writing (never silently discarded).
+    pub reconcile: ReconcileDto,
 }
 
 impl From<hylla_ingest::IngestReport> for IngestOutput {
@@ -253,6 +285,7 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             edges_written: r.edges_written,
             blobs_stored: r.blobs_stored,
             windows_closed: r.windows_closed,
+            reconcile: r.reconcile.into(),
         }
     }
 }
@@ -362,6 +395,31 @@ mod tests {
             HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage)),
             blob_dir,
         )
+    }
+
+    /// F2: the MCP `IngestOutput` must mirror the reconcile sweep the
+    /// underlying `IngestReport` carries — a destructive working-band cleanup
+    /// is never invisible to the MCP caller (SPEC §1.1.22 NO SILENT CAPS).
+    #[test]
+    fn ingest_output_carries_the_reconcile_report() {
+        let report = hylla_ingest::IngestReport {
+            files_walked: 1,
+            files_ingested: 1,
+            nodes_written: 3,
+            reconcile: hylla_storage::ReconcileReport {
+                working_rows_removed: 2,
+                committed_rows_reopened: 1,
+                bands_ahead: vec![4],
+            },
+            ..Default::default()
+        };
+        let out: IngestOutput = report.into();
+        assert_eq!(out.reconcile.working_rows_removed, 2);
+        assert_eq!(out.reconcile.committed_rows_reopened, 1);
+        assert_eq!(out.reconcile.bands_ahead, vec![4]);
+        // And it serializes onto the wire (JsonSchema-backed) with the field.
+        let json = serde_json::to_value(&out).expect("serialize");
+        assert_eq!(json["reconcile"]["working_rows_removed"], 2);
     }
 
     /// The load-bearing U4.7 acceptance behavior: ingesting a real fixture
