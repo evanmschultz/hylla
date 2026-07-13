@@ -285,3 +285,16 @@ MCP/fe-api recorded the caller's RAW i64 release version while CLI bit-packs sem
 mis-orders mixed encodings; fix = one encoding (bit-pack) across all ingest entrypoints. Minor
 notes deferred: next_committed_snapshot triplicated (single-source candidate), stale docstrings
 apply.rs:233/reconcile.rs:44, fe-api forward-only stringly error + no pre-ingest reconcile sweep.
+
+## DL-21 · Root cause: ALL V2b GDD legs wrote working via apply() pre-V7-guard; G-sweep closes class
+G-open fixed create/move but the falsifier caught delete_file with the IDENTICAL bug — and my
+scoping ("leave delete") was the error, not the builder's. ROOT CAUSE (now clear): V2b built every
+whole-file GDD leg (create/delete/move) on storage.apply() BEFORE V7 added the reject_working_band
+guard; the guard then exposed each leg as a working-band-via-apply() reject, one at a time, as
+test coverage happened to miss the after-ingest (band>=1) path for each. Fixing leg-by-leg = the
+falsifier finds the next leg every round. RULING: G-sweep AUDITS ALL GDD legs at once — every
+working-band write routes through advance_working_set (Open/Advance/Close), only genuinely-committed
+writes stay on apply(); disk-mutation-never-before-a-rejectable-graph-write enforced across all
+legs; the missing after-ingest test coverage added per leg. This is the last of the class. G-open's
+Open op (WorkingSetOp::Open, insert fresh working row, AlreadyOpen CAS) verified PASS in isolation;
+delete + any residual leg fold into the sweep. Then G-encoding (release-version bitpack parity).
