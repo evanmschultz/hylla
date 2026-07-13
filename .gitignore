@@ -89,3 +89,7 @@ vendor/
 
 # local dogfood corpora (multi-MB, fetched per-host)
 fixtures/papers/
+
+# graphify + playwright spike artifacts
+.playwright-mcp/
+app/.playwright-mcp/

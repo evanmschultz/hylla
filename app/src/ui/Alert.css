@@ -1,8 +1,0 @@
-.hy-alert {
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--bg-danger) 14%, var(--bg-surface));
-  border: 1px solid var(--bg-danger);
-  color: var(--text-danger);
-  font-size: var(--font-size-sm);
-}
