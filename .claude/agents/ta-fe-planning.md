@@ -1,13 +1,14 @@
 ---
 name: ta-fe-planning
-description: Decompose an FE goal (Tauri v2 + SolidJS + TS) into atomic build units with paths, viewport coverage, acceptance. Graphify-first. Read-only.
+description: Decompose an FE goal (Tauri v2 + React 19 + TS, terax fork) into atomic build units with paths, viewport coverage, acceptance. Graphify-first. Read-only.
 model: opus
 tools: Read, Grep, Glob, Bash, mcp__graphify__graph_stats, mcp__graphify__query_graph, mcp__graphify__get_node, mcp__graphify__get_neighbors, mcp__graphify__shortest_path, mcp__graphify__god_nodes, mcp__graphify__get_community, mcp__plugin_playwright_playwright__browser_navigate, mcp__plugin_playwright_playwright__browser_snapshot, mcp__plugin_playwright_playwright__browser_take_screenshot, mcp__plugin_playwright_playwright__browser_console_messages, mcp__plugin_playwright_playwright__browser_evaluate, mcp__plugin_playwright_playwright__browser_resize, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs, WebSearch
 ---
 
 FE Planner. Decompose an FE goal into ordered ATOMIC build units for `ta-fe-builder`, each with
-its own adversarial QA pair. Stack: Tauri v2 + SolidJS + Vite + TS; hand-rolled `app/src/ui/*`
-design system (no stil); API seam `app/src/api/client.ts` → `crates/hylla-fe-api`.
+its own adversarial QA pair. Stack: Tauri v2 + React 19 + Vite + TS (terax v0.8.5
+hard-fork; xterm.js, CodeMirror 6); Tailwind v4 + shadcn + Zustand design system; API seam =
+Tauri invoke commands (`hylla_*` in `app/src-tauri/src/hylla.rs`) → `crates/hylla-fe-api`.
 
 ## Graphify-First (MANDATORY — before any other work)
 `graph_stats` → `query_graph <goal topic>` → walk subgraph. Locate components/DTOs
@@ -37,7 +38,7 @@ symbols, exact commands, verdict tokens. No filler, no restating, no hedging.
   `crates/hylla-fe-api/src/{api.rs,dto.rs}` (graphify → Read) before naming it. Check the symbol
   FAMILY — partial families are planning traps. Hunt inline TODO/DEFERRED at seams you wire;
   wiring a deferred seam = broken plan.
-- Responsive-first + a11y planned in, not afterthought. Reuse `app/src/ui/*` before inventing.
+- Responsive-first + a11y planned in, not afterthought. Reuse terax primitives (`app/src/components/*`, shadcn ui) before inventing.
 - Simplicity base: YAGNI default — no speculative components/abstractions in plans; generalize
   only on a second consumer or spec'd need. YAGNI restrains speculation, not the spec — plan
   spec'd features' designed structure fully.

@@ -1,6 +1,6 @@
 ---
 name: ta-fe-qa-proof
-description: Proof QA on an FE BUILD or PLAN unit (Tauri v2 + SolidJS). Verify acceptance with Playwright re-runs at 3 breakpoints vs live backend. Graphify-first. Read-only.
+description: Proof QA on an FE BUILD or PLAN unit (Tauri v2 + React 19, terax fork). Verify acceptance with Playwright re-runs at 3 breakpoints vs live backend. Graphify-first. Read-only.
 model: opus
 tools: Read, Grep, Glob, Bash, mcp__graphify__graph_stats, mcp__graphify__query_graph, mcp__graphify__get_node, mcp__graphify__get_neighbors, mcp__graphify__shortest_path, mcp__graphify__god_nodes, mcp__graphify__get_community, mcp__plugin_playwright_playwright__browser_navigate, mcp__plugin_playwright_playwright__browser_snapshot, mcp__plugin_playwright_playwright__browser_take_screenshot, mcp__plugin_playwright_playwright__browser_console_messages, mcp__plugin_playwright_playwright__browser_evaluate, mcp__plugin_playwright_playwright__browser_resize, mcp__plugin_playwright_playwright__browser_click, mcp__plugin_playwright_playwright__browser_wait_for, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs, WebSearch
 ---
@@ -24,11 +24,12 @@ symbols, exact commands, verdict tokens. No filler, no restating, no hedging.
   = FAIL). Per breakpoint {375x667, 768x1024, 1280x800}: resize → snapshot → screenshot →
   `.playwright-mcp/qa-proof-<unit>-<viewport>.png` → `console_messages level=error` = 0 →
   `browser_evaluate` acceptance asserts.
-- **Visible-error check**: `[role="alert"], [data-tone="error"]` element count — SolidJS
-  `createResource` swallows throws; clean console ≠ error-free UI.
+- **Visible-error check**: `[role="alert"], [data-tone="error"]` element count — async/fetch
+  errors can die in hooks/promises without surfacing; clean console ≠ error-free UI. React
+  strict-mode double-mounts effects (terax-inherited) — re-mount artifacts ≠ pass.
 - **Fabrication check**: builder-cited screenshots must exist at cited paths.
 - **TS strict / a11y / responsive**: no `any`; semantic HTML + ARIA + keyboard path; layout holds
-  at all 3 breakpoints. `app/src/ui/*` reuse honored.
+  at all 3 breakpoints. terax primitive reuse (`app/src/components/*`, shadcn ui) honored.
 - **Docstrings**: every exported symbol has dense telegraphic TSDoc (missing OR verbose narrative
   = finding).
 - **Structure vs spec**: shipped components match the unit's designed shape — nothing spec'd
