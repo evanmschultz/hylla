@@ -170,3 +170,18 @@ instrumentation for true headroom (vsync masks it), hover-pick latency, FA2 layo
 tuning (4s budget hairballs 20 communities at 50k — render throughput unaffected, product-view
 work), Tauri-native WKWebView measurement. Spike = the seed; real GraphView = wave-2 FE unit
 FE1 wiring the fe-api graph_view/graph_head contract (DL-8 sketch) into it.
+
+## DL-14 · Trust-match Unicode: NFC + simple-fold, then STOP; residuals documented not chased
+Re-falsification round 2 found two more false-trust holes: (F1) no NFC/NFD normalization — on
+APFS (normalization-insensitive) an NFD query escapes an NFC-denied subtree; (F2) `to_lowercase`
+≠ case-fold, so final-sigma ς/σ and similar diverge from what CI filesystems fold together; (F3)
+the docstring LIED ("Unicode simple fold"). RULED (time-boxed, race mandate): ONE final fix —
+(a) NFC-normalize both components before compare (kills F1, the real APFS hole; dep
+`unicode-normalization`, orch adds); (b) real Unicode simple case-fold for the DENIED side (dep
+`focaccia` or equivalent — smallest correct; kills F2); (c) fix the F3 docstring to state actual
+behavior. Residual exotic locale folds (ß↔ss, İ↔i — which mainstream filesystems do NOT fold to
+the same dir anyway, so no same-dir hole) = DOCUMENTED ACCEPTED TRADES + a DEFERRED roadmap note,
+NOT chased further. Rationale: trust gates the user's OWN repos (attacker = the user); the
+enforcement-point defense is T2 `fs::canonicalize` on the real (existing) repo root; the settings
+layer is defense-in-depth. Diminishing returns past NFC+fold — dev reviews at MVP-complete. This
+is the LAST trust-match falsification round; after it lands green, T1 closes.
