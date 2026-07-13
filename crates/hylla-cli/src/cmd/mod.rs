@@ -23,6 +23,7 @@ pub mod data;
 pub mod debrief;
 pub mod ingest;
 pub mod serve;
+pub mod trust;
 
 use camino::Utf8PathBuf;
 use clap::{Parser, Subcommand};
@@ -71,6 +72,8 @@ pub enum Commands {
         #[command(subcommand)]
         action: data::DataAction,
     },
+    /// Trust-store inspection + editing (the GDD/edit consent gate — WAVE2 T3).
+    Trust(trust::TrustArgs),
 }
 
 /// Dispatches `cli.command`, resolving config relative to `cli.config`.
@@ -95,6 +98,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
         ))),
         Commands::Config { action } => Ok(Some(Report::Config(config::run(config_path, action)?))),
         Commands::Data { action } => Ok(Some(Report::Migrate(data::run(config_path, action)?))),
+        Commands::Trust(args) => Ok(Some(Report::Trust(trust::run(config_path, args).await?))),
     }
 }
 

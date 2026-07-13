@@ -12,6 +12,7 @@ use serde::Serialize;
 use crate::cmd::config::ConfigReport;
 use crate::cmd::data::MigrateReport;
 use crate::cmd::debrief::DebriefReport;
+use crate::cmd::trust::TrustReport;
 
 /// One subcommand's typed result, tagged by kind so `--json` output is
 /// self-describing without a caller needing to know which subcommand ran.
@@ -27,6 +28,8 @@ pub enum Report {
     Config(ConfigReport),
     /// `hylla data migrate`'s result — source→target paths + copied counts.
     Migrate(MigrateReport),
+    /// `hylla trust {list,add,revoke}`'s result.
+    Trust(TrustReport),
 }
 
 impl Report {
@@ -91,6 +94,27 @@ impl Report {
                 r.blobs,
                 r.blobs_provenance,
             ),
+            Report::Trust(r) => match r {
+                TrustReport::List { entries, truncated } => format!(
+                    "{} trust decision(s) (truncated={truncated})",
+                    entries.len()
+                ),
+                TrustReport::Added {
+                    path,
+                    path_kind,
+                    decision,
+                } => format!("recorded {decision} {path_kind} for {path}"),
+                TrustReport::Revoked { path, removed } => {
+                    format!(
+                        "revoke {path}: {}",
+                        if *removed {
+                            "removed"
+                        } else {
+                            "no such decision"
+                        }
+                    )
+                }
+            },
             Report::Migrate(r) => format!(
                 "migrated corpus db {} -> {} ({} bytes); {} blob(s) ({} bytes) {} -> {}; source left intact",
                 r.corpus_db_from,
@@ -160,6 +184,42 @@ mod tests {
              (4096 bytes); 3 blob(s) (512 bytes) /proj/.hylla/blobs -> \
              /data/io.hylla.app/blobs; source left intact"
         );
+    }
+
+    fn trust_added_report() -> Report {
+        Report::Trust(TrustReport::Added {
+            path: "/w/proj".to_string(),
+            path_kind: "repo",
+            decision: "trusted",
+        })
+    }
+
+    /// F1: `hylla trust add --json` must emit exactly ONE `kind` key — the
+    /// [`Report`] envelope tag. The inner path-kind is `path_kind`, so the
+    /// flattened object can never carry a DUPLICATE `"kind"`. `serde_json::Value`
+    /// silently collapses dup keys (last wins), so this counts the raw string.
+    #[test]
+    fn trust_added_json_has_a_single_kind_key() {
+        let json = serde_json::to_string_pretty(&trust_added_report()).unwrap();
+        let kind_keys = json.matches("\"kind\"").count();
+        assert_eq!(
+            kind_keys, 1,
+            "exactly one `kind` (the envelope tag): {json}"
+        );
+        // The envelope tag is the Trust discriminant, and the path-kind survives
+        // under its non-colliding name.
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["kind"], "Trust");
+        assert_eq!(v["path_kind"], "repo");
+        assert_eq!(v["decision"], "trusted");
+    }
+
+    /// Snapshot of `hylla trust add --json` (like Config/Migrate) — a field
+    /// rename or a reintroduced `kind` collision shows as a reviewable diff.
+    #[test]
+    fn trust_added_report_json_shape_snapshot() {
+        let json = serde_json::to_string_pretty(&trust_added_report()).unwrap();
+        insta::assert_snapshot!(json);
     }
 
     #[test]

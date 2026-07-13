@@ -28,6 +28,7 @@ hylla-gdd = { path = "../hylla-gdd" }
 hylla-llm = { path = "../hylla-llm" }
 hylla-mcp = { path = "../hylla-mcp" }
 hylla-config = { path = "../hylla-config" }
+hylla-settings = { path = "../hylla-settings" }
 clap = { workspace = true }
 anyhow = { workspace = true }
 tokio = { workspace = true }

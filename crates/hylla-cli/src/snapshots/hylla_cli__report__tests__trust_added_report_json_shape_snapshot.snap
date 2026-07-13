@@ -1,0 +1,11 @@
+---
+source: crates/hylla-cli/src/report.rs
+expression: json
+---
+{
+  "kind": "Trust",
+  "action": "added",
+  "path": "/w/proj",
+  "path_kind": "repo",
+  "decision": "trusted"
+}
