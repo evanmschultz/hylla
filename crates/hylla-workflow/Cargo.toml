@@ -1,0 +1,23 @@
+# hylla-workflow — declarative typed-DAG workflow engine foundation (SPEC §14.2).
+# W1 lands the definition types + serde schema + per-delta validator + selectors,
+# step_key instancing, and JCS input-hash. Persistence rides the existing
+# hylla-settings `workflow_defs` repo (no schema duplication).
+[package]
+name = "hylla-workflow"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+xxhash-rust = { workspace = true }
+tokio = { workspace = true }
+hylla-settings = { path = "../hylla-settings" }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }

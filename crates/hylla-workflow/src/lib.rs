@@ -1,0 +1,112 @@
+//! `hylla-workflow` — declarative typed-DAG workflow engine (SPEC §14.2).
+//!
+//! W1 (foundation) lands the parts everything downstream contracts against:
+//! - [`def`] — the serde-JSON DAG types ([`WorkflowDefinition`]/[`Graph`]/[`Node`])
+//!   + byte-stable round-trip + canonical-JSON `input_hash`/`content_hash`.
+//! - [`validate`] — the static per-delta validator (typed `{code,path,message}`).
+//! - [`selector`] — lexically-scoped step [`Selector`]s + `step_key` instancing.
+//!
+//! Persistence deliberately RIDES the existing `hylla-settings` `workflow_defs`
+//! repo (a JSON `definition` column gated by `CHECK(json_valid)`): the table +
+//! CRUD already exist there, so adding a second table would duplicate schema and
+//! violate the lean/consistent bar. [`WorkflowDefinition::persist`]/[`load`]
+//! serialize the typed DAG through that repo.
+
+pub mod def;
+pub mod selector;
+pub mod validate;
+
+pub use def::{
+    Arm, DEFINITION_SCHEMA_VERSION, Edge, Graph, Inputs, Node, WorkflowDefinition, canonical_json,
+    input_hash,
+};
+pub use selector::{Selector, StepKey, StepSeg, resolves};
+pub use validate::{MAX_NESTING, ValidationCode, ValidationError, validate};
+
+use hylla_settings::{SettingsDb, SettingsError};
+use thiserror::Error;
+
+/// Failures round-tripping a [`WorkflowDefinition`] through `settings.db`.
+/// Typed (never string-matched): a driver/`CHECK` failure and a JSON
+/// (de)serialization failure are distinct branches.
+#[derive(Debug, Error)]
+pub enum WorkflowPersistError {
+    /// The underlying `settings.db` repo failed (driver, `CHECK(json_valid)`, …).
+    #[error("settings.db workflow repo error: {0}")]
+    Settings(#[from] SettingsError),
+    /// The stored envelope failed to (de)serialize into the typed DAG — a
+    /// version skew or corruption, surfaced loudly rather than coerced.
+    #[error("workflow definition (de)serialization failed: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+impl WorkflowDefinition {
+    /// Upserts this definition into `settings.db` (via the `workflow_defs` repo).
+    /// The typed DAG serializes to the repo's JSON `definition` column.
+    ///
+    /// # Errors
+    /// [`WorkflowPersistError`] on serialization or storage failure.
+    pub async fn persist(&self, db: &SettingsDb) -> Result<(), WorkflowPersistError> {
+        let value = serde_json::to_value(self)?;
+        db.workflow_upsert(&self.id, &self.name, self.schema_version, &value)
+            .await?;
+        Ok(())
+    }
+
+    /// Loads a definition by id; miss = `Ok(None)`.
+    ///
+    /// # Errors
+    /// [`WorkflowPersistError`] on storage failure or a stored envelope that no
+    /// longer deserializes into the current DAG shape.
+    pub async fn load(db: &SettingsDb, id: &str) -> Result<Option<Self>, WorkflowPersistError> {
+        match db.workflow_get(id).await? {
+            Some(row) => Ok(Some(serde_json::from_value(row.definition)?)),
+            None => Ok(None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::def::Inputs;
+
+    /// AC: a definition persists to and loads from a REAL in-memory
+    /// `settings.db` unchanged (no mocks — real libsql via hylla-settings).
+    #[tokio::test]
+    async fn persist_then_load_roundtrip() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let def = WorkflowDefinition {
+            id: "wf1".into(),
+            name: "Round".into(),
+            schema_version: DEFINITION_SCHEMA_VERSION,
+            graph: Graph {
+                nodes: vec![Node::Agent {
+                    id: "a".into(),
+                    agent_type: "enrichment".into(),
+                    inputs: Inputs::new(),
+                }],
+                edges: vec![],
+            },
+        };
+        def.persist(&db).await.expect("persist");
+        let loaded = WorkflowDefinition::load(&db, "wf1")
+            .await
+            .expect("load")
+            .expect("present");
+        assert_eq!(def, loaded);
+        // Content hash survives the storage round-trip.
+        assert_eq!(def.content_hash(), loaded.content_hash());
+    }
+
+    #[tokio::test]
+    async fn load_miss_is_none() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        assert!(
+            WorkflowDefinition::load(&db, "nope")
+                .await
+                .expect("load")
+                .is_none()
+        );
+    }
+}
