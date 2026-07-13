@@ -66,12 +66,14 @@ upstream[4]{id,what,workaround,fix_signal}:
   UB4,"claude CLI + OpenRouter base_url: unsupported/unknown","claude default profile = subscription/Anthropic only; OpenRouter via omp/codex profiles","upstream support"
 ```
 
-## Band-consistency sweep (DL-18, deferred systemic correctness debt)
+## Ruled deferrals — additional (DL-25)
 
 ```toon
-band_sweep[1]{id,what,why_deferred,unblocked_by}:
-  BC1,"raw Snapshot::new(1)/new(N) band-0 mints across enrich handlers (context/ready/submit), concept mint.rs, debrief (group/lib/suggest), sarif_ingest, + any non-CLI/non-GDD write path — convert to committed-band (N*SCALE) via the ratified Snapshot::committed ctor so the WHOLE graph is band-consistent under the SCALE model","these node types are additive + NOT GDD-edited, so they do NOT trigger the GDD-edit-destroys data-loss class (that reachable surface is CLOSED by DL-18 part 1: MCP/fe-api ingest committed-band + GDD/promote sub-SCALE fail-loud); a ~60-file mechanical sweep now would stall the merge — dogfood-first","post-merge mechanical sweep unit; grep Snapshot::new across crates, convert prod (non-test) sites, re-run contract suite"
+ruled_extra[1]{id,what,why,revisit}:
+  RD4,"MCP/fe-api auto-git ingest parity: tools/ingest.rs + fe-api IngestRequest take a MANDATORY semver version and have NO git-provenance path (only CLI calls head_provenance) — optional version + head_provenance + GitOrdinal auto-recording would be an MCP contract change","no caller can express an auto-git MCP/fe-api ingest today; VD1 stamps their rows SemverBitpack (DL-25 Q1)","hylla_gdd_commit / tool-surface lane, or first consumer needing it"
 ```
+
+(BC1 band-consistency sweep SHIPPED 2026-07-13 `ac577bb` — 5 live prod sites converted incl. 2 tuple-ctor mints the grep missed; methodology note in MVP_DECISIONS_LOG DL-25 addendum.)
 
 ## Trust-substrate residuals (DL-14, accepted for MVP)
 
@@ -86,12 +88,12 @@ trust_resid[2]{id,what,why_accepted,revisit}:
 
 ```toon
 env[6]{id,what,why_open,action}:
-  HK1,"35 unpushed commits on local main (2026-07-13 count)","push = consent-gated, dev has not asked","dev says push"
+  HK1,"push policy","RESOLVED (DL-24): standing consent — push main after each green group; main synced 2026-07-13","close at next ledger prune"
   HK2,"nightly routine via /schedule (Fable rollout item 6)","never set up","dev opts in"
   HK3,"/code-review ultra milestone size-gate thresholds (rollout item 7)","unconfirmed","confirm at first milestone review"
   HK4,"memory-file prune of superseded Go-era handoffs (rollout item 8)","dev-run rm required","dev runs rm"
   HK5,"typescript-language-server missing globally (`npm i -g typescript-language-server typescript`)","plugin enabled but dead — matters once app/ is TS-heavy (terax fork!)","install before next FE wave (fe-terax check already ran without it)"
-  HK6,"graph has 3 self-loop edges (doc concept extraction)","cosmetic health-check flag","rebuild done 2026-07-13 — verify self-loops gone, then close row"
+  HK6,"graph has 2 self-loop edges (doc concept extraction; was 3, incremental 2026-07-13 update)","cosmetic health-check flag","next full graph rebuild — verify gone, then close row"
 ```
 
 ## Wave-0-scheduled (NOT deferred — listed so nothing slips between docs)
