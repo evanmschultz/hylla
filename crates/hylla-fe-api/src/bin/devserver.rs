@@ -12,11 +12,22 @@
 //! the same code-only ingest path `FeApi::ingest_start` uses, so Playwright
 //! always has real graph content to assert against rather than an empty
 //! store.
+//!
+//! `--db <path>` (D1) opens a persistent on-disk corpus at `path` instead of
+//! the default in-memory store, mirroring the Tauri shell's
+//! `open_local` + `Storage::ensure_schema` path (`app/src-tauri/src/hylla.rs`
+//! `build_state_with`, lines 209-214, incl. its `create_dir_all` precedent)
+//! — the corpus then survives process restarts (no `--db` = unchanged
+//! in-memory behavior).
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{Query, State};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{FromRequest, Query, Request, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use camino::Utf8PathBuf;
@@ -27,9 +38,12 @@ use hylla_fe_api::{
 };
 use hylla_model::{ArtifactRef, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
+use hylla_settings::{
+    ApiAuthMode, HarnessProfile, OutputMode, SettingsDb, SettingsError, TrustDecision, TrustKind,
+};
 use hylla_storage::{GraphHead, Storage};
 use hylla_storage_libsql::LibsqlStorage;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Built-in default for [`resolve_addr`] — the pinned FE devserver bind
 /// address (`docs/MVP_BUILD_PLAN.md`: "the `hylla-fe-api` axum devserver
@@ -40,6 +54,44 @@ const DEFAULT_ADDR_TOML: &str = "fe_api_addr = \"127.0.0.1:4952\"\n";
 /// crate (bin-edge errors here just need to print and exit non-zero), so a
 /// boxed `std::error::Error` plays that role instead.
 type BoxError = Box<dyn std::error::Error>;
+
+/// Reads `--db <path>`'s value from the raw arg list — no `clap` dep on this
+/// crate (a devserver-only concern doesn't earn a workspace dep), mirroring
+/// the existing flag-scan style `main` already uses for `--seed-fixture`.
+/// Absent flag = `None` = the prior in-memory default is unchanged (D1
+/// acceptance (3)); `--db` with no following value is a loud CLI usage error,
+/// never a silent ignore.
+fn db_path_arg() -> Result<Option<Utf8PathBuf>, BoxError> {
+    let mut args = std::env::args();
+    while let Some(arg) = args.next() {
+        if arg == "--db" {
+            let value = args
+                .next()
+                .ok_or("--db requires a path argument, e.g. --db /path/to/hylla.db")?;
+            return Ok(Some(Utf8PathBuf::from(value)));
+        }
+    }
+    Ok(None)
+}
+
+/// Reads `--settings-db <path>` (D2): opens a persistent `settings.db` at
+/// `path` for the trust/harness/prompt HTTP shims. Absent flag = the
+/// in-memory default (dropped on exit) — sufficient for Playwright, which
+/// seeds every fixture it needs per test. `--settings-db` with no following
+/// value is a loud CLI usage error, never a silent ignore (mirrors
+/// [`db_path_arg`]).
+fn settings_db_path_arg() -> Result<Option<Utf8PathBuf>, BoxError> {
+    let mut args = std::env::args();
+    while let Some(arg) = args.next() {
+        if arg == "--settings-db" {
+            let value = args.next().ok_or(
+                "--settings-db requires a path argument, e.g. --settings-db /path/to/settings.db",
+            )?;
+            return Ok(Some(Utf8PathBuf::from(value)));
+        }
+    }
+    Ok(None)
+}
 
 /// Resolves the bind address: the pinned default, overridable via
 /// `HYLLA_FE_API_ADDR` (routed through `hylla-config`'s cascade, never a
@@ -71,6 +123,17 @@ fn seed_fixture_artifact() -> ArtifactRef {
 #[derive(Clone)]
 struct AppState {
     api: Arc<dyn FeApi>,
+    /// The `settings.db` handle backing the D2 trust/harness/prompt shims
+    /// (`SettingsDb` is a cheap `Arc`-backed clone; the extra `Arc` keeps
+    /// `AppState: Clone` uniform and lets handlers borrow it freely).
+    settings: Arc<SettingsDb>,
+    /// A donor harness row supplying an `OffsetDateTime` value for the
+    /// wire→[`HarnessProfile`] conversion: `time::OffsetDateTime` is only a
+    /// TRANSITIVE dep here so its type cannot be named in this crate, yet the
+    /// struct field must be initialized. `harness_upsert` overwrites
+    /// `updated_at` with `now()` regardless, so any real value is correct —
+    /// captured once from the seeded defaults at startup (always ≥1 row).
+    harness_ts_donor: Arc<HarnessProfile>,
 }
 
 async fn list_artifacts(
@@ -214,12 +277,32 @@ async fn seed_fixture(api: &dyn FeApi) -> Result<(), BoxError> {
 async fn main() -> Result<(), BoxError> {
     tracing_subscriber::fmt::init();
 
-    let storage = LibsqlStorage::open_in_memory().await?;
+    // `--db <path>` (D1): a persistent on-disk corpus surviving restarts,
+    // mirroring `app/src-tauri/src/hylla.rs`'s `build_state_with`
+    // (`create_dir_all` + `open_local` + `ensure_schema`, lines 209-214). No
+    // flag = the prior in-memory default (dropped on process exit), unchanged
+    // for existing callers/CI.
+    let storage = match db_path_arg()? {
+        Some(path) => {
+            // Parent dir may not exist yet (fresh `--db` target) — create it
+            // so first run is a loud create, never a silent open-fail;
+            // idempotent on restart. `path` itself is the db FILE, so its
+            // parent is what must exist, unlike the Tauri shell's dir-root.
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            tracing::info!(%path, "opening persistent corpus");
+            LibsqlStorage::open_local(path.as_std_path()).await?
+        }
+        None => LibsqlStorage::open_in_memory().await?,
+    };
     // Fully-qualified so this resolves to `Storage::ensure_schema` (the
     // aggregate migration chaining base + FTS5 search + vector DDL), not
     // `LibsqlStorage`'s own inherent `ensure_schema` (base tables only) —
     // Rust would otherwise silently prefer the inherent method by name
-    // resolution, leaving `/search` unusable against a fresh store.
+    // resolution, leaving `/search` unusable against a fresh store. Its DDL
+    // is `IF NOT EXISTS`-idempotent, so re-running it against a restarted
+    // `--db` file is safe and does not re-ingest or wipe existing rows.
     Storage::ensure_schema(&storage).await?;
     let storage: Arc<dyn Storage> = Arc::new(storage);
     let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(storage));
@@ -228,7 +311,36 @@ async fn main() -> Result<(), BoxError> {
         seed_fixture(api.as_ref()).await?;
     }
 
-    let state = AppState { api };
+    // `settings.db` for the D2 trust/harness/prompt shims. `--settings-db` =
+    // persistent file, else in-memory (Playwright seeds its own fixtures).
+    // Default harness profiles are seeded idempotently so the FE harness list
+    // is never empty (acceptance (3)).
+    let settings = match settings_db_path_arg()? {
+        Some(path) => {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            tracing::info!(%path, "opening persistent settings.db");
+            SettingsDb::open(&path).await?
+        }
+        None => SettingsDb::open_in_memory().await?,
+    };
+    settings.seed_default_harness_profiles().await?;
+    // Capture the un-nameable `OffsetDateTime` donor (see `AppState`); seeding
+    // guarantees ≥1 row, so an empty list is a loud invariant break.
+    let harness_ts_donor = settings
+        .harness_list(Some(1))
+        .await?
+        .items
+        .into_iter()
+        .next()
+        .ok_or("seed_default_harness_profiles produced no rows")?;
+
+    let state = AppState {
+        api,
+        settings: Arc::new(settings),
+        harness_ts_donor: Arc::new(harness_ts_donor),
+    };
     let app = Router::new()
         .route("/artifacts", get(list_artifacts))
         .route("/graph_view", post(graph_view))
@@ -238,6 +350,19 @@ async fn main() -> Result<(), BoxError> {
         .route("/graph_head", get(graph_head))
         .route("/enrichment_coverage", get(enrichment_coverage))
         .route("/ingest", post(ingest_start))
+        .route("/trust_check", post(trust_check))
+        .route("/trust_set", post(trust_set))
+        .route("/trust_list", get(trust_list))
+        .route(
+            "/harness",
+            get(harness_list)
+                .post(harness_upsert)
+                .delete(harness_delete),
+        )
+        .route(
+            "/prompt",
+            get(prompt_list).post(prompt_upsert).delete(prompt_delete),
+        )
         .with_state(state);
 
     let addr = resolve_addr()?;
@@ -245,4 +370,547 @@ async fn main() -> Result<(), BoxError> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// D2 — trust / harness / prompt HTTP shims.
+//
+// Browser-context Playwright cannot call Tauri `invoke`; these thin JSON
+// endpoints expose `hylla-settings`' typed CRUD over HTTP so the FE trust
+// popup + settings screens are testable in a plain browser. `TrustKind` /
+// `TrustDecision` / `OutputMode` / `ApiAuthMode` carry NO serde derives, so
+// the wire uses lowercase string tokens mapped here; an unknown token is a
+// LOUD 400 typed body, never a silent coercion (esp. `unknown` never persists
+// as a trust decision).
+// ---------------------------------------------------------------------------
+
+/// Error surface for the settings shims. `bin/devserver.rs` compiles as its
+/// own crate, so the orphan rule forbids `impl IntoResponse for SettingsError`
+/// here — this LOCAL type carries that impl. `Bad` = a malformed wire token
+/// (unknown kind/decision/output_mode/auth_mode) → 400; `NotFound` = a
+/// well-formed request whose target row is absent → 404 (never conflated with
+/// `Bad`); distinct from a 500.
+#[derive(Debug)]
+enum SettingsHttpError {
+    /// Caller-supplied wire token outside the known set OR a malformed request
+    /// body → 400 typed body.
+    Bad(String),
+    /// Well-formed DELETE against an absent row (prefix / prompt key) → 404;
+    /// keeps "not found" out of the malformed-`Bad` bucket per REST semantics.
+    NotFound(String),
+    /// A typed `hylla-settings` failure; status derived per-variant.
+    Settings(SettingsError),
+}
+
+impl From<SettingsError> for SettingsHttpError {
+    fn from(e: SettingsError) -> Self {
+        SettingsHttpError::Settings(e)
+    }
+}
+
+impl IntoResponse for SettingsHttpError {
+    fn into_response(self) -> Response {
+        // Branch on the typed variant (never string-match): the fail-loud
+        // input rejections map to 4xx; a prompt miss is 404; corruption /
+        // backend / schema failures are 500.
+        let (status, msg) = match self {
+            SettingsHttpError::Bad(m) => (StatusCode::BAD_REQUEST, m),
+            SettingsHttpError::NotFound(m) => (StatusCode::NOT_FOUND, m),
+            SettingsHttpError::Settings(e) => {
+                let status = match &e {
+                    SettingsError::RelativeTrustPath { .. }
+                    | SettingsError::UnknownTrustDecision { .. }
+                    | SettingsError::TrustPathTooBroad { .. }
+                    | SettingsError::InvalidTimeout { .. } => StatusCode::BAD_REQUEST,
+                    SettingsError::PromptNotFound { .. } => StatusCode::NOT_FOUND,
+                    SettingsError::UnsupportedSchemaVersion { .. }
+                    | SettingsError::CorruptRow(_)
+                    | SettingsError::Backend(_)
+                    | SettingsError::Json(_) => StatusCode::INTERNAL_SERVER_ERROR,
+                };
+                (status, e.to_string())
+            }
+        };
+        (status, Json(serde_json::json!({ "error": msg }))).into_response()
+    }
+}
+
+/// Uniform JSON body extractor: wraps [`axum::Json`] so a deserialize/reject
+/// failure (missing required field, bad type, absent `content-type`) surfaces
+/// as the SAME `{"error":...}` typed 400 body the rest of the shim returns —
+/// NOT axum's default plaintext 422. Keeps every 4xx on these routes uniform
+/// so the FE asserts one error shape (AC4 "typed body" intent).
+struct WireJson<T>(T);
+
+impl<T, S> FromRequest<S> for WireJson<T>
+where
+    Json<T>: FromRequest<S, Rejection = JsonRejection>,
+    S: Send + Sync,
+{
+    type Rejection = SettingsHttpError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let Json(value) = Json::<T>::from_request(req, state)
+            .await
+            .map_err(|e| SettingsHttpError::Bad(format!("malformed request body: {e}")))?;
+        Ok(WireJson(value))
+    }
+}
+
+/// Wire token → [`TrustKind`]; unknown = loud 400.
+fn parse_trust_kind(s: &str) -> Result<TrustKind, SettingsHttpError> {
+    match s {
+        "dir" => Ok(TrustKind::Dir),
+        "repo" => Ok(TrustKind::Repo),
+        other => Err(SettingsHttpError::Bad(format!(
+            "unknown trust kind {other:?} (want \"dir\" or \"repo\")"
+        ))),
+    }
+}
+
+/// [`TrustKind`] → wire token.
+fn trust_kind_str(k: TrustKind) -> &'static str {
+    match k {
+        TrustKind::Dir => "dir",
+        TrustKind::Repo => "repo",
+    }
+}
+
+/// Wire token → STORABLE [`TrustDecision`]; `unknown` (and any other token) is
+/// a loud 400 — `Unknown` is the absence of a decision and can never be set.
+fn parse_trust_decision(s: &str) -> Result<TrustDecision, SettingsHttpError> {
+    match s {
+        "trusted" => Ok(TrustDecision::Trusted),
+        "denied" => Ok(TrustDecision::Denied),
+        other => Err(SettingsHttpError::Bad(format!(
+            "unknown trust decision {other:?} (want \"trusted\" or \"denied\")"
+        ))),
+    }
+}
+
+/// [`TrustDecision`] → wire token (`unknown` reported on a `trust_check` miss,
+/// never coerced to `trusted`).
+fn trust_decision_str(d: TrustDecision) -> &'static str {
+    match d {
+        TrustDecision::Trusted => "trusted",
+        TrustDecision::Denied => "denied",
+        TrustDecision::Unknown => "unknown",
+    }
+}
+
+/// Wire token → [`OutputMode`]; unknown = loud 400.
+fn parse_output_mode(s: &str) -> Result<OutputMode, SettingsHttpError> {
+    match s {
+        "json" => Ok(OutputMode::Json),
+        "jsonl" => Ok(OutputMode::Jsonl),
+        "text" => Ok(OutputMode::Text),
+        other => Err(SettingsHttpError::Bad(format!(
+            "unknown output_mode {other:?} (want \"json\", \"jsonl\", or \"text\")"
+        ))),
+    }
+}
+
+/// [`OutputMode`] → wire token.
+fn output_mode_str(m: OutputMode) -> &'static str {
+    match m {
+        OutputMode::Json => "json",
+        OutputMode::Jsonl => "jsonl",
+        OutputMode::Text => "text",
+    }
+}
+
+/// Wire token → [`ApiAuthMode`]; unknown = loud 400.
+fn parse_auth_mode(s: &str) -> Result<ApiAuthMode, SettingsHttpError> {
+    match s {
+        "subscription" => Ok(ApiAuthMode::Subscription),
+        "api_key" => Ok(ApiAuthMode::ApiKey),
+        other => Err(SettingsHttpError::Bad(format!(
+            "unknown api_auth_mode {other:?} (want \"subscription\" or \"api_key\")"
+        ))),
+    }
+}
+
+/// [`ApiAuthMode`] → wire token.
+fn auth_mode_str(m: ApiAuthMode) -> &'static str {
+    match m {
+        ApiAuthMode::Subscription => "subscription",
+        ApiAuthMode::ApiKey => "api_key",
+    }
+}
+
+/// `{ "path": "/abs/path" }` for `POST /trust_check`.
+#[derive(Deserialize)]
+struct TrustCheckReq {
+    path: String,
+}
+
+/// `{ "decision": "trusted|denied|unknown" }` — the shared trust response.
+#[derive(Serialize)]
+struct TrustDecisionResp {
+    decision: String,
+}
+
+/// `POST /trust_check`: resolves the effective decision for a path; a miss is
+/// reported `unknown`, never coerced (SPEC trust-gate invariant).
+async fn trust_check(
+    State(state): State<AppState>,
+    WireJson(req): WireJson<TrustCheckReq>,
+) -> Result<Json<TrustDecisionResp>, SettingsHttpError> {
+    let decision = state.settings.trust_check(req.path.as_str()).await?;
+    Ok(Json(TrustDecisionResp {
+        decision: trust_decision_str(decision).into(),
+    }))
+}
+
+/// `{ "path", "kind": "dir|repo", "decision": "trusted|denied" }` for
+/// `POST /trust_set`.
+#[derive(Deserialize)]
+struct TrustSetReq {
+    path: String,
+    kind: String,
+    decision: String,
+}
+
+/// `POST /trust_set`: records a trust decision; echoes the stored decision.
+/// Malformed `kind`/`decision` = 400 before any write.
+async fn trust_set(
+    State(state): State<AppState>,
+    WireJson(req): WireJson<TrustSetReq>,
+) -> Result<Json<TrustDecisionResp>, SettingsHttpError> {
+    let kind = parse_trust_kind(&req.kind)?;
+    let decision = parse_trust_decision(&req.decision)?;
+    state
+        .settings
+        .trust_set(req.path.as_str(), kind, decision)
+        .await?;
+    Ok(Json(TrustDecisionResp {
+        decision: trust_decision_str(decision).into(),
+    }))
+}
+
+/// One `GET /trust_list` row; `decided_at` = Unix seconds (avoids naming the
+/// transitive-only `time::OffsetDateTime` on the wire).
+#[derive(Serialize)]
+struct TrustRow {
+    path: String,
+    kind: String,
+    decision: String,
+    decided_at: i64,
+}
+
+/// `GET /trust_list`: fully drained (trust sets are small; no silent cap).
+async fn trust_list(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<TrustRow>>, SettingsHttpError> {
+    let listing = state.settings.trust_list(None).await?;
+    let rows = listing
+        .items
+        .into_iter()
+        .map(|t| TrustRow {
+            path: t.path.into_string(),
+            kind: trust_kind_str(t.kind).into(),
+            decision: trust_decision_str(t.decision).into(),
+            decided_at: t.decided_at.unix_timestamp(),
+        })
+        .collect();
+    Ok(Json(rows))
+}
+
+/// The full 10-field harness tuple on the wire (SPEC §14.1). Enum fields are
+/// lowercase string tokens; `updated_at` (Unix seconds) is OUTPUT-only —
+/// `harness_upsert` restamps it, so an inbound value is ignored.
+#[derive(Serialize, Deserialize)]
+struct HarnessWire {
+    prefix: String,
+    cmd: String,
+    headless_cmd: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    config_dir: String,
+    #[serde(default)]
+    mcp_seed: Option<serde_json::Value>,
+    output_mode: String,
+    timeout_ms: u64,
+    api_auth_mode: String,
+    #[serde(default)]
+    api_key_env_var: Option<String>,
+    #[serde(default)]
+    api_base_url: Option<String>,
+    #[serde(default)]
+    updated_at: i64,
+}
+
+impl HarnessWire {
+    /// [`HarnessProfile`] → wire (all fields; enums stringified).
+    fn from_profile(p: HarnessProfile) -> Self {
+        HarnessWire {
+            prefix: p.prefix,
+            cmd: p.cmd,
+            headless_cmd: p.headless_cmd,
+            args: p.args,
+            env: p.env,
+            cwd: p.cwd.map(|c| c.into_string()),
+            config_dir: p.config_dir.into_string(),
+            mcp_seed: p.mcp_seed,
+            output_mode: output_mode_str(p.output_mode).into(),
+            timeout_ms: p.timeout_ms,
+            api_auth_mode: auth_mode_str(p.api_auth_mode).into(),
+            api_key_env_var: p.api_key_env_var,
+            api_base_url: p.api_base_url,
+            updated_at: p.updated_at.unix_timestamp(),
+        }
+    }
+
+    /// Wire → [`HarnessProfile`]. `updated_at` is copied from the
+    /// startup-captured `donor` (its type is un-nameable here; `harness_upsert`
+    /// overwrites it anyway). Unknown enum tokens fail loud as 400.
+    fn into_profile(self, donor: &HarnessProfile) -> Result<HarnessProfile, SettingsHttpError> {
+        Ok(HarnessProfile {
+            prefix: self.prefix,
+            cmd: self.cmd,
+            headless_cmd: self.headless_cmd,
+            args: self.args,
+            env: self.env,
+            cwd: self.cwd.map(Utf8PathBuf::from),
+            config_dir: Utf8PathBuf::from(self.config_dir),
+            mcp_seed: self.mcp_seed,
+            output_mode: parse_output_mode(&self.output_mode)?,
+            timeout_ms: self.timeout_ms,
+            api_auth_mode: parse_auth_mode(&self.api_auth_mode)?,
+            api_key_env_var: self.api_key_env_var,
+            api_base_url: self.api_base_url,
+            updated_at: donor.updated_at,
+        })
+    }
+}
+
+/// `GET /harness`: all profiles, fully drained.
+async fn harness_list(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<HarnessWire>>, SettingsHttpError> {
+    let listing = state.settings.harness_list(None).await?;
+    Ok(Json(
+        listing
+            .items
+            .into_iter()
+            .map(HarnessWire::from_profile)
+            .collect(),
+    ))
+}
+
+/// `POST /harness`: upserts a profile (zero `timeout_ms`/unknown enum = 400).
+async fn harness_upsert(
+    State(state): State<AppState>,
+    WireJson(wire): WireJson<HarnessWire>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let profile = wire.into_profile(&state.harness_ts_donor)?;
+    state.settings.harness_upsert(&profile).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `?prefix=<p>` for `DELETE /harness`.
+#[derive(Deserialize)]
+struct PrefixParam {
+    prefix: String,
+}
+
+/// `DELETE /harness?prefix=<p>`: 204 if removed, 404 if the prefix was absent.
+async fn harness_delete(
+    State(state): State<AppState>,
+    Query(q): Query<PrefixParam>,
+) -> Result<StatusCode, SettingsHttpError> {
+    if state.settings.harness_delete(&q.prefix).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(SettingsHttpError::NotFound(format!(
+            "no harness profile for prefix {:?}",
+            q.prefix
+        )))
+    }
+}
+
+/// One `GET /prompt` row; `updated_at` = Unix seconds.
+#[derive(Serialize)]
+struct PromptRow {
+    node_type: String,
+    action: String,
+    template: String,
+    updated_at: i64,
+}
+
+/// `GET /prompt`: all templates, fully drained.
+async fn prompt_list(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<PromptRow>>, SettingsHttpError> {
+    let listing = state.settings.prompt_list(None).await?;
+    let rows = listing
+        .items
+        .into_iter()
+        .map(|p| PromptRow {
+            node_type: p.node_type,
+            action: p.action,
+            template: p.template,
+            updated_at: p.updated_at.unix_timestamp(),
+        })
+        .collect();
+    Ok(Json(rows))
+}
+
+/// `{ "node_type", "action", "template" }` for `POST /prompt`.
+#[derive(Deserialize)]
+struct PromptUpsertReq {
+    node_type: String,
+    action: String,
+    template: String,
+}
+
+/// `POST /prompt`: upserts a `(node_type, action)` template.
+async fn prompt_upsert(
+    State(state): State<AppState>,
+    WireJson(req): WireJson<PromptUpsertReq>,
+) -> Result<StatusCode, SettingsHttpError> {
+    state
+        .settings
+        .prompt_upsert(&req.node_type, &req.action, &req.template)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `?node_type=&action=` for `DELETE /prompt`.
+#[derive(Deserialize)]
+struct PromptKeyParam {
+    node_type: String,
+    action: String,
+}
+
+/// `DELETE /prompt?node_type=&action=`: 204 if removed, 404 if absent.
+async fn prompt_delete(
+    State(state): State<AppState>,
+    Query(q): Query<PromptKeyParam>,
+) -> Result<StatusCode, SettingsHttpError> {
+    if state
+        .settings
+        .prompt_delete(&q.node_type, &q.action)
+        .await?
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(SettingsHttpError::NotFound(format!(
+            "no prompt template for node_type={:?} action={:?}",
+            q.node_type, q.action
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Wire-mapping regression cover for the D2 shim. Router round-trips need a
+    //! `tower::ServiceExt` dev-dep this crate does not carry, so these lock the
+    //! pure, D2-specific logic directly: token↔enum parsing (loud on unknown)
+    //! and the typed-error → HTTP-status map. Full CRUD is exercised end-to-end
+    //! by the settings suite in `hylla-settings` + the curl round-trips.
+
+    use super::*;
+
+    /// Every known trust-kind token round-trips; an unknown token is a loud
+    /// `Bad` (400), never a silent default.
+    #[test]
+    fn trust_kind_tokens_round_trip_and_reject() {
+        assert!(matches!(parse_trust_kind("dir").unwrap(), TrustKind::Dir));
+        assert!(matches!(parse_trust_kind("repo").unwrap(), TrustKind::Repo));
+        assert_eq!(trust_kind_str(TrustKind::Dir), "dir");
+        assert_eq!(trust_kind_str(TrustKind::Repo), "repo");
+        assert!(matches!(
+            parse_trust_kind("Dir"),
+            Err(SettingsHttpError::Bad(_))
+        ));
+    }
+
+    /// `trusted`/`denied` parse; `unknown` (absence-of-decision) can NEVER be
+    /// set → loud `Bad`, guarding the trust-gate invariant at the wire.
+    #[test]
+    fn trust_decision_unknown_is_never_settable() {
+        assert!(matches!(
+            parse_trust_decision("trusted").unwrap(),
+            TrustDecision::Trusted
+        ));
+        assert!(matches!(
+            parse_trust_decision("denied").unwrap(),
+            TrustDecision::Denied
+        ));
+        assert!(matches!(
+            parse_trust_decision("unknown"),
+            Err(SettingsHttpError::Bad(_))
+        ));
+        // Yet `unknown` is a valid OUTPUT token (a check miss).
+        assert_eq!(trust_decision_str(TrustDecision::Unknown), "unknown");
+    }
+
+    /// output_mode / auth_mode tokens parse and reject loudly.
+    #[test]
+    fn mode_tokens_round_trip_and_reject() {
+        assert!(matches!(
+            parse_output_mode("jsonl").unwrap(),
+            OutputMode::Jsonl
+        ));
+        assert_eq!(output_mode_str(OutputMode::Text), "text");
+        assert!(matches!(
+            parse_output_mode("yaml"),
+            Err(SettingsHttpError::Bad(_))
+        ));
+        assert!(matches!(
+            parse_auth_mode("api_key").unwrap(),
+            ApiAuthMode::ApiKey
+        ));
+        assert_eq!(auth_mode_str(ApiAuthMode::Subscription), "subscription");
+        assert!(matches!(
+            parse_auth_mode("oauth"),
+            Err(SettingsHttpError::Bad(_))
+        ));
+    }
+
+    /// The typed-error → status map: `Bad`/input-rejections = 400, absent-row =
+    /// 404 (delete-miss + `PromptNotFound`), corruption/backend = 500. Locks the
+    /// docstring-vs-behavior contract flagged in D2 cleanup (delete-miss = 404).
+    #[test]
+    fn error_status_map() {
+        let status = |e: SettingsHttpError| e.into_response().status();
+        assert_eq!(
+            status(SettingsHttpError::Bad("x".into())),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            status(SettingsHttpError::NotFound("x".into())),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            status(SettingsHttpError::Settings(SettingsError::PromptNotFound {
+                node_type: "n".into(),
+                action: "a".into(),
+            })),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            status(SettingsHttpError::Settings(SettingsError::InvalidTimeout {
+                prefix: "p".into(),
+            })),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            status(SettingsHttpError::Settings(
+                SettingsError::UnknownTrustDecision { path: "/p".into() }
+            )),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            status(SettingsHttpError::Settings(SettingsError::CorruptRow(
+                "bad".into()
+            ))),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
 }
