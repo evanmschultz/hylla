@@ -148,6 +148,13 @@ pub enum LibsqlError {
         conflict: WorkingAdvanceConflict,
     },
 
+    /// [`crate::advance::LibsqlStorage::advance_working_set`] was handed an
+    /// EMPTY fold. A no-node intersection fold is a caller bug, surfaced LOUD
+    /// (never a silent zero-node success) — mirrors
+    /// [`hylla_storage::StorageError::WorkingAdvanceEmptySet`].
+    #[error("advance_working_set was given an empty request set")]
+    WorkingAdvanceEmptySet,
+
     /// An adapter-internal libsql failure (driver, SQL syntax, IO).
     #[error("libsql backend error: {0}")]
     Backend(#[from] libsql::Error),
@@ -221,6 +228,9 @@ impl From<LibsqlError> for hylla_storage::StorageError {
             }
             LibsqlError::WorkingAdvance { id, conflict } => {
                 hylla_storage::StorageError::WorkingAdvance { id, conflict }
+            }
+            LibsqlError::WorkingAdvanceEmptySet => {
+                hylla_storage::StorageError::WorkingAdvanceEmptySet
             }
             other => hylla_storage::StorageError::Backend(Box::new(other)),
         }
@@ -353,6 +363,15 @@ impl Storage for LibsqlStorage {
         req: WorkingAdvance,
     ) -> Result<WorkingAdvanceReport, StorageError> {
         LibsqlStorage::advance_working(self, req)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn advance_working_set(
+        &self,
+        reqs: Vec<WorkingAdvance>,
+    ) -> Result<Vec<WorkingAdvanceReport>, StorageError> {
+        LibsqlStorage::advance_working_set(self, reqs)
             .await
             .map_err(StorageError::from)
     }

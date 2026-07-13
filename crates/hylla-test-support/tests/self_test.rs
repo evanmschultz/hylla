@@ -461,3 +461,42 @@ impl Storage for InMemoryStorage {
 async fn storage_contract_suite_passes_against_a_real_in_memory_storage() {
     hylla_test_support::storage_contract_suite(|| async { InMemoryStorage::new() }).await;
 }
+
+/// F2: an adapter that does not override the working-band advance inherits the
+/// trait DEFAULT, which fails LOUD with
+/// [`StorageError::WorkingAdvanceUnsupported`] for BOTH the single- and
+/// set-node methods — never a silent success. `InMemoryStorage` (no override)
+/// is exactly such a minimal double.
+#[tokio::test]
+async fn default_advance_working_impls_are_unsupported() {
+    use hylla_model::{ArtifactRef, HashHex, NodeIdBuilder, Scope, Snapshot, SnapshotWindow};
+    use hylla_storage::WorkingAdvance;
+
+    let store: &dyn Storage = &InMemoryStorage::new();
+    let artifact = ArtifactRef::new("github.com/hylla-io/f2", "main").expect("ref");
+    let req = || WorkingAdvance {
+        node: hylla_model::Node {
+            core: hylla_model::NodeCore {
+                id: NodeIdBuilder::new(&artifact).segment("n").build(),
+                scope: Scope::Artifact(artifact.clone()),
+                kind: "code.Function".into(),
+                name: "n".into(),
+                locator: None,
+                content: None,
+            },
+            version: SnapshotWindow::open(Snapshot::committed(2).expect("committed(2)")),
+            enrichment: None,
+        },
+        expected_snapshot: Snapshot::committed(2).expect("committed(2)"),
+        expected_region_hash: HashHex::parse("ef46db3751d8e999").expect("hex"),
+    };
+
+    assert!(matches!(
+        store.advance_working(req()).await,
+        Err(StorageError::WorkingAdvanceUnsupported)
+    ));
+    assert!(matches!(
+        store.advance_working_set(vec![req()]).await,
+        Err(StorageError::WorkingAdvanceUnsupported)
+    ));
+}

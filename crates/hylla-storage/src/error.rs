@@ -97,13 +97,23 @@ pub enum StorageError {
         conflict: WorkingAdvanceConflict,
     },
 
-    /// [`crate::traits::Storage::advance_working`]'s DEFAULT reject: an adapter
-    /// that does not back the GDD working band (any storage double that is not
-    /// the embedded libsql adapter) inherits a fail-loud "unsupported" rather
-    /// than a silent success. The embedded adapter OVERRIDES the trait method
-    /// with the real in-place primitive and never returns this.
+    /// [`crate::traits::Storage::advance_working`]/[`advance_working_set`]'s
+    /// DEFAULT reject: an adapter that does not back the GDD working band (any
+    /// storage double that is not the embedded libsql adapter) inherits a
+    /// fail-loud "unsupported" rather than a silent success. The embedded
+    /// adapter OVERRIDES both trait methods with the real in-place primitive
+    /// and never returns this.
+    ///
+    /// [`advance_working_set`]: crate::traits::Storage::advance_working_set
     #[error("working-advance is not supported by this storage adapter")]
     WorkingAdvanceUnsupported,
+
+    /// [`crate::traits::Storage::advance_working_set`] was handed an EMPTY
+    /// request set. A GDD intersection fold with no nodes is a caller bug, not
+    /// a silent no-op — surfaced LOUD so an empty fold can never be mistaken
+    /// for a successful zero-node advance.
+    #[error("advance_working_set was given an empty request set")]
+    WorkingAdvanceEmptySet,
 
     /// An adapter-internal failure (transport, driver, serialization) that
     /// callers cannot branch on by variant — wrapped opaquely so this crate
@@ -155,6 +165,12 @@ pub enum WorkingAdvanceConflict {
     /// the content CAS against.
     #[error("open row has no locator to anchor a region_hash compare-and-set against")]
     NoLocator,
+    /// One [`crate::traits::Storage::advance_working_set`] batch named the same
+    /// node identity twice — a double-advance in ONE atomic fold is ambiguous
+    /// (which edit wins, at what seq), so it is a typed zero-write reject
+    /// rather than silently applying one and dropping the other.
+    #[error("node identity appears more than once in one advance_working_set batch")]
+    DuplicateNode,
 }
 
 #[cfg(test)]

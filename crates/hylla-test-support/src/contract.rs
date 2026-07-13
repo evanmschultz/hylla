@@ -14,12 +14,17 @@ use std::future::Future;
 use std::num::NonZeroU32;
 
 use futures::StreamExt;
-use hylla_model::{Cursor, NodeQuery, Scope, SearchQuery, Snapshot};
-use hylla_storage::{SnapshotVersion, Storage, StorageError};
+use hylla_model::{Cursor, HashHex, NodeQuery, Scope, SearchQuery, Snapshot};
+use hylla_storage::{
+    SnapshotVersion, Storage, StorageError, WorkingAdvance, WorkingAdvanceConflict,
+};
 
 use crate::fixtures::{
-    make_changeset, make_invalid_node, make_many_nodes, make_node, test_artifact,
+    make_changeset, make_invalid_node, make_located_node, make_many_nodes, make_node, test_artifact,
 };
+
+/// A stable xxHash64-shaped `region_hash` the working-advance check anchors on.
+const REGION_HEX: &str = "ef46db3751d8e999";
 
 /// Runs the full storage contract suite against a backend built fresh (and
 /// empty) by `mk_fresh_store` for each assertion group.
@@ -39,7 +44,137 @@ where
     forward_only_version_reject(&mk_fresh_store).await;
     as_of_version_returns_closed_history_row(&mk_fresh_store).await;
     snapshot_version_mapping_roundtrip_and_conflict(&mk_fresh_store).await;
+    working_advance_single_and_set_through_trait_object(&mk_fresh_store).await;
     search_and_vector_recall_smoke(&mk_fresh_store).await;
+}
+
+/// GDD working-band advance (single + set), exercised through a `&dyn Storage`
+/// trait object (F1) — trait dispatch, not the adapter's inherent method.
+///
+/// CAPABILITY-STYLE, mirroring the `Storage::vector()` probe: an adapter that
+/// does not back the working band (the self-test `InMemoryStorage` double,
+/// which inherits the trait default) returns
+/// [`StorageError::WorkingAdvanceUnsupported`] and the check asserts exactly
+/// that, then returns — never a silent pass. An adapter that DOES back it (the
+/// embedded libsql adapter) must exhibit the real first-edit + set semantics.
+async fn working_advance_single_and_set_through_trait_object<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    // Dispatch through the port, not the inherent impl — this is the surface
+    // every real consumer (MCP tool handlers, FE API) holds.
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let committed = Snapshot::committed(2).expect("committed(2)");
+
+    // Seed a committed, located row so a first-edit advance has a real open row
+    // (with a `region_hash`) to CAS against.
+    let seed = make_located_node(&artifact, "advance-target", committed.value(), REGION_HEX);
+    store
+        .apply(make_changeset(scope.clone(), vec![seed]))
+        .await
+        .expect("seed committed located node");
+
+    let single = store
+        .advance_working(WorkingAdvance {
+            node: make_located_node(&artifact, "advance-target", 0, REGION_HEX),
+            expected_snapshot: committed,
+            expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
+        })
+        .await;
+
+    let report = match single {
+        // Capability absent: assert the typed reject and stop (never silent).
+        Err(StorageError::WorkingAdvanceUnsupported) => {
+            let set = store.advance_working_set(Vec::new()).await;
+            assert!(
+                matches!(set, Err(StorageError::WorkingAdvanceUnsupported)),
+                "an adapter without the working band must reject the set path too, loudly"
+            );
+            return;
+        }
+        Ok(report) => report,
+        Err(other) => panic!("unexpected working-advance error: {other}"),
+    };
+    assert!(report.first_edit, "committed open row ⇒ first edit");
+    assert_eq!(
+        report.new_snapshot,
+        Snapshot::working(2, 1).expect("working(2,1)")
+    );
+    assert_eq!(
+        report.windows_closed, 1,
+        "first edit closes the committed row"
+    );
+
+    // Set path through the trait object: two fresh committed nodes advanced as
+    // ONE atomic fold, each a first edit; reports align 1:1 with input order.
+    for seg in ["set-a", "set-b"] {
+        let node = make_located_node(&artifact, seg, committed.value(), REGION_HEX);
+        store
+            .apply(make_changeset(scope.clone(), vec![node]))
+            .await
+            .expect("seed committed set node");
+    }
+    let reports = store
+        .advance_working_set(vec![
+            WorkingAdvance {
+                node: make_located_node(&artifact, "set-a", 0, REGION_HEX),
+                expected_snapshot: committed,
+                expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
+            },
+            WorkingAdvance {
+                node: make_located_node(&artifact, "set-b", 0, REGION_HEX),
+                expected_snapshot: committed,
+                expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
+            },
+        ])
+        .await
+        .expect("set advance commits atomically");
+    assert_eq!(reports.len(), 2, "one report per fold node, input-aligned");
+    assert!(
+        reports
+            .iter()
+            .all(|r| r.first_edit && r.windows_closed == 1),
+        "both committed open rows ⇒ first edits"
+    );
+
+    // An empty fold is a LOUD reject on a capable adapter too.
+    let empty = store.advance_working_set(Vec::new()).await;
+    assert!(
+        matches!(empty, Err(StorageError::WorkingAdvanceEmptySet)),
+        "an empty fold must fail loud, never a silent zero-node success"
+    );
+
+    // A duplicate identity in one fold is a typed reject naming the node.
+    let dup = store
+        .advance_working_set(vec![
+            WorkingAdvance {
+                node: make_located_node(&artifact, "set-a", 0, REGION_HEX),
+                expected_snapshot: Snapshot::working(2, 1).expect("working(2,1)"),
+                expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
+            },
+            WorkingAdvance {
+                node: make_located_node(&artifact, "set-a", 0, REGION_HEX),
+                expected_snapshot: Snapshot::working(2, 1).expect("working(2,1)"),
+                expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
+            },
+        ])
+        .await;
+    assert!(
+        matches!(
+            dup,
+            Err(StorageError::WorkingAdvance {
+                conflict: WorkingAdvanceConflict::DuplicateNode,
+                ..
+            })
+        ),
+        "a fold naming one identity twice must reject with DuplicateNode"
+    );
 }
 
 /// A `ChangeSet` with one invalid item must reject the WHOLE batch and write

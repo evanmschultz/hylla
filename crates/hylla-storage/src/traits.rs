@@ -285,6 +285,41 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkingAdvanceUnsupported)
     }
 
+    /// Advances a WHOLE SET of GDD working-band edits — one intersection fold
+    /// (DL-9) — in ONE atomic transaction: every node's per-node semantics are
+    /// exactly [`Storage::advance_working`] (first edit closes committed +
+    /// inserts one working row; in-place UPDATEs the open working row), but
+    /// ALL nodes land together or none do.
+    ///
+    /// Order of operations is VALIDATE-ALL-BEFORE-ANY-WRITE: every node's CAS
+    /// (expected snapshot + `region_hash` + open-row state) and node-field
+    /// validation are checked FIRST; only if the entire set passes does any
+    /// row get written. Any single failure aborts with a typed error naming
+    /// the offending node ([`StorageError::WorkingAdvance`] carrying a
+    /// [`crate::error::WorkingAdvanceConflict`], or
+    /// [`StorageError::Validation`]) and ZERO writes across the whole set —
+    /// the all-or-nothing contract `apply` has, extended to the working band.
+    ///
+    /// The returned reports align 1:1 with `reqs` (input order), so a caller
+    /// reads each node's `first_edit`/`new_snapshot`/`windows_closed` back.
+    ///
+    /// # Errors
+    /// - [`StorageError::WorkingAdvanceEmptySet`] if `reqs` is empty (a
+    ///   no-node fold is a caller bug, never a silent success).
+    /// - [`StorageError::WorkingAdvance`] with
+    ///   [`crate::error::WorkingAdvanceConflict::DuplicateNode`] if one node
+    ///   identity appears twice in `reqs` (ambiguous double-advance).
+    /// - [`StorageError::WorkingAdvance`]/[`StorageError::Validation`] for any
+    ///   node's CAS drift or invalid fields — zero writes for the whole set.
+    /// - [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — the
+    ///   embedded libsql adapter OVERRIDES this with the real batch primitive.
+    async fn advance_working_set(
+        &self,
+        _reqs: Vec<WorkingAdvance>,
+    ) -> Result<Vec<WorkingAdvanceReport>, StorageError> {
+        Err(StorageError::WorkingAdvanceUnsupported)
+    }
+
     /// Reads one node by id within `scope`.
     ///
     /// # Errors
