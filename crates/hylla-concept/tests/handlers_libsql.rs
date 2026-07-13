@@ -228,6 +228,24 @@ async fn submit_from_two_artifacts_converges_on_one_corpus_node() {
     .await;
     assert_eq!(concept_nodes.len(), 1, "exactly one physical concept node");
 
+    // BC1 (DL-18/DL-25): the concept node lands at a COMMITTED-band
+    // `version_start` (`% SCALE == 0`, `is_working() == false`), never a raw
+    // band-0 working-looking value a GDD/reconcile residue sweep could destroy.
+    let concept_vstart = concept_nodes[0]
+        .as_ref()
+        .expect("stream item")
+        .version
+        .version_start;
+    assert_eq!(
+        concept_vstart.value() % Snapshot::SCALE,
+        0,
+        "concept node version_start must be committed-band"
+    );
+    assert!(
+        !concept_vstart.is_working(),
+        "concept node version_start must not look like GDD working residue"
+    );
+
     // Both artifacts' expresses edges point at that same node.
     let concept_id = concept_nodes[0]
         .as_ref()
@@ -454,6 +472,19 @@ async fn link_corpus_persists_a_new_analogous_to_edge_with_provenance() {
         "llm-pairwise-analogy@v1-test"
     );
     assert_eq!(edge.confidence_tier, ConfidenceTier::Inferred);
+
+    // BC1 (DL-18/DL-25): the analogy edge lands at a COMMITTED-band
+    // `version_start`, never a raw band-0 working-looking value.
+    let edge_vstart = edge.version.version_start;
+    assert_eq!(
+        edge_vstart.value() % Snapshot::SCALE,
+        0,
+        "analogy edge version_start must be committed-band"
+    );
+    assert!(
+        !edge_vstart.is_working(),
+        "analogy edge version_start must not look like GDD working residue"
+    );
 
     // No demoted-candidate edge exists — there was nothing to demote.
     let candidates: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {

@@ -374,3 +374,15 @@ mcp shadow.rs:241+264 (band-0 copy nodes/edges) — all feed storage.apply(). re
 documented-inert throwaway that never reaches apply(): RULED EXEMPT with why-comment citing this
 inventory (mechanical conversion would alter the close-guard value). BC1 = small mechanical unit,
 folds into the Group 0 build workflow after VD3.
+- **BC1 fix-round-1 (QA-refuted, corrected): inventory grep was UNSOUND — pattern
+  `Snapshot::new` alone cannot catch TUPLE construction `Snapshot(N)`.** Two additional LIVE prod
+  band-0 mints escaped and reached `store.apply()`: concept `submit.rs:34` `CONCEPT_VERSION =
+  Snapshot(1)` (the concept NODE) + `link.rs:40` `ANALOGY_VERSION = Snapshot(1)` (analogy edges).
+  Both were `is_working()`-true (`1 % SCALE != 0`) → destroyable as GDD/reconcile working residue
+  (DL-18). FIXED → `Snapshot(Snapshot::SCALE)` (committed band 1, `% SCALE == 0`); band is a fixed
+  const so a fallible `Snapshot::committed(1)` would add only a dead error arm (kept raw committed
+  literal + why-doc). TRUE prod-mint count = 5, not 3. **Exhaustiveness methodology (mandatory
+  before any future "exhaustive" claim): grep BOTH `Snapshot::new` AND `Snapshot\([0-9]`** (tuple
+  ctor). Re-verified: `rg -n 'Snapshot\([0-9]' crates/ --glob '!**/tests/**'` = only submit.rs:34,
+  link.rs:40 (now committed) + snapshot.rs test-module rows (>:227 `#[cfg(test)]`). Zero remaining
+  raw band-0 prod tuple mints.

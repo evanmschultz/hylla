@@ -35,9 +35,17 @@ const ANALOGOUS_TO: &str = "analogous-to";
 /// the canonical edge's `(from, to, kind)` identity triple, matching
 /// [`crate::mint::MintedEdges`]'s "retained, never discarded" contract.
 const ANALOGOUS_TO_CANDIDATE: &str = "analogous-to-candidate";
-/// The fixed corpus-scope version every analogy edge is written at — same
-/// idempotent-re-run rationale as `handlers::submit::CONCEPT_VERSION`.
-const ANALOGY_VERSION: hylla_model::Snapshot = hylla_model::Snapshot(1);
+/// The fixed corpus-scope version every analogy edge is written at — COMMITTED
+/// band 1 (`1 * SCALE`), same idempotent-re-run rationale as
+/// `handlers::submit::CONCEPT_VERSION`.
+///
+/// **BC1 (DL-18/DL-25): committed-band, never raw band-0.** A raw `Snapshot(1)`
+/// is `is_working()`-true (`1 % SCALE != 0`) and a reconcile / GDD residue sweep
+/// could destroy these analogy edges as stranded working state. `Snapshot::SCALE`
+/// is committed-by-construction. Raw committed literal (not
+/// `Snapshot::committed(1)`) for the same fixed-band/const reason spelled out on
+/// `CONCEPT_VERSION`.
+const ANALOGY_VERSION: hylla_model::Snapshot = hylla_model::Snapshot(hylla_model::Snapshot::SCALE);
 
 /// Counts describing what [`link_corpus`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

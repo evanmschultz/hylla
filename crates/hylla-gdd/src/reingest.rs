@@ -559,6 +559,13 @@ pub fn reingest_intersection_working_set(
     // Throwaway forward-only snapshot = one past every open row's version_start.
     // Discarded (see the doc): it only satisfies the classification's internal
     // forward-only close guard; no committed value here reaches storage.
+    //
+    // BC1 EXEMPT (DL-25, inventory-verified): this is the ONE `Snapshot::new`
+    // prod site NOT converted to `Snapshot::committed`. The value is a bare
+    // `max(version_start) + 1` guard input, never a band; encoding it as a
+    // committed band (`* SCALE`) would change the close-guard comparison, and
+    // since the value never reaches `storage.apply()` there is no band-0
+    // data-loss surface to close here. Mechanical conversion = WRONG here.
     let throwaway = Snapshot::new(
         same_file_nodes
             .iter()

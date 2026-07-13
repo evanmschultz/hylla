@@ -45,6 +45,15 @@ pub(crate) enum ShadowToolError {
     /// `ArtifactRef::new` rejected an empty `artifact_id`/`branch`.
     #[error(transparent)]
     InvalidArtifactRef(#[from] hylla_model::ModelError),
+    /// Deriving the committed MERGE snapshot (`committed(merge_band)`) failed —
+    /// a data-derived top-band overflow (BC1: shadow merges commit at
+    /// `band+1`, never a raw sub-`SCALE` value a GDD edit / reconcile sweep
+    /// would treat as working residue). Kept distinct from `InvalidArtifactRef`
+    /// so a band overflow is never mislabelled an artifact-ref error. Typed via
+    /// the domain model, never a silent `i64` wrap. (The FIXED band-1 copy site
+    /// uses the const-literal `Snapshot(Snapshot::SCALE)`, no fallible arm.)
+    #[error(transparent)]
+    SnapshotDerive(hylla_model::ModelError),
 }
 
 impl From<ShadowToolError> for rmcp::ErrorData {
@@ -210,6 +219,17 @@ impl HyllaServer {
         let source_scope = Scope::Artifact(source);
         let dest_scope = Scope::Artifact(dest);
 
+        // BC1: copies land at committed band 1 (`SCALE`), NOT a raw band-0
+        // `Snapshot::new(1)`. A raw sub-`SCALE` value on a committed graph is
+        // what `reconcile_working_band` DESTROYS as working residue on the
+        // next ingest (DL-18/DL-25). Band is a FIXED compile-time const `1`, so
+        // the const-literal `Snapshot(Snapshot::SCALE)` (== `committed(1)`) is
+        // used rather than the fallible `committed(1)?` — a literal `1` can
+        // never overflow, so the fallible form only adds a structurally-dead
+        // error arm. Converges on the concept-fix const choice; the genuinely
+        // data-derived `run_shadow_merge` band keeps `committed(..)?`.
+        let copy_snapshot = Snapshot(Snapshot::SCALE);
+
         let mut id_map: HashMap<NodeId, NodeId> = HashMap::new();
         let mut copied_nodes = Vec::new();
         let mut skipped = 0u64;
@@ -238,7 +258,7 @@ impl HyllaServer {
                     scope: dest_scope.clone(),
                     ..node.core
                 },
-                version: SnapshotWindow::open(Snapshot::new(1)),
+                version: SnapshotWindow::open(copy_snapshot),
                 enrichment: node.enrichment,
             });
         }
@@ -261,7 +281,7 @@ impl HyllaServer {
                 from: from.clone(),
                 to: to.clone(),
                 scope: dest_scope.clone(),
-                version: SnapshotWindow::open(Snapshot::new(1)),
+                version: SnapshotWindow::open(copy_snapshot),
                 ..edge
             });
         }
@@ -393,7 +413,12 @@ impl HyllaServer {
             .max()
             .map(|b| b + 1)
             .unwrap_or(1);
-        let merge_version = Snapshot::committed(merge_band)?;
+        // `merge_band` is data-derived (top-band overflow reachable), so this
+        // is the genuinely-fallible snapshot-derive site — map to `SnapshotDerive`
+        // explicitly, NOT the `#[from] InvalidArtifactRef` a bare `?` would route
+        // a `ModelError` through (which would mislabel a band overflow).
+        let merge_version =
+            Snapshot::committed(merge_band).map_err(ShadowToolError::SnapshotDerive)?;
 
         let mut id_map: HashMap<NodeId, NodeId> = HashMap::new();
         let mut merged_nodes = Vec::new();
@@ -586,6 +611,38 @@ mod tests {
             .await
             .expect("shadow node exists");
         assert_eq!(copied.core.kind, child.core.kind);
+        // BC1 acceptance: the copied node lands committed-band (`value() %
+        // SCALE == 0`), specifically `committed(1)` — never a raw band-0
+        // value a GDD edit / reconcile sweep would destroy (DL-18/DL-25).
+        let start = copied.version.version_start;
+        assert_eq!(
+            start.value() % Snapshot::SCALE,
+            0,
+            "copied node must be committed-band, got {start:?}"
+        );
+        assert_eq!(start, Snapshot::committed(1).unwrap());
+
+        // Same for the copied edge (the second converted site).
+        let mut edges = server.storage().edges(hylla_model::EdgeQuery {
+            scope: Some(shadow_scope.clone()),
+            kinds: Vec::new(),
+            from: None,
+            to: None,
+            snapshot: None,
+        });
+        let mut edge_count = 0u64;
+        while let Some(edge) = edges.next().await {
+            let edge = edge.expect("edge read");
+            let es = edge.version.version_start;
+            assert_eq!(
+                es.value() % Snapshot::SCALE,
+                0,
+                "copied edge must be committed-band, got {es:?}"
+            );
+            assert_eq!(es, Snapshot::committed(1).unwrap());
+            edge_count += 1;
+        }
+        assert_eq!(edge_count, 1, "exactly one edge expected in shadow");
     }
 
     #[tokio::test]

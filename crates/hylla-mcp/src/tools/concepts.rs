@@ -46,6 +46,13 @@ pub(crate) enum ConceptToolError {
     /// `ArtifactRef::new` rejected an empty `artifact_id`/`branch`.
     #[error(transparent)]
     InvalidArtifactRef(#[from] hylla_model::ModelError),
+    /// Deriving the committed edge snapshot from `edge_version` failed — a
+    /// negative band or an astronomically large one overflowing `band*SCALE`
+    /// (BC1: `expresses` edges land committed-band `N*SCALE`, never a raw
+    /// band-0 value a GDD edit / reconcile sweep would treat as working
+    /// residue). Typed via the domain model, never a silent `i64` wrap.
+    #[error(transparent)]
+    SnapshotDerive(hylla_model::ModelError),
     /// A caller-supplied bound (`edge_version`, `budget`) was invalid —
     /// every such bound in this crate's tools is required and explicit
     /// (SPEC §1.1.22 NO SILENT CAPS).
@@ -83,7 +90,10 @@ pub struct SubmitConceptsParams {
     pub artifact_id: String,
     /// The artifact's branch.
     pub branch: String,
-    /// The snapshot version the `expresses` edges are written at.
+    /// Committed ingest-count BAND `N` the `expresses` edges are written at
+    /// (BC1: encoded `N*SCALE` via [`Snapshot::committed`], never a raw
+    /// band-0 value). Must be a non-negative band; overflow/negative =
+    /// typed [`ConceptToolError::SnapshotDerive`].
     pub edge_version: i64,
     /// The candidates to submit.
     pub concepts: Vec<ConceptRequestParam>,
@@ -224,10 +234,17 @@ impl HyllaServer {
             })
             .collect();
 
+        // BC1: `edge_version` is a committed ingest-count BAND `N`, encoded as
+        // `N*SCALE` — NOT a raw snapshot value. A raw band-0 `Snapshot::new`
+        // would sit at a working-looking sub-`SCALE` value a later GDD edit /
+        // reconcile sweep would destroy as residue (DL-18/DL-25). Fail-loud on
+        // a negative or overflowing band, never a coerced snapshot.
+        let edge_snapshot = hylla_model::Snapshot::committed(params.edge_version)
+            .map_err(ConceptToolError::SnapshotDerive)?;
         let outcomes = hylla_concept::handlers::submit_concepts(
             self.storage(),
             &artifact,
-            hylla_model::Snapshot::new(params.edge_version),
+            edge_snapshot,
             requests,
         )
         .await?;
@@ -335,6 +352,81 @@ mod tests {
         assert_eq!(out.outcomes[0].slug, "binary-search");
         assert!(out.outcomes[0].created);
         assert_eq!(out.outcomes[0].expresses_written, 1);
+    }
+
+    #[tokio::test]
+    async fn hylla_submit_concepts_writes_expresses_edges_at_a_committed_band() {
+        // BC1 acceptance: `edge_version = 1` derives `committed(1)` (= SCALE),
+        // so every stored `expresses` edge sits on a committed band boundary
+        // (`value() % SCALE == 0`), NOT a raw band-0 value a GDD edit /
+        // reconcile sweep would destroy as working residue (DL-18/DL-25).
+        use futures::StreamExt;
+        use hylla_model::{EdgeQuery, Scope, Snapshot};
+
+        let artifact = artifact();
+        let server = server().await;
+        let expressing_node = NodeIdBuilder::new(&artifact).segment("bsearch.rs").build();
+
+        server
+            .run_submit_concepts(SubmitConceptsParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                edge_version: 1,
+                concepts: vec![ConceptRequestParam {
+                    name: "Binary Search".into(),
+                    summary: "A search algorithm over sorted collections.".into(),
+                    domain: "rust-source".into(),
+                    node_ids: vec![expressing_node.to_string()],
+                }],
+            })
+            .await
+            .expect("submit_concepts");
+
+        let mut edges = server.storage().edges(EdgeQuery {
+            scope: Some(Scope::Artifact(artifact.clone())),
+            kinds: Vec::new(),
+            from: None,
+            to: None,
+            snapshot: None,
+        });
+        let mut seen = 0u64;
+        while let Some(edge) = edges.next().await {
+            let edge = edge.expect("edge read");
+            let start = edge.version.version_start;
+            assert_eq!(
+                start.value() % Snapshot::SCALE,
+                0,
+                "expresses edge must land committed-band, got {start:?}"
+            );
+            assert_eq!(start, Snapshot::committed(1).unwrap());
+            seen += 1;
+        }
+        assert_eq!(seen, 1, "exactly one expresses edge expected");
+    }
+
+    #[tokio::test]
+    async fn hylla_submit_concepts_rejects_a_negative_edge_version_as_a_typed_snapshot_error() {
+        // Fail-loud: a negative band cannot encode a committed snapshot; the
+        // tool surfaces `SnapshotDerive`, never a coerced/silent value.
+        let artifact = artifact();
+        let server = server().await;
+        let node = NodeIdBuilder::new(&artifact).segment("x.rs").build();
+
+        let err = server
+            .run_submit_concepts(SubmitConceptsParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                edge_version: -1,
+                concepts: vec![ConceptRequestParam {
+                    name: "Binary Search".into(),
+                    summary: "A search algorithm over sorted collections.".into(),
+                    domain: "rust-source".into(),
+                    node_ids: vec![node.to_string()],
+                }],
+            })
+            .await
+            .expect_err("negative edge_version must be rejected");
+        assert!(matches!(err, ConceptToolError::SnapshotDerive(_)));
     }
 
     #[tokio::test]

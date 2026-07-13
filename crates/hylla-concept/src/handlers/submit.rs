@@ -22,7 +22,8 @@ use crate::candidate::ConceptCandidate;
 use crate::mint::{HUMAN_CURATED_PROVENANCE, MintDecision, MintError, upsert};
 use crate::slug::ConceptSlug;
 
-/// The fixed corpus-scope version every concept node is written at.
+/// The fixed corpus-scope version every concept node is written at — COMMITTED
+/// band 1 (`1 * SCALE`), the band-encoded equivalent of the old raw `version 1`.
 ///
 /// Mirrors the Go MVP's "fixed CorpusVersion" trick
 /// (`docs/RUST_REWRITE_EVALUATION.md` Q2 evidence: "the fixed-version trick
@@ -31,7 +32,17 @@ use crate::slug::ConceptSlug;
 /// `version_start` means a re-submit of the same slug is an in-place
 /// idempotent upsert in `hylla-storage-libsql`'s `apply()`, never a
 /// forward-only rejection or a spurious new history row.
-const CONCEPT_VERSION: Snapshot = Snapshot(1);
+///
+/// **BC1 (DL-18/DL-25): committed-band, never a raw band-0 value.** The old
+/// `Snapshot(1)` was WORKING-looking (`1 % SCALE != 0`, `is_working() == true`),
+/// so a GDD-edit / reconcile residue sweep could destroy this co-written concept
+/// node as stranded working state. `Snapshot::SCALE` is committed-by-construction
+/// (`SCALE % SCALE == 0`, `is_working() == false`). A raw committed literal (NOT
+/// `Snapshot::committed(1)`) because a `const` needs a compile-time value and the
+/// band is FIXED — `committed()`'s runtime fail-loud arms (negative/overflow) are
+/// structurally unreachable for a constant band, so a fallible call here would
+/// add only a dead, untestable error branch.
+const CONCEPT_VERSION: Snapshot = Snapshot(Snapshot::SCALE);
 
 /// The identity namespace concept-node ids are built under.
 ///
