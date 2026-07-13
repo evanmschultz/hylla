@@ -428,6 +428,42 @@ pub trait Storage: Send + Sync {
         Err(StorageError::WorkingAdvanceUnsupported)
     }
 
+    /// The highest WORKING sub-sequence any row of node `id` (OPEN **or**
+    /// CLOSED, counting BOTH `version_start` AND `version_end`) already occupies
+    /// within committed `band`, or `None` when the identity has no row touching
+    /// `band`. READ-ONLY — no write path (V2b-F1).
+    ///
+    /// The whole-file GDD legs (create / move-dest / delete-then-recreate) mint
+    /// their fresh working snapshot at `working(band, this + 1)`. Consulting the
+    /// identity's CLOSED rows here — not just the single OPEN row `apply()`'s
+    /// upsert guard sees — is what stops a legal create→edit→delete→create
+    /// session from either (a) opening a NEW window that OVERLAPS a closed
+    /// delete row at a shared working `as_of` (two rows resolvable at one
+    /// snapshot), or (b) RESURRECTING a closed delete row when the recreate
+    /// reuses a `version_start` a closed row already occupies via the
+    /// `ON CONFLICT(...,version_start) DO UPDATE` upsert. Both are the V2b-F1
+    /// overlapping-window bug.
+    ///
+    /// Counts `version_end` too: a mid-session delete/move CLOSES its row at
+    /// `working(band, k)`, so seq `k` is consumed even though no row STARTS
+    /// there — a recreate must land strictly above it.
+    ///
+    /// # Errors
+    /// [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — an
+    /// adapter that does not back the GDD working band cannot answer; the
+    /// embedded libsql adapter OVERRIDES this with the real read.
+    async fn max_working_seq_in_band(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        band: i64,
+    ) -> Result<Option<i64>, StorageError> {
+        // Bind the args so the fail-loud default is a real signature match, not
+        // a lint-suppressed stub; an unsupported adapter never answers.
+        let _ = (scope, id, band);
+        Err(StorageError::WorkingAdvanceUnsupported)
+    }
+
     /// Reads one node by id within `scope`.
     ///
     /// # Errors

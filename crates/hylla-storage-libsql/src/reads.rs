@@ -65,6 +65,53 @@ impl LibsqlStorage {
         }
     }
 
+    /// Backs [`hylla_storage::Storage::max_working_seq_in_band`]: the highest
+    /// WORKING sub-sequence any row of `id` (OPEN or CLOSED) occupies within
+    /// committed `band`, or `None` when no row touches it.
+    ///
+    /// Scans EVERY row of the identity (no `version_end IS NULL` filter — the
+    /// whole point is to see closed history the whole-file legs must mint
+    /// above, V2b-F1) and folds the max working seq over both endpoints. `band`
+    /// membership + the `value % SCALE` seq extraction go through the domain
+    /// [`Snapshot`] comparators rather than embedding `SCALE` in SQL, so the
+    /// scaled-encoding contract stays single-sourced in `hylla-model`. A
+    /// committed endpoint (seq `0`) contributes `0`, so an identity that exists
+    /// only committed in `band` yields `Some(0)` (recreate lands at seq `1`),
+    /// while an absent identity yields `None`.
+    ///
+    /// # Errors
+    /// [`LibsqlError::Backend`] on a driver/transport failure.
+    pub async fn max_working_seq_in_band(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        band: i64,
+    ) -> Result<Option<i64>, LibsqlError> {
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        let mut rows = self
+            .conn
+            .query(
+                "SELECT version_start, version_end FROM nodes
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND node_id = ?4",
+                (scope_kind, artifact_id, branch, id.as_str()),
+            )
+            .await?;
+
+        let mut max: Option<i64> = None;
+        while let Some(row) = rows.next().await? {
+            let start: i64 = row.get(0)?;
+            let end: Option<i64> = row.get(1)?;
+            for v in [Some(start), end].into_iter().flatten() {
+                if Snapshot::new(v).band() == band {
+                    let seq = v % Snapshot::SCALE;
+                    max = Some(max.map_or(seq, |m| m.max(seq)));
+                }
+            }
+        }
+        Ok(max)
+    }
+
     /// Streams every node matching `q`, cursor-drained internally — the
     /// DEFAULT read shape. A caller draining this to completion sees every
     /// matching row; there is no implicit page-size cap.

@@ -376,6 +376,17 @@ impl Storage for LibsqlStorage {
             .map_err(StorageError::from)
     }
 
+    async fn max_working_seq_in_band(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        band: i64,
+    ) -> Result<Option<i64>, StorageError> {
+        LibsqlStorage::max_working_seq_in_band(self, scope, id, band)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
         LibsqlStorage::get_node(self, scope, id)
             .await

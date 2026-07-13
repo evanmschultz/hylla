@@ -32,7 +32,7 @@ use hylla_model::{
     ChangeSet, HashHex, HashHexError, LocatorError, ModelError, Node, Scope, Snapshot,
     SnapshotWindow,
 };
-use hylla_storage::CasExpectation;
+use hylla_storage::{CasExpectation, WorkingAdvance, WorkingClose, WorkingSetOp};
 use thiserror::Error;
 
 /// Errors folding an [`EditResult`] into a [`Node`]'s locator.
@@ -513,6 +513,106 @@ pub fn reingest_intersection_changeset(
         nodes,
         edges: Vec::new(),
     })
+}
+
+/// Folds one file-leg `edit` into EVERY open node of the edited file as a GDD
+/// WORKING-BAND op set (DL-5/DL-9/DL-11) — the working-band twin of
+/// [`reingest_intersection_changeset`], and the fold `edit_region` now drives
+/// instead of a committed `apply_cas` mint. Where the changeset form mints fresh
+/// rows through [`hylla_storage::Storage::apply`], this form emits
+/// [`WorkingSetOp`]s for [`hylla_storage::Storage::advance_working_set`]: each
+/// SURVIVING node becomes a [`WorkingSetOp::Advance`] carrying the refreshed
+/// locator, each DELETED contained child becomes a [`WorkingSetOp::Close`]
+/// (window closed at `working(N, next seq)`, no successor row, DL-11). So a
+/// mid-session edit advances the whole file's open rows IN PLACE — no per-edit
+/// committed mint, no per-edit history row (the sibling band-wide invariant,
+/// DL-5(c)) — and a contained-child deletion rides the SAME atomic fold.
+///
+/// Each op's CAS expectation is derived from the node's PRE-EDIT open row: its
+/// current `version_start` (the working/committed snapshot the adapter's CAS
+/// must still find — first-edit-vs-in-place is INFERRED from its band, DL-5(a),
+/// so this fold never carries a session flag) and its pre-edit `region_hash`
+/// (the per-node content OCC anchor).
+///
+/// The intersection CLASSIFICATION is delegated wholesale to
+/// [`reingest_intersection_changeset`] — the single source of the five-case fold
+/// plus contained-group identity resolution — then re-projected: an OPEN folded
+/// node → advance, a CLOSED one → close. That changeset's `next_version`
+/// argument is a THROWAWAY here: the advance path IGNORES [`Node::version`] (the
+/// adapter derives `working(N, seq)`) and the close path re-derives its own
+/// closing snapshot, so the value only satisfies the classification's internal
+/// forward-only close guard and never reaches storage — zero committed mints on
+/// the session path.
+///
+/// # Errors
+/// Every [`ReingestError`] [`reingest_intersection_changeset`] can raise
+/// (stale-graph shift/sibling, ambiguous overlap/contained/edit-target, parse),
+/// plus [`ReingestError::SiblingNotByteAddressable`] if a folded node carries no
+/// locator (no `region_hash` to anchor its CAS against).
+pub fn reingest_intersection_working_set(
+    scope: Scope,
+    edited_id: &hylla_model::NodeId,
+    same_file_nodes: &[Node],
+    edit: &EditResult,
+    post_bytes: &[u8],
+) -> Result<Vec<WorkingSetOp>, ReingestError> {
+    // Throwaway forward-only snapshot = one past every open row's version_start.
+    // Discarded (see the doc): it only satisfies the classification's internal
+    // forward-only close guard; no committed value here reaches storage.
+    let throwaway = Snapshot::new(
+        same_file_nodes
+            .iter()
+            .map(|n| n.version.version_start.value())
+            .max()
+            .unwrap_or(0)
+            + 1,
+    );
+    let folded = reingest_intersection_changeset(
+        scope,
+        edited_id,
+        same_file_nodes,
+        edit,
+        post_bytes,
+        throwaway,
+    )?;
+
+    // Index the PRE-EDIT rows by identity for each op's CAS expectation. Every
+    // folded output id came from `same_file_nodes` (the classification produces
+    // exactly one output per input), so the lookup is total.
+    let pre_edit: BTreeMap<&hylla_model::NodeId, &Node> =
+        same_file_nodes.iter().map(|n| (&n.core.id, n)).collect();
+
+    let mut ops = Vec::with_capacity(folded.nodes.len());
+    for node in folded.nodes {
+        let original = pre_edit
+            .get(&node.core.id)
+            .expect("folded node id is always one of same_file_nodes");
+        let expected_snapshot = original.version.version_start;
+        let expected_region_hash = original
+            .core
+            .locator
+            .as_ref()
+            .ok_or_else(|| ReingestError::SiblingNotByteAddressable(original.core.id.clone()))?
+            .region_hash
+            .clone();
+        // OPEN folded window ⇒ a surviving node refreshed its locator ⇒ ADVANCE;
+        // CLOSED ⇒ the edit deleted it ⇒ CLOSE (DL-11 mid-session delete).
+        if node.version.is_open() {
+            ops.push(WorkingSetOp::Advance(WorkingAdvance {
+                node,
+                expected_snapshot,
+                expected_region_hash,
+            }));
+        } else {
+            ops.push(WorkingSetOp::Close(WorkingClose {
+                scope: node.core.scope.clone(),
+                id: node.core.id.clone(),
+                expected_snapshot,
+                expected_region_hash,
+            }));
+        }
+    }
+    Ok(ops)
 }
 
 /// [`fold_sibling`]'s outcome: the folded node, or a marker that the node is
@@ -1725,6 +1825,141 @@ mod tests {
             "deleted child's window is CLOSED at next_version"
         );
         assert_eq!(out_m2.version.version_end, Some(Snapshot::new(2)));
+    }
+
+    /// The WORKING-BAND fold: every SURVIVING file node projects to a
+    /// [`WorkingSetOp::Advance`] whose CAS is anchored on that node's OWN
+    /// pre-edit open snapshot + `region_hash` (DL-5(a) — first-edit-vs-in-place
+    /// is the adapter's inference, so the fold only carries the expectation).
+    /// The edited node's advance carries the fully-refreshed locator; NO op
+    /// carries a committed mint — the throwaway `next_version` never escapes.
+    #[test]
+    fn working_set_emits_advances_for_survivors_with_pre_edit_cas() {
+        let path = "main.go";
+        let a = enriched_node(path);
+        let b = node_seg(path, "main.go/b", "func b() {}");
+        let a_region = a.core.locator.as_ref().unwrap().region_hash.clone();
+        let b_region = b.core.locator.as_ref().unwrap().region_hash.clone();
+        let (edit, post) = edit_result_with_bytes(path, "func a() { return }");
+
+        let ops = reingest_intersection_working_set(
+            Scope::Artifact(artifact()),
+            &a.core.id,
+            &[a.clone(), b.clone()],
+            &edit,
+            post.as_bytes(),
+        )
+        .unwrap();
+
+        assert_eq!(ops.len(), 2, "one op per open file node");
+        for op in &ops {
+            assert!(matches!(op, WorkingSetOp::Advance(_)), "survivor ⇒ advance");
+            assert_eq!(
+                op.expected_snapshot(),
+                Snapshot::new(1),
+                "CAS anchored on the pre-edit open snapshot, never a committed mint"
+            );
+        }
+        let a_op = ops.iter().find(|o| o.id() == &a.core.id).unwrap();
+        assert_eq!(a_op.expected_region_hash(), &a_region);
+        let WorkingSetOp::Advance(a_adv) = a_op else {
+            unreachable!("a survives as an advance")
+        };
+        assert_eq!(
+            a_adv
+                .node
+                .core
+                .locator
+                .as_ref()
+                .unwrap()
+                .region_hash
+                .as_str(),
+            edit.new_region_hash,
+            "edited node's advance carries the refreshed locator"
+        );
+        let b_op = ops.iter().find(|o| o.id() == &b.core.id).unwrap();
+        assert_eq!(b_op.expected_region_hash(), &b_region);
+    }
+
+    /// Delete + survive in ONE fold: an edit emptying `impl S {}` deletes the
+    /// contained method `m`, so `m` projects to a [`WorkingSetOp::Close`] (DL-11
+    /// mid-session delete — window closed, no successor row) while the enclosing
+    /// `impl` projects to a [`WorkingSetOp::Advance`]. Both CAS-anchored on their
+    /// pre-edit open snapshot + `region_hash`; the mixed fold is expressed by
+    /// construction.
+    #[test]
+    fn working_set_closes_a_deleted_child_and_advances_the_survivor() {
+        let path = "lib.rs";
+        let src = "struct S;\n\nimpl S {\n    fn m(&self) -> i32 {\n        1\n    }\n}\n";
+        let impl_start = src.find("impl S").unwrap();
+        let impl_end = src.rfind('}').unwrap() + 1;
+        let m_start = src.find("fn m").unwrap();
+        let m_end = src.find("\n    }").unwrap() + "\n    }".len();
+
+        let artifact = artifact();
+        let mk = |seg: &str, kind: &str, name: &str, s: usize, e: usize| Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact).segment(seg).build(),
+                scope: Scope::Artifact(artifact.clone()),
+                kind: kind.into(),
+                name: name.into(),
+                locator: Some(Locator {
+                    file_path: Utf8PathBuf::from(path),
+                    start_byte: s as u64,
+                    end_byte: e as u64,
+                    start_line: 1,
+                    start_col: 0,
+                    end_line: 1,
+                    end_col: 0,
+                    region_hash: HashHex::parse(hash_region(src.as_bytes(), s, e)).unwrap(),
+                    file_raw_hash: HashHex::parse(raw_hash(&XxHasher, src.as_bytes())).unwrap(),
+                    file_norm_hash: HashHex::parse(norm_hash(&XxHasher, src.as_bytes())).unwrap(),
+                }),
+                content: None,
+            },
+            version: SnapshotWindow::open(Snapshot::new(1)),
+            enrichment: None,
+        };
+        let imp = mk("lib.rs/impl", "code.impl_item", "S", impl_start, impl_end);
+        let m = mk("lib.rs/m", "code.function_item", "m", m_start, m_end);
+        let m_region = m.core.locator.as_ref().unwrap().region_hash.clone();
+
+        let new_impl = "impl S {}";
+        let post = format!("{}{}{}", &src[..impl_start], new_impl, &src[impl_end..]);
+        let edit = EditResult {
+            path: path.to_string(),
+            changed_start: impl_start,
+            changed_end: impl_start + new_impl.len(),
+            new_region_hash: hash_region(post.as_bytes(), impl_start, impl_start + new_impl.len()),
+            new_file_raw_hash: raw_hash(&XxHasher, post.as_bytes()),
+            new_file_norm_hash: norm_hash(&XxHasher, post.as_bytes()),
+            new_start_line: 3,
+            new_end_line: 3,
+        };
+
+        let ops = reingest_intersection_working_set(
+            Scope::Artifact(artifact.clone()),
+            &imp.core.id,
+            &[imp.clone(), m.clone()],
+            &edit,
+            post.as_bytes(),
+        )
+        .unwrap();
+
+        let m_op = ops.iter().find(|o| o.id() == &m.core.id).unwrap();
+        assert!(
+            matches!(m_op, WorkingSetOp::Close(_)),
+            "deleted child ⇒ close (DL-11)"
+        );
+        assert_eq!(m_op.expected_snapshot(), Snapshot::new(1));
+        assert_eq!(m_op.expected_region_hash(), &m_region);
+
+        let imp_op = ops.iter().find(|o| o.id() == &imp.core.id).unwrap();
+        assert!(
+            matches!(imp_op, WorkingSetOp::Advance(_)),
+            "surviving impl ⇒ advance"
+        );
+        assert_eq!(imp_op.expected_snapshot(), Snapshot::new(1));
     }
 
     /// G3-R2 residual regression (verifier repro): `struct S; impl S {..}`,
