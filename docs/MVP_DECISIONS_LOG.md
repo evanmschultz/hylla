@@ -298,3 +298,29 @@ writes stay on apply(); disk-mutation-never-before-a-rejectable-graph-write enfo
 legs; the missing after-ingest test coverage added per leg. This is the last of the class. G-open's
 Open op (WorkingSetOp::Open, insert fresh working row, AlreadyOpen CAS) verified PASS in isolation;
 delete + any residual leg fold into the sweep. Then G-encoding (release-version bitpack parity).
+
+## DL-22 · RULING (flag for dev): git-ordinal ingest records version=NULL, not a raw ordinal
+GDD-legs class CLOSED + committed d2919c9 (create/move via Open, delete via Close, all off apply();
+audit confirmed run_delete_file was the SOLE remaining working-band-on-apply site). G-encoding
+(MCP/fe-api now bit-pack semver like CLI) proof-PASS but falsification surfaced F1 = a real MODEL
+GAP, not a code bug: snapshot_versions.version holds TWO incomparable encodings — bit-packed semver
+(major<<42|minor<<21|patch = huge i64) AND raw git first-parent ordinals (small i64, recorded by
+CLI/MCP/fe-api auto-git ingest when no --release-version). V4 resolve_release_bound orders by the
+raw column value → a git ordinal (e.g. 3) always sorts below any bit-packed semver → mis-order +
+false-EmptyWindow on any artifact/query mixing schemes. **This is a GAP in the ratified three-tier
+model (HYLLA.md ratifies BOTH encodings in one column but never defines their coexistence for
+range queries); full per-scheme ordering is ALREADY roadmapped as RM14.** Per dogfood-first +
+"merge-ambiguity = reasonable call + note, never block; docs-CONTRADICTION = ASK" (this is a model
+GAP, not a contradiction), RULED (dev review at MVP-complete):
+- Auto-git-ordinal ingest records **version = NULL** (keep git_hash), NOT the raw ordinal. The
+  version column becomes HOMOGENEOUS: bit-packed-semver XOR NULL — always comparable.
+- Git-tracked (non-semver) artifacts time-travel via **git-hash-range → ordinal → snapshot** (V4
+  resolve_git_hash_range already does exactly this) and via snapshot predicates — the natural axis
+  for a repo without release tags. NO capability loss: the ordinal is derivable from the git_hash
+  mapping at query time; storing it redundantly in `version` was the bug.
+- Semver-version-range resolution operates only on non-NULL bit-packed rows (RM14 owns full
+  per-scheme ordering when non-semver schemes like calver need range queries).
+- F2 (doc bug): route CLI parse_release_version through the shared Version::parse_semver for TRUE
+  single-source, or fix the docstrings that falsely claim it already does.
+**DEV FLAG:** if you want git ordinals range-queryable AS versions at MVP (vs the NULL+hash-axis
+approach), that's a discriminator-column design (RM14 territory) — say so and I'll build it instead.
