@@ -177,7 +177,7 @@ impl HyllaServer {
                     kinds: edge_kinds.iter().cloned().map(Into::into).collect(),
                     from: Some(current_id.clone()),
                     to: None,
-                    as_of_version: None,
+                    snapshot: None,
                 });
                 while let Some(edge) = edges.next().await {
                     let edge = edge?;

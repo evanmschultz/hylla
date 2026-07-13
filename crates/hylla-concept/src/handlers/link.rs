@@ -206,7 +206,7 @@ async fn lookup_existing_edge(
         kinds: vec![SmolStr::from(ANALOGOUS_TO)],
         from: Some(from.clone()),
         to: Some(to.clone()),
-        as_of_version: None,
+        snapshot: None,
     });
     match stream.next().await {
         Some(Ok(edge)) => Ok(Some(edge)),

@@ -7,7 +7,8 @@
 //! history rows never physically existed (`RUST_REWRITE_EVALUATION.md`
 //! "versioning honesty"). The locked ruling for this rebuild is REAL
 //! time-travel: window-closing happens inside the atomic `apply()` (owned by
-//! `hylla-storage-libsql`), and `as_of_version` reads must see closed rows.
+//! `hylla-storage-libsql`), and `as_of` (`SnapshotPredicate::At`) reads must
+//! see closed rows.
 //! This module supplies the pure, storage-independent shape + the
 //! forward-only comparator the storage adapter and layer share.
 //!
@@ -167,7 +168,7 @@ impl Snapshot {
 ///
 /// `version_end = None` means the window is currently open (this is the HEAD
 /// state for its key); closing a window records the snapshot at which it
-/// stopped being current, so a later `as_of_version` read can select the row
+/// stopped being current, so a later `as_of` read can select the row
 /// whose window contained the requested snapshot instead of only ever seeing
 /// the latest state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,8 +216,9 @@ impl SnapshotWindow {
     }
 
     /// Whether `v` falls inside this window: `version_start <= v` and, if
-    /// closed, `v < version_end`. This is the predicate an `as_of_version`
-    /// read applies to select the historically-correct row.
+    /// closed, `v < version_end`. This is the predicate an `as_of`
+    /// (`crate::SnapshotPredicate::At`) read applies to select the
+    /// historically-correct row.
     pub fn contains(&self, v: Snapshot) -> bool {
         v >= self.version_start && self.version_end.is_none_or(|end| v < end)
     }

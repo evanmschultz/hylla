@@ -38,7 +38,7 @@ pub use ids::{NodeId, NodeIdBuilder};
 pub use locator::{HashHex, HashHexError, Locator, LocatorError};
 pub use node::{Node, NodeCore, NodeError, Validate, validate_all};
 pub use page::Page;
-pub use query::{EdgeQuery, NodeQuery};
+pub use query::{EdgeQuery, NodeQuery, SnapshotPredicate};
 pub use release::{SemverComponent, Version, VersionInfo};
 pub use report::ApplyReport;
 pub use scope::Scope;

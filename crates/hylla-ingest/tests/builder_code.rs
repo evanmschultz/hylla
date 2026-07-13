@@ -13,6 +13,7 @@ use hylla_ingest::builder::{CodeBuilder, NodeLookup};
 use hylla_ingest::parser::FileParser;
 use hylla_model::{
     ArtifactRef, ChangeSet, Enrichment, EnrichmentStatus, Node, NodeId, NodeQuery, Scope, Snapshot,
+    SnapshotPredicate,
 };
 use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
 use tempfile::TempDir;
@@ -197,7 +198,7 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
     let mut historical: Vec<Node> = storage
         .nodes(NodeQuery {
             scope: Some(scope),
-            as_of_version: Some(Snapshot::new(1)),
+            snapshot: Some(SnapshotPredicate::at(Snapshot::new(1))),
             ..Default::default()
         })
         .map(|r| r.expect("stream item"))

@@ -51,6 +51,9 @@ pub mod tools {
     pub mod link;
     /// `hylla_node_full` — full detail for a single node.
     pub mod read;
+    /// Version/git-hash RANGE → snapshot-bound resolution (F12): the MCP-layer
+    /// join turning release/commit ranges into storage `SnapshotPredicate`s.
+    pub mod resolve;
     /// `hylla_search` — hybrid keyword+vector search.
     pub mod search;
     /// `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` —

@@ -15,7 +15,7 @@ use hylla_gdd::{
 };
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus, HashHex, Locator,
-    Node, NodeCore, NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
+    Node, NodeCore, NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
 };
 use hylla_storage_libsql::LibsqlStorage;
 
@@ -144,7 +144,7 @@ async fn edit_then_changed_range_reingest_updates_graph_and_leaves_summary_untou
     let historical = storage
         .nodes(hylla_model::NodeQuery {
             scope: Some(scope),
-            as_of_version: Some(Snapshot::new(1)),
+            snapshot: Some(SnapshotPredicate::at(Snapshot::new(1))),
             ..Default::default()
         })
         .next()
@@ -536,7 +536,7 @@ async fn qa_deleting_struct_closes_window_at_head_with_no_duplicate_spans() {
     let closed = storage
         .nodes(hylla_model::NodeQuery {
             scope: Some(scope.clone()),
-            as_of_version: Some(Snapshot::new(1)),
+            snapshot: Some(SnapshotPredicate::at(Snapshot::new(1))),
             file_path: Some(path.clone()),
             ..Default::default()
         })

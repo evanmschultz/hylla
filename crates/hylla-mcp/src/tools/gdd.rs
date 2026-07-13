@@ -736,7 +736,7 @@ mod tests {
 
     use hylla_model::{
         ChangeSet, HashHex, Locator, Node as ModelNode, NodeCore, NodeId, NodeIdBuilder,
-        SnapshotWindow,
+        SnapshotPredicate, SnapshotWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
@@ -1230,7 +1230,7 @@ mod tests {
             .storage()
             .nodes(NodeQuery {
                 scope: Some(scope.clone()),
-                as_of_version: Some(Snapshot::committed(1).unwrap()),
+                snapshot: Some(SnapshotPredicate::at(Snapshot::committed(1).unwrap())),
                 ..Default::default()
             })
             .map(|r| r.expect("row"))
@@ -1341,7 +1341,7 @@ mod tests {
             .storage()
             .nodes(NodeQuery {
                 scope: Some(scope.clone()),
-                as_of_version: Some(Snapshot::working(0, 1).unwrap()),
+                snapshot: Some(SnapshotPredicate::at(Snapshot::working(0, 1).unwrap())),
                 ..Default::default()
             })
             .map(|r| r.expect("row"))
@@ -1605,7 +1605,7 @@ mod tests {
                 .storage()
                 .nodes(NodeQuery {
                     scope: Some(scope.clone()),
-                    as_of_version: Some(Snapshot::working(0, seq).unwrap()),
+                    snapshot: Some(SnapshotPredicate::at(Snapshot::working(0, seq).unwrap())),
                     ..Default::default()
                 })
                 .map(|r| r.expect("row"))
@@ -1820,7 +1820,7 @@ mod tests {
             .storage()
             .nodes(NodeQuery {
                 scope: Some(scope.clone()),
-                as_of_version: Some(Snapshot::working(0, 1).unwrap()),
+                snapshot: Some(SnapshotPredicate::at(Snapshot::working(0, 1).unwrap())),
                 ..Default::default()
             })
             .map(|r| r.expect("row"))
@@ -1854,7 +1854,7 @@ mod tests {
                 .nodes(NodeQuery {
                     scope: Some(scope.clone()),
                     file_path: Some(Utf8PathBuf::from(path)),
-                    as_of_version: Some(Snapshot::working(0, seq).unwrap()),
+                    snapshot: Some(SnapshotPredicate::at(Snapshot::working(0, seq).unwrap())),
                     ..Default::default()
                 })
                 .map(|r| r.expect("row"))
@@ -1985,7 +1985,7 @@ mod tests {
             .nodes(NodeQuery {
                 scope: Some(scope.clone()),
                 file_path: Some(Utf8PathBuf::from(path_str.clone())),
-                as_of_version: Some(Snapshot::working(0, 1).unwrap()),
+                snapshot: Some(SnapshotPredicate::at(Snapshot::working(0, 1).unwrap())),
                 ..Default::default()
             })
             .map(|r| r.expect("row"))

@@ -1,13 +1,16 @@
 //! `NodeQuery` / `EdgeQuery` — the filter shapes shared by every storage read
 //! path (`nodes`/`nodes_page`/`edges`/`edges_page`).
 //!
-//! Both queries carry `as_of_version: Option<Snapshot>` because real
-//! time-travel is a locked ruling for this rebuild (`RUST_REWRITE_LESSONS.md`
-//! §6, `docs/MVP_BUILD_PLAN.md` preamble item 4): a read with `as_of_version
-//! = None` sees HEAD (the currently-open window), and a read with
-//! `Some(v)` must resolve to whichever row's `SnapshotWindow` contains `v` —
-//! including a closed history row — rather than always returning latest
-//! state as the Go MVP effectively did despite carrying the column.
+//! Both queries carry a typed [`SnapshotPredicate`] because real time-travel is
+//! a locked ruling for this rebuild (`RUST_REWRITE_LESSONS.md` §6): a read with
+//! `snapshot = None` sees HEAD (the currently-open window), and a read with a
+//! `Some(pred)` selects rows against one of the temporal comparators
+//! (`=`/`<=`/`>=`/`<`/`>`) rather than always returning latest state as the Go
+//! MVP effectively did despite carrying the column. The old `as_of_version:
+//! Option<Snapshot>` point read is now the SUGAR [`SnapshotPredicate::at`]
+//! (equality) — one variant of the comparator set (SPEC §3.1.2 typed temporal
+//! predicates, F12: storage stays snapshot-domain; version/git-hash ranges
+//! resolve to these snapshot predicates at the MCP layer).
 
 use camino::Utf8PathBuf;
 use serde::{Deserialize, Serialize};
@@ -16,6 +19,53 @@ use smol_str::SmolStr;
 use crate::ids::NodeId;
 use crate::scope::Scope;
 use crate::snapshot::Snapshot;
+
+/// A typed temporal comparator over the SNAPSHOT axis — the storage-domain
+/// predicate every node/edge read filters history by (SPEC §3.1.2, F12).
+///
+/// Storage stays snapshot-domain: release-`Version` ranges and git-hash ranges
+/// are RESOLVED to these snapshot predicates at the MCP layer (never here).
+/// Two distinct read shapes are encoded:
+///
+/// - [`At`](Self::At) — POINT-IN-TIME / `as_of`: the single row whose half-open
+///   window `[version_start, version_end)` CONTAINS the snapshot (state *as of*
+///   that snapshot). This is the sugar the old `as_of_version` field carried;
+///   build it via [`SnapshotPredicate::at`].
+/// - the four INEQUALITIES ([`Before`](Self::Before)/[`AtOrBefore`](Self::AtOrBefore)/
+///   [`After`](Self::After)/[`AtOrAfter`](Self::AtOrAfter)) — HISTORY selection by
+///   the row's `version_start` (the snapshot each row BECAME current at), so a
+///   single identity can yield MULTIPLE historical rows (e.g. `>= s` = every
+///   version that opened at or after `s`). `version_start` is the natural axis:
+///   it is the monotonic per-row birth clock, unlike the point containment `At`
+///   uses.
+///
+/// A dedicated enum (never a `(op, snapshot)` tuple + stringly op) so the SQL
+/// builder and the in-memory contract backend both match EXHAUSTIVELY — a new
+/// comparator cannot be added without every match arm being revisited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SnapshotPredicate {
+    /// `=` point-in-time: the row whose window contains this snapshot (the
+    /// `as_of` read). Sugar constructor: [`SnapshotPredicate::at`].
+    At(Snapshot),
+    /// `<` rows whose `version_start` is strictly before this snapshot.
+    Before(Snapshot),
+    /// `<=` rows whose `version_start` is at or before this snapshot.
+    AtOrBefore(Snapshot),
+    /// `>` rows whose `version_start` is strictly after this snapshot.
+    After(Snapshot),
+    /// `>=` rows whose `version_start` is at or after this snapshot.
+    AtOrAfter(Snapshot),
+}
+
+impl SnapshotPredicate {
+    /// The `as_of` SUGAR: a point-in-time read of the state AS OF `snapshot`
+    /// (the row whose window contains it). Named so call sites read as the old
+    /// `as_of_version: Some(v)` intent while going through the typed comparator.
+    #[must_use]
+    pub fn at(snapshot: Snapshot) -> Self {
+        Self::At(snapshot)
+    }
+}
 
 /// Filters a `nodes`/`nodes_page` storage read.
 ///
@@ -38,15 +88,17 @@ pub struct NodeQuery {
     /// (§6.7.5:1623) pulls EVERY open node in an edited file with, to refresh
     /// each one's file-level drift hashes + shifted offsets after one edit.
     pub file_path: Option<Utf8PathBuf>,
-    /// Read as of this version (time-travel), or `None` for HEAD.
-    pub as_of_version: Option<Snapshot>,
+    /// The temporal comparator (time-travel), or `None` for HEAD (the open
+    /// window). `None` reads current state; `Some(pred)` selects history per
+    /// [`SnapshotPredicate`]. `as_of` = `Some(SnapshotPredicate::at(v))`.
+    pub snapshot: Option<SnapshotPredicate>,
 }
 
 /// Filters an `edges`/`edges_page` storage read.
 ///
 /// `from`/`to` narrow to edges touching a specific endpoint node; both
 /// `None` means "no endpoint filter". See [`NodeQuery`] for the `scope`/
-/// `kinds`/`as_of_version` conventions, which this type mirrors.
+/// `kinds`/`snapshot` conventions, which this type mirrors.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct EdgeQuery {
     /// Restrict to one scope, or `None` for no scope filter.
@@ -60,8 +112,9 @@ pub struct EdgeQuery {
     /// Restrict to edges terminating at this node, or `None` for any
     /// target.
     pub to: Option<NodeId>,
-    /// Read as of this version (time-travel), or `None` for HEAD.
-    pub as_of_version: Option<Snapshot>,
+    /// The temporal comparator (time-travel), or `None` for HEAD — see
+    /// [`NodeQuery::snapshot`].
+    pub snapshot: Option<SnapshotPredicate>,
 }
 
 #[cfg(test)]
@@ -73,12 +126,12 @@ mod tests {
     use crate::ids::NodeIdBuilder;
 
     #[test]
-    fn default_node_query_has_no_filters_and_head_version() {
+    fn default_node_query_has_no_filters_and_head_snapshot() {
         let q = NodeQuery::default();
         assert_eq!(q.scope, None);
         assert!(q.kinds.is_empty());
         assert_eq!(q.file_path, None);
-        assert_eq!(q.as_of_version, None);
+        assert_eq!(q.snapshot, None);
     }
 
     #[test]
@@ -97,12 +150,21 @@ mod tests {
     }
 
     #[test]
-    fn node_query_carries_as_of_version() {
+    fn at_sugar_is_the_equality_predicate() {
+        // as_of = SUGAR over the equality predicate: `at(v)` == `At(v)`.
+        assert_eq!(
+            SnapshotPredicate::at(Snapshot::new(7)),
+            SnapshotPredicate::At(Snapshot::new(7))
+        );
+    }
+
+    #[test]
+    fn node_query_carries_a_snapshot_predicate() {
         let q = NodeQuery {
-            as_of_version: Some(Snapshot::new(7)),
+            snapshot: Some(SnapshotPredicate::at(Snapshot::new(7))),
             ..Default::default()
         };
-        assert_eq!(q.as_of_version, Some(Snapshot::new(7)));
+        assert_eq!(q.snapshot, Some(SnapshotPredicate::At(Snapshot::new(7))));
     }
 
     #[test]
@@ -110,30 +172,48 @@ mod tests {
         let q = EdgeQuery::default();
         assert_eq!(q.from, None);
         assert_eq!(q.to, None);
-        assert_eq!(q.as_of_version, None);
+        assert_eq!(q.snapshot, None);
     }
 
     #[test]
-    fn edge_query_can_pin_both_endpoints_and_a_version() {
+    fn edge_query_can_pin_both_endpoints_and_a_snapshot() {
         let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
         let a = NodeIdBuilder::new(&artifact).segment("a").build();
         let b = NodeIdBuilder::new(&artifact).segment("b").build();
         let q = EdgeQuery {
             from: Some(a.clone()),
             to: Some(b.clone()),
-            as_of_version: Some(Snapshot::new(3)),
+            snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::new(3))),
             ..Default::default()
         };
         assert_eq!(q.from, Some(a));
         assert_eq!(q.to, Some(b));
-        assert_eq!(q.as_of_version, Some(Snapshot::new(3)));
+        assert_eq!(
+            q.snapshot,
+            Some(SnapshotPredicate::AtOrAfter(Snapshot::new(3)))
+        );
+    }
+
+    #[test]
+    fn snapshot_predicate_serde_round_trips_every_variant() {
+        for pred in [
+            SnapshotPredicate::At(Snapshot::new(1)),
+            SnapshotPredicate::Before(Snapshot::new(2)),
+            SnapshotPredicate::AtOrBefore(Snapshot::new(3)),
+            SnapshotPredicate::After(Snapshot::new(4)),
+            SnapshotPredicate::AtOrAfter(Snapshot::new(5)),
+        ] {
+            let json = serde_json::to_string(&pred).unwrap();
+            let back: SnapshotPredicate = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, pred);
+        }
     }
 
     #[test]
     fn node_query_serde_round_trips() {
         let q = NodeQuery {
             kinds: vec![SmolStr::from("code.Function")],
-            as_of_version: Some(Snapshot::new(1)),
+            snapshot: Some(SnapshotPredicate::at(Snapshot::new(1))),
             ..Default::default()
         };
         let json = serde_json::to_string(&q).unwrap();
