@@ -252,3 +252,19 @@ promote_working(band 0) would delete raw closed rows as residue. RULED (two-part
     correctness DEBT not a data-loss blocker — dogfood-first (finish working app, harden after).
     Tracked in DEFERRED as a mechanical band-consistency sweep unit. Rationale: sweeping ~60 files
     now stalls the merge; the reachable harm is closed by (1); the debt is logged not forgotten.
+
+## DL-19 · CORRECTION: my sub-SCALE belt-guard was WRONG — band-0 is legitimate GDD state
+Builder correctly REFUTED my own DL-18 part-1 belt-guard instruction (verify-first working as
+intended). Band-0 is NOT a bug: run_create_file legitimately opens working(0,1) for
+create-BEFORE-ingest (artifact_head_band==0), committed via promote_working(band 0); ~30 GDD tests
+assert band-0 in-place edits. A sub-SCALE reject in advance_working/promote would break legitimate
+GDD state (7 tests failed under it). RATIFIED: the belt-guards are DROPPED (not deferred — they
+were wrong). The PRIMARY fix alone closes the data-loss: with MCP+fe-api ingest minting
+committed-band (N*SCALE), there is no longer any committed row sitting at a working-looking
+sub-SCALE value, so the advance classifier is unambiguous — committed rows = %SCALE==0, working =
+N*SCALE+seq, and band-0 working(0,seq) values 1..SCALE-1 carry NO committed rows to misclassify.
+The original falsifier scenario (raw committed row misread as working) is structurally impossible
+post-fix. LESSON: I over-specified a guard without understanding the band-0 create-before-ingest
+model; the adversarial builder caught it — exactly the anti-sycophancy discipline the method
+enforces. Primary fix (ingest committed-band + release→mapping routing) in tree, green 289/289,
+independent falsification of the data-loss closure pending before commit.
