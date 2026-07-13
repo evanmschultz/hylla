@@ -113,13 +113,11 @@ jobs:
                   files: dist/**
 
     # ---------------------------------------------------------------- Tauri ---
-    # Desktop bundles for the SolidJS + Tauri v2 app. tauri-action builds the
-    # frontend + Rust shell and creates/updates a DRAFT GitHub release with the
-    # bundles attached (human reviews, then publishes).
+    # Desktop bundles for the React 19 + Tauri v2 app (terax fork). tauri-action
+    # builds the frontend + Rust shell and creates/updates a DRAFT GitHub release
+    # with the bundles attached (human reviews, then publishes).
     #
-    # ASSUMPTION (verify): the Tauri app lives at ui/src-tauri with its frontend
-    # at ui/frontend (pnpm). Adjust projectPath / working-directory / lockfile
-    # path to the real layout.
+    # Layout: frontend at app/ (pnpm), Tauri shell at app/src-tauri.
     tauri:
         name: tauri (${{ matrix.os }})
         strategy:
@@ -155,7 +153,7 @@ jobs:
               with:
                   node-version: 22
                   cache: pnpm
-                  cache-dependency-path: ui/frontend/pnpm-lock.yaml
+                  cache-dependency-path: app/pnpm-lock.yaml
 
             - name: Install Linux Tauri system dependencies
               if: matrix.os == 'ubuntu-latest'
@@ -168,7 +166,7 @@ jobs:
                       patchelf
 
             - name: Install frontend dependencies
-              working-directory: ui/frontend
+              working-directory: app
               run: pnpm install --frozen-lockfile
 
             # pdfium: place the per-platform native lib into the Tauri bundle
@@ -179,7 +177,7 @@ jobs:
               env:
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
               with:
-                  projectPath: ui/src-tauri
+                  projectPath: app/src-tauri
                   tagName: ${{ github.event.inputs.tag || github.ref_name }}
                   releaseName: Hylla ${{ github.event.inputs.tag || github.ref_name }}
                   releaseDraft: true
