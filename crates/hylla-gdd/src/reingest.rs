@@ -198,6 +198,26 @@ pub enum ReingestError {
         /// How many contained nodes claimed it.
         count: usize,
     },
+    /// The named scope edit target re-anchors to TWO OR MORE post-edit blocks
+    /// that share an IDENTICAL fully-qualified (scope-chain, kind, name)
+    /// identity in the changed span — e.g. an edit that rewrote `mod a { .. }`
+    /// into `mod a {} mod a { .. }` (bage parses the duplicate-`mod` outline).
+    /// A silent outermost `min_by` pick here anchored children onto the wrong
+    /// twin and SILENTLY CLOSED the live child nesting in the other (V5-round5
+    /// D1). Genuine outer/inner nesting (`mod a { mod a {} }`) carries DISTINCT
+    /// chains and is not ambiguous — only true identity collision fails loud.
+    #[error(
+        "edit target ({kind}, {name}) re-anchors to {count} identically-qualified re-parsed \
+         blocks in the changed span — refusing to fold onto an ambiguous scope"
+    )]
+    AmbiguousEditTarget {
+        /// Edited node's stored kind.
+        kind: String,
+        /// Edited node's stored name.
+        name: String,
+        /// How many identically-qualified blocks matched.
+        count: usize,
+    },
     /// Closing a deleted contained child's version window violated the
     /// forward-only invariant — caller passed a non-forward `next_version`.
     #[error(transparent)]
@@ -213,6 +233,10 @@ pub enum ReingestError {
 /// new LINE range (SPEC §8.2's shape), and byte range is authoritative per
 /// `hylla_model::Locator`'s own doc — the stale columns are a derived
 /// convenience only, never relied on for correctness.
+///
+/// An edit that deleted the region to an EMPTY byte range CLOSES the node's
+/// version window forward-only (V5-round5 D2) rather than refresh it onto a
+/// zero-length span — a deleted declaration has no live bytes to address.
 ///
 /// # Errors
 /// See [`ReingestError`].
@@ -233,6 +257,16 @@ pub fn reingest_node(
             edit_path: edit.path.clone(),
             node_path: locator.file_path.to_string(),
         });
+    }
+
+    // Edit-target deleted: the coordinator rewrote the region to an EMPTY byte
+    // range (nothing left to address). Refreshing here would leave a phantom
+    // node open at a zero-length `[changed_start, changed_start)` span whose
+    // bytes no longer exist — CLOSE forward-only instead (V5-round5 D2).
+    // Whitespace-only deletions carry live bytes the single primitive cannot
+    // classify; the intersection fold detects those from the post-edit bytes.
+    if edit.changed_start >= edit.changed_end {
+        return close_deleted(existing, next_version);
     }
 
     locator.start_byte = edit.changed_start as u64;
@@ -305,7 +339,14 @@ pub fn cas_expectation(existing: &Node) -> Result<CasExpectation, ReingestError>
 /// Walks `same_file_nodes` and rebuilds each at `next_version`:
 ///
 /// - the `edited_id` node → full locator refresh from `edit` (via
-///   [`reingest_node`]): new region/byte-range/lines/hashes.
+///   [`reingest_node`]) when its stored `(kind, name)` identity still has a
+///   surviving parsed declaration in the changed range; CLOSED forward-only when
+///   it does NOT — rewritten to a comment/whitespace/empty, RENAMED, or
+///   KIND-CHANGED ([`EditTarget::ScopeLost`], V5-round7 D1/D3) — never refreshed
+///   onto bytes that no longer declare it. A duplicate-identity twin
+///   ([`ReingestError::AmbiguousEditTarget`]) rejects the whole fold up front,
+///   even with zero tracked children (D2). Legacy non-grammar kinds cannot be
+///   verified against parsed kinds, so they always refresh.
 /// - a node fully **after** the changed range → byte + line offsets shifted by
 ///   the edit's length delta, then VERIFIED: the shifted span of `post_bytes`
 ///   must still hash to the stored `region_hash` (content moved, did not
@@ -388,6 +429,41 @@ pub fn reingest_intersection_changeset(
     #[allow(clippy::cast_possible_wrap)]
     let line_delta = edit.new_end_line as i64 - i64::from(edited_loc.end_line);
 
+    // Parse the live post-edit file ONCE — reused to (a) classify the edited
+    // node's own fate, (b) re-ingest contained children. Hoisted OUT of
+    // `reingest_contained_group` (which early-returns on empty `contained`) so
+    // the classification — notably the duplicate-identity twin reject — always
+    // runs, even with ZERO tracked children (V5-round7 D2).
+    let blocks = parse_post_blocks(edit, post_bytes)?;
+    let in_span: Vec<usize> = blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.start_byte >= edit.changed_start && b.end_byte <= edit.changed_end)
+        .map(|(i, _)| i)
+        .collect();
+    // Classify the coordinator's named edit target from its OWN stored identity
+    // — explicit discriminator, NEVER inferred from a span match (V5-round3
+    // None-overload). Two identically-qualified twins fail LOUD
+    // ([`ReingestError::AmbiguousEditTarget`]) BEFORE any node folds.
+    let edit_target = classify_edit_target(
+        &blocks,
+        &in_span,
+        edited.core.kind.as_str(),
+        edited.core.name.as_str(),
+    )?;
+
+    // Edit-target deleted: its stored (kind, name) identity has NO surviving
+    // parsed declaration in the changed range ([`EditTarget::ScopeLost`]) — the
+    // region was rewritten to a comment, whitespace, nothing, a DIFFERENT name
+    // (rename), or a DIFFERENT kind (V5-round7 D1/D3). Refreshing would leave a
+    // phantom node open over bytes that no longer declare it, so the edited node
+    // CLOSES; its contained children close through the same `ScopeLost` anchor.
+    // A non-grammar-shaped (legacy) kind cannot be verified against parsed block
+    // kinds, so it is NEVER delete-closed here (would mis-read every real edit as
+    // a deletion) — it refreshes, preserving pre-grammar-kind behavior.
+    let edited_deleted =
+        matches!(edit_target, EditTarget::ScopeLost) && has_grammar_kind(edited.core.kind.as_str());
+
     // Contained children resolve as a GROUP after every other node folds:
     // their identity key is fully-qualified (scope-chain, name, kind) and the
     // cross-node contention check needs all of them at once.
@@ -395,7 +471,11 @@ pub fn reingest_intersection_changeset(
     let mut contained: Vec<&Node> = Vec::new();
     for node in same_file_nodes {
         if &node.core.id == edited_id {
-            nodes.push(reingest_node(node, edit, next_version)?);
+            if edited_deleted {
+                nodes.push(close_deleted(node, next_version)?);
+            } else {
+                nodes.push(reingest_node(node, edit, next_version)?);
+            }
         } else {
             match fold_sibling(
                 node,
@@ -412,11 +492,16 @@ pub fn reingest_intersection_changeset(
             }
         }
     }
+    // The edited node's identity + span anchor children's container check: when
+    // the edit target is itself a scope, its re-parsed block is the container a
+    // direct child must still nest in (see [`reingest_contained_group`]).
     nodes.extend(reingest_contained_group(
         &contained,
-        same_file_nodes,
+        &blocks,
+        &in_span,
         edit,
         post_bytes,
+        edit_target,
         old_start,
         old_end,
         next_version,
@@ -525,77 +610,133 @@ fn fold_sibling(
     Ok(SiblingFold::Folded(Box::new(node)))
 }
 
+/// How one contained node resolved when a DEEPER contained node asks for it as
+/// its stored container anchor — the cross-node consistency channel a child
+/// reads to keep its fully-qualified path honest (RB2).
+#[derive(Clone, Copy)]
+enum ContainerResolution {
+    /// Uniquely refreshed onto `blocks[_]` — a child directly nesting in this
+    /// block keeps its qualified path.
+    Block(usize),
+    /// Deleted (zero post-edit candidates) — the container's identity is dead,
+    /// so every child whose deepest tracked scope is this node is dead too.
+    Closed,
+    /// Zero-different or ambiguous (>1 candidates) — no single anchor exists; it
+    /// fails loud on its own output row, so a child refuses to guess through it.
+    Ambiguous,
+}
+
 /// Re-ingests EVERY node whose span lies strictly inside the changed range:
 /// the edit rewrote their bytes, so each new locator can only come from
 /// re-parsing the live post-edit file (SPEC §6.7.5:1623 — intersecting nodes
 /// are RE-INGESTED, never rejected). Returns one output node per `contained`
-/// entry, in order.
+/// entry, in original order.
 ///
-/// ## Identity rule — the TERMINAL fully-qualified key (G3-R2 final fix)
+/// ## Identity rule — the fully-qualified path key (G3-R2 final fix)
 ///
-/// Candidate identity = **(scope chain, name, grammar kind)**, never a
+/// Candidate identity = **(container path, name, grammar kind)**, never a
 /// scope-blind subset. The (name, kind) pair alone is NOT identity: an impl
-/// method `m` and a free `fn m` are the SAME (name, kind) in DIFFERENT
-/// scopes, so deleting only the method used to silently refresh its dead
-/// node onto the free fn's span (two open rows sharing a span at HEAD). Per
-/// node:
+/// method `m` and a free `fn m` are the SAME (name, kind) in DIFFERENT scopes.
+/// A contained node survives iff exactly one post-edit declaration shares its
+/// name, grammar kind, AND its DIRECT container. Per node:
 ///
 /// 1. Candidates = in-span declarations matching stored `name` (ingest's
-///    `"anonymous"` fallback for nameless blocks). Zero of ANY kind →
-///    identity deleted → window CLOSE.
+///    `"anonymous"` fallback for nameless blocks). Zero of ANY kind → deleted →
+///    window CLOSE.
 /// 2. Legacy gate: `kind` not grammar-shaped (see [`has_grammar_kind`]) →
 ///    unverifiable → [`ReingestError::AmbiguousContained`] fail-loud.
 /// 3. Kind filter runs UNCONDITIONALLY (`struct S` vs `impl S`).
-/// 4. Scope filter: the node's stored container chain
-///    ([`stored_scope_chain`] — same-file container NODES enclosing it, per
-///    §6.7.7 path-based identity) must match the candidate block's parsed
-///    container chain ([`block_scope_chain`] — span nesting over
-///    `read_blocks`' flat output, same derivation `hylla-ingest`'s
-///    `ids::nest` uses). Match = ordered SUBSEQUENCE ([`chain_matches`]):
-///    the graph may track FEWER containers than the parse emits (sparse
-///    fixtures, partial ingests), so a stored chain never demands more than
-///    it knows — cross-node contention (below) backstops the sparse case.
-/// 5. Contention: one block claimed by SEVERAL contained nodes resolves to
-///    the unique claimant whose stored `region_hash` equals the block's
-///    (content-identical survivor — ingest signal-1's own criterion); no
-///    unique content owner → [`ReingestError::ContestedContained`].
+/// 4. Direct-container anchor — the F2/F13/RB2/RB3 core. A candidate block is
+///    kept ONLY if it DIRECTLY nests (no interposed parsed scope,
+///    [`innermost_parsed_container`]) in the SAME container the node did:
+///    - node's deepest TRACKED stored container = a contained node C
+///      ([`deepest_stored_container`]): the candidate's direct parsed container
+///      must be the block C refreshed onto. C CLOSED (renamed/deleted) → the
+///      node's path is dead → CLOSE (RB2 — a child never anchors through a
+///      container whose tracked identity closed in this same fold).
+///    - no tracked stored container, but the EDIT TARGET is a scope whose
+///      re-parsed block re-anchored ([`EditTarget::ScopeAnchored`]): the
+///      candidate must directly nest in that block — a NEW inner scope
+///      (`a::m` → `a::a::m`, RB3/F1; `a::m` → `a::b::m`, PROBE5) deepens the
+///      path → CLOSE.
+///    - no tracked stored container, EDIT TARGET is a scope whose re-parsed
+///      block could NOT be re-anchored — renamed, kind-changed, or trailing
+///      content moved its end ([`EditTarget::ScopeLost`], V5-round3 A/B): the
+///      scope's stored identity is gone, so its direct children CLOSE — NEVER
+///      the file-root sparse arm. This is the None-overload fix: a lost scope
+///      block is a dead named target, not a file-root edit, so it must not
+///      fall through to sparse tolerance.
+///    - no tracked stored container AND the edit target is the file/source-file
+///      root ([`EditTarget::FileRoot`], no whole-file block emitted): sparse-
+///      tolerant — a new OUTER scope is indistinguishable from a pre-existing
+///      untracked ancestor (partial ingest), so refresh (PROBE5-outer).
+///
+///    Resolution runs OUTER→INNER (largest stored span first) so C is resolved
+///    before any child consults it.
+/// 5. Contention: one block claimed by SEVERAL contained nodes resolves to the
+///    unique claimant whose stored `region_hash` equals the block's (content-
+///    identical survivor); no unique content owner →
+///    [`ReingestError::ContestedContained`].
 /// 6. Verdict per node: zero qualified candidates → window CLOSE (deletion);
 ///    exactly one → locator refresh; several →
 ///    [`ReingestError::AmbiguousContained`]. NEVER a scope-blind refresh.
+#[allow(clippy::too_many_arguments)]
 fn reingest_contained_group(
     contained: &[&Node],
-    same_file_nodes: &[Node],
+    blocks: &[Block],
+    in_span: &[usize],
     edit: &EditResult,
     post_bytes: &[u8],
+    edit_target: EditTarget,
     old_start: u64,
     old_end: u64,
     next_version: Snapshot,
 ) -> Result<Vec<Node>, ReingestError> {
+    // `blocks`/`in_span`/`edit_target` are pre-computed by the caller from ONE
+    // post-edit parse (so the twin-ambiguity reject fires even with zero
+    // children); only in-span blocks discriminate — everything at/beyond the
+    // changed range encloses EVERY candidate equally.
     if contained.is_empty() {
         return Ok(Vec::new());
     }
-    let blocks = parse_post_blocks(edit, post_bytes)?;
-    // Only in-span blocks participate — both as candidates and as chain
-    // containers: everything at/beyond the changed range encloses EVERY
-    // candidate equally, so it carries zero discriminating power.
-    let in_span: Vec<usize> = blocks
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| b.start_byte >= edit.changed_start && b.end_byte <= edit.changed_end)
-        .map(|(i, _)| i)
-        .collect();
 
-    let mut candidates: Vec<Vec<usize>> = Vec::with_capacity(contained.len());
-    for node in contained {
-        candidates.push(qualified_candidates(
-            node,
-            &blocks,
-            &in_span,
-            same_file_nodes,
-            edit,
+    // Resolve OUTER→INNER so each node's deepest tracked container is already
+    // resolved when the node consults it (step 4 cross-node consistency). A
+    // container encloses its children, so a larger stored span sorts first.
+    let mut order: Vec<usize> = (0..contained.len()).collect();
+    let span_of = |n: &Node| {
+        n.core
+            .locator
+            .as_ref()
+            .map_or((0u64, 0u64), |l| (l.start_byte, l.end_byte))
+    };
+    order.sort_by(|&i, &j| {
+        let (ai, ei) = span_of(contained[i]);
+        let (aj, ej) = span_of(contained[j]);
+        ai.cmp(&aj).then(ej.cmp(&ei))
+    });
+    let mut candidates: Vec<Vec<usize>> = vec![Vec::new(); contained.len()];
+    // Init sentinel `Ambiguous` is never read: outer→inner order guarantees a
+    // container is resolved before any child reads its slot.
+    let mut anchors: Vec<ContainerResolution> =
+        vec![ContainerResolution::Ambiguous; contained.len()];
+    for &ni in &order {
+        let cand = qualified_candidates(
+            contained[ni],
+            blocks,
+            in_span,
+            contained,
+            &anchors,
+            edit_target,
             old_start,
             old_end,
-        )?);
+        )?;
+        anchors[ni] = match cand.len() {
+            0 => ContainerResolution::Closed,
+            1 => ContainerResolution::Block(cand[0]),
+            _ => ContainerResolution::Ambiguous,
+        };
+        candidates[ni] = cand;
     }
 
     // Cross-node contention: a block may be won by AT MOST one identity —
@@ -678,14 +819,17 @@ fn parse_post_blocks(edit: &EditResult, post_bytes: &[u8]) -> Result<Vec<Block>,
 }
 
 /// One contained node's qualified candidate blocks (indices into `blocks`):
-/// in-span + name + unconditional grammar-kind filter + scope-chain filter —
-/// steps 1-4 of [`reingest_contained_group`]'s identity rule.
+/// in-span + name + unconditional grammar-kind filter + DIRECT-container anchor
+/// — steps 1-4 of [`reingest_contained_group`]'s identity rule. `anchors`
+/// carries the already-resolved outer containers (outer→inner processing).
+#[allow(clippy::too_many_arguments)]
 fn qualified_candidates(
     node: &Node,
     blocks: &[Block],
     in_span: &[usize],
-    same_file_nodes: &[Node],
-    edit: &EditResult,
+    contained: &[&Node],
+    anchors: &[ContainerResolution],
+    edit_target: EditTarget,
     old_start: u64,
     old_end: u64,
 ) -> Result<Vec<usize>, ReingestError> {
@@ -712,103 +856,267 @@ fn qualified_candidates(
             count: name_matched.len(),
         });
     }
-
-    let stored = stored_scope_chain(node, same_file_nodes, old_start, old_end);
-    Ok(name_matched
+    let kind_matched: Vec<usize> = name_matched
         .into_iter()
         .filter(|&i| kind_matches(kind, &blocks[i].kind))
-        .filter(|&i| chain_matches(&stored, &block_scope_chain(blocks, in_span, i, edit)))
+        .collect();
+    if kind_matched.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Direct-container anchor: the parsed block a surviving candidate must
+    // DIRECTLY nest in (no interposed new scope). See rule step 4.
+    let required = match deepest_stored_container(node, contained, old_start, old_end) {
+        // Deepest tracked scope = another contained node C: bind to the block C
+        // refreshed onto. C deleted/ambiguous ⇒ this node's path is dead (RB2).
+        Some(ci) => match anchors[ci] {
+            ContainerResolution::Block(cb) => Some(cb),
+            ContainerResolution::Closed | ContainerResolution::Ambiguous => {
+                return Ok(Vec::new());
+            }
+        },
+        None => match edit_target {
+            // Edit target is a scope whose block re-anchored — its direct
+            // children must remain direct (a new interposed scope deepens the
+            // path, RB3/F1/PROBE5).
+            EditTarget::ScopeAnchored(eb) => Some(eb),
+            // Edit target is a scope that could NOT re-anchor (rename / kind
+            // change / trailing content pushed its block end) — its stored
+            // identity is gone, so its direct children CLOSE, never the
+            // file-root sparse arm (V5-round3 A/B None-overload fix).
+            EditTarget::ScopeLost => return Ok(Vec::new()),
+            // File/source-file root — sparse-tolerant, no scope anchor to
+            // enforce (a new OUTER scope is indistinguishable from an untracked
+            // pre-existing ancestor, PROBE5-outer).
+            EditTarget::FileRoot => return Ok(kind_matched),
+        },
+    };
+    Ok(kind_matched
+        .into_iter()
+        .filter(|&i| innermost_parsed_container(blocks, in_span, i) == required)
         .collect())
 }
 
-/// The stored side of the scope key: `node`'s container chain among the
-/// same-file STORED nodes, outermost first — pre-edit spans, containment by
-/// proper byte-range enclosure (the same well-nested-CST property
-/// `hylla-ingest`'s `ids::nest` leans on). Restricted to containers strictly
-/// inside the changed range: the edited region itself and anything enclosing
-/// it contain EVERY contained node equally (zero discriminating power), and
-/// only in-span parsed blocks exist on the other side to compare against.
-/// Containers whose stored `kind` is not grammar-shaped are skipped — an
-/// unverifiable element is treated as absent (sparse tolerance, same posture
-/// as the subsequence match), never guessed.
-fn stored_scope_chain<'a>(
+/// The index (into `contained`) of `node`'s DEEPEST tracked stored container —
+/// the innermost same-file node strictly enclosing it, in-range and grammar-
+/// kinded — or `None` when `node`'s nearest tracked scope is the edit target
+/// itself (root). Pre-edit spans, containment by proper byte-range enclosure
+/// (the well-nested-CST property `hylla-ingest`'s `ids::nest` leans on).
+/// Restricted to containers strictly inside the changed range: the edit target
+/// and anything enclosing it contain EVERY contained node equally (zero
+/// discriminating power) and are ABOVE the deepest tracked scope (sparse-
+/// tolerated). Non-grammar-kind containers are skipped — an unverifiable
+/// element is treated as absent, never guessed.
+fn deepest_stored_container(
     node: &Node,
-    same_file_nodes: &'a [Node],
+    contained: &[&Node],
     old_start: u64,
     old_end: u64,
-) -> Vec<(&'a str, &'a str)> {
-    let Some(loc) = node.core.locator.as_ref() else {
-        return Vec::new();
-    };
+) -> Option<usize> {
+    let loc = node.core.locator.as_ref()?;
     let (ns, ne) = (loc.start_byte, loc.end_byte);
-    let mut containers: Vec<(u64, u64, &Node)> = same_file_nodes
+    contained
         .iter()
-        .filter_map(|c| {
+        .enumerate()
+        .filter_map(|(i, c)| {
             let l = c.core.locator.as_ref()?;
             let (s, e) = (l.start_byte, l.end_byte);
             let in_range = s >= old_start && e <= old_end && !(s == old_start && e == old_end);
             let encloses = s <= ns && ne <= e && !(s == ns && e == ne);
-            (in_range && encloses && has_grammar_kind(c.core.kind.as_str())).then_some((s, e, c))
+            (in_range && encloses && has_grammar_kind(c.core.kind.as_str())).then_some((s, e, i))
         })
-        .collect();
-    // Well-nested spans: (start asc, end desc) = outermost → innermost.
-    containers.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
-    containers
-        .into_iter()
-        .map(|(_, _, c)| (c.core.kind.as_str(), c.core.name.as_str()))
-        .collect()
+        // Well-nested: deepest = greatest start, then smallest end (tie-break).
+        .max_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)))
+        .map(|(_, _, i)| i)
 }
 
-/// The parsed side of the scope key: `target`'s container chain among the
-/// in-span post-edit blocks, outermost first — span nesting over
-/// `read_blocks`' flat, well-nested output (bage v0.7.0 `inspect::walk_decls`
-/// recurses into matched nodes, so nested decls ARE emitted with full
-/// spans). A block spanning the whole changed range is the edited region
-/// itself — excluded, mirroring [`stored_scope_chain`].
-fn block_scope_chain<'a>(
-    blocks: &'a [Block],
-    in_span: &[usize],
-    target: usize,
-    edit: &EditResult,
-) -> Vec<&'a Block> {
+/// The index (into `blocks`) of `target`'s INNERMOST in-span parsed container —
+/// the smallest block strictly enclosing it — or `None` when `target` is a
+/// direct child of the changed range (no interposed parsed scope). Unlike the
+/// old span-blind exclusion, the edit target's own re-parsed block is NOT
+/// dropped here: when the edit target is a scope, that block is the legitimate
+/// direct container of its children, and dropping it wrongly promoted a child
+/// past its own container (PROBE4/RB3). Well-nested spans → the max-by-start
+/// enclosing block is unambiguously the innermost.
+fn innermost_parsed_container(blocks: &[Block], in_span: &[usize], target: usize) -> Option<usize> {
     let t = &blocks[target];
-    let mut containers: Vec<&Block> = in_span
+    in_span
         .iter()
         .copied()
-        .map(|i| &blocks[i])
-        .filter(|b| !(b.start_byte == edit.changed_start && b.end_byte == edit.changed_end))
-        .filter(|b| {
+        .filter(|&i| i != target)
+        .filter(|&i| {
+            let b = &blocks[i];
             b.start_byte <= t.start_byte
                 && t.end_byte <= b.end_byte
                 && !(b.start_byte == t.start_byte && b.end_byte == t.end_byte)
         })
-        .collect();
-    containers.sort_by(|a, b| {
-        a.start_byte
-            .cmp(&b.start_byte)
-            .then(b.end_byte.cmp(&a.end_byte))
-    });
-    containers
+        .max_by(|&a, &b| {
+            blocks[a]
+                .start_byte
+                .cmp(&blocks[b].start_byte)
+                .then(blocks[b].end_byte.cmp(&blocks[a].end_byte))
+        })
 }
 
-/// Whether the stored container chain matches the parsed one: every stored
-/// element must appear in the block chain, in order (ordered SUBSEQUENCE,
-/// outermost first), with [`kind_matches`] + effective-name equality per
-/// element. Subsequence — not equality — because the graph may track fewer
-/// containers than the parse emits; a stored chain never demands more than
-/// it knows, and can therefore only REJECT wrong scopes, never fabricate
-/// one.
-fn chain_matches(stored: &[(&str, &str)], containers: &[&Block]) -> bool {
-    let mut blocks_iter = containers.iter();
-    'stored: for (kind, name) in stored {
-        for b in blocks_iter.by_ref() {
-            if kind_matches(kind, &b.kind) && *name == block_name(b) {
-                continue 'stored;
+/// What the coordinator named as the edit target — the EXPLICIT discriminator a
+/// direct child with no tracked stored container reads to decide its fate. It
+/// is derived from the edited node's OWN stored identity ([`classify_edit_
+/// target`]), NOT inferred from whether a re-parsed block matched the changed
+/// span. That inference overloaded a single `None` (V5-round3): a scope whose
+/// block was renamed, kind-changed, or pushed off the region end by trailing
+/// content read identically to a genuine file-root edit and wrongly took the
+/// sparse-tolerant child arm. Splitting the two apart is the fix.
+#[derive(Clone, Copy)]
+enum EditTarget {
+    /// The whole-file / source-file node — bage emits no whole-file block, so a
+    /// direct child with no tracked scope container is sparse-tolerant: a new
+    /// OUTER scope is indistinguishable from an untracked pre-existing ancestor
+    /// (PROBE5-outer).
+    FileRoot,
+    /// A named scope (mod/impl/fn) whose re-parsed block re-anchored at this
+    /// index into `blocks`: its direct children must stay direct in that block.
+    ScopeAnchored(usize),
+    /// A named scope whose re-parsed block could NOT be re-anchored — renamed,
+    /// kind-changed, or trailing content moved its end. Its stored identity is
+    /// gone, so its direct children CLOSE — never the file-root sparse arm
+    /// (V5-round3 A/B).
+    ScopeLost,
+}
+
+/// Classifies the coordinator's named edit target from its stored `(kind,
+/// name)`. A file/source-file root ([`is_file_root_kind`]) → [`EditTarget::
+/// FileRoot`]; any named scope re-anchors via [`edited_scope_block`] →
+/// [`EditTarget::ScopeAnchored`] when its block survives, else [`EditTarget::
+/// ScopeLost`]. This replaces the former span-match inference so a lost scope
+/// block can never masquerade as a file-root edit (V5-round3 None-overload).
+fn classify_edit_target(
+    blocks: &[Block],
+    in_span: &[usize],
+    edited_kind: &str,
+    edited_name: &str,
+) -> Result<EditTarget, ReingestError> {
+    if is_file_root_kind(edited_kind) {
+        return Ok(EditTarget::FileRoot);
+    }
+    Ok(
+        match edited_scope_block(blocks, in_span, edited_kind, edited_name) {
+            EditedScope::Block(i) => EditTarget::ScopeAnchored(i),
+            EditedScope::Missing => EditTarget::ScopeLost,
+            // Two blocks with an IDENTICAL fully-qualified identity — no outermost
+            // pick can be trusted; a silent `min_by` here closed a live child in
+            // the non-picked twin (V5-round5 D1). Fail loud.
+            EditedScope::Ambiguous(count) => {
+                return Err(ReingestError::AmbiguousEditTarget {
+                    kind: edited_kind.to_string(),
+                    name: edited_name.to_string(),
+                    count,
+                });
+            }
+        },
+    )
+}
+
+/// How the named scope edit target re-anchors in the post-edit blocks — the
+/// result of [`edited_scope_block`].
+enum EditedScope {
+    /// Exactly one outermost block carries the target's fully-qualified
+    /// identity — the legitimate re-anchor (incl. genuine `mod a { mod a {} }`
+    /// nesting, where only the outer shares the target's chain).
+    Block(usize),
+    /// No `(kind, name)` survivor — renamed / kind-changed ⇒ [`EditTarget::
+    /// ScopeLost`].
+    Missing,
+    /// ≥2 in-span blocks share an IDENTICAL fully-qualified (scope-chain, kind,
+    /// name) identity — genuinely ambiguous, fail loud (V5-round5 D1). Count.
+    Ambiguous(usize),
+}
+
+/// Whether stored `kind` names the whole-file / source-file root — the ONLY
+/// edit target for which a direct child with no tracked scope container is
+/// sparse-tolerant. Matched by the grammar-kind suffix: tree-sitter roots parse
+/// as `source_file`; ingest's own non-parsed file node is `code.File`. A named
+/// scope (mod/impl/fn) is NEVER a root, so its children re-anchor or CLOSE
+/// rather than fall through to sparse tolerance (V5-round3 None-overload fix).
+fn is_file_root_kind(kind: &str) -> bool {
+    let suffix = kind.split_once('.').map_or(kind, |(_, rest)| rest);
+    suffix == "source_file" || suffix == "File"
+}
+
+/// Re-anchors the named scope edit target among the in-span re-parsed blocks by
+/// `(kind, name)`. Anchors by start/containment, NEVER `end_byte` equality —
+/// trailing content inside the changed range (`mod a { .. } // tail`, V5-round3
+/// B) legally pushes the block end short of `changed_end`, and the old exact-end
+/// predicate mis-read that as "no such block" → file-root overload.
+///
+/// [`EditedScope::Missing`] ⇒ no `(kind, name)` survivor (renamed/kind-changed,
+/// V5-round3 A) ⇒ [`EditTarget::ScopeLost`]. A file-root edit never reaches here
+/// — [`classify_edit_target`] short-circuits on [`is_file_root_kind`], so a real
+/// container spanning exactly the changed range (whole-file edit dropping the
+/// trailing newline, PROBE4) is not mistaken for the edit target.
+///
+/// When several blocks match `(kind, name)`, the OUTERMOST (smallest start, then
+/// largest end) is the re-anchor — UNLESS two of them carry an IDENTICAL parsed
+/// scope-chain, i.e. the SAME fully-qualified identity (`mod a {} mod a { .. }`):
+/// then no outermost pick can be trusted and it is [`EditedScope::Ambiguous`]
+/// (V5-round5 D1). Genuine outer/inner nesting (`mod a { mod a {} }`) carries
+/// DISTINCT chains (`[]` vs `[a]`) and stays unambiguous.
+fn edited_scope_block(
+    blocks: &[Block],
+    in_span: &[usize],
+    edited_kind: &str,
+    edited_name: &str,
+) -> EditedScope {
+    let matched: Vec<usize> = in_span
+        .iter()
+        .copied()
+        .filter(|&i| {
+            kind_matches(edited_kind, &blocks[i].kind) && block_name(&blocks[i]) == edited_name
+        })
+        .collect();
+    if matched.is_empty() {
+        return EditedScope::Missing;
+    }
+    // Identity collision: two matched blocks sharing an identical parsed
+    // scope-chain are the SAME fully-qualified declaration — a duplicate identity
+    // the outermost pick would silently disambiguate wrong (closing a live child
+    // in the non-picked twin). Distinct chains = genuine nesting, unambiguous.
+    for (x, &i) in matched.iter().enumerate() {
+        for &j in &matched[x + 1..] {
+            if block_scope_chain(blocks, in_span, i) == block_scope_chain(blocks, in_span, j) {
+                return EditedScope::Ambiguous(matched.len());
             }
         }
-        return false;
     }
-    true
+    let outer = matched
+        .into_iter()
+        .min_by(|&a, &b| {
+            blocks[a]
+                .start_byte
+                .cmp(&blocks[b].start_byte)
+                .then(blocks[b].end_byte.cmp(&blocks[a].end_byte))
+        })
+        .expect("matched is non-empty");
+    EditedScope::Block(outer)
+}
+
+/// The outer→inner `(kind, name)` chain of `target`'s enclosing in-span parsed
+/// containers — the parsed side of the fully-qualified identity. Two same-
+/// `(kind, name)` blocks with EQUAL chains are the same qualified declaration
+/// (ambiguous, V5-round5 D1); DISTINCT chains are genuine nesting. Walks
+/// [`innermost_parsed_container`] to the changed-range root.
+fn block_scope_chain<'a>(
+    blocks: &'a [Block],
+    in_span: &[usize],
+    target: usize,
+) -> Vec<(&'a str, &'a str)> {
+    let mut chain = Vec::new();
+    let mut cur = target;
+    while let Some(parent) = innermost_parsed_container(blocks, in_span, cur) {
+        chain.push((blocks[parent].kind.as_str(), block_name(&blocks[parent])));
+        cur = parent;
+    }
+    chain.reverse();
+    chain
 }
 
 /// Refreshes one surviving contained node's locator from its uniquely

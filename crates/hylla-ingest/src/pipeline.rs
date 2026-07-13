@@ -96,8 +96,8 @@ where
     #[error("record artifact metadata: {0}")]
     UpsertArtifact(#[source] StorageError),
     /// Resolving git provenance for the snapshot↔commit mapping failed
-    /// (SPEC §3.1.2.1): shallow clone, non-git dir, or the git subprocess
-    /// itself failed. Surfaced as a typed cause so a git-provenance failure is
+    /// (SPEC §3.1.2.1): shallow clone, non-git dir, or the in-process git read
+    /// (gix) failed. Surfaced as a typed cause so a git-provenance failure is
     /// never a silently-wrong ordinal; V6/V7 wire this variant when recording
     /// the mapping / enforcing the dirty-tree guard.
     #[error("resolve git provenance for {repo}: {source}")]
