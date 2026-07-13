@@ -2242,6 +2242,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hylla-audit"
+version = "0.1.0"
+dependencies = [
+ "camino",
+ "libsql",
+ "pretty_assertions",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+]
+
+[[package]]
 name = "hylla-blob-fs"
 version = "0.1.0"
 dependencies = [
