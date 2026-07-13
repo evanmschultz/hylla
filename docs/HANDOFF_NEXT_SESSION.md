@@ -1,9 +1,52 @@
-# HANDOFF — next session (rewritten 2026-07-13, 4-LANE MERGE COMPLETE + GREEN, wave-2 begun)
+# HANDOFF — next session (rewritten 2026-07-13, MERGE DONE + wave-2 groups 1-3 landed, dev STOP for decisions)
 
 > THE resume doc. Method (HYLLA.md HARD RULES): Workflow-tool orchestration, adversarial QA
 > pairs (proof ∥ fable-falsification), orchestrator-only git, graphify-first, isolated-agent +
 > audit rulings, tool-stream honesty audit before trusting any verdict. FULL decision trail =
-> `docs/MVP_DECISIONS_LOG.md` (DL-1..DL-22); wave-2 unit decks = `docs/WAVE2_PLAN.md`.
+> `docs/MVP_DECISIONS_LOG.md` (DL-1..DL-23); wave-2 unit decks = `docs/WAVE2_PLAN.md`.
+
+## 0b. STOP CONTEXT + MVP COMPLETION ESTIMATE (2026-07-13)
+
+Dev said "decisions are coming soon; stop, make a handoff so another agent can finish; first tell
+me how far from MVP feature complete." STOPPED at a CLEAN, GREEN checkpoint: main integration
+`cargo xtask ci` GREEN (93.92% coverage, all gates), tree clean, everything committed, NOT pushed.
+
+**HONEST completion picture — the FOUNDATION is done; the FEATURE SURFACE is substantially
+remaining.** DONE + adversarially-verified: the entire versioning/storage/GDD-edit core (Track V),
+the 4-lane merge, persistence (settings.db + app_data_dir), harness (isolated runner + lagom),
+config, the trust popup's backend (T1 substrate + T2 MCP gate + T3 CLI prompt), the PDF pre-parse
+gate + its config keys, and the workflow-engine FOUNDATION (W1 DAG contract + W2 audit.db store).
+This is the hard, invariant-critical, silent-corruption-prone backend — solid.
+
+REMAINING for MVP feature-complete (the user-facing product value), roughly by size:
+- **Workflow ENGINE (biggest gap)** — the executor/runtime is UNBUILT: rquickjs sandboxed hooks
+  (deck W2-hooks), W3 engine (run/resume/replay-determinism, typed-agent triggers, kanban event
+  stream), W4 fusion (naive judge-compose), W6 per-agent contribution%, W7 MAST audit agent, W9
+  spawn wiring (OQ8 resolved DL-10). W1b (workflow_defs settings.db persistence + schemars) too.
+- **FE (entire user surface, only the sigma.js SPIKE exists)** — T4 Tauri trust dialog, FE1 real
+  WebGL GraphView (wire sigma.js spike to graph_view/graph_head — DL-8/DL-13 de-risked, lazy
+  chunk), FE2 search pane, FE3 artifact pane, FE4 settings-UI (harness tuple + prompt templates),
+  FE5 kanban. All Playwright-vs-real-backend.
+- **Weights (Lane C)** — Wt1 veracity (hylla-model+storage, PORT change → serialize) · Wt2
+  retraction ingest (OQ1 resolved: fetch-at-use, don't bundle) · Wt3 activation side-table · Wt4
+  rerank blend+UCB · Wt5 TrustRank (EG1 eval-gated, behind flag).
+- **GDD G-units (Lane D)** — ~35% (Track V landed the edit leg + promote_working); remaining
+  G6 shadow-COW, G9 WAL crash-recovery, G13=V3b hylla_gdd_commit MCP tool (task #10), G12 e2e
+  no-builtin-file-tools enforcement, others per docs/GDD_GAP_INVENTORY.md.
+- **Track S static substrate (Lane E)** — S1-S4, UNBUILT; S1 = bage cross-repo (tier-2 node
+  contract). "The point of Hylla for code" — dev leaned in-MVP wave-2.
+- **Sk1 rename** (debrief→skill, atomic, wide — run FIRST of the MCP-name-touching work).
+- **Crash-recovery CR1-CR3** (partial: V7 reconcile ≈ CR2 ingest-journal side).
+- **Wave-3**: E4 embeddings-at-creation (own adapter), E6→E7→E8 concept phases.
+- **Wave-4**: e2e hardening — Playwright@scale, fusion blind eval, cargo-fuzz SARIF/PDF, GV3 CI
+  hygiene, `/code-review ultra` milestone.
+- **Small follow-ups**: task #12 (wire hylla-doc gate to config caps), P1b already in P1a.
+
+Rough judgment (NOT a precise %): the backend foundation is ~done; the product feature surface
+(FE + workflow execution + weights + static-substrate + enrichment/concept) is perhaps a QUARTER
+built. Feature-complete is still a substantial multi-lane effort — the workflow engine and the
+entire FE are each large. But every landed piece is rock-solid and the invariant-critical core
+(where silent corruption would be worst) is behind us.
 
 ## 0. WHERE WE ARE + THE STANDING DIRECTIVE
 
@@ -34,9 +77,33 @@ version=NULL for a homogeneous comparable column vs a discriminator-column desig
 additive node types) · DL-19 (I over-specified a sub-SCALE guard; builder correctly refused —
 band-0 is legit create-before-ingest).
 
-**IN PROGRESS / NOT STARTED:** wave-2 (task #9) — see WAVE2_PLAN.md. V3b hylla_gdd_commit MCP tool
-deferred (task #10; promote_working primitive landed, needs Storage handle on HyllaServer). Push
-NOT done (consent-gated — main ahead of origin by the whole session).
+**WAVE-2 LANDED SINCE MERGE (all committed on main, integration-ci green after each group):**
+- group1: `63008c6` F1 fe-api graph_head growth-poll seam (across the Storage port — DL-23
+  lesson: it broke 5 implementors first, then completed); `4a5b2cd` T2 MCP GDD trust gate
+  (canonicalize-first, refuses untrusted/unknown/denied with zero writes, closes symlink escape).
+- group2: `28f6d04` P1a PDF structural pre-parse gate (caps + pdfid warnings, fuzz-hardened,
+  pdfium never binds on reject); `5c5baa6` T3 CLI trust subcommand + prompt primitive; `ced6a78`
+  W1 workflow DAG contract (typed def + validator + step-key selectors + JCS hash).
+- group3: `667677d` W2 hylla-audit crate (audit.db third db: promote/query/retention-gc, no
+  clock/random in-crate); `67d9c36` P2 hylla-config pdf_gate cap keys (provenance, fail-loud).
+
+**RESUME METHOD (for the finishing agent):** dispatch wave-2 in SMALL DISJOINT-CRATE GROUPS via
+the Workflow tool, proof ∥ fable-falsification per unit, commit on green, run `cargo xtask ci`
+after each group. **DL-23 HARD RULE: units that change a PORT trait (Storage/LLM/parser) or a leaf
+model type (hylla-model NodeCore/Edge) run SERIAL and MUST update every implementor (compiler-
+enumerated, real impls not `todo!()` — a zeros-default is a silent-wrong cap).** Only disjoint
+non-port crates parallelize in one worktree; else use isolation:worktree. Suggested next order:
+(1) FE lane — the dogfood long pole (FE1 GraphView wiring the sigma.js spike @ lane-fe-terax
+`79f6f6c` to graph_head/graph_view; needs a live devserver for Playwright) + T4 trust dialog;
+(2) workflow engine — rquickjs hooks → W3 executor → W4 fusion → W7 audit agent (uses W2's
+audit.db) → W9 spawn; (3) weights Wt1 (SERIAL, PORT change) → Wt3/Wt4; (4) Sk1 rename (atomic,
+FIRST of MCP-name work); (5) Track S S1 (bage cross-repo) → S2-S4; (6) GDD G-units + V3b; (7)
+wave-4 e2e hardening.
+
+**DEFERRED tasks:** #10 V3b hylla_gdd_commit MCP tool (promote_working landed, needs Storage handle
+on HyllaServer) · #11 W1b (workflow_defs settings.db persistence + schemars) · #12 wire hylla-doc
+gate to config caps + W2 NIT fixes. Push NOT done (consent-gated — main is the whole session ahead
+of origin).
 
 ## 1. SESSION RULINGS — ALL of them (nothing forgotten). Each has a memory entry.
 
