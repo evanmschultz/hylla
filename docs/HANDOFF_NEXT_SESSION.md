@@ -1,179 +1,220 @@
-# HANDOFF — next session (rewritten 2026-07-13 EOD, mid-Track-V)
+# HANDOFF — next session (rewritten 2026-07-13, Track V L1 CLOSED, STOP-before-merge)
 
 > THE resume doc. Method (HYLLA.md HARD RULES): Workflow-tool orchestration, adversarial QA
-> pairs, orchestrator-only git, graphify-first, isolated-agent + audit rulings.
+> pairs (proof ∥ fable-falsification), orchestrator-only git, graphify-first, isolated-agent +
+> audit rulings, tool-stream honesty audit before trusting any verdict.
 
-## 0. MANDATE FOR NEXT SESSION — INVESTIGATE FIRST, THEN TALK TO DEV (do NOT blind-resume build)
+## 0. WHERE WE ARE + THE STANDING DIRECTIVE
 
-Dev directive (2026-07-13): **before touching any build**, dispatch WORKFLOW AGENTS to
-investigate the full collection below + EVERY branch, build an accurate vision of where the
-project actually is, THEN discuss with the dev — gaps, the path to MVP feature-completeness,
-open questions — and get direction. Session ended mid-Track-V with unverified work on disk;
-trust nothing un-re-verified.
+**Standing directive (dev, 2026-07-13):** ultracode the branches → **merge back to a green `main`
+FIRST** → THEN methodical single-lane MVP close-out from `main` (no over-parallelizing) → THEN a
+**JOINT dev+orch e2e battle-test** to the finish line. **HARD GATE: a HANDOFF happens BEFORE any
+lane merge.** (This doc is that handoff. Do NOT start the 4-lane merge without dev go.)
 
-**STEP 0 (dev-mandated, do FIRST before anything else): rebuild graphify for ALL branches** —
-run `/graphify . --update` (or full rebuild) in EACH of the 5 worktrees (main, lane-core,
-lane-persistence, lane-harness, lane-fe-terax) so every branch's `graphify-out/graph.json` is
-current before the investigation reads it. lane-core especially — its tree changed since the
-last graph. Only then proceed to the parallel investigation below.
+**Done this session:** graphify rebuilt all 5 worktrees (STEP-0 mandate); full investigation +
+dev discussion; the rulings in §1; the fe-persona + release.yml contradiction fixes; and **Track V
+L1 CLOSED on lane-core** (§2), independently gate-verified (414 tests pass, clippy clean — orch
+re-ran, not agent-reported).
 
-Investigate (parallel readers, real bytes, graphify-first, anti-fabrication clauses):
-1. **All 5 branches** (`git worktree list`): main + lane-core + lane-persistence + lane-harness
-   + lane-fe-terax — actual HEAD, cleanliness, what each contains, `cargo xtask ci` state.
-2. **lane-core's DIRTY tree** (§3) — reconstruct what L1 work is present, which units are
-   verified vs not, decide salvage-vs-reset.
-3. **Track V plan** (`docs/MVP_EXECUTION_PLAN.md` Track V V1–V7) + the ratified rulings
-   (R-A..R-K in SPEC §3.1.2.x/§6.7.6.x, HYLLA.md §1) + the flag rulings captured in §5 here
-   (the scratchpad file that held them is EPHEMERAL and GONE).
-4. **Docs-need-updating list (§6)** — several known-stale/incomplete items.
-5. **Memory** (`~/.claude/projects/<enc>/memory/MEMORY.md`) — standing rules + this session's new
-   entries (version/snapshot model, lagom-ownership, static-substrate+skill-rename).
+**NOT started (waiting on dev / this handoff):** Track V L2 + L3, lane-core `xtask ci` + graphify
+refresh, the 4-lane merge. See §4.
 
-Deliverable of that investigation = a synthesis to the dev + a decision on how to proceed. NOT
-an immediate build dispatch.
+## 1. SESSION RULINGS — ALL of them (nothing forgotten). Each has a memory entry.
 
-## 1. What happened this session (all committed on `main`, clean)
+- **D1 Convergence order.** Merge to green main FIRST; methodical MVP close-out from main after;
+  joint e2e battle-test last. Don't over-parallelize past the merge. [[dogfood-first-directive]]
+- **D2 Graph rendering.** NEVER port the old Solid graph UI (it was bad). Build a PROPER,
+  beautiful, visually navigable **WebGL-grade knowledge-graph** at real corpus scale (thousands of
+  nodes). Evaluate real React/WebGL graph stacks; a plan that ports GraphCanvas.tsx/layout.ts is
+  wrong on arrival. [[graph-rendering-ruling]]
+- **D3 Dogfood-first.** Finish a fully WORKING app first; refine/harden AFTER (ideally by
+  dogfooding Hylla on itself). Merge ambiguities = make the most reasonable call toward working +
+  NOTE it + save a memory, NEVER block. Docs-vs-plan CONTRADICTIONS = ASK dev. graphify = the
+  capability benchmark to meet/beat. [[dogfood-first-directive]]
+- **D4 No grand claims / scientific rigor.** All outward docs/marketing/comms = paper posture:
+  only what we've DONE, reproducible methodology, acknowledged gaps, open collaboration. GDD
+  harness-drift caveat (as Claude Code etc. change, the methodology may break; harnesses should/may
+  adopt it). **ALWAYS record methodology + data** for TRUE, reproducible metrics — core to GDD's
+  point; wire a method+data record artifact into e2e/battle-test workflows. Full docs-overpromise
+  audit = DEFERRED open question (revisit near release). PENDING doc task: comms-principles +
+  reproducible-metrics clause into HYLLA.md + CONTRIBUTING.md (task #9).
+  [[no-grand-claims-scientific-rigor]]
+- **D5 Trust boundary — STATIC ANALYSIS ONLY.** Hylla NEVER executes ingested/untrusted code
+  (trusted or not) at MVP. TRUSTED = the user's OWN repo (GDD/ingest — their code/config/machine).
+  UNTRUSTED = deps/arbitrary repos → static-READ only, behind a trust-approval gate (dev+orch,
+  user MUST approve). Trust gate solves the INTENDED-EXECUTION class (git config helpers/hooks/
+  filters, build scripts) but NOT the MEMORY-UNSAFE-PARSER class (pdfium). Running code for
+  sandbox/red-team = ROADMAP (RM19). [[trust-boundary-static-analysis]]
+- **D6 Hylla = a GDD IDE for LLMs.** bage's LSP-spawn + formatter-spawn + lang-vetting are CORE
+  FEATURES Hylla MUST call (diagnostics/hover/defn/refs/completion/rename + formatting) — NOT
+  attack surface to strip. Safe because they run on TRUSTED code ONLY, gated by EXPLICIT trust
+  marking (dev+orch). The gate ENABLES tooling on trusted code; you never GDD an untrusted repo.
+  (This RETRACTS the earlier "Hylla never calls bage exec" framing.)
+  [[trust-boundary-static-analysis]] [[bage-gdd-ide-gap]]
+- **D7 git-config-exec RCE — RESOLVED via gitoxide (Option A).** The old subprocess `git status`
+  honored a hostile repo-local `.git/config` `core.fsmonitor` / `.gitattributes` filter → arbitrary
+  code exec on an untrusted repo. FIXED by swapping `hylla-ingest/src/git.rs` to pure-Rust `gix`
+  (`Options::isolated()` + repo-local-config rejection → NEVER shells out to a config helper; kills
+  the whole class by construction). **This REVERSES flag ruling F2** (see §5). Falsifier-proven
+  (fsmonitor/hooks/pager/filter attacks = zero markers; correctness held on octopus/criss-cross/
+  detached/packed-refs/shallow/bare/submodule). **gix binary cost MEASURED = ~19 KiB** (miniz_oxide
+  16.2K + gix_filter 2.5K + gix_odb 92B; all other ~46 gix crates dead-code-eliminated). The +79
+  Cargo.lock crates are a BUILD-TIME/supply-chain cost, NOT binary size. [[git-config-exec-finding]]
+- **D8 Roadmap adds (committed) + SPEC codification.** DEFERRED.md RM19 (code-exec sandbox/
+  red-team) · RM20 (trust-gate feature) · RM21 (untrusted-repo safe reader) · RM22 (native-parser
+  sandbox). **SPEC §12.24** codifies pdfium→WASM under wasmtime (NO Docker per dev pref; fallback =
+  subprocess+OS-sandbox), with the PROOF obligation: hostile-PDF corpus all contained +
+  `cargo-fuzz` N-million-iters zero-escape, corpus-hash+seeds+iters recorded. Keep pdfium fidelity
+  (PDF parsing matters to the org). [[git-config-exec-finding]] [[trust-boundary-static-analysis]]
+- **D9 Contradiction fixes committed on main.** C1: the 4 `ta-fe-*` personas retargeted
+  SolidJS→React 19 terax fork (`80c9cde`). C2: `release.yml` tauri paths `ui/`→`app/` (`b9b842b`).
+- **D10 bage GDD-IDE capability gap (evidence-audited).** bage HAS: syntax-diagnostics, outline/
+  document-symbols, semantic rename, pull-diagnostics, full-file format+lint gate, region anchors
+  (xxHash64 byte-identical), WAL/atomic, 20 grammars. bage MISSING (must-have for the IDE-for-LLMs
+  vision, bage-side upstream adds — we own bage): hover/type-info, go-to-definition + find-
+  references, PERSISTENT LSP lifecycle (today spawns+kills per call), range-formatting; plus a
+  Hylla-side type-check/build-vet gate (trusted-only). The plan's GDD leg under-specs the LSP
+  read-side; SPEC should add that contract. [[bage-gdd-ide-gap]]
+- **D11 bage UNKNOWN (surface to dev).** bage Session COMMITS syntactically-broken code (no
+  parse-floor at the EDIT leg, unlike create_file). Reingest side is fail-safe (ScopeLost→CLOSE,
+  never phantom-refresh — no Hylla corruption), but whether the edit leg should parse-gate is a
+  bage-policy question. We own bage. [[bage-gdd-ide-gap]]
 
-- **Versioning/GDD rulings R-A..R-K ratified + written into SPEC/HYLLA.md/plan/DEFERRED/
-  GDD_GAP_INVENTORY/PLATFORM_VISION/handoff/memory** (three-tier temporal model: Snapshot =
-  ingest-count i64 scaled `N*SCALE+seq`; Version = release identity i64 semver-bitpack /
-  git-first-parent-ordinal; `hylla_gdd_commit` promotion; typed comparison predicates; branch =
-  ArtifactRef filterable + lagom pinning; universal crash recovery; roadmap adds; CLI
-  timestamp-default killed). Commits `979924f`, `eaf824a`, `ab9e9df`, `475a2b0`, `19fdf3d`.
-- **debrief → skill RENAME ratified** (back to standard language; reverses "no legacy
-  hylla_skill_*"). Sweep = plan unit **Sk1** (crate hylla-debrief→hylla-skill, wire
-  hylla_debrief_*→hylla_skill_*, Recipe→skill def, docs+code ATOMIC). NOT done — until Sk1,
-  hylla_debrief_* remains in code + SPEC. Commit `3492eff`.
-- **Track S added** (static-analysis substrate, REQUIRED per SPEC §6.7.8/§6.2, UNBUILT):
-  declaration-level nodes + system-created edges EXIST today (bage outline → node per
-  declaration; polyglot; edges built by code, NEVER LLM); MISSING = tier-2 resource-site nodes
-  (Allocation/ResourceAcquisition/ResourceRelease/Spawn/lock) that make "opened, never released"
-  graph-navigable. S1 bage tier-2 contract → S2 ingest emission → S3 §6.12 checks → S4
-  drill-down deps. bage is OURS (hylla-io/bage) — extend its node contract. Commit `3492eff`.
-- **Roadmap RM18 / SPEC §12.23**: LLM-adversarial static-analysis sandbox — COMMUNITY-driven,
-  not built slowly in-house; community advises the granularity catalog (advisory, not control).
-  RM17/§12.22: agent version-detection at ingest (first post-MVP). Commits `19fdf3d`, `3492eff`.
-- **"security"-as-product framing PURGED** from product/vision docs (→ hardening / authority /
-  vuln / attack-surface). KEPT standard community-health files SECURITY.md + CONTRIBUTING.md as
-  convention (do NOT strip). Commit `00f60b8`.
-- **Fabricated `@hylla.io` contacts** (GV2 wave-0 boilerplate, never real) → honest
-  `‹CONTACT-ADDRESS-TBD›` placeholders in SECURITY.md + CODE_OF_CONDUCT.md + plan GV2 line.
-  **Dev must set real routable addresses before any public release.** Commit `00f60b8`.
-- **Decisions ratified**: OQ7 audit.db retention = 30d default (settable, forever allowed) ·
-  Track V dispatch GO · 4-lane merge PRE-AUTHORIZED contingent on Track V recommit + all-green
-  integration `xtask ci` · push main to origin AFTER that merge is green. (`eaf824a`)
-- **Veracity audit (task #13) DONE**: orch re-ran all lanes green (92.33/93.02/93.08 +
-  fe-terax check). Graphify rebuilt all worktrees.
+## 2. Track V L1 — CLOSED (lane/core-remediation, clean @ `c6c6edd`)
 
-## 2. Worktrees + branches (`git worktree list`)
+Dependency-leveled: V1a → L1(V1b∥V1c∥V1d∥V5) → **L2(V2∥V6) → L3(V3∥V4∥V7)** → recommit → merge.
+**L1 is done + committed + independently gate-verified (414 tests pass on the L1 crates, clippy
+clean; orch re-ran the gates, and audited the tool streams — probe tests exist by name, no
+`#[ignore]`, no stub asserts, `git.rs` has ZERO subprocess / 35 `gix::` uses).**
+
+```toon
+l1_commits[6]{sha,unit,what}:
+  8ea4f44,V1a,"Version→Snapshot rename + scaled band constructors (prior session, verified)"
+  f2fbeb4,V1b,"semver-bitpack release Version + snapshot promote negative-band lock (112/112)"
+  fc8ef04,V1d,"write-once snapshot↔version mapping table + storage contract lock (F4)"
+  3f5bf85,ripple,"mcp StorageAdapter delegates the two new snapshot-version trait methods"
+  2c4b2e0,V1c,"git subprocess → gitoxide; no code exec by construction (D7, F2 REVERSED); proof+fable-falsify PASS"
+  c6c6edd,V5,"reingest closes deleted/kind-changed/ambiguous edit targets loud-safe; proof+21-probe-fable-falsify PASS"
+```
+
+L2/L3 = NOT started. V2 = GDD scaled working states (hylla-gdd; F1 SCALE, F5 working-band). V6 =
+CLI snapshot default (kill unix-timestamp → ingest-count; F9 `--release-version`/`--release-label`;
+F11 allow_dirty no mapping row). V3 = `hylla_gdd_commit` MCP tool (F6 promote_working, F7 repo_root
+tool param). V4 = typed query predicates (F12 range→snapshot resolution at MCP layer). V7 = ingest
+reconcile + dirty-tree guard.
+
+## 3. Worktrees (`git worktree list` — VERIFIED present 2026-07-13)
 
 ```toon
 worktrees[6]{path,branch,head,state}:
   ~/Developer/hylla/hylla/,"(bare)","—","orchestration root, no working tree"
-  ~/Developer/hylla/hylla/main/,main,"00f60b8","CLEAN; ahead of origin/main (unpushed, consent-gated); all this session's doc/ruling commits"
-  ~/Developer/hylla/hylla/lane-core/,lane/core-remediation,"8ea4f44","DIRTY — 19 modified + 3 untracked (release.rs/git.rs/mapping.rs); HEAD=V1a (committed, verified); tree = UNVERIFIED L1 work (§3)"
-  ~/Developer/hylla/hylla/lane-persistence/,lane/persistence,"7987920","COMPLETE, clean, xtask ci green 92.33% (orch-verified)"
-  ~/Developer/hylla/hylla/lane-harness/,lane/harness,"9a78f30","COMPLETE, clean, xtask ci green 93.02% (orch-verified)"
-  ~/Developer/hylla/hylla/lane-fe-terax/,lane/fe-terax,"b2c3507","terax vendor+wire green (orch-verified); panes pending"
+  ~/Developer/hylla/hylla/main/,main,"1543e89","this session's doc/ruling commits; DIRTY only = this handoff + DISCUSSIONS.md (untracked). ahead of origin (unpushed, consent-gated)"
+  ~/Developer/hylla/hylla/lane-core/,lane/core-remediation,"c6c6edd","CLEAN; Track V L1 DONE + verified; L2/L3 pending"
+  ~/Developer/hylla/hylla/lane-persistence/,lane/persistence,"7987920","COMPLETE, clean (xtask ci green 92.33% last orch-verified prior session — RE-VERIFY before merge)"
+  ~/Developer/hylla/hylla/lane-harness/,lane/harness,"9a78f30","COMPLETE, clean (93.02% prior — RE-VERIFY before merge)"
+  ~/Developer/hylla/hylla/lane-fe-terax/,lane/fe-terax,"b2c3507","terax vendor+wire green; panes + WebGL graph render (D2) pending"
 ```
 
-Merge order when consent green: core→persistence→harness→fe-terax. Merge is PRE-AUTHORIZED
-**contingent on lane-core Track V finishing + all-green integration `xtask ci`** — which is NOT
-met (L1 unverified). Merge TODOs: root Cargo.toml dep-union (dirs 6.0.0, tokio-util 0.7.18, url
-2.5.8, lagom-core git-tag v0.1.0, hylla-concept dev-dep of hylla-search); swap old Solid `app/`
-for fe-terax fork; U7 app-shell fix (old shell refs deleted IngestRunId/IngestStatus + the
-removed `Version` symbol — now `Snapshot`).
+`main` this session: `80c9cde` (fe personas React19), `b9b842b` (release.yml app/ paths), `a08f2ca`
+(roadmap RM19-22), `f909ee0` (RM22 concretize), `1543e89` (SPEC §12.24 pdfium-WASM). `DISCUSSIONS.md`
+(untracked) holds the full investigation findings + the C1-C8 contradiction list.
 
-## 3. Track V state — HONEST (V1a solid; L1 UNVERIFIED + UNCOMMITTED)
+## 4. Immediate next actions (in order) — STOP-BEFORE-MERGE
 
-Track V = versioning redesign on lane-core, dependency-leveled. Sequence: V1a → L1(V1b∥V1c∥V1d∥V5)
-→ L2(V2∥V6) → L3(V3∥V4∥V7) → recommit → merge.
+1. **Track V L2** workflow: V2 (hylla-gdd scaled working states) ∥ V6 (hylla-cli snapshot default),
+   each with proof + fable-falsification. Commit on green.
+2. **Track V L3** workflow: V3 (`hylla_gdd_commit`) ∥ V4 (typed predicates) ∥ V7 (reconcile+dirty
+   guard). V3 falsification = fable (MCP/storage contract RISKY). Commit on green.
+3. **lane-core close (task #7):** full `cargo xtask ci` (PATH="$HOME/.cargo/bin:$PATH"; 70% floor +
+   contract suite + size budget — note gix ~19KiB is within budget) → clean tree → `/graphify .
+   --update` lane-core.
+4. **STOP → HANDOFF → dev go.** (Per D1: no merge without a handoff + dev consent.)
+5. **4-lane merge (task #8):** core→persistence→harness→fe-terax. Merge TODOs: root Cargo.toml
+   dep-union — **now also `gix = 0.85.0` (default-features=false, features=[revision,status,sha1])
+   in hylla-ingest** — plus dirs 6.0.0, tokio-util 0.7.18, url 2.5.8, lagom-core git-tag v0.1.0,
+   hylla-concept dev-dep of hylla-search; **swap old Solid `app/` for the fe-terax fork**; U7
+   app-shell fix (deleted IngestRunId/IngestStatus + `Version`→`Snapshot`). Integration `xtask ci`
+   green on main → push (authorized AFTER merge green, per prior `eaf824a` ruling).
+6. Then methodical MVP close-out from main + joint e2e battle-test.
 
-- **V1a COMMITTED + VERIFIED (`8ea4f44`)**: Version→Snapshot rename + scaled constructors;
-  passed proof + fable falsification (incl. 3M-encoding injectivity sweep, boundary/overflow
-  hardening). This is the last KNOWN-GREEN state on lane-core.
-- **L1 = BUILT but UNVERIFIED, sitting UNCOMMITTED in the dirty tree:**
-  - **V1b** (release.rs — semver bitpack Version) — passed proof + falsification round-1. Likely
-    salvageable.
-  - **V1d** (mapping.rs — snapshot↔version table + contract lock) — passed proof + falsification
-    round-1. Likely salvageable.
-  - **V1c** (git.rs — git first-parent ordinal) — **FAILED falsification repeatedly**: round-1
-    original repo-redirect env leak → fixed → falsifier found GIT_CONFIG_* injection (dirty tree
-    reads clean, poisons V7 guard); a round-2 env_clear fix was IN FLIGHT and I STOPPED it. One
-    unit's round-2 re-attack came back `refuted` AGAIN (could be V1c or V5 — I did NOT confirm
-    which before writing this). UNTRUSTWORTHY.
-  - **V5** (reingest.rs — PROBE4/PROBE5 contained-arm fixes) — **FAILED falsification
-    repeatedly**: discriminator defeated by same-name-wrap / changed-edit-target variants (probes
-    RB2/RB3). Round-2 fix was in flight, stopped. UNTRUSTWORTHY.
-  - The dirty tree contains round-1 fixes + PARTIAL round-2 edits, none re-verified.
-- **What I do NOT know**: which of V1c/V5 produced the second `refuted`; the exact residual
-  vector on it; whether the stopped round-2 left a coherent or partial edit for that unit.
-- **RECOMMENDED (dev to confirm after investigation)**: either (a) salvage V1b+V1d (clean),
-  reset V1c+V5 approach and redo under fresh QA, or (b) `git checkout -- . && git clean -fd` on
-  lane-core back to `8ea4f44` and redo all of L1 from the plan. V1c (git subprocess env
-  isolation) and V5 (chain-match discriminator) are the genuinely hard units — treat as
-  fable-falsification RISKY, expect multiple rounds.
+Live TaskList: #5 L2, #6 L3, #7 lane-core close, #8 merge, #9 comms-clause doc, #10
+gix-facade-size-hygiene (OPTIONAL, ~19KiB — not merge-blocking).
 
-## 4. Flag rulings for Track V (SCRATCHPAD IS GONE — captured here, durable)
+## 5. Flag rulings F1–F13 (durable; **F2 REVERSED — see D7**)
 
 F1 SCALE = `1_000_000` (pub const in hylla-model; working seq 1..SCALE fail-loud; committed band
-N ≤ i64::MAX/SCALE). F2 git = std::process::Command subprocess, **env_clear + minimal re-add**
-(PATH/HOME/GIT_TERMINAL_PROMPT=0/LC_ALL=C/GIT_PAGER=cat — closes the whole inherited-GIT_* class,
-the round-2 approach), bounded timeout, typed stderr; NO git crate dep. F3 ordinal converter home
-= hylla-ingest/src/git.rs (NOT hylla-config). F4 mapping table
-`snapshot_versions(artifact_id,branch,snapshot PK; version INTEGER NULL, label TEXT NULL, git_hash
-TEXT NULL)`, re-record same key = typed reject. F5 Phase A working-band on live rows (no G6
-shadow): first edit CLOSES committed row at working(N,1) + inserts ONE working row;
-hylla_gdd_commit re-stamps to (N+1)*SCALE; abandon/ingest-reconcile deletes working rows +
-RE-OPENS pre-session windows. F6 `Storage::promote_working` = ratified third write entrypoint
-(HYLLA.md amended; ChangeSet stays only GENERAL write unit). F7 hylla_gdd_commit repo_root =
-explicit lagom-pinnable TOOL PARAM. F8 NO migration of existing dev dbs (re-ingest; pre-MVP).
-F9 CLI `--version`→`--release-version`/`--release-label`. F10 concept CONCEPT_VERSION/
-ANALOGY_VERSION → Snapshot::committed(1). F11 allow_dirty ingest writes NO mapping row. F12
-version/git-hash-range→snapshot-bounds resolution at MCP layer (storage stays snapshot-domain).
-F13 PROBE5 discriminator = full-chain equality when container set fully tracked; subsequence only
-for genuine partial ingest.
+N ≤ i64::MAX/SCALE). **F2 ~~git = std::process::Command subprocess + env_clear~~ REVERSED
+2026-07-13 (D7): git = pure-Rust `gix` (gitoxide), NO subprocess — `Options::isolated()` +
+repo-local-config rejection; the never-run-untrusted-code invariant is structural. The old
+subprocess/env_clear approach is superseded (committed `2c4b2e0`).** F3 ordinal converter home =
+hylla-ingest/src/git.rs (NOT hylla-config). F4 mapping table `snapshot_versions(artifact_id,branch,
+snapshot PK; version INTEGER NULL, label TEXT NULL, git_hash TEXT NULL)`, re-record same key =
+typed reject. F5 Phase A working-band on live rows (no G6 shadow): first edit CLOSES committed row
+at working(N,1) + inserts ONE working row; hylla_gdd_commit re-stamps to (N+1)*SCALE;
+abandon/ingest-reconcile deletes working rows + RE-OPENS pre-session windows. F6
+`Storage::promote_working` = ratified third write entrypoint (ChangeSet stays only GENERAL write
+unit). F7 hylla_gdd_commit repo_root = explicit lagom-pinnable TOOL PARAM. F8 NO migration of
+existing dev dbs (re-ingest; pre-MVP). F9 CLI `--version`→`--release-version`/`--release-label`.
+F10 concept CONCEPT_VERSION/ANALOGY_VERSION → Snapshot::committed(1). F11 allow_dirty ingest writes
+NO mapping row. F12 version/git-hash-range→snapshot-bounds resolution at MCP layer (storage stays
+snapshot-domain). F13 contained-arm discriminator = full-chain equality when container set fully
+tracked; subsequence only for genuine partial ingest (V5 shipped this + ambiguity fail-loud +
+delete-detection).
 
-## 5. Wave plan from here (post-Track-V)
+## 6. bage items (we OWN bage — fix upstream, don't work around)
 
-- **Wave-1 close:** finish/redo L1 → L2(V2∥V6) → L3(V3∥V4∥V7) → lane-core recommit clean →
-  4-lane merge (pre-authorized on green) → push (authorized after merge green).
-- **Wave-2:** fe-terax panes · workflow-engine (hylla-workflow + fusion + audit.db 30d retention
-  + §1.1.30 isolated-spawn) · weights (veracity+activation+rerank) · GDD G6–G14 · **Track S**
-  (static substrate) · **Sk1** (debrief→skill sweep) · crash-recovery units (R-H).
-- **Wave-3:** E4 embeddings-at-creation · E6→E7→E8 concept phases.
-- **Wave-4:** e2e hardening (Playwright @ scale, harness isolation smoke, fusion blind eval,
-  GDD-tools-only + raw-git-deny e2e, AF1 fuzz).
+- **GDD-IDE gap (D10):** upstream adds — hover, go-to-def, find-refs, persistent/pooled LSP
+  lifecycle, range-format. Hylla-side: type-check/build-vet gate (trusted-only, harness-adjacent).
+- **Parse-floor-at-edit-leg (D11):** decide whether bage Session should reject
+  syntactically-broken commits (reingest already fail-safe).
+- **Track S tier-2 node contract (Sk-adjacent, prior ruling):** extend bage node contract with
+  resource-site nodes (Allocation/ResourceAcquisition/Release/Spawn/lock).
+- Optional bage `[features]` gate for lsp/format = hygiene for OTHER parser-only consumers; Hylla
+  itself WANTS them on (D6).
 
-## 6. DOCS NEED UPDATING (dev-flagged — carry into the investigation + dev discussion)
+## 7. Docs need updating / known contradictions
 
-- **Sk1 not executed**: SPEC (§6.13/§7) + code still say `debrief`/`hylla_debrief_*`; rename
-  pending as one atomic sweep.
-- **Track S unbuilt**: the static substrate (tier-2 nodes) that is the point of Hylla-for-code is
-  spec'd (§6.2/§6.7.8) but not in code; confirm MVP-vs-post-MVP timing with dev.
-- **Stale Go-era SPEC section** `SPEC.md §~2108–2111` (Wails, Astro/Solid, Capacitor, mobile
-  chrome, Tillsyn-as-separate-app) — never purged in the rewrite; needs cleanup pass.
-- **Fabricated contacts** → `‹CONTACT-ADDRESS-TBD›` placeholders (SECURITY.md, CODE_OF_CONDUCT.md,
-  plan GV2); dev must set real addresses.
-- **`docs/RUST_REWRITE_EVALUATION.md`** = archival Go-era eval (quotes old symbol names incl. an
-  Analyzer `Security` method + "debrief"); left as historical record — do NOT reword its quotes.
-- General freshness: re-audit all docs for other Go-era residue after the above.
+- **PENDING doc batch (orch, doc-only):** (a) comms-principles + reproducible-metrics clause →
+  HYLLA.md + CONTRIBUTING.md (task #9); (b) codify the STATIC-ANALYSIS-ONLY / never-run-untrusted-
+  code invariant + trust boundary + GDD-IDE-for-LLMs into SPEC §1.1.x + HYLLA.md §1; (c) record the
+  F2 reversal in SPEC/HYLLA.md.
+- **Sk1 not executed:** SPEC (§6.13/§7) + code still say `debrief`/`hylla_debrief_*`; atomic
+  rename sweep pending. NOTE: `main/HYLLA.md` already says "Skill = graph-pull/graph-nav primitive"
+  but LANE HYLLA.md/SPEC copies are PRE-RULING (still "debrief") — C6, resolves at merge.
+- **Track S unbuilt:** tier-2 static substrate spec'd (§6.2/§6.7.8), not in code; dev leans in-MVP
+  wave-2 (it's "the point of Hylla for code").
+- **Stale Go-era SPEC residue:** `SPEC.md §~2108-2111` (Wails/Astro-Solid/Capacitor/mobile/
+  Tillsyn-as-app) + `SPEC.md:1474` `go-pdfium` (we use pdfium-render/Rust) — cleanup pass.
+- **Fabricated contacts:** `‹CONTACT-ADDRESS-TBD›` in SECURITY.md/CODE_OF_CONDUCT.md — dev sets real
+  routable addresses before any public release.
+- **`docs/RUST_REWRITE_EVALUATION.md`** = archival Go-era eval; leave its quotes as historical.
 
-## 7. Open questions for dev (raise during the discussion)
+## 8. Open questions for dev
 
 OQ8 (consumer-driven vs hylla-driven enrichment spawn — reconcile at workflow-engine planning) ·
-Track S / static-substrate timing (MVP vs first post-MVP — dev leans "point of Hylla for code") ·
-L1 salvage-vs-reset decision · real contact addresses · whether granularity work reprioritizes
-ahead of other wave-2 lanes · confirm merge/push once L1 green.
+Track S MVP-timing confirm · real contact addresses · bage parse-floor-at-edit-leg (D11) decision ·
+whether to start a PARALLEL fe-terax graph-rendering orch now (D2 is the dogfood long pole; zero
+conflict with Track V's crates) or hold to converge-first · gix-facade size hygiene (task #10,
+~19KiB — likely skip).
 
-## 8. Env / process notes
+## 9. Prior-session context (committed history — DO NOT redo)
 
-- Homebrew rust shadows rustup → `xtask ci` "llvm-tools-preview not found"; `PATH="$HOME/.cargo/
-  bin:$PATH"`. · Bare-root persona registry needs `.claude/agents` symlink (exists). · RTK proxy
-  masks tokens in shell grep output (showed "ility" for "secur", elides repeated tokens) — verify
-  exact bytes via Read/Python, not rg output. · Subagent StructuredOutput stub failures — check
-  for placeholder values, re-dispatch. · Ephemeral (GONE next session): this session's scratchpad
-  (track_v_plan.json, track_v_rulings.md — rulings captured in §4) + task-output files. Durable =
-  committed code + docs + git log + memory + the workflow journals under
+Versioning/GDD rulings R-A..R-K (three-tier temporal model: Snapshot=ingest-count scaled i64,
+Version=release identity i64, hylla_gdd_commit promotion, typed predicates, ArtifactRef+lagom
+pinning, universal crash recovery) — `979924f`/`eaf824a`/`ab9e9df`/`475a2b0`/`19fdf3d`. debrief→
+skill RENAME ratified (Sk1 sweep pending) + Track S added — `3492eff`. "security"-as-product
+framing purged (KEPT SECURITY.md/CONTRIBUTING.md convention files) + fabricated contacts →
+placeholders — `00f60b8`. OQ7 audit.db retention = 30d default (settable). 4-lane merge
+PRE-AUTHORIZED contingent on Track V recommit + all-green integration ci; push after merge green.
+
+## 10. Env / process notes
+
+- Homebrew rust shadows rustup → `xtask ci` "llvm-tools-preview not found"; prefix `PATH="$HOME/
+  .cargo/bin:$PATH"`. · Bare-root persona registry needs `.claude/agents` symlink (exists). · RTK
+  proxy masks tokens in shell grep output — verify exact bytes via Read/Python. · Subagent
+  StructuredOutput stub failures — check for placeholder values + re-dispatch. · ALWAYS audit the
+  tool-call stream before trusting a verdict (orch re-ran gates this session — 414 pass). · Single-
+  line Bash only; no wall-clock estimates. · Ephemeral (GONE next session): scratchpad + task-output
+  files. Durable = committed code + docs + git log + memory + workflow journals under
   `~/.claude/projects/<enc>/subagents/workflows/`.
-- Unpushed: main is ahead of origin; 4 lane branches unmerged. Push consent = after merge green.
+- Unpushed: main ahead of origin; 4 lane branches unmerged. Push consent = after merge green.
