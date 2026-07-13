@@ -214,3 +214,21 @@ PROCESS LESSON (logged): I ran V2b-1 ∥ V2b-STORAGE in ONE worktree — the par
 advance_working_set signature change broke V2b-1's sibling compiles mid-run (gates BLOCKED, code
 was fine). Units editing shared crates in one worktree must SERIALIZE (or use isolated
 worktrees); the pipeline should have sequenced STORAGE→legs.
+
+## DL-17 · Track V L3: V3a promote_working landed; V3b MCP tool deferred; V4/V7 fix round
+L3 ran SEQUENTIAL (V3→V4→V7, one worktree, per DL-16). Results: V3a (Storage::promote_working —
+3rd write entrypoint; re-stamps open working rows to committed(N+1), deletes closed working
+residue, write-once mapping, ONE atomic txn) DONE + proof+falsification PASS. V3b (hylla_gdd_commit
+MCP tool) RE-SPLIT OUT (size) — needs a Storage handle plumbed onto HyllaServer (holds
+Arc<Coordinator> today); MVP path = tool receives commit hash → first_parent_ordinal → release i64
+→ promote_working (no gix-commit, no shell-out). Deferred to a focused unit. V4 (typed
+SnapshotPredicate =/<=/>=/</> + MCP-layer version/git-hash range resolution, F12) + V7 (reconcile
+stranded working rows + dirty-tree default-reject, folding V6-provenance-lie/F2/band-ahead) both
+proof-PASS but falsification-REFUTED — fix round in flight. V4 findings: empty/inverted window not
+typed (fail-loud gap), working-band rows leaking into committed inequality reads (lagom-pin
+authority leak), resolve-by-snapshot vs by-version doc/behavior split. V7 finding (HIGH data-loss):
+shadow.rs:404 raw v.value()+1 mints WORKING-band snapshots on committed graphs → reconcile then
+destroys them — fix = shadow mints committed via ratified ctor + SYSTEMIC apply()-guard rejecting
+off-boundary working version_start from non-GDD writers (kills the whole raw-+1 class, same family
+as the V2b next_version mints); plus MCP/CLI reconcile-surfacing (NO SILENT CAPS). The apply-guard
+is the important systemic catch — any future raw +1 mint on a write path now fails loud.
