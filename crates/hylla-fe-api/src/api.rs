@@ -376,6 +376,13 @@ impl FeApi for LiveFeApi {
     }
 
     async fn ingest_start(&self, req: IngestRequest) -> Result<IngestSummary, FeError> {
+        // Bit-pack the release identity FIRST — before ANY ingest write —
+        // through the shared semver→`Version` encoding (the exact path CLI/MCP
+        // use). A malformed string fails HERE, stranding no rows; a well-formed
+        // one records byte-identically, so the `snapshot_versions.version` column
+        // stays one encoding (else the V4 range resolver mis-orders).
+        let version = hylla_model::release::Version::parse_semver(&req.version)?;
+
         // Snapshot = auto ingest-count committed band (DL-18) — mirrors the CLI /
         // MCP ingest path, so no fe-api ingest ever writes the raw sub-`SCALE`
         // band-0 `Snapshot::new(req.version)` a later GDD edit / reconcile sweep
@@ -394,7 +401,7 @@ impl FeApi for LiveFeApi {
                 &req.artifact,
                 &SnapshotVersion {
                     snapshot,
-                    version: Some(req.version),
+                    version: Some(version.value()),
                     label: None,
                     git_hash: None,
                 },
@@ -735,7 +742,7 @@ mod tests {
             .ingest_start(IngestRequest {
                 repo,
                 artifact: artifact.clone(),
-                version: 1,
+                version: "0.0.1".into(),
             })
             .await
             .expect("ingest_start returns the terminal summary synchronously");
@@ -773,6 +780,83 @@ mod tests {
             .await
             .expect("graph_stats");
         assert!(stats.nodes_by_kind.contains_key("code.function_item"));
+    }
+
+    /// G-encoding: a fe-api-recorded release version is bit-packed through the
+    /// SAME shared encoding CLI/MCP use, so the stored `snapshot_versions.
+    /// version` equals `Version::from_semver(..)` byte-for-byte. Pre-fix the raw
+    /// caller `i64` was stored un-packed, mixing encodings in one column.
+    #[tokio::test]
+    async fn fe_api_release_version_bitpacks_identically_to_cli() {
+        use hylla_model::release::Version;
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        let artifact = ArtifactRef::new("github.com/hylla-io/fe-encoding", "main").unwrap();
+
+        api.ingest_start(IngestRequest {
+            repo,
+            artifact: artifact.clone(),
+            version: "1.2.3".into(),
+        })
+        .await
+        .expect("ingest_start");
+
+        let rows = storage
+            .snapshot_versions(&artifact)
+            .await
+            .expect("snapshot_versions");
+        assert_eq!(rows.len(), 1, "one mapping row recorded");
+        assert_eq!(
+            rows[0].version,
+            Some(Version::from_semver(1, 2, 3).unwrap().value()),
+            "fe-api-recorded version == CLI bit-pack"
+        );
+    }
+
+    /// G-encoding: a malformed release string is rejected UP-FRONT — before any
+    /// ingest write — leaving NO ingested artifact and NO mapping row. Locks the
+    /// "disk/graph mutation must not precede a rejectable parse" ordering.
+    #[tokio::test]
+    async fn fe_api_malformed_release_version_records_no_mapping_row() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        let artifact = ArtifactRef::new("github.com/hylla-io/fe-bad-encoding", "main").unwrap();
+
+        let err = api
+            .ingest_start(IngestRequest {
+                repo,
+                artifact: artifact.clone(),
+                version: "1.2".into(),
+            })
+            .await
+            .expect_err("malformed release version must be a loud reject");
+        assert!(
+            matches!(err, FeError::ReleaseVersion(_)),
+            "typed ReleaseVersion reject, got {err:?}"
+        );
+        assert!(
+            matches!(
+                storage.get_artifact(&artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "malformed version left no ingested artifact"
+        );
+        assert!(
+            storage
+                .snapshot_versions(&artifact)
+                .await
+                .expect("snapshot_versions")
+                .is_empty(),
+            "malformed version left no mapping row"
+        );
     }
 
     /// The forward-only guard in [`run_code_ingest`] is auto-satisfied by the

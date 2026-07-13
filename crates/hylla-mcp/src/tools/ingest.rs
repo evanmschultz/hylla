@@ -39,6 +39,7 @@ use futures::stream::BoxStream;
 use hylla_blob_fs::FsBlobStore;
 use hylla_doc::{DocLoadError, PdfiumDocLoader};
 use hylla_ingest::{IngestError, IngestPipeline, SkipReason, SkippedFile};
+use hylla_model::release::{SemverParseError, Version};
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, DriftFinding, Edge, EdgeQuery, Node, NodeId, NodeQuery,
     Page, Scope, SearchHit, SearchQuery, Snapshot,
@@ -79,6 +80,15 @@ pub(crate) enum IngestToolError {
     /// silent `i64` wrap.
     #[error(transparent)]
     SnapshotDerive(hylla_model::ModelError),
+    /// The caller's `version` release string was not a bit-packable
+    /// `major.minor.patch`. Parsed UP-FRONT (before any ingest write) via the
+    /// shared [`Version::parse_semver`] — the exact encoding `hylla-cli` uses —
+    /// so a malformed identity leaves NO committed band and NO mapping row, and
+    /// a well-formed one records byte-identically to a CLI ingest (one encoding
+    /// per `snapshot_versions.version` column; else the V4 range resolver
+    /// mis-orders mixed encodings).
+    #[error(transparent)]
+    ReleaseVersion(#[from] SemverParseError),
 }
 
 impl From<IngestToolError> for rmcp::ErrorData {
@@ -197,12 +207,17 @@ pub struct IngestParams {
     pub artifact_id: String,
     /// The branch/edition/revision line this ingest pins to.
     pub branch: String,
-    /// Caller-supplied RELEASE identity for this ingest, recorded write-once in
-    /// the snapshot↔version mapping (NOT the snapshot axis). The snapshot itself
-    /// is auto-derived by ingest-count (next committed band), matching the CLI —
-    /// so this value never determines where the graph rows land (DL-18 fix). A
-    /// re-ingest lands a fresh committed band, so its mapping key never collides.
-    pub version: i64,
+    /// Caller-supplied RELEASE identity for this ingest as a bare
+    /// `major.minor.patch` semver STRING (matching the CLI's `--release-version`
+    /// UX), bit-packed via the shared [`Version::parse_semver`] and recorded
+    /// write-once in the snapshot↔version mapping (NOT the snapshot axis). The
+    /// snapshot itself is auto-derived by ingest-count (next committed band), so
+    /// this value never determines where the graph rows land (DL-18 fix). Taking
+    /// the semver STRING here — rather than a raw `i64` — keeps the recorded
+    /// encoding IDENTICAL to a CLI ingest (one encoding per
+    /// `snapshot_versions.version` column). A re-ingest lands a fresh committed
+    /// band, so its mapping key never collides.
+    pub version: String,
     /// Root directory content-addressed doc blobs are stored under.
     /// Defaults to `.hylla/blobs` (the same convention `hylla-cli`'s
     /// `ingest` command uses) when omitted.
@@ -326,6 +341,15 @@ impl HyllaServer {
 impl HyllaServer {
     async fn run_ingest(&self, params: IngestParams) -> Result<IngestOutput, IngestToolError> {
         let artifact = ArtifactRef::new(&params.artifact_id, &params.branch)?;
+
+        // Bit-pack the release identity FIRST — before ANY ingest write —
+        // through the shared semver→`Version` encoding (the exact path
+        // `hylla-cli` uses). A malformed string fails HERE, leaving no committed
+        // band and no mapping row (disk/graph mutation must never precede a
+        // rejectable parse); a well-formed one records byte-identically to a CLI
+        // ingest, so the `snapshot_versions.version` column stays one encoding.
+        let version = Version::parse_semver(&params.version)?;
+
         let storage = self.storage_arc();
 
         // Snapshot = auto ingest-count committed band (next band after the
@@ -355,7 +379,7 @@ impl HyllaServer {
                 &artifact,
                 &SnapshotVersion {
                     snapshot,
-                    version: Some(params.version),
+                    version: Some(version.value()),
                     label: None,
                     git_hash: None,
                 },
@@ -501,7 +525,7 @@ mod tests {
                 repo: repo_path,
                 artifact_id: "github.com/hylla-io/mcp-ingest-fixture".into(),
                 branch: "main".into(),
-                version: 1,
+                version: "0.0.1".into(),
                 blob_root: Some(blob_root),
             })
             .await
@@ -556,7 +580,7 @@ mod tests {
                 repo: papers_dir,
                 artifact_id: "github.com/hylla-io/mcp-pdf-wiring-fixture".into(),
                 branch: "main".into(),
-                version: 1,
+                version: "0.0.1".into(),
                 blob_root: Some(blob_root),
             })
             .await;
@@ -596,17 +620,17 @@ mod tests {
             .to_string();
         let artifact = ArtifactRef::new("github.com/hylla-io/mcp-ingest-band", "main").unwrap();
 
-        let mk = |version: i64| IngestParams {
+        let mk = |version: &str| IngestParams {
             repo: repo_path.clone(),
             artifact_id: "github.com/hylla-io/mcp-ingest-band".into(),
             branch: "main".into(),
-            version,
+            version: version.into(),
             blob_root: Some(blob_root.clone()),
         };
 
-        // Caller supplies release identity 5 — the SNAPSHOT ignores it, minting
-        // committed(1) by ingest-count.
-        server.run_ingest(mk(5)).await.expect("first ingest");
+        // Caller supplies release identity 0.0.5 — the SNAPSHOT ignores it,
+        // minting committed(1) by ingest-count.
+        server.run_ingest(mk("0.0.5")).await.expect("first ingest");
         assert_eq!(
             server
                 .storage()
@@ -635,7 +659,7 @@ mod tests {
 
         // Repeat ingest advances to committed(2) — auto ingest-count is always
         // forward, so a caller can never drive a non-forward snapshot.
-        server.run_ingest(mk(9)).await.expect("second ingest");
+        server.run_ingest(mk("0.0.9")).await.expect("second ingest");
         assert_eq!(
             server
                 .storage()
@@ -674,7 +698,7 @@ mod tests {
                 repo: repo_path,
                 artifact_id: "github.com/hylla-io/mcp-gdd-e2e".into(),
                 branch: "main".into(),
-                version: 1,
+                version: "0.0.1".into(),
                 blob_root: Some(blob_root),
             })
             .await
@@ -761,6 +785,145 @@ mod tests {
             crate::McpError::ToolNotEnabled {
                 wire_name: "hylla_ingest".into()
             }
+        );
+    }
+
+    /// G-encoding: an MCP-recorded release version is bit-packed through the
+    /// SAME shared encoding the CLI uses, so the stored `snapshot_versions.
+    /// version` equals `Version::from_semver(..)` byte-for-byte (round-trip vs
+    /// CLI's bit-pack). Pre-fix the raw caller `i64` was stored un-packed.
+    #[tokio::test]
+    async fn mcp_release_version_bitpacks_identically_to_cli() {
+        let (server, blob_dir) = server().await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-encoding", "main").unwrap();
+
+        server
+            .run_ingest(IngestParams {
+                repo: repo_path,
+                artifact_id: "github.com/hylla-io/mcp-encoding".into(),
+                branch: "main".into(),
+                version: "1.2.3".into(),
+                blob_root: Some(blob_root),
+            })
+            .await
+            .expect("ingest");
+
+        let rows = server
+            .storage()
+            .snapshot_versions(&artifact)
+            .await
+            .expect("snapshot_versions");
+        // CLI records `parse_release_version -> Version::from_semver(..).value()`
+        // — the MCP surface must land the IDENTICAL packed integer.
+        assert_eq!(rows.len(), 1, "one mapping row recorded");
+        assert_eq!(
+            rows[0].version,
+            Some(Version::from_semver(1, 2, 3).unwrap().value()),
+            "MCP-recorded version == CLI bit-pack"
+        );
+    }
+
+    /// G-encoding: a malformed release string is rejected UP-FRONT — before any
+    /// ingest write — so NO mapping row (and no nodes) are recorded. Locks the
+    /// "disk/graph mutation must not precede a rejectable parse" ordering.
+    #[tokio::test]
+    async fn mcp_malformed_release_version_records_no_mapping_row() {
+        let (server, blob_dir) = server().await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-bad-encoding", "main").unwrap();
+
+        let err = server
+            .run_ingest(IngestParams {
+                repo: repo_path,
+                artifact_id: "github.com/hylla-io/mcp-bad-encoding".into(),
+                branch: "main".into(),
+                version: "1.2.3-rc.1".into(),
+                blob_root: Some(blob_root),
+            })
+            .await
+            .expect_err("malformed release version must be a loud reject");
+        assert!(
+            matches!(err, IngestToolError::ReleaseVersion(_)),
+            "typed ReleaseVersion reject, got {err:?}"
+        );
+
+        // No committed band, no mapping row: the parse fails before any write.
+        assert!(
+            matches!(
+                server.storage().get_artifact(&artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "malformed version left no ingested artifact"
+        );
+        assert!(
+            server
+                .storage()
+                .snapshot_versions(&artifact)
+                .await
+                .expect("snapshot_versions")
+                .is_empty(),
+            "malformed version left no mapping row"
+        );
+    }
+
+    /// G-encoding: versions recorded via the MCP surface and a value recorded
+    /// exactly as the CLI does (`Version::from_semver(..).value()`) share ONE
+    /// encoding, so the V4 range resolver's `i64` ordering is release order
+    /// across a MIXED CLI+MCP corpus (the mis-ordering bug this unit closes).
+    #[tokio::test]
+    async fn mcp_and_cli_recorded_versions_order_consistently() {
+        let (server, blob_dir) = server().await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-mixed-order", "main").unwrap();
+
+        // Two MCP ingests record 1.0.0 then 1.2.0 (advancing committed bands).
+        for v in ["1.0.0", "1.2.0"] {
+            server
+                .run_ingest(IngestParams {
+                    repo: repo_path.clone(),
+                    artifact_id: "github.com/hylla-io/mcp-mixed-order".into(),
+                    branch: "main".into(),
+                    version: v.into(),
+                    blob_root: Some(blob_root.clone()),
+                })
+                .await
+                .expect("ingest");
+        }
+
+        let rows = server
+            .storage()
+            .snapshot_versions(&artifact)
+            .await
+            .expect("snapshot_versions");
+        let recorded: Vec<i64> = rows.iter().filter_map(|r| r.version).collect();
+        // A CLI ingest of 1.1.0 would record this exact packed value; it sorts
+        // strictly BETWEEN the two MCP-recorded values ⇒ one shared encoding.
+        let cli_1_1_0 = Version::from_semver(1, 1, 0).unwrap().value();
+        let mcp_1_0_0 = Version::from_semver(1, 0, 0).unwrap().value();
+        let mcp_1_2_0 = Version::from_semver(1, 2, 0).unwrap().value();
+        assert!(recorded.contains(&mcp_1_0_0) && recorded.contains(&mcp_1_2_0));
+        assert!(
+            mcp_1_0_0 < cli_1_1_0 && cli_1_1_0 < mcp_1_2_0,
+            "mixed CLI+MCP encodings order by release: {mcp_1_0_0} < {cli_1_1_0} < {mcp_1_2_0}"
         );
     }
 }

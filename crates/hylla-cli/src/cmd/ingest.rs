@@ -4,9 +4,13 @@
 //! The ingest snapshot is auto-derived by ingest-count (next committed band
 //! after the artifact's current max; first ingest = band 1) — the KILLED
 //! unix-timestamp default is gone. Release identity is a SEPARATE axis:
-//! optional `--release-version`/`--release-label` (plus a git repo's auto
-//! first-parent ordinal + hash) is recorded write-once in the snapshot↔version
-//! mapping, except for `--allow-dirty` ingests (F11), which claim none.
+//! optional `--release-version`/`--release-label` is recorded write-once in the
+//! snapshot↔version mapping, except for `--allow-dirty` ingests (F11), which
+//! claim none. A git ingest ALSO records the raw commit `git_hash` — but the
+//! auto first-parent ordinal is NEVER written into the `version` column
+//! (G-encoding, DL-22 F1): `version` stays HOMOGENEOUS (bit-packed
+//! `--release-version` semver XOR `None`) so V4's release-range resolver has one
+//! comparable encoding; the ordinal is derivable from the hash at query time.
 //!
 //! Binding the native pdfium library is opt-in and platform-specific: this
 //! command resolves the `doc.pdfium_lib_path` config key (`hylla-config`'s
@@ -23,7 +27,7 @@ use clap::Args;
 use hylla_blob_fs::FsBlobStore;
 use hylla_config::Resolved;
 use hylla_doc::PdfiumDocLoader;
-use hylla_ingest::{GitError, IngestPipeline, IngestReport, head_provenance};
+use hylla_ingest::{CommitProvenance, GitError, IngestPipeline, IngestReport, head_provenance};
 use hylla_model::{ArtifactRef, Snapshot, Version};
 use hylla_storage::{SnapshotVersion, Storage, StorageError};
 use hylla_storage_libsql::LibsqlStorage;
@@ -43,12 +47,13 @@ pub struct IngestArgs {
     #[arg(long, default_value = "main")]
     pub branch: String,
     /// Semantic release version (`major.minor.patch`) to record for this
-    /// ingest's auto snapshot in the snapshot↔version mapping (F9). Optional:
-    /// a git repo still records its first-parent ordinal as the version, and a
-    /// non-git ingest with no release flags records no mapping row at all.
-    /// Bit-packed via [`Version::from_semver`] (fail-loud when a component is
-    /// ≥ 2^21); takes documented precedence over the auto git ordinal. Any
-    /// prerelease/build tail goes in `--release-label`, never here.
+    /// ingest's auto snapshot in the snapshot↔version mapping (F9). Optional and
+    /// the ONLY way the `version` column is populated (G-encoding, DL-22 F1): a
+    /// git ingest with no `--release-version` records `version: None` (keeping
+    /// only its `git_hash`), and a non-git ingest with no release flags records
+    /// no mapping row at all. Bit-packed via the SHARED [`Version::parse_semver`]
+    /// (the exact encoding MCP/fe-api use; fail-loud when a component is ≥ 2^21).
+    /// Any prerelease/build tail goes in `--release-label`, never here.
     #[arg(long)]
     pub release_version: Option<String>,
     /// Prerelease/build/display label (`rc.1`, `build.7`, …) recorded in the
@@ -74,8 +79,9 @@ pub async fn run(config_path: Option<&Utf8Path>, args: IngestArgs) -> anyhow::Re
     // overflowing `--release-version` used to error only inside
     // `record_release_mapping`, AFTER `ingest` had already committed a band that
     // no retry could reclaim (write-once). Parsing up-front keeps the band
-    // uncommitted on a bad flag. Documented precedence over the auto git ordinal
-    // is preserved: the packed value wins in `record_release_mapping`.
+    // uncommitted on a bad flag. The packed value is the SOLE source of the
+    // mapping's `version` column (G-encoding, DL-22 F1) — an auto git ordinal is
+    // never written there, so there is no ordinal precedence to reconcile.
     let release_version = args
         .release_version
         .as_deref()
@@ -147,29 +153,20 @@ async fn next_committed_snapshot(
     Snapshot::committed(next_band).context("construct next committed ingest snapshot")
 }
 
-/// Parses a bare `major.minor.patch` release string into the bit-packed release
-/// identity ([`Version`], V1b). Fail-loud (F9): exactly three dot-separated
-/// `u32` components, each `< 2^21`; a prerelease/build tail belongs in
-/// `--release-label`, so `1.2.3-rc.1` is a loud error, never a silently
-/// truncated `1.2.3`.
+/// Parses `--release-version` into the bit-packed release identity ([`Version`])
+/// through the SHARED [`Version::parse_semver`] (F2 single-source) — the ONE
+/// semver→identity encoding CLI/MCP/fe-api all use, so the
+/// `snapshot_versions.version` column stays one comparable encoding (a
+/// hand-rolled duplicate here previously risked divergence from that shared
+/// parser). The typed [`hylla_model::release::SemverParseError`] is wrapped with
+/// the CLI flag name as `anyhow` context (fail-loud: exactly three dot-separated
+/// `u32` components each `< 2^21`; a prerelease/build tail belongs in
+/// `--release-label`, so `1.2.3-rc.1` is a loud error, never a truncated
+/// `1.2.3`).
 fn parse_release_version(s: &str) -> anyhow::Result<Version> {
-    let parts: Vec<&str> = s.split('.').collect();
-    let [major, minor, patch] = parts.as_slice() else {
-        anyhow::bail!(
-            "--release-version must be exactly `major.minor.patch` (got {s:?}); \
-             put any prerelease/build tail in --release-label"
-        );
-    };
-    let component = |name: &str, raw: &str| -> anyhow::Result<u32> {
-        raw.parse::<u32>()
-            .with_context(|| format!("--release-version {name} component {raw:?} is not a u32"))
-    };
-    Version::from_semver(
-        component("major", major)?,
-        component("minor", minor)?,
-        component("patch", patch)?,
-    )
-    .context("pack --release-version (each component must be < 2^21)")
+    Version::parse_semver(s).with_context(|| {
+        format!("--release-version {s:?} (put any prerelease/build tail in --release-label)")
+    })
 }
 
 /// Records the write-once snapshot↔version mapping row for this ingest, or
@@ -177,12 +174,9 @@ fn parse_release_version(s: &str) -> anyhow::Result<Version> {
 ///
 /// F11: `allow_dirty` ingests record NO row (dirty tree matches no commit).
 /// Otherwise git provenance is resolved via [`head_provenance`] (a non-git root
-/// is fine — `None`, no hash; any other git error is fail-loud). The recorded
-/// `version` is the pre-validated `--release-version` bit-pack when given
-/// (documented precedence over the auto ordinal), else the git first-parent
-/// ordinal, else `None`. A non-git ingest with no release flags claims nothing →
-/// no row. Duplicate `(artifact, snapshot)` is a loud
-/// [`StorageError::SnapshotVersionConflict`].
+/// is fine — `None`, no hash; any other git error is fail-loud) and the row is
+/// composed by [`build_release_mapping`]. Duplicate `(artifact, snapshot)` is a
+/// loud [`StorageError::SnapshotVersionConflict`].
 ///
 /// `release_version` arrives ALREADY validated + bit-packed (an `i64` from
 /// [`parse_release_version`] hoisted to the top of [`run`]) — this fn performs
@@ -208,20 +202,51 @@ async fn record_release_mapping(
                 .context("resolve git HEAD provenance for snapshot↔version mapping"));
         }
     };
-    let version = release_version.or_else(|| provenance.as_ref().map(|p| p.ordinal));
-    let git_hash = provenance.map(|p| p.hash);
-    if version.is_none() && release_label.is_none() && git_hash.is_none() {
-        return Ok(());
-    }
-    let mapping = SnapshotVersion {
+    let Some(mapping) = build_release_mapping(
         snapshot,
-        version,
-        label: release_label,
-        git_hash,
+        release_version,
+        release_label,
+        provenance.as_ref(),
+    ) else {
+        return Ok(());
     };
     Storage::record_snapshot_version(storage, artifact, &mapping)
         .await
         .map_err(|e| anyhow::Error::new(e).context("record snapshot↔version mapping row"))
+}
+
+/// Composes the write-once snapshot↔version mapping row (pure, no I/O), or
+/// `None` when there is no release identity to claim (a non-git ingest with no
+/// `--release-version`/`--release-label`).
+///
+/// HOMOGENEOUS `version` encoding (G-encoding, DL-22 F1): the recorded `version`
+/// is the pre-bit-packed `--release-version` (an EXPLICIT semver release) XOR
+/// `None`. An auto-derived git first-parent ordinal is NEVER written into the
+/// `version` column — a git ingest with no `--release-version` records
+/// `version: None` while KEEPING `git_hash` (the ordinal stays derivable from
+/// the hash at query time via V4's hash→ordinal→snapshot resolution). Mixing a
+/// raw ordinal with bit-packed semver in one column would mis-order V4's
+/// release-range resolver, so the column stays one comparable encoding by
+/// construction.
+fn build_release_mapping(
+    snapshot: Snapshot,
+    release_version: Option<i64>,
+    release_label: Option<String>,
+    provenance: Option<&CommitProvenance>,
+) -> Option<SnapshotVersion> {
+    let git_hash = provenance.map(|p| p.hash.clone());
+    // EXPLICIT semver only: the auto git ordinal is intentionally dropped from
+    // the `version` column (kept as `git_hash`), keeping the column homogeneous.
+    let version = release_version;
+    if version.is_none() && release_label.is_none() && git_hash.is_none() {
+        return None;
+    }
+    Some(SnapshotVersion {
+        snapshot,
+        version,
+        label: release_label,
+        git_hash,
+    })
 }
 
 /// Resolves `doc.pdfium_lib_path` from `config_path`'s cascade and, when
@@ -638,12 +663,14 @@ mod tests {
     /// covers the whole `parse_release_version` fail surface, not one variant.
     ///
     /// GAP (honest): the git-repo mapping path — where no `--release-version` is
-    /// given and the recorded `version` is the auto first-parent ordinal plus
-    /// `git_hash` — is NOT covered at the CLI level here. Building a real git
-    /// fixture needs either a `gix` dev-dep (not present on `hylla-cli`, and
-    /// agents never add deps) or a `git` subprocess (forbidden in tests). That
-    /// path IS covered by `hylla-ingest`'s own `git.rs` provenance tests against
-    /// real fixtures; only the thin CLI wiring of it is unexercised.
+    /// given and the recorded row is `version: None` + `git_hash` (G-encoding
+    /// F1) — has its version-SELECTION logic locked by
+    /// `auto_git_ingest_records_null_version_keeping_git_hash` (a synthetic
+    /// `CommitProvenance`), but the `head_provenance` WIRING is not exercised
+    /// end-to-end here: a real git fixture needs a `gix` dev-dep (not on
+    /// `hylla-cli`, and agents never add deps) or a `git` subprocess (forbidden
+    /// in tests). `head_provenance` itself IS covered by `hylla-ingest`'s own
+    /// `git.rs` provenance tests against real fixtures.
     #[tokio::test]
     async fn non_numeric_release_version_rejected_before_any_write_leaves_no_artifact() {
         let (_repo_dir, repo) = tiny_repo();
@@ -701,6 +728,90 @@ mod tests {
         assert!(
             parse_release_version("2097152.0.0").is_err(),
             "component >= 2^21 is a typed overflow"
+        );
+    }
+
+    /// F2 single-source: the CLI `parse_release_version` produces the EXACT
+    /// packed value the shared `Version::parse_semver` does (they ARE the same
+    /// call now — this locks that they never diverge). The recorded encoding is
+    /// therefore byte-identical to the MCP/fe-api surfaces.
+    #[test]
+    fn parse_release_version_is_the_shared_parse_semver_encoding() {
+        for s in ["0.0.0", "1.2.3", "1.10.0", "2097151.2097151.2097151"] {
+            assert_eq!(
+                parse_release_version(s).unwrap().value(),
+                Version::parse_semver(s).unwrap().value()
+            );
+        }
+    }
+
+    /// G-encoding F1: an AUTO-GIT ingest (git provenance present, NO explicit
+    /// `--release-version`) records `version: None` while KEEPING `git_hash` —
+    /// the raw first-parent ordinal is NEVER written into the `version` column.
+    /// This locks the DL-22 fix at the exact composition point (a synthetic
+    /// [`CommitProvenance`] stands in for `head_provenance`, so no git fixture /
+    /// forbidden subprocess is needed to exercise the version-selection logic).
+    #[test]
+    fn auto_git_ingest_records_null_version_keeping_git_hash() {
+        let prov = CommitProvenance {
+            ordinal: 42,
+            hash: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef".to_string(),
+        };
+        let mapping = build_release_mapping(
+            Snapshot::committed(1).unwrap(),
+            None, // no explicit --release-version
+            None, // no --release-label
+            Some(&prov),
+        )
+        .expect("git provenance ⇒ a row is recorded (for the hash)");
+        assert_eq!(
+            mapping.version, None,
+            "auto git ordinal must NOT be written into the version column"
+        );
+        assert_eq!(
+            mapping.git_hash.as_deref(),
+            Some("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"),
+            "git_hash is kept (the ordinal is derivable from it at query time)"
+        );
+        assert_eq!(mapping.label, None);
+    }
+
+    /// G-encoding F1: an EXPLICIT `--release-version` (already bit-packed) is the
+    /// ONLY thing that populates the `version` column, and it does so even with
+    /// git provenance present — the ordinal is still dropped, the hash still
+    /// kept. Records byte-identically to the model bit-pack.
+    #[test]
+    fn explicit_release_version_populates_version_and_still_keeps_hash() {
+        let prov = CommitProvenance {
+            ordinal: 7,
+            hash: "cafebabecafebabecafebabecafebabecafebabe".to_string(),
+        };
+        let packed = Version::from_semver(1, 2, 3).unwrap().value();
+        let mapping = build_release_mapping(
+            Snapshot::committed(1).unwrap(),
+            Some(packed),
+            None,
+            Some(&prov),
+        )
+        .expect("explicit release ⇒ a row");
+        assert_eq!(
+            mapping.version,
+            Some(packed),
+            "explicit bit-packed semver is the sole version-column source"
+        );
+        assert_eq!(
+            mapping.git_hash.as_deref(),
+            Some("cafebabecafebabecafebabecafebabecafebabe"),
+            "hash still recorded alongside the explicit version"
+        );
+    }
+
+    /// A non-git ingest with no release flags claims NOTHING → no row composed.
+    #[test]
+    fn non_git_no_flags_composes_no_mapping_row() {
+        assert!(
+            build_release_mapping(Snapshot::committed(1).unwrap(), None, None, None).is_none(),
+            "nothing to claim ⇒ no row"
         );
     }
 }

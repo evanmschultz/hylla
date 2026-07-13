@@ -38,6 +38,44 @@ pub enum SemverComponent {
     Patch,
 }
 
+/// Why a release-version STRING failed to parse into a [`Version`] — the
+/// string-shape failures that [`Version::from_semver`]'s purely-numeric API
+/// cannot itself express (arity, non-numeric text). Typed so every ingest
+/// surface (CLI/MCP/fe-api) branches on the variant, never on `Display` text.
+///
+/// Exists so the ONE semver→identity encoding is truly single-sourced
+/// ([`Version::parse_semver`]): before it, each surface parsed its own way and
+/// the raw-`i64` surfaces (MCP/fe-api) wrote UN-packed values into the shared
+/// `snapshot_versions.version` column, mis-ordering the V4 range resolver.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SemverParseError {
+    /// Not exactly three dot-separated components — a two-part `1.2`, an empty
+    /// string, or a prerelease/build tail (`1.2.3-rc.1`). The tail rides a
+    /// separate label column, so it is a loud reject here, never truncated onto
+    /// a lossy `major.minor.patch`.
+    #[error(
+        "release version must be `major.minor.patch` (got {input:?}); \
+         put any prerelease/build tail in a separate label"
+    )]
+    Shape {
+        /// The offending input, quoted for the operator.
+        input: String,
+    },
+    /// A component was not a base-10 `u32` (empty, signed, or non-numeric).
+    #[error("release version {component} component {value:?} is not a u32")]
+    Component {
+        /// Which of `major`/`minor`/`patch` failed.
+        component: &'static str,
+        /// The raw component text.
+        value: String,
+    },
+    /// A component parsed as `u32` but `>= 2^21` — the packed-field overflow
+    /// from [`Version::from_semver`], carried transparently so callers keep the
+    /// typed [`SemverComponent`].
+    #[error(transparent)]
+    Overflow(#[from] ModelError),
+}
+
 /// A bit-packed release identity whose raw `i64` [`value`](Version::value) sorts
 /// in release order (`major` dominates `minor` dominates `patch`).
 ///
@@ -82,6 +120,44 @@ impl Version {
             | (i64::from(minor) << Self::COMPONENT_BITS)
             | i64::from(patch);
         Ok(Self(packed))
+    }
+
+    /// Parses a bare `major.minor.patch` release STRING into the bit-packed
+    /// identity — the ONE semver→`Version` encoding every ingest surface shares
+    /// (CLI `--release-version`, MCP `hylla_ingest`, fe-api `ingest_start`) so a
+    /// single `snapshot_versions.version` column never mixes encodings. Mixing
+    /// (raw caller `i64` vs bit-pack) mis-orders the V4 snapshot↔version range
+    /// resolver; routing every surface through here makes the column one
+    /// encoding by construction.
+    ///
+    /// Fail-loud: exactly three dot-separated `u32` components, each `< 2^21`.
+    /// A prerelease/build tail (`1.2.3-rc.1`) is a loud
+    /// [`SemverParseError::Shape`] (four+ split parts), never silently dropped —
+    /// the tail has no numeric release order and belongs on a separate label.
+    ///
+    /// # Errors
+    /// [`SemverParseError::Shape`] (wrong component count),
+    /// [`SemverParseError::Component`] (a component is not a `u32`), or
+    /// [`SemverParseError::Overflow`] (a component `>= 2^21`, from
+    /// [`Version::from_semver`]).
+    pub fn parse_semver(input: &str) -> Result<Self, SemverParseError> {
+        let parts: Vec<&str> = input.split('.').collect();
+        let [major, minor, patch] = parts.as_slice() else {
+            return Err(SemverParseError::Shape {
+                input: input.to_owned(),
+            });
+        };
+        let component = |component: &'static str, raw: &str| -> Result<u32, SemverParseError> {
+            raw.parse::<u32>().map_err(|_| SemverParseError::Component {
+                component,
+                value: raw.to_owned(),
+            })
+        };
+        Ok(Self::from_semver(
+            component("major", major)?,
+            component("minor", minor)?,
+            component("patch", patch)?,
+        )?)
     }
 
     /// Wraps a raw packed value read back from storage (`snapshot_versions.
@@ -213,6 +289,56 @@ mod tests {
         assert_eq!(json, ((1_i64 << 42) | (2_i64 << 21) | 3).to_string());
         let back: Version = serde_json::from_str(&json).unwrap();
         assert_eq!(back, v);
+    }
+
+    #[test]
+    fn parse_semver_matches_from_semver_bitpack() {
+        // The shared string encoding produces the EXACT packed value the numeric
+        // API does — the invariant every ingest surface relies on to keep one
+        // encoding per column.
+        for (s, ma, mi, pa) in [("0.0.0", 0, 0, 0), ("1.2.3", 1, 2, 3), ("1.10.0", 1, 10, 0)] {
+            assert_eq!(
+                Version::parse_semver(s).unwrap(),
+                Version::from_semver(ma, mi, pa).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn parse_semver_rejects_wrong_arity_and_prerelease_tail() {
+        // A prerelease tail splits to four parts (`1`,`2`,`3-rc`,`1`) ⇒ Shape;
+        // a two-part `1.2` ⇒ Shape. Never truncated to a lossy triple.
+        assert_eq!(
+            Version::parse_semver("1.2.3-rc.1").unwrap_err(),
+            SemverParseError::Shape {
+                input: "1.2.3-rc.1".to_owned()
+            }
+        );
+        assert_eq!(
+            Version::parse_semver("1.2").unwrap_err(),
+            SemverParseError::Shape {
+                input: "1.2".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn parse_semver_reports_non_numeric_and_overflow_components() {
+        assert_eq!(
+            Version::parse_semver("1.x.3").unwrap_err(),
+            SemverParseError::Component {
+                component: "minor",
+                value: "x".to_owned()
+            }
+        );
+        // 2^21 overflows the packed field — carried transparently from from_semver.
+        assert_eq!(
+            Version::parse_semver("2097152.0.0").unwrap_err(),
+            SemverParseError::Overflow(ModelError::SemverOverflow {
+                component: SemverComponent::Major,
+                value: 2_097_152
+            })
+        );
     }
 
     #[test]

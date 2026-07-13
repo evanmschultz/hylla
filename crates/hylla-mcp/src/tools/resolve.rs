@@ -494,4 +494,57 @@ mod tests {
             }
         );
     }
+
+    /// G-encoding (DL-22 F2/V4): a corpus MIXES explicit-semver rows with
+    /// auto-git rows that carry `version: None` + a `git_hash` (the DL-22 F1
+    /// homogeneous encoding — the raw first-parent ordinal is NEVER stored in the
+    /// `version` column). A version-range resolves over ONLY the semver rows; the
+    /// null-version auto-git rows are excluded — they can neither mis-order the
+    /// result nor manufacture a false `EmptyWindow` from an ordinal — while the
+    /// SAME auto-git rows stay resolvable by git-hash. This locks the invariant
+    /// end-to-end for the two resolvers.
+    #[test]
+    fn version_range_excludes_null_auto_git_rows_yet_git_hash_still_resolves_them() {
+        // snap1: v1.0.0 (explicit), snap2: auto-git NULL (hash "git2"),
+        // snap3: v2.0.0 (explicit), snap4: auto-git NULL (hash "git4"). The two
+        // NULL rows straddle the semver rows on the snapshot axis on purpose: a
+        // by-snapshot fold that failed to skip them could pick a wrong bound.
+        let mixed = vec![
+            SnapshotVersion {
+                snapshot: Snapshot::committed(1).unwrap(),
+                version: Some(v(1, 0, 0).value()),
+                label: None,
+                git_hash: Some("git1".to_string()),
+            },
+            SnapshotVersion {
+                snapshot: Snapshot::committed(2).unwrap(),
+                version: None,
+                label: None,
+                git_hash: Some("git2".to_string()),
+            },
+            SnapshotVersion {
+                snapshot: Snapshot::committed(3).unwrap(),
+                version: Some(v(2, 0, 0).value()),
+                label: None,
+                git_hash: Some("git4".to_string()),
+            },
+        ];
+
+        // [v1.0.0, v2.0.0] resolves to the SEMVER rows' snapshots (1 and 3); the
+        // interleaved NULL row at snap2 is neither a bound nor a false empty
+        // window.
+        let bounds = resolve_version_range(&mixed, Some(v(1, 0, 0)), Some(v(2, 0, 0))).unwrap();
+        assert_eq!(bounds.lower, Some(Snapshot::committed(1).unwrap()));
+        assert_eq!(bounds.upper, Some(Snapshot::committed(3).unwrap()));
+
+        // An open-above floor at v1.5.0 snaps UP to the v2.0.0 row (snap 3),
+        // never to the NULL row — the NULL row has no version to satisfy against.
+        let floor = resolve_version_range(&mixed, Some(v(1, 5, 0)), None).unwrap();
+        assert_eq!(floor.lower, Some(Snapshot::committed(3).unwrap()));
+
+        // The SAME auto-git NULL row is still resolvable by git-hash → its
+        // snapshot (hash→snapshot, per resolve_git_hash_range, unbroken).
+        let by_hash = resolve_git_hash_range(&mixed, Some("git2"), None).unwrap();
+        assert_eq!(by_hash.lower, Some(Snapshot::committed(2).unwrap()));
+    }
 }

@@ -186,7 +186,7 @@ async fn seed_fixture(api: &dyn FeApi) -> Result<(), BoxError> {
         .ingest_start(IngestRequest {
             repo,
             artifact: seed_fixture_artifact(),
-            version: 1,
+            version: "0.0.1".into(),
         })
         .await?;
     tracing::info!(

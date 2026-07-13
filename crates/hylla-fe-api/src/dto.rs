@@ -36,6 +36,13 @@ pub enum FeError {
     /// An `ArtifactRef`/other domain-value construction failed on FE input.
     #[error(transparent)]
     InvalidInput(#[from] ModelError),
+    /// A FE-supplied `version` release string was not a bit-packable
+    /// `major.minor.patch`. Parsed UP-FRONT (before any ingest write) via the
+    /// shared [`hylla_model::release::Version::parse_semver`] — the exact
+    /// encoding CLI/MCP use — so a malformed identity strands no rows and a
+    /// well-formed one records byte-identically (one encoding per column).
+    #[error(transparent)]
+    ReleaseVersion(#[from] hylla_model::release::SemverParseError),
     /// A FE-supplied identifier did not resolve to a known entity.
     ///
     /// NOTE (U8): this variant's name is a historical artifact of the
@@ -156,11 +163,16 @@ pub struct IngestRequest {
     pub repo: Utf8PathBuf,
     /// The artifact identity to ingest this repo state under.
     pub artifact: ArtifactRef,
-    /// Caller-supplied RELEASE identity for this ingest, recorded write-once in
-    /// the snapshot↔version mapping (NOT the snapshot axis). The snapshot itself
-    /// is auto-derived by ingest-count (next committed band), matching the CLI /
-    /// MCP — so this value never determines where the graph rows land (DL-18).
-    pub version: i64,
+    /// Caller-supplied RELEASE identity for this ingest as a bare
+    /// `major.minor.patch` semver STRING (matching the CLI's `--release-version`
+    /// UX), bit-packed via the shared [`hylla_model::release::Version::parse_semver`]
+    /// and recorded write-once in the snapshot↔version mapping (NOT the snapshot
+    /// axis). The snapshot itself is auto-derived by ingest-count (next committed
+    /// band), so this value never determines where graph rows land (DL-18).
+    /// Taking the semver STRING — rather than a raw `i64` — keeps the recorded
+    /// encoding IDENTICAL to a CLI / MCP ingest (one encoding per
+    /// `snapshot_versions.version` column; else the V4 range resolver mis-orders).
+    pub version: String,
 }
 
 /// Counts from one completed ingest run.
