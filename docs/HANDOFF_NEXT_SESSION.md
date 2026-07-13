@@ -14,41 +14,60 @@
 
 ## 1. BLOCKING architectural finding — versioning ≠ per-edit (dev ruling 2026-07-12, NOT yet executed)
 
-**Dev's model (ratified, authoritative):** Hylla graph node IDs are ALWAYS path-deterministic.
-Path changes → NEW id; the OLD id's window is closed + maintained **ONLY IF that state reached a
-git/version COMMIT**. Time-traversal is by version-number OR git-hash. As a node's code updates
-across COMMITS: old version window closes, new opens, edges repoint. **Within a single
-uncommitted GDD edit session, a node created/changed before git/version commit is just REWRITTEN
-in place — Hylla does NOT persist graph versions that never reached a commit.**
+**Dev's model (ratified, authoritative) — THREE distinct temporal concepts, do not conflate:**
+- **version** = the literal RELEASE identity: semver (code), release/edition number (papers,
+  books, other media). Converted to a monotonic `i64` so `< > = ge le` always work: semver
+  `x.y.z` → `x*10^6 + y*10^4 + z` (approx — exact algo TBD/retrievable, was defined earlier).
+  Git hashes convert to `i64` similarly via a RETRACEABLE, chronologically-ordered algo (same
+  comparison ops). This is the canonical published-version axis.
+- **snapshot** = a simple monotonic `i64` starting at 1 = Hylla INGESTION COUNT. Each ingest =
+  the next snapshot int; each snapshot MAPS TO a version (a semver / git-hash / release num).
+  Cheap sequential counter, but anchored to a real version.
+- **GDD working versions** = snapshots with DECIMALS (e.g. `1.23`) during an uncommitted edit
+  session. The moment a working state is emphatically connected to a git hash / release semver
+  (i.e. COMMITTED), it is PROMOTED to the next-highest INTEGER snapshot. Uncommitted decimal
+  states are NOT persisted as history — they are rewritten in place until promotion.
+
+Node IDs are ALWAYS path-deterministic: path changes → NEW id; the OLD id's window closes + is
+maintained ONLY IF that state reached an integer-promoted (committed) snapshot. Edges repoint
+across committed snapshots. Hylla does NOT persist graph history for decimal working states that
+never got promoted to a git-hash/semver commit.
 
 **What the code does today (verified file:line):**
-- `crates/hylla-model/src/version.rs`: `Version` = "monotonic, CALLER-SUPPLIED snapshot version
-  number"; forward-only per (artifact,branch). ✅ MATCHES the model — version = a commit/snapshot.
-- `crates/hylla-ingest/src/pipeline.rs`: ingest takes `version` as a caller arg, rejects
-  non-forward vs recorded `latest_version`. ✅ MATCHES.
-- `crates/hylla-mcp/src/tools/gdd.rs:533-544` `next_version = max(artifact_head, node_max)+1`:
-  the GDD edit leg AUTO-MINTS A NEW VERSION WINDOW ON EVERY `edit_region`/whole-file leg. ❌
-  DIVERGES — treats each uncommitted edit as a persisted snapshot.
-- `rg git_hash|git_commit|commit_id crates/` → ZERO. Git-hash-anchored versioning (a defining
-  feature per dev) is UNBUILT; only the caller-supplied integer `Version` exists.
+- `crates/hylla-model/src/version.rs` `Version(i64)`: docstring calls it a "monotonic,
+  CALLER-SUPPLIED snapshot version number" — this type is actually the SNAPSHOT int, MISNAMED
+  `Version` (conflates the dev's version-vs-snapshot). Forward-only per (artifact,branch) ✅, but
+  the naming needs a delta (a `Snapshot` int + a separate `Version`/release axis).
+- `crates/hylla-ingest/src/pipeline.rs`: ingest takes the snapshot int as a caller arg, rejects
+  non-forward vs recorded `latest_version`. ✅ snapshot-monotonic part correct.
+- **UNBUILT**: semver→i64 and git-hash→i64 conversion (`rg git_hash|git_commit|commit_id crates/`
+  → ZERO); the version↔snapshot mapping; the whole release-version axis. Only the bare snapshot
+  int exists.
+- **DIVERGES**: `crates/hylla-mcp/src/tools/gdd.rs:533-544` `next_version = max(artifact_head,
+  node_max)+1` — the GDD edit leg mints a new INTEGER snapshot window on EVERY `edit_region`.
+  Correct model = a decimal working snapshot rewritten in place, promoted to the next integer
+  only at commit (git-hash/semver connection). Per-edit integer minting is the bug.
 
 **Consequence:** the entire G3/G5 contained-child re-ingest tar pit (4 fix→verify rounds, §3
-below) was built on the wrong premise that each edit persists a version. Under the correct model,
-uncommitted GDD edits rewrite the working graph in place → the "which stored node does this
-re-parsed block map to across N persisted per-edit versions" problem largely EVAPORATES, and CAS
-drift-detection keys on content/region_hash within the working state, not on an ever-incrementing
-per-edit `version_start`.
+below) rests on the wrong premise that each edit persists an integer snapshot. Under the correct
+model, uncommitted GDD edits rewrite the working (decimal) graph in place → the "which stored node
+does this re-parsed block map to across N persisted per-edit snapshots" problem largely
+EVAPORATES; CAS keys on content/region_hash within the working state, not an ever-incrementing
+`version_start`.
 
-**NEXT-SESSION FIRST TASK (discuss w/ dev, then execute):** redesign the GDD edit leg to
-rewrite-in-place until a commit boundary; version windows close only at git/version commit.
-Decide: (a) what a "commit" is for the working GDD store (git commit hook? explicit
-version-commit MCP op?); (b) git-hash anchoring — build now or stage (roadmap)? (c) re-scope G3
+**NEXT-SESSION FIRST TASK (discuss w/ dev, then execute):** (a) build the version axis — semver→
+i64 + git-hash→i64 (retraceable, chronological) converters + the snapshot↔version mapping; rename
+code `Version(i64)` → `Snapshot` and add the real `Version`/release type. (b) GDD edit leg =
+decimal working snapshots rewritten in place; promote to next integer snapshot ONLY on commit
+(define what "commit" is: git commit hook? explicit version-commit MCP op?). (c) re-scope G3
 contained-reingest + G5 CAS under the corrected model — much of rounds 2–4 complexity may be
-DELETED, not fixed. SPEC §6.7.x + §2.10 versioning text may need a delta making the
-commit-boundary-vs-per-edit distinction explicit (model is right; the GDD leg misread it).
+DELETED, not fixed. SPEC §2.10/§6.7.x/§6.9 versioning text needs a delta making the
+version-vs-snapshot-vs-decimal-working distinction explicit (model is right; the code/naming and
+the GDD leg misread it).
 
 **F2 sub-ruling (dev, folded in):** wrap-a-decl-in-new-scope (`a::m`→`a::b::m`) = path changed =
-NEW id; old id CLOSES (maintained iff it reached a commit). NO implicit move/refresh.
+NEW id; old id CLOSES (maintained iff it reached a committed/integer-promoted snapshot). NO
+implicit move/refresh.
 
 ## 2. Lane state — 3 lanes + core-wave-1 COMMITTED & gate-green; core-wave-2 UNCOMMITTED
 
@@ -121,6 +140,8 @@ community files + CI hygiene) done wave-0.
 
 ## 7. Open decisions queued for dev
 
-§1 GDD-versioning redesign (commit-boundary definition; git-hash build-now-vs-stage) · OQ7
-audit.db retention default · OQ8 consumer-driven vs hylla-driven enrichment spawn reconciliation ·
-4-lane merge consent · whether to push.
+§1 version-axis + GDD redesign: exact semver→i64 algo (`x*10^6+y*10^4+z`?) + git-hash→i64
+(retraceable/chronological) build-now-vs-stage; `Version(i64)`→`Snapshot` rename + real `Version`
+release type; GDD decimal-working + integer-promote-at-commit; what "commit" is · OQ7 audit.db
+retention default · OQ8 consumer-driven vs hylla-driven enrichment spawn · 4-lane merge consent ·
+whether to push.
