@@ -70,7 +70,8 @@ upstream[4]{id,what,workaround,fix_signal}:
 
 ```toon
 trust_resid[2]{id,what,why_accepted,revisit}:
-  TR1,"trust-path matching applies NFC + Unicode SIMPLE case-fold only; locale-specific folds (ß↔ss, İ↔i, etc.) NOT applied","those graphemes name DIFFERENT directories on mainstream filesystems (APFS/NTFS) so no same-dir false-trust hole; full locale fold = ICU-scale dep, YAGNI for MVP; trust gates the user's OWN repos + T2 fs::canonicalize is the enforcement-point defense","a filesystem that folds them to one dir enters scope, OR full-fold demanded"
+  TR1,"trust-path matching applies NFC + Unicode FULL case-fold (focaccia 2.0.0 CaseFold::Full — no simple-fold API; Full folds ß→ss = OVER-deny on denied side = false-deny-safe) on denied prefixes; trusted prefixes = byte-exact post-NFC; İ↔i NOT folded (İ→i+combining-dot ≠ ascii i)","exotic folds name DIFFERENT dirs on APFS/NTFS so no same-dir false-trust hole; full ICU locale fold = YAGNI for MVP; trust gates the user's OWN repos + T2 fs::canonicalize is the enforcement-point defense","a filesystem that folds them to one dir enters scope, OR full-fold demanded"
+  TR3,"NTFS/ext4 are normalization-PRESERVING: a canonically-equivalent NFD-named sibling dir (byte-different on disk) matches an NFC-stored trusted prefix post-NFC → trust extends to a DIFFERENT directory there","different-dir divergence, outside the same-dir authority-hole bar; edge case (user-created NFD sibling of a trusted dir); T2 fs::canonicalize normalizes real paths at enforcement","if different-dir trust-extension proves exploitable in practice; add per-FS normalization awareness"
   TR2,"settings-layer trust match is lexical (no symlink resolution) — pre-clone path recording needs it","enforcement point (T2 MCP gate) fs::canonicalize()s the real existing repo root before trust_check, closing the symlink escape where it matters","T2 must carry the canonicalize step (DL-12); if a caller gates without it, re-open"
 ```
 

@@ -185,3 +185,14 @@ NOT chased further. Rationale: trust gates the user's OWN repos (attacker = the 
 enforcement-point defense is T2 `fs::canonicalize` on the real (existing) repo root; the settings
 layer is defense-in-depth. Diminishing returns past NFC+fold — dev reviews at MVP-complete. This
 is the LAST trust-match falsification round; after it lands green, T1 closes.
+
+## DL-15 · T1 CLOSED — trust gate committed (fec418c); focaccia Full-fold deviation ratified
+T1-fix2 PASS both proof + final falsification (38/38 tests). RATIFIED deviations from DL-14
+wording, both strictly safer: (1) focaccia 2.0.0 exposes only CaseFold::Full (no simple-fold) —
+Full folds ß→ss, which OVER-denies on the denied side = false-deny-safe, never over-trust
+(trusted stays byte-exact post-NFC); (2) İ→i+combining-dot ≠ ascii-i so İ↔i correctly NOT
+folded. Documented residuals: TR1 (fold coverage), TR3 (NTFS/ext4 normalization-preserving →
+different-dir NFD-sibling trust extension, outside the same-dir bar; T2 canonicalize covers it).
+T1 (settings substrate) COMMITTED fec418c on lane-persistence. T2 (MCP refusal gate — MUST
+fs::canonicalize repo root before trust_check), T3 (CLI prompt), T4 (Tauri dialog) = post-merge
+units. Trust popup SUBSTRATE done.
