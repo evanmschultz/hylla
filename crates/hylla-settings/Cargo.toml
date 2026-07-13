@@ -18,6 +18,8 @@ thiserror = { workspace = true }
 camino = { workspace = true }
 time = { workspace = true }
 tokio = { workspace = true }
+unicode-normalization = "0.1.25"
+focaccia = "2.0.0"
 
 [dev-dependencies]
 tempfile = { workspace = true }

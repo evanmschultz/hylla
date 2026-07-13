@@ -24,6 +24,7 @@ mod harness;
 mod migrate;
 mod prompt;
 mod settings;
+mod trust;
 mod util;
 mod workflow;
 
@@ -32,6 +33,7 @@ pub use harness::{ApiAuthMode, HarnessProfile, OutputMode};
 pub use migrate::SCHEMA_VERSION;
 pub use prompt::PromptTemplate;
 pub use settings::SettingEntry;
+pub use trust::{TrustDecision, TrustKind, TrustedPath};
 pub use util::Listing;
 pub use workflow::WorkflowDef;
 
@@ -85,10 +87,11 @@ impl SettingsDb {
 mod tests {
     use super::*;
 
-    /// Acceptance (a): a fresh open migrates to exactly the four v1 tables at
-    /// `user_version = 1`, and re-opening the same file is idempotent.
+    /// Acceptance (a): a fresh open migrates through every step to
+    /// `user_version = SCHEMA_VERSION` (v2), creating all base + trust tables,
+    /// and re-opening the same file is idempotent.
     #[tokio::test]
-    async fn fresh_open_creates_four_tables_at_version_one() {
+    async fn fresh_open_creates_tables_at_current_version() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
@@ -97,13 +100,14 @@ mod tests {
 
         let v = pragma_user_version(&db).await;
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(v, 1);
+        assert_eq!(v, 2);
 
         for table in [
             "settings",
             "harness_profiles",
             "prompt_templates",
             "workflow_defs",
+            "trusted_paths",
         ] {
             let mut rows = db
                 .conn()
@@ -122,9 +126,9 @@ mod tests {
             assert_eq!(name, table);
         }
 
-        // Re-open the same file: migration is a no-op, still at v1.
+        // Re-open the same file: migration is a no-op, still at current.
         let db2 = SettingsDb::open(&path).await.expect("reopen");
-        assert_eq!(pragma_user_version(&db2).await, 1);
+        assert_eq!(pragma_user_version(&db2).await, SCHEMA_VERSION);
     }
 
     /// A file stamped with a future `user_version` is refused, not read through
@@ -143,9 +147,62 @@ mod tests {
             err,
             SettingsError::UnsupportedSchemaVersion {
                 found: 999,
-                supported: 1
+                supported: 2
             }
         ));
+    }
+
+    /// A real on-disk v1 file (base tables + `user_version = 1`, no
+    /// `trusted_paths`) migrates UP to v2 on open: the trust table appears, the
+    /// version advances, and a second open is a no-op. Locks the WAVE2 T1
+    /// step-migration + its idempotence.
+    #[tokio::test]
+    async fn v1_file_migrates_to_v2_idempotently() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+
+        // Build a v1-shaped file directly (base tables + version stamp 1),
+        // deliberately WITHOUT trusted_paths, to simulate an older release.
+        {
+            let raw = libsql::Builder::new_local(path.as_std_path())
+                .build()
+                .await
+                .expect("build");
+            let conn = raw.connect().expect("connect");
+            conn.execute_batch(
+                "CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, \
+                 value TEXT NOT NULL, updated_at TEXT NOT NULL); \
+                 PRAGMA user_version = 1;",
+            )
+            .await
+            .expect("seed v1");
+        }
+
+        // Open migrates 1 -> 2.
+        let db = SettingsDb::open(&path).await.expect("open v1 file");
+        assert_eq!(pragma_user_version(&db).await, 2);
+
+        // trusted_paths now exists and the trust API works.
+        db.trust_set(
+            "/seed/repo",
+            crate::TrustKind::Repo,
+            crate::TrustDecision::Trusted,
+        )
+        .await
+        .expect("trust_set after migrate");
+        assert_eq!(
+            db.trust_check("/seed/repo/x").await.expect("check"),
+            crate::TrustDecision::Trusted
+        );
+
+        // Re-open: idempotent no-op, still v2, data preserved.
+        let db2 = SettingsDb::open(&path).await.expect("reopen");
+        assert_eq!(pragma_user_version(&db2).await, 2);
+        assert_eq!(
+            db2.trust_check("/seed/repo/y").await.expect("check2"),
+            crate::TrustDecision::Trusted
+        );
     }
 
     /// Reads `PRAGMA user_version` as an `i64` (test helper).

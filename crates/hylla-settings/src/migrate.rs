@@ -7,15 +7,17 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! There is exactly one version today (v1). Future changes add a `migrate_v1_to_v2`
-//! step + bump [`SCHEMA_VERSION`]; the v1 DDL below is FROZEN once shipped.
+//! Two versions today (v1 base tables, v2 `trusted_paths`). Each future change
+//! appends a `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and
+//! bumps [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once
+//! released — later reshapes are new steps, never edits to an old block.
 
 use libsql::Connection;
 
 use crate::SettingsError;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch`. The `user_version` stamp is a SEPARATE `execute_batch`
@@ -76,6 +78,22 @@ CREATE TABLE IF NOT EXISTS workflow_defs (
 );
 "#;
 
+/// The v2 DDL: the `trusted_paths` table backing the GDD/edit trust gate
+/// (WAVE2 T1). Rows are canonical-absolute paths (see [`crate::trust`]) with a
+/// coarse `kind` (a `repo` covers its subtree exactly like a `dir`; the label
+/// is UX metadata) and an explicit `trusted`/`denied` `decision`. The domain
+/// `CHECK`s mirror the typed enums as defense-in-depth: a raw insert that
+/// bypasses the typed repo still cannot store an out-of-domain `kind`/`decision`.
+/// FROZEN once shipped.
+const DDL_V2: &str = r#"
+CREATE TABLE IF NOT EXISTS trusted_paths (
+    path       TEXT PRIMARY KEY NOT NULL,
+    kind       TEXT NOT NULL CHECK (kind IN ('dir','repo')),
+    decision   TEXT NOT NULL CHECK (decision IN ('trusted','denied')),
+    decided_at TEXT NOT NULL
+);
+"#;
+
 /// Reads the current `PRAGMA user_version` (0 on a fresh file).
 async fn user_version(conn: &Connection) -> Result<i64, SettingsError> {
     let mut rows = conn.query("PRAGMA user_version", ()).await?;
@@ -96,24 +114,38 @@ async fn user_version(conn: &Connection) -> Result<i64, SettingsError> {
 /// Driver failures, or a `user_version` above [`SCHEMA_VERSION`].
 pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
     let current = user_version(conn).await?;
-    match current {
-        0 => {
-            conn.execute_batch(DDL_V1).await?;
-            // `PRAGMA user_version = ?` does not accept a bound parameter;
-            // the value is a trusted in-crate constant, never user input.
-            conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
-                .await?;
-            Ok(())
-        }
-        v if v == SCHEMA_VERSION => Ok(()),
-        v if v > SCHEMA_VERSION => Err(SettingsError::UnsupportedSchemaVersion {
-            found: v,
+    if current > SCHEMA_VERSION {
+        return Err(SettingsError::UnsupportedSchemaVersion {
+            found: current,
             supported: SCHEMA_VERSION,
-        }),
-        // 0 < v < SCHEMA_VERSION: an intermediate version — no such gap exists
-        // while SCHEMA_VERSION == 1; future step-migrations fill this arm.
-        v => Err(SettingsError::CorruptRow(format!(
-            "no migration path from schema version {v}"
-        ))),
+        });
     }
+    // Step-wise from the on-disk version to SCHEMA_VERSION. Each step's DDL is
+    // idempotent (`IF NOT EXISTS`), and the `user_version` stamp lands only
+    // after its DDL — so a crash mid-migration re-runs the same step cleanly on
+    // the next open, never reading half-built schema (a v0 file replays both
+    // steps; a v1 file replays only DDL_V2).
+    let mut v = current;
+    while v < SCHEMA_VERSION {
+        match v {
+            0 => {
+                conn.execute_batch(DDL_V1).await?;
+            }
+            1 => {
+                conn.execute_batch(DDL_V2).await?;
+            }
+            // Unreachable while SCHEMA_VERSION == 2: every gap has a step above.
+            other => {
+                return Err(SettingsError::CorruptRow(format!(
+                    "no migration step from schema version {other}"
+                )));
+            }
+        }
+        v += 1;
+        // `PRAGMA user_version = ?` does not accept a bound parameter; `v` is a
+        // trusted in-crate step counter, never user input.
+        conn.execute_batch(&format!("PRAGMA user_version = {v}"))
+            .await?;
+    }
+    Ok(())
 }

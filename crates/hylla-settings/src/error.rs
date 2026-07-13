@@ -52,6 +52,39 @@ pub enum SettingsError {
     #[error("stored row failed to reconstruct a valid value: {0}")]
     CorruptRow(String),
 
+    /// A trust API call was handed a RELATIVE path. Trust decisions gate
+    /// filesystem access and MUST be anchored to an unambiguous absolute
+    /// location — a relative path would silently resolve against whatever `cwd`
+    /// an agent happened to have, defeating the gate. Rejected fail-loud before
+    /// any store/lookup (WAVE2 T1), never coerced against `cwd`.
+    #[error("trust path must be absolute, got relative path {path:?}")]
+    RelativeTrustPath {
+        /// The offending relative path as supplied by the caller.
+        path: String,
+    },
+
+    /// `trust_set` was asked to persist [`crate::TrustDecision::Unknown`].
+    /// `Unknown` is the ABSENCE of a decision (no matching prefix) — it exists
+    /// only as a `trust_check` result and can never be stored, else a headless
+    /// agent could "record" non-consent as a real row. Rejected fail-loud.
+    #[error("cannot store TrustDecision::Unknown for path {path:?} (only Trusted/Denied persist)")]
+    UnknownTrustDecision {
+        /// The path the caller tried to store an `Unknown` decision for.
+        path: String,
+    },
+
+    /// A `trust_set`/`trust_check` call handed a path that lexically normalizes
+    /// to the filesystem ROOT (`/`, `/..`, `/a/..`, …). A root decision would
+    /// blanket EVERY path on the machine from one consent row — an absurd blast
+    /// radius in either direction — so trusting AND denying root are rejected
+    /// symmetrically, fail-loud (falsifier A6, DL-12). Simpler than a partial
+    /// "deny-root-ok" carve-out and closes the accidental-`/` authority hole.
+    #[error("trust path {path:?} normalizes to filesystem root — too broad to trust or deny")]
+    TrustPathTooBroad {
+        /// The offending path, already normalized to root.
+        path: String,
+    },
+
     /// An underlying libsql driver failure (SQL, IO, or a `CHECK`/constraint
     /// violation — e.g. `json_valid` rejecting a malformed `definition`).
     #[error("settings.db backend error: {0}")]
