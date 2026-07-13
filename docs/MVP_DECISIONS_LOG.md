@@ -324,3 +324,17 @@ GAP, not a contradiction), RULED (dev review at MVP-complete):
   single-source, or fix the docstrings that falsely claim it already does.
 **DEV FLAG:** if you want git ordinals range-queryable AS versions at MVP (vs the NULL+hash-axis
 approach), that's a discriminator-column design (RM14 territory) — say so and I'll build it instead.
+
+## DL-23 · Wave-2 dispatch rule: serialize Storage-PORT changes; a required trait method ripples to ALL implementors
+Wave-2 group-1 (F1 fe-api graph_head ∥ T2 MCP trust gate, one worktree) collided: F1 added a
+REQUIRED Storage::graph_head with no default → E0046 broke 5 implementors workspace-wide
+(StorageAdapter prod + 4 test doubles), which also broke T2's compile (T2 code itself clean).
+Recurrence of DL-16 with a specific trigger: adding a method to a PORT trait (hylla-storage
+Storage) is never crate-local — it touches every adapter + every test double. RULE for wave-2:
+(a) units that modify the Storage/LLM/parser PORT traits run SERIAL (never ∥ with anything sharing
+the workspace), and the unit MUST update ALL implementors (compiler-enumerated, real impls not
+todo!()) — a zeros-default is a silent-wrong cap, forbidden by fail-loud; (b) only units in
+genuinely DISJOINT non-port crates parallelize in one worktree; (c) otherwise use isolation:worktree.
+F1 fix completes the graph_head rollout to all implementors + fixes the growth-token doc bug
+(graph_head is a GROWTH marker: new nodes/edges/forward snapshots — in-place enrichment upserts at
+the same version_start are invisible to it; FE must not use it to detect enrichment changes).
