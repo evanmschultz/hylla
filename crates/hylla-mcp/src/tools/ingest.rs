@@ -39,7 +39,7 @@ use futures::stream::BoxStream;
 use hylla_blob_fs::FsBlobStore;
 use hylla_doc::{DocLoadError, PdfiumDocLoader};
 use hylla_ingest::{IngestError, IngestPipeline, SkipReason, SkippedFile};
-use hylla_model::release::{SemverParseError, Version};
+use hylla_model::release::{ReleaseStamp, SemverParseError, Version};
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, DriftFinding, Edge, EdgeQuery, Node, NodeId, NodeQuery,
     Page, Scope, SearchHit, SearchQuery, Snapshot,
@@ -386,7 +386,9 @@ impl HyllaServer {
                 &artifact,
                 &SnapshotVersion {
                     snapshot,
-                    version: Some(version.value()),
+                    // Explicit-semver MCP ingest ⇒ SemverBitpack stamp (DL-25 Q1:
+                    // no auto-git path exists on this surface, so no GitOrdinal).
+                    version: Some(ReleaseStamp::semver(version)),
                     label: None,
                     git_hash: None,
                 },
@@ -832,8 +834,8 @@ mod tests {
         assert_eq!(rows.len(), 1, "one mapping row recorded");
         assert_eq!(
             rows[0].version,
-            Some(Version::from_semver(1, 2, 3).unwrap().value()),
-            "MCP-recorded version == CLI bit-pack"
+            Some(ReleaseStamp::semver(Version::from_semver(1, 2, 3).unwrap())),
+            "MCP-recorded version == CLI SemverBitpack stamp"
         );
     }
 
@@ -921,7 +923,10 @@ mod tests {
             .snapshot_versions(&artifact)
             .await
             .expect("snapshot_versions");
-        let recorded: Vec<i64> = rows.iter().filter_map(|r| r.version).collect();
+        let recorded: Vec<i64> = rows
+            .iter()
+            .filter_map(|r| r.version.map(|s| s.value))
+            .collect();
         // A CLI ingest of 1.1.0 would record this exact packed value; it sorts
         // strictly BETWEEN the two MCP-recorded values ⇒ one shared encoding.
         let cli_1_1_0 = Version::from_semver(1, 1, 0).unwrap().value();

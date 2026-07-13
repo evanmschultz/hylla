@@ -14,7 +14,9 @@ use std::future::Future;
 use std::num::NonZeroU32;
 
 use futures::StreamExt;
-use hylla_model::{Cursor, HashHex, NodeQuery, Scope, SearchQuery, Snapshot, SnapshotPredicate};
+use hylla_model::{
+    Cursor, HashHex, NodeQuery, ReleaseStamp, Scope, SearchQuery, Snapshot, SnapshotPredicate,
+};
 use hylla_storage::{
     SnapshotVersion, Storage, StorageError, WorkingAdvance, WorkingAdvanceConflict, WorkingClose,
     WorkingSetOp,
@@ -616,22 +618,36 @@ where
     store.ensure_schema().await.expect("ensure_schema");
     let artifact = test_artifact();
 
-    // A version-bearing row at committed band 2.
+    // A SemverBitpack row at committed band 2.
     let full = SnapshotVersion {
         snapshot: Snapshot::committed(2).expect("committed(2)"),
-        version: Some(42),
+        version: Some(ReleaseStamp::semver_bitpack(42)),
         label: Some("v1.2.3".into()),
         git_hash: Some("deadbeef".into()),
     };
     store
         .record_snapshot_version(&artifact, &full)
         .await
-        .expect("record version-bearing mapping row");
+        .expect("record SemverBitpack mapping row");
+
+    // A GitOrdinal row at band 3 — proves the scheme discriminator round-trips
+    // distinctly (DL-25): a small ordinal value carries its own scheme, never
+    // silently read back as SemverBitpack.
+    let ordinal = SnapshotVersion {
+        snapshot: Snapshot::committed(3).expect("committed(3)"),
+        version: Some(ReleaseStamp::git_ordinal(3)),
+        label: None,
+        git_hash: Some("beefcafe".into()),
+    };
+    store
+        .record_snapshot_version(&artifact, &ordinal)
+        .await
+        .expect("record GitOrdinal mapping row");
 
     // A version-NULL row is legal (§3.1.2.1) — proves NULL round-trips as
-    // None, not Some(0), and is stored at a distinct snapshot key.
+    // None, not Some(0), and its scheme column stays NULL (pairing).
     let null_version = SnapshotVersion {
-        snapshot: Snapshot::committed(3).expect("committed(3)"),
+        snapshot: Snapshot::committed(4).expect("committed(4)"),
         version: None,
         label: None,
         git_hash: Some("cafef00d".into()),
@@ -646,14 +662,18 @@ where
         .await
         .expect("read back mapping rows");
     assert!(
-        rows.contains(&full) && rows.contains(&null_version),
-        "both recorded rows must read back exactly (incl. the version=None row)"
+        rows.contains(&full) && rows.contains(&ordinal) && rows.contains(&null_version),
+        "all three recorded rows must read back exactly (SemverBitpack, GitOrdinal, None)"
     );
-    assert_eq!(rows.len(), 2, "exactly the two recorded rows, no phantoms");
+    assert_eq!(
+        rows.len(),
+        3,
+        "exactly the three recorded rows, no phantoms"
+    );
 
     // Re-recording the SAME key fails LOUD and overwrites nothing.
     let clobber = SnapshotVersion {
-        version: Some(99),
+        version: Some(ReleaseStamp::semver_bitpack(99)),
         label: Some("WRONG".into()),
         git_hash: Some("f00dcafe".into()),
         ..full.clone()
@@ -677,7 +697,7 @@ where
     );
     assert_eq!(
         after.len(),
-        2,
+        3,
         "a rejected record must not add or replace a row"
     );
 }

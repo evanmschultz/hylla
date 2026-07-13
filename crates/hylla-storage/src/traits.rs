@@ -19,7 +19,7 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, HashHex, Node,
-    NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
+    NodeId, NodeQuery, Page, ReleaseStamp, Scope, SearchHit, SearchQuery, Snapshot,
 };
 use serde::{Deserialize, Serialize};
 
@@ -48,19 +48,23 @@ pub struct ArtifactMeta {
 /// at ingest (V6) and `hylla_gdd_commit` (V3); read back by the MCP range
 /// resolver (V4). This unit lands the surface + contract lock only.
 ///
-/// Storage stays snapshot/int-domain (F12): `version` is the raw release
-/// identity `i64` (the eventual `hylla_model::Version::value()` packing),
-/// carried opaquely here rather than as a release type — the storage layer
-/// never interprets it. Every release-side field is `Option`: an artifact with
-/// no release notion (§3.1.2.1) records a `version: None` row, and a
-/// non-git ingest records `git_hash: None`.
+/// Storage stays snapshot/int-domain (F12): the release `value` inside
+/// [`ReleaseStamp`] is carried opaquely — the storage layer never interprets
+/// it, only its paired [`hylla_model::VersionScheme`] (persisted as the
+/// `scheme` TEXT column, DL-25) so V4 orders per-scheme. Every release-side
+/// field is `Option`: an artifact with no release notion (§3.1.2.1) records a
+/// `version: None` row (⇒ both `version` and `scheme` columns `NULL`), and a
+/// non-git ingest records `git_hash: None`. Pairing `scheme` INSIDE the stamp
+/// makes a value-without-scheme row unrepresentable at the type boundary (DL-25
+/// Q2) — the NULL-pairing invariant holds by construction, not at runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotVersion {
     /// The committed snapshot this mapping is keyed at (packed `i64`).
     pub snapshot: Snapshot,
-    /// The release-identity `i64`, or `None` when the artifact has no release
-    /// notion (§3.1.2.1) — stored `NULL`, never coerced to `0`.
-    pub version: Option<i64>,
+    /// The release identity + its [`hylla_model::VersionScheme`], or `None`
+    /// when the artifact has no release notion (§3.1.2.1) — both the `version`
+    /// and `scheme` columns store `NULL`, never coerced to `0`/`""`.
+    pub version: Option<ReleaseStamp>,
     /// The display/prerelease label carried alongside the packed release
     /// value (never itself packed), or `None`.
     pub label: Option<String>,
@@ -328,11 +332,12 @@ pub struct PromoteWorking {
     /// re-stamp to `committed(N+1)`; its CLOSED working rows (session residue)
     /// are DELETED. Fail-loud on a band whose `committed(N+1)` overflows.
     pub band: i64,
-    /// The release-identity `i64` recorded in the write-once `snapshot_versions`
-    /// mapping at `committed(N+1)`, or `None` for an artifact with no release
-    /// notion (§3.1.2.1). Storage stays int-domain (F12) — the packed release
-    /// value is carried opaquely, never interpreted here.
-    pub version: Option<i64>,
+    /// The release identity + its [`hylla_model::VersionScheme`] recorded in
+    /// the write-once `snapshot_versions` mapping at `committed(N+1)`, or `None`
+    /// for an artifact with no release notion (§3.1.2.1). Storage stays
+    /// int-domain (F12) — the release `value` is carried opaquely, only its
+    /// paired scheme is persisted for per-scheme ordering (DL-25).
+    pub version: Option<ReleaseStamp>,
     /// The display/prerelease label carried alongside the packed release value
     /// (never itself packed), or `None`.
     pub label: Option<String>,
@@ -868,5 +873,28 @@ mod tests {
         let json = serde_json::to_string(&rec).unwrap();
         let back: SnapshotVersion = serde_json::from_str(&json).unwrap();
         assert_eq!(back, rec);
+    }
+
+    #[test]
+    fn snapshot_version_serde_round_trips_scheme_bearing_stamp() {
+        use hylla_model::{ReleaseStamp, Snapshot};
+        use pretty_assertions::assert_eq;
+
+        // A scheme-bearing row (DL-25): the paired ReleaseStamp must survive the
+        // JSON round-trip so scheme never decouples from its value.
+        for stamp in [
+            ReleaseStamp::semver_bitpack(42),
+            ReleaseStamp::git_ordinal(3),
+        ] {
+            let rec = SnapshotVersion {
+                snapshot: Snapshot::committed(2).unwrap(),
+                version: Some(stamp),
+                label: Some("v1.2.3".into()),
+                git_hash: Some("deadbeef".into()),
+            };
+            let json = serde_json::to_string(&rec).unwrap();
+            let back: SnapshotVersion = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, rec);
+        }
     }
 }

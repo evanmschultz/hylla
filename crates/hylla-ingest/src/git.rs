@@ -4,14 +4,17 @@
 //! counts the linear main-line history (second-parent merge sides excluded) —
 //! plus the raw commit hash carried alongside as durable provenance.
 //!
-//! Encoding note (DL-22 F1): an auto-git ingest records `{snapshot,
-//! version=NULL, git_hash}` — the ordinal is NEVER persisted into the
-//! `snapshot_versions.version` column (that column is homogeneous: explicit
-//! bit-packed semver XOR NULL). The ordinal stays DERIVABLE at query time from
-//! `git_hash`, and V4 resolves hash-ranges through that hash. It currently has
-//! zero production consumers ([`head_provenance`] still computes it, then the
-//! caller drops it — see that fn's doc). V7 consumes [`is_dirty`] for its
-//! dirty-tree guard.
+//! Encoding note (DL-24): an auto-git ingest (no explicit `--release-version`)
+//! records `{snapshot, version=ordinal, scheme=GitOrdinal, git_hash}` — the
+//! first-parent [`ordinal`](CommitProvenance::ordinal) IS persisted into the
+//! `snapshot_versions.version` column as a scheme-tagged `GitOrdinal` release
+//! value (VD3, reversing the DL-22 `version=NULL` interim). The per-row `scheme`
+//! discriminator keeps it from ever cross-comparing against a `SemverBitpack`
+//! value, so it is range-queryable AS a version within its own scheme, while the
+//! raw `git_hash` is kept alongside as provenance (V4 also resolves hash-ranges
+//! through it). An explicit `--release-version` takes DL-3 precedence: it records
+//! a `SemverBitpack` value and the ordinal is dropped, the hash still kept. V7
+//! consumes [`is_dirty`] for its dirty-tree guard.
 //!
 //! # Pure-Rust gitoxide, NEVER a subprocess, NEVER runs ingested code (V1c-gix)
 //! This supersedes the F2 "shell out to `git`" ruling. Hylla is a STATIC
@@ -48,16 +51,18 @@ use camino::{Utf8Path, Utf8PathBuf};
 use thiserror::Error;
 
 /// A resolved commit's identity: its first-parent [`ordinal`](Self::ordinal)
-/// paired with the raw `hash` kept as immutable provenance
-/// (`snapshot_versions.git_hash`). Ingest persists ONLY the `hash`; the ordinal
-/// is derivable-at-query-time from it (DL-22 F1 — the `version` column stays
-/// homogeneous, holding explicit bit-packed semver XOR NULL, never a raw
-/// ordinal). V4 hash-range queries re-resolve hash → ordinal on demand.
+/// paired with the raw `hash`, both persisted at an auto-git ingest (DL-24). The
+/// ordinal becomes the `snapshot_versions.version` value under a `GitOrdinal`
+/// scheme tag (range-queryable as a release identity), and the `hash` is kept as
+/// immutable provenance (`snapshot_versions.git_hash`) for V4 hash-range
+/// resolution. An explicit `--release-version` overrides the ordinal (DL-3
+/// precedence): then only the hash is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitProvenance {
-    /// First-parent commit count of the resolved commit (`≥ 1`). Computed but
-    /// NOT persisted (see the struct doc): derivable from [`hash`](Self::hash)
-    /// at query time; currently no production reader.
+    /// First-parent commit count of the resolved commit (`≥ 1`). Persisted as the
+    /// `GitOrdinal`-scheme `snapshot_versions.version` value on an auto-git ingest
+    /// (DL-24), so it is range-queryable as a release identity; dropped only when
+    /// an explicit `--release-version` takes DL-3 precedence.
     pub ordinal: i64,
     /// Full 40-hex commit hash the ordinal was computed for.
     pub hash: String,
@@ -253,13 +258,13 @@ pub fn head_hash(repo_root: &Utf8Path) -> Result<String, GitError> {
 }
 
 /// `HEAD`'s [`CommitProvenance`] — hash plus first-parent ordinal — resolved at
-/// a git-repo ingest. HONEST NOTE (DL-22 F1): only `hash` reaches
-/// `snapshot_versions.git_hash`; the ordinal is still computed here but the
-/// caller (`build_release_mapping`) DROPS it, since the `version` column holds
-/// explicit semver XOR NULL and the ordinal is derivable from the hash. The
-/// compute is retained (cheap, shares the fail-loud path of
-/// [`first_parent_ordinal`]) rather than pruned, keeping the provenance struct
-/// whole for a future query-time consumer.
+/// a git-repo ingest. Both are load-bearing now (DL-24): with no explicit
+/// `--release-version`, `build_release_mapping` records the `ordinal` as the
+/// `GitOrdinal`-scheme `snapshot_versions.version` value and the `hash` as
+/// `git_hash`. An explicit `--release-version` takes DL-3 precedence, recording a
+/// `SemverBitpack` value and dropping the ordinal (the hash still kept). Shares
+/// the fail-loud path of [`first_parent_ordinal`], so a shallow/absent history is
+/// a typed error, never a wrong ordinal.
 ///
 /// # Errors
 /// As [`first_parent_ordinal`] plus [`head_hash`].

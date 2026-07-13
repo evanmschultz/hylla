@@ -81,6 +81,23 @@ pub enum StorageError {
         snapshot: i64,
     },
 
+    /// `snapshot_versions` carried a row with a NON-NULL `version` but a NULL
+    /// `scheme` (DL-25 F8): a STALE row written before the scheme discriminator
+    /// existed, whose release encoding is now unknowable. Hydration fails LOUD
+    /// naming re-ingest rather than silently defaulting the scheme (which would
+    /// mis-order a git ordinal against packed semver) — a value without its
+    /// scheme is uninterpretable, not a benign missing column.
+    #[error(
+        "snapshot-version row for {artifact} at snapshot {snapshot} has a version but no scheme \
+         (pre-discriminator row) — re-ingest the artifact to restamp it"
+    )]
+    SnapshotVersionSchemeMissing {
+        /// The artifact key whose stale row was read.
+        artifact: ArtifactRef,
+        /// The snapshot value (packed `i64`) of the stale row.
+        snapshot: i64,
+    },
+
     /// [`crate::traits::Storage::advance_working`]'s compare-and-set did not
     /// hold (F5 substrate, DL-5): the open row the GDD working-band edit
     /// targeted drifted its working snapshot or its `region_hash`, or was

@@ -229,6 +229,122 @@ impl VersionInfo {
     }
 }
 
+/// Which encoding a persisted release-identity `i64` uses (DL-24/DL-25).
+///
+/// The shared `snapshot_versions.version` column holds TWO incomparable i64
+/// encodings — bit-packed semver ([`VersionScheme::SemverBitpack`], huge i64)
+/// and git first-parent ordinals ([`VersionScheme::GitOrdinal`], small dense
+/// i64). Without a discriminator a range query would order an ordinal `3` below
+/// EVERY packed semver, mis-ordering V4's resolver. This tag makes the column
+/// homogeneous PER SCHEME so range resolution stays WITHIN one scheme, never
+/// across — superseding the DL-22 `version=NULL` interim by making ordinals
+/// range-queryable AS versions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionScheme {
+    /// [`Version`]'s `major<<42|minor<<21|patch` packing — the raw `i64` sorts
+    /// in semver release order.
+    SemverBitpack,
+    /// A git first-parent ordinal per `(artifact, branch)` — a small dense i64
+    /// sorting in commit order, NEVER comparable against a `SemverBitpack`
+    /// value (VD3 records these; VD1 lands the discriminator).
+    GitOrdinal,
+}
+
+impl VersionScheme {
+    /// The stable TEXT token persisted in `snapshot_versions.scheme` AND the
+    /// serde wire name — single-sourced here so the DB column and JSON never
+    /// diverge, and so [`VersionScheme::from_str`] round-trips it.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SemverBitpack => "semver_bitpack",
+            Self::GitOrdinal => "git_ordinal",
+        }
+    }
+}
+
+impl std::fmt::Display for VersionScheme {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for VersionScheme {
+    type Err = VersionSchemeParseError;
+
+    /// Parses a stored/wire scheme token FAIL-LOUD: an unrecognized string is a
+    /// typed [`VersionSchemeParseError`], NEVER a silent default variant — a
+    /// corrupt/forward-incompatible `snapshot_versions.scheme` value must name
+    /// itself, not masquerade as `semver_bitpack`.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "semver_bitpack" => Ok(Self::SemverBitpack),
+            "git_ordinal" => Ok(Self::GitOrdinal),
+            other => Err(VersionSchemeParseError {
+                value: other.to_owned(),
+            }),
+        }
+    }
+}
+
+/// A stored scheme token did not name a known [`VersionScheme`] — typed so a
+/// hydration path branches on the variant, never on `Display` text, and so an
+/// unknown scheme (corrupt row / a forward scheme this build predates) fails
+/// loud rather than defaulting.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown version scheme {value:?} (expected `semver_bitpack` or `git_ordinal`)")]
+pub struct VersionSchemeParseError {
+    /// The offending token, quoted for the operator.
+    pub value: String,
+}
+
+/// A release-identity `i64` PAIRED with the [`VersionScheme`] that gives it
+/// meaning (DL-25 Q2). Replaces a bare `Option<i64>` release value on the
+/// storage mapping so a value can NEVER exist without its scheme — the
+/// version-without-scheme state is unrepresentable (fail-loud by construction
+/// beats a runtime NULL-pairing invariant). Storage persists `value` opaquely
+/// (F12, never interpreted); only V4 resolution decodes it per `scheme`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseStamp {
+    /// How to interpret + order [`value`](Self::value).
+    pub scheme: VersionScheme,
+    /// The raw release-identity integer (packed semver OR git ordinal per
+    /// `scheme`) — the persisted `snapshot_versions.version` column value.
+    pub value: i64,
+}
+
+impl ReleaseStamp {
+    /// Stamps a bit-packed [`Version`] as [`VersionScheme::SemverBitpack`] — the
+    /// explicit-semver ingest path (CLI/MCP/fe-api).
+    #[must_use]
+    pub fn semver(version: Version) -> Self {
+        Self {
+            scheme: VersionScheme::SemverBitpack,
+            value: version.value(),
+        }
+    }
+
+    /// Stamps an ALREADY-packed semver `i64` as [`VersionScheme::SemverBitpack`]
+    /// — for callers holding the packed value rather than a [`Version`].
+    #[must_use]
+    pub fn semver_bitpack(value: i64) -> Self {
+        Self {
+            scheme: VersionScheme::SemverBitpack,
+            value,
+        }
+    }
+
+    /// Stamps a git first-parent ordinal as [`VersionScheme::GitOrdinal`] (VD3).
+    #[must_use]
+    pub fn git_ordinal(ordinal: i64) -> Self {
+        Self {
+            scheme: VersionScheme::GitOrdinal,
+            value: ordinal,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
@@ -413,5 +529,83 @@ mod tests {
         assert_eq!(plain.version, build.version);
         // The label is carried, not folded into the number.
         assert_ne!(plain, rc);
+    }
+
+    #[test]
+    fn version_scheme_serde_wire_is_snake_case() {
+        // Acceptance 1: serde wire names are snake_case tokens, matching the
+        // TEXT persisted in `snapshot_versions.scheme`.
+        assert_eq!(
+            serde_json::to_string(&VersionScheme::SemverBitpack).unwrap(),
+            "\"semver_bitpack\""
+        );
+        assert_eq!(
+            serde_json::to_string(&VersionScheme::GitOrdinal).unwrap(),
+            "\"git_ordinal\""
+        );
+        let back: VersionScheme = serde_json::from_str("\"git_ordinal\"").unwrap();
+        assert_eq!(back, VersionScheme::GitOrdinal);
+    }
+
+    #[test]
+    fn version_scheme_from_str_round_trips_as_str() {
+        // as_str is the single source for both wire + storage token; FromStr
+        // inverts it exactly.
+        for s in [VersionScheme::SemverBitpack, VersionScheme::GitOrdinal] {
+            assert_eq!(s.as_str().parse::<VersionScheme>().unwrap(), s);
+            assert_eq!(s.to_string(), s.as_str());
+        }
+    }
+
+    #[test]
+    fn version_scheme_from_str_unknown_is_typed_fail_loud() {
+        // Acceptance 1: an unknown token is a typed error, NEVER a default
+        // variant — a corrupt/forward scheme names itself.
+        assert_eq!(
+            "calver".parse::<VersionScheme>().unwrap_err(),
+            VersionSchemeParseError {
+                value: "calver".to_owned()
+            }
+        );
+        assert!("".parse::<VersionScheme>().is_err());
+    }
+
+    #[test]
+    fn release_stamp_ctors_pin_scheme_and_value() {
+        assert_eq!(
+            ReleaseStamp::semver(Version::from_semver(1, 2, 3).unwrap()),
+            ReleaseStamp {
+                scheme: VersionScheme::SemverBitpack,
+                value: (1_i64 << 42) | (2_i64 << 21) | 3
+            }
+        );
+        assert_eq!(
+            ReleaseStamp::semver_bitpack(42),
+            ReleaseStamp {
+                scheme: VersionScheme::SemverBitpack,
+                value: 42
+            }
+        );
+        assert_eq!(
+            ReleaseStamp::git_ordinal(3),
+            ReleaseStamp {
+                scheme: VersionScheme::GitOrdinal,
+                value: 3
+            }
+        );
+    }
+
+    #[test]
+    fn release_stamp_serde_round_trips_object() {
+        // ReleaseStamp is an object (scheme + value), distinct from Version's
+        // bare-i64 wire — the paired discriminator must persist.
+        for stamp in [
+            ReleaseStamp::semver_bitpack(1_000),
+            ReleaseStamp::git_ordinal(7),
+        ] {
+            let json = serde_json::to_string(&stamp).unwrap();
+            let back: ReleaseStamp = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, stamp);
+        }
     }
 }

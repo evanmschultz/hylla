@@ -159,6 +159,22 @@ pub enum LibsqlError {
         snapshot: i64,
     },
 
+    /// A `snapshot_versions` row read back had a NON-NULL `version` but a NULL
+    /// `scheme` (DL-25 F8): a STALE pre-discriminator row whose release encoding
+    /// is now unknowable. Surfaced LOUD naming re-ingest — never a silent scheme
+    /// default — mirroring
+    /// [`hylla_storage::StorageError::SnapshotVersionSchemeMissing`].
+    #[error(
+        "snapshot-version row for {artifact} at snapshot {snapshot} has a version but no scheme \
+         (pre-discriminator row) — re-ingest the artifact to restamp it"
+    )]
+    SnapshotVersionSchemeMissing {
+        /// The artifact key whose stale row was read.
+        artifact: ArtifactRef,
+        /// The snapshot value (packed `i64`) of the stale row.
+        snapshot: i64,
+    },
+
     /// [`crate::advance::LibsqlStorage::advance_working`]'s compare-and-set did
     /// not hold (F5 substrate, DL-5): the GDD working-band edit's target open
     /// row drifted its working snapshot / `region_hash`, or was evicted /
@@ -250,6 +266,9 @@ impl From<LibsqlError> for hylla_storage::StorageError {
             }
             LibsqlError::SnapshotVersionConflict { artifact, snapshot } => {
                 hylla_storage::StorageError::SnapshotVersionConflict { artifact, snapshot }
+            }
+            LibsqlError::SnapshotVersionSchemeMissing { artifact, snapshot } => {
+                hylla_storage::StorageError::SnapshotVersionSchemeMissing { artifact, snapshot }
             }
             LibsqlError::WorkingAdvance { id, conflict } => {
                 hylla_storage::StorageError::WorkingAdvance { id, conflict }

@@ -85,17 +85,23 @@ impl LibsqlStorage {
         // transaction so the re-stamp/delete below never run (zero writes).
         // Never string-matches a driver constraint error — the exact
         // substring-detection anti-pattern this adapter family kills.
+        // One Option drives both `version` + `scheme` (DL-25 NULL-pairing by
+        // construction): the scheme-bearing stamp's value + scheme are bound
+        // together, so a value-without-scheme promote row is unrepresentable.
+        let version = req.version.as_ref().map(|s| s.value);
+        let scheme = req.version.as_ref().map(|s| s.scheme.as_str());
         let recorded = tx
             .execute(
                 "INSERT INTO snapshot_versions
-                    (artifact_id, branch, snapshot, version, label, git_hash)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                    (artifact_id, branch, snapshot, version, scheme, label, git_hash)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(artifact_id, branch, snapshot) DO NOTHING",
                 (
                     artifact_id,
                     branch,
                     committed_snapshot.value(),
-                    req.version,
+                    version,
+                    scheme,
                     req.label.as_deref(),
                     req.git_hash.as_deref(),
                 ),
@@ -157,7 +163,7 @@ impl LibsqlStorage {
 mod tests {
     use hylla_model::{
         ArtifactRef, ChangeSet, HashHex, Locator, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery,
-        Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
+        ReleaseStamp, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
     };
     use hylla_storage::{PromoteWorking, WorkingAdvance};
     use pretty_assertions::assert_eq;
@@ -311,7 +317,7 @@ mod tests {
             .promote_working(PromoteWorking {
                 artifact: a.clone(),
                 band: 2,
-                version: Some(42),
+                version: Some(ReleaseStamp::semver_bitpack(42)),
                 label: Some("v1.2.3".into()),
                 git_hash: Some("deadbeef".into()),
             })
@@ -340,7 +346,11 @@ mod tests {
         let rows = store.snapshot_versions(&a).await.expect("mapping read");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].snapshot, Snapshot::committed(3).unwrap());
-        assert_eq!(rows[0].version, Some(42));
+        assert_eq!(
+            rows[0].version,
+            Some(ReleaseStamp::semver_bitpack(42)),
+            "promote stamped the scheme-bearing release value"
+        );
 
         // HEAD sees the edited value; as_of committed(2) still sees v0.
         let head = store
@@ -459,7 +469,7 @@ mod tests {
             .promote_working(PromoteWorking {
                 artifact: a.clone(),
                 band: 2,
-                version: Some(1),
+                version: Some(ReleaseStamp::semver_bitpack(1)),
                 label: None,
                 git_hash: None,
             })
@@ -471,7 +481,7 @@ mod tests {
             .promote_working(PromoteWorking {
                 artifact: a.clone(),
                 band: 2,
-                version: Some(99),
+                version: Some(ReleaseStamp::semver_bitpack(99)),
                 label: Some("WRONG".into()),
                 git_hash: None,
             })
@@ -487,7 +497,11 @@ mod tests {
         // promoted edit row is untouched at committed(3).
         let rows = store.snapshot_versions(&a).await.expect("mapping read");
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].version, Some(1), "conflict never overwrote mapping");
+        assert_eq!(
+            rows[0].version,
+            Some(ReleaseStamp::semver_bitpack(1)),
+            "conflict never overwrote mapping"
+        );
         let (_, _, open_start) = row_state(&store, id_of(&a, "edit").as_str()).await;
         assert_eq!(open_start, Some(Snapshot::committed(3).unwrap().value()));
     }

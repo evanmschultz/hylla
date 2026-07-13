@@ -414,7 +414,9 @@ impl FeApi for LiveFeApi {
                 &req.artifact,
                 &SnapshotVersion {
                     snapshot,
-                    version: Some(version.value()),
+                    // Explicit-semver fe-api ingest ⇒ SemverBitpack stamp
+                    // (DL-25 Q1: no auto-git path on this surface).
+                    version: Some(hylla_model::ReleaseStamp::semver(version)),
                     label: None,
                     git_hash: None,
                 },
@@ -957,6 +959,7 @@ mod tests {
     /// caller `i64` was stored un-packed, mixing encodings in one column.
     #[tokio::test]
     async fn fe_api_release_version_bitpacks_identically_to_cli() {
+        use hylla_model::ReleaseStamp;
         use hylla_model::release::Version;
         let storage = store().await;
         let api = LiveFeApi::new(storage.clone());
@@ -981,8 +984,8 @@ mod tests {
         assert_eq!(rows.len(), 1, "one mapping row recorded");
         assert_eq!(
             rows[0].version,
-            Some(Version::from_semver(1, 2, 3).unwrap().value()),
-            "fe-api-recorded version == CLI bit-pack"
+            Some(ReleaseStamp::semver(Version::from_semver(1, 2, 3).unwrap())),
+            "fe-api-recorded version == CLI SemverBitpack stamp"
         );
     }
 

@@ -4,7 +4,9 @@
 //! identity-triple foundation key), `nodes`, `edges`, and `snapshot_versions`
 //! (the write-once snapshot↔release-identity mapping, SPEC §3.1.2.2 / F4
 //! ruling — keyed by `(artifact_id, branch, snapshot)`, nullable
-//! `version`/`label`/`git_hash`; served by [`crate::mapping`]). Both graph
+//! `version`/`scheme`/`label`/`git_hash` (`scheme` = the DL-25 release-encoding
+//! discriminator, NULL-paired with `version`); served by [`crate::mapping`]).
+//! Both graph
 //! tables are keyed by `(scope_kind, artifact_id,
 //! branch, <identity columns>, version_start)` — the composite primary key
 //! that lets [`crate::apply`]'s window-closing upsert coexist with a real
@@ -92,6 +94,7 @@ CREATE TABLE IF NOT EXISTS snapshot_versions (
     branch TEXT NOT NULL,
     snapshot INTEGER NOT NULL,
     version INTEGER,
+    scheme TEXT,
     label TEXT,
     git_hash TEXT,
     PRIMARY KEY (artifact_id, branch, snapshot)
@@ -159,9 +162,55 @@ impl LibsqlStorage {
     pub async fn ensure_schema(&self) -> Result<(), LibsqlError> {
         self.conn.execute_batch(SCHEMA_SQL).await?;
         self.ensure_enrichment_columns().await?;
+        self.ensure_snapshot_version_scheme_column().await?;
         self.conn.execute_batch(ENRICHMENT_INDEX_SQL).await?;
         self.ensure_search_schema().await?;
         self.ensure_vector_schema().await?;
+        Ok(())
+    }
+
+    /// Additively grows a pre-existing `snapshot_versions` table with the
+    /// `scheme` discriminator column (DL-25). Fresh databases already carry it
+    /// from `CREATE TABLE snapshot_versions`; this only fires for a database
+    /// shaped before the column existed (the `CREATE TABLE IF NOT EXISTS` in
+    /// `SCHEMA_SQL` cannot add a column to an already-present table).
+    ///
+    /// TOUCHES ZERO ROWS on purpose: unlike the enrichment backfill, a stored
+    /// `version` cannot be re-derived into a scheme (a bare `i64` is
+    /// scheme-ambiguous by construction — that ambiguity is the whole reason the
+    /// column exists). Existing `version`-bearing rows are LEFT with `scheme
+    /// NULL` so [`crate::mapping`]'s hydration fails LOUD on them (F8), naming
+    /// re-ingest — never a silent scheme guess. `version`-NULL rows already
+    /// satisfy the pairing (both NULL) and read back fine.
+    ///
+    /// Idempotent: reads `pragma_table_info` first and only `ALTER TABLE ... ADD
+    /// COLUMN` when `scheme` is genuinely absent (SQLite has no `ADD COLUMN IF
+    /// NOT EXISTS`; re-adding is a hard error, so the presence check is
+    /// load-bearing).
+    ///
+    /// # Errors
+    /// [`LibsqlError::Backend`] if the `pragma_table_info` query or the
+    /// `ALTER TABLE` fails.
+    async fn ensure_snapshot_version_scheme_column(&self) -> Result<(), LibsqlError> {
+        let mut present = false;
+        let mut rows = self
+            .conn
+            .query(
+                "SELECT name FROM pragma_table_info('snapshot_versions')",
+                (),
+            )
+            .await?;
+        while let Some(row) = rows.next().await? {
+            if row.get::<String>(0)? == "scheme" {
+                present = true;
+                break;
+            }
+        }
+        if !present {
+            self.conn
+                .execute("ALTER TABLE snapshot_versions ADD COLUMN scheme TEXT", ())
+                .await?;
+        }
         Ok(())
     }
 

@@ -6,11 +6,14 @@
 //! unix-timestamp default is gone. Release identity is a SEPARATE axis:
 //! optional `--release-version`/`--release-label` is recorded write-once in the
 //! snapshot↔version mapping, except for `--allow-dirty` ingests (F11), which
-//! claim none. A git ingest ALSO records the raw commit `git_hash` — but the
-//! auto first-parent ordinal is NEVER written into the `version` column
-//! (G-encoding, DL-22 F1): `version` stays HOMOGENEOUS (bit-packed
-//! `--release-version` semver XOR `None`) so V4's release-range resolver has one
-//! comparable encoding; the ordinal is derivable from the hash at query time.
+//! claim none. A git ingest records the raw commit `git_hash` AND — when no
+//! explicit `--release-version` is given — the HEAD first-parent `ordinal` as a
+//! scheme-tagged `GitOrdinal` release value (DL-24, reversing the DL-22
+//! `version=NULL` interim). An explicit `--release-version` takes DL-3
+//! precedence: it records a `SemverBitpack` value and the ordinal is dropped (the
+//! `git_hash` still rides along). The per-row `scheme` discriminator keeps the
+//! two encodings from ever cross-comparing, so V4's release-range resolver stays
+//! WITHIN one scheme.
 //!
 //! Binding the native pdfium library is opt-in and platform-specific: this
 //! command resolves the `doc.pdfium_lib_path` config key (`hylla-config`'s
@@ -28,7 +31,7 @@ use hylla_blob_fs::FsBlobStore;
 use hylla_config::Resolved;
 use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::{CommitProvenance, GitError, IngestPipeline, IngestReport, head_provenance};
-use hylla_model::{ArtifactRef, Snapshot, Version};
+use hylla_model::{ArtifactRef, ReleaseStamp, Snapshot, Version};
 use hylla_storage::{SnapshotVersion, Storage, StorageError};
 use hylla_storage_libsql::LibsqlStorage;
 
@@ -47,13 +50,14 @@ pub struct IngestArgs {
     #[arg(long, default_value = "main")]
     pub branch: String,
     /// Semantic release version (`major.minor.patch`) to record for this
-    /// ingest's auto snapshot in the snapshot↔version mapping (F9). Optional and
-    /// the ONLY way the `version` column is populated (G-encoding, DL-22 F1): a
-    /// git ingest with no `--release-version` records `version: None` (keeping
-    /// only its `git_hash`), and a non-git ingest with no release flags records
-    /// no mapping row at all. Bit-packed via the SHARED [`Version::parse_semver`]
-    /// (the exact encoding MCP/fe-api use; fail-loud when a component is ≥ 2^21).
-    /// Any prerelease/build tail goes in `--release-label`, never here.
+    /// ingest's auto snapshot in the snapshot↔version mapping (F9). Optional;
+    /// when given it takes DL-3 precedence and records a `SemverBitpack` release
+    /// stamp. When OMITTED, a git ingest instead records the HEAD first-parent
+    /// ordinal as a `GitOrdinal` stamp (DL-24), and a non-git ingest with no
+    /// release flags records no mapping row at all. Bit-packed via the SHARED
+    /// [`Version::parse_semver`] (the exact encoding MCP/fe-api use; fail-loud
+    /// when a component is ≥ 2^21). Any prerelease/build tail goes in
+    /// `--release-label`, never here.
     #[arg(long)]
     pub release_version: Option<String>,
     /// Prerelease/build/display label (`rc.1`, `build.7`, …) recorded in the
@@ -79,9 +83,11 @@ pub async fn run(config_path: Option<&Utf8Path>, args: IngestArgs) -> anyhow::Re
     // overflowing `--release-version` used to error only inside
     // `record_release_mapping`, AFTER `ingest` had already committed a band that
     // no retry could reclaim (write-once). Parsing up-front keeps the band
-    // uncommitted on a bad flag. The packed value is the SOLE source of the
-    // mapping's `version` column (G-encoding, DL-22 F1) — an auto git ordinal is
-    // never written there, so there is no ordinal precedence to reconcile.
+    // uncommitted on a bad flag. The packed value, when present, takes DL-3
+    // precedence as a `SemverBitpack` release stamp; with no `--release-version`
+    // a git ingest instead records a `GitOrdinal` stamp (DL-24), so the
+    // explicit-wins precedence is resolved in `build_release_mapping` before the
+    // write, never after a band is spent.
     let release_version = args
         .release_version
         .as_deref()
@@ -226,15 +232,20 @@ async fn record_release_mapping(
 /// `None` when there is no release identity to claim (a non-git ingest with no
 /// `--release-version`/`--release-label`).
 ///
-/// HOMOGENEOUS `version` encoding (G-encoding, DL-22 F1): the recorded `version`
-/// is the pre-bit-packed `--release-version` (an EXPLICIT semver release) XOR
-/// `None`. An auto-derived git first-parent ordinal is NEVER written into the
-/// `version` column — a git ingest with no `--release-version` records
-/// `version: None` while KEEPING `git_hash` (the ordinal stays derivable from
-/// the hash at query time via V4's hash→ordinal→snapshot resolution). Mixing a
-/// raw ordinal with bit-packed semver in one column would mis-order V4's
-/// release-range resolver, so the column stays one comparable encoding by
-/// construction.
+/// SCHEME-TAGGED `version` (DL-24/DL-25 [`ReleaseStamp`]). The recorded release
+/// value is one of two scheme-tagged encodings, chosen by DL-3 precedence:
+/// - EXPLICIT `--release-version` ⇒ a `SemverBitpack` stamp (the pre-bit-packed
+///   value). An explicit release WINS even on a git repo, so the git ordinal is
+///   NOT recorded — only `git_hash` rides along as raw provenance.
+/// - AUTO-GIT (git provenance present, no explicit release) ⇒ a `GitOrdinal`
+///   stamp of the HEAD first-parent `ordinal` (VD3 — reversing the DL-22
+///   `version=NULL` interim). The ordinal is now a first-class range-queryable
+///   version WITHIN the `GitOrdinal` scheme; the persisted per-row `scheme`
+///   discriminator keeps it from ever cross-comparing against a `SemverBitpack`
+///   value, so V4's resolver stays within one scheme (the DL-22 mis-order is now
+///   structurally impossible, not avoided by dropping the ordinal).
+/// - NO provenance + no explicit release ⇒ `version: None` (a label-only row, or
+///   nothing to claim), unchanged.
 fn build_release_mapping(
     snapshot: Snapshot,
     release_version: Option<i64>,
@@ -242,9 +253,18 @@ fn build_release_mapping(
     provenance: Option<&CommitProvenance>,
 ) -> Option<SnapshotVersion> {
     let git_hash = provenance.map(|p| p.hash.clone());
-    // EXPLICIT semver only: the auto git ordinal is intentionally dropped from
-    // the `version` column (kept as `git_hash`), keeping the column homogeneous.
-    let version = release_version;
+    // DL-3 precedence + DL-24 recording. An explicit `--release-version` WINS as
+    // a `SemverBitpack` stamp (the git ordinal, if any, is dropped — only its
+    // `git_hash` is kept below). With no explicit release, an auto-git ingest
+    // stamps the HEAD first-parent `ordinal` as a `GitOrdinal` release value; its
+    // scheme tag keeps it range-queryable WITHIN its own scheme, never cross-
+    // compared against a `SemverBitpack` value. A non-git ingest (no provenance)
+    // with no explicit release has no version to claim.
+    let version = match (release_version, provenance) {
+        (Some(packed), _) => Some(ReleaseStamp::semver_bitpack(packed)),
+        (None, Some(prov)) => Some(ReleaseStamp::git_ordinal(prov.ordinal)),
+        (None, None) => None,
+    };
     if version.is_none() && release_label.is_none() && git_hash.is_none() {
         return None;
     }
@@ -579,7 +599,8 @@ mod tests {
         assert_eq!(row.snapshot, Snapshot::committed(1).unwrap());
         assert_eq!(
             row.version,
-            Some(Version::from_semver(1, 2, 3).unwrap().value())
+            Some(ReleaseStamp::semver(Version::from_semver(1, 2, 3).unwrap())),
+            "explicit --release-version stamps SemverBitpack"
         );
         assert_eq!(row.label, None);
         assert_eq!(row.git_hash, None, "non-git fixture claims no hash");
@@ -697,14 +718,19 @@ mod tests {
     /// covers the whole `parse_release_version` fail surface, not one variant.
     ///
     /// GAP (honest): the git-repo mapping path — where no `--release-version` is
-    /// given and the recorded row is `version: None` + `git_hash` (G-encoding
-    /// F1) — has its version-SELECTION logic locked by
-    /// `auto_git_ingest_records_null_version_keeping_git_hash` (a synthetic
-    /// `CommitProvenance`), but the `head_provenance` WIRING is not exercised
-    /// end-to-end here: a real git fixture needs a `gix` dev-dep (not on
-    /// `hylla-cli`, and agents never add deps) or a `git` subprocess (forbidden
-    /// in tests). `head_provenance` itself IS covered by `hylla-ingest`'s own
-    /// `git.rs` provenance tests against real fixtures.
+    /// given and the recorded row is a `GitOrdinal` stamp + `git_hash` (DL-24) —
+    /// has its version-SELECTION logic locked by
+    /// `auto_git_ingest_records_git_ordinal_stamp_keeping_git_hash` and its
+    /// record→read-back→resolve composition locked by
+    /// `auto_git_rows_resolve_by_ordinal_and_git_hash_identically` /
+    /// `mixed_scheme_rows_ambiguous_none_resolve_per_scheme` (synthetic
+    /// [`CommitProvenance`] into REAL libsql + the REAL `hylla_mcp` resolver). The
+    /// `head_provenance` WIRING through `run` is NOT exercised end-to-end here: a
+    /// real git fixture needs a `gix` dev-dep (not on `hylla-cli`, and agents
+    /// never add deps) or a `git` subprocess (forbidden in tests). That first-
+    /// parent-ordinal wiring — two commits ⇒ consecutive ordinals 1,2 — IS covered
+    /// by `hylla-ingest`'s own `git.rs` `head_provenance` tests against real gix
+    /// fixtures; this suite composes onto those verified ordinals.
     #[tokio::test]
     async fn non_numeric_release_version_rejected_before_any_write_leaves_no_artifact() {
         let (_repo_dir, repo) = tiny_repo();
@@ -779,14 +805,14 @@ mod tests {
         }
     }
 
-    /// G-encoding F1: an AUTO-GIT ingest (git provenance present, NO explicit
-    /// `--release-version`) records `version: None` while KEEPING `git_hash` —
-    /// the raw first-parent ordinal is NEVER written into the `version` column.
-    /// This locks the DL-22 fix at the exact composition point (a synthetic
+    /// DL-24 (VD3): an AUTO-GIT ingest (git provenance present, NO explicit
+    /// `--release-version`) records the first-parent `ordinal` as a `GitOrdinal`
+    /// [`ReleaseStamp`] AND keeps `git_hash` — reversing the DL-22 `version=NULL`
+    /// interim. Locks the reversal at the exact composition point (a synthetic
     /// [`CommitProvenance`] stands in for `head_provenance`, so no git fixture /
     /// forbidden subprocess is needed to exercise the version-selection logic).
     #[test]
-    fn auto_git_ingest_records_null_version_keeping_git_hash() {
+    fn auto_git_ingest_records_git_ordinal_stamp_keeping_git_hash() {
         let prov = CommitProvenance {
             ordinal: 42,
             hash: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef".to_string(),
@@ -797,25 +823,58 @@ mod tests {
             None, // no --release-label
             Some(&prov),
         )
-        .expect("git provenance ⇒ a row is recorded (for the hash)");
+        .expect("git provenance ⇒ a row is recorded");
         assert_eq!(
-            mapping.version, None,
-            "auto git ordinal must NOT be written into the version column"
+            mapping.version,
+            Some(ReleaseStamp::git_ordinal(42)),
+            "auto git ordinal is recorded as a GitOrdinal-scheme release value"
+        );
+        assert_eq!(
+            mapping.version.map(|s| s.scheme),
+            Some(hylla_model::VersionScheme::GitOrdinal),
+            "the stamp's scheme discriminator is GitOrdinal, never SemverBitpack"
         );
         assert_eq!(
             mapping.git_hash.as_deref(),
             Some("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"),
-            "git_hash is kept (the ordinal is derivable from it at query time)"
+            "git_hash is kept alongside the ordinal as raw provenance"
         );
         assert_eq!(mapping.label, None);
     }
 
-    /// G-encoding F1: an EXPLICIT `--release-version` (already bit-packed) is the
-    /// ONLY thing that populates the `version` column, and it does so even with
-    /// git provenance present — the ordinal is still dropped, the hash still
-    /// kept. Records byte-identically to the model bit-pack.
+    /// DL-24 label-only ON a git repo: no `--release-version` but a
+    /// `--release-label` present with git provenance still records the
+    /// `GitOrdinal` ordinal stamp (the commit IS a real release position),
+    /// carrying the order-neutral label. Distinguishes the git label-only path
+    /// (ordinal recorded) from the NON-git label-only path (version None), which
+    /// `release_label_only_records_a_version_null_labelled_row` locks.
     #[test]
-    fn explicit_release_version_populates_version_and_still_keeps_hash() {
+    fn auto_git_label_only_still_records_ordinal_stamp() {
+        let prov = CommitProvenance {
+            ordinal: 5,
+            hash: "0011223344556677889900112233445566778899".to_string(),
+        };
+        let mapping = build_release_mapping(
+            Snapshot::committed(2).unwrap(),
+            None,
+            Some("rc.1".to_string()),
+            Some(&prov),
+        )
+        .expect("git provenance ⇒ a row");
+        assert_eq!(mapping.version, Some(ReleaseStamp::git_ordinal(5)));
+        assert_eq!(mapping.label.as_deref(), Some("rc.1"));
+        assert_eq!(
+            mapping.git_hash.as_deref(),
+            Some("0011223344556677889900112233445566778899")
+        );
+    }
+
+    /// DL-3 precedence: an EXPLICIT `--release-version` (already bit-packed) WINS
+    /// even with git provenance present — a `SemverBitpack` stamp is recorded, the
+    /// git ordinal is DROPPED (never leaks into the value under either scheme),
+    /// the hash still kept. Records byte-identically to the model bit-pack.
+    #[test]
+    fn explicit_release_version_wins_precedence_dropping_ordinal_keeping_hash() {
         let prov = CommitProvenance {
             ordinal: 7,
             hash: "cafebabecafebabecafebabecafebabecafebabe".to_string(),
@@ -830,8 +889,18 @@ mod tests {
         .expect("explicit release ⇒ a row");
         assert_eq!(
             mapping.version,
-            Some(packed),
-            "explicit bit-packed semver is the sole version-column source"
+            Some(ReleaseStamp::semver_bitpack(packed)),
+            "explicit bit-packed semver is the recorded value (SemverBitpack scheme)"
+        );
+        assert_eq!(
+            mapping.version.map(|s| s.scheme),
+            Some(hylla_model::VersionScheme::SemverBitpack),
+            "explicit release records SemverBitpack, never GitOrdinal"
+        );
+        assert_ne!(
+            mapping.version.map(|s| s.value),
+            Some(prov.ordinal),
+            "the git ordinal (7) is dropped, never recorded as the value"
         );
         assert_eq!(
             mapping.git_hash.as_deref(),
@@ -847,5 +916,156 @@ mod tests {
             build_release_mapping(Snapshot::committed(1).unwrap(), None, None, None).is_none(),
             "nothing to claim ⇒ no row"
         );
+    }
+
+    /// Composition lock (acceptance 4 intent): two AUTO-GIT ingests at CONSECUTIVE
+    /// first-parent ordinals (1, 2) record two `GitOrdinal` rows into REAL
+    /// embedded libsql; the REAL `hylla_mcp` resolver then resolves an ordinal
+    /// version-range `[1, 2]` to the SAME [`SnapshotBounds`] as the equivalent
+    /// git-hash range over the two commit hashes — byte-equal, matching the two
+    /// committed snapshots. Provenance is synthetic (ordinals 1,2 + hashes) so no
+    /// `gix` dev-dep / forbidden `git` subprocess is needed; `hylla-ingest`'s
+    /// `git.rs` `head_provenance` tests prove a real two-commit repo yields exactly
+    /// those consecutive ordinals, so this composes onto verified inputs.
+    #[tokio::test]
+    async fn auto_git_rows_resolve_by_ordinal_and_git_hash_identically() {
+        use hylla_mcp::tools::resolve::{
+            ReleaseBound, resolve_git_hash_range, resolve_version_range,
+        };
+        use hylla_model::VersionScheme;
+
+        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let artifact = ArtifactRef::new("github.com/hylla-io/auto-git", "main").unwrap();
+
+        // Two successive auto-git ingests: ordinal 1 @ snapshot 1, ordinal 2 @
+        // snapshot 2 — the consecutive first-parent ordinals two real commits give.
+        for (snap, ord, hash) in [(1_i64, 1_i64, "c1"), (2, 2, "c2")] {
+            let prov = CommitProvenance {
+                ordinal: ord,
+                hash: hash.to_string(),
+            };
+            let mapping =
+                build_release_mapping(Snapshot::committed(snap).unwrap(), None, None, Some(&prov))
+                    .expect("auto-git row");
+            Storage::record_snapshot_version(&storage, &artifact, &mapping)
+                .await
+                .unwrap();
+        }
+
+        let rows = Storage::snapshot_versions(&storage, &artifact)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2, "two GitOrdinal rows: {rows:?}");
+        assert_eq!(
+            rows.iter().map(|r| r.version).collect::<Vec<_>>(),
+            vec![
+                Some(ReleaseStamp::git_ordinal(1)),
+                Some(ReleaseStamp::git_ordinal(2)),
+            ],
+            "both rows carry consecutive GitOrdinal stamps"
+        );
+
+        let by_ordinal = resolve_version_range(
+            &rows,
+            Some(VersionScheme::GitOrdinal),
+            Some(ReleaseBound::Ordinal(1)),
+            Some(ReleaseBound::Ordinal(2)),
+        )
+        .unwrap();
+        let by_hash = resolve_git_hash_range(&rows, Some("c1"), Some("c2")).unwrap();
+        assert_eq!(
+            by_ordinal, by_hash,
+            "ordinal version-range resolves byte-equal to the git-hash range"
+        );
+        assert_eq!(by_ordinal.lower, Some(Snapshot::committed(1).unwrap()));
+        assert_eq!(by_ordinal.upper, Some(Snapshot::committed(2).unwrap()));
+    }
+
+    /// Composition lock (acceptance 5 intent): the SAME artifact ingested auto-git
+    /// once (`GitOrdinal`) AND with `--release-version 1.2.3` once
+    /// (`SemverBitpack`) yields TWO rows of TWO schemes in REAL libsql. A
+    /// `scheme: None` range query over the REAL resolver is
+    /// [`ResolveError::AmbiguousScheme`] (incomparable axes, both listed in
+    /// snapshot-ascending first-seen order); each EXPLICIT scheme resolves ONLY
+    /// its own row.
+    #[tokio::test]
+    async fn mixed_scheme_rows_ambiguous_none_resolve_per_scheme() {
+        use hylla_mcp::tools::resolve::{ReleaseBound, ResolveError, resolve_version_range};
+        use hylla_model::VersionScheme;
+
+        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mixed", "main").unwrap();
+        let v123 = Version::from_semver(1, 2, 3).unwrap();
+
+        // snap 1: auto-git ordinal 1 (GitOrdinal). snap 2: explicit 1.2.3
+        // (SemverBitpack) — still a git repo, so DL-3 precedence drops its ordinal
+        // but keeps the hash.
+        let auto = build_release_mapping(
+            Snapshot::committed(1).unwrap(),
+            None,
+            None,
+            Some(&CommitProvenance {
+                ordinal: 1,
+                hash: "g1".to_string(),
+            }),
+        )
+        .unwrap();
+        let explicit = build_release_mapping(
+            Snapshot::committed(2).unwrap(),
+            Some(v123.value()),
+            None,
+            Some(&CommitProvenance {
+                ordinal: 2,
+                hash: "g2".to_string(),
+            }),
+        )
+        .unwrap();
+        Storage::record_snapshot_version(&storage, &artifact, &auto)
+            .await
+            .unwrap();
+        Storage::record_snapshot_version(&storage, &artifact, &explicit)
+            .await
+            .unwrap();
+
+        let rows = Storage::snapshot_versions(&storage, &artifact)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2, "two rows of two schemes: {rows:?}");
+        assert_eq!(rows[0].version, Some(ReleaseStamp::git_ordinal(1)));
+        assert_eq!(rows[1].version, Some(ReleaseStamp::semver(v123)));
+
+        // scheme: None cannot pick between incomparable axes → AmbiguousScheme
+        // listing both, snapshot-ascending first-seen (GitOrdinal @ snap1 first).
+        let ambiguous =
+            resolve_version_range(&rows, None, Some(ReleaseBound::Ordinal(1)), None).unwrap_err();
+        assert_eq!(
+            ambiguous,
+            ResolveError::AmbiguousScheme {
+                schemes: vec![VersionScheme::GitOrdinal, VersionScheme::SemverBitpack],
+            }
+        );
+
+        // Each EXPLICIT scheme resolves ONLY its own row.
+        let git = resolve_version_range(
+            &rows,
+            Some(VersionScheme::GitOrdinal),
+            Some(ReleaseBound::Ordinal(1)),
+            Some(ReleaseBound::Ordinal(1)),
+        )
+        .unwrap();
+        assert_eq!(git.lower, Some(Snapshot::committed(1).unwrap()));
+        assert_eq!(git.upper, Some(Snapshot::committed(1).unwrap()));
+
+        let sem = resolve_version_range(
+            &rows,
+            Some(VersionScheme::SemverBitpack),
+            Some(ReleaseBound::Semver(v123)),
+            Some(ReleaseBound::Semver(v123)),
+        )
+        .unwrap();
+        assert_eq!(sem.lower, Some(Snapshot::committed(2).unwrap()));
+        assert_eq!(sem.upper, Some(Snapshot::committed(2).unwrap()));
     }
 }
