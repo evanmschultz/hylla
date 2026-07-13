@@ -2,9 +2,16 @@
 //!
 //! Resolves a commit into a **first-parent ordinal** — a monotonic `i64` that
 //! counts the linear main-line history (second-parent merge sides excluded) —
-//! plus the raw commit hash carried alongside as durable provenance. V6 records
-//! `{snapshot, version=ordinal, git_hash}` mapping rows at ingest; V4 resolves
-//! hash-ranges through it; V7 consumes [`is_dirty`] for its dirty-tree guard.
+//! plus the raw commit hash carried alongside as durable provenance.
+//!
+//! Encoding note (DL-22 F1): an auto-git ingest records `{snapshot,
+//! version=NULL, git_hash}` — the ordinal is NEVER persisted into the
+//! `snapshot_versions.version` column (that column is homogeneous: explicit
+//! bit-packed semver XOR NULL). The ordinal stays DERIVABLE at query time from
+//! `git_hash`, and V4 resolves hash-ranges through that hash. It currently has
+//! zero production consumers ([`head_provenance`] still computes it, then the
+//! caller drops it — see that fn's doc). V7 consumes [`is_dirty`] for its
+//! dirty-tree guard.
 //!
 //! # Pure-Rust gitoxide, NEVER a subprocess, NEVER runs ingested code (V1c-gix)
 //! This supersedes the F2 "shell out to `git`" ruling. Hylla is a STATIC
@@ -41,13 +48,16 @@ use camino::{Utf8Path, Utf8PathBuf};
 use thiserror::Error;
 
 /// A resolved commit's identity: its first-parent [`ordinal`](Self::ordinal)
-/// (the release-order `i64` written to `snapshot_versions.version`) paired with
-/// the raw `hash` kept as immutable provenance (`snapshot_versions.git_hash`).
-/// V6 persists both at ingest so a later hash-range query (V4) can round-trip
-/// hash → ordinal → snapshot without re-resolving history.
+/// paired with the raw `hash` kept as immutable provenance
+/// (`snapshot_versions.git_hash`). Ingest persists ONLY the `hash`; the ordinal
+/// is derivable-at-query-time from it (DL-22 F1 — the `version` column stays
+/// homogeneous, holding explicit bit-packed semver XOR NULL, never a raw
+/// ordinal). V4 hash-range queries re-resolve hash → ordinal on demand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitProvenance {
-    /// First-parent commit count of the resolved commit (`≥ 1`).
+    /// First-parent commit count of the resolved commit (`≥ 1`). Computed but
+    /// NOT persisted (see the struct doc): derivable from [`hash`](Self::hash)
+    /// at query time; currently no production reader.
     pub ordinal: i64,
     /// Full 40-hex commit hash the ordinal was computed for.
     pub hash: String,
@@ -230,8 +240,8 @@ pub fn first_parent_ordinal(repo_root: &Utf8Path, rev: &str) -> Result<i64, GitE
     Ok(ordinal)
 }
 
-/// Full commit hash of `HEAD` in `repo_root` — the raw provenance token stored
-/// alongside the ordinal.
+/// Full commit hash of `HEAD` in `repo_root` — the raw provenance token that IS
+/// persisted (`snapshot_versions.git_hash`); the ordinal is derived from it.
 ///
 /// # Errors
 /// [`GitError::NotAGitRepo`] on a non-git root; [`GitError::Command`] on an
@@ -242,9 +252,14 @@ pub fn head_hash(repo_root: &Utf8Path) -> Result<String, GitError> {
     Ok(id.detach().to_string())
 }
 
-/// `HEAD`'s [`CommitProvenance`] — hash plus first-parent ordinal, the exact
-/// `{git_hash, version}` pair V6 writes to `snapshot_versions` at a git-repo
-/// ingest. Shares the fail-loud path of [`first_parent_ordinal`].
+/// `HEAD`'s [`CommitProvenance`] — hash plus first-parent ordinal — resolved at
+/// a git-repo ingest. HONEST NOTE (DL-22 F1): only `hash` reaches
+/// `snapshot_versions.git_hash`; the ordinal is still computed here but the
+/// caller (`build_release_mapping`) DROPS it, since the `version` column holds
+/// explicit semver XOR NULL and the ordinal is derivable from the hash. The
+/// compute is retained (cheap, shares the fail-loud path of
+/// [`first_parent_ordinal`]) rather than pruned, keeping the provenance struct
+/// whole for a future query-time consumer.
 ///
 /// # Errors
 /// As [`first_parent_ordinal`] plus [`head_hash`].

@@ -505,10 +505,11 @@ mod tests {
     /// end-to-end for the two resolvers.
     #[test]
     fn version_range_excludes_null_auto_git_rows_yet_git_hash_still_resolves_them() {
-        // snap1: v1.0.0 (explicit), snap2: auto-git NULL (hash "git2"),
-        // snap3: v2.0.0 (explicit), snap4: auto-git NULL (hash "git4"). The two
-        // NULL rows straddle the semver rows on the snapshot axis on purpose: a
-        // by-snapshot fold that failed to skip them could pick a wrong bound.
+        // snap1: v1.0.0 (explicit, hash "git1"), snap2: auto-git NULL (hash
+        // "git2"), snap3: v2.0.0 (explicit, hash "git4"). The interleaved NULL
+        // row (snap2) sits BETWEEN the two semver rows on the snapshot axis on
+        // purpose: a by-snapshot fold that failed to skip it could pick a wrong
+        // bound.
         let mixed = vec![
             SnapshotVersion {
                 snapshot: Snapshot::committed(1).unwrap(),

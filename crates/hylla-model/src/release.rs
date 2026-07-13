@@ -61,8 +61,13 @@ pub enum SemverParseError {
         /// The offending input, quoted for the operator.
         input: String,
     },
-    /// A component was not a base-10 `u32` (empty, signed, or non-numeric).
-    #[error("release version {component} component {value:?} is not a u32")]
+    /// A component was not a canonical bare unsigned decimal: empty,
+    /// non-numeric, signed (`+1`/`-1`), whitespace-padded (`3 `), carrying a
+    /// redundant leading zero (`01`), or numerically `> u32::MAX`. A lone `0` is
+    /// canonical and accepted. Rejected loudly because `u32::FromStr` leniently
+    /// eats a leading `+`/zeros, so two spellings of one release would otherwise
+    /// collide on a single packed value.
+    #[error("release version {component} component {value:?} is not a canonical u32")]
     Component {
         /// Which of `major`/`minor`/`patch` failed.
         component: &'static str,
@@ -130,10 +135,15 @@ impl Version {
     /// resolver; routing every surface through here makes the column one
     /// encoding by construction.
     ///
-    /// Fail-loud: exactly three dot-separated `u32` components, each `< 2^21`.
-    /// A prerelease/build tail (`1.2.3-rc.1`) is a loud
-    /// [`SemverParseError::Shape`] (four+ split parts), never silently dropped —
-    /// the tail has no numeric release order and belongs on a separate label.
+    /// Fail-loud: exactly three dot-separated CANONICAL `u32` components, each
+    /// `< 2^21`. "Canonical" = bare unsigned decimal only — no sign, no
+    /// whitespace, no redundant leading zero (`01`) — so one release has exactly
+    /// one spelling and cannot alias another on the packed value; anything else
+    /// is [`SemverParseError::Component`] (`u32::FromStr` would otherwise eat a
+    /// leading `+`/zeros silently). A prerelease/build tail (`1.2.3-rc.1`) is a
+    /// loud [`SemverParseError::Shape`] (four+ split parts), never silently
+    /// dropped — the tail has no numeric release order and belongs on a separate
+    /// label.
     ///
     /// # Errors
     /// [`SemverParseError::Shape`] (wrong component count),
@@ -148,10 +158,23 @@ impl Version {
             });
         };
         let component = |component: &'static str, raw: &str| -> Result<u32, SemverParseError> {
-            raw.parse::<u32>().map_err(|_| SemverParseError::Component {
+            let err = || SemverParseError::Component {
                 component,
                 value: raw.to_owned(),
-            })
+            };
+            // Canonical bare unsigned decimal ONLY: non-empty, all ASCII digits
+            // (rejects sign/whitespace/non-numeric), and no redundant leading
+            // zero (lone "0" is fine). `u32::FromStr` leniently accepts a leading
+            // '+' and leading zeros ("+1"/"01" both → 1), which would let two
+            // spellings of one release map to the same packed value — guard here.
+            let canonical = !raw.is_empty()
+                && raw.bytes().all(|b| b.is_ascii_digit())
+                && (raw.len() == 1 || raw.as_bytes()[0] != b'0');
+            if !canonical {
+                return Err(err());
+            }
+            // Still parse: canonical digits can exceed u32::MAX (loud Component).
+            raw.parse::<u32>().map_err(|_| err())
         };
         Ok(Self::from_semver(
             component("major", major)?,
@@ -338,6 +361,36 @@ mod tests {
                 component: SemverComponent::Major,
                 value: 2_097_152
             })
+        );
+    }
+
+    #[test]
+    fn parse_semver_rejects_non_canonical_components() {
+        // u32::FromStr leniently eats a leading '+' and leading zeros; the
+        // canonical guard rejects those plus signs and trailing whitespace, so
+        // one release has exactly one spelling → one packed value. Each is a
+        // typed Component error carrying the offending raw text (never a lenient
+        // accept, never a lossy coercion).
+        for (input, component, value) in [
+            ("+1.2.3", "major", "+1"),
+            ("01.2.3", "major", "01"),
+            ("-1.2.3", "major", "-1"),
+            ("1.2.3 ", "patch", "3 "),
+        ] {
+            assert_eq!(
+                Version::parse_semver(input).unwrap_err(),
+                SemverParseError::Component {
+                    component,
+                    value: value.to_owned()
+                },
+                "input {input:?} must typed-reject its {component} component"
+            );
+        }
+        // Canonical lone `0` is NOT a leading-zero violation — accepted, and
+        // packs identically to the numeric API.
+        assert_eq!(
+            Version::parse_semver("0.2.3").unwrap(),
+            Version::from_semver(0, 2, 3).unwrap()
         );
     }
 
