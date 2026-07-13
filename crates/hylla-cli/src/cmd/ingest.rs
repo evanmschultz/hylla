@@ -89,7 +89,11 @@ pub async fn run(config_path: Option<&Utf8Path>, args: IngestArgs) -> anyhow::Re
         .transpose()?
         .map(Version::value);
 
-    let storage = common::open_storage(config_path).await?;
+    // Locations resolve through the app_data_dir model (SPEC §14.3): corpus db
+    // + blob root come from the resolved data-dir set, never a cwd-relative
+    // `.hylla/…` path.
+    let dirs = common::resolve_dirs(config_path)?;
+    let storage = common::open_corpus_storage(&dirs.corpus_db).await?;
     let artifact = ArtifactRef::new(args.artifact_id, args.branch)
         .context("construct ArtifactRef from --artifact-id/--branch")?;
 
@@ -97,7 +101,10 @@ pub async fn run(config_path: Option<&Utf8Path>, args: IngestArgs) -> anyhow::Re
     // max; first ingest = band 1). Replaces the KILLED unix-timestamp default
     // so snapshots stay dense + monotonic per (artifact_id, branch).
     let snapshot = next_committed_snapshot(&storage, &artifact).await?;
-    let blobs = FsBlobStore::new(Utf8PathBuf::from(".hylla/blobs"));
+    // Blob root = the resolved data-dir `blobs/`, NOT a cwd-relative
+    // `.hylla/blobs` (SPEC §14.3): a `data_dir`/`HYLLA_DATA_DIR` override or
+    // the platform default owns it, so ingest never writes under `pwd`.
+    let blobs = FsBlobStore::new(dirs.blobs.path.clone());
 
     let doc_loader = resolve_doc_loader(config_path)?;
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs);
@@ -313,7 +320,16 @@ mod tests {
         let config_dir = tempfile::tempdir().unwrap();
         let config_path =
             camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&config_path, "[storage]\ndb_path = \":memory:\"\n").unwrap();
+        // `data_dir` roots blobs/settings under the temp dir (never the real
+        // platform app_data_dir) while `:memory:` keeps the corpus off disk.
+        std::fs::write(
+            &config_path,
+            format!(
+                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n",
+                config_dir.path().to_str().unwrap()
+            ),
+        )
+        .unwrap();
 
         let repo = camino::Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).unwrap();
         let report = run(
@@ -367,7 +383,16 @@ mod tests {
         let config_dir = tempfile::tempdir().unwrap();
         let config_path =
             camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&config_path, "[storage]\ndb_path = \":memory:\"\n").unwrap();
+        // `data_dir` roots blobs/settings under the temp dir (never the real
+        // platform app_data_dir) while `:memory:` keeps the corpus off disk.
+        std::fs::write(
+            &config_path,
+            format!(
+                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n",
+                config_dir.path().to_str().unwrap()
+            ),
+        )
+        .unwrap();
 
         // SAFETY: this test runs alone in its own `cargo nextest` process
         // (nextest's default process-per-test isolation), so no other test
@@ -422,7 +447,16 @@ mod tests {
         let config_dir = tempfile::tempdir().unwrap();
         let config_path =
             camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&config_path, "[storage]\ndb_path = \":memory:\"\n").unwrap();
+        // `data_dir` roots blobs/settings under the temp dir (never the real
+        // platform app_data_dir) while `:memory:` keeps the corpus off disk.
+        std::fs::write(
+            &config_path,
+            format!(
+                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n",
+                config_dir.path().to_str().unwrap()
+            ),
+        )
+        .unwrap();
 
         let err = run(
             Some(&config_path),

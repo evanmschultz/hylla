@@ -1,0 +1,209 @@
+//! The `workflow_defs` repo: declarative typed-DAG workflow envelopes
+//! (SPEC §14.2). `definition` is stored as JSON gated by
+//! `CHECK(json_valid(definition))`; the typed API round-trips a
+//! [`serde_json::Value`], and the DB `CHECK` rejects any malformed raw insert
+//! loudly (acceptance (f)) — no silently-stored garbage envelope.
+
+use libsql::{Row, Value};
+use serde_json::Value as Json;
+use time::OffsetDateTime;
+
+use crate::util::{self, Listing};
+use crate::{SettingsDb, SettingsError};
+
+/// One `workflow_defs` row.
+///
+/// `created_at` is set once at first insert and preserved across updates;
+/// `updated_at` is refreshed on every upsert.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkflowDef {
+    /// Primary key: stable workflow id.
+    pub id: String,
+    /// Human-facing name.
+    pub name: String,
+    /// Definition-format schema version (the DAG skeleton's own versioning).
+    pub schema_version: i64,
+    /// The declarative DAG definition (JSON; DB-gated `CHECK(json_valid)`).
+    pub definition: Json,
+    /// First-insert time (UTC), preserved across updates.
+    pub created_at: OffsetDateTime,
+    /// Last-write time (UTC).
+    pub updated_at: OffsetDateTime,
+}
+
+impl SettingsDb {
+    /// Upserts a workflow definition. On first insert `created_at = updated_at
+    /// = now()`; on update `created_at` is preserved and only `updated_at`
+    /// advances.
+    ///
+    /// # Errors
+    /// JSON serialization, timestamp formatting, or driver failures (including
+    /// the `CHECK(json_valid)` constraint — unreachable via this typed path
+    /// since `definition` is a valid [`Json`]).
+    pub async fn workflow_upsert(
+        &self,
+        id: &str,
+        name: &str,
+        schema_version: i64,
+        definition: &Json,
+    ) -> Result<(), SettingsError> {
+        let def_text = serde_json::to_string(definition)?;
+        let now = util::now_rfc3339()?;
+        self.conn()
+            .execute(
+                "INSERT INTO workflow_defs (id, name, schema_version, definition, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+                 ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name, schema_version = excluded.schema_version,
+                    definition = excluded.definition, updated_at = excluded.updated_at",
+                libsql::params![
+                    id.to_string(),
+                    name.to_string(),
+                    schema_version,
+                    def_text,
+                    now,
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Fetches one workflow definition by id; miss = `Ok(None)`.
+    ///
+    /// # Errors
+    /// Reconstruction or driver failures.
+    pub async fn workflow_get(&self, id: &str) -> Result<Option<WorkflowDef>, SettingsError> {
+        let mut rows = self
+            .conn()
+            .query(
+                "SELECT id, name, schema_version, definition, created_at, updated_at
+                 FROM workflow_defs WHERE id = ?1",
+                [Value::Text(id.to_string())],
+            )
+            .await?;
+        match rows.next().await? {
+            Some(row) => Ok(Some(row_to_workflow(&row)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Deletes a workflow definition; returns `true` if a row was removed.
+    ///
+    /// # Errors
+    /// Driver failures.
+    pub async fn workflow_delete(&self, id: &str) -> Result<bool, SettingsError> {
+        let affected = self
+            .conn()
+            .execute(
+                "DELETE FROM workflow_defs WHERE id = ?1",
+                [Value::Text(id.to_string())],
+            )
+            .await?;
+        Ok(affected > 0)
+    }
+
+    /// Lists workflow definitions ordered by id (drain / reported-truncation
+    /// per SPEC §1.1.22).
+    ///
+    /// # Errors
+    /// Reconstruction or driver failures.
+    pub async fn workflow_list(
+        &self,
+        limit: Option<usize>,
+    ) -> Result<Listing<WorkflowDef>, SettingsError> {
+        util::list_drained(
+            self.conn(),
+            "SELECT id, name, schema_version, definition, created_at, updated_at \
+             FROM workflow_defs ORDER BY id",
+            limit,
+            row_to_workflow,
+        )
+        .await
+    }
+}
+
+/// Reconstructs a [`WorkflowDef`] from a full-column row.
+fn row_to_workflow(row: &Row) -> Result<WorkflowDef, SettingsError> {
+    let id: String = row.get(0)?;
+    let name: String = row.get(1)?;
+    let schema_version: i64 = row.get(2)?;
+    let definition: String = row.get(3)?;
+    let created_at: String = row.get(4)?;
+    let updated_at: String = row.get(5)?;
+    Ok(WorkflowDef {
+        id,
+        name,
+        schema_version,
+        definition: serde_json::from_str(&definition)?,
+        created_at: util::parse_rfc3339(&created_at)?,
+        updated_at: util::parse_rfc3339(&updated_at)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn upsert_get_roundtrip() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let def = json!({ "nodes": [{ "kind": "agent", "id": "a" }] });
+        db.workflow_upsert("wf1", "First", 1, &def)
+            .await
+            .expect("upsert");
+        let got = db.workflow_get("wf1").await.expect("get").expect("some");
+        assert_eq!(got.name, "First");
+        assert_eq!(got.schema_version, 1);
+        assert_eq!(got.definition, def);
+    }
+
+    /// `created_at` survives an update; `updated_at` advances.
+    #[tokio::test]
+    async fn update_preserves_created_at() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.workflow_upsert("wf", "n", 1, &json!({}))
+            .await
+            .expect("insert");
+        let first = db.workflow_get("wf").await.expect("g").expect("s");
+        db.workflow_upsert("wf", "n2", 2, &json!({ "x": 1 }))
+            .await
+            .expect("update");
+        let second = db.workflow_get("wf").await.expect("g").expect("s");
+        assert_eq!(second.created_at, first.created_at);
+        assert_eq!(second.name, "n2");
+        assert_eq!(second.schema_version, 2);
+    }
+
+    /// Acceptance (f): the DB `CHECK(json_valid(definition))` rejects a raw
+    /// malformed-JSON insert loudly (the typed path cannot produce one).
+    #[tokio::test]
+    async fn invalid_json_definition_rejected_by_check() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let err = db
+            .conn()
+            .execute(
+                "INSERT INTO workflow_defs (id, name, schema_version, definition, created_at, updated_at)
+                 VALUES ('bad', 'n', 1, '{not valid', 'now', 'now')",
+                (),
+            )
+            .await;
+        assert!(err.is_err(), "CHECK(json_valid) must reject malformed JSON");
+    }
+
+    #[tokio::test]
+    async fn list_drain_and_truncation() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        for i in 0..3 {
+            db.workflow_upsert(&format!("wf{i}"), "n", 1, &json!({}))
+                .await
+                .expect("upsert");
+        }
+        let all = db.workflow_list(None).await.expect("all");
+        assert_eq!(all.items.len(), 3);
+        assert!(!all.truncated);
+        let capped = db.workflow_list(Some(1)).await.expect("capped");
+        assert_eq!(capped.items.len(), 1);
+        assert!(capped.truncated);
+    }
+}

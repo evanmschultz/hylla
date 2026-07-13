@@ -7,12 +7,16 @@
 //! project rule that a skipped tier must be visible.
 //!
 //! Subcommands:
-//!   ci        fmt --check → clippy -D warnings → test+coverage (floor 70%)
-//!   fmt       cargo fmt --all
-//!   lint      cargo clippy --all-targets --all-features -- -D warnings
-//!   test      cargo nextest run (fallback: cargo test)
-//!   coverage  cargo llvm-cov ... --fail-under-lines 70
+//!   ci         env-guard → fmt --check → clippy -D warnings → test+coverage (floor 70%)
+//!   fmt        cargo fmt --all
+//!   lint       cargo clippy --all-targets --all-features -- -D warnings
+//!   test       cargo nextest run (fallback: cargo test)
+//!   coverage   cargo llvm-cov ... --fail-under-lines 70
+//!   env-guard  deny std::env::var/vars reads outside hylla-config (SPEC §14.3)
 
+mod env_guard;
+
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -31,9 +35,10 @@ fn main() -> Result<()> {
             Ok(())
         }
         Some("coverage") => coverage(),
+        Some("env-guard") => env_guard::check(&workspace_root()),
         other => {
             eprintln!(
-                "unknown xtask '{}'.\nusage: cargo xtask <ci|fmt|lint|test|coverage>",
+                "unknown xtask '{}'.\nusage: cargo xtask <ci|fmt|lint|test|coverage|env-guard>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);
@@ -43,6 +48,7 @@ fn main() -> Result<()> {
 
 /// The aggregate merge gate.
 fn ci() -> Result<()> {
+    step("env-guard", || env_guard::check(&workspace_root()))?;
     step("fmt --check", || {
         run("cargo", &["fmt", "--all", "--", "--check"])
     })?;
@@ -166,6 +172,17 @@ fn run(program: &str, args: &[&str]) -> Result<()> {
         bail!("`{program} {}` exited with {status}", args.join(" "));
     }
     Ok(())
+}
+
+/// Resolves the workspace root: `xtask`'s own `CARGO_MANIFEST_DIR` is
+/// `<root>/xtask`, so its parent is the root every gate scans from —
+/// stable regardless of the caller's cwd (`cargo xtask` may run from any
+/// workspace subdirectory).
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask/ has a parent workspace root")
+        .to_path_buf()
 }
 
 /// Probe whether a `cargo <sub>` subcommand is available without running the suite.

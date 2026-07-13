@@ -17,14 +17,18 @@
 //!   embedding/judge models have different score distributions).
 
 pub mod cascade;
+pub mod data_dir;
 pub mod layers;
 pub mod provenance;
 pub mod thresholds;
 
 pub use cascade::Cascade;
+pub use data_dir::{DataDirs, HYLLA_APP_ID, PathProvenance, ResolvedPath, resolve_data_dirs};
 pub use layers::Layer;
 pub use provenance::{Provenance, Resolved};
 pub use thresholds::{ModelThresholds, ThresholdTable};
+
+use std::path::PathBuf;
 
 use camino::Utf8PathBuf;
 use thiserror::Error;
@@ -71,4 +75,32 @@ pub enum ConfigError {
         #[source]
         source: toml::de::Error,
     },
+
+    /// No explicit `data_dir` / fed base was given and the platform exposes
+    /// no user data directory ([`dirs::data_dir`] returned `None`) — there
+    /// is no safe location to guess, so this fails loud.
+    #[error(
+        "no platform data directory available; set HYLLA_DATA_DIR or feed a base dir \
+         (no silent default)"
+    )]
+    NoPlatformDataDir,
+
+    /// The platform data directory contained non-UTF-8 bytes; Hylla paths
+    /// are UTF-8 (`camino`) end to end, so this is a loud error rather than
+    /// a lossy conversion.
+    #[error("platform data directory path is not valid UTF-8: {path:?}")]
+    NonUtf8Path { path: PathBuf },
+
+    /// A fed base directory had no final path component (e.g. a bare root),
+    /// so no usable data-dir leaf could be derived.
+    #[error("fed base directory `{0}` has no final path component")]
+    EmptyFedBase(Utf8PathBuf),
+
+    /// A path-valued cascade key resolved to an empty or whitespace-only
+    /// string. Accepting it verbatim would resurrect cwd-relative writes
+    /// (`data_dir`) or open a private anonymous temp db (`storage.db_path`)
+    /// under FALSE provenance — a silent zero-persistence footgun, so it
+    /// fails loud instead of being used.
+    #[error("config key `{key}` resolved to an empty/whitespace-only path (no silent default)")]
+    EmptyPathValue { key: String },
 }

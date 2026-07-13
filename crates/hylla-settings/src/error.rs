@@ -1,0 +1,112 @@
+//! Typed errors for `settings.db` operations.
+//!
+//! `thiserror`-derived, library-grade (no `anyhow`): callers branch on the
+//! variant, never string-match. Driver/JSON/time failures wrap their source;
+//! domain failures (`PromptNotFound`, `UnsupportedSchemaVersion`,
+//! `InvalidTimeout`, `CorruptRow`) carry the context needed to act.
+
+use thiserror::Error;
+
+/// Everything a `settings.db` repo call can fail with.
+#[derive(Debug, Error)]
+pub enum SettingsError {
+    /// `prompt_get(node_type, action)` found no row. There is deliberately NO
+    /// generic fallback template (HYLLA.md §1: "missing type = fail-loud"), so
+    /// a miss is a hard, typed error carrying the exact lookup key — never a
+    /// silently-substituted default the caller could mistake for a real hit.
+    #[error("no prompt template registered for node_type={node_type:?} action={action:?}")]
+    PromptNotFound {
+        /// The node type half of the missing `(node_type, action)` key.
+        node_type: String,
+        /// The action half of the missing `(node_type, action)` key.
+        action: String,
+    },
+
+    /// The opened database's `PRAGMA user_version` is newer than this build
+    /// knows how to read. Refusing loudly (rather than reading a v(N+1) file
+    /// through v(N) code) prevents silent misinterpretation of columns a
+    /// future migration added or reshaped.
+    #[error("settings.db schema version {found} is newer than supported version {supported}")]
+    UnsupportedSchemaVersion {
+        /// The `user_version` actually found in the file.
+        found: i64,
+        /// The highest version this build's migrations produce.
+        supported: i64,
+    },
+
+    /// A harness profile carried `timeout_ms == 0`. Rejected before any write
+    /// (fail-loud, ahead of the DB `CHECK(timeout_ms > 0)`) so the typed API
+    /// never lets a zero-timeout — which would mean "run forever / never time
+    /// out" — reach storage.
+    #[error("harness profile {prefix:?} has timeout_ms=0 (must be > 0)")]
+    InvalidTimeout {
+        /// The offending profile's prefix.
+        prefix: String,
+    },
+
+    /// A row read back from storage could not be reconstructed into a valid
+    /// domain value (unparseable timestamp, unknown enum discriminant, JSON
+    /// column that failed to reconstruct). This crate is the sole writer of
+    /// every such column, so this signals real corruption — surfaced loudly,
+    /// never coerced to a default.
+    #[error("stored row failed to reconstruct a valid value: {0}")]
+    CorruptRow(String),
+
+    /// A trust API call was handed a RELATIVE path. Trust decisions gate
+    /// filesystem access and MUST be anchored to an unambiguous absolute
+    /// location — a relative path would silently resolve against whatever `cwd`
+    /// an agent happened to have, defeating the gate. Rejected fail-loud before
+    /// any store/lookup (WAVE2 T1), never coerced against `cwd`.
+    #[error("trust path must be absolute, got relative path {path:?}")]
+    RelativeTrustPath {
+        /// The offending relative path as supplied by the caller.
+        path: String,
+    },
+
+    /// `trust_set` was asked to persist [`crate::TrustDecision::Unknown`].
+    /// `Unknown` is the ABSENCE of a decision (no matching prefix) — it exists
+    /// only as a `trust_check` result and can never be stored, else a headless
+    /// agent could "record" non-consent as a real row. Rejected fail-loud.
+    #[error("cannot store TrustDecision::Unknown for path {path:?} (only Trusted/Denied persist)")]
+    UnknownTrustDecision {
+        /// The path the caller tried to store an `Unknown` decision for.
+        path: String,
+    },
+
+    /// A `trust_set`/`trust_check` call handed a path that lexically normalizes
+    /// to the filesystem ROOT (`/`, `/..`, `/a/..`, …). A root decision would
+    /// blanket EVERY path on the machine from one consent row — an absurd blast
+    /// radius in either direction — so trusting AND denying root are rejected
+    /// symmetrically, fail-loud (falsifier A6, DL-12). Simpler than a partial
+    /// "deny-root-ok" carve-out and closes the accidental-`/` authority hole.
+    #[error("trust path {path:?} normalizes to filesystem root — too broad to trust or deny")]
+    TrustPathTooBroad {
+        /// The offending path, already normalized to root.
+        path: String,
+    },
+
+    /// An underlying libsql driver failure (SQL, IO, or a `CHECK`/constraint
+    /// violation — e.g. `json_valid` rejecting a malformed `definition`).
+    #[error("settings.db backend error: {0}")]
+    Backend(#[from] libsql::Error),
+
+    /// A JSON column (`value`, `args`, `env`, `mcp_seed`, `definition`) failed
+    /// to (de)serialize.
+    #[error("failed to (de)serialize a settings.db JSON column: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+impl SettingsError {
+    /// Wraps a timestamp-format failure as [`SettingsError::CorruptRow`] on the
+    /// write path (formatting `now()` to RFC 3339 cannot realistically fail,
+    /// but the fallible API is surfaced rather than `unwrap`-panicked).
+    pub(crate) fn time_format(e: time::error::Format) -> Self {
+        Self::CorruptRow(format!("failed to format timestamp: {e}"))
+    }
+
+    /// Wraps a stored-timestamp parse failure as [`SettingsError::CorruptRow`]
+    /// on the read path.
+    pub(crate) fn time_parse(e: time::error::Parse) -> Self {
+        Self::CorruptRow(format!("failed to parse stored timestamp: {e}"))
+    }
+}

@@ -19,6 +19,7 @@
 
 pub mod common;
 pub mod config;
+pub mod data;
 pub mod debrief;
 pub mod ingest;
 pub mod serve;
@@ -64,6 +65,12 @@ pub enum Commands {
         #[command(subcommand)]
         action: config::ConfigAction,
     },
+    /// On-disk data management (legacy `.hylla/` migration).
+    Data {
+        /// Which data action to run.
+        #[command(subcommand)]
+        action: data::DataAction,
+    },
 }
 
 /// Dispatches `cli.command`, resolving config relative to `cli.config`.
@@ -73,6 +80,10 @@ pub enum Commands {
 /// prints via [`Report::print`].
 pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
     let config_path = cli.config.as_deref();
+    // Startup probe (SPEC §14.3): one stderr warning iff legacy `.hylla/` data
+    // sits unmigrated at the default location; advisory-only + silent otherwise
+    // (see `data::warn_if_legacy_present`), so it never gates the subcommand.
+    data::warn_if_legacy_present(config_path);
     match cli.command {
         Commands::Serve => {
             serve::run(config_path).await?;
@@ -83,6 +94,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
             debrief::run(config_path, args).await?,
         ))),
         Commands::Config { action } => Ok(Some(Report::Config(config::run(config_path, action)?))),
+        Commands::Data { action } => Ok(Some(Report::Migrate(data::run(config_path, action)?))),
     }
 }
 

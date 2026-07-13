@@ -20,17 +20,28 @@
 
 use anyhow::Context;
 use camino::Utf8Path;
-use hylla_config::Cascade;
+use hylla_config::{Cascade, DataDirs, PathProvenance, ResolvedPath, resolve_data_dirs};
 use hylla_storage::Storage;
 use hylla_storage_libsql::LibsqlStorage;
 
 /// Built-in defaults, least-specific layer of every cascade this crate
-/// builds. `storage.db_path` (`":memory:"` = the no-Docker, nothing-persisted
-/// fast tier tests use) and `gdd.wal_dir` (the durable home the server-owned
-/// GDD edit-session WAL recovers from on startup, SPEC §6.7.6) are the keys
-/// the CLI reads.
-const DEFAULT_CONFIG_TOML: &str =
-    "[storage]\ndb_path = \".hylla/db.sqlite3\"\n[gdd]\nwal_dir = \".hylla/gdd-wal\"\n";
+/// builds. Deliberately MINIMAL — only `gdd.wal_dir`.
+///
+/// No `storage.db_path` default (persistence ruling, SPEC §14.3): every
+/// on-disk corpus/settings/blob location resolves through
+/// [`resolve_data_dirs`], rooted at the platform `app_data_dir` (or a
+/// `data_dir`/`HYLLA_DATA_DIR` override), never the caller's cwd — an explicit
+/// `storage.db_path` override still wins for the corpus db, but there is no
+/// baked-in `.hylla/…` fallback silently created under `pwd`.
+///
+/// `gdd.wal_dir` stays here (SPEC §6.7.6): it is the durable home the
+/// server-owned GDD edit-session WAL recovers from on startup and [`Cascade`]
+/// requires a defaulted key (missing = fail-loud). It is resolved lazily by
+/// [`resolve_gdd_wal_dir`] and materialized only on first WAL append, so the
+/// cwd-relative default never touches disk on a fresh install that never
+/// edits. Keeping just this one key is the smallest integration consistent
+/// with the empty-storage-default model.
+const DEFAULT_CONFIG_TOML: &str = "[gdd]\nwal_dir = \".hylla/gdd-wal\"\n";
 
 /// Builds the standard three-layer cascade (built-in defaults < an optional
 /// `--config` TOML file < the process environment) every subcommand shares.
@@ -51,33 +62,37 @@ pub fn resolve_gdd_wal_dir(config_path: Option<&Utf8Path>) -> anyhow::Result<Str
     Ok(wal_dir.value)
 }
 
-/// Resolves `storage.db_path` from `config_path`'s cascade and opens a
-/// [`LibsqlStorage`] against it, creating the schema if this is a fresh
-/// database. `":memory:"` opens the no-Docker in-process tier; any other
-/// value opens (creating if absent) that on-disk path, first ensuring its
-/// parent directory exists (the default `.hylla/db.sqlite3` path is
-/// relative to a directory the CLI does not otherwise guarantee exists).
-pub async fn open_storage(config_path: Option<&Utf8Path>) -> anyhow::Result<LibsqlStorage> {
+/// Resolves the full [`DataDirs`] set (corpus db, settings db, blob root)
+/// from `config_path`'s cascade, feeding NO Tauri base (`None`) — the CLI is
+/// the non-Tauri edge, so the root is an explicit `data_dir`/`HYLLA_DATA_DIR`
+/// override or the platform default (SPEC §14.3). Every subcommand routes
+/// its locations through this one call, so `serve`/`ingest`/`debrief`/
+/// `config show` can never disagree about where state lives.
+pub fn resolve_dirs(config_path: Option<&Utf8Path>) -> anyhow::Result<DataDirs> {
     let cascade = build_cascade(config_path)?;
-    let db_path: hylla_config::Resolved<String> = cascade
-        .resolve("storage.db_path")
-        .context("resolve storage.db_path")?;
+    resolve_data_dirs(&cascade, None).context("resolve hylla data directories")
+}
 
-    let storage = if db_path.value == ":memory:" {
+/// Opens a [`LibsqlStorage`] against an already-resolved corpus-db path,
+/// creating the schema if this is a fresh database. The `:memory:` sentinel
+/// ([`PathProvenance::Memory`]) opens the no-Docker in-process tier; any
+/// other value opens (creating if absent) that on-disk path, first ensuring
+/// its parent directory exists.
+pub async fn open_corpus_storage(corpus: &ResolvedPath) -> anyhow::Result<LibsqlStorage> {
+    let storage = if corpus.provenance == PathProvenance::Memory {
         LibsqlStorage::open_in_memory()
             .await
             .context("open in-memory libsql storage")?
     } else {
-        if let Some(parent) = std::path::Path::new(&db_path.value).parent()
-            && !parent.as_os_str().is_empty()
+        if let Some(parent) = corpus.path.parent()
+            && !parent.as_str().is_empty()
         {
-            std::fs::create_dir_all(parent).with_context(|| {
-                format!("create parent directory for db path {}", db_path.value)
-            })?;
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create parent directory for db path {}", corpus.path))?;
         }
-        LibsqlStorage::open_local(&db_path.value)
+        LibsqlStorage::open_local(corpus.path.as_str())
             .await
-            .with_context(|| format!("open libsql storage at {}", db_path.value))?
+            .with_context(|| format!("open libsql storage at {}", corpus.path))?
     };
     // Fully-qualified `Storage::ensure_schema` (not `storage.ensure_schema()`)
     // so this always resolves to the `hylla_storage::Storage` trait method
@@ -92,6 +107,15 @@ pub async fn open_storage(config_path: Option<&Utf8Path>) -> anyhow::Result<Libs
         .await
         .context("ensure storage schema")?;
     Ok(storage)
+}
+
+/// Convenience for subcommands that need only the corpus store (`serve`,
+/// `debrief`): resolves [`DataDirs`] from `config_path` and opens its
+/// corpus db. `ingest` instead calls [`resolve_dirs`] +
+/// [`open_corpus_storage`] directly so it can also reach `blobs`.
+pub async fn open_storage(config_path: Option<&Utf8Path>) -> anyhow::Result<LibsqlStorage> {
+    let dirs = resolve_dirs(config_path)?;
+    open_corpus_storage(&dirs.corpus_db).await
 }
 
 #[cfg(test)]
