@@ -157,3 +157,16 @@ TrustPathTooBroad reject. (A4 symlink) settings layer stays lexical (pre-clone r
 it); T2's MCP gate MUST fs::canonicalize the repo root (exists at GDD time) before trust_check
 — kills the symlink escape at the enforcement point; behavior documented + test-captured now,
 T2 spec amended.
+
+## DL-13 · FE graph stack DE-RISKED — sigma.js confirmed at 50k, spike kept as GraphView seed
+Scale spike (wf_b74ce839, lane-fe-terax 79f6f6c, dev-only /spike.html): sigma3+graphology holds
+50k nodes/100k arrow-edges at 120fps (chromium/ANGLE-Metal M2 Max) and 59fps (webkit vsync
+ceiling — proof agent installed webkit to close the gap), 0 console errors, FA2 in a Web Worker
+(main thread free), strict-mode double-mount worker-kill verified. Prod bundle delta = 0 (dev
+entry excluded from vite prod input). MANDATE for the real GraphView: **ship as a LAZY route
+chunk** — terax already sits 1.47/1.5 MB gzip; graph stack marginal ≈55-60 kB gzip. DL-8 stack
+RATIFIED for build, no cosmos.gl fallback needed. FE-lane follow-ups (non-blocking): ms/frame
+instrumentation for true headroom (vsync masks it), hover-pick latency, FA2 layout-quality
+tuning (4s budget hairballs 20 communities at 50k — render throughput unaffected, product-view
+work), Tauri-native WKWebView measurement. Spike = the seed; real GraphView = wave-2 FE unit
+FE1 wiring the fe-api graph_view/graph_head contract (DL-8 sketch) into it.
