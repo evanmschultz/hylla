@@ -93,7 +93,7 @@ pub async fn get_community(storage: &dyn Storage) -> Result<Vec<Community>, Sear
 mod tests {
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
-        Version, VersionWindow,
+        Snapshot, SnapshotWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
@@ -104,10 +104,19 @@ mod tests {
         ArtifactRef::new("github.com/hylla-io/community-fixture", "main").unwrap()
     }
 
+    /// Corpus-concept `ArtifactRef` namespace — the single source of truth is
+    /// `hylla_concept::handlers::corpus_concept_namespace()`
+    /// (`hylla-concept/src/handlers/submit.rs`), imported via the U2
+    /// `[dev-dependencies]` `hylla-concept` entry so this fixture can NEVER
+    /// drift from prod's segment pairing (`__corpus__@concepts/<slug>`).
+    fn concept_artifact() -> ArtifactRef {
+        hylla_concept::handlers::corpus_concept_namespace()
+    }
+
     fn concept_node(slug: &str) -> Node {
         Node {
             core: NodeCore {
-                id: NodeIdBuilder::new(&ArtifactRef::new("concepts", "corpus").unwrap())
+                id: NodeIdBuilder::new(&concept_artifact())
                     .segment(slug)
                     .build(),
                 scope: Scope::Corpus,
@@ -116,7 +125,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }
@@ -131,7 +140,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }
@@ -146,7 +155,7 @@ mod tests {
             algo_provenance: "human-curated".into(),
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }
 

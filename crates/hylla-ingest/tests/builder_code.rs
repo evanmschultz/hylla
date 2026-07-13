@@ -12,7 +12,8 @@ use futures::StreamExt;
 use hylla_ingest::builder::{CodeBuilder, NodeLookup};
 use hylla_ingest::parser::FileParser;
 use hylla_model::{
-    ArtifactRef, ChangeSet, Enrichment, EnrichmentStatus, Node, NodeId, NodeQuery, Scope, Version,
+    ArtifactRef, ChangeSet, Enrichment, EnrichmentStatus, Node, NodeId, NodeQuery, Scope, Snapshot,
+    SnapshotPredicate,
 };
 use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
 use tempfile::TempDir;
@@ -76,12 +77,12 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
     let scope = Scope::Artifact(artifact.clone());
     let dir = TempDir::new().unwrap();
 
-    // Version 1: `fn foo`.
+    // Snapshot 1: `fn foo`.
     let path = write_fixture(&dir, "fn foo() -> i32 {\n    1\n}\n");
     let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
     let reader = StoreReader(&storage);
     let out_v1 = CodeBuilder::new(&reader)
-        .build_file(&artifact, Version::new(1), &parsed_v1)
+        .build_file(&artifact, Snapshot::new(1), &parsed_v1)
         .await
         .expect("build v1");
     let primary_id = foo_decl_id(&out_v1.nodes);
@@ -119,11 +120,11 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
         .await
         .expect("attach summary");
 
-    // Version 2: the SAME top-level function, renamed `foo` -> `bar`.
+    // Snapshot 2: the SAME top-level function, renamed `foo` -> `bar`.
     let path_v2 = write_fixture(&dir, "fn bar() -> i32 {\n    1\n}\n");
     let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
     let out_v2 = CodeBuilder::new(&reader)
-        .build_file(&artifact, Version::new(2), &parsed_v2)
+        .build_file(&artifact, Snapshot::new(2), &parsed_v2)
         .await
         .expect("build v2");
 
@@ -197,7 +198,7 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
     let mut historical: Vec<Node> = storage
         .nodes(NodeQuery {
             scope: Some(scope),
-            as_of_version: Some(Version::new(1)),
+            snapshot: Some(SnapshotPredicate::at(Snapshot::new(1))),
             ..Default::default()
         })
         .map(|r| r.expect("stream item"))
@@ -227,7 +228,7 @@ async fn builder_code_stable_reingest_of_an_unrenamed_decl_keeps_the_same_id_and
     let parsed = FileParser::new().parse_file(&path).unwrap();
 
     let out_v1 = CodeBuilder::new(&reader)
-        .build_file(&artifact, Version::new(1), &parsed)
+        .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .unwrap();
     let id_v1 = foo_decl_id(&out_v1.nodes);
@@ -243,7 +244,7 @@ async fn builder_code_stable_reingest_of_an_unrenamed_decl_keeps_the_same_id_and
 
     // Re-ingest the SAME (unchanged) source at a later version.
     let out_v2 = CodeBuilder::new(&reader)
-        .build_file(&artifact, Version::new(2), &parsed)
+        .build_file(&artifact, Snapshot::new(2), &parsed)
         .await
         .unwrap();
     let id_v2 = foo_decl_id(&out_v2.nodes);
@@ -271,7 +272,7 @@ async fn builder_code_containment_and_import_edges_are_built_with_the_right_prov
     );
     let parsed = FileParser::new().parse_file(&path).unwrap();
     let out = CodeBuilder::new(&reader)
-        .build_file(&artifact, Version::new(1), &parsed)
+        .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .unwrap();
 
@@ -330,14 +331,14 @@ async fn builder_code_sibling_insertion_above_unchanged_decls_does_not_misattrib
     let dir = TempDir::new().unwrap();
     let reader = StoreReader(&storage);
 
-    // Version 1: `foo` then `bar`, both top-level.
+    // Snapshot 1: `foo` then `bar`, both top-level.
     let path = write_fixture(
         &dir,
         "fn foo() -> i32 {\n    1\n}\nfn bar() -> i32 {\n    2\n}\n",
     );
     let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
     let out_v1 = CodeBuilder::new(&reader)
-        .build_file(&artifact, Version::new(1), &parsed_v1)
+        .build_file(&artifact, Snapshot::new(1), &parsed_v1)
         .await
         .expect("build v1");
     let foo_id_v1 = foo_decl_id(&out_v1.nodes);
@@ -359,7 +360,7 @@ async fn builder_code_sibling_insertion_above_unchanged_decls_does_not_misattrib
         .await
         .expect("apply v1");
 
-    // Version 2: `baz` inserted ABOVE `foo`/`bar` — `foo` and `bar` are
+    // Snapshot 2: `baz` inserted ABOVE `foo`/`bar` — `foo` and `bar` are
     // byte-for-byte unchanged, not renamed.
     let path_v2 = write_fixture(
         &dir,
@@ -367,7 +368,7 @@ async fn builder_code_sibling_insertion_above_unchanged_decls_does_not_misattrib
     );
     let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
     let out_v2 = CodeBuilder::new(&reader)
-        .build_file(&artifact, Version::new(2), &parsed_v2)
+        .build_file(&artifact, Snapshot::new(2), &parsed_v2)
         .await
         .expect("build v2 — must not error on a resolution collision");
 
@@ -461,11 +462,11 @@ async fn builder_code_rename_plus_new_sibling_inserted_before_it_does_not_misatt
     let dir = TempDir::new().unwrap();
     let reader = StoreReader(&storage);
 
-    // Version 1: just `widgetHandler`.
+    // Snapshot 1: just `widgetHandler`.
     let path = write_fixture(&dir, "fn widgetHandler() -> i32 {\n    1\n}\n");
     let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
     let out_v1 = CodeBuilder::new(&reader)
-        .build_file(&artifact, Version::new(1), &parsed_v1)
+        .build_file(&artifact, Snapshot::new(1), &parsed_v1)
         .await
         .expect("build v1");
     let a_id_v1 = foo_decl_id_named(&out_v1.nodes, "widgetHandler");
@@ -479,7 +480,7 @@ async fn builder_code_rename_plus_new_sibling_inserted_before_it_does_not_misatt
         .await
         .expect("apply v1");
 
-    // Version 2: `totallyNewThing` (brand new, unrelated name) inserted
+    // Snapshot 2: `totallyNewThing` (brand new, unrelated name) inserted
     // ABOVE `widgetHandler`, which is renamed in place to
     // `widgetHandlerV2` in the SAME re-ingest.
     let path_v2 = write_fixture(
@@ -488,7 +489,7 @@ async fn builder_code_rename_plus_new_sibling_inserted_before_it_does_not_misatt
     );
     let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
     let out_v2 = CodeBuilder::new(&reader)
-        .build_file(&artifact, Version::new(2), &parsed_v2)
+        .build_file(&artifact, Snapshot::new(2), &parsed_v2)
         .await
         .expect("build v2");
 
@@ -577,7 +578,7 @@ async fn builder_code_ambiguous_name_similarity_tie_mints_fresh_ids_for_both_nev
     let path = write_fixture(&dir, "fn abc() -> i32 {\n    1\n}\n");
     let parsed_v1 = FileParser::new().parse_file(&path).unwrap();
     let out_v1 = CodeBuilder::new(&reader)
-        .build_file(&artifact, Version::new(1), &parsed_v1)
+        .build_file(&artifact, Snapshot::new(1), &parsed_v1)
         .await
         .expect("build v1");
     let abc_id_v1 = foo_decl_id_named(&out_v1.nodes, "abc");
@@ -597,7 +598,7 @@ async fn builder_code_ambiguous_name_similarity_tie_mints_fresh_ids_for_both_nev
     );
     let parsed_v2 = FileParser::new().parse_file(&path_v2).unwrap();
     let out_v2 = CodeBuilder::new(&reader)
-        .build_file(&artifact, Version::new(2), &parsed_v2)
+        .build_file(&artifact, Snapshot::new(2), &parsed_v2)
         .await
         .expect("build v2");
 
@@ -678,7 +679,7 @@ async fn builder_code_real_multi_decl_file_mints_unique_ids_for_every_declaratio
     let parsed = FileParser::new().parse_file(&path).unwrap();
 
     let out = CodeBuilder::new(&reader)
-        .build_file(&artifact, Version::new(1), &parsed)
+        .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .expect("a real multi-declaration file must never raise DuplicateNodeId");
 

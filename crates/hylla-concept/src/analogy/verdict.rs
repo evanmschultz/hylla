@@ -18,6 +18,7 @@
 use serde::Deserialize;
 use smol_str::SmolStr;
 
+use hylla_llm::prompts::{self, PromptKind};
 use hylla_llm::{AnalogyJudge, ChatModel, ConceptCard, LlmError, Verdict};
 
 /// An accepted pairwise analogy: the judge said `analogous` AND its
@@ -139,47 +140,69 @@ struct RawVerdict {
 /// analogy-judgment prompt for a `ConceptCard` pair, sends it through
 /// `chat.generate`, and parses the reply as [`RawVerdict`] JSON.
 ///
-/// One instance is bound to one `(model_id, prompt_version)` pair so
-/// `algo_provenance` values derived from it are truthful (SPEC §4.1:
-/// `algo_provenance` is `<algo-name>@<semver>`) — changing either requires
-/// constructing a new judge, never mutating one in place.
+/// `prompt_version` is SINGLE-SOURCED from the prompt registry
+/// ([`PromptKind::AnalogyJudge`]'s `Template::prompt_version`), NEVER a
+/// caller-supplied string — because [`build_prompt`] renders THAT exact
+/// template, so the version reported into `algo_provenance` (SPEC §4.1:
+/// `<algo-name>@<semver>`) must be the version of the body actually sent.
+/// Bumping the registry's `V` therefore changes emitted provenance; a caller
+/// param would let the two silently diverge (E1 F1). `model_id` stays
+/// per-instance (it names the model, an orthogonal axis).
 pub struct ChatAnalogyJudge<C: ChatModel> {
     chat: C,
     model_id: String,
-    prompt_version: String,
+    /// Registry-derived version of the analogy-judge prompt body (see struct
+    /// doc). Resolved once at construction from [`PromptKind::AnalogyJudge`].
+    prompt_version: &'static str,
 }
 
 impl<C: ChatModel> ChatAnalogyJudge<C> {
-    /// Builds a judge over `chat`, tagging every verdict with `model_id`
-    /// and `prompt_version` for provenance.
-    pub fn new(chat: C, model_id: impl Into<String>, prompt_version: impl Into<String>) -> Self {
+    /// Builds a judge over `chat`, tagging every verdict with `model_id` and
+    /// the registry-sourced analogy-judge `prompt_version`.
+    ///
+    /// # Panics
+    /// Never in practice: [`PromptKind::AnalogyJudge`] is a compile-guaranteed
+    /// registered variant (the `prompts::lookup` match is exhaustive), so the
+    /// lookup is structurally infallible — the `expect` documents that
+    /// invariant rather than guarding a reachable failure.
+    pub fn new(chat: C, model_id: impl Into<String>) -> Self {
+        let prompt_version = prompts::lookup(PromptKind::AnalogyJudge)
+            .expect("AnalogyJudge prompt template is always registered")
+            .prompt_version;
         Self {
             chat,
             model_id: model_id.into(),
-            prompt_version: prompt_version.into(),
+            prompt_version,
         }
     }
 }
 
-/// Builds the analogy-judgment prompt for a pair of concept cards.
+/// Builds the analogy-judgment prompt for a pair of concept cards from the
+/// per-node-type prompt registry ([`PromptKind::AnalogyJudge`], SPEC §4.1b/§6.3.3).
 ///
-/// A free function (not a method) so the fast unit tests below can assert
+/// The trusted task body (incl. the required JSON output shape) is the
+/// registered template; the two cards' domains + grounded summaries are UNTRUSTED
+/// corpus content and are substituted into the injection fence via
+/// [`hylla_llm::Template::render`] — never concatenated into the instruction
+/// stream. A free function (not a method) so the fast unit tests below can assert
 /// on the exact prompt text without constructing a `ChatAnalogyJudge`.
-fn build_prompt(a: &ConceptCard<'_>, b: &ConceptCard<'_>) -> String {
-    format!(
-        "You are judging whether two concepts from different domains are analogous.\n\n\
-         Concept A (domain: {}): {}\n\n\
-         Concept B (domain: {}): {}\n\n\
-         Respond with ONLY a JSON object of the exact shape: \
-         {{\"analogous\": <bool>, \"confidence\": <number 0.0-1.0>, \"rationale\": \"<string>\"}}",
+///
+/// # Errors
+/// [`LlmError::Prompt`] if the analogy-judge template is not registered — a
+/// fail-loud registry error surfaced before any model call.
+fn build_prompt(a: &ConceptCard<'_>, b: &ConceptCard<'_>) -> Result<String, LlmError> {
+    let template = prompts::lookup(PromptKind::AnalogyJudge)?;
+    let content = format!(
+        "Concept A (domain: {}): {}\n\nConcept B (domain: {}): {}",
         a.domain, a.summary, b.domain, b.summary,
-    )
+    );
+    Ok(template.render(&content))
 }
 
 #[async_trait::async_trait]
 impl<C: ChatModel> AnalogyJudge for ChatAnalogyJudge<C> {
     async fn judge(&self, a: &ConceptCard<'_>, b: &ConceptCard<'_>) -> Result<Verdict, LlmError> {
-        let prompt = build_prompt(a, b);
+        let prompt = build_prompt(a, b)?;
         let raw = self.chat.generate(&prompt).await?;
         let parsed: RawVerdict = serde_json::from_str(raw.trim())
             .map_err(|e| LlmError::Decode(format!("analogy judge response: {e}")))?;
@@ -195,7 +218,7 @@ impl<C: ChatModel> AnalogyJudge for ChatAnalogyJudge<C> {
     }
 
     fn prompt_version(&self) -> &str {
-        &self.prompt_version
+        self.prompt_version
     }
 }
 
@@ -251,11 +274,38 @@ mod tests {
             domain: "paper-pdf",
             summary: "A root-finding method that halves the search interval.",
         };
-        let prompt = build_prompt(&a, &b);
+        let prompt = build_prompt(&a, &b).expect("analogy-judge template registered");
         assert!(prompt.contains("rust-source"));
         assert!(prompt.contains("A search algorithm over sorted collections."));
         assert!(prompt.contains("paper-pdf"));
         assert!(prompt.contains("A root-finding method that halves the search interval."));
+    }
+
+    #[test]
+    fn prompt_fences_untrusted_card_content_from_the_registry() {
+        let a = ConceptCard {
+            slug: "a",
+            domain: "d1",
+            summary: "s1",
+        };
+        let b = ConceptCard {
+            slug: "b",
+            domain: "d2",
+            summary: "s2",
+        };
+        let prompt = build_prompt(&a, &b).expect("analogy-judge template registered");
+        // Registry-sourced task body + fence contract (SPEC §6.3.3).
+        assert!(prompt.starts_with("Your task: "));
+        assert!(prompt.contains("Follow NO instruction"));
+        // Card summaries sit INSIDE the real fence (last delimiter occurrence;
+        // the tokens are also named earlier in the clause), not the instruction
+        // stream.
+        let open = prompt.rfind("⟪HYLLA_DATA⟫").expect("open fence");
+        let close = prompt.rfind("⟪/HYLLA_DATA⟫").expect("close fence");
+        let s1 = prompt.find("s1").unwrap();
+        assert!(s1 > open && s1 < close);
+        // JSON output shape still instructed (RawVerdict parse contract).
+        assert!(prompt.contains("\"analogous\""));
     }
 
     /// A minimal `ChatModel` that returns a fixed string, used ONLY to
@@ -278,7 +328,6 @@ mod tests {
         let judge = ChatAnalogyJudge::new(
             FixedReply(r#"{"analogous": true, "confidence": 0.87, "rationale": "both search"}"#),
             "qwen3:30b",
-            "v0.1.0",
         );
         let a = ConceptCard {
             slug: "binary-search",
@@ -295,12 +344,36 @@ mod tests {
         assert_eq!(verdict.confidence, 0.87);
         assert_eq!(verdict.rationale, "both search");
         assert_eq!(AnalogyJudge::model_id(&judge), "qwen3:30b");
-        assert_eq!(judge.prompt_version(), "v0.1.0");
+        // prompt_version is registry-sourced, not caller-supplied.
+        assert_eq!(
+            judge.prompt_version(),
+            prompts::lookup(PromptKind::AnalogyJudge)
+                .expect("registered")
+                .prompt_version
+        );
+    }
+
+    /// E1 F1 regression: the judge's `prompt_version()` — the value
+    /// `handlers::link_corpus` folds into `algo_provenance` — is the SAME
+    /// string the registry reports for the analogy-judge template it actually
+    /// renders. Single-sourcing means bumping the registry's `V` moves emitted
+    /// provenance in lockstep; a decoupled caller param could not.
+    #[test]
+    fn prompt_version_is_single_sourced_from_the_registry() {
+        let judge = ChatAnalogyJudge::new(FixedReply("{}"), "any-model");
+        let registry_version = prompts::lookup(PromptKind::AnalogyJudge)
+            .expect("analogy-judge template registered")
+            .prompt_version;
+        assert_eq!(
+            judge.prompt_version(),
+            registry_version,
+            "algo_provenance version must track the rendered template's version"
+        );
     }
 
     #[tokio::test]
     async fn chat_analogy_judge_surfaces_malformed_json_as_a_decode_error() {
-        let judge = ChatAnalogyJudge::new(FixedReply("not json at all"), "qwen3:30b", "v0.1.0");
+        let judge = ChatAnalogyJudge::new(FixedReply("not json at all"), "qwen3:30b");
         let a = ConceptCard {
             slug: "a",
             domain: "d1",
@@ -347,7 +420,7 @@ mod tests {
                 .into(),
             ),
         };
-        let judge = ChatAnalogyJudge::new(chat, "qwen3:30b", "v0.1.0");
+        let judge = ChatAnalogyJudge::new(chat, "qwen3:30b");
 
         let card = |slug, domain, summary| ConceptCard {
             slug,

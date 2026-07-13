@@ -43,6 +43,16 @@ pub enum LlmError {
     /// swallowed into an empty `Vec`.
     #[error("llm returned an empty or short result: {0}")]
     EmptyResult(String),
+
+    /// A prompt template required for this call could not be resolved from the
+    /// per-node-type registry (`crate::prompts`) — a fail-loud configuration/
+    /// registry error surfaced before any model call, kept distinct so callers
+    /// never confuse a missing template with a provider fault. Carries the
+    /// TYPED [`crate::prompts::PromptError`] (not a stringized message) so a
+    /// caller can branch `UnknownNodeType` vs `Unregistered` without
+    /// re-parsing text (HYLLA.md §8 typed-variants rule).
+    #[error("llm prompt template error: {0}")]
+    Prompt(#[from] crate::prompts::PromptError),
 }
 
 /// Turns text into dense vectors for the concept-analogy embeddings prefilter

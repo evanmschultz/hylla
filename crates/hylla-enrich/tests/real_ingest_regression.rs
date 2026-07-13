@@ -24,7 +24,7 @@ use hylla_ingest::builder::registry::NodeLookup;
 use hylla_ingest::parser::FileParser;
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, Enrichment,
-    EnrichmentStatus, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Version,
+    EnrichmentStatus, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
 };
 use hylla_storage::{Storage, StorageError};
 use hylla_storage_libsql::LibsqlStorage;
@@ -74,8 +74,31 @@ impl Storage for SharedLibsql {
         <LibsqlStorage as Storage>::list_artifacts(&self.0).await
     }
 
+    async fn record_snapshot_version(
+        &self,
+        r: &ArtifactRef,
+        mapping: &hylla_storage::SnapshotVersion,
+    ) -> Result<(), hylla_storage::StorageError> {
+        <LibsqlStorage as Storage>::record_snapshot_version(&self.0, r, mapping).await
+    }
+
+    async fn snapshot_versions(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Vec<hylla_storage::SnapshotVersion>, hylla_storage::StorageError> {
+        <LibsqlStorage as Storage>::snapshot_versions(&self.0, r).await
+    }
+
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, hylla_storage::StorageError> {
         <LibsqlStorage as Storage>::apply(&self.0, cs).await
+    }
+
+    async fn apply_cas(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+    ) -> Result<ApplyReport, hylla_storage::StorageError> {
+        <LibsqlStorage as Storage>::apply_cas(&self.0, cs, expect).await
     }
 
     async fn get_node(
@@ -219,7 +242,7 @@ async fn containment_children_recalls_real_ingested_children_and_gate_rejects_be
         .parse_file(&file_path)
         .expect("real bage parse of the fixture file");
     let build = CodeBuilder::new(&shared)
-        .build_file(&artifact, Version::new(1), &parsed)
+        .build_file(&artifact, Snapshot::new(1), &parsed)
         .await
         .expect("real CodeBuilder::build_file over the parsed fixture");
     assert!(

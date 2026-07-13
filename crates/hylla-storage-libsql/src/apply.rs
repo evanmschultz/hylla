@@ -5,7 +5,7 @@
 //! upsert: (1) close any still-open row sharing this identity but an
 //! earlier `version_start` (an `UPDATE ... SET version_end = ...` that never
 //! deletes the row — the closed row physically remains, which is what makes
-//! `as_of_version` reads possible later), then (2) insert the new row (or,
+//! `as_of` reads possible later), then (2) insert the new row (or,
 //! if a row already exists at exactly this `version_start`, update it in
 //! place — a re-apply of the same version is idempotent, not a new history
 //! entry). Both steps for every node/edge in the batch, plus any
@@ -13,10 +13,28 @@
 //! `ChangeSet` lands atomically or not at all (SPEC "the sole atomic write
 //! primitive" ruling).
 
-use hylla_model::{ApplyReport, ChangeSet, ConfidenceTier, Edge, Node, Version, VersionWindow};
-use libsql::TransactionBehavior;
+use hylla_model::{
+    ApplyReport, ChangeSet, ConfidenceTier, Edge, Enrichment, EnrichmentStatus, Locator, Node,
+    Snapshot, SnapshotWindow,
+};
+use hylla_storage::CasExpectation;
+use libsql::{Transaction, TransactionBehavior};
 
 use crate::{LibsqlError, LibsqlStorage, scope_columns};
+
+/// Bounded retry budget for `apply_cas` on transient lock contention
+/// (`SQLITE_BUSY`/`SQLITE_LOCKED`) — each attempt runs on a FRESH transaction
+/// (SPEC §6.7.6.2 "retry on a fresh transaction, never reuse a rolled-back
+/// handle, bounded"). Small: the embedded store is single-writer, so real
+/// contention is brief; an unbounded loop would mask a genuine deadlock.
+const CAS_BUSY_MAX_ATTEMPTS: u32 = 8;
+
+/// `true` for a libsql error that a fresh-transaction retry can plausibly
+/// clear: SQLite `SQLITE_BUSY` (5) / `SQLITE_LOCKED` (6). Every other failure
+/// is deterministic and re-running it only burns the budget.
+fn is_retryable_lock(err: &LibsqlError) -> bool {
+    matches!(err, LibsqlError::Backend(libsql::Error::SqliteFailure(code, _)) if *code == 5 || *code == 6)
+}
 
 /// Renders a [`ConfidenceTier`] as the string stored in the `edges.
 /// confidence_tier` column — matches the wire form
@@ -28,6 +46,17 @@ fn confidence_tier_str(tier: ConfidenceTier) -> &'static str {
         ConfidenceTier::Extracted => "EXTRACTED",
         ConfidenceTier::Inferred => "INFERRED",
         ConfidenceTier::Ambiguous => "AMBIGUOUS",
+    }
+}
+
+/// Renders an [`EnrichmentStatus`] as the string stored in the promoted
+/// `nodes.enrichment_status` column — byte-identical to the value's own
+/// `snake_case` serde rename inside `enrichment_json`, so the queryable
+/// column and the lossless blob never disagree on the wire spelling.
+fn enrichment_status_str(status: EnrichmentStatus) -> &'static str {
+    match status {
+        EnrichmentStatus::Enriched => "enriched",
+        EnrichmentStatus::EnrichmentIneligible => "enrichment_ineligible",
     }
 }
 
@@ -48,77 +77,16 @@ impl LibsqlStorage {
     ///   locator/enrichment serialization failure — the transaction is
     ///   dropped without committing, rolling back any partial work.
     pub async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, LibsqlError> {
-        cs.validate()?;
-
-        for node in &cs.nodes {
-            if node.core.scope != cs.scope {
-                return Err(LibsqlError::ScopeMismatch {
-                    expected: cs.scope.clone(),
-                    actual: node.core.scope.clone(),
-                });
-            }
-        }
-        for edge in &cs.edges {
-            if edge.scope != cs.scope {
-                return Err(LibsqlError::ScopeMismatch {
-                    expected: cs.scope.clone(),
-                    actual: edge.scope.clone(),
-                });
-            }
-        }
-
-        // The version this batch writes at, derived from its own content —
-        // an eviction with no accompanying nodes/edges has no version to
-        // close prior windows at, so it is rejected rather than guessed.
-        let batch_version: Option<Version> = cs
-            .nodes
-            .iter()
-            .map(|n| n.version.version_start)
-            .chain(cs.edges.iter().map(|e| e.version.version_start))
-            .max();
-
-        if !cs.evict_file_paths.is_empty() && batch_version.is_none() {
-            return Err(LibsqlError::EvictionRequiresVersion);
-        }
-
+        let batch_version = validate_batch(&cs)?;
+        reject_working_band(&cs)?;
         let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
 
-        let mut windows_closed: u64 = 0;
-
-        // Evictions run first: closing every still-open node under an
-        // evicted path before any of this batch's own nodes are inserted,
-        // so a re-ingest that both evicts and re-adds nodes for the same
-        // path never has its own new rows swept up by the eviction.
-        if let Some(version) = batch_version {
-            for path in &cs.evict_file_paths {
-                let closed = tx
-                    .execute(
-                        "UPDATE nodes SET version_end = ?1
-                         WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
-                           AND file_path = ?5 AND version_end IS NULL",
-                        (
-                            version.value(),
-                            scope_kind,
-                            artifact_id,
-                            branch,
-                            path.as_str(),
-                        ),
-                    )
-                    .await?;
-                windows_closed += closed;
-            }
-        }
-
-        for node in &cs.nodes {
-            windows_closed += apply_node(&tx, scope_kind, artifact_id, branch, node).await?;
-        }
-        for edge in &cs.edges {
-            windows_closed += apply_edge(&tx, scope_kind, artifact_id, branch, edge).await?;
-        }
+        let windows_closed =
+            write_batch(&tx, &cs, scope_kind, artifact_id, branch, batch_version).await?;
 
         let mut report = ApplyReport::for_changeset(&cs);
         report.windows_closed = windows_closed;
@@ -126,6 +94,401 @@ impl LibsqlStorage {
         tx.commit().await?;
         Ok(report)
     }
+
+    /// The GDD graph-leg compare-and-set write (SPEC §6.7.6.2): applies `cs`
+    /// only if `expect`'s node still matches its open row on BOTH
+    /// `version_start` (monotonic lineage — closes ABA) AND `region_hash`
+    /// (content anchor). The gate ([`cas_gate`]) and the batch write
+    /// ([`write_batch`]) share ONE `BEGIN IMMEDIATE` transaction, so the write
+    /// lock the transaction holds forbids any concurrent commit from slipping
+    /// between the predicate check and the row mutation (single-writer TOCTOU
+    /// closure). A failed predicate is a LOUD [`LibsqlError::CasDrift`] with
+    /// zero writes — never the silent 0-rows no-op SPEC §6.7.6.2 forbids.
+    ///
+    /// Enrichment channel: `hylla_submit_summary` writes enrichment IN PLACE
+    /// at the node's SAME `version_start` (§1.1.24's ratified
+    /// enrichment-in-place), which the version/region gate cannot see. So the
+    /// batch's `enrichment` fields are NOT trusted from the caller's
+    /// (possibly stale) read — [`graft_open_enrichment`] re-reads every batch
+    /// node's currently-open enrichment INSIDE this same transaction and
+    /// carries that forward, making "structural re-ingest never touches
+    /// enrichment" hold at commit time, not merely at read time. A concurrent
+    /// summary submit is therefore never silently reverted.
+    ///
+    /// # Errors
+    /// - [`LibsqlError::CasDrift`] if `expect`'s node has no open row, drifted
+    ///   its `version_start`, or drifted its `region_hash`.
+    /// - Every error [`LibsqlStorage::apply`] can raise (validation, scope,
+    ///   version, backend), plus [`LibsqlError::Backend`] if transient lock
+    ///   contention outlives [`CAS_BUSY_MAX_ATTEMPTS`] fresh-transaction
+    ///   retries.
+    pub async fn apply_cas(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+    ) -> Result<ApplyReport, LibsqlError> {
+        let mut cs = cs;
+        let batch_version = validate_batch(&cs)?;
+
+        // The CAS is single-node structural re-ingest: the batch MUST carry
+        // the node it gates, or the expectation is meaningless (fail-loud
+        // rather than silently CAS one node while writing an unrelated batch).
+        if !cs.nodes.iter().any(|n| n.core.id == expect.node_id) {
+            return Err(LibsqlError::CasDrift {
+                id: expect.node_id,
+                detail: "changeset does not contain the CAS-expected node".to_string(),
+            });
+        }
+
+        let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
+
+        // Bounded fresh-transaction retry on transient lock contention only —
+        // a `CasDrift`/validation/backend error is deterministic and returns
+        // immediately.
+        let mut attempt: u32 = 0;
+        loop {
+            attempt += 1;
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .await?;
+
+            match cas_gate(&tx, scope_kind, artifact_id, branch, &expect).await {
+                Ok(()) => {}
+                Err(e) if is_retryable_lock(&e) && attempt < CAS_BUSY_MAX_ATTEMPTS => {
+                    drop(tx);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+
+            // Same-transaction enrichment graft (see the method doc): the
+            // open rows read here are pinned by this IMMEDIATE transaction's
+            // write lock, so a concurrent in-place summary submit either
+            // happened-before (and is carried forward) or serializes after
+            // this whole CAS write. Re-run on every retry attempt — each
+            // fresh transaction sees fresh state.
+            match graft_open_enrichment(&tx, scope_kind, artifact_id, branch, &mut cs.nodes).await {
+                Ok(()) => {}
+                Err(e) if is_retryable_lock(&e) && attempt < CAS_BUSY_MAX_ATTEMPTS => {
+                    drop(tx);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+
+            let windows_closed =
+                match write_batch(&tx, &cs, scope_kind, artifact_id, branch, batch_version).await {
+                    Ok(n) => n,
+                    Err(e) if is_retryable_lock(&e) && attempt < CAS_BUSY_MAX_ATTEMPTS => {
+                        drop(tx);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+
+            let mut report = ApplyReport::for_changeset(&cs);
+            report.windows_closed = windows_closed;
+
+            match tx.commit().await {
+                Ok(()) => return Ok(report),
+                Err(e) => {
+                    let err = LibsqlError::Backend(e);
+                    if is_retryable_lock(&err) && attempt < CAS_BUSY_MAX_ATTEMPTS {
+                        continue;
+                    }
+                    return Err(err);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl LibsqlStorage {
+    /// TEST-ONLY fixture seed: runs `cs` through the SAME `write_batch` column
+    /// path + window-close as [`LibsqlStorage::apply`] but WITHOUT the public
+    /// working-band guard ([`reject_working_band`]), so a test can construct
+    /// pre-existing GDD working-band rows — the crashed/abandoned-session
+    /// residue the guard forbids production writers from ever creating. Rows
+    /// land byte-identically to `apply`; only the guard is skipped. Never
+    /// compiled into the shipping adapter.
+    pub(crate) async fn seed_raw(&self, cs: ChangeSet) -> Result<(), LibsqlError> {
+        let batch_version = validate_batch(&cs)?;
+        let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        write_batch(&tx, &cs, scope_kind, artifact_id, branch, batch_version).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+/// `true` when `s` lands in a GDD *working band* — at or above band 1
+/// (`>= SCALE`) AND off a committed `SCALE` boundary (`% SCALE != 0`). This is
+/// BYTE-IDENTICAL to `reconcile_working_band`'s destroy predicate
+/// ([`crate::reconcile`]): a general `apply()` write landing here would be
+/// silently swept by the next ingest. Legacy RAW sub-`SCALE` band-0 snapshots
+/// (`Snapshot::new(1..)`, the MCP/fe-api ingest paths) are committed content,
+/// NOT working residue, and are deliberately EXCLUDED — the two guards must
+/// never disagree or reconcile would delete rows `apply` accepted.
+fn is_gdd_working_band(s: Snapshot) -> bool {
+    let v = s.value();
+    v >= Snapshot::SCALE && v % Snapshot::SCALE != 0
+}
+
+/// Rejects a [`ChangeSet`] (the GENERAL, non-GDD write unit) whose any
+/// node/edge `version_start` lands in a GDD working band — the systemic guard
+/// that closes the raw-`+1` mint class (F1): such a row is exactly what the
+/// next ingest's `reconcile_working_band` DESTROYS, so accepting it is silent
+/// data loss. Working-band writes are legitimate ONLY through
+/// `advance_working`/`promote_working` (the GDD leg), never `apply`. Checked
+/// BEFORE any write, so a rejection guarantees zero writes.
+///
+/// NOT applied to `apply_cas`: that is the GDD graph-leg CAS primitive and its
+/// working-band writes are the legitimate edit path this guard exempts.
+///
+/// # Errors
+/// [`LibsqlError::WorkingBandApply`] carrying the first offending
+/// `version_start`.
+fn reject_working_band(cs: &ChangeSet) -> Result<(), LibsqlError> {
+    let offender = cs
+        .nodes
+        .iter()
+        .map(|n| n.version.version_start)
+        .chain(cs.edges.iter().map(|e| e.version.version_start))
+        .find(|s| is_gdd_working_band(*s));
+    if let Some(s) = offender {
+        return Err(LibsqlError::WorkingBandApply {
+            version_start: s.value(),
+        });
+    }
+    Ok(())
+}
+
+/// Validates `cs` and derives the version this batch writes at — the shared
+/// pre-transaction checks of [`LibsqlStorage::apply`] and
+/// [`LibsqlStorage::apply_cas`]. Returns the batch write version (`None` only
+/// for an empty batch, which the eviction guard already rejects when it would
+/// matter).
+///
+/// # Errors
+/// - [`LibsqlError::Validation`] if `cs` fails its own validation.
+/// - [`LibsqlError::ScopeMismatch`] if any node/edge declares a foreign scope.
+/// - [`LibsqlError::EvictionRequiresVersion`] if evictions carry no version.
+fn validate_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, LibsqlError> {
+    cs.validate()?;
+
+    for node in &cs.nodes {
+        if node.core.scope != cs.scope {
+            return Err(LibsqlError::ScopeMismatch {
+                expected: cs.scope.clone(),
+                actual: node.core.scope.clone(),
+            });
+        }
+    }
+    for edge in &cs.edges {
+        if edge.scope != cs.scope {
+            return Err(LibsqlError::ScopeMismatch {
+                expected: cs.scope.clone(),
+                actual: edge.scope.clone(),
+            });
+        }
+    }
+
+    // The version this batch writes at, derived from its own content — an
+    // eviction with no accompanying nodes/edges has no version to close prior
+    // windows at, so it is rejected rather than guessed.
+    let batch_version: Option<Snapshot> = cs
+        .nodes
+        .iter()
+        .map(|n| n.version.version_start)
+        .chain(cs.edges.iter().map(|e| e.version.version_start))
+        .max();
+
+    if !cs.evict_file_paths.is_empty() && batch_version.is_none() {
+        return Err(LibsqlError::EvictionRequiresVersion);
+    }
+    Ok(batch_version)
+}
+
+/// The transactional body shared by [`LibsqlStorage::apply`] and
+/// [`LibsqlStorage::apply_cas`]: runs `cs`'s evictions, node upserts, and edge
+/// upserts against `tx` (which the caller opened `IMMEDIATE` and commits).
+/// Returns the total number of version windows this batch closed.
+///
+/// # Errors
+/// [`LibsqlError::Snapshot`] on a backward write, [`LibsqlError::Backend`]/
+/// [`LibsqlError::Json`] on a libsql or serialization failure.
+async fn write_batch(
+    tx: &Transaction,
+    cs: &ChangeSet,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    batch_version: Option<Snapshot>,
+) -> Result<u64, LibsqlError> {
+    let mut windows_closed: u64 = 0;
+
+    // Evictions run first: closing every still-open node under an evicted
+    // path before any of this batch's own nodes are inserted, so a re-ingest
+    // that both evicts and re-adds nodes for the same path never has its own
+    // new rows swept up by the eviction.
+    if let Some(version) = batch_version {
+        for path in &cs.evict_file_paths {
+            let closed = tx
+                .execute(
+                    "UPDATE nodes SET version_end = ?1
+                     WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                       AND file_path = ?5 AND version_end IS NULL",
+                    (
+                        version.value(),
+                        scope_kind,
+                        artifact_id,
+                        branch,
+                        path.as_str(),
+                    ),
+                )
+                .await?;
+            windows_closed += closed;
+        }
+    }
+
+    for node in &cs.nodes {
+        windows_closed += apply_node(tx, scope_kind, artifact_id, branch, node).await?;
+    }
+    for edge in &cs.edges {
+        windows_closed += apply_edge(tx, scope_kind, artifact_id, branch, edge).await?;
+    }
+
+    Ok(windows_closed)
+}
+
+/// Replaces every batch node's `enrichment` with its identity's CURRENTLY
+/// open-row enrichment, read inside the caller's `IMMEDIATE` transaction —
+/// the [`LibsqlStorage::apply_cas`] graft that keeps a concurrent in-place
+/// `hylla_submit_summary` (same `version_start`, invisible to the CAS gate)
+/// from being clobbered by a structural batch built from a stale read. A node
+/// with no open row (freshly minted in this batch) keeps whatever the caller
+/// supplied.
+///
+/// # Errors
+/// [`LibsqlError::Backend`]/[`LibsqlError::Json`] on a libsql or
+/// enrichment-deserialization failure.
+async fn graft_open_enrichment(
+    tx: &Transaction,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    nodes: &mut [Node],
+) -> Result<(), LibsqlError> {
+    for node in nodes {
+        let mut rows = tx
+            .query(
+                "SELECT enrichment_json FROM nodes
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                   AND version_end IS NULL",
+                (scope_kind, artifact_id, branch, node.core.id.as_str()),
+            )
+            .await?;
+        let Some(row) = rows.next().await? else {
+            continue;
+        };
+        let enrichment_json: Option<String> = row.get(0)?;
+        node.enrichment = enrichment_json
+            .as_deref()
+            .map(serde_json::from_str::<Enrichment>)
+            .transpose()?;
+    }
+    Ok(())
+}
+
+/// The compare-and-set predicate (SPEC §6.7.6.2), run inside the same
+/// `IMMEDIATE` transaction as the write it gates. Reads the node's single
+/// currently-open row and asserts it still matches `expect` on BOTH
+/// `version_start` (§3.1.2 monotonic lineage — this is what closes ABA, since
+/// content A→B→A restores `region_hash` but never `version_start`) AND
+/// `region_hash` (content anchor, §6.7.6.1). Any mismatch — or a missing /
+/// duplicated open row — is a LOUD [`LibsqlError::CasDrift`], never a silent
+/// no-op.
+///
+/// `region_hash` lives inside the `locator_json` blob (not its own column),
+/// so it is compared in-code after deserializing the stored locator rather
+/// than as a raw `WHERE region_hash = ?` clause; inside `IMMEDIATE` (write
+/// lock held) this read-then-compare is race-free, exactly as SPEC §6.7.6.2's
+/// index-key-uniqueness argument guarantees for the `WHERE`-predicate form.
+///
+/// # Errors
+/// [`LibsqlError::CasDrift`] on drift; [`LibsqlError::Backend`]/
+/// [`LibsqlError::Json`] on a libsql or locator-deserialization failure.
+async fn cas_gate(
+    tx: &Transaction,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    expect: &CasExpectation,
+) -> Result<(), LibsqlError> {
+    let mut rows = tx
+        .query(
+            "SELECT version_start, locator_json FROM nodes
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+               AND version_end IS NULL",
+            (scope_kind, artifact_id, branch, expect.node_id.as_str()),
+        )
+        .await?;
+
+    let Some(row) = rows.next().await? else {
+        return Err(LibsqlError::CasDrift {
+            id: expect.node_id.clone(),
+            detail: "no open row for node identity (evicted or never ingested)".to_string(),
+        });
+    };
+    let open_start: i64 = row.get(0)?;
+    let locator_json: Option<String> = row.get(1)?;
+
+    // Exactly-one-open-row is the crate's own identity invariant; a second
+    // open row means corrupt lineage, surfaced loudly rather than silently
+    // CAS-ing against an arbitrary one.
+    if rows.next().await?.is_some() {
+        return Err(LibsqlError::CasDrift {
+            id: expect.node_id.clone(),
+            detail: "multiple open rows for identity (corrupt version lineage)".to_string(),
+        });
+    }
+
+    if open_start != expect.expected_version_start.value() {
+        return Err(LibsqlError::CasDrift {
+            id: expect.node_id.clone(),
+            detail: format!(
+                "version_start expected {} but open row is {} (concurrent write / ABA)",
+                expect.expected_version_start.value(),
+                open_start
+            ),
+        });
+    }
+
+    let Some(json) = locator_json else {
+        return Err(LibsqlError::CasDrift {
+            id: expect.node_id.clone(),
+            detail: "open row has no locator (not byte-addressable) to anchor a CAS against"
+                .to_string(),
+        });
+    };
+    let locator: Locator = serde_json::from_str(&json)?;
+    if locator.region_hash != expect.expected_region_hash {
+        return Err(LibsqlError::CasDrift {
+            id: expect.node_id.clone(),
+            detail: format!(
+                "region_hash expected {} but open row is {} (concurrent edit to this node)",
+                expect.expected_region_hash.as_str(),
+                locator.region_hash.as_str()
+            ),
+        });
+    }
+
+    Ok(())
 }
 
 /// Closes any open prior window for `node`'s identity, then upserts its row
@@ -160,14 +523,24 @@ async fn apply_node(
         .as_ref()
         .map(serde_json::to_string)
         .transpose()?;
-    let version_end = node.version.version_end.map(Version::value);
+    // Promoted queryable projections of the enrichment record — written from
+    // the same `Option<Enrichment>` as `enrichment_json` (their source of
+    // truth) so a filter over these columns can never disagree with the blob.
+    let enrichment_status = node
+        .enrichment
+        .as_ref()
+        .map(|e| enrichment_status_str(e.status));
+    let review_due = node.enrichment.as_ref().map(|e| i64::from(e.review_due));
+    let review_pass = node.enrichment.as_ref().map(|e| i64::from(e.review_pass));
+    let version_end = node.version.version_end.map(Snapshot::value);
     let content = node.core.content.clone();
 
     tx.execute(
         "INSERT INTO nodes
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
-             locator_json, version_start, version_end, enrichment_json, content)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             locator_json, version_start, version_end, enrichment_json,
+             enrichment_status, review_due, review_pass, content)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT (scope_kind, artifact_id, branch, node_id, version_start) DO UPDATE SET
             kind = excluded.kind,
             name = excluded.name,
@@ -175,6 +548,9 @@ async fn apply_node(
             locator_json = excluded.locator_json,
             version_end = excluded.version_end,
             enrichment_json = excluded.enrichment_json,
+            enrichment_status = excluded.enrichment_status,
+            review_due = excluded.review_due,
+            review_pass = excluded.review_pass,
             content = excluded.content",
         (
             scope_kind,
@@ -188,6 +564,9 @@ async fn apply_node(
             new_start,
             version_end,
             enrichment_json,
+            enrichment_status,
+            review_due,
+            review_pass,
             content,
         ),
     )
@@ -228,7 +607,7 @@ async fn apply_edge(
     )
     .await?;
 
-    let version_end = edge.version.version_end.map(Version::value);
+    let version_end = edge.version.version_end.map(Snapshot::value);
 
     tx.execute(
         "INSERT INTO edges
@@ -265,18 +644,18 @@ async fn apply_edge(
 /// new write is strictly forward of it, closes it. Returns 0/1 closed rows.
 ///
 /// This performs the forward-only check EXPLICITLY (via
-/// [`VersionWindow::close`], the domain model's own guard) rather than
+/// [`SnapshotWindow::close`], the domain model's own guard) rather than
 /// relying on a `WHERE version_start < ?1` filter on the `UPDATE` — that
 /// filter alone silently no-ops (0 rows affected, no error) on a backward or
 /// duplicate write, leaving the stale row open and letting the unconditional
 /// `INSERT` that follows create a SECOND open row for the same identity,
 /// which corrupts the crate's own "at most one open row per identity"
-/// invariant that real `as_of_version` reads depend on. Looking the open row
-/// up first lets a backward write fail loudly with [`LibsqlError::Version`]
+/// invariant that real `as_of` reads depend on. Looking the open row
+/// up first lets a backward write fail loudly with [`LibsqlError::Snapshot`]
 /// instead.
 ///
 /// # Errors
-/// [`LibsqlError::Version`] if an open row exists whose `version_start` is
+/// [`LibsqlError::Snapshot`] if an open row exists whose `version_start` is
 /// not strictly less than `new_start` (i.e. the write is backward or, if
 /// truly a duplicate of the SAME `version_start`, is left untouched here and
 /// handled by the caller's `ON CONFLICT` upsert instead of being treated as
@@ -313,7 +692,7 @@ async fn close_open_node_window(
 
     // Enforce forward-only via the domain model's own guard — never a raw
     // comparison re-derived here.
-    VersionWindow::open(Version::new(open_start)).close(Version::new(new_start))?;
+    SnapshotWindow::open(Snapshot::new(open_start)).close(Snapshot::new(new_start))?;
 
     tx.execute(
         "UPDATE nodes SET version_end = ?1
@@ -340,7 +719,7 @@ async fn close_open_node_window(
 /// raw `<` filter.
 ///
 /// # Errors
-/// [`LibsqlError::Version`] under the same condition as
+/// [`LibsqlError::Snapshot`] under the same condition as
 /// [`close_open_node_window`].
 #[allow(clippy::too_many_arguments)]
 async fn close_open_edge_window(
@@ -381,7 +760,7 @@ async fn close_open_edge_window(
         return Ok(0);
     }
 
-    VersionWindow::open(Version::new(open_start)).close(Version::new(new_start))?;
+    SnapshotWindow::open(Snapshot::new(open_start)).close(Snapshot::new(new_start))?;
 
     tx.execute(
         "UPDATE edges SET version_end = ?1
@@ -407,7 +786,9 @@ async fn close_open_edge_window(
 
 #[cfg(test)]
 mod tests {
-    use hylla_model::{ArtifactRef, NodeCore, NodeIdBuilder, Scope, VersionWindow};
+    use hylla_model::{
+        ArtifactRef, Enrichment, EnrichmentStatus, NodeCore, NodeIdBuilder, Scope, SnapshotWindow,
+    };
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -433,7 +814,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(version_start)),
+            version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
         }
     }
@@ -445,6 +826,49 @@ mod tests {
             nodes,
             edges: Vec::new(),
         }
+    }
+
+    /// F1 SYSTEMIC GUARD: a `ChangeSet` (the general, non-GDD write unit)
+    /// carrying a `version_start` in a GDD working band (`>= SCALE`, off a
+    /// committed boundary — here `committed(1) + 1 = N*SCALE + 1`) is rejected
+    /// LOUD and typed, with ZERO writes. It is precisely the residue
+    /// `reconcile_working_band` would sweep, so accepting it is silent data
+    /// loss; working-band writes go through `advance_working`/`promote_working`.
+    #[tokio::test]
+    async fn apply_rejects_a_working_band_version_start() {
+        let storage = store().await;
+        let working = Snapshot::committed(1).unwrap().value() + 1;
+        let err = storage
+            .apply(changeset_with(vec![node_at(working)]))
+            .await
+            .expect_err("working-band ChangeSet must be rejected");
+        assert!(
+            matches!(err, LibsqlError::WorkingBandApply { version_start } if version_start == working),
+            "typed WorkingBandApply carrying the offender, got {err:?}"
+        );
+        // Zero writes: the guard runs before the transaction opens.
+        let mut rows = storage
+            .conn
+            .query("SELECT COUNT(*) FROM nodes", ())
+            .await
+            .expect("count query");
+        let count: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
+        assert_eq!(count, 0, "rejected apply performed no writes");
+    }
+
+    /// The guard EXEMPTS committed writes: a `ChangeSet` on a committed `SCALE`
+    /// boundary (`% SCALE == 0`) applies normally. Paired with the existing
+    /// raw-band-0 tests (`node_at(1)`/`node_at(2)`, which the guard's `>= SCALE`
+    /// clause also passes), this proves the general write path is unregressed.
+    #[tokio::test]
+    async fn apply_accepts_a_committed_boundary_version_start() {
+        let storage = store().await;
+        let committed = Snapshot::committed(2).unwrap().value();
+        let report = storage
+            .apply(changeset_with(vec![node_at(committed)]))
+            .await
+            .expect("committed-boundary apply succeeds");
+        assert_eq!(report.nodes_written, 1);
     }
 
     /// The acceptance test this unit exists for: apply twice at increasing
@@ -541,7 +965,7 @@ mod tests {
     /// Regression test for the adversarial-QA finding: applying a node at
     /// `version_start=5` (opening a row), then applying the SAME identity at
     /// `version_start=2` (backward) must be REJECTED with
-    /// `LibsqlError::Version`, and must leave exactly the original open row
+    /// `LibsqlError::Snapshot`, and must leave exactly the original open row
     /// in place — never a second, simultaneously-open row for one identity.
     #[tokio::test]
     async fn backward_version_write_is_rejected_and_does_not_open_a_second_row() {
@@ -556,8 +980,8 @@ mod tests {
             .await
             .expect_err("backward write must be rejected");
         assert!(
-            matches!(err, LibsqlError::Version(_)),
-            "expected LibsqlError::Version, got {err:?}"
+            matches!(err, LibsqlError::Snapshot(_)),
+            "expected LibsqlError::Snapshot, got {err:?}"
         );
 
         let mut rows = storage
@@ -631,5 +1055,424 @@ mod tests {
             rows.next().await.unwrap().is_none(),
             "zero writes on validation failure"
         );
+    }
+
+    /// Builds an enriched node under a distinct identity `segment`, carrying a
+    /// fully-populated [`Enrichment`] record for round-trip / filter proofs.
+    fn enriched_node(segment: &str, status: EnrichmentStatus, review_pass: u32) -> Node {
+        let artifact = artifact();
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact).segment(segment).build(),
+                scope: Scope::Artifact(artifact),
+                kind: "code.Function".into(),
+                name: segment.into(),
+                locator: None,
+                content: None,
+            },
+            version: SnapshotWindow::open(Snapshot::new(1)),
+            enrichment: Some(Enrichment {
+                algo_provenance: "summarize@0.1.0".into(),
+                algo_version: "v1".into(),
+                review_due: matches!(status, EnrichmentStatus::Enriched),
+                last_reviewed_at: None,
+                review_pass,
+                status,
+                summary: format!("grounded summary for {segment}"),
+            }),
+        }
+    }
+
+    /// ACCEPTANCE (U3): the promoted `enrichment_status` column filters at the
+    /// storage layer — `WHERE enrichment_status = 'enriched'` returns ONLY the
+    /// enriched node, never the ineligible one, without deserializing any
+    /// blob. Proves the column is real, populated by `apply`, and selective.
+    #[tokio::test]
+    async fn where_enrichment_status_filters_correctly() {
+        let storage = store().await;
+        storage
+            .apply(changeset_with(vec![
+                enriched_node("enriched_fn", EnrichmentStatus::Enriched, 2),
+                enriched_node("stub_fn", EnrichmentStatus::EnrichmentIneligible, 0),
+            ]))
+            .await
+            .expect("apply two enriched nodes");
+
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT node_id, review_due, review_pass FROM nodes
+                 WHERE enrichment_status = ?1",
+                ["enriched"],
+            )
+            .await
+            .expect("filter by enrichment_status");
+
+        let row = rows
+            .next()
+            .await
+            .unwrap()
+            .expect("one enriched row matches");
+        let node_id: String = row.get(0).unwrap();
+        let review_due: i64 = row.get(1).unwrap();
+        let review_pass: i64 = row.get(2).unwrap();
+        assert!(
+            node_id.ends_with("enriched_fn"),
+            "matched the enriched node, got {node_id}"
+        );
+        assert_eq!(review_due, 1, "promoted review_due mirrors the record");
+        assert_eq!(review_pass, 2, "promoted review_pass mirrors the record");
+        assert!(
+            rows.next().await.unwrap().is_none(),
+            "the ineligible node must NOT match enrichment_status = 'enriched'"
+        );
+
+        // Symmetric proof the other bucket is also selectable.
+        let mut ineligible = storage
+            .conn
+            .query(
+                "SELECT COUNT(*) FROM nodes WHERE enrichment_status = ?1",
+                ["enrichment_ineligible"],
+            )
+            .await
+            .expect("filter ineligible");
+        let count: i64 = ineligible.next().await.unwrap().unwrap().get(0).unwrap();
+        assert_eq!(count, 1, "exactly the one ineligible node");
+    }
+
+    /// The full [`Enrichment`] struct survives an `apply` → `get_node` round
+    /// trip byte-for-byte — the promoted columns are a redundant query
+    /// surface, NOT a replacement, so hydration still comes losslessly from
+    /// `enrichment_json` (summary prose, provenance, timestamps intact).
+    #[tokio::test]
+    async fn enrichment_round_trips_losslessly_through_storage() {
+        let storage = store().await;
+        let node = enriched_node("round_trip_fn", EnrichmentStatus::Enriched, 7);
+        let expected = node.enrichment.clone();
+
+        storage
+            .apply(changeset_with(vec![node]))
+            .await
+            .expect("apply enriched node");
+
+        let back = storage
+            .get_node(
+                &Scope::Artifact(artifact()),
+                &NodeIdBuilder::new(&artifact())
+                    .segment("round_trip_fn")
+                    .build(),
+            )
+            .await
+            .expect("read enriched node back");
+
+        assert_eq!(
+            back.enrichment, expected,
+            "the whole Enrichment record must round-trip losslessly via enrichment_json"
+        );
+    }
+
+    // --- SPEC §6.7.6.2 graph-leg CAS (`apply_cas`) --------------------------
+
+    const REGION_A: &str = "aaaaaaaaaaaaaaaa";
+    const REGION_B: &str = "bbbbbbbbbbbbbbbb";
+    const FILE_HASH: &str = "cccccccccccccccc";
+
+    /// A node carrying a real (parse-valid) locator so `apply_cas`'s gate has a
+    /// stored `region_hash` to compare against — `node_at` above is locatorless.
+    fn located_node(version_start: i64, region_hex: &str) -> Node {
+        located_node_seg("located", version_start, region_hex)
+    }
+
+    /// [`located_node`] under an arbitrary identity segment, for multi-node
+    /// CAS batches (edited node + sibling).
+    fn located_node_seg(segment: &str, version_start: i64, region_hex: &str) -> Node {
+        use hylla_model::HashHex;
+        let artifact = artifact();
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact).segment(segment).build(),
+                scope: Scope::Artifact(artifact),
+                kind: "code.Function".into(),
+                name: segment.into(),
+                locator: Some(Locator {
+                    file_path: "src/lib.rs".into(),
+                    start_byte: 0,
+                    end_byte: 10,
+                    start_line: 1,
+                    start_col: 0,
+                    end_line: 1,
+                    end_col: 0,
+                    region_hash: HashHex::parse(region_hex).unwrap(),
+                    file_raw_hash: HashHex::parse(FILE_HASH).unwrap(),
+                    file_norm_hash: HashHex::parse(FILE_HASH).unwrap(),
+                }),
+                content: None,
+            },
+            version: SnapshotWindow::open(Snapshot::new(version_start)),
+            enrichment: None,
+        }
+    }
+
+    fn located_id() -> hylla_model::NodeId {
+        NodeIdBuilder::new(&artifact()).segment("located").build()
+    }
+
+    fn expectation(version_start: i64, region_hex: &str) -> CasExpectation {
+        use hylla_model::HashHex;
+        CasExpectation {
+            node_id: located_id(),
+            expected_version_start: Snapshot::new(version_start),
+            expected_region_hash: HashHex::parse(region_hex).unwrap(),
+        }
+    }
+
+    async fn open_row(storage: &LibsqlStorage) -> Node {
+        storage
+            .get_node(&Scope::Artifact(artifact()), &located_id())
+            .await
+            .expect("located node present")
+    }
+
+    async fn total_rows(storage: &LibsqlStorage) -> i64 {
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT COUNT(*) FROM nodes WHERE node_id = ?1",
+                [located_id().as_str()],
+            )
+            .await
+            .unwrap();
+        rows.next().await.unwrap().unwrap().get(0).unwrap()
+    }
+
+    /// Happy path: the open row still matches the expectation, so the CAS write
+    /// lands — the prior window closes and the new content becomes HEAD.
+    #[tokio::test]
+    async fn apply_cas_lands_when_the_open_row_still_matches() {
+        let storage = store().await;
+        storage
+            .apply(changeset_with(vec![located_node(1, REGION_A)]))
+            .await
+            .expect("seed v1");
+
+        let report = storage
+            .apply_cas(
+                changeset_with(vec![located_node(2, REGION_B)]),
+                expectation(1, REGION_A),
+            )
+            .await
+            .expect("CAS applies when the open row still matches");
+        assert_eq!(report.windows_closed, 1, "the v1 window closed");
+
+        let head = open_row(&storage).await;
+        assert_eq!(head.version.version_start, Snapshot::new(2));
+        assert_eq!(
+            head.core.locator.unwrap().region_hash.as_str(),
+            REGION_B,
+            "HEAD carries the post-CAS region_hash"
+        );
+    }
+
+    /// ACCEPTANCE: a node mutated between the GDD resolve and the graph write
+    /// makes the CAS fail LOUD with `CasDrift` and writes NOTHING — the landed
+    /// file edit is never silently orphaned onto a drifted graph row.
+    #[tokio::test]
+    async fn apply_cas_rejects_a_concurrently_mutated_node_and_writes_nothing() {
+        let storage = store().await;
+        storage
+            .apply(changeset_with(vec![located_node(1, REGION_A)]))
+            .await
+            .expect("seed v1 (what the GDD resolve read)");
+        // A racing writer advances the same identity to v2 AFTER the resolve.
+        storage
+            .apply(changeset_with(vec![located_node(2, REGION_B)]))
+            .await
+            .expect("concurrent mutation to v2");
+
+        // The CAS still carries the STALE expectation from the v1 resolve.
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![located_node(3, REGION_A)]),
+                expectation(1, REGION_A),
+            )
+            .await
+            .expect_err("stale CAS must be rejected");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+
+        // Not orphaned: HEAD is still the concurrent v2/B write, and no v3 row
+        // was created — exactly two rows total (closed v1 + open v2).
+        let head = open_row(&storage).await;
+        assert_eq!(head.version.version_start, Snapshot::new(2));
+        assert_eq!(head.core.locator.unwrap().region_hash.as_str(), REGION_B);
+        assert_eq!(
+            total_rows(&storage).await,
+            2,
+            "the rejected CAS wrote zero rows"
+        );
+    }
+
+    /// ABA is closed by `version_start`, not the content hash: content
+    /// A→B→A restores the ORIGINAL `region_hash`, yet the stale expectation is
+    /// still rejected because every mutation bumped `version_start`.
+    #[tokio::test]
+    async fn apply_cas_rejects_aba_via_version_start_even_when_region_hash_matches() {
+        let storage = store().await;
+        storage
+            .apply(changeset_with(vec![located_node(1, REGION_A)]))
+            .await
+            .expect("v1 = A (resolve read)");
+        storage
+            .apply(changeset_with(vec![located_node(2, REGION_B)]))
+            .await
+            .expect("v2 = B");
+        storage
+            .apply(changeset_with(vec![located_node(3, REGION_A)]))
+            .await
+            .expect("v3 = A again (content round-trips, region_hash back to A)");
+
+        // Expectation region_hash (A) MATCHES the current open row (v3=A); only
+        // version_start (1 vs 3) differs — the arm that catches ABA.
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![located_node(4, REGION_B)]),
+                expectation(1, REGION_A),
+            )
+            .await
+            .expect_err("ABA must be rejected via version_start");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert_eq!(
+            open_row(&storage).await.version.version_start,
+            Snapshot::new(3),
+            "HEAD untouched by the rejected ABA CAS"
+        );
+    }
+
+    /// The `region_hash` arm: same `version_start`, different content anchor →
+    /// rejected (a concurrent edit that changed THIS node in place).
+    #[tokio::test]
+    async fn apply_cas_rejects_a_region_hash_mismatch() {
+        let storage = store().await;
+        storage
+            .apply(changeset_with(vec![located_node(1, REGION_A)]))
+            .await
+            .expect("seed v1 = A");
+
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![located_node(2, REGION_B)]),
+                expectation(1, REGION_B), // version matches, region does not
+            )
+            .await
+            .expect_err("region_hash drift must be rejected");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert_eq!(
+            open_row(&storage).await.version.version_start,
+            Snapshot::new(1),
+            "untouched v1 row survives"
+        );
+    }
+
+    /// No open row for the identity (never ingested / evicted) is drift, not a
+    /// silent success.
+    #[tokio::test]
+    async fn apply_cas_rejects_when_no_open_row_exists() {
+        let storage = store().await;
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![located_node(2, REGION_A)]),
+                expectation(1, REGION_A),
+            )
+            .await
+            .expect_err("no open row is drift");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+    }
+
+    /// G5 regression (§1.1.24 enrichment-in-place × §6.7.6.2): a concurrent
+    /// `hylla_submit_summary` writes enrichment IN PLACE at the same
+    /// `version_start` — invisible to the CAS gate. The same-transaction
+    /// graft must carry that fresh enrichment into the structural batch
+    /// (built from a STALE read) for the edited node AND every sibling, so
+    /// HEAD never silently reverts a summary.
+    #[tokio::test]
+    async fn apply_cas_grafts_a_concurrent_in_place_enrichment_submit() {
+        let storage = store().await;
+
+        // A (edited) and B (sibling) open at v1 — the state the GDD edit READ.
+        let a_v1 = located_node_seg("located", 1, REGION_A);
+        let b_v1 = located_node_seg("sibling", 1, REGION_B);
+        storage
+            .apply(changeset_with(vec![a_v1.clone(), b_v1.clone()]))
+            .await
+            .expect("seed A + B at v1");
+
+        // Concurrent summary submits land IN PLACE at v1 (exactly what
+        // `hylla-enrich` submit_one does: same version_start, window
+        // untouched) AFTER the edit's read but BEFORE its CAS write.
+        let fresh = |summary: &str| Enrichment {
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: EnrichmentStatus::Enriched,
+            summary: summary.to_string(),
+        };
+        let mut a_enriched = a_v1.clone();
+        a_enriched.enrichment = Some(fresh("A fresh summary"));
+        let mut b_enriched = b_v1.clone();
+        b_enriched.enrichment = Some(fresh("B fresh summary"));
+        storage
+            .apply(changeset_with(vec![a_enriched, b_enriched]))
+            .await
+            .expect("in-place enrichment submits at v1");
+
+        // The structural batch was built from the STALE (pre-submit) read:
+        // enrichment = None on both nodes. The gate on A still matches
+        // (version_start and region_hash unchanged by the submit).
+        let report = storage
+            .apply_cas(
+                changeset_with(vec![
+                    located_node_seg("located", 2, REGION_B),
+                    located_node_seg("sibling", 2, REGION_B),
+                ]),
+                expectation(1, REGION_A),
+            )
+            .await
+            .expect("CAS gate passes — the in-place submit is invisible to it");
+        assert_eq!(report.windows_closed, 2);
+
+        // HEAD (v2) retains BOTH fresh summaries — never a silent revert.
+        let scope = Scope::Artifact(artifact());
+        for (segment, summary) in [
+            ("located", "A fresh summary"),
+            ("sibling", "B fresh summary"),
+        ] {
+            let id = NodeIdBuilder::new(&artifact()).segment(segment).build();
+            let head = storage.get_node(&scope, &id).await.expect("HEAD row");
+            assert_eq!(head.version.version_start, Snapshot::new(2));
+            assert_eq!(
+                head.enrichment.as_ref().map(|e| e.summary.as_str()),
+                Some(summary),
+                "{segment}: the concurrent submit survives the structural CAS batch"
+            );
+        }
+    }
+
+    /// The batch must contain the node it claims to CAS — a mismatch is a
+    /// caller bug surfaced loudly, never a CAS of one node while writing an
+    /// unrelated batch.
+    #[tokio::test]
+    async fn apply_cas_rejects_a_changeset_that_omits_the_expected_node() {
+        let storage = store().await;
+        storage
+            .apply(changeset_with(vec![located_node(1, REGION_A)]))
+            .await
+            .expect("seed");
+        // `node_at` builds a DIFFERENT identity ("thing"), not `located`.
+        let err = storage
+            .apply_cas(changeset_with(vec![node_at(2)]), expectation(1, REGION_A))
+            .await
+            .expect_err("changeset omits the CAS-expected node");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
     }
 }

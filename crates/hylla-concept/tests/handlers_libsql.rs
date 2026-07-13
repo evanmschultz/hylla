@@ -24,7 +24,7 @@ use hylla_config::ThresholdTable;
 use hylla_llm::{AnalogyJudge, ConceptCard, Embedder, LlmError, Verdict};
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Cursor, DriftFinding, Edge, EdgeFamily, EdgeQuery,
-    Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Version, VersionWindow,
+    Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot, SnapshotWindow,
 };
 use hylla_storage::{ArtifactMeta, Storage, StorageError, VectorIndex};
 use hylla_storage_libsql::LibsqlStorage;
@@ -57,8 +57,34 @@ impl Storage for LibsqlAdapter {
         self.0.list_artifacts().await.map_err(Into::into)
     }
 
+    async fn record_snapshot_version(
+        &self,
+        r: &ArtifactRef,
+        mapping: &hylla_storage::SnapshotVersion,
+    ) -> Result<(), StorageError> {
+        self.0
+            .record_snapshot_version(r, mapping)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn snapshot_versions(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Vec<hylla_storage::SnapshotVersion>, StorageError> {
+        self.0.snapshot_versions(r).await.map_err(Into::into)
+    }
+
     async fn apply(&self, cs: ChangeSet) -> Result<hylla_model::ApplyReport, StorageError> {
         self.0.apply(cs).await.map_err(Into::into)
+    }
+
+    async fn apply_cas(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+    ) -> Result<hylla_model::ApplyReport, StorageError> {
+        self.0.apply_cas(cs, expect).await.map_err(Into::into)
     }
 
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
@@ -151,7 +177,7 @@ async fn submit_from_two_artifacts_converges_on_one_corpus_node() {
     let first = submit_concepts(
         &store,
         &artifact_a,
-        Version::new(1),
+        Snapshot::new(1),
         vec![request(
             "Binary Search",
             "A search algorithm over sorted collections.",
@@ -167,7 +193,7 @@ async fn submit_from_two_artifacts_converges_on_one_corpus_node() {
     let second = submit_concepts(
         &store,
         &artifact_b,
-        Version::new(1),
+        Snapshot::new(1),
         vec![request(
             "binary search",
             "A different but equivalent grounding.",
@@ -230,10 +256,10 @@ async fn resubmitting_the_same_concept_is_idempotent() {
         )
     };
 
-    submit_concepts(&store, &artifact, Version::new(1), vec![req()])
+    submit_concepts(&store, &artifact, Snapshot::new(1), vec![req()])
         .await
         .expect("first submit");
-    let second = submit_concepts(&store, &artifact, Version::new(1), vec![req()])
+    let second = submit_concepts(&store, &artifact, Snapshot::new(1), vec![req()])
         .await
         .expect("re-submit must not error");
     assert!(!second[0].created, "re-submit converges, never re-mints");
@@ -512,7 +538,7 @@ async fn link_corpus_preserves_a_human_curated_edge_and_demotes_the_losing_candi
         algo_provenance: SmolStr::from(hylla_concept::HUMAN_CURATED_PROVENANCE),
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
-        version: VersionWindow::open(Version::new(1)),
+        version: SnapshotWindow::open(Snapshot::new(1)),
     };
     store
         .apply(ChangeSet {

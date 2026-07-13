@@ -151,7 +151,7 @@ fn demote_below(mut edge: Edge, ceiling: f32) -> Edge {
 #[cfg(test)]
 mod tests {
     use hylla_model::{
-        ArtifactRef, ConfidenceTier, EdgeFamily, NodeIdBuilder, Scope, Version, VersionWindow,
+        ArtifactRef, ConfidenceTier, EdgeFamily, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
     };
     use pretty_assertions::assert_eq;
     use smol_str::SmolStr;
@@ -234,7 +234,7 @@ mod tests {
             algo_provenance: SmolStr::from(algo_provenance),
             confidence,
             confidence_tier: tier,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }
 

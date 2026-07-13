@@ -1,24 +1,54 @@
 //! `IngestPipeline` — the top-level ingest entry point (`docs/MVP_BUILD_PLAN.md`
-//! U2.6): walks a repo root, routes+builds every surviving file via
-//! [`crate::runner::run_file`], and lands the whole batch through the
-//! storage port's sole [`Storage::apply`] primitive — after first enforcing
-//! the forward-only re-ingest guard (SPEC §3.1.13/§3.7): a version that is
-//! not strictly forward of the artifact's currently-recorded
+//! U2.6): walks a repo root, routes+builds every surviving file, and lands the
+//! whole batch through the storage port's sole [`Storage::apply`] primitive —
+//! after first enforcing the forward-only re-ingest guard (SPEC §3.1.13/§3.7):
+//! a version that is not strictly forward of the artifact's currently-recorded
 //! `latest_version` is rejected with a structured [`IngestError::NotForward`]
 //! BEFORE any walking/building/writing happens, so a rejected re-ingest is a
 //! pure no-op rather than a partial side effect that needs cleaning up.
+//!
+//! # Parallelism (E2)
+//! Building is a bounded-parallel fan-out, not a serial for-loop:
+//! `Route::Bage` files (code/markdown, `Send`-safe) parse+build across a
+//! `tokio::task::JoinSet` of at most [`default_concurrency`] workers that
+//! share one [`FileParser`] and a read-only [`Storage`] handle; `Route::Doc`
+//! files stay serial because their [`DocLoader`] is not `Send`. Workers only
+//! PRODUCE nodes/edges — there is exactly ONE writer: the single
+//! [`Storage::apply`] call that lands the whole `ChangeSet` after every worker
+//! has finished. Per-file results are reassembled in walk order (never
+//! completion order), so the emitted `ChangeSet` and [`IngestReport`] are
+//! byte-identical to a serial run regardless of how tasks interleave.
+
+use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_doc::DocLoader;
-use hylla_model::{ArtifactRef, ChangeSet, Node, NodeId, Scope, Version};
+use hylla_model::{ArtifactRef, ChangeSet, Edge, Node, NodeId, Scope, Snapshot};
 use hylla_storage::{ArtifactMeta, BlobStore, Storage, StorageError};
 use thiserror::Error;
+use tokio::task::JoinSet;
 
+use crate::Route;
 use crate::builder::registry::NodeLookup;
+use crate::cancel::CancelToken;
 use crate::parser::FileParser;
-use crate::report::IngestReport;
-use crate::runner::{self, FileOutcome, RunFileError};
-use crate::walker::{self, WalkError};
+use crate::report::{IngestReport, SkippedFile};
+use crate::runner::{
+    self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file,
+};
+use crate::walker::{self, WalkError, WalkedFile};
+
+/// Upper bound on concurrently-building `Route::Bage` files when a caller does
+/// not override it: the host's available parallelism (falling back to `4` when
+/// the platform cannot report it). Bounded — never an unlimited fan-out
+/// (HYLLA.md §8) — and per-file work is CPU-bound bage parsing plus a handful
+/// of storage reads, so matching core count is the sensible default absent a
+/// tuned config key (no `hylla-config` dependency in this crate today).
+pub fn default_concurrency() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+}
 
 /// Errors from one [`IngestPipeline::ingest`] call. Generic over the
 /// configured `DocLoader`'s error type `LE` — every other failure mode goes
@@ -65,6 +95,45 @@ where
     /// apply failed.
     #[error("record artifact metadata: {0}")]
     UpsertArtifact(#[source] StorageError),
+    /// Resolving git provenance for the snapshot↔commit mapping failed
+    /// (SPEC §3.1.2.1): shallow clone, non-git dir, or the in-process git read
+    /// (gix) failed. Surfaced as a typed cause so a git-provenance failure is
+    /// never a silently-wrong ordinal; V6/V7 wire this variant when recording
+    /// the mapping / enforcing the dirty-tree guard.
+    #[error("resolve git provenance for {repo}: {source}")]
+    Git {
+        /// The repo root whose provenance could not be resolved.
+        repo: Utf8PathBuf,
+        #[source]
+        source: crate::git::GitError,
+    },
+    /// The passed [`CancelToken`] was cancelled before the batch was applied.
+    /// Cancellation is checked cooperatively (before the walk and between
+    /// files), so a cancelled ingest never reaches [`Storage::apply`] — no
+    /// partial batch is written, same no-op guarantee as
+    /// [`IngestError::NotForward`].
+    #[error("ingest cancelled before the batch was applied")]
+    Cancelled,
+    /// The repo's git work tree is DIRTY (uncommitted/untracked changes) and
+    /// the caller did not pass `allow_dirty` (ratified default-reject, SPEC
+    /// §1.1.30 dirty-tree ingest). A dirty tree matches no commit, so ingesting
+    /// it would record a snapshot↔version mapping carrying a HEAD hash the tree
+    /// does not match — a provenance lie. Raised BEFORE any walk/build/apply, so
+    /// a rejected ingest is a pure no-op (no rows, no mapping). Pass
+    /// `allow_dirty` to ingest anyway (which records NO mapping row, F11).
+    #[error(
+        "ingest rejected: git work tree at {repo} is dirty (uncommitted/untracked changes); pass allow_dirty to ingest without recording a snapshot↔version mapping"
+    )]
+    DirtyTree {
+        /// The repo root whose work tree is dirty.
+        repo: Utf8PathBuf,
+    },
+    /// The V7 pre-ingest working-band reconcile sweep itself failed
+    /// ([`Storage::reconcile_working_band`]). Surfaced as a typed cause so a
+    /// failure to CLEAN stranded GDD residue aborts the ingest LOUDLY rather
+    /// than proceeding to apply on top of a partial working state.
+    #[error("reconcile stranded working-band rows: {0}")]
+    Reconcile(#[source] StorageError),
 }
 
 /// Adapts any [`Storage`] to [`NodeLookup`] by turning
@@ -74,10 +143,14 @@ where
 /// `tests/builder_code.rs`'s `StoreReader`), expressed once here over the
 /// storage PORT so a production ingest run never needs a backend-specific
 /// bridge.
-struct StorageNodeLookup<'s, S: Storage>(&'s S);
+///
+/// Owns an `Arc<S>` (not a borrow) so one handle can be cloned into every
+/// parallel build worker's `Send + 'static` `JoinSet` task; the reads are
+/// concurrent, the writes are not (single `apply` after the fan-out).
+struct StorageNodeLookup<S: Storage>(Arc<S>);
 
 #[async_trait::async_trait]
-impl<S: Storage> NodeLookup for StorageNodeLookup<'_, S> {
+impl<S: Storage> NodeLookup for StorageNodeLookup<S> {
     type Error = StorageError;
 
     async fn lookup(&self, scope: &Scope, id: &NodeId) -> Result<Option<Node>, StorageError> {
@@ -91,17 +164,19 @@ impl<S: Storage> NodeLookup for StorageNodeLookup<'_, S> {
 
 /// Walks a repo, routes+builds every surviving file, and lands the batch
 /// atomically through `S`'s [`Storage::apply`] — the crate's top-level
-/// ingest entry point.
+/// ingest entry point. `storage`/`blobs`/`parser` are held behind `Arc` so
+/// the bage-file build fan-out can share them across `JoinSet` workers
+/// without cloning the underlying backend.
 pub struct IngestPipeline<S, L, B>
 where
     S: Storage,
     L: DocLoader,
     B: BlobStore,
 {
-    storage: S,
-    doc_loader: Option<L>,
-    blobs: B,
-    parser: FileParser,
+    storage: Arc<S>,
+    doc_loader: Option<Arc<L>>,
+    blobs: Arc<B>,
+    parser: Arc<FileParser>,
 }
 
 impl<S, L, B> IngestPipeline<S, L, B>
@@ -116,14 +191,15 @@ where
     /// pipeline only; harmless to supply even for a code-only ingest).
     pub fn new(storage: S, doc_loader: Option<L>, blobs: B) -> Self {
         Self {
-            storage,
-            doc_loader,
-            blobs,
-            parser: FileParser::new(),
+            storage: Arc::new(storage),
+            doc_loader: doc_loader.map(Arc::new),
+            blobs: Arc::new(blobs),
+            parser: Arc::new(FileParser::new()),
         }
     }
 
-    /// Ingests `repo` at `artifact`/`version`.
+    /// Ingests `repo` at `artifact`/`version` with [`default_concurrency`]
+    /// and no cancellation — the common entry point.
     ///
     /// # Errors
     /// See [`IngestError`]'s variants — in particular
@@ -134,54 +210,261 @@ where
         &self,
         repo: &Utf8Path,
         artifact: ArtifactRef,
-        version: Version,
-    ) -> Result<IngestReport, IngestError<L::Error>> {
-        match self.storage.get_artifact(&artifact).await {
-            Ok(meta) if !version.is_forward_from(meta.latest_version) => {
-                return Err(IngestError::NotForward {
-                    attempted: version.value(),
-                    current: meta.latest_version.value(),
-                });
-            }
-            Ok(_) | Err(StorageError::ArtifactNotFound(_)) => {}
-            Err(other) => return Err(IngestError::ReadArtifact(other)),
+        version: Snapshot,
+    ) -> Result<IngestReport, IngestError<L::Error>>
+    where
+        S: 'static,
+    {
+        self.ingest_with_cancel(repo, artifact, version, &CancelToken::new())
+            .await
+    }
+
+    /// Ingests `repo` with an explicit `allow_dirty` override — the
+    /// dirty-tree-aware entry point the CLI/`--allow-dirty` drives.
+    ///
+    /// `allow_dirty == false` (the default every other entry point here passes)
+    /// REJECTS a dirty git work tree with [`IngestError::DirtyTree`] BEFORE any
+    /// walk/build/apply. `allow_dirty == true` ingests the dirty tree anyway
+    /// (the caller is responsible for recording NO snapshot↔version mapping, per
+    /// F11 — a dirty tree matches no commit). A non-git root has no dirtiness
+    /// notion and is always admitted regardless of this flag.
+    ///
+    /// # Errors
+    /// See [`IngestError`] — adds [`IngestError::DirtyTree`] on top of
+    /// [`Self::ingest`]'s failure modes when `allow_dirty` is `false`.
+    pub async fn ingest_allow_dirty(
+        &self,
+        repo: &Utf8Path,
+        artifact: ArtifactRef,
+        version: Snapshot,
+        allow_dirty: bool,
+    ) -> Result<IngestReport, IngestError<L::Error>>
+    where
+        S: 'static,
+    {
+        self.ingest_inner(
+            repo,
+            artifact,
+            version,
+            &CancelToken::new(),
+            default_concurrency(),
+            allow_dirty,
+        )
+        .await
+    }
+
+    /// Ingests `repo` at `artifact`/`version`, aborting cooperatively if
+    /// `cancel` is (or becomes) cancelled. A cancelled run never reaches
+    /// [`Storage::apply`], so it is a pure no-op against storage
+    /// ([`IngestError::Cancelled`]).
+    ///
+    /// # Errors
+    /// See [`IngestError`] — adds [`IngestError::Cancelled`] on top of
+    /// [`Self::ingest`]'s failure modes.
+    pub async fn ingest_with_cancel(
+        &self,
+        repo: &Utf8Path,
+        artifact: ArtifactRef,
+        version: Snapshot,
+        cancel: &CancelToken,
+    ) -> Result<IngestReport, IngestError<L::Error>>
+    where
+        S: 'static,
+    {
+        self.ingest_inner(
+            repo,
+            artifact,
+            version,
+            cancel,
+            default_concurrency(),
+            false,
+        )
+        .await
+    }
+
+    /// The full ingest with an explicit bage-file build `concurrency` bound —
+    /// the seam the parallel-vs-serial equivalence test drives (`concurrency`
+    /// = 1 is a forced serial baseline; any higher value fans out). Clamped to
+    /// at least 1. `allow_dirty` gates the dirty-tree reject (see
+    /// [`Self::ingest_allow_dirty`]).
+    async fn ingest_inner(
+        &self,
+        repo: &Utf8Path,
+        artifact: ArtifactRef,
+        version: Snapshot,
+        cancel: &CancelToken,
+        concurrency: usize,
+        allow_dirty: bool,
+    ) -> Result<IngestReport, IngestError<L::Error>>
+    where
+        S: 'static,
+    {
+        if cancel.is_cancelled() {
+            return Err(IngestError::Cancelled);
         }
+
+        // Dirty-tree default-reject (ratified): a dirty git work tree matches no
+        // commit, so ingesting it without `allow_dirty` would later record a
+        // provenance-lying mapping. Checked BEFORE the forward-guard/reconcile/
+        // walk so a rejected ingest is a pure no-op. A non-git root has no
+        // dirtiness notion (`NotAGitRepo`) and is admitted; any OTHER git error
+        // is fail-loud (never silently treated as clean).
+        if !allow_dirty {
+            match crate::git::is_dirty(repo) {
+                Ok(true) => {
+                    return Err(IngestError::DirtyTree {
+                        repo: repo.to_owned(),
+                    });
+                }
+                Ok(false) => {}
+                Err(crate::git::GitError::NotAGitRepo { .. }) => {}
+                Err(source) => {
+                    return Err(IngestError::Git {
+                        repo: repo.to_owned(),
+                        source,
+                    });
+                }
+            }
+        }
+
+        let head_band = match self.storage.get_artifact(&artifact).await {
+            Ok(meta) => {
+                if !version.is_forward_from(meta.latest_version) {
+                    return Err(IngestError::NotForward {
+                        attempted: version.value(),
+                        current: meta.latest_version.value(),
+                    });
+                }
+                meta.latest_version.band()
+            }
+            Err(StorageError::ArtifactNotFound(_)) => 0,
+            Err(other) => return Err(IngestError::ReadArtifact(other)),
+        };
+
+        // V7 reconcile: sweep any stranded GDD working-band residue (crashed/
+        // abandoned session, F2 divergence, band-ahead crash residual) BEFORE
+        // this ingest applies — a partial working state can never survive an
+        // ingest. The result is threaded into the report (never silent).
+        let reconcile = self
+            .storage
+            .reconcile_working_band(&artifact, head_band)
+            .await
+            .map_err(IngestError::Reconcile)?;
 
         let walked = walker::walk(repo).map_err(|source| IngestError::Walk {
             repo: repo.to_owned(),
             source,
         })?;
 
-        let reader = StorageNodeLookup(&self.storage);
-        let scope = Scope::Artifact(artifact.clone());
+        let reader = Arc::new(StorageNodeLookup(Arc::clone(&self.storage)));
 
-        let mut nodes: Vec<Node> = Vec::new();
-        let mut edges = Vec::new();
-        let mut evict_file_paths = Vec::new();
-        let mut files_ingested = 0u64;
-        let mut blobs_stored = 0u64;
-        let mut skipped = Vec::new();
+        // One slot per walked file, keyed by walk index so results reassemble
+        // in walk order regardless of task completion order — this is what
+        // makes the parallel `ChangeSet`/report byte-identical to a serial run.
+        let mut per_file: Vec<Option<FileWork>> = (0..walked.len()).map(|_| None).collect();
 
-        for file in &walked {
-            match runner::run_file(
+        // `Route::Doc` stays serial: its `DocLoader` is not `Send`, so it
+        // cannot cross a `JoinSet` task boundary. These are the minority
+        // (papers/PDFs) and pdfium is a process-global `OnceCell` anyway.
+        for (idx, file) in walked
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.route == Route::Doc)
+        {
+            if cancel.is_cancelled() {
+                return Err(IngestError::Cancelled);
+            }
+            let outcome = runner::run_file(
                 &self.parser,
-                &reader,
-                self.doc_loader.as_ref(),
-                &self.blobs,
+                reader.as_ref(),
+                self.doc_loader.as_deref(),
+                self.blobs.as_ref(),
                 &artifact,
                 version,
                 file,
             )
-            .await?
-            {
-                FileOutcome::Built(out) => {
+            .await?;
+            per_file[idx] = Some(FileWork::from_outcome(&file.path, outcome));
+        }
+
+        // `Route::Bage` (code/markdown) fans out over a bounded worker pool.
+        // Workers pull from a shared index-tagged queue, PRODUCE nodes/edges
+        // only, and never write — the single `apply` below is the sole writer.
+        let bage: Vec<(usize, WalkedFile)> = walked
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| matches!(f.route, Route::Bage(_)))
+            .map(|(idx, f)| (idx, f.clone()))
+            .collect();
+
+        if !bage.is_empty() {
+            let workers = concurrency.max(1).min(bage.len());
+            let queue = Arc::new(std::sync::Mutex::new(bage.into_iter()));
+            let mut set: JoinSet<Vec<(usize, Utf8PathBuf, BageResult)>> = JoinSet::new();
+            for _ in 0..workers {
+                let queue = Arc::clone(&queue);
+                let reader = Arc::clone(&reader);
+                let parser = Arc::clone(&self.parser);
+                let artifact = artifact.clone();
+                let cancel = cancel.clone();
+                set.spawn(async move {
+                    let mut out = Vec::new();
+                    loop {
+                        if cancel.is_cancelled() {
+                            break;
+                        }
+                        // Lock held only to pop the next unit — never across
+                        // the `.await` below (std `Mutex`, no async guard).
+                        let next = queue.lock().expect("ingest work queue poisoned").next();
+                        let Some((idx, file)) = next else { break };
+                        let res =
+                            run_bage_file(&parser, reader.as_ref(), &artifact, version, &file)
+                                .await;
+                        out.push((idx, file.path, res));
+                    }
+                    out
+                });
+            }
+
+            while let Some(joined) = set.join_next().await {
+                // A worker panic is a real bug (parse/build invariant break),
+                // not an ingest input error — surface it loudly rather than
+                // masking it as a skipped file. Dropping `set` on this return
+                // aborts any still-running siblings.
+                let batch = joined.expect("ingest build worker panicked");
+                for (idx, path, res) in batch {
+                    let out = res.map_err(IngestError::from_bage)?;
+                    per_file[idx] = Some(FileWork::Built { path, out });
+                }
+            }
+        }
+
+        // Cooperative cancellation may have left some slots unbuilt; do not
+        // apply a partial batch.
+        if cancel.is_cancelled() {
+            return Err(IngestError::Cancelled);
+        }
+
+        // Fold per-file results in walk order — identical accumulation order
+        // to the original serial for-loop.
+        let scope = Scope::Artifact(artifact.clone());
+        let mut nodes: Vec<Node> = Vec::new();
+        let mut edges: Vec<Edge> = Vec::new();
+        let mut evict_file_paths: Vec<Utf8PathBuf> = Vec::new();
+        let mut files_ingested = 0u64;
+        let mut blobs_stored = 0u64;
+        let mut skipped: Vec<SkippedFile> = Vec::new();
+
+        for slot in per_file {
+            match slot.expect("every walked file was processed on a non-cancelled run") {
+                FileWork::Built { path, out } => {
                     nodes.extend(out.nodes);
                     edges.extend(out.edges);
                     blobs_stored += out.blobs_stored;
-                    evict_file_paths.push(file.path.clone());
+                    evict_file_paths.push(path);
                     files_ingested += 1;
                 }
-                FileOutcome::Skipped(skip) => skipped.push(skip),
+                FileWork::Skipped(skip) => skipped.push(skip),
             }
         }
 
@@ -213,6 +496,326 @@ where
             edges_written: apply_report.edges_written,
             blobs_stored,
             windows_closed: apply_report.windows_closed,
+            reconcile,
         })
+    }
+}
+
+/// One walked file's fully-built outcome, tagged with the path the serial
+/// accumulator needs for the `ChangeSet` eviction list.
+enum FileWork {
+    /// Built into graph content (path kept for `evict_file_paths`).
+    Built {
+        path: Utf8PathBuf,
+        out: FileBuildOutput,
+    },
+    /// Reported skip (only `Route::Doc` with no `DocLoader` today).
+    Skipped(SkippedFile),
+}
+
+impl FileWork {
+    fn from_outcome(path: &Utf8Path, outcome: FileOutcome) -> Self {
+        match outcome {
+            FileOutcome::Built(out) => FileWork::Built {
+                path: path.to_owned(),
+                out,
+            },
+            FileOutcome::Skipped(skip) => FileWork::Skipped(skip),
+        }
+    }
+}
+
+/// The `Send`-safe result a bage build worker sends back across the task
+/// boundary (concrete `StorageError`, no `DocLoader` type param).
+type BageResult = Result<FileBuildOutput, BageBuildError<StorageError>>;
+
+impl<LE> IngestError<LE>
+where
+    LE: std::error::Error + Send + Sync + 'static,
+{
+    /// Lifts a worker's [`BageBuildError`] into the pipeline's error type via
+    /// the runner's `BageBuildError -> RunFileError` bridge.
+    fn from_bage(err: BageBuildError<StorageError>) -> Self {
+        IngestError::Build(RunFileError::from(err))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hylla_blob_fs::FsBlobStore;
+    use hylla_doc::PdfiumDocLoader;
+    use hylla_storage_libsql::LibsqlStorage;
+    use pretty_assertions::assert_eq;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    async fn store() -> LibsqlStorage {
+        let s = LibsqlStorage::open_in_memory().await.expect("open");
+        s.ensure_schema().await.expect("ensure_schema");
+        s
+    }
+
+    fn blob_store() -> (FsBlobStore, TempDir) {
+        let dir = TempDir::new().expect("tempdir");
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        (FsBlobStore::new(root), dir)
+    }
+
+    /// A multi-file, multi-language fixture: several bage-routed Rust files
+    /// (enough to force genuine worker overlap), a markdown doc, and a JSON
+    /// config — every file is `Route::Bage`, so all build on the parallel
+    /// path.
+    fn fixture_repo() -> TempDir {
+        let dir = TempDir::new().expect("tempdir");
+        let root = dir.path();
+        for i in 0..8 {
+            std::fs::write(
+                root.join(format!("mod_{i}.rs")),
+                format!("fn f{i}() -> i32 {{\n    {i}\n}}\n\nfn g{i}() -> i32 {{\n    {i}\n}}\n"),
+            )
+            .expect("write rs");
+        }
+        std::fs::write(
+            root.join("README.md"),
+            "# Fixture\n\nIntro.\n\n## Usage\n\nUse it.\n",
+        )
+        .expect("write md");
+        std::fs::write(root.join("config.json"), "{\n  \"name\": \"fixture\"\n}\n")
+            .expect("write json");
+        dir
+    }
+
+    fn utf8_root(dir: &TempDir) -> Utf8PathBuf {
+        Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 root")
+    }
+
+    fn pipeline(
+        storage: LibsqlStorage,
+        blobs: FsBlobStore,
+    ) -> IngestPipeline<LibsqlStorage, PdfiumDocLoader, FsBlobStore> {
+        IngestPipeline::new(storage, None, blobs)
+    }
+
+    /// E2 ACCEPTANCE: a parallel run (concurrency 8) produces a byte-identical
+    /// [`IngestReport`] to a forced-serial baseline (concurrency 1) on the same
+    /// multi-file fixture — proving the walk-order reassembly makes fan-out
+    /// observationally equivalent to the serial for-loop.
+    #[tokio::test]
+    async fn parallel_run_report_is_identical_to_serial_baseline() {
+        let repo = fixture_repo();
+        let root = utf8_root(&repo);
+        let artifact = ArtifactRef::new("github.com/me/par", "main").unwrap();
+        let cancel = CancelToken::new();
+
+        let (b1, _d1) = blob_store();
+        let serial = pipeline(store().await, b1);
+        let serial_report = serial
+            .ingest_inner(&root, artifact.clone(), Snapshot::new(1), &cancel, 1, false)
+            .await
+            .expect("serial ingest");
+
+        let (b8, _d8) = blob_store();
+        let parallel = pipeline(store().await, b8);
+        let parallel_report = parallel
+            .ingest_inner(&root, artifact.clone(), Snapshot::new(1), &cancel, 8, false)
+            .await
+            .expect("parallel ingest");
+
+        assert!(
+            parallel_report.files_ingested >= 10,
+            "sanity: multi-file fixture"
+        );
+        assert_eq!(
+            serial_report, parallel_report,
+            "parallel report must equal the serial baseline exactly"
+        );
+    }
+
+    /// A pre-cancelled token short-circuits before [`Storage::apply`]: the run
+    /// returns [`IngestError::Cancelled`] and leaves NO trace in storage (the
+    /// artifact is never recorded).
+    #[tokio::test]
+    async fn cancelled_ingest_is_a_pure_no_op_against_storage() {
+        let repo = fixture_repo();
+        let root = utf8_root(&repo);
+        let artifact = ArtifactRef::new("github.com/me/cancelled", "main").unwrap();
+
+        let storage = store().await;
+        let (blobs, _bd) = blob_store();
+        let cancel = CancelToken::new();
+        cancel.cancel();
+
+        let p = pipeline(storage, blobs);
+        let err = p
+            .ingest_with_cancel(&root, artifact.clone(), Snapshot::new(1), &cancel)
+            .await
+            .expect_err("a pre-cancelled ingest must not succeed");
+        assert!(matches!(err, IngestError::Cancelled), "got {err:?}");
+
+        // Nothing was written: the artifact was never recorded. Go through the
+        // `Storage` trait (not `LibsqlStorage`'s inherent method) so the error
+        // is the port's `StorageError`.
+        let read = Storage::get_artifact(p.storage.as_ref(), &artifact).await;
+        assert!(
+            matches!(read, Err(StorageError::ArtifactNotFound(_))),
+            "cancelled ingest must leave storage untouched, got {read:?}"
+        );
+    }
+
+    /// A dirty git work tree (untracked file present) with the default
+    /// `allow_dirty = false` is REJECTED with [`IngestError::DirtyTree`] BEFORE
+    /// any write — the artifact is never recorded (no apply, so structurally no
+    /// mapping row a CLI caller would record afterwards). Folds in the L2
+    /// ROUTE-V7 finding: a dirty tree used to ingest fine and record a
+    /// provenance-lying HEAD-hash mapping.
+    #[tokio::test]
+    async fn dirty_git_tree_without_allow_dirty_is_rejected_before_any_write() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        gix::init(root.as_std_path()).expect("gix init");
+        // An untracked source file makes the tree dirty AND gives the walk a
+        // real file to (not) ingest.
+        std::fs::write(
+            root.join("lib.rs").as_std_path(),
+            "fn f() -> i32 {\n    1\n}\n",
+        )
+        .expect("write untracked file");
+
+        let artifact = ArtifactRef::new("github.com/me/dirty", "main").unwrap();
+        let storage = store().await;
+        let (blobs, _bd) = blob_store();
+        let p = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+
+        let err = p
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("dirty tree must be rejected by default");
+        assert!(matches!(err, IngestError::DirtyTree { .. }), "got {err:?}");
+
+        // Pure no-op: nothing was applied, so the artifact was never recorded.
+        let read = Storage::get_artifact(&storage, &artifact).await;
+        assert!(
+            matches!(read, Err(StorageError::ArtifactNotFound(_))),
+            "rejected dirty ingest must write nothing, got {read:?}"
+        );
+    }
+
+    /// The explicit `allow_dirty` override ingests a dirty git tree instead of
+    /// rejecting it (the F11 escape hatch). The pipeline itself records no
+    /// snapshot↔version mapping (that is a CLI-layer concern the caller
+    /// suppresses under `allow_dirty`); this proves only that the gate is
+    /// bypassed and real content lands.
+    #[tokio::test]
+    async fn allow_dirty_override_ingests_a_dirty_tree() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        gix::init(root.as_std_path()).expect("gix init");
+        std::fs::write(
+            root.join("lib.rs").as_std_path(),
+            "fn f() -> i32 {\n    1\n}\n",
+        )
+        .expect("write untracked file");
+
+        let artifact = ArtifactRef::new("github.com/me/dirty-ok", "main").unwrap();
+        let storage = store().await;
+        let (blobs, _bd) = blob_store();
+        let p = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+
+        let report = p
+            .ingest_allow_dirty(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                true,
+            )
+            .await
+            .expect("allow_dirty override must ingest the dirty tree");
+        assert!(
+            report.files_ingested >= 1,
+            "real content landed: {report:?}"
+        );
+        assert!(report.reconcile.is_clean(), "first ingest sweeps nothing");
+        // Recorded artifact proves the apply happened.
+        Storage::get_artifact(&storage, &artifact)
+            .await
+            .expect("artifact recorded after allow_dirty ingest");
+    }
+
+    /// A re-ingest RECONCILES stranded GDD working-band residue before applying:
+    /// after a clean committed ingest, a simulated crashed edit session leaves
+    /// an open working row (and closes the committed original into the working
+    /// band). The next ingest's report shows the sweep removed the working row
+    /// and re-opened the committed original, and the ingest itself succeeds
+    /// (partials never survive an ingest).
+    #[tokio::test]
+    async fn reingest_reconciles_stranded_working_band_rows() {
+        use futures::StreamExt;
+
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        // Non-git tempdir: no dirtiness notion, so the dirty-gate admits it.
+        std::fs::write(
+            root.join("lib.rs").as_std_path(),
+            "fn f() -> i32 {\n    1\n}\n",
+        )
+        .expect("write file");
+
+        let artifact = ArtifactRef::new("github.com/me/reconcile", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = store().await;
+        let (blobs, _bd) = blob_store();
+        let p = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+
+        // Clean first ingest at committed band 1.
+        let first = p
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("first ingest");
+        assert!(first.reconcile.is_clean(), "nothing to reconcile yet");
+
+        // Simulate a crashed edit session: take a real located HEAD node and
+        // advance it once (committed(1) -> working(1,1)) with no promote/abandon.
+        let head_nodes: Vec<Node> = LibsqlStorage::nodes(
+            &storage,
+            hylla_model::NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            },
+        )
+        .map(|r| r.expect("stream node"))
+        .collect()
+        .await;
+        let target = head_nodes
+            .into_iter()
+            .find(|n| n.core.locator.is_some())
+            .expect("a located node to edit");
+        let region = target.core.locator.as_ref().unwrap().region_hash.clone();
+        storage
+            .advance_working(hylla_storage::WorkingAdvance {
+                node: target.clone(),
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: region,
+            })
+            .await
+            .expect("stranded first edit");
+
+        // Re-ingest at committed band 2: the pre-apply sweep cleans the residue.
+        let second = p
+            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .await
+            .expect("re-ingest after a stranded session");
+        assert_eq!(
+            second.reconcile.working_rows_removed, 1,
+            "the stranded open working row was swept: {second:?}"
+        );
+        assert_eq!(
+            second.reconcile.committed_rows_reopened, 1,
+            "the committed original was re-opened: {second:?}"
+        );
+        assert!(
+            second.reconcile.bands_ahead.is_empty(),
+            "working band 1 is not ahead of head band 1"
+        );
     }
 }

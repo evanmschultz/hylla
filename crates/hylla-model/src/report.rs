@@ -61,7 +61,7 @@ mod tests {
     use crate::ids::NodeIdBuilder;
     use crate::node::{Node, NodeCore};
     use crate::scope::Scope;
-    use crate::version::{Version, VersionWindow};
+    use crate::snapshot::{Snapshot, SnapshotWindow};
 
     fn node(name: &str) -> Node {
         let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
@@ -74,7 +74,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }

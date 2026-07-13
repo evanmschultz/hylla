@@ -25,11 +25,15 @@
 //! LibsqlStorage` block below is exactly that promised "mechanical
 //! delegation", written once here rather than duplicated per module.
 
+pub mod advance;
 pub mod apply;
 pub mod artifact;
 pub mod cursor;
+pub mod mapping;
 pub mod page;
+pub mod promote;
 pub mod reads;
+pub mod reconcile;
 pub mod schema;
 pub mod search;
 pub mod vector;
@@ -43,7 +47,11 @@ use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, ChangeSetError, Cursor, DriftFinding, Edge, EdgeQuery,
     ModelError, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery,
 };
-use hylla_storage::{ArtifactMeta, Storage, StorageError, VectorIndex};
+use hylla_storage::{
+    ArtifactMeta, CasExpectation, PromoteReport, PromoteWorking, ReconcileReport, SnapshotVersion,
+    Storage, StorageError, VectorIndex, WorkingAdvance, WorkingAdvanceConflict,
+    WorkingAdvanceReport, WorkingSetOp,
+};
 use libsql::{Builder, Connection};
 use thiserror::Error;
 
@@ -103,16 +111,74 @@ pub enum LibsqlError {
     )]
     EvictionRequiresVersion,
 
-    /// A version-window transition was invalid (e.g. attempting to close a
-    /// window at a non-forward version).
-    #[error("version window transition invalid: {0}")]
-    Version(#[from] ModelError),
+    /// A [`hylla_model::ChangeSet`] — the GENERAL, non-GDD write unit — carried
+    /// a node/edge whose `version_start` lands in a GDD *working band*: at or
+    /// above band 1 (`>= SCALE`) AND off a committed `SCALE` boundary
+    /// (`% SCALE != 0`). Rejected LOUD, zero writes. This predicate is
+    /// BYTE-IDENTICAL to [`crate::reconcile`]'s destroy filter, so a
+    /// `ChangeSet` write here is exactly the residue the NEXT ingest's
+    /// `reconcile_working_band` would silently sweep — data loss waiting to
+    /// happen (the F1 shadow-merge raw `v.value()+1` class). Working-band rows
+    /// are legitimate ONLY through `advance_working`/`promote_working` (the GDD
+    /// edit leg); RAW sub-`SCALE` band-0 snapshots (`Snapshot::new(1..)`) are
+    /// committed content, are NOT working-band, and pass — matching what
+    /// `reconcile` spares. Those band-0 raws were the pre-DL-18 MCP/fe-api ingest
+    /// bug (now fixed: both paths mint committed bands via ingest-count, matching
+    /// the CLI), so a fresh ingest no longer produces them.
+    #[error(
+        "apply rejected: version_start {version_start} is a GDD working band (>= SCALE, off a committed boundary); ChangeSet writes must land committed — working-band writes go through advance_working/promote_working"
+    )]
+    WorkingBandApply {
+        /// The offending packed `version_start`.
+        version_start: i64,
+    },
+
+    /// A snapshot-window transition was invalid (e.g. attempting to close a
+    /// window at a non-forward snapshot).
+    #[error("snapshot window transition invalid: {0}")]
+    Snapshot(#[from] ModelError),
 
     /// A row read back from storage could not be reconstructed into a valid
     /// domain value — an invariant this crate itself is responsible for
     /// upholding on write, surfaced loudly rather than silently coerced.
     #[error("stored row failed to reconstruct a valid domain value: {0}")]
     CorruptRow(String),
+
+    /// `record_snapshot_version` hit an existing `(artifact_id, branch,
+    /// snapshot)` mapping key (SPEC §3.1.2.2, F4 ruling): the mapping is
+    /// write-once, so this is a LOUD zero-overwrite reject (double-ingest /
+    /// double-commit at one snapshot), mirroring
+    /// [`hylla_storage::StorageError::SnapshotVersionConflict`]. Detected by an
+    /// `ON CONFLICT DO NOTHING` insert affecting zero rows — never by
+    /// string-matching a driver constraint error.
+    #[error("snapshot-version mapping already recorded for {artifact} at snapshot {snapshot}")]
+    SnapshotVersionConflict {
+        /// The artifact key whose mapping already exists.
+        artifact: ArtifactRef,
+        /// The snapshot value (packed `i64`) that already carries a row.
+        snapshot: i64,
+    },
+
+    /// [`crate::advance::LibsqlStorage::advance_working`]'s compare-and-set did
+    /// not hold (F5 substrate, DL-5): the GDD working-band edit's target open
+    /// row drifted its working snapshot / `region_hash`, or was evicted /
+    /// duplicated / lost its locator. Loud, zero writes — mirrors
+    /// [`hylla_storage::StorageError::WorkingAdvance`], carrying the same typed
+    /// [`hylla_storage::WorkingAdvanceConflict`] discriminant callers branch on.
+    #[error("working-advance conflict on node {id}: {conflict}")]
+    WorkingAdvance {
+        /// The node whose open row failed the compare-and-set.
+        id: NodeId,
+        /// Which invariant the open row violated (typed, branchable).
+        conflict: WorkingAdvanceConflict,
+    },
+
+    /// [`crate::advance::LibsqlStorage::advance_working_set`] was handed an
+    /// EMPTY fold. A no-node intersection fold is a caller bug, surfaced LOUD
+    /// (never a silent zero-node success) — mirrors
+    /// [`hylla_storage::StorageError::WorkingAdvanceEmptySet`].
+    #[error("advance_working_set was given an empty request set")]
+    WorkingAdvanceEmptySet,
 
     /// An adapter-internal libsql failure (driver, SQL syntax, IO).
     #[error("libsql backend error: {0}")]
@@ -121,6 +187,19 @@ pub enum LibsqlError {
     /// A stored JSON column (locator/enrichment) failed to (de)serialize.
     #[error("failed to (de)serialize a stored JSON column: {0}")]
     Json(#[from] serde_json::Error),
+
+    /// `apply_cas`'s compare-and-set predicate did not hold (SPEC §6.7.6.2):
+    /// the target node's open row drifted (concurrent mutation, eviction, or
+    /// ABA caught by `version_start`) between the GDD file-edit resolve and
+    /// the graph write. Loud, zero writes — mirrors
+    /// [`hylla_storage::StorageError::CasDrift`].
+    #[error("CAS drift on node {id}: {detail}")]
+    CasDrift {
+        /// The node whose open row failed the compare-and-set.
+        id: NodeId,
+        /// Which field drifted, for diagnostics (callers branch on variant).
+        detail: String,
+    },
 
     /// [`crate::vector`]'s `top_k`/`upsert_node_embedding` was given an
     /// embedding whose length does not match this adapter's fixed
@@ -165,6 +244,18 @@ impl From<LibsqlError> for hylla_storage::StorageError {
             LibsqlError::Validation(e) => hylla_storage::StorageError::Validation(e),
             LibsqlError::NodeNotFound { scope, id } => {
                 hylla_storage::StorageError::NodeNotFound { scope, id }
+            }
+            LibsqlError::CasDrift { id, detail } => {
+                hylla_storage::StorageError::CasDrift { id, detail }
+            }
+            LibsqlError::SnapshotVersionConflict { artifact, snapshot } => {
+                hylla_storage::StorageError::SnapshotVersionConflict { artifact, snapshot }
+            }
+            LibsqlError::WorkingAdvance { id, conflict } => {
+                hylla_storage::StorageError::WorkingAdvance { id, conflict }
+            }
+            LibsqlError::WorkingAdvanceEmptySet => {
+                hylla_storage::StorageError::WorkingAdvanceEmptySet
             }
             other => hylla_storage::StorageError::Backend(Box::new(other)),
         }
@@ -257,8 +348,82 @@ impl Storage for LibsqlStorage {
             .map_err(StorageError::from)
     }
 
+    async fn record_snapshot_version(
+        &self,
+        r: &ArtifactRef,
+        mapping: &SnapshotVersion,
+    ) -> Result<(), StorageError> {
+        LibsqlStorage::record_snapshot_version(self, r, mapping)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn snapshot_versions(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Vec<SnapshotVersion>, StorageError> {
+        LibsqlStorage::snapshot_versions(self, r)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
         LibsqlStorage::apply(self, cs)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn apply_cas(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+    ) -> Result<ApplyReport, StorageError> {
+        LibsqlStorage::apply_cas(self, cs, expect)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn advance_working(
+        &self,
+        req: WorkingAdvance,
+    ) -> Result<WorkingAdvanceReport, StorageError> {
+        LibsqlStorage::advance_working(self, req)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn advance_working_set(
+        &self,
+        ops: Vec<WorkingSetOp>,
+    ) -> Result<Vec<WorkingAdvanceReport>, StorageError> {
+        LibsqlStorage::advance_working_set(self, ops)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn max_working_seq_in_band(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        band: i64,
+    ) -> Result<Option<i64>, StorageError> {
+        LibsqlStorage::max_working_seq_in_band(self, scope, id, band)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn promote_working(&self, req: PromoteWorking) -> Result<PromoteReport, StorageError> {
+        LibsqlStorage::promote_working(self, req)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn reconcile_working_band(
+        &self,
+        r: &ArtifactRef,
+        head_band: i64,
+    ) -> Result<ReconcileReport, StorageError> {
+        LibsqlStorage::reconcile_working_band(self, r, head_band)
             .await
             .map_err(StorageError::from)
     }

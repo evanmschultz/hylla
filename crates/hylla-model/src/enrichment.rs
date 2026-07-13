@@ -5,7 +5,14 @@
 //! rejected `enrichment_metadata` JSON-blob predicate made these fields
 //! unqueryable at the storage layer, which the rebuild explicitly reverses
 //! (`docs/RUST_REWRITE_EVALUATION.md` "no bytes/blobs in the graph" rule
-//! extended to "no opaque JSON blobs for queryable state" either).
+//! extended to "no opaque JSON blobs for queryable state" either). Concretely
+//! reversed in the libsql adapter: `status`, `review_due`, and `review_pass`
+//! are promoted out of the stored `enrichment_json` blob into real
+//! `nodes.enrichment_status`/`review_due`/`review_pass` columns (indexed on
+//! `enrichment_status`), so `WHERE enrichment_status = ?` filters at the
+//! storage layer instead of forcing a full-table blob deserialize. The blob
+//! remains the lossless source of truth for the whole struct on read; the
+//! columns are a redundant, always-co-written query surface.
 //!
 //! `summary` carries the grounded prose text itself — the Go MVP's
 //! `enrichment_summary` predicate (SPEC §4.1.1's "every node-level predicate"

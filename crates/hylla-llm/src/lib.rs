@@ -8,8 +8,14 @@
 //! `/v1/chat/completions`) that other crates (`hylla-concept`, `hylla-enrich`)
 //! depend on only through the traits, never this module directly.
 
+pub mod fence;
 pub mod openai_compat;
+pub mod prompts;
 pub mod traits;
 
+pub use fence::{HYLLA_DATA_CLOSE, HYLLA_DATA_OPEN, fence_untrusted};
 pub use openai_compat::OpenAiCompat;
+pub use prompts::{
+    CodeBlockKind, ConceptPhase, PaperLevel, PromptError, PromptKind, Template, lookup,
+};
 pub use traits::{AnalogyJudge, ChatModel, ConceptCard, Embedder, LlmError, Verdict};

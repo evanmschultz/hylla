@@ -9,7 +9,8 @@
 //! parsing in its own crate).
 
 use hylla_model::{
-    ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Scope, Version, VersionWindow,
+    ArtifactRef, ChangeSet, HashHex, Locator, Node, NodeCore, NodeIdBuilder, Scope, Snapshot,
+    SnapshotWindow,
 };
 
 /// A stable fixture artifact identity every contract-suite check can reuse.
@@ -39,9 +40,39 @@ pub fn make_node(artifact: &ArtifactRef, segment: &str, version: i64) -> Node {
             locator: None,
             content: None,
         },
-        version: VersionWindow::open(Version::new(version)),
+        version: SnapshotWindow::open(Snapshot::new(version)),
         enrichment: None,
     }
+}
+
+/// Builds a BYTE-ADDRESSABLE node under `artifact`: like [`make_node`] but
+/// carrying a [`Locator`] whose `region_hash` anchors `region_hex`, opened at
+/// the packed snapshot `snapshot`.
+///
+/// The GDD working-band advance contract (`Storage::advance_working`) needs a
+/// located row to CAS its `region_hash` against — a `locator: None` node has no
+/// anchor — so the port-level working-advance check seeds through this builder.
+pub fn make_located_node(
+    artifact: &ArtifactRef,
+    segment: &str,
+    snapshot: i64,
+    region_hex: &str,
+) -> Node {
+    let mut node = make_node(artifact, segment, snapshot);
+    node.core.locator = Some(Locator {
+        file_path: String::from("src/lib.rs").into(),
+        start_byte: 0,
+        end_byte: 10,
+        start_line: 1,
+        start_col: 0,
+        end_line: 1,
+        end_col: 10,
+        region_hash: HashHex::parse(region_hex).expect("valid region_hash hex"),
+        file_raw_hash: HashHex::parse("ea797be75ac87c05").expect("valid raw-hash hex"),
+        file_norm_hash: HashHex::parse("eff696b098387009").expect("valid norm-hash hex"),
+    });
+    node.core.content = Some(segment.to_string());
+    node
 }
 
 /// Builds an intentionally-invalid node (empty `name`) for the

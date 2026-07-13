@@ -80,8 +80,34 @@ impl Storage for TestStore {
         self.0.list_artifacts().await.map_err(Into::into)
     }
 
+    async fn record_snapshot_version(
+        &self,
+        r: &ArtifactRef,
+        mapping: &hylla_storage::SnapshotVersion,
+    ) -> Result<(), StorageError> {
+        self.0
+            .record_snapshot_version(r, mapping)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn snapshot_versions(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Vec<hylla_storage::SnapshotVersion>, StorageError> {
+        self.0.snapshot_versions(r).await.map_err(Into::into)
+    }
+
     async fn apply(&self, cs: ChangeSet) -> Result<hylla_model::ApplyReport, StorageError> {
         self.0.apply(cs).await.map_err(Into::into)
+    }
+
+    async fn apply_cas(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+    ) -> Result<hylla_model::ApplyReport, StorageError> {
+        self.0.apply_cas(cs, expect).await.map_err(Into::into)
     }
 
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {

@@ -39,11 +39,12 @@ use futures::stream::BoxStream;
 use hylla_blob_fs::FsBlobStore;
 use hylla_doc::{DocLoadError, PdfiumDocLoader};
 use hylla_ingest::{IngestError, IngestPipeline, SkipReason, SkippedFile};
+use hylla_model::release::{SemverParseError, Version};
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, DriftFinding, Edge, EdgeQuery, Node, NodeId, NodeQuery,
-    Page, Scope, SearchHit, SearchQuery, Version,
+    Page, Scope, SearchHit, SearchQuery, Snapshot,
 };
-use hylla_storage::{ArtifactMeta, Storage, StorageError, VectorIndex};
+use hylla_storage::{ArtifactMeta, SnapshotVersion, Storage, StorageError, VectorIndex};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -70,6 +71,24 @@ pub(crate) enum IngestToolError {
     /// via `Cascade::resolve_optional` and is not an error at all).
     #[error(transparent)]
     Config(#[from] hylla_config::ConfigError),
+    /// A storage read (`get_artifact`, for the auto ingest-count snapshot) or
+    /// the write-once snapshot↔version mapping record failed.
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+    /// Deriving the committed ingest snapshot overflowed the band (only at an
+    /// astronomically large ingest count) — typed via the domain model, never a
+    /// silent `i64` wrap.
+    #[error(transparent)]
+    SnapshotDerive(hylla_model::ModelError),
+    /// The caller's `version` release string was not a bit-packable
+    /// `major.minor.patch`. Parsed UP-FRONT (before any ingest write) via the
+    /// shared [`Version::parse_semver`] — the exact encoding `hylla-cli` uses —
+    /// so a malformed identity leaves NO committed band and NO mapping row, and
+    /// a well-formed one records byte-identically to a CLI ingest (one encoding
+    /// per `snapshot_versions.version` column; else the V4 range resolver
+    /// mis-orders mixed encodings).
+    #[error(transparent)]
+    ReleaseVersion(#[from] SemverParseError),
 }
 
 impl From<IngestToolError> for rmcp::ErrorData {
@@ -78,14 +97,16 @@ impl From<IngestToolError> for rmcp::ErrorData {
     }
 }
 
-/// Borrows `&dyn hylla_storage::Storage` (what [`HyllaServer::storage`]
-/// hands out) as an OWNED value implementing the full [`Storage`] port —
-/// see the module doc for why [`hylla_ingest::IngestPipeline`] needs this
-/// rather than a `dyn Storage` directly.
-struct StorageAdapter<'a>(&'a dyn Storage);
+/// Wraps `Arc<dyn hylla_storage::Storage>` (what
+/// [`HyllaServer::storage_arc`] clones out) as an OWNED, `'static` value
+/// implementing the full [`Storage`] port — see the module doc for why
+/// [`hylla_ingest::IngestPipeline`] needs this rather than a `dyn Storage`
+/// directly, plus its E2 fan-out requires a `'static` storage handle it can
+/// share across spawned build workers.
+struct StorageAdapter(std::sync::Arc<dyn Storage>);
 
 #[async_trait]
-impl Storage for StorageAdapter<'_> {
+impl Storage for StorageAdapter {
     async fn ensure_schema(&self) -> Result<(), StorageError> {
         self.0.ensure_schema().await
     }
@@ -106,8 +127,31 @@ impl Storage for StorageAdapter<'_> {
         self.0.list_artifacts().await
     }
 
+    async fn record_snapshot_version(
+        &self,
+        r: &ArtifactRef,
+        mapping: &hylla_storage::SnapshotVersion,
+    ) -> Result<(), StorageError> {
+        self.0.record_snapshot_version(r, mapping).await
+    }
+
+    async fn snapshot_versions(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Vec<hylla_storage::SnapshotVersion>, StorageError> {
+        self.0.snapshot_versions(r).await
+    }
+
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
         self.0.apply(cs).await
+    }
+
+    async fn apply_cas(
+        &self,
+        cs: ChangeSet,
+        expect: hylla_storage::CasExpectation,
+    ) -> Result<ApplyReport, StorageError> {
+        self.0.apply_cas(cs, expect).await
     }
 
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
@@ -163,9 +207,17 @@ pub struct IngestParams {
     pub artifact_id: String,
     /// The branch/edition/revision line this ingest pins to.
     pub branch: String,
-    /// Forward-only version number for this ingest (SPEC §3.1.13
-    /// forward-only re-ingest guard).
-    pub version: i64,
+    /// Caller-supplied RELEASE identity for this ingest as a bare
+    /// `major.minor.patch` semver STRING (matching the CLI's `--release-version`
+    /// UX), bit-packed via the shared [`Version::parse_semver`] and recorded
+    /// write-once in the snapshot↔version mapping (NOT the snapshot axis). The
+    /// snapshot itself is auto-derived by ingest-count (next committed band), so
+    /// this value never determines where the graph rows land (DL-18 fix). Taking
+    /// the semver STRING here — rather than a raw `i64` — keeps the recorded
+    /// encoding IDENTICAL to a CLI ingest (one encoding per
+    /// `snapshot_versions.version` column). A re-ingest lands a fresh committed
+    /// band, so its mapping key never collides.
+    pub version: String,
     /// Root directory content-addressed doc blobs are stored under.
     /// Defaults to `.hylla/blobs` (the same convention `hylla-cli`'s
     /// `ingest` command uses) when omitted.
@@ -194,6 +246,34 @@ impl From<SkippedFile> for SkippedFileDto {
     }
 }
 
+/// The pre-ingest V7 working-band sweep result, wire-shaped — mirrors
+/// [`hylla_storage::ReconcileReport`] field-for-field (that type carries no
+/// `JsonSchema`, so this DTO gives the MCP surface its schema). A non-clean
+/// value means this ingest found and cleaned crashed/abandoned GDD edit
+/// residue BEFORE writing; surfacing it here (never folding it into the write
+/// counts) keeps the destructive sweep visible to the MCP caller (SPEC
+/// §1.1.22 NO SILENT CAPS).
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReconcileDto {
+    /// Working rows DELETED (open working edits + closed mid-session residue).
+    pub working_rows_removed: u64,
+    /// Committed rows whose working-band close was UNDONE, restoring HEAD.
+    pub committed_rows_reopened: u64,
+    /// Working BANDS found strictly ahead of the artifact head — the
+    /// non-atomicity fail-loud signal, reported distinctly.
+    pub bands_ahead: Vec<i64>,
+}
+
+impl From<hylla_storage::ReconcileReport> for ReconcileDto {
+    fn from(r: hylla_storage::ReconcileReport) -> Self {
+        Self {
+            working_rows_removed: r.working_rows_removed,
+            committed_rows_reopened: r.committed_rows_reopened,
+            bands_ahead: r.bands_ahead,
+        }
+    }
+}
+
 /// `hylla_ingest` output — real, non-zero counts of what this ingest call
 /// actually did (SPEC §1.1.22 NO SILENT CAPS), mirroring
 /// [`hylla_ingest::IngestReport`] field-for-field.
@@ -215,6 +295,10 @@ pub struct IngestOutput {
     pub blobs_stored: u64,
     /// Previously-open version windows closed by this ingest.
     pub windows_closed: u64,
+    /// The V7 pre-ingest working-band sweep result — clean on the steady-state
+    /// path; a non-clean value reports crashed/abandoned GDD edit residue this
+    /// ingest cleaned before writing (never silently discarded).
+    pub reconcile: ReconcileDto,
 }
 
 impl From<hylla_ingest::IngestReport> for IngestOutput {
@@ -228,6 +312,7 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             edges_written: r.edges_written,
             blobs_stored: r.blobs_stored,
             windows_closed: r.windows_closed,
+            reconcile: r.reconcile.into(),
         }
     }
 }
@@ -256,18 +341,76 @@ impl HyllaServer {
 impl HyllaServer {
     async fn run_ingest(&self, params: IngestParams) -> Result<IngestOutput, IngestToolError> {
         let artifact = ArtifactRef::new(&params.artifact_id, &params.branch)?;
-        let version = Version::new(params.version);
+
+        // Bit-pack the release identity FIRST — before ANY ingest write —
+        // through the shared semver→`Version` encoding (the exact path
+        // `hylla-cli` uses). A malformed string fails HERE, leaving no committed
+        // band and no mapping row (disk/graph mutation must never precede a
+        // rejectable parse); a well-formed one records byte-identically to a CLI
+        // ingest, so the `snapshot_versions.version` column stays one encoding.
+        let version = Version::parse_semver(&params.version)?;
+
+        let storage = self.storage_arc();
+
+        // Snapshot = auto ingest-count committed band (next band after the
+        // artifact's current max; first ingest = committed(1)). MIRRORS
+        // `hylla-cli`'s `cmd::ingest::next_committed_snapshot` (V6 reference).
+        // This KILLS the raw sub-SCALE band-0 `Snapshot::new(params.version)` a
+        // later GDD edit / reconcile sweep would treat as working-band residue
+        // and destroy — the DL-18 reachable data-loss path. The caller's
+        // `version` is a release identity, recorded in the mapping below.
+        let snapshot = next_committed_snapshot(storage.as_ref(), &artifact).await?;
+
         let repo = Utf8PathBuf::from(params.repo);
         let blob_root = params.blob_root.unwrap_or_else(|| ".hylla/blobs".into());
         let blobs = FsBlobStore::new(Utf8PathBuf::from(blob_root));
 
-        let storage = StorageAdapter(self.storage());
+        let adapter = StorageAdapter(storage.clone());
         let doc_loader = resolve_doc_loader()?;
-        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, doc_loader, blobs);
+        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(adapter, doc_loader, blobs);
 
-        let report = pipeline.ingest(&repo, artifact, version).await?;
+        let report = pipeline.ingest(&repo, artifact.clone(), snapshot).await?;
+
+        // Record the caller's release identity write-once at the auto snapshot
+        // (mirrors the CLI's snapshot↔version mapping). A re-ingest lands a fresh
+        // committed band, so this key never collides on a repeat ingest.
+        storage
+            .record_snapshot_version(
+                &artifact,
+                &SnapshotVersion {
+                    snapshot,
+                    version: Some(version.value()),
+                    label: None,
+                    git_hash: None,
+                },
+            )
+            .await?;
         Ok(report.into())
     }
+}
+
+/// Next COMMITTED ingest snapshot for `artifact` — band `N+1` where `N` is the
+/// current max committed band, or `committed(1)` for a first ingest. MIRRORS
+/// `hylla-cli`'s `cmd::ingest::next_committed_snapshot` (V6 reference): ingest-
+/// count semantics so no MCP ingest ever writes the raw sub-`SCALE` band-0
+/// snapshot a GDD edit / reconcile sweep would treat as working-band residue
+/// (DL-18). Fail-loud on any storage read error or band overflow — never a
+/// coerced snapshot.
+async fn next_committed_snapshot(
+    storage: &dyn Storage,
+    artifact: &ArtifactRef,
+) -> Result<Snapshot, IngestToolError> {
+    let next_band = match storage.get_artifact(artifact).await {
+        Ok(meta) => {
+            let band = meta.latest_version.band();
+            band.checked_add(1).ok_or(IngestToolError::SnapshotDerive(
+                hylla_model::ModelError::SnapshotBandOverflow { band },
+            ))?
+        }
+        Err(StorageError::ArtifactNotFound(_)) => 1,
+        Err(other) => return Err(IngestToolError::Storage(other)),
+    };
+    Snapshot::committed(next_band).map_err(IngestToolError::SnapshotDerive)
 }
 
 /// Resolves `doc.pdfium_lib_path` from an env-only cascade (see module doc
@@ -339,6 +482,31 @@ mod tests {
         )
     }
 
+    /// F2: the MCP `IngestOutput` must mirror the reconcile sweep the
+    /// underlying `IngestReport` carries — a destructive working-band cleanup
+    /// is never invisible to the MCP caller (SPEC §1.1.22 NO SILENT CAPS).
+    #[test]
+    fn ingest_output_carries_the_reconcile_report() {
+        let report = hylla_ingest::IngestReport {
+            files_walked: 1,
+            files_ingested: 1,
+            nodes_written: 3,
+            reconcile: hylla_storage::ReconcileReport {
+                working_rows_removed: 2,
+                committed_rows_reopened: 1,
+                bands_ahead: vec![4],
+            },
+            ..Default::default()
+        };
+        let out: IngestOutput = report.into();
+        assert_eq!(out.reconcile.working_rows_removed, 2);
+        assert_eq!(out.reconcile.committed_rows_reopened, 1);
+        assert_eq!(out.reconcile.bands_ahead, vec![4]);
+        // And it serializes onto the wire (JsonSchema-backed) with the field.
+        let json = serde_json::to_value(&out).expect("serialize");
+        assert_eq!(json["reconcile"]["working_rows_removed"], 2);
+    }
+
     /// The load-bearing U4.7 acceptance behavior: ingesting a real fixture
     /// repo through the tool populates the graph with real, non-zero counts.
     #[tokio::test]
@@ -357,7 +525,7 @@ mod tests {
                 repo: repo_path,
                 artifact_id: "github.com/hylla-io/mcp-ingest-fixture".into(),
                 branch: "main".into(),
-                version: 1,
+                version: "0.0.1".into(),
                 blob_root: Some(blob_root),
             })
             .await
@@ -412,7 +580,7 @@ mod tests {
                 repo: papers_dir,
                 artifact_id: "github.com/hylla-io/mcp-pdf-wiring-fixture".into(),
                 branch: "main".into(),
-                version: 1,
+                version: "0.0.1".into(),
                 blob_root: Some(blob_root),
             })
             .await;
@@ -433,11 +601,15 @@ mod tests {
         );
     }
 
-    /// SPEC §3.1.13/§3.7 forward-only guard: a re-ingest at a non-forward
-    /// version surfaces as a typed `IngestToolError::Ingest` wrapping
-    /// `IngestError::NotForward`, not a silent no-op or a panic.
+    /// DL-18: the snapshot is auto-derived by ingest-count at the COMMITTED band
+    /// (never the caller's raw `version`), so graph rows land at
+    /// `committed(1) = 1_000_000` (`version_start % SCALE == 0`) on a first
+    /// ingest and advance to `committed(2)` on a repeat — matching the CLI. The
+    /// old raw `Snapshot::new(version)` (a sub-`SCALE` band-0 value a later GDD
+    /// edit / reconcile sweep would destroy) is gone.
     #[tokio::test]
-    async fn tools_ingest_rejects_a_non_forward_reingest() {
+    async fn tools_ingest_mints_committed_bands_by_ingest_count() {
+        use hylla_model::{NodeQuery, Scope};
         let (server, blob_dir) = server().await;
         let repo = fixture_repo();
         let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
@@ -446,35 +618,150 @@ mod tests {
         let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
             .expect("utf8 tempdir")
             .to_string();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-ingest-band", "main").unwrap();
+
+        let mk = |version: &str| IngestParams {
+            repo: repo_path.clone(),
+            artifact_id: "github.com/hylla-io/mcp-ingest-band".into(),
+            branch: "main".into(),
+            version: version.into(),
+            blob_root: Some(blob_root.clone()),
+        };
+
+        // Caller supplies release identity 0.0.5 — the SNAPSHOT ignores it,
+        // minting committed(1) by ingest-count.
+        server.run_ingest(mk("0.0.5")).await.expect("first ingest");
+        assert_eq!(
+            server
+                .storage()
+                .get_artifact(&artifact)
+                .await
+                .unwrap()
+                .latest_version,
+            Snapshot::committed(1).unwrap(),
+            "first ingest lands committed band 1"
+        );
+
+        // Every ingested node's open row sits on the committed(1) boundary.
+        let seen: Vec<_> =
+            futures::StreamExt::collect::<Vec<_>>(server.storage().nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            }))
+            .await;
+        assert!(!seen.is_empty(), "ingest wrote nodes");
+        for node in &seen {
+            let node = node.as_ref().expect("node row");
+            let vs = node.version.version_start.value();
+            assert_eq!(vs % Snapshot::SCALE, 0, "node {vs} on a committed boundary");
+            assert_eq!(vs, Snapshot::committed(1).unwrap().value());
+        }
+
+        // Repeat ingest advances to committed(2) — auto ingest-count is always
+        // forward, so a caller can never drive a non-forward snapshot.
+        server.run_ingest(mk("0.0.9")).await.expect("second ingest");
+        assert_eq!(
+            server
+                .storage()
+                .get_artifact(&artifact)
+                .await
+                .unwrap()
+                .latest_version,
+            Snapshot::committed(2).unwrap(),
+            "repeat ingest advances by exactly one committed band"
+        );
+    }
+
+    /// DL-18 end-to-end: an MCP ingest lands at committed(1), and a subsequent
+    /// GDD edit (`advance_working`) off that committed row is a clean FIRST EDIT
+    /// (never a `SubScaleExpected` reject), with the pre-edit committed content
+    /// still resolvable at `as_of committed(1)` — the reachable
+    /// "GDD-edit-after-raw-ingest" data-loss path is closed. Pre-fix, ingest
+    /// wrote a sub-`SCALE` band-0 snapshot the advance would misclassify and a
+    /// reconcile sweep would destroy.
+    #[tokio::test]
+    async fn mcp_ingest_then_gdd_edit_preserves_content() {
+        use hylla_model::{NodeQuery, Scope, SnapshotPredicate};
+        use hylla_storage::WorkingAdvance;
+        let (server, blob_dir) = server().await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-gdd-e2e", "main").unwrap();
 
         server
             .run_ingest(IngestParams {
-                repo: repo_path.clone(),
-                artifact_id: "github.com/hylla-io/mcp-ingest-forward".into(),
-                branch: "main".into(),
-                version: 5,
-                blob_root: Some(blob_root.clone()),
-            })
-            .await
-            .expect("first ingest at version 5 succeeds");
-
-        let err = server
-            .run_ingest(IngestParams {
                 repo: repo_path,
-                artifact_id: "github.com/hylla-io/mcp-ingest-forward".into(),
+                artifact_id: "github.com/hylla-io/mcp-gdd-e2e".into(),
                 branch: "main".into(),
-                version: 3,
+                version: "0.0.1".into(),
                 blob_root: Some(blob_root),
             })
             .await
-            .expect_err("a non-forward re-ingest must be rejected");
-        assert!(matches!(
-            err,
-            IngestToolError::Ingest(IngestError::NotForward {
-                attempted: 3,
-                current: 5
+            .expect("ingest");
+
+        // A byte-addressable ingested decl (carries a locator ⇒ a region_hash).
+        let nodes: Vec<_> =
+            futures::StreamExt::collect::<Vec<_>>(server.storage().nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                ..Default::default()
+            }))
+            .await;
+        let original = nodes
+            .into_iter()
+            .map(|r| r.expect("node row"))
+            .find(|n| n.core.locator.is_some())
+            .expect("a located ingested node");
+        assert_eq!(
+            original.version.version_start,
+            Snapshot::committed(1).unwrap(),
+            "ingested at committed(1), not a sub-SCALE band-0 value"
+        );
+        let region = original.core.locator.as_ref().unwrap().region_hash.clone();
+
+        // GDD first edit off the committed(1) row → working(1,1), edited content.
+        let mut edited = original.clone();
+        edited.core.content = Some("EDITED".to_string());
+        let report = server
+            .storage()
+            .advance_working(WorkingAdvance {
+                node: edited,
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: region,
             })
-        ));
+            .await
+            .expect("gdd first edit on the committed-band ingest (no SubScaleExpected reject)");
+        assert!(report.first_edit, "committed(1) ⇒ a first edit");
+        assert_eq!(report.new_snapshot, Snapshot::working(1, 1).unwrap());
+
+        // HEAD shows the edit; the pre-edit committed content is preserved.
+        let head = server
+            .storage()
+            .get_node(&Scope::Artifact(artifact.clone()), &original.core.id)
+            .await
+            .expect("head node");
+        assert_eq!(head.core.content.as_deref(), Some("EDITED"));
+
+        let as_of: Vec<_> =
+            futures::StreamExt::collect::<Vec<_>>(server.storage().nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                snapshot: Some(SnapshotPredicate::at(Snapshot::committed(1).unwrap())),
+                ..Default::default()
+            }))
+            .await;
+        let pre = as_of
+            .into_iter()
+            .map(|r| r.expect("node row"))
+            .find(|n| n.core.id == original.core.id)
+            .expect("committed(1) history still resolvable — no data loss");
+        assert_eq!(
+            pre.core.content, original.core.content,
+            "pre-edit committed content preserved"
+        );
     }
 
     /// SPEC §1.1.7: a denied wire name is rejected before the pipeline ever
@@ -498,6 +785,145 @@ mod tests {
             crate::McpError::ToolNotEnabled {
                 wire_name: "hylla_ingest".into()
             }
+        );
+    }
+
+    /// G-encoding: an MCP-recorded release version is bit-packed through the
+    /// SAME shared encoding the CLI uses, so the stored `snapshot_versions.
+    /// version` equals `Version::from_semver(..)` byte-for-byte (round-trip vs
+    /// CLI's bit-pack). Pre-fix the raw caller `i64` was stored un-packed.
+    #[tokio::test]
+    async fn mcp_release_version_bitpacks_identically_to_cli() {
+        let (server, blob_dir) = server().await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-encoding", "main").unwrap();
+
+        server
+            .run_ingest(IngestParams {
+                repo: repo_path,
+                artifact_id: "github.com/hylla-io/mcp-encoding".into(),
+                branch: "main".into(),
+                version: "1.2.3".into(),
+                blob_root: Some(blob_root),
+            })
+            .await
+            .expect("ingest");
+
+        let rows = server
+            .storage()
+            .snapshot_versions(&artifact)
+            .await
+            .expect("snapshot_versions");
+        // CLI records `parse_release_version -> Version::from_semver(..).value()`
+        // — the MCP surface must land the IDENTICAL packed integer.
+        assert_eq!(rows.len(), 1, "one mapping row recorded");
+        assert_eq!(
+            rows[0].version,
+            Some(Version::from_semver(1, 2, 3).unwrap().value()),
+            "MCP-recorded version == CLI bit-pack"
+        );
+    }
+
+    /// G-encoding: a malformed release string is rejected UP-FRONT — before any
+    /// ingest write — so NO mapping row (and no nodes) are recorded. Locks the
+    /// "disk/graph mutation must not precede a rejectable parse" ordering.
+    #[tokio::test]
+    async fn mcp_malformed_release_version_records_no_mapping_row() {
+        let (server, blob_dir) = server().await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-bad-encoding", "main").unwrap();
+
+        let err = server
+            .run_ingest(IngestParams {
+                repo: repo_path,
+                artifact_id: "github.com/hylla-io/mcp-bad-encoding".into(),
+                branch: "main".into(),
+                version: "1.2.3-rc.1".into(),
+                blob_root: Some(blob_root),
+            })
+            .await
+            .expect_err("malformed release version must be a loud reject");
+        assert!(
+            matches!(err, IngestToolError::ReleaseVersion(_)),
+            "typed ReleaseVersion reject, got {err:?}"
+        );
+
+        // No committed band, no mapping row: the parse fails before any write.
+        assert!(
+            matches!(
+                server.storage().get_artifact(&artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "malformed version left no ingested artifact"
+        );
+        assert!(
+            server
+                .storage()
+                .snapshot_versions(&artifact)
+                .await
+                .expect("snapshot_versions")
+                .is_empty(),
+            "malformed version left no mapping row"
+        );
+    }
+
+    /// G-encoding: versions recorded via the MCP surface and a value recorded
+    /// exactly as the CLI does (`Version::from_semver(..).value()`) share ONE
+    /// encoding, so the V4 range resolver's `i64` ordering is release order
+    /// across a MIXED CLI+MCP corpus (the mis-ordering bug this unit closes).
+    #[tokio::test]
+    async fn mcp_and_cli_recorded_versions_order_consistently() {
+        let (server, blob_dir) = server().await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-mixed-order", "main").unwrap();
+
+        // Two MCP ingests record 1.0.0 then 1.2.0 (advancing committed bands).
+        for v in ["1.0.0", "1.2.0"] {
+            server
+                .run_ingest(IngestParams {
+                    repo: repo_path.clone(),
+                    artifact_id: "github.com/hylla-io/mcp-mixed-order".into(),
+                    branch: "main".into(),
+                    version: v.into(),
+                    blob_root: Some(blob_root.clone()),
+                })
+                .await
+                .expect("ingest");
+        }
+
+        let rows = server
+            .storage()
+            .snapshot_versions(&artifact)
+            .await
+            .expect("snapshot_versions");
+        let recorded: Vec<i64> = rows.iter().filter_map(|r| r.version).collect();
+        // A CLI ingest of 1.1.0 would record this exact packed value; it sorts
+        // strictly BETWEEN the two MCP-recorded values ⇒ one shared encoding.
+        let cli_1_1_0 = Version::from_semver(1, 1, 0).unwrap().value();
+        let mcp_1_0_0 = Version::from_semver(1, 0, 0).unwrap().value();
+        let mcp_1_2_0 = Version::from_semver(1, 2, 0).unwrap().value();
+        assert!(recorded.contains(&mcp_1_0_0) && recorded.contains(&mcp_1_2_0));
+        assert!(
+            mcp_1_0_0 < cli_1_1_0 && cli_1_1_0 < mcp_1_2_0,
+            "mixed CLI+MCP encodings order by release: {mcp_1_0_0} < {cli_1_1_0} < {mcp_1_2_0}"
         );
     }
 }

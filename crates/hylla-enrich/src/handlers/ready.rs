@@ -1,8 +1,10 @@
 //! `hylla_enrichment_ready` — the store-backed dep-leveled batch feed.
 //!
 //! Builds a [`crate::plan::EnrichmentPlan`] from a scope's current nodes and
-//! containment edges (`from = parent, to = child`, matching
-//! `docs/RUST_REWRITE_EVALUATION.md` "EDGES AT INGEST"), derives the current
+//! its dependency edges — structural containment (`from = parent, to = child`,
+//! matching `docs/RUST_REWRITE_EVALUATION.md` "EDGES AT INGEST") PLUS `imports`
+//! deps (`from = importer, to = target`), the R5 frontier widening — derives
+//! the current
 //! [`crate::ready::EnrichState`] from each node's stamped eligibility +
 //! enrichment status, and returns the live ready frontier — recomputed per
 //! call from state, never cached across writes (the same "cheaply
@@ -11,20 +13,22 @@
 use futures::StreamExt;
 use hylla_model::{EdgeQuery, NodeCore, NodeId, NodeQuery, Scope};
 
-use crate::handlers::context::{EnrichmentStore, HandlerError, is_containment_edge};
+use crate::handlers::context::{
+    EnrichmentStore, HandlerError, is_containment_edge, is_import_edge,
+};
 use crate::plan::EnrichmentPlan;
 use crate::policy::{Eligibility, EligibilityPolicy};
 use crate::ready::{EnrichState, ReadyBatch};
 
-/// Store-backed logic for `hylla_enrichment_ready`: streams every node and
-/// containment edge in `scope` (cursor-drained — SPEC §1.1.22 NO SILENT
-/// CAPS, so a large scope's ready-queue is never silently partial),
-/// classifies each node's readiness state, and returns the dep-leveled
-/// frontier.
+/// Store-backed logic for `hylla_enrichment_ready`: streams every node plus
+/// every containment and `imports` edge in `scope` (cursor-drained — SPEC
+/// §1.1.22 NO SILENT CAPS, so a large scope's ready-queue is never silently
+/// partial), classifies each node's readiness state, and returns the
+/// dep-leveled frontier gated on both edge kinds (R5).
 ///
 /// # Errors
 /// Propagates the underlying [`EnrichmentStore`] error, or
-/// [`crate::plan::PlanError`] if the scope's containment edges reference a
+/// [`crate::plan::PlanError`] if a containment or `imports` edge references a
 /// node outside the streamed set (a corpus-graph construction bug).
 pub async fn enrichment_ready<S: EnrichmentStore>(
     store: &S,
@@ -54,7 +58,14 @@ pub async fn enrichment_ready<S: EnrichmentStore>(
     let mut deps: Vec<(NodeId, NodeId)> = Vec::new();
     while let Some(edge) = edge_stream.next().await {
         let edge = edge.map_err(HandlerError::Store)?;
-        if is_containment_edge(&edge) {
+        // R5: the frontier gates on both structural containment AND `imports`
+        // deps. An `imports` edge is `(importer, target)` = `(depender,
+        // dependency)`, matching containment's `(parent, child)` orientation,
+        // so both feed the plan's `(depender, dependency)` dep list directly.
+        // An import target that resolves to a synthetic `code.ImportTarget`
+        // stub is policy-ineligible ⇒ pre-satisfied above, so it never
+        // deadlocks the frontier.
+        if is_containment_edge(&edge) || is_import_edge(&edge) {
             deps.push((edge.from, edge.to));
         }
     }
@@ -67,7 +78,7 @@ pub async fn enrichment_ready<S: EnrichmentStore>(
 mod tests {
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus,
-        Node, NodeCore, NodeIdBuilder, Version, VersionWindow,
+        Node, NodeCore, NodeIdBuilder, Snapshot, SnapshotWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use hylla_test_support::fixtures::test_artifact;
@@ -93,7 +104,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(version)),
+            version: SnapshotWindow::open(Snapshot::new(version)),
             enrichment: None,
         }
     }
@@ -108,8 +119,119 @@ mod tests {
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(version)),
+            version: SnapshotWindow::open(Snapshot::new(version)),
         }
+    }
+
+    fn import_edge(artifact: &ArtifactRef, from: &str, to: &str, version: i64) -> Edge {
+        Edge {
+            from: NodeIdBuilder::new(artifact).segment(from).build(),
+            to: NodeIdBuilder::new(artifact).segment(to).build(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("imports".into()),
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "hylla-ingest.imports@0.1.0".into(),
+            confidence: 0.6,
+            confidence_tier: ConfidenceTier::Inferred,
+            version: SnapshotWindow::open(Snapshot::new(version)),
+        }
+    }
+
+    /// R5 acceptance: the frontier gates on `imports` deps too — a node with
+    /// an unsummarized import dependency is NOT ready until that dependency is
+    /// summarized (proves the widened `{contains, imports}` predicate, not
+    /// containment-only).
+    #[tokio::test]
+    async fn ready_gates_on_imports_dep_until_target_summarized() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = DefaultEligibilityPolicy;
+
+        // `importer` imports `target`; both are real summarizable decls (a
+        // cross-file import resolving to a real node, not a stub).
+        let importer = node(&artifact, "importer", "code.Function", 1);
+        let target = node(&artifact, "target", "code.Function", 1);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![importer.clone(), target.clone()],
+                edges: vec![import_edge(&artifact, "importer", "target", 1)],
+            })
+            .await
+            .expect("apply fixture");
+
+        // Nothing enriched: only `target` (no unsatisfied dep) is ready.
+        let batch = enrichment_ready(&storage, &policy, &scope).await.unwrap();
+        let ready_ids: StdHashSet<NodeId> = batch
+            .units
+            .iter()
+            .flat_map(|u| u.node_ids.clone())
+            .collect();
+        assert_eq!(ready_ids, StdHashSet::from([target.core.id.clone()]));
+
+        // Summarize `target`; now `importer` becomes ready.
+        let mut enriched_target = target.clone();
+        enriched_target.enrichment = Some(Enrichment {
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: EnrichmentStatus::Enriched,
+            summary: "a summary".to_string(),
+        });
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![enriched_target],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply enrichment");
+
+        let batch = enrichment_ready(&storage, &policy, &scope).await.unwrap();
+        let ready_ids: StdHashSet<NodeId> = batch
+            .units
+            .iter()
+            .flat_map(|u| u.node_ids.clone())
+            .collect();
+        assert_eq!(ready_ids, StdHashSet::from([importer.core.id.clone()]));
+    }
+
+    /// R5 no-deadlock guard: an `imports` dep resolving to a synthetic
+    /// `code.ImportTarget` stub is policy-ineligible ⇒ counts satisfied, so
+    /// the importer is ready IMMEDIATELY and the stub is never offered.
+    #[tokio::test]
+    async fn import_target_stub_dep_counts_satisfied_no_deadlock() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = DefaultEligibilityPolicy;
+
+        let importer = node(&artifact, "importer", "code.Function", 1);
+        let stub = node(&artifact, "std::io", "code.ImportTarget", 1);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![importer.clone(), stub.clone()],
+                edges: vec![import_edge(&artifact, "importer", "std::io", 1)],
+            })
+            .await
+            .expect("apply fixture");
+
+        let batch = enrichment_ready(&storage, &policy, &scope).await.unwrap();
+        let ready_ids: StdHashSet<NodeId> = batch
+            .units
+            .iter()
+            .flat_map(|u| u.node_ids.clone())
+            .collect();
+        // The stub is never a work item; the importer is immediately ready
+        // since its only dep is the ineligible stub.
+        assert_eq!(ready_ids, StdHashSet::from([importer.core.id.clone()]));
     }
 
     /// The acceptance behavior this unit exists for: a ready batch respects

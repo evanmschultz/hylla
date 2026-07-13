@@ -11,17 +11,21 @@
 //!   caller draining the stream to completion sees everything. Only
 //!   `nodes_page`/`edges_page` ever return fewer than all matching rows, and
 //!   they always say so via [`hylla_model::Page::truncated`].
-//! - **Real time-travel**: `as_of_version = None` reads HEAD (`version_end
-//!   IS NULL`); `Some(v)` selects whichever row's window actually contains
-//!   `v` — including a closed history row `apply()` left behind when it
-//!   closed a prior window (see `crate::apply`'s module doc).
+//! - **Real time-travel**: `snapshot = None` reads HEAD (`version_end IS
+//!   NULL`); `Some(SnapshotPredicate::At(v))` selects whichever row's window
+//!   actually contains `v` — including a closed history row `apply()` left
+//!   behind when it closed a prior window (see `crate::apply`'s module doc) —
+//!   and the four inequality comparators select COMMITTED history by
+//!   `version_start` — working-band GDD rows are excluded (F2), see
+//!   [`push_snapshot_predicate`].
 
 use std::num::NonZeroU32;
 
 use futures::stream::{BoxStream, try_unfold};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Cursor, Edge, EdgeFamily, EdgeQuery, Enrichment, Locator, Node,
-    NodeCore, NodeId, NodeIdBuilder, NodeQuery, Page, Scope, Validate, Version, VersionWindow,
+    NodeCore, NodeId, NodeIdBuilder, NodeQuery, Page, Scope, Snapshot, SnapshotPredicate,
+    SnapshotWindow, Validate,
 };
 use libsql::{Connection, Row, Value};
 
@@ -38,8 +42,8 @@ const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, edg
 impl LibsqlStorage {
     /// Reads one node by `id` within `scope`, at HEAD (the currently-open
     /// window) — mirrors [`hylla_storage::Storage::get_node`], which takes
-    /// no `as_of_version` (time-travel reads go through `nodes`/
-    /// `nodes_page`'s `NodeQuery::as_of_version` instead).
+    /// no snapshot predicate (time-travel reads go through `nodes`/
+    /// `nodes_page`'s `NodeQuery::snapshot` instead).
     ///
     /// # Errors
     /// [`LibsqlError::NodeNotFound`] if no open row matches — never a
@@ -63,6 +67,53 @@ impl LibsqlStorage {
                 id: id.clone(),
             }),
         }
+    }
+
+    /// Backs [`hylla_storage::Storage::max_working_seq_in_band`]: the highest
+    /// WORKING sub-sequence any row of `id` (OPEN or CLOSED) occupies within
+    /// committed `band`, or `None` when no row touches it.
+    ///
+    /// Scans EVERY row of the identity (no `version_end IS NULL` filter — the
+    /// whole point is to see closed history the whole-file legs must mint
+    /// above, V2b-F1) and folds the max working seq over both endpoints. `band`
+    /// membership + the `value % SCALE` seq extraction go through the domain
+    /// [`Snapshot`] comparators rather than embedding `SCALE` in SQL, so the
+    /// scaled-encoding contract stays single-sourced in `hylla-model`. A
+    /// committed endpoint (seq `0`) contributes `0`, so an identity that exists
+    /// only committed in `band` yields `Some(0)` (recreate lands at seq `1`),
+    /// while an absent identity yields `None`.
+    ///
+    /// # Errors
+    /// [`LibsqlError::Backend`] on a driver/transport failure.
+    pub async fn max_working_seq_in_band(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        band: i64,
+    ) -> Result<Option<i64>, LibsqlError> {
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        let mut rows = self
+            .conn
+            .query(
+                "SELECT version_start, version_end FROM nodes
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND node_id = ?4",
+                (scope_kind, artifact_id, branch, id.as_str()),
+            )
+            .await?;
+
+        let mut max: Option<i64> = None;
+        while let Some(row) = rows.next().await? {
+            let start: i64 = row.get(0)?;
+            let end: Option<i64> = row.get(1)?;
+            for v in [Some(start), end].into_iter().flatten() {
+                if Snapshot::new(v).band() == band {
+                    let seq = v % Snapshot::SCALE;
+                    max = Some(max.map_or(seq, |m| m.max(seq)));
+                }
+            }
+        }
+        Ok(max)
     }
 
     /// Streams every node matching `q`, cursor-drained internally — the
@@ -211,7 +262,16 @@ fn node_predicates(q: &NodeQuery) -> (Vec<String>, Vec<Value>) {
         }
     }
 
-    push_version_predicate(&mut clauses, &mut params, q.as_of_version);
+    // Denormalized `file_path` equality (SPEC §6.7.5:1589) — with `scope`
+    // present this rides `idx_nodes_open_by_file` (scope triple + file_path,
+    // partial on `version_end IS NULL`), the index backing the GDD
+    // intersection re-ingest's "every open node in this file" read.
+    if let Some(file_path) = &q.file_path {
+        clauses.push("file_path = ?".to_string());
+        params.push(Value::Text(file_path.as_str().to_string()));
+    }
+
+    push_snapshot_predicate(&mut clauses, &mut params, q.snapshot);
 
     (clauses, params)
 }
@@ -255,28 +315,81 @@ fn edge_predicates(q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
         params.push(Value::Text(to.as_str().to_string()));
     }
 
-    push_version_predicate(&mut clauses, &mut params, q.as_of_version);
+    push_snapshot_predicate(&mut clauses, &mut params, q.snapshot);
 
     (clauses, params)
 }
 
-/// Shared HEAD-vs-`as_of_version` predicate: `None` selects the open (HEAD)
-/// window; `Some(v)` selects whichever row's `[version_start, version_end)`
-/// window actually contains `v`, including a closed history row.
-fn push_version_predicate(
+/// Shared HEAD-vs-typed-[`SnapshotPredicate`] filter (SPEC §3.1.2 typed
+/// temporal predicates). `None` selects the open (HEAD) window (`version_end
+/// IS NULL`); a `Some(pred)` maps each comparator to bound-parameterized SQL:
+///
+/// - [`At(v)`](SnapshotPredicate::At) — POINT-IN-TIME: the row whose half-open
+///   window `[version_start, version_end)` contains `v` (`version_start <= v`
+///   AND (`version_end IS NULL` OR `version_end > v`)), including a closed
+///   history row. This is the `as_of` read.
+/// - the four INEQUALITIES compare the row's `version_start` (the snapshot it
+///   became current at), so a single identity can yield MULTIPLE historical
+///   rows — `<` → `version_start < v`, `<=` → `version_start <= v`, `>` →
+///   `version_start > v`, `>=` → `version_start >= v`. Each is ADDITIONALLY
+///   restricted to COMMITTED-band rows (`version_start % SCALE = 0`, see
+///   [`push_committed_only`]): a range/history read is a release-lineage
+///   question, and an in-flight GDD working-band row (F2) must NOT leak into
+///   it — nor across a lagom snapshot-bound authority pin. Only the EXACT
+///   [`At(v)`](SnapshotPredicate::At) skips that guard, so a GDD session still
+///   reads its own working snapshot back.
+///
+/// Every bound is a `Value::Integer` param (never string-interpolated) —
+/// injection-safe, matching the rest of this module. An exhaustive `match` so
+/// a new comparator forces this builder to be revisited (no silent HEAD
+/// fallthrough).
+fn push_snapshot_predicate(
     clauses: &mut Vec<String>,
     params: &mut Vec<Value>,
-    as_of: Option<Version>,
+    pred: Option<SnapshotPredicate>,
 ) {
-    match as_of {
-        Some(v) => {
+    match pred {
+        None => clauses.push("version_end IS NULL".to_string()),
+        Some(SnapshotPredicate::At(v)) => {
             clauses.push("version_start <= ?".to_string());
             params.push(Value::Integer(v.value()));
             clauses.push("(version_end IS NULL OR version_end > ?)".to_string());
             params.push(Value::Integer(v.value()));
         }
-        None => clauses.push("version_end IS NULL".to_string()),
+        Some(SnapshotPredicate::Before(v)) => {
+            clauses.push("version_start < ?".to_string());
+            params.push(Value::Integer(v.value()));
+            push_committed_only(clauses, params);
+        }
+        Some(SnapshotPredicate::AtOrBefore(v)) => {
+            clauses.push("version_start <= ?".to_string());
+            params.push(Value::Integer(v.value()));
+            push_committed_only(clauses, params);
+        }
+        Some(SnapshotPredicate::After(v)) => {
+            clauses.push("version_start > ?".to_string());
+            params.push(Value::Integer(v.value()));
+            push_committed_only(clauses, params);
+        }
+        Some(SnapshotPredicate::AtOrAfter(v)) => {
+            clauses.push("version_start >= ?".to_string());
+            params.push(Value::Integer(v.value()));
+            push_committed_only(clauses, params);
+        }
     }
+}
+
+/// Restricts an inequality (release-range / history) read to COMMITTED-band
+/// rows only — `version_start % SCALE = 0` (F2 falsification fix). Working-band
+/// rows (`version_start % SCALE != 0`) are in-flight GDD edit state; they MUST
+/// stay invisible to `Before`/`AtOrBefore`/`After`/`AtOrAfter` so uncommitted
+/// keystrokes never surface in a release range, a history walk, or a
+/// lagom-pinned snapshot-bound authority read. `Snapshot::SCALE` is a
+/// compile-time constant but passed as a bound `Value::Integer` param to keep
+/// this module's zero-string-interpolation posture uniform.
+fn push_committed_only(clauses: &mut Vec<String>, params: &mut Vec<Value>) {
+    clauses.push("version_start % ? = 0".to_string());
+    params.push(Value::Integer(Snapshot::SCALE));
 }
 
 /// Renders `clauses` as a `WHERE ...` fragment, or the empty string when
@@ -454,9 +567,9 @@ fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
             locator,
             content,
         },
-        version: VersionWindow {
-            version_start: Version::new(version_start),
-            version_end: version_end.map(Version::new),
+        version: SnapshotWindow {
+            version_start: Snapshot::new(version_start),
+            version_end: version_end.map(Snapshot::new),
         },
         enrichment,
     })
@@ -499,9 +612,9 @@ fn row_to_edge(row: &Row) -> Result<Edge, LibsqlError> {
         #[allow(clippy::cast_possible_truncation)]
         confidence: confidence as f32,
         confidence_tier,
-        version: VersionWindow {
-            version_start: Version::new(version_start),
-            version_end: version_end.map(Version::new),
+        version: SnapshotWindow {
+            version_start: Snapshot::new(version_start),
+            version_end: version_end.map(Snapshot::new),
         },
     };
     // Fail loud: never yield a family/relation_kind combo the model rejects —
@@ -517,7 +630,9 @@ mod tests {
     use std::num::NonZeroU32;
 
     use futures::StreamExt;
-    use hylla_model::{ApplyReport, ArtifactRef, ChangeSet, ConfidenceTier as Tier, Version};
+    use hylla_model::{
+        ApplyReport, ArtifactRef, ChangeSet, ConfidenceTier as Tier, Snapshot, SnapshotPredicate,
+    };
     use hylla_test_support::fixtures::{make_changeset, make_many_nodes, make_node, test_artifact};
     use pretty_assertions::assert_eq;
 
@@ -549,7 +664,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: Tier::Extracted,
-            version: VersionWindow::open(Version::new(version)),
+            version: SnapshotWindow::open(Snapshot::new(version)),
         }
     }
 
@@ -614,6 +729,72 @@ mod tests {
         assert_eq!(seen, expected);
     }
 
+    /// The GDD intersection-re-ingest read: a `file_path` filter returns
+    /// EVERY open node whose locator points at that file, and no node from a
+    /// sibling file — the "pull the whole file's nodes to refresh their drift
+    /// hashes" query (SPEC §6.7.5:1623).
+    #[tokio::test]
+    async fn file_path_filter_selects_only_that_files_nodes() {
+        use hylla_model::{HashHex, Locator, NodeCore, NodeIdBuilder};
+
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let with_file = |seg: &str, path: &str| Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact).segment(seg).build(),
+                scope: scope.clone(),
+                kind: "code.Function".into(),
+                name: seg.into(),
+                locator: Some(Locator {
+                    file_path: path.into(),
+                    start_byte: 0,
+                    end_byte: 1,
+                    start_line: 1,
+                    start_col: 0,
+                    end_line: 1,
+                    end_col: 1,
+                    region_hash: HashHex::parse("0000000000000001").unwrap(),
+                    file_raw_hash: HashHex::parse("0000000000000002").unwrap(),
+                    file_norm_hash: HashHex::parse("0000000000000003").unwrap(),
+                }),
+                content: None,
+            },
+            version: SnapshotWindow::open(Snapshot::new(1)),
+            enrichment: None,
+        };
+
+        apply(
+            &storage,
+            make_changeset(
+                scope.clone(),
+                vec![
+                    with_file("a.go/x", "a.go"),
+                    with_file("a.go/y", "a.go"),
+                    with_file("b.go/z", "b.go"),
+                ],
+            ),
+        )
+        .await;
+
+        let hits: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope),
+                file_path: Some("a.go".into()),
+                ..Default::default()
+            })
+            .map(|r| r.expect("stream item"))
+            .collect()
+            .await;
+
+        assert_eq!(hits.len(), 2, "only a.go's two nodes");
+        assert!(
+            hits.iter()
+                .all(|n| n.core.locator.as_ref().unwrap().file_path.as_str() == "a.go")
+        );
+    }
+
     #[tokio::test]
     async fn nodes_page_honors_limit_and_reports_truncated() {
         let storage = store().await;
@@ -654,7 +835,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn as_of_version_read_sees_a_closed_historical_window() {
+    async fn as_of_read_sees_a_closed_historical_window() {
         let storage = store().await;
         let artifact = artifact();
         let mut v1 = make_node(&artifact, "thing", 1);
@@ -673,18 +854,18 @@ mod tests {
         )
         .await;
 
-        // HEAD (as_of_version = None) sees the v2 row.
+        // HEAD (snapshot = None) sees the v2 row.
         let head = storage
             .get_node(&v2.core.scope, &v2.core.id)
             .await
             .expect("head read");
         assert_eq!(head.core.name.as_str(), "v2-name");
 
-        // as_of_version(1) must resolve to the CLOSED v1 row, not HEAD.
+        // at(1) (the as_of sugar) must resolve to the CLOSED v1 row, not HEAD.
         let mut historical: Vec<Node> = storage
             .nodes(NodeQuery {
                 scope: Some(Scope::Artifact(artifact.clone())),
-                as_of_version: Some(Version::new(1)),
+                snapshot: Some(SnapshotPredicate::at(Snapshot::new(1))),
                 ..Default::default()
             })
             .map(|r| r.expect("stream item"))
@@ -693,8 +874,186 @@ mod tests {
         assert_eq!(historical.len(), 1);
         let row = historical.remove(0);
         assert_eq!(row.core.name.as_str(), "v1-name");
-        assert_eq!(row.version.version_start, Version::new(1));
-        assert_eq!(row.version.version_end, Some(Version::new(2)));
+        assert_eq!(row.version.version_start, Snapshot::new(1));
+        assert_eq!(row.version.version_end, Some(Snapshot::new(2)));
+    }
+
+    /// Each of the five typed comparators returns the correct node set across a
+    /// three-snapshot lineage (rows `[1,2)`, `[2,3)`, `[3,∞)`): `At` =
+    /// point-in-time containment, the four inequalities select history by
+    /// `version_start`. Out-of-range predicates return the empty set, never
+    /// panic (fail-quiet-empty is correct here — an empty result is a valid
+    /// answer, distinct from the typed errors the MCP resolver raises).
+    #[tokio::test]
+    async fn typed_comparators_select_the_right_history_sets() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        // COMMITTED bands 1/2/3 (version_start = N*SCALE) — the range/history
+        // comparators are committed-only (F2), so the lineage MUST be built on
+        // band boundaries, not raw unscaled snapshots.
+        for band in 1..=3 {
+            let vs = Snapshot::committed(band).unwrap().value();
+            let mut n = make_node(&artifact, "thing", vs);
+            n.core.name = format!("v{band}-name").into();
+            apply(&storage, make_changeset(scope.clone(), vec![n])).await;
+        }
+
+        // version_start values present: 1·SCALE, 2·SCALE, 3·SCALE.
+        let names = |pred: Option<SnapshotPredicate>| {
+            let storage = &storage;
+            let scope = scope.clone();
+            async move {
+                let mut got: Vec<String> = storage
+                    .nodes(NodeQuery {
+                        scope: Some(scope),
+                        snapshot: pred,
+                        ..Default::default()
+                    })
+                    .map(|r| r.expect("item").core.name.to_string())
+                    .collect()
+                    .await;
+                got.sort();
+                got
+            }
+        };
+
+        let s = Snapshot::committed(2).unwrap();
+        // At(2·SCALE): the row whose window contains it = [2·SCALE,3·SCALE) → v2.
+        assert_eq!(names(Some(SnapshotPredicate::At(s))).await, vec!["v2-name"]);
+        // Before(2·SCALE): version_start < 2·SCALE → v1.
+        assert_eq!(
+            names(Some(SnapshotPredicate::Before(s))).await,
+            vec!["v1-name"]
+        );
+        // AtOrBefore(2·SCALE): version_start <= 2·SCALE → v1, v2.
+        assert_eq!(
+            names(Some(SnapshotPredicate::AtOrBefore(s))).await,
+            vec!["v1-name", "v2-name"]
+        );
+        // After(2·SCALE): version_start > 2·SCALE → v3.
+        assert_eq!(
+            names(Some(SnapshotPredicate::After(s))).await,
+            vec!["v3-name"]
+        );
+        // AtOrAfter(2·SCALE): version_start >= 2·SCALE → v2, v3.
+        assert_eq!(
+            names(Some(SnapshotPredicate::AtOrAfter(s))).await,
+            vec!["v2-name", "v3-name"]
+        );
+        // None = HEAD (open window) → v3.
+        assert_eq!(names(None).await, vec!["v3-name"]);
+        // Out-of-range: Before(band 1) and After(band 99) are empty, not panics.
+        assert!(
+            names(Some(SnapshotPredicate::Before(
+                Snapshot::committed(1).unwrap()
+            )))
+            .await
+            .is_empty()
+        );
+        assert!(
+            names(Some(SnapshotPredicate::After(
+                Snapshot::committed(99).unwrap()
+            )))
+            .await
+            .is_empty()
+        );
+    }
+
+    /// F2 falsification lock: a WORKING-band row (`version_start % SCALE != 0`,
+    /// an in-flight GDD edit) is INVISIBLE to every committed-range/history
+    /// comparator (`Before`/`AtOrBefore`/`After`/`AtOrAfter`) yet still VISIBLE
+    /// to the EXACT `At(working)` read — a GDD session reads its own state, but
+    /// its uncommitted keystrokes never leak into a release range or a
+    /// lagom-pinned snapshot-bound read. One identity, two windows: committed
+    /// band 1 `[1·SCALE, working)` then working `(1,5)` `[1·SCALE+5, ∞)`.
+    #[tokio::test]
+    async fn working_band_row_hidden_from_ranges_but_visible_to_exact_at() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        // Committed band-1 row, then a working-band edit on the SAME identity —
+        // apply closes the committed window at the working snapshot.
+        let committed_snap = Snapshot::committed(1).unwrap();
+        let working_snap = Snapshot::working(1, 5).unwrap();
+        let mut c = make_node(&artifact, "thing", committed_snap.value());
+        c.core.name = "committed-v1".into();
+        apply(&storage, make_changeset(scope.clone(), vec![c])).await;
+        let mut w = make_node(&artifact, "thing", working_snap.value());
+        w.core.name = "wip".into();
+        // `seed_raw` (apply minus the working-band guard): a working row is a GDD
+        // artifact the public `apply` now rejects, but this read-hiding test must
+        // place one directly to prove ranges exclude it.
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![w]))
+            .await
+            .expect("seed working row");
+
+        let names = |pred: Option<SnapshotPredicate>| {
+            let storage = &storage;
+            let scope = scope.clone();
+            async move {
+                let mut got: Vec<String> = storage
+                    .nodes(NodeQuery {
+                        scope: Some(scope),
+                        snapshot: pred,
+                        ..Default::default()
+                    })
+                    .map(|r| r.expect("item").core.name.to_string())
+                    .collect()
+                    .await;
+                got.sort();
+                got
+            }
+        };
+
+        // The working row's version_start (1·SCALE+5) falls inside every one of
+        // these committed windows, yet it is excluded as working-band — only the
+        // committed row is ever returned.
+        assert_eq!(
+            names(Some(SnapshotPredicate::AtOrAfter(committed_snap))).await,
+            vec!["committed-v1"],
+            "working row excluded from >= committed read"
+        );
+        assert_eq!(
+            names(Some(SnapshotPredicate::After(
+                Snapshot::committed(0).unwrap()
+            )))
+            .await,
+            vec!["committed-v1"],
+            "working row excluded from > committed read"
+        );
+        assert_eq!(
+            names(Some(SnapshotPredicate::Before(
+                Snapshot::committed(2).unwrap()
+            )))
+            .await,
+            vec!["committed-v1"],
+            "working row excluded from < committed read"
+        );
+        assert_eq!(
+            names(Some(SnapshotPredicate::AtOrBefore(
+                Snapshot::committed(2).unwrap()
+            )))
+            .await,
+            vec!["committed-v1"],
+            "working row excluded from <= committed read"
+        );
+
+        // But the EXACT working snapshot resolves the working row itself — GDD
+        // reads its own in-flight state.
+        assert_eq!(
+            names(Some(SnapshotPredicate::At(working_snap))).await,
+            vec!["wip"],
+            "At(working) sees the working row"
+        );
+        // And At(committed) still sees the now-closed committed row.
+        assert_eq!(
+            names(Some(SnapshotPredicate::At(committed_snap))).await,
+            vec!["committed-v1"],
+            "At(committed) sees the closed committed row"
+        );
     }
 
     #[tokio::test]
@@ -761,7 +1120,7 @@ mod tests {
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
             confidence_tier: Tier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         };
         // Same (from, to) as `contains` but a distinct family+verb — must
         // persist as a SEPARATE row (identity now includes both columns).
@@ -806,7 +1165,7 @@ mod tests {
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
             confidence_tier: Tier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         };
         let mut cs = make_changeset(Scope::Artifact(artifact.clone()), vec![a, b]);
         cs.edges = vec![contains];
@@ -838,7 +1197,7 @@ mod tests {
     /// Forward-only versioning is keyed on the new
     /// `(from, to, edge_family, relation_kind)` identity: rewriting the SAME
     /// depends_on edge at a later version closes the prior window, and an
-    /// `as_of_version` read still resolves the historical row.
+    /// `at` (as_of) read still resolves the historical row.
     #[tokio::test]
     async fn edge_time_travel_survives_family_split() {
         let storage = store().await;
@@ -872,13 +1231,13 @@ mod tests {
         let historical: Vec<Edge> = storage
             .edges(EdgeQuery {
                 scope: Some(Scope::Artifact(artifact)),
-                as_of_version: Some(Version::new(1)),
+                snapshot: Some(SnapshotPredicate::at(Snapshot::new(1))),
                 ..Default::default()
             })
             .map(|r| r.expect("as_of"))
             .collect()
             .await;
-        assert_eq!(historical.len(), 1, "as_of(1) resolves the closed v1 row");
+        assert_eq!(historical.len(), 1, "at(1) resolves the closed v1 row");
         assert!((historical[0].confidence - 0.9).abs() < f32::EPSILON);
         assert_eq!(historical[0].relation_kind.as_deref(), Some("imports"));
     }

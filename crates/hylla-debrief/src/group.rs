@@ -124,7 +124,7 @@ mod tests {
     use std::collections::HashMap;
     use std::convert::Infallible;
 
-    use hylla_model::{ArtifactRef, ConfidenceTier, NodeIdBuilder, Version, VersionWindow};
+    use hylla_model::{ArtifactRef, ConfidenceTier, NodeIdBuilder, Snapshot, SnapshotWindow};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -167,7 +167,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }
 

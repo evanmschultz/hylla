@@ -51,6 +51,9 @@ pub mod tools {
     pub mod link;
     /// `hylla_node_full` — full detail for a single node.
     pub mod read;
+    /// Version/git-hash RANGE → snapshot-bound resolution (F12): the MCP-layer
+    /// join turning release/commit ranges into storage `SnapshotPredicate`s.
+    pub mod resolve;
     /// `hylla_search` — hybrid keyword+vector search.
     pub mod search;
     /// `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` —
@@ -66,15 +69,24 @@ pub use scope::ScopeBinding;
 /// per-request), one storage backend, plus whatever `#[tool]`-tagged tool
 /// implementations the [`tools`] submodules attach to this same struct.
 ///
-/// Holds `scope` and `storage` behind an `Arc` because rmcp clones the
-/// handler value per connection/session (`ServiceExt::serve` takes `self` by
-/// value) — an `Arc` clone is O(1) regardless of how large the allow/deny
-/// sets grow or which storage backend is wired in, where cloning
-/// `ScopeBinding` itself would clone every `HashSet` on every connection.
+/// Holds `scope`, `storage`, and the GDD edit-session `gdd` coordinator
+/// behind an `Arc` because rmcp clones the handler value per
+/// connection/session (`ServiceExt::serve` takes `self` by value) — an `Arc`
+/// clone is O(1) regardless of how large the allow/deny sets grow or which
+/// storage backend is wired in, where cloning `ScopeBinding` itself would
+/// clone every `HashSet` on every connection.
+///
+/// `gdd` is deliberately the SAME `Arc<Coordinator>` across every clone: the
+/// coordinator owns the one long-lived `bage::session::Session` whose
+/// per-file lock map is what serializes concurrent same-file edits (SPEC
+/// §6.7.6.1). A fresh session per call (or per clone) would carry an empty
+/// lock map and let same-file writers interleave, so sharing one instance is
+/// load-bearing, not an optimization.
 #[derive(Clone)]
 pub struct HyllaServer {
     scope: std::sync::Arc<ScopeBinding>,
     storage: std::sync::Arc<dyn hylla_storage::Storage>,
+    gdd: std::sync::Arc<hylla_gdd::Coordinator>,
 }
 
 impl std::fmt::Debug for HyllaServer {
@@ -89,13 +101,55 @@ impl std::fmt::Debug for HyllaServer {
 }
 
 impl HyllaServer {
-    /// Builds a server bound to `scope` and backed by `storage` for its
-    /// whole lifetime.
+    /// Builds a server bound to `scope` and backed by `storage`, with the GDD
+    /// edit-session WAL rooted at an EPHEMERAL per-server home under the
+    /// system temp dir.
+    ///
+    /// "Per-server, computed once" — never per-call — is the point: it still
+    /// gives the one shared `Session` (and therefore cross-call same-file
+    /// serialization) this type's invariant requires, unlike the retired
+    /// per-call scratch WAL. It is the right home for tests and any caller
+    /// that never edits. A real deployment that must survive a restart uses
+    /// [`with_gdd_wal`](Self::with_gdd_wal) with the durable, config-resolved
+    /// `gdd.wal_dir` home and calls [`recover_gdd`](Self::recover_gdd) on
+    /// startup.
     pub fn new(scope: ScopeBinding, storage: std::sync::Arc<dyn hylla_storage::Storage>) -> Self {
+        let wal_dir = std::env::temp_dir().join(format!("hylla-gdd-wal-{}", uuid::Uuid::new_v4()));
+        Self::with_gdd_wal(scope, storage, wal_dir)
+    }
+
+    /// Builds a server whose GDD edit-session WAL lives at the durable
+    /// `wal_dir` (the config-resolved `gdd.wal_dir` home in production). The
+    /// directory need not exist yet — bage creates it lazily on first WAL
+    /// append and [`recover_gdd`](Self::recover_gdd) tolerates its absence.
+    /// The caller owns startup recovery: call `recover_gdd` once before
+    /// serving so any intent a prior crashed process left dangling is
+    /// converged first (SPEC §6.7.6 step 5).
+    pub fn with_gdd_wal(
+        scope: ScopeBinding,
+        storage: std::sync::Arc<dyn hylla_storage::Storage>,
+        wal_dir: impl Into<std::path::PathBuf>,
+    ) -> Self {
         Self {
             scope: std::sync::Arc::new(scope),
             storage,
+            gdd: std::sync::Arc::new(hylla_gdd::Coordinator::new(wal_dir.into())),
         }
+    }
+
+    /// Replays any GDD edit-session WAL intent a prior process left dangling
+    /// (crash between a prepare and its commit), converging every affected
+    /// file + the graph and clearing the WAL. A no-op on a clean/empty home,
+    /// so it is always safe to call once on startup (SPEC §6.7.6 step 5).
+    pub fn recover_gdd(&self) -> Result<(), hylla_gdd::CoordinatorError> {
+        self.gdd.recover()
+    }
+
+    /// The shared GDD edit-session coordinator — one long-lived
+    /// `bage::session::Session` whose per-file lock map serializes concurrent
+    /// same-file edits across calls (SPEC §6.7.6.1).
+    pub(crate) fn gdd(&self) -> &hylla_gdd::Coordinator {
+        &self.gdd
     }
 
     /// The scope binding this server enforces on every read/write/list.
@@ -106,6 +160,14 @@ impl HyllaServer {
     /// The storage backend every tool method reads/writes through.
     pub fn storage(&self) -> &dyn hylla_storage::Storage {
         self.storage.as_ref()
+    }
+
+    /// An owned, `'static` clone of the storage handle — what
+    /// [`hylla_ingest::IngestPipeline`] needs now that its build fan-out
+    /// shares storage across `Send + 'static` `JoinSet` workers (a borrow
+    /// cannot cross a spawned task boundary).
+    pub(crate) fn storage_arc(&self) -> std::sync::Arc<dyn hylla_storage::Storage> {
+        std::sync::Arc::clone(&self.storage)
     }
 }
 
@@ -395,6 +457,72 @@ mod tests {
             crate::registry::find("hylla_ingest").is_some(),
             "hylla_ingest is live/callable but missing from registry::REGISTRY"
         );
+    }
+
+    /// SPEC §1.1.26 GENERATED TOOL DOCS — the load-bearing bidirectional
+    /// registry↔router parity gate (U5). Proved in BOTH directions against
+    /// the live summed router (not `registry::REGISTRY` echoing itself):
+    ///   (1) every routed/callable wire name is a `!planned` registry entry —
+    ///       no routed tool is absent from the registry, none is mislabeled
+    ///       `planned`;
+    ///   (2) every `!planned` registry entry is routed — no live entry is a
+    ///       ghost;
+    ///   (3) every `planned` registry entry is NOT routed — a §1.1.3-committed
+    ///       surface with no impl yet is documented but never callable.
+    /// This is the single test that would have caught both the `hylla_graph_edit`
+    /// routed-but-unregistered gap and any future ghost regression.
+    #[tokio::test]
+    async fn registry_and_router_are_in_bidirectional_parity() {
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await);
+        let routed: std::collections::HashSet<String> = server
+            .visible_router_tools()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect();
+
+        // Direction 1: every callable tool is a live (non-planned) registry entry.
+        for name in &routed {
+            let spec = crate::registry::find(name)
+                .unwrap_or_else(|| panic!("routed tool {name} absent from registry::REGISTRY"));
+            assert!(
+                !spec.planned,
+                "routed tool {name} is callable but flagged `planned` in the registry"
+            );
+        }
+
+        // Direction 2 + planned-ghost invariant: registry drives router presence.
+        for spec in crate::registry::REGISTRY {
+            if spec.planned {
+                assert!(
+                    !routed.contains(spec.wire_name),
+                    "planned ghost {} is callable through the router",
+                    spec.wire_name
+                );
+            } else {
+                assert!(
+                    routed.contains(spec.wire_name),
+                    "live registry entry {} has no routed implementation",
+                    spec.wire_name
+                );
+            }
+        }
+
+        // Sanity: the exact §1.1.3-committed planned surface (4 Mode-2
+        // graph_edit legs + shadow.delete) is present-and-non-callable, and
+        // hylla_graph_edit is present-and-callable — the concrete U5 outcome.
+        for ghost in [
+            "hylla_graph_edit_add_node",
+            "hylla_graph_edit_add_edge",
+            "hylla_graph_edit_update_metadata",
+            "hylla_graph_edit_remove_edge",
+            "hylla_shadow_delete",
+        ] {
+            let spec = crate::registry::find(ghost).expect("planned ghost registered");
+            assert!(spec.planned, "{ghost} must stay planned");
+            assert!(!routed.contains(ghost), "{ghost} must not be callable");
+        }
+        let ge = crate::registry::find("hylla_graph_edit").expect("hylla_graph_edit registered");
+        assert!(!ge.planned && routed.contains("hylla_graph_edit"));
     }
 
     /// The other half of SPEC §1.1.7: even a caller that already knows a

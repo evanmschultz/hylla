@@ -6,7 +6,7 @@ mod support;
 use hylla_checks::{GodObjectCheck, GraphCheck};
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId,
-    NodeIdBuilder, Scope, Version, VersionWindow,
+    NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage::Storage;
 use pretty_assertions::assert_eq;
@@ -26,7 +26,7 @@ fn node(artifact: &ArtifactRef, name: &str) -> Node {
             locator: None,
             content: None,
         },
-        version: VersionWindow::open(Version::new(1)),
+        version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
     }
 }
@@ -41,7 +41,7 @@ fn edge(from: &NodeId, to: &NodeId, scope: &Scope) -> Edge {
         algo_provenance: "tree-sitter@0.1.0".into(),
         confidence: 0.9,
         confidence_tier: ConfidenceTier::Extracted,
-        version: VersionWindow::open(Version::new(1)),
+        version: SnapshotWindow::open(Snapshot::new(1)),
     }
 }
 

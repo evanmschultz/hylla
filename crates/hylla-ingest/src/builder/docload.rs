@@ -19,14 +19,23 @@
 //! unit's file scope — surfaced to the orchestrator as a follow-up need
 //! rather than worked around by overloading an existing field.
 
+//! This spine is the multimodal/lossless layer only. The bottom-up
+//! ENRICHMENT hierarchy papers are summarized/mapped over (SPEC §6.6.7) is
+//! the `doc.Chunk` tree [`crate::builder::chunk`] hangs UNDER each
+//! `doc.Page`: [`DocLoadBuilder::build_file`] runs the deterministic chunker
+//! on every page's extracted text and appends those `doc.Chunk` nodes +
+//! `page contains chunk` edges to the same [`DocLoadOutput`].
+
 use camino::Utf8Path;
 use hylla_doc::DocLoader;
 use hylla_model::{
     ArtifactRef, BlobRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId, NodeIdBuilder,
-    Scope, Version, VersionWindow,
+    Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage::BlobStore;
 use thiserror::Error;
+
+use crate::builder::chunk::{self, ChunkParams};
 
 /// Errors building a [`DocLoadOutput`] from a non-byte-addressable document.
 #[derive(Debug, Error)]
@@ -65,9 +74,11 @@ pub struct PageContent {
 /// page's Layer1/Layer2 payload.
 #[derive(Debug, Default)]
 pub struct DocLoadOutput {
-    /// The `doc.Doc` root node and one `doc.Page` node per page.
+    /// The `doc.Doc` root, one `doc.Page` node per page, and the
+    /// `doc.Chunk` leaves the §6.6.7 chunker mints under each page.
     pub nodes: Vec<Node>,
-    /// `contains` edges from the `doc.Doc` root to each `doc.Page`.
+    /// `contains` edges: `doc.Doc` -> each `doc.Page`, and each `doc.Page`
+    /// -> its `doc.Chunk` leaves.
     pub edges: Vec<Edge>,
     /// Layer0: the document's original-bytes blob reference.
     pub raw: Option<BlobRef>,
@@ -79,12 +90,29 @@ pub struct DocLoadOutput {
 /// non-byte-addressable document.
 pub struct DocLoadBuilder<'l, L: DocLoader> {
     loader: &'l L,
+    /// Paragraph-alignment/sizing knobs for the per-page §6.6.7 chunker.
+    /// Defaults to [`ChunkParams::default`] (the spec 500–1000/overlap
+    /// values); a caller holding a `hylla-config` `Cascade` resolves
+    /// `doc.chunk.*` and injects overrides via [`DocLoadBuilder::with_params`]
+    /// — `hylla-ingest` itself never reads config/env (it has no such dep).
+    params: ChunkParams,
 }
 
 impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
-    /// Builds a `DocLoadBuilder` over `loader`.
+    /// Builds a `DocLoadBuilder` over `loader` with default chunk params.
     pub fn new(loader: &'l L) -> Self {
-        Self { loader }
+        Self {
+            loader,
+            params: ChunkParams::default(),
+        }
+    }
+
+    /// Overrides the per-page chunker's [`ChunkParams`] (the binary-edge
+    /// injection point for config-resolved `doc.chunk.*` values, §6.6.7/R4).
+    #[must_use]
+    pub fn with_params(mut self, params: ChunkParams) -> Self {
+        self.params = params;
+        self
     }
 
     /// Reads `file_path` off disk, loads it through `loader` (storing
@@ -96,7 +124,7 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
     pub async fn build_file<B: BlobStore>(
         &self,
         artifact: &ArtifactRef,
-        version: Version,
+        version: Snapshot,
         file_path: &Utf8Path,
         blobs: &B,
     ) -> Result<DocLoadOutput, DocLoadBuildError<L::Error>> {
@@ -127,6 +155,7 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
             .push(doc_node(&doc_id, &scope, &file_segment, version));
 
         for page in loaded.pages {
+            let page_segments = vec![file_segment.clone(), page.index.to_string()];
             let page_id = NodeIdBuilder::new(artifact)
                 .segment(file_segment.clone())
                 .segment(page.index.to_string())
@@ -140,6 +169,21 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
             ));
             out.edges
                 .push(contains_edge(&doc_id, &page_id, &scope, version));
+
+            // §6.6.7 enrichment tree: deterministic paragraph-aligned
+            // chunks hung under THIS page as its `doc.Chunk` leaves.
+            let chunks = chunk::build_page_chunks(
+                artifact,
+                &scope,
+                &page_id,
+                &page_segments,
+                version,
+                &page.text,
+                &self.params,
+            );
+            out.nodes.extend(chunks.nodes);
+            out.edges.extend(chunks.edges);
+
             out.pages.push(PageContent {
                 node_id: page_id,
                 image: page.image,
@@ -151,7 +195,7 @@ impl<'l, L: DocLoader> DocLoadBuilder<'l, L> {
     }
 }
 
-fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Version) -> Node {
+fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -161,7 +205,7 @@ fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Version) ->
             locator: None,
             content: None,
         },
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
         enrichment: None,
     }
 }
@@ -174,7 +218,7 @@ fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Version) ->
 /// be lost after ingest. `content: None` (rather than `Some(String::new())`)
 /// for a page whose extraction yielded no text, so downstream readers/search
 /// see an honest "no text" rather than an indexable-but-empty string.
-fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Version, text: String) -> Node {
+fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Snapshot, text: String) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -184,12 +228,12 @@ fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Version, text: S
             locator: None,
             content: (!text.is_empty()).then_some(text),
         },
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
         enrichment: None,
     }
 }
 
-fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) -> Edge {
+fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
     Edge {
         from: from.clone(),
         to: to.clone(),
@@ -199,6 +243,6 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Version) ->
         algo_provenance: "hylla-ingest.docload_builder@0.1.0".into(),
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
-        version: VersionWindow::open(version),
+        version: SnapshotWindow::open(version),
     }
 }

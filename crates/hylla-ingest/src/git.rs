@@ -1,0 +1,743 @@
+//! Git provenance for the snapshot↔commit mapping (SPEC §3.1.2.1 amended).
+//!
+//! Resolves a commit into a **first-parent ordinal** — a monotonic `i64` that
+//! counts the linear main-line history (second-parent merge sides excluded) —
+//! plus the raw commit hash carried alongside as durable provenance.
+//!
+//! Encoding note (DL-22 F1): an auto-git ingest records `{snapshot,
+//! version=NULL, git_hash}` — the ordinal is NEVER persisted into the
+//! `snapshot_versions.version` column (that column is homogeneous: explicit
+//! bit-packed semver XOR NULL). The ordinal stays DERIVABLE at query time from
+//! `git_hash`, and V4 resolves hash-ranges through that hash. It currently has
+//! zero production consumers ([`head_provenance`] still computes it, then the
+//! caller drops it — see that fn's doc). V7 consumes [`is_dirty`] for its
+//! dirty-tree guard.
+//!
+//! # Pure-Rust gitoxide, NEVER a subprocess, NEVER runs ingested code (V1c-gix)
+//! This supersedes the F2 "shell out to `git`" ruling. Hylla is a STATIC
+//! analyzer: it must NEVER execute code carried by an ingested, possibly hostile
+//! repo. The old `git status` subprocess did exactly that — a repo-local
+//! `.git/config core.fsmonitor=<script>` or a `.gitattributes` `filter=evil` +
+//! `[filter "evil"] clean=<script>` let the untrusted repo run arbitrary
+//! commands during a provenance probe (RCE). [`gix`](gix) reads objects, refs,
+//! and the worktree DIRECTLY — no `git` process is ever spawned by this module.
+//!
+//! ## The one linked filter that must stay DEAD ([`open_worktree`])
+//! `gix`'s `status` feature transitively links `gix-filter`, whose pipeline can
+//! spawn external `filter.<name>.clean/smudge/process` driver commands while
+//! comparing a worktree file to its index blob — the same RCE surface. Those
+//! commands come ONLY from config sections the repo trusts, extracted through
+//! [`gix::open::Options::filter_config_section`]. Every repo we open pins a
+//! predicate ([`deny_repo_local_config`]) that REJECTS every repository-local
+//! (`.git/config` / worktree) config section, so the driver list is always
+//! EMPTY and `convert_to_git` finds no driver to run — filtered content is
+//! treated as-is. Conservative dirtiness is safe here (a filter we ignore can
+//! only make a clean file look dirty — false-dirty, never false-clean).
+//! Belt-and-braces, repos open with [`gix::open::Options::isolated`] so inherited
+//! `GIT_DIR`/`GIT_CONFIG_*` env can neither retarget the repo nor inject config,
+//! and `core.fsmonitor` is never honored by `gix` at all.
+//!
+//! # Fail-loud, never a wrong ordinal (SPEC §3.1.2.1)
+//! A shallow clone has a truncated history, so its first-parent count is a
+//! *lie*; a non-git dir has none. Both are typed errors
+//! ([`GitError::ShallowClone`] / [`GitError::NotAGitRepo`]) checked BEFORE the
+//! count is ever computed — the ordinal is either exact or an error, never a
+//! silently-wrong number that would poison the snapshot mapping.
+
+use camino::{Utf8Path, Utf8PathBuf};
+use thiserror::Error;
+
+/// A resolved commit's identity: its first-parent [`ordinal`](Self::ordinal)
+/// paired with the raw `hash` kept as immutable provenance
+/// (`snapshot_versions.git_hash`). Ingest persists ONLY the `hash`; the ordinal
+/// is derivable-at-query-time from it (DL-22 F1 — the `version` column stays
+/// homogeneous, holding explicit bit-packed semver XOR NULL, never a raw
+/// ordinal). V4 hash-range queries re-resolve hash → ordinal on demand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitProvenance {
+    /// First-parent commit count of the resolved commit (`≥ 1`). Computed but
+    /// NOT persisted (see the struct doc): derivable from [`hash`](Self::hash)
+    /// at query time; currently no production reader.
+    pub ordinal: i64,
+    /// Full 40-hex commit hash the ordinal was computed for.
+    pub hash: String,
+}
+
+/// Every failure mode of git provenance resolution. Each variant is a distinct,
+/// branchable cause — callers match the variant, never the message (HYLLA.md
+/// §8). The fail-loud contract lives in [`NotAGitRepo`](Self::NotAGitRepo) and
+/// [`ShallowClone`](Self::ShallowClone): a truncated/absent history is an error,
+/// never a wrong ordinal.
+///
+/// Variant SHAPES are stable API (re-exported via `lib.rs`, wrapped by
+/// `IngestError::Git`). Since V1c-gix replaced the `git` subprocess with in-
+/// process [`gix`](gix), the process-only variants
+/// ([`Spawn`](Self::Spawn)/[`Wait`](Self::Wait)/[`Timeout`](Self::Timeout)/
+/// [`NonUtf8`](Self::NonUtf8)/[`ParseOrdinal`](Self::ParseOrdinal)) are retained
+/// for that stability but are no longer produced; live gix failures surface as
+/// [`Command`](Self::Command) (operation + cause), [`NotAGitRepo`](Self::NotAGitRepo),
+/// or [`ShallowClone`](Self::ShallowClone).
+#[derive(Debug, Error)]
+pub enum GitError {
+    /// Retained for API stability; not produced since V1c-gix (no subprocess).
+    #[error("spawn git subprocess: {source}")]
+    Spawn {
+        /// Underlying OS error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// Retained for API stability; not produced since V1c-gix (no subprocess).
+    #[error("wait on git subprocess: {source}")]
+    Wait {
+        /// Underlying OS error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// Retained for API stability; not produced since V1c-gix (no subprocess).
+    #[error("git operation exceeded {timeout:?} timeout")]
+    Timeout {
+        /// The bound that was exceeded.
+        timeout: std::time::Duration,
+    },
+    /// Retained for API stability; not produced since V1c-gix (no subprocess).
+    #[error("git operation emitted non-UTF-8 output for `{args}`")]
+    NonUtf8 {
+        /// The operation description that produced non-UTF-8 output.
+        args: String,
+    },
+    /// `repo_root` is not inside a usable git work tree — no ordinal exists.
+    /// [`gix`](gix) could not open a worktree repo there (absent/corrupt `.git`,
+    /// or a bare repo with no work tree). The open cause is intentionally
+    /// dropped: this mirrors the old `--is-inside-work-tree` boolean contract,
+    /// where any non-`true` answer is uniformly "not a git repo".
+    #[error("not a git repository: {root}")]
+    NotAGitRepo {
+        /// The path probed.
+        root: Utf8PathBuf,
+    },
+    /// `repo_root` is a shallow clone: its truncated history would yield a wrong
+    /// first-parent count, so any ordinal request is rejected outright (SPEC
+    /// §3.1.2.1 fail-loud).
+    #[error("shallow clone has a truncated history, ordinal would be wrong: {root}")]
+    ShallowClone {
+        /// The shallow repo path.
+        root: Utf8PathBuf,
+    },
+    /// A gix operation failed for a reason not otherwise typed — an unknown
+    /// revision, an unborn `HEAD`, a rev-walk error, or a status error. Carries
+    /// the operation description plus the exact cause for the operator (NO
+    /// SILENT CAPS). `code` is always `None` (no subprocess exit code exists).
+    #[error("git operation `{args}` failed: {stderr}")]
+    Command {
+        /// The operation description that failed.
+        args: String,
+        /// Process exit code — always `None` post-V1c-gix (in-process).
+        code: Option<i32>,
+        /// The underlying gix error, stringified for the operator.
+        stderr: String,
+    },
+    /// Retained for API stability; not produced since V1c-gix (the ordinal is a
+    /// counted rev-walk length, never parsed from text).
+    #[error("parse first-parent ordinal from output {output:?}: {source}")]
+    ParseOrdinal {
+        /// The raw output that failed to parse.
+        output: String,
+        /// The integer-parse error.
+        #[source]
+        source: std::num::ParseIntError,
+    },
+}
+
+/// Wrap any [`gix`](gix) error as [`GitError::Command`] with a stable operation
+/// description. Centralizes the gix→typed mapping so callers branch on the
+/// VARIANT, never on the stringified cause.
+fn op_failed(args: impl Into<String>, err: impl std::fmt::Display) -> GitError {
+    GitError::Command {
+        args: args.into(),
+        code: None,
+        stderr: err.to_string(),
+    }
+}
+
+/// Config-trust gate for [`gix::open::Options::filter_config_section`]: returns
+/// `false` for EVERY repository-local (`.git/config` / worktree) config section,
+/// `true` otherwise. gix sources external filter-driver commands
+/// (`filter.<name>.clean/smudge/process`) only from sections this predicate
+/// admits, so an attacker-controlled repo config yields NO drivers → the
+/// worktree-vs-index filter pipeline runs NO external command (the never-run-
+/// ingested-code invariant). It gates all other repo-local trusted config too,
+/// exactly matching git's own untrusted-repository posture.
+fn deny_repo_local_config(meta: &gix::config::file::Metadata) -> bool {
+    meta.source.kind() != gix::config::source::Kind::Repository
+}
+
+/// Open `repo_root` as an in-process [`gix`](gix) worktree repo hardened against
+/// executing ingested code: [`isolated`](gix::open::Options::isolated) drops all
+/// env-borne config (`GIT_DIR` retarget, `GIT_CONFIG_*` injection), and
+/// [`deny_repo_local_config`] empties the external filter-driver set. A bare or
+/// absent worktree is [`GitError::NotAGitRepo`] to preserve the old
+/// `--is-inside-work-tree` contract that all provenance ops required.
+fn open_worktree(repo_root: &Utf8Path) -> Result<gix::Repository, GitError> {
+    let options = gix::open::Options::isolated().filter_config_section(deny_repo_local_config);
+    // Open cause is deliberately dropped: any failure to open a worktree repo at
+    // `root` collapses to the single boolean "not a git repo" verdict the old
+    // `rev-parse --is-inside-work-tree` probe produced (fail-loud, typed).
+    let repo =
+        gix::open_opts(repo_root.as_std_path(), options).map_err(|_| GitError::NotAGitRepo {
+            root: repo_root.to_owned(),
+        })?;
+    if repo.workdir().is_none() {
+        return Err(GitError::NotAGitRepo {
+            root: repo_root.to_owned(),
+        });
+    }
+    Ok(repo)
+}
+
+/// First-parent ordinal of `rev` in `repo_root`: the count of commits on the
+/// first-parent chain from `rev` (second-parent merge sides excluded, so a merge
+/// counts as one main-line step, not the whole branch it absorbed).
+///
+/// `rev` is resolved through gix's revspec parser
+/// ([`rev_parse_single`](gix::Repository::rev_parse_single)) then peeled to a
+/// commit; there is NO argv/option-injection surface (unlike the old `git
+/// rev-list <rev>` argument path) — a hostile `rev` can at worst fail to parse.
+///
+/// Order is load-bearing: the worktree open and shallow check run FIRST, so a
+/// non-git or shallow root is a typed error, never a wrong number (SPEC §3.1.2.1).
+///
+/// # Errors
+/// [`GitError::NotAGitRepo`] / [`GitError::ShallowClone`] on a bad root;
+/// [`GitError::Command`] for an unknown/unpeelable `rev` or a rev-walk failure.
+pub fn first_parent_ordinal(repo_root: &Utf8Path, rev: &str) -> Result<i64, GitError> {
+    let repo = open_worktree(repo_root)?;
+    if repo.is_shallow() {
+        return Err(GitError::ShallowClone {
+            root: repo_root.to_owned(),
+        });
+    }
+
+    let tip = repo
+        .rev_parse_single(rev)
+        .map_err(|e| op_failed(format!("rev-parse {rev}"), e))?
+        .object()
+        .map_err(|e| op_failed(format!("read object {rev}"), e))?
+        .peel_to_commit()
+        .map_err(|e| op_failed(format!("peel {rev} to commit"), e))?
+        .id;
+
+    let walk = repo
+        .rev_walk(Some(tip))
+        .first_parent_only()
+        .all()
+        .map_err(|e| op_failed(format!("rev-walk --first-parent {rev}"), e))?;
+
+    let mut ordinal: i64 = 0;
+    for info in walk {
+        info.map_err(|e| op_failed(format!("rev-walk --first-parent {rev}"), e))?;
+        ordinal += 1;
+    }
+    Ok(ordinal)
+}
+
+/// Full commit hash of `HEAD` in `repo_root` — the raw provenance token that IS
+/// persisted (`snapshot_versions.git_hash`); the ordinal is derived from it.
+///
+/// # Errors
+/// [`GitError::NotAGitRepo`] on a non-git root; [`GitError::Command`] on an
+/// unborn/invalid `HEAD`.
+pub fn head_hash(repo_root: &Utf8Path) -> Result<String, GitError> {
+    let repo = open_worktree(repo_root)?;
+    let id = repo.head_id().map_err(|e| op_failed("resolve HEAD", e))?;
+    Ok(id.detach().to_string())
+}
+
+/// `HEAD`'s [`CommitProvenance`] — hash plus first-parent ordinal — resolved at
+/// a git-repo ingest. HONEST NOTE (DL-22 F1): only `hash` reaches
+/// `snapshot_versions.git_hash`; the ordinal is still computed here but the
+/// caller (`build_release_mapping`) DROPS it, since the `version` column holds
+/// explicit semver XOR NULL and the ordinal is derivable from the hash. The
+/// compute is retained (cheap, shares the fail-loud path of
+/// [`first_parent_ordinal`]) rather than pruned, keeping the provenance struct
+/// whole for a future query-time consumer.
+///
+/// # Errors
+/// As [`first_parent_ordinal`] plus [`head_hash`].
+pub fn head_provenance(repo_root: &Utf8Path) -> Result<CommitProvenance, GitError> {
+    let hash = head_hash(repo_root)?;
+    let ordinal = first_parent_ordinal(repo_root, &hash)?;
+    Ok(CommitProvenance { ordinal, hash })
+}
+
+/// Whether `repo_root`'s work tree has uncommitted changes to tracked files OR
+/// untracked files (matching `git status --porcelain --untracked-files=normal`:
+/// any status entry = dirty). V7's dirty-tree ingest guard consumes this — a
+/// dirty tree matches no commit, so recording a snapshot↔ordinal mapping for it
+/// would be a lie.
+///
+/// The worktree-vs-index comparison runs entirely in-process; external filter
+/// drivers are structurally disabled ([`open_worktree`]), so a hostile
+/// `.gitattributes`/`.git/config` filter can never execute. Untracked detection
+/// is a filter-free directory walk; `showUntrackedFiles` is forced on regardless
+/// of (rejected) repo config, so an untracked-only dirty tree can never
+/// masquerade as clean.
+///
+/// # Errors
+/// [`GitError::NotAGitRepo`] on a non-git root; [`GitError::Command`] if the
+/// status computation itself fails.
+pub fn is_dirty(repo_root: &Utf8Path) -> Result<bool, GitError> {
+    let repo = open_worktree(repo_root)?;
+    let platform = repo
+        .status(gix::progress::Discard)
+        .map_err(|e| op_failed("status", e))?
+        // Force untracked reporting on (like `--untracked-files=normal`); repo
+        // config that would suppress it is already rejected, but this is explicit.
+        .untracked_files(gix::status::UntrackedFiles::Collapsed);
+    let iter = platform
+        .into_iter(Vec::<gix::bstr::BString>::new())
+        .map_err(|e| op_failed("status", e))?;
+
+    // The status iterator emits an entry ONLY for a change (staged, unstaged, or
+    // untracked); the first entry present means the tree is dirty. Later entries
+    // are irrelevant to the boolean, so we inspect only the first.
+    match iter.into_iter().next() {
+        None => Ok(false),
+        Some(Ok(_)) => Ok(true),
+        Some(Err(e)) => Err(op_failed("status", e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use camino::Utf8PathBuf;
+    use gix::ObjectId;
+    use std::time::{Duration, SystemTime};
+    use tempfile::TempDir;
+
+    /// Utf8 path of a `TempDir`.
+    fn path(dir: &TempDir) -> Utf8PathBuf {
+        Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 temp path")
+    }
+
+    /// Deterministic committer/author for fixture commits (no config lookup).
+    fn osig() -> gix::actor::Signature {
+        gix::actor::Signature {
+            name: "T".into(),
+            email: "t@t.test".into(),
+            time: gix::date::Time {
+                seconds: 1_700_000_000,
+                offset: 0,
+            },
+        }
+    }
+
+    /// Same identity, borrowed, for the ref-updating [`commit_head`] path.
+    fn sig() -> gix::actor::SignatureRef<'static> {
+        gix::actor::SignatureRef {
+            name: "T".into(),
+            email: "t@t.test".into(),
+            time: "1700000000 +0000",
+        }
+    }
+
+    /// `gix init` a fresh non-bare repo, returning its tempdir + Utf8 root.
+    fn init_repo() -> (TempDir, Utf8PathBuf) {
+        let dir = TempDir::new().expect("tempdir");
+        let root = path(&dir);
+        gix::init(root.as_std_path()).expect("gix init");
+        (dir, root)
+    }
+
+    /// Plain (trusted-fixture) open — distinct from the hardened production
+    /// [`open_worktree`]; used only to author objects into the test repo.
+    fn open(root: &Utf8Path) -> gix::Repository {
+        gix::open(root.as_std_path()).expect("gix open fixture")
+    }
+
+    /// Write the empty tree, returning its id (topology-only fixtures).
+    fn empty_tree(repo: &gix::Repository) -> ObjectId {
+        repo.write_object(gix::objs::Tree::empty())
+            .expect("write empty tree")
+            .detach()
+    }
+
+    /// Write a single-blob tree `{name -> content}`, returning its id.
+    fn blob_tree(repo: &gix::Repository, name: &str, content: &str) -> ObjectId {
+        let oid = repo.write_blob(content).expect("write blob").detach();
+        let tree = gix::objs::Tree {
+            entries: vec![gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Blob.into(),
+                filename: name.into(),
+                oid,
+            }],
+        };
+        repo.write_object(&tree).expect("write tree").detach()
+    }
+
+    /// Write a commit OBJECT with explicit parents (no ref update) — full
+    /// topology control for merge/first-parent fixtures.
+    fn raw_commit(
+        repo: &gix::Repository,
+        msg: &str,
+        tree: ObjectId,
+        parents: &[ObjectId],
+    ) -> ObjectId {
+        let commit = gix::objs::Commit {
+            message: msg.into(),
+            tree,
+            author: osig(),
+            committer: osig(),
+            encoding: None,
+            parents: parents.iter().copied().collect(),
+            extra_headers: Vec::new(),
+        };
+        repo.write_object(&commit).expect("write commit").detach()
+    }
+
+    /// Commit `tree` onto `HEAD` (updates the ref), returning the commit id.
+    fn commit_head(
+        repo: &gix::Repository,
+        msg: &str,
+        tree: ObjectId,
+        parents: &[ObjectId],
+    ) -> ObjectId {
+        repo.commit_as(sig(), sig(), "HEAD", msg, tree, parents.iter().copied())
+            .expect("commit HEAD")
+            .detach()
+    }
+
+    /// Persist an on-disk index (`.git/index`) matching `tree`, so a matching
+    /// worktree reads as clean.
+    fn write_index_from_tree(repo: &gix::Repository, tree: ObjectId) {
+        let mut idx = repo
+            .index_from_tree(tree.as_ref())
+            .expect("index from tree");
+        idx.write(gix::index::write::Options::default())
+            .expect("write index");
+    }
+
+    /// Write a worktree file under `root` (fixture I/O).
+    fn write(root: &Utf8Path, file: &str, contents: &str) {
+        std::fs::write(root.join(file).as_std_path(), contents).expect("write worktree file");
+    }
+
+    /// Append raw text to the repo-local `.git/config`.
+    fn append_git_config(root: &Utf8Path, text: &str) {
+        use std::io::Write;
+        let cfg = root.join(".git").join("config");
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(cfg.as_std_path())
+            .expect("open .git/config");
+        f.write_all(text.as_bytes()).expect("append config");
+    }
+
+    /// Force a tracked file's mtime into the future so gix must re-hash its
+    /// content (rather than trusting stat), driving the worktree-vs-index filter
+    /// pipeline — the code path that would run an external filter driver.
+    fn bump_mtime_future(root: &Utf8Path, file: &str) {
+        let f = std::fs::File::open(root.join(file).as_std_path()).expect("open for mtime");
+        f.set_modified(SystemTime::now() + Duration::from_secs(600))
+            .expect("set mtime");
+    }
+
+    #[test]
+    fn linear_history_ordinal_equals_commit_count() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let t = empty_tree(&repo);
+        let c1 = commit_head(&repo, "c1", t, &[]);
+        let c2 = commit_head(&repo, "c2", t, &[c1]);
+        let c3 = commit_head(&repo, "c3", t, &[c2]);
+
+        assert_eq!(first_parent_ordinal(&root, &c1.to_string()).unwrap(), 1);
+        assert_eq!(first_parent_ordinal(&root, &c2.to_string()).unwrap(), 2);
+        assert_eq!(first_parent_ordinal(&root, &c3.to_string()).unwrap(), 3);
+
+        // HEAD provenance carries both; ordinal == linear depth.
+        let prov = head_provenance(&root).unwrap();
+        assert_eq!(prov.ordinal, 3);
+        assert_eq!(prov.hash, c3.to_string());
+        assert_eq!(head_hash(&root).unwrap(), c3.to_string());
+    }
+
+    #[test]
+    fn merge_counts_first_parent_chain_only() {
+        // main:  c1 - c2 --------- m
+        //                 \       /
+        // feat:            f1 ---/
+        // First-parent chain of m = m, c2, c1 (feat's f1 excluded) = 3, NOT 4.
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let t = empty_tree(&repo);
+        let c1 = raw_commit(&repo, "c1", t, &[]);
+        let c2 = raw_commit(&repo, "c2", t, &[c1]);
+        let f1 = raw_commit(&repo, "f1", t, &[c2]);
+        // Merge: first parent c2 (main), second parent f1 (feat).
+        let m = raw_commit(&repo, "merge feat", t, &[c2, f1]);
+
+        assert_eq!(first_parent_ordinal(&root, &m.to_string()).unwrap(), 3);
+        // Sanity: an all-parent walk would see all 4 commits — proves the
+        // first-parent exclusion is real, not a fixture artifact.
+        let all = repo
+            .rev_walk(Some(m))
+            .all()
+            .unwrap()
+            .filter(Result::is_ok)
+            .count();
+        assert_eq!(all, 4, "fixture must have 4 total commits");
+    }
+
+    #[test]
+    fn shallow_clone_is_typed_error_never_wrong_ordinal() {
+        // A shallow repo is defined by a non-empty `.git/shallow` boundary file;
+        // gix's `is_shallow()` keys on exactly that, so we fabricate it directly
+        // (no `git clone --depth` subprocess).
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let t = empty_tree(&repo);
+        let c1 = commit_head(&repo, "c1", t, &[]);
+        std::fs::write(
+            root.join(".git").join("shallow").as_std_path(),
+            format!("{c1}\n"),
+        )
+        .expect("write .git/shallow");
+
+        match first_parent_ordinal(&root, "HEAD") {
+            Err(GitError::ShallowClone { root: r }) => assert_eq!(r, root),
+            other => panic!("expected ShallowClone, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn non_git_dir_is_typed_not_a_git_repo() {
+        let dir = TempDir::new().unwrap();
+        let root = path(&dir);
+        match first_parent_ordinal(&root, "HEAD") {
+            Err(GitError::NotAGitRepo { root: r }) => assert_eq!(r, root),
+            other => panic!("expected NotAGitRepo, got {other:?}"),
+        }
+        // head_hash + is_dirty share the same guard.
+        assert!(matches!(
+            head_hash(&root),
+            Err(GitError::NotAGitRepo { .. })
+        ));
+        assert!(matches!(is_dirty(&root), Err(GitError::NotAGitRepo { .. })));
+    }
+
+    #[test]
+    fn is_dirty_tracks_tracked_and_untracked_state() {
+        // Clean baseline: committed a.txt, matching index + worktree.
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let tree = blob_tree(&repo, "a.txt", "clean");
+        commit_head(&repo, "c1", tree, &[]);
+        write(&root, "a.txt", "clean");
+        write_index_from_tree(&repo, tree);
+        assert!(!is_dirty(&root).unwrap(), "clean tree must be not-dirty");
+
+        // Modify the tracked file (size changes) -> dirty.
+        write(&root, "a.txt", "modified content");
+        assert!(
+            is_dirty(&root).unwrap(),
+            "modified tracked file must be dirty"
+        );
+
+        // Fresh clean repo + an untracked file -> dirty.
+        let (_d2, root2) = init_repo();
+        let repo2 = open(&root2);
+        let tree2 = blob_tree(&repo2, "a.txt", "clean");
+        commit_head(&repo2, "c1", tree2, &[]);
+        write(&root2, "a.txt", "clean");
+        write_index_from_tree(&repo2, tree2);
+        assert!(!is_dirty(&root2).unwrap(), "clean tree must be not-dirty");
+        write(&root2, "untracked.txt", "x");
+        assert!(is_dirty(&root2).unwrap(), "untracked file must be dirty");
+    }
+
+    /// EXEC PROBE 1: a hostile repo-local `core.fsmonitor=<marker script>` must
+    /// NEVER run. gix does not honor `core.fsmonitor` at all, and the section is
+    /// repo-local (rejected anyway) — the marker file must never appear.
+    #[test]
+    fn hostile_fsmonitor_config_is_never_executed() {
+        let marker_d = TempDir::new().unwrap();
+        let marker = path(&marker_d).join("fsmonitor_ran");
+
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let tree = blob_tree(&repo, "a.txt", "clean");
+        commit_head(&repo, "c1", tree, &[]);
+        write(&root, "a.txt", "clean");
+        write_index_from_tree(&repo, tree);
+        // Untracked file makes the tree dirty, guaranteeing status does real work.
+        write(&root, "untracked.txt", "x");
+        append_git_config(&root, &format!("[core]\n\tfsmonitor = touch {marker}\n"));
+
+        let dirty = is_dirty(&root).expect("is_dirty runs");
+        assert!(dirty, "untracked file must still report dirty");
+        assert!(
+            !marker.as_std_path().exists(),
+            "hostile core.fsmonitor executed — RCE via ingested repo config"
+        );
+    }
+
+    /// EXEC PROBE 2: a hostile `.gitattributes` `filter=evil` + repo-local
+    /// `[filter "evil"] clean=<marker script>` must NEVER run its driver when
+    /// status compares the tracked file's worktree content to its index blob.
+    /// The tracked file is modified (same size) with a future mtime to FORCE
+    /// gix to re-hash it through the filter pipeline; with repo-local config
+    /// rejected the driver set is empty, so the marker must never appear.
+    #[test]
+    fn hostile_gitattributes_filter_is_never_executed() {
+        let marker_d = TempDir::new().unwrap();
+        let marker = path(&marker_d).join("clean_filter_ran");
+
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let tree = blob_tree(&repo, "secret.txt", "AAAA");
+        commit_head(&repo, "c1", tree, &[]);
+        write(&root, "secret.txt", "AAAA");
+        write_index_from_tree(&repo, tree);
+
+        // Hostile filter wiring (all repo-local / worktree, attacker-controlled).
+        append_git_config(
+            &root,
+            &format!("[filter \"evil\"]\n\tclean = touch {marker}\n"),
+        );
+        write(&root, ".gitattributes", "secret.txt filter=evil\n");
+
+        // Same-size modification + future mtime -> gix must re-hash content,
+        // exercising convert_to_git (the driver-invoking path).
+        write(&root, "secret.txt", "BBBB");
+        bump_mtime_future(&root, "secret.txt");
+
+        let dirty = is_dirty(&root).expect("is_dirty runs");
+        assert!(
+            !marker.as_std_path().exists(),
+            "hostile filter.evil.clean executed — RCE via ingested .gitattributes"
+        );
+        // The modified tracked file (and untracked .gitattributes) => dirty.
+        assert!(dirty, "modified tracked file must report dirty");
+    }
+
+    /// Env-hardening guard: inherited `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE`
+    /// must NOT retarget provenance at another repo. gix opens the EXPLICIT path
+    /// with [`gix::open::Options::isolated`], so the redirect env is ignored
+    /// (the old subprocess needed `env_clear` to achieve this).
+    #[test]
+    fn inherited_git_redirect_env_does_not_retarget_repo() {
+        let (_a_d, repo_a) = init_repo();
+        let ra = open(&repo_a);
+        let ta = empty_tree(&ra);
+        let mut prev: Vec<ObjectId> = Vec::new();
+        let mut last = ObjectId::null(gix::hash::Kind::Sha1);
+        for i in 1..=5 {
+            last = commit_head(&ra, &format!("c{i}"), ta, &prev);
+            prev = vec![last];
+        }
+        let head_a = last.to_string();
+
+        let (_b_d, repo_b) = init_repo();
+        let rb = open(&repo_b);
+        let tb = empty_tree(&rb);
+        commit_head(&rb, "b1", tb, &[]);
+        let repo_b_git = repo_b.join(".git");
+
+        // SAFETY: nextest runs each test in its own process, so this single-
+        // threaded env mutation cannot race a sibling. Restored below.
+        unsafe {
+            std::env::set_var("GIT_DIR", repo_b_git.as_std_path());
+            std::env::set_var("GIT_WORK_TREE", repo_b.as_std_path());
+            std::env::set_var("GIT_INDEX_FILE", repo_b_git.join("index").as_std_path());
+        }
+
+        let ordinal = first_parent_ordinal(&repo_a, "HEAD");
+        let head = head_hash(&repo_a);
+        let prov = head_provenance(&repo_a);
+
+        unsafe {
+            std::env::remove_var("GIT_DIR");
+            std::env::remove_var("GIT_WORK_TREE");
+            std::env::remove_var("GIT_INDEX_FILE");
+        }
+
+        assert_eq!(
+            ordinal.unwrap(),
+            5,
+            "must resolve repo_a, not inherited GIT_DIR"
+        );
+        assert_eq!(head.unwrap(), head_a, "head_hash must target repo_a");
+        assert_eq!(prov.unwrap().ordinal, 5);
+    }
+
+    /// Env-hardening guard 2: inherited `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/
+    /// `GIT_CONFIG_VALUE_0` injecting `status.showUntrackedFiles=no` must NOT
+    /// flip [`is_dirty`] to false-clean. `isolated()` drops env config entirely,
+    /// so an untracked-only dirty tree still reports dirty.
+    #[test]
+    fn inherited_git_config_env_does_not_poison_is_dirty() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let tree = blob_tree(&repo, "a.txt", "clean");
+        commit_head(&repo, "c1", tree, &[]);
+        write(&root, "a.txt", "clean");
+        write_index_from_tree(&repo, tree);
+        write(&root, "untracked.txt", "x");
+
+        // SAFETY: per-process nextest isolation (see sibling). Restored below.
+        unsafe {
+            std::env::set_var("GIT_CONFIG_COUNT", "1");
+            std::env::set_var("GIT_CONFIG_KEY_0", "status.showUntrackedFiles");
+            std::env::set_var("GIT_CONFIG_VALUE_0", "no");
+        }
+
+        let dirty = is_dirty(&root);
+
+        unsafe {
+            std::env::remove_var("GIT_CONFIG_COUNT");
+            std::env::remove_var("GIT_CONFIG_KEY_0");
+            std::env::remove_var("GIT_CONFIG_VALUE_0");
+        }
+
+        assert!(
+            dirty.unwrap(),
+            "is_dirty must ignore inherited GIT_CONFIG_* and report the untracked file as dirty"
+        );
+    }
+
+    /// Env-hardening guard 3: inherited `GIT_CONFIG_GLOBAL` pointed at an evil
+    /// global cfg (`[status] showUntrackedFiles = no`) must NOT poison
+    /// [`is_dirty`]. `isolated()` ignores env-referenced global config.
+    #[test]
+    fn inherited_git_config_global_file_does_not_poison_is_dirty() {
+        let (_d, root) = init_repo();
+        let repo = open(&root);
+        let tree = blob_tree(&repo, "a.txt", "clean");
+        commit_head(&repo, "c1", tree, &[]);
+        write(&root, "a.txt", "clean");
+        write_index_from_tree(&repo, tree);
+        write(&root, "untracked.txt", "x");
+
+        let cfg_d = TempDir::new().unwrap();
+        let cfg = path(&cfg_d).join("evil.cfg");
+        std::fs::write(cfg.as_std_path(), "[status]\n\tshowUntrackedFiles = no\n")
+            .expect("write evil cfg");
+
+        // SAFETY: per-process nextest isolation (see sibling). Restored below.
+        unsafe {
+            std::env::set_var("GIT_CONFIG_GLOBAL", cfg.as_std_path());
+        }
+
+        let dirty = is_dirty(&root);
+
+        unsafe {
+            std::env::remove_var("GIT_CONFIG_GLOBAL");
+        }
+
+        assert!(
+            dirty.unwrap(),
+            "is_dirty must ignore inherited GIT_CONFIG_GLOBAL and report the untracked file as dirty"
+        );
+    }
+}

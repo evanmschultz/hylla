@@ -98,8 +98,8 @@ fn confidence_tier_label(tier: ConfidenceTier) -> &'static str {
 #[cfg(test)]
 mod tests {
     use hylla_model::{
-        ArtifactRef, ChangeSet, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder, Version,
-        VersionWindow,
+        ArtifactRef, ChangeSet, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder, Snapshot,
+        SnapshotWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
@@ -120,7 +120,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }
@@ -135,7 +135,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: tier,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }
 

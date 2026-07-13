@@ -1,4 +1,4 @@
-//! The axum dev server: exposes [`hylla_fe_api::FeApi`] as JSON + SSE over a
+//! The axum dev server: exposes [`hylla_fe_api::FeApi`] as JSON over a
 //! REAL libsql [`LibsqlStorage`] core, so Playwright never talks to a
 //! binding-less server backed by fixture data alone (the exact v1 Wails/
 //! Astro-devserver failure `docs/RUST_REWRITE_EVALUATION.md`'s fe-postmortem
@@ -16,24 +16,20 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
-use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::extract::{Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use camino::Utf8PathBuf;
-use futures::stream::{self, Stream};
 use hylla_config::Cascade;
 use hylla_fe_api::{
     ArtifactSummary, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestRequest,
-    IngestRunId, IngestStatus, LiveFeApi, NodeDetail, parse_node_id,
+    IngestSummary, LiveFeApi, NodeDetail, parse_node_id,
 };
 use hylla_model::{ArtifactRef, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
 use hylla_storage::Storage;
 use hylla_storage_libsql::LibsqlStorage;
 use serde::Deserialize;
-use std::convert::Infallible;
-use std::time::Duration;
 
 /// Built-in default for [`resolve_addr`] — the pinned FE devserver bind
 /// address (`docs/MVP_BUILD_PLAN.md`: "the `hylla-fe-api` axum devserver
@@ -169,44 +165,15 @@ async fn enrichment_coverage(
     ))
 }
 
+/// `POST /ingest`: runs a code-only ingest synchronously and returns its
+/// terminal [`IngestSummary`] in the response body (U7 ruling (b) — the
+/// fake-async run-handle + SSE-poll machinery is deleted; the request holds
+/// open until the batch has landed).
 async fn ingest_start(
     State(state): State<AppState>,
     Json(req): Json<IngestRequest>,
-) -> Result<Json<IngestRunId>, FeError> {
+) -> Result<Json<IngestSummary>, FeError> {
     Ok(Json(state.api.ingest_start(req).await?))
-}
-
-/// Streams [`IngestStatus`] for `run_id` over SSE, polling
-/// `FeApi::ingest_status` every 200ms until a terminal (`Completed`/
-/// `Failed`) state, then closing the stream — the "ingest progress via SSE"
-/// half of U7.1's acceptance line.
-async fn ingest_events(
-    State(state): State<AppState>,
-    Path(run_id): Path<String>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let run_id = IngestRunId(run_id);
-    let stream = stream::unfold((state, run_id, false), |(state, run_id, done)| async move {
-        if done {
-            return None;
-        }
-        let status = state.api.ingest_status(&run_id).await;
-        let (event, next_done) = match status {
-            Ok(status @ IngestStatus::Completed(_)) | Ok(status @ IngestStatus::Failed(_)) => {
-                let json = serde_json::to_string(&status).unwrap_or_default();
-                (Event::default().data(json), true)
-            }
-            Ok(status) => {
-                let json = serde_json::to_string(&status).unwrap_or_default();
-                (Event::default().data(json), false)
-            }
-            Err(err) => (Event::default().event("error").data(err.to_string()), true),
-        };
-        if !next_done {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-        Some((Ok(event), (state, run_id, next_done)))
-    });
-    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 /// Ingests [`seed_fixture_repo`] under [`seed_fixture_artifact`] through the
@@ -215,29 +182,20 @@ async fn ingest_events(
 async fn seed_fixture(api: &dyn FeApi) -> Result<(), BoxError> {
     let repo = seed_fixture_repo();
     tracing::info!(%repo, "seeding fixture ingest");
-    let run_id = api
+    let summary = api
         .ingest_start(IngestRequest {
             repo,
             artifact: seed_fixture_artifact(),
-            version: 1,
+            version: "0.0.1".into(),
         })
         .await?;
-    let status = api.ingest_status(&run_id).await?;
-    match status {
-        IngestStatus::Completed(summary) => {
-            tracing::info!(
-                files_ingested = summary.files_ingested,
-                nodes_written = summary.nodes_written,
-                edges_written = summary.edges_written,
-                "fixture seeded"
-            );
-            Ok(())
-        }
-        IngestStatus::Failed(message) => {
-            Err(format!("seed-fixture ingest failed: {message}").into())
-        }
-        other => Err(format!("seed-fixture ingest ended in unexpected state {other:?}").into()),
-    }
+    tracing::info!(
+        files_ingested = summary.files_ingested,
+        nodes_written = summary.nodes_written,
+        edges_written = summary.edges_written,
+        "fixture seeded"
+    );
+    Ok(())
 }
 
 #[tokio::main]
@@ -267,7 +225,6 @@ async fn main() -> Result<(), BoxError> {
         .route("/graph_stats", get(graph_stats))
         .route("/enrichment_coverage", get(enrichment_coverage))
         .route("/ingest", post(ingest_start))
-        .route("/ingest/{run_id}/events", get(ingest_events))
         .with_state(state);
 
     let addr = resolve_addr()?;

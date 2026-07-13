@@ -169,7 +169,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: hylla_model::ConfidenceTier::Extracted,
-            version: hylla_model::VersionWindow::open(hylla_model::Version::new(1)),
+            version: hylla_model::SnapshotWindow::open(hylla_model::Snapshot::new(1)),
         }];
         storage.apply(cs).await.expect("apply");
 

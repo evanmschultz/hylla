@@ -3,7 +3,7 @@
 //! This crate is pure data: no IO, no storage, no LLM dependencies. It exists
 //! so every other Hylla crate (storage adapters, ingest, enrichment, MCP
 //! surface) shares ONE definition of identity (`ArtifactRef`, `Scope`), time
-//! (`Version`/`VersionWindow`), and node addressing (slug derivation,
+//! (`Snapshot`/`SnapshotWindow`), and node addressing (slug derivation,
 //! hierarchical `NodeId`) instead of each subsystem inventing its own — the
 //! exact kind-prefix-string / stringly-sentinel duplication the Go MVP paid
 //! for repeatedly (see `docs/RUST_REWRITE_EVALUATION.md`).
@@ -20,11 +20,12 @@ pub mod locator;
 pub mod node;
 pub mod page;
 pub mod query;
+pub mod release;
 pub mod report;
 pub mod scope;
 pub mod search_types;
 pub mod slug;
-pub mod version;
+pub mod snapshot;
 
 pub use artifact::ArtifactRef;
 pub use blob::{BlobError, BlobRef};
@@ -37,12 +38,13 @@ pub use ids::{NodeId, NodeIdBuilder};
 pub use locator::{HashHex, HashHexError, Locator, LocatorError};
 pub use node::{Node, NodeCore, NodeError, Validate, validate_all};
 pub use page::Page;
-pub use query::{EdgeQuery, NodeQuery};
+pub use query::{EdgeQuery, NodeQuery, SnapshotPredicate};
+pub use release::{SemverComponent, Version, VersionInfo};
 pub use report::ApplyReport;
 pub use scope::Scope;
 pub use search_types::{SearchHit, SearchQuery};
 pub use slug::{SlugDeduper, derive_slug};
-pub use version::{Version, VersionWindow};
+pub use snapshot::{Snapshot, SnapshotWindow};
 
 use thiserror::Error;
 
@@ -62,10 +64,52 @@ pub enum ModelError {
     #[error("branch must not be empty")]
     EmptyBranch,
 
-    /// A [`version::VersionWindow`] may only close forward: `version_end` must
-    /// be strictly greater than `version_start`. This is the same
+    /// A [`snapshot::SnapshotWindow`] may only close forward: `version_end`
+    /// must be strictly greater than `version_start`. This is the same
     /// forward-only-ingest invariant enforced at the storage `apply()` layer,
     /// expressed here so the pure type cannot represent an invalid window.
-    #[error("version window must close forward: start={start} end={end}")]
+    #[error("snapshot window must close forward: start={start} end={end}")]
     NonForwardVersion { start: i64, end: i64 },
+
+    /// [`snapshot::Snapshot::working`] was given a working sub-sequence
+    /// outside `1..SCALE` — `seq < 1` (incl. NEGATIVE) aliases/underflows the
+    /// committed band (`working(3,-1)` would encode `2_999_999`, colliding with
+    /// `working(2,999_999)`), `>= SCALE` leaks into the next band. Rejected
+    /// loudly, never clamped (SPEC §6.7.6.x three-tier temporal encoding).
+    #[error("working snapshot seq {seq} out of range 1..SCALE")]
+    WorkingSeqOutOfRange { seq: i64 },
+
+    /// A [`snapshot::Snapshot`] band multiply/add would overflow `i64`
+    /// (`checked_mul`/`checked_add` returned `None`). Surfaced rather than
+    /// silently wrapping (release) or panicking (debug), which would collapse
+    /// distant committed bands onto each other.
+    #[error("snapshot band {band} overflows i64 at SCALE")]
+    SnapshotBandOverflow { band: i64 },
+
+    /// A [`snapshot::Snapshot`] band was NEGATIVE. A snapshot = ingest/edit
+    /// count, monotone from `0`; a negative band cannot be a real version and
+    /// `n * SCALE` for `n < 0` would sort before band `0`. Distinct from
+    /// [`ModelError::SnapshotBandOverflow`] because negatives don't overflow —
+    /// they must be rejected by an explicit sign guard.
+    #[error("snapshot band {band} must not be negative")]
+    SnapshotBandNegative { band: i64 },
+
+    /// [`snapshot::Snapshot::promote`] was called on an already-committed
+    /// snapshot (nothing to collapse). A double-commit is a caller bug, not a
+    /// silent no-op.
+    #[error("cannot promote already-committed snapshot (value={value})")]
+    PromoteNotWorking { value: i64 },
+
+    /// [`release::Version::from_semver`] was given a semver component
+    /// `>= 2^21` ([`release::Version::MAX_COMPONENT`]). Rejected loudly rather
+    /// than masking to the low 21 bits, which would alias distinct releases
+    /// onto one packed value (SPEC §3.1.2.1 fail-loud). `component` names which
+    /// field overflowed so callers branch typed, never on `Display` text.
+    #[error("semver {component:?} component {value} exceeds max 2^21")]
+    SemverOverflow {
+        /// Which of major/minor/patch overflowed.
+        component: release::SemverComponent,
+        /// The offending component value.
+        value: u32,
+    },
 }

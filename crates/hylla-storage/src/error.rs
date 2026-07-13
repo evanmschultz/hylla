@@ -51,11 +51,137 @@ pub enum StorageError {
     #[error("changeset failed validation, no writes performed: {0}")]
     Validation(#[from] hylla_model::ChangeSetError),
 
+    /// `apply_cas` found the target node's open row no longer matches its
+    /// [`crate::CasExpectation`] (SPEC §6.7.6.2): it was concurrently mutated,
+    /// evicted, or returned to a prior content value (ABA, caught by
+    /// `version_start`) between the GDD file-edit resolve and the graph-leg
+    /// write. A LOUD failure with zero writes — never a silent no-op that
+    /// would leave the landed file edit orphaned from its graph projection.
+    #[error("CAS drift on node {id}: {detail}")]
+    CasDrift {
+        /// The node whose open row failed the compare-and-set.
+        id: NodeId,
+        /// Which field drifted (version_start / region_hash / no open row),
+        /// for diagnostics — callers branch on the VARIANT, never this text.
+        detail: String,
+    },
+
+    /// `record_snapshot_version` was asked to record a mapping for an
+    /// `(artifact_id, branch, snapshot)` key that already has a row (SPEC
+    /// §3.1.2.2, F4 ruling). The snapshot↔version mapping is WRITE-ONCE: a
+    /// re-record is a caller bug (double-ingest / double-commit at one
+    /// snapshot), surfaced LOUD with zero overwrite so a wrong version/hash can
+    /// never silently replace the durable mapping a time-travel deps query
+    /// depends on. Callers branch on the VARIANT, never the text.
+    #[error("snapshot-version mapping already recorded for {artifact} at snapshot {snapshot}")]
+    SnapshotVersionConflict {
+        /// The artifact key whose mapping already exists.
+        artifact: ArtifactRef,
+        /// The snapshot value (packed `i64`) that already carries a row.
+        snapshot: i64,
+    },
+
+    /// [`crate::traits::Storage::advance_working`]'s compare-and-set did not
+    /// hold (F5 substrate, DL-5): the open row the GDD working-band edit
+    /// targeted drifted its working snapshot or its `region_hash`, or was
+    /// evicted / duplicated / lost its locator between the caller's read and
+    /// the advance. A LOUD, zero-write reject carrying a typed
+    /// [`WorkingAdvanceConflict`] discriminant — callers branch on the
+    /// discriminant, NEVER on `Display` text — never the silent 0-row no-op an
+    /// in-place `UPDATE ... WHERE version_start = ?` would otherwise become.
+    #[error("working-advance conflict on node {id}: {conflict}")]
+    WorkingAdvance {
+        /// The node whose open row failed the compare-and-set.
+        id: NodeId,
+        /// Which invariant the open row violated (typed, branchable).
+        conflict: WorkingAdvanceConflict,
+    },
+
+    /// [`crate::traits::Storage::advance_working`]/[`advance_working_set`]'s
+    /// DEFAULT reject: an adapter that does not back the GDD working band (any
+    /// storage double that is not the embedded libsql adapter) inherits a
+    /// fail-loud "unsupported" rather than a silent success. The embedded
+    /// adapter OVERRIDES both trait methods with the real in-place primitive
+    /// and never returns this.
+    ///
+    /// [`advance_working_set`]: crate::traits::Storage::advance_working_set
+    #[error("working-advance is not supported by this storage adapter")]
+    WorkingAdvanceUnsupported,
+
+    /// [`crate::traits::Storage::advance_working_set`] was handed an EMPTY
+    /// request set. A GDD intersection fold with no nodes is a caller bug, not
+    /// a silent no-op — surfaced LOUD so an empty fold can never be mistaken
+    /// for a successful zero-node advance.
+    #[error("advance_working_set was given an empty request set")]
+    WorkingAdvanceEmptySet,
+
     /// An adapter-internal failure (transport, driver, serialization) that
     /// callers cannot branch on by variant — wrapped opaquely so this crate
     /// never needs to depend on `libsql`/driver crates to express it.
     #[error("storage backend error: {0}")]
     Backend(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
+}
+
+/// The typed discriminant of a [`StorageError::WorkingAdvance`] — the specific
+/// invariant the open row violated when [`crate::traits::Storage::advance_working`]
+/// ran its compare-and-set (SPEC §6.7.6.1/§6.7.6.2, DL-5). Kept a separate,
+/// exhaustively-branchable enum (never a free-text `detail` string) so a GDD
+/// caller can react per case — retry on `StaleSeq`, re-anchor on `RegionHash`,
+/// fail the session on a corrupt-lineage `MultipleOpenRows` — without ever
+/// string-matching.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum WorkingAdvanceConflict {
+    /// The open row's stored working snapshot is not the one the caller
+    /// expected — a concurrent advance moved the seq (or a stale handle). ABA
+    /// is closed by this same check: content A→B→A restores `region_hash` but
+    /// every advance bumps the seq, so a stale expectation can never match.
+    #[error("stale working seq: open row carries snapshot {actual}, caller expected {expected}")]
+    StaleSeq {
+        /// The packed working snapshot the caller's expectation carried.
+        expected: i64,
+        /// The packed working snapshot the open row actually carries.
+        actual: i64,
+    },
+    /// The open row's locator anchors a different `region_hash` than the
+    /// caller resolved against — a concurrent edit changed this node's content
+    /// (§6.7.6.1).
+    #[error("region_hash drift: open row anchors {actual}, caller expected {expected}")]
+    RegionHash {
+        /// The `region_hash` the caller's expectation carried.
+        expected: String,
+        /// The `region_hash` the open row's locator actually anchors.
+        actual: String,
+    },
+    /// No open row exists for the node identity — it was evicted or never
+    /// ingested, so there is nothing to advance.
+    #[error("no open row for the node identity (evicted or never ingested)")]
+    NoOpenRow,
+    /// A [`crate::WorkingSetOp::Open`] (mid-session file CREATE / move
+    /// DESTINATION) targeted an identity that ALREADY has an open row — the
+    /// anti-clobber gate an open asserts (there is no prior row to advance, so
+    /// finding one is a live-path/divergence collision, not a silent overwrite).
+    /// The whole-file create/move legs pre-check this BEFORE touching disk, so a
+    /// caller normally never sees it; it remains the LOUD fold-time reject for a
+    /// row that appeared between that pre-check and the atomic open.
+    #[error(
+        "an open row already exists for the node identity (cannot open a fresh working row over it)"
+    )]
+    AlreadyOpen,
+    /// More than one open row shares the identity — corrupt version lineage
+    /// (the crate's "at most one open row per identity" invariant is broken);
+    /// surfaced loudly rather than advancing an arbitrary one.
+    #[error("multiple open rows for the node identity (corrupt version lineage)")]
+    MultipleOpenRows,
+    /// The open row carries no locator, so there is no `region_hash` to anchor
+    /// the content CAS against.
+    #[error("open row has no locator to anchor a region_hash compare-and-set against")]
+    NoLocator,
+    /// One [`crate::traits::Storage::advance_working_set`] batch named the same
+    /// node identity twice — a double-advance in ONE atomic fold is ambiguous
+    /// (which edit wins, at what seq), so it is a typed zero-write reject
+    /// rather than silently applying one and dropping the other.
+    #[error("node identity appears more than once in one advance_working_set batch")]
+    DuplicateNode,
 }
 
 #[cfg(test)]
@@ -92,6 +218,24 @@ mod tests {
         let err = StorageError::Backend(Box::new(inner));
         assert!(err.to_string().contains("storage backend error"));
         assert!(std::error::Error::source(&err).is_some());
+    }
+
+    #[test]
+    fn snapshot_version_conflict_displays_key_and_is_branchable() {
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let err = StorageError::SnapshotVersionConflict {
+            artifact: artifact.clone(),
+            snapshot: 2_000_000,
+        };
+        assert_eq!(
+            err.to_string(),
+            "snapshot-version mapping already recorded for github.com/me/foo@main at snapshot 2000000"
+        );
+        assert!(matches!(
+            err,
+            StorageError::SnapshotVersionConflict { artifact: a, snapshot }
+                if a == artifact && snapshot == 2_000_000
+        ));
     }
 
     #[test]

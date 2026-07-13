@@ -24,7 +24,7 @@ use crate::enrichment::Enrichment;
 use crate::ids::NodeId;
 use crate::locator::{Locator, LocatorError};
 use crate::scope::Scope;
-use crate::version::VersionWindow;
+use crate::snapshot::SnapshotWindow;
 
 /// The per-item validation contract for anything a `ChangeSet` can carry.
 ///
@@ -125,7 +125,7 @@ pub struct Node {
     pub core: NodeCore,
     /// The `(version_start, version_end)` lineage window this row is valid
     /// for (SPEC §3.1.2).
-    pub version: VersionWindow,
+    pub version: SnapshotWindow,
     /// Enrichment state, once the bottom-up summary pipeline has reached
     /// this node; `None` before enrichment (or forever, for a node that is
     /// itself content only, never a summary target).
@@ -220,7 +220,7 @@ mod tests {
     fn node_validate_delegates_to_core() {
         let node = Node {
             core: node_core(),
-            version: VersionWindow::open(crate::version::Version::new(1)),
+            version: SnapshotWindow::open(crate::snapshot::Snapshot::new(1)),
             enrichment: None,
         };
         assert!(node.validate().is_ok());
@@ -229,7 +229,7 @@ mod tests {
         invalid_core.kind = SmolStr::default();
         let node = Node {
             core: invalid_core,
-            version: VersionWindow::open(crate::version::Version::new(1)),
+            version: SnapshotWindow::open(crate::snapshot::Snapshot::new(1)),
             enrichment: None,
         };
         assert_eq!(node.validate().unwrap_err(), NodeError::EmptyKind);

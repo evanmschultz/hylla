@@ -5,13 +5,11 @@
 //! Per `docs/MVP_BUILD_PLAN.md` U7.1's acceptance line, this crate's `FeApi`
 //! surface is exactly: artifacts list, `graph_view` (decl-level granularity,
 //! folding info, and concept communities), `search`, node detail,
-//! `graph_stats`, ingest start/progress, enrichment coverage. The fuller
+//! `graph_stats`, synchronous ingest, enrichment coverage. The fuller
 //! seventeen-method sketch in `docs/RUST_REWRITE_EVALUATION.md` is a
 //! later-wave superset, not this unit's scope.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::Json;
@@ -26,14 +24,14 @@ use hylla_ingest::router::Route;
 use hylla_ingest::walker;
 use hylla_model::{
     ArtifactRef, ChangeSet, EdgeFamily, EdgeQuery, Node, NodeId, NodeQuery, Page, Scope, SearchHit,
-    SearchQuery, Version,
+    SearchQuery, Snapshot,
 };
 use hylla_search::analytics::GraphStats;
-use hylla_storage::{ArtifactMeta, Storage, StorageError};
+use hylla_storage::{ArtifactMeta, SnapshotVersion, Storage, StorageError};
 
 use crate::dto::{
     ArtifactSummary, EnrichmentCoverage, FeError, GraphNode, GraphView, GraphViewQuery,
-    IngestRequest, IngestRunId, IngestStatus, IngestSummary, NodeDetail, passes_decl_level_filter,
+    IngestRequest, IngestSummary, NodeDetail, passes_decl_level_filter,
 };
 
 /// The FE-facing capability surface: everything the axum devserver /
@@ -62,17 +60,12 @@ pub trait FeApi: Send + Sync {
     /// Whole-scope (or whole-store, if `scope` is `None`) graph counts.
     async fn graph_stats(&self, scope: Option<Scope>) -> Result<GraphStats, FeError>;
 
-    /// Starts a code-only ingest run in the background, returning a handle
-    /// to poll/stream via [`FeApi::ingest_status`].
-    async fn ingest_start(&self, req: IngestRequest) -> Result<IngestRunId, FeError>;
-
-    /// The current state of a run started via [`FeApi::ingest_start`].
-    ///
-    /// # Errors
-    /// [`FeError::IngestRunNotFound`] if `id` was never issued by this
-    /// process (there is no persistence across restarts — a run handle is
-    /// process-lifetime, matching the devserver's own in-memory scope).
-    async fn ingest_status(&self, id: &IngestRunId) -> Result<IngestStatus, FeError>;
+    /// Runs a code-only ingest SYNCHRONOUSLY and returns its terminal
+    /// [`IngestSummary`] — the call resolves only once the batch `apply`
+    /// has landed (or the run has failed as `Err`). No background task, no
+    /// run handle, no status polling: the returned summary IS the outcome,
+    /// so a failure can never present as a silently-stuck run.
+    async fn ingest_start(&self, req: IngestRequest) -> Result<IngestSummary, FeError>;
 
     /// Bottom-up-summary coverage for one artifact's scope.
     async fn enrichment_coverage(
@@ -131,6 +124,28 @@ impl NodeLookup for StorageNodeLookup<'_> {
     }
 }
 
+/// Next COMMITTED ingest snapshot for `artifact` — band `N+1` where `N` is the
+/// current max committed band, or `committed(1)` for a first ingest. MIRRORS
+/// `hylla-cli`'s `cmd::ingest::next_committed_snapshot` (V6 reference): ingest-
+/// count semantics so no fe-api ingest writes the raw sub-`SCALE` band-0
+/// snapshot a GDD edit / reconcile sweep would treat as working-band residue
+/// (DL-18). Fail-loud on any storage read error or band overflow.
+async fn next_committed_snapshot(
+    storage: &dyn Storage,
+    artifact: &ArtifactRef,
+) -> Result<Snapshot, FeError> {
+    let next_band = match storage.get_artifact(artifact).await {
+        Ok(meta) => {
+            let band = meta.latest_version.band();
+            band.checked_add(1)
+                .ok_or(hylla_model::ModelError::SnapshotBandOverflow { band })?
+        }
+        Err(StorageError::ArtifactNotFound(_)) => 1,
+        Err(other) => return Err(FeError::Storage(other)),
+    };
+    Ok(Snapshot::committed(next_band)?)
+}
+
 /// Walks `repo`, parses+builds every byte-addressable (`Route::Bage`) file
 /// via `hylla_ingest`'s own [`FileParser`]/[`CodeBuilder`], and lands the
 /// batch through `storage.apply` — enforcing the same forward-only re-ingest
@@ -151,7 +166,7 @@ async fn run_code_ingest(
     storage: &dyn Storage,
     repo: &Utf8Path,
     artifact: ArtifactRef,
-    version: Version,
+    version: Snapshot,
 ) -> Result<IngestSummary, FeError> {
     match storage.get_artifact(&artifact).await {
         Ok(meta) if !version.is_forward_from(meta.latest_version) => {
@@ -248,33 +263,13 @@ async fn run_code_ingest(
 /// (future) Tauri command shim hold.
 pub struct LiveFeApi {
     storage: Arc<dyn Storage>,
-    ingest_runs: Mutex<HashMap<IngestRunId, IngestStatus>>,
-    next_run_id: AtomicU64,
 }
 
 impl LiveFeApi {
     /// Builds a `LiveFeApi` over `storage`. Callers are responsible for
     /// having already called `storage.ensure_schema()`.
     pub fn new(storage: Arc<dyn Storage>) -> Self {
-        Self {
-            storage,
-            ingest_runs: Mutex::new(HashMap::new()),
-            next_run_id: AtomicU64::new(1),
-        }
-    }
-
-    /// Runs [`run_code_ingest`] synchronously against this instance's
-    /// storage and returns the resulting [`IngestSummary`]/error — the
-    /// blocking-call half of `ingest_start`'s spawn-and-poll shape, split
-    /// out so tests can call it directly without a background task.
-    async fn ingest_now(&self, req: &IngestRequest) -> Result<IngestSummary, FeError> {
-        run_code_ingest(
-            self.storage.as_ref(),
-            &req.repo,
-            req.artifact.clone(),
-            Version::new(req.version),
-        )
-        .await
+        Self { storage }
     }
 }
 
@@ -380,42 +375,39 @@ impl FeApi for LiveFeApi {
         Ok(hylla_search::analytics::graph_stats(self.storage.as_ref(), scope).await?)
     }
 
-    async fn ingest_start(&self, req: IngestRequest) -> Result<IngestRunId, FeError> {
-        let seq = self.next_run_id.fetch_add(1, Ordering::SeqCst);
-        let run_id = IngestRunId(format!("ingest-{seq}"));
-        {
-            let mut runs = self
-                .ingest_runs
-                .lock()
-                .expect("ingest_runs mutex is never held across an await point");
-            runs.insert(run_id.clone(), IngestStatus::Running);
-        }
+    async fn ingest_start(&self, req: IngestRequest) -> Result<IngestSummary, FeError> {
+        // Bit-pack the release identity FIRST — before ANY ingest write —
+        // through the shared semver→`Version` encoding (the exact path CLI/MCP
+        // use). A malformed string fails HERE, stranding no rows; a well-formed
+        // one records byte-identically, so the `snapshot_versions.version` column
+        // stays one encoding (else the V4 range resolver mis-orders).
+        let version = hylla_model::release::Version::parse_semver(&req.version)?;
 
-        let outcome = self.ingest_now(&req).await;
-
-        let status = match outcome {
-            Ok(summary) => IngestStatus::Completed(summary),
-            Err(err) => IngestStatus::Failed(err.to_string()),
-        };
-        {
-            let mut runs = self
-                .ingest_runs
-                .lock()
-                .expect("ingest_runs mutex is never held across an await point");
-            runs.insert(run_id.clone(), status);
-        }
-
-        Ok(run_id)
-    }
-
-    async fn ingest_status(&self, id: &IngestRunId) -> Result<IngestStatus, FeError> {
-        let runs = self
-            .ingest_runs
-            .lock()
-            .expect("ingest_runs mutex is never held across an await point");
-        runs.get(id)
-            .cloned()
-            .ok_or_else(|| FeError::IngestRunNotFound(id.0.clone()))
+        // Snapshot = auto ingest-count committed band (DL-18) — mirrors the CLI /
+        // MCP ingest path, so no fe-api ingest ever writes the raw sub-`SCALE`
+        // band-0 `Snapshot::new(req.version)` a later GDD edit / reconcile sweep
+        // would destroy. The caller's `req.version` is a release identity routed
+        // to the write-once mapping below, NEVER the snapshot axis.
+        let snapshot = next_committed_snapshot(self.storage.as_ref(), &req.artifact).await?;
+        let summary = run_code_ingest(
+            self.storage.as_ref(),
+            &req.repo,
+            req.artifact.clone(),
+            snapshot,
+        )
+        .await?;
+        self.storage
+            .record_snapshot_version(
+                &req.artifact,
+                &SnapshotVersion {
+                    snapshot,
+                    version: Some(version.value()),
+                    label: None,
+                    git_hash: None,
+                },
+            )
+            .await?;
+        Ok(summary)
     }
 
     async fn enrichment_coverage(
@@ -452,7 +444,7 @@ impl FeApi for LiveFeApi {
 #[cfg(test)]
 mod tests {
     use camino::Utf8PathBuf;
-    use hylla_model::{ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, VersionWindow};
+    use hylla_model::{ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, SnapshotWindow};
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
@@ -486,7 +478,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }
@@ -501,7 +493,7 @@ mod tests {
                 &artifact,
                 &ArtifactMeta {
                     display_name: "fixture".to_string(),
-                    latest_version: Version::new(1),
+                    latest_version: Snapshot::new(1),
                 },
             )
             .await
@@ -565,7 +557,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 1.0,
             confidence_tier: hylla_model::ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         };
         storage
             .apply(ChangeSet {
@@ -645,7 +637,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: hylla_model::ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         };
         storage
             .apply(ChangeSet {
@@ -746,22 +738,42 @@ mod tests {
         let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
 
         let artifact = ArtifactRef::new("github.com/hylla-io/ingest-fixture", "main").unwrap();
-        let run_id = api
+        let summary = api
             .ingest_start(IngestRequest {
                 repo,
                 artifact: artifact.clone(),
-                version: 1,
+                version: "0.0.1".into(),
             })
             .await
-            .expect("ingest_start");
-
-        let status = api.ingest_status(&run_id).await.expect("ingest_status");
-        let summary = match status {
-            IngestStatus::Completed(summary) => summary,
-            other => panic!("expected Completed, got {other:?}"),
-        };
+            .expect("ingest_start returns the terminal summary synchronously");
         assert_eq!(summary.files_ingested, 1);
         assert!(summary.nodes_written > 0);
+
+        // DL-18: the snapshot is auto-derived at the COMMITTED band (never the
+        // caller's raw `version`), so the artifact head + every node row land on
+        // the committed(1) boundary (`% SCALE == 0`), not a sub-`SCALE` band-0
+        // value a later GDD edit / reconcile sweep would destroy.
+        assert_eq!(
+            storage
+                .get_artifact(&artifact)
+                .await
+                .unwrap()
+                .latest_version,
+            Snapshot::committed(1).unwrap(),
+            "first ingest lands committed band 1"
+        );
+        let mut node_stream = storage.nodes(NodeQuery {
+            scope: Some(Scope::Artifact(artifact.clone())),
+            ..Default::default()
+        });
+        let mut saw_node = false;
+        while let Some(node) = node_stream.next().await {
+            saw_node = true;
+            let vs = node.unwrap().version.version_start.value();
+            assert_eq!(vs % Snapshot::SCALE, 0, "node {vs} on a committed boundary");
+            assert_eq!(vs, Snapshot::committed(1).unwrap().value());
+        }
+        assert!(saw_node, "ingest wrote nodes");
 
         let stats = api
             .graph_stats(Some(Scope::Artifact(artifact)))
@@ -770,21 +782,91 @@ mod tests {
         assert!(stats.nodes_by_kind.contains_key("code.function_item"));
     }
 
+    /// G-encoding: a fe-api-recorded release version is bit-packed through the
+    /// SAME shared encoding CLI/MCP use, so the stored `snapshot_versions.
+    /// version` equals `Version::from_semver(..)` byte-for-byte. Pre-fix the raw
+    /// caller `i64` was stored un-packed, mixing encodings in one column.
     #[tokio::test]
-    async fn ingest_status_on_an_unknown_run_id_is_a_typed_not_found() {
-        let storage = store().await;
-        let api = LiveFeApi::new(storage);
-        let err = api
-            .ingest_status(&IngestRunId("does-not-exist".to_string()))
-            .await
-            .expect_err("unknown run id must error");
-        assert!(matches!(err, FeError::IngestRunNotFound(_)));
-    }
-
-    #[tokio::test]
-    async fn ingest_start_rejects_a_non_forward_re_ingest() {
+    async fn fe_api_release_version_bitpacks_identically_to_cli() {
+        use hylla_model::release::Version;
         let storage = store().await;
         let api = LiveFeApi::new(storage.clone());
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        let artifact = ArtifactRef::new("github.com/hylla-io/fe-encoding", "main").unwrap();
+
+        api.ingest_start(IngestRequest {
+            repo,
+            artifact: artifact.clone(),
+            version: "1.2.3".into(),
+        })
+        .await
+        .expect("ingest_start");
+
+        let rows = storage
+            .snapshot_versions(&artifact)
+            .await
+            .expect("snapshot_versions");
+        assert_eq!(rows.len(), 1, "one mapping row recorded");
+        assert_eq!(
+            rows[0].version,
+            Some(Version::from_semver(1, 2, 3).unwrap().value()),
+            "fe-api-recorded version == CLI bit-pack"
+        );
+    }
+
+    /// G-encoding: a malformed release string is rejected UP-FRONT — before any
+    /// ingest write — leaving NO ingested artifact and NO mapping row. Locks the
+    /// "disk/graph mutation must not precede a rejectable parse" ordering.
+    #[tokio::test]
+    async fn fe_api_malformed_release_version_records_no_mapping_row() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        let artifact = ArtifactRef::new("github.com/hylla-io/fe-bad-encoding", "main").unwrap();
+
+        let err = api
+            .ingest_start(IngestRequest {
+                repo,
+                artifact: artifact.clone(),
+                version: "1.2".into(),
+            })
+            .await
+            .expect_err("malformed release version must be a loud reject");
+        assert!(
+            matches!(err, FeError::ReleaseVersion(_)),
+            "typed ReleaseVersion reject, got {err:?}"
+        );
+        assert!(
+            matches!(
+                storage.get_artifact(&artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "malformed version left no ingested artifact"
+        );
+        assert!(
+            storage
+                .snapshot_versions(&artifact)
+                .await
+                .expect("snapshot_versions")
+                .is_empty(),
+            "malformed version left no mapping row"
+        );
+    }
+
+    /// The forward-only guard in [`run_code_ingest`] is auto-satisfied by the
+    /// ingest-count snapshot through `ingest_start` (always band `N+1`), so it is
+    /// exercised directly here: a deliberately non-forward snapshot handed to
+    /// `run_code_ingest` is a LOUD `Err`, never a silent no-op — the guard the
+    /// public path relies on structurally.
+    #[tokio::test]
+    async fn run_code_ingest_rejects_a_non_forward_snapshot() {
+        let storage = store().await;
         let artifact =
             ArtifactRef::new("github.com/hylla-io/forward-guard-fixture", "main").unwrap();
         storage
@@ -792,24 +874,22 @@ mod tests {
                 &artifact,
                 &ArtifactMeta {
                     display_name: "fixture".to_string(),
-                    latest_version: Version::new(5),
+                    latest_version: Snapshot::committed(3).unwrap(),
                 },
             )
             .await
-            .expect("seed prior version");
+            .expect("seed prior committed band 3");
 
         let dir = TempDir::new().expect("tempdir");
         let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
-        let run_id = api
-            .ingest_start(IngestRequest {
-                repo,
-                artifact,
-                version: 1,
-            })
-            .await
-            .expect("ingest_start always returns a run id");
-
-        let status = api.ingest_status(&run_id).await.expect("ingest_status");
-        assert!(matches!(status, IngestStatus::Failed(_)));
+        let err = run_code_ingest(
+            storage.as_ref(),
+            &repo,
+            artifact,
+            Snapshot::committed(2).unwrap(),
+        )
+        .await
+        .expect_err("a non-forward snapshot must be rejected");
+        assert!(matches!(err, FeError::Storage(_)));
     }
 }

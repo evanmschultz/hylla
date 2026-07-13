@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 use hylla_deps::{CargoManifestParser, DriftKind, ManifestParser};
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId,
-    NodeIdBuilder, Scope, Version, VersionWindow,
+    NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage_libsql::LibsqlStorage;
 use pretty_assertions::assert_eq;
@@ -27,7 +27,7 @@ fn seed_node(name: &str, kind: &str) -> Node {
             locator: None,
             content: None,
         },
-        version: VersionWindow::open(Version::new(1)),
+        version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
     }
 }
@@ -42,7 +42,7 @@ fn flags_edge(from: &NodeId, to: &NodeId, artifact: &ArtifactRef) -> Edge {
         algo_provenance: "test-fixture@0.0.0".into(),
         confidence: 0.7,
         confidence_tier: ConfidenceTier::Inferred,
-        version: VersionWindow::open(Version::new(2)),
+        version: SnapshotWindow::open(Snapshot::new(2)),
     }
 }
 
@@ -142,7 +142,7 @@ async fn cross_surface_join_spans_deps_ci_and_docker_findings_on_one_graph() {
     let report = hylla_deps::land_drift_findings(
         &storage,
         &artifact,
-        Version::new(2),
+        Snapshot::new(2),
         &"Cargo.toml".into(),
         &drifts,
         &targets,

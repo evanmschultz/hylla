@@ -18,8 +18,8 @@ use std::num::NonZeroU32;
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use hylla_model::{
-    ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, Node, NodeId,
-    NodeQuery, Page, Scope, SearchHit, SearchQuery,
+    ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, HashHex, Node,
+    NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
 };
 use serde::{Deserialize, Serialize};
 
@@ -37,7 +37,373 @@ pub struct ArtifactMeta {
     /// Human-readable label for the artifact (e.g. a repo's display name).
     pub display_name: String,
     /// The highest version this artifact has been ingested at.
-    pub latest_version: hylla_model::Version,
+    pub latest_version: hylla_model::Snapshot,
+}
+
+/// One persisted snapshot↔version mapping row (SPEC §3.1.2.2, F4 ruling).
+///
+/// Links a committed [`Snapshot`] to the release identity it corresponds to,
+/// so a later time-travel deps-context query (§3.1.2 named consumer) can turn
+/// a release-version or git-hash range into snapshot bounds. Written write-once
+/// at ingest (V6) and `hylla_gdd_commit` (V3); read back by the MCP range
+/// resolver (V4). This unit lands the surface + contract lock only.
+///
+/// Storage stays snapshot/int-domain (F12): `version` is the raw release
+/// identity `i64` (the eventual `hylla_model::Version::value()` packing),
+/// carried opaquely here rather than as a release type — the storage layer
+/// never interprets it. Every release-side field is `Option`: an artifact with
+/// no release notion (§3.1.2.1) records a `version: None` row, and a
+/// non-git ingest records `git_hash: None`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotVersion {
+    /// The committed snapshot this mapping is keyed at (packed `i64`).
+    pub snapshot: Snapshot,
+    /// The release-identity `i64`, or `None` when the artifact has no release
+    /// notion (§3.1.2.1) — stored `NULL`, never coerced to `0`.
+    pub version: Option<i64>,
+    /// The display/prerelease label carried alongside the packed release
+    /// value (never itself packed), or `None`.
+    pub label: Option<String>,
+    /// The source commit hash provenance for this snapshot, or `None` for a
+    /// non-git ingest.
+    pub git_hash: Option<String>,
+}
+
+/// The graph-leg compare-and-set expectation for one GDD edit (SPEC
+/// §6.7.6.2).
+///
+/// A GDD file edit lands file-first; the graph leg then re-ingests the edited
+/// node in a SEPARATE short transaction ([`Storage::apply_cas`]). Between the
+/// `node_id → locator` resolve and that graph write, another writer could
+/// have mutated the same node. This expectation is the compare-and-set
+/// predicate that closes that window: the write proceeds ONLY if the node's
+/// currently-open row still matches BOTH fields — otherwise the drift is a
+/// LOUD [`crate::StorageError::CasDrift`], never a silent no-op that orphans
+/// the already-landed file edit from its graph projection.
+///
+/// - `expected_version_start` — the node's monotonic snapshot lineage
+///   (§3.1.2, forward-only §3.1.13). This is what closes ABA: content
+///   A→B→A returns `region_hash` to its original value, but every STRUCTURAL
+///   mutation bumps `version_start`, so a stale expectation can never match a
+///   round-tripped row. (Enrichment submits write in place at the SAME
+///   `version_start` and are invisible to this gate — which is why
+///   [`Storage::apply_cas`] grafts the open row's enrichment inside its own
+///   transaction instead of trusting the batch's.)
+/// - `expected_region_hash` — the content anchor: the pre-edit `region_hash`
+///   the file leg was resolved against. A concurrent edit to THIS node
+///   changes it (§6.7.6.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CasExpectation {
+    /// Identity of the node the CAS gates.
+    pub node_id: NodeId,
+    /// The `version_start` the node's open row must still carry.
+    pub expected_version_start: Snapshot,
+    /// The `region_hash` the node's open-row locator must still carry.
+    pub expected_region_hash: HashHex,
+}
+
+/// One in-progress GDD working-band edit to apply via
+/// [`Storage::advance_working`] (F5 substrate, DL-5 ruling).
+///
+/// The edit's SESSION IDENTITY is inferred from the target's open-row state,
+/// not carried here: whether this is a session's first edit (committed open
+/// row) or an in-place advance (working open row) is decided by the adapter
+/// from `expected_snapshot`, so a caller cannot desync a session flag from the
+/// actual row band.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkingAdvance {
+    /// The NEW state of the edited node. Its identity (`core.id` + `core.scope`)
+    /// selects the open row to advance; its `core` fields (name/kind/locator/
+    /// content) become the row's new content. `version` is IGNORED — the new
+    /// working snapshot is DERIVED (see [`Storage::advance_working`]), never
+    /// trusted from the caller, so a wrong band/seq is unspoofable.
+    pub node: Node,
+    /// The snapshot the currently-open row MUST still carry for the CAS to
+    /// pass: `committed(N)` on a session's FIRST edit, `working(N, seq)` on
+    /// every subsequent in-place advance.
+    pub expected_snapshot: Snapshot,
+    /// The `region_hash` the open row's locator MUST still anchor — the
+    /// per-node content OCC gate (§6.7.6.1); a concurrent edit to this node
+    /// changes it.
+    pub expected_region_hash: HashHex,
+}
+
+/// A window-CLOSE leg of a GDD working-band fold (DL-11) — a mid-session
+/// deletion. Unlike [`WorkingAdvance`] it mints NO successor row: the target's
+/// single open row is closed at `working(N, next seq)` so the node is INVISIBLE
+/// at HEAD yet still resolvable at a prior committed `as_of` (its committed
+/// history stays intact — the deletion lives entirely in the working band until
+/// `hylla_gdd_commit` re-stamps it).
+///
+/// Carries only the identity + CAS expectation (no new `Node`): a delete has no
+/// new content to write, so requiring a well-formed successor node would be
+/// dead weight and would force the caller to fabricate one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkingClose {
+    /// The scope selecting the open row to close (with `id`).
+    pub scope: Scope,
+    /// Identity of the node whose open row is closed.
+    pub id: NodeId,
+    /// The snapshot the currently-open row MUST still carry for the CAS to
+    /// pass — `committed(N)` when closing a committed row, `working(N, seq)`
+    /// when closing an already-working row (DL-11 close-of-committed and
+    /// close-of-working both legal).
+    pub expected_snapshot: Snapshot,
+    /// The `region_hash` the open row's locator MUST still anchor — the
+    /// per-node content OCC gate (§6.7.6.1); a concurrent edit changes it.
+    pub expected_region_hash: HashHex,
+}
+
+/// An OPEN leg of a GDD working-band fold — inserts the FIRST working row for a
+/// node identity that currently has NO open row (a mid-session file CREATE, or a
+/// `move` DESTINATION), at the caller-derived `working(N, seq)`.
+///
+/// Unlike [`WorkingAdvance`]/[`WorkingClose`] (which CAS a node's EXISTING open
+/// row) an open asserts the ABSENCE of one: an existing open row for the
+/// identity is a typed [`crate::error::WorkingAdvanceConflict::AlreadyOpen`]
+/// reject, never a silent second-open that would break the one-open-row-per-
+/// identity invariant. It carries NO `expected_snapshot`/`region_hash` CAS —
+/// there is no prior row to anchor against; the open-row-absence check IS the
+/// anti-clobber gate.
+///
+/// The opened snapshot is TAKEN VERBATIM from `node.version.version_start`
+/// (never DERIVED as an advance's is): a create/move-dest has no prior row to
+/// bump from, so the caller derives it via `next_working` — which consults the
+/// identity's CLOSED history to land STRICTLY ABOVE a prior create→delete
+/// (V2b-F1) and is already range-validated by [`Snapshot::working`]. It is a
+/// working-band snapshot by that construction (a create is an uncommitted
+/// mid-session mint; a committed mint is `apply`/`promote_working`'s job).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkingOpen {
+    /// The NEW node to insert. Its identity (`core.id` + `core.scope`) selects
+    /// the must-be-ABSENT open row; its `core` fields become the new row's
+    /// content; its `version.version_start` is the working snapshot it opens at
+    /// (honored verbatim, `version_end` MUST be `None` — an open row).
+    pub node: Node,
+}
+
+/// One entry in an [`Storage::advance_working_set`] fold — the op discriminant
+/// (DL-9/DL-11) distinguishing an in-band ADVANCE (edit), a window CLOSE
+/// (mid-session delete), and an OPEN (mid-session create / move destination).
+/// An enum, never a bool/flag, so each leg carries exactly its own inputs
+/// ([`WorkingAdvance`]/[`WorkingOpen`] a full node, [`WorkingClose`] only an
+/// identity + CAS) and a mixed fold is expressed by construction.
+///
+/// `large_enum_variant` is allowed deliberately: `Advance`/`Open` (a full
+/// `Node`) are the HOT fold entries; boxing them to shrink `Close`'s padding
+/// would add a heap allocation per edit on the common path to save bytes only on
+/// the rarer delete — the wrong trade for an edit-loop primitive.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkingSetOp {
+    /// Advance the node's working state in place / open its first working row
+    /// off an EXISTING open row (existing [`Storage::advance_working`]
+    /// semantics).
+    Advance(WorkingAdvance),
+    /// Close the node's open window at `working(N, next seq)` with NO successor
+    /// row (a mid-session deletion, DL-11).
+    Close(WorkingClose),
+    /// Open the FIRST working row for a node identity that has NO open row (a
+    /// mid-session create / move destination, DL-9) — see [`WorkingOpen`].
+    Open(WorkingOpen),
+}
+
+impl WorkingSetOp {
+    /// The scope selecting this op's target open row — shared by all legs so
+    /// the fold's dedup/CAS key is uniform across advances, closes, and opens.
+    #[must_use]
+    pub fn scope(&self) -> &Scope {
+        match self {
+            Self::Advance(a) => &a.node.core.scope,
+            Self::Close(c) => &c.scope,
+            Self::Open(o) => &o.node.core.scope,
+        }
+    }
+
+    /// Identity of this op's target node.
+    #[must_use]
+    pub fn id(&self) -> &NodeId {
+        match self {
+            Self::Advance(a) => &a.node.core.id,
+            Self::Close(c) => &c.id,
+            Self::Open(o) => &o.node.core.id,
+        }
+    }
+
+    /// The snapshot the open row must still carry for this op's CAS to pass.
+    /// For an [`WorkingSetOp::Open`] there is NO prior row to CAS — this returns
+    /// the snapshot the fresh row OPENS at (`node.version.version_start`); the
+    /// open leg's gate is open-row ABSENCE, not this value, and the CAS callers
+    /// (advance/close) never route an open through it.
+    #[must_use]
+    pub fn expected_snapshot(&self) -> Snapshot {
+        match self {
+            Self::Advance(a) => a.expected_snapshot,
+            Self::Close(c) => c.expected_snapshot,
+            Self::Open(o) => o.node.version.version_start,
+        }
+    }
+
+    /// The `region_hash` the open row's locator must still anchor. For an
+    /// [`WorkingSetOp::Open`] there is no prior row to anchor — this returns the
+    /// fresh node's OWN locator `region_hash` (whole-file create/move-dest nodes
+    /// are always located); the open leg never runs a region CAS, so this is
+    /// never consulted as a gate for an open.
+    #[must_use]
+    pub fn expected_region_hash(&self) -> &HashHex {
+        match self {
+            Self::Advance(a) => &a.expected_region_hash,
+            Self::Close(c) => &c.expected_region_hash,
+            Self::Open(o) => {
+                &o.node
+                    .core
+                    .locator
+                    .as_ref()
+                    .expect("a WorkingSetOp::Open node is a located whole-file create/move-dest")
+                    .region_hash
+            }
+        }
+    }
+
+    /// `true` for a [`WorkingSetOp::Close`] — the write leg mints no successor
+    /// row and the report is flagged `closed`.
+    #[must_use]
+    pub fn is_close(&self) -> bool {
+        matches!(self, Self::Close(_))
+    }
+
+    /// `true` for a [`WorkingSetOp::Open`] — the write leg INSERTs a fresh open
+    /// row and asserts open-row absence rather than running a CAS.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        matches!(self, Self::Open(_))
+    }
+}
+
+/// Outcome of one op in a [`Storage::advance_working`]/[`advance_working_set`]
+/// fold.
+///
+/// [`advance_working_set`]: Storage::advance_working_set
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkingAdvanceReport {
+    /// For an advance: the working snapshot the row now carries
+    /// (`working(N,1)` first edit, `working(N, seq+1)` in place). For a
+    /// CLOSE: the `working(N, next seq)` the window was closed AT (the row no
+    /// longer exists at HEAD).
+    pub new_snapshot: Snapshot,
+    /// `true` only when an ADVANCE opened the session's FIRST edit (a committed
+    /// row closed + ONE working row inserted); `false` for an in-place advance
+    /// AND for every close (a close never inserts a row).
+    pub first_edit: bool,
+    /// Version windows this op closed: `1` on a first-edit advance (the
+    /// committed row) or a close (DL-11), `0` for an in-place advance (the
+    /// band-wide "no per-edit history rows" invariant, DL-5(c)).
+    pub windows_closed: u64,
+    /// `true` when this op was a [`WorkingSetOp::Close`] — the node's open
+    /// window was closed with NO successor row (mid-session delete, DL-11).
+    /// Distinguishes a close (`first_edit=false, windows_closed=1`) from a
+    /// first-edit advance (`first_edit=true, windows_closed=1`) explicitly,
+    /// never by inference on the other two fields.
+    pub closed: bool,
+}
+
+/// Request to promote a finished GDD session's working band to a committed
+/// snapshot (F6/F7 ruling) — the THIRD write entrypoint alongside
+/// [`Storage::apply`]/[`Storage::apply_cas`], NOT a general write unit
+/// (`ChangeSet` stays the only general one). A commit collapses the ephemeral
+/// working band `N` into durable committed band `N+1` in ONE atomic step.
+///
+/// The band `N` is the session's working band (every in-progress edit rows at
+/// `working(N, seq)`); the promotion re-stamps its OPEN working rows to
+/// `committed(N+1)` and drops its CLOSED working residue — see
+/// [`Storage::promote_working`] for the exact row semantics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromoteWorking {
+    /// The artifact+branch whose working band is being committed. Selects the
+    /// `scope_kind='artifact'` rows the promotion touches (GDD edits are always
+    /// artifact-scoped code).
+    pub artifact: ArtifactRef,
+    /// The working band `N` being promoted. Its OPEN working rows
+    /// (`version_start ∈ (N*SCALE, (N+1)*SCALE)`, `version_end IS NULL`)
+    /// re-stamp to `committed(N+1)`; its CLOSED working rows (session residue)
+    /// are DELETED. Fail-loud on a band whose `committed(N+1)` overflows.
+    pub band: i64,
+    /// The release-identity `i64` recorded in the write-once `snapshot_versions`
+    /// mapping at `committed(N+1)`, or `None` for an artifact with no release
+    /// notion (§3.1.2.1). Storage stays int-domain (F12) — the packed release
+    /// value is carried opaquely, never interpreted here.
+    pub version: Option<i64>,
+    /// The display/prerelease label carried alongside the packed release value
+    /// (never itself packed), or `None`.
+    pub label: Option<String>,
+    /// The source commit hash provenance for the promoted snapshot, or `None`
+    /// for a non-git commit.
+    pub git_hash: Option<String>,
+}
+
+/// Outcome of a [`Storage::promote_working`] commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromoteReport {
+    /// The committed snapshot the band promoted to (`committed(N+1)`) — the key
+    /// the `snapshot_versions` mapping was recorded at.
+    pub committed_snapshot: Snapshot,
+    /// Count of OPEN working rows re-stamped from the working band to
+    /// `committed(N+1)` (the edits/creates that become the new committed state).
+    pub rows_promoted: u64,
+    /// Count of CLOSED working residue rows DELETED (mid-session
+    /// create-then-delete / edit-then-delete states that never commit — SPEC:
+    /// "uncommitted GDD-only states do not persist"). A closed COMMITTED-band
+    /// row (a pre-session committed row closed by a first-edit or a delete)
+    /// is NOT residue and is never counted here — it stays as durable history.
+    pub residue_deleted: u64,
+}
+
+/// Outcome of a [`Storage::reconcile_working_band`] pre-ingest sweep (V7).
+///
+/// Working-band rows (`version_start`/`version_end` OFF a committed `SCALE`
+/// boundary) are the on-disk residue of a GDD edit session that crashed or was
+/// abandoned before `hylla_gdd_commit`/abandon ran. An ingest must never let
+/// those partials survive into the new committed graph, so the sweep RESTORES
+/// committed HEAD (re-opens any committed row a first-edit closed into the
+/// working band) and DELETES every working row — reporting the EXACT counts so
+/// nothing is silently discarded (SPEC §1.1.22 NO SILENT CAPS): the caller sees
+/// precisely what stranded state was cleaned.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ReconcileReport {
+    /// Working rows DELETED — open working edits AND closed mid-session residue
+    /// (create-then-delete / edit-then-delete states that never committed).
+    pub working_rows_removed: u64,
+    /// Committed rows whose working-band close was UNDONE (`version_end`
+    /// re-opened to `NULL`): the first-edit-closed originals restored to
+    /// committed HEAD, so the abandoned session leaves no gap where its
+    /// pre-edit node used to be.
+    pub committed_rows_reopened: u64,
+    /// Working BANDS found strictly AHEAD of the artifact's recorded committed
+    /// head band — the band-ahead crash residual (an `apply`/`upsert_artifact`
+    /// non-atomicity signature: content wrote a band the artifact head never
+    /// advanced to). Reported DISTINCTLY (never folded into the removal count)
+    /// so this fail-loud signal survives the clean; ascending, deduped.
+    pub bands_ahead: Vec<i64>,
+}
+
+impl ReconcileReport {
+    /// The empty sweep — nothing stranded. The DEFAULT-trait return for a
+    /// working-band-less adapter: it has no working rows BY CONSTRUCTION, so an
+    /// empty report is truthful, not a swallowed capability.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    /// `true` when the sweep found and cleaned nothing (no working rows, no
+    /// re-opens, no band-ahead residue) — the steady-state expectation for an
+    /// ingest that follows a clean commit/abandon.
+    #[must_use]
+    pub fn is_clean(&self) -> bool {
+        self.working_rows_removed == 0
+            && self.committed_rows_reopened == 0
+            && self.bands_ahead.is_empty()
+    }
 }
 
 /// The storage port: schema lifecycle, artifact bookkeeping, the sole atomic
@@ -73,12 +439,264 @@ pub trait Storage: Send + Sync {
     /// list-then-N-lookups round trip.
     async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError>;
 
+    /// Records the write-once snapshot↔version mapping row for `r` (SPEC
+    /// §3.1.2.2, F4 ruling). Written at ingest (V6) and `hylla_gdd_commit`
+    /// (V3).
+    ///
+    /// The mapping is WRITE-ONCE per `(artifact_id, branch, snapshot)`:
+    /// re-recording the same key is a caller bug (double-ingest / double-commit
+    /// at one snapshot) and fails LOUD with
+    /// [`StorageError::SnapshotVersionConflict`], zero writes — never a silent
+    /// overwrite, since a wrong version/hash silently replacing the durable
+    /// mapping would poison the time-travel deps-context query §3.1.2 names as
+    /// its consumer.
+    async fn record_snapshot_version(
+        &self,
+        r: &ArtifactRef,
+        mapping: &SnapshotVersion,
+    ) -> Result<(), StorageError>;
+
+    /// Reads every [`SnapshotVersion`] mapping row for `r`, ascending by
+    /// snapshot (the natural time order the V4 range resolver walks). Empty
+    /// `Vec` when the artifact has no mapping rows (e.g. only non-git ingests
+    /// under the F11 no-record posture) — never an error.
+    async fn snapshot_versions(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Vec<SnapshotVersion>, StorageError>;
+
     /// The SOLE write primitive: applies `cs` atomically — every node/edge
     /// upsert and every file eviction in the batch lands, or none of it
     /// does. Adapters validate the whole batch (see
     /// `ChangeSet::validate`/`StorageError::Validation`) before issuing any
     /// write.
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError>;
+
+    /// The GDD graph-leg compare-and-set variant of [`Storage::apply`] (SPEC
+    /// §6.7.6.2): applies `cs` atomically ONLY if the node named by `expect`
+    /// still matches its [`CasExpectation`] — same `version_start` AND same
+    /// `region_hash` on its currently-open row.
+    ///
+    /// The gate and the batch write run in ONE `BEGIN IMMEDIATE` transaction
+    /// so no concurrent commit can slip between the check and the write
+    /// (single-writer TOCTOU closure, §6.7.6.2). A drifted node fails LOUD
+    /// with [`StorageError::CasDrift`] and writes nothing — never a silent
+    /// no-op that would orphan the already-landed file edit. Adapters retry a
+    /// bounded number of times on transient lock contention, each on a fresh
+    /// transaction.
+    ///
+    /// `cs` must contain the node identified by `expect.node_id` (this is the
+    /// structural re-ingest of a GDD edit).
+    ///
+    /// Enrichment channel: `hylla_submit_summary` writes enrichment IN PLACE
+    /// at an unchanged `version_start`, invisible to the version/region gate.
+    /// Adapters therefore re-read each batch node's currently-open enrichment
+    /// inside the SAME transaction and carry it into the write ("structural
+    /// re-ingest never touches enrichment" enforced at commit time), so a
+    /// concurrent summary submit is never silently reverted by a batch built
+    /// from a stale read.
+    async fn apply_cas(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+    ) -> Result<ApplyReport, StorageError>;
+
+    /// Advances a GDD working-band edit for one node IN PLACE (F5 substrate,
+    /// DL-5 ruling) — the primitive that keeps an in-progress edit session
+    /// from minting a new committed snapshot (or ANY history row) per
+    /// keystroke.
+    ///
+    /// Session identity is INFERRED FROM ROW STATE (DL-5(a)), never a session
+    /// handle:
+    /// - open row COMMITTED (`version_start` on a band boundary) ⇒ FIRST edit:
+    ///   the committed row is closed at `working(N,1)` and ONE new working row
+    ///   is inserted at `working(N,1)` — the only history row an edit session
+    ///   ever creates. Enrichment carries forward from the committed row.
+    /// - open row already WORKING ⇒ IN-PLACE advance: the open working row is
+    ///   `UPDATE`d to `working(N, seq+1)` with the new fields; NO new row and
+    ///   enrichment untouched (the band-wide "no per-edit history rows"
+    ///   invariant, DL-5(c)).
+    ///
+    /// CAS (BOTH fields, never string-matched): the write proceeds ONLY if the
+    /// open row still carries `expected_snapshot` AND its locator still anchors
+    /// `expected_region_hash`. A stale snapshot or a drifted `region_hash` is a
+    /// LOUD [`StorageError::WorkingAdvance`] carrying a typed
+    /// [`crate::error::WorkingAdvanceConflict`] discriminant and ZERO writes —
+    /// never the silent 0-row no-op an in-place `UPDATE ... WHERE
+    /// version_start = ?` would otherwise become.
+    ///
+    /// The new working snapshot is DERIVED (`working(N,1)` on first edit,
+    /// `working(N, seq+1)` in place), not taken from `req.node.version`: the
+    /// caller cannot supply a wrong band/seq, and seq exhaustion
+    /// (`seq == SCALE-1`) fails LOUD via `Snapshot::working`'s range guard
+    /// rather than silently wrapping into the next committed band.
+    ///
+    /// # Errors
+    /// - [`StorageError::WorkingAdvance`] on CAS drift (stale seq / region_hash
+    ///   mismatch / no-or-multiple open rows / open row has no locator).
+    /// - [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — an
+    ///   adapter that does not back the GDD working band inherits a fail-loud
+    ///   reject; the embedded libsql adapter OVERRIDES this method with the
+    ///   real primitive.
+    /// - [`StorageError::Validation`] on invalid new node fields;
+    ///   [`StorageError::Backend`] on a backend or seq-overflow failure.
+    async fn advance_working(
+        &self,
+        _req: WorkingAdvance,
+    ) -> Result<WorkingAdvanceReport, StorageError> {
+        Err(StorageError::WorkingAdvanceUnsupported)
+    }
+
+    /// Advances a WHOLE SET of GDD working-band ops — one intersection fold
+    /// (DL-9/DL-11) — in ONE atomic transaction. Each [`WorkingSetOp`] is
+    /// either an ADVANCE (per-node semantics exactly [`Storage::advance_working`]
+    /// — first edit closes committed + inserts one working row; in-place UPDATEs
+    /// the open working row) or a CLOSE (a mid-session deletion: the open row's
+    /// window is closed at `working(N, next seq)` with NO successor row, so the
+    /// node is invisible at HEAD but still resolvable at a prior committed
+    /// `as_of`, DL-11). A mixed fold of advances + closes commits together or
+    /// not at all.
+    ///
+    /// Order of operations is VALIDATE-ALL-BEFORE-ANY-WRITE: every op's CAS
+    /// (expected snapshot + `region_hash` + open-row state) and — for an
+    /// advance — node-field validation are checked FIRST; only if the entire
+    /// set passes does any row get written. Any single failure aborts with a
+    /// typed error naming the offending node ([`StorageError::WorkingAdvance`]
+    /// carrying a [`crate::error::WorkingAdvanceConflict`], or
+    /// [`StorageError::Validation`]) and ZERO writes across the whole set —
+    /// the all-or-nothing contract `apply` has, extended to the working band.
+    ///
+    /// The returned reports align 1:1 with `ops` (input order); a close's
+    /// report carries `closed=true`, `first_edit=false`, `windows_closed=1`.
+    ///
+    /// # Errors
+    /// - [`StorageError::WorkingAdvanceEmptySet`] if `ops` is empty (a
+    ///   no-op fold is a caller bug, never a silent success).
+    /// - [`StorageError::WorkingAdvance`] with
+    ///   [`crate::error::WorkingAdvanceConflict::DuplicateNode`] if one node
+    ///   identity appears twice in `ops` (ambiguous double-op).
+    /// - [`StorageError::WorkingAdvance`]/[`StorageError::Validation`] for any
+    ///   op's CAS drift or invalid fields — zero writes for the whole set.
+    /// - [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — the
+    ///   embedded libsql adapter OVERRIDES this with the real batch primitive.
+    async fn advance_working_set(
+        &self,
+        _ops: Vec<WorkingSetOp>,
+    ) -> Result<Vec<WorkingAdvanceReport>, StorageError> {
+        Err(StorageError::WorkingAdvanceUnsupported)
+    }
+
+    /// The highest WORKING sub-sequence any row of node `id` (OPEN **or**
+    /// CLOSED, counting BOTH `version_start` AND `version_end`) already occupies
+    /// within committed `band`, or `None` when the identity has no row touching
+    /// `band`. READ-ONLY — no write path (V2b-F1).
+    ///
+    /// The whole-file GDD legs (create / move-dest / delete-then-recreate) mint
+    /// their fresh working snapshot at `working(band, this + 1)`. Consulting the
+    /// identity's CLOSED rows here — not just the single OPEN row `apply()`'s
+    /// upsert guard sees — is what stops a legal create→edit→delete→create
+    /// session from either (a) opening a NEW window that OVERLAPS a closed
+    /// delete row at a shared working `as_of` (two rows resolvable at one
+    /// snapshot), or (b) RESURRECTING a closed delete row when the recreate
+    /// reuses a `version_start` a closed row already occupies via the
+    /// `ON CONFLICT(...,version_start) DO UPDATE` upsert. Both are the V2b-F1
+    /// overlapping-window bug.
+    ///
+    /// Counts `version_end` too: a mid-session delete/move CLOSES its row at
+    /// `working(band, k)`, so seq `k` is consumed even though no row STARTS
+    /// there — a recreate must land strictly above it.
+    ///
+    /// # Errors
+    /// [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — an
+    /// adapter that does not back the GDD working band cannot answer; the
+    /// embedded libsql adapter OVERRIDES this with the real read.
+    async fn max_working_seq_in_band(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        band: i64,
+    ) -> Result<Option<i64>, StorageError> {
+        // Bind the args so the fail-loud default is a real signature match, not
+        // a lint-suppressed stub; an unsupported adapter never answers.
+        let _ = (scope, id, band);
+        Err(StorageError::WorkingAdvanceUnsupported)
+    }
+
+    /// Promotes a finished GDD session's working band `N` to committed band
+    /// `N+1` in ONE atomic transaction (F6/F7 ruling) — the THIRD write
+    /// entrypoint (alongside [`Storage::apply`]/[`Storage::apply_cas`];
+    /// `ChangeSet` stays the only GENERAL write unit). This is what
+    /// `hylla_gdd_commit` (V3b) drives when a git commit lands: the ephemeral
+    /// working states become the next durable version, all-or-nothing.
+    ///
+    /// Three effects, atomic:
+    /// - RE-STAMP every OPEN working row of band `N`
+    ///   (`version_start ∈ (N*SCALE, (N+1)*SCALE)`, `version_end IS NULL`) to
+    ///   `committed(N+1)` — the edits and session-created nodes become the new
+    ///   committed HEAD. No new PK collision: band `N+1` is a fresh, never-yet-
+    ///   written committed band.
+    /// - DELETE the band's CLOSED working residue
+    ///   (`version_start` in the band, `version_end IS NOT NULL`) — a
+    ///   create-then-delete / edit-then-delete node that never reached commit
+    ///   does NOT persist (SPEC). A CLOSED *committed*-band row
+    ///   (`version_start = committed(N)`, closed by a first-edit or a
+    ///   mid-session delete) is NOT residue and is kept as durable history, so
+    ///   an `as_of committed(N)` read still resolves the pre-session node.
+    /// - RECORD the write-once `snapshot_versions` mapping at `committed(N+1)`
+    ///   (`version`/`label`/`git_hash`), the same fail-loud key
+    ///   [`Storage::record_snapshot_version`] enforces.
+    ///
+    /// A SECOND promote of the same band is a typed
+    /// [`StorageError::SnapshotVersionConflict`] with ZERO writes: after the
+    /// first promote the band has no open working rows and no residue, but the
+    /// mapping row already exists — the write-once mapping IS the double-commit
+    /// guard (never a silent no-op that would re-open the retired band).
+    ///
+    /// Only the `nodes` table carries a working band, so only `nodes` rows are
+    /// promoted; edges land committed via [`Storage::apply`] and have no working
+    /// residue.
+    ///
+    /// # Errors
+    /// - [`StorageError::SnapshotVersionConflict`] if band `N+1`'s mapping was
+    ///   already recorded (double-commit) — zero writes.
+    /// - [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — an
+    ///   adapter that does not back the GDD working band inherits a fail-loud
+    ///   reject; the embedded libsql adapter OVERRIDES this with the real
+    ///   atomic primitive.
+    /// - [`StorageError::Backend`] on a backend or `committed(N+1)` band
+    ///   overflow (fail-loud, never a silent wrap).
+    async fn promote_working(&self, _req: PromoteWorking) -> Result<PromoteReport, StorageError> {
+        Err(StorageError::WorkingAdvanceUnsupported)
+    }
+
+    /// Sweeps stranded GDD working-band rows for `r` BEFORE an ingest applies
+    /// (V7 reconcile — the ratified recovery path for a crashed/abandoned edit
+    /// session, F2 disk/graph divergence, and band-ahead crash residual). A
+    /// partial working state can never survive an ingest, so this runs at the
+    /// ingest entry, re-opens any committed row a first-edit closed into the
+    /// working band, deletes every working row, and REPORTS the exact counts
+    /// (see [`ReconcileReport`] — NO SILENT CAP).
+    ///
+    /// `head_band` is the artifact's currently-recorded committed head band
+    /// (`0` on a first ingest, no artifact row yet) — used ONLY to flag rows
+    /// stranded in a band AHEAD of it ([`ReconcileReport::bands_ahead`]).
+    ///
+    /// Idempotent: a second call with no interleaving edit sweeps nothing and
+    /// returns [`ReconcileReport::empty`].
+    ///
+    /// DEFAULT = `Ok(ReconcileReport::empty())`: an adapter that does not back
+    /// the GDD working band has no stranded working rows to sweep, so an empty
+    /// report is the truthful answer (NOT the fail-loud `Unsupported` the
+    /// working-band WRITE methods return — a read-that-finds-nothing is not a
+    /// missing capability). The embedded libsql adapter OVERRIDES this with the
+    /// real row surgery.
+    async fn reconcile_working_band(
+        &self,
+        _r: &ArtifactRef,
+        _head_band: i64,
+    ) -> Result<ReconcileReport, StorageError> {
+        Ok(ReconcileReport::empty())
+    }
 
     /// Reads one node by id within `scope`.
     ///
@@ -178,15 +796,33 @@ mod tests {
 
     #[test]
     fn artifact_meta_serde_round_trips() {
-        use hylla_model::Version;
+        use hylla_model::Snapshot;
         use pretty_assertions::assert_eq;
 
         let m = ArtifactMeta {
             display_name: "foo".to_string(),
-            latest_version: Version::new(3),
+            latest_version: Snapshot::new(3),
         };
         let json = serde_json::to_string(&m).unwrap();
         let back: ArtifactMeta = serde_json::from_str(&json).unwrap();
         assert_eq!(back, m);
+    }
+
+    #[test]
+    fn snapshot_version_serde_round_trips_incl_null_version() {
+        use hylla_model::Snapshot;
+        use pretty_assertions::assert_eq;
+
+        // A version-NULL row (§3.1.2.1) must round-trip its `None`s as JSON
+        // `null`, never coercing to Some(0)/"".
+        let rec = SnapshotVersion {
+            snapshot: Snapshot::committed(3).unwrap(),
+            version: None,
+            label: None,
+            git_hash: Some("deadbeef".into()),
+        };
+        let json = serde_json::to_string(&rec).unwrap();
+        let back: SnapshotVersion = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, rec);
     }
 }

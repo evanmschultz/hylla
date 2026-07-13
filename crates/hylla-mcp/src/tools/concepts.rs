@@ -135,8 +135,10 @@ pub struct LinkCorpusParams {
     /// The chat model id backing the judge — also the per-model threshold
     /// lookup key.
     pub judge_model: String,
-    /// The judge's prompt version, carried into `algo_provenance`.
-    pub judge_prompt_version: String,
+    // NOTE: no `judge_prompt_version` param — the analogy-judge prompt version
+    // is single-sourced from the prompt registry inside `ChatAnalogyJudge`
+    // (E1 F1); a caller knob here would silently diverge from the rendered
+    // template's actual version.
     /// A [`hylla_config::ThresholdTable`] TOML fragment; must contain
     /// entries for both `embed_model` and `judge_model` (SPEC §1.1.25 — a
     /// missing entry is a loud error, never a fallback constant).
@@ -225,7 +227,7 @@ impl HyllaServer {
         let outcomes = hylla_concept::handlers::submit_concepts(
             self.storage(),
             &artifact,
-            hylla_model::Version::new(params.edge_version),
+            hylla_model::Snapshot::new(params.edge_version),
             requests,
         )
         .await?;
@@ -263,11 +265,7 @@ impl HyllaServer {
 
         let embedder = OpenAiCompat::new(params.embed_base_url, params.embed_model.clone());
         let chat = OpenAiCompat::new(params.judge_base_url, params.judge_model.clone());
-        let judge = hylla_concept::analogy::ChatAnalogyJudge::new(
-            chat,
-            params.judge_model,
-            params.judge_prompt_version,
-        );
+        let judge = hylla_concept::analogy::ChatAnalogyJudge::new(chat, params.judge_model);
         let thresholds = hylla_config::ThresholdTable::from_toml(&params.thresholds_toml)?;
 
         let outcome = hylla_concept::handlers::link_corpus(
@@ -385,7 +383,6 @@ mod tests {
                 embed_model: "embed-model".into(),
                 judge_base_url: "http://127.0.0.1:0".into(),
                 judge_model: "judge-model".into(),
-                judge_prompt_version: "v1".into(),
                 thresholds_toml: String::new(),
                 budget: 0,
             })
@@ -418,7 +415,6 @@ mod tests {
                 embed_model: "embed-model".into(),
                 judge_base_url: "http://127.0.0.1:0".into(),
                 judge_model: "judge-model".into(),
-                judge_prompt_version: "v1".into(),
                 // No threshold entries at all: the embed-model lookup fails
                 // loudly before any network call is attempted.
                 thresholds_toml: String::new(),

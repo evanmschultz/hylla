@@ -43,13 +43,17 @@ pub fn generate_docs() -> String {
             continue;
         }
         let _ = writeln!(out, "## {}\n", category_heading(category));
-        let _ = writeln!(out, "| wire name | mutating | summary |");
-        let _ = writeln!(out, "|---|---|---|");
+        let _ = writeln!(out, "| wire name | status | mutating | summary |");
+        let _ = writeln!(out, "|---|---|---|---|");
         for tool in entries {
+            // `planned` = SPEC-committed surface with no routed impl yet
+            // (§1.1.26): documented here, but flagged so a reader never
+            // mistakes it for a callable tool.
+            let status = if tool.planned { "planned" } else { "live" };
             let _ = writeln!(
                 out,
-                "| `{}` | {} | {} |",
-                tool.wire_name, tool.mutating, tool.summary
+                "| `{}` | {} | {} | {} |",
+                tool.wire_name, status, tool.mutating, tool.summary
             );
         }
         out.push('\n');

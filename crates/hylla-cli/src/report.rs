@@ -42,15 +42,34 @@ impl Report {
 
     fn human(&self) -> String {
         match self {
-            Report::Ingest(r) => format!(
-                "ingested {} file(s) ({} skipped): {} node(s), {} edge(s), {} blob(s), {} version window(s) closed",
-                r.files_ingested,
-                r.files_skipped,
-                r.nodes_written,
-                r.edges_written,
-                r.blobs_stored,
-                r.windows_closed
-            ),
+            Report::Ingest(r) => {
+                let mut line = format!(
+                    "ingested {} file(s) ({} skipped): {} node(s), {} edge(s), {} blob(s), {} version window(s) closed",
+                    r.files_ingested,
+                    r.files_skipped,
+                    r.nodes_written,
+                    r.edges_written,
+                    r.blobs_stored,
+                    r.windows_closed
+                );
+                // Surface the V7 pre-ingest sweep whenever it cleaned anything —
+                // a destructive removal of crashed/abandoned GDD edit residue is
+                // never silent (SPEC §1.1.22 NO SILENT CAPS). Steady-state clean
+                // sweeps stay quiet so the common line is uncluttered.
+                if !r.reconcile.is_clean() {
+                    line.push_str(&format!(
+                        "; reconcile: {} working row(s) removed, {} committed HEAD reopened",
+                        r.reconcile.working_rows_removed, r.reconcile.committed_rows_reopened
+                    ));
+                    if !r.reconcile.bands_ahead.is_empty() {
+                        line.push_str(&format!(
+                            ", band(s) ahead of head {:?}",
+                            r.reconcile.bands_ahead
+                        ));
+                    }
+                }
+                line
+            }
             Report::Debrief(r) => format!(
                 "debrief visited {} node(s) (truncated={}); {} suggestion(s), {} unknown(s)",
                 r.nodes.len(),
@@ -92,6 +111,47 @@ mod tests {
         assert_eq!(
             report.human(),
             "storage.db_path = .hylla/db.sqlite3 (built-in default)"
+        );
+    }
+
+    /// F3: a steady-state clean sweep keeps the ingest line uncluttered — no
+    /// reconcile clause when nothing was removed.
+    #[test]
+    fn clean_ingest_human_line_omits_the_reconcile_clause() {
+        let report = Report::Ingest(hylla_ingest::IngestReport {
+            files_ingested: 1,
+            nodes_written: 2,
+            edges_written: 1,
+            ..Default::default()
+        });
+        let line = report.human();
+        assert!(
+            !line.contains("reconcile"),
+            "clean sweep stays quiet: {line}"
+        );
+    }
+
+    /// F3: a destructive working-band sweep is surfaced on the human line —
+    /// removals + reopened HEAD + any band-ahead signal (NO SILENT CAP).
+    #[test]
+    fn dirty_ingest_human_line_surfaces_reconcile_removals() {
+        let report = Report::Ingest(hylla_ingest::IngestReport {
+            files_ingested: 1,
+            reconcile: hylla_storage::ReconcileReport {
+                working_rows_removed: 3,
+                committed_rows_reopened: 1,
+                bands_ahead: vec![5],
+            },
+            ..Default::default()
+        });
+        let line = report.human();
+        assert!(
+            line.contains("reconcile: 3 working row(s) removed, 1 committed HEAD reopened"),
+            "reconcile removals surfaced: {line}"
+        );
+        assert!(
+            line.contains("band(s) ahead of head [5]"),
+            "band-ahead surfaced: {line}"
         );
     }
 }

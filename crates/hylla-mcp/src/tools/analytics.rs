@@ -327,9 +327,10 @@ impl HyllaServer {
 mod tests {
     use std::sync::Arc;
 
+    use hylla_concept::handlers::corpus_concept_namespace;
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
-        Scope, Version, VersionWindow,
+        Scope, Snapshot, SnapshotWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
@@ -351,7 +352,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }
@@ -366,7 +367,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }
 
@@ -566,7 +567,7 @@ mod tests {
     #[tokio::test]
     async fn hylla_community_lists_a_concept_with_its_members() {
         let artifact = artifact();
-        let concept_artifact = ArtifactRef::new("concepts", "corpus").unwrap();
+        let concept_artifact = corpus_concept_namespace();
         let concept = Node {
             core: NodeCore {
                 id: NodeIdBuilder::new(&concept_artifact)
@@ -578,7 +579,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         };
         let member = node(&artifact, "member.rs", "code.Function", "member");
@@ -591,7 +592,7 @@ mod tests {
             algo_provenance: "human-curated".into(),
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         };
 
         let storage = LibsqlStorage::open_in_memory().await.expect("open");

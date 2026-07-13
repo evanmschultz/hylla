@@ -26,7 +26,8 @@ use std::collections::HashMap;
 
 use futures::StreamExt;
 use hylla_model::{
-    ArtifactRef, ChangeSet, Edge, EdgeQuery, Node, NodeId, NodeQuery, Scope, Version, VersionWindow,
+    ArtifactRef, ChangeSet, Edge, EdgeQuery, Node, NodeId, NodeQuery, Scope, Snapshot,
+    SnapshotWindow,
 };
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -215,7 +216,8 @@ impl HyllaServer {
         let mut nodes = self.storage().nodes(NodeQuery {
             scope: Some(source_scope.clone()),
             kinds: Vec::new(),
-            as_of_version: None,
+            file_path: None,
+            snapshot: None,
         });
         while let Some(node) = nodes.next().await {
             let node = node?;
@@ -236,7 +238,7 @@ impl HyllaServer {
                     scope: dest_scope.clone(),
                     ..node.core
                 },
-                version: VersionWindow::open(Version::new(1)),
+                version: SnapshotWindow::open(Snapshot::new(1)),
                 enrichment: node.enrichment,
             });
         }
@@ -248,7 +250,7 @@ impl HyllaServer {
             kinds: Vec::new(),
             from: None,
             to: None,
-            as_of_version: None,
+            snapshot: None,
         });
         while let Some(edge) = edges.next().await {
             let edge = edge?;
@@ -259,7 +261,7 @@ impl HyllaServer {
                 from: from.clone(),
                 to: to.clone(),
                 scope: dest_scope.clone(),
-                version: VersionWindow::open(Version::new(1)),
+                version: SnapshotWindow::open(Snapshot::new(1)),
                 ..edge
             });
         }
@@ -346,7 +348,8 @@ impl HyllaServer {
         let mut nodes = self.storage().nodes(NodeQuery {
             scope: Some(scope),
             kinds: Vec::new(),
-            as_of_version: None,
+            file_path: None,
+            snapshot: None,
         });
         while let Some(node) = nodes.next().await {
             let node = node?;
@@ -368,12 +371,29 @@ impl HyllaServer {
 
         // Existing live version_starts, so a merged node closes its prior
         // window (real time-travel) instead of overwriting it in place.
-        let live_versions: HashMap<NodeId, Version> = self
+        let live_versions: HashMap<NodeId, Snapshot> = self
             .collect_by_suffix(live_scope.clone(), &params.artifact_id, &params.branch)
             .await?
             .into_values()
             .map(|n| (n.core.id.clone(), n.version.version_start))
             .collect();
+
+        // The merge lands as ONE new COMMITTED version on the live branch: the
+        // band just past every existing live window, so each merged node closes
+        // its prior row (real time-travel) at a committed `SCALE` boundary. The
+        // old raw `v.value() + 1` minted a WORKING-band snapshot (`N*SCALE + 1`)
+        // on a committed graph — which `reconcile_working_band` DESTROYS on the
+        // next ingest, stranding the merged edges (F1 data loss). A shadow merge
+        // is a graph mutation, NEVER a GDD edit session, so it commits. On a
+        // legacy raw sub-`SCALE` live graph (band 0) this yields `committed(1)`,
+        // still forward of every raw prior.
+        let merge_band = live_versions
+            .values()
+            .map(|v| v.band())
+            .max()
+            .map(|b| b + 1)
+            .unwrap_or(1);
+        let merge_version = Snapshot::committed(merge_band)?;
 
         let mut id_map: HashMap<NodeId, NodeId> = HashMap::new();
         let mut merged_nodes = Vec::new();
@@ -381,7 +401,8 @@ impl HyllaServer {
         let mut nodes = self.storage().nodes(NodeQuery {
             scope: Some(shadow_scope.clone()),
             kinds: Vec::new(),
-            as_of_version: None,
+            file_path: None,
+            snapshot: None,
         });
         while let Some(node) = nodes.next().await {
             let node = node?;
@@ -395,10 +416,6 @@ impl HyllaServer {
                 &params.shadow_branch,
                 &params.branch,
             );
-            let next_version = live_versions
-                .get(&live_id)
-                .map(|v| Version::new(v.value() + 1))
-                .unwrap_or(Version::new(1));
             id_map.insert(node.core.id.clone(), live_id.clone());
             merged_nodes.push(Node {
                 core: hylla_model::NodeCore {
@@ -406,7 +423,7 @@ impl HyllaServer {
                     scope: live_scope.clone(),
                     ..node.core
                 },
-                version: VersionWindow::open(next_version),
+                version: SnapshotWindow::open(merge_version),
                 enrichment: node.enrichment,
             });
         }
@@ -418,7 +435,7 @@ impl HyllaServer {
             kinds: Vec::new(),
             from: None,
             to: None,
-            as_of_version: None,
+            snapshot: None,
         });
         while let Some(edge) = edges.next().await {
             let edge = edge?;
@@ -429,7 +446,7 @@ impl HyllaServer {
                 from: from.clone(),
                 to: to.clone(),
                 scope: live_scope.clone(),
-                version: VersionWindow::open(Version::new(1)),
+                version: SnapshotWindow::open(merge_version),
                 ..edge
             });
         }
@@ -481,7 +498,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
     }
@@ -499,7 +516,7 @@ mod tests {
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
-            version: VersionWindow::open(Version::new(1)),
+            version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }
 
@@ -632,7 +649,7 @@ mod tests {
             .build();
         renamed.core.scope = shadow_scope.clone();
         renamed.core.name = "renamed".into();
-        renamed.version = VersionWindow::open(Version::new(1));
+        renamed.version = SnapshotWindow::open(Snapshot::new(1));
         let added = node(&shadow_artifact, "brand-new", "code.Function");
         server
             .storage()
@@ -707,10 +724,13 @@ mod tests {
             .get_node(&live_scope, &existing_id)
             .await
             .expect("existing node still resolvable live");
+        // Live "existing" was seeded raw at band 0 (`Snapshot::new(1)`), so the
+        // merge lands one band forward on a COMMITTED boundary (`committed(1)`),
+        // closing the prior window — never a working-band `+1` (F1).
         assert_eq!(
             promoted_existing.version.version_start,
-            Version::new(2),
-            "merge closed the prior window and opened a new one"
+            Snapshot::committed(1).unwrap(),
+            "merge closed the prior window and opened a new COMMITTED one"
         );
 
         let new_id = NodeIdBuilder::new(&artifact).segment("brand-new").build();
@@ -719,6 +739,108 @@ mod tests {
             .get_node(&live_scope, &new_id)
             .await
             .expect("brand-new shadow node landed live");
-        assert_eq!(promoted_new.version.version_start, Version::new(1));
+        assert_eq!(
+            promoted_new.version.version_start,
+            Snapshot::committed(1).unwrap(),
+            "brand-new node opens at the same committed merge version"
+        );
+    }
+
+    /// F1 REGRESSION LOCK: merging into a COMMITTED live graph must mint the
+    /// merged rows on a committed `SCALE` boundary — never the old raw
+    /// `v.value() + 1` working band (`N*SCALE + 1`), which the next ingest's
+    /// `reconcile_working_band` DESTROYS, stranding the merged edges. Proven by
+    /// running the real V7 sweep after the merge and asserting it finds NOTHING
+    /// to remove, with node content + the merged edge intact afterwards.
+    #[tokio::test]
+    async fn shadow_merge_on_committed_graph_lands_committed_and_survives_reconcile() {
+        let artifact = artifact();
+        let live_scope = Scope::Artifact(artifact.clone());
+        let mut root = node(&artifact, "root", "code.File");
+        root.version = SnapshotWindow::open(Snapshot::committed(1).unwrap());
+        let server = live_server(vec![root.clone()], Vec::new(), live_scope.clone()).await;
+
+        server
+            .run_shadow_copy(ShadowCopyParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                shadow_branch: Some("shadow/5".into()),
+            })
+            .await
+            .expect("shadow copy");
+
+        // Add a child + a containment edge inside the shadow branch.
+        let shadow_artifact = ArtifactRef::new(artifact.artifact_id.as_str(), "shadow/5").unwrap();
+        let shadow_scope = Scope::Artifact(shadow_artifact.clone());
+        let child = node(&shadow_artifact, "child", "code.Function");
+        let child_edge = edge(&shadow_artifact, "root", "child");
+        server
+            .storage()
+            .apply(ChangeSet {
+                scope: shadow_scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![child],
+                edges: vec![child_edge],
+            })
+            .await
+            .expect("mutate shadow");
+
+        let out = server
+            .run_shadow_merge(ShadowMergeParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                shadow_branch: "shadow/5".into(),
+            })
+            .await
+            .expect("shadow merge");
+        assert_eq!(out.nodes_merged, 2);
+        assert_eq!(out.edges_merged, 1);
+
+        // Merged rows land on a committed boundary (`% SCALE == 0`), the F1 fix.
+        let child_id = NodeIdBuilder::new(&artifact).segment("child").build();
+        let merged_child = server
+            .storage()
+            .get_node(&live_scope, &child_id)
+            .await
+            .expect("child landed live");
+        assert_eq!(
+            merged_child.version.version_start.value() % Snapshot::SCALE,
+            0,
+            "merged node is on a committed boundary, not a working band"
+        );
+
+        // The V7 reconcile sweep finds NOTHING to destroy: the merged rows are
+        // committed content, never working residue. Pre-fix this deleted them.
+        let report = server
+            .storage()
+            .reconcile_working_band(&artifact, 2)
+            .await
+            .expect("reconcile");
+        assert!(
+            report.is_clean(),
+            "committed merge leaves no working residue: {report:?}"
+        );
+
+        // Content + the merged containment edge survive the sweep intact.
+        let survived = server
+            .storage()
+            .get_node(&live_scope, &child_id)
+            .await
+            .expect("child survives reconcile");
+        assert_eq!(survived.core.name.as_str(), "child");
+        let mut edges = server.storage().edges(EdgeQuery {
+            scope: Some(live_scope.clone()),
+            kinds: Vec::new(),
+            from: None,
+            to: None,
+            snapshot: None,
+        });
+        let mut edge_survived = false;
+        while let Some(e) = edges.next().await {
+            if e.expect("edge row").to == child_id {
+                edge_survived = true;
+            }
+        }
+        assert!(edge_survived, "merged edge survives reconcile");
     }
 }

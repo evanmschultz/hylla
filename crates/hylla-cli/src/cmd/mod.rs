@@ -112,8 +112,11 @@ mod tests {
             "github.com/me/foo",
             "--branch",
             "dev",
-            "--version",
-            "7",
+            "--release-version",
+            "1.2.3",
+            "--release-label",
+            "rc.1",
+            "--allow-dirty",
         ]);
         assert!(cli.json);
         match cli.command {
@@ -121,7 +124,9 @@ mod tests {
                 assert_eq!(args.repo, "/tmp/repo");
                 assert_eq!(args.artifact_id, "github.com/me/foo");
                 assert_eq!(args.branch, "dev");
-                assert_eq!(args.version, Some(7));
+                assert_eq!(args.release_version.as_deref(), Some("1.2.3"));
+                assert_eq!(args.release_label.as_deref(), Some("rc.1"));
+                assert!(args.allow_dirty);
             }
             other => panic!("expected Ingest, got {other:?}"),
         }

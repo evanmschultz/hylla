@@ -21,6 +21,22 @@ pub mod reingest;
 pub mod rename;
 pub mod resolve;
 
-pub use coordinator::{Coordinator, CoordinatorError};
-pub use reingest::{ReingestError, reingest_changeset, reingest_node};
+pub use coordinator::{AppliedEdit, Coordinator, CoordinatorError};
+pub use reingest::{
+    ReingestError, cas_expectation, reingest_changeset, reingest_intersection_changeset,
+    reingest_node,
+};
 pub use rename::{RenameError, RenamePlan, rename_changeset};
+
+// Re-export the bage whole-file result shapes the [`Coordinator`] whole-file
+// legs return, so downstream crates (e.g. `hylla-mcp`) can name them without
+// taking a direct `bage` dependency — the Coordinator is their only door into
+// bage's session protocol.
+pub use bage::region::EditResult;
+pub use bage::session::{DeleteResult, MoveResult};
+
+// The whole-file legs mint a graph file node whose `kind` is classified from
+// the path via bage's own total `Lang::for_path`; re-exported so the minting
+// site (`hylla-mcp`) uses the SAME language mapping bage's parse floor will,
+// with no direct `bage` dependency.
+pub use bage::parser::Lang;
