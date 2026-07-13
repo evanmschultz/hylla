@@ -120,9 +120,11 @@ pub enum LibsqlError {
     /// `reconcile_working_band` would silently sweep — data loss waiting to
     /// happen (the F1 shadow-merge raw `v.value()+1` class). Working-band rows
     /// are legitimate ONLY through `advance_working`/`promote_working` (the GDD
-    /// edit leg); legacy RAW sub-`SCALE` band-0 snapshots (`Snapshot::new(1..)`,
-    /// still emitted by the MCP/fe-api ingest paths) are committed content, are
-    /// NOT working-band, and pass — matching what `reconcile` spares.
+    /// edit leg); RAW sub-`SCALE` band-0 snapshots (`Snapshot::new(1..)`) are
+    /// committed content, are NOT working-band, and pass — matching what
+    /// `reconcile` spares. Those band-0 raws were the pre-DL-18 MCP/fe-api ingest
+    /// bug (now fixed: both paths mint committed bands via ingest-count, matching
+    /// the CLI), so a fresh ingest no longer produces them.
     #[error(
         "apply rejected: version_start {version_start} is a GDD working band (>= SCALE, off a committed boundary); ChangeSet writes must land committed — working-band writes go through advance_working/promote_working"
     )]

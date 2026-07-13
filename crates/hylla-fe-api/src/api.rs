@@ -27,7 +27,7 @@ use hylla_model::{
     SearchQuery, Snapshot,
 };
 use hylla_search::analytics::GraphStats;
-use hylla_storage::{ArtifactMeta, Storage, StorageError};
+use hylla_storage::{ArtifactMeta, SnapshotVersion, Storage, StorageError};
 
 use crate::dto::{
     ArtifactSummary, EnrichmentCoverage, FeError, GraphNode, GraphView, GraphViewQuery,
@@ -122,6 +122,28 @@ impl NodeLookup for StorageNodeLookup<'_> {
             Err(other) => Err(other),
         }
     }
+}
+
+/// Next COMMITTED ingest snapshot for `artifact` — band `N+1` where `N` is the
+/// current max committed band, or `committed(1)` for a first ingest. MIRRORS
+/// `hylla-cli`'s `cmd::ingest::next_committed_snapshot` (V6 reference): ingest-
+/// count semantics so no fe-api ingest writes the raw sub-`SCALE` band-0
+/// snapshot a GDD edit / reconcile sweep would treat as working-band residue
+/// (DL-18). Fail-loud on any storage read error or band overflow.
+async fn next_committed_snapshot(
+    storage: &dyn Storage,
+    artifact: &ArtifactRef,
+) -> Result<Snapshot, FeError> {
+    let next_band = match storage.get_artifact(artifact).await {
+        Ok(meta) => {
+            let band = meta.latest_version.band();
+            band.checked_add(1)
+                .ok_or(hylla_model::ModelError::SnapshotBandOverflow { band })?
+        }
+        Err(StorageError::ArtifactNotFound(_)) => 1,
+        Err(other) => return Err(FeError::Storage(other)),
+    };
+    Ok(Snapshot::committed(next_band)?)
 }
 
 /// Walks `repo`, parses+builds every byte-addressable (`Route::Bage`) file
@@ -354,13 +376,31 @@ impl FeApi for LiveFeApi {
     }
 
     async fn ingest_start(&self, req: IngestRequest) -> Result<IngestSummary, FeError> {
-        run_code_ingest(
+        // Snapshot = auto ingest-count committed band (DL-18) — mirrors the CLI /
+        // MCP ingest path, so no fe-api ingest ever writes the raw sub-`SCALE`
+        // band-0 `Snapshot::new(req.version)` a later GDD edit / reconcile sweep
+        // would destroy. The caller's `req.version` is a release identity routed
+        // to the write-once mapping below, NEVER the snapshot axis.
+        let snapshot = next_committed_snapshot(self.storage.as_ref(), &req.artifact).await?;
+        let summary = run_code_ingest(
             self.storage.as_ref(),
             &req.repo,
             req.artifact.clone(),
-            Snapshot::new(req.version),
+            snapshot,
         )
-        .await
+        .await?;
+        self.storage
+            .record_snapshot_version(
+                &req.artifact,
+                &SnapshotVersion {
+                    snapshot,
+                    version: Some(req.version),
+                    label: None,
+                    git_hash: None,
+                },
+            )
+            .await?;
+        Ok(summary)
     }
 
     async fn enrichment_coverage(
@@ -702,6 +742,32 @@ mod tests {
         assert_eq!(summary.files_ingested, 1);
         assert!(summary.nodes_written > 0);
 
+        // DL-18: the snapshot is auto-derived at the COMMITTED band (never the
+        // caller's raw `version`), so the artifact head + every node row land on
+        // the committed(1) boundary (`% SCALE == 0`), not a sub-`SCALE` band-0
+        // value a later GDD edit / reconcile sweep would destroy.
+        assert_eq!(
+            storage
+                .get_artifact(&artifact)
+                .await
+                .unwrap()
+                .latest_version,
+            Snapshot::committed(1).unwrap(),
+            "first ingest lands committed band 1"
+        );
+        let mut node_stream = storage.nodes(NodeQuery {
+            scope: Some(Scope::Artifact(artifact.clone())),
+            ..Default::default()
+        });
+        let mut saw_node = false;
+        while let Some(node) = node_stream.next().await {
+            saw_node = true;
+            let vs = node.unwrap().version.version_start.value();
+            assert_eq!(vs % Snapshot::SCALE, 0, "node {vs} on a committed boundary");
+            assert_eq!(vs, Snapshot::committed(1).unwrap().value());
+        }
+        assert!(saw_node, "ingest wrote nodes");
+
         let stats = api
             .graph_stats(Some(Scope::Artifact(artifact)))
             .await
@@ -709,10 +775,14 @@ mod tests {
         assert!(stats.nodes_by_kind.contains_key("code.function_item"));
     }
 
+    /// The forward-only guard in [`run_code_ingest`] is auto-satisfied by the
+    /// ingest-count snapshot through `ingest_start` (always band `N+1`), so it is
+    /// exercised directly here: a deliberately non-forward snapshot handed to
+    /// `run_code_ingest` is a LOUD `Err`, never a silent no-op — the guard the
+    /// public path relies on structurally.
     #[tokio::test]
-    async fn ingest_start_rejects_a_non_forward_re_ingest() {
+    async fn run_code_ingest_rejects_a_non_forward_snapshot() {
         let storage = store().await;
-        let api = LiveFeApi::new(storage.clone());
         let artifact =
             ArtifactRef::new("github.com/hylla-io/forward-guard-fixture", "main").unwrap();
         storage
@@ -720,22 +790,22 @@ mod tests {
                 &artifact,
                 &ArtifactMeta {
                     display_name: "fixture".to_string(),
-                    latest_version: Snapshot::new(5),
+                    latest_version: Snapshot::committed(3).unwrap(),
                 },
             )
             .await
-            .expect("seed prior version");
+            .expect("seed prior committed band 3");
 
         let dir = TempDir::new().expect("tempdir");
         let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
-        let err = api
-            .ingest_start(IngestRequest {
-                repo,
-                artifact,
-                version: 1,
-            })
-            .await
-            .expect_err("non-forward re-ingest must fail synchronously");
+        let err = run_code_ingest(
+            storage.as_ref(),
+            &repo,
+            artifact,
+            Snapshot::committed(2).unwrap(),
+        )
+        .await
+        .expect_err("a non-forward snapshot must be rejected");
         assert!(matches!(err, FeError::Storage(_)));
     }
 }

@@ -156,9 +156,10 @@ pub struct IngestRequest {
     pub repo: Utf8PathBuf,
     /// The artifact identity to ingest this repo state under.
     pub artifact: ArtifactRef,
-    /// The version to ingest at (must be forward of the artifact's current
-    /// `latest_version`, if any — same forward-only guard
-    /// `hylla_ingest::IngestPipeline::ingest` enforces).
+    /// Caller-supplied RELEASE identity for this ingest, recorded write-once in
+    /// the snapshot↔version mapping (NOT the snapshot axis). The snapshot itself
+    /// is auto-derived by ingest-count (next committed band), matching the CLI /
+    /// MCP — so this value never determines where the graph rows land (DL-18).
     pub version: i64,
 }
 
