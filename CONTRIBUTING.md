@@ -29,6 +29,11 @@ doesn't fit the roadmap.
   `docs/DEPENDENCIES.md`.
 - **AI-generated code is welcome if you have demonstrably read and understood it.** Low-effort
   generated PRs that weren't read by their author will be closed.
+- **No grand claims — paper posture.** Docs, benchmarks, and outward comms state only what has
+  actually been done, with reproducible methodology: every published metric records its method
+  and data (corpus hashes, seeds, iteration counts) so anyone can re-run it. Acknowledge gaps
+  openly; comparisons name their conditions. Claims about GDD carry the harness-drift caveat
+  (harness behavior changes may invalidate the methodology; harnesses may adopt it).
 
 ## Workflow
 

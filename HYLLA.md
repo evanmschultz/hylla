@@ -104,6 +104,18 @@ Decided, load-bearing every wave:
   untrusted content fenced ⟪HYLLA_DATA⟫ (helper in hylla-llm).
 - **FIVE INVARIANTS (SPEC §1.1.22–26)**: NO SILENT CAPS · SEARCH-FIRST · AGENT-DRIVEN
   ENRICHMENT default · PER-MODEL THRESHOLDS · GENERATED TOOL DOCS.
+- **Trust boundary (ratified 2026-07-13, amended same day)**: Hylla-as-db = STATIC ANALYSIS
+  ONLY — never executes ingested code (ingest git reader = pure-Rust gix `Options::isolated()`,
+  no subprocess — F2 REVERSED; untrusted content always fenced ⟪HYLLA_DATA⟫). GDD/editing =
+  TRUSTED (dev-owned) code ONLY, NEVER untrusted — enforced by an MVP **trust popup** (user
+  approves before Hylla operates on a repo/artifact; marking persisted in settings.db; GDD/edit
+  tools refuse on untrusted). bage LSP/format/lang-tools = core GDD-IDE features, trusted-code-
+  only by the same gate. pdfium hostile-PDF class: pure-Rust pre-parse gate (MVP wave-2) +
+  subprocess+OS-sandbox worker (roadmap RM22 — wasm-first AMENDED OUT, premise false; SPEC
+  §12.24).
+- **Comms/metrics rigor (ratified 2026-07-13)**: all outward docs/claims = paper posture — only
+  what we've DONE, reproducible methodology (record method + data for every published metric),
+  acknowledged gaps, no grand claims; GDD harness-drift caveat stated where relevant.
 - **Vulnerability = cross-surface JOIN** of SARIF findings (OSV-Scanner/govulncheck/zizmor/
   hadolint/Trivy), not re-detection.
 - Open quality questions tracked in `docs/DEFERRED.md` — deferred ≠ forgotten.
