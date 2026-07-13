@@ -96,3 +96,37 @@ advance paths) + F2 (test the fail-loud WorkingAdvanceUnsupported default). F3 n
 GDD caller: same-instance concurrent advances surface untyped Backend error (single-conn
 architecture, same as apply()) — GDD leg must serialize per artifact, documented not "fixed".
 V6+fixV6 committed 8ecbee2; V2a committed 8b7e56e (both proof+falsification green).
+
+## DL-10 · Wave-2 planning ratifications (decks in docs/WAVE2_PLAN.md, workflow wf_b5a3599f)
+Ratified under the ultracode mandate (dev review at MVP-complete):
+- **OQ8 RESOLVED — "§1.1.30 binds the SPAWNER, not the tool surface."** Consumer-driven
+  enrichment (user's harness calls hylla_enrichment_* MCP tools) involves no Hylla spawn → no
+  rundir. Whenever HYLLA spawns (workflow step, FE button, `hylla enrich --drive`), it MUST
+  route through hylla-harness RunDir + lagom pinning. No third path; enrich/concept crates
+  never spawn directly.
+- **OQ5 RESOLVED**: MAST taxonomy = 3 categories / 14 modes verified from arXiv 2503.13657v3
+  HTML; exact strings = the W8 classifier enum.
+- **OQ6 RESOLVED**: tillsyn RESTART docs mined — carry MCP naming (hylla_workflow_*,
+  hylla_events_subscribe long-poll cursor), snake_case event taxonomy, UUIDv7 event envelope,
+  step_key instancing + xxh64(JCS) cache key, frozen def snapshot, kanban = pure fold; DROP
+  tillsyn daemon/PTY/mobile/Store.
+- **Audit store = own crate `hylla-audit`** (writer hylla-harness, readers workflow/mcp/FE —
+  module-in-workflow would invert the dep). Schema sketch in WAVE2_PLAN; retention default 30d.
+- **OQ1 RESOLVED — do NOT bundle Retraction Watch CSV.** No license file exists (verified via
+  GitLab API); CC0 unconfirmed. Ship fetch-at-use ingester (user downloads), emit requested
+  citation. Zero license risk, fits local-first.
+- **OQ3 mapping ratified as CONFIG KEYS** (per-model-thresholds invariant): ordering
+  Retraction(0.05) < EoC(0.5) < Correction(0.85) < clean(1.0), latest-notice-wins; constants
+  provisional pending dev.
+- **OQ4 ratified**: DOI join = new non-versioned `external_ids(scheme,value,node_id)` registry
+  + dormant `retraction_sources` side-table, two-sided lazy join; NOT alias edges (wrong
+  temporal shape), NOT nodes for absent papers. Veracity lands on paper-root only at MVP (EG1
+  gates propagation).
+- **M0 precedence ratified**: settings.db prompt row SHADOWS built-in E1 template BY DESIGN
+  (settings = the customization surface, HYLLA.md §1); loud via `source: Builtin|Settings`
+  field; miss in both = fail-loud. Not silent shadowing.
+- **rquickjs hook determinism**: injected deterministic clock/rng, seed recorded in step result
+  (W9 replay requirement).
+- **Trust posture confirmed (deck flag 4)**: headless hylla-spawned agents can NEVER self-grant
+  trust (Unknown → typed refuse, no TTY/dialog); trust is pre-seeded by the user surface only —
+  intended §1.1.30 authority posture, to be locked by test in T2.

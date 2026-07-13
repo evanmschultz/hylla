@@ -46,14 +46,14 @@ ruled[3]{id,what,why,revisit}:
 
 ```toon
 open_q[8]{id,q,owning_lane,needed_for}:
-  OQ1,"Retraction Watch dataset LICENSE (CC0 unconfirmed)","weights","BEFORE bundling/redistributing RW data; verify at gitlab.com/crossref/retraction-watch-data"
+  OQ1,"RESOLVED (DL-10 2026-07-13): NO license file in repo (GitLab API verified), CC0 unconfirmed → do NOT bundle; fetch-at-use ingester + citation","weights","closed — design constraint recorded in WAVE2_PLAN"
   OQ2,"veracity propagation edge family: containment vs analogy (retracted paper → concepts grounded in it)","weights","EG1 design; SPEC silent today"
-  OQ3,"RetractionNature→veracity mapping table (Retraction/Correction/Concern/Reinstatement scores)","weights","retraction ingest unit"
-  OQ4,"DOI-keyed external Paper identity vs slug registry (§6.9) keying","weights+ingest","retraction ingest joins to corpus nodes"
-  OQ5,"MAST taxonomy canonical category wording (two versions seen)","workflow-engine","verify arXiv:2503.13657 PDF before quoting in SPEC/docs"
-  OQ6,"tillsyn RESTART/PLAN_V0.1.0.md (502 ln) + BEST_OF_CURRENT.md + INVENTORY unread","workflow-engine","mine design IP (MCP tool naming, event taxonomy) before engine planning"
+  OQ3,"RESOLVED as config keys (DL-10): Retraction 0.05 < EoC 0.5 < Correction 0.85 < clean 1.0, latest-notice-wins; constants provisional pending dev","weights","closed — WAVE2_PLAN carries mapping + rules"
+  OQ4,"RESOLVED (DL-10): non-versioned external_ids(scheme,value,node_id) registry + dormant retraction_sources side-table, two-sided lazy join; veracity on paper-root only at MVP","weights+ingest","closed — design in WAVE2_PLAN"
+  OQ5,"RESOLVED (DL-10): 3 categories / 14 modes verified from arXiv 2503.13657v3 HTML; exact strings in WAVE2_PLAN = W8 classifier enum","workflow-engine","closed"
+  OQ6,"RESOLVED (DL-10): tillsyn RESTART docs mined — MCP naming/event taxonomy/step_key/cache-key/kanban-fold carried into WAVE2_PLAN; daemon/PTY/mobile/Store dropped","workflow-engine","closed"
   OQ7,"audit.db retention default window (§14.5 audit.retention config key)","workflow-engine","RESOLVED (dev 2026-07-13): default = 30d, settable, 'forever' allowed"
-  OQ8,"hylla-internal-agent spawn wiring: enrichment/summary + concept-mapping currently agent-driven via consumer MCP (§1.1.24); §1.1.30 mandates hylla-harness isolated rundir when HYLLA drives them — reconcile who spawns when","workflow-engine+enrich+concept","engine planning: consumer-driven path (MCP tools, no hylla spawn) vs hylla-driven path (hylla-harness rundir) — both exist; §1.1.30 binds the hylla-driven path"
+  OQ8,"RESOLVED (DL-10): §1.1.30 binds the SPAWNER — consumer-driven path spawns nothing (no rundir); ANY Hylla-initiated spawn routes through hylla-harness RunDir + lagom pinning; no third path, enrich/concept never spawn directly","workflow-engine+enrich+concept","closed — W5 AC5 + W9 lock it"
 ```
 
 ## Upstream bugs we route around (watch for fixes)
