@@ -62,6 +62,8 @@ Hylla is a **flexible primitives provider for graph-driven development across mu
 - **§1.1.27 WEIGHT SEPARATION (dev ruling 2026-07-12).** Three orthogonal axes, never merged: **veracity** (truth status; durable external fact sourced ONLY from provenance-anchored external data, DOI-keyed retraction sources; written via `apply()` → versioned/time-travelable) ≠ **confidence/confidence_tier** (provenance-sourcing trust, existing) ≠ **activation** (usage reinforcement/decay; NON-versioned side-table owned by the search layer, updated out-of-band, NEVER through `apply()`). Derived trust propagation (TrustRank) = regenerable side-table, never in ChangeSet; eval-gated before it biases traversal. *Falsifiable: an activation/trust write through `apply()`; veracity set from an LLM/agent assertion; the three axes collapsed into one field.* (Full model: §14.4.)
 - **§1.1.28 SANDBOXED WORKFLOW HOOKS.** User/agent-authored workflow hook code executes only in the capability-scoped in-process JS sandbox (rquickjs): callable surface = injected hylla ops ONLY (no fs/net/env/ambient authority), with ALL FOUR guardrails set at runtime construction — memory limit, max stack, interrupt handler (ops budget), gc threshold. *Falsifiable: a hook path with ambient I/O access; a hook runtime constructed missing any guardrail.* (Engine spec: §14.2.)
 - **§1.1.29 GDD-ONLY EDITS FOR SPAWNED AGENTS.** Agents spawned by the Hylla workflow engine perform file mutations exclusively through Hylla's GDD (bage-based) tools; built-in read/edit/create file tools are not granted by default profiles. *Falsifiable: a default harness profile seeding a spawned agent with built-in file-edit tools; a workflow-spawned agent's mutation reaching disk outside the GDD coordinator.* (Harness spec: §14.1.)
+- **§1.1.30 EVERY HYLLA-SPAWNED AGENT IS ISOLATED (dev ruling 2026-07-12).** Every agent Hylla launches — workflow, fusion, judge, enrichment/summary, concept-mapping, audit — runs in its OWN short-lived isolated tmp dir with its OWN settings.json + OWN MCP config, lagom-gated, via `hylla-harness` (§14.1); it reaches the real corpus/codebase ONLY through the gated GDD MCP, never a real-project `cwd`. The ORCHESTRATING harness (the consumer's Claude Code / etc.) runs from the project cwd; HYLLA-INTERNAL agents never do. This makes process-level isolation (orphan reaping, config non-inheritance, cwd-escape) structural, not a patch. *Falsifiable: any Hylla-spawned internal agent sharing a dir/settings/MCP with another or with the parent; any such agent handed the project path as cwd.* (Full spec: §14.1; audit: §14.5.)
+- **§1.1.31 FULL AGENT TOOL-CALL AUDIT (dev ruling 2026-07-12).** Every Hylla-spawned agent's complete tool-call stream is captured verbatim and persisted to a durable `audit.db` (distinct from corpus + settings dbs) for a config-settable retention window; queryable per workflow/agent/run; the record is ground truth for honesty checks against self-reported verdicts. *Falsifiable: a spawned agent whose tool calls are unlogged; audit rows in the corpus graph; retention pruning that is silent or unbounded-by-config.* (Full spec: §14.5.)
 
 ### 1.2 Soft invariants (target metrics)
 
@@ -2361,14 +2363,29 @@ This SPEC commits to satisfying SKETCH §7.1 through §7.13 at drop close. Build
 
 ### 14.1 Harness runner (`hylla-harness` + lagom gate)
 
-Thinking/summary agents = EXTERNAL harnesses (claude, codex, omp, any) run HEADLESS in isolated
-per-run dirs with own settings + own lagom-based MCP servers. NO parent-config inheritance —
-the runner seeds a clean profile BEFORE first run (defeats omp ~/.claude+~/.codex MCP
-auto-inherit). Per-harness isolation primitives: codex `CODEX_HOME`; claude
+**MANDATORY SPAWN PATH FOR EVERY HYLLA-LAUNCHED AGENT (dev ruling 2026-07-12).** Not just
+thinking/summary agents — enrichment/summary agents (§6.3), concept-node analogy-linking agents
+(§4.11), and workflow/fusion/audit agents (§14.2) ALL spawn ONLY through this runner: each in its
+OWN isolated per-run tmp dir + OWN settings.json + OWN MCP config, lagom-gated, ZERO parent
+inheritance. No agent Hylla spawns ever runs in a shared or inherited context. *Falsifiable: any
+Hylla-spawned agent (enrichment, concept, workflow, fusion) running outside an isolated RunDir, or
+inheriting the caller's HOME/settings/MCP.*
+
+**NO REAL-PROJECT WORKING DIR (dev ruling 2026-07-12).** A Hylla-spawned agent NEVER receives the
+user's project path as `cwd`. It touches the real codebase EXCLUSIVELY through the lagom-gated
+Hylla GDD MCP tools (bage-based, §1.1.29) — never direct filesystem access. `cwd` is therefore
+structurally the isolated RunDir workspace (or none); there is no "point the agent at the repo"
+capability, so the omp/cwd escape class is designed-out, not patched. lagom bounds exactly which
+MCP tools that agent's lifecycle may call. (Retires the tuple's free-form `cwd` real-path use:
+`cwd` = RunDir-relative only.)
+
+Per-harness isolation primitives: codex `CODEX_HOME`; claude
 `--bare -p --settings --mcp-config` (+API key — bare skips OAuth); omp `OMP_PROFILE`.
+The runner seeds a clean profile BEFORE first run (defeats omp ~/.claude+~/.codex MCP
+auto-inherit).
 Config = 10-field tuple in settings.db (per-harness, fully user-customizable, FE-editable):
-`prefix | cmd | headless_cmd | args | env{} | cwd | config_dir+mcp_seed | output_mode |
-timeout_ms | api{auth_mode, key_env_var, base_url}`. Secrets: key NAMES persist, values stay in
+`prefix | cmd | headless_cmd | args | env{} | cwd(RunDir-relative only) | config_dir+mcp_seed |
+output_mode | timeout_ms | api{auth_mode, key_env_var, base_url}`. Secrets: key NAMES persist, values stay in
 env/keychain. Defaults ship for claude+codex (subscription) and omp (OpenRouter, good OSS
 model); ingestion default = mid-tier cheaper model. Embeddings = Hylla's own openai-compat
 adapter (works vs ANY openai-compat endpoint, user-configured; terax has none — verified).
@@ -2419,3 +2436,35 @@ UCB_exploration_bonus` — UCB + decay floor mandatory (anti rich-get-richer). P
 veracity/trust from external DOI-keyed facts ONLY. Per-model calibration per §1.1.25.
 *Acceptance: as_of_version reads unaffected by activation writes (contract test); retracted
 fixture paper drops in rank; no apply() path carries activation.*
+
+### 14.5 Agent tool-call audit system (dev ruling 2026-07-12)
+
+EVERY Hylla-spawned agent (workflow, fusion, judge, enrichment/summary, concept-mapping, audit)
+has its FULL tool-call stream captured verbatim and persisted to a durable audit store — never
+the corpus graph (cascade-vs-product separation is absolute; workflow/agent metadata NEVER lands
+in the product graph). Mechanics:
+
+- **Capture**: the harness RunDir transcript (§14.1, verbatim NDJSON of every tool call +
+  result + usage) is the source. On run completion the runner PROMOTES it to the durable audit
+  store BEFORE the RunDir is GC'd (resolves the harness F5 transcript-drop finding at the design
+  level — ephemeral rundir, durable audit).
+- **Store**: dedicated `audit.db` (third libsql file alongside `hylla.db` corpus + `settings.db`
+  config; path via hylla-config, §14.3). Keyed by (workflow_id, run_id, agent_id); rows carry
+  tool name, args, result digest, timestamps, outcome, and for fusion agents the
+  region-anchor contribution provenance (§14.2).
+- **Retention**: SETTABLE window via a hylla-config key (`audit.retention` — default TBD at
+  build); a GC pass prunes records older than the window. NO SILENT CAP (§1.1.22): retention is
+  reported; queries surface truncation. Setting retention to "forever" is allowed.
+- **Query surface**: per-workflow / per-agent / per-run audit history — FE-viewable (kanban
+  oversight, §14.2) + MCP-queryable. Feeds the end-of-workflow audit agent (MAST failure
+  taxonomy, prompting-issue-vs-model-issue classification) and the per-agent fusion
+  contribution-% report.
+- **Honesty enforcement**: the audit record is the ground truth against which an agent's
+  self-reported verdict is checked — a self-claimed "pass" whose tool-call stream lacks the
+  required edits/tests is a detected process violation. (This is the PRODUCT-side realization of
+  the orchestration-time tool-call audit that governs Hylla's own build agents.)
+
+*Acceptance: a completed workflow run's audit record contains every tool call the agent made
+(verbatim count matches transcript); retention GC prunes exactly records older than the config
+window + reports what was pruned; audit store is a distinct db file, zero audit rows in
+hylla.db; a self-reported agent verdict is contradictable by its own audit stream.*

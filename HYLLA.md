@@ -50,11 +50,19 @@ Decided, load-bearing every wave:
   injected hylla ops only; ops/memory/timeout caps). Fusion = both paths user-selectable
   (naive judge-compose + bage unit-level); per-agent contribution % logged; end-of-workflow
   audit agent (MAST taxonomy).
-- **Harness runner (ratified)**: thinking/summary agents = external harnesses run HEADLESS in
-  isolated tmp dirs w/ own settings + own lagom-based MCP servers (no parent inheritance —
-  defeat omp auto-inherit). 10-field tuple config in settings.db: prefix|cmd|headless_cmd|args|
-  env{}|cwd|config_dir+MCP-seed|output_mode|timeout_ms|api{auth_mode,key_env_var,base_url}.
-  Embeddings = own openai-compat adapter (user-configured); everything customizable.
+- **Harness runner + universal agent isolation (ratified; SPEC §1.1.30, §14.1)**: EVERY agent
+  Hylla launches — workflow, fusion, judge, AND hylla-internal enrichment/summary +
+  concept-mapping — runs in its OWN short-lived isolated tmp dir w/ own settings.json + own
+  lagom-gated MCP config, no parent inheritance. Internal agents reach code ONLY via the gated
+  GDD MCP — never a real-project `cwd` (`cwd` = RunDir-relative only; cwd-escape designed out).
+  ONLY the orchestrating consumer harness runs from project cwd. Isolation-by-construction =
+  the security model (orphan reap, config non-inherit, cwd-escape all structural). 10-field
+  tuple in settings.db; secrets = NAMES persist, resolved values spawn-time-only never
+  serialized. Embeddings = own openai-compat adapter (user-configured); everything customizable.
+- **Agent tool-call audit (ratified; SPEC §1.1.31, §14.5)**: every hylla-spawned agent's full
+  tool-call stream → durable `audit.db` (third db, distinct from corpus + settings), settable
+  retention window, queryable per workflow/agent/run; ground truth for honesty checks. Rundir
+  transcript promotes to audit.db on completion before GC.
 - **Persistence split (ratified)**: corpus `hylla.db` + separate `settings.db` (settings,
   harness tuples, prompt templates, workflow defs) in platform `app_data_dir`, resolved through
   hylla-config (sole path authority); dev mode = `-dev` suffix via `cfg!(debug_assertions)` +

@@ -43,6 +43,8 @@ open_q[6]{id,q,owning_lane,needed_for}:
   OQ4,"DOI-keyed external Paper identity vs slug registry (§6.9) keying","weights+ingest","retraction ingest joins to corpus nodes"
   OQ5,"MAST taxonomy canonical category wording (two versions seen)","workflow-engine","verify arXiv:2503.13657 PDF before quoting in SPEC/docs"
   OQ6,"tillsyn RESTART/PLAN_V0.1.0.md (502 ln) + BEST_OF_CURRENT.md + INVENTORY unread","workflow-engine","mine design IP (MCP tool naming, event taxonomy) before engine planning"
+  OQ7,"audit.db retention default window (§14.5 audit.retention config key)","workflow-engine","pick sane default (e.g. 30d?) at audit-store build; dev confirms; 'forever' must be allowed"
+  OQ8,"hylla-internal-agent spawn wiring: enrichment/summary + concept-mapping currently agent-driven via consumer MCP (§1.1.24); §1.1.30 mandates hylla-harness isolated rundir when HYLLA drives them — reconcile who spawns when","workflow-engine+enrich+concept","engine planning: consumer-driven path (MCP tools, no hylla spawn) vs hylla-driven path (hylla-harness rundir) — both exist; §1.1.30 binds the hylla-driven path"
 ```
 
 ## Upstream bugs we route around (watch for fixes)
