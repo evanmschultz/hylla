@@ -139,5 +139,7 @@ ratified 2026-07-12/13 (§1)**.
 
 ## 7. Open decisions queued for dev
 
-OQ7 audit.db retention default · OQ8 consumer-driven vs hylla-driven enrichment spawn · 4-lane
-merge consent (order core→persistence→harness→fe-terax) · whether to push.
+OQ8 consumer-driven vs hylla-driven enrichment spawn (reconcile at workflow-engine planning).
+RESOLVED 2026-07-13: OQ7 = 30d default (settable, forever allowed) · Track V dispatch = GO ·
+4-lane merge PRE-AUTHORIZED contingent on Track V recommit + all-green integration `xtask ci`
+(order core→persistence→harness→fe-terax) · push main to origin AFTER that merge is green.
