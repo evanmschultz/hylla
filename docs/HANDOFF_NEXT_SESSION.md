@@ -1,145 +1,179 @@
-# HANDOFF — next session (rewritten 2026-07-13, Wave-1 close)
+# HANDOFF — next session (rewritten 2026-07-13 EOD, mid-Track-V)
 
-> THE resume doc. Forward-looking. Method: Workflow-tool orchestration, adversarial QA pairs,
-> orchestrator-only git, graphify-first, isolated-agent + tool-call-audit rulings (all HARD
-> RULES — HYLLA.md). Versioning/GDD rulings R-A..R-K ratified 2026-07-12/13; §1 = execution
-> scope.
+> THE resume doc. Method (HYLLA.md HARD RULES): Workflow-tool orchestration, adversarial QA
+> pairs, orchestrator-only git, graphify-first, isolated-agent + audit rulings.
 
-## 0. Read-first (in order)
+## 0. MANDATE FOR NEXT SESSION — INVESTIGATE FIRST, THEN TALK TO DEV (do NOT blind-resume build)
 
-1. `HYLLA.md` — constitution (canonical; CLAUDE.md/AGENTS.md = pointer stubs).
-2. **This §1 — ratified versioning/GDD rulings, execution scope (discussion DONE).**
-3. `docs/MVP_EXECUTION_PLAN.md` (lanes + waves + Tracks Q/G/V) · `docs/DEFERRED.md` (postponed
-   + OQ1–8 + RM14–16) · `docs/GDD_GAP_INVENTORY.md` (G1–G14) · `docs/PLATFORM_VISION.md`
-   (ratified rulings incl. R-A..R-K block) · `SPEC.md` §3.1.2.x/§6.7.6.x (amended 2026-07-13) +
-   §14 + §1.1.27–31.
+Dev directive (2026-07-13): **before touching any build**, dispatch WORKFLOW AGENTS to
+investigate the full collection below + EVERY branch, build an accurate vision of where the
+project actually is, THEN discuss with the dev — gaps, the path to MVP feature-completeness,
+open questions — and get direction. Session ended mid-Track-V with unverified work on disk;
+trust nothing un-re-verified.
 
-## 1. Versioning/GDD redesign — RATIFIED (dev, 2026-07-12/13); EXECUTE NOW
+**STEP 0 (dev-mandated, do FIRST before anything else): rebuild graphify for ALL branches** —
+run `/graphify . --update` (or full rebuild) in EACH of the 5 worktrees (main, lane-core,
+lane-persistence, lane-harness, lane-fe-terax) so every branch's `graphify-out/graph.json` is
+current before the investigation reads it. lane-core especially — its tree changed since the
+last graph. Only then proceed to the parallel investigation below.
 
-- **R-A snapshot/version split**: rename code `Version(i64)` → `Snapshot`; NEW `Version` =
-  release identity i64: semver bit-pack `major<<42|minor<<21|patch` (fail-loud overflow,
-  prerelease label-only); git-hash → first-parent commit ordinal per (artifact,branch), raw
-  hash kept as provenance, fail-loud shallow clone; persisted snapshot↔version mapping table.
-- **R-B GDD**: working states = scaled i64 snapshots (`N*SCALE+seq`, SCALE~10^6); committed =
-  integer×SCALE; working rows UPDATEd in place (no per-edit history rows); CAS/ABA keys on
-  advancing working seq + region_hash; promotion = `hylla_gdd_commit` MCP tool (MVP: git commit
-  THROUGH Hylla, hash→ordinal recorded, pre-session rows close at (N+1)×SCALE, working residue
-  deleted, ONE atomic apply); abandon = delete working rows + git restore; external-commit
-  detection = roadmap; ingest reconcile = stranded working rows → fail-loud report + auto-clean
-  before apply; path change = new id + close old, closed id persists iff it reached a committed
-  snapshot.
-- **R-C interim (Phase A until G6/G9)**: edit leg stays live-graph; contained-arm ambiguity =
-  typed fail-loud error; PROBE4 (container-spans-whole-range closes live child,
-  `crates/hylla-gdd/tests/reingest_falsification.rs`, tracked, 2 `#[ignore]`) = real bug, fix
-  NOW; PROBE5 un-ignored per F2. `gdd.rs:533-544` per-edit integer mint = superseded BUG.
-- **R-D query**: `as_of_version` → typed comparison predicates (snapshot =/&lt;=/&gt;=/&lt;/&gt;; version
-  ranges; git-hash-range → ordinal range); `as_of` survives as sugar; named scenario =
-  time-travel deps context.
-- **R-E branches**: `ArtifactRef{artifact_id,branch}` mandatory non-empty; ONE db, branch
-  filterable (never artifact-copy-per-branch); lagom policies pin branch + snapshot/version
-  bounds as fixed tool args; graph/GDD tools expose filter params uniformly (G14).
-- **R-F/R-G**: lagom = context minimality AND authority gating (reads included); hylla-spawned
-  profiles deny built-in Read/Edit/Write + raw git; GDD MCP = only file surface,
-  `hylla_gdd_commit` = only commit surface; install-hooks pre-commit guard = roadmap;
-  dirty-git-tree ingest = typed reject + explicit `allow_dirty`.
-- **R-H crash recovery**: GDD = WAL + stale-seq detect → resume/abandon; ingest = atomic apply
-  + run journal → wipe+redo; enrichment = per-node durable completion, ready feed re-emits ONLY
-  incomplete on restart + crash-recovery test locks it.
-- **R-I roadmap** (DEFERRED.md RM14–16): fuller semver-ordering algo (community input invited)
-  · back-in-time ingest of older versions · external-commit detection/reconcile. **R-J**: CLI
-  Unix-timestamp default snapshot KILLED (ingest-count semantics).
-- **EXECUTION (Track V, MVP_EXECUTION_PLAN.md)**: V1 converters + mapping table + rename →
-  V2 GDD scaled-snapshot leg → V3 `hylla_gdd_commit` → V4 predicates → V5 R-C interim fixes →
-  V6 CLI default → V7 ingest reconcile + dirty-tree guard; re-scope G3/G5 (DELETE rounds-2-4
-  complexity where evaporated); SPEC deltas already landed 2026-07-13.
+Investigate (parallel readers, real bytes, graphify-first, anti-fabrication clauses):
+1. **All 5 branches** (`git worktree list`): main + lane-core + lane-persistence + lane-harness
+   + lane-fe-terax — actual HEAD, cleanliness, what each contains, `cargo xtask ci` state.
+2. **lane-core's DIRTY tree** (§3) — reconstruct what L1 work is present, which units are
+   verified vs not, decide salvage-vs-reset.
+3. **Track V plan** (`docs/MVP_EXECUTION_PLAN.md` Track V V1–V7) + the ratified rulings
+   (R-A..R-K in SPEC §3.1.2.x/§6.7.6.x, HYLLA.md §1) + the flag rulings captured in §5 here
+   (the scratchpad file that held them is EPHEMERAL and GONE).
+4. **Docs-need-updating list (§6)** — several known-stale/incomplete items.
+5. **Memory** (`~/.claude/projects/<enc>/memory/MEMORY.md`) — standing rules + this session's new
+   entries (version/snapshot model, lagom-ownership, static-substrate+skill-rename).
 
-## 2. Worktrees + branches — COMPLETE map (all committed; NONE merged; NONE pushed)
+Deliverable of that investigation = a synthesis to the dev + a decision on how to proceed. NOT
+an immediate build dispatch.
 
-Bare orchestration repo = `~/Developer/hylla/hylla/` (no working tree). FIVE local branches,
-each with its own worktree (`git worktree list`). NO branch merged to `main` (consent-gated).
-`main` is **ahead 35+, unpushed** (push consent-gated, not requested). Every lane tree CLEAN.
+## 1. What happened this session (all committed on `main`, clean)
+
+- **Versioning/GDD rulings R-A..R-K ratified + written into SPEC/HYLLA.md/plan/DEFERRED/
+  GDD_GAP_INVENTORY/PLATFORM_VISION/handoff/memory** (three-tier temporal model: Snapshot =
+  ingest-count i64 scaled `N*SCALE+seq`; Version = release identity i64 semver-bitpack /
+  git-first-parent-ordinal; `hylla_gdd_commit` promotion; typed comparison predicates; branch =
+  ArtifactRef filterable + lagom pinning; universal crash recovery; roadmap adds; CLI
+  timestamp-default killed). Commits `979924f`, `eaf824a`, `ab9e9df`, `475a2b0`, `19fdf3d`.
+- **debrief → skill RENAME ratified** (back to standard language; reverses "no legacy
+  hylla_skill_*"). Sweep = plan unit **Sk1** (crate hylla-debrief→hylla-skill, wire
+  hylla_debrief_*→hylla_skill_*, Recipe→skill def, docs+code ATOMIC). NOT done — until Sk1,
+  hylla_debrief_* remains in code + SPEC. Commit `3492eff`.
+- **Track S added** (static-analysis substrate, REQUIRED per SPEC §6.7.8/§6.2, UNBUILT):
+  declaration-level nodes + system-created edges EXIST today (bage outline → node per
+  declaration; polyglot; edges built by code, NEVER LLM); MISSING = tier-2 resource-site nodes
+  (Allocation/ResourceAcquisition/ResourceRelease/Spawn/lock) that make "opened, never released"
+  graph-navigable. S1 bage tier-2 contract → S2 ingest emission → S3 §6.12 checks → S4
+  drill-down deps. bage is OURS (hylla-io/bage) — extend its node contract. Commit `3492eff`.
+- **Roadmap RM18 / SPEC §12.23**: LLM-adversarial static-analysis sandbox — COMMUNITY-driven,
+  not built slowly in-house; community advises the granularity catalog (advisory, not control).
+  RM17/§12.22: agent version-detection at ingest (first post-MVP). Commits `19fdf3d`, `3492eff`.
+- **"security"-as-product framing PURGED** from product/vision docs (→ hardening / authority /
+  vuln / attack-surface). KEPT standard community-health files SECURITY.md + CONTRIBUTING.md as
+  convention (do NOT strip). Commit `00f60b8`.
+- **Fabricated `@hylla.io` contacts** (GV2 wave-0 boilerplate, never real) → honest
+  `‹CONTACT-ADDRESS-TBD›` placeholders in SECURITY.md + CODE_OF_CONDUCT.md + plan GV2 line.
+  **Dev must set real routable addresses before any public release.** Commit `00f60b8`.
+- **Decisions ratified**: OQ7 audit.db retention = 30d default (settable, forever allowed) ·
+  Track V dispatch GO · 4-lane merge PRE-AUTHORIZED contingent on Track V recommit + all-green
+  integration `xtask ci` · push main to origin AFTER that merge is green. (`eaf824a`)
+- **Veracity audit (task #13) DONE**: orch re-ran all lanes green (92.33/93.02/93.08 +
+  fe-terax check). Graphify rebuilt all worktrees.
+
+## 2. Worktrees + branches (`git worktree list`)
 
 ```toon
-worktrees[6]{path,branch,head,purpose,state}:
-  ~/Developer/hylla/hylla/,"(bare)","—","orchestration root — no working tree, run git ops from a worktree","n/a"
-  ~/Developer/hylla/hylla/main/,main,"3d687ec+ (doc commits bump it)","integration target + ALL governance/docs/SPEC/HYLLA.md/DEPENDENCIES; where lanes merge","clean; ahead 35+ of origin/main (unpushed)"
-  ~/Developer/hylla/hylla/lane-core/,lane/core-remediation,"660cf68","Go-era remediation (U1 U2 U3 U5 E1 E2) + enrichment (E3 E5) + GDD edit leg (G1 G2 G4 G5 + G3 partial); Track V lands here next","clean; wave-1 solid+green (orch-verified 93.08%); wave-2 CHECKPOINTED, G3 contained-arm PROVISIONAL pending R-C interim fixes (§1/§3)"
-  ~/Developer/hylla/hylla/lane-persistence/,lane/persistence,"7987920","data-dir resolution (hylla-config) + hylla-settings crate (settings.db) + CLI rewire + Tauri persist seam + env-guard CI gate","COMPLETE, xtask ci green 92.33% (orch-verified)"
-  ~/Developer/hylla/hylla/lane-harness/,lane/harness,"9a78f30","hylla-harness crate: isolated headless external-harness runner (rundir, spawn, claude/codex/omp adapters, output parsers, lagom gate)","COMPLETE, xtask ci green 93.02% (orch-verified)"
-  ~/Developer/hylla/hylla/lane-fe-terax/,lane/fe-terax,"b2c3507","terax v0.8.5 vendored as FE base (app/) + src-tauri wired to hylla FeApi via path deps","build+typecheck+size green; cargo check src-tauri green (orch-verified)"
+worktrees[6]{path,branch,head,state}:
+  ~/Developer/hylla/hylla/,"(bare)","—","orchestration root, no working tree"
+  ~/Developer/hylla/hylla/main/,main,"00f60b8","CLEAN; ahead of origin/main (unpushed, consent-gated); all this session's doc/ruling commits"
+  ~/Developer/hylla/hylla/lane-core/,lane/core-remediation,"8ea4f44","DIRTY — 19 modified + 3 untracked (release.rs/git.rs/mapping.rs); HEAD=V1a (committed, verified); tree = UNVERIFIED L1 work (§3)"
+  ~/Developer/hylla/hylla/lane-persistence/,lane/persistence,"7987920","COMPLETE, clean, xtask ci green 92.33% (orch-verified)"
+  ~/Developer/hylla/hylla/lane-harness/,lane/harness,"9a78f30","COMPLETE, clean, xtask ci green 93.02% (orch-verified)"
+  ~/Developer/hylla/hylla/lane-fe-terax/,lane/fe-terax,"b2c3507","terax vendor+wire green (orch-verified); panes pending"
 ```
 
-Merge order when consent given: core → persistence → harness → fe-terax (§5 dep-union + U7
-integration TODOs). lane-core wave-2 = a `chore` checkpoint (660cf68): the 7 solid units are
-durable; G3 contained-arm proceeds per R-C interim (typed fail-loud + PROBE4 fix + PROBE5
-un-ignore); full re-scope lands at G6/G9 per R-B; 014fc7e = pre-checkpoint reset point if a
-from-scratch redo is ever chosen.
+Merge order when consent green: core→persistence→harness→fe-terax. Merge is PRE-AUTHORIZED
+**contingent on lane-core Track V finishing + all-green integration `xtask ci`** — which is NOT
+met (L1 unverified). Merge TODOs: root Cargo.toml dep-union (dirs 6.0.0, tokio-util 0.7.18, url
+2.5.8, lagom-core git-tag v0.1.0, hylla-concept dev-dep of hylla-search); swap old Solid `app/`
+for fe-terax fork; U7 app-shell fix (old shell refs deleted IngestRunId/IngestStatus + the
+removed `Version` symbol — now `Snapshot`).
 
-**Veracity audit (task #13) DONE 2026-07-13:** orch re-ran all lane `xtask ci` itself — green
-92.33/93.02/93.08 + fe-terax check clean; graphify rebuilt all worktrees. 4-lane merge + push
-remain CONSENT-GATED.
+## 3. Track V state — HONEST (V1a solid; L1 UNVERIFIED + UNCOMMITTED)
 
-## 3. core-wave-2 checkpoint detail (committed 660cf68 — provisional, NOT merge-ready)
+Track V = versioning redesign on lane-core, dependency-leveled. Sequence: V1a → L1(V1b∥V1c∥V1d∥V5)
+→ L2(V2∥V6) → L3(V3∥V4∥V7) → recommit → merge.
 
-Solid + verified (adversarial pairs, real bage+libsql, no mocks): **U7** (fe-api sync ingest;
-NOTE app/src-tauri old-shell still refs deleted IngestRunId/IngestStatus — masked by
-workspace-exclude, dies at terax-fork swap → fix at merge), **E3** (ready-frontier widened to
-{contains,imports}), **E5** (paper chunk nodes, config params), **G1** (whole-file legs), **G2**
-(WAL session lifecycle), **G4** (anchor-parity lock suite), **G5** (graph-leg CAS — CAS keys
-re-scoped to working seq per R-B at V2), and G3's enclosing/Shifted/version arms.
+- **V1a COMMITTED + VERIFIED (`8ea4f44`)**: Version→Snapshot rename + scaled constructors;
+  passed proof + fable falsification (incl. 3M-encoding injectivity sweep, boundary/overflow
+  hardening). This is the last KNOWN-GREEN state on lane-core.
+- **L1 = BUILT but UNVERIFIED, sitting UNCOMMITTED in the dirty tree:**
+  - **V1b** (release.rs — semver bitpack Version) — passed proof + falsification round-1. Likely
+    salvageable.
+  - **V1d** (mapping.rs — snapshot↔version table + contract lock) — passed proof + falsification
+    round-1. Likely salvageable.
+  - **V1c** (git.rs — git first-parent ordinal) — **FAILED falsification repeatedly**: round-1
+    original repo-redirect env leak → fixed → falsifier found GIT_CONFIG_* injection (dirty tree
+    reads clean, poisons V7 guard); a round-2 env_clear fix was IN FLIGHT and I STOPPED it. One
+    unit's round-2 re-attack came back `refuted` AGAIN (could be V1c or V5 — I did NOT confirm
+    which before writing this). UNTRUSTWORTHY.
+  - **V5** (reingest.rs — PROBE4/PROBE5 contained-arm fixes) — **FAILED falsification
+    repeatedly**: discriminator defeated by same-name-wrap / changed-edit-target variants (probes
+    RB2/RB3). Round-2 fix was in flight, stopped. UNTRUSTWORTHY.
+  - The dirty tree contains round-1 fixes + PARTIAL round-2 edits, none re-verified.
+- **What I do NOT know**: which of V1c/V5 produced the second `refuted`; the exact residual
+  vector on it; whether the stopped round-2 left a coherent or partial edit for that unit.
+- **RECOMMENDED (dev to confirm after investigation)**: either (a) salvage V1b+V1d (clean),
+  reset V1c+V5 approach and redo under fresh QA, or (b) `git checkout -- . && git clean -fd` on
+  lane-core back to `8ea4f44` and redo all of L1 from the plan. V1c (git subprocess env
+  isolation) and V5 (chain-match discriminator) are the genuinely hard units — treat as
+  fable-falsification RISKY, expect multiple rounds.
 
-**The tar pit → now scoped:** `crates/hylla-gdd/tests/reingest_falsification.rs` (tracked)
-holds 2 `#[ignore]` failing tripwires. Per R-C: (F1)=PROBE4 fix NOW (real bug — silent
-window-close of a live child); (F2)=PROBE5 un-ignore per path-change ruling; contained-arm
-ambiguity → typed fail-loud error NOW; remaining re-scope at G6/G9 under R-B.
+## 4. Flag rulings for Track V (SCRATCHPAD IS GONE — captured here, durable)
 
-## 4. Rulings ratified (in SPEC/HYLLA.md/docs — do not re-litigate)
+F1 SCALE = `1_000_000` (pub const in hylla-model; working seq 1..SCALE fail-loud; committed band
+N ≤ i64::MAX/SCALE). F2 git = std::process::Command subprocess, **env_clear + minimal re-add**
+(PATH/HOME/GIT_TERMINAL_PROMPT=0/LC_ALL=C/GIT_PAGER=cat — closes the whole inherited-GIT_* class,
+the round-2 approach), bounded timeout, typed stderr; NO git crate dep. F3 ordinal converter home
+= hylla-ingest/src/git.rs (NOT hylla-config). F4 mapping table
+`snapshot_versions(artifact_id,branch,snapshot PK; version INTEGER NULL, label TEXT NULL, git_hash
+TEXT NULL)`, re-record same key = typed reject. F5 Phase A working-band on live rows (no G6
+shadow): first edit CLOSES committed row at working(N,1) + inserts ONE working row;
+hylla_gdd_commit re-stamps to (N+1)*SCALE; abandon/ingest-reconcile deletes working rows +
+RE-OPENS pre-session windows. F6 `Storage::promote_working` = ratified third write entrypoint
+(HYLLA.md amended; ChangeSet stays only GENERAL write unit). F7 hylla_gdd_commit repo_root =
+explicit lagom-pinnable TOOL PARAM. F8 NO migration of existing dev dbs (re-ingest; pre-MVP).
+F9 CLI `--version`→`--release-version`/`--release-label`. F10 concept CONCEPT_VERSION/
+ANALOGY_VERSION → Snapshot::committed(1). F11 allow_dirty ingest writes NO mapping row. F12
+version/git-hash-range→snapshot-bounds resolution at MCP layer (storage stays snapshot-domain).
+F13 PROBE5 discriminator = full-chain equality when container set fully tracked; subsequence only
+for genuine partial ingest.
 
-Terax React-19 hard-fork (SolidJS dropped) · tillsyn merges as harness layer (§1.1.20 amended)
-· settings.db relational · fusion both-paths · workflow = hybrid DAG + rquickjs hooks ·
-weighted graph layers 1+3 MVP (§1.1.27, §14.4) · edge_family/relation_kind (§2.10,
-''-sentinel) · **§1.1.30 every hylla-spawned agent isolated** · **§1.1.31/§14.5 full tool-call
-audit → audit.db** · R1–R9 resolved · Q1–Q6 quality (Q1/Q2 done wave-0) · GV1–GV2 governance
-done wave-0 (34f404e); **GV3 CI hygiene NOT started, stays wave-1 per plan** (git-verified
-2026-07-13 — earlier "GV1–GV3 done" claim was wrong) · **versioning/GDD rulings R-A..R-J
-ratified 2026-07-12/13 (§1)**.
+## 5. Wave plan from here (post-Track-V)
 
-## 5. Wave plan from here
-
-- **Wave-1 close:** Track V execution (§1) on lane-core → core-wave2 recommit clean (incl R-C
-  interim fixes) → consolidated 4-lane merge to main (order: core→persistence→harness→
-  fe-terax) — CONSENT-GATED. **Merge integration TODO (deps live on lane branches, NOT yet in
-  main root Cargo.toml; all pinned in DEPENDENCIES.md):** persistence adds `dirs="6.0.0"`;
-  harness adds `tokio-util="0.7.18"` + `url="2.5.8"` + `lagom-core` git-pin(tag v0.1.0); core
-  adds `hylla-concept` as a hylla-search DEV-dep. Root `Cargo.toml` workspace.dependencies must
-  union all of these at merge. Also fix the U7 app-shell break (app/src-tauri old shell refs
-  deleted IngestRunId/IngestStatus) — resolves when fe-terax fork's `app/` supersedes it, but
-  the fork's `hylla.rs` ingest_start wiring needs the sync signature too. Then GV3 CI hygiene.
-- **Wave-2:** fe-terax panes (graph/search/artifact/kanban/settings) · workflow-engine lane
-  (hylla-workflow + fusion + audit.db + hylla-internal-agent isolated-spawn wiring per §1.1.30)
-  · weights lane (veracity+activation+rerank) · G-units G6–G14 · crash-recovery units (R-H) ·
-  persistence P-unit integration.
+- **Wave-1 close:** finish/redo L1 → L2(V2∥V6) → L3(V3∥V4∥V7) → lane-core recommit clean →
+  4-lane merge (pre-authorized on green) → push (authorized after merge green).
+- **Wave-2:** fe-terax panes · workflow-engine (hylla-workflow + fusion + audit.db 30d retention
+  + §1.1.30 isolated-spawn) · weights (veracity+activation+rerank) · GDD G6–G14 · **Track S**
+  (static substrate) · **Sk1** (debrief→skill sweep) · crash-recovery units (R-H).
 - **Wave-3:** E4 embeddings-at-creation · E6→E7→E8 concept phases.
-- **Wave-4:** full e2e hardening — Playwright @ corpus scale, harness isolation smoke, fusion
-  blind eval, GDD-tools-only enforcement e2e (incl. raw-git deny + pinned branch/snapshot args),
-  AF1–AF6 (fuzz SARIF/PDF, cargo-bloat CI, etc).
+- **Wave-4:** e2e hardening (Playwright @ scale, harness isolation smoke, fusion blind eval,
+  GDD-tools-only + raw-git-deny e2e, AF1 fuzz).
 
-## 6. Env / process notes
+## 6. DOCS NEED UPDATING (dev-flagged — carry into the investigation + dev discussion)
 
-- Homebrew rust shadows rustup → `xtask ci` "llvm-tools-preview not found";
-  `PATH="$HOME/.cargo/bin:$PATH"`. · Bare-root persona registry needs `.claude/agents` symlink
-  (exists). · Subagent StructuredOutput stub failures — check for "test"/"a" placeholder
-  values, re-dispatch. · Builders left fmt-dirty twice → fmt-before-done clause standard;
-  consider a PostToolUse fmt hook (DEFERRED AF6).
-- 35+ unpushed commits on main + 4 unmerged lane branches; push consent-gated, dev has not
-  asked.
-- **Ephemeral:** prior sessions' scratchpad/task files are GONE (fable lane plans P1–P7, H1–H9
-  unit specs). Anything load-bearing is in committed code + `docs/GDD_GAP_INVENTORY.md` + this
-  handoff; detailed unit rationale recoverable only from git diffs + commit messages.
+- **Sk1 not executed**: SPEC (§6.13/§7) + code still say `debrief`/`hylla_debrief_*`; rename
+  pending as one atomic sweep.
+- **Track S unbuilt**: the static substrate (tier-2 nodes) that is the point of Hylla-for-code is
+  spec'd (§6.2/§6.7.8) but not in code; confirm MVP-vs-post-MVP timing with dev.
+- **Stale Go-era SPEC section** `SPEC.md §~2108–2111` (Wails, Astro/Solid, Capacitor, mobile
+  chrome, Tillsyn-as-separate-app) — never purged in the rewrite; needs cleanup pass.
+- **Fabricated contacts** → `‹CONTACT-ADDRESS-TBD›` placeholders (SECURITY.md, CODE_OF_CONDUCT.md,
+  plan GV2); dev must set real addresses.
+- **`docs/RUST_REWRITE_EVALUATION.md`** = archival Go-era eval (quotes old symbol names incl. an
+  Analyzer `Security` method + "debrief"); left as historical record — do NOT reword its quotes.
+- General freshness: re-audit all docs for other Go-era residue after the above.
 
-## 7. Open decisions queued for dev
+## 7. Open questions for dev (raise during the discussion)
 
-OQ8 consumer-driven vs hylla-driven enrichment spawn (reconcile at workflow-engine planning).
-RESOLVED 2026-07-13: OQ7 = 30d default (settable, forever allowed) · Track V dispatch = GO ·
-4-lane merge PRE-AUTHORIZED contingent on Track V recommit + all-green integration `xtask ci`
-(order core→persistence→harness→fe-terax) · push main to origin AFTER that merge is green.
+OQ8 (consumer-driven vs hylla-driven enrichment spawn — reconcile at workflow-engine planning) ·
+Track S / static-substrate timing (MVP vs first post-MVP — dev leans "point of Hylla for code") ·
+L1 salvage-vs-reset decision · real contact addresses · whether granularity work reprioritizes
+ahead of other wave-2 lanes · confirm merge/push once L1 green.
+
+## 8. Env / process notes
+
+- Homebrew rust shadows rustup → `xtask ci` "llvm-tools-preview not found"; `PATH="$HOME/.cargo/
+  bin:$PATH"`. · Bare-root persona registry needs `.claude/agents` symlink (exists). · RTK proxy
+  masks tokens in shell grep output (showed "ility" for "secur", elides repeated tokens) — verify
+  exact bytes via Read/Python, not rg output. · Subagent StructuredOutput stub failures — check
+  for placeholder values, re-dispatch. · Ephemeral (GONE next session): this session's scratchpad
+  (track_v_plan.json, track_v_rulings.md — rulings captured in §4) + task-output files. Durable =
+  committed code + docs + git log + memory + the workflow journals under
+  `~/.claude/projects/<enc>/subagents/workflows/`.
+- Unpushed: main is ahead of origin; 4 lane branches unmerged. Push consent = after merge green.
