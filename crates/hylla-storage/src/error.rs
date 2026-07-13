@@ -66,6 +66,21 @@ pub enum StorageError {
         detail: String,
     },
 
+    /// `record_snapshot_version` was asked to record a mapping for an
+    /// `(artifact_id, branch, snapshot)` key that already has a row (SPEC
+    /// §3.1.2.2, F4 ruling). The snapshot↔version mapping is WRITE-ONCE: a
+    /// re-record is a caller bug (double-ingest / double-commit at one
+    /// snapshot), surfaced LOUD with zero overwrite so a wrong version/hash can
+    /// never silently replace the durable mapping a time-travel deps query
+    /// depends on. Callers branch on the VARIANT, never the text.
+    #[error("snapshot-version mapping already recorded for {artifact} at snapshot {snapshot}")]
+    SnapshotVersionConflict {
+        /// The artifact key whose mapping already exists.
+        artifact: ArtifactRef,
+        /// The snapshot value (packed `i64`) that already carries a row.
+        snapshot: i64,
+    },
+
     /// An adapter-internal failure (transport, driver, serialization) that
     /// callers cannot branch on by variant — wrapped opaquely so this crate
     /// never needs to depend on `libsql`/driver crates to express it.
@@ -107,6 +122,24 @@ mod tests {
         let err = StorageError::Backend(Box::new(inner));
         assert!(err.to_string().contains("storage backend error"));
         assert!(std::error::Error::source(&err).is_some());
+    }
+
+    #[test]
+    fn snapshot_version_conflict_displays_key_and_is_branchable() {
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let err = StorageError::SnapshotVersionConflict {
+            artifact: artifact.clone(),
+            snapshot: 2_000_000,
+        };
+        assert_eq!(
+            err.to_string(),
+            "snapshot-version mapping already recorded for github.com/me/foo@main at snapshot 2000000"
+        );
+        assert!(matches!(
+            err,
+            StorageError::SnapshotVersionConflict { artifact: a, snapshot }
+                if a == artifact && snapshot == 2_000_000
+        ));
     }
 
     #[test]

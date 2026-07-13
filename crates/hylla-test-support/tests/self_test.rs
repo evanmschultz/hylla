@@ -20,7 +20,7 @@ use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, Node, NodeId,
     NodeQuery, Page, Scope, SearchHit, SearchQuery,
 };
-use hylla_storage::{ArtifactMeta, Storage, StorageError, VectorIndex};
+use hylla_storage::{ArtifactMeta, SnapshotVersion, Storage, StorageError, VectorIndex};
 
 /// One stored row: a real `Node` plus the monotonic insertion sequence used
 /// as this in-memory backend's cursor encoding.
@@ -42,6 +42,10 @@ struct Inner {
     artifacts: HashMap<ArtifactRef, ArtifactMeta>,
     rows: Vec<StoredRow>,
     next_seq: u64,
+    /// Write-once snapshot↔version mapping, keyed by `(artifact, packed
+    /// snapshot i64)` — the real PK the libsql adapter enforces via
+    /// `(artifact_id, branch, snapshot)` (branch lives inside `ArtifactRef`).
+    snapshot_versions: HashMap<(ArtifactRef, i64), SnapshotVersion>,
 }
 
 /// A minimal, self-contained `Storage` adapter used ONLY to prove
@@ -173,6 +177,49 @@ impl Storage for InMemoryStorage {
             .iter()
             .map(|(r, m)| (r.clone(), m.clone()))
             .collect())
+    }
+
+    async fn record_snapshot_version(
+        &self,
+        r: &ArtifactRef,
+        mapping: &SnapshotVersion,
+    ) -> Result<(), StorageError> {
+        // Real write-once semantics (not a stub): a `HashMap::insert` over an
+        // existing key would silently overwrite, so occupancy is checked FIRST
+        // and a duplicate key fails LOUD with the typed conflict — mirroring
+        // the libsql adapter's `ON CONFLICT DO NOTHING` + zero-affected reject.
+        let mut inner = self
+            .inner
+            .lock()
+            .expect("self-test mutex is never poisoned");
+        let key = (r.clone(), mapping.snapshot.value());
+        if inner.snapshot_versions.contains_key(&key) {
+            return Err(StorageError::SnapshotVersionConflict {
+                artifact: r.clone(),
+                snapshot: mapping.snapshot.value(),
+            });
+        }
+        inner.snapshot_versions.insert(key, mapping.clone());
+        Ok(())
+    }
+
+    async fn snapshot_versions(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Vec<SnapshotVersion>, StorageError> {
+        let inner = self
+            .inner
+            .lock()
+            .expect("self-test mutex is never poisoned");
+        let mut rows: Vec<SnapshotVersion> = inner
+            .snapshot_versions
+            .iter()
+            .filter(|((artifact, _), _)| artifact == r)
+            .map(|(_, rec)| rec.clone())
+            .collect();
+        // Ascending by snapshot, matching the libsql adapter's ORDER BY.
+        rows.sort_by_key(|rec| rec.snapshot.value());
+        Ok(rows)
     }
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {

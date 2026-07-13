@@ -15,7 +15,7 @@ use std::num::NonZeroU32;
 
 use futures::StreamExt;
 use hylla_model::{Cursor, NodeQuery, Scope, SearchQuery, Snapshot};
-use hylla_storage::Storage;
+use hylla_storage::{SnapshotVersion, Storage, StorageError};
 
 use crate::fixtures::{
     make_changeset, make_invalid_node, make_many_nodes, make_node, test_artifact,
@@ -38,6 +38,7 @@ where
     no_silent_cap_cursor_drain(&mk_fresh_store).await;
     forward_only_version_reject(&mk_fresh_store).await;
     as_of_version_returns_closed_history_row(&mk_fresh_store).await;
+    snapshot_version_mapping_roundtrip_and_conflict(&mk_fresh_store).await;
     search_and_vector_recall_smoke(&mk_fresh_store).await;
 }
 
@@ -308,6 +309,89 @@ where
         found.core.name.as_str(),
         "name-at-v1",
         "as_of_version must resolve to the row whose window CONTAINED the requested version, not HEAD"
+    );
+}
+
+/// Snapshot↔version mapping (SPEC §3.1.2.2, F4 ruling): a recorded
+/// `(snapshot, version, label, git_hash)` row reads back exactly (incl. a
+/// legal `version: None` row for an artifact with no release notion,
+/// §3.1.2.1); re-recording the SAME `(artifact, branch, snapshot)` key is a
+/// typed [`StorageError::SnapshotVersionConflict`] with zero overwrite, never
+/// a silent replace (a wrong version/hash would poison the time-travel
+/// deps-context query §3.1.2 depends on).
+async fn snapshot_version_mapping_roundtrip_and_conflict<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+
+    // A version-bearing row at committed band 2.
+    let full = SnapshotVersion {
+        snapshot: Snapshot::committed(2).expect("committed(2)"),
+        version: Some(42),
+        label: Some("v1.2.3".into()),
+        git_hash: Some("deadbeef".into()),
+    };
+    store
+        .record_snapshot_version(&artifact, &full)
+        .await
+        .expect("record version-bearing mapping row");
+
+    // A version-NULL row is legal (§3.1.2.1) — proves NULL round-trips as
+    // None, not Some(0), and is stored at a distinct snapshot key.
+    let null_version = SnapshotVersion {
+        snapshot: Snapshot::committed(3).expect("committed(3)"),
+        version: None,
+        label: None,
+        git_hash: Some("cafef00d".into()),
+    };
+    store
+        .record_snapshot_version(&artifact, &null_version)
+        .await
+        .expect("record version-NULL mapping row");
+
+    let rows = store
+        .snapshot_versions(&artifact)
+        .await
+        .expect("read back mapping rows");
+    assert!(
+        rows.contains(&full) && rows.contains(&null_version),
+        "both recorded rows must read back exactly (incl. the version=None row)"
+    );
+    assert_eq!(rows.len(), 2, "exactly the two recorded rows, no phantoms");
+
+    // Re-recording the SAME key fails LOUD and overwrites nothing.
+    let clobber = SnapshotVersion {
+        version: Some(99),
+        label: Some("WRONG".into()),
+        git_hash: Some("f00dcafe".into()),
+        ..full.clone()
+    };
+    let err = store
+        .record_snapshot_version(&artifact, &clobber)
+        .await
+        .expect_err("re-recording the same (artifact,branch,snapshot) must be rejected");
+    assert!(
+        matches!(err, StorageError::SnapshotVersionConflict { .. }),
+        "a duplicate mapping key must fail with the typed conflict variant, not a silent overwrite"
+    );
+
+    let after = store
+        .snapshot_versions(&artifact)
+        .await
+        .expect("read back after conflict");
+    assert!(
+        after.contains(&full),
+        "the conflicting record must have left the original row byte-intact"
+    );
+    assert_eq!(
+        after.len(),
+        2,
+        "a rejected record must not add or replace a row"
     );
 }
 

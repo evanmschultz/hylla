@@ -28,6 +28,7 @@
 pub mod apply;
 pub mod artifact;
 pub mod cursor;
+pub mod mapping;
 pub mod page;
 pub mod reads;
 pub mod schema;
@@ -43,7 +44,9 @@ use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, ChangeSetError, Cursor, DriftFinding, Edge, EdgeQuery,
     ModelError, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery,
 };
-use hylla_storage::{ArtifactMeta, CasExpectation, Storage, StorageError, VectorIndex};
+use hylla_storage::{
+    ArtifactMeta, CasExpectation, SnapshotVersion, Storage, StorageError, VectorIndex,
+};
 use libsql::{Builder, Connection};
 use thiserror::Error;
 
@@ -114,6 +117,21 @@ pub enum LibsqlError {
     #[error("stored row failed to reconstruct a valid domain value: {0}")]
     CorruptRow(String),
 
+    /// `record_snapshot_version` hit an existing `(artifact_id, branch,
+    /// snapshot)` mapping key (SPEC §3.1.2.2, F4 ruling): the mapping is
+    /// write-once, so this is a LOUD zero-overwrite reject (double-ingest /
+    /// double-commit at one snapshot), mirroring
+    /// [`hylla_storage::StorageError::SnapshotVersionConflict`]. Detected by an
+    /// `ON CONFLICT DO NOTHING` insert affecting zero rows — never by
+    /// string-matching a driver constraint error.
+    #[error("snapshot-version mapping already recorded for {artifact} at snapshot {snapshot}")]
+    SnapshotVersionConflict {
+        /// The artifact key whose mapping already exists.
+        artifact: ArtifactRef,
+        /// The snapshot value (packed `i64`) that already carries a row.
+        snapshot: i64,
+    },
+
     /// An adapter-internal libsql failure (driver, SQL syntax, IO).
     #[error("libsql backend error: {0}")]
     Backend(#[from] libsql::Error),
@@ -181,6 +199,9 @@ impl From<LibsqlError> for hylla_storage::StorageError {
             }
             LibsqlError::CasDrift { id, detail } => {
                 hylla_storage::StorageError::CasDrift { id, detail }
+            }
+            LibsqlError::SnapshotVersionConflict { artifact, snapshot } => {
+                hylla_storage::StorageError::SnapshotVersionConflict { artifact, snapshot }
             }
             other => hylla_storage::StorageError::Backend(Box::new(other)),
         }
@@ -269,6 +290,25 @@ impl Storage for LibsqlStorage {
 
     async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
         LibsqlStorage::list_artifacts(self)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn record_snapshot_version(
+        &self,
+        r: &ArtifactRef,
+        mapping: &SnapshotVersion,
+    ) -> Result<(), StorageError> {
+        LibsqlStorage::record_snapshot_version(self, r, mapping)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn snapshot_versions(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Vec<SnapshotVersion>, StorageError> {
+        LibsqlStorage::snapshot_versions(self, r)
             .await
             .map_err(StorageError::from)
     }

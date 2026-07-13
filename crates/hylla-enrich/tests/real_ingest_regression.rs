@@ -74,6 +74,21 @@ impl Storage for SharedLibsql {
         <LibsqlStorage as Storage>::list_artifacts(&self.0).await
     }
 
+    async fn record_snapshot_version(
+        &self,
+        r: &ArtifactRef,
+        mapping: &hylla_storage::SnapshotVersion,
+    ) -> Result<(), hylla_storage::StorageError> {
+        <LibsqlStorage as Storage>::record_snapshot_version(&self.0, r, mapping).await
+    }
+
+    async fn snapshot_versions(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Vec<hylla_storage::SnapshotVersion>, hylla_storage::StorageError> {
+        <LibsqlStorage as Storage>::snapshot_versions(&self.0, r).await
+    }
+
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, hylla_storage::StorageError> {
         <LibsqlStorage as Storage>::apply(&self.0, cs).await
     }

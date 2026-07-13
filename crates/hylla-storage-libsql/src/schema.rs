@@ -1,8 +1,11 @@
 //! Schema DDL for the embedded libsql adapter.
 //!
-//! Three tables carry the write side this unit lands: `artifacts`
-//! (bookkeeping, keyed by the identity-triple foundation key), `nodes`, and
-//! `edges`. Both graph tables are keyed by `(scope_kind, artifact_id,
+//! Four tables carry the write side: `artifacts` (bookkeeping, keyed by the
+//! identity-triple foundation key), `nodes`, `edges`, and `snapshot_versions`
+//! (the write-once snapshot↔release-identity mapping, SPEC §3.1.2.2 / F4
+//! ruling — keyed by `(artifact_id, branch, snapshot)`, nullable
+//! `version`/`label`/`git_hash`; served by [`crate::mapping`]). Both graph
+//! tables are keyed by `(scope_kind, artifact_id,
 //! branch, <identity columns>, version_start)` — the composite primary key
 //! that lets [`crate::apply`]'s window-closing upsert coexist with a real
 //! history row: closing a window only ever touches `version_end` on the
@@ -83,6 +86,16 @@ CREATE TABLE IF NOT EXISTS edges (
 
 CREATE INDEX IF NOT EXISTS idx_edges_identity
     ON edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind);
+
+CREATE TABLE IF NOT EXISTS snapshot_versions (
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    snapshot INTEGER NOT NULL,
+    version INTEGER,
+    label TEXT,
+    git_hash TEXT,
+    PRIMARY KEY (artifact_id, branch, snapshot)
+);
 "#;
 
 /// The three promoted enrichment columns, `(name, sql_type, json_path)`,

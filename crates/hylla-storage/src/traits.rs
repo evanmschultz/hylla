@@ -40,6 +40,35 @@ pub struct ArtifactMeta {
     pub latest_version: hylla_model::Snapshot,
 }
 
+/// One persisted snapshot↔version mapping row (SPEC §3.1.2.2, F4 ruling).
+///
+/// Links a committed [`Snapshot`] to the release identity it corresponds to,
+/// so a later time-travel deps-context query (§3.1.2 named consumer) can turn
+/// a release-version or git-hash range into snapshot bounds. Written write-once
+/// at ingest (V6) and `hylla_gdd_commit` (V3); read back by the MCP range
+/// resolver (V4). This unit lands the surface + contract lock only.
+///
+/// Storage stays snapshot/int-domain (F12): `version` is the raw release
+/// identity `i64` (the eventual `hylla_model::Version::value()` packing),
+/// carried opaquely here rather than as a release type — the storage layer
+/// never interprets it. Every release-side field is `Option`: an artifact with
+/// no release notion (§3.1.2.1) records a `version: None` row, and a
+/// non-git ingest records `git_hash: None`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotVersion {
+    /// The committed snapshot this mapping is keyed at (packed `i64`).
+    pub snapshot: Snapshot,
+    /// The release-identity `i64`, or `None` when the artifact has no release
+    /// notion (§3.1.2.1) — stored `NULL`, never coerced to `0`.
+    pub version: Option<i64>,
+    /// The display/prerelease label carried alongside the packed release
+    /// value (never itself packed), or `None`.
+    pub label: Option<String>,
+    /// The source commit hash provenance for this snapshot, or `None` for a
+    /// non-git ingest.
+    pub git_hash: Option<String>,
+}
+
 /// The graph-leg compare-and-set expectation for one GDD edit (SPEC
 /// §6.7.6.2).
 ///
@@ -105,6 +134,32 @@ pub trait Storage: Send + Sync {
     /// caller (e.g. the FE artifact picker) never needs a
     /// list-then-N-lookups round trip.
     async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError>;
+
+    /// Records the write-once snapshot↔version mapping row for `r` (SPEC
+    /// §3.1.2.2, F4 ruling). Written at ingest (V6) and `hylla_gdd_commit`
+    /// (V3).
+    ///
+    /// The mapping is WRITE-ONCE per `(artifact_id, branch, snapshot)`:
+    /// re-recording the same key is a caller bug (double-ingest / double-commit
+    /// at one snapshot) and fails LOUD with
+    /// [`StorageError::SnapshotVersionConflict`], zero writes — never a silent
+    /// overwrite, since a wrong version/hash silently replacing the durable
+    /// mapping would poison the time-travel deps-context query §3.1.2 names as
+    /// its consumer.
+    async fn record_snapshot_version(
+        &self,
+        r: &ArtifactRef,
+        mapping: &SnapshotVersion,
+    ) -> Result<(), StorageError>;
+
+    /// Reads every [`SnapshotVersion`] mapping row for `r`, ascending by
+    /// snapshot (the natural time order the V4 range resolver walks). Empty
+    /// `Vec` when the artifact has no mapping rows (e.g. only non-git ingests
+    /// under the F11 no-record posture) — never an error.
+    async fn snapshot_versions(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Vec<SnapshotVersion>, StorageError>;
 
     /// The SOLE write primitive: applies `cs` atomically — every node/edge
     /// upsert and every file eviction in the batch lands, or none of it
@@ -250,5 +305,23 @@ mod tests {
         let json = serde_json::to_string(&m).unwrap();
         let back: ArtifactMeta = serde_json::from_str(&json).unwrap();
         assert_eq!(back, m);
+    }
+
+    #[test]
+    fn snapshot_version_serde_round_trips_incl_null_version() {
+        use hylla_model::Snapshot;
+        use pretty_assertions::assert_eq;
+
+        // A version-NULL row (§3.1.2.1) must round-trip its `None`s as JSON
+        // `null`, never coercing to Some(0)/"".
+        let rec = SnapshotVersion {
+            snapshot: Snapshot::committed(3).unwrap(),
+            version: None,
+            label: None,
+            git_hash: Some("deadbeef".into()),
+        };
+        let json = serde_json::to_string(&rec).unwrap();
+        let back: SnapshotVersion = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, rec);
     }
 }
