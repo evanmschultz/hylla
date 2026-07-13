@@ -19,12 +19,14 @@
 pub mod cascade;
 pub mod data_dir;
 pub mod layers;
+pub mod pdf_gate;
 pub mod provenance;
 pub mod thresholds;
 
 pub use cascade::Cascade;
 pub use data_dir::{DataDirs, HYLLA_APP_ID, PathProvenance, ResolvedPath, resolve_data_dirs};
 pub use layers::Layer;
+pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML, PdfGateCaps, resolve_pdf_gate_caps};
 pub use provenance::{Provenance, Resolved};
 pub use thresholds::{ModelThresholds, ThresholdTable};
 
@@ -103,4 +105,14 @@ pub enum ConfigError {
     /// fails loud instead of being used.
     #[error("config key `{key}` resolved to an empty/whitespace-only path (no silent default)")]
     EmptyPathValue { key: String },
+
+    /// A PDF-gate cap resolved to a non-positive integer. Caps are ALWAYS ON
+    /// (SPEC §1.1.22 NO SILENT CAPS): there is no `0 = unlimited` semantics,
+    /// so a zero/negative value is a loud typed error naming the exact cap
+    /// and the offending value rather than a silently-disabled ceiling.
+    #[error(
+        "PDF-gate cap `{key}` must be a positive integer (caps are always on; \
+         got {value}, there is no `0 = unlimited`)"
+    )]
+    InvalidCap { key: String, value: i64 },
 }
