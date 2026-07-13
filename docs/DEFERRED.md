@@ -7,15 +7,16 @@
 ## Product roadmap (deliberately post-MVP — dev-ruled 2026-07-12)
 
 ```toon
-roadmap[8]{id,what,why_deferred,unblocked_by}:
+roadmap[9]{id,what,why_deferred,unblocked_by}:
   RM9,"drill-down ingestion (code deps N layers; paper refs N layers)","needs dedicated design phase (layer semantics, budget, vuln-join surface) before any build","MVP complete + design unit w/ dev review"
   RM10,"db sharding / multi-db files","ALL four index mechanisms single-file-assuming today (FTS5 bm25 non-comparable across files, per-file ANN, BFS stops at shard boundary, per-file snapshot monotonicity) — cross-cutting redesign not adapter tweak","post-MVP redesign unit; Q-future: cross-shard embedding+graph indexing"
   RM11,"NebulaGraph adapter","community v3.8.0 lacks native vector+FTS (v5 = Enterprise-only), server-only cluster breaks embedded/no-Docker tenet, nGQL has no transactions (apply() atomicity), Rust clients stale","nebula community reaching vector/FTS/txn parity OR product need; seam guard held NOW (no libsql-FTS5/transaction assumptions in callers)"
   RM12,"concept-mapping + weight refinement loop","continual-improvement track, not a shippable unit","post-MVP cadence"
   RM13,"mobile app + rmux/tmux over ssh (tailscale)","depends on stable desktop MVP + api surface","MVP shipped"
-  RM14,"fuller semver-ordering algorithm (beyond major<<42|minor<<21|patch bit-pack; prerelease ordering in label only today) — community input explicitly invited (ratified 2026-07-13)","MVP bit-pack suffices for release ordering; full precedence (prerelease chains, build metadata) needs its own design track","V1 versioning shipped + community RFC"
+  RM14,"fuller version-ordering algorithm for CODE (dev 2026-07-13): detect the scheme the code ACTUALLY uses — semver when present, but NEVER force semver onto non-semver code (calver, editions, plain tags); ordering algos per scheme — community input explicitly invited (this is where the community RFC lands)","MVP bit-pack suffices for semver release ordering; per-scheme detection + full precedence (prerelease chains, build metadata) needs its own design track","V-units shipped + community RFC"
   RM15,"back-in-time/go-back ingest of older versions writ large (relaxes SPEC §3.7 forward-only; SPEC §12.20 = the SPEC-side carrier)","forward-only + as_of time-travel reads cover MVP; retro-ingest needs snapshot-allocation + window-rewrite design","dedicated design unit post-MVP"
   RM16,"external-commit detection/reconcile (commits made outside hylla_gdd_commit) + optional 'hylla gdd install-hooks' pre-commit guard (defense-in-depth, SPEC §12.21)","MVP = ingest reconcile path only: stranded working rows → fail-loud report + auto-clean before apply; proactive detection = roadmap","post-MVP; watcher overlaps SPEC §12.15"
+  RM17,"agent version-detection at ingest (dev 2026-07-13, FIRST post-MVP item): NON-code artifacts — the ingesting agent FINDS/DETERMINES the release version (edition, DOI-revision, publication date) from the artifact itself, and if it CANNOT determine it, it ASKS the user — never guesses, never defaults; CODE — detect semver or the repo's native scheme, DO NOT force semver where absent (feeds RM14 per-scheme ordering)","MVP release identity = optional user-supplied --release-version/--release-label (non-git) or auto git-ordinal (code); detection agents need the enrichment/harness stack live","MVP shipped — scheduled first post-MVP"
 ```
 
 ## Eval-gated (built behind flag; promotion blocked on evidence)
