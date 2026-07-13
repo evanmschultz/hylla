@@ -118,7 +118,17 @@ impl Snapshot {
     /// [`ModelError::PromoteNotWorking`] if `self` is committed;
     /// [`ModelError::SnapshotBandOverflow`] if `band() + 1` or its scale
     /// multiply overflows `i64` (top-band promote; `band()+1` uses `checked_add`
-    /// then [`Snapshot::committed`]'s `checked_mul` — no raw input arithmetic).
+    /// then [`Snapshot::committed`]'s `checked_mul` — no raw input arithmetic);
+    /// [`ModelError::SnapshotBandNegative`] if `band() + 1 < 0`. The last is only
+    /// reachable for a RAW LEGACY negative built via [`Snapshot::new`] (scaled
+    /// [`Snapshot::committed`]/[`Snapshot::working`] reject negatives at
+    /// construction, so their outputs never hit this): `band()` is a TRUNCATING
+    /// `i64` divide toward zero, so e.g. `Snapshot::new(-2_500_000)` reports
+    /// `is_working()` (`-2_500_000 % SCALE == -500_000 != 0`) with `band() == -2`
+    /// (trunc, not floor); `promote` then calls `committed(-1)`, which is the
+    /// typed negative-band rejection — never a silent wrap. Raw negatives with
+    /// `band() >= -1` (e.g. `-1_500_000` → `band()==-1` → `committed(0)`) promote
+    /// to band 0 without error.
     pub fn promote(self) -> Result<Self, ModelError> {
         if !self.is_working() {
             return Err(ModelError::PromoteNotWorking { value: self.0 });
@@ -392,6 +402,27 @@ mod tests {
             let promoted = Snapshot::working(3, seq).unwrap().promote().unwrap();
             assert_eq!(promoted, Snapshot::committed(4).unwrap());
         }
+    }
+
+    #[test]
+    fn promote_raw_negative_working_hits_typed_negative_band() {
+        // NIT lock: promote() # Errors documents SnapshotBandNegative reachable
+        // via a RAW legacy negative (Snapshot::new). band() truncates toward
+        // zero: -2_500_000/SCALE == -2, is_working() true, promote -> committed(-1).
+        let raw = Snapshot::new(-2_500_000);
+        assert!(raw.is_working());
+        assert_eq!(raw.band(), -2);
+        assert_eq!(
+            raw.promote().unwrap_err(),
+            ModelError::SnapshotBandNegative { band: -1 }
+        );
+        // band() >= -1 promotes to band 0 without error (trunc-division edge).
+        let near_zero = Snapshot::new(-1_500_000);
+        assert_eq!(near_zero.band(), -1);
+        assert_eq!(
+            near_zero.promote().unwrap(),
+            Snapshot::committed(0).unwrap()
+        );
     }
 
     #[test]

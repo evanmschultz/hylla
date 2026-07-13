@@ -20,6 +20,7 @@ pub mod locator;
 pub mod node;
 pub mod page;
 pub mod query;
+pub mod release;
 pub mod report;
 pub mod scope;
 pub mod search_types;
@@ -38,6 +39,7 @@ pub use locator::{HashHex, HashHexError, Locator, LocatorError};
 pub use node::{Node, NodeCore, NodeError, Validate, validate_all};
 pub use page::Page;
 pub use query::{EdgeQuery, NodeQuery};
+pub use release::{SemverComponent, Version, VersionInfo};
 pub use report::ApplyReport;
 pub use scope::Scope;
 pub use search_types::{SearchHit, SearchQuery};
@@ -97,4 +99,17 @@ pub enum ModelError {
     /// silent no-op.
     #[error("cannot promote already-committed snapshot (value={value})")]
     PromoteNotWorking { value: i64 },
+
+    /// [`release::Version::from_semver`] was given a semver component
+    /// `>= 2^21` ([`release::Version::MAX_COMPONENT`]). Rejected loudly rather
+    /// than masking to the low 21 bits, which would alias distinct releases
+    /// onto one packed value (SPEC §3.1.2.1 fail-loud). `component` names which
+    /// field overflowed so callers branch typed, never on `Display` text.
+    #[error("semver {component:?} component {value} exceeds max 2^21")]
+    SemverOverflow {
+        /// Which of major/minor/patch overflowed.
+        component: release::SemverComponent,
+        /// The offending component value.
+        value: u32,
+    },
 }
