@@ -145,3 +145,15 @@ G10 rename-composition, NOT on session path — ingest-mint carve-out stands. V2
 25f9ff9 (proof + falsification PASS; falsifier ran its own mid-fold partial-write probes).
 Standing note (pre-existing, routed): single shared libsql Connection = same-process writers
 serialize; identical posture to apply(); GDD layer serializes per artifact.
+
+## DL-12 · T1 trust substrate: falsifier REFUTED round-1 — asymmetric case rule + root reject
+T1 build was proof-green but the fable falsifier found two authority holes: (A3) byte-wise
+compare on case-insensitive APFS lets a DENIED subtree be re-accessed via case variation
+(/w/SECRET/x → Trusted past denied /w/secret); (A6) trust_set('/') silently grants
+trust-everything. RULED: (A3) asymmetric matching — DENIED prefixes match CASE-INSENSITIVELY
+(broad), TRUSTED prefixes match byte-EXACT (narrow); false-deny = safe direction (precedent:
+false-dirty never false-clean), false-trust = the hole. (A6) filesystem root = typed
+TrustPathTooBroad reject. (A4 symlink) settings layer stays lexical (pre-clone recording needs
+it); T2's MCP gate MUST fs::canonicalize the repo root (exists at GDD time) before trust_check
+— kills the symlink escape at the enforcement point; behavior documented + test-captured now,
+T2 spec amended.
