@@ -52,7 +52,7 @@ pub use audit_agent::{
 pub use board::{Board, Column};
 pub use def::{
     Arm, DEFINITION_SCHEMA_VERSION, Edge, Graph, Inputs, Node, WorkflowDefinition, canonical_json,
-    input_hash,
+    conditional_input_hash, input_hash,
 };
 pub use engine::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Engine,

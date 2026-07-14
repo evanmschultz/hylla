@@ -52,8 +52,11 @@ use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 use xxhash_rust::xxh64::xxh64;
 
-use crate::def::{Graph, Inputs, Node, WorkflowDefinition, input_hash};
+use crate::def::{
+    Arm, Graph, Inputs, Node, WorkflowDefinition, conditional_input_hash, input_hash,
+};
 use crate::event::{EventEmitter, EventError, EventName};
+use crate::hooks::{HookError, HookKind, HookLimits, HookRuntime};
 use crate::selector::{Selector, StepKey, StepSeg};
 use crate::validate::{ValidationError, validate};
 
@@ -164,6 +167,15 @@ impl Default for RetryPolicy {
 pub struct StepResult {
     /// The step's output value (referenced by downstream selectors).
     pub output: Value,
+    /// Replay seed pinning the hook rng/clock when this result came from a
+    /// predicate-gated `conditional` completion (W9-D). `None` for
+    /// agent/judge/fusion leaves (no hook ran). Part of a conditional's cache
+    /// identity — folded into the entry's `input_hash` via
+    /// [`conditional_input_hash`] — so a re-seeded run MISSES (never reuses a
+    /// stale branch, AC6). `#[serde(default)]` keeps pre-W9-D leaf cache files
+    /// (no field) decodable as `None`.
+    #[serde(default)]
+    pub hook_seed: Option<u64>,
 }
 
 /// Content-addressed durable step-result cache keyed `(run_id, step_key,
@@ -408,6 +420,12 @@ pub struct RunSpec {
     pub branch: String,
     /// Pinned snapshot handed to every agent spawn.
     pub snapshot: i64,
+    /// Explicit replay seed pinning EVERY conditional predicate's deterministic
+    /// clock/rng for this run (W9-D AC5). Explicit (not derived) so a run can be
+    /// byte-replayed by reusing the seed, and a fresh seed forces a conditional
+    /// cache miss (AC6/AC7). Threaded into each [`HookRuntime`]; leaf steps ignore
+    /// it (no hook).
+    pub hook_seed: u64,
 }
 
 /// Terminal disposition of a workflow run (mirrors the harness
@@ -471,12 +489,29 @@ pub enum EngineError {
         /// The offending selector's target step id.
         selector: String,
     },
-    /// A `conditional` node was reached — predicate evaluation needs the W3 hook
-    /// runtime, wired in W9. Fail-loud rather than silently taking an arm.
-    #[error("conditional node {step_key:?} is not wired in W5 (needs the W3 hook runtime)")]
-    ConditionalNotWired {
+    /// A run field the `ArtifactRef` mandatory-non-empty invariant forbids to be
+    /// empty (`artifact_id`/`branch`) was empty at the engine door (W9-C rider) —
+    /// fail-loud BEFORE any step spawns, surfacing the §1.1.30 lagom invariant at
+    /// the engine boundary, not only the downstream harness.
+    #[error("run field {field} must be non-empty (ArtifactRef mandatory-non-empty)")]
+    EmptyRunField {
+        /// The offending field name (`artifact_id` or `branch`).
+        field: &'static str,
+    },
+    /// A `conditional` arm's inline-JS predicate hook failed —
+    /// construction/script/schema(non-boolean)/resource-cap trip (W9-D AC4).
+    /// Carries the step key + 0-based arm index so the operator sees WHICH
+    /// predicate broke; fail-loud — a broken predicate NEVER silently falls
+    /// through to the default arm.
+    #[error("conditional {step_key:?} arm {arm_index} predicate failed: {source}")]
+    ConditionalHook {
         /// The conditional node's step key.
         step_key: String,
+        /// The 0-based index of the arm whose predicate tripped.
+        arm_index: usize,
+        /// The underlying typed hook failure.
+        #[source]
+        source: HookError,
     },
     /// A spawned step task panicked.
     #[error("step task panicked: {0}")]
@@ -561,6 +596,7 @@ struct RunCtx<S> {
     artifact_id: String,
     branch: String,
     snapshot: i64,
+    hook_seed: u64,
     spawner: Arc<S>,
     cache: StepCache,
     emitter: Arc<EventEmitter>,
@@ -632,6 +668,18 @@ impl<S: AgentSpawner + 'static> Engine<S> {
     /// successful `Ok(RunReport)` with the matching [`RunStatus`].
     pub async fn run(&self, spec: RunSpec, cancel: CancelToken) -> Result<RunReport, EngineError> {
         validate(&spec.definition).map_err(EngineError::Invalid)?;
+        // W9-C rider: the ArtifactRef mandatory-non-empty invariant must hold at
+        // the ENGINE door, before any step spawns — a spawner minting a lagom
+        // policy off an empty branch/artifact is a structural authority hole. Fail
+        // loud here, not only at the harness boundary.
+        if spec.artifact_id.is_empty() {
+            return Err(EngineError::EmptyRunField {
+                field: "artifact_id",
+            });
+        }
+        if spec.branch.is_empty() {
+            return Err(EngineError::EmptyRunField { field: "branch" });
+        }
         let content_hash = format!("{:016x}", spec.definition.content_hash());
 
         let ctx = Arc::new(RunCtx {
@@ -640,6 +688,7 @@ impl<S: AgentSpawner + 'static> Engine<S> {
             artifact_id: spec.artifact_id,
             branch: spec.branch,
             snapshot: spec.snapshot,
+            hook_seed: spec.hook_seed,
             spawner: self.spawner.clone(),
             cache: self.cache.clone(),
             emitter: self.emitter.clone(),
@@ -706,7 +755,7 @@ impl<S: AgentSpawner + 'static> Engine<S> {
             // A real infra error propagates (never masked by the fail-fast
             // cancel). Emit a TERMINAL `run_failed` FIRST so board/FE consumers
             // never see a phantom forever-in-flight run: after `run_started` an
-            // engine error (unexecutable residue, conditional-not-wired, cache
+            // engine error (unexecutable residue, conditional-hook trip, cache
             // io, corrupt def) is still a run-FAILURE disposition on the board.
             // `infra: true` distinguishes it from a step-level failure. The emit
             // is best-effort — the ORIGINAL infra error `e` MUST be the value
@@ -925,13 +974,155 @@ async fn run_node<S: AgentSpawner + 'static>(
             }
             Ok(last)
         }
-        Node::Conditional { id, .. } => {
+        Node::Conditional { id, inputs, arms } => {
             let key = base_key.push(StepSeg::Step(id));
-            Err(StepOrEngine::Engine(EngineError::ConditionalNotWired {
-                step_key: key.render(),
-            }))
+            run_conditional(ctx, key, inputs, arms, step_def_hash, scopes).await
         }
     }
+}
+
+/// Evaluate a conditional's predicate arms in declaration order (W9-D AC3): the
+/// FIRST arm whose inline-JS predicate returns `true` wins; a `None` (default)
+/// arm matches unconditionally. Runs a FRESH sandboxed [`HookRuntime`] invoke per
+/// predicate (hooks.rs isolation invariant), short-circuiting on the first match.
+///
+/// `Ok(Some(i))` = arm `i` selected; `Ok(None)` = no arm matched (only reachable
+/// if the validator-guaranteed final default is absent — a corrupt def the caller
+/// fails loud on); `Err((i, e))` = arm `i`'s predicate hook tripped (AC4). Pure +
+/// sync (CPU-bound quickjs) so the caller drives it on `spawn_blocking`.
+fn select_conditional_arm(
+    rt: &HookRuntime,
+    arms: &[Arm],
+    input: &Value,
+) -> Result<Option<usize>, (usize, HookError)> {
+    for (i, arm) in arms.iter().enumerate() {
+        match &arm.predicate {
+            None => return Ok(Some(i)),
+            Some(expr) => {
+                let verdict = rt
+                    .invoke(HookKind::Predicate, expr, input)
+                    .map_err(|e| (i, e))?;
+                // `HookKind::Predicate` already schema-enforced a JSON boolean, so
+                // any non-boolean surfaced as `Err` above; here it is `true`/`false`.
+                if verdict == Value::Bool(true) {
+                    return Ok(Some(i));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Execute one `conditional` node: resolve its explicit `inputs` → cache-check
+/// (folding the hook seed, AC6) → on miss, pick the arm by predicate under the
+/// sandboxed hook runtime → run ONLY that arm's body → cache the completion.
+///
+/// Determinism + isolation (AC5): predicate evaluation runs on `spawn_blocking`
+/// (quickjs is sync + CPU-bound, deadline-guarded), RACED against cancel but the
+/// blocking task is JOINED before this scope exits — never a detached quickjs
+/// thread outliving the run. [`HookRuntime`] is config-only (a fresh runtime is
+/// built inside each `invoke`), seeded by the run's `hook_seed` so identical
+/// (inputs, seed) → byte-identical branch selection across replays.
+async fn run_conditional<S: AgentSpawner + 'static>(
+    ctx: Arc<RunCtx<S>>,
+    key: StepKey,
+    inputs: Inputs,
+    arms: Vec<Arm>,
+    step_def_hash: u64,
+    scopes: Arc<Vec<Outputs>>,
+) -> NodeResult {
+    let key_str = key.render();
+    let resolved = resolve_inputs(&inputs, &scopes, &key_str)?;
+    let seed = ctx.hook_seed;
+    let ih = conditional_input_hash(&resolved, step_def_hash, seed);
+
+    // Cache hit → the selected arm's output is durable; skip predicate eval AND
+    // arm re-execution entirely (AC6 conditional-completion cache). The seed is
+    // folded into `ih`, so a re-seeded run misses (never reuses a stale branch).
+    if let Some(cached) = ctx.cache.get(&ctx.run_id, &key_str, ih).await? {
+        ctx.emit(
+            EventName::StepScheduled,
+            Some(key_str.clone()),
+            json!({ "cached": true }),
+        )
+        .await?;
+        ctx.emit(
+            EventName::StepCompleted,
+            Some(key_str.clone()),
+            json!({ "cached": true }),
+        )
+        .await?;
+        return Ok(cached.output);
+    }
+
+    if ctx.cancel.is_cancelled() {
+        return Err(StepOrEngine::Cancelled);
+    }
+
+    // Predicate evaluation on a blocking thread, raced against cancel. Owned
+    // clones move in (the runtime is `Send`); the handle is JOINED on both legs.
+    let rt = HookRuntime::new(HookLimits::default(), seed);
+    let arms_eval = arms.clone();
+    let input_eval = resolved.clone();
+    let mut handle =
+        tokio::task::spawn_blocking(move || select_conditional_arm(&rt, &arms_eval, &input_eval));
+    let selected = tokio::select! {
+        biased;
+        _ = ctx.cancel.cancelled() => {
+            // Cancelled mid-eval: still JOIN the blocking task (bounded by the hook
+            // wall-clock deadline) so the quickjs thread is reaped before we leave
+            // scope, then report the cancel. Result discarded — the run is aborting.
+            let _ = handle.await; // why: reap the joined blocking task; value unused on cancel.
+            return Err(StepOrEngine::Cancelled);
+        }
+        r = &mut handle => r.map_err(|e| StepOrEngine::Engine(EngineError::Task(e.to_string())))?,
+    };
+
+    let arm_index = match selected {
+        Ok(Some(i)) => i,
+        // Validator guarantees exactly one final default arm; its absence at run
+        // time is a corrupt-post-validate invariant — own typed variant, never
+        // silently returning an empty scope as success (HYLLA.md §3).
+        Ok(None) => {
+            return Err(StepOrEngine::Engine(EngineError::CorruptDefinition {
+                step_key: key_str,
+                detail: "conditional matched no arm and has no default post-validate".into(),
+            }));
+        }
+        Err((arm_index, source)) => {
+            return Err(StepOrEngine::Engine(EngineError::ConditionalHook {
+                step_key: key_str,
+                arm_index,
+                source,
+            }));
+        }
+    };
+
+    // Observability: which arm the predicate gate selected (reuses the existing
+    // `GatePassed` variant — no closed-set change).
+    ctx.emit(
+        EventName::GatePassed,
+        Some(key_str.clone()),
+        json!({ "arm_index": arm_index }),
+    )
+    .await?;
+
+    // ONLY the selected arm's body spawns (AC3). Its nested leaves cache
+    // individually; the conditional's own completion is cached below, so a resume
+    // skips predicate re-eval + arm re-entry.
+    let body = arms
+        .into_iter()
+        .nth(arm_index)
+        .expect("selected arm index in range")
+        .body;
+    let output = run_graph(ctx.clone(), body, key, false, scopes).await?;
+
+    let result = StepResult {
+        output: output.clone(),
+        hook_seed: Some(seed),
+    };
+    ctx.cache.put(&ctx.run_id, &key_str, ih, &result).await?;
+    Ok(output)
 }
 
 /// Execute one leaf (agent/judge/fusion): resolve inputs → cache-check → (on
@@ -1043,6 +1234,8 @@ async fn run_leaf<S: AgentSpawner + 'static>(
             Ok(outcome) => {
                 let result = StepResult {
                     output: outcome.output,
+                    // Leaf steps run no hook — seed-independent identity.
+                    hook_seed: None,
                 };
                 ctx.cache.put(&ctx.run_id, &key_str, ih, &result).await?;
                 ctx.emit(EventName::StepCompleted, Some(key_str.clone()), json!({}))
@@ -1328,6 +1521,7 @@ mod tests {
             artifact_id: "github.com/acme/repo".into(),
             branch: "main".into(),
             snapshot: 7,
+            hook_seed: 0x00C0_FFEE,
         }
     }
 
@@ -1561,6 +1755,7 @@ mod tests {
         let (_tmp, cache) = cache_dir();
         let r = StepResult {
             output: json!({ "x": 1 }),
+            hook_seed: None,
         };
         cache.put("run", "s0", 111, &r).await.expect("put");
         assert_eq!(cache.get("run", "s0", 111).await.expect("get"), Some(r));
@@ -1651,6 +1846,7 @@ mod tests {
                     artifact_id: "github.com/acme/pinned".into(),
                     branch: "feature/x".into(),
                     snapshot: 42,
+                    hook_seed: 1,
                 },
                 CancelToken::new(),
             )
@@ -1971,42 +2167,415 @@ mod tests {
         assert_eq!(keys, vec!["l#0/w", "l#1/w", "l#2/w"]);
     }
 
-    #[tokio::test]
-    async fn conditional_is_fail_loud() {
-        let (_tmp, cache) = cache_dir();
-        let d = def(
+    // ---- W9-D: conditional predicate execution ----
+
+    /// A conditional arm gating a single-agent body `<id>`.
+    fn arm(pred: Option<&str>, body_id: &str) -> Arm {
+        Arm {
+            predicate: pred.map(String::from),
+            body: Graph {
+                nodes: vec![agent(body_id, "enrichment", Inputs::new())],
+                edges: vec![],
+            },
+        }
+    }
+
+    /// Root graph = one conditional node `c` with the given inputs + arms.
+    fn cond_def(inputs: Inputs, arms: Vec<Arm>) -> WorkflowDefinition {
+        def(
             "wf-cond",
             Graph {
                 nodes: vec![Node::Conditional {
                     id: "c".into(),
-                    arms: vec![crate::def::Arm {
-                        predicate: None,
-                        body: Graph {
-                            nodes: vec![agent("x", "enrichment", Inputs::new())],
-                            edges: vec![],
-                        },
-                    }],
+                    inputs,
+                    arms,
                 }],
                 edges: vec![],
             },
+        )
+    }
+
+    /// A run spec with an explicit hook seed (W9-D replay identity).
+    fn seeded_spec(run_id: &str, d: WorkflowDefinition, seed: u64) -> RunSpec {
+        RunSpec {
+            run_id: run_id.into(),
+            definition: d,
+            artifact_id: "github.com/acme/repo".into(),
+            branch: "main".into(),
+            snapshot: 7,
+            hook_seed: seed,
+        }
+    }
+
+    /// AC3: the FIRST arm whose predicate is `true` wins; ONLY its body spawns.
+    #[tokio::test]
+    async fn conditional_true_arm_selected() {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let d = cond_def(Inputs::new(), vec![arm(Some("true"), "t"), arm(None, "d")]);
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+        let r = engine
+            .run(seeded_spec("r", d, 1), CancelToken::new())
+            .await
+            .expect("run");
+        assert_eq!(r.status, RunStatus::Completed);
+    }
+
+    /// AC3: a `false` predicate falls through; the FINAL default arm runs.
+    #[tokio::test]
+    async fn conditional_false_falls_to_default() {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let keys_src = fake.received.clone();
+        let d = cond_def(Inputs::new(), vec![arm(Some("false"), "t"), arm(None, "d")]);
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+        engine
+            .run(seeded_spec("r", d, 1), CancelToken::new())
+            .await
+            .expect("run");
+        let keys: Vec<String> = keys_src
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.step_key.clone())
+            .collect();
+        assert_eq!(keys, vec!["c/d"], "only the default arm body spawned");
+    }
+
+    /// AC3: declaration-order — a LATER `true` arm never runs once an earlier one
+    /// matches, and neither does the default. First-true-wins.
+    #[tokio::test]
+    async fn conditional_first_true_wins_ordering() {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let keys_src = fake.received.clone();
+        let d = cond_def(
+            Inputs::new(),
+            vec![
+                arm(Some("false"), "t0"),
+                arm(Some("true"), "t1"),
+                arm(Some("true"), "t2"),
+                arm(None, "d"),
+            ],
         );
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({}), 0));
-        let engine = Engine::new(fake, cache, emitter().await, 2, RetryPolicy::none());
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+        engine
+            .run(seeded_spec("r", d, 1), CancelToken::new())
+            .await
+            .expect("run");
+        let keys: Vec<String> = keys_src
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.step_key.clone())
+            .collect();
+        assert_eq!(keys, vec!["c/t1"], "only the first true arm (t1) ran");
+    }
+
+    /// AC3 (selector input): the conditional's explicit `inputs` feed the
+    /// predicate as `hylla.input` — a predicate reading an upstream field steers
+    /// the branch. Upstream `up` → edge → conditional reading `up.n`.
+    #[tokio::test]
+    async fn conditional_selector_input_feeds_predicate() {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|req: &AgentSpawnRequest| {
+            if req.step_key == "up" {
+                Behavior::Ok(json!({ "n": 5 }), 0)
+            } else {
+                Behavior::Ok(json!({ "v": 1 }), 0)
+            }
+        });
+        let keys_src = fake.received.clone();
+        let d = def(
+            "wf-cond",
+            Graph {
+                nodes: vec![
+                    agent("up", "enrichment", Inputs::new()),
+                    Node::Conditional {
+                        id: "c".into(),
+                        inputs: BTreeMap::from([("up".into(), sel("up", None))]),
+                        arms: vec![
+                            arm(Some("hylla.input.up.n === 5"), "hit"),
+                            arm(None, "miss"),
+                        ],
+                    },
+                ],
+                edges: vec![Edge {
+                    from: "up".into(),
+                    to: "c".into(),
+                }],
+            },
+        );
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+        engine
+            .run(seeded_spec("r", d, 1), CancelToken::new())
+            .await
+            .expect("run");
+        let keys: Vec<String> = keys_src
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.step_key.clone())
+            .collect();
+        assert_eq!(keys, vec!["up".to_string(), "c/hit".to_string()]);
+    }
+
+    /// AC4 (invalid result shape): a predicate returning a NON-boolean is a typed
+    /// [`EngineError::ConditionalHook`] carrying the step key + arm index — never
+    /// a silent fall-through to the default.
+    #[tokio::test]
+    async fn conditional_invalid_result_shape_is_typed() {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let d = cond_def(Inputs::new(), vec![arm(Some("42"), "t"), arm(None, "d")]);
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
         let err = engine
-            .run(spec("run-cond", d), CancelToken::new())
+            .run(seeded_spec("r", d, 1), CancelToken::new())
+            .await
+            .unwrap_err();
+        match err {
+            EngineError::ConditionalHook {
+                step_key,
+                arm_index,
+                source,
+            } => {
+                assert_eq!(step_key, "c");
+                assert_eq!(arm_index, 0);
+                assert!(
+                    matches!(source, HookError::ResultSchema { .. }),
+                    "{source:?}"
+                );
+            }
+            other => panic!("expected ConditionalHook, got {other:?}"),
+        }
+    }
+
+    /// AC4 (resource error): a predicate that blows the memory cap is a typed
+    /// [`EngineError::ConditionalHook`] (the sandbox trip surfaces WITH the arm
+    /// index) — the host survives and NO arm silently runs.
+    #[tokio::test]
+    async fn conditional_resource_error_is_typed() {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        // Grow large strings until the default 8 MiB hook cap trips.
+        let hog = "(() => { const a = []; for (let i = 0; i < 100000; i++) { a.push('x'.repeat(200000)); } return true; })()";
+        let d = cond_def(Inputs::new(), vec![arm(Some(hog), "t"), arm(None, "d")]);
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+        let err = engine
+            .run(seeded_spec("r", d, 1), CancelToken::new())
             .await
             .unwrap_err();
         assert!(
-            matches!(err, EngineError::ConditionalNotWired { .. }),
+            matches!(
+                err,
+                EngineError::ConditionalHook {
+                    arm_index: 0,
+                    source: HookError::MemoryExceeded { .. },
+                    ..
+                }
+            ),
             "got {err:?}"
+        );
+    }
+
+    /// AC5 (cancellation): cancelling while a predicate busy-loops still JOINS the
+    /// blocking eval task (bounded by the hook deadline) and reports `Cancelled` —
+    /// no detached quickjs thread outlives the run.
+    #[tokio::test]
+    async fn conditional_cancel_joins_blocking_eval() {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let d = cond_def(
+            Inputs::new(),
+            vec![
+                arm(Some("(() => { while (true) {} })()"), "t"),
+                arm(None, "d"),
+            ],
+        );
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+        let cancel = CancelToken::new();
+        let c2 = cancel.clone();
+        let run = tokio::spawn(async move { engine.run(seeded_spec("r", d, 1), cancel).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        c2.cancel();
+        let r = run.await.expect("join run").expect("run");
+        assert_eq!(r.status, RunStatus::Cancelled);
+    }
+
+    /// AC6/AC7 (same-seed byte replay): two fresh runs (distinct run ids, distinct
+    /// caches) with the SAME seed pick the SAME rng-driven arm and produce
+    /// byte-identical output — deterministic replay.
+    #[tokio::test]
+    async fn conditional_same_seed_byte_replay() {
+        let run_once = |run_id: &'static str, seed: u64| async move {
+            let (_tmp, cache) = cache_dir();
+            let fake = FakeHarness::new(|req: &AgentSpawnRequest| {
+                // Distinct per-arm outputs so a different branch = different bytes.
+                Behavior::Ok(json!({ "arm": req.step_key }), 0)
+            });
+            let keys = fake.received.clone();
+            let d = cond_def(
+                Inputs::new(),
+                vec![arm(Some("Math.random() < 0.5"), "lo"), arm(None, "hi")],
+            );
+            let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+            let r = engine
+                .run(seeded_spec(run_id, d, seed), CancelToken::new())
+                .await
+                .expect("run");
+            let branch: Vec<String> = keys
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|q| q.step_key.clone())
+                .collect();
+            (serde_json::to_string(&r.output).unwrap(), branch)
+        };
+        let (out_a, branch_a) = run_once("ra", 0xABCD).await;
+        let (out_b, branch_b) = run_once("rb", 0xABCD).await;
+        assert_eq!(branch_a, branch_b, "same seed ⇒ same arm selected");
+        assert_eq!(out_a, out_b, "same seed ⇒ byte-identical output");
+    }
+
+    /// AC6/AC7 (seed = conditional cache identity): the folded `hook_seed` gates
+    /// the CONDITIONAL-completion cache. Same (run_id, def, seed) re-run HITS the
+    /// completion cache (predicate NOT re-evaluated ⇒ no new `GatePassed`); a
+    /// DIFFERENT seed MISSES it (predicate re-evaluated ⇒ a new `GatePassed`), so a
+    /// re-seeded run can never reuse a prior branch's cached completion. Observed
+    /// via the durable `GatePassed` (arm-selection) event — not inner leaf
+    /// respawns, which are seed-independent by design (a resume must not re-spend
+    /// tokens on an already-cached arm-body leaf).
+    #[tokio::test]
+    async fn conditional_seed_is_cache_identity() {
+        let (_tmp, cache) = cache_dir();
+        let db = SettingsDb::open_in_memory().await.expect("db");
+        let emitter = Arc::new(EventEmitter::new(db, 4096));
+        let d = || cond_def(Inputs::new(), vec![arm(Some("true"), "t"), arm(None, "d")]);
+        async fn gate_count(emitter: &EventEmitter) -> usize {
+            emitter
+                .events_after(Some("0"), Some("r"), None)
+                .await
+                .expect("evs")
+                .items
+                .iter()
+                .filter(|e| e.name == EventName::GatePassed)
+                .count()
+        }
+
+        // Run 1 (seed 1): conditional runs, arm selected once ⇒ 1 GatePassed.
+        let fake1 = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        Engine::new(
+            fake1,
+            cache.clone(),
+            emitter.clone(),
+            4,
+            RetryPolicy::none(),
+        )
+        .run(seeded_spec("r", d(), 1), CancelToken::new())
+        .await
+        .expect("run1");
+        assert_eq!(gate_count(&emitter).await, 1, "arm selected once");
+
+        // Run 2 (SAME seed, SAME run_id/cache): conditional completion HIT — the
+        // predicate is NOT re-evaluated (the spawner would panic if the body ran).
+        let fake2 = FakeHarness::new(|_| panic!("same-seed resume must hit cache"));
+        Engine::new(
+            fake2,
+            cache.clone(),
+            emitter.clone(),
+            4,
+            RetryPolicy::none(),
+        )
+        .run(seeded_spec("r", d(), 1), CancelToken::new())
+        .await
+        .expect("run2");
+        assert_eq!(
+            gate_count(&emitter).await,
+            1,
+            "same seed ⇒ no re-eval (cache hit)"
+        );
+
+        // Run 3 (DIFFERENT seed): the folded seed changes the completion cache
+        // identity ⇒ MISS ⇒ predicate re-evaluated ⇒ a second GatePassed.
+        let fake3 = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        Engine::new(
+            fake3,
+            cache.clone(),
+            emitter.clone(),
+            4,
+            RetryPolicy::none(),
+        )
+        .run(seeded_spec("r", d(), 2), CancelToken::new())
+        .await
+        .expect("run3");
+        assert_eq!(
+            gate_count(&emitter).await,
+            2,
+            "different seed ⇒ cache miss re-evaluates predicate"
+        );
+    }
+
+    /// AC0 (W9-C rider): the engine door fail-louds on an empty `artifact_id` or
+    /// empty `branch` BEFORE any step executes — the ArtifactRef mandatory-
+    /// non-empty invariant surfaces at the engine, not only the harness.
+    #[tokio::test]
+    async fn empty_run_fields_rejected_at_engine_door() {
+        let mk = |artifact: &str, branch: &str| RunSpec {
+            run_id: "r".into(),
+            definition: def(
+                "wf",
+                Graph {
+                    nodes: vec![agent("a", "enrichment", Inputs::new())],
+                    edges: vec![],
+                },
+            ),
+            artifact_id: artifact.into(),
+            branch: branch.into(),
+            snapshot: 7,
+            hook_seed: 1,
+        };
+        // A spawner that must NEVER be reached (rejection precedes any step).
+        let (_t1, c1) = cache_dir();
+        let e1 = Engine::new(
+            FakeHarness::new(|_| panic!("unreachable")),
+            c1,
+            emitter().await,
+            4,
+            RetryPolicy::none(),
+        );
+        let err = e1
+            .run(mk("", "main"), CancelToken::new())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, EngineError::EmptyRunField { field } if field == "artifact_id"),
+            "empty artifact_id rejected: {err:?}"
+        );
+
+        let (_t2, c2) = cache_dir();
+        let e2 = Engine::new(
+            FakeHarness::new(|_| panic!("unreachable")),
+            c2,
+            emitter().await,
+            4,
+            RetryPolicy::none(),
+        );
+        let err = e2
+            .run(mk("github.com/acme/repo", ""), CancelToken::new())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, EngineError::EmptyRunField { field } if field == "branch"),
+            "empty branch rejected: {err:?}"
         );
     }
 
     #[tokio::test]
     async fn infra_error_emits_terminal_run_failed_event() {
-        // An infra error (here: ConditionalNotWired) after `run_started` must
-        // still emit a TERMINAL `run_failed` so no phantom forever-in-flight run
-        // survives on the board/FE. The typed error still propagates via `Err`.
+        // An infra error (here: a ConditionalHook trip — a predicate returning a
+        // non-boolean) after `run_started` must still emit a TERMINAL `run_failed`
+        // so no phantom forever-in-flight run survives on the board/FE. The typed
+        // error still propagates via `Err`.
         let (_tmp, cache) = cache_dir();
         let db = SettingsDb::open_in_memory().await.expect("db");
         let emitter = Arc::new(EventEmitter::new(db, 4096));
@@ -2015,13 +2584,23 @@ mod tests {
             Graph {
                 nodes: vec![Node::Conditional {
                     id: "c".into(),
-                    arms: vec![crate::def::Arm {
-                        predicate: None,
-                        body: Graph {
-                            nodes: vec![agent("x", "enrichment", Inputs::new())],
-                            edges: vec![],
+                    inputs: Inputs::new(),
+                    arms: vec![
+                        crate::def::Arm {
+                            predicate: Some("42".into()),
+                            body: Graph {
+                                nodes: vec![agent("x", "enrichment", Inputs::new())],
+                                edges: vec![],
+                            },
                         },
-                    }],
+                        crate::def::Arm {
+                            predicate: None,
+                            body: Graph {
+                                nodes: vec![],
+                                edges: vec![],
+                            },
+                        },
+                    ],
                 }],
                 edges: vec![],
             },
@@ -2033,7 +2612,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            matches!(err, EngineError::ConditionalNotWired { .. }),
+            matches!(err, EngineError::ConditionalHook { .. }),
             "typed infra error still propagates: {err:?}"
         );
         // The board never sees a phantom run: a terminal run_failed is durable,
@@ -2446,6 +3025,7 @@ mod tests {
                 artifact_id: "github.com/acme/repo".into(),
                 branch: "main".into(),
                 snapshot: 7,
+                hook_seed: 0x00C0_FFEE,
             };
             // Blocks in s2 until the parent SIGKILLs this process.
             let _ = engine.run(spec, CancelToken::new()).await;
@@ -2517,5 +3097,153 @@ mod tests {
             .map(|r| r.step_key.clone())
             .collect();
         assert_eq!(keys, vec!["s2".to_string(), "s3".to_string()]);
+    }
+
+    /// Child-role spawner for the conditional crash test: parks on the
+    /// arm-body-prefixed `c/s2` (the conditional wraps the chain).
+    struct CondBlockingChildSpawner;
+
+    impl AgentSpawner for CondBlockingChildSpawner {
+        async fn spawn(
+            &self,
+            req: AgentSpawnRequest,
+            _cancel: CancelToken,
+        ) -> Result<AgentOutcome, AgentSpawnError> {
+            if req.step_key == "c/s2" {
+                std::future::pending::<()>().await;
+            }
+            Ok(AgentOutcome {
+                output: json!({ "v": 1 }),
+                audit_run_id: None,
+            })
+        }
+    }
+
+    /// A conditional whose FIRST arm (`predicate = "true"`) wraps the 4-chain body,
+    /// plus a default arm. Steps run as `c/s0..c/s3`.
+    fn cond_chain_def() -> WorkflowDefinition {
+        let body = chain_def(4).graph;
+        def(
+            "wf-cond-crash",
+            Graph {
+                nodes: vec![Node::Conditional {
+                    id: "c".into(),
+                    inputs: Inputs::new(),
+                    arms: vec![
+                        Arm {
+                            predicate: Some("true".into()),
+                            body,
+                        },
+                        Arm {
+                            predicate: None,
+                            body: Graph {
+                                nodes: vec![],
+                                edges: vec![],
+                            },
+                        },
+                    ],
+                }],
+                edges: vec![],
+            },
+        )
+    }
+
+    /// AC7 (crash/resume INSIDE a selected arm): SIGKILL the process while a
+    /// predicate-selected arm body is mid-run (s0,s1 durably cached, s2 parked).
+    /// A fresh engine over the same cache resumes: the predicate re-selects the
+    /// SAME arm (deterministic under the pinned seed), the completed arm leaves are
+    /// HITS (zero respawn), and EXACTLY s2,s3 re-run — extends the real-SIGKILL
+    /// fixture over a conditional.
+    #[tokio::test]
+    async fn ac7_sigkill_inside_conditional_arm() {
+        // CHILD role: run the conditional-chain over the SHARED cache; the arm
+        // body's s0,s1 fsync then c/s2 parks → the parent SIGKILLs us.
+        if std::env::var("HYLLA_WF_COND_CRASH_CHILD").is_ok() {
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_secs(60));
+                std::process::exit(70);
+            });
+            let base =
+                PathBuf::from(std::env::var("HYLLA_WF_COND_CRASH_CACHE").expect("cache env"));
+            let run_id = std::env::var("HYLLA_WF_COND_CRASH_RUNID").expect("runid env");
+            let cache = StepCache::new(base);
+            let db = SettingsDb::open_in_memory().await.expect("child db");
+            let emitter = Arc::new(EventEmitter::new(db, 4096));
+            let engine = Engine::new(
+                CondBlockingChildSpawner,
+                cache,
+                emitter,
+                4,
+                RetryPolicy::none(),
+            );
+            // `spec` pins a fixed hook_seed → the child + parent select the same arm.
+            let _ = engine
+                .run(spec(&run_id, cond_chain_def()), CancelToken::new())
+                .await;
+            return;
+        }
+
+        // PARENT role.
+        let tmp = TmpDir::new();
+        let base = tmp.0.clone();
+        let run_id = "run-cond-crash-real";
+        let exe = std::env::current_exe().expect("current_exe");
+        let mut child = std::process::Command::new(exe)
+            .env("HYLLA_WF_COND_CRASH_CHILD", "1")
+            .env("HYLLA_WF_COND_CRASH_CACHE", &base)
+            .env("HYLLA_WF_COND_CRASH_RUNID", run_id)
+            .args([
+                "--exact",
+                "engine::tests::ac7_sigkill_inside_conditional_arm",
+                "--nocapture",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn child test process");
+
+        // Wait until the arm body's c/s0 AND c/s1 are durably fsync'd (2 cache
+        // files) — the conditional `c` itself is NOT cached yet (body incomplete).
+        let start = std::time::Instant::now();
+        loop {
+            if count_cache_files(&base) >= 2 {
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(30) {
+                let _ = child.kill();
+                panic!("child never durably cached c/s0,c/s1 within 30s");
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        child.kill().expect("SIGKILL child");
+        let status = child.wait().expect("reap child");
+        assert!(!status.success(), "child was killed, not a clean exit");
+
+        // FRESH engine, SAME cache dir: resume re-evaluates the predicate (same
+        // seed ⇒ same arm), HITS c/s0,c/s1, runs EXACTLY c/s2,c/s3, then caches the
+        // conditional completion.
+        let cache = StepCache::new(base);
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let spawns = fake.spawns.clone();
+        let received = fake.received.clone();
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+        let r = engine
+            .run(spec(run_id, cond_chain_def()), CancelToken::new())
+            .await
+            .expect("resume");
+        assert_eq!(r.status, RunStatus::Completed);
+        assert_eq!(
+            spawns.load(Ordering::SeqCst),
+            2,
+            "only c/s2,c/s3 re-run after the SIGKILL"
+        );
+        let keys: Vec<String> = received
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.step_key.clone())
+            .collect();
+        assert_eq!(keys, vec!["c/s2".to_string(), "c/s3".to_string()]);
     }
 }

@@ -23,7 +23,11 @@ use crate::selector::Selector;
 /// Definition-format schema version stamped into `settings.db` alongside the
 /// envelope. Bumped when the DAG serde shape changes (distinct from a workflow's
 /// own id/name identity).
-pub const DEFINITION_SCHEMA_VERSION: i64 = 1;
+///
+/// v2 (W9-D): [`Node::Conditional`] gained explicit `inputs` [`Selector`]s
+/// (the predicate feed) and [`Arm::predicate`] is now an INLINE JS EXPRESSION,
+/// not a hook name — a serialized-shape change, hence the bump.
+pub const DEFINITION_SCHEMA_VERSION: i64 = 2;
 
 /// Map of named step inputs → the [`Selector`] each resolves from. `BTreeMap`
 /// (not `HashMap`) so serialization key order is deterministic — load-bearing
@@ -70,12 +74,18 @@ pub struct Edge {
     pub to: String,
 }
 
-/// A conditional arm: an optional predicate hook (name; wired by W3) guarding a
-/// sub-[`Graph`] body. `predicate == None` = the default/else arm.
+/// A conditional arm: an optional predicate guarding a sub-[`Graph`] body.
+/// `predicate == None` = the default/else arm (validator-required to be LAST).
+///
+/// DF-2 (ratified): `predicate` is an INLINE JS EXPRESSION (not a hook name) —
+/// evaluated under [`HookKind::Predicate`](crate::hooks::HookKind::Predicate) in
+/// the capability-scoped sandbox over the owning [`Node::Conditional`]'s resolved
+/// `inputs` (exposed as `hylla.input`); it MUST return a JSON boolean. The
+/// engine picks the FIRST arm whose predicate is `true`, else the default arm.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Arm {
-    /// Name of the JS predicate hook gating this arm; `None` = default arm.
+    /// Inline JS boolean predicate gating this arm; `None` = default arm.
     #[serde(default)]
     pub predicate: Option<String>,
     /// The sub-graph executed when this arm is taken.
@@ -134,7 +144,15 @@ pub enum Node {
     Conditional {
         /// Node id.
         id: String,
-        /// Candidate arms, evaluated in order.
+        /// Explicit selector inputs resolved BEFORE arm evaluation and exposed to
+        /// every arm predicate as `hylla.input` (W9-D). Explicit — never an
+        /// implicit snapshot of whichever concurrent sibling happened to finish
+        /// first — so predicate evaluation is deterministic + replayable; the
+        /// validator edge-backs them exactly like leaf `inputs`.
+        #[serde(default)]
+        inputs: Inputs,
+        /// Candidate arms, evaluated in declaration order (first `true` wins;
+        /// the final default arm is taken when none match).
         arms: Vec<Arm>,
     },
     /// Bounded iteration of `body`; `max_iterations` is MANDATORY (validator
@@ -164,12 +182,16 @@ impl Node {
         }
     }
 
-    /// This node's `inputs` selector map, or `None` for container kinds.
+    /// This node's `inputs` selector map, or `None` for the pure-container kinds
+    /// (`parallel`/`pipeline`/`loop`). `conditional` DOES carry `inputs` (its
+    /// predicate feed), so it returns `Some` — this single-sources the same
+    /// edge-backed selector validation leaves get (W9-D AC2).
     pub fn inputs(&self) -> Option<&Inputs> {
         match self {
             Node::Agent { inputs, .. }
             | Node::Judge { inputs, .. }
-            | Node::Fusion { inputs, .. } => Some(inputs),
+            | Node::Fusion { inputs, .. }
+            | Node::Conditional { inputs, .. } => Some(inputs),
             _ => None,
         }
     }
@@ -196,6 +218,19 @@ impl WorkflowDefinition {
 pub fn input_hash(resolved_inputs: &Value, step_def_hash: u64) -> u64 {
     let mut buf = canonical_json(resolved_inputs).into_bytes();
     buf.extend_from_slice(&step_def_hash.to_le_bytes());
+    xxh64(&buf, 0)
+}
+
+/// Conditional-completion cache identity: like [`input_hash`] but the hook
+/// replay `hook_seed` is folded into the preimage (W9-D AC6). A conditional's
+/// cached branch result is ONLY reusable under the SAME seed — a re-seeded run
+/// can pick a DIFFERENT arm, so its prior branch output must never be reused
+/// (cache MISS by construction). Agent/judge/fusion leaves run NO hook and use
+/// [`input_hash`] (seed-independent).
+pub fn conditional_input_hash(resolved_inputs: &Value, step_def_hash: u64, hook_seed: u64) -> u64 {
+    let mut buf = canonical_json(resolved_inputs).into_bytes();
+    buf.extend_from_slice(&step_def_hash.to_le_bytes());
+    buf.extend_from_slice(&hook_seed.to_le_bytes());
     xxh64(&buf, 0)
 }
 
@@ -389,6 +424,73 @@ mod tests {
         let bytes = serde_json::to_string(&def).expect("ser");
         let back: WorkflowDefinition = serde_json::from_str(&bytes).expect("de");
         assert_eq!(def, back);
+    }
+
+    /// W9-D AC6: the hook seed is part of a conditional's cache identity — a seed
+    /// change flips [`conditional_input_hash`] (else a re-seeded run would reuse a
+    /// stale branch), while identical (inputs, def, seed) is stable.
+    #[test]
+    fn conditional_input_hash_folds_seed() {
+        let inp = json!({ "x": 1 });
+        let sdh = 99;
+        let base = conditional_input_hash(&inp, sdh, 7);
+        assert_eq!(
+            base,
+            conditional_input_hash(&inp, sdh, 7),
+            "same seed stable"
+        );
+        assert_ne!(
+            base,
+            conditional_input_hash(&inp, sdh, 8),
+            "seed change ⇒ miss"
+        );
+        // Distinct from the seed-free leaf hash (a conditional and a leaf with the
+        // same inputs/def never alias).
+        assert_ne!(base, input_hash(&inp, sdh));
+    }
+
+    /// A conditional definition with explicit `inputs` + inline-JS-predicate arms
+    /// round-trips byte-stably (the v2 shape).
+    #[test]
+    fn conditional_v2_shape_roundtrips() {
+        let def = WorkflowDefinition {
+            id: "wf".into(),
+            name: "c".into(),
+            schema_version: DEFINITION_SCHEMA_VERSION,
+            graph: Graph {
+                nodes: vec![Node::Conditional {
+                    id: "c".into(),
+                    inputs: BTreeMap::from([(
+                        "flag".into(),
+                        Selector {
+                            step: "up".into(),
+                            field: Some("ok".into()),
+                        },
+                    )]),
+                    arms: vec![
+                        Arm {
+                            predicate: Some("hylla.input.flag === true".into()),
+                            body: Graph {
+                                nodes: vec![],
+                                edges: vec![],
+                            },
+                        },
+                        Arm {
+                            predicate: None,
+                            body: Graph {
+                                nodes: vec![],
+                                edges: vec![],
+                            },
+                        },
+                    ],
+                }],
+                edges: vec![],
+            },
+        };
+        let bytes = serde_json::to_string(&def).expect("ser");
+        let back: WorkflowDefinition = serde_json::from_str(&bytes).expect("de");
+        assert_eq!(def, back);
+        assert_eq!(bytes, serde_json::to_string(&back).unwrap());
     }
 
     /// Canonical JSON sorts nested object keys and drops whitespace.

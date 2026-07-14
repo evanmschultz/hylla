@@ -68,6 +68,14 @@ pub enum ValidationCode {
     LoopMaxIterationsZero,
     /// Graph nesting exceeded [`MAX_NESTING`].
     NestingTooDeep,
+    /// A `conditional` node has no arms — nothing to select, so the node can
+    /// never complete (W9-D AC2). Rejected rather than silently no-op.
+    ConditionalNoArms,
+    /// A `conditional` node's default arm (predicate == `null`) rule is violated:
+    /// there must be EXACTLY ONE default arm and it MUST be the LAST arm (W9-D
+    /// AC2). A missing default = a run with no matching arm dead-ends; a non-last
+    /// or duplicate default = silently-unreachable arms after it. Fail-loud.
+    ConditionalDefaultArm,
 }
 
 /// True iff `id` is unusable as a node id: empty, or containing a
@@ -91,21 +99,20 @@ pub struct ValidationError {
 /// Validates `def`, collecting every violation. `Ok(())` = the def passes every
 /// static class above (id/edge-endpoint/cycle/selector/loop-bound/nesting).
 ///
-/// NOT an absolute "safe to run": TWO validator-accepted classes still fail LOUD
-/// (typed, never a silent skip) at run time — the validator permits them as
-/// forward affordances the current engine has yet to wire, and the engine
-/// rejects loudly rather than silently mis-running:
-///   1. A `loop` body whose EFFECTIVE-edge graph has a readiness-unseedable
-///      back-edge cycle → typed
-///      [`UnexecutableResidue`](crate::engine::EngineError::UnexecutableResidue).
-///      Back-edges are sanctioned INSIDE loop bodies (a cross-iteration
-///      affordance), but the readiness scheduler has no cross-iteration
-///      semantics: a body with no in-degree-0 seed deadlocks iteration 1, so the
-///      engine fails loud instead of returning an empty scope as success (locked
-///      by `engine::tests::loop_body_cycle_is_unexecutable_residue`).
-///   2. A [`Conditional`](crate::def::Node::Conditional) node → typed
-///      [`ConditionalNotWired`](crate::engine::EngineError::ConditionalNotWired)
-///      until the W3 hook runtime lands to evaluate arm predicates.
+/// NOT an absolute "safe to run": ONE validator-accepted class still fails LOUD
+/// (typed, never a silent skip) at run time — a `loop` body whose EFFECTIVE-edge
+/// graph has a readiness-unseedable back-edge cycle → typed
+/// [`UnexecutableResidue`](crate::engine::EngineError::UnexecutableResidue).
+/// Back-edges are sanctioned INSIDE loop bodies (a cross-iteration affordance),
+/// but the readiness scheduler has no cross-iteration semantics: a body with no
+/// in-degree-0 seed deadlocks iteration 1, so the engine fails loud instead of
+/// returning an empty scope as success (locked by
+/// `engine::tests::loop_body_cycle_is_unexecutable_residue`).
+///
+/// A [`Conditional`](crate::def::Node::Conditional) node is now fully wired
+/// (W9-D): its `inputs` get the same edge-backed selector validation as leaf
+/// inputs, its arms are checked non-empty with exactly one final default, and the
+/// engine evaluates the inline-JS predicates under the sandboxed hook runtime.
 ///
 /// Every OTHER validator-accepted def is readiness-executable AND race-free.
 ///
@@ -323,6 +330,35 @@ fn walk<'a>(
                 );
             }
             Node::Conditional { arms, .. } => {
+                // AC2: non-empty arms.
+                if arms.is_empty() {
+                    errs.push(ValidationError {
+                        code: ValidationCode::ConditionalNoArms,
+                        path: npath.clone(),
+                        message: "conditional node has no arms".to_string(),
+                    });
+                } else {
+                    // AC2: EXACTLY ONE final default arm — the default (predicate
+                    // == None) must be the LAST arm and unique. Any other layout
+                    // (missing / non-last / duplicate) is rejected loud.
+                    let defaults: Vec<usize> = arms
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, a)| a.predicate.is_none())
+                        .map(|(i, _)| i)
+                        .collect();
+                    if defaults != vec![arms.len() - 1] {
+                        errs.push(ValidationError {
+                            code: ValidationCode::ConditionalDefaultArm,
+                            path: npath.clone(),
+                            message: format!(
+                                "conditional must have exactly one default (predicate=null) arm \
+                                 and it must be last; default arms at {defaults:?} of {} arms",
+                                arms.len()
+                            ),
+                        });
+                    }
+                }
                 for (i, arm) in arms.iter().enumerate() {
                     walk(
                         &arm.body,
@@ -973,6 +1009,7 @@ mod tests {
         let d = def(Graph {
             nodes: vec![Node::Conditional {
                 id: "c".into(),
+                inputs: Default::default(),
                 arms: vec![Arm {
                     predicate: None,
                     body: Graph {
@@ -990,5 +1027,167 @@ mod tests {
             edges: vec![],
         });
         assert!(validate(&d).is_ok());
+    }
+
+    /// Helper: a conditional node with the given arms + inputs at the root.
+    fn cond(inputs: crate::def::Inputs, arms: Vec<Arm>) -> WorkflowDefinition {
+        def(Graph {
+            nodes: vec![Node::Conditional {
+                id: "c".into(),
+                inputs,
+                arms,
+            }],
+            edges: vec![],
+        })
+    }
+
+    fn empty_body() -> Graph {
+        Graph {
+            nodes: vec![],
+            edges: vec![],
+        }
+    }
+
+    /// AC2: a conditional with zero arms is rejected [`ConditionalNoArms`].
+    #[test]
+    fn conditional_empty_arms_rejected() {
+        let errs = validate(&cond(Default::default(), vec![])).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.code == ValidationCode::ConditionalNoArms)
+        );
+    }
+
+    /// AC2: a conditional with NO default arm (all predicated) is rejected.
+    #[test]
+    fn conditional_missing_default_rejected() {
+        let arms = vec![Arm {
+            predicate: Some("true".into()),
+            body: empty_body(),
+        }];
+        let errs = validate(&cond(Default::default(), arms)).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.code == ValidationCode::ConditionalDefaultArm)
+        );
+    }
+
+    /// AC2: a default arm that is NOT last (dead arms follow it) is rejected.
+    #[test]
+    fn conditional_default_not_last_rejected() {
+        let arms = vec![
+            Arm {
+                predicate: None,
+                body: empty_body(),
+            },
+            Arm {
+                predicate: Some("true".into()),
+                body: empty_body(),
+            },
+        ];
+        let errs = validate(&cond(Default::default(), arms)).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.code == ValidationCode::ConditionalDefaultArm)
+        );
+    }
+
+    /// AC2: two default arms are rejected (exactly one required).
+    #[test]
+    fn conditional_two_defaults_rejected() {
+        let arms = vec![
+            Arm {
+                predicate: None,
+                body: empty_body(),
+            },
+            Arm {
+                predicate: None,
+                body: empty_body(),
+            },
+        ];
+        let errs = validate(&cond(Default::default(), arms)).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.code == ValidationCode::ConditionalDefaultArm)
+        );
+    }
+
+    /// AC2: a predicated arm followed by the final default is accepted.
+    #[test]
+    fn conditional_predicate_then_default_ok() {
+        let arms = vec![
+            Arm {
+                predicate: Some("hylla.input.x === 1".into()),
+                body: empty_body(),
+            },
+            Arm {
+                predicate: None,
+                body: empty_body(),
+            },
+        ];
+        assert!(validate(&cond(Default::default(), arms)).is_ok());
+    }
+
+    /// AC2: a conditional selector referencing a step with NO ordering edge is
+    /// rejected exactly like a leaf input (edge-backed selector validation is
+    /// single-sourced through [`Node::inputs`]).
+    #[test]
+    fn conditional_selector_unordered_rejected() {
+        // Two root siblings `up` and the conditional `c`, NO edge up→c → race.
+        let d = def(Graph {
+            nodes: vec![
+                agent("up"),
+                Node::Conditional {
+                    id: "c".into(),
+                    inputs: crate::def::Inputs::from([(
+                        "flag".to_string(),
+                        crate::selector::Selector {
+                            step: "up".into(),
+                            field: None,
+                        },
+                    )]),
+                    arms: vec![Arm {
+                        predicate: None,
+                        body: empty_body(),
+                    }],
+                },
+            ],
+            edges: vec![],
+        });
+        let errs = validate(&d).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.code == ValidationCode::SelectorMissingEdge),
+            "conditional inputs must be edge-backed like leaf inputs: {errs:?}"
+        );
+    }
+
+    /// AC2: with the ordering edge present, the same conditional selector passes.
+    #[test]
+    fn conditional_selector_ordered_ok() {
+        let d = def(Graph {
+            nodes: vec![
+                agent("up"),
+                Node::Conditional {
+                    id: "c".into(),
+                    inputs: crate::def::Inputs::from([(
+                        "flag".to_string(),
+                        crate::selector::Selector {
+                            step: "up".into(),
+                            field: None,
+                        },
+                    )]),
+                    arms: vec![Arm {
+                        predicate: None,
+                        body: empty_body(),
+                    }],
+                },
+            ],
+            edges: vec![Edge {
+                from: "up".into(),
+                to: "c".into(),
+            }],
+        });
+        assert!(validate(&d).is_ok(), "{:?}", validate(&d));
     }
 }
