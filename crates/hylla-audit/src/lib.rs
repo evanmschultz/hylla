@@ -145,9 +145,14 @@ impl AuditDb {
     /// [`AuditDb::promote_if_absent`] for the crash-retry path where a duplicate
     /// must be a no-op, not an error.
     ///
+    /// Every [`Contribution::pct`] MUST be a FRACTION in `[0.0, 1.0]` (never a
+    /// percent) — validated fail-loud BEFORE any write; an out-of-range value is
+    /// rejected [`AuditError::PctOutOfRange`] and NOTHING is written.
+    ///
     /// # Errors
-    /// [`AuditError::EmptyRunId`] for an empty `run_id`; driver / constraint
-    /// failures (rolled back — the whole promote is atomic).
+    /// [`AuditError::EmptyRunId`] for an empty `run_id`;
+    /// [`AuditError::PctOutOfRange`] for a `pct` outside `[0.0, 1.0]`; driver /
+    /// constraint failures (rolled back — the whole promote is atomic).
     pub async fn promote(
         &self,
         run: &RunMeta,
@@ -157,6 +162,7 @@ impl AuditDb {
         if run.run_id.trim().is_empty() {
             return Err(AuditError::EmptyRunId);
         }
+        validate_contributions(contributions)?;
 
         let conn = self.acquire().await?;
         let tx = conn
@@ -201,8 +207,14 @@ impl AuditDb {
     ///
     /// [`promote`]: AuditDb::promote
     ///
+    /// Every [`Contribution::pct`] MUST be a FRACTION in `[0.0, 1.0]` — validated
+    /// fail-loud on the INPUT before any DB work (even the no-op path), so a
+    /// malformed retry never silently reports the durable counts as if it were the
+    /// same run.
+    ///
     /// # Errors
     /// [`AuditError::EmptyRunId`] for an empty `run_id`;
+    /// [`AuditError::PctOutOfRange`] for a `pct` outside `[0.0, 1.0]`;
     /// [`AuditError::PromoteDivergence`] on a same-`run_id` payload mismatch;
     /// driver failures (rolled back — the probe + insert are one transaction).
     pub async fn promote_if_absent(
@@ -214,6 +226,7 @@ impl AuditDb {
         if run.run_id.trim().is_empty() {
             return Err(AuditError::EmptyRunId);
         }
+        validate_contributions(contributions)?;
 
         let conn = self.acquire().await?;
         let tx = conn
@@ -449,6 +462,25 @@ const RUN_SELECT: &str = "SELECT run_id, workflow_id, agent_id, run_kind, step_k
 /// The `tool_calls` column list, in [`tool_call_from_row`] order.
 const CALL_SELECT: &str = "SELECT seq, ts_ms, tool_name, args_json, result_digest, \
      result_bytes, is_error FROM tool_calls";
+
+/// Validates every contribution's `pct` lies in the closed FRACTION range
+/// `[0.0, 1.0]` BEFORE any write (validate-all-before-any-write, like the
+/// `run_id` check). audit.db stores a fraction, never a percent: a percent-scaled
+/// value (fusion `0..100`) slipping in verbatim would be a silent 100x unit
+/// error, so it is rejected fail-loud ([`AuditError::PctOutOfRange`]) rather than
+/// clamped or stored. `RangeInclusive::contains` returns `false` for NaN /
+/// infinite, so those are rejected too.
+fn validate_contributions(contributions: &[Contribution]) -> Result<(), AuditError> {
+    for c in contributions {
+        if !(0.0..=1.0).contains(&c.pct) {
+            return Err(AuditError::PctOutOfRange {
+                agent_id: c.agent_id.clone(),
+                pct: c.pct,
+            });
+        }
+    }
+    Ok(())
+}
 
 /// Verbatim-inserts one run + its tool-call stream + contributions into the open
 /// transaction `tx` (one INSERT per record). Shared by [`AuditDb::promote`] (dup
@@ -1022,9 +1054,193 @@ mod tests {
             err,
             AuditError::UnsupportedSchemaVersion {
                 found: 999,
-                supported: 1
+                supported: 2
             }
         ));
+    }
+
+    /// AC1: an out-of-range `pct` (a percent-scaled leak, negative, or NaN /
+    /// infinite) is rejected fail-loud [`AuditError::PctOutOfRange`] with ZERO
+    /// rows written — validated before any DB work.
+    #[tokio::test]
+    async fn contribution_pct_out_of_range_is_fail_loud_zero_rows() {
+        let db = AuditDb::open_in_memory().await.expect("open");
+        let calls: Vec<_> = (0..3).map(call).collect();
+        // 1.5 = a fusion percent (0..100) leaking in unconverted, not a fraction.
+        let err = db
+            .promote(
+                &run("r1", Some("wf1"), "a", 100),
+                &calls,
+                &[contrib("a", 1.5)],
+            )
+            .await
+            .expect_err("out-of-range pct must fail loud");
+        assert!(
+            matches!(err, AuditError::PctOutOfRange { .. }),
+            "got {err:?}"
+        );
+
+        // Fail-loud BEFORE any write: no run, no tool_calls, no contributions.
+        assert!(
+            db.run("r1").await.expect("q").is_none(),
+            "zero rows written"
+        );
+        for table in ["tool_calls", "contributions"] {
+            let mut rows = db
+                .conn()
+                .query(&format!("SELECT COUNT(*) FROM {table}"), ())
+                .await
+                .expect("count");
+            let n: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
+            assert_eq!(n, 0, "{table} must be empty");
+        }
+
+        // Negative and non-finite values are equally out of range.
+        for bad in [-0.1_f64, f64::NAN, f64::INFINITY] {
+            let e = db
+                .promote(&run("r2", None, "a", 1), &[], &[contrib("a", bad)])
+                .await
+                .expect_err("bad pct");
+            assert!(matches!(e, AuditError::PctOutOfRange { .. }), "got {e:?}");
+        }
+
+        // promote_if_absent validates the input too (fail-loud before any DB work).
+        let e = db
+            .promote_if_absent(&run("r3", None, "a", 1), &[], &[contrib("a", 42.0)])
+            .await
+            .expect_err("out-of-range pct must fail loud");
+        assert!(matches!(e, AuditError::PctOutOfRange { .. }), "got {e:?}");
+    }
+
+    /// AC2: `pct` at the fraction bounds (0.0, 1.0) and interior round-trips
+    /// verbatim.
+    #[tokio::test]
+    async fn contribution_pct_in_range_round_trips() {
+        let db = AuditDb::open_in_memory().await.expect("open");
+        let contribs = vec![contrib("a", 0.0), contrib("b", 1.0), contrib("c", 0.375)];
+        db.promote(&run("r1", Some("wf1"), "a", 100), &[], &contribs)
+            .await
+            .expect("promote in-range fractions");
+
+        let mut rows = db
+            .conn()
+            .query(
+                "SELECT agent_id, pct FROM contributions ORDER BY agent_id",
+                (),
+            )
+            .await
+            .expect("q");
+        let mut got = Vec::new();
+        while let Some(r) = rows.next().await.expect("row") {
+            got.push((r.get::<String>(0).unwrap(), r.get::<f64>(1).unwrap()));
+        }
+        assert_eq!(
+            got,
+            vec![
+                ("a".to_owned(), 0.0),
+                ("b".to_owned(), 1.0),
+                ("c".to_owned(), 0.375),
+            ]
+        );
+    }
+
+    /// AC3: the `contributions` DDL carries the fraction CHECK; a raw INSERT that
+    /// violates it is refused by SQLite (storage-layer defense-in-depth behind the
+    /// Rust check).
+    #[tokio::test]
+    async fn contributions_ddl_carries_pct_fraction_check() {
+        let db = AuditDb::open_in_memory().await.expect("open");
+        let mut rows = db
+            .conn()
+            .query(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='contributions'",
+                (),
+            )
+            .await
+            .expect("q");
+        let sql: String = rows.next().await.unwrap().unwrap().get(0).unwrap();
+        let norm = sql.to_lowercase();
+        assert!(norm.contains("check"), "no CHECK in {sql}");
+        assert!(
+            norm.contains("pct >= 0") && norm.contains("pct <= 1"),
+            "CHECK not the fraction bound: {sql}"
+        );
+
+        // The CHECK actually enforces at the storage layer.
+        let e = db
+            .conn()
+            .execute(
+                "INSERT INTO contributions (run_id, region_anchor_xxh64, agent_id, pct) \
+                 VALUES ('x', 'h', 'a', 2.0)",
+                (),
+            )
+            .await;
+        assert!(e.is_err(), "DDL CHECK must reject out-of-range pct");
+    }
+
+    /// AC4: a pre-existing v1 db (no CHECK) migrates to v2 — the CHECK lands and
+    /// in-range rows are preserved (additive table-rebuild migration).
+    #[tokio::test]
+    async fn v1_db_migrates_to_v2_adds_check_preserves_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
+
+        // Hand-build a v1-shaped db: DDL_V1 + stamp user_version=1 + an in-range row.
+        {
+            let raw = Builder::new_local(path.as_std_path())
+                .build()
+                .await
+                .expect("build v1");
+            let conn = raw.connect().expect("conn");
+            conn.execute_batch(crate::migrate::DDL_V1)
+                .await
+                .expect("ddl v1");
+            conn.execute_batch("PRAGMA user_version = 1")
+                .await
+                .expect("stamp v1");
+            conn.execute(
+                "INSERT INTO contributions (run_id, step_key, region_anchor_xxh64, agent_id, pct) \
+                 VALUES ('r1', 's1', 'cafe', 'a', 0.42)",
+                (),
+            )
+            .await
+            .expect("seed row");
+        }
+
+        // Open through AuditDb: migrates 1 -> 2.
+        let _db = AuditDb::open(&path).await.expect("open + migrate v1->v2");
+
+        // Verify on a fresh raw connection to the same file.
+        let raw = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("reopen");
+        let conn = raw.connect().expect("conn");
+        let mut rows = conn.query("PRAGMA user_version", ()).await.expect("ver");
+        assert_eq!(
+            rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+            2,
+            "migrated to v2"
+        );
+        let mut rows = conn
+            .query("SELECT pct FROM contributions WHERE run_id = 'r1'", ())
+            .await
+            .expect("q row");
+        assert_eq!(
+            rows.next().await.unwrap().unwrap().get::<f64>(0).unwrap(),
+            0.42,
+            "pre-existing in-range row preserved"
+        );
+        // CHECK now enforced on the migrated table.
+        let e = conn
+            .execute(
+                "INSERT INTO contributions (run_id, region_anchor_xxh64, agent_id, pct) \
+                 VALUES ('r2', 'h', 'a', 5.0)",
+                (),
+            )
+            .await;
+        assert!(e.is_err(), "post-migration CHECK must reject out-of-range");
     }
 
     /// The default retention is a 30-day window ([`DEFAULT_RETENTION_DAYS`]).

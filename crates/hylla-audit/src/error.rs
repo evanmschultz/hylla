@@ -52,8 +52,27 @@ pub enum AuditError {
         incoming: String,
     },
 
+    /// A [`crate::Contribution`]'s `pct` fell outside the closed fraction range
+    /// `[0.0, 1.0]`. audit.db stores contribution weight as a FRACTION, never a
+    /// percent — a percent-scaled value (e.g. fusion's `0..100`) inserted verbatim
+    /// would be a silent 100x unit error. Rejected fail-loud BEFORE any write,
+    /// never clamped or stored. NaN / infinite `pct` land here too
+    /// (`RangeInclusive::contains` is `false` for NaN), so no bad value reaches
+    /// the storage-layer CHECK — that CHECK guards only finite raw-INSERT bypass.
+    #[error(
+        "contribution pct {pct} for agent {agent_id} outside fraction range [0.0, 1.0] \
+         (audit.db stores a FRACTION, never a percent)"
+    )]
+    PctOutOfRange {
+        /// The contributing agent whose `pct` was out of range.
+        agent_id: String,
+        /// The rejected `pct` value.
+        pct: f64,
+    },
+
     /// An underlying libsql driver failure (SQL, IO, or a constraint violation
-    /// — e.g. a duplicate `run_id` PK on a re-`promote`).
+    /// — e.g. a duplicate `run_id` PK on a re-`promote`, or a `pct` CHECK
+    /// violation surfaced by the storage-layer defense-in-depth).
     #[error("audit.db backend error: {0}")]
     Backend(#[from] libsql::Error),
 }

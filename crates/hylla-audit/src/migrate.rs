@@ -6,17 +6,18 @@
 //! build fails loudly ([`AuditError::UnsupportedSchemaVersion`]) rather than
 //! being read through stale column assumptions.
 //!
-//! One version today (v1, all four tables). Each future change appends a
-//! `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
-//! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
-//! later reshapes are new steps, never edits to an old block.
+//! Two versions today: v1 (all four tables) + v2 (adds the `pct` fraction CHECK
+//! to `contributions`, [`DDL_V2`]). Each future change appends a `DDL_V{n}` step
+//! keyed on the pre-step version in [`migrate`] and bumps [`SCHEMA_VERSION`];
+//! every shipped `DDL_V*` block is FROZEN once released — later reshapes are new
+//! steps, never edits to an old block.
 
 use libsql::Connection;
 
 use crate::AuditError;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// The v1 DDL (all four audit tables) applied as one `execute_batch`. The
 /// `user_version` stamp is a SEPARATE `execute_batch` issued after the DDL —
@@ -38,7 +39,7 @@ pub const SCHEMA_VERSION: i64 = 1;
 /// Child rows are NOT declared with SQL foreign keys: `gc` deletes children
 /// explicitly (counting first) so it can REPORT exact prune counts rather than
 /// relying on an unreported `ON DELETE CASCADE`.
-const DDL_V1: &str = r#"
+pub(crate) const DDL_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS runs (
     run_id           TEXT PRIMARY KEY NOT NULL,
     workflow_id      TEXT,
@@ -83,6 +84,39 @@ CREATE TABLE IF NOT EXISTS gc_log (
 );
 "#;
 
+/// v2: locks the `contributions.pct` FRACTION contract at the storage layer with
+/// `CHECK (pct >= 0 AND pct <= 1)` — defense-in-depth behind the fail-loud Rust
+/// range check ([`crate::AuditDb::promote`] via `validate_contributions`) so a
+/// percent-scaled leak (fusion `0..100`) cannot silently land as a 100x error,
+/// even via a raw INSERT.
+///
+/// SQLite has no `ALTER TABLE ADD CONSTRAINT`, so the CHECK lands by table
+/// REBUILD (create-checked → copy → drop → rename). The whole rebuild runs in an
+/// EXPLICIT `BEGIN`/`COMMIT` (unlike the autocommitting [`DDL_V1`] batch): it must
+/// be all-or-nothing so a crash mid-rebuild rolls back to intact v1 (the throwaway
+/// connection drops → open txn rolls back) and the step re-runs WHOLE on the next
+/// open — the `user_version = 2` stamp lands only after this batch commits.
+///
+/// FROZEN once released, like [`DDL_V1`]. Pre-existing rows that violate the new
+/// CHECK (e.g. legacy percent-scaled `0..100` values from the guarded-against 100x
+/// bug) fail the copy fail-loud ([`AuditError::Backend`]) — real corruption is
+/// surfaced, the migration rolls back, never a silent clamp.
+const DDL_V2: &str = r#"
+BEGIN;
+CREATE TABLE contributions_rebuilt (
+    run_id              TEXT NOT NULL,
+    step_key            TEXT,
+    region_anchor_xxh64 TEXT NOT NULL,
+    agent_id            TEXT NOT NULL,
+    pct                 REAL NOT NULL CHECK (pct >= 0 AND pct <= 1)
+);
+INSERT INTO contributions_rebuilt (run_id, step_key, region_anchor_xxh64, agent_id, pct)
+    SELECT run_id, step_key, region_anchor_xxh64, agent_id, pct FROM contributions;
+DROP TABLE contributions;
+ALTER TABLE contributions_rebuilt RENAME TO contributions;
+COMMIT;
+"#;
+
 /// Reads the current `PRAGMA user_version` (0 on a fresh file).
 async fn user_version(conn: &Connection) -> Result<i64, AuditError> {
     let mut rows = conn.query("PRAGMA user_version", ()).await?;
@@ -109,17 +143,23 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), AuditError> {
             supported: SCHEMA_VERSION,
         });
     }
-    // Step-wise from the on-disk version to SCHEMA_VERSION. Each step's DDL is
-    // idempotent (`IF NOT EXISTS`) and the `user_version` stamp lands only after
-    // its DDL, so a crash mid-migration re-runs the same step cleanly on the
-    // next open, never reading half-built schema.
+    // Step-wise from the on-disk version to SCHEMA_VERSION. Every step is
+    // crash-safe re-runnable and its `user_version` stamp lands only AFTER the
+    // step's batch, so a crash mid-migration re-runs the same step whole on the
+    // next open, never reading half-built schema. Two distinct mechanisms back
+    // that: DDL_V1 relies on `CREATE ... IF NOT EXISTS` (autocommitting,
+    // idempotent); DDL_V2 relies on its explicit `BEGIN`/`COMMIT` (a crash
+    // mid-rebuild rolls back to intact v1, un-stamped).
     let mut v = current;
     while v < SCHEMA_VERSION {
         match v {
             0 => {
                 conn.execute_batch(DDL_V1).await?;
             }
-            // Unreachable while SCHEMA_VERSION == 1: every gap has a step above.
+            1 => {
+                conn.execute_batch(DDL_V2).await?;
+            }
+            // Unreachable while SCHEMA_VERSION == 2: every gap has a step above.
             other => {
                 return Err(AuditError::CorruptRow(format!(
                     "no migration step from schema version {other}"

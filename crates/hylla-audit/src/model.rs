@@ -83,7 +83,15 @@ pub struct Contribution {
     pub region_anchor_xxh64: String,
     /// The contributing agent.
     pub agent_id: String,
-    /// Contribution fraction in `[0.0, 1.0]` (stored as SQLite `REAL`).
+    /// Contribution weight as a FRACTION in the closed range `[0.0, 1.0]` (stored
+    /// as SQLite `REAL`). NOT a percent: fusion measures contribution in `0..100`
+    /// and MUST convert to a fraction before promote. Every out-of-range value
+    /// (incl. NaN / infinite — `RangeInclusive::contains` is `false` for NaN) is
+    /// rejected fail-loud at the insert API ([`crate::AuditError::PctOutOfRange`])
+    /// BEFORE any SQL, so no bad `pct` ever reaches storage. The storage-layer
+    /// `CHECK (pct >= 0 AND pct <= 1)` is defense-in-depth for finite values that
+    /// bypass the API via a raw INSERT (a raw NaN coerces to NULL and trips
+    /// `NOT NULL` instead) — never clamped, never a silent 100x error.
     pub pct: f64,
 }
 
