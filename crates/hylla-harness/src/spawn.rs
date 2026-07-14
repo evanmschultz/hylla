@@ -13,9 +13,15 @@
 //!   (`process_group(0)` → pgid == child pid). On timeout OR cooperative
 //!   cancellation the ENTIRE group is signalled `SIGTERM`, then `SIGKILL` after a
 //!   short grace — so orphaned descendants (a background `sleep`, an MCP server
-//!   the harness forked) die with it, never leak. Signalling is done via the
-//!   `kill(1)` builtin against the negative pgid; this crate carries no `libc`/
-//!   `nix` dependency.
+//!   the harness forked) die with it, rather than leaking. (Caveat: a descendant
+//!   that deliberately `setsid`/`setpgid`s itself into a NEW group leaves this
+//!   group and structurally escapes `killpg` — an inherent process-group
+//!   teardown limit, not covered here; §14.1 isolation assumes non-daemonizing
+//!   children.) Signalling is the direct
+//!   `killpg(2)` syscall (via `libc`) — portable across macOS + Linux, unlike the
+//!   prior `kill(1)` negative-pgid shell-out which Linux util-linux misparsed,
+//!   silently failing the group signal and leaking descendants (see
+//!   [`signal_group`]).
 //! - **Verbatim transcript.** Every byte the child writes to stdout is teed to
 //!   `transcript.ndjson` EXACTLY as received (no line-normalization, no loss) for
 //!   the audit trail, while the same stream is line-split and fed to a
@@ -311,7 +317,7 @@ impl SpawnEngine {
                 // to sweep any orphaned descendant. An already-empty group ⇒ ESRCH ⇒
                 // harmless no-op, so a clean run with no forks pays no grace delay.
                 if let Some(pgid) = pgid {
-                    signal_group(pgid, "KILL").await;
+                    signal_group(pgid, libc::SIGKILL);
                 }
                 status
             }
@@ -457,14 +463,14 @@ fn feed_line(parser: &mut dyn LineParser, raw: &[u8], events: &mut Vec<RunEvent>
 }
 
 /// Tree-kill a process group: `SIGTERM`, a short grace, then `SIGKILL`. Both
-/// signals target the NEGATIVE pgid (POSIX process-group semantics), reaching
-/// every descendant. Best-effort — a group that already exited yields `ESRCH`,
-/// which is the success case, not an error, so signal failures are ignored.
+/// signals target the whole group via `killpg(2)`, reaching every descendant.
+/// Best-effort — a group that already exited yields `ESRCH`, which is the success
+/// case, not an error (see [`signal_group`]).
 #[cfg(unix)]
 async fn tree_kill(pgid: i32) {
-    signal_group(pgid, "TERM").await;
+    signal_group(pgid, libc::SIGTERM);
     tokio::time::sleep(KILL_GRACE).await;
-    signal_group(pgid, "KILL").await;
+    signal_group(pgid, libc::SIGKILL);
 }
 
 /// Non-unix fallback: no process groups; callers on such targets get no tree-kill
@@ -473,19 +479,59 @@ async fn tree_kill(pgid: i32) {
 #[cfg(not(unix))]
 async fn tree_kill(_pgid: i32) {}
 
-/// Send `sig` to the process group `pgid` via `kill(1)` (`kill -SIG -pgid`). Uses
-/// the negative-pid group form; carries no `libc`/`nix` dependency. Errors are
-/// swallowed — a vanished group (`ESRCH`) is exactly the outcome we want.
+/// Send `sig` to the process group `pgid` via the direct `killpg(2)` syscall.
+///
+/// Replaces a prior `kill(1)` shell-out (`kill -SIG -pgid`): the negative-pgid
+/// group form is NOT portable — macOS `/bin/kill` accepts it, but Linux
+/// util-linux `kill` misparses the leading-dash pgid as an option cluster (needs
+/// `--`), so the group signal SILENTLY FAILED there and forked descendants
+/// orphaned to PID 1 and survived, hanging the run (a §14.1 orphan-reap defect).
+/// `killpg` is identical on macOS + Linux, atomic (no pgid-reuse race against a
+/// spawned subprocess), and needs no PATH/`sh`.
+///
+/// Two errno are benign terminal states for this best-effort teardown, both
+/// meaning "the group is already dead / not ours to touch" — no-op'd, never
+/// fail-loud:
+/// - `ESRCH`: the group is empty/vanished (every member reaped). The intended
+///   end state on the clean-exit fast path and after a full reap.
+/// - `EPERM`: the group holds ONLY zombies — dead-but-unreaped members. macOS
+///   returns `EPERM` (NOT `ESRCH`) here, and it is the NORMAL post-`SIGTERM`
+///   state on the tree-kill path: `tree_kill` `SIGTERM`s the group, then
+///   `SIGKILL`s it while the leader is still an unreaped zombie (our
+///   `child.wait()` reaps it only AFTER `tree_kill` returns). `EPERM` can ALSO
+///   mean the pgid was recycled into a foreign group we may not signal. Both
+///   are non-actionable — the group is already down or was never ours — so
+///   emitting a fail-loud line per teardown would be pure noise that masks a
+///   real signal. (Verified empirically on macOS: `killpg` on a zombie-only
+///   group ⇒ `EPERM`; after reap ⇒ `ESRCH`.)
+///
+/// Any OTHER errno is a genuine surprise (e.g. `EINVAL` = a bad signal constant,
+/// which would be a programming bug) and fails loud on stderr — never swallowed.
 #[cfg(unix)]
-async fn signal_group(pgid: i32, sig: &str) {
-    let _ = Command::new("kill")
-        .arg(format!("-{sig}"))
-        .arg(format!("-{pgid}"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await;
+fn signal_group(pgid: i32, sig: libc::c_int) {
+    // Positive-pgid contract, made structural: `killpg(0, sig)` targets the
+    // CALLER's own group (test-runner/engine suicide). Unreachable today (pgid =
+    // child.id() > 0, None-guarded before every call site), but a zero-cost guard
+    // fails loud in debug if a future caller ever passes 0 or a negative id.
+    debug_assert!(
+        pgid > 0,
+        "signal_group requires a positive pgid, got {pgid}"
+    );
+    // SAFETY: `killpg` is an FFI call with no memory-safety hazard — `pgid` is a
+    // valid `i32` process-group id and `sig` a valid libc signal constant; the
+    // call reads no caller memory and returns an `int` status only.
+    let rc = unsafe { libc::killpg(pgid, sig) };
+    if rc == -1 {
+        // `errno` is the sole failure signal; branch it, never string-match.
+        let errno = std::io::Error::last_os_error();
+        match errno.raw_os_error() {
+            // Group already down (ESRCH) or all-zombie / foreign-recycled
+            // (EPERM) ⇒ nothing left to signal ⇒ tolerated no-op. See docstring.
+            Some(libc::ESRCH) | Some(libc::EPERM) => {}
+            // Unexpected errno ⇒ surface fail-loud, do not swallow.
+            _ => eprintln!("hylla-harness: killpg({pgid}, {sig}) failed: {errno}"),
+        }
+    }
 }
 
 /// Map a self-terminated child's exit status to an [`OutcomeStatus`]. Exit 0 =
@@ -543,6 +589,30 @@ mod tests {
         let mut env = BTreeMap::new();
         env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
         env
+    }
+
+    /// `signal_group` on a vanished/nonexistent group is a no-op, NOT an error:
+    /// `killpg` returns `ESRCH` (one of the two tolerated errno — the other is
+    /// `EPERM` for an all-zombie/foreign group; see [`signal_group`]). A huge
+    /// pgid can never name a live group, so this drives the ESRCH branch (an
+    /// unexpected errno would eprintln, but must never panic) — the clean-exit
+    /// fast path relies on this returning cleanly.
+    #[test]
+    fn signal_group_on_dead_group_is_a_noop() {
+        // i32::MAX is not a real pgid ⇒ killpg ⇒ ESRCH ⇒ tolerated ⇒ returns.
+        signal_group(i32::MAX, libc::SIGKILL);
+    }
+
+    /// Acceptance-(3) unexpected-errno leg: a bogus signal constant ⇒ `killpg`
+    /// rejects with `EINVAL` (NOT ESRCH/EPERM) ⇒ drives the fail-loud `_ =>`
+    /// eprintln arm. No signal is ever delivered (killpg validates `sig` before
+    /// targeting the group), so signaling our OWN group is safe here — the test
+    /// only asserts the surprise-errno path is panic-free, never a false PASS.
+    #[test]
+    fn signal_group_with_bogus_signal_surfaces_but_does_not_panic() {
+        // SAFETY: `getpgrp` is a pure FFI status read, no memory hazard.
+        let own = unsafe { libc::getpgrp() };
+        signal_group(own, 999);
     }
 
     fn req(dir: &SeededRunDir, argv: Vec<&str>, timeout_ms: u64) -> SpawnRequest {
@@ -738,10 +808,17 @@ mod tests {
 
     #[tokio::test]
     async fn concurrency_is_bounded_by_the_semaphore() {
-        // Test-unique sleep duration = the pgrep marker. sh exec-optimizes a
-        // single-command `sh -c 'sleep N'` into the sleep itself, so its cmdline
-        // is exactly `sleep 90011`; N must not collide with other parallel tests.
-        let marker = "sleep 90011";
+        // Test-unique sleep duration = the pgrep marker, ANCHORED (`^…$`) so it
+        // counts ONLY the leaf `sleep` process, never an `sh` wrapper. Rationale:
+        // `sh -c 'sleep N'` is USUALLY exec-optimized in place (cmdline becomes
+        // exactly `sleep 90011`), but under load macOS `sh` may instead fork a
+        // `/bin/sh -c sleep 90011` parent + a `sleep 90011` child — an unanchored
+        // substring match then counts BOTH per run, double-counting live children
+        // and spuriously failing the `<= limit` assertion (observed flake). The
+        // anchor matches only the argv `sleep 90011`, so the count is exactly one
+        // live child per run regardless of sh's exec-vs-fork choice. N must not
+        // collide with other parallel tests.
+        let marker = "^sleep 90011$";
         let limit = 2usize;
         let total = 5usize;
         let engine = SpawnEngine::new(limit);
