@@ -14,7 +14,7 @@
 //! many there are.
 
 use futures::StreamExt;
-use hylla_model::{EdgeQuery, Page, Scope, SearchHit};
+use hylla_model::{EdgeQuery, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SnapshotPredicate};
 use hylla_storage::{Storage, StorageError};
 
 use crate::SearchError;
@@ -30,14 +30,25 @@ const IMPORTS_EDGE_KIND: &str = "imports";
 const IMPORT_HIT_SCORE: f32 = 1.0;
 
 /// Finds every node with an `imports` edge whose target's `name` is exactly
-/// `import_name`, restricted to `scope` if given.
+/// `import_name`, restricted to `scope` if given and to the temporal
+/// `snapshot` pin (`None` = HEAD) — threaded unchanged from the caller's
+/// [`hylla_model::SearchQuery::snapshot`], never re-defaulted here.
 ///
-/// For each matching edge this reads both endpoint nodes
-/// ([`hylla_storage::Storage::get_node`]) to confirm the target's display
-/// name and to build the returned [`SearchHit`] from the *importer's* real
-/// kind/name — a reverse lookup answers "who imports this", so the importer
-/// node is what a caller wants back, not the edge or the imported-package
-/// node itself.
+/// The pin filters the `imports` EDGE stream via [`EdgeQuery::snapshot`] so a
+/// closed/uncommitted import edge outside the window is excluded at the storage
+/// layer (unit G14-B1), AND — when `snapshot` is `Some` — both endpoint nodes
+/// are hydrated AS OF that same pin ([`hydrate_endpoint`]), never at HEAD: the
+/// import-name match and the returned hit both read the row whose window
+/// straddles the pin, so a rename / eviction / in-flight GDD working edit at a
+/// later band can never leak its HEAD name into a pinned read (G14-B3
+/// falsification). With `snapshot == None` the facet stays HEAD-resolved via
+/// `Storage::get_node`.
+///
+/// For each matching edge this reads both endpoint nodes to confirm the
+/// target's display name and to build the returned [`SearchHit`] from the
+/// *importer's* real kind/name — a reverse lookup answers "who imports this",
+/// so the importer node is what a caller wants back, not the edge or the
+/// imported-package node itself.
 ///
 /// Edge liveness is best-effort, not transactional with node liveness:
 /// `hylla-storage-libsql`'s `apply()` evicts a file's *nodes* by closing their
@@ -58,10 +69,12 @@ pub async fn imports_find(
     storage: &dyn Storage,
     scope: Option<&Scope>,
     import_name: &str,
+    snapshot: Option<SnapshotPredicate>,
 ) -> Result<Page<SearchHit>, SearchError> {
     let query = EdgeQuery {
         scope: scope.cloned(),
         kinds: vec![IMPORTS_EDGE_KIND.into()],
+        snapshot,
         ..Default::default()
     };
 
@@ -69,7 +82,7 @@ pub async fn imports_find(
     let mut hits = Vec::new();
     while let Some(edge) = edges.next().await {
         let edge = edge?;
-        let target = match storage.get_node(&edge.scope, &edge.to).await {
+        let target = match hydrate_endpoint(storage, &edge.scope, &edge.to, snapshot).await {
             Ok(node) => node,
             // Dangling edge: the target node was evicted (e.g. by a normal
             // file re-ingest) but the edge row itself was left open. Skip
@@ -80,7 +93,7 @@ pub async fn imports_find(
         if target.core.name.as_str() != import_name {
             continue;
         }
-        let importer = match storage.get_node(&edge.scope, &edge.from).await {
+        let importer = match hydrate_endpoint(storage, &edge.scope, &edge.from, snapshot).await {
             Ok(node) => node,
             // Same dangling-edge situation, this time on the importer side.
             Err(StorageError::NodeNotFound { .. }) => continue,
@@ -101,6 +114,43 @@ pub async fn imports_find(
     }
 
     Ok(Page::complete(hits))
+}
+
+/// Hydrates endpoint node `id` in `scope`, honoring the temporal `pin`.
+///
+/// `None` → HEAD via [`Storage::get_node`] (the facet's documented HEAD
+/// boundary — the row a live caller wants). `Some(at)` → the SAME honest
+/// O(scope) bounded drain `hylla-mcp`'s `read_node_at` uses: the `nodes` stream
+/// carries no id filter and `get_node` no snapshot arg, so the only pin-honoring
+/// read is draining `nodes` under `at` + matching the id, skipping working-band
+/// rows (`version_start.is_working()`) so a bound pinned read never surfaces
+/// another session's in-flight GDD keystrokes. [`StorageError::NodeNotFound`]
+/// when nothing matches — a dangling edge (endpoint evicted) or an endpoint that
+/// did not exist at the pin — so the caller's existing skip arm handles it.
+async fn hydrate_endpoint(
+    storage: &dyn Storage,
+    scope: &Scope,
+    id: &NodeId,
+    pin: Option<SnapshotPredicate>,
+) -> Result<Node, StorageError> {
+    let Some(at) = pin else {
+        return storage.get_node(scope, id).await;
+    };
+    let mut stream = storage.nodes(NodeQuery {
+        scope: Some(scope.clone()),
+        snapshot: Some(at),
+        ..Default::default()
+    });
+    while let Some(node) = stream.next().await {
+        let node = node?;
+        if &node.core.id == id && !node.version.version_start.is_working() {
+            return Ok(node);
+        }
+    }
+    Err(StorageError::NodeNotFound {
+        scope: scope.clone(),
+        id: id.clone(),
+    })
 }
 
 #[cfg(test)]
@@ -204,7 +254,7 @@ mod tests {
             .await
             .expect("apply");
 
-        let page = imports_find(&storage, Some(&scope), "glamour")
+        let page = imports_find(&storage, Some(&scope), "glamour", None)
             .await
             .expect("imports_find");
         assert_eq!(page.items.len(), 1);
@@ -232,7 +282,7 @@ mod tests {
             .await
             .expect("apply");
 
-        let page = imports_find(&storage, Some(&scope), "glamour")
+        let page = imports_find(&storage, Some(&scope), "glamour", None)
             .await
             .expect("imports_find");
         assert!(
@@ -271,7 +321,7 @@ mod tests {
             .await
             .expect("apply");
 
-        let page = imports_find(&storage, Some(&scope), "glamour")
+        let page = imports_find(&storage, Some(&scope), "glamour", None)
             .await
             .expect("imports_find");
         assert!(
@@ -304,7 +354,7 @@ mod tests {
             .await
             .expect("initial apply");
 
-        let page = imports_find(&storage, Some(&scope), "glamour")
+        let page = imports_find(&storage, Some(&scope), "glamour", None)
             .await
             .expect("imports_find before eviction");
         assert_eq!(page.items.len(), 2);
@@ -327,7 +377,7 @@ mod tests {
             .await
             .expect("eviction apply");
 
-        let page = imports_find(&storage, Some(&scope), "glamour")
+        let page = imports_find(&storage, Some(&scope), "glamour", None)
             .await
             .expect("imports_find must skip the dangling edge, not fail outright");
         assert_eq!(
@@ -337,5 +387,55 @@ mod tests {
              importer's edge is now dangling"
         );
         assert_eq!(page.items[0].id, live_importer.core.id);
+    }
+
+    /// Unit G14-B1: the imports facet must apply the temporal pin to its EDGE
+    /// stream, not silently read HEAD. An `imports` edge that only opens at
+    /// committed band 2 must be INVISIBLE to an `At(committed(1))` read (it did
+    /// not exist yet at snapshot 1) yet VISIBLE at HEAD.
+    #[tokio::test]
+    async fn imports_find_honors_the_snapshot_pin_on_the_edge_stream() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let c2 = Snapshot::committed(2).unwrap();
+        let at_c2 = |n: Node| Node {
+            version: SnapshotWindow::open(c2),
+            ..n
+        };
+        let importer = at_c2(node(&artifact, "main.rs", "code.File", "main.rs"));
+        let package = at_c2(node(&artifact, "pkg-glamour", "code.Import", "glamour"));
+        let mut edge = imports_edge(scope.clone(), &importer, &package);
+        edge.version = SnapshotWindow::open(c2);
+
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![importer.clone(), package],
+                edges: vec![edge],
+            })
+            .await
+            .expect("apply");
+
+        let head = imports_find(&storage, Some(&scope), "glamour", None)
+            .await
+            .expect("imports_find HEAD");
+        assert_eq!(head.items.len(), 1, "the import edge is live at HEAD");
+        assert_eq!(head.items[0].id, importer.core.id);
+
+        let pinned = imports_find(
+            &storage,
+            Some(&scope),
+            "glamour",
+            Some(SnapshotPredicate::At(Snapshot::committed(1).unwrap())),
+        )
+        .await
+        .expect("imports_find pinned");
+        assert!(
+            pinned.items.is_empty(),
+            "an edge that only opened at band 2 must not surface for an At(band 1) read"
+        );
     }
 }

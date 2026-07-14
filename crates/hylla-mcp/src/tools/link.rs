@@ -20,9 +20,7 @@ use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::search::{
-    SearchHitDto, SearchOutput, ToolError, artifact_scope, parse_node_id, visible,
-};
+use super::search::{SearchHitDto, SearchOutput, ToolError, parse_node_id, read_node_at, visible};
 use crate::HyllaServer;
 use crate::filter::ScopedItem;
 
@@ -57,18 +55,28 @@ impl ScopedItem for NavHop {
 }
 
 /// Wire params for `hylla_graph_nav`.
+///
+/// `deny_unknown_fields`: an extra/misspelled param is a loud deserialization
+/// error, never a silently-dropped no-op (SPEC §1.1.22 NO SILENT CAPS).
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GraphNavParams {
     /// The traversal's starting node id.
     pub start: String,
-    /// The starting node's artifact — must be given together with `branch`;
-    /// when either is absent, the start node is looked up at corpus scope.
+    /// The bound artifact this traversal walks — MANDATORY authority (SPEC
+    /// §3.1.3); the whole walk is artifact/branch/snapshot-pinned, so the
+    /// frontier can never cross into another branch or past the ceiling.
+    pub artifact_id: String,
+    /// The bound artifact's branch — MANDATORY; branch is an identity key.
+    pub branch: String,
+    /// The snapshot pin the whole traversal reads AS OF, in canonical wire
+    /// spelling (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` |
+    /// `git_hash:<hash>`).
+    pub version_pin: String,
+    /// Optional fixed diff window (`<lower>..<upper>`); its resolved upper may
+    /// never exceed the pin (AC3).
     #[serde(default)]
-    pub artifact_id: Option<String>,
-    /// The starting node's artifact branch — must be given together with
-    /// `artifact_id`.
-    #[serde(default)]
-    pub branch: Option<String>,
+    pub version_range: Option<String>,
     /// Maximum breadth-first depth to explore; required (SPEC §1.1.22 NO
     /// SILENT CAPS — a traversal is never implicitly unbounded).
     pub max_hops: u32,
@@ -95,16 +103,27 @@ pub struct GraphNavOutput {
 }
 
 /// Wire params for `hylla_imports_find`.
+///
+/// `deny_unknown_fields`: an extra/misspelled param is a loud deserialization
+/// error, never a silently-dropped no-op (SPEC §1.1.22 NO SILENT CAPS).
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ImportsFindParams {
     /// The imported package/module name to find importers of.
     pub import_name: String,
-    /// Restrict to one artifact — must be given together with `branch`.
+    /// The bound artifact this lookup reads — MANDATORY authority (SPEC
+    /// §3.1.3); artifact/branch/snapshot-pinned before storage.
+    pub artifact_id: String,
+    /// The bound artifact's branch — MANDATORY; branch is an identity key.
+    pub branch: String,
+    /// The snapshot pin the reverse lookup reads AS OF, in canonical wire
+    /// spelling (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` |
+    /// `git_hash:<hash>`).
+    pub version_pin: String,
+    /// Optional fixed diff window (`<lower>..<upper>`); its resolved upper may
+    /// never exceed the pin (AC3).
     #[serde(default)]
-    pub artifact_id: Option<String>,
-    /// The artifact's branch — must be given together with `artifact_id`.
-    #[serde(default)]
-    pub branch: Option<String>,
+    pub version_range: Option<String>,
 }
 
 #[tool_router(router = link_tool_router, vis = "pub(crate)")]
@@ -152,48 +171,61 @@ impl HyllaServer {
         // each `.clone().into_iter().map(Into::into)` call site below.
         let edge_kinds = params.edge_kinds;
 
-        let start_scope = artifact_scope(params.artifact_id.as_deref(), params.branch.as_deref())?
-            .unwrap_or(hylla_model::Scope::Corpus);
+        // Authority mandatory: the entire walk is pinned to ONE artifact+branch
+        // at a concrete snapshot. Every edge/node read carries the SAME bound
+        // scope + `at`, so the frontier can NEVER follow an edge into another
+        // branch/artifact (a cross-scope edge is not returned by the
+        // scope-filtered `edges` query) nor past the ceiling (AC4).
+        let bounded = self
+            .resolve_authority(
+                params.artifact_id,
+                params.branch,
+                &params.version_pin,
+                params.version_range.as_deref(),
+            )
+            .await?;
+        let scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
+        let at = bounded.at;
         let start_id = parse_node_id(params.start);
-        let start_node = self.storage().get_node(&start_scope, &start_id).await?;
+        let start_node = read_node_at(self.storage(), &scope, &start_id, at).await?;
 
         let mut walk = vec![NavHop {
             id: start_id.clone(),
             kind: start_node.core.kind.to_string(),
             parent_id: None,
         }];
-        // Frontier carries each node's OWN scope (from the edge that
-        // reached it, or `start_scope` for the seed) rather than a single
-        // fixed scope for the whole traversal — this is what lets
-        // `hylla_graph_nav` walk cross-artifact edges (an edge's `scope`
-        // need not match its `from` node's home artifact).
-        let mut frontier = vec![(start_scope, start_id)];
+        let mut frontier = vec![start_id];
 
         for _ in 0..max_hops.get() {
             let mut next_frontier = Vec::new();
-            for (_scope, current_id) in &frontier {
+            for current_id in &frontier {
                 let mut edges = self.storage().edges(hylla_model::EdgeQuery {
-                    scope: None,
+                    scope: Some(scope.clone()),
                     kinds: edge_kinds.iter().cloned().map(Into::into).collect(),
                     from: Some(current_id.clone()),
                     to: None,
-                    snapshot: None,
+                    snapshot: Some(at),
                 });
                 while let Some(edge) = edges.next().await {
                     let edge = edge?;
-                    let target = match self.storage().get_node(&edge.scope, &edge.to).await {
+                    // Target read is bound to the SAME scope+pin: an edge whose
+                    // `to` lives on another branch (a different-scope node id)
+                    // resolves to NodeNotFound and is skipped — the walk never
+                    // tunnels across the branch boundary. A genuinely dangling
+                    // endpoint is skipped too (same as `imports_find`).
+                    let target = match read_node_at(self.storage(), &scope, &edge.to, at).await {
                         Ok(node) => node,
-                        // A dangling edge endpoint is skipped, not fatal —
-                        // same reasoning as `hylla_search::imports::imports_find`.
-                        Err(hylla_storage::StorageError::NodeNotFound { .. }) => continue,
-                        Err(other) => return Err(other.into()),
+                        Err(ToolError::Storage(hylla_storage::StorageError::NodeNotFound {
+                            ..
+                        })) => continue,
+                        Err(other) => return Err(other),
                     };
                     walk.push(NavHop {
                         id: edge.to.clone(),
                         kind: target.core.kind.to_string(),
                         parent_id: Some(current_id.clone()),
                     });
-                    next_frontier.push((edge.scope, edge.to));
+                    next_frontier.push(edge.to);
                 }
             }
             if next_frontier.is_empty() {
@@ -219,9 +251,25 @@ impl HyllaServer {
     }
 
     async fn run_imports_find(&self, params: ImportsFindParams) -> Result<SearchOutput, ToolError> {
-        let scope = artifact_scope(params.artifact_id.as_deref(), params.branch.as_deref())?;
-        let page =
-            hylla_search::imports_find(self.storage(), scope.as_ref(), &params.import_name).await?;
+        // Authority mandatory: the reverse lookup is scope-pinned to the bound
+        // artifact+branch and read AS OF the resolved pin (`bounded.at` → the
+        // `imports_find` snapshot arg — fixes the arity break at the call site).
+        let bounded = self
+            .resolve_authority(
+                params.artifact_id,
+                params.branch,
+                &params.version_pin,
+                params.version_range.as_deref(),
+            )
+            .await?;
+        let scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
+        let page = hylla_search::imports_find(
+            self.storage(),
+            Some(&scope),
+            &params.import_name,
+            Some(bounded.at),
+        )
+        .await?;
 
         let scope_binding = self.scope();
         let items = page
@@ -250,20 +298,56 @@ mod tests {
     use std::sync::Arc;
 
     use hylla_model::{
-        ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
-        Scope, Snapshot, SnapshotWindow,
+        ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, HashHex, Node, NodeCore,
+        NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
     };
+    use hylla_storage::WorkingAdvance;
     use hylla_storage_libsql::LibsqlStorage;
+    use hylla_test_support::fixtures::make_located_node;
     use pretty_assertions::assert_eq;
 
     use super::*;
     use crate::ScopeBinding;
 
+    /// xxHash64-shaped `region_hash` a first-edit working advance anchors on.
+    const REGION_HEX: &str = "ef46db3751d8e999";
+
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/mcp-link-fixture", "main").unwrap()
     }
 
+    /// Full-authority `graph_nav` params pinned to `@LATEST` with `max_hops`.
+    fn nav_params(start: &str, artifact: &ArtifactRef, max_hops: u32) -> GraphNavParams {
+        GraphNavParams {
+            start: start.into(),
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            version_pin: "@LATEST".into(),
+            version_range: None,
+            max_hops,
+            edge_kinds: Vec::new(),
+        }
+    }
+
     fn node(artifact: &ArtifactRef, segment: &str, kind: &str, name: &str) -> Node {
+        node_at(
+            artifact,
+            segment,
+            kind,
+            name,
+            Snapshot::committed(1).unwrap(),
+        )
+    }
+
+    /// Like [`node`] but opens the window at an explicit committed band — lets a
+    /// fixture mint the SAME identity at band N then band N+1 (a genuine rename).
+    fn node_at(
+        artifact: &ArtifactRef,
+        segment: &str,
+        kind: &str,
+        name: &str,
+        snap: Snapshot,
+    ) -> Node {
         Node {
             core: NodeCore {
                 id: NodeIdBuilder::new(artifact).segment(segment).build(),
@@ -273,7 +357,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(snap),
             enrichment: None,
         }
     }
@@ -288,7 +372,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         }
     }
 
@@ -332,13 +416,7 @@ mod tests {
             server_with(vec![start.clone(), mid, end.clone()], edges, scope, binding).await;
 
         let out = server
-            .run_graph_nav(GraphNavParams {
-                start: start.core.id.to_string(),
-                artifact_id: Some(artifact.artifact_id.to_string()),
-                branch: Some(artifact.branch.to_string()),
-                max_hops: 3,
-                edge_kinds: Vec::new(),
-            })
+            .run_graph_nav(nav_params(&start.core.id.to_string(), &artifact, 3))
             .await
             .expect("graph_nav");
 
@@ -370,13 +448,7 @@ mod tests {
         let server = server_with(vec![start.clone(), loop_a, loop_b], edges, scope, binding).await;
 
         let err = server
-            .run_graph_nav(GraphNavParams {
-                start: start.core.id.to_string(),
-                artifact_id: Some(artifact.artifact_id.to_string()),
-                branch: Some(artifact.branch.to_string()),
-                max_hops: 4,
-                edge_kinds: Vec::new(),
-            })
+            .run_graph_nav(nav_params(&start.core.id.to_string(), &artifact, 4))
             .await
             .expect_err("an all-filtered cycle must fail loudly");
         assert!(matches!(
@@ -403,12 +475,268 @@ mod tests {
         let out = server
             .run_imports_find(ImportsFindParams {
                 import_name: "glamour".into(),
-                artifact_id: Some(artifact.artifact_id.to_string()),
-                branch: Some(artifact.branch.to_string()),
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                version_pin: "@LATEST".into(),
+                version_range: None,
             })
             .await
             .expect("imports_find");
         assert_eq!(out.items.len(), 1);
         assert_eq!(out.items[0].id, importer.core.id.to_string());
+    }
+
+    /// AC4/AC6: `graph_nav` never follows an edge whose target lives on another
+    /// branch — the frontier is scope-pinned to the bound artifact+branch.
+    #[tokio::test]
+    async fn hylla_graph_nav_does_not_follow_a_cross_branch_edge() {
+        let main = artifact();
+        let dev = ArtifactRef::new("github.com/hylla-io/mcp-link-fixture", "dev").unwrap();
+        let start = node(&main, "start.rs", "code.Function", "start");
+        let main_scope = Scope::Artifact(main.clone());
+        // A node with the SAME name on the dev branch (distinct id: ids embed
+        // `@branch`) — the edge below points at it from a main node.
+        let dev_target = node(&dev, "dev_target.rs", "code.Function", "dev_target");
+        // Edge lives in the MAIN scope but its `to` endpoint is the dev node id.
+        let cross = edge(main_scope.clone(), &start, &dev_target, "calls");
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope: main_scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![start.clone()],
+                edges: vec![cross],
+            })
+            .await
+            .expect("apply main");
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(dev.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![dev_target.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply dev");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let out = server
+            .run_graph_nav(nav_params(&start.core.id.to_string(), &main, 3))
+            .await
+            .expect("graph_nav");
+        let ids: Vec<_> = out.visited.iter().map(|h| h.id.clone()).collect();
+        assert_eq!(
+            ids,
+            vec![start.core.id.to_string()],
+            "the dev-branch target must never be reached from a main-bound walk"
+        );
+    }
+
+    /// AC6: `graph_nav` request missing the mandatory pin is rejected at
+    /// deserialization.
+    #[test]
+    fn hylla_graph_nav_request_missing_version_pin_fails_deserialization() {
+        let err = serde_json::from_value::<GraphNavParams>(serde_json::json!({
+            "start": "x",
+            "artifact_id": "github.com/me/foo",
+            "branch": "main",
+            "max_hops": 2,
+        }))
+        .expect_err("a missing version_pin must fail the schema");
+        assert!(err.to_string().contains("version_pin"));
+    }
+
+    /// AC6: an `imports_find` pinned at band N returns the importer's band-N
+    /// name, never the band-N+1 rename — the endpoint is hydrated AS OF the pin,
+    /// not at HEAD (the G14-B3 pin-drop-on-hydration falsification).
+    #[tokio::test]
+    async fn hylla_imports_find_pin_n_cannot_see_n_plus_1() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let importer_v1 = node_at(
+            &artifact,
+            "imp.rs",
+            "code.File",
+            "oldimporter",
+            Snapshot::committed(1).unwrap(),
+        );
+        let glamour = node(&artifact, "pkg-glamour", "code.Import", "glamour");
+        let imports_edge = edge(scope.clone(), &importer_v1, &glamour, "imports");
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![importer_v1.clone(), glamour],
+                edges: vec![imports_edge],
+            })
+            .await
+            .expect("apply band 1");
+        // A genuine rename of the SAME importer identity at band 2, which closes
+        // the band-1 window and opens a band-2 one carrying the new name.
+        let importer_v2 = node_at(
+            &artifact,
+            "imp.rs",
+            "code.File",
+            "newimporter",
+            Snapshot::committed(2).unwrap(),
+        );
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![importer_v2],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply band 2 rename");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let params = |pin: &str| ImportsFindParams {
+            import_name: "glamour".into(),
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            version_pin: pin.into(),
+            version_range: None,
+        };
+
+        let at_1 = server
+            .run_imports_find(params("snapshot:1000000"))
+            .await
+            .expect("imports_find band 1");
+        assert_eq!(at_1.items.len(), 1);
+        assert_eq!(
+            at_1.items[0].name, "oldimporter",
+            "a band-1 pin returns the band-1 importer name, never the band-2 rename"
+        );
+
+        let at_head = server
+            .run_imports_find(params("@LATEST"))
+            .await
+            .expect("imports_find HEAD");
+        assert_eq!(at_head.items.len(), 1);
+        assert_eq!(
+            at_head.items[0].name, "newimporter",
+            "@LATEST (band 2) sees the renamed importer"
+        );
+    }
+
+    /// AC6: an in-flight GDD working edit renaming the importer never surfaces
+    /// in a committed-pinned `imports_find` — endpoint hydration skips working
+    /// rows.
+    #[tokio::test]
+    async fn hylla_imports_find_working_row_never_surfaces() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        // Committed, located importer so a first-edit working advance has a real
+        // open row to anchor on.
+        let mut importer = make_located_node(
+            &artifact,
+            "wip.rs",
+            Snapshot::committed(1).unwrap().value(),
+            REGION_HEX,
+        );
+        importer.core.name = "committedimporter".into();
+        let glamour = node(&artifact, "pkg-glamour", "code.Import", "glamour");
+        let imports_edge = edge(scope.clone(), &importer, &glamour, "imports");
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![importer.clone(), glamour],
+                edges: vec![imports_edge],
+            })
+            .await
+            .expect("apply committed");
+        // In-flight working edit renaming the importer — never a committed row.
+        let mut wip = make_located_node(&artifact, "wip.rs", 0, REGION_HEX);
+        wip.core.name = "workinginflightimporter".into();
+        storage
+            .advance_working(WorkingAdvance {
+                node: wip,
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_HEX).unwrap(),
+            })
+            .await
+            .expect("advance working");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let out = server
+            .run_imports_find(ImportsFindParams {
+                import_name: "glamour".into(),
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                version_pin: "@LATEST".into(),
+                version_range: None,
+            })
+            .await
+            .expect("imports_find");
+        assert_eq!(out.items.len(), 1);
+        assert_eq!(
+            out.items[0].name, "committedimporter",
+            "the working-band edit's name must never surface for a committed-pinned read"
+        );
+    }
+
+    /// AC6: a main-bound `imports_find` never surfaces a dev-branch importer —
+    /// the whole lookup is scope-pinned to the bound artifact+branch.
+    #[tokio::test]
+    async fn hylla_imports_find_branch_a_cannot_see_branch_b() {
+        let main = artifact();
+        let dev = ArtifactRef::new("github.com/hylla-io/mcp-link-fixture", "dev").unwrap();
+        let main_scope = Scope::Artifact(main.clone());
+        let dev_scope = Scope::Artifact(dev.clone());
+        let main_importer = node(&main, "m.rs", "code.File", "mainimporter");
+        let main_glamour = node(&main, "pkg-glamour", "code.Import", "glamour");
+        let dev_importer = node(&dev, "d.rs", "code.File", "devimporter");
+        let dev_glamour = node(&dev, "pkg-glamour", "code.Import", "glamour");
+        let main_edge = edge(main_scope.clone(), &main_importer, &main_glamour, "imports");
+        let dev_edge = edge(dev_scope.clone(), &dev_importer, &dev_glamour, "imports");
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope: main_scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![main_importer.clone(), main_glamour],
+                edges: vec![main_edge],
+            })
+            .await
+            .expect("apply main");
+        storage
+            .apply(ChangeSet {
+                scope: dev_scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![dev_importer, dev_glamour],
+                edges: vec![dev_edge],
+            })
+            .await
+            .expect("apply dev");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let out = server
+            .run_imports_find(ImportsFindParams {
+                import_name: "glamour".into(),
+                artifact_id: main.artifact_id.to_string(),
+                branch: main.branch.to_string(),
+                version_pin: "@LATEST".into(),
+                version_range: None,
+            })
+            .await
+            .expect("imports_find main");
+        let ids: Vec<_> = out.items.iter().map(|h| h.id.clone()).collect();
+        assert_eq!(
+            ids,
+            vec![main_importer.core.id.to_string()],
+            "a main-bound imports_find never surfaces a dev importer"
+        );
     }
 }

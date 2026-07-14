@@ -1,34 +1,42 @@
 //! `hylla_node_full` — full detail for a single node, scope-filtered per
 //! SPEC §1.1.16.
 //!
-//! A direct `get_node` lookup bypasses `hylla-search`'s ranking entirely (a
-//! caller already has an exact id, from a prior search/nav hit) — this is a
-//! thin wrapper over [`hylla_storage::Storage::get_node`] plus the
-//! visibility gate every read tool in this crate applies.
+//! A direct id lookup bypasses `hylla-search`'s ranking entirely (a caller
+//! already has an exact id, from a prior search/nav hit). It is a thin wrapper
+//! over the authority-bounded [`super::search::read_node_at`] (the node + its
+//! window read AS OF the MANDATORY pin, not HEAD) plus the visibility gate
+//! every read tool in this crate applies.
 
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::search::{ToolError, artifact_scope, visible};
+use super::search::{ToolError, read_node_at, visible};
 use crate::HyllaServer;
 
 /// Wire params for `hylla_node_full`.
+///
+/// `deny_unknown_fields`: an extra/misspelled param is a loud deserialization
+/// error, never a silently-dropped no-op (SPEC §1.1.22 NO SILENT CAPS).
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct NodeFullParams {
     /// The exact node id to look up (as returned by `hylla_search`/
     /// `hylla_graph_nav`).
     pub id: String,
-    /// Restrict the lookup to one artifact — must be given together with
-    /// `branch`; when either is absent, the lookup targets corpus scope
-    /// (the only other scope a node id can live in, per
-    /// [`hylla_model::Scope`]).
+    /// The bound artifact this lookup reads — MANDATORY authority (SPEC
+    /// §3.1.3); the read is artifact/branch/snapshot-pinned before storage.
+    pub artifact_id: String,
+    /// The bound artifact's branch — MANDATORY; branch is an identity key.
+    pub branch: String,
+    /// The snapshot pin the node is read AS OF, in canonical wire spelling
+    /// (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`).
+    pub version_pin: String,
+    /// Optional fixed diff window (`<lower>..<upper>`); its resolved upper may
+    /// never exceed the pin (AC3).
     #[serde(default)]
-    pub artifact_id: Option<String>,
-    /// The artifact's branch — must be given together with `artifact_id`.
-    #[serde(default)]
-    pub branch: Option<String>,
+    pub version_range: Option<String>,
 }
 
 /// A locator's byte/line span, wire-shaped.
@@ -97,11 +105,21 @@ impl HyllaServer {
 
 impl HyllaServer {
     async fn run_node_full(&self, params: NodeFullParams) -> Result<NodeFullOutput, ToolError> {
-        let scope = artifact_scope(params.artifact_id.as_deref(), params.branch.as_deref())?
-            .unwrap_or(hylla_model::Scope::Corpus);
+        // Authority mandatory: the node + its window are read AS OF the resolved
+        // pin (`bounded.at`) within the bound artifact scope — a HEAD `get_node`
+        // would ignore the pin and leak a later-band or working-band row.
+        let bounded = self
+            .resolve_authority(
+                params.artifact_id,
+                params.branch,
+                &params.version_pin,
+                params.version_range.as_deref(),
+            )
+            .await?;
+        let scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
         let id = super::search::parse_node_id(params.id.clone());
 
-        let node = self.storage().get_node(&scope, &id).await?;
+        let node = read_node_at(self.storage(), &scope, &id, bounded.at).await?;
 
         // Non-byte-addressable nodes carry no locator and thus no language
         // either (see `NodeCore`'s own doc) — the visibility check mirrors
@@ -145,19 +163,53 @@ mod tests {
     use std::sync::Arc;
 
     use hylla_model::{
-        ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
+        ArtifactRef, ChangeSet, HashHex, Node, NodeCore, NodeIdBuilder, Scope, Snapshot,
+        SnapshotWindow,
     };
+    use hylla_storage::WorkingAdvance;
     use hylla_storage_libsql::LibsqlStorage;
+    use hylla_test_support::fixtures::make_located_node;
     use pretty_assertions::assert_eq;
 
     use super::*;
     use crate::ScopeBinding;
+    use crate::authority::{AuthorityBinding, VersionPin};
+
+    /// xxHash64-shaped `region_hash` a first-edit working advance anchors on.
+    const REGION_HEX: &str = "ef46db3751d8e999";
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/mcp-read-fixture", "main").unwrap()
     }
 
+    /// Full-authority `node_full` params pinned to `pin`.
+    fn params_at(id: &str, artifact: &ArtifactRef, pin: &str) -> NodeFullParams {
+        NodeFullParams {
+            id: id.into(),
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            version_pin: pin.into(),
+            version_range: None,
+        }
+    }
+
     fn node(artifact: &ArtifactRef, segment: &str, kind: &str, name: &str) -> Node {
+        node_at(
+            artifact,
+            segment,
+            kind,
+            name,
+            Snapshot::committed(1).unwrap(),
+        )
+    }
+
+    fn node_at(
+        artifact: &ArtifactRef,
+        segment: &str,
+        kind: &str,
+        name: &str,
+        snap: Snapshot,
+    ) -> Node {
         Node {
             core: NodeCore {
                 id: NodeIdBuilder::new(artifact).segment(segment).build(),
@@ -167,24 +219,32 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(snap),
             enrichment: None,
         }
     }
 
     async fn server_with(target: Node, scope: ScopeBinding) -> HyllaServer {
+        server_with_bands(vec![target], scope).await
+    }
+
+    /// Applies each node in its OWN changeset (forward-only per artifact+branch)
+    /// so a fixture can span multiple committed bands and branches.
+    async fn server_with_bands(nodes: Vec<Node>, scope: ScopeBinding) -> HyllaServer {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
-        let artifact_scope = target.core.scope.clone();
-        storage
-            .apply(ChangeSet {
-                scope: artifact_scope,
-                evict_file_paths: Vec::new(),
-                nodes: vec![target],
-                edges: Vec::new(),
-            })
-            .await
-            .expect("apply");
+        for n in nodes {
+            let node_scope = n.core.scope.clone();
+            storage
+                .apply(ChangeSet {
+                    scope: node_scope,
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![n],
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("apply");
+        }
         HyllaServer::new(scope, Arc::new(storage))
     }
 
@@ -196,18 +256,14 @@ mod tests {
         let server = server_with(target, ScopeBinding::unrestricted()).await;
 
         let out = server
-            .run_node_full(NodeFullParams {
-                id: target_id.to_string(),
-                artifact_id: Some(artifact.artifact_id.to_string()),
-                branch: Some(artifact.branch.to_string()),
-            })
+            .run_node_full(params_at(&target_id.to_string(), &artifact, "@LATEST"))
             .await
             .expect("node_full");
 
         assert_eq!(out.id, target_id.to_string());
         assert_eq!(out.kind, "code.Function");
         assert_eq!(out.name, "DoThing");
-        assert_eq!(out.version_start, 1);
+        assert_eq!(out.version_start, Snapshot::committed(1).unwrap().value());
         assert_eq!(out.version_end, None);
     }
 
@@ -220,11 +276,7 @@ mod tests {
         let server = server_with(target, ScopeBinding::unrestricted()).await;
 
         let out = server
-            .run_node_full(NodeFullParams {
-                id: target_id.to_string(),
-                artifact_id: Some(artifact.artifact_id.to_string()),
-                branch: Some(artifact.branch.to_string()),
-            })
+            .run_node_full(params_at(&target_id.to_string(), &artifact, "@LATEST"))
             .await
             .expect("node_full");
 
@@ -248,11 +300,7 @@ mod tests {
         let server = server_with(target, ScopeBinding::unrestricted()).await;
 
         let out = server
-            .run_node_full(NodeFullParams {
-                id: target_id.to_string(),
-                artifact_id: Some(artifact.artifact_id.to_string()),
-                branch: Some(artifact.branch.to_string()),
-            })
+            .run_node_full(params_at(&target_id.to_string(), &artifact, "@LATEST"))
             .await
             .expect("node_full");
 
@@ -273,11 +321,7 @@ mod tests {
         let server = server_with(target, scope).await;
 
         let err = server
-            .run_node_full(NodeFullParams {
-                id: target_id.to_string(),
-                artifact_id: Some(artifact.artifact_id.to_string()),
-                branch: Some(artifact.branch.to_string()),
-            })
+            .run_node_full(params_at(&target_id.to_string(), &artifact, "@LATEST"))
             .await
             .expect_err("a denied kind must not be visible");
         assert!(matches!(err, ToolError::NodeNotVisible { .. }));
@@ -291,16 +335,160 @@ mod tests {
 
         let missing_id = super::super::search::parse_node_id("does-not-exist");
         let err = server
-            .run_node_full(NodeFullParams {
-                id: missing_id.to_string(),
-                artifact_id: Some(artifact.artifact_id.to_string()),
-                branch: Some(artifact.branch.to_string()),
-            })
+            .run_node_full(params_at(&missing_id.to_string(), &artifact, "@LATEST"))
             .await
             .expect_err("a missing id must fail, never a zero-value node");
         assert!(matches!(
             err,
             ToolError::Storage(hylla_storage::StorageError::NodeNotFound { .. })
+        ));
+    }
+
+    /// AC6: `node_full` request missing the mandatory pin is rejected at
+    /// deserialization — never reaches `run_node_full`/storage.
+    #[test]
+    fn hylla_node_full_request_missing_version_pin_fails_deserialization() {
+        let err = serde_json::from_value::<NodeFullParams>(serde_json::json!({
+            "id": "x",
+            "artifact_id": "github.com/me/foo",
+            "branch": "main",
+        }))
+        .expect_err("a missing version_pin must fail the schema");
+        assert!(err.to_string().contains("version_pin"));
+    }
+
+    /// AC3/AC6: pin band N cannot see a node minted at band N+1.
+    #[tokio::test]
+    async fn hylla_node_full_pin_n_cannot_see_n_plus_1() {
+        let artifact = artifact();
+        let n1 = node_at(
+            &artifact,
+            "one.rs",
+            "code.Function",
+            "One",
+            Snapshot::committed(1).unwrap(),
+        );
+        let n2 = node_at(
+            &artifact,
+            "two.rs",
+            "code.Function",
+            "Two",
+            Snapshot::committed(2).unwrap(),
+        );
+        let n2_id = n2.core.id.clone();
+        let server = server_with_bands(vec![n1, n2], ScopeBinding::unrestricted()).await;
+
+        // The band-2 node is invisible at a band-1 pin.
+        let err = server
+            .run_node_full(params_at(&n2_id.to_string(), &artifact, "snapshot:1000000"))
+            .await
+            .expect_err("band-2 node must not resolve at a band-1 pin");
+        assert!(matches!(
+            err,
+            ToolError::Storage(hylla_storage::StorageError::NodeNotFound { .. })
+        ));
+
+        // ... but visible at HEAD.
+        let ok = server
+            .run_node_full(params_at(&n2_id.to_string(), &artifact, "@LATEST"))
+            .await
+            .expect("band-2 node resolves at HEAD");
+        assert_eq!(ok.id, n2_id.to_string());
+    }
+
+    /// AC6: a main-bound `node_full` cannot resolve a dev-branch node id.
+    #[tokio::test]
+    async fn hylla_node_full_branch_a_cannot_see_branch_b() {
+        let main = artifact();
+        let dev = ArtifactRef::new("github.com/hylla-io/mcp-read-fixture", "dev").unwrap();
+        let on_dev = node(&dev, "d.rs", "code.Function", "DevOnly");
+        let on_main = node(&main, "m.rs", "code.Function", "MainOnly");
+        let dev_id = on_dev.core.id.clone();
+        let server = server_with_bands(vec![on_main, on_dev], ScopeBinding::unrestricted()).await;
+
+        let err = server
+            .run_node_full(params_at(&dev_id.to_string(), &main, "@LATEST"))
+            .await
+            .expect_err("a main-bound lookup must not resolve a dev node");
+        assert!(matches!(
+            err,
+            ToolError::Storage(hylla_storage::StorageError::NodeNotFound { .. })
+        ));
+    }
+
+    /// AC6: `node_full` at a committed pin returns the committed row, never the
+    /// in-flight working edit's content.
+    #[tokio::test]
+    async fn hylla_node_full_working_row_never_surfaces() {
+        let artifact = artifact();
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let scope = Scope::Artifact(artifact.clone());
+        let mut seed = make_located_node(
+            &artifact,
+            "wip.rs",
+            Snapshot::committed(1).unwrap().value(),
+            REGION_HEX,
+        );
+        seed.core.name = "committedname".into();
+        let seed_id = seed.core.id.clone();
+        storage
+            .apply(ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![seed],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply committed");
+        let mut wip = make_located_node(&artifact, "wip.rs", 0, REGION_HEX);
+        wip.core.name = "workingname".into();
+        storage
+            .advance_working(WorkingAdvance {
+                node: wip,
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_HEX).unwrap(),
+            })
+            .await
+            .expect("advance working");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let out = server
+            .run_node_full(params_at(&seed_id.to_string(), &artifact, "@LATEST"))
+            .await
+            .expect("node_full");
+        assert_eq!(
+            out.name, "committedname",
+            "a committed-pinned read never surfaces the working-band edit's content"
+        );
+    }
+
+    /// AC5: a bound server refuses a branch outside its pin with the typed
+    /// refusal — binding-match path exercised end-to-end.
+    #[tokio::test]
+    async fn hylla_node_full_bound_server_refuses_branch_mismatch() {
+        let artifact = artifact();
+        let target = node(&artifact, "t.rs", "code.Function", "T");
+        let target_id = target.core.id.clone();
+        let binding = AuthorityBinding {
+            artifact: artifact.clone(),
+            version_pin: VersionPin::Latest,
+            version_range: None,
+            identity: None,
+        };
+        let scope = ScopeBinding::unrestricted().with_authority(Some(binding));
+        let server = server_with(target, scope).await;
+
+        let err = server
+            .run_node_full(NodeFullParams {
+                branch: "dev".into(),
+                ..params_at(&target_id.to_string(), &artifact, "@LATEST")
+            })
+            .await
+            .expect_err("a bound server must refuse another branch");
+        assert!(matches!(
+            err,
+            ToolError::Scope(crate::McpError::BranchMismatch { .. })
         ));
     }
 }

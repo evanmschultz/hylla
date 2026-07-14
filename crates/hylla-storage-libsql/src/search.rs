@@ -19,9 +19,11 @@
 //! unqualified `MATCH` searches every indexed column); `node_id` is carried
 //! `UNINDEXED` purely so the trigger has an explicit rowid-keyed row to
 //! delete/replace. A search hit is reconstructed by joining back to `nodes`
-//! on `rowid` so `search()` can filter to HEAD (`version_end IS NULL`) and
-//! by scope — a matched *historical* window must never surface as a search
-//! result.
+//! on `rowid` so `search()` can apply the temporal predicate (HEAD =
+//! `version_end IS NULL`, or a typed [`hylla_model::SnapshotPredicate`] pin —
+//! see [`push_snapshot_predicate`]) and the scope filter — a matched window
+//! outside the pin (a stale/newer version, or an uncommitted GDD working-band
+//! row on a range read) must never surface as a search result.
 //!
 //! **Kind filter (bake-off fix):** a verified bake-off run showed
 //! `kind:"code.struct_item"` returning mixed kinds at identical bm25 scores
@@ -66,7 +68,9 @@
 //! phrase-match weight bm25 gives it, so an exact/near-exact match still
 //! ranks highest.
 
-use hylla_model::{NodeId, NodeIdBuilder, Page, SearchHit, SearchQuery};
+use hylla_model::{
+    NodeId, NodeIdBuilder, Page, SearchHit, SearchQuery, Snapshot, SnapshotPredicate,
+};
 use libsql::{Row, Value};
 
 use crate::{LibsqlError, LibsqlStorage, scope_columns};
@@ -118,8 +122,16 @@ impl LibsqlStorage {
     }
 
     /// Runs `q` against the `nodes_fts` keyword index, joined back to
-    /// `nodes` to filter to HEAD rows (and, when `q.scope` is set, to that
-    /// scope only) — mirrors [`hylla_storage::Storage::search`].
+    /// `nodes` to filter by the temporal predicate (`q.snapshot`: `None` = HEAD
+    /// open window, `Some(pred)` = typed time-travel) and, when `q.scope` is
+    /// set, to that scope only — mirrors [`hylla_storage::Storage::search`].
+    ///
+    /// **Snapshot honoring (unit G14-B1):** the filter is bound-parameterized
+    /// and applied INSIDE the FTS join, never as a post-fetch prune — a matched
+    /// row outside the pinned window (a newer/older version, or an in-flight GDD
+    /// working-band row on a range read) is excluded by SQL before `LIMIT`, so
+    /// there is no side-channel returning unbounded pre-filter rows. See
+    /// [`push_snapshot_predicate`] for per-comparator semantics.
     ///
     /// `q.query` is split into whitespace tokens and bound as an FTS5
     /// boolean-OR of individually-quoted phrases (see this module's doc
@@ -152,11 +164,14 @@ impl LibsqlStorage {
             None => 0,
         };
 
-        let mut clauses = vec![
-            "nodes_fts MATCH ?1".to_string(),
-            "n.version_end IS NULL".to_string(),
-        ];
+        let mut clauses = vec!["nodes_fts MATCH ?1".to_string()];
         let mut params: Vec<Value> = vec![Value::Text(fts5_match_expr(&q.query))];
+
+        // The temporal filter: `None` = HEAD (open window), `Some(pred)` =
+        // typed time-travel with the SAME comparator + working-band exclusion
+        // the node/edge reads apply. Pushed right after the MATCH operand so the
+        // positional param order stays MATCH → snapshot → scope → kind → limit.
+        push_snapshot_predicate(&mut clauses, &mut params, q.snapshot);
 
         if let Some(scope) = &q.scope {
             let (scope_kind, artifact_id, branch) = scope_columns(scope);
@@ -201,6 +216,79 @@ impl LibsqlStorage {
 
         Ok(build_search_page(items, offset))
     }
+}
+
+/// Shared HEAD-vs-typed-[`SnapshotPredicate`] filter for the FTS join (SPEC
+/// §3.1.2 typed temporal predicates). `None` selects the open (HEAD) window
+/// (`n.version_end IS NULL`); a `Some(pred)` maps each comparator to
+/// bound-parameterized SQL against the `nodes` alias `n`:
+///
+/// - [`At(v)`](SnapshotPredicate::At) — POINT-IN-TIME (`as_of`): the row whose
+///   half-open window `[version_start, version_end)` CONTAINS `v`
+///   (`version_start <= v` AND (`version_end IS NULL` OR `version_end > v`)),
+///   including a closed history row. This is the ONLY comparator that skips the
+///   committed-band guard, so a GDD session's `At(working)` still reads its own
+///   in-flight window back — a committed pin `At(N·SCALE)` still naturally
+///   excludes any working row (whose `version_start > N·SCALE`).
+/// - the four INEQUALITIES compare the row's `version_start` (`<`/`<=`/`>`/`>=`)
+///   and are ADDITIONALLY restricted to COMMITTED-band rows
+///   ([`push_committed_only`]): a range/history read is a release-lineage
+///   question — an uncommitted GDD working-band row must never leak into it,
+///   nor across a lagom snapshot-bound authority pin.
+///
+/// This is the `n.`-qualified twin of `crate::reads`'s private
+/// `push_snapshot_predicate` (reads.rs:390 — out of this unit's file scope, and
+/// not `pub(crate)`); like this module's own `parse_node_id`, it carries its own
+/// copy of the tested pattern rather than reaching across the module boundary.
+/// Exhaustive `match` so a new comparator forces a revisit here — no silent HEAD
+/// fallthrough. Every bound is a `Value::Integer` (never string-interpolated),
+/// matching this module's injection-safe posture.
+fn push_snapshot_predicate(
+    clauses: &mut Vec<String>,
+    params: &mut Vec<Value>,
+    pred: Option<SnapshotPredicate>,
+) {
+    match pred {
+        None => clauses.push("n.version_end IS NULL".to_string()),
+        Some(SnapshotPredicate::At(v)) => {
+            clauses.push("n.version_start <= ?".to_string());
+            params.push(Value::Integer(v.value()));
+            clauses.push("(n.version_end IS NULL OR n.version_end > ?)".to_string());
+            params.push(Value::Integer(v.value()));
+        }
+        Some(SnapshotPredicate::Before(v)) => {
+            clauses.push("n.version_start < ?".to_string());
+            params.push(Value::Integer(v.value()));
+            push_committed_only(clauses, params);
+        }
+        Some(SnapshotPredicate::AtOrBefore(v)) => {
+            clauses.push("n.version_start <= ?".to_string());
+            params.push(Value::Integer(v.value()));
+            push_committed_only(clauses, params);
+        }
+        Some(SnapshotPredicate::After(v)) => {
+            clauses.push("n.version_start > ?".to_string());
+            params.push(Value::Integer(v.value()));
+            push_committed_only(clauses, params);
+        }
+        Some(SnapshotPredicate::AtOrAfter(v)) => {
+            clauses.push("n.version_start >= ?".to_string());
+            params.push(Value::Integer(v.value()));
+            push_committed_only(clauses, params);
+        }
+    }
+}
+
+/// Restricts an inequality (release-range / history) read to COMMITTED-band
+/// rows only — `n.version_start % SCALE = 0`. Working-band rows
+/// (`version_start % SCALE != 0`) are in-flight GDD edit state and MUST stay
+/// invisible to `Before`/`AtOrBefore`/`After`/`AtOrAfter`. `SCALE` is a
+/// compile-time constant but bound as a `Value::Integer` param to keep this
+/// module's zero-string-interpolation posture. Mirrors `crate::reads`'s
+/// `push_committed_only` (reads.rs:457).
+fn push_committed_only(clauses: &mut Vec<String>, params: &mut Vec<Value>) {
+    clauses.push("n.version_start % ? = 0".to_string());
+    params.push(Value::Integer(Snapshot::SCALE));
 }
 
 /// Wraps free text as a double-quoted FTS5 phrase literal, doubling any
@@ -703,6 +791,114 @@ mod tests {
         assert!(
             page.items.is_empty(),
             "a closed historical window's stale name must not be searchable at HEAD"
+        );
+    }
+
+    /// Unit G14-B1 temporal-correctness lock: one identity across THREE
+    /// committed snapshots plus ONE in-flight GDD working-band row, all sharing
+    /// the FTS token `snaptok`. Proves the snapshot predicate is honored INSIDE
+    /// the FTS join (never a post-fetch prune):
+    ///   - `None` (HEAD) sees only the latest COMMITTED window; the working row
+    ///     (closed by the later commit) never surfaces.
+    ///   - `At(committed(N))` sees window `N`'s content and NOT `N+1`'s, and
+    ///     naturally excludes the working row (its `version_start > N·SCALE`).
+    ///   - `At(working)` reads the GDD session's own in-flight window back.
+    ///   - an inequality range excludes the working band entirely.
+    #[tokio::test]
+    async fn search_honors_snapshot_predicate_across_committed_and_working() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let c3 = Snapshot::committed(3).unwrap();
+        let wip = Snapshot::working(2, 5).unwrap();
+
+        // Same identity "target"; each apply closes the prior window. The
+        // working row is seeded raw (the public `apply` rejects working-band
+        // writes), then superseded by committed(3) so HEAD is a committed row.
+        let name_for = |snap: Snapshot, label: &str| {
+            let mut n = make_node(&artifact, "target", snap.value());
+            n.core.name = format!("snaptok {label}").into();
+            n
+        };
+        storage
+            .apply(make_changeset(
+                scope.clone(),
+                vec![name_for(c1, "alphaone")],
+            ))
+            .await
+            .expect("apply c1");
+        storage
+            .apply(make_changeset(
+                scope.clone(),
+                vec![name_for(c2, "bravotwo")],
+            ))
+            .await
+            .expect("apply c2");
+        storage
+            .seed_raw(make_changeset(
+                scope.clone(),
+                vec![name_for(wip, "gammawip")],
+            ))
+            .await
+            .expect("seed working row");
+        storage
+            .apply(make_changeset(
+                scope.clone(),
+                vec![name_for(c3, "charliethree")],
+            ))
+            .await
+            .expect("apply c3");
+
+        let names = |pred: Option<SnapshotPredicate>| {
+            let storage = &storage;
+            let scope = scope.clone();
+            async move {
+                let page = storage
+                    .search(SearchQuery {
+                        query: "snaptok".to_string(),
+                        scope: Some(scope),
+                        snapshot: pred,
+                        ..Default::default()
+                    })
+                    .await
+                    .expect("search");
+                let mut got: Vec<String> = page.items.iter().map(|h| h.name.to_string()).collect();
+                got.sort();
+                got
+            }
+        };
+
+        assert_eq!(
+            names(None).await,
+            vec!["snaptok charliethree"],
+            "HEAD sees only the latest committed window; the working row never surfaces"
+        );
+        assert_eq!(
+            names(Some(SnapshotPredicate::At(c2))).await,
+            vec!["snaptok bravotwo"],
+            "At(N) sees window N's content, not N+1's, and excludes the working row"
+        );
+        assert_eq!(
+            names(Some(SnapshotPredicate::At(c1))).await,
+            vec!["snaptok alphaone"],
+            "At(oldest) resolves the oldest committed window"
+        );
+        assert_eq!(
+            names(Some(SnapshotPredicate::At(wip))).await,
+            vec!["snaptok gammawip"],
+            "At(working) reads the GDD session's own in-flight window back"
+        );
+        assert_eq!(
+            names(Some(SnapshotPredicate::AtOrAfter(c1))).await,
+            vec![
+                "snaptok alphaone",
+                "snaptok bravotwo",
+                "snaptok charliethree"
+            ],
+            "a >= range returns every committed window but excludes the working band"
         );
     }
 }

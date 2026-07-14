@@ -13,12 +13,14 @@
 //! ultimately becomes one `rmcp::ErrorData`" conversion in exactly one
 //! place.
 
+use futures::StreamExt;
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::HyllaServer;
+use crate::authority::{VersionPin, VersionRange};
 
 /// Every tool method in this crate ultimately fails with one of these —
 /// collected here rather than per-file so the final `Into<rmcp::ErrorData>`
@@ -77,12 +79,104 @@ impl From<ToolError> for rmcp::ErrorData {
     }
 }
 
+/// Resolves a tool's wire authority args into a concrete [`crate::BoundedRead`],
+/// enforcing the per-spawn binding (AC1–AC5). The ONE entry EVERY primary read
+/// tool (`hylla_search`/`node_full`/`graph_nav`/`imports_find`) funnels through,
+/// so the artifact/branch/pin gate is resolved IDENTICALLY everywhere — a
+/// per-tool re-implementation would let one tool's clamp drift from another's.
+///
+/// `version_pin`/`version_range` arrive as their canonical CLI/wire spelling
+/// (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`; range
+/// `<lower>..<upper>`) — a `String`, not the adjacently-tagged [`VersionPin`]
+/// object, because the request DTOs derive `JsonSchema` and `VersionPin` does
+/// NOT (its schema derive would live in `authority.rs`, outside this unit's
+/// file scope); the `FromStr` spelling is the SAME contract lagom mints a pin
+/// from. A malformed spelling is a fail-loud [`crate::McpError::AuthorityMissing`]
+/// BEFORE any storage touch (AC6). The full artifact+branch+pin triple is
+/// schema-mandatory on every request struct, so a partial tuple is rejected at
+/// deserialization; `resolve_bounded_read` then enforces empty-id / unresolvable
+/// -pin / range-over-pin / binding-mismatch (AC1–AC5).
+impl HyllaServer {
+    pub(crate) async fn resolve_authority(
+        &self,
+        artifact_id: String,
+        branch: String,
+        version_pin: &str,
+        version_range: Option<&str>,
+    ) -> Result<crate::BoundedRead, ToolError> {
+        let pin =
+            version_pin
+                .parse::<VersionPin>()
+                .map_err(|e| crate::McpError::AuthorityMissing {
+                    detail: e.to_string(),
+                })?;
+        let range = version_range
+            .map(str::parse::<VersionRange>)
+            .transpose()
+            .map_err(|e| crate::McpError::AuthorityMissing {
+                detail: e.to_string(),
+            })?;
+        let bounded = crate::resolve_bounded_read(
+            Some(artifact_id),
+            Some(branch),
+            Some(pin),
+            range,
+            self.scope().authority.as_ref(),
+            self.storage(),
+        )
+        .await?;
+        Ok(bounded)
+    }
+}
+
+/// Reads the single node `id` AS OF `at` within `scope` — the snapshot-bounded
+/// replacement for [`hylla_storage::Storage::get_node`] (HEAD-only) every
+/// authority-gated read uses so the pin actually bounds the row returned (AC3).
+///
+/// Why a stream+filter, not an indexed point read: the storage trait exposes NO
+/// id filter on the snapshot-honoring `nodes` stream AND NO snapshot arg on
+/// `get_node`, so the only way to read the row whose window contains a PINNED
+/// snapshot (incl. a historical row a later edit closed) is to drain `nodes`
+/// under the `At` predicate + bound scope and match the id. Working-band rows
+/// are additionally skipped (`version_start.is_working()`): a pin always
+/// resolves to a COMMITTED snapshot and a bound R spawn must never surface
+/// another session's in-flight keystrokes, even where an open working window
+/// would otherwise straddle the pin. `NodeNotFound` when nothing matches — a
+/// node that does not YET exist at the pin is correctly invisible
+/// (pin-N-cannot-see-N+1).
+pub(crate) async fn read_node_at(
+    storage: &dyn hylla_storage::Storage,
+    scope: &hylla_model::Scope,
+    id: &hylla_model::NodeId,
+    at: hylla_model::SnapshotPredicate,
+) -> Result<hylla_model::Node, ToolError> {
+    let mut stream = storage.nodes(hylla_model::NodeQuery {
+        scope: Some(scope.clone()),
+        snapshot: Some(at),
+        ..Default::default()
+    });
+    while let Some(node) = stream.next().await {
+        let node = node?;
+        if &node.core.id == id && !node.version.version_start.is_working() {
+            return Ok(node);
+        }
+    }
+    Err(hylla_storage::StorageError::NodeNotFound {
+        scope: scope.clone(),
+        id: id.clone(),
+    }
+    .into())
+}
+
 /// Builds an [`hylla_model::Scope`] from a tool's optional `artifact_id`/
-/// `branch` params: both present narrows to that artifact, either absent (or
-/// only one present, which this treats the same as neither — a partial pair
-/// cannot address anything) means "no scope filter" for a search, or
-/// [`hylla_model::Scope::Corpus`] for a direct id lookup where corpus is the
-/// explicit fallback (see [`crate::tools::read`]).
+/// `branch` params: both present narrows to that artifact, either absent means
+/// "no scope filter".
+///
+/// NOTE (G14-B3): the four PRIMARY read tools (`search`/`node_full`/`graph_nav`/
+/// `imports_find`) no longer call this — their scope now comes from the
+/// MANDATORY authority pin via [`HyllaServer::resolve_authority`], so the
+/// partial-pair silent widening below is DEAD on those paths. It remains only
+/// for the not-yet-gated B4 analytics tools; those rewire in G14-B4.
 pub(crate) fn artifact_scope(
     artifact_id: Option<&str>,
     branch: Option<&str>,
@@ -147,12 +241,21 @@ pub struct SearchParams {
     /// exclude a mismatched kind).
     #[serde(default)]
     pub kind: Option<String>,
-    /// Restrict to one artifact — must be given together with `branch`.
+    /// The bound artifact this search reads — MANDATORY authority (SPEC
+    /// §3.1.3): the read is artifact/branch/snapshot-pinned before any storage
+    /// touch, never the old partial-pair silent widening.
+    pub artifact_id: String,
+    /// The bound artifact's branch — MANDATORY; branch is an identity key,
+    /// never a wildcard.
+    pub branch: String,
+    /// The snapshot pin this read is fixed at, in canonical wire spelling
+    /// (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`) —
+    /// resolved to a concrete committed snapshot BEFORE storage (AC1/AC2).
+    pub version_pin: String,
+    /// Optional fixed diff window (`<lower>..<upper>` in `version_pin`
+    /// spellings); its resolved upper may never exceed the pin (AC3).
     #[serde(default)]
-    pub artifact_id: Option<String>,
-    /// The artifact's branch — must be given together with `artifact_id`.
-    #[serde(default)]
-    pub branch: Option<String>,
+    pub version_range: Option<String>,
     /// Resume a previously-truncated page: the `next_cursor` a prior
     /// `hylla_search` call returned. Omit for the first page.
     #[serde(default)]
@@ -214,14 +317,26 @@ impl HyllaServer {
 
 impl HyllaServer {
     async fn run_search(&self, params: SearchParams) -> Result<SearchOutput, ToolError> {
-        let scope = artifact_scope(params.artifact_id.as_deref(), params.branch.as_deref())?;
+        // Authority mandatory: the read is pinned to ONE artifact+branch at a
+        // concrete snapshot BEFORE any storage touch — `bounded.at` (the
+        // resolved pin) flows into `SearchQuery.snapshot`, and the bound
+        // artifact scope replaces the retired partial-pair widening.
+        let bounded = self
+            .resolve_authority(
+                params.artifact_id,
+                params.branch,
+                &params.version_pin,
+                params.version_range.as_deref(),
+            )
+            .await?;
         let query = hylla_model::SearchQuery {
             query: params.query,
             fields: params.fields.into_iter().map(Into::into).collect(),
             imports: params.imports.map(Into::into),
             language: params.language.map(Into::into),
             kind: params.kind.map(Into::into),
-            scope,
+            scope: Some(hylla_model::Scope::Artifact(bounded.artifact_ref.clone())),
+            snapshot: Some(bounded.at),
             after: params.cursor.map(hylla_model::Cursor::new),
         };
         let page = hylla_search::search(self.storage(), query).await?;
@@ -253,19 +368,58 @@ mod tests {
     use std::sync::Arc;
 
     use hylla_model::{
-        ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
+        ArtifactRef, ChangeSet, HashHex, Node, NodeCore, NodeIdBuilder, Scope, Snapshot,
+        SnapshotWindow,
     };
+    use hylla_storage::WorkingAdvance;
     use hylla_storage_libsql::LibsqlStorage;
+    use hylla_test_support::fixtures::make_located_node;
     use pretty_assertions::assert_eq;
 
     use super::*;
     use crate::ScopeBinding;
+    use crate::authority::{AuthorityBinding, VersionPin};
+
+    /// xxHash64-shaped `region_hash` a first-edit working advance anchors on.
+    const REGION_HEX: &str = "ef46db3751d8e999";
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/mcp-search-fixture", "main").unwrap()
     }
 
+    /// Convenience: full authority params pinned to `pin` (default `@LATEST`).
+    fn params_at(query: &str, artifact: &ArtifactRef, pin: &str) -> SearchParams {
+        SearchParams {
+            query: query.into(),
+            fields: Vec::new(),
+            imports: None,
+            language: None,
+            kind: None,
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            version_pin: pin.into(),
+            version_range: None,
+            cursor: None,
+        }
+    }
+
     fn node(artifact: &ArtifactRef, segment: &str, kind: &str, name: &str) -> Node {
+        node_at(
+            artifact,
+            segment,
+            kind,
+            name,
+            Snapshot::committed(1).unwrap(),
+        )
+    }
+
+    fn node_at(
+        artifact: &ArtifactRef,
+        segment: &str,
+        kind: &str,
+        name: &str,
+        snap: Snapshot,
+    ) -> Node {
         Node {
             core: NodeCore {
                 id: NodeIdBuilder::new(artifact).segment(segment).build(),
@@ -275,7 +429,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(snap),
             enrichment: None,
         }
     }
@@ -302,6 +456,31 @@ mod tests {
         HyllaServer::new(scope, Arc::new(storage))
     }
 
+    /// Applies each node in its OWN changeset (forward-only per artifact+branch)
+    /// so a fixture can span multiple committed bands and branches — the
+    /// single-changeset `server_with` cannot mint band N then band N+1.
+    async fn server_with_bands(nodes: Vec<Node>, scope: ScopeBinding) -> HyllaServer {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .ensure_search_schema()
+            .await
+            .expect("ensure_search_schema");
+        for n in nodes {
+            let node_scope = n.core.scope.clone();
+            storage
+                .apply(ChangeSet {
+                    scope: node_scope,
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![n],
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("apply");
+        }
+        HyllaServer::new(scope, Arc::new(storage))
+    }
+
     #[tokio::test]
     async fn hylla_search_returns_a_typed_scope_visible_hit() {
         let artifact = artifact();
@@ -314,16 +493,7 @@ mod tests {
         let server = server_with(vec![target.clone()], ScopeBinding::unrestricted()).await;
 
         let out = server
-            .run_search(SearchParams {
-                query: "distinctivesearchtool".into(),
-                fields: Vec::new(),
-                imports: None,
-                language: None,
-                kind: None,
-                artifact_id: None,
-                branch: None,
-                cursor: None,
-            })
+            .run_search(params_at("distinctivesearchtool", &artifact, "@LATEST"))
             .await
             .expect("search");
 
@@ -344,16 +514,7 @@ mod tests {
         let server = server_with(vec![target], scope).await;
 
         let out = server
-            .run_search(SearchParams {
-                query: "scopefilteredhit".into(),
-                fields: Vec::new(),
-                imports: None,
-                language: None,
-                kind: None,
-                artifact_id: None,
-                branch: None,
-                cursor: None,
-            })
+            .run_search(params_at("scopefilteredhit", &artifact, "@LATEST"))
             .await
             .expect("search");
 
@@ -376,16 +537,7 @@ mod tests {
         let server = server_with(nodes, ScopeBinding::unrestricted()).await;
 
         let page1 = server
-            .run_search(SearchParams {
-                query: "mcpcursortargetterm".into(),
-                fields: Vec::new(),
-                imports: None,
-                language: None,
-                kind: None,
-                artifact_id: None,
-                branch: None,
-                cursor: None,
-            })
+            .run_search(params_at("mcpcursortargetterm", &artifact, "@LATEST"))
             .await
             .expect("page 1 search");
         assert!(page1.truncated);
@@ -396,14 +548,8 @@ mod tests {
 
         let page2 = server
             .run_search(SearchParams {
-                query: "mcpcursortargetterm".into(),
-                fields: Vec::new(),
-                imports: None,
-                language: None,
-                kind: None,
-                artifact_id: None,
-                branch: None,
                 cursor: Some(cursor),
+                ..params_at("mcpcursortargetterm", &artifact, "@LATEST")
             })
             .await
             .expect("page 2 search");
@@ -434,14 +580,8 @@ mod tests {
 
         let out = server
             .run_search(SearchParams {
-                query: "mcpkindprobe".into(),
-                fields: Vec::new(),
-                imports: None,
-                language: None,
                 kind: Some("code.struct_item".into()),
-                artifact_id: None,
-                branch: None,
-                cursor: None,
+                ..params_at("mcpkindprobe", &artifact, "@LATEST")
             })
             .await
             .expect("kind-filtered search");
@@ -455,10 +595,185 @@ mod tests {
     async fn hylla_search_tool_rejects_an_unknown_wire_param_instead_of_silently_ignoring_it() {
         let err = serde_json::from_value::<SearchParams>(serde_json::json!({
             "query": "anything",
+            "artifact_id": "github.com/me/foo",
+            "branch": "main",
+            "version_pin": "@LATEST",
             "not_a_real_param": "xyz",
         }))
         .expect_err("an unknown field must fail deserialization, not be silently dropped");
         assert!(err.to_string().contains("not_a_real_param"));
+    }
+
+    /// AC1/AC6: a request missing the mandatory authority triple is rejected at
+    /// deserialization — it can never reach `run_search`/storage.
+    #[test]
+    fn hylla_search_request_missing_version_pin_fails_deserialization_before_storage() {
+        let err = serde_json::from_value::<SearchParams>(serde_json::json!({
+            "query": "anything",
+            "artifact_id": "github.com/me/foo",
+            "branch": "main",
+        }))
+        .expect_err("a missing version_pin must fail the schema, never default to HEAD");
+        assert!(err.to_string().contains("version_pin"));
+    }
+
+    /// AC6: an empty `artifact_id` (schema-present but invalid) is a typed
+    /// `AuthorityMissing` — resolved before any storage read.
+    #[tokio::test]
+    async fn hylla_search_empty_artifact_id_is_authority_missing() {
+        let server = server_with(Vec::new(), ScopeBinding::unrestricted()).await;
+        let err = server
+            .run_search(SearchParams {
+                artifact_id: String::new(),
+                ..params_at("x", &artifact(), "@LATEST")
+            })
+            .await
+            .expect_err("empty artifact_id must fail loud");
+        assert!(matches!(
+            err,
+            ToolError::Scope(crate::McpError::AuthorityMissing { .. })
+        ));
+    }
+
+    /// AC2/AC6: pin band N cannot see a node minted at band N+1.
+    #[tokio::test]
+    async fn hylla_search_pin_n_cannot_see_n_plus_1() {
+        let artifact = artifact();
+        let n1 = node_at(
+            &artifact,
+            "one.rs",
+            "code.Function",
+            "pinprobeterm",
+            Snapshot::committed(1).unwrap(),
+        );
+        let n2 = node_at(
+            &artifact,
+            "two.rs",
+            "code.Function",
+            "pinprobeterm",
+            Snapshot::committed(2).unwrap(),
+        );
+        let server =
+            server_with_bands(vec![n1.clone(), n2.clone()], ScopeBinding::unrestricted()).await;
+
+        let at_1 = server
+            .run_search(params_at("pinprobeterm", &artifact, "snapshot:1000000"))
+            .await
+            .expect("search at band 1");
+        let ids_1: Vec<_> = at_1.items.iter().map(|h| h.id.clone()).collect();
+        assert_eq!(
+            ids_1,
+            vec![n1.core.id.to_string()],
+            "band-1 pin sees only the band-1 node, never the band-2 successor"
+        );
+
+        let at_2 = server
+            .run_search(params_at("pinprobeterm", &artifact, "@LATEST"))
+            .await
+            .expect("search at HEAD");
+        assert_eq!(at_2.items.len(), 2, "@LATEST (band 2) sees both");
+    }
+
+    /// AC6: branch A cannot see branch B's node.
+    #[tokio::test]
+    async fn hylla_search_branch_a_cannot_see_branch_b() {
+        let main = artifact();
+        let dev = ArtifactRef::new("github.com/hylla-io/mcp-search-fixture", "dev").unwrap();
+        let on_main = node(&main, "m.rs", "code.Function", "branchprobeterm");
+        let on_dev = node(&dev, "d.rs", "code.Function", "branchprobeterm");
+        let server = server_with_bands(
+            vec![on_main.clone(), on_dev.clone()],
+            ScopeBinding::unrestricted(),
+        )
+        .await;
+
+        let out = server
+            .run_search(params_at("branchprobeterm", &main, "@LATEST"))
+            .await
+            .expect("search on main");
+        let ids: Vec<_> = out.items.iter().map(|h| h.id.clone()).collect();
+        assert_eq!(
+            ids,
+            vec![on_main.core.id.to_string()],
+            "a main-bound search never surfaces a dev node"
+        );
+    }
+
+    /// AC6: an in-flight GDD working row never surfaces in a committed-pinned
+    /// search.
+    #[tokio::test]
+    async fn hylla_search_working_row_never_surfaces() {
+        let artifact = artifact();
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage.ensure_search_schema().await.expect("search schema");
+        let scope = Scope::Artifact(artifact.clone());
+        // Committed, located node so a first-edit advance has a real open row.
+        let mut seed = make_located_node(
+            &artifact,
+            "wip.rs",
+            Snapshot::committed(1).unwrap().value(),
+            REGION_HEX,
+        );
+        seed.core.name = "committedsearchname".into();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![seed.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply committed");
+        // In-flight working edit renaming it — never a committed row.
+        let mut wip = make_located_node(&artifact, "wip.rs", 0, REGION_HEX);
+        wip.core.name = "workinginflightname".into();
+        storage
+            .advance_working(WorkingAdvance {
+                node: wip,
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_HEX).unwrap(),
+            })
+            .await
+            .expect("advance working");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let out = server
+            .run_search(params_at("workinginflightname", &artifact, "@LATEST"))
+            .await
+            .expect("search");
+        assert!(
+            out.items.is_empty(),
+            "the working-band edit's name must never match a committed-pinned read"
+        );
+    }
+
+    /// AC5: a bound server refuses an out-of-scope artifact with the typed
+    /// refusal — the binding-match path is exercised end-to-end.
+    #[tokio::test]
+    async fn hylla_search_bound_server_refuses_out_of_scope_artifact() {
+        let artifact = artifact();
+        let target = node(&artifact, "t.rs", "code.Function", "boundprobeterm");
+        let binding = AuthorityBinding {
+            artifact: artifact.clone(),
+            version_pin: VersionPin::Latest,
+            version_range: None,
+            identity: None,
+        };
+        let scope = ScopeBinding::unrestricted().with_authority(Some(binding));
+        let server = server_with(vec![target], scope).await;
+
+        let err = server
+            .run_search(SearchParams {
+                artifact_id: "github.com/me/OTHER".into(),
+                ..params_at("boundprobeterm", &artifact, "@LATEST")
+            })
+            .await
+            .expect_err("a bound server must refuse another artifact");
+        assert!(matches!(
+            err,
+            ToolError::Scope(crate::McpError::ArtifactOutOfScope { .. })
+        ));
     }
 
     #[test]
@@ -467,12 +782,5 @@ mod tests {
         let id = NodeIdBuilder::new(&artifact).segment("a.rs").build();
         let parsed = parse_node_id(id.to_string());
         assert_eq!(parsed, id);
-    }
-
-    #[test]
-    fn artifact_scope_requires_both_fields_present() {
-        assert_eq!(artifact_scope(Some("a"), None).unwrap(), None);
-        assert_eq!(artifact_scope(None, Some("main")).unwrap(), None);
-        assert!(artifact_scope(Some("a"), Some("main")).unwrap().is_some());
     }
 }

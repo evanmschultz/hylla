@@ -1,0 +1,824 @@
+//! Authority-gate RESOLVER (G14-B2) — the ONE shared helper every bounded
+//! read tool (B3/B4) calls to turn its loose call-authority args + the server's
+//! [`AuthorityBinding`] into a CONCRETE, storage-resolved [`BoundedRead`].
+//!
+//! Why one helper: the authority model (HYLLA.md §14.1) rests on the pin being
+//! resolved IDENTICALLY at every tool — a per-tool re-implementation would let
+//! one tool's rounding/clamp drift from another's and open a scope hole. So the
+//! resolve-and-enforce sequence lives here once:
+//!
+//! 1. loose parts → [`AuthorityBinding::from_optional_parts`] (AC1: partial or
+//!    absent call authority fails LOUD as [`McpError::AuthorityMissing`] BEFORE
+//!    any storage touch);
+//! 2. `version_pin` → a CONCRETE [`Snapshot`] (AC2): a [`VersionPin::Snapshot`]
+//!    passes through; [`VersionPin::Release`]/[`VersionPin::GitHash`] resolve via
+//!    the tested [`resolve_version_range`]/[`resolve_git_hash_range`] joins;
+//!    [`VersionPin::Latest`] resolves to the artifact's current committed HEAD
+//!    AT CALL TIME — the returned value is a snapshot-in-time, never a live
+//!    ceiling (AC5);
+//! 3. optional `version_range` → [`SnapshotBounds`] through the same resolvers;
+//!    a resolved upper past the pin is [`McpError::SnapshotBoundExceeded`],
+//!    NEVER clamped (AC3);
+//! 4. when the server binding is `Some`, the call's artifact+branch must EQUAL
+//!    the binding's and the resolved pin must be `<=` the binding's resolved
+//!    ceiling — else artifact-out-of-scope / branch-mismatch /
+//!    snapshot-bound-exceeded; `None` = unbound serve, call authority used as-is
+//!    (AC4).
+//!
+//! Error mapping: resolution/storage failures reuse [`McpError::AuthorityMissing`]
+//! — the G14-A contract defines no dedicated infra/unresolvable variant and
+//! extending `error.rs` is outside this unit's scope; the failure is still TYPED
+//! and fail-loud (never a silent unbounded read), and the `detail` names the
+//! underlying cause.
+
+use hylla_model::{ArtifactRef, Scope, Snapshot, SnapshotPredicate, VersionScheme};
+use hylla_storage::{SnapshotVersion, Storage, StorageError};
+
+use crate::authority::{AuthorityBinding, VersionPin, VersionRange};
+use crate::error::McpError;
+use crate::tools::resolve::{
+    ReleaseBound, ResolveError, SnapshotBounds, resolve_git_hash_range, resolve_version_range,
+};
+
+/// A fully-resolved, CONCRETE bounded-read plan — the output every B3/B4 read
+/// tool feeds into a storage query.
+///
+/// Every field is concrete at construction: `at` is a fixed
+/// [`SnapshotPredicate::At`] (the pinned read point, resolved from the
+/// `version_pin` at call time — a later ingest does NOT retroactively widen it,
+/// AC5), and `window` (if any) is a resolved [`SnapshotBounds`] whose upper is
+/// guaranteed `<=` the pin (AC3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundedRead {
+    /// The single artifact+branch this read may touch (the call's, validated
+    /// EQUAL to the binding's when bound).
+    pub artifact_ref: ArtifactRef,
+    /// The resolved point-in-time read predicate — `As-of` the concrete pinned
+    /// snapshot. `At` (not an inequality) because the pin fixes THE snapshot a
+    /// bound spawn reads at (`version_pin` doc, SPEC §3.1.3).
+    pub at: SnapshotPredicate,
+    /// The optional resolved diff window (`version_range` → snapshot bounds);
+    /// `None` when the call carried no range.
+    ///
+    /// AUTHORITY CEILING GUARD, not a result filter: it is validated `upper <=`
+    /// the pin (AC3) then carried as metadata — the R read tools (B3) do NOT
+    /// consume it to narrow their rows; a later diff/range tool (B4/B5) may.
+    pub window: Option<SnapshotBounds>,
+}
+
+/// Resolves loose call-authority args + the server [`AuthorityBinding`] into a
+/// concrete [`BoundedRead`], enforcing the pin/branch/artifact gates (AC1–AC5).
+///
+/// `binding: None` = an UNBOUND (manual) serve — the call authority is used
+/// as-is with no ceiling/identity gate. `binding: Some(b)` = a lagom-pinned
+/// spawn — the call must stay inside `b` (artifact+branch equality, pin `<=`
+/// ceiling), else a typed refusal.
+///
+/// # Errors
+/// - [`McpError::AuthorityMissing`] — partial/absent call tuple (AC1), OR a
+///   pin/range that does not resolve to a concrete snapshot (unknown
+///   release/hash, storage failure).
+/// - [`McpError::ArtifactOutOfScope`] / [`McpError::BranchMismatch`] — bound
+///   spawn, call identity ≠ pinned identity (AC4).
+/// - [`McpError::SnapshotBoundExceeded`] — a resolved range upper past the pin
+///   (AC3), or the call pin past the binding's ceiling (AC4). Never clamped.
+pub async fn resolve_bounded_read(
+    artifact_id: Option<String>,
+    branch: Option<String>,
+    version_pin: Option<VersionPin>,
+    version_range: Option<VersionRange>,
+    binding: Option<&AuthorityBinding>,
+    storage: &dyn Storage,
+) -> Result<BoundedRead, McpError> {
+    // AC1: partial tuple = typed AuthorityMissing (from_optional_parts); an
+    // ALL-none tuple resolves to Ok(None) there, but a bounded read has nothing
+    // to resolve without the full triple — so that is fail-loud too. Both BEFORE
+    // any storage access.
+    let call = AuthorityBinding::from_optional_parts(
+        artifact_id,
+        branch,
+        version_pin,
+        version_range,
+        None,
+    )?
+    .ok_or_else(|| McpError::AuthorityMissing {
+        detail: "bounded read requires artifact_id + branch + version_pin".into(),
+    })?;
+
+    // AC4 identity half (no storage): a bound spawn's artifact+branch is the
+    // fixed identity key — a mismatch is refused before any resolution work.
+    if let Some(b) = binding {
+        if call.artifact.artifact_id != b.artifact.artifact_id {
+            return Err(McpError::ArtifactOutOfScope {
+                artifact_id: call.artifact.artifact_id.to_string(),
+            });
+        }
+        if call.artifact.branch != b.artifact.branch {
+            return Err(McpError::BranchMismatch {
+                requested: call.artifact.branch.to_string(),
+                pinned: b.artifact.branch.to_string(),
+            });
+        }
+    }
+
+    // AC2: the pin → the concrete read point (and the range's own ceiling).
+    let at_snap = resolve_pin(&call.version_pin, &call.artifact, storage).await?;
+
+    // AC3: range → snapshot bounds; a resolved upper past the pin is fail-loud,
+    // NEVER clamped down to the pin.
+    let window = match &call.version_range {
+        None => None,
+        Some(range) => {
+            let bounds = resolve_range(range, &call.artifact, storage).await?;
+            if let Some(upper) = bounds.upper
+                && upper > at_snap
+            {
+                return Err(McpError::SnapshotBoundExceeded {
+                    requested: upper.value(),
+                    ceiling: at_snap.value(),
+                });
+            }
+            Some(bounds)
+        }
+    };
+
+    // AC4 ceiling half: the call pin must sit at/under the binding's resolved
+    // ceiling — a bound spawn can never read past its pin.
+    if let Some(b) = binding {
+        let ceiling = resolve_pin(&b.version_pin, &b.artifact, storage).await?;
+        if at_snap > ceiling {
+            return Err(McpError::SnapshotBoundExceeded {
+                requested: at_snap.value(),
+                ceiling: ceiling.value(),
+            });
+        }
+    }
+
+    Ok(BoundedRead {
+        artifact_ref: call.artifact,
+        at: SnapshotPredicate::At(at_snap),
+        window,
+    })
+}
+
+/// Resolves ONE [`VersionPin`] to a concrete committed [`Snapshot`] (AC2).
+///
+/// `Snapshot` passes through; `Release`/`GitHash` resolve as a single-point
+/// (`min == max`) fold through the tested range resolvers — an EXACT recorded
+/// release/hash yields `lower == upper`, anything else fails loud there;
+/// `Latest` reads the artifact's committed HEAD once, AT CALL TIME.
+async fn resolve_pin(
+    pin: &VersionPin,
+    artifact: &ArtifactRef,
+    storage: &dyn Storage,
+) -> Result<Snapshot, McpError> {
+    match pin {
+        VersionPin::Snapshot(s) => Ok(*s),
+        VersionPin::Release(v) => {
+            let mappings = fetch_mappings(artifact, storage).await?;
+            let bounds = resolve_version_range(
+                &mappings,
+                Some(VersionScheme::SemverBitpack),
+                Some(ReleaseBound::Semver(*v)),
+                Some(ReleaseBound::Semver(*v)),
+            )
+            .map_err(map_resolve_err)?;
+            point_of(bounds)
+        }
+        VersionPin::GitHash(h) => {
+            let mappings = fetch_mappings(artifact, storage).await?;
+            let bounds =
+                resolve_git_hash_range(&mappings, Some(h), Some(h)).map_err(map_resolve_err)?;
+            point_of(bounds)
+        }
+        VersionPin::Latest => head_committed(artifact, storage).await,
+    }
+}
+
+/// The artifact's current committed HEAD snapshot (`@LATEST`), read once via
+/// [`Storage::graph_head`] so the resolved value is a snapshot-in-time (AC5). A
+/// working-band head collapses to its committed BASE (`committed(band)`) — the
+/// pin is a committed ceiling, never a mid-session working seq.
+async fn head_committed(
+    artifact: &ArtifactRef,
+    storage: &dyn Storage,
+) -> Result<Snapshot, McpError> {
+    let head = storage
+        .graph_head(Some(Scope::Artifact(artifact.clone())))
+        .await
+        .map_err(map_storage_err)?;
+    let snap = Snapshot::new(head.max_snapshot);
+    if snap.is_working() {
+        Snapshot::committed(snap.band()).map_err(|e| McpError::AuthorityMissing {
+            detail: format!("@LATEST committed-base overflow: {e}"),
+        })
+    } else {
+        Ok(snap)
+    }
+}
+
+/// Which single [`VersionPin`] encoding a range endpoint uses — a fixed diff
+/// window pins concrete bounds of ONE kind (Snapshot/Release/GitHash); the
+/// resolver rejects a mixed-kind or `@LATEST` range (a live/heterogeneous
+/// window is not a fixed pin).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RangeKind {
+    Snapshot,
+    Release,
+    GitHash,
+}
+
+/// Resolves a fixed [`VersionRange`] to concrete [`SnapshotBounds`] through the
+/// tested resolvers (AC3). Both endpoints must share ONE [`RangeKind`]:
+/// `Snapshot` bounds map directly; `Release`/`GitHash` bounds route through
+/// [`resolve_version_range`]/[`resolve_git_hash_range`]. A mixed-kind or
+/// `@LATEST`-bearing range is fail-loud [`McpError::AuthorityMissing`] — a fixed
+/// window cannot span incomparable encodings nor a live head.
+async fn resolve_range(
+    range: &VersionRange,
+    artifact: &ArtifactRef,
+    storage: &dyn Storage,
+) -> Result<SnapshotBounds, McpError> {
+    // Present bounds are >= 1 (VersionRange forbids both-None); require a single
+    // shared kind across them.
+    let present: Vec<&VersionPin> = [range.lower.as_ref(), range.upper.as_ref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let kinds: Vec<RangeKind> = present
+        .iter()
+        .map(|p| pin_kind(p))
+        .collect::<Result<_, _>>()?;
+    if kinds.windows(2).any(|w| w[0] != w[1]) {
+        return Err(McpError::AuthorityMissing {
+            detail: "version_range mixes incompatible pin kinds".into(),
+        });
+    }
+    match kinds[0] {
+        RangeKind::Snapshot => Ok(SnapshotBounds {
+            lower: range.lower.as_ref().map(as_snapshot),
+            upper: range.upper.as_ref().map(as_snapshot),
+        }),
+        RangeKind::Release => {
+            let mappings = fetch_mappings(artifact, storage).await?;
+            resolve_version_range(
+                &mappings,
+                Some(VersionScheme::SemverBitpack),
+                range.lower.as_ref().map(as_release_bound),
+                range.upper.as_ref().map(as_release_bound),
+            )
+            .map_err(map_resolve_err)
+        }
+        RangeKind::GitHash => {
+            let mappings = fetch_mappings(artifact, storage).await?;
+            resolve_git_hash_range(
+                &mappings,
+                range.lower.as_ref().map(as_git_hash),
+                range.upper.as_ref().map(as_git_hash),
+            )
+            .map_err(map_resolve_err)
+        }
+    }
+}
+
+/// The [`RangeKind`] of a range endpoint; `@LATEST` in a fixed window is
+/// fail-loud (a range pins concrete bounds, never a live head).
+fn pin_kind(pin: &VersionPin) -> Result<RangeKind, McpError> {
+    match pin {
+        VersionPin::Snapshot(_) => Ok(RangeKind::Snapshot),
+        VersionPin::Release(_) => Ok(RangeKind::Release),
+        VersionPin::GitHash(_) => Ok(RangeKind::GitHash),
+        VersionPin::Latest => Err(McpError::AuthorityMissing {
+            detail: "version_range cannot use @LATEST (a range pins concrete bounds)".into(),
+        }),
+    }
+}
+
+/// Extracts the [`Snapshot`] of a kind-checked `Snapshot` endpoint. Callers
+/// gate on [`RangeKind::Snapshot`] first, so any other variant is an internal
+/// contract breach.
+fn as_snapshot(pin: &VersionPin) -> Snapshot {
+    match pin {
+        VersionPin::Snapshot(s) => *s,
+        _ => unreachable!("as_snapshot called on a non-Snapshot pin (kind pre-checked)"),
+    }
+}
+
+/// The semver [`ReleaseBound`] of a kind-checked `Release` endpoint.
+fn as_release_bound(pin: &VersionPin) -> ReleaseBound {
+    match pin {
+        VersionPin::Release(v) => ReleaseBound::Semver(*v),
+        _ => unreachable!("as_release_bound called on a non-Release pin (kind pre-checked)"),
+    }
+}
+
+/// The commit hash of a kind-checked `GitHash` endpoint.
+fn as_git_hash(pin: &VersionPin) -> &str {
+    match pin {
+        VersionPin::GitHash(h) => h.as_str(),
+        _ => unreachable!("as_git_hash called on a non-GitHash pin (kind pre-checked)"),
+    }
+}
+
+/// The single point a `min == max` range fold resolves to — an exact recorded
+/// release/hash yields `lower == upper`, so `lower` IS the point. `lower: None`
+/// is unreachable (the caller always passes a bound) but fails loud rather than
+/// silently widening.
+fn point_of(bounds: SnapshotBounds) -> Result<Snapshot, McpError> {
+    bounds.lower.ok_or_else(|| McpError::AuthorityMissing {
+        detail: "version_pin resolved to an unbounded window".into(),
+    })
+}
+
+/// Reads the artifact's `snapshot_versions` mapping rows the release/hash
+/// resolvers walk.
+async fn fetch_mappings(
+    artifact: &ArtifactRef,
+    storage: &dyn Storage,
+) -> Result<Vec<SnapshotVersion>, McpError> {
+    storage
+        .snapshot_versions(artifact)
+        .await
+        .map_err(map_storage_err)
+}
+
+/// Maps a [`ResolveError`] (unknown release/hash, out-of-range, empty window)
+/// onto the typed [`McpError::AuthorityMissing`] surface — the pin/range names a
+/// point that does not exist, so the authority reference is unresolvable
+/// (fail-loud, never a silent unbounded read).
+fn map_resolve_err(e: ResolveError) -> McpError {
+    McpError::AuthorityMissing {
+        detail: format!("version pin/range unresolvable: {e}"),
+    }
+}
+
+/// Maps a storage failure onto the typed [`McpError::AuthorityMissing`] surface
+/// (no dedicated infra variant in the G14-A contract; still typed + fail-loud).
+fn map_storage_err(e: StorageError) -> McpError {
+    McpError::AuthorityMissing {
+        detail: format!("storage error resolving authority pin: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hylla_model::{Scope, Version};
+    use hylla_storage::SnapshotVersion;
+    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_test_support::fixtures::{make_changeset, make_node};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::authority::VersionRange;
+
+    fn artifact() -> ArtifactRef {
+        ArtifactRef::new("github.com/me/foo", "main").unwrap()
+    }
+
+    /// An in-memory libsql store with `count` committed snapshot bands seeded as
+    /// open node windows (so `graph_head.max_snapshot` = the top committed
+    /// band), plus one `snapshot_versions` mapping per band: band `n` carries
+    /// release `v{n}.0.0` and git hash `h{n}`.
+    async fn seeded(count: i64) -> LibsqlStorage {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let art = artifact();
+        for n in 1..=count {
+            let snap = Snapshot::committed(n).unwrap();
+            let node = make_node(&art, &format!("fn_{n}"), snap.value());
+            storage
+                .apply(make_changeset(Scope::Artifact(art.clone()), vec![node]))
+                .await
+                .expect("apply");
+            storage
+                .record_snapshot_version(
+                    &art,
+                    &SnapshotVersion {
+                        snapshot: snap,
+                        version: Some(hylla_model::ReleaseStamp::semver(
+                            Version::from_semver(n as u32, 0, 0).unwrap(),
+                        )),
+                        label: None,
+                        git_hash: Some(format!("h{n}")),
+                    },
+                )
+                .await
+                .expect("record mapping");
+        }
+        storage
+    }
+
+    async fn resolve(
+        pin: VersionPin,
+        range: Option<VersionRange>,
+        binding: Option<&AuthorityBinding>,
+        storage: &LibsqlStorage,
+    ) -> Result<BoundedRead, McpError> {
+        resolve_bounded_read(
+            Some("github.com/me/foo".into()),
+            Some("main".into()),
+            Some(pin),
+            range,
+            binding,
+            storage,
+        )
+        .await
+    }
+
+    fn bound_to(pin: VersionPin) -> AuthorityBinding {
+        AuthorityBinding {
+            artifact: artifact(),
+            version_pin: pin,
+            version_range: None,
+            identity: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn ac1_partial_call_authority_is_authority_missing_before_storage() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        // branch + version_pin absent → partial tuple, fails loud pre-storage
+        // (no schema even ensured).
+        let err = resolve_bounded_read(
+            Some("github.com/me/foo".into()),
+            None,
+            None,
+            None,
+            None,
+            &storage,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, McpError::AuthorityMissing { .. }));
+    }
+
+    #[tokio::test]
+    async fn ac1_absent_call_authority_is_authority_missing() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        let err = resolve_bounded_read(None, None, None, None, None, &storage)
+            .await
+            .unwrap_err();
+        match err {
+            McpError::AuthorityMissing { detail } => {
+                assert!(
+                    detail.contains("requires"),
+                    "names the required tuple: {detail}"
+                );
+            }
+            other => panic!("expected AuthorityMissing, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn ac2_snapshot_pin_passes_through_concrete() {
+        let storage = seeded(2).await;
+        let got = resolve(
+            VersionPin::Snapshot(Snapshot::committed(1).unwrap()),
+            None,
+            None,
+            &storage,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            got.at,
+            SnapshotPredicate::At(Snapshot::committed(1).unwrap())
+        );
+        assert_eq!(got.window, None);
+    }
+
+    #[tokio::test]
+    async fn ac2_release_pin_resolves_via_mapping() {
+        let storage = seeded(3).await;
+        let got = resolve(
+            VersionPin::Release(Version::from_semver(2, 0, 0).unwrap()),
+            None,
+            None,
+            &storage,
+        )
+        .await
+        .unwrap();
+        // v2.0.0 recorded at committed band 2.
+        assert_eq!(
+            got.at,
+            SnapshotPredicate::At(Snapshot::committed(2).unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn ac2_git_hash_pin_resolves_via_mapping() {
+        let storage = seeded(3).await;
+        let got = resolve(VersionPin::GitHash("h3".into()), None, None, &storage)
+            .await
+            .unwrap();
+        assert_eq!(
+            got.at,
+            SnapshotPredicate::At(Snapshot::committed(3).unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn ac2_unknown_release_pin_is_typed_authority_missing() {
+        let storage = seeded(2).await;
+        let err = resolve(
+            VersionPin::Release(Version::from_semver(9, 0, 0).unwrap()),
+            None,
+            None,
+            &storage,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, McpError::AuthorityMissing { .. }));
+    }
+
+    #[tokio::test]
+    async fn ac2_latest_resolves_to_current_committed_head() {
+        let storage = seeded(2).await;
+        let got = resolve(VersionPin::Latest, None, None, &storage)
+            .await
+            .unwrap();
+        assert_eq!(
+            got.at,
+            SnapshotPredicate::At(Snapshot::committed(2).unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn ac5_latest_is_snapshot_in_time_not_a_live_ceiling() {
+        let storage = seeded(2).await;
+        let before = resolve(VersionPin::Latest, None, None, &storage)
+            .await
+            .unwrap();
+        assert_eq!(
+            before.at,
+            SnapshotPredicate::At(Snapshot::committed(2).unwrap())
+        );
+        // A LATER ingest raises the head to band 3.
+        let art = artifact();
+        let snap3 = Snapshot::committed(3).unwrap();
+        storage
+            .apply(make_changeset(
+                Scope::Artifact(art.clone()),
+                vec![make_node(&art, "fn_new", snap3.value())],
+            ))
+            .await
+            .expect("apply band 3");
+        // The already-resolved BoundedRead is UNCHANGED (concrete value).
+        assert_eq!(
+            before.at,
+            SnapshotPredicate::At(Snapshot::committed(2).unwrap())
+        );
+        // A FRESH resolve now sees band 3 — proving the earlier one was pinned.
+        let after = resolve(VersionPin::Latest, None, None, &storage)
+            .await
+            .unwrap();
+        assert_eq!(after.at, SnapshotPredicate::At(snap3));
+    }
+
+    #[tokio::test]
+    async fn ac3_range_resolves_to_snapshot_bounds() {
+        let storage = seeded(3).await;
+        let range = VersionRange::new(
+            Some(VersionPin::Release(Version::from_semver(1, 0, 0).unwrap())),
+            Some(VersionPin::Release(Version::from_semver(2, 0, 0).unwrap())),
+        )
+        .unwrap();
+        // Pin at v3.0.0 (band 3) so the range upper (band 2) is UNDER the pin.
+        let got = resolve(
+            VersionPin::Release(Version::from_semver(3, 0, 0).unwrap()),
+            Some(range),
+            None,
+            &storage,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            got.window,
+            Some(SnapshotBounds {
+                lower: Some(Snapshot::committed(1).unwrap()),
+                upper: Some(Snapshot::committed(2).unwrap()),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn ac3_range_upper_past_pin_is_snapshot_bound_exceeded_never_clamped() {
+        let storage = seeded(3).await;
+        // Range upper = v3.0.0 (band 3) but pin = v1.0.0 (band 1): upper > pin.
+        let range = VersionRange::new(
+            Some(VersionPin::Release(Version::from_semver(1, 0, 0).unwrap())),
+            Some(VersionPin::Release(Version::from_semver(3, 0, 0).unwrap())),
+        )
+        .unwrap();
+        let err = resolve(
+            VersionPin::Release(Version::from_semver(1, 0, 0).unwrap()),
+            Some(range),
+            None,
+            &storage,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err,
+            McpError::SnapshotBoundExceeded {
+                requested: Snapshot::committed(3).unwrap().value(),
+                ceiling: Snapshot::committed(1).unwrap().value(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn ac3_git_hash_range_resolves_through_resolver() {
+        let storage = seeded(3).await;
+        let range = VersionRange::new(
+            Some(VersionPin::GitHash("h1".into())),
+            Some(VersionPin::GitHash("h2".into())),
+        )
+        .unwrap();
+        let got = resolve(
+            VersionPin::GitHash("h3".into()),
+            Some(range),
+            None,
+            &storage,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            got.window,
+            Some(SnapshotBounds {
+                lower: Some(Snapshot::committed(1).unwrap()),
+                upper: Some(Snapshot::committed(2).unwrap()),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn range_mixing_kinds_is_typed_authority_missing() {
+        let storage = seeded(3).await;
+        let range = VersionRange::new(
+            Some(VersionPin::Snapshot(Snapshot::committed(1).unwrap())),
+            Some(VersionPin::GitHash("h2".into())),
+        )
+        .unwrap();
+        let err = resolve(VersionPin::Latest, Some(range), None, &storage)
+            .await
+            .unwrap_err();
+        match err {
+            McpError::AuthorityMissing { detail } => {
+                assert!(detail.contains("incompatible"), "names the mix: {detail}")
+            }
+            other => panic!("expected AuthorityMissing, got {other:?}"),
+        }
+    }
+
+    // --- AC4 bound-vs-call matrix ------------------------------------------
+
+    #[tokio::test]
+    async fn ac4_other_artifact_is_artifact_out_of_scope() {
+        let storage = seeded(2).await;
+        let binding = AuthorityBinding {
+            artifact: ArtifactRef::new("github.com/me/OTHER", "main").unwrap(),
+            version_pin: VersionPin::Latest,
+            version_range: None,
+            identity: None,
+        };
+        let err = resolve(VersionPin::Latest, None, Some(&binding), &storage)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            McpError::ArtifactOutOfScope {
+                artifact_id: "github.com/me/foo".into(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn ac4_other_branch_is_branch_mismatch() {
+        let storage = seeded(2).await;
+        let binding = AuthorityBinding {
+            artifact: ArtifactRef::new("github.com/me/foo", "dev").unwrap(),
+            version_pin: VersionPin::Latest,
+            version_range: None,
+            identity: None,
+        };
+        let err = resolve(VersionPin::Latest, None, Some(&binding), &storage)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            McpError::BranchMismatch {
+                requested: "main".into(),
+                pinned: "dev".into(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn ac4_equal_identity_pin_under_ceiling_is_ok() {
+        let storage = seeded(3).await;
+        // Binding ceiling = band 3; call pin = band 1 (under).
+        let binding = bound_to(VersionPin::Snapshot(Snapshot::committed(3).unwrap()));
+        let got = resolve(
+            VersionPin::Snapshot(Snapshot::committed(1).unwrap()),
+            None,
+            Some(&binding),
+            &storage,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            got.at,
+            SnapshotPredicate::At(Snapshot::committed(1).unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn ac4_pin_at_ceiling_is_ok() {
+        let storage = seeded(3).await;
+        let binding = bound_to(VersionPin::Snapshot(Snapshot::committed(2).unwrap()));
+        let got = resolve(
+            VersionPin::Snapshot(Snapshot::committed(2).unwrap()),
+            None,
+            Some(&binding),
+            &storage,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            got.at,
+            SnapshotPredicate::At(Snapshot::committed(2).unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn ac4_pin_over_ceiling_is_snapshot_bound_exceeded() {
+        let storage = seeded(3).await;
+        // Ceiling band 1; call pin band 3 (over).
+        let binding = bound_to(VersionPin::Snapshot(Snapshot::committed(1).unwrap()));
+        let err = resolve(
+            VersionPin::Snapshot(Snapshot::committed(3).unwrap()),
+            None,
+            Some(&binding),
+            &storage,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err,
+            McpError::SnapshotBoundExceeded {
+                requested: Snapshot::committed(3).unwrap().value(),
+                ceiling: Snapshot::committed(1).unwrap().value(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn ac4_unbound_serve_uses_call_authority_as_is() {
+        let storage = seeded(3).await;
+        // No binding: a band-3 pin resolves with no ceiling gate.
+        let got = resolve(
+            VersionPin::Snapshot(Snapshot::committed(3).unwrap()),
+            None,
+            None,
+            &storage,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            got.at,
+            SnapshotPredicate::At(Snapshot::committed(3).unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn ac4_latest_ceiling_resolved_at_call_time() {
+        let storage = seeded(2).await;
+        // Binding pinned to @LATEST (band 2); a band-2 call pin is AT the ceiling.
+        let binding = bound_to(VersionPin::Latest);
+        let ok = resolve(
+            VersionPin::Snapshot(Snapshot::committed(2).unwrap()),
+            None,
+            Some(&binding),
+            &storage,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            ok.at,
+            SnapshotPredicate::At(Snapshot::committed(2).unwrap())
+        );
+        // A band-3 snapshot pin would exceed the @LATEST(=2) ceiling — but the
+        // artifact has no band 3 yet; the ceiling gate still fires on the
+        // resolved integers.
+        let err = resolve(
+            VersionPin::Snapshot(Snapshot::committed(3).unwrap()),
+            None,
+            Some(&binding),
+            &storage,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, McpError::SnapshotBoundExceeded { .. }));
+    }
+}

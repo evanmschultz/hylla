@@ -16,6 +16,7 @@ use smol_str::SmolStr;
 
 use crate::cursor::Cursor;
 use crate::ids::NodeId;
+use crate::query::SnapshotPredicate;
 use crate::scope::Scope;
 
 /// A search request against the storage `search` capability.
@@ -55,6 +56,18 @@ pub struct SearchQuery {
     pub kind: Option<SmolStr>,
     /// Restrict to one scope, or `None` for no scope filter.
     pub scope: Option<Scope>,
+    /// Temporal comparator over the SNAPSHOT axis (time-travel), or `None` for
+    /// HEAD — mirrors [`crate::NodeQuery::snapshot`].
+    ///
+    /// `None` = HEAD (the open window) **FOR NOW**: every existing caller keeps
+    /// compiling with default-`None` HEAD semantics. This is deliberately NOT
+    /// the final contract — unit B3 makes the snapshot MANDATORY at the MCP
+    /// layer, where a `version`/git-hash range RESOLVES to a
+    /// [`SnapshotPredicate`] (SPEC §3.1.2, F12: storage stays snapshot-domain)
+    /// and an absent/unresolvable pin is a fail-loud error, never a silent HEAD
+    /// default. Storage honors `Some(pred)` with the SAME comparator + working-
+    /// band exclusion the node/edge reads use; `None` selects the open window.
+    pub snapshot: Option<SnapshotPredicate>,
     /// Resume a previously-truncated page from this cursor, or `None` for
     /// the first page.
     pub after: Option<Cursor>,
@@ -96,6 +109,7 @@ mod tests {
         assert_eq!(q.imports, None);
         assert_eq!(q.language, None);
         assert_eq!(q.kind, None);
+        assert_eq!(q.snapshot, None);
         assert_eq!(q.after, None);
     }
 
@@ -108,6 +122,7 @@ mod tests {
             language: Some(SmolStr::from("go")),
             kind: Some(SmolStr::from("code.struct_item")),
             scope: None,
+            snapshot: None,
             after: None,
         };
         assert_eq!(q.fields.len(), 2);
@@ -128,6 +143,7 @@ mod tests {
             language: Some(SmolStr::from("rust")),
             kind: Some(SmolStr::from("code.struct_item")),
             scope: None,
+            snapshot: None,
             after: None,
         };
         let json = serde_json::to_string(&q).unwrap();
@@ -144,12 +160,30 @@ mod tests {
             language: None,
             kind: None,
             scope: None,
+            snapshot: None,
             after: Some(crate::Cursor::new("search-offset:20")),
         };
         let json = serde_json::to_string(&q).unwrap();
         let back: SearchQuery = serde_json::from_str(&json).unwrap();
         assert_eq!(back, q);
         assert_eq!(back.after.unwrap().as_str(), "search-offset:20");
+    }
+
+    #[test]
+    fn search_query_carries_and_round_trips_a_snapshot_predicate() {
+        // The snapshot dimension is a first-class facet (unit G14-B1): a pin
+        // must survive serde intact so the MCP layer (B3) can resolve a
+        // version/git range to it and pass it through unchanged.
+        use crate::Snapshot;
+        let q = SearchQuery {
+            query: "pinnedtarget".to_string(),
+            snapshot: Some(SnapshotPredicate::at(Snapshot::new(7))),
+            ..Default::default()
+        };
+        assert_eq!(q.snapshot, Some(SnapshotPredicate::At(Snapshot::new(7))));
+        let json = serde_json::to_string(&q).unwrap();
+        let back: SearchQuery = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, q);
     }
 
     #[test]

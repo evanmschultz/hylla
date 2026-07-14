@@ -18,6 +18,7 @@
 //! submodules the same way.
 
 pub mod authority;
+pub mod authority_gate;
 pub mod error;
 pub mod filter;
 pub mod registry;
@@ -68,6 +69,7 @@ pub mod tools {
 pub use authority::{
     AuthorityBinding, AuthorityParseError, ShadowSessionIdentity, VersionPin, VersionRange,
 };
+pub use authority_gate::{BoundedRead, resolve_bounded_read};
 pub use error::McpError;
 pub use registry::AuthorityClass;
 pub use scope::ScopeBinding;

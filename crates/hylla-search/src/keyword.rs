@@ -42,6 +42,11 @@ use crate::{SearchError, imports, rank};
 /// on `inner_query` untouched — only the storage adapter that minted the
 /// cursor knows how to interpret it.
 ///
+/// `query.snapshot` (the temporal pin, unit G14-B1) rides through on
+/// `inner_query.clone()` for the FTS branch and is handed to
+/// [`imports::imports_find`] for the facet branch — threaded unchanged, never
+/// re-defaulted to HEAD in this layer.
+///
 /// # Errors
 /// Propagates any [`hylla_storage::StorageError`] from the underlying
 /// `Storage::search`/imports-facet call.
@@ -50,7 +55,12 @@ pub async fn search(
     query: SearchQuery,
 ) -> Result<Page<SearchHit>, SearchError> {
     if let Some(import_name) = query.imports.as_deref() {
-        let mut page = imports::imports_find(storage, query.scope.as_ref(), import_name).await?;
+        // Thread the temporal pin through unchanged (no re-defaulting): the
+        // imports facet applies it to its edge stream, same as the FTS branch
+        // below carries `query.snapshot` on `inner_query` (unit G14-B1).
+        let mut page =
+            imports::imports_find(storage, query.scope.as_ref(), import_name, query.snapshot)
+                .await?;
         if let Some(kind) = query.kind.as_deref() {
             page.items.retain(|hit| hit.kind.as_str() == kind);
         }
@@ -77,7 +87,8 @@ pub async fn search(
 #[cfg(test)]
 mod tests {
     use hylla_model::{
-        ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
+        ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotPredicate,
+        SnapshotWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
@@ -399,5 +410,79 @@ mod tests {
         // though this adapter has no language data to populate it with yet —
         // see `hylla-storage-libsql/src/search.rs`'s documented limitation.
         assert_eq!(page.items[0].language, None);
+    }
+
+    /// Unit G14-B1: the thin `hylla_search::search` FTS projection must thread
+    /// `query.snapshot` down to `Storage::search`, not silently read HEAD. One
+    /// identity, two committed windows sharing FTS token `temporaltok`: `None`
+    /// sees the latest window, `At(committed(1))` sees window 1 and NOT
+    /// window 2's content.
+    #[tokio::test]
+    async fn search_threads_the_snapshot_pin_to_the_storage_adapter() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let versioned = |snap: Snapshot, label: &str| Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact)
+                    .segment("temporaltarget")
+                    .build(),
+                scope: scope.clone(),
+                kind: "code.Function".into(),
+                name: format!("temporaltok {label}").into(),
+                locator: None,
+                content: None,
+            },
+            version: SnapshotWindow::open(snap),
+            enrichment: None,
+        };
+
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        for node in [versioned(c1, "versionone"), versioned(c2, "versiontwo")] {
+            storage
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![node],
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("apply");
+        }
+
+        let names = |pred: Option<SnapshotPredicate>| {
+            let storage = &storage;
+            let scope = scope.clone();
+            async move {
+                let page = search(
+                    storage,
+                    SearchQuery {
+                        query: "temporaltok".to_string(),
+                        scope: Some(scope),
+                        snapshot: pred,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("search");
+                page.items
+                    .iter()
+                    .map(|h| h.name.to_string())
+                    .collect::<Vec<_>>()
+            }
+        };
+
+        assert_eq!(
+            names(None).await,
+            vec!["temporaltok versiontwo"],
+            "HEAD sees the latest committed window"
+        );
+        assert_eq!(
+            names(Some(SnapshotPredicate::At(c1))).await,
+            vec!["temporaltok versionone"],
+            "the snapshot pin must reach the adapter — At(1) sees window 1, not window 2"
+        );
     }
 }
