@@ -566,3 +566,31 @@ narrow memory_bytes band ~[1.97M, 2.04M]; quickjs is in-process so a segfault cr
 DEFAULT memory_bytes = 8 MiB is SAFE (well outside the band) + 128 KiB hard floor; risk only if an
 author explicitly sets a cap in that band. Documented on the field; consider band-reject in
 HookLimits validation later.
+
+## DL-35 · MAST audit evidence-check reframed to bias-UNKNOWN (dissolves the shell-lexer whack-a-mole)
+Engine wave-3-fix: AUDrange PASS (c2fd10d — audit.db pct [0,1] fail-loud CHECK, kills the 100x
+fraction/percent silent error), W7fix PASS (uniform guard_nonzero_mass at BOTH naive+bage
+aggregation exits — zero-mass empty-aggregate class closed; clippy clean; percent→fraction at the
+audit boundary). W8fix aborted after 3 rounds: audit_agent.rs::is_evidenced_by hand-rolls a shell
+lexer to decide whether an agent's "tests run" claim is backed by a real tool call, and the fable
+falsifier keeps finding another shell edge case each round that yields a FALSE MAST accusation
+(comment `#` at word-start, `cargo +toolchain`, `<<\EOF` backslash-heredoc, subshell parens, exec
+wrappers). Root cause = static parsing of arbitrary untrusted shell is BOTTOMLESS; a hand-rolled
+lexer can never be complete. RULING (architectural, my call under the mandate — dissolves the
+DL-21 whack-a-mole):
+- A false ACCUSATION from an incomplete parser violates §1.1.20 (skills surface findings +
+  suggested_next + UNKNOWNS, NEVER verdicts). So: the evidence-check BIASES TO UNKNOWN on ANY
+  parse ambiguity. A hard FM-3.2 discrepancy is emitted ONLY when a test-runner token is
+  confidently ABSENT across a confidently-parsed command; anything the lexer cannot confidently
+  interpret → UNKNOWN/low-confidence finding, never an accusation.
+- This flips the residual failure mode from "falsely accuse an honest agent" (unsafe, the whole
+  bug class) to "miss a real lie" (a false-NEGATIVE = the SAFE direction for an ADVISORY audit,
+  same false-dirty-never-false-clean precedent as the trust gate DL-12).
+- Fix the 3 concrete named gaps too (`#`, `+toolchain`, `<<\EOF`); document the lexer as
+  best-effort with residual classes; MAST report stays ADVISORY (provider-not-decider).
+- Zero-mass report (cross-unit): AuditReport::validate takes a produced_bytes signal — all-zero
+  contributions for a run that produced bytes → UNKNOWN/suspect, not silent-accept.
+Final W8 round dispatched with this reframed spec. W7fix + W8 (share hylla-workflow/lib.rs) commit
+together once W8 lands green. CI: separately, the ~58min "test job death" root-caused to a
+re-exec test holding nextest's pipe (46de2e9 stdio-detach fix) + nextest hang guard (dfca748);
+build succeeds in 12min, cache warming.
