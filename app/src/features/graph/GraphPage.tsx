@@ -1,30 +1,241 @@
-import Graph from "graphology";
+import "@react-sigma/core/lib/style.css";
+
+import { SigmaContainer } from "@react-sigma/core";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
+import { createHyllaClient, type HyllaClient } from "@/lib/hylla";
 import * as React from "react";
 import Sigma from "sigma";
 
+import type Graph from "graphology";
+
+import { guardTrust } from "../trust/gate";
+import { TrustDialog } from "../trust/TrustDialog";
+import { GraphCanvas, seedLayout } from "./GraphCanvas";
+import { NodeDetailPanel } from "./NodeDetailPanel";
+import { baseSigmaSettings, SIGMA_CANVAS_STYLE } from "./sigmaSettings";
+import { useGraphStore } from "./store";
+import { toGraphology } from "./toGraphology";
+import { useGraphData } from "./useGraphData";
+
+/** Trailing path segment → artifact id (basename); trailing slashes stripped. */
+function basename(p: string): string {
+  const parts = p.replace(/\/+$/, "").split("/");
+  return parts[parts.length - 1] || p;
+}
+
 /**
- * Placeholder graph page — the lazy 'graph' chunk's default export (FE1b/c
- * replace the body with the real Sigma-mounted, backend-fed renderer).
- *
- * WHY it imports graphology + sigma now: it anchors the vite manualChunks
- * routing (both land in the on-demand 'graph' chunk, NOT the eager graph-window
- * bundle) from unit one, so FE1b/c inherit a proven split rather than
- * discovering sigma leaked into eager preload later.
+ * Trust-gated ingest affordance (DL-26 R3) — a compact repo-path launcher wired
+ * through {@link guardTrust} so an `"unknown"` location raises the {@link TrustDialog}
+ * BEFORE any `/ingest` call. Fixed-position so it is reachable over every graph
+ * lifecycle state (empty AND the live canvas). Errors (deny / trust-check /
+ * ingest failure) surface as a `[role="alert"]`/`[data-tone="error"]`, never
+ * console-only (HYLLA.md §9).
  */
-export default function GraphPage(): React.ReactElement {
-  // Runtime refs keep graphology + sigma in the emitted chunk (defeats DCE);
-  // a bare empty model is the honest zero-state until FE1b wires the backend.
-  const nodeCount = React.useMemo(() => new Graph().order, []);
-  const rendererReady = typeof Sigma === "function";
+function IngestLauncher(): React.ReactElement {
+  // ONE client for the launcher's lifetime (trust + ingest wire). `useGraphData`
+  // owns its own — a second here is harmless (both are stateless transports).
+  const clientRef = React.useRef<HyllaClient | null>(null);
+  clientRef.current ??= createHyllaClient();
+  const client = clientRef.current;
+
+  const [repo, setRepo] = React.useState("");
+  const [error, setError] = React.useState<string | null>(null);
+  const [status, setStatus] = React.useState<string | null>(null);
+  const [busy, setBusy] = React.useState(false);
+
+  const submit = React.useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      const path = repo.trim();
+      if (!path) return;
+      setError(null);
+      setStatus(null);
+      await guardTrust({
+        client,
+        path,
+        kind: "repo",
+        warnings: [],
+        // Guarded action — only ever runs once the path is trusted / granted.
+        run: async () => {
+          setBusy(true);
+          try {
+            const summary = await client.ingestStart({
+              repo: path,
+              artifact: { artifact_id: basename(path), branch: "main" },
+              version: "0.0.0",
+            });
+            setStatus(`Ingested ${summary.nodes_written} nodes from ${path}.`);
+          } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+          } finally {
+            setBusy(false);
+          }
+        },
+        onDeny: () => setError(`Ingest denied — ${path} is not a trusted location.`),
+        onError: (message) => setError(message),
+      });
+    },
+    [client, repo],
+  );
 
   return (
-    <main className="flex min-h-dvh items-center justify-center p-6">
-      <div className="text-center text-sm text-muted-foreground">
-        <p>Graph window</p>
-        <p data-testid="graph-placeholder-status">
-          nodes: {nodeCount} · renderer: {rendererReady ? "ready" : "missing"}
+    <div className="fixed bottom-4 left-4 z-40 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2">
+      <form onSubmit={submit} className="flex gap-2" aria-label="Ingest a repository">
+        <Input
+          value={repo}
+          onChange={(e) => setRepo(e.target.value)}
+          placeholder="/path/to/repo"
+          aria-label="Repository path to ingest"
+          data-testid="ingest-repo-input"
+          disabled={busy}
+        />
+        <Button type="submit" disabled={busy || repo.trim() === ""} data-testid="ingest-submit">
+          Ingest
+        </Button>
+      </form>
+      {status && (
+        <p className="rounded-md bg-muted px-2 py-1 text-xs" role="status" data-testid="ingest-status">
+          {status}
         </p>
+      )}
+      {error && (
+        <Alert variant="destructive" data-tone="error" data-testid="ingest-error">
+          <AlertTitle>Ingest blocked</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+      <TrustDialog client={client} onError={setError} />
+    </div>
+  );
+}
+
+/**
+ * Graph window body: wires the live backend into the {@link useGraphStore} via
+ * {@link useGraphData}, and renders the lifecycle surface. FE1c mounts the
+ * Sigma renderer ({@link GraphCanvas}) in the ready state; FE1b's summary
+ * testids are retained sr-only so the data-layer acceptance stays assertable
+ * alongside the live canvas (no second visible HUD — GraphCanvas owns that).
+ * FE1d mounts {@link NodeDetailPanel} as a flex sibling of the canvas `<main>`
+ * (not inside it) so its `md:` docked width claims real layout space instead
+ * of overlapping the canvas — see that component's doc for the responsive
+ * overlay/dock shape.
+ *
+ * NEVER a blank canvas: `empty` → an explicit "ingest first" affordance,
+ * `error` → a `[role="alert"]`/`[data-tone="error"]` surface, `loading` → a
+ * spinner. The ready state shows the drained totals + the built graph's order/
+ * size so the live-growth acceptance is observable in the DOM.
+ */
+function GraphBody(): React.ReactElement {
+  useGraphData();
+
+  const status = useGraphStore((s) => s.status);
+  const view = useGraphStore((s) => s.view);
+  const head = useGraphStore((s) => s.head);
+  const error = useGraphStore((s) => s.error);
+
+  // Build the graphology model from the current view (idempotent; re-runs only
+  // when the view identity changes, i.e. on a head-delta refetch) and seed FA2
+  // start positions ON the fresh instance before it reaches SigmaContainer —
+  // sigma constructs with this exact graph (no lossy re-import). Mutating a
+  // memo-owned fresh object is safe (it is re-created per view).
+  const graph = React.useMemo(() => {
+    if (!view) return null;
+    const g = toGraphology(view);
+    seedLayout(g);
+    return g;
+  }, [view]);
+  // Sigma referenced to keep it in the 'graph' chunk (FE1a split); FE1c mounts it.
+  const rendererReady = typeof Sigma === "function";
+  // Rendered edge count can be < wire `edge_total`: edges whose endpoint was
+  // kind-filtered out of the view are dropped + COUNTED (never silent, §1.1.22).
+  // Surface both so the summary can't overstate what the model actually holds.
+  const droppedEdges = graph?.getAttribute("droppedEdges") ?? 0;
+
+  if (status === "error") {
+    return (
+      <div className="flex min-h-dvh items-center justify-center p-6">
+        <Alert variant="destructive" data-tone="error" className="max-w-md">
+          <AlertTitle>Graph unavailable</AlertTitle>
+          <AlertDescription>{error ?? "Failed to load the graph."}</AlertDescription>
+        </Alert>
       </div>
-    </main>
+    );
+  }
+
+  if (status === "empty") {
+    return (
+      <main className="flex min-h-dvh items-center justify-center p-6">
+        <div
+          className="text-center text-sm text-muted-foreground"
+          role="status"
+          data-testid="graph-empty"
+        >
+          <p className="font-medium text-foreground">Nothing ingested yet</p>
+          <p>Ingest a repository to populate the graph.</p>
+        </div>
+      </main>
+    );
+  }
+
+  if (status === "idle" || status === "loading" || !view || !graph) {
+    return (
+      <div
+        className="flex min-h-dvh items-center justify-center"
+        role="status"
+        aria-label="Loading graph"
+      >
+        <Spinner className="size-6" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative flex h-dvh w-full overflow-hidden">
+      <main
+        className="relative h-full min-w-0 flex-1 overflow-hidden"
+        data-testid="graph-canvas-root"
+      >
+        <SigmaContainer
+          graph={graph as unknown as Graph}
+          settings={baseSigmaSettings()}
+          style={SIGMA_CANVAS_STYLE}
+        >
+          <GraphCanvas graph={graph} />
+        </SigmaContainer>
+        {/* FE1b data-layer acceptance testids retained sr-only (screen-reader +
+            Playwright assertable) — the visible HUD lives in GraphCanvas. */}
+        <div className="sr-only" data-testid="graph-data-panel">
+          <p data-testid="graph-data-summary">
+            nodes: {view.node_total} · edges: {view.edge_total} · rendered:{" "}
+            {graph.order} · renderer: {rendererReady ? "ready" : "missing"}
+          </p>
+          <p data-testid="graph-edge-summary">
+            rendered edges: {graph.size}/{view.edge_total} (dropped: {droppedEdges})
+          </p>
+          <p data-testid="graph-head-summary">
+            head n/e/snap: {head?.node_count ?? 0}/{head?.edge_count ?? 0}/
+            {head?.max_snapshot ?? 0}
+          </p>
+        </div>
+      </main>
+      <NodeDetailPanel />
+    </div>
+  );
+}
+
+/**
+ * Graph window root: the lifecycle body ({@link GraphBody}) plus the always-mounted
+ * trust-gated {@link IngestLauncher}. The launcher sits OUTSIDE the status branches
+ * so its {@link TrustDialog} can surface over any state (empty / loading / ready).
+ */
+export default function GraphPage(): React.ReactElement {
+  return (
+    <>
+      <GraphBody />
+      <IngestLauncher />
+    </>
   );
 }
