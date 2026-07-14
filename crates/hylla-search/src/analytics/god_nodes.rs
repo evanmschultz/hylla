@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 
 use futures::StreamExt;
-use hylla_model::{Cursor, EdgeQuery, NodeId, NodeQuery, Page, Scope};
+use hylla_model::{Cursor, EdgeQuery, NodeId, NodeQuery, Page, Scope, SnapshotPredicate};
 use hylla_storage::Storage;
 use serde::{Deserialize, Serialize};
 
@@ -170,6 +170,13 @@ pub struct GodNodesResult {
 /// `scope` is `None`) by total degree, descending, returning at most `limit`
 /// entries.
 ///
+/// `at` bounds BOTH inner streams (degree-counting edges AND label nodes) to
+/// ONE snapshot (temporal correctness, RISKY): the caller resolves a pin to a
+/// concrete [`SnapshotPredicate::At`] and every row this ranking touches is
+/// window-filtered by it — a later-band node/edge is invisible at an earlier
+/// pin, and a GDD working-band row never surfaces in a committed-pinned rank.
+/// Nothing here reads HEAD-unbounded.
+///
 /// Degree itself is always computed over every edge in scope (never
 /// kind-filtered — a data-carrier node's edges still count toward whatever
 /// real decl they connect), but the ranked *candidate list* is filtered by
@@ -192,6 +199,7 @@ pub struct GodNodesResult {
 pub async fn god_nodes(
     storage: &dyn Storage,
     scope: Option<Scope>,
+    at: SnapshotPredicate,
     limit: NonZeroU32,
     include_kinds: &[String],
     include_all: bool,
@@ -201,6 +209,7 @@ pub async fn god_nodes(
 
     let mut edges = storage.edges(EdgeQuery {
         scope: scope.clone(),
+        snapshot: Some(at),
         ..Default::default()
     });
     while let Some(edge) = edges.next().await {
@@ -212,6 +221,7 @@ pub async fn god_nodes(
     let mut labels: HashMap<NodeId, (String, String)> = HashMap::new();
     let mut nodes = storage.nodes(NodeQuery {
         scope,
+        snapshot: Some(at),
         ..Default::default()
     });
     while let Some(node) = nodes.next().await {
@@ -290,18 +300,28 @@ mod tests {
 
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
-        Snapshot, SnapshotWindow,
+        Snapshot, SnapshotPredicate, SnapshotWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
 
+    /// The pin every non-temporal test reads at: the committed band-1 window
+    /// all fixture rows open at, so `At(committed(1))` contains them.
+    fn at1() -> SnapshotPredicate {
+        SnapshotPredicate::at(Snapshot::committed(1).unwrap())
+    }
+
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/god-nodes-fixture", "main").unwrap()
     }
 
     fn node(artifact: &ArtifactRef, segment: &str, name: &str) -> Node {
+        node_at(artifact, segment, name, Snapshot::committed(1).unwrap())
+    }
+
+    fn node_at(artifact: &ArtifactRef, segment: &str, name: &str, snap: Snapshot) -> Node {
         Node {
             core: NodeCore {
                 id: NodeIdBuilder::new(artifact).segment(segment).build(),
@@ -311,12 +331,16 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(snap),
             enrichment: None,
         }
     }
 
     fn edge(scope: Scope, from: &Node, to: &Node) -> Edge {
+        edge_at(scope, from, to, Snapshot::committed(1).unwrap())
+    }
+
+    fn edge_at(scope: Scope, from: &Node, to: &Node, snap: Snapshot) -> Edge {
         Edge {
             from: from.core.id.clone(),
             to: to.core.id.clone(),
@@ -326,7 +350,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(snap),
         }
     }
 
@@ -362,7 +386,7 @@ mod tests {
             .expect("apply");
 
         let limit = NonZeroU32::new(10).unwrap();
-        let result = god_nodes(&storage, Some(scope), limit, &[], false)
+        let result = god_nodes(&storage, Some(scope), at1(), limit, &[], false)
             .await
             .expect("god_nodes");
         assert!(!result.page.truncated);
@@ -401,7 +425,7 @@ mod tests {
             .expect("apply");
 
         let limit = NonZeroU32::new(2).unwrap();
-        let result = god_nodes(&storage, Some(scope), limit, &[], false)
+        let result = god_nodes(&storage, Some(scope), at1(), limit, &[], false)
             .await
             .expect("god_nodes");
         assert!(
@@ -482,7 +506,7 @@ mod tests {
 
         let limit = NonZeroU32::new(10).unwrap();
 
-        let default_result = god_nodes(&storage, Some(scope.clone()), limit, &[], false)
+        let default_result = god_nodes(&storage, Some(scope.clone()), at1(), limit, &[], false)
             .await
             .expect("god_nodes default");
         assert_eq!(
@@ -496,7 +520,7 @@ mod tests {
         );
         assert_eq!(default_result.page.items[0].id, decl.core.id);
 
-        let all_result = god_nodes(&storage, Some(scope), limit, &[], true)
+        let all_result = god_nodes(&storage, Some(scope), at1(), limit, &[], true)
             .await
             .expect("god_nodes include_all");
         assert_eq!(all_result.kind_filter, KindFilter::All);
@@ -511,6 +535,65 @@ mod tests {
         assert_eq!(
             all_result.page.items[0].id, blob_object.core.id,
             "with every kind ranked, the blob's raw fan-out degree outranks the decl"
+        );
+    }
+
+    /// Temporal correctness: a band-2 node/edge is invisible when the ranking
+    /// is pinned at band 1 — the `at` predicate bounds BOTH inner streams, so
+    /// `At(committed(1))` never counts an edge minted at band 2.
+    #[tokio::test]
+    async fn god_nodes_at_pin_n_never_ranks_a_node_minted_at_n_plus_1() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        // Band 1: a -> b.
+        let a = node(&artifact, "a.rs", "a");
+        let b = node(&artifact, "b.rs", "b");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![a.clone(), b.clone()],
+                edges: vec![edge(scope.clone(), &a, &b)],
+            })
+            .await
+            .expect("apply band 1");
+        // Band 2: a -> c (c and its edge only exist at band 2).
+        let two = Snapshot::committed(2).unwrap();
+        let c = node_at(&artifact, "c.rs", "c", two);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![c.clone()],
+                edges: vec![edge_at(scope.clone(), &a, &c, two)],
+            })
+            .await
+            .expect("apply band 2");
+
+        let limit = NonZeroU32::new(10).unwrap();
+        let at1 = god_nodes(&storage, Some(scope.clone()), at1(), limit, &[], false)
+            .await
+            .expect("god_nodes at band 1");
+        assert!(
+            at1.page.items.iter().all(|r| r.id != c.core.id),
+            "band-1 pin must never rank the band-2-only node c"
+        );
+
+        let at2 = god_nodes(
+            &storage,
+            Some(scope),
+            SnapshotPredicate::at(two),
+            limit,
+            &[],
+            false,
+        )
+        .await
+        .expect("god_nodes at band 2");
+        assert!(
+            at2.page.items.iter().any(|r| r.id == c.core.id),
+            "band-2 pin sees c once its edge is in-window"
         );
     }
 }

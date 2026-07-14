@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 
 use futures::StreamExt;
-use hylla_model::{EdgeQuery, NodeId, Scope};
+use hylla_model::{EdgeQuery, NodeId, Scope, SnapshotPredicate};
 use hylla_storage::Storage;
 
 use crate::SearchError;
@@ -40,19 +40,20 @@ pub const DEFAULT_NODE_BUDGET: u32 = 10_000;
 pub const DEFAULT_MAX_DEPTH: usize = 64;
 
 /// Finds the shortest (fewest-hops) directed path from `from` to `to` over
-/// every edge in `scope` (or the whole store when `scope` is `None`), using
-/// [`DEFAULT_NODE_BUDGET`]/[`DEFAULT_MAX_DEPTH`] as the search's explicit
-/// bounds. See [`shortest_path_bounded`] for a caller-supplied-bound variant
-/// and the full contract.
+/// every edge in `scope` (or the whole store when `scope` is `None`) AS OF
+/// `at`, using [`DEFAULT_NODE_BUDGET`]/[`DEFAULT_MAX_DEPTH`] as the search's
+/// explicit bounds. See [`shortest_path_bounded`] for a caller-supplied-bound
+/// variant and the full contract.
 pub async fn shortest_path(
     storage: &dyn Storage,
     scope: Option<Scope>,
+    at: SnapshotPredicate,
     from: NodeId,
     to: NodeId,
 ) -> Result<Option<Vec<NodeId>>, SearchError> {
     let node_budget =
         NonZeroU32::new(DEFAULT_NODE_BUDGET).expect("DEFAULT_NODE_BUDGET is a nonzero literal");
-    shortest_path_bounded(storage, scope, from, to, node_budget, DEFAULT_MAX_DEPTH).await
+    shortest_path_bounded(storage, scope, at, from, to, node_budget, DEFAULT_MAX_DEPTH).await
 }
 
 /// Finds the shortest (fewest-hops) directed path from `from` to `to`,
@@ -66,6 +67,12 @@ pub async fn shortest_path(
 /// trivially returns a one-element path without needing either endpoint to
 /// have an edge.
 ///
+/// `at` bounds EVERY per-frontier edge query to ONE snapshot (temporal
+/// correctness, RISKY): the BFS traverses only edges in-window at the pin, so a
+/// hop that only exists at a later band — hence a node reachable ONLY through
+/// that later edge — is genuinely unreachable at an earlier pin, and a working
+/// -band edit never opens a phantom shortcut in a committed-pinned search.
+///
 /// # Errors
 /// - Propagates any [`hylla_storage::StorageError`] from an edge stream.
 /// - Returns [`SearchError::NodeBudgetExceeded`] if the search would need to
@@ -78,6 +85,7 @@ pub async fn shortest_path(
 pub async fn shortest_path_bounded(
     storage: &dyn Storage,
     scope: Option<Scope>,
+    at: SnapshotPredicate,
     from: NodeId,
     to: NodeId,
     node_budget: NonZeroU32,
@@ -107,6 +115,7 @@ pub async fn shortest_path_bounded(
             let mut edges = storage.edges(EdgeQuery {
                 scope: scope.clone(),
                 from: Some(node.clone()),
+                snapshot: Some(at),
                 ..Default::default()
             });
             while let Some(edge) = edges.next().await {
@@ -153,18 +162,27 @@ fn reconstruct_path(parent_of: &HashMap<NodeId, Option<NodeId>>, to: NodeId) -> 
 mod tests {
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
-        Snapshot, SnapshotWindow,
+        Snapshot, SnapshotPredicate, SnapshotWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
 
+    /// The committed band-1 pin every non-temporal test searches at.
+    fn at1() -> SnapshotPredicate {
+        SnapshotPredicate::at(Snapshot::committed(1).unwrap())
+    }
+
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/shortest-path-fixture", "main").unwrap()
     }
 
     fn node(artifact: &ArtifactRef, segment: &str) -> Node {
+        node_at(artifact, segment, Snapshot::committed(1).unwrap())
+    }
+
+    fn node_at(artifact: &ArtifactRef, segment: &str, snap: Snapshot) -> Node {
         Node {
             core: NodeCore {
                 id: NodeIdBuilder::new(artifact).segment(segment).build(),
@@ -174,12 +192,16 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(snap),
             enrichment: None,
         }
     }
 
     fn edge(scope: Scope, from: &Node, to: &Node) -> Edge {
+        edge_at(scope, from, to, Snapshot::committed(1).unwrap())
+    }
+
+    fn edge_at(scope: Scope, from: &Node, to: &Node, snap: Snapshot) -> Edge {
         Edge {
             from: from.core.id.clone(),
             to: to.core.id.clone(),
@@ -189,7 +211,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(snap),
         }
     }
 
@@ -225,10 +247,16 @@ mod tests {
             .await
             .expect("apply");
 
-        let path = shortest_path(&storage, Some(scope), a.core.id.clone(), d.core.id.clone())
-            .await
-            .expect("shortest_path")
-            .expect("a path exists");
+        let path = shortest_path(
+            &storage,
+            Some(scope),
+            at1(),
+            a.core.id.clone(),
+            d.core.id.clone(),
+        )
+        .await
+        .expect("shortest_path")
+        .expect("a path exists");
         assert_eq!(
             path,
             vec![a.core.id, b.core.id, c.core.id, d.core.id],
@@ -258,6 +286,7 @@ mod tests {
         let path = shortest_path(
             &storage,
             Some(scope),
+            at1(),
             a.core.id.clone(),
             isolated.core.id.clone(),
         )
@@ -271,7 +300,7 @@ mod tests {
         let storage = store().await;
         let artifact = artifact();
         let a = node(&artifact, "a.rs");
-        let path = shortest_path(&storage, None, a.core.id.clone(), a.core.id.clone())
+        let path = shortest_path(&storage, None, at1(), a.core.id.clone(), a.core.id.clone())
             .await
             .expect("shortest_path")
             .expect("trivial path always exists");
@@ -313,6 +342,7 @@ mod tests {
         let path = shortest_path_bounded(
             &storage,
             Some(scope),
+            at1(),
             nodes[0].core.id.clone(),
             nodes[4].core.id.clone(),
             NonZeroU32::new(5).unwrap(),
@@ -340,6 +370,7 @@ mod tests {
         let err = shortest_path_bounded(
             &storage,
             Some(scope),
+            at1(),
             nodes[0].core.id.clone(),
             nodes[4].core.id.clone(),
             NonZeroU32::new(2).unwrap(),
@@ -366,6 +397,7 @@ mod tests {
         let err = shortest_path_bounded(
             &storage,
             Some(scope),
+            at1(),
             nodes[0].core.id.clone(),
             nodes[2].core.id.clone(),
             NonZeroU32::new(1_000).unwrap(),
@@ -377,5 +409,70 @@ mod tests {
             err,
             SearchError::MaxDepthExceeded { max_depth: 1 }
         ));
+    }
+
+    /// Temporal correctness: the ONLY route `a -> to` runs through a bridge node
+    /// `mid` whose two edges (`a -> mid`, `mid -> to`) are minted at band 2. At a
+    /// band-1 pin those edges are out-of-window, so `to` is genuinely
+    /// unreachable; at band 2 the full route appears.
+    #[tokio::test]
+    async fn shortest_path_at_pin_n_does_not_cross_a_node_that_only_exists_at_n_plus_1() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        // Band 1: a and to exist but with NO connecting edge.
+        let a = node(&artifact, "a.rs");
+        let to = node(&artifact, "to.rs");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![a.clone(), to.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply band 1");
+        // Band 2: the bridge `mid` + both edges that make `to` reachable.
+        let two = Snapshot::committed(2).unwrap();
+        let mid = node_at(&artifact, "mid.rs", two);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![mid.clone()],
+                edges: vec![
+                    edge_at(scope.clone(), &a, &mid, two),
+                    edge_at(scope.clone(), &mid, &to, two),
+                ],
+            })
+            .await
+            .expect("apply band 2");
+
+        let at_1 = shortest_path(
+            &storage,
+            Some(scope.clone()),
+            at1(),
+            a.core.id.clone(),
+            to.core.id.clone(),
+        )
+        .await
+        .expect("shortest_path at band 1");
+        assert_eq!(
+            at_1, None,
+            "at band 1 the band-2 bridge is out-of-window, so `to` is unreachable"
+        );
+
+        let at_2 = shortest_path(
+            &storage,
+            Some(scope),
+            SnapshotPredicate::at(two),
+            a.core.id.clone(),
+            to.core.id.clone(),
+        )
+        .await
+        .expect("shortest_path at band 2")
+        .expect("the full route exists at band 2");
+        assert_eq!(at_2, vec![a.core.id, mid.core.id, to.core.id]);
     }
 }

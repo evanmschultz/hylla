@@ -14,30 +14,44 @@ use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::search::{ToolError, artifact_scope, parse_node_id, visible};
+use super::search::{ToolError, parse_node_id, visible};
 use crate::HyllaServer;
 
-/// Wire params shared by every analytics tool that accepts an optional
-/// artifact scope.
+/// Wire params for `hylla_graph_stats` — the mandatory authority triple every
+/// bounded read tool now carries (G14-B4a): the aggregate is
+/// artifact/branch/snapshot-pinned BEFORE any storage touch via
+/// [`HyllaServer::resolve_authority`], never the retired optional-pair widening.
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct ScopedParams {
-    /// Restrict to one artifact — must be given together with `branch`.
+#[serde(deny_unknown_fields)]
+pub struct GraphStatsParams {
+    /// The bound artifact this aggregate reads — MANDATORY authority.
+    pub artifact_id: String,
+    /// The bound artifact's branch — MANDATORY; branch is an identity key.
+    pub branch: String,
+    /// The snapshot pin this read is fixed at, in canonical wire spelling
+    /// (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`).
+    pub version_pin: String,
+    /// Optional fixed diff window (`<lower>..<upper>`); resolved upper may never
+    /// exceed the pin.
     #[serde(default)]
-    pub artifact_id: Option<String>,
-    /// The artifact's branch — must be given together with `artifact_id`.
-    #[serde(default)]
-    pub branch: Option<String>,
+    pub version_range: Option<String>,
 }
 
 /// Wire params for `hylla_god_nodes`.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GodNodesParams {
-    /// Restrict to one artifact — must be given together with `branch`.
+    /// The bound artifact this ranking reads — MANDATORY authority.
+    pub artifact_id: String,
+    /// The bound artifact's branch — MANDATORY; branch is an identity key.
+    pub branch: String,
+    /// The snapshot pin this read is fixed at, in canonical wire spelling
+    /// (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`).
+    pub version_pin: String,
+    /// Optional fixed diff window (`<lower>..<upper>`); resolved upper may never
+    /// exceed the pin.
     #[serde(default)]
-    pub artifact_id: Option<String>,
-    /// The artifact's branch — must be given together with `artifact_id`.
-    #[serde(default)]
-    pub branch: Option<String>,
+    pub version_range: Option<String>,
     /// Maximum number of ranked nodes to return; required (SPEC §1.1.22 NO
     /// SILENT CAPS — there is no default `limit`).
     pub limit: u32,
@@ -89,13 +103,19 @@ pub struct GodNodesOutput {
 
 /// Wire params for `hylla_shortest_path`.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ShortestPathParams {
-    /// Restrict to one artifact — must be given together with `branch`.
+    /// The bound artifact this search reads — MANDATORY authority.
+    pub artifact_id: String,
+    /// The bound artifact's branch — MANDATORY; branch is an identity key.
+    pub branch: String,
+    /// The snapshot pin this read is fixed at, in canonical wire spelling
+    /// (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`).
+    pub version_pin: String,
+    /// Optional fixed diff window (`<lower>..<upper>`); resolved upper may never
+    /// exceed the pin.
     #[serde(default)]
-    pub artifact_id: Option<String>,
-    /// The artifact's branch — must be given together with `artifact_id`.
-    #[serde(default)]
-    pub branch: Option<String>,
+    pub version_range: Option<String>,
     /// The path's starting node id.
     pub from: String,
     /// The path's ending node id.
@@ -128,6 +148,28 @@ pub struct GraphStatsOutput {
     pub edges_by_kind: std::collections::BTreeMap<String, u64>,
     /// Edge count per confidence tier.
     pub edges_by_confidence_tier: std::collections::BTreeMap<String, u64>,
+}
+
+/// Wire params for `hylla_community` (G14-B4b): the concept CATALOGUE is
+/// corpus-global metadata, but MEMBERSHIP is now authority-pinned — a bound
+/// call returns only the members reachable at this artifact/branch/snapshot,
+/// never every branch's members. Carries the same mandatory authority triple
+/// every bounded read tool does.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommunityParams {
+    /// The bound artifact whose members this read surfaces — MANDATORY
+    /// authority.
+    pub artifact_id: String,
+    /// The bound artifact's branch — MANDATORY; branch is an identity key.
+    pub branch: String,
+    /// The snapshot pin membership is fixed at, in canonical wire spelling
+    /// (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`).
+    pub version_pin: String,
+    /// Optional fixed diff window (`<lower>..<upper>`); resolved upper may never
+    /// exceed the pin.
+    #[serde(default)]
+    pub version_range: Option<String>,
 }
 
 /// One concept group, wire-shaped.
@@ -191,7 +233,7 @@ impl HyllaServer {
     )]
     async fn hylla_graph_stats_tool(
         &self,
-        Parameters(params): Parameters<ScopedParams>,
+        Parameters(params): Parameters<GraphStatsParams>,
     ) -> Result<Json<GraphStatsOutput>, rmcp::ErrorData> {
         self.scope().check_tool("hylla_graph_stats")?;
         self.run_graph_stats(params)
@@ -200,14 +242,18 @@ impl HyllaServer {
             .map_err(rmcp::ErrorData::from)
     }
 
-    /// Corpus concept groups with full membership (graphify parity).
+    /// Corpus concept groups with authority-pinned membership (graphify
+    /// parity).
     #[tool(
         name = "hylla_community",
-        description = "Lists corpus concept groups as communities with their member nodes."
+        description = "Lists corpus concept groups; membership pinned to the bound artifact/branch/snapshot."
     )]
-    async fn hylla_community_tool(&self) -> Result<Json<CommunityOutput>, rmcp::ErrorData> {
+    async fn hylla_community_tool(
+        &self,
+        Parameters(params): Parameters<CommunityParams>,
+    ) -> Result<Json<CommunityOutput>, rmcp::ErrorData> {
         self.scope().check_tool("hylla_community")?;
-        self.run_community()
+        self.run_community(params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -235,12 +281,25 @@ fn describe_kind_filter(filter: &hylla_search::analytics::KindFilter) -> String 
 
 impl HyllaServer {
     async fn run_god_nodes(&self, params: GodNodesParams) -> Result<GodNodesOutput, ToolError> {
-        let scope = artifact_scope(params.artifact_id.as_deref(), params.branch.as_deref())?;
+        // Authority mandatory: artifact+branch+snapshot resolved BEFORE storage;
+        // `bounded.at` (the resolved pin) bounds EVERY inner node/edge stream,
+        // and the bound artifact scope replaces the retired optional-pair
+        // widening (G14-B4a temporal correctness).
+        let bounded = self
+            .resolve_authority(
+                params.artifact_id,
+                params.branch,
+                &params.version_pin,
+                params.version_range.as_deref(),
+            )
+            .await?;
+        let scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
         let limit = NonZeroU32::new(params.limit).ok_or(ToolError::ZeroBound { field: "limit" })?;
 
         let result = hylla_search::analytics::god_nodes(
             self.storage(),
-            scope,
+            Some(scope),
+            bounded.at,
             limit,
             &params.include_kinds,
             params.include_all,
@@ -273,19 +332,51 @@ impl HyllaServer {
         &self,
         params: ShortestPathParams,
     ) -> Result<ShortestPathOutput, ToolError> {
-        let scope = artifact_scope(params.artifact_id.as_deref(), params.branch.as_deref())?;
+        // Authority mandatory: `bounded.at` bounds every per-frontier edge query,
+        // so a route through a node/edge that only exists at a later band is
+        // genuinely unreachable at an earlier pin (G14-B4a temporal correctness).
+        let bounded = self
+            .resolve_authority(
+                params.artifact_id,
+                params.branch,
+                &params.version_pin,
+                params.version_range.as_deref(),
+            )
+            .await?;
+        let scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
         let from = parse_node_id(params.from);
         let to = parse_node_id(params.to);
 
-        let found = hylla_search::analytics::shortest_path(self.storage(), scope, from, to).await?;
+        let found = hylla_search::analytics::shortest_path(
+            self.storage(),
+            Some(scope),
+            bounded.at,
+            from,
+            to,
+        )
+        .await?;
         Ok(ShortestPathOutput {
             path: found.map(|hops| hops.into_iter().map(|id| id.to_string()).collect()),
         })
     }
 
-    async fn run_graph_stats(&self, params: ScopedParams) -> Result<GraphStatsOutput, ToolError> {
-        let scope = artifact_scope(params.artifact_id.as_deref(), params.branch.as_deref())?;
-        let stats = hylla_search::analytics::graph_stats(self.storage(), scope).await?;
+    async fn run_graph_stats(
+        &self,
+        params: GraphStatsParams,
+    ) -> Result<GraphStatsOutput, ToolError> {
+        // Authority mandatory: counts are AS OF `bounded.at`, never a
+        // HEAD-unbounded aggregate over another branch/band (G14-B4a).
+        let bounded = self
+            .resolve_authority(
+                params.artifact_id,
+                params.branch,
+                &params.version_pin,
+                params.version_range.as_deref(),
+            )
+            .await?;
+        let scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
+        let stats =
+            hylla_search::analytics::graph_stats(self.storage(), Some(scope), bounded.at).await?;
         Ok(GraphStatsOutput {
             node_count: stats.node_count,
             edge_count: stats.edge_count,
@@ -295,9 +386,23 @@ impl HyllaServer {
         })
     }
 
-    async fn run_community(&self) -> Result<CommunityOutput, ToolError> {
+    async fn run_community(&self, params: CommunityParams) -> Result<CommunityOutput, ToolError> {
+        // Authority mandatory: membership is pinned to ONE artifact+branch AS OF
+        // `bounded.at` BEFORE any storage touch (G14-B4b). The concept CATALOGUE
+        // stays corpus-global (metadata, one per slug); only the members are
+        // scope/snapshot-bounded, so a bound spawn never sees another branch's
+        // members or a not-yet-committed successor's.
+        let bounded = self
+            .resolve_authority(
+                params.artifact_id,
+                params.branch,
+                &params.version_pin,
+                params.version_range.as_deref(),
+            )
+            .await?;
+
         // Every `Community` is rooted at a `concept.Concept` node (see
-        // `hylla_search::analytics::get_community`'s own doc), so the
+        // `hylla_search::analytics::get_community_bounded`'s own doc), so the
         // concept-level gate is the same check for all of them; individual
         // member kinds aren't checked because `Community` doesn't carry
         // per-member kind data to filter on (a caller wanting per-member
@@ -309,16 +414,21 @@ impl HyllaServer {
             });
         }
 
-        let communities = hylla_search::analytics::get_community(self.storage())
-            .await?
-            .into_iter()
-            .map(|c| CommunityDto {
-                concept_id: c.concept_id.to_string(),
-                slug: c.slug,
-                summary: c.summary,
-                members: c.members.into_iter().map(|id| id.to_string()).collect(),
-            })
-            .collect();
+        let member_scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
+        let communities = hylla_search::analytics::get_community_bounded(
+            self.storage(),
+            Some(member_scope),
+            Some(bounded.at),
+        )
+        .await?
+        .into_iter()
+        .map(|c| CommunityDto {
+            concept_id: c.concept_id.to_string(),
+            slug: c.slug,
+            summary: c.summary,
+            members: c.members.into_iter().map(|id| id.to_string()).collect(),
+        })
+        .collect();
         Ok(CommunityOutput { communities })
     }
 }
@@ -329,20 +439,49 @@ mod tests {
 
     use hylla_concept::handlers::corpus_concept_namespace;
     use hylla_model::{
-        ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
-        Scope, Snapshot, SnapshotWindow,
+        ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, HashHex, Node, NodeCore,
+        NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
     };
+    use hylla_storage::WorkingAdvance;
     use hylla_storage_libsql::LibsqlStorage;
+    use hylla_test_support::fixtures::make_located_node;
     use pretty_assertions::assert_eq;
 
     use super::*;
     use crate::ScopeBinding;
 
+    /// xxHash64-shaped `region_hash` a first-edit working advance anchors on.
+    const REGION_HEX: &str = "ef46db3751d8e999";
+    /// Wire pin spelling for committed band 1 (`committed(1).value() == SCALE`).
+    const PIN_BAND_1: &str = "snapshot:1000000";
+    /// Wire pin spelling for committed band 2.
+    const PIN_BAND_2: &str = "snapshot:2000000";
+
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/mcp-analytics-fixture", "main").unwrap()
     }
 
+    fn dev_artifact() -> ArtifactRef {
+        ArtifactRef::new("github.com/hylla-io/mcp-analytics-fixture", "dev").unwrap()
+    }
+
     fn node(artifact: &ArtifactRef, segment: &str, kind: &str, name: &str) -> Node {
+        node_at(
+            artifact,
+            segment,
+            kind,
+            name,
+            Snapshot::committed(1).unwrap(),
+        )
+    }
+
+    fn node_at(
+        artifact: &ArtifactRef,
+        segment: &str,
+        kind: &str,
+        name: &str,
+        snap: Snapshot,
+    ) -> Node {
         Node {
             core: NodeCore {
                 id: NodeIdBuilder::new(artifact).segment(segment).build(),
@@ -352,12 +491,16 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(snap),
             enrichment: None,
         }
     }
 
     fn edge(scope: Scope, from: &Node, to: &Node) -> Edge {
+        edge_at(scope, from, to, Snapshot::committed(1).unwrap())
+    }
+
+    fn edge_at(scope: Scope, from: &Node, to: &Node, snap: Snapshot) -> Edge {
         Edge {
             from: from.core.id.clone(),
             to: to.core.id.clone(),
@@ -367,7 +510,49 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(snap),
+        }
+    }
+
+    /// Full-authority `hylla_god_nodes` params pinned at `pin`, default filter.
+    fn god_params(artifact: &ArtifactRef, pin: &str) -> GodNodesParams {
+        GodNodesParams {
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            version_pin: pin.into(),
+            version_range: None,
+            limit: 10,
+            include_kinds: Vec::new(),
+            include_all: false,
+        }
+    }
+
+    fn stats_params(artifact: &ArtifactRef, pin: &str) -> GraphStatsParams {
+        GraphStatsParams {
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            version_pin: pin.into(),
+            version_range: None,
+        }
+    }
+
+    fn community_params(artifact: &ArtifactRef, pin: &str) -> CommunityParams {
+        CommunityParams {
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            version_pin: pin.into(),
+            version_range: None,
+        }
+    }
+
+    fn path_params(artifact: &ArtifactRef, pin: &str, from: &str, to: &str) -> ShortestPathParams {
+        ShortestPathParams {
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            version_pin: pin.into(),
+            version_range: None,
+            from: from.into(),
+            to: to.into(),
         }
     }
 
@@ -391,6 +576,29 @@ mod tests {
         HyllaServer::new(binding, Arc::new(storage))
     }
 
+    /// Applies each `(scope, nodes, edges)` changeset in order so a fixture can
+    /// span multiple committed bands and/or branches (forward-only per
+    /// artifact+branch); a single `apply` cannot mint band N then band N+1.
+    async fn server_with_bands(
+        changesets: Vec<(Scope, Vec<Node>, Vec<Edge>)>,
+        binding: ScopeBinding,
+    ) -> HyllaServer {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        for (scope, nodes, edges) in changesets {
+            storage
+                .apply(ChangeSet {
+                    scope,
+                    evict_file_paths: Vec::new(),
+                    nodes,
+                    edges,
+                })
+                .await
+                .expect("apply band");
+        }
+        HyllaServer::new(binding, Arc::new(storage))
+    }
+
     #[tokio::test]
     async fn hylla_god_nodes_ranks_the_hub_first_and_reports_no_truncation() {
         let artifact = artifact();
@@ -407,13 +615,7 @@ mod tests {
         .await;
 
         let out = server
-            .run_god_nodes(GodNodesParams {
-                artifact_id: Some(artifact.artifact_id.to_string()),
-                branch: Some(artifact.branch.to_string()),
-                limit: 10,
-                include_kinds: Vec::new(),
-                include_all: false,
-            })
+            .run_god_nodes(god_params(&artifact, PIN_BAND_1))
             .await
             .expect("god_nodes");
         assert!(!out.truncated);
@@ -450,15 +652,8 @@ mod tests {
         )
         .await;
 
-        let default_params = GodNodesParams {
-            artifact_id: Some(artifact.artifact_id.to_string()),
-            branch: Some(artifact.branch.to_string()),
-            limit: 10,
-            include_kinds: Vec::new(),
-            include_all: false,
-        };
         let default_out = server
-            .run_god_nodes(default_params)
+            .run_god_nodes(god_params(&artifact, PIN_BAND_1))
             .await
             .expect("god_nodes default");
         assert!(
@@ -467,11 +662,8 @@ mod tests {
         );
 
         let include_all_params = GodNodesParams {
-            artifact_id: Some(artifact.artifact_id.to_string()),
-            branch: Some(artifact.branch.to_string()),
-            limit: 10,
-            include_kinds: Vec::new(),
             include_all: true,
+            ..god_params(&artifact, PIN_BAND_1)
         };
         let include_all_out = server
             .run_god_nodes(include_all_params)
@@ -489,20 +681,18 @@ mod tests {
 
     #[tokio::test]
     async fn hylla_god_nodes_rejects_a_zero_limit() {
+        let artifact = artifact();
         let server = server_with(
+            vec![node(&artifact, "a.rs", "code.Function", "a")],
             Vec::new(),
-            Vec::new(),
-            Scope::Artifact(artifact()),
+            Scope::Artifact(artifact.clone()),
             ScopeBinding::unrestricted(),
         )
         .await;
         let err = server
             .run_god_nodes(GodNodesParams {
-                artifact_id: None,
-                branch: None,
                 limit: 0,
-                include_kinds: Vec::new(),
-                include_all: false,
+                ..god_params(&artifact, PIN_BAND_1)
             })
             .await
             .expect_err("limit=0 must be rejected");
@@ -526,12 +716,12 @@ mod tests {
         .await;
 
         let out = server
-            .run_shortest_path(ShortestPathParams {
-                artifact_id: Some(artifact.artifact_id.to_string()),
-                branch: Some(artifact.branch.to_string()),
-                from: a.core.id.to_string(),
-                to: c.core.id.to_string(),
-            })
+            .run_shortest_path(path_params(
+                &artifact,
+                PIN_BAND_1,
+                &a.core.id.to_string(),
+                &c.core.id.to_string(),
+            ))
             .await
             .expect("shortest_path");
         assert_eq!(
@@ -554,14 +744,396 @@ mod tests {
         let server = server_with(vec![a, b], edges, scope, ScopeBinding::unrestricted()).await;
 
         let out = server
-            .run_graph_stats(ScopedParams {
-                artifact_id: Some(artifact.artifact_id.to_string()),
-                branch: Some(artifact.branch.to_string()),
-            })
+            .run_graph_stats(stats_params(&artifact, PIN_BAND_1))
             .await
             .expect("graph_stats");
         assert_eq!(out.node_count, 2);
         assert_eq!(out.edge_count, 1);
+    }
+
+    // --- AC4 temporal/authority matrix, per rewired tool -------------------
+
+    /// A two-band, two-branch fixture: main carries `a -> b` at band 1 and a
+    /// band-2-only node `c` (with `a -> c`); dev carries a RANKABLE `d -> e`
+    /// (so a branch-leak would actually surface `d`, not merely omit an
+    /// edgeless node).
+    async fn temporal_server() -> (HyllaServer, Node, Node, Node) {
+        let main = artifact();
+        let dev = dev_artifact();
+        let main_scope = Scope::Artifact(main.clone());
+        let dev_scope = Scope::Artifact(dev.clone());
+        let a = node(&main, "a.rs", "code.Function", "a");
+        let b = node(&main, "b.rs", "code.Function", "b");
+        let two = Snapshot::committed(2).unwrap();
+        let c = node_at(&main, "c.rs", "code.Function", "c", two);
+        let d = node(&dev, "d.rs", "code.Function", "d");
+        let e = node(&dev, "e.rs", "code.Function", "e");
+        let server = server_with_bands(
+            vec![
+                (
+                    main_scope.clone(),
+                    vec![a.clone(), b.clone()],
+                    vec![edge(main_scope.clone(), &a, &b)],
+                ),
+                (
+                    main_scope.clone(),
+                    vec![c.clone()],
+                    vec![edge_at(main_scope.clone(), &a, &c, two)],
+                ),
+                (
+                    dev_scope.clone(),
+                    vec![d.clone(), e.clone()],
+                    vec![edge(dev_scope.clone(), &d, &e)],
+                ),
+            ],
+            ScopeBinding::unrestricted(),
+        )
+        .await;
+        (server, a, c, d)
+    }
+
+    #[tokio::test]
+    async fn hylla_god_nodes_pin_n_cannot_see_n_plus_1() {
+        let (server, _a, c, _d) = temporal_server().await;
+        let artifact = artifact();
+        let at1 = server
+            .run_god_nodes(god_params(&artifact, PIN_BAND_1))
+            .await
+            .expect("god_nodes band 1");
+        assert!(
+            at1.items.iter().all(|i| i.id != c.core.id.to_string()),
+            "band-1 pin must never rank the band-2-only node c"
+        );
+        let at2 = server
+            .run_god_nodes(god_params(&artifact, PIN_BAND_2))
+            .await
+            .expect("god_nodes band 2");
+        assert!(
+            at2.items.iter().any(|i| i.id == c.core.id.to_string()),
+            "band-2 pin sees c once its edge is in-window"
+        );
+    }
+
+    #[tokio::test]
+    async fn hylla_god_nodes_branch_a_cannot_see_branch_b() {
+        let (server, _a, _c, d) = temporal_server().await;
+        let main = artifact();
+        let out = server
+            .run_god_nodes(GodNodesParams {
+                include_all: true,
+                ..god_params(&main, "@LATEST")
+            })
+            .await
+            .expect("god_nodes main");
+        assert!(
+            out.items.iter().all(|i| i.id != d.core.id.to_string()),
+            "a main-bound ranking never surfaces a dev-branch node"
+        );
+    }
+
+    #[tokio::test]
+    async fn hylla_god_nodes_working_row_never_surfaces() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        // Committed located node + a leaf it links to, so it ranks by degree.
+        let mut hub = make_located_node(
+            &artifact,
+            "hub.rs",
+            Snapshot::committed(1).unwrap().value(),
+            REGION_HEX,
+        );
+        hub.core.name = "committedhubname".into();
+        let leaf = node(&artifact, "leaf.rs", "code.Function", "leaf");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![hub.clone(), leaf.clone()],
+                edges: vec![edge(scope.clone(), &hub, &leaf)],
+            })
+            .await
+            .expect("apply committed");
+        // In-flight working rename — never a committed row.
+        let mut wip = make_located_node(&artifact, "hub.rs", 0, REGION_HEX);
+        wip.core.name = "workinginflightname".into();
+        storage
+            .advance_working(WorkingAdvance {
+                node: wip,
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_HEX).unwrap(),
+            })
+            .await
+            .expect("advance working");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let out = server
+            .run_god_nodes(god_params(&artifact, "@LATEST"))
+            .await
+            .expect("god_nodes");
+        let hub_rank = out
+            .items
+            .iter()
+            .find(|i| i.id == hub.core.id.to_string())
+            .expect("the committed hub still ranks");
+        assert_eq!(
+            hub_rank.name, "committedhubname",
+            "the committed name surfaces; the working-band rename never does"
+        );
+        assert!(
+            out.items.iter().all(|i| i.name != "workinginflightname"),
+            "a working-band edit must never surface in a committed-pinned ranking"
+        );
+    }
+
+    #[tokio::test]
+    async fn hylla_god_nodes_partial_authority_is_authority_missing_before_storage() {
+        let artifact = artifact();
+        let server = server_with(
+            Vec::new(),
+            Vec::new(),
+            Scope::Artifact(artifact.clone()),
+            ScopeBinding::unrestricted(),
+        )
+        .await;
+        let err = server
+            .run_god_nodes(GodNodesParams {
+                artifact_id: String::new(),
+                ..god_params(&artifact, PIN_BAND_1)
+            })
+            .await
+            .expect_err("empty artifact_id must fail loud");
+        assert!(matches!(
+            err,
+            ToolError::Scope(crate::McpError::AuthorityMissing { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn hylla_graph_stats_pin_n_cannot_see_n_plus_1() {
+        let (server, _a, _c, _d) = temporal_server().await;
+        let artifact = artifact();
+        let at1 = server
+            .run_graph_stats(stats_params(&artifact, PIN_BAND_1))
+            .await
+            .expect("graph_stats band 1");
+        assert_eq!(at1.node_count, 2, "band-1 pin counts only a + b");
+        let at2 = server
+            .run_graph_stats(stats_params(&artifact, PIN_BAND_2))
+            .await
+            .expect("graph_stats band 2");
+        assert_eq!(at2.node_count, 3, "band-2 pin counts a + b + c");
+    }
+
+    #[tokio::test]
+    async fn hylla_graph_stats_branch_a_cannot_see_branch_b() {
+        let (server, _a, _c, _d) = temporal_server().await;
+        let dev = dev_artifact();
+        let out = server
+            .run_graph_stats(stats_params(&dev, "@LATEST"))
+            .await
+            .expect("graph_stats dev");
+        assert_eq!(
+            out.node_count, 2,
+            "the dev branch sees only its own d + e, never main's a/b/c rows"
+        );
+    }
+
+    #[tokio::test]
+    async fn hylla_graph_stats_working_row_never_surfaces() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let seed = make_located_node(
+            &artifact,
+            "wip.rs",
+            Snapshot::committed(1).unwrap().value(),
+            REGION_HEX,
+        );
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![seed.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply committed");
+        let mut wip = make_located_node(&artifact, "wip.rs", 0, REGION_HEX);
+        wip.core.name = "workinginflightname".into();
+        storage
+            .advance_working(WorkingAdvance {
+                node: wip,
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_HEX).unwrap(),
+            })
+            .await
+            .expect("advance working");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let out = server
+            .run_graph_stats(stats_params(&artifact, "@LATEST"))
+            .await
+            .expect("graph_stats");
+        assert_eq!(
+            out.node_count, 1,
+            "the working-band row must never be counted on top of the committed row"
+        );
+    }
+
+    #[tokio::test]
+    async fn hylla_graph_stats_partial_authority_is_authority_missing_before_storage() {
+        let artifact = artifact();
+        let server = server_with(
+            Vec::new(),
+            Vec::new(),
+            Scope::Artifact(artifact.clone()),
+            ScopeBinding::unrestricted(),
+        )
+        .await;
+        let err = server
+            .run_graph_stats(GraphStatsParams {
+                artifact_id: String::new(),
+                ..stats_params(&artifact, PIN_BAND_1)
+            })
+            .await
+            .expect_err("empty artifact_id must fail loud");
+        assert!(matches!(
+            err,
+            ToolError::Scope(crate::McpError::AuthorityMissing { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn hylla_shortest_path_pin_n_cannot_cross_a_node_that_only_exists_at_n_plus_1() {
+        let (server, a, c, _d) = temporal_server().await;
+        let artifact = artifact();
+        // The ONLY route a -> c runs through the band-2 edge a -> c.
+        let at1 = server
+            .run_shortest_path(path_params(
+                &artifact,
+                PIN_BAND_1,
+                &a.core.id.to_string(),
+                &c.core.id.to_string(),
+            ))
+            .await
+            .expect("shortest_path band 1");
+        assert_eq!(
+            at1.path, None,
+            "band-1 pin cannot reach the band-2-only node c"
+        );
+        let at2 = server
+            .run_shortest_path(path_params(
+                &artifact,
+                PIN_BAND_2,
+                &a.core.id.to_string(),
+                &c.core.id.to_string(),
+            ))
+            .await
+            .expect("shortest_path band 2");
+        assert_eq!(
+            at2.path,
+            Some(vec![a.core.id.to_string(), c.core.id.to_string()]),
+            "band-2 pin reaches c directly"
+        );
+    }
+
+    #[tokio::test]
+    async fn hylla_shortest_path_branch_a_cannot_see_branch_b() {
+        let (server, a, _c, d) = temporal_server().await;
+        let main = artifact();
+        // `a` is a main node, `d` a dev node — a main-bound search can never
+        // even resolve, let alone reach, a dev-branch endpoint.
+        let out = server
+            .run_shortest_path(path_params(
+                &main,
+                "@LATEST",
+                &a.core.id.to_string(),
+                &d.core.id.to_string(),
+            ))
+            .await
+            .expect("shortest_path main");
+        assert_eq!(out.path, None, "no path crosses the branch boundary");
+    }
+
+    #[tokio::test]
+    async fn hylla_shortest_path_working_row_never_surfaces() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        // Committed a -> b (b located so it can take a working advance).
+        let a = node(&artifact, "a.rs", "code.Function", "a");
+        let mut b = make_located_node(
+            &artifact,
+            "b.rs",
+            Snapshot::committed(1).unwrap().value(),
+            REGION_HEX,
+        );
+        b.core.name = "committedbname".into();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![a.clone(), b.clone()],
+                edges: vec![edge(scope.clone(), &a, &b)],
+            })
+            .await
+            .expect("apply committed");
+        // Working rename of b — a node-only in-flight edit; shortest_path reads
+        // edges (committed band only), so the working row is structurally
+        // invisible to it and cannot perturb the route.
+        let mut wip = make_located_node(&artifact, "b.rs", 0, REGION_HEX);
+        wip.core.name = "workinginflightname".into();
+        storage
+            .advance_working(WorkingAdvance {
+                node: wip,
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_HEX).unwrap(),
+            })
+            .await
+            .expect("advance working");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let out = server
+            .run_shortest_path(path_params(
+                &artifact,
+                "@LATEST",
+                &a.core.id.to_string(),
+                &b.core.id.to_string(),
+            ))
+            .await
+            .expect("shortest_path");
+        assert_eq!(
+            out.path,
+            Some(vec![a.core.id.to_string(), b.core.id.to_string()]),
+            "the committed route is found unchanged; the working-band edit never surfaces"
+        );
+    }
+
+    #[tokio::test]
+    async fn hylla_shortest_path_partial_authority_is_authority_missing_before_storage() {
+        let artifact = artifact();
+        let server = server_with(
+            Vec::new(),
+            Vec::new(),
+            Scope::Artifact(artifact.clone()),
+            ScopeBinding::unrestricted(),
+        )
+        .await;
+        let err = server
+            .run_shortest_path(ShortestPathParams {
+                artifact_id: String::new(),
+                ..path_params(&artifact, PIN_BAND_1, "from", "to")
+            })
+            .await
+            .expect_err("empty artifact_id must fail loud");
+        assert!(matches!(
+            err,
+            ToolError::Scope(crate::McpError::AuthorityMissing { .. })
+        ));
     }
 
     #[tokio::test]
@@ -579,7 +1151,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
         };
         let member = node(&artifact, "member.rs", "code.Function", "member");
@@ -592,7 +1164,7 @@ mod tests {
             algo_provenance: "human-curated".into(),
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         };
 
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
@@ -608,7 +1180,7 @@ mod tests {
             .expect("concept apply");
         storage
             .apply(ChangeSet {
-                scope: Scope::Artifact(artifact),
+                scope: Scope::Artifact(artifact.clone()),
                 evict_file_paths: Vec::new(),
                 nodes: vec![member.clone()],
                 edges: vec![expresses],
@@ -617,9 +1189,234 @@ mod tests {
             .expect("member apply");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
-        let out = server.run_community().await.expect("community");
+        let out = server
+            .run_community(community_params(&artifact, PIN_BAND_1))
+            .await
+            .expect("community");
         assert_eq!(out.communities.len(), 1);
         assert_eq!(out.communities[0].slug, "binary-search");
         assert_eq!(out.communities[0].members, vec![member.core.id.to_string()]);
+    }
+
+    // --- AC4 community authority matrix ------------------------------------
+
+    /// Builds a corpus concept `expressed` from main (band 1) + a band-2 main
+    /// member + dev (band 1), so a bound `hylla_community` read can be probed
+    /// for branch/pin/working leaks. Returns `(server, main_b1, main_b2, dev)`
+    /// member nodes.
+    async fn community_server() -> (HyllaServer, Node, Node, Node) {
+        let main = artifact();
+        let dev = dev_artifact();
+        let main_scope = Scope::Artifact(main.clone());
+        let dev_scope = Scope::Artifact(dev.clone());
+        let concept_artifact = corpus_concept_namespace();
+        let concept = Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&concept_artifact)
+                    .segment("shared")
+                    .build(),
+                scope: Scope::Corpus,
+                kind: "concept.Concept".into(),
+                name: "shared".into(),
+                locator: None,
+                content: None,
+            },
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            enrichment: None,
+        };
+        let two = Snapshot::committed(2).unwrap();
+        let main_b1 = node(&main, "m1.rs", "code.Function", "m1");
+        let main_b2 = node_at(&main, "m2.rs", "code.Function", "m2", two);
+        let dev_m = node(&dev, "d.rs", "code.Function", "d");
+        let expresses = |scope: Scope, from: &Node, snap: Snapshot| Edge {
+            from: from.core.id.clone(),
+            to: concept.core.id.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("expresses".into()),
+            scope,
+            algo_provenance: "human-curated".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            version: SnapshotWindow::open(snap),
+        };
+        let one = Snapshot::committed(1).unwrap();
+        let server = server_with_bands(
+            vec![
+                (Scope::Corpus, vec![concept.clone()], Vec::new()),
+                (
+                    main_scope.clone(),
+                    vec![main_b1.clone()],
+                    vec![expresses(main_scope.clone(), &main_b1, one)],
+                ),
+                (
+                    main_scope.clone(),
+                    vec![main_b2.clone()],
+                    vec![expresses(main_scope.clone(), &main_b2, two)],
+                ),
+                (
+                    dev_scope.clone(),
+                    vec![dev_m.clone()],
+                    vec![expresses(dev_scope.clone(), &dev_m, one)],
+                ),
+            ],
+            ScopeBinding::unrestricted(),
+        )
+        .await;
+        (server, main_b1, main_b2, dev_m)
+    }
+
+    #[tokio::test]
+    async fn hylla_community_branch_a_cannot_see_branch_b() {
+        let (server, main_b1, main_b2, dev_m) = community_server().await;
+        let main = artifact();
+        let out = server
+            .run_community(community_params(&main, "@LATEST"))
+            .await
+            .expect("community main");
+        assert_eq!(out.communities.len(), 1, "the corpus concept is listed");
+        let mut members = out.communities[0].members.clone();
+        members.sort();
+        let mut expected = vec![main_b1.core.id.to_string(), main_b2.core.id.to_string()];
+        expected.sort();
+        assert_eq!(
+            members, expected,
+            "a main-bound read returns only main members, never the dev member"
+        );
+        assert!(
+            !out.communities[0]
+                .members
+                .contains(&dev_m.core.id.to_string()),
+            "the dev member must never leak into a main-bound community"
+        );
+    }
+
+    #[tokio::test]
+    async fn hylla_community_pin_n_cannot_see_n_plus_1() {
+        let (server, main_b1, main_b2, _dev) = community_server().await;
+        let main = artifact();
+        let at1 = server
+            .run_community(community_params(&main, PIN_BAND_1))
+            .await
+            .expect("community band 1");
+        assert_eq!(
+            at1.communities[0].members,
+            vec![main_b1.core.id.to_string()],
+            "band-1 pin sees only the band-1 member, never the band-2 successor"
+        );
+        let at2 = server
+            .run_community(community_params(&main, PIN_BAND_2))
+            .await
+            .expect("community band 2");
+        assert!(
+            at2.communities[0]
+                .members
+                .contains(&main_b2.core.id.to_string()),
+            "band-2 pin sees the band-2 member once its expresses edge is in-window"
+        );
+    }
+
+    #[tokio::test]
+    async fn hylla_community_working_row_never_surfaces() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let concept_artifact = corpus_concept_namespace();
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let concept = Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&concept_artifact)
+                    .segment("wipconcept")
+                    .build(),
+                scope: Scope::Corpus,
+                kind: "concept.Concept".into(),
+                name: "wipconcept".into(),
+                locator: None,
+                content: None,
+            },
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            enrichment: None,
+        };
+        // Committed located member + its committed expresses edge.
+        let mut member = make_located_node(
+            &artifact,
+            "member.rs",
+            Snapshot::committed(1).unwrap().value(),
+            REGION_HEX,
+        );
+        member.core.name = "committedmembername".into();
+        let expresses = Edge {
+            from: member.core.id.clone(),
+            to: concept.core.id.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("expresses".into()),
+            scope: scope.clone(),
+            algo_provenance: "human-curated".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+        };
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![concept.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("concept apply");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![member.clone()],
+                edges: vec![expresses],
+            })
+            .await
+            .expect("member apply");
+        // In-flight working rename of the member — never a committed row.
+        let mut wip = make_located_node(&artifact, "member.rs", 0, REGION_HEX);
+        wip.core.name = "workinginflightname".into();
+        storage
+            .advance_working(WorkingAdvance {
+                node: wip,
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_HEX).unwrap(),
+            })
+            .await
+            .expect("advance working");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let out = server
+            .run_community(community_params(&artifact, "@LATEST"))
+            .await
+            .expect("community");
+        assert_eq!(
+            out.communities[0].members,
+            vec![member.core.id.to_string()],
+            "the committed member surfaces exactly once; the working-band edit adds no phantom member"
+        );
+    }
+
+    #[tokio::test]
+    async fn hylla_community_partial_authority_is_authority_missing_before_storage() {
+        let artifact = artifact();
+        let server = server_with(
+            Vec::new(),
+            Vec::new(),
+            Scope::Artifact(artifact.clone()),
+            ScopeBinding::unrestricted(),
+        )
+        .await;
+        let err = server
+            .run_community(CommunityParams {
+                artifact_id: String::new(),
+                ..community_params(&artifact, PIN_BAND_1)
+            })
+            .await
+            .expect_err("empty artifact_id must fail loud");
+        assert!(matches!(
+            err,
+            ToolError::Scope(crate::McpError::AuthorityMissing { .. })
+        ));
     }
 }

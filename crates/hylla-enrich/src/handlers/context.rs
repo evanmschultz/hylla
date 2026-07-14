@@ -23,7 +23,7 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use hylla_model::{
     ApplyReport, ChangeSet, Edge, EdgeFamily, EdgeQuery, Enrichment, EnrichmentStatus, Node,
-    NodeId, NodeQuery, Scope,
+    NodeId, NodeQuery, Scope, SnapshotPredicate,
 };
 use smol_str::SmolStr;
 use thiserror::Error;
@@ -82,6 +82,18 @@ where
     /// Building the dep-leveled plan failed.
     #[error(transparent)]
     Plan(#[from] PlanError),
+    /// A snapshot-bounded point read ([`read_node_at`]) found no COMMITTED row
+    /// for `id` at the pin. Distinct from [`HandlerError::Store`]'s
+    /// adapter-typed not-found: `read_node_at` drains the port's `nodes` stream
+    /// (which yields nothing rather than erroring on a miss), so a miss must be
+    /// minted here — a node not yet minted at the pin, on another branch, or
+    /// only present as an in-flight working row is correctly invisible
+    /// (pin-N-cannot-see-N+1 / branch isolation), never a zero-value node.
+    #[error("node `{id}` not found at the pinned snapshot")]
+    NotFound {
+        /// The id that resolved to nothing at the pin.
+        id: NodeId,
+    },
 }
 
 /// Whether `edge` is a structural containment edge — the sole
@@ -101,17 +113,33 @@ pub(crate) fn is_import_edge(edge: &Edge) -> bool {
     edge.edge_family == EdgeFamily::DependsOn && edge.relation_kind.as_deref() == Some("imports")
 }
 
-/// Reads the EXACT containment children of `parent` — one filtered edge
-/// stream keyed on `from = parent`, never a full-scope node scan (the O(n)
-/// gate-read defect this rebuild fixes by construction).
+/// Reads the EXACT containment children of `parent` at HEAD — one filtered
+/// edge stream keyed on `from = parent`, never a full-scope node scan (the
+/// O(n) gate-read defect this rebuild fixes by construction). The write path
+/// ([`crate::submit_summaries`]) gates on HEAD; the snapshot-bounded read path
+/// ([`enrichment_context`]) uses [`containment_children_bounded`] instead.
 pub async fn containment_children<S: EnrichmentStore>(
     store: &S,
     scope: &Scope,
     parent: &NodeId,
 ) -> Result<Vec<NodeId>, HandlerError<S::Error>> {
+    containment_children_bounded(store, scope, parent, None).await
+}
+
+/// The snapshot-aware core of [`containment_children`]: `at = None` reads HEAD
+/// (the write-path gate), `at = Some(pred)` bounds the edge stream to the pin
+/// so a containment edge minted at a LATER band is invisible under a bounded
+/// read (pin-N-cannot-see-N+1 applies to edges as well as nodes).
+pub async fn containment_children_bounded<S: EnrichmentStore>(
+    store: &S,
+    scope: &Scope,
+    parent: &NodeId,
+    at: Option<SnapshotPredicate>,
+) -> Result<Vec<NodeId>, HandlerError<S::Error>> {
     let mut stream = store.edges(EdgeQuery {
         scope: Some(scope.clone()),
         from: Some(parent.clone()),
+        snapshot: at,
         ..Default::default()
     });
     let mut children = Vec::new();
@@ -122,6 +150,36 @@ pub async fn containment_children<S: EnrichmentStore>(
         }
     }
     Ok(children)
+}
+
+/// Snapshot-bounded point read of ONE node — the `hylla-enrich` analogue of the
+/// MCP `read_node_at` (`hylla_mcp::tools::search::read_node_at`): drains the
+/// port's snapshot-honoring `nodes` stream under `at` + bound `scope`, matches
+/// `id`, and SKIPS working-band rows (`version_start.is_working()`), so a
+/// bounded read never surfaces another session's in-flight keystrokes even
+/// where an open working window straddles the pin. Why a stream+filter, not an
+/// indexed point read: the port exposes NO id filter on the snapshot-honoring
+/// `nodes` stream AND NO snapshot arg on `get_node` (HEAD-only), so this is the
+/// only way to read the row whose window contains a PINNED snapshot.
+/// [`HandlerError::NotFound`] when nothing matches.
+pub async fn read_node_at<S: EnrichmentStore>(
+    store: &S,
+    scope: &Scope,
+    id: &NodeId,
+    at: SnapshotPredicate,
+) -> Result<Node, HandlerError<S::Error>> {
+    let mut stream = store.nodes(NodeQuery {
+        scope: Some(scope.clone()),
+        snapshot: Some(at),
+        ..Default::default()
+    });
+    while let Some(node) = stream.next().await {
+        let node = node.map_err(HandlerError::Store)?;
+        if &node.core.id == id && !node.version.version_start.is_working() {
+            return Ok(node);
+        }
+    }
+    Err(HandlerError::NotFound { id: id.clone() })
 }
 
 /// One containment child's identity, kind, eligibility classification, and
@@ -157,6 +215,34 @@ pub async fn resolve_children<S: EnrichmentStore>(
             .get_node(scope, id)
             .await
             .map_err(HandlerError::Store)?;
+        out.push(ChildStatus {
+            id: node.core.id.clone(),
+            name: node.core.name.clone(),
+            kind: node.core.kind.clone(),
+            eligibility: policy.classify(&node.core),
+            enrichment: node.enrichment.clone(),
+        });
+    }
+    Ok(out)
+}
+
+/// Resolves each id in `children` to its full [`ChildStatus`] AS OF `at` — the
+/// snapshot-bounded analogue of [`resolve_children`], one [`read_node_at`] per
+/// id so each child row is read at the SAME pin as its parent (a child minted
+/// at a later band, or only present as a working row, is invisible). A child
+/// edge that exists at the pin but whose target node does not resolve at the
+/// pin is a fail-loud [`HandlerError::NotFound`], never a silently-dropped
+/// child.
+pub async fn resolve_children_at<S: EnrichmentStore>(
+    store: &S,
+    policy: &dyn EligibilityPolicy,
+    scope: &Scope,
+    children: &[NodeId],
+    at: SnapshotPredicate,
+) -> Result<Vec<ChildStatus>, HandlerError<S::Error>> {
+    let mut out = Vec::with_capacity(children.len());
+    for id in children {
+        let node = read_node_at(store, scope, id, at).await?;
         out.push(ChildStatus {
             id: node.core.id.clone(),
             name: node.core.name.clone(),
@@ -218,25 +304,26 @@ pub struct EnrichmentContext {
     pub children: Vec<ChildStatus>,
 }
 
-/// Store-backed logic for `hylla_enrichment_context`: read `node_id` plus
-/// its containment children's summarization state, without ever scanning
-/// the whole scope.
+/// Store-backed logic for `hylla_enrichment_context`: read `node_id` plus its
+/// containment children's summarization state AS OF `at`, without ever scanning
+/// the whole scope. The target node, its containment edges, AND each child are
+/// ALL read at the same pin (`at`), so the whole context view is a single
+/// consistent snapshot — a later-band node/edge/child never leaks into a
+/// bounded read (SPEC §14.1 authority: a pinned spawn reads only its pin).
 ///
 /// # Errors
-/// Propagates the underlying [`EnrichmentStore`] error (e.g. the target node
-/// itself does not exist).
+/// [`HandlerError::NotFound`] if the target (or a child edge's target) does not
+/// resolve at `at`; otherwise the underlying [`EnrichmentStore`] error.
 pub async fn enrichment_context<S: EnrichmentStore>(
     store: &S,
     policy: &dyn EligibilityPolicy,
     scope: &Scope,
     node_id: &NodeId,
+    at: SnapshotPredicate,
 ) -> Result<EnrichmentContext, HandlerError<S::Error>> {
-    let node = store
-        .get_node(scope, node_id)
-        .await
-        .map_err(HandlerError::Store)?;
-    let child_ids = containment_children(store, scope, node_id).await?;
-    let children = resolve_children(store, policy, scope, &child_ids).await?;
+    let node = read_node_at(store, scope, node_id, at).await?;
+    let child_ids = containment_children_bounded(store, scope, node_id, Some(at)).await?;
+    let children = resolve_children_at(store, policy, scope, &child_ids, at).await?;
     Ok(EnrichmentContext { node, children })
 }
 
@@ -294,7 +381,10 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: SnapshotWindow::open(Snapshot::new(version)),
+            // Committed band (`% SCALE == 0`): a raw `Snapshot::new(1)` reads as
+            // WORKING (`is_working()`), which the snapshot-bounded `read_node_at`
+            // skips — bounded-read fixtures must use committed bands.
+            version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
             enrichment: None,
         }
     }
@@ -309,8 +399,14 @@ mod tests {
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
-            version: SnapshotWindow::open(Snapshot::new(version)),
+            version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
         }
+    }
+
+    /// The pin every bounded-read test in this module reads AS OF — the single
+    /// committed band the fixtures land at.
+    fn pin1() -> SnapshotPredicate {
+        SnapshotPredicate::at(Snapshot::committed(1).unwrap())
     }
 
     #[tokio::test]
@@ -348,7 +444,7 @@ mod tests {
         };
         storage.apply(cs).await.expect("apply");
 
-        let ctx = enrichment_context(&storage, &policy, &scope, &parent.core.id)
+        let ctx = enrichment_context(&storage, &policy, &scope, &parent.core.id, pin1())
             .await
             .expect("enrichment_context");
 
@@ -382,7 +478,7 @@ mod tests {
         };
         storage.apply(cs).await.expect("apply");
 
-        let ctx = enrichment_context(&storage, &policy, &scope, &page.core.id)
+        let ctx = enrichment_context(&storage, &policy, &scope, &page.core.id, pin1())
             .await
             .expect("enrichment_context");
 
@@ -410,7 +506,7 @@ mod tests {
         };
         storage.apply(cs).await.expect("apply");
 
-        let ctx = enrichment_context(&storage, &policy, &scope, &parent.core.id)
+        let ctx = enrichment_context(&storage, &policy, &scope, &parent.core.id, pin1())
             .await
             .expect("enrichment_context");
         let (ids, summaries, ineligible) = gate_inputs(&ctx.children);
@@ -420,17 +516,70 @@ mod tests {
         assert!(ineligible.contains(&anon_block.core.id));
     }
 
+    /// A target absent at the pin is a fail-loud [`HandlerError::NotFound`] —
+    /// the snapshot-bounded `read_node_at` yields nothing (never a zero-value
+    /// node), distinct from the old HEAD `get_node`'s adapter-typed error.
     #[tokio::test]
-    async fn enrichment_context_on_unknown_node_propagates_store_error() {
+    async fn enrichment_context_on_unknown_node_is_not_found() {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
         let policy = DefaultEligibilityPolicy;
         let ghost = NodeIdBuilder::new(&artifact).segment("ghost").build();
 
-        let err = enrichment_context(&storage, &policy, &scope, &ghost)
+        let err = enrichment_context(&storage, &policy, &scope, &ghost, pin1())
             .await
             .unwrap_err();
-        assert!(matches!(err, HandlerError::Store(_)));
+        assert!(matches!(err, HandlerError::NotFound { .. }));
+    }
+
+    /// pin-N-cannot-see-N+1: a node minted at a LATER committed band is
+    /// invisible to a read pinned at the earlier band.
+    #[tokio::test]
+    async fn enrichment_context_pin_n_cannot_see_n_plus_1() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = DefaultEligibilityPolicy;
+
+        // Band 1 then band 2 (forward-only, own changesets).
+        let n1 = node(&artifact, "one", "code.Function", 1);
+        let n2 = node(&artifact, "two", "code.Function", 2);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![n1],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply band 1");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![n2.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply band 2");
+
+        // Pinned at band 1: the band-2 node is invisible.
+        let err = enrichment_context(&storage, &policy, &scope, &n2.core.id, pin1())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HandlerError::NotFound { .. }));
+
+        // Pinned at band 2: it resolves.
+        let ok = enrichment_context(
+            &storage,
+            &policy,
+            &scope,
+            &n2.core.id,
+            SnapshotPredicate::at(Snapshot::committed(2).unwrap()),
+        )
+        .await
+        .expect("band-2 node resolves at a band-2 pin");
+        assert_eq!(ok.node.core.id, n2.core.id);
     }
 }

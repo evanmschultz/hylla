@@ -9,7 +9,7 @@ use anyhow::Context;
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::Args;
 use hylla_debrief::{GraphSource, Recipe, ScopeRegistry, run_debrief};
-use hylla_model::{ArtifactRef, EdgeQuery, NodeId, Scope};
+use hylla_model::{ArtifactRef, EdgeQuery, NodeId, Scope, SnapshotPredicate};
 use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
 use serde::Serialize;
 
@@ -84,6 +84,7 @@ impl GraphSource for StorageSource<'_> {
         &self,
         scope: &Scope,
         id: &NodeId,
+        at: Option<SnapshotPredicate>,
     ) -> Result<Vec<hylla_model::Edge>, Self::Error> {
         let limit = NonZeroU32::new(EDGE_DRAIN_PAGE_SIZE).expect("page size constant is non-zero");
         let mut edges = Vec::new();
@@ -95,6 +96,7 @@ impl GraphSource for StorageSource<'_> {
                     EdgeQuery {
                         scope: Some(scope.clone()),
                         from: Some(id.clone()),
+                        snapshot: at,
                         ..Default::default()
                     },
                     limit,
@@ -110,6 +112,46 @@ impl GraphSource for StorageSource<'_> {
             after = next;
         }
         Ok(edges)
+    }
+
+    async fn node_exists_at(
+        &self,
+        scope: &Scope,
+        id: &NodeId,
+        at: Option<SnapshotPredicate>,
+    ) -> Result<bool, Self::Error> {
+        // Drain `nodes_page` (not the `Storage` trait's `BoxStream`, same
+        // no-`futures`-dep rationale as `outgoing_edges`), matching `id` —
+        // mirrors `read_node_at`. Detects an endpoint whose window closed at the
+        // pin while the incident edge's window is still open. A committed pin
+        // (`Some`) skips working-band rows; HEAD (`None`, the CLI surface) counts
+        // them, matching `get_node` so CLI behavior is unchanged.
+        let skip_working = at.is_some();
+        let limit = NonZeroU32::new(EDGE_DRAIN_PAGE_SIZE).expect("page size constant is non-zero");
+        let mut after = None;
+        loop {
+            let page = self
+                .0
+                .nodes_page(
+                    hylla_model::NodeQuery {
+                        scope: Some(scope.clone()),
+                        snapshot: at,
+                        ..Default::default()
+                    },
+                    limit,
+                    after,
+                )
+                .await?;
+            if page.items.iter().any(|n| {
+                &n.core.id == id && !(skip_working && n.version.version_start.is_working())
+            }) {
+                return Ok(true);
+            }
+            if !page.truncated {
+                return Ok(false);
+            }
+            after = page.next_cursor;
+        }
     }
 }
 
@@ -144,7 +186,9 @@ pub async fn run(
     let seeds: Vec<NodeId> = args.seeds.into_iter().map(parse_node_id).collect();
 
     let source = StorageSource(&storage);
-    let result = run_debrief(&source, &scopes, &recipe, &seeds)
+    // The CLI is the unbounded/manual debrief surface (no lagom pin): read HEAD.
+    // The authority-pinned path is the MCP `hylla_debrief_run` tool.
+    let result = run_debrief(&source, &scopes, &recipe, &seeds, None)
         .await
         .context("run debrief")?;
 
@@ -257,9 +301,15 @@ mod tests {
         let mut scopes = ScopeRegistry::new();
         scopes.register(recipe.scope_key.clone(), Scope::Artifact(artifact.clone()));
         let source = StorageSource(&storage);
-        let result = run_debrief(&source, &scopes, &recipe, std::slice::from_ref(&a.core.id))
-            .await
-            .expect("run_debrief");
+        let result = run_debrief(
+            &source,
+            &scopes,
+            &recipe,
+            std::slice::from_ref(&a.core.id),
+            None,
+        )
+        .await
+        .expect("run_debrief");
 
         assert_eq!(result.group.nodes, vec![a.core.id, b.core.id]);
         assert!(!result.group.truncated);

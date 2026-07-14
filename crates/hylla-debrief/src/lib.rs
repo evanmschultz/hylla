@@ -18,7 +18,7 @@ pub mod recipe;
 pub mod scope;
 pub mod suggest;
 
-use hylla_model::NodeId;
+use hylla_model::{NodeId, SnapshotPredicate};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -76,11 +76,16 @@ pub enum DebriefError<E: std::error::Error + Send + Sync + 'static> {
 }
 
 /// Runs `recipe` against `source`, resolving its scope via `scopes` and
-/// walking breadth-first from `seeds`.
+/// walking breadth-first from `seeds` AS OF the temporal pin `at`.
 ///
 /// `seeds` come from the caller (typically a prior `hylla_search` result)
 /// rather than the recipe itself — see [`Recipe`]'s doc for why a recipe
 /// carries policy, not identity.
+///
+/// `at` is the resolved authority pin (SPEC §14.1): the MCP tool passes the
+/// snapshot its call-authority resolves to, so EVERY edge the walk traverses
+/// is bounded to that snapshot — a pin-N debrief cannot reach a node an N+1
+/// edge would add. `None` = HEAD (the unbounded/manual CLI path).
 ///
 /// # Errors
 /// See [`DebriefError`]'s variants.
@@ -89,11 +94,12 @@ pub async fn run_debrief<S: GraphSource>(
     scopes: &dyn ScopeProvider,
     recipe: &Recipe,
     seeds: &[NodeId],
+    at: Option<SnapshotPredicate>,
 ) -> Result<DebriefResult, DebriefError<S::Error>> {
     let scope = scopes.resolve(&recipe.scope_key)?;
     let bound = recipe.bound();
 
-    let group = build_graph_group(source, &scope, seeds, bound, &recipe.edge_kinds)
+    let group = build_graph_group(source, &scope, seeds, bound, &recipe.edge_kinds, at)
         .await
         .map_err(DebriefError::Source)?;
 
@@ -120,7 +126,10 @@ mod tests {
     use std::num::NonZeroU32 as NZU32;
 
     use futures::TryStreamExt;
-    use hylla_model::{ArtifactRef, EdgeQuery, NodeIdBuilder, Scope};
+    use hylla_model::{
+        ArtifactRef, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, NodeIdBuilder, Scope, Snapshot,
+        SnapshotWindow,
+    };
     use hylla_storage_libsql::LibsqlStorage;
     use hylla_test_support::fixtures::{make_changeset, make_node};
     use pretty_assertions::assert_eq;
@@ -138,14 +147,40 @@ mod tests {
             &self,
             scope: &Scope,
             id: &NodeId,
+            at: Option<SnapshotPredicate>,
         ) -> Result<Vec<hylla_model::Edge>, Self::Error> {
             self.edges(EdgeQuery {
                 scope: Some(scope.clone()),
                 from: Some(id.clone()),
+                snapshot: at,
                 ..Default::default()
             })
             .try_collect()
             .await
+        }
+
+        async fn node_exists_at(
+            &self,
+            scope: &Scope,
+            id: &NodeId,
+            at: Option<SnapshotPredicate>,
+        ) -> Result<bool, Self::Error> {
+            // Point-read via the snapshot-honoring `nodes` stream (no id filter
+            // on it) — mirrors `read_node_at`. A committed pin (`Some`) skips
+            // working-band rows; HEAD (`None`) counts them, like `get_node`.
+            let skip_working = at.is_some();
+            let mut stream = self.nodes(hylla_model::NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: at,
+                ..Default::default()
+            });
+            while let Some(node) = stream.try_next().await? {
+                if &node.core.id == id && !(skip_working && node.version.version_start.is_working())
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         }
     }
 
@@ -176,6 +211,37 @@ mod tests {
         (storage, artifact)
     }
 
+    /// A node opened at COMMITTED band `band` (scaled `band*SCALE`), so an
+    /// `as_of committed(band)` pin and `@LATEST` resolve deterministically —
+    /// unlike the unscaled `Snapshot::new` fixtures the HEAD-only tests use.
+    fn committed_node(artifact: &ArtifactRef, segment: &str, band: i64) -> hylla_model::Node {
+        make_node(
+            artifact,
+            segment,
+            Snapshot::committed(band).unwrap().value(),
+        )
+    }
+
+    /// An `imports` edge opened at committed `band`.
+    fn imports_edge(
+        artifact: &ArtifactRef,
+        from: &hylla_model::Node,
+        to: &hylla_model::Node,
+        band: i64,
+    ) -> Edge {
+        Edge {
+            from: from.core.id.clone(),
+            to: to.core.id.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("imports".into()),
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 0.9,
+            confidence_tier: ConfidenceTier::Extracted,
+            version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
+        }
+    }
+
     fn recipe_toml() -> &'static str {
         r#"
         name = "trace-imports"
@@ -194,9 +260,17 @@ mod tests {
         scopes.register("primary", Scope::Artifact(artifact.clone()));
 
         let seed = NodeIdBuilder::new(&artifact).segment("a").build();
-        let result = run_debrief(&storage, &scopes, &recipe, std::slice::from_ref(&seed))
-            .await
-            .expect("run_debrief");
+        // HEAD read (`None`): the fixture seeds unscaled `Snapshot::new(1)` open
+        // rows, so the current-window read sees them.
+        let result = run_debrief(
+            &storage,
+            &scopes,
+            &recipe,
+            std::slice::from_ref(&seed),
+            None,
+        )
+        .await
+        .expect("run_debrief");
 
         // Destructuring proves at compile time this type carries exactly
         // these four fields — no verdict/decision field exists to omit.
@@ -222,10 +296,78 @@ mod tests {
         let recipe = Recipe::from_toml(recipe_toml()).expect("recipe");
         let scopes = ScopeRegistry::new(); // nothing registered
 
-        let err = run_debrief(&storage, &scopes, &recipe, &[])
+        let err = run_debrief(&storage, &scopes, &recipe, &[], None)
             .await
             .unwrap_err();
         assert!(matches!(err, DebriefError::Scope(_)));
+    }
+
+    /// Traversal-specific authority proof: a group built AS OF committed band 1
+    /// excludes an edge (and its otherwise-reachable endpoint) minted at band 2.
+    /// Real in-process libsql, forward-only per-band changesets — no mock.
+    #[tokio::test]
+    async fn traversal_at_pin_n_excludes_an_edge_added_at_n_plus_1() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let artifact = ArtifactRef::new("github.com/me/pinned", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let a = committed_node(&artifact, "a", 1);
+        let b = committed_node(&artifact, "b", 1);
+        let c = committed_node(&artifact, "c", 2);
+
+        // Band 1: a, b + edge a->b.
+        let mut cs1 = make_changeset(scope.clone(), vec![a.clone(), b.clone()]);
+        cs1.edges = vec![imports_edge(&artifact, &a, &b, 1)];
+        storage.apply(cs1).await.expect("apply band 1");
+        // Band 2: c + edge a->c (the N+1 edge).
+        let mut cs2 = make_changeset(scope.clone(), vec![c.clone()]);
+        cs2.edges = vec![imports_edge(&artifact, &a, &c, 2)];
+        storage.apply(cs2).await.expect("apply band 2");
+
+        let recipe = Recipe::from_toml(
+            "name = \"trace-imports\"\nscope_key = \"primary\"\nedge_kinds = [\"imports\"]\nbound = 50\n",
+        )
+        .expect("recipe");
+        let mut scopes = ScopeRegistry::new();
+        scopes.register("primary", scope);
+        let seed = a.core.id.clone();
+
+        // Pinned at band 1: the band-2 edge a->c never traverses, so c is absent.
+        let pinned = run_debrief(
+            &storage,
+            &scopes,
+            &recipe,
+            std::slice::from_ref(&seed),
+            Some(SnapshotPredicate::at(Snapshot::committed(1).unwrap())),
+        )
+        .await
+        .expect("run_debrief at band 1");
+        assert_eq!(
+            pinned.group.nodes,
+            vec![a.core.id.clone(), b.core.id.clone()],
+            "band-1 pin sees only a,b — never the band-2 endpoint c"
+        );
+        assert!(
+            !pinned.group.edges.iter().any(|e| e.to == c.core.id),
+            "the band-2 edge a->c must not appear in a band-1 traversal"
+        );
+
+        // HEAD (`None`): the band-2 edge is now in-window, so c is reachable.
+        let head = run_debrief(
+            &storage,
+            &scopes,
+            &recipe,
+            std::slice::from_ref(&seed),
+            None,
+        )
+        .await
+        .expect("run_debrief at HEAD");
+        assert_eq!(
+            head.group.nodes,
+            vec![a.core.id, b.core.id, c.core.id],
+            "HEAD sees the band-2 edge's endpoint c too"
+        );
     }
 
     #[test]

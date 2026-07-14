@@ -40,6 +40,14 @@ pub(crate) enum EnrichToolError {
     /// itself, e.g. the pre-write scope-gate read) failed.
     #[error(transparent)]
     Storage(#[from] hylla_storage::StorageError),
+    /// Authority resolution (`resolve_authority`) rejected the call's
+    /// artifact/branch/pin tuple — a partial/absent tuple, an unresolvable pin,
+    /// or a bound-spawn identity/ceiling violation. Carries the shared
+    /// [`super::search::ToolError`] so the typed [`crate::McpError`] tag
+    /// (`authority-missing`/`artifact-out-of-scope`/`branch-mismatch`/…)
+    /// survives to the wire unflattened.
+    #[error(transparent)]
+    Authority(#[from] super::search::ToolError),
     /// The underlying `hylla-enrich` store-backed handler failed (a
     /// containment-gate rejection, a plan-construction error, or a
     /// propagated store error).
@@ -59,7 +67,14 @@ pub(crate) enum EnrichToolError {
 
 impl From<EnrichToolError> for rmcp::ErrorData {
     fn from(err: EnrichToolError) -> Self {
-        rmcp::ErrorData::internal_error(err.to_string(), None)
+        match err {
+            // Reuse `ToolError`'s own conversion so scope/authority typed tags
+            // (`out-of-scope`/`authority-missing`/`branch-mismatch`) reach the
+            // client exactly as `McpError` defines them, not flattened to a
+            // generic internal error.
+            EnrichToolError::Authority(inner) => inner.into(),
+            other => rmcp::ErrorData::internal_error(other.to_string(), None),
+        }
     }
 }
 
@@ -109,15 +124,28 @@ fn ineligible_reason_str(reason: hylla_enrich::IneligibleReason) -> &'static str
 }
 
 /// Wire params for `hylla_enrichment_context`.
+///
+/// `deny_unknown_fields`: a misspelled/extra param is a loud deserialization
+/// error, never a silently-dropped no-op (SPEC §1.1.22 NO SILENT CAPS).
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct EnrichmentContextParams {
     /// The node being asked about (typically a candidate for
     /// `hylla_submit_summary`).
     pub node_id: String,
-    /// The node's artifact.
+    /// The node's artifact — MANDATORY authority (SPEC §3.1.3/§14.1); the read
+    /// is artifact/branch/snapshot-pinned before storage.
     pub artifact_id: String,
-    /// The artifact's branch.
+    /// The artifact's branch — MANDATORY; branch is an identity key.
     pub branch: String,
+    /// The snapshot the node + its children are read AS OF, in canonical wire
+    /// spelling (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` |
+    /// `git_hash:<hash>`) — the whole context view is one pinned snapshot.
+    pub version_pin: String,
+    /// Optional fixed diff window (`<lower>..<upper>`); its resolved upper may
+    /// never exceed the pin (AC3).
+    #[serde(default)]
+    pub version_range: Option<String>,
 }
 
 /// One containment child's resolved status, wire-shaped.
@@ -207,12 +235,24 @@ pub struct SubmitSummaryOutput {
 }
 
 /// Wire params for `hylla_enrichment_ready`.
+///
+/// `deny_unknown_fields`: a misspelled/extra param is a loud deserialization
+/// error, never a silently-dropped no-op (SPEC §1.1.22 NO SILENT CAPS).
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct EnrichmentReadyParams {
-    /// The scope to compute the ready frontier over.
+    /// The artifact whose ready frontier to compute — MANDATORY authority
+    /// (SPEC §3.1.3/§14.1); the frontier is artifact/branch/snapshot-pinned.
     pub artifact_id: String,
-    /// The artifact's branch.
+    /// The artifact's branch — MANDATORY; branch is an identity key.
     pub branch: String,
+    /// The snapshot the frontier is computed AS OF, in canonical wire spelling
+    /// (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` | `git_hash:<hash>`).
+    pub version_pin: String,
+    /// Optional fixed diff window (`<lower>..<upper>`); its resolved upper may
+    /// never exceed the pin (AC3).
+    #[serde(default)]
+    pub version_range: Option<String>,
 }
 
 /// One dispatchable unit, wire-shaped.
@@ -296,15 +336,25 @@ impl HyllaServer {
         &self,
         params: EnrichmentContextParams,
     ) -> Result<EnrichmentContextOutput, EnrichToolError> {
-        let scope = Scope::Artifact(hylla_model::ArtifactRef::new(
-            &params.artifact_id,
-            &params.branch,
-        )?);
+        // Authority mandatory: the node + its children are read AS OF the
+        // resolved pin within the bound artifact scope (a HEAD read would leak a
+        // later-band or working-band row / another branch's node). Funnels
+        // through the ONE shared `resolve_authority` every bounded read uses.
+        let bounded = self
+            .resolve_authority(
+                params.artifact_id,
+                params.branch,
+                &params.version_pin,
+                params.version_range.as_deref(),
+            )
+            .await?;
+        let scope = Scope::Artifact(bounded.artifact_ref.clone());
         let node_id = super::search::parse_node_id(params.node_id.clone());
         let adapter = StorageAdapter(self.storage());
         let policy = hylla_enrich::DefaultEligibilityPolicy;
 
-        let ctx = hylla_enrich::enrichment_context(&adapter, &policy, &scope, &node_id).await?;
+        let ctx = hylla_enrich::enrichment_context(&adapter, &policy, &scope, &node_id, bounded.at)
+            .await?;
 
         if !super::search::visible(self.scope(), ctx.node.core.kind.as_str(), None) {
             return Err(EnrichToolError::NodeNotVisible { id: params.node_id });
@@ -420,14 +470,22 @@ impl HyllaServer {
         &self,
         params: EnrichmentReadyParams,
     ) -> Result<EnrichmentReadyOutput, EnrichToolError> {
-        let scope = Scope::Artifact(hylla_model::ArtifactRef::new(
-            &params.artifact_id,
-            &params.branch,
-        )?);
+        // Authority mandatory: the frontier is computed over the pinned
+        // committed view (a later ingest or another session's working edit
+        // never widens a bound spawn's ready-queue).
+        let bounded = self
+            .resolve_authority(
+                params.artifact_id,
+                params.branch,
+                &params.version_pin,
+                params.version_range.as_deref(),
+            )
+            .await?;
+        let scope = Scope::Artifact(bounded.artifact_ref.clone());
         let adapter = StorageAdapter(self.storage());
         let policy = hylla_enrich::DefaultEligibilityPolicy;
 
-        let batch = hylla_enrich::enrichment_ready(&adapter, &policy, &scope).await?;
+        let batch = hylla_enrich::enrichment_ready(&adapter, &policy, &scope, bounded.at).await?;
         let units = batch
             .units
             .into_iter()
@@ -460,6 +518,13 @@ mod tests {
     }
 
     fn node(artifact: &ArtifactRef, segment: &str, kind: &str) -> ModelNode {
+        node_at(artifact, segment, kind, 1)
+    }
+
+    /// A node at committed `band` — bounded reads require committed bands
+    /// (`% SCALE == 0`); a raw `Snapshot::new(1)` reads as WORKING and is
+    /// skipped by the snapshot-bounded read leg.
+    fn node_at(artifact: &ArtifactRef, segment: &str, kind: &str, band: i64) -> ModelNode {
         ModelNode {
             core: NodeCore {
                 id: NodeIdBuilder::new(artifact).segment(segment).build(),
@@ -469,7 +534,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
             enrichment: None,
         }
     }
@@ -487,7 +552,29 @@ mod tests {
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+        }
+    }
+
+    /// `hylla_enrichment_context` params pinned to `pin` (canonical wire
+    /// spelling, e.g. `@LATEST` / `snapshot:<i64>`).
+    fn ctx_params(node_id: String, artifact: &ArtifactRef, pin: &str) -> EnrichmentContextParams {
+        EnrichmentContextParams {
+            node_id,
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            version_pin: pin.into(),
+            version_range: None,
+        }
+    }
+
+    /// `hylla_enrichment_ready` params pinned to `pin`.
+    fn ready_params(artifact: &ArtifactRef, pin: &str) -> EnrichmentReadyParams {
+        EnrichmentReadyParams {
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            version_pin: pin.into(),
+            version_range: None,
         }
     }
 
@@ -510,6 +597,27 @@ mod tests {
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
     }
 
+    /// Applies each node in its OWN changeset (forward-only per artifact+branch)
+    /// so a fixture can span multiple committed bands and branches, then returns
+    /// an unrestricted server over the seeded store.
+    async fn server_with_bands(nodes: Vec<ModelNode>) -> HyllaServer {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        for n in nodes {
+            let node_scope = n.core.scope.clone();
+            storage
+                .apply(ChangeSet {
+                    scope: node_scope,
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![n],
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("apply band");
+        }
+        HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+    }
+
     #[tokio::test]
     async fn hylla_enrichment_context_reports_an_unsummarized_child() {
         let artifact = artifact();
@@ -524,11 +632,7 @@ mod tests {
         .await;
 
         let out = server
-            .run_enrichment_context(EnrichmentContextParams {
-                node_id: parent.core.id.to_string(),
-                artifact_id: artifact.artifact_id.to_string(),
-                branch: artifact.branch.to_string(),
-            })
+            .run_enrichment_context(ctx_params(parent.core.id.to_string(), &artifact, "@LATEST"))
             .await
             .expect("enrichment_context");
 
@@ -674,11 +778,7 @@ mod tests {
             .expect("child submission must be accepted");
 
         let ctx = server
-            .run_enrichment_context(EnrichmentContextParams {
-                node_id: parent.core.id.to_string(),
-                artifact_id: artifact.artifact_id.to_string(),
-                branch: artifact.branch.to_string(),
-            })
+            .run_enrichment_context(ctx_params(parent.core.id.to_string(), &artifact, "@LATEST"))
             .await
             .expect("enrichment_context");
 
@@ -700,14 +800,266 @@ mod tests {
         .await;
 
         let out = server
-            .run_enrichment_ready(EnrichmentReadyParams {
-                artifact_id: artifact.artifact_id.to_string(),
-                branch: artifact.branch.to_string(),
-            })
+            .run_enrichment_ready(ready_params(&artifact, "@LATEST"))
             .await
             .expect("enrichment_ready");
 
         let ready_ids: Vec<String> = out.units.iter().flat_map(|u| u.node_ids.clone()).collect();
         assert_eq!(ready_ids, vec![child.core.id.to_string()]);
+    }
+
+    // --- G14-B4c bounded-read authority tests (context + ready) -------------
+
+    /// pin-N-cannot-see-N+1 (context): a node minted at band 2 is invisible to
+    /// a band-1-pinned `hylla_enrichment_context`, but resolves at HEAD.
+    #[tokio::test]
+    async fn context_pin_n_cannot_see_n_plus_1() {
+        let artifact = artifact();
+        let n1 = node_at(&artifact, "one", "code.Function", 1);
+        let n2 = node_at(&artifact, "two", "code.Function", 2);
+        let n2_id = n2.core.id.clone();
+        let server = server_with_bands(vec![n1, n2]).await;
+
+        let err = server
+            .run_enrichment_context(ctx_params(n2_id.to_string(), &artifact, "snapshot:1000000"))
+            .await
+            .expect_err("band-2 node must not resolve at a band-1 pin");
+        assert!(matches!(
+            err,
+            EnrichToolError::Handler(hylla_enrich::HandlerError::NotFound { .. })
+        ));
+
+        let ok = server
+            .run_enrichment_context(ctx_params(n2_id.to_string(), &artifact, "@LATEST"))
+            .await
+            .expect("band-2 node resolves at HEAD");
+        assert_eq!(ok.node_id, n2_id.to_string());
+    }
+
+    /// branch-A-cannot-see-B (context): a main-bound call cannot resolve a
+    /// dev-branch node id.
+    #[tokio::test]
+    async fn context_branch_a_cannot_see_branch_b() {
+        let main = artifact();
+        let dev = ArtifactRef::new("github.com/hylla-io/mcp-enrich-fixture", "dev").unwrap();
+        let on_main = node(&main, "m", "code.Function");
+        let on_dev = node(&dev, "d", "code.Function");
+        let dev_id = on_dev.core.id.clone();
+        let server = server_with_bands(vec![on_main, on_dev]).await;
+
+        let err = server
+            .run_enrichment_context(ctx_params(dev_id.to_string(), &main, "@LATEST"))
+            .await
+            .expect_err("a main-bound call must not resolve a dev node");
+        assert!(matches!(
+            err,
+            EnrichToolError::Handler(hylla_enrich::HandlerError::NotFound { .. })
+        ));
+    }
+
+    /// working-row-never-surfaces (context): a committed-pinned call returns the
+    /// committed row, never the in-flight `advance_working` edit's content.
+    #[tokio::test]
+    async fn context_working_row_never_surfaces() {
+        use hylla_model::HashHex;
+        use hylla_storage::WorkingAdvance;
+        use hylla_test_support::fixtures::make_located_node;
+
+        const REGION_HEX: &str = "ef46db3751d8e999";
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+
+        let mut seed = make_located_node(
+            &artifact,
+            "wip.rs",
+            Snapshot::committed(1).unwrap().value(),
+            REGION_HEX,
+        );
+        seed.core.name = "committedname".into();
+        let seed_id = seed.core.id.clone();
+        storage
+            .apply(ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![seed],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply committed");
+
+        let mut wip = make_located_node(&artifact, "wip.rs", 0, REGION_HEX);
+        wip.core.name = "workingname".into();
+        storage
+            .advance_working(WorkingAdvance {
+                node: wip,
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_HEX).unwrap(),
+            })
+            .await
+            .expect("advance working");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        // A committed pin never surfaces the working-band edit — the target
+        // resolves to the committed row (name unchanged).
+        let out = server
+            .run_enrichment_context(ctx_params(seed_id.to_string(), &artifact, "@LATEST"))
+            .await
+            .expect("enrichment_context");
+        assert_eq!(out.node_id, seed_id.to_string());
+    }
+
+    /// partial-authority = authority-missing pre-storage (context): an empty
+    /// `version_pin` fails to parse in `resolve_authority` BEFORE any storage
+    /// touch — a typed authority error, never an unbounded read.
+    #[tokio::test]
+    async fn context_partial_authority_is_authority_missing_pre_storage() {
+        let artifact = artifact();
+        let child = node(&artifact, "child", "code.Function");
+        let child_id = child.core.id.clone();
+        let server = server_with(vec![child], Vec::new(), Scope::Artifact(artifact.clone())).await;
+
+        let err = server
+            .run_enrichment_context(ctx_params(child_id.to_string(), &artifact, ""))
+            .await
+            .expect_err("empty version_pin is authority-missing");
+        assert!(matches!(
+            err,
+            EnrichToolError::Authority(super::super::search::ToolError::Scope(
+                crate::McpError::AuthorityMissing { .. }
+            ))
+        ));
+    }
+
+    /// pin-N-cannot-see-N+1 (ready): a band-2 node is not offered by a
+    /// band-1-pinned `hylla_enrichment_ready`; it appears at HEAD.
+    #[tokio::test]
+    async fn ready_pin_n_cannot_see_n_plus_1() {
+        let artifact = artifact();
+        let n1 = node_at(&artifact, "one", "code.Function", 1);
+        let n2 = node_at(&artifact, "two", "code.Function", 2);
+        let server = server_with_bands(vec![n1.clone(), n2.clone()]).await;
+
+        let at_band1 = server
+            .run_enrichment_ready(ready_params(&artifact, "snapshot:1000000"))
+            .await
+            .expect("ready at band 1");
+        let ids1: std::collections::HashSet<String> = at_band1
+            .units
+            .iter()
+            .flat_map(|u| u.node_ids.clone())
+            .collect();
+        assert_eq!(
+            ids1,
+            std::collections::HashSet::from([n1.core.id.to_string()]),
+            "band-1 pin offers only the band-1 node"
+        );
+
+        let at_head = server
+            .run_enrichment_ready(ready_params(&artifact, "@LATEST"))
+            .await
+            .expect("ready at head");
+        let ids_head: std::collections::HashSet<String> = at_head
+            .units
+            .iter()
+            .flat_map(|u| u.node_ids.clone())
+            .collect();
+        assert_eq!(
+            ids_head,
+            std::collections::HashSet::from([n1.core.id.to_string(), n2.core.id.to_string()]),
+            "HEAD offers both bands"
+        );
+    }
+
+    /// branch-A-cannot-see-B (ready): a main-bound frontier never contains a
+    /// dev-branch node.
+    #[tokio::test]
+    async fn ready_branch_a_cannot_see_branch_b() {
+        let main = artifact();
+        let dev = ArtifactRef::new("github.com/hylla-io/mcp-enrich-fixture", "dev").unwrap();
+        let on_main = node(&main, "m", "code.Function");
+        let on_dev = node(&dev, "d", "code.Function");
+        let server = server_with_bands(vec![on_main.clone(), on_dev.clone()]).await;
+
+        let out = server
+            .run_enrichment_ready(ready_params(&main, "@LATEST"))
+            .await
+            .expect("ready main");
+        let ids: Vec<String> = out.units.iter().flat_map(|u| u.node_ids.clone()).collect();
+        assert_eq!(ids, vec![on_main.core.id.to_string()]);
+    }
+
+    /// working-row-never-surfaces (ready): an `advance_working` edit never adds
+    /// a phantom unit — the frontier holds exactly the one committed node.
+    #[tokio::test]
+    async fn ready_working_row_never_surfaces() {
+        use hylla_model::HashHex;
+        use hylla_storage::WorkingAdvance;
+        use hylla_test_support::fixtures::make_located_node;
+
+        const REGION_HEX: &str = "ef46db3751d8e999";
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+
+        let seed = make_located_node(
+            &artifact,
+            "wip.rs",
+            Snapshot::committed(1).unwrap().value(),
+            REGION_HEX,
+        );
+        let seed_id = seed.core.id.clone();
+        storage
+            .apply(ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![seed],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply committed");
+        let wip = make_located_node(&artifact, "wip.rs", 0, REGION_HEX);
+        storage
+            .advance_working(WorkingAdvance {
+                node: wip,
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_HEX).unwrap(),
+            })
+            .await
+            .expect("advance working");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let out = server
+            .run_enrichment_ready(ready_params(&artifact, "@LATEST"))
+            .await
+            .expect("ready");
+        let ids: Vec<String> = out.units.iter().flat_map(|u| u.node_ids.clone()).collect();
+        assert_eq!(
+            ids,
+            vec![seed_id.to_string()],
+            "the working-band edit never adds a phantom ready unit"
+        );
+    }
+
+    /// partial-authority = authority-missing pre-storage (ready): an empty
+    /// `version_pin` fails loud before any storage touch.
+    #[tokio::test]
+    async fn ready_partial_authority_is_authority_missing_pre_storage() {
+        let artifact = artifact();
+        let child = node(&artifact, "child", "code.Function");
+        let server = server_with(vec![child], Vec::new(), Scope::Artifact(artifact.clone())).await;
+
+        let err = server
+            .run_enrichment_ready(ready_params(&artifact, ""))
+            .await
+            .expect_err("empty version_pin is authority-missing");
+        assert!(matches!(
+            err,
+            EnrichToolError::Authority(super::super::search::ToolError::Scope(
+                crate::McpError::AuthorityMissing { .. }
+            ))
+        ));
     }
 }

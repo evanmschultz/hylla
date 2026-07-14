@@ -11,7 +11,7 @@
 //! that shape back; it mints nothing.
 
 use futures::StreamExt;
-use hylla_model::{EdgeQuery, NodeId, NodeQuery, Scope};
+use hylla_model::{EdgeQuery, NodeId, NodeQuery, Scope, SnapshotPredicate};
 use hylla_storage::Storage;
 use serde::{Deserialize, Serialize};
 
@@ -47,15 +47,47 @@ pub struct Community {
     pub members: Vec<NodeId>,
 }
 
-/// Lists every corpus concept as a [`Community`] with its full membership.
-///
-/// Both the concept listing and each concept's membership lookup drain their
-/// respective `storage` streams to completion (SPEC §1.1.22 NO SILENT
-/// CAPS) — a concept with a thousand members is never silently cut short.
+/// Lists every corpus concept as a [`Community`] with its GLOBAL membership
+/// (every `expresses` edge across every artifact/branch at HEAD). The
+/// authority-unbounded projection the FE graph view consumes (whole-corpus
+/// concept overlay); the MCP tool surface funnels through
+/// [`get_community_bounded`] instead, which pins membership to one
+/// artifact+branch+snapshot.
 ///
 /// # Errors
 /// Propagates any [`hylla_storage::StorageError`] from either stream.
 pub async fn get_community(storage: &dyn Storage) -> Result<Vec<Community>, SearchError> {
+    get_community_bounded(storage, None, None).await
+}
+
+/// Lists every corpus concept as a [`Community`] whose membership is FILTERED
+/// to the nodes reachable at a pinned authority (G14-B4b).
+///
+/// Concept METADATA stays global — a `concept.Concept` node is corpus-scoped
+/// (ONE per slug, SPEC §1.1.18) and is listed regardless of `member_scope`, so
+/// the concept catalogue never varies by who is asking. Only the MEMBERSHIP is
+/// pinned: `member_scope` (`Some(Scope::Artifact(..))` for a bound read, `None`
+/// = every artifact) bounds each `expresses` lookup to one artifact+branch, and
+/// `member_at` (`Some(SnapshotPredicate::At(pin))`, `None` = HEAD) bounds it to
+/// the pinned snapshot — so a concept linked from two branches returns only the
+/// pinned branch's members, and a member whose `expresses` edge is minted at a
+/// later band is invisible at an earlier pin (pin-N-cannot-see-N+1).
+///
+/// Working-band `expresses` edges are skipped (`version_start.is_working()`):
+/// a pin resolves to a COMMITTED snapshot and a bound read must never surface
+/// another GDD session's in-flight membership even where an open working window
+/// would straddle the pin — the same guard [`crate`]'s node reads apply.
+///
+/// Both streams are drained to completion (SPEC §1.1.22 NO SILENT CAPS) — a
+/// concept with a thousand members is never silently cut short.
+///
+/// # Errors
+/// Propagates any [`hylla_storage::StorageError`] from either stream.
+pub async fn get_community_bounded(
+    storage: &dyn Storage,
+    member_scope: Option<Scope>,
+    member_at: Option<SnapshotPredicate>,
+) -> Result<Vec<Community>, SearchError> {
     let mut concepts = storage.nodes(NodeQuery {
         scope: Some(Scope::Corpus),
         kinds: vec![CONCEPT_NODE_KIND.into()],
@@ -69,13 +101,18 @@ pub async fn get_community(storage: &dyn Storage) -> Result<Vec<Community>, Sear
 
         let mut members = Vec::new();
         let mut member_edges = storage.edges(EdgeQuery {
-            scope: None,
+            scope: member_scope.clone(),
             kinds: vec![EXPRESSES_EDGE_KIND.into()],
             to: Some(concept.core.id.clone()),
+            snapshot: member_at,
             ..Default::default()
         });
         while let Some(edge) = member_edges.next().await {
-            members.push(edge?.from);
+            let edge = edge?;
+            if edge.version.version_start.is_working() {
+                continue;
+            }
+            members.push(edge.from);
         }
 
         communities.push(Community {
@@ -125,7 +162,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
         }
     }
@@ -140,7 +177,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
         }
     }
@@ -155,7 +192,7 @@ mod tests {
             algo_provenance: "human-curated".into(),
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         }
     }
 
@@ -233,5 +270,83 @@ mod tests {
         let storage = store().await;
         let communities = get_community(&storage).await.expect("get_community");
         assert!(communities.is_empty());
+    }
+
+    /// AC2/AC4: a concept expressed from BOTH branches — a bound membership
+    /// read returns ONLY the pinned branch's member, while the concept itself
+    /// (corpus metadata) is still listed for either pin.
+    #[tokio::test]
+    async fn get_community_bounded_to_a_branch_returns_only_that_branchs_members() {
+        let storage = store().await;
+        let main = artifact();
+        let dev = ArtifactRef::new("github.com/hylla-io/community-fixture", "dev").unwrap();
+        let main_scope = Scope::Artifact(main.clone());
+        let dev_scope = Scope::Artifact(dev.clone());
+        let concept = concept_node("shared-concept");
+        let on_main = member_node(&main, "m.rs");
+        let on_dev = member_node(&dev, "d.rs");
+
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![concept.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("concept apply");
+        storage
+            .apply(ChangeSet {
+                scope: main_scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![on_main.clone()],
+                edges: vec![expresses_edge(main_scope.clone(), &on_main, &concept)],
+            })
+            .await
+            .expect("main apply");
+        storage
+            .apply(ChangeSet {
+                scope: dev_scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![on_dev.clone()],
+                edges: vec![expresses_edge(dev_scope.clone(), &on_dev, &concept)],
+            })
+            .await
+            .expect("dev apply");
+
+        let bound_main = get_community_bounded(
+            &storage,
+            Some(main_scope),
+            Some(SnapshotPredicate::at(Snapshot::committed(1).unwrap())),
+        )
+        .await
+        .expect("bounded main");
+        assert_eq!(bound_main.len(), 1, "the corpus concept is still listed");
+        assert_eq!(
+            bound_main[0].members,
+            vec![on_main.core.id.clone()],
+            "a main-bound read returns only the main member, never the dev member"
+        );
+
+        let bound_dev = get_community_bounded(
+            &storage,
+            Some(dev_scope),
+            Some(SnapshotPredicate::at(Snapshot::committed(1).unwrap())),
+        )
+        .await
+        .expect("bounded dev");
+        assert_eq!(
+            bound_dev[0].members,
+            vec![on_dev.core.id],
+            "a dev-bound read returns only the dev member"
+        );
+
+        // The unbounded projection (FE overlay) still sees both.
+        let global = get_community(&storage).await.expect("global");
+        assert_eq!(
+            global[0].members.len(),
+            2,
+            "the global projection is unchanged"
+        );
     }
 }

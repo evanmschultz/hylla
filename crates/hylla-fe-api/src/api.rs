@@ -381,7 +381,14 @@ impl FeApi for LiveFeApi {
     }
 
     async fn graph_stats(&self, scope: Option<Scope>) -> Result<GraphStats, FeError> {
-        Ok(hylla_search::analytics::graph_stats(self.storage.as_ref(), scope).await?)
+        // Whole-store dashboard = current HEAD, all open rows (incl any open
+        // working-band). `graph_stats` is now snapshot-bounded (G14-B4a);
+        // `At(i64::MAX)` selects exactly the open-window rows — identical to the
+        // retired HEAD/`None` aggregate — since a closed row's `version_end` is
+        // never past `i64::MAX`. A per-artifact pinned dashboard is a separate
+        // FE surface, not this whole-store one.
+        let at = hylla_model::SnapshotPredicate::At(hylla_model::Snapshot::new(i64::MAX));
+        Ok(hylla_search::analytics::graph_stats(self.storage.as_ref(), scope, at).await?)
     }
 
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, FeError> {

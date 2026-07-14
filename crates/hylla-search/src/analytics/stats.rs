@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use futures::StreamExt;
-use hylla_model::{ConfidenceTier, EdgeQuery, NodeQuery, Scope};
+use hylla_model::{ConfidenceTier, EdgeQuery, NodeQuery, Scope, SnapshotPredicate};
 use hylla_storage::Storage;
 use serde::{Deserialize, Serialize};
 
@@ -43,16 +43,24 @@ pub struct GraphStats {
 /// Computes [`GraphStats`] for `scope` (or the whole store when `scope` is
 /// `None`), by draining `storage`'s node and edge streams to completion.
 ///
+/// `at` bounds BOTH aggregations to ONE snapshot (temporal correctness,
+/// RISKY): counts are AS OF the resolved pin, so a later-band row is excluded
+/// at an earlier pin and a GDD working-band row is never double-counted on top
+/// of the committed row it supersedes. `At(i64::MAX)` recovers the old
+/// HEAD/all-open-rows aggregate for an unbounded whole-store dashboard.
+///
 /// # Errors
 /// Propagates any [`hylla_storage::StorageError`] from either stream.
 pub async fn graph_stats(
     storage: &dyn Storage,
     scope: Option<Scope>,
+    at: SnapshotPredicate,
 ) -> Result<GraphStats, SearchError> {
     let mut stats = GraphStats::default();
 
     let mut nodes = storage.nodes(NodeQuery {
         scope: scope.clone(),
+        snapshot: Some(at),
         ..Default::default()
     });
     while let Some(node) = nodes.next().await {
@@ -66,6 +74,7 @@ pub async fn graph_stats(
 
     let mut edges = storage.edges(EdgeQuery {
         scope,
+        snapshot: Some(at),
         ..Default::default()
     });
     while let Some(edge) = edges.next().await {
@@ -99,12 +108,17 @@ fn confidence_tier_label(tier: ConfidenceTier) -> &'static str {
 mod tests {
     use hylla_model::{
         ArtifactRef, ChangeSet, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder, Snapshot,
-        SnapshotWindow,
+        SnapshotPredicate, SnapshotWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    /// The committed band-1 pin every non-temporal test aggregates at.
+    fn at1() -> SnapshotPredicate {
+        SnapshotPredicate::at(Snapshot::committed(1).unwrap())
+    }
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/stats-fixture", "main").unwrap()
@@ -120,7 +134,7 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
         }
     }
@@ -135,7 +149,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: tier,
-            version: SnapshotWindow::open(Snapshot::new(1)),
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         }
     }
 
@@ -167,7 +181,9 @@ mod tests {
             .await
             .expect("apply");
 
-        let stats = graph_stats(&storage, Some(scope)).await.expect("stats");
+        let stats = graph_stats(&storage, Some(scope), at1())
+            .await
+            .expect("stats");
         assert_eq!(stats.node_count, 3);
         assert_eq!(stats.edge_count, 2);
         assert_eq!(stats.nodes_by_kind.get("code.Function").copied(), Some(2));
@@ -188,7 +204,55 @@ mod tests {
     async fn graph_stats_on_an_empty_scope_is_all_zeros() {
         let storage = store().await;
         let scope = Scope::Artifact(artifact());
-        let stats = graph_stats(&storage, Some(scope)).await.expect("stats");
+        let stats = graph_stats(&storage, Some(scope), at1())
+            .await
+            .expect("stats");
         assert_eq!(stats, GraphStats::default());
+    }
+
+    /// Temporal correctness: a band-2 node is not counted at a band-1 pin —
+    /// `at` bounds both aggregations, so `node_count` grows only once the pin
+    /// advances past the row's window start.
+    #[tokio::test]
+    async fn graph_stats_at_pin_n_excludes_a_node_minted_at_n_plus_1() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let a = node(&artifact, "a.rs", "code.Function", "a");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![a],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply band 1");
+        let mut b = node(&artifact, "b.rs", "code.Function", "b");
+        b.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![b],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply band 2");
+
+        let at1 = graph_stats(&storage, Some(scope.clone()), at1())
+            .await
+            .expect("stats at band 1");
+        assert_eq!(at1.node_count, 1, "band-1 pin sees only the band-1 node");
+
+        let at2 = graph_stats(
+            &storage,
+            Some(scope),
+            SnapshotPredicate::at(Snapshot::committed(2).unwrap()),
+        )
+        .await
+        .expect("stats at band 2");
+        assert_eq!(at2.node_count, 2, "band-2 pin sees both bands");
     }
 }

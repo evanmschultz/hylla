@@ -40,10 +40,6 @@ pub(crate) enum ToolError {
     /// tool call.
     #[error(transparent)]
     Scope(#[from] crate::McpError),
-    /// `ArtifactRef::new` rejected an empty `artifact_id`/`branch` supplied
-    /// in tool params.
-    #[error(transparent)]
-    InvalidArtifactRef(#[from] hylla_model::ModelError),
     /// A node was found but its `kind`/`language` is not visible under the
     /// caller's scope binding — SPEC §1.1.16 requires this to look like "not
     /// found", not to leak the node's existence/kind.
@@ -166,27 +162,6 @@ pub(crate) async fn read_node_at(
         id: id.clone(),
     }
     .into())
-}
-
-/// Builds an [`hylla_model::Scope`] from a tool's optional `artifact_id`/
-/// `branch` params: both present narrows to that artifact, either absent means
-/// "no scope filter".
-///
-/// NOTE (G14-B3): the four PRIMARY read tools (`search`/`node_full`/`graph_nav`/
-/// `imports_find`) no longer call this — their scope now comes from the
-/// MANDATORY authority pin via [`HyllaServer::resolve_authority`], so the
-/// partial-pair silent widening below is DEAD on those paths. It remains only
-/// for the not-yet-gated B4 analytics tools; those rewire in G14-B4.
-pub(crate) fn artifact_scope(
-    artifact_id: Option<&str>,
-    branch: Option<&str>,
-) -> Result<Option<hylla_model::Scope>, ToolError> {
-    match (artifact_id, branch) {
-        (Some(id), Some(branch)) => Ok(Some(hylla_model::Scope::Artifact(
-            hylla_model::ArtifactRef::new(id, branch)?,
-        ))),
-        _ => Ok(None),
-    }
 }
 
 /// Converts a wire-supplied raw id string into a [`hylla_model::NodeId`].

@@ -11,7 +11,7 @@
 //! recomputed from enrichment_status counts" note the plan sketch makes).
 
 use futures::StreamExt;
-use hylla_model::{EdgeQuery, NodeCore, NodeId, NodeQuery, Scope};
+use hylla_model::{EdgeQuery, NodeCore, NodeId, NodeQuery, Scope, SnapshotPredicate};
 
 use crate::handlers::context::{
     EnrichmentStore, HandlerError, is_containment_edge, is_import_edge,
@@ -21,10 +21,17 @@ use crate::policy::{Eligibility, EligibilityPolicy};
 use crate::ready::{EnrichState, ReadyBatch};
 
 /// Store-backed logic for `hylla_enrichment_ready`: streams every node plus
-/// every containment and `imports` edge in `scope` (cursor-drained — SPEC
-/// §1.1.22 NO SILENT CAPS, so a large scope's ready-queue is never silently
+/// every containment and `imports` edge in `scope` AS OF `at` (cursor-drained —
+/// SPEC §1.1.22 NO SILENT CAPS, so a large scope's ready-queue is never silently
 /// partial), classifies each node's readiness state, and returns the
 /// dep-leveled frontier gated on both edge kinds (R5).
+///
+/// The whole frontier is computed over the SAME pinned view (`at` bounds both
+/// the node AND the edge stream), and working-band rows are skipped
+/// (`version_start.is_working()`) exactly like [`super::context::read_node_at`]:
+/// a bound spawn's ready-queue reflects the committed snapshot it is pinned to,
+/// never a later ingest nor another session's in-flight working edit (SPEC
+/// §14.1 authority).
 ///
 /// # Errors
 /// Propagates the underlying [`EnrichmentStore`] error, or
@@ -34,15 +41,22 @@ pub async fn enrichment_ready<S: EnrichmentStore>(
     store: &S,
     policy: &dyn EligibilityPolicy,
     scope: &Scope,
+    at: SnapshotPredicate,
 ) -> Result<ReadyBatch, HandlerError<S::Error>> {
     let mut node_stream = store.nodes(NodeQuery {
         scope: Some(scope.clone()),
+        snapshot: Some(at),
         ..Default::default()
     });
     let mut cores: Vec<NodeCore> = Vec::new();
     let mut state = EnrichState::new();
     while let Some(node) = node_stream.next().await {
         let node = node.map_err(HandlerError::Store)?;
+        // Skip in-flight working rows: a bounded frontier is over committed
+        // state only (a working edit straddling the pin must never surface).
+        if node.version.version_start.is_working() {
+            continue;
+        }
         let ineligible = matches!(policy.classify(&node.core), Eligibility::Ineligible(_));
         let enriched = node.enrichment.is_some();
         if ineligible || enriched {
@@ -53,6 +67,7 @@ pub async fn enrichment_ready<S: EnrichmentStore>(
 
     let mut edge_stream = store.edges(EdgeQuery {
         scope: Some(scope.clone()),
+        snapshot: Some(at),
         ..Default::default()
     });
     let mut deps: Vec<(NodeId, NodeId)> = Vec::new();
@@ -104,9 +119,17 @@ mod tests {
                 locator: None,
                 content: None,
             },
-            version: SnapshotWindow::open(Snapshot::new(version)),
+            // Committed band: raw `Snapshot::new(1)` reads as WORKING, which the
+            // snapshot-bounded ready stream now skips.
+            version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
             enrichment: None,
         }
+    }
+
+    /// The single committed pin the fixtures land at (all bounded-ready tests
+    /// here read AS OF band 1 unless they explicitly span bands).
+    fn pin1() -> SnapshotPredicate {
+        SnapshotPredicate::at(Snapshot::committed(1).unwrap())
     }
 
     fn contains_edge(artifact: &ArtifactRef, from: &str, to: &str, version: i64) -> Edge {
@@ -119,7 +142,7 @@ mod tests {
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
-            version: SnapshotWindow::open(Snapshot::new(version)),
+            version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
         }
     }
 
@@ -133,7 +156,7 @@ mod tests {
             algo_provenance: "hylla-ingest.imports@0.1.0".into(),
             confidence: 0.6,
             confidence_tier: ConfidenceTier::Inferred,
-            version: SnapshotWindow::open(Snapshot::new(version)),
+            version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
         }
     }
 
@@ -163,7 +186,9 @@ mod tests {
             .expect("apply fixture");
 
         // Nothing enriched: only `target` (no unsatisfied dep) is ready.
-        let batch = enrichment_ready(&storage, &policy, &scope).await.unwrap();
+        let batch = enrichment_ready(&storage, &policy, &scope, pin1())
+            .await
+            .unwrap();
         let ready_ids: StdHashSet<NodeId> = batch
             .units
             .iter()
@@ -192,7 +217,9 @@ mod tests {
             .await
             .expect("apply enrichment");
 
-        let batch = enrichment_ready(&storage, &policy, &scope).await.unwrap();
+        let batch = enrichment_ready(&storage, &policy, &scope, pin1())
+            .await
+            .unwrap();
         let ready_ids: StdHashSet<NodeId> = batch
             .units
             .iter()
@@ -223,7 +250,9 @@ mod tests {
             .await
             .expect("apply fixture");
 
-        let batch = enrichment_ready(&storage, &policy, &scope).await.unwrap();
+        let batch = enrichment_ready(&storage, &policy, &scope, pin1())
+            .await
+            .unwrap();
         let ready_ids: StdHashSet<NodeId> = batch
             .units
             .iter()
@@ -259,7 +288,9 @@ mod tests {
             .expect("apply fixture");
 
         // Nothing enriched yet: only the child (no unsatisfied deps) is ready.
-        let batch = enrichment_ready(&storage, &policy, &scope).await.unwrap();
+        let batch = enrichment_ready(&storage, &policy, &scope, pin1())
+            .await
+            .unwrap();
         let ready_ids: StdHashSet<NodeId> = batch
             .units
             .iter()
@@ -291,7 +322,9 @@ mod tests {
             .expect("apply enrichment");
 
         // Now the parent becomes ready; the (now-satisfied) child drops out.
-        let batch = enrichment_ready(&storage, &policy, &scope).await.unwrap();
+        let batch = enrichment_ready(&storage, &policy, &scope, pin1())
+            .await
+            .unwrap();
         let ready_ids: StdHashSet<NodeId> = batch
             .units
             .iter()
@@ -319,7 +352,9 @@ mod tests {
             .await
             .expect("apply fixture");
 
-        let batch = enrichment_ready(&storage, &policy, &scope).await.unwrap();
+        let batch = enrichment_ready(&storage, &policy, &scope, pin1())
+            .await
+            .unwrap();
         let ready_ids: StdHashSet<NodeId> = batch
             .units
             .iter()
@@ -357,7 +392,9 @@ mod tests {
             .await
             .expect("apply fixture");
 
-        let batch = enrichment_ready(&storage, &policy, &scope).await.unwrap();
+        let batch = enrichment_ready(&storage, &policy, &scope, pin1())
+            .await
+            .unwrap();
         assert!(batch.units.is_empty());
     }
 }
