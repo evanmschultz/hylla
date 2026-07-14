@@ -762,3 +762,21 @@ becomes allowed so untrusted corpora parse PROPERLY (cross-file edge resolution 
 sandbox escape analysis + adversarial falsification on the ingest surface (the falsifier class
 that DOES hunt exec vulns per the trust ruling) before any untrusted LSP runs. Until RM23:
 untrusted = static-only, trusted = full LSP (DL-40).
+
+## DL-40c · Untrusted tree-sitter: maximize static cross-file edges NOW; trust dialog CONFIRMED shipped
+Dev directives (2026-07-14):
+- **Static cross-file edge resolution unit (untrusted default path)**: without LSP, push
+  tree-sitter as far as it goes toward real cross-file edges — full symbol handling: definitions,
+  scopes (block/fn/module), imports/exports + re-exports, aliases/renames (`import x as y`, `use
+  a::b as c`, TS path aliases), local var binding+shadowing, and same-name resolution across files
+  by import graph. Goal: correct-where-decidable cross-file edges purely statically; mark the
+  genuinely-LSP-only cases (dynamic dispatch, vendoring, namespace packages) AMBIGUOUS, never
+  guess (SPEC §1.1.11 fallback tier done PROPERLY). This is a hylla-ingest lane (with bage
+  query/symbol-table support where the grammar allows); precedes RM23. New plan unit(s).
+- **Trust dialog + settings.db persistence = CONFIRMED ALREADY SHIPPED** (WAVE2 T1 + T4, verified
+  2026-07-14): settings.db `trusted_paths` table (migrate.rs v2: canonical-absolute path,
+  trusted|denied decision); hylla-settings trust.rs API (trust_set/revoke/list/check); FE
+  `app/src/features/trust/{TrustDialog.tsx,gate.ts,store.ts}` = VS Code-style Radix modal,
+  dismiss===deny (never silent untrusted pass), `[role="alert"]` on deny. STILL OWED: the GDD
+  MCP write tools must actually CONSULT this gate server-side (pair with the DL-40 GDD LSP/parse
+  refusal gate — one unit: GDD edits refuse on untrusted OR missing-LSP OR missing-grammar).
