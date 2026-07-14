@@ -149,3 +149,19 @@ audit_fu[4]{id,what,why_deferred,unblocked_by}:
 Cross-domain edge precision (blind eval + precision@budget) · PDF section hierarchy (flat
 doc→page today) · prompt-injection hardening (fence ⟪HYLLA_DATA⟫ ratified; adversarial eval
 pending) · human-in-the-loop curation surface.
+
+## W9/G14 closeout residuals (2026-07-14, DL-39; all agent-caught, none blocking)
+
+```toon
+w9g14_residuals[10]{id,what,why_deferred,unblocked_by}:
+  WG1,"eviction leaves incident EDGE windows open (apply.rs evict closes only node windows) — every read path needs endpoint-existence defense (B3/B4d pattern)","root-cause fix = storage semantics change (close incident edges at evict) mid-wave too risky; read-side defenses shipped + tested","storage unit in GDD group (G6/G9 adjacency); until then read_node_at/node_exists_at guards hold"
+  WG2,"lagom cannot pin-to-absent an optional arg (ArgPolicy::Pin injects values) — version_range not structurally pinnable","we OWN lagom: needs ArgPolicy::Forbid/OmitOptional upstream, never a hylla-side wrapper (typed CapabilityGap surfaced at mint)","lagom-side unit; runtime authority_gate upper<=pin enforces meanwhile"
+  WG3,"codex mcp_tool_call parses to Raw; omp text mode emits no tool events — audit tool-call counts undercount for those harnesses","H5 parser-normalization unit, out of W9 scope; claude stream-json path is complete","parser unit any wave; audit agent reads full stream regardless"
+  WG4,"fusion spawn_agent transports authority but discards returned audit_run_id (no AgentPromotedToAudit for fusion sub-agents)","emission needs EventEmitter threading through naive.rs/bage.rs callers (out of W9-C allowlist)","small workflow unit"
+  WG5,"resume-cache key (run_id,step_key,input_hash) omits authority — same run_id reused across artifacts would replay stale steps","pre-existing; run_id documented as unique-run namespace so contract holds","fold into workflow_defs/W1b persistence review"
+  WG6,"node_embeddings has no version columns — vector search cannot be snapshot-filtered (FTS path IS bounded)","schema change on embeddings table; vector = optional capability today","E4 embeddings-at-creation (wave-3) owns the schema"
+  WG7,"Wm/Wg tools' READ legs not in the B5 conformance sweep (R/RProjection only)","write-leg authority = G14-C (GDD group); their reads funnel through resolve_authority already","G14-C lands the write contract + sweep extension"
+  WG8,"B5 behavioral legs exercise the shared resolve_authority funnel, not each tool body — a future R tool with correct schema but a funnel-skipping body escapes behavioral detection","rmcp client feature absent from pin (no per-tool JSON-RPC round-trip in-crate); schema leg + U5 parity + review remain the catch","G12 no-builtin-tools e2e + potential rmcp client-feature test dep"
+  WG9,"release hylla binary = 33.1MiB vs <=30MiB budget (strip=symbols, thin-LTO, cgu=1 already) — rquickjs+lagom+workflow/harness stack added this wave; xtask size gate itself UNBUILT (Q3)","dev-ruled functionality-first; budget adjustable when capability needs it — needs a dev ruling (bump vs Q4 feature-matrix slim build) + Q3 gate to enforce it","dev ruling + Q3 unit (fold AF3 cargo-bloat snapshot)"
+  WG10,"Engine<WorkflowAgentSpawner> literal-Engine live e2e impossible from hylla-harness (EventEmitter needs hylla-settings dep)","spawner keystone e2e covers mint->isolate->spawn->promote->GC; Engine wrapper covered by e2e_golden vs real subprocesses","add hylla-settings dev-dep to hylla-harness if literal Engine-level live e2e is wanted"
+```

@@ -700,3 +700,27 @@ Orch rulings this run:
   candidate (surfaced by B1, honest cap); snapshot-aware get_node = future storage addition
   (read_node_at O(scope) scan is the documented interim); isolation_live.rs needs migration to
   prepare_with_credentials + de-duplicated flags (W9-B CROSS-UNIT, fold into W9-G).
+
+## DL-39 · W9 + G14(A/B/D) GROUP COMPLETE — engine↔harness bridge live-proven; residual ledger to DEFERRED
+Group shipped 2026-07-14 (commits 84a53b7..4cb80e4, all adversarially proof∥sol-falsification
+green, every fix round closed before commit): W9-A bounded teardown · W9-B SpawnCredentials
+(subscription auth.json seeding 0600 OR typed key-env; BYO-auth ruling) · W9-C spawn authority +
+audit linkage events · W9-D inline-JS conditional predicates + hook seed in cache identity (schema
+v2) · W9-E production WorkflowAgentSpawner (fenced inputs via hylla-llm fence_untrusted; promotion-
+before-return on all four terminal paths; retained-evidence on post-terminal infra errors;
+UUIDv7 child runs) · W9-F golden DAG + SIGKILL byte-replay determinism · W9-G live bridge e2e —
+**real claude through the production spawner under a polluted fake HOME: 5/5 live tier PASS**
+(claude bare, codex subscription-auth isolated 0600, omp non-inherit, lagom-gated minted-server-
+only, spawner→audit→GC) — plus classify_exit honesty rider (exit-0-after-error ≠ "ok").
+G14: A authority contract (28 entries classified; version_pin/version_range wire; 7 stable error
+tags; atomic bound-serve) · B1-B5 temporally bounded read surface (search/node/nav/imports/
+analytics/community/enrichment/debrief; registry-driven conformance sweep + zero-data e2e) ·
+D lagom overlay compiler (live-schema pin compilation; @LATEST rejected at mint; verify vs
+PERSISTED record). Gates at close: cargo xtask ci ALL GREEN, coverage 94.63% line / 93.84% region /
+89.81% function, workspace 1445/1445 (12 env-gated skips), CI green, nightly coverage validated
+cold. QA telemetry: sol/xhigh falsification confirmed 3 MAJORs + 1 BLOCKER the builders+proof
+missed (VersionRange deserialize bypass, imports_find hydration leak, W9-F confounded cache test,
+W9-E inputs drop) and claude wrappers refuted 5+ sol BLOCKERs — dual-lens verify-not-trust is
+load-bearing both directions. Residuals WG1-WG10 → DEFERRED.md. Binary 33.1MiB vs ≤30 budget =
+WG9, needs dev ruling. Tier ruling operational: luna/terra/sol + opus/fable only (sonnet/haiku =
+trivial one-liners only). NEXT: W1b finish → FE5 kanban → Group 3 weights (Wt1 serial chain).

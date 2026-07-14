@@ -1,137 +1,89 @@
-# HANDOFF — next session (rewritten 2026-07-14, ultracode MVP run in progress)
+# HANDOFF — next session (rewritten 2026-07-14 EOD, W9+G14 group COMPLETE)
 
 > THE resume doc. Method (HYLLA.md HARD RULES): Workflow-tool orchestration, adversarial QA pairs
-> (proof ∥ fable-falsification), orchestrator-only git, graphify-first, isolated-agent + audit
-> rulings, tool-stream honesty audit before trusting any verdict. FULL decision trail =
-> `docs/MVP_DECISIONS_LOG.md` (DL-1..DL-36b). Wave-2 unit decks = `docs/WAVE2_PLAN.md`. Weights deck
-> = MVP_DECISIONS_LOG DL-33. Everything below is PUSHED to origin/main unless flagged.
+> (proof ∥ sol/xhigh-falsification — codex `gpt-5.6-sol` piped the scoped diff, wrapper verifies
+> every finding), orchestrator-only git, graphify-first, isolated-agent + audit rulings,
+> workspace-nextest before EVERY push. Decision trail = `docs/MVP_DECISIONS_LOG.md` (DL-1..39).
+> Residual ledger = `docs/DEFERRED.md` (WG1-WG10 new). Everything below is PUSHED to origin/main.
 
-## 0. STANDING DIRECTIVE + how to resume
+## 0. STANDING DIRECTIVES
 
-Dev directive (2026-07-13, still active): **ultracode to MVP feature-complete; only stop for serious
-architectural/concept questions; log every decision in MVP_DECISIONS_LOG; push after each green
-group (standing consent, DL-24).** Autonomous race. This session ran Groups 0–2 + a long CI
-diagnosis. Resume by dispatching the NEXT group via the Workflow tool, proof ∥ fable-falsification
-per unit, commit + push on green, `cargo xtask ci` after each group.
+- **Ultracode to MVP feature-complete; stop only for serious architectural/concept questions; log
+  every decision; push per green group (DL-24).**
+- **Dispatch tiers (dev-ruled 2026-07-14): codex gpt-5.6-{luna,terra,sol} + claude {opus,fable}
+  ONLY. NO sonnet/haiku except trivia (one-line commit messages).** Sol/xhigh = planner + RISKY
+  falsification lens (`git diff -- <scope> | codex exec -m gpt-5.6-sol -c
+  model_reasoning_effort=xhigh -s read-only --skip-git-repo-check -C <repo> '<brief>' -`).
+- **Codex auth = BYO-auth OR key**: subscription auth.json seeding into rundir CODEX_HOME shipped
+  (W9-B); MCPs always available to agents, amount decided by user+orch via lagom through
+  workflows.
 
-Recovery checklist: (1) `git log --oneline -25`; (2) `cargo xtask ci` (PATH="$HOME/.cargo/bin:$PATH")
-to confirm green; (3) `TaskList`; (4) read MVP_DECISIONS_LOG DL-24..DL-36b (this session's rulings)
-+ DL-33 (weights deck) + WAVE2_PLAN; (5) check `docker` is up if you need the Linux CI-repro asset
-(see §5).
+## 1. DONE this session (all pushed, all adversarially green; full text DL-37..39)
 
-## 1. DONE this session (all pushed on main, all adversarially proof+fable-falsification green)
+- **CI fixed for real**: coverage → own workflow `coverage.yml` (concurrency starvation bug found
+  by sol pre-fire), nextest global-timeout 20m, cold coverage validated green. Killpg-era hangs
+  closed. Lesson enforced: per-crate green ≠ push-safe — workspace nextest before every push.
+- **W9 COMPLETE (A–G)**: bounded teardown · SpawnCredentials (subscription+key) · spawn authority
+  + audit events · inline-JS conditionals + hook-seed cache identity (def schema v2) ·
+  **production WorkflowAgentSpawner** (fenced inputs, promotion-before-return, retained-evidence
+  legs) · golden DAG + SIGKILL byte-replay · **live bridge e2e 5/5 PASS on real binaries**
+  (claude/codex/omp isolation + spawner→audit.db→GC under polluted HOME) + classify_exit honesty.
+- **G14 A/B/D COMPLETE**: authority contract (AuthorityClass on all 28 registry entries,
+  version_pin/version_range, 7 stable error tags, bound serve) · temporally bounded reads across
+  ALL 11 live R/RProjection tools with per-family leak tests + registry-driven conformance sweep
+  + zero-data bound-server e2e · lagom overlay compiler (live-schema pins, @LATEST mint-reject,
+  verify vs persisted MintRecord). G14-C (write-band) re-sequenced behind G7 → GDD group.
+- Gates at close: `cargo xtask ci` ALL GREEN · coverage 94.63% line / 93.84% region · workspace
+  1445/1445 (12 env-gated skips) · CI green · binary 33.1MiB (WG9 — over ≤30 budget, needs dev
+  ruling; xtask size gate = Q3 still unbuilt).
 
-- **Group 0 — versioning correctness core:**
-  - **V-disc** (`bf6a6ba`, DL-24/25): version-scheme discriminator — `VersionScheme{SemverBitpack,
-    GitOrdinal}` + `ReleaseStamp` (version-without-scheme unrepresentable), per-scheme V4 resolvers
-    (typed AmbiguousScheme/NoMappingsForScheme/SchemeMismatch), CLI auto-git records ordinals as
-    queryable versions. DL-22 (version=NULL) REVERSED per dev.
-  - **BC1** (`ac577bb`): 5 live prod band-0 `Snapshot::new` mints → committed-band (2 were
-    tuple-ctor mints the `Snapshot::new` grep missed — methodology note DL-25).
-- **Group 1 — FE lane COMPLETE (task closed) except FE5 kanban (blocked on workflow engine):**
-  GraphView (sigma.js @ live 64k-node dogfood corpus: canvas/fold/detail/live-growth-poll),
-  T4 trust dialog + FE pre-gate, FE2 search, FE3 artifacts, FE4a/b/c settings UI (harness tuples +
-  prompt templates). Commits d080571/d0f1853/6b81be4/f5fb9db/d322716/cac934e/ef2432d/55e3151/
-  e0b5459 + FE1c fix 251a501. Devserver gained `--db` persistence + dev-CORS + write-serialization +
-  trust/settings HTTP routes (for browser-context Playwright). DL-26..30, DL-32.
-  - Root-cause CORRECTIONS logged (both my DL-29 hypotheses disproven by builders — verify-first):
-    fold-miss = panel-dock canvas shrink; poll-stall = Sigma-recreate race (keyed remount fix).
-- **Group 2 — workflow engine (IN PROGRESS, see §2):** W1 (def/validate/selector, prior), W3
-  rquickjs sandbox (`731a1c4`, DL-34; UB5 quickjs OOM hazard tracked), W4 events+kanban (`1b27dc5`),
-  W5 executor (`1e4a36e` — cancel-safe spawn, resume-cache, real SIGKILL crash-recovery,
-  edge-backed-selector validation), W6a harness→audit.db promotion (`c7e2f15`), W6b MCP audit query
-  tools (`5f54637`), AUDrange audit pct-range guard (`c2fd10d`). rquickjs 0.12.1 dep added
-  (`74a32fa`); hylla-audit wired into harness+mcp (`4f1e9e3`).
-- **CI — root-caused + FIXED + GREEN** (see §5): DL-31 (cache-starvation restructure), DL-28→31
-  (coverage → nightly-blocking), and the real bug — **killpg cross-platform** (`81e4063`): harness
-  killed process groups via `kill -KILL -<pgid>` which LINUX util-linux kill misparses (macOS
-  accepts), leaking orphaned descendants that held nextest's pipe → CI hang. Fixed with
-  `libc::killpg` syscall, **Linux-verified in a Docker container** (4 hanging tests pass, zero
-  leaks). CI run 29337641582 = GREEN (test ✓ lint ✓ coverage-skipped). Memory:
-  `project_ci_killpg_crossplatform_and_docker_repro`.
+## 2. REMAINING to MVP feature-complete (dispatch order)
 
-## 2. Group 2 W7+W8 — COMMITTED (`2dfccae`); tree GREEN; W9 is next
+1. **W1b finish**: workflow_defs stored as opaque JSON in settings.db — add deserialize/validate
+   vs WorkflowDefinition (schema v2!) + schemars. Then **FE5 kanban** (event stream exists, W4).
+2. **Group 3 — weights** (deck DL-33, port-race now clear): SERIAL Wt1 veracity → Wt2a
+   external_facts → Wt3 activation → Wt2b/Wt2c/Wt4 (∥). Wt5 TrustRank stays EG1-deferred.
+3. **Group 4 — Sk1 rename** (debrief→skill, ATOMIC first of MCP-name work) → **Track S** S1–S4
+   (tier-2 static substrate — "the point of Hylla for code").
+4. **Group 5 — GDD**: G7 mode-2 legs → **G14-C** (write pins/CAS/working-band + shadow session
+   identity) → V3b/G13 `hylla_gdd_commit` (Storage handle on HyllaServer; promote_working is
+   built+tested) → G6/G9 → G12 (no-builtin-file-tools enforcement e2e = the dogfood PROOF) →
+   CR1–3 crash recovery → WG1 root-cause (evict closes incident edge windows).
+5. **Group 6 — wave-3/4**: E4 embeddings-at-creation (+WG6 vector snapshot columns), E6→E8
+   concepts, Playwright@scale, fusion blind eval, cargo-fuzz (AF1), Q3 size gate + WG9 ruling,
+   Q4 feature matrix, /code-review ultra.
+6. **Codex agent tiers through the product (Option A)**: route luna/terra/sol dispatches through
+   hylla-harness codex adapter profiles (subscription auth shipped; #24135 approval_policy
+   behavior must be empirically verified when wiring MCP-bearing codex agents).
 
-- **W7 fusion** (naive judge-compose + EG2-gated bage) + **W8 MAST audit agent** COMMITTED
-  `2dfccae`, pushed. `cargo xtask ci` GREEN 93.26%. 167/167 hylla-workflow tests.
-- W8 static classifier is **TWO-VALUED (EVIDENCED | NOT_CONFIRMED), NEVER accuses** (DL-35/36 —
-  proven accusation-free: `cargo xtask ci` etc. yield zero false accusations); the spawned audit
-  AGENT renders the FM-3.2 verdict (§1.1.20). DL-36b (EVIDENCED conservative) was PARTIALLY applied
-  when the round was stopped to reach a clean handoff — the two-valued accusation-free property is
-  fully locked; a few common-command false-EVIDENCE cases (`command -pv pytest`, `false &&\n cargo
-  test`, `xargs -r cargo test`) MAY still mark non-runs EVIDENCED. Per DL-36b that is a bounded
-  polish item (false-negative = safe direction; agent reads full stream), NOT a blocker. **Optional
-  follow-up:** finish the conservative-EVIDENCED pass (resume script
-  `wf_4c482ce6-a29` or re-dispatch) — low priority, do it or leave it documented.
-- **W9 is the next Group-2 unit:** e2e golden DAG + resume-replay determinism + isolation e2e +
-  the REAL hylla-harness AgentSpawner impl (AC5 deferred here from W5). Then W1b (workflow_defs
-  settings.db persistence + schemars), then FE5 kanban (now unblocked).
+## 3. FULL DOGFOOD status (agents edit ONLY through Hylla)
 
-## 3. REMAINING to MVP feature-complete (dispatch order)
+Bridge = DONE + live-proven (W9-E/G). Read authority = DONE (G14-B). Remaining blockers:
+**V3b/G13** (`hylla_gdd_commit` MCP tool — the commit leg; storage primitive ready) → **G14-C**
+(write-band enforcement, behind G7) → **G12** (deny-builtin-tools e2e proof). That's the critical
+path; everything else is polish. Workflow orchestration dogfood (Hylla running its own build
+agents) additionally wants W1b + FE5 + the codex-tier routing (§2.6).
 
-1. **Finish Group 2:** commit W7+W8 (§2), then **W9** — e2e golden DAG + resume-replay determinism
-   + isolation e2e + the REAL hylla-harness AgentSpawner impl (AC5 was deferred to W9; W5 has the
-   seam + branch/snapshot-pin tested, W9 wires the real RunDir+lagom spawn). Then W1b (workflow_defs
-   settings.db persistence + schemars). Then FE5 kanban (now unblocked — event stream exists).
-2. **Group 3 — weights** (deck ratified DL-33, PARKED to avoid DL-23 port-race with the workflow
-   crate — now safe): SERIAL chain Wt1 veracity (hylla-model NodeCore/Edge port change, ripples 7
-   Storage implementors — enumerated in DL-33/wf_3f4bc129) → Wt2a external_facts port → Wt3
-   activation → then Wt2b(config, ∥) / Wt2c(retraction fetch-at-use, needs orch `cargo add csv`) /
-   Wt4 rerank+UCB. Wt5 TrustRank stays EG1-deferred (doc-only). 9 rulings ratified in DL-33.
-3. **Group 4 — Sk1 rename** (debrief→skill, ATOMIC, run FIRST of MCP-name work) → **Track S** S1–S4
-   (tier-2 static substrate, dev-confirmed in-MVP DL-24; "the point of Hylla for code").
-4. **Group 5 — GDD G-units** + V3b (`hylla_gdd_commit` MCP tool, needs Storage handle on
-   HyllaServer) + G6/G9/G12 + crash-recovery CR1–3.
-5. **Group 6 — wave-3/4:** E4 embeddings-at-creation, E6→E8 concept phases; then e2e hardening
-   (Playwright@scale, fusion blind eval, cargo-fuzz SARIF/PDF, GV3 CI hygiene, /code-review ultra).
+## 4. Standing gotchas (new this session)
 
-## 4. Standing rulings + gotchas (this session; full text in MVP_DECISIONS_LOG)
+- Builders misuse `blocked` for non-blocking notes → check before treating a unit as blocked
+  (B4d did this; QA pair had to be re-run separately).
+- Builder scope-budget blocks are GOOD (B4, G14-B) — ratify the proposed re-split, serialize
+  same-crate sub-units (fmt/gate contention makes parallel same-crate builders poison each
+  other's gates).
+- Wire-contract changes MUST sweep workspace callers in-unit (hylla-cli/fe-api/app call tools by
+  wire shape); workspace nextest before push, always.
+- sol falsifier stdin quirk: trailing `-` arg errors on some invocations; retry without it. A
+  sol run may also return no verdict (dumped files) — wrapper must set codex_ran honestly and
+  attack on its own.
+- graphify MCP tools were NOT loaded in this session's env — agents used graph.json + CLI
+  fallback; check MCP config if you expect live graphify tools.
 
-- **Commit discipline:** parallel units sharing a crate SERIALIZE (DL-16/23) — the wave-3 W7∥W8
-  in one worktree left transient integration breakage; fix waves serialized after. Falsifiers report
-  out-of-scope defects as `CROSS-UNIT:` (non-blocking) so a unit's verdict judges only that unit.
-- **Builder failure modes seen:** (a) StructuredOutput envelope emitted as XML not JSON → schema
-  minimized to one required key + explicit "ONE JSON OBJECT" clause in every prompt; (b) builders
-  blanket-`cargo fmt` the vendored terax modules → REVERT collateral (RD3 byte-stable); (c) a
-  builder misused the `blocked` field for non-blocking notes → prompt says "notes go in notes[]".
-- **W8 lesson (DL-35/36/36b):** when a falsifier keeps finding another edge case leg-by-leg
-  (DL-21 whack-a-mole), STOP patching and change the DESIGN. Static shell lie-detection is
-  undecidable; the fix was architectural (never accuse; agent decides).
-- **Transient diagnostics:** mid-edit rust-analyzer/rustc diagnostics appear while a workflow writes
-  a file — verify with `cargo check --all-targets` before believing them.
-- Homebrew rust shadows rustup → prefix `PATH="$HOME/.cargo/bin:$PATH"` for xtask/coverage.
+## 5. Env / process notes
 
-## 5. CI state + the Docker repro asset (IMPORTANT, reusable)
-
-- CI is **GREEN**. ci.yml (DL-31/36b era): per-push blocking jobs = `lint` (env-guard/fmt/clippy,
-  ~2min warm) + `test` (nextest, build/run split, 90min cold cap, cache-on-failure); `coverage`
-  (llvm-cov) is NIGHTLY-blocking (cron 03:00) not per-push; main runs don't cancel-in-progress
-  (cache-starvation fix); `.config/nextest.toml` slow-timeout (45s×2) names any future hung test.
-- **Docker Linux-repro method** (dev started Docker Desktop this session; `gh act` is installed but
-  BLOCKED — its default image lacks node so rust-cache fails, and the 53GB full image isn't worth
-  it). For a macOS-only-passing test that hangs/fails on CI, reproduce on real Linux:
-  `docker run --platform linux/amd64 -v <repo>:/w:ro -v hylla-lin-target:/target -v
-  hylla-cargo-reg:/root/.cargo/registry -e CARGO_TARGET_DIR=/target -w /w rust:1-bookworm bash -c
-  'cargo install cargo-nextest --locked -q; timeout --signal=SIGKILL <sec> cargo nextest run
-  --all-features -p <crate> --status-level=all; ps -eo pid,ppid,stat,comm'` — the trailing `ps` is
-  the leaked-orphan check (ppid 1 = leaked). Persistent volumes `hylla-lin-target` +
-  `hylla-cargo-reg` keep rebuilds warm. Full detail in memory
-  `project_ci_killpg_crossplatform_and_docker_repro`.
-- Coverage floor (70%) stays HARD locally via `cargo xtask ci` before every push; the nightly job
-  mirrors it. Local `xtask ci` last green 93.40% at the engine commits.
-
-## 6. Deferred / flagged (DEFERRED.md is the single source)
-
-RD4 (MCP/fe-api auto-git ingest parity), UB5 (quickjs-ng GC-OOM SIGSEGV band; default 8MiB safe),
-FB1–4 (FE-surfaced backend gaps: search language column, trust_list envelope parity, /trust_delete
-+ de-ingest routes — devserver dev-only, non-blocking), BC1 SHIPPED, CI2 RESOLVED. W8 exotic
-false-EVIDENCE residuals (DL-36b) — documented in audit_agent.rs rustdoc, agent-caught.
-
-## 7. Env / process notes
-
-- Live during session (GONE next session): devserver on :4952 (dogfood corpus), vite on :1420,
-  Docker Desktop, `hylla-lin-*` docker volumes (persist). Re-seed devserver from §5 of prior notes
-  if needed for FE Playwright. typescript-language-server installed globally (HK5 done).
-- Single-line Bash only. No wall-clock estimates. Orchestrator-only git. Never push without the
-  standing consent (DL-24 grants it per green group). Bare-root persona registry needs `.claude/
-  agents` symlink (exists). graphify: `/graphify . --update` after commits; MCP hot-reloads.
+- Live during session (GONE next session): docker volumes persist (`hylla-lin-*`). devserver/vite
+  not started this session. Nightly coverage cron 03:00 UTC now isolated in coverage.yml.
+- Single-line Bash only · no wall-clock estimates · orchestrator-only git · graphify refresh via
+  post-commit hook (verify mtime if in doubt) · memory index at
+  `~/.claude/projects/<encoded>/memory/MEMORY.md` (new: tier ruling, codex auth ruling, CI
+  process lesson).
