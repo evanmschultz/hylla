@@ -447,3 +447,21 @@ suspect = 7GB RAM during instrumented linking; logs never materialized (4 runs, 
 merge gate). Re-blocking coverage in CI = wave-4 GV3 scope (larger runner or per-crate batching);
 DEFERRED row added. Watch: if the advisory coverage job ever completes on the hosted runner,
 promote it back to blocking.
+
+## DL-29 · Wave B2 landed; FE1e exposed FE1c defects its own QA missed; fix wave dispatched
+Wave B2 all green except FE1e (aborted honest): D3 (CORS + write-mutex — ENV-2 500s gone), FE0X
+(timeout + trust parity verified w/ hang-recovery probe), FE1b re-verify PASS, FE1c/FE1d PASS,
+T4b (1 fix round — falsifier MUST-FIX on gate), T4c PASS 12/12. Committed 54e6c26/d080571/
+d0f1853/6b81be4/f5fb9db, pushed. FE1e locked load-at-scale (20248 rendered nodes)/detail/error
+but honestly fixme'd growth + fold — BOTH genuinely red live, root causes in FE1c (QA-passed
+there; FE1e's deeper probes caught what FE1c's interaction script missed):
+- FC1: sigmaSettings.ts:138-149 registers NO nodeProgramClasses/defaultNodeType — circle default
+  missing (render-crash risk on refetch re-render).
+- FC2: GraphCanvas select→focus reducer drops focused node from WebGL pick framebuffer →
+  second click misses → doubleClickNode/fold never fires.
+- FC3: composed GraphPage head-poll stops reflecting backend growth (head-summary stale while
+  /ingest advances max_snapshot — FE1b's isolated AC2 passed; composition broke it).
+FIX WAVE: unit FE1cX (sigmaSettings node program + pick-framebuffer fix + poll stall root-cause,
+fable falsification) → FE1eX (un-fixme growth+fold, fix misattributed block comment, full suite
+green 3 viewports). Backend cross-unit asks accumulated (non-blocking, DEFERRED rows): trust_list
+envelope parity devserver↔Tauri, /trust_delete route, de-ingest route for e2e corpus hygiene.
