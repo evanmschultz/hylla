@@ -15,6 +15,51 @@
 //! greenfield registry — enforced by the `no_legacy_skill_aliases` test
 //! below (a `#[cfg(test)]` item, so it cannot be an intra-doc link target).
 
+/// The AUTHORITY class of a tool — which lagom-pinned authority domain it acts
+/// in, and therefore which per-spawn pin dimensions its future enforcing
+/// handler (G14-B/C) must hold FIXED as tool args (SPEC §3.1.3, HYLLA.md §1/
+/// §14.1). Distinct from [`ToolCategory`] (doc grouping only) and `mutating`
+/// (read-vs-write only): this is the AUTHORITY model. Every entry is classified
+/// here BEFORE any tool-behavior change so the classification is the substrate
+/// the enforcing units build on — not something inferred per handler.
+///
+/// Non-defaultable BY DESIGN: [`ToolSpec`] has no `Default`, so a new wire name
+/// cannot be added without a human choosing its class (and the
+/// `every_entry_has_the_expected_authority_class` test fails on any entry not
+/// listed there) — fail-loud against an accidentally-unclassified tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthorityClass {
+    /// Graph READ. Pins: `artifact_allow` + `branch` + a resolved snapshot
+    /// CEILING (`version_pin` → concrete snapshot at bind time). Agent reads
+    /// only at/below the pinned snapshot of the pinned artifact+branch.
+    R,
+    /// Graph-read PROJECTION at corpus scope (`hylla_community`): reads the
+    /// corpus-global concept-group projection, so it is snapshot-ceilinged like
+    /// [`Self::R`] but its unit of scope is the corpus, not one artifact subtree.
+    RProjection,
+    /// OTHER authority domain — audit.db queries + debrief-recipe listing. Not
+    /// the corpus graph at all: pinned by workflow/agent/run id (audit) or the
+    /// spawn's recipe set (debrief_list), never by artifact snapshot.
+    O,
+    /// Graph METADATA write via `apply()` (`hylla_submit_summary`,
+    /// `hylla_submit_concepts`). Same read pins as [`Self::R`] PLUS the write is
+    /// symmetrically scope-gated by kind; mints at the pinned snapshot only.
+    Wm,
+    /// CORPUS-ADMIN (`hylla_link_corpus`): runs the corpus-wide analogy pipeline
+    /// and mints cross-artifact edges — an authority strictly above per-artifact
+    /// [`Self::Wm`], gated as a corpus-scope privilege.
+    C,
+    /// GDD WORKING-BAND write + fixed SESSION/SHADOW identity: `hylla_graph_edit`,
+    /// its four staged Mode-2 metadata legs, and the shadow-lifecycle tools
+    /// (whose read sides ride the same fixed shadow identity). Pins: artifact+
+    /// branch + working-band snapshot + a FIXED session/shadow id the agent
+    /// cannot forge — writes land only in that session's working band.
+    WgS,
+    /// PRIVILEGED (`hylla_ingest`): mints new snapshots — the full-tier-only
+    /// ingest authority, above every scoped read/write class.
+    P,
+}
+
 /// Which subsystem a tool belongs to — used only to group the generated
 /// docs; carries no gating semantics of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +92,12 @@ pub struct ToolSpec {
     /// True if this tool can mutate graph/config state (vs. a pure read) —
     /// mutating tools are the ones `ScopeBinding::check_write` gates.
     pub mutating: bool,
+    /// The AUTHORITY class — the lagom pin-dimension domain this tool acts in
+    /// ([`AuthorityClass`]). Non-defaultable: every entry MUST assign one, and
+    /// the enforcing handler (G14-B/C) reads it to know which per-spawn pins to
+    /// hold fixed. This unit adds the CLASSIFICATION only; no tool behavior
+    /// changes on it yet.
+    pub authority: AuthorityClass,
     /// SPEC-committed surface (§1.1.3) whose `#[tool]` implementation is not
     /// yet wired: documented as part of the committed surface but NEVER
     /// routed/callable. The §1.1.26 bidirectional-parity contract keys on
@@ -65,6 +116,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Hybrid keyword+vector search over the graph.",
         category: ToolCategory::Read,
         mutating: false,
+        authority: AuthorityClass::R,
         planned: false,
     },
     ToolSpec {
@@ -72,6 +124,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Full detail for a single node.",
         category: ToolCategory::Read,
         mutating: false,
+        authority: AuthorityClass::R,
         planned: false,
     },
     ToolSpec {
@@ -79,6 +132,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Multi-hop, cross-artifact graph navigation with scope tunneling.",
         category: ToolCategory::Read,
         mutating: false,
+        authority: AuthorityClass::R,
         planned: false,
     },
     ToolSpec {
@@ -86,6 +140,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Reverse-lookup: artifacts importing a given import path.",
         category: ToolCategory::Read,
         mutating: false,
+        authority: AuthorityClass::R,
         planned: false,
     },
     ToolSpec {
@@ -93,6 +148,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Ranks nodes by total edge degree, scope-filtered, bounded by an explicit limit.",
         category: ToolCategory::Read,
         mutating: false,
+        authority: AuthorityClass::R,
         planned: false,
     },
     ToolSpec {
@@ -100,6 +156,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Finds the fewest-hops directed path between two nodes, scope-filtered.",
         category: ToolCategory::Read,
         mutating: false,
+        authority: AuthorityClass::R,
         planned: false,
     },
     ToolSpec {
@@ -107,6 +164,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Exhaustive node/edge counts by kind and confidence tier for a scope.",
         category: ToolCategory::Read,
         mutating: false,
+        authority: AuthorityClass::R,
         planned: false,
     },
     ToolSpec {
@@ -114,17 +172,20 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Lists corpus concept groups as communities with their member nodes.",
         category: ToolCategory::Read,
         mutating: false,
+        authority: AuthorityClass::RProjection,
         planned: false,
     },
     // audit.db read surface (SPEC §1.1.31 / §14.5): read-only projections over
     // the promoted tool-call stream. Grouped under `Read` (a doc-only grouping,
     // no gating semantics) because they are pure reads — no dedicated category
-    // is warranted for three tools sharing the Read heading.
+    // is warranted for three tools sharing the Read heading. Authority = `O`:
+    // pinned by workflow/agent/run id, NOT by corpus-graph snapshot.
     ToolSpec {
         wire_name: "hylla_audit_query_workflow",
         summary: "Lists the audit.db runs promoted under a workflow id, newest first.",
         category: ToolCategory::Read,
         mutating: false,
+        authority: AuthorityClass::O,
         planned: false,
     },
     ToolSpec {
@@ -132,6 +193,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Lists the audit.db runs promoted for an agent id, newest first.",
         category: ToolCategory::Read,
         mutating: false,
+        authority: AuthorityClass::O,
         planned: false,
     },
     ToolSpec {
@@ -139,6 +201,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Lists one run's ordered tool-call stream from audit.db.",
         category: ToolCategory::Read,
         mutating: false,
+        authority: AuthorityClass::O,
         planned: false,
     },
     ToolSpec {
@@ -146,6 +209,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Returns a node's CONTAINMENT children + their summaries as grounding.",
         category: ToolCategory::Enrichment,
         mutating: false,
+        authority: AuthorityClass::R,
         planned: false,
     },
     ToolSpec {
@@ -153,6 +217,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Writes a grounded summary; rejected if any CONTAINMENT child is unsummarized.",
         category: ToolCategory::Enrichment,
         mutating: true,
+        authority: AuthorityClass::Wm,
         planned: false,
     },
     ToolSpec {
@@ -160,6 +225,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Returns the current dep-leveled ready-queue frontier for enrichment.",
         category: ToolCategory::Enrichment,
         mutating: false,
+        authority: AuthorityClass::R,
         planned: false,
     },
     ToolSpec {
@@ -167,6 +233,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Submits LLM-judged cross-domain concept links for a node.",
         category: ToolCategory::Concept,
         mutating: true,
+        authority: AuthorityClass::Wm,
         planned: false,
     },
     ToolSpec {
@@ -174,6 +241,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Runs the embeddings-prefilter + LLM-pairwise-verdict analogy pipeline and mints analogous-to edges.",
         category: ToolCategory::Concept,
         mutating: true,
+        authority: AuthorityClass::C,
         planned: false,
     },
     ToolSpec {
@@ -181,6 +249,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Runs a named .hylla/debriefs/ recipe.",
         category: ToolCategory::Debrief,
         mutating: false,
+        authority: AuthorityClass::R,
         planned: false,
     },
     ToolSpec {
@@ -188,6 +257,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Lists the debrief recipes available to the current spawn.",
         category: ToolCategory::Debrief,
         mutating: false,
+        authority: AuthorityClass::O,
         planned: false,
     },
     ToolSpec {
@@ -195,6 +265,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "File-first two-phase GDD edit leg (edit_region live; create/delete/move-file legs staged).",
         category: ToolCategory::Gdd,
         mutating: true,
+        authority: AuthorityClass::WgS,
         planned: false,
     },
     // The four §1.1.3-LOCKED Mode-2 `hylla.graph_edit.*` metadata legs +
@@ -206,6 +277,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Mode-2 shadow-metadata: stage a new node.",
         category: ToolCategory::Gdd,
         mutating: true,
+        authority: AuthorityClass::WgS,
         planned: true,
     },
     ToolSpec {
@@ -213,6 +285,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Mode-2 shadow-metadata: stage a new edge.",
         category: ToolCategory::Gdd,
         mutating: true,
+        authority: AuthorityClass::WgS,
         planned: true,
     },
     ToolSpec {
@@ -220,6 +293,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Mode-2 shadow-metadata: stage a metadata update.",
         category: ToolCategory::Gdd,
         mutating: true,
+        authority: AuthorityClass::WgS,
         planned: true,
     },
     ToolSpec {
@@ -227,6 +301,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Mode-2 shadow-metadata: stage an edge removal.",
         category: ToolCategory::Gdd,
         mutating: true,
+        authority: AuthorityClass::WgS,
         planned: true,
     },
     ToolSpec {
@@ -234,6 +309,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Creates a shadow workspace from a live snapshot.",
         category: ToolCategory::Gdd,
         mutating: true,
+        authority: AuthorityClass::WgS,
         planned: false,
     },
     ToolSpec {
@@ -241,6 +317,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Discards a shadow workspace.",
         category: ToolCategory::Gdd,
         mutating: true,
+        authority: AuthorityClass::WgS,
         planned: true,
     },
     ToolSpec {
@@ -248,6 +325,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Diffs a shadow workspace against its live parent.",
         category: ToolCategory::Gdd,
         mutating: false,
+        authority: AuthorityClass::WgS,
         planned: false,
     },
     ToolSpec {
@@ -255,6 +333,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Promotes a shadow workspace to live as one new snapshot.",
         category: ToolCategory::Gdd,
         mutating: true,
+        authority: AuthorityClass::WgS,
         planned: false,
     },
     ToolSpec {
@@ -262,6 +341,7 @@ pub const REGISTRY: &[ToolSpec] = &[
         summary: "Privileged: ingests an artifact into the graph (full tier only).",
         category: ToolCategory::Ingest,
         mutating: true,
+        authority: AuthorityClass::P,
         planned: false,
     },
 ];
@@ -340,6 +420,99 @@ mod tests {
         for tool in REGISTRY {
             let s = String::from(tool.wire_name);
             assert_eq!(s.as_str(), tool.wire_name);
+        }
+    }
+
+    /// AC1 substrate gate: EVERY registry entry carries its explicit
+    /// [`AuthorityClass`], and the classification is pinned against a
+    /// hand-maintained expected map. A NEW wire name added without a class here
+    /// fails LOUD (unknown-entry panic + length mismatch), so the authority
+    /// vocabulary can never silently drift out of sync with the tool surface —
+    /// the whole point of classifying BEFORE any enforcing handler lands.
+    #[test]
+    fn every_entry_has_the_expected_authority_class() {
+        use AuthorityClass::{C, O, P, R, RProjection, WgS, Wm};
+        let expected: &[(&str, AuthorityClass)] = &[
+            ("hylla_search", R),
+            ("hylla_node_full", R),
+            ("hylla_graph_nav", R),
+            ("hylla_imports_find", R),
+            ("hylla_god_nodes", R),
+            ("hylla_shortest_path", R),
+            ("hylla_graph_stats", R),
+            ("hylla_community", RProjection),
+            ("hylla_audit_query_workflow", O),
+            ("hylla_audit_query_agent", O),
+            ("hylla_audit_query_run", O),
+            ("hylla_enrichment_context", R),
+            ("hylla_submit_summary", Wm),
+            ("hylla_enrichment_ready", R),
+            ("hylla_submit_concepts", Wm),
+            ("hylla_link_corpus", C),
+            ("hylla_debrief_run", R),
+            ("hylla_debrief_list", O),
+            ("hylla_graph_edit", WgS),
+            ("hylla_graph_edit_add_node", WgS),
+            ("hylla_graph_edit_add_edge", WgS),
+            ("hylla_graph_edit_update_metadata", WgS),
+            ("hylla_graph_edit_remove_edge", WgS),
+            ("hylla_shadow_copy", WgS),
+            ("hylla_shadow_delete", WgS),
+            ("hylla_shadow_diff", WgS),
+            ("hylla_shadow_merge", WgS),
+            ("hylla_ingest", P),
+        ];
+        assert_eq!(
+            REGISTRY.len(),
+            expected.len(),
+            "a registry entry is missing its AuthorityClass classification in the expected map"
+        );
+        for spec in REGISTRY {
+            let want = expected
+                .iter()
+                .find(|(name, _)| *name == spec.wire_name)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{} is unclassified — add its AuthorityClass to the expected map",
+                        spec.wire_name
+                    )
+                })
+                .1;
+            assert_eq!(
+                spec.authority, want,
+                "{} has the wrong AuthorityClass",
+                spec.wire_name
+            );
+        }
+    }
+
+    /// Mutating tools live only in the write-bearing authority classes; a read
+    /// class (`R`/`RProjection`/`O`) is never `mutating`. Locks the two axes
+    /// (read-vs-write vs authority-domain) from drifting into contradiction.
+    #[test]
+    fn mutating_flag_agrees_with_authority_class() {
+        for spec in REGISTRY {
+            let write_class = matches!(
+                spec.authority,
+                AuthorityClass::Wm | AuthorityClass::C | AuthorityClass::WgS | AuthorityClass::P
+            );
+            if spec.mutating {
+                assert!(
+                    write_class,
+                    "{} is mutating but classified as a read authority",
+                    spec.wire_name
+                );
+            }
+            if matches!(
+                spec.authority,
+                AuthorityClass::R | AuthorityClass::RProjection | AuthorityClass::O
+            ) {
+                assert!(
+                    !spec.mutating,
+                    "{} is a read authority but flagged mutating",
+                    spec.wire_name
+                );
+            }
         }
     }
 }

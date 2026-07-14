@@ -17,6 +17,7 @@
 //! (mcp-enrich/concept/debrief-tools, mcp-ingest-tool) add further `tools::*`
 //! submodules the same way.
 
+pub mod authority;
 pub mod error;
 pub mod filter;
 pub mod registry;
@@ -64,7 +65,11 @@ pub mod tools {
     pub mod shadow;
 }
 
+pub use authority::{
+    AuthorityBinding, AuthorityParseError, ShadowSessionIdentity, VersionPin, VersionRange,
+};
 pub use error::McpError;
+pub use registry::AuthorityClass;
 pub use scope::ScopeBinding;
 
 /// The persisted-trust source GDD/edit tools consult before touching the

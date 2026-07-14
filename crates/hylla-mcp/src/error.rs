@@ -62,6 +62,86 @@ pub enum McpError {
         /// The id of the filtered node the walk revisited.
         node_id: String,
     },
+
+    // --- Authority-gate wire errors (G14-A CONTRACT; enforced by G14-B/C).
+    // Stable machine tags mirror the SPEC §3.1.3 authority pin dimensions so a
+    // bound-spawn client branches on the typed condition, never the message.
+    /// A partial per-spawn authority tuple reached the bind path: the required
+    /// `artifact_id` + `branch` + `version_pin` triple is all-or-none, and a
+    /// subset (or a lone `version_range`/`identity`) is rejected BEFORE any
+    /// storage/server startup (AC5). `detail` names exactly what is missing.
+    #[error("authority-missing: {detail}")]
+    AuthorityMissing {
+        /// Which required field(s) were absent.
+        detail: String,
+    },
+
+    /// A bound spawn targeted an artifact outside its pinned
+    /// `scope_binding.artifact_allow` — the read/write must never leak another
+    /// artifact's subtree (SPEC §3.1.3, HYLLA.md §14.1).
+    #[error(
+        "artifact-out-of-scope: artifact `{artifact_id}` is not in the spawn's authority allow-list"
+    )]
+    ArtifactOutOfScope {
+        /// The artifact id the caller asked for.
+        artifact_id: String,
+    },
+
+    /// A bound spawn targeted a branch other than the one its authority binding
+    /// pins — branch is part of the identity key, never a wildcard.
+    #[error("branch-mismatch: branch `{requested}` != pinned branch `{pinned}`")]
+    BranchMismatch {
+        /// The branch the caller asked for.
+        requested: String,
+        /// The branch the authority binding pins.
+        pinned: String,
+    },
+
+    /// A bound read/write reached past the resolved snapshot ceiling/base the
+    /// spawn's `version_pin` fixes — the pin is a HARD bound, never advisory.
+    #[error(
+        "snapshot-bound-exceeded: snapshot `{requested}` is past the pinned ceiling `{ceiling}`"
+    )]
+    SnapshotBoundExceeded {
+        /// The snapshot the caller reached for.
+        requested: i64,
+        /// The resolved snapshot ceiling the pin fixes.
+        ceiling: i64,
+    },
+
+    /// A WRITE tool was invoked under a spawn carrying a `version_range` — a
+    /// range is a diff-READ window and can never be a mint target (a write
+    /// needs one point snapshot, not a span).
+    #[error(
+        "range-invalid-for-write: tool `{wire_name}` cannot mint under a version_range binding"
+    )]
+    RangeInvalidForWrite {
+        /// The mutating wire name that was called under a range binding.
+        wire_name: String,
+    },
+
+    /// A GDD working-band write landed outside the snapshot band the spawn's
+    /// session identity owns (SPEC §6.7.6.2) — writes stay inside the fixed
+    /// session's band, never another session's.
+    #[error(
+        "working-band-mismatch: write band `{requested_band}` != session band `{session_band}`"
+    )]
+    WorkingBandMismatch {
+        /// The band the write attempted.
+        requested_band: i64,
+        /// The band the pinned session owns.
+        session_band: i64,
+    },
+
+    /// A shadow/session-scoped tool was called with an identity other than the
+    /// one the spawn is pinned to (SPEC §6.7) — the id cannot be forged.
+    #[error("shadow-session-mismatch: identity `{requested}` != pinned identity `{pinned}`")]
+    ShadowSessionMismatch {
+        /// The shadow/session id the caller supplied.
+        requested: String,
+        /// The identity the authority binding pins.
+        pinned: String,
+    },
 }
 
 impl From<McpError> for rmcp::ErrorData {
@@ -84,6 +164,17 @@ impl From<McpError> for rmcp::ErrorData {
             McpError::FilteredCycleDetected { .. } => {
                 rmcp::ErrorData::internal_error(err.to_string(), data)
             }
+            // Authority-gate refusals are all caller-fault input violations →
+            // `invalid_params`, carrying the stable machine tag in `data`.
+            McpError::AuthorityMissing { .. }
+            | McpError::ArtifactOutOfScope { .. }
+            | McpError::BranchMismatch { .. }
+            | McpError::SnapshotBoundExceeded { .. }
+            | McpError::RangeInvalidForWrite { .. }
+            | McpError::WorkingBandMismatch { .. }
+            | McpError::ShadowSessionMismatch { .. } => {
+                rmcp::ErrorData::invalid_params(err.to_string(), data)
+            }
         }
     }
 }
@@ -96,6 +187,13 @@ fn variant_tag(err: &McpError) -> &'static str {
         McpError::OutOfScopeWrite { .. } => "out-of-scope-write",
         McpError::ToolNotEnabled { .. } => "tool-not-enabled",
         McpError::FilteredCycleDetected { .. } => "filtered-cycle-detected",
+        McpError::AuthorityMissing { .. } => "authority-missing",
+        McpError::ArtifactOutOfScope { .. } => "artifact-out-of-scope",
+        McpError::BranchMismatch { .. } => "branch-mismatch",
+        McpError::SnapshotBoundExceeded { .. } => "snapshot-bound-exceeded",
+        McpError::RangeInvalidForWrite { .. } => "range-invalid-for-write",
+        McpError::WorkingBandMismatch { .. } => "working-band-mismatch",
+        McpError::ShadowSessionMismatch { .. } => "shadow-session-mismatch",
     }
 }
 
@@ -154,6 +252,65 @@ mod tests {
         ];
         let unique: std::collections::HashSet<_> = tags.iter().collect();
         assert_eq!(unique.len(), tags.len());
+    }
+
+    /// AC4: the seven authority-gate variants each carry their STABLE machine
+    /// tag verbatim and all map onto rmcp `invalid_params` (caller-fault input).
+    /// Locks the wire contract G14-B/C enforcing handlers + bound clients key on.
+    #[test]
+    fn authority_variants_carry_their_stable_tags_and_invalid_params() {
+        let cases: [(McpError, &str); 7] = [
+            (
+                McpError::AuthorityMissing { detail: "x".into() },
+                "authority-missing",
+            ),
+            (
+                McpError::ArtifactOutOfScope {
+                    artifact_id: "a".into(),
+                },
+                "artifact-out-of-scope",
+            ),
+            (
+                McpError::BranchMismatch {
+                    requested: "dev".into(),
+                    pinned: "main".into(),
+                },
+                "branch-mismatch",
+            ),
+            (
+                McpError::SnapshotBoundExceeded {
+                    requested: 9,
+                    ceiling: 5,
+                },
+                "snapshot-bound-exceeded",
+            ),
+            (
+                McpError::RangeInvalidForWrite {
+                    wire_name: "hylla_submit_summary".into(),
+                },
+                "range-invalid-for-write",
+            ),
+            (
+                McpError::WorkingBandMismatch {
+                    requested_band: 2,
+                    session_band: 1,
+                },
+                "working-band-mismatch",
+            ),
+            (
+                McpError::ShadowSessionMismatch {
+                    requested: "s2".into(),
+                    pinned: "s1".into(),
+                },
+                "shadow-session-mismatch",
+            ),
+        ];
+        for (err, tag) in cases {
+            assert_eq!(variant_tag(&err), tag, "variant_tag mismatch for {tag}");
+            let data: rmcp::ErrorData = err.into();
+            let payload = data.data.expect("carries the tag");
+            assert_eq!(payload["hylla_error"], tag);
+        }
     }
 
     /// The T2 trust-gate wire contract: an `UntrustedRepo` refusal converts to

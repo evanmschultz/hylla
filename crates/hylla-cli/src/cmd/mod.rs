@@ -55,7 +55,7 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Commands {
     /// Serves the Hylla MCP surface over stdio.
-    Serve,
+    Serve(serve::ServeArgs),
     /// Ingests a repo/artifact into the graph.
     Ingest(ingest::IngestArgs),
     /// Runs a debrief recipe against the graph.
@@ -88,8 +88,8 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
     // (see `data::warn_if_legacy_present`), so it never gates the subcommand.
     data::warn_if_legacy_present(config_path);
     match cli.command {
-        Commands::Serve => {
-            serve::run(config_path).await?;
+        Commands::Serve(args) => {
+            serve::run(config_path, &args).await?;
             Ok(None)
         }
         Commands::Ingest(args) => Ok(Some(Report::Ingest(ingest::run(config_path, args).await?))),
@@ -145,6 +145,40 @@ mod tests {
                 assert!(args.allow_dirty);
             }
             other => panic!("expected Ingest, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_serve_with_the_authority_tuple() {
+        let cli = Cli::parse_from([
+            "hylla",
+            "serve",
+            "--artifact-id",
+            "github.com/me/foo",
+            "--branch",
+            "main",
+            "--version-pin",
+            "@LATEST",
+        ]);
+        match cli.command {
+            Commands::Serve(args) => {
+                assert_eq!(args.artifact_id.as_deref(), Some("github.com/me/foo"));
+                assert_eq!(args.branch.as_deref(), Some("main"));
+                assert_eq!(args.version_pin, Some(hylla_mcp::VersionPin::Latest));
+            }
+            other => panic!("expected Serve, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_bare_serve_as_unbound() {
+        let cli = Cli::parse_from(["hylla", "serve"]);
+        match cli.command {
+            Commands::Serve(args) => {
+                assert!(args.artifact_id.is_none());
+                assert!(args.version_pin.is_none());
+            }
+            other => panic!("expected Serve, got {other:?}"),
         }
     }
 

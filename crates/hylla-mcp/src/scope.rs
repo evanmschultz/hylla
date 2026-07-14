@@ -14,6 +14,7 @@
 
 use std::collections::HashSet;
 
+use crate::authority::AuthorityBinding;
 use crate::error::McpError;
 
 /// The scope a single MCP spawn is bound to: which node `kind`s, which
@@ -39,6 +40,13 @@ pub struct ScopeBinding {
     pub tools_allow: Option<HashSet<String>>,
     /// Wire names excluded even if present in `tools_allow`.
     pub tools_deny: HashSet<String>,
+    /// The joined per-spawn AUTHORITY binding (SPEC §3.1.3): allowed
+    /// artifact+branch, resolved snapshot ceiling/base, optional fixed range,
+    /// optional shadow/session identity. `None` = UNBOUND (manual unrestricted
+    /// serving); `Some` = a lagom-pinned spawn the G14-B/C handlers enforce the
+    /// pins for. This unit stores it ONLY — the kind/language/tool gates above
+    /// remain the sole enforced surface until those handlers land.
+    pub authority: Option<AuthorityBinding>,
 }
 
 impl ScopeBinding {
@@ -48,6 +56,17 @@ impl ScopeBinding {
     /// gating, it never forces it).
     pub fn unrestricted() -> Self {
         Self::default()
+    }
+
+    /// Attaches (or clears) the per-spawn [`AuthorityBinding`], returning the
+    /// binding for a builder-style bind path (`hylla serve` AC5). Kept separate
+    /// from the kind/language/tool sets because authority is a DISTINCT gate
+    /// dimension (SPEC §3.1.3) the G14-B/C handlers own, not a fourth allow/deny
+    /// list.
+    #[must_use]
+    pub fn with_authority(mut self, authority: Option<AuthorityBinding>) -> Self {
+        self.authority = authority;
+        self
     }
 
     /// True if `kind` is visible/writable under this binding.
@@ -169,5 +188,24 @@ mod tests {
         let mut scope = ScopeBinding::unrestricted();
         scope.kinds_allow = Some(HashSet::new());
         assert!(!scope.allows_kind("code.Function"));
+    }
+
+    #[test]
+    fn unrestricted_is_authority_unbound_and_with_authority_binds() {
+        use hylla_model::ArtifactRef;
+
+        use crate::authority::{AuthorityBinding, VersionPin};
+
+        let scope = ScopeBinding::unrestricted();
+        assert!(scope.authority.is_none(), "unrestricted is unbound");
+
+        let binding = AuthorityBinding {
+            artifact: ArtifactRef::new("github.com/me/foo", "main").unwrap(),
+            version_pin: VersionPin::Latest,
+            version_range: None,
+            identity: None,
+        };
+        let bound = ScopeBinding::unrestricted().with_authority(Some(binding.clone()));
+        assert_eq!(bound.authority, Some(binding));
     }
 }
