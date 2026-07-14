@@ -525,3 +525,28 @@ seam kept as forward wire-mirror); backend-error test omits 0-console assert (fo
 logs). CROSS-UNIT backend gaps logged (DEFERRED): search language column, trust_list envelope parity,
 /trust_delete + de-ingest routes for e2e hygiene. FE LANE STATUS: FE1/T4/FE2/FE3/FE4 DONE; FE5 kanban
 BLOCKED on hylla-workflow engine (W5+events) — re-enters after Group 2.
+
+## DL-33 · Weights lane deck ratified (Wt1→Wt2a→Wt3 serial, Wt2b∥, Wt4, Wt2c, Wt5-doc); 9 rulings
+Weights planner (wf_3f4bc129) delivered 7-unit deck + full port-ripple map (7 Storage implementors
+compiler-enumerated + ~60 NodeCore/Edge literal sites for Wt1). Rulings:
+- OQ1: veracity = Option<f32> (None = no external fact recorded; rerank treats None as clean 1.0
+  per DL-10). A stored 1.0 fabricates a measurement — fail-loud principle wins. RATIFIED Option.
+- OQ2: add Edge.veracity field NOW (HYLLA.md §1 names it on Edge; cheap in the same serial sweep)
+  but it stays UNWRITTEN until EG1 (MVP writes veracity on paper-root nodes only).
+- OQ3: Wt4 blend at MVP = veracity·activation + UCB; node-level confidence OMITTED (confidence
+  lives on Edge only, edge.rs:151 — edge-mediated facets only). Note in rerank docstring.
+- OQ4: Wt2c needs a CSV reader — orch cargo-adds `csv` (verify latest) at Wt2c dispatch, not builder.
+- OQ5: DOI source at MVP = user-supplied --doi at doc ingest (no DOI extractor exists; PDF-metadata
+  extraction = post-MVP unit).
+- OQ6: RW fixtures = SYNTHETIC rows with real column headers, NEVER copied dataset rows (OQ1 license
+  unknown).
+- OQ7: rerank blend weights / UCB c / decay half-life = GLOBAL config keys at MVP (activation +
+  veracity are model-independent signals); per-model ThresholdTable only for score-distribution-
+  derived thresholds (concept/analogy already have those). Not a per-model-thresholds violation.
+- OQ8: activation reinforce fires in the hylla-mcp SEARCH TOOL on served hit ids (usage = the agent
+  actually received them); plain storage search() untouched. Audit-honest.
+- OQ9/scheduling: Wt1(serial port)→Wt2a(serial port)→Wt3(serial port) chain on shared
+  traits.rs/schema.rs/contract.rs; Wt2b(hylla-config, disjoint)∥; Wt4 after Wt1+Wt3; Wt2c after
+  Wt2a; Wt5 = doc-only cross-refs (build nothing, EG1 stays deferred).
+PARKED: weights build waits until hylla-workflow (W3 fix in flight) settles — Wt1 ripples hylla-model
+which hylla-workflow consumes; concurrent = DL-23 compile-race hazard. Deck ready to dispatch.
