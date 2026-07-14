@@ -7,6 +7,8 @@ export type SettingsTab =
   | "shortcuts"
   | "models"
   | "agents"
+  | "harness"
+  | "prompts"
   | "about";
 
 export async function openSettingsWindow(tab?: SettingsTab): Promise<void> {

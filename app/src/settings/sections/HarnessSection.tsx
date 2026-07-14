@@ -1,0 +1,398 @@
+/**
+ * FE4b — harness-profiles settings section. Lists / edits / deletes the
+ * `settings.db` harness tuples (SPEC §14.1) over the {@link HyllaClient} seam
+ * (HTTP D2 in the browser, Tauri `invoke` in the desktop shell — one identical
+ * surface). The form validates fail-loud CLIENT-side (empty required field →
+ * inline `[role="alert"]`, ZERO request fired) so a bad tuple never reaches the
+ * write route; the backend re-guards (zero timeout / unknown enum) regardless.
+ *
+ * SECURITY (HYLLA.md §12): the secret field is an env-var NAME input only — the
+ * key VALUE stays in the environment/keychain and never crosses this seam.
+ */
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
+import type { HarnessAuthMode, HarnessOutputMode, HarnessProfile } from "@/lib/hylla";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { SectionHeader } from "../components/SectionHeader";
+
+/** Fresh-profile template for the create form (backend restamps `updated_at`). */
+const BLANK: HarnessProfile = {
+  prefix: "",
+  cmd: "",
+  headless_cmd: "",
+  args: [],
+  env: {},
+  cwd: null,
+  config_dir: "",
+  mcp_seed: null,
+  output_mode: "json",
+  timeout_ms: 120_000,
+  api_auth_mode: "subscription",
+  api_key_env_var: null,
+  api_base_url: null,
+  updated_at: 0,
+};
+
+const OUTPUT_MODES: HarnessOutputMode[] = ["json", "jsonl", "text"];
+const AUTH_MODES: HarnessAuthMode[] = ["subscription", "api_key"];
+
+/**
+ * Narrows a `Select`'s `string` callback value back to its source union member —
+ * fail-loud on an off-list token instead of a bare `as` cast (any-free by
+ * construction). WHY: `onValueChange` types the value as `string`; re-deriving
+ * the member through the same list that seeded the `SelectItem`s keeps the union
+ * honest, and an off-list value (only reachable if the option set ever drifts)
+ * throws rather than silently coercing a bogus enum into the draft.
+ */
+function narrowSelect<T extends string>(allowed: readonly T[], v: string): T {
+  const found = allowed.find((x) => x === v);
+  if (!found) throw new Error(`unexpected select value ${JSON.stringify(v)}`);
+  return found;
+}
+
+/**
+ * Pure fail-loud validator — returns the FIRST human-facing error, or `null` if
+ * every required predicate holds. Mirrors the backend guards so an invalid form
+ * is rejected before any request (acceptance-2), never round-tripped.
+ */
+function validate(d: HarnessProfile): string | null {
+  if (!d.prefix.trim()) return "Prefix is required.";
+  if (!d.cmd.trim()) return "Interactive command is required.";
+  if (!d.headless_cmd.trim()) return "Headless command is required.";
+  if (!d.config_dir.trim()) return "Config dir is required.";
+  if (!Number.isFinite(d.timeout_ms) || d.timeout_ms <= 0)
+    return "Timeout (ms) must be greater than 0.";
+  if (d.api_auth_mode === "api_key" && !(d.api_key_env_var ?? "").trim())
+    return "API key env-var NAME is required for api_key auth.";
+  return null;
+}
+
+/** Normalizes an optional text field: trimmed-empty → `null` (never sends `""`). */
+function orNull(v: string): string | null {
+  return v.trim().length > 0 ? v : null;
+}
+
+export function HarnessSection() {
+  // Client is transport-stable for the window's life — memo so effects/handlers
+  // share ONE instance (auto-selects Tauri invoke vs devserver HTTP).
+  const client = useMemo(() => createHyllaClient(), []);
+  const [profiles, setProfiles] = useState<HarnessProfile[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [draft, setDraft] = useState<HarnessProfile | null>(null);
+  const [isNew, setIsNew] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function reload(): Promise<void> {
+    try {
+      setProfiles(await client.harnessList());
+      setLoadError(null);
+    } catch (e) {
+      // Surface via a DOM alert, never console-only (HYLLA.md §9).
+      setLoadError(e instanceof HyllaClientError ? e.message : String(e));
+    }
+  }
+
+  // Idempotent load; `cancelled` guards the React-19 strict-mode double-mount so
+  // a stale first-mount resolution never clobbers the second mount's state.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const rows = await client.harnessList();
+        if (!cancelled) {
+          setProfiles(rows);
+          setLoadError(null);
+        }
+      } catch (e) {
+        if (!cancelled) setLoadError(e instanceof HyllaClientError ? e.message : String(e));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
+
+  function set<K extends keyof HarnessProfile>(key: K, value: HarnessProfile[K]): void {
+    setDraft((d) => (d ? { ...d, [key]: value } : d));
+  }
+
+  async function save(): Promise<void> {
+    if (!draft) return;
+    const err = validate(draft);
+    if (err) {
+      // Fail-loud: set the inline alert and RETURN before any request fires.
+      setFormError(err);
+      return;
+    }
+    setBusy(true);
+    try {
+      await client.harnessUpsert(draft);
+      setDraft(null);
+      setFormError(null);
+      await reload();
+    } catch (e) {
+      setFormError(e instanceof HyllaClientError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(prefix: string): Promise<void> {
+    setBusy(true);
+    try {
+      await client.harnessDelete(prefix);
+      await reload();
+    } catch (e) {
+      setLoadError(e instanceof HyllaClientError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-6" data-testid="harness-section">
+      <div className="flex items-start justify-between gap-4">
+        <SectionHeader
+          title="Harnesses"
+          description="Launch profiles for the agent harnesses Hylla spawns (SPEC §14.1). Secrets are env-var NAMES only — key values stay in your environment."
+        />
+        <Button
+          variant="outline"
+          size="sm"
+          data-testid="harness-new"
+          onClick={() => {
+            setDraft({ ...BLANK });
+            setIsNew(true);
+            setFormError(null);
+          }}
+        >
+          New profile
+        </Button>
+      </div>
+
+      {loadError ? (
+        <Alert variant="destructive" data-tone="error" data-testid="harness-load-error">
+          <AlertTitle>Could not load harness profiles</AlertTitle>
+          <AlertDescription>{loadError}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      <ul className="flex flex-col gap-2" data-testid="harness-list">
+        {profiles === null && !loadError ? (
+          <li className="text-sm text-muted-foreground">Loading…</li>
+        ) : null}
+        {profiles?.length === 0 ? (
+          <li className="text-sm text-muted-foreground">No harness profiles yet.</li>
+        ) : null}
+        {profiles?.map((p) => (
+          <li
+            key={p.prefix}
+            data-testid={`harness-row-${p.prefix}`}
+            className="flex items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/40 px-4 py-3"
+          >
+            <div className="flex min-w-0 flex-col">
+              <span className="text-sm font-medium">{p.prefix}</span>
+              <span className="truncate text-xs text-muted-foreground">
+                {p.cmd} · {p.output_mode} · {p.api_auth_mode}
+              </span>
+            </div>
+            <div className="flex shrink-0 gap-1.5">
+              <Button
+                variant="ghost"
+                size="xs"
+                data-testid={`harness-edit-${p.prefix}`}
+                onClick={() => {
+                  setDraft({ ...p });
+                  setIsNew(false);
+                  setFormError(null);
+                }}
+              >
+                Edit
+              </Button>
+              <Button
+                variant="destructive"
+                size="xs"
+                disabled={busy}
+                data-testid={`harness-delete-${p.prefix}`}
+                onClick={() => void remove(p.prefix)}
+              >
+                Delete
+              </Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+
+      {draft ? (
+        <form
+          data-testid="harness-form"
+          className="flex flex-col gap-4 rounded-2xl border border-border/60 bg-card/40 p-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+        >
+          <h2 className="text-sm font-semibold">
+            {isNew ? "New harness profile" : `Edit “${draft.prefix}”`}
+          </h2>
+
+          {formError ? (
+            <Alert variant="destructive" data-tone="error" data-testid="harness-error">
+              <AlertDescription>{formError}</AlertDescription>
+            </Alert>
+          ) : null}
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label="Prefix" htmlFor="harness-prefix">
+              <Input
+                id="harness-prefix"
+                data-testid="harness-field-prefix"
+                value={draft.prefix}
+                // Prefix is the primary key — immutable on edit (upsert-on-prefix).
+                disabled={!isNew}
+                onChange={(e) => set("prefix", e.target.value)}
+              />
+            </Field>
+            <Field label="Config dir" htmlFor="harness-config-dir">
+              <Input
+                id="harness-config-dir"
+                data-testid="harness-field-config_dir"
+                value={draft.config_dir}
+                onChange={(e) => set("config_dir", e.target.value)}
+              />
+            </Field>
+            <Field label="Interactive command" htmlFor="harness-cmd">
+              <Input
+                id="harness-cmd"
+                data-testid="harness-field-cmd"
+                value={draft.cmd}
+                onChange={(e) => set("cmd", e.target.value)}
+              />
+            </Field>
+            <Field label="Headless command" htmlFor="harness-headless">
+              <Input
+                id="harness-headless"
+                data-testid="harness-field-headless_cmd"
+                value={draft.headless_cmd}
+                onChange={(e) => set("headless_cmd", e.target.value)}
+              />
+            </Field>
+            <Field label="Timeout (ms)" htmlFor="harness-timeout">
+              <Input
+                id="harness-timeout"
+                type="number"
+                min={1}
+                data-testid="harness-field-timeout"
+                value={Number.isFinite(draft.timeout_ms) ? draft.timeout_ms : ""}
+                onChange={(e) => set("timeout_ms", e.target.valueAsNumber)}
+              />
+            </Field>
+            <Field label="Output mode" htmlFor="harness-output-mode">
+              <Select
+                value={draft.output_mode}
+                onValueChange={(v) => set("output_mode", narrowSelect(OUTPUT_MODES, v))}
+              >
+                <SelectTrigger id="harness-output-mode" data-testid="harness-field-output_mode">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {OUTPUT_MODES.map((m) => (
+                    <SelectItem key={m} value={m}>
+                      {m}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field label="Auth mode" htmlFor="harness-auth-mode">
+              <Select
+                value={draft.api_auth_mode}
+                onValueChange={(v) => set("api_auth_mode", narrowSelect(AUTH_MODES, v))}
+              >
+                <SelectTrigger id="harness-auth-mode" data-testid="harness-field-auth_mode">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {AUTH_MODES.map((m) => (
+                    <SelectItem key={m} value={m}>
+                      {m}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            {draft.api_auth_mode === "api_key" ? (
+              <Field label="API key env-var NAME" htmlFor="harness-key-env">
+                <Input
+                  id="harness-key-env"
+                  data-testid="harness-field-key_env_var"
+                  placeholder="OPENROUTER_API_KEY"
+                  value={draft.api_key_env_var ?? ""}
+                  onChange={(e) => set("api_key_env_var", orNull(e.target.value))}
+                />
+              </Field>
+            ) : null}
+            <Field label="API base URL (optional)" htmlFor="harness-base-url">
+              <Input
+                id="harness-base-url"
+                data-testid="harness-field-base_url"
+                value={draft.api_base_url ?? ""}
+                onChange={(e) => set("api_base_url", orNull(e.target.value))}
+              />
+            </Field>
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-testid="harness-cancel"
+              onClick={() => {
+                setDraft(null);
+                setFormError(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" size="sm" disabled={busy} data-testid="harness-save">
+              {busy ? "Saving…" : "Save"}
+            </Button>
+          </div>
+        </form>
+      ) : null}
+    </div>
+  );
+}
+
+/** One labelled form field — `htmlFor`/`id` paired for keyboard + SR a11y. */
+function Field({
+  label,
+  htmlFor,
+  children,
+}: {
+  label: string;
+  htmlFor: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor={htmlFor} className="text-xs">
+        {label}
+      </Label>
+      {children}
+    </div>
+  );
+}

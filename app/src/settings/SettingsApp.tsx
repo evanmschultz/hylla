@@ -5,8 +5,10 @@ import type { SettingsTab } from "@/modules/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   AiScanIcon,
+  CommandLineIcon,
   InformationCircleIcon,
   KeyboardIcon,
+  MessageProgrammingIcon,
   PaintBoardIcon,
   Settings01Icon,
   SourceCodeIcon,
@@ -19,7 +21,9 @@ import { AboutSection } from "./sections/AboutSection";
 import { AgentsSection } from "./sections/AgentsSection";
 import { EditorSection } from "./sections/EditorSection";
 import { GeneralSection } from "./sections/GeneralSection";
+import { HarnessSection } from "./sections/HarnessSection";
 import { ModelsSection } from "./sections/ModelsSection";
+import { PromptTemplatesSection } from "./sections/PromptTemplatesSection";
 import { ShortcutsSection } from "./sections/ShortcutsSection";
 import { ThemesSection } from "./sections/ThemesSection";
 
@@ -61,6 +65,18 @@ const TABS: {
     component: AgentsSection,
   },
   {
+    id: "harness",
+    label: "Harnesses",
+    icon: CommandLineIcon,
+    component: HarnessSection,
+  },
+  {
+    id: "prompts",
+    label: "Prompts",
+    icon: MessageProgrammingIcon,
+    component: PromptTemplatesSection,
+  },
+  {
     id: "about",
     label: "About",
     icon: InformationCircleIcon,
@@ -75,6 +91,8 @@ const VALID_TABS: SettingsTab[] = [
   "shortcuts",
   "models",
   "agents",
+  "harness",
+  "prompts",
   "about",
 ];
 
