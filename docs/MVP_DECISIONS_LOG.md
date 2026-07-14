@@ -668,3 +668,35 @@ working). Findings adopted:
   DEFERRED.md candidates, not blockers.
 - 90min test cap NOT lowered yet per review: lower only after a deliberate cold-miss measurement
   (cold p95 + 10-15min is the formula, not warm runtime + guesswork).
+
+## DL-38 · W9/G14 interleave rulings; codex-sol dual-role pattern operational
+Dev directives (2026-07-14): codex tiers = BYO-auth OR api-key (subscription auth REQUIRED — W9-B
+ships auth.json seeding); MCPs always available to agents, user+orch decide which/how-much via
+lagom through hylla workflows; no stopgap codex wiring — finish W9 then adapter path (Option A).
+Orch rulings this run:
+- **Sol dual-role pattern PROVEN**: codex exec gpt-5.6-sol/xhigh as (a) PLANNER — W9 + G14 unit
+  decks via read-only repo-access prompts (stdin file, -C repo, -o out.md), (b) FALSIFICATION LENS
+  — every RISKY unit's claude falsifier MUST pipe the scoped git diff into sol and then
+  verify/refute each sol finding against real bytes before rendering the verdict. Track record
+  this run: sol found the VersionRange deserialize-bypass MAJOR (G14-A) and multiple confirmed
+  MINORs; claude wrappers refuted sol BLOCKERs twice (W9-A parser-abort, W9-D schema-version) —
+  the verify-not-trust wrapper is load-bearing in BOTH directions. One sol run returned no
+  verdict (B3) — wrapper's own attack still caught the imports_find hydration MAJOR; codex_ran
+  honesty field keeps this auditable.
+- **G14 pulled into the W9 group** (DF-1): G14-A/B/D land now; **G14-C re-sequenced behind G7**
+  into the GDD group (write-band enforcement needs the mode-2 legs; G14-D's write-side boundary
+  e2e completes there). W9-C absorbed G14-D acceptance-1 (SpawnAuthority on AgentSpawnRequest).
+- **G14-B re-split ratified** (builder scope-budget block, correct behavior): B1 model+storage
+  predicate plumbing → B2 authority_gate resolve_bounded_read → B3 primary R tools (search/
+  node_full/nav/imports) → B4 analytics/enrich/debrief sweep → B5 conformance test (pending).
+  Cross-crate call-site breakage between B1 and B3 = expected integration debt; push HELD until
+  B3 restored workspace compile (no red main pushes).
+- **BoundedRead.window = authority CEILING GUARD, not a result filter** (validated upper<=pin,
+  then carried as metadata; R tools do not narrow by it). Documented in authority_gate.rs.
+- **Known follow-ups (non-blocking)**: fusion spawn_agent transports authority but discards
+  audit_run_id (no AgentPromotedToAudit for fusion sub-agents) — follow-up unit; resume-cache key
+  omits authority (pre-existing; run_id-uniqueness contract holds) — W9-F/DEFERRED review;
+  node_embeddings lacks version columns so vector search cannot be snapshot-filtered — DEFERRED
+  candidate (surfaced by B1, honest cap); snapshot-aware get_node = future storage addition
+  (read_node_at O(scope) scan is the documented interim); isolation_live.rs needs migration to
+  prepare_with_credentials + de-duplicated flags (W9-B CROSS-UNIT, fold into W9-G).
