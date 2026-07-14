@@ -1,0 +1,640 @@
+//! Production [`AgentSpawner`] — the workflow→harness keystone (unit W9-E,
+//! SPEC §1.1.30 / §14.1 / §14.5).
+//!
+//! [`WorkflowAgentSpawner`] is the ONE concrete impl of `hylla-workflow`'s
+//! [`AgentSpawner`] port: every `agent`/`judge`/`fusion`/`audit` leaf the engine
+//! drives resolves HERE to a real isolated `RunDir` spawn under a per-spawn lagom
+//! authority mint, then promotes its transcript to `audit.db` before returning.
+//! The dependency edge is one-way (`hylla-harness → hylla-workflow`): the engine
+//! never sees this crate (its manifest-guard tests stay green), so provider-purity
+//! of the workflow crate holds and the spawner is injected through the port.
+//!
+//! ## Per-call lifecycle (each is fail-loud, typed, pre-process where it can be)
+//!
+//! 1. **Route + authority** — look the [`AgentRoute`] up by `agent_type` and read
+//!    the request's [`SpawnAuthority`]; a miss on EITHER is a typed failure BEFORE
+//!    any process/dir is created (DF-4: this crate reads no settings/env — the
+//!    route table is fully resolved by the caller).
+//! 2. **Fresh child run id** — a unique UUIDv7 (the audit `run_id`), seeding its
+//!    OWN [`RunDir`] (zero parent-config inheritance, §14.1).
+//! 3. **Authority mint** — [`compile_authority_overlay`] pins
+//!    `artifact_id`+`branch`+`version_pin=snapshot:<N>` on every kept tool;
+//!    [`mint_and_seed`] persists the [`MintRecord`] + a `.mcp.json` seed
+//!    referencing ONLY that record; [`verify_authority_pins`] re-checks the pins
+//!    against the PERSISTED record. Widening is typed [`GateError::Widen`];
+//!    [`CapabilityGap`]s are surfaced (stderr), never swallowed.
+//! 4. **Isolated spawn** — cwd + every config/auth target forced under the seeded
+//!    tree; seeds materialized durably (incl. [`SensitiveCopy`] legs); the real
+//!    [`SpawnEngine`] drives the selected adapter's [`PreparedSpawn`] under the
+//!    mode's parser. The engine's `CancelToken` bridges to the harness
+//!    `CancellationToken` inside ONE `select!` — no leaked relay task.
+//! 5. **Promote-before-return** — EVERY terminal [`RunOutcome`]
+//!    (success/failed/timed-out/cancelled) is promoted to `audit.db` (real
+//!    transcript xxHash64, marker→audit→GC ordering) BEFORE the outcome is
+//!    returned; only THEN is the rundir GC'd.
+//! 6. **Disposition** — success: terminal text parsed as JSON (else `String`);
+//!    missing text = typed failure (DF-5). Non-success: the promoted child
+//!    `audit_run_id` rides [`AgentSpawnError::FailedAudited`].
+//!
+//! Startup crash recovery runs [`WorkflowAgentSpawner::recover`] once
+//! ([`recover_pending_promotions`]); every per-run recovery error is surfaced in
+//! the returned report, never silently dropped.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use camino::Utf8PathBuf;
+use serde_json::Value;
+use thiserror::Error;
+use tokio::io::AsyncWriteExt;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+use xxhash_rust::xxh64::xxh64;
+
+use hylla_audit::{AuditDb, RunMeta};
+use hylla_llm::fence_untrusted;
+use hylla_workflow::{
+    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, SpawnAuthority,
+};
+
+use crate::adapters::{AdapterError, HarnessKind, SeedFile, adapter_for};
+use crate::gate::{
+    CapabilityGap, GateError, Policy, SnapshotPin, SpawnScope, ToolDef, UpstreamCommand,
+    compile_authority_overlay, load_mint, mint_and_seed, verify_authority_pins,
+};
+use crate::outcome::{OutcomeStatus, RunOutcome};
+use crate::parse::parser_for_mode;
+use crate::profile::HarnessProfile;
+use crate::promote::{
+    PromoteError, RecoveryReport, promote_on_completion, recover_pending_promotions,
+};
+use crate::rundir::{RunDir, RunDirError, SeededRunDir};
+use crate::seed::{SensitiveCopyError, SpawnCredentials};
+use crate::spawn::{SpawnEngine, SpawnError};
+
+/// The lagom `.mcp.json` server key every seeded spawn uses (matches the isolated
+/// server name the adapters render into their generated config).
+const SERVER_NAME: &str = "hylla";
+
+/// One fully-resolved spawn recipe, keyed by `agent_type` in the route table. The
+/// caller (a wiring/service crate) resolves EVERYTHING from `settings.db`/env
+/// up-front and hands it in whole — this crate reads no settings/env itself
+/// (DF-4), so a route carries the harness profile, the trusted task text, the
+/// model/agent identity, the sealed base policy, the pin-tool schema list, the
+/// upstream launch command, and the (non-serialized) spawn credentials.
+#[derive(Debug, Clone)]
+pub struct AgentRoute {
+    /// Which harness drives this agent type.
+    pub kind: HarnessKind,
+    /// The validated 10-field profile (cwd + config targets are re-forced under
+    /// the per-run tree at spawn; `mcp_seed` is replaced by the minted gate seed).
+    pub profile: HarnessProfile,
+    /// The TRUSTED prompt/task text handed to the harness (final positional arg).
+    pub task_text: String,
+    /// Model id recorded on the audit run.
+    pub model: String,
+    /// Isolated agent id recorded on the audit run.
+    pub agent_id: String,
+    /// Sealed capability CEILING (`packaging/lagom/*.toml` loaded to a [`Policy`]);
+    /// the per-spawn overlay only ever NARROWS it.
+    pub base_policy: Policy,
+    /// Live `tools/list` [`ToolDef`]s the authority compiler reads to detect the
+    /// authority shape and lagom `validate` confirms pins against.
+    pub pin_tools: Vec<ToolDef>,
+    /// The upstream command the minted refire seed wraps (e.g. `hylla serve`).
+    pub upstream: UpstreamCommand,
+    /// Spawn-time auth (NON-serialized; redacted Debug) reconciled by the adapter.
+    pub credentials: SpawnCredentials,
+}
+
+/// Typed spawner failures across the mint→seed→spawn→promote lifecycle. Each is
+/// branch-able (never string-matched); the trait boundary folds the infra
+/// variants into [`AgentSpawnError::Spawn`] and the terminal-disposition path
+/// constructs [`AgentSpawnError::FailedAudited`] directly (it carries the audit id).
+#[derive(Debug, Error)]
+pub enum WorkflowSpawnError {
+    /// No [`AgentRoute`] registered for the request's `agent_type` — refused
+    /// BEFORE any process/dir creation (DF-4).
+    #[error("no route registered for agent_type `{0}`")]
+    UnknownAgentType(String),
+    /// The request carried no [`SpawnAuthority`] — a workflow+artifact identity is
+    /// mandatory to pin the mint; refused BEFORE any process/dir creation.
+    #[error("spawn request carries no authority (workflow+artifact identity required)")]
+    MissingAuthority,
+    /// The per-spawn authority mint/verify failed (widening, partial tuple,
+    /// schema drift, pin drift, …).
+    #[error("authority gate: {0}")]
+    Gate(#[from] GateError),
+    /// Seeding the isolated run dir failed.
+    #[error("run dir: {0}")]
+    RunDir(#[from] RunDirError),
+    /// The selected adapter refused to build a spawn plan (isolation/auth/output
+    /// contract unmet).
+    #[error("adapter: {0}")]
+    Adapter(#[from] AdapterError),
+    /// A generated seed file / transcript read failed.
+    #[error("io at {path}: {source}")]
+    Io {
+        /// The path whose fs op failed.
+        path: Utf8PathBuf,
+        /// The underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// Materializing a credential copy failed.
+    #[error("credential copy: {0}")]
+    Credential(#[from] SensitiveCopyError),
+    /// The spawn engine failed before a terminal disposition (exec/io/teardown).
+    #[error("spawn engine: {0}")]
+    Engine(#[from] SpawnError),
+    /// Promoting the finished run's transcript to `audit.db` failed.
+    #[error("audit promotion: {0}")]
+    Promote(#[from] PromoteError),
+    /// A SUCCESS-disposition run produced no terminal text (DF-5) — the run WAS
+    /// promoted, so the caller receives this via [`AgentSpawnError::FailedAudited`].
+    #[error("successful run produced no terminal text (DF-5)")]
+    MissingTerminalText,
+    /// A POST-TERMINAL infra failure (engine teardown drain/reap timeout, or the
+    /// transcript could not be read for promotion) struck AFTER the child produced
+    /// output but BEFORE promotion. The rundir tree is RETAINED (Drop-GC disarmed)
+    /// so the audit trail is not lost — recovery re-drives it where a durable marker
+    /// exists, else this RETAINED `rundir` path IS the surface. NO DATA LOSS
+    /// (SPEC §1.1.22).
+    #[error("post-terminal infra failure; rundir retained at {rundir}: {cause}")]
+    RetainedAfterTerminal {
+        /// The retained rundir root (fsync'd transcript + configs intact).
+        rundir: Utf8PathBuf,
+        /// The underlying failure that forced retention (boxed to keep the enum small).
+        #[source]
+        cause: Box<WorkflowSpawnError>,
+    },
+}
+
+/// Fold an infra failure into the port's [`AgentSpawnError::Spawn`] (the run never
+/// reached a promoted terminal disposition, so no audit id rides).
+fn as_spawn<E: Into<WorkflowSpawnError>>(e: E) -> AgentSpawnError {
+    AgentSpawnError::Spawn(e.into().to_string())
+}
+
+/// Fold a POST-TERMINAL infra failure into the port error while RETAINING the run
+/// tree: `rundir` (Drop-GC already disarmed by the caller via `into_kept`) carries
+/// the fsync'd transcript + configs so recovery/inspection can pick the run up — NO
+/// DATA LOSS. Surfaces through [`AgentSpawnError::Spawn`] (no promoted audit id yet —
+/// the failure PREVENTED promotion; the retained path names where the trail lives).
+fn as_spawn_retained(rundir: Utf8PathBuf, cause: WorkflowSpawnError) -> AgentSpawnError {
+    as_spawn(WorkflowSpawnError::RetainedAfterTerminal {
+        rundir,
+        cause: Box::new(cause),
+    })
+}
+
+/// The concrete [`AgentSpawner`]: a resolved route table + shared spawn engine +
+/// open `audit.db` + the run-tree base dir (caller-resolved — no env reads here).
+///
+/// No `Debug`: [`AuditDb`] is a live db handle that does not implement it. Cheap
+/// to [`Clone`] (engine semaphore + audit handle are `Arc`-shared).
+#[derive(Clone)]
+pub struct WorkflowAgentSpawner {
+    routes: HashMap<String, AgentRoute>,
+    engine: SpawnEngine,
+    audit: AuditDb,
+    base: Utf8PathBuf,
+}
+
+impl WorkflowAgentSpawner {
+    /// Build the spawner from a fully-resolved route table (keyed by `agent_type`),
+    /// a bounded [`SpawnEngine`], an open [`AuditDb`], and the run-tree `base`
+    /// directory (all resolved by the caller — DF-4).
+    pub fn new(
+        routes: HashMap<String, AgentRoute>,
+        engine: SpawnEngine,
+        audit: AuditDb,
+        base: impl Into<Utf8PathBuf>,
+    ) -> Self {
+        Self {
+            routes,
+            engine,
+            audit,
+            base: base.into(),
+        }
+    }
+
+    /// Startup crash recovery: re-drive every owed transcript promotion under the
+    /// run-tree base ([`recover_pending_promotions`]). Errors ride in the returned
+    /// report (per-dir isolation) — call once at startup and surface every one.
+    pub async fn recover(&self) -> Result<RecoveryReport, PromoteError> {
+        recover_pending_promotions(&self.audit, &self.base).await
+    }
+}
+
+impl AgentSpawner for WorkflowAgentSpawner {
+    fn spawn(
+        &self,
+        req: AgentSpawnRequest,
+        cancel: CancelToken,
+    ) -> impl Future<Output = Result<AgentOutcome, AgentSpawnError>> + Send {
+        // Sync prelude clones everything the future owns, so the returned future is
+        // `'static` + `Send` (drivable inside the engine's `JoinSet`, no `&self`).
+        let engine = self.engine.clone();
+        let audit = self.audit.clone();
+        let base = self.base.clone();
+        let route = self.routes.get(&req.agent_type).cloned();
+        async move {
+            let route = route.ok_or_else(|| {
+                as_spawn(WorkflowSpawnError::UnknownAgentType(req.agent_type.clone()))
+            })?;
+            spawn_one(engine, audit, base, route, req, cancel).await
+        }
+    }
+}
+
+/// Drive ONE routed agent spawn end-to-end (owned args ⇒ `'static` future). See
+/// the module docs for the six-step lifecycle; every early return leaves the
+/// seeded rundir to its Drop-GC, and the only paths that KEEP the tree are a
+/// successful promote (which GCs it) or a promote failure (retained for recovery).
+async fn spawn_one(
+    engine: SpawnEngine,
+    audit: AuditDb,
+    base: Utf8PathBuf,
+    route: AgentRoute,
+    req: AgentSpawnRequest,
+    cancel: CancelToken,
+) -> Result<AgentOutcome, AgentSpawnError> {
+    // (1) Authority — pre-process typed refusal (no dir/process yet).
+    let authority: SpawnAuthority = req
+        .authority
+        .clone()
+        .ok_or_else(|| as_spawn(WorkflowSpawnError::MissingAuthority))?;
+
+    // (2) Fresh child run id + its own isolated seeded tree.
+    let child_run_id = Uuid::now_v7().to_string();
+    let seeded = RunDir::new(&base, child_run_id.clone())
+        .seed()
+        .await
+        .map_err(as_spawn)?;
+
+    // (3) Compile + mint + persist + verify the per-spawn authority. Any failure
+    // returns early ⇒ `seeded` Drop-GCs (no process ever spawned).
+    let scope = SpawnScope {
+        workflow_id: authority.workflow_id.clone(),
+        artifact_id: authority.artifact_id.clone(),
+        branch: req.branch.clone(),
+        snapshot: SnapshotPin::Concrete(req.snapshot),
+    };
+    let compiled = compile_authority_overlay(&scope, &route.base_policy, &route.pin_tools)
+        .map_err(as_spawn)?;
+    surface_capability_gaps(&child_run_id, &compiled.capability_gaps);
+    let gate = mint_and_seed(
+        &seeded,
+        child_run_id.clone(),
+        &route.base_policy,
+        Some(&compiled.overlay),
+        route.upstream.clone(),
+        SERVER_NAME,
+    )
+    .await
+    .map_err(as_spawn)?;
+    // Verify pins against the PERSISTED record (loaded from disk, not the in-memory
+    // return) — a tampered/drifted mint never serves trusted-as-is.
+    let persisted = load_mint(&gate.record_path).await.map_err(as_spawn)?;
+    verify_authority_pins(&scope, &route.base_policy, &route.pin_tools, &persisted)
+        .map_err(as_spawn)?;
+
+    // (4) Build the spawn plan: cwd + every config/auth target forced under the
+    // seeded tree; the minted lagom seed replaces the route's placeholder mcp_seed.
+    let mut profile = route.profile.clone();
+    profile.cwd = None; // ⇒ adapters resolve cwd to the seeded workspace
+    profile.config_seed.mcp_seed = gate.mcp_seed.clone();
+    profile.config_seed.config_dir = run_config_dir(route.kind, &seeded);
+    let output_mode = profile.output_mode;
+
+    // Compose the delivered prompt: trusted task_text + (when present) the fenced
+    // untrusted upstream inputs, so judge/fusion nodes actually receive their
+    // candidates (FINDING 1). Empty inputs ⇒ task_text unchanged.
+    let prompt = compose_prompt(&route.task_text, &req.inputs);
+
+    // Adapter is dropped BEFORE any await (it is not `Send`); `PreparedSpawn` is
+    // fully owned, so the future stays `Send`.
+    let prepared = {
+        let adapter = adapter_for(route.kind);
+        adapter
+            .prepare_with_credentials(&profile, &seeded, &prompt, &route.credentials)
+            .map_err(as_spawn)?
+    };
+
+    // Materialize seeds durably (credential-free files then the sensitive copies).
+    for f in &prepared.seed_files {
+        write_seed(f).await.map_err(as_spawn)?;
+    }
+    for c in &prepared.sensitive_copies {
+        c.materialize().map_err(as_spawn)?;
+    }
+
+    // (5) Drive the real engine, bridging cancel WITHOUT a leaked relay task: the
+    // engine's `CancelToken` and the harness `CancellationToken` are joined inside
+    // ONE `select!` — when the workflow token fires we cancel the harness token
+    // (once) and keep awaiting the same run future (tree-kill happens inside it).
+    let parser = parser_for_mode(output_mode);
+    let harness_cancel = CancellationToken::new();
+    let started_ms = now_ms();
+    let mut run_fut = std::pin::pin!(engine.run(prepared.request, parser, harness_cancel.clone()));
+    let mut bridged = false;
+    let outcome = loop {
+        tokio::select! {
+            biased;
+            res = &mut run_fut => break res,
+            _ = cancel.cancelled(), if !bridged => {
+                harness_cancel.cancel();
+                bridged = true;
+            }
+        }
+    };
+    let ended_ms = now_ms();
+    // Engine outcome. A teardown TIMEOUT (drain/reap) struck AFTER the child produced
+    // a transcript ⇒ RETAIN the tree so its audit trail is not lost (FINDING 2, NO
+    // DATA LOSS). Pre-terminal engine errors (empty argv, zero timeout, exec failure)
+    // precede any output ⇒ their tree is worthless, Drop-GC as before.
+    let outcome: RunOutcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(e @ (SpawnError::DrainTimeout | SpawnError::ReapTimeout { .. })) => {
+            let kept = seeded.into_kept();
+            return Err(as_spawn_retained(kept.root().to_path_buf(), e.into()));
+        }
+        Err(e) => return Err(as_spawn(e)),
+    };
+
+    // Real transcript xxHash64 (read BEFORE `promote_on_completion` consumes the
+    // rundir); the promote path fsyncs + markers + promotes + GCs.
+    let transcript = seeded.transcript();
+    let transcript_bytes = match tokio::fs::read(transcript.as_std_path()).await {
+        Ok(bytes) => bytes,
+        // Post-terminal read failure: RETAIN the tree (its fsync'd transcript is the
+        // audit trail) rather than Drop-GC it — the retained path names the surface
+        // (FINDING 2, NO DATA LOSS).
+        Err(source) => {
+            let io = WorkflowSpawnError::Io {
+                path: transcript.clone(),
+                source,
+            };
+            let kept = seeded.into_kept();
+            return Err(as_spawn_retained(kept.root().to_path_buf(), io));
+        }
+    };
+    let transcript_xxh64 = format!("{:016x}", xxh64(&transcript_bytes, 0));
+
+    // FINDING 3: a SUCCESS disposition with NO terminal text is returned as a failure
+    // (DF-5, below) — stamp the PROMOTED audit outcome "missing_result" so the audit
+    // truth matches the returned failure instead of a dishonest "ok".
+    let missing_result =
+        matches!(outcome.status, OutcomeStatus::Success) && outcome.result_text.is_none();
+    let outcome_str = if missing_result {
+        "missing_result".to_string()
+    } else {
+        outcome_label(outcome.status).to_string()
+    };
+
+    let run_meta = RunMeta {
+        run_id: child_run_id.clone(),
+        workflow_id: Some(authority.workflow_id.clone()),
+        agent_id: route.agent_id.clone(),
+        run_kind: req.agent_type.clone(),
+        step_key: Some(req.step_key.clone()),
+        harness: harness_label(route.kind).to_string(),
+        model: route.model.clone(),
+        started_ms,
+        ended_ms: Some(ended_ms),
+        outcome: outcome_str,
+        usage_json: usage_json(&outcome),
+        transcript_xxh64,
+    };
+
+    // Promote EVERY terminal disposition BEFORE returning — success OR failure.
+    // Contributions are empty here (fusion measures them separately).
+    promote_on_completion(&audit, seeded, run_meta, Vec::new(), &outcome.events)
+        .await
+        .map_err(as_spawn)?;
+
+    // (6) Disposition. Success ⇒ parse terminal text (DF-5: missing = failure,
+    // audited). Non-success ⇒ FailedAudited carrying the promoted child audit id.
+    match outcome.status {
+        OutcomeStatus::Success => match outcome.result_text {
+            Some(text) => Ok(AgentOutcome {
+                output: parse_output(text),
+                audit_run_id: Some(child_run_id),
+            }),
+            None => Err(AgentSpawnError::FailedAudited {
+                detail: WorkflowSpawnError::MissingTerminalText.to_string(),
+                audit_run_id: child_run_id,
+            }),
+        },
+        other => Err(AgentSpawnError::FailedAudited {
+            detail: format!("agent run terminal disposition: {}", outcome_label(other)),
+            audit_run_id: child_run_id,
+        }),
+    }
+}
+
+/// Parse a success run's terminal text as JSON when it is valid, else preserve it
+/// verbatim as a JSON string (DF-5) — never fail-loud on non-JSON agent text.
+fn parse_output(text: String) -> Value {
+    serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text))
+}
+
+/// Compose the child's final prompt (W9-E FINDING 1): the route's TRUSTED `task_text`
+/// ALONE when the request carries no upstream `inputs`, else `task_text` with the
+/// serde-serialized `inputs` wrapped in the canonical hylla-llm ⟪HYLLA_DATA⟫
+/// injection fence. Upstream agent outputs are UNTRUSTED — without this a judge/fusion
+/// node never SEES its candidates (they were resolved into `req.inputs` upstream but
+/// dropped here). The clause-before-data fence contract lives in
+/// [`hylla_llm::fence_untrusted`] (canonical); reused verbatim, never forked.
+fn compose_prompt(task_text: &str, inputs: &Value) -> String {
+    if inputs_is_empty(inputs) {
+        return task_text.to_string();
+    }
+    // `to_string_pretty` on a `Value` is infallible in practice; the compact
+    // `to_string` fallback keeps this total without an `unwrap` panic vector.
+    let serialized = serde_json::to_string_pretty(inputs).unwrap_or_else(|_| inputs.to_string());
+    fence_untrusted(task_text, &serialized)
+}
+
+/// Whether resolved `inputs` carry nothing to deliver: JSON `null`, an empty object,
+/// or an empty array. A non-empty scalar/object/array is real upstream data ⇒ fenced.
+fn inputs_is_empty(inputs: &Value) -> bool {
+    match inputs {
+        Value::Null => true,
+        Value::Object(m) => m.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        _ => false,
+    }
+}
+
+/// Surface every compiled [`CapabilityGap`] fail-loud on stderr — never swallowed.
+/// The port's [`AgentOutcome`] carries no structured metadata channel, and
+/// injecting synthetic audit rows would break the tool-call-count == transcript
+/// invariant (§14.5), so stderr is the honest non-corrupting surface (mirrors the
+/// crate's existing `killpg` surprise-errno reporting). The version_range gap is
+/// the KNOWN standing one, enforced at runtime by `authority_gate` (see gate.rs).
+///
+/// ACCEPTED-DEVIATION (AC3, MVP): stderr stays the surface — [`AgentOutcome`] has no
+/// metadata channel and a synthetic audit row would corrupt tool-call-count ==
+/// transcript (§14.5); revisit only if/when the port grows a structured gap channel.
+fn surface_capability_gaps(run_id: &str, gaps: &[CapabilityGap]) {
+    for gap in gaps {
+        eprintln!("hylla-harness: run {run_id} lagom capability gap: {gap}");
+    }
+}
+
+/// The seeded per-harness config dir forced onto the profile (all config targets
+/// live under the run tree — §14.1 isolation).
+fn run_config_dir(kind: HarnessKind, run: &SeededRunDir) -> Utf8PathBuf {
+    match kind {
+        HarnessKind::Claude => run.claude(),
+        HarnessKind::Codex => run.codex_home(),
+        HarnessKind::Omp => run.omp_profile(),
+    }
+}
+
+/// Audit `harness` label for a [`HarnessKind`].
+fn harness_label(kind: HarnessKind) -> &'static str {
+    match kind {
+        HarnessKind::Claude => "claude",
+        HarnessKind::Codex => "codex",
+        HarnessKind::Omp => "omp",
+    }
+}
+
+/// Audit `outcome` label for a terminal [`OutcomeStatus`].
+fn outcome_label(status: OutcomeStatus) -> &'static str {
+    match status {
+        OutcomeStatus::Success => "ok",
+        OutcomeStatus::Failed => "error",
+        OutcomeStatus::SchemaInvalid => "schema_invalid",
+        OutcomeStatus::McpInjectionFailed => "mcp_injection_failed",
+        OutcomeStatus::TimedOut => "timed_out",
+        OutcomeStatus::Killed => "killed",
+        OutcomeStatus::Cancelled => "cancelled",
+    }
+}
+
+/// Opaque `usage_json` for the audit run (verbatim; never parsed by audit).
+fn usage_json(outcome: &RunOutcome) -> String {
+    match &outcome.usage {
+        Some(u) => serde_json::to_string(u).unwrap_or_else(|_| "{}".to_string()),
+        None => "{}".to_string(),
+    }
+}
+
+/// Wall clock as epoch-millis `i64` (the audit crate takes caller-supplied
+/// timestamps; reading the clock is not an env read — DF-4 unaffected).
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+/// Write one generated [`SeedFile`] durably (create parents, write, fsync) BEFORE
+/// spawn so the harness reads a complete config. The parent config dirs are
+/// already seeded (unit H2); `create_dir_all` covers any nested seed path.
+async fn write_seed(f: &SeedFile) -> Result<(), WorkflowSpawnError> {
+    let io = |source: std::io::Error| WorkflowSpawnError::Io {
+        path: f.path.clone(),
+        source,
+    };
+    if let Some(parent) = f.path.parent() {
+        tokio::fs::create_dir_all(parent.as_std_path())
+            .await
+            .map_err(io)?;
+    }
+    let mut file = tokio::fs::File::create(f.path.as_std_path())
+        .await
+        .map_err(io)?;
+    file.write_all(f.contents.as_bytes()).await.map_err(io)?;
+    file.sync_all().await.map_err(io)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// DF-5 JSON branch: valid JSON terminal text becomes that JSON value.
+    #[test]
+    fn parse_output_uses_json_when_valid() {
+        assert_eq!(
+            parse_output(r#"{"summary":"ok","n":2}"#.to_string()),
+            serde_json::json!({ "summary": "ok", "n": 2 })
+        );
+    }
+
+    /// DF-5 fallback branch: non-JSON terminal text is preserved as a string.
+    #[test]
+    fn parse_output_falls_back_to_string() {
+        assert_eq!(
+            parse_output("just plain text".to_string()),
+            Value::String("just plain text".to_string())
+        );
+    }
+
+    /// FINDING 1 (c): empty inputs (null / `{}` / `[]`) ⇒ task_text ALONE, no fence.
+    #[test]
+    fn compose_prompt_empty_inputs_is_task_text_alone() {
+        for empty in [Value::Null, serde_json::json!({}), serde_json::json!([])] {
+            let got = compose_prompt("do the task", &empty);
+            assert_eq!(
+                got, "do the task",
+                "empty inputs {empty:?} ⇒ task_text alone"
+            );
+            assert!(
+                !got.contains(hylla_llm::HYLLA_DATA_OPEN),
+                "no fence for {empty:?}"
+            );
+        }
+    }
+
+    /// FINDING 1 (b): non-empty inputs ⇒ the canonical hylla-llm fence, task_text
+    /// OUTSIDE (before) the fenced block, the untrusted inputs INSIDE it. Locked to
+    /// `fence_untrusted` output so the format is never silently forked.
+    #[test]
+    fn compose_prompt_fences_nonempty_inputs_via_hylla_llm_contract() {
+        let inputs = serde_json::json!({ "candidate": "alpha" });
+        let got = compose_prompt("judge these", &inputs);
+        let serialized = serde_json::to_string_pretty(&inputs).unwrap();
+        assert_eq!(
+            got,
+            fence_untrusted("judge these", &serialized),
+            "reuses the contract"
+        );
+        // task_text is trusted instruction text and precedes the (last) fence block.
+        let open = got.rfind(hylla_llm::HYLLA_DATA_OPEN).expect("fence open");
+        let close = got.rfind(hylla_llm::HYLLA_DATA_CLOSE).expect("fence close");
+        assert!(
+            got.find("judge these").unwrap() < open,
+            "task_text precedes the fence"
+        );
+        assert!(open < close, "open precedes close");
+        assert!(
+            got[open..close].contains("\"alpha\""),
+            "untrusted inputs sit inside the fence"
+        );
+    }
+
+    /// Every terminal disposition maps to a distinct, stable audit label.
+    #[test]
+    fn outcome_labels_are_distinct_and_stable() {
+        assert_eq!(outcome_label(OutcomeStatus::Success), "ok");
+        assert_eq!(outcome_label(OutcomeStatus::Failed), "error");
+        assert_eq!(outcome_label(OutcomeStatus::TimedOut), "timed_out");
+        assert_eq!(outcome_label(OutcomeStatus::Cancelled), "cancelled");
+        assert_eq!(outcome_label(OutcomeStatus::Killed), "killed");
+    }
+
+    /// `as_spawn` folds an infra error into the port's `Spawn` variant (no audit
+    /// id — the run never reached a promoted terminal disposition).
+    #[test]
+    fn as_spawn_folds_to_spawn_variant() {
+        let e = as_spawn(WorkflowSpawnError::UnknownAgentType("x".into()));
+        assert!(matches!(e, AgentSpawnError::Spawn(_)), "got {e:?}");
+    }
+}

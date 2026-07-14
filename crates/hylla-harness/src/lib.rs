@@ -27,6 +27,7 @@ pub mod rundir;
 pub mod seed;
 pub mod settings_boundary;
 pub mod spawn;
+pub mod workflow;
 
 pub use adapters::{
     AdapterError, ClaudeAdapter, CodexAdapter, HarnessAdapter, HarnessKind, OmpAdapter,
@@ -50,3 +51,4 @@ pub use promote::{
 pub use seed::{SensitiveCopy, SensitiveCopyError, SpawnCredentials};
 pub use settings_boundary::{from_settings_json, to_settings_json};
 pub use spawn::{LineParser, RawLineParser, SpawnEngine, SpawnError, SpawnRequest};
+pub use workflow::{AgentRoute, WorkflowAgentSpawner, WorkflowSpawnError};

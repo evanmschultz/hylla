@@ -2513,6 +2513,8 @@ version = "0.1.0"
 dependencies = [
  "camino",
  "hylla-audit",
+ "hylla-llm",
+ "hylla-workflow",
  "insta",
  "lagom-core",
  "libc",
@@ -2524,6 +2526,8 @@ dependencies = [
  "tokio",
  "tokio-util",
  "url",
+ "uuid",
+ "xxhash-rust",
 ]
 
 [[package]]

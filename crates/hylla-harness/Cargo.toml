@@ -27,6 +27,19 @@ libc = "0.2.186"
 # transcript promotion to audit.db on run completion (§14.5); output sink, not a
 # config-input dep — does not breach H8 (which bars hylla-settings config reads).
 hylla-audit = { path = "../hylla-audit" }
+# W9-E: the production AgentSpawner impl plugs INTO hylla-workflow's port. One-way
+# edge only (harness → workflow); the engine never depends on this crate (its
+# manifest-guard tests enforce it), so provider-purity of the workflow crate holds.
+hylla-workflow = { path = "../hylla-workflow" }
+# Canonical prompt-injection fence (fence_untrusted / ⟪HYLLA_DATA⟫) reused to wrap
+# UNTRUSTED upstream agent inputs into the composed child prompt (W9-E FINDING 1).
+# One-way edge (harness → llm); hylla-llm has ZERO hylla deps, so no cycle.
+hylla-llm = { path = "../hylla-llm" }
+# child audit run id = UUIDv7 (RunMeta pk). Reuses the workspace uuid pin; v7
+# feature added here (workspace enables v4+serde — features union additively).
+uuid = { workspace = true, features = ["v7"] }
+# real transcript xxHash64 for RunMeta.transcript_xxh64 (§14.5). Workspace pin.
+xxhash-rust = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

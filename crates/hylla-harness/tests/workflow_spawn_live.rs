@@ -1,0 +1,651 @@
+//! W9-E acceptance — the production [`WorkflowAgentSpawner`] end-to-end, NO fakes.
+//!
+//! Every path here uses a REAL `sh -c` PROFILE-PREFIX wrapper (so `sh` emits valid
+//! claude stream-json through the REAL [`ClaudeAdapter`] + REAL [`SpawnEngine`] +
+//! REAL [`ClaudeJsonParser`]), a REAL on-disk `audit.db`, a REAL lagom authority
+//! mint (compile→persist→verify), a REAL transcript, and REAL `RunDir` GC. There
+//! is NO fake adapter and NO behavioral mock (HYLLA.md §3).
+//!
+//! The wrapper trick: `prefix = ["sh","-c",<script>]` + `cmd = "claude"`, so the
+//! adapter still builds the full claude argv but `sh` runs `<script>` and ignores
+//! the trailing `$0 $1 …` (the injected `--settings/--mcp-config/…` flags + the
+//! prompt) — the script emits a fixed, valid claude transcript to stdout.
+
+use std::collections::{BTreeMap, HashMap};
+
+use camino::{Utf8Path, Utf8PathBuf};
+use serde_json::json;
+use tokio::process::Command;
+
+use hylla_harness::{
+    AgentRoute, ApiConfig, AuthMode, ConfigSeed, HarnessKind, OutputMode, SpawnCredentials,
+    SpawnEngine, WorkflowAgentSpawner,
+};
+use hylla_harness::{Policy, ToolDef, UpstreamCommand};
+use hylla_workflow::{
+    AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, SpawnAuthority,
+};
+
+use hylla_audit::AuditDb;
+
+// --- fixtures --------------------------------------------------------------
+
+/// Single-quote a string for a `sh` argument (embedded `'` → `'\''`).
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// A `sh` script that `printf`s each line verbatim to stdout (one NDJSON event
+/// per line), optionally trailing a long `sleep <dur>` so the run hangs.
+fn emit_script(lines: &[&str], hang_secs: Option<u32>) -> String {
+    let mut parts: Vec<String> = lines
+        .iter()
+        .map(|l| format!("printf '%s\\n' {}", sh_quote(l)))
+        .collect();
+    if let Some(secs) = hang_secs {
+        parts.push(format!("sleep {secs}"));
+    }
+    parts.join("; ")
+}
+
+/// Like [`emit_script`] but FIRST writes the full received argv (`"$*"`, which
+/// includes the composed prompt positional) to `capture` so a test can assert
+/// exactly what the child process received (FINDING 1 delivery proof).
+fn capture_and_emit_script(capture: &Utf8Path, lines: &[&str]) -> String {
+    let mut parts = vec![format!(
+        "printf '%s' \"$*\" > {}",
+        sh_quote(capture.as_str())
+    )];
+    parts.extend(
+        lines
+            .iter()
+            .map(|l| format!("printf '%s\\n' {}", sh_quote(l))),
+    );
+    parts.join("; ")
+}
+
+/// Emit a valid transcript, then `chmod 000` the run's transcript file (at
+/// `../transcript.ndjson` relative to the seeded `workspace/` cwd). The engine's
+/// already-open write fd is unaffected, but spawn_one's later post-terminal READ is
+/// refused EACCES — deterministically exercising the retain-on-infra-error leg
+/// (FINDING 2); the child exits naturally so the engine returns `Ok` first.
+fn emit_then_seal_transcript(lines: &[&str]) -> String {
+    let mut parts: Vec<String> = lines
+        .iter()
+        .map(|l| format!("printf '%s\\n' {}", sh_quote(l)))
+        .collect();
+    parts.push("chmod 000 ../transcript.ndjson".to_string());
+    parts.join("; ")
+}
+
+/// A claude `--bare -p --output-format stream-json` PROFILE whose `prefix` wraps
+/// the whole invocation in `sh -c <script>` (auth `None`, no credentials needed).
+fn claude_wrapper_profile(script: &str, timeout_ms: u64) -> hylla_harness::HarnessProfile {
+    let mut env = BTreeMap::new();
+    env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
+    hylla_harness::HarnessProfile {
+        prefix: vec!["sh".to_string(), "-c".to_string(), script.to_string()],
+        cmd: "claude".to_string(),
+        headless_cmd: vec![
+            "--bare".to_string(),
+            "-p".to_string(),
+            "--output-format".to_string(),
+            "stream-json".to_string(),
+            "--verbose".to_string(),
+        ],
+        args: vec![],
+        env,
+        cwd: None,
+        config_seed: ConfigSeed {
+            // Overridden at spawn (config_dir forced under the rundir; mcp_seed
+            // replaced by the minted gate seed) — placeholder values here.
+            config_dir: Utf8PathBuf::from("/placeholder"),
+            mcp_seed: json!({ "mcpServers": {} }),
+        },
+        output_mode: OutputMode::ClaudeJson,
+        timeout_ms,
+        api: ApiConfig {
+            auth_mode: AuthMode::None,
+            key_env_var: String::new(),
+            base_url: None,
+        },
+    }
+}
+
+/// Sealed researcher base keeping one authority read tool (`hylla_search`).
+fn authority_base() -> Policy {
+    serde_json::from_value(json!({
+        "default_presence": "drop",
+        "tools": { "hylla_search": { "presence": "keep" } }
+    }))
+    .unwrap()
+}
+
+/// Live `tools/list`: `hylla_search` (full authority triple) + a non-authority
+/// `hylla_graph_stats`.
+fn authority_upstream() -> Vec<ToolDef> {
+    vec![
+        ToolDef::new(
+            "hylla_search",
+            Some("Bounded search.".into()),
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "artifact_id": {"type": "string"},
+                    "branch": {"type": "string"},
+                    "version_pin": {"type": "string"},
+                    "version_range": {"type": "string"}
+                },
+                "required": ["query", "artifact_id", "branch", "version_pin"]
+            }),
+        ),
+        ToolDef::new(
+            "hylla_graph_stats",
+            None,
+            json!({ "type": "object", "properties": {} }),
+        ),
+    ]
+}
+
+fn upstream_cmd() -> UpstreamCommand {
+    UpstreamCommand {
+        command: "hylla".into(),
+        args: vec!["serve".into()],
+        env: vec![],
+    }
+}
+
+fn route(profile: hylla_harness::HarnessProfile, base_policy: Policy) -> AgentRoute {
+    AgentRoute {
+        kind: HarnessKind::Claude,
+        profile,
+        task_text: "do the task".into(),
+        model: "opus".into(),
+        agent_id: "agent-a".into(),
+        base_policy,
+        pin_tools: authority_upstream(),
+        upstream: upstream_cmd(),
+        credentials: SpawnCredentials::None,
+    }
+}
+
+fn req(agent_type: &str, step_key: &str) -> AgentSpawnRequest {
+    AgentSpawnRequest {
+        run_id: "wf-run-1".into(),
+        step_key: step_key.into(),
+        agent_type: agent_type.into(),
+        branch: "main".into(),
+        snapshot: 5,
+        authority: Some(SpawnAuthority {
+            workflow_id: "wf-live".into(),
+            artifact_id: "github.com/me/foo".into(),
+        }),
+        inputs: json!({}),
+    }
+}
+
+/// A `base`d spawner over a REAL on-disk `audit.db`; returns the tempdir guard,
+/// the base path, the audit handle (for queries), and the spawner.
+async fn harness(
+    routes: HashMap<String, AgentRoute>,
+    max_concurrency: usize,
+) -> (
+    tempfile::TempDir,
+    Utf8PathBuf,
+    AuditDb,
+    WorkflowAgentSpawner,
+) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let base = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).expect("utf8");
+    let audit = AuditDb::open(base.join("audit.db"))
+        .await
+        .expect("open audit.db");
+    let engine = SpawnEngine::new(max_concurrency);
+    let spawner = WorkflowAgentSpawner::new(routes, engine, audit.clone(), base.clone());
+    (tmp, base, audit, spawner)
+}
+
+/// Live count of processes whose full command line matches `marker` (exact-pid
+/// discipline: never `pkill -f`).
+async fn pgrep_count(marker: &str) -> usize {
+    let out = Command::new("pgrep")
+        .arg("-f")
+        .arg(marker)
+        .output()
+        .await
+        .expect("pgrep");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .count()
+}
+
+const INIT_LINE: &str =
+    r#"{"type":"system","subtype":"init","session_id":"s","model":"opus","mcp_servers":[]}"#;
+const TOOL_T1: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"hylla_search","input":{"query":"x"}}]}}"#;
+const RES_T1: &str = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok","is_error":false}]}}"#;
+const TOOL_T2: &str = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"hylla_graph_stats","input":{}}]}}"#;
+const RES_T2: &str = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"done","is_error":false}]}}"#;
+// terminal success; `result` is an ESCAPED JSON object string → parse_output ⇒ JSON.
+const RESULT_OK: &str =
+    r#"{"type":"result","subtype":"success","is_error":false,"result":"{\"summary\":\"ok\"}"}"#;
+// terminal SUCCESS carrying NO `result` text ⇒ status Success + result_text None (DF-5).
+const RESULT_OK_NO_TEXT: &str = r#"{"type":"result","subtype":"success","is_error":false}"#;
+
+// --- acceptance ------------------------------------------------------------
+
+/// AC7/AC9/AC10: a successful run promotes BEFORE returning; audit rows are
+/// queryable by workflow_id+step, the tool-call count equals the transcript's, the
+/// terminal JSON text is parsed, and the rundir is GC'd only AFTER promotion.
+#[tokio::test]
+async fn success_promotes_then_returns_parsed_output_and_gcs_rundir() {
+    let script = emit_script(
+        &[INIT_LINE, TOOL_T1, RES_T1, TOOL_T2, RES_T2, RESULT_OK],
+        None,
+    );
+    let mut routes = HashMap::new();
+    routes.insert(
+        "enrichment".to_string(),
+        route(claude_wrapper_profile(&script, 30_000), authority_base()),
+    );
+    let (_tmp, base, audit, spawner) = harness(routes, 4).await;
+
+    let out = spawner
+        .spawn(req("enrichment", "root/step-a"), CancelToken::new())
+        .await
+        .expect("spawn ok");
+
+    // Terminal JSON parsed (else the DF-5 string fallback).
+    assert_eq!(out.output, json!({ "summary": "ok" }));
+    let audit_id = out.audit_run_id.expect("promoted child audit id");
+
+    // Audit rows queryable by workflow_id + step; run id == returned audit id.
+    let runs = audit.runs_by_workflow("wf-live", None).await.unwrap();
+    assert_eq!(runs.items.len(), 1, "exactly one promoted run");
+    let run = &runs.items[0];
+    assert_eq!(run.run_id, audit_id);
+    assert_eq!(run.step_key.as_deref(), Some("root/step-a"));
+    assert_eq!(run.outcome, "ok");
+    assert_eq!(run.harness, "claude");
+    assert_eq!(run.model, "opus");
+    // Real transcript hash was recorded (non-empty, not the "0" placeholder).
+    assert_ne!(run.transcript_xxh64, "0");
+
+    // Tool-call count == the transcript's two tool_use events.
+    let calls = audit.tool_calls(&audit_id, None).await.unwrap();
+    assert_eq!(calls.items.len(), 2, "tool-call count matches transcript");
+    assert_eq!(calls.items[0].tool_name, "hylla_search");
+    assert_eq!(calls.items[1].tool_name, "hylla_graph_stats");
+
+    // Rundir GC'd (promotion happened first → the audit row above proves ordering).
+    let rundir = base.join("runs").join(&audit_id);
+    assert!(!rundir.exists(), "rundir GC'd only after promotion");
+}
+
+/// AC6/AC7/AC9/AC10: an IN-FLIGHT cancel tree-kills the running process, still
+/// promotes the (cancelled) terminal outcome, returns `FailedAudited`, GCs the
+/// rundir, and leaves ZERO surviving process tree.
+#[tokio::test]
+async fn inflight_cancel_treekills_promotes_and_returns_failed_audited() {
+    let dur = 97131u32;
+    let script = emit_script(&[INIT_LINE, TOOL_T1], Some(dur));
+    let mut routes = HashMap::new();
+    routes.insert(
+        "hang".to_string(),
+        route(claude_wrapper_profile(&script, 60_000), authority_base()),
+    );
+    let (_tmp, base, audit, spawner) = harness(routes, 4).await;
+
+    assert_eq!(
+        pgrep_count(&format!("sleep {dur}")).await,
+        0,
+        "no straggler pre-run"
+    );
+
+    let cancel = CancelToken::new();
+    let sp = spawner.clone();
+    let c = cancel.clone();
+    let handle = tokio::spawn(async move { sp.spawn(req("hang", "root/hang"), c).await });
+    // Let the process actually start (emit its lines + enter sleep), then cancel.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    cancel.cancel();
+
+    let res = handle.await.expect("join");
+    let audit_id = match res {
+        Err(AgentSpawnError::FailedAudited { audit_run_id, .. }) => audit_run_id,
+        other => panic!("expected FailedAudited, got {other:?}"),
+    };
+
+    let run = audit.run(&audit_id).await.unwrap().expect("promoted");
+    assert_eq!(run.outcome, "cancelled");
+    assert!(
+        !base.join("runs").join(&audit_id).exists(),
+        "cancelled run's rundir GC'd after promotion"
+    );
+    // Zero surviving process tree (the descendant sleep was tree-killed).
+    assert_eq!(
+        pgrep_count(&format!("sleep {dur}")).await,
+        0,
+        "no surviving process after tree-kill"
+    );
+}
+
+/// AC6/AC7: a run cancelled WHILE QUEUED on the concurrency permit never starts a
+/// process, yet its (empty) terminal cancelled outcome is still promoted (zero
+/// tool calls) and returned as `FailedAudited`.
+#[tokio::test]
+async fn queued_cancel_never_starts_process_but_still_promotes() {
+    let blocker_dur = 97231u32;
+    let queued_dur = 97331u32;
+    let blocker_script = emit_script(&[INIT_LINE], Some(blocker_dur));
+    let queued_script = emit_script(&[INIT_LINE], Some(queued_dur));
+    let mut routes = HashMap::new();
+    routes.insert(
+        "blocker".to_string(),
+        route(
+            claude_wrapper_profile(&blocker_script, 60_000),
+            authority_base(),
+        ),
+    );
+    routes.insert(
+        "queued".to_string(),
+        route(
+            claude_wrapper_profile(&queued_script, 60_000),
+            authority_base(),
+        ),
+    );
+    // ONE permit ⇒ the blocker holds it while the queued run waits.
+    let (_tmp, _base, audit, spawner) = harness(routes, 1).await;
+
+    let blocker_cancel = CancelToken::new();
+    let (sp0, c0) = (spawner.clone(), blocker_cancel.clone());
+    let blocker = tokio::spawn(async move { sp0.spawn(req("blocker", "root/b"), c0).await });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await; // take the permit
+
+    let queued_cancel = CancelToken::new();
+    let (sp1, c1) = (spawner.clone(), queued_cancel.clone());
+    let queued = tokio::spawn(async move { sp1.spawn(req("queued", "root/q"), c1).await });
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await; // ensure queued
+
+    // The queued run must not have spawned a process while blocked.
+    assert_eq!(
+        pgrep_count(&format!("sleep {queued_dur}")).await,
+        0,
+        "queued run must not spawn while blocked on the permit"
+    );
+    queued_cancel.cancel();
+
+    let res = queued.await.expect("join queued");
+    let audit_id = match res {
+        Err(AgentSpawnError::FailedAudited { audit_run_id, .. }) => audit_run_id,
+        other => panic!("expected FailedAudited for queued cancel, got {other:?}"),
+    };
+    let run = audit.run(&audit_id).await.unwrap().expect("promoted");
+    assert_eq!(run.outcome, "cancelled");
+    // Cancelled-while-queued ⇒ empty transcript ⇒ zero tool calls promoted.
+    let calls = audit.tool_calls(&audit_id, None).await.unwrap();
+    assert_eq!(
+        calls.items.len(),
+        0,
+        "queued cancel promotes zero tool calls"
+    );
+    assert_eq!(
+        pgrep_count(&format!("sleep {queued_dur}")).await,
+        0,
+        "queued cancelled run never started a process"
+    );
+
+    // Release the blocker.
+    blocker_cancel.cancel();
+    let _ = blocker.await.expect("join blocker");
+}
+
+/// AC3: a WIDENING authority mint is refused fail-loud BEFORE any process — the
+/// base pins `version_pin` to a DIFFERENT snapshot than the scope, so the
+/// compiler's re-pin is a typed widening; nothing is promoted.
+#[tokio::test]
+async fn widening_authority_mint_is_refused_before_process() {
+    // Base already pins version_pin=snapshot:1; the scope snapshot is 5, so the
+    // compiled overlay's re-pin widens → GateError::Widen.
+    let base_pinned: Policy = serde_json::from_value(json!({
+        "default_presence": "drop",
+        "tools": {
+            "hylla_search": {
+                "presence": "keep",
+                "args": { "version_pin": { "pin": "snapshot:1" } }
+            }
+        }
+    }))
+    .unwrap();
+    let script = emit_script(&[INIT_LINE, RESULT_OK], None);
+    let mut routes = HashMap::new();
+    routes.insert(
+        "widen".to_string(),
+        route(claude_wrapper_profile(&script, 30_000), base_pinned),
+    );
+    let (_tmp, _base, audit, spawner) = harness(routes, 4).await;
+
+    let res = spawner
+        .spawn(req("widen", "root/w"), CancelToken::new())
+        .await;
+    match res {
+        Err(AgentSpawnError::Spawn(msg)) => {
+            assert!(
+                msg.contains("widen"),
+                "expected a widening refusal, got: {msg}"
+            );
+        }
+        other => panic!("expected a pre-process Spawn refusal, got {other:?}"),
+    }
+    // Nothing promoted — the refusal is pre-process.
+    assert!(
+        audit
+            .runs_by_workflow("wf-live", None)
+            .await
+            .unwrap()
+            .items
+            .is_empty(),
+        "a refused mint promotes nothing"
+    );
+}
+
+/// AC2: an unknown `agent_type` and a missing authority are typed refusals BEFORE
+/// any dir/process — nothing promoted.
+#[tokio::test]
+async fn unknown_route_and_missing_authority_refuse_pre_process() {
+    let script = emit_script(&[INIT_LINE, RESULT_OK], None);
+    let mut routes = HashMap::new();
+    routes.insert(
+        "known".to_string(),
+        route(claude_wrapper_profile(&script, 30_000), authority_base()),
+    );
+    let (_tmp, _base, audit, spawner) = harness(routes, 4).await;
+
+    // Unknown agent_type.
+    let res = spawner
+        .spawn(req("nope", "root/x"), CancelToken::new())
+        .await;
+    assert!(
+        matches!(res, Err(AgentSpawnError::Spawn(ref m)) if m.contains("no route")),
+        "unknown route must be a typed pre-process refusal, got {res:?}"
+    );
+
+    // Missing authority on a KNOWN route.
+    let mut bad = req("known", "root/x");
+    bad.authority = None;
+    let res = spawner.spawn(bad, CancelToken::new()).await;
+    assert!(
+        matches!(res, Err(AgentSpawnError::Spawn(ref m)) if m.contains("authority")),
+        "missing authority must be a typed pre-process refusal, got {res:?}"
+    );
+
+    // Neither refusal promoted anything.
+    assert!(
+        audit
+            .runs_by_workflow("wf-live", None)
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}
+
+/// AC8: startup recovery re-drives owed promotions and surfaces every error (here:
+/// a clean base with nothing owed ⇒ an empty, error-free report).
+#[tokio::test]
+async fn recover_on_clean_base_is_empty_and_error_free() {
+    let (_tmp, _base, _audit, spawner) = harness(HashMap::new(), 4).await;
+    let report = spawner.recover().await.expect("recover sweep");
+    assert!(report.recovered.is_empty(), "nothing owed on a clean base");
+    assert!(report.errors.is_empty(), "no per-run recovery errors");
+}
+
+/// FINDING 1 (a)+(b): a spawn with non-empty `inputs` DELIVERS the untrusted upstream
+/// candidates to the child process, once, wrapped in the ⟪HYLLA_DATA⟫ fence with the
+/// trusted task_text OUTSIDE (before) it — proven by capturing the child's argv.
+#[tokio::test]
+async fn inputs_are_delivered_to_child_fenced_task_text_outside() {
+    let cap_tmp = tempfile::tempdir().expect("cap tempdir");
+    let capture = Utf8PathBuf::from_path_buf(cap_tmp.path().join("prompt.txt")).expect("utf8");
+    let script = capture_and_emit_script(&capture, &[INIT_LINE, RESULT_OK]);
+    let mut routes = HashMap::new();
+    routes.insert(
+        "enrichment".to_string(),
+        route(claude_wrapper_profile(&script, 30_000), authority_base()),
+    );
+    let (_tmp, _base, _audit, spawner) = harness(routes, 4).await;
+
+    let mut r = req("enrichment", "root/inputs");
+    r.inputs = json!({ "candidate_a": "alpha", "candidate_b": "beta" });
+    spawner
+        .spawn(r, CancelToken::new())
+        .await
+        .expect("spawn ok");
+
+    let got = tokio::fs::read_to_string(capture.as_std_path())
+        .await
+        .expect("child argv capture");
+    // Untrusted candidates delivered (inside the fenced data block), exactly once.
+    assert_eq!(
+        got.matches("alpha").count(),
+        1,
+        "candidate delivered once: {got}"
+    );
+    assert!(got.contains("beta"), "second candidate delivered: {got}");
+    // Trusted task_text present and precedes the injection fence (outside it).
+    let task_pos = got.find("do the task").expect("task_text delivered");
+    let fence_pos = got.find("⟪HYLLA_DATA⟫").expect("fence delimiter delivered");
+    assert!(
+        task_pos < fence_pos,
+        "task_text outside/before the fence: {got}"
+    );
+}
+
+/// FINDING 1 (c): a spawn with EMPTY inputs (`req()` default `{}`) delivers the
+/// task_text ALONE — no fence block appears in the child's prompt.
+#[tokio::test]
+async fn empty_inputs_deliver_task_text_with_no_fence() {
+    let cap_tmp = tempfile::tempdir().expect("cap tempdir");
+    let capture = Utf8PathBuf::from_path_buf(cap_tmp.path().join("prompt.txt")).expect("utf8");
+    let script = capture_and_emit_script(&capture, &[INIT_LINE, RESULT_OK]);
+    let mut routes = HashMap::new();
+    routes.insert(
+        "enrichment".to_string(),
+        route(claude_wrapper_profile(&script, 30_000), authority_base()),
+    );
+    let (_tmp, _base, _audit, spawner) = harness(routes, 4).await;
+
+    spawner
+        .spawn(req("enrichment", "root/empty"), CancelToken::new())
+        .await
+        .expect("spawn ok");
+
+    let got = tokio::fs::read_to_string(capture.as_std_path())
+        .await
+        .expect("child argv capture");
+    assert!(got.contains("do the task"), "task_text delivered: {got}");
+    assert!(
+        !got.contains("⟪HYLLA_DATA⟫"),
+        "empty inputs ⇒ no fence: {got}"
+    );
+}
+
+/// FINDING 2: a post-terminal transcript READ failure RETAINS the rundir tree
+/// (Drop-GC disarmed) instead of losing the audit trail, and the returned error
+/// NAMES the retained path — NO DATA LOSS. Nothing is promoted (the failure precedes
+/// promotion).
+#[tokio::test]
+async fn transcript_read_failure_retains_tree_and_names_path() {
+    let script = emit_then_seal_transcript(&[INIT_LINE, RESULT_OK]);
+    let mut routes = HashMap::new();
+    routes.insert(
+        "enrichment".to_string(),
+        route(claude_wrapper_profile(&script, 30_000), authority_base()),
+    );
+    let (_tmp, base, audit, spawner) = harness(routes, 4).await;
+
+    let res = spawner
+        .spawn(req("enrichment", "root/seal"), CancelToken::new())
+        .await;
+    let msg = match res {
+        Err(AgentSpawnError::Spawn(m)) => m,
+        other => panic!("expected a retained-infra Spawn error, got {other:?}"),
+    };
+    assert!(
+        msg.contains("rundir retained at"),
+        "error names retention: {msg}"
+    );
+    let runs = base.join("runs");
+    assert!(
+        msg.contains(runs.as_str()),
+        "error names the retained path under runs/: {msg}"
+    );
+    // Tree RETAINED (not Drop-GC'd): the rundir survives for recovery/inspection.
+    let mut entries = tokio::fs::read_dir(runs.as_std_path())
+        .await
+        .expect("runs dir");
+    let mut n = 0usize;
+    while let Some(e) = entries.next_entry().await.expect("entry") {
+        let _ = e;
+        n += 1;
+    }
+    assert_eq!(n, 1, "the retained tree survives Drop-GC");
+    // Read failed BEFORE promotion ⇒ nothing promoted.
+    assert!(
+        audit
+            .runs_by_workflow("wf-live", None)
+            .await
+            .unwrap()
+            .items
+            .is_empty(),
+        "no promotion on the retained-infra-error leg"
+    );
+}
+
+/// FINDING 3: a SUCCESS disposition with MISSING terminal text is returned as a
+/// failure (DF-5), and the PROMOTED audit outcome reads "missing_result" — audit
+/// truth matches the returned failure, never a dishonest "ok".
+#[tokio::test]
+async fn success_missing_terminal_text_promotes_missing_result_not_ok() {
+    let script = emit_script(&[INIT_LINE, TOOL_T1, RES_T1, RESULT_OK_NO_TEXT], None);
+    let mut routes = HashMap::new();
+    routes.insert(
+        "enrichment".to_string(),
+        route(claude_wrapper_profile(&script, 30_000), authority_base()),
+    );
+    let (_tmp, _base, audit, spawner) = harness(routes, 4).await;
+
+    let res = spawner
+        .spawn(req("enrichment", "root/missing"), CancelToken::new())
+        .await;
+    let audit_id = match res {
+        Err(AgentSpawnError::FailedAudited { audit_run_id, .. }) => audit_run_id,
+        other => panic!("expected FailedAudited (DF-5 missing text), got {other:?}"),
+    };
+    let run = audit.run(&audit_id).await.unwrap().expect("promoted");
+    assert_eq!(
+        run.outcome, "missing_result",
+        "dishonest ok replaced by missing_result"
+    );
+}
