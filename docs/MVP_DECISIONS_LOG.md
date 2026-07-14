@@ -511,3 +511,17 @@ Rejected: larger runner (escalation only if warm test still >30min — dev cost/
 (misses the C-build heavy tail), nextest --partition (bottleneck is build not run), feature-matrix
 (only hylla-fe-api has features = no-op). LESSON: fast autonomous push cadence + cancel-in-progress
 + save-on-success caching = self-inflicted cache starvation; the fix is structural, ~8 lines YAML.
+
+## DL-32 · FE wave C complete (FE2-FE4c); FE lane done except FE5 (blocked on engine)
+Wave C all green (FE2 1 falsify round, rest r0): FE2 search pane (SEARCH-FIRST, cursor load-more,
+honest truncation) committed cac934e · FE3 artifact pane (scope switch, enrichment coverage bar)
+cac934e · FE4a Tauri harness+prompt settings commands d322716 · FE4b harness-profiles UI + FE4c
+prompt-templates editor (source badge, no generic fallback) ffcfe2e. All Playwright 3-viewport vs
+live devserver, 0 console errors. Two chains touched shared hylla client (client/types/transport.ts)
+disjointly — committed together after whole-app tsc verify. Terax module collateral fmt reverted
+again (vendored byte-stable). Ratified deviations (falsifier-surfaced, non-blocking): FE2 language
+facet DROPPED — live adapter 500s on language filter (no language column on nodes yet; SearchQuery
+seam kept as forward wire-mirror); backend-error test omits 0-console assert (forced 500 legitimately
+logs). CROSS-UNIT backend gaps logged (DEFERRED): search language column, trust_list envelope parity,
+/trust_delete + de-ingest routes for e2e hygiene. FE LANE STATUS: FE1/T4/FE2/FE3/FE4 DONE; FE5 kanban
+BLOCKED on hylla-workflow engine (W5+events) — re-enters after Group 2.
