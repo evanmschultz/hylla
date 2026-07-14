@@ -11,7 +11,8 @@ use std::collections::HashSet;
 
 use serde::Serialize;
 
-use crate::def::{Graph, Node, WorkflowDefinition};
+use crate::def::{Edge, Graph, Node, WorkflowDefinition};
+use crate::engine::effective_edges;
 use crate::selector::resolves;
 
 /// Maximum graph-nesting depth (root = 1). Deeper bodies are rejected — keeps
@@ -33,9 +34,30 @@ pub enum ValidationCode {
     EdgeEndpointUnresolved,
     /// A cycle exists outside a loop body (loop bodies are the only sanctioned
     /// place for back-edges; the loop construct supplies the iteration).
+    /// Detected over the scope's EFFECTIVE edges ([`crate::engine`]'s
+    /// `effective_edges`): inside a `pipeline` body the synthesized
+    /// declaration-order chain is unioned in, so a declared back-edge that is
+    /// acyclic on its own (e.g. `c->a` for `[a,b,c]`) but closes a cycle against
+    /// the chain (`a->b->c->a`) is rejected statically instead of surfacing as a
+    /// runtime `UnexecutableResidue`.
     Cycle,
     /// A selector references a step id not visible in lexical scope.
     SelectorUnresolved,
+    /// A selector resolves lexically but no dependency PATH orders the
+    /// referencing step after its source. Ordering = reachability over the
+    /// scope's EFFECTIVE edges (declared UNION a `pipeline` body's synthesized
+    /// declaration chain — [`crate::engine`]'s `effective_edges`), so:
+    /// (a) a `pipeline` step reading ANY earlier sibling's output (immediate or
+    /// transitive) is accepted — the chain already totally orders it; and
+    /// (b) a transitively-ordered selector (`a->c->p`, `p` reading `a`) is
+    /// accepted — a path, not only a direct edge, suffices. With no such path the
+    /// steps run concurrently, so the input is a run-time timing race that
+    /// surfaces (nondeterministically) as an infra `SelectorUnresolved` inside
+    /// [`crate::engine::Engine::run`]. Rejected statically instead (HYLLA.md §3
+    /// fail-loud): a validator-accepted def carries no selector-ordering race
+    /// (see [`validate`] for the two staged classes that still fail LOUD at run
+    /// time, both typed — never silent).
+    SelectorMissingEdge,
     /// A selector references its OWN node id — a data-dependency self-cycle the
     /// edge-only [`has_cycle`] cannot see (the node resolves in its own scope).
     SelfReferentialSelector,
@@ -66,7 +88,26 @@ pub struct ValidationError {
     pub message: String,
 }
 
-/// Validates `def`, collecting every violation. `Ok(())` = a def safe to run.
+/// Validates `def`, collecting every violation. `Ok(())` = the def passes every
+/// static class above (id/edge-endpoint/cycle/selector/loop-bound/nesting).
+///
+/// NOT an absolute "safe to run": TWO validator-accepted classes still fail LOUD
+/// (typed, never a silent skip) at run time — the validator permits them as
+/// forward affordances the current engine has yet to wire, and the engine
+/// rejects loudly rather than silently mis-running:
+///   1. A `loop` body whose EFFECTIVE-edge graph has a readiness-unseedable
+///      back-edge cycle → typed
+///      [`UnexecutableResidue`](crate::engine::EngineError::UnexecutableResidue).
+///      Back-edges are sanctioned INSIDE loop bodies (a cross-iteration
+///      affordance), but the readiness scheduler has no cross-iteration
+///      semantics: a body with no in-degree-0 seed deadlocks iteration 1, so the
+///      engine fails loud instead of returning an empty scope as success (locked
+///      by `engine::tests::loop_body_cycle_is_unexecutable_residue`).
+///   2. A [`Conditional`](crate::def::Node::Conditional) node → typed
+///      [`ConditionalNotWired`](crate::engine::EngineError::ConditionalNotWired)
+///      until the W3 hook runtime lands to evaluate arm predicates.
+///
+/// Every OTHER validator-accepted def is readiness-executable AND race-free.
 ///
 /// # Errors
 /// `Err(Vec<ValidationError>)` — one per detected violation, each typed.
@@ -74,21 +115,52 @@ pub fn validate(def: &WorkflowDefinition) -> Result<(), Vec<ValidationError>> {
     let mut errs = Vec::new();
     let mut ids = HashSet::new();
     let mut scope: Vec<&Graph> = Vec::new();
+    // `owners[k]` = the container node id (in `scope[k-1]`) whose body is
+    // `scope[k]`; `None` for the root. Kept in lockstep with `scope` so the
+    // edge-backed-selector check can find the representative of a nested
+    // referencing node at the scope where its source lives.
+    let mut owners: Vec<Option<&str>> = Vec::new();
+    // `seqs[k]` = whether `scope[k]` is a `pipeline` body (a total order). Kept
+    // in lockstep with `scope` so cycle/selector checks consult the SAME
+    // effective edges the engine schedules by (declared UNION the pipeline
+    // chain), never declared-only.
+    let mut seqs: Vec<bool> = Vec::new();
     walk(
-        &def.graph, 1, false, "graph", &mut scope, &mut ids, &mut errs,
+        &def.graph,
+        1,
+        false,
+        false,
+        "graph",
+        None,
+        &mut scope,
+        &mut owners,
+        &mut seqs,
+        &mut ids,
+        &mut errs,
     );
     if errs.is_empty() { Ok(()) } else { Err(errs) }
 }
 
 /// Recursively validates one graph scope. `in_loop_body` suppresses the cycle
-/// check (loop bodies may back-edge); `scope` is the lexical chain for selector
-/// resolution; `ids` accumulates global id-uniqueness across the whole def.
+/// check (loop bodies may back-edge); `sequential` marks a `pipeline` body (its
+/// effective edges include the synthesized declaration chain); `scope` is the
+/// lexical chain for selector resolution; `owners` is the parallel container-id
+/// chain and `seqs` the parallel pipeline-body chain, both consulted by the
+/// edge-backed selector check; `ids` accumulates global id-uniqueness.
+// The recursion threads the lock-stepped accumulators + the scope/owner/seq
+// chains; bundling them into a struct would only obscure the plain fold, so the
+// arg count is deliberate.
+#[allow(clippy::too_many_arguments)]
 fn walk<'a>(
     g: &'a Graph,
     depth: usize,
     in_loop_body: bool,
+    sequential: bool,
     path: &str,
+    owner: Option<&'a str>,
     scope: &mut Vec<&'a Graph>,
+    owners: &mut Vec<Option<&'a str>>,
+    seqs: &mut Vec<bool>,
     ids: &mut HashSet<String>,
     errs: &mut Vec<ValidationError>,
 ) {
@@ -101,6 +173,8 @@ fn walk<'a>(
         return;
     }
     scope.push(g);
+    owners.push(owner);
+    seqs.push(sequential);
 
     // Id validity + global id-uniqueness.
     for n in &g.nodes {
@@ -137,8 +211,11 @@ fn walk<'a>(
         }
     }
 
-    // Acyclicity — everywhere except a loop body.
-    if !in_loop_body && has_cycle(g) {
+    // Acyclicity over EFFECTIVE edges — everywhere except a loop body. A
+    // pipeline body's synthesized chain participates, so a back-edge that only
+    // closes a cycle against the chain is caught here, not at run time.
+    let eff = effective_edges(g, sequential);
+    if !in_loop_body && has_cycle(&g.nodes, &eff) {
         errs.push(ValidationError {
             code: ValidationCode::Cycle,
             path: format!("{path}/edges"),
@@ -164,6 +241,18 @@ fn walk<'a>(
                         code: ValidationCode::SelectorUnresolved,
                         path: format!("{npath}/inputs/{name}"),
                         message: format!("selector step {:?} does not resolve in scope", sel.step),
+                    });
+                } else if let Some(rep) =
+                    missing_selector_edge(&sel.step, n.id(), scope, owners, seqs)
+                {
+                    errs.push(ValidationError {
+                        code: ValidationCode::SelectorMissingEdge,
+                        path: format!("{npath}/inputs/{name}"),
+                        message: format!(
+                            "selector step {:?} is not ordered before {:?} by any dependency \
+                             path; the steps would run concurrently (a run-time timing race)",
+                            sel.step, rep
+                        ),
                     });
                 }
             }
@@ -191,19 +280,44 @@ fn walk<'a>(
                     body,
                     depth + 1,
                     true,
+                    false,
                     &format!("{npath}/body"),
+                    Some(n.id()),
                     scope,
+                    owners,
+                    seqs,
                     ids,
                     errs,
                 );
             }
-            Node::Parallel { body, .. } | Node::Pipeline { body, .. } => {
+            // A `pipeline` body is a total order (`sequential = true`); a
+            // `parallel` body is not. Split the arms so each threads its own flag.
+            Node::Parallel { body, .. } => {
                 walk(
                     body,
                     depth + 1,
                     false,
+                    false,
                     &format!("{npath}/body"),
+                    Some(n.id()),
                     scope,
+                    owners,
+                    seqs,
+                    ids,
+                    errs,
+                );
+            }
+            Node::Pipeline { body, .. } => {
+                walk(
+                    body,
+                    depth + 1,
+                    false,
+                    true,
+                    &format!("{npath}/body"),
+                    Some(n.id()),
+                    scope,
+                    owners,
+                    seqs,
                     ids,
                     errs,
                 );
@@ -214,8 +328,12 @@ fn walk<'a>(
                         &arm.body,
                         depth + 1,
                         false,
+                        false,
                         &format!("{npath}/arms/{i}/body"),
+                        Some(n.id()),
                         scope,
+                        owners,
+                        seqs,
                         ids,
                         errs,
                     );
@@ -226,16 +344,83 @@ fn walk<'a>(
     }
 
     scope.pop();
+    owners.pop();
+    seqs.pop();
 }
 
-/// DFS cycle detection over a graph's own edges (three-color marking).
-fn has_cycle(g: &Graph) -> bool {
-    let ids: Vec<&str> = g.nodes.iter().map(Node::id).collect();
+/// Edge-backed-selector check. `step` (already known to resolve lexically) is
+/// referenced by node `referencing_id` in the innermost scope. Returns
+/// `Some(rep)` — the representative node id that must be ORDERED after `step` —
+/// when NO dependency path orders the referencing step after its source at the
+/// scope where `step` lives, i.e. the two could run concurrently.
+///
+/// The representative is `referencing_id` itself when `step` is a sibling in the
+/// same scope; when `step` lives in an enclosing scope, it is the ancestor
+/// CONTAINER (in that scope) whose body transitively holds the referencing node
+/// (`owners[k+1]`) — ordering that container after `step` orders every nested
+/// step after it too.
+///
+/// "Ordered" = reachability (a directed PATH, not only a direct edge) over
+/// `scope[k]`'s EFFECTIVE edges (`seqs[k]` selects the pipeline chain). Path, not
+/// edge: a pipeline totally orders every earlier→later pair via its chain, and a
+/// transitively-ordered def (`a->c->p`) is genuinely race-free — both must be
+/// accepted to match the engine's readiness scheduling.
+fn missing_selector_edge<'a>(
+    step: &str,
+    referencing_id: &'a str,
+    scope: &[&'a Graph],
+    owners: &[Option<&'a str>],
+    seqs: &[bool],
+) -> Option<&'a str> {
+    // Innermost scope holding `step` as a direct node (matches lexical binding).
+    let k = scope
+        .iter()
+        .rposition(|g| g.nodes.iter().any(|n| n.id() == step))?;
+    let last = scope.len() - 1;
+    let rep: &'a str = if k == last {
+        referencing_id
+    } else {
+        // `owners[k+1]` = the container in `scope[k]` on the path to the node.
+        owners[k + 1]?
+    };
+    let eff = effective_edges(scope[k], seqs[k]);
+    if reachable(&eff, step, rep) {
+        None
+    } else {
+        Some(rep)
+    }
+}
+
+/// True iff `to` is reachable from `from` over directed `edges` (BFS). A
+/// dependency path guarantees `to`'s subtree is scheduled only after `from`
+/// completes (in-degree readiness), so no race. `from == to` is never asked
+/// here (self-reference is a separate typed reject).
+fn reachable(edges: &[Edge], from: &str, to: &str) -> bool {
+    let mut frontier = vec![from];
+    let mut seen: HashSet<&str> = HashSet::from([from]);
+    while let Some(cur) = frontier.pop() {
+        for e in edges {
+            if e.from == cur && seen.insert(e.to.as_str()) {
+                if e.to == to {
+                    return true;
+                }
+                frontier.push(e.to.as_str());
+            }
+        }
+    }
+    false
+}
+
+/// DFS cycle detection over `edges` restricted to `nodes` (three-color marking).
+/// Callers pass EFFECTIVE edges so a pipeline body's synthesized chain is
+/// included.
+fn has_cycle(nodes: &[Node], edges: &[Edge]) -> bool {
+    let ids: Vec<&str> = nodes.iter().map(Node::id).collect();
     let idx = |id: &str| ids.iter().position(|x| *x == id);
     // adjacency by node index (edges to unknown endpoints are ignored here —
     // those are separately reported as EdgeEndpointUnresolved).
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
-    for e in &g.edges {
+    for e in edges {
         if let (Some(f), Some(t)) = (idx(&e.from), idx(&e.to)) {
             adj[f].push(t);
         }
@@ -356,7 +541,11 @@ mod tests {
         assert!(codes(&errs).contains(&ValidationCode::Cycle));
     }
 
-    /// The SAME cyclic edges are legal INSIDE a loop body.
+    /// The SAME cyclic edges pass STATIC validation inside a loop body (back-edges
+    /// are a sanctioned cross-iteration affordance — carve-out class 1 in
+    /// [`validate`]'s docstring). This asserts static acceptance ONLY, NOT
+    /// run-safety: a readiness-unseedable body fails LOUD as `UnexecutableResidue`
+    /// at run time, locked by `engine::tests::loop_body_cycle_is_unexecutable_residue`.
     #[test]
     fn allows_cycle_inside_loop_body() {
         let d = def(Graph {
@@ -534,6 +723,248 @@ mod tests {
             edges: vec![],
         });
         assert!(validate(&d).is_ok());
+    }
+
+    /// A selector that resolves lexically but is NOT backed by a dependency edge
+    /// ordering the source before the referencing step is rejected statically:
+    /// `a` (root) is read by `b` inside a sibling `parallel` with NO `a->p` edge,
+    /// so at run time `p` runs concurrent with `a` and `b`'s input is a race.
+    /// Must be `SelectorMissingEdge`, NOT `SelectorUnresolved` (it DOES resolve).
+    #[test]
+    fn rejects_edge_backed_selector_without_edge() {
+        let d = def(Graph {
+            nodes: vec![
+                agent("a"),
+                Node::Parallel {
+                    id: "p".into(),
+                    body: Graph {
+                        nodes: vec![Node::Judge {
+                            id: "b".into(),
+                            inputs: BTreeMap::from([(
+                                "src".into(),
+                                Selector {
+                                    step: "a".into(),
+                                    field: Some("v".into()),
+                                },
+                            )]),
+                        }],
+                        edges: vec![],
+                    },
+                },
+            ],
+            edges: vec![],
+        });
+        let errs = validate(&d).unwrap_err();
+        assert!(
+            codes(&errs).contains(&ValidationCode::SelectorMissingEdge),
+            "unbacked cross-scope selector must be SelectorMissingEdge, got {:?}",
+            codes(&errs)
+        );
+        assert!(
+            !codes(&errs).contains(&ValidationCode::SelectorUnresolved),
+            "it resolves lexically — never mis-classified as unresolved"
+        );
+    }
+
+    /// The SAME def with the ordering edge `a->p` at the source's scope validates
+    /// Ok: the container `p` (holding `b`) is ordered after `a`, so `b`'s input is
+    /// race-free at run time.
+    #[test]
+    fn accepts_edge_backed_selector_with_edge() {
+        let d = def(Graph {
+            nodes: vec![
+                agent("a"),
+                Node::Parallel {
+                    id: "p".into(),
+                    body: Graph {
+                        nodes: vec![Node::Judge {
+                            id: "b".into(),
+                            inputs: BTreeMap::from([(
+                                "src".into(),
+                                Selector {
+                                    step: "a".into(),
+                                    field: Some("v".into()),
+                                },
+                            )]),
+                        }],
+                        edges: vec![],
+                    },
+                },
+            ],
+            edges: vec![Edge {
+                from: "a".into(),
+                to: "p".into(),
+            }],
+        });
+        assert!(
+            validate(&d).is_ok(),
+            "edge-backed cross-scope selector is safe to run: {:?}",
+            validate(&d)
+        );
+    }
+
+    /// A same-scope selector must ALSO carry the backing edge: `[a, b reads a]`
+    /// with no `a->b` edge races (both ready at once) → `SelectorMissingEdge`.
+    #[test]
+    fn rejects_same_scope_selector_without_edge() {
+        let d = def(Graph {
+            nodes: vec![
+                agent("a"),
+                Node::Judge {
+                    id: "b".into(),
+                    inputs: BTreeMap::from([(
+                        "src".into(),
+                        Selector {
+                            step: "a".into(),
+                            field: None,
+                        },
+                    )]),
+                },
+            ],
+            edges: vec![],
+        });
+        assert!(codes(&validate(&d).unwrap_err()).contains(&ValidationCode::SelectorMissingEdge));
+    }
+
+    /// Judge `id` reading `src <- from.field`. Small helper for pipeline tests.
+    fn reads(id: &str, from: &str) -> Node {
+        Node::Judge {
+            id: id.into(),
+            inputs: BTreeMap::from([(
+                "src".into(),
+                Selector {
+                    step: from.into(),
+                    field: Some("v".into()),
+                },
+            )]),
+        }
+    }
+
+    /// REGRESSION (falsifier P1): a `pipeline` step reading its IMMEDIATE
+    /// predecessor's output with NO declared edge validates Ok — the engine's
+    /// synthesized chain (`a->b`) orders it, so the def is race-free to run. A
+    /// declared-edges-only validator wrongly reported `SelectorMissingEdge`.
+    #[test]
+    fn accepts_pipeline_immediate_predecessor_selector() {
+        let d = def(Graph {
+            nodes: vec![Node::Pipeline {
+                id: "p".into(),
+                body: Graph {
+                    nodes: vec![agent("a"), reads("b", "a")],
+                    edges: vec![],
+                },
+            }],
+            edges: vec![],
+        });
+        assert!(
+            validate(&d).is_ok(),
+            "pipeline immediate-predecessor read is chain-ordered: {:?}",
+            validate(&d)
+        );
+    }
+
+    /// REGRESSION (MUST-FIX core): a `pipeline` step reading a NON-immediate
+    /// (transitive) predecessor validates Ok — the chain `a->x->b` totally orders
+    /// `b` after `a`. Reachability (path), not a direct edge, is the rule.
+    #[test]
+    fn accepts_pipeline_transitive_predecessor_selector() {
+        let d = def(Graph {
+            nodes: vec![Node::Pipeline {
+                id: "p".into(),
+                body: Graph {
+                    nodes: vec![agent("a"), agent("x"), reads("b", "a")],
+                    edges: vec![],
+                },
+            }],
+            edges: vec![],
+        });
+        assert!(
+            validate(&d).is_ok(),
+            "pipeline transitive-predecessor read is chain-ordered: {:?}",
+            validate(&d)
+        );
+    }
+
+    /// Soundness: reachability does NOT over-accept. A `pipeline` step reading a
+    /// LATER sibling (`a` reads `b`, but the chain runs `a->b`) is a forward
+    /// reference — `b` is not yet done when `a` runs → `SelectorMissingEdge`.
+    #[test]
+    fn rejects_pipeline_forward_reference_selector() {
+        let d = def(Graph {
+            nodes: vec![Node::Pipeline {
+                id: "p".into(),
+                body: Graph {
+                    nodes: vec![reads("a", "b"), agent("b")],
+                    edges: vec![],
+                },
+            }],
+            edges: vec![],
+        });
+        assert!(
+            codes(&validate(&d).unwrap_err()).contains(&ValidationCode::SelectorMissingEdge),
+            "forward reference across the pipeline chain must be rejected"
+        );
+    }
+
+    /// REGRESSION (falsifier P3): a declared back-edge acyclic ON ITS OWN
+    /// (`c->a`) but closing a cycle against the pipeline chain (`a->b->c->a`) is
+    /// rejected STATICALLY as `Cycle` — pre-fix it validated Ok yet the engine
+    /// deterministically failed with `UnexecutableResidue` at run time.
+    #[test]
+    fn rejects_pipeline_effective_cycle() {
+        let d = def(Graph {
+            nodes: vec![Node::Pipeline {
+                id: "p".into(),
+                body: Graph {
+                    nodes: vec![agent("a"), agent("b"), agent("c")],
+                    edges: vec![Edge {
+                        from: "c".into(),
+                        to: "a".into(),
+                    }],
+                },
+            }],
+            edges: vec![],
+        });
+        assert!(
+            codes(&validate(&d).unwrap_err()).contains(&ValidationCode::Cycle),
+            "pipeline chain + declared back-edge closes a cycle"
+        );
+    }
+
+    /// REGRESSION (falsifier P4): a TRANSITIVELY-ordered cross-scope selector is
+    /// accepted. `a->c->p` orders the container `p` (holding `b` reading `a`)
+    /// strictly after `a`, so `b`'s input is race-free even with no direct `a->p`
+    /// edge — reachability, not a direct edge.
+    #[test]
+    fn accepts_transitively_ordered_cross_scope_selector() {
+        let d = def(Graph {
+            nodes: vec![
+                agent("a"),
+                agent("c"),
+                Node::Parallel {
+                    id: "p".into(),
+                    body: Graph {
+                        nodes: vec![reads("b", "a")],
+                        edges: vec![],
+                    },
+                },
+            ],
+            edges: vec![
+                Edge {
+                    from: "a".into(),
+                    to: "c".into(),
+                },
+                Edge {
+                    from: "c".into(),
+                    to: "p".into(),
+                },
+            ],
+        });
+        assert!(
+            validate(&d).is_ok(),
+            "transitively-ordered cross-scope selector is race-free: {:?}",
+            validate(&d)
+        );
     }
 
     /// Nesting exactly at the limit (depth 3) is accepted.

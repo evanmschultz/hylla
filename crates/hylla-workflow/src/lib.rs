@@ -16,6 +16,12 @@
 //!   (memory/stack/interrupt-ops+deadline/gc) + injected `hylla` ops-only surface
 //!   + seeded deterministic clock/rng, backing conditional/fan-out/reducer hooks.
 //!
+//! W5 adds the executor:
+//! - [`engine`] — the [`Engine`] driving a pinned def by readiness with bounded
+//!   concurrency (`JoinSet` + `Semaphore`), retries, a durable resume [`StepCache`]
+//!   keyed `(run_id, step_key, input_hash)`, cancel-as-tree-kill, and the single
+//!   [`AgentSpawner`] seam (§1.1.30) pinning branch+snapshot on every agent spawn.
+//!
 //! Persistence deliberately RIDES the existing `hylla-settings` repos (the
 //! `workflow_defs` JSON envelope + the `workflow_events` append-only log), so no
 //! schema is duplicated. [`WorkflowDefinition::persist`]/[`load`] serialize the
@@ -23,6 +29,7 @@
 
 pub mod board;
 pub mod def;
+pub mod engine;
 pub mod event;
 pub mod hooks;
 pub mod selector;
@@ -32,6 +39,10 @@ pub use board::{Board, Column};
 pub use def::{
     Arm, DEFINITION_SCHEMA_VERSION, Edge, Graph, Inputs, Node, WorkflowDefinition, canonical_json,
     input_hash,
+};
+pub use engine::{
+    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Engine,
+    EngineError, RetryPolicy, RunReport, RunSpec, RunStatus, StepCache, StepResult,
 };
 pub use event::{
     Event, EventEmitter, EventError, EventId, EventIdGen, EventListing, EventName, EventScope,

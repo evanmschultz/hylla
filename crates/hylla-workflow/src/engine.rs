@@ -1,0 +1,2260 @@
+//! Workflow engine executor (WAVE2 W5; SPEC §14.2, HYLLA.md §8).
+//!
+//! Drives a frozen [`WorkflowDefinition`] to a terminal [`RunReport`] under the
+//! load-bearing invariants:
+//!
+//! - **Readiness = incoming edges satisfied.** Each [`Graph`] scope runs by
+//!   in-degree: a node is scheduled once every edge-predecessor completed. Ready
+//!   siblings run CONCURRENTLY (fan-out), bounded by ONE shared [`Semaphore`]
+//!   (`max_concurrency`) across the whole nested run — never an unbounded
+//!   fire-and-forget (HYLLA.md §8).
+//! - **Bounded concurrency + join-all-only.** Steps run in a [`JoinSet`]; on the
+//!   first step failure (or external cancel) the run stops SCHEDULING new steps
+//!   and cancels the shared token (tree-kill for in-flight agent spawns) but
+//!   still DRAINS every in-flight task before returning — no orphaned tasks.
+//! - **Durable resume cache keyed `(run_id, step_key, input_hash)`.** A
+//!   SUCCESSFUL leaf result is fsync'd (write-temp → fsync → atomic rename) to a
+//!   content-addressed file BEFORE the next step runs, so a fresh [`Engine`]
+//!   over the same cache dir (= process state lost to a `kill -9`) resumes:
+//!   completed steps are cache HITS (zero re-spawns), only incomplete steps run
+//!   (crash-recovery universal ruling). `input_hash` folds the resolved upstream
+//!   inputs + the node's `step_def_hash`, so ANY upstream-output change ⇒ a new
+//!   hash ⇒ a cache MISS (never a stale reuse).
+//! - **Def snapshot pinned at run start.** [`Engine::run`] takes the definition
+//!   BY VALUE; the engine never re-reads `settings.db`, so editing the stored def
+//!   mid-run cannot perturb an in-flight run (`content_hash` is stamped into the
+//!   `run_started` event).
+//! - **Agent steps route through the spawner seam (§1.1.30 binds the spawner).**
+//!   Every `agent`/`judge`/`fusion` leaf resolves to ONE [`AgentSpawner::spawn`]
+//!   carrying the run's pinned `branch` + `snapshot` — the seam a hylla-harness
+//!   `RunDir` + lagom policy impl plugs into. This crate holds NO hylla-harness
+//!   dependency: the port keeps the spawn path single + swappable, and the
+//!   enrichment/concept crates spawn NOTHING directly (grep-locked in tests).
+//!
+//! Cache home rationale: a caller-supplied fsync'd file store (dir resolved by
+//! `hylla-config`, mirroring `RunDir`'s injected base) is the SMALLEST correct
+//! durable substrate for `(run_id, step_key, input_hash) → result`; a
+//! `settings.db`-backed repo is a valid future alternative but needs a
+//! `hylla-settings` migration (a separate unit), so W5 stays self-contained.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use thiserror::Error;
+use tokio::sync::{Semaphore, watch};
+use tokio::task::JoinSet;
+use xxhash_rust::xxh64::xxh64;
+
+use crate::def::{Graph, Inputs, Node, WorkflowDefinition, input_hash};
+use crate::event::{EventEmitter, EventError, EventName};
+use crate::selector::{Selector, StepKey, StepSeg};
+use crate::validate::{ValidationError, validate};
+
+/// A cooperative cancellation token (own type — this crate carries no
+/// `tokio-util` dep). Backed by a `watch<bool>`: [`Self::cancel`] flips the flag,
+/// [`Self::cancelled`] awaits it, [`Self::is_cancelled`] polls it. Clone-shared
+/// across every run task; a real hylla-harness spawner bridges it to that crate's
+/// `CancellationToken` (spawn a task: `tok.cancelled().await; harness.cancel()`)
+/// for process-group tree-kill.
+#[derive(Clone)]
+pub struct CancelToken {
+    rx: watch::Receiver<bool>,
+    tx: Arc<watch::Sender<bool>>,
+}
+
+impl Default for CancelToken {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CancelToken {
+    /// A fresh, un-cancelled token.
+    pub fn new() -> Self {
+        let (tx, rx) = watch::channel(false);
+        Self {
+            rx,
+            tx: Arc::new(tx),
+        }
+    }
+
+    /// Request cancellation (idempotent). The `send` can only fail if every
+    /// receiver dropped; the token holds one `rx` for its whole lifetime, so
+    /// that is unreachable — ignored deliberately.
+    pub fn cancel(&self) {
+        let _ = self.tx.send(true);
+    }
+
+    /// Whether cancellation has been requested.
+    pub fn is_cancelled(&self) -> bool {
+        *self.rx.borrow()
+    }
+
+    /// Resolves once cancellation is requested (returns immediately if already).
+    pub async fn cancelled(&self) {
+        let mut rx = self.rx.clone();
+        if *rx.borrow() {
+            return;
+        }
+        // `changed()` errs only when the sender dropped; the token keeps `tx`
+        // alive, so a spurious wake just re-checks the flag and re-waits.
+        while rx.changed().await.is_ok() {
+            if *rx.borrow() {
+                return;
+            }
+        }
+    }
+}
+
+/// Retry/backoff policy for a failing agent spawn. Backoff is exponential
+/// (`base * 2^(attempt-1)`) clamped to `max_backoff_ms` (an explicit, reported
+/// ceiling — never a silent unbounded sleep).
+#[derive(Debug, Clone)]
+pub struct RetryPolicy {
+    /// Extra attempts after the first (`0` = try once, never retry).
+    pub max_retries: u32,
+    /// First-retry backoff in ms; doubles each subsequent retry.
+    pub base_backoff_ms: u64,
+    /// Hard ceiling on any single backoff sleep.
+    pub max_backoff_ms: u64,
+}
+
+impl RetryPolicy {
+    /// No retries — a single attempt per step.
+    pub fn none() -> Self {
+        Self {
+            max_retries: 0,
+            base_backoff_ms: 0,
+            max_backoff_ms: 0,
+        }
+    }
+
+    /// Backoff duration before retry `attempt` (`attempt` ≥ 1).
+    fn backoff(&self, attempt: u32) -> Duration {
+        let factor = 2u64.saturating_pow(attempt.saturating_sub(1));
+        let ms = self
+            .base_backoff_ms
+            .saturating_mul(factor)
+            .min(self.max_backoff_ms);
+        Duration::from_millis(ms)
+    }
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_retries: 0,
+            base_backoff_ms: 50,
+            max_backoff_ms: 5_000,
+        }
+    }
+}
+
+/// A cached, durable step result. Only SUCCESSFUL steps are cached — a failed
+/// step leaves no entry, so a resume re-runs exactly the incomplete steps.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepResult {
+    /// The step's output value (referenced by downstream selectors).
+    pub output: Value,
+}
+
+/// Content-addressed durable step-result cache keyed `(run_id, step_key,
+/// input_hash)`. Files live under `<base>/<xxh64(run_id)>/…`; a write is
+/// crash-safe (temp file → fsync → atomic rename → dir fsync) so a completed
+/// result is durable before the engine advances (AC4).
+#[derive(Debug, Clone)]
+pub struct StepCache {
+    base: PathBuf,
+}
+
+impl StepCache {
+    /// A cache rooted at a caller-supplied (hylla-config-resolved) directory.
+    pub fn new(base: impl Into<PathBuf>) -> Self {
+        Self { base: base.into() }
+    }
+
+    /// Per-run subdir (`xxh64(run_id)` — sidesteps any path meta-char in a
+    /// caller-supplied run id).
+    fn run_dir(&self, run_id: &str) -> PathBuf {
+        self.base
+            .join(format!("{:016x}", xxh64(run_id.as_bytes(), 0)))
+    }
+
+    /// Cache-entry path. Filename = `xxh64(step_key)_input_hash.json`; a
+    /// different `input_hash` (⇐ any upstream-input change) is a different file,
+    /// so the miss is structural (AC3).
+    fn entry_path(&self, run_id: &str, step_key: &str, input_hash: u64) -> PathBuf {
+        self.run_dir(run_id).join(format!(
+            "{:016x}_{:016x}.json",
+            xxh64(step_key.as_bytes(), 0),
+            input_hash
+        ))
+    }
+
+    /// Reads a cached result; a missing file (never-run OR different
+    /// `input_hash`) = `Ok(None)`.
+    pub async fn get(
+        &self,
+        run_id: &str,
+        step_key: &str,
+        input_hash: u64,
+    ) -> Result<Option<StepResult>, EngineError> {
+        let path = self.entry_path(run_id, step_key, input_hash);
+        match tokio::fs::read(&path).await {
+            Ok(bytes) => {
+                let result = serde_json::from_slice(&bytes).map_err(EngineError::CacheDecode)?;
+                Ok(Some(result))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(source) => Err(EngineError::Cache { path, source }),
+        }
+    }
+
+    /// Durably persists a successful result: write `<file>.tmp` → fsync → atomic
+    /// rename → fsync the dir, so a reader never observes a half-written entry
+    /// and a completed step survives a `kill -9` (AC4).
+    pub async fn put(
+        &self,
+        run_id: &str,
+        step_key: &str,
+        input_hash: u64,
+        result: &StepResult,
+    ) -> Result<(), EngineError> {
+        let dir = self.run_dir(run_id);
+        let path = self.entry_path(run_id, step_key, input_hash);
+        let bytes = serde_json::to_vec(result).map_err(EngineError::CacheDecode)?;
+        // The write→fsync→rename→dir-fsync sequence is short blocking `std::fs`
+        // (no tokio `io-util` dep); run it on a blocking thread so the async
+        // runtime is never stalled, matching hylla-harness's durable-write style.
+        let joined = path.clone();
+        tokio::task::spawn_blocking(move || durable_write(&dir, &path, &bytes))
+            .await
+            .map_err(|e| EngineError::Cache {
+                path: joined,
+                source: std::io::Error::other(e),
+            })?
+    }
+}
+
+/// Crash-safe blocking write: create the dir, write `<file>.tmp`, fsync it,
+/// atomic-rename to `file`, then fsync the dir — so a reader never sees a
+/// half-written entry and a completed step survives a `kill -9` (AC4).
+fn durable_write(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), EngineError> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir).map_err(|source| EngineError::Cache {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    let tmp = path.with_extension("json.tmp");
+    let cache_err = |p: &Path| {
+        let p = p.to_path_buf();
+        move |source| EngineError::Cache {
+            path: p.clone(),
+            source,
+        }
+    };
+    let mut f = File::create(&tmp).map_err(cache_err(&tmp))?;
+    f.write_all(bytes).map_err(cache_err(&tmp))?;
+    f.sync_all().map_err(cache_err(&tmp))?;
+    std::fs::rename(&tmp, path).map_err(cache_err(path))?;
+    fsync_dir(dir)
+}
+
+/// fsync a directory's own metadata so the rename above is durable (POSIX: open
+/// the dir as a file descriptor, `sync_all`). Short blocking syscall — negligible
+/// from an async caller, no `spawn_blocking` ceremony warranted (mirrors
+/// hylla-harness `rundir`).
+fn fsync_dir(dir: &Path) -> Result<(), EngineError> {
+    let f = File::open(dir).map_err(|source| EngineError::Cache {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    f.sync_all().map_err(|source| EngineError::Cache {
+        path: dir.to_path_buf(),
+        source,
+    })
+}
+
+/// The resolved request one agent step hands the spawner. Carries the run's
+/// PINNED `branch` + `snapshot` (§1.1.30 lagom authority: the real impl mints a
+/// policy pinning these as fixed tool args, so the agent structurally cannot read
+/// or write another branch/snapshot) plus the resolved upstream `inputs`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentSpawnRequest {
+    /// Owning run id.
+    pub run_id: String,
+    /// This step's `/`-joined instance path.
+    pub step_key: String,
+    /// Typed agent kind (`enrichment`/`concept_map`/a role; `judge`/`fusion` for
+    /// those leaf kinds).
+    pub agent_type: String,
+    /// Pinned branch — lagom policy bound.
+    pub branch: String,
+    /// Pinned snapshot — lagom policy bound.
+    pub snapshot: i64,
+    /// Resolved upstream inputs (a JSON object; also the `input_hash` preimage).
+    pub inputs: Value,
+}
+
+/// A successful agent run's normalized result (the harness `RunOutcome` folded to
+/// the one value the workflow reasons over).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentOutcome {
+    /// The step's output value.
+    pub output: Value,
+}
+
+/// Agent-spawn failure — a run that could not reach a successful outcome (infra
+/// error OR the agent reported failure). Typed (never string-matched); a real
+/// impl maps hylla-harness `SpawnError`/non-`Success` `OutcomeStatus` here.
+#[derive(Debug, Error)]
+pub enum AgentSpawnError {
+    /// The agent run reached a terminal non-success disposition.
+    #[error("agent run failed: {0}")]
+    Failed(String),
+    /// The spawn itself failed (exec/io) before a terminal disposition.
+    #[error("agent spawn error: {0}")]
+    Spawn(String),
+}
+
+/// The single agent-spawn seam (§1.1.30 binds the spawner). The engine models
+/// every `agent`/`judge`/`fusion` leaf as ONE call here; the real impl resolves
+/// it to a hylla-harness `RunDir` spawn under a lagom policy pinning
+/// `req.branch` + `req.snapshot`. Returns an `impl Future + Send` (RPITIT with an
+/// explicit `Send` bound) so the engine can drive spawns inside a `JoinSet` with
+/// no `async-trait` dependency.
+pub trait AgentSpawner: Send + Sync {
+    /// Drive one agent step to an outcome, cancellable via `cancel` (tree-kill in
+    /// the real impl).
+    fn spawn(
+        &self,
+        req: AgentSpawnRequest,
+        cancel: CancelToken,
+    ) -> impl Future<Output = Result<AgentOutcome, AgentSpawnError>> + Send;
+}
+
+/// One workflow run's frozen inputs. `definition` is taken BY VALUE and never
+/// re-read — the def-snapshot pin (AC6).
+#[derive(Debug, Clone)]
+pub struct RunSpec {
+    /// Stable run id (cache namespace + event `run_id`).
+    pub run_id: String,
+    /// The frozen definition to execute.
+    pub definition: WorkflowDefinition,
+    /// Pinned branch handed to every agent spawn.
+    pub branch: String,
+    /// Pinned snapshot handed to every agent spawn.
+    pub snapshot: i64,
+}
+
+/// Terminal disposition of a workflow run (mirrors the harness
+/// success/failure/cancel split — infra errors are `Err(EngineError)`, run
+/// dispositions are `Ok(RunReport)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    /// Every step completed.
+    Completed,
+    /// A step failed (retries exhausted) — steps completed before it stay cached.
+    Failed,
+    /// The run was cancelled cooperatively before completion.
+    Cancelled,
+}
+
+/// The outcome of [`Engine::run`]: disposition + the root graph's aggregate
+/// output + the pinned `content_hash` (hex) proving which def snapshot ran.
+#[derive(Debug, Clone)]
+pub struct RunReport {
+    /// Run id.
+    pub run_id: String,
+    /// Terminal disposition.
+    pub status: RunStatus,
+    /// Root-scope outputs (`{node_id: output}`), when the run completed.
+    pub output: Value,
+    /// Pinned definition `content_hash` (16-hex) — the run's frozen identity.
+    pub content_hash: String,
+    /// Failure detail when `status == Failed` (never the sole discriminant).
+    pub error: Option<String>,
+}
+
+/// Engine (infra) failures — distinct from a run DISPOSITION ([`RunReport`]).
+/// Typed variants, branched never string-matched (HYLLA.md §8).
+#[derive(Debug, Error)]
+pub enum EngineError {
+    /// The definition failed static validation before the run started.
+    #[error("workflow definition is invalid: {0:?}")]
+    Invalid(Vec<ValidationError>),
+    /// A cache file operation failed.
+    #[error("step cache io at {path}: {source}")]
+    Cache {
+        /// The path that failed.
+        path: PathBuf,
+        /// The underlying io error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// A cached entry failed to (de)serialize.
+    #[error("step cache (de)serialization failed: {0}")]
+    CacheDecode(#[source] serde_json::Error),
+    /// Emitting a workflow event failed.
+    #[error("event emit failed: {0}")]
+    Event(#[from] EventError),
+    /// A selector referenced a step whose output is not available at run time
+    /// (must be backed by a dependency edge).
+    #[error("selector {selector:?} at step {step_key:?} did not resolve to a completed step")]
+    SelectorUnresolved {
+        /// The step whose input failed to resolve.
+        step_key: String,
+        /// The offending selector's target step id.
+        selector: String,
+    },
+    /// A `conditional` node was reached — predicate evaluation needs the W3 hook
+    /// runtime, wired in W9. Fail-loud rather than silently taking an arm.
+    #[error("conditional node {step_key:?} is not wired in W5 (needs the W3 hook runtime)")]
+    ConditionalNotWired {
+        /// The conditional node's step key.
+        step_key: String,
+    },
+    /// A spawned step task panicked.
+    #[error("step task panicked: {0}")]
+    Task(String),
+    /// A graph scope finished scheduling with nodes that NEVER became ready
+    /// (in-degree never reached 0). The residue is unexecutable under
+    /// readiness-by-in-degree — e.g. a back-edge cycle the validator permits
+    /// only INSIDE a loop body (the loop "supplies the iteration") but the
+    /// engine gives no back-edge iteration semantics. Fail-loud (HYLLA.md §3)
+    /// instead of silently returning a partial scope as success.
+    #[error("scope {scope_key:?} left unexecutable residue: {unexecuted:?} never became ready")]
+    UnexecutableResidue {
+        /// The `/`-joined scope key whose nodes stalled.
+        scope_key: String,
+        /// Node ids that never reached in-degree 0 (declaration-sorted).
+        unexecuted: Vec<String>,
+    },
+    /// The pinned definition violated a post-validation invariant at run time
+    /// (e.g. a `loop` with no `max_iterations`, which [`validate`] guarantees is
+    /// `Some(>=1)`). Own variant — NOT [`Self::Task`] (a panicked step task) —
+    /// so callers branch on the type, never the message (HYLLA.md §8).
+    #[error("corrupt definition at {step_key:?}: {detail}")]
+    CorruptDefinition {
+        /// The offending node's step key.
+        step_key: String,
+        /// What invariant broke.
+        detail: String,
+    },
+}
+
+/// A single step-failure disposition surfaced out of graph execution (mapped to
+/// [`RunStatus::Failed`] at the run boundary — NOT an [`EngineError`]).
+#[derive(Debug, Clone)]
+struct StepFailure {
+    step_key: String,
+    attempts: u32,
+    detail: String,
+}
+
+/// The outcome of executing one graph/node: either a value, a step-level failure,
+/// or an infra error.
+type NodeResult = Result<Value, StepOrEngine>;
+
+/// Union of the three ways a node/graph stops: a run-level step failure, an infra
+/// error, or cooperative cancellation. A real error (`Step`/`Engine`) always
+/// outranks `Cancelled` (fail-fast cancels the token, so sibling subtrees also
+/// report `Cancelled` — the ORIGINAL failure must still surface).
+#[derive(Debug)]
+enum StepOrEngine {
+    Step(StepFailure),
+    Engine(EngineError),
+    Cancelled,
+}
+
+impl From<EngineError> for StepOrEngine {
+    fn from(e: EngineError) -> Self {
+        StepOrEngine::Engine(e)
+    }
+}
+
+/// Record `e` as the graph's outcome, preferring a real error over `Cancelled`
+/// (see [`StepOrEngine`]).
+fn set_err(slot: &mut Option<StepOrEngine>, e: StepOrEngine) {
+    let replace = match (slot.as_ref(), &e) {
+        (None, _) => true,
+        // Upgrade a placeholder `Cancelled` to the real error behind it.
+        (Some(StepOrEngine::Cancelled), other) => !matches!(other, StepOrEngine::Cancelled),
+        _ => false,
+    };
+    if replace {
+        *slot = Some(e);
+    }
+}
+
+/// Boxed, `Send` future — the recursion boundary for nested graph execution.
+type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Immutable per-run shared state, cloned (as an `Arc`) into every step task.
+struct RunCtx<S> {
+    run_id: String,
+    workflow_id: String,
+    branch: String,
+    snapshot: i64,
+    spawner: Arc<S>,
+    cache: StepCache,
+    emitter: Arc<EventEmitter>,
+    sem: Arc<Semaphore>,
+    retry: RetryPolicy,
+    cancel: CancelToken,
+}
+
+impl<S> RunCtx<S> {
+    /// Emit one workflow event (run + workflow ids auto-filled).
+    async fn emit(
+        &self,
+        name: EventName,
+        step_key: Option<String>,
+        payload: Value,
+    ) -> Result<(), EngineError> {
+        self.emitter
+            .emit(
+                name,
+                Some(self.run_id.clone()),
+                Some(self.workflow_id.clone()),
+                step_key,
+                payload,
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+/// The workflow engine executor. Cheap to hold; [`Engine::run`] drives one run.
+pub struct Engine<S> {
+    spawner: Arc<S>,
+    cache: StepCache,
+    emitter: Arc<EventEmitter>,
+    max_concurrency: usize,
+    retry: RetryPolicy,
+}
+
+impl<S: AgentSpawner + 'static> Engine<S> {
+    /// Build an engine. `max_concurrency` bounds concurrent agent spawns across
+    /// the WHOLE nested run (must be ≥ 1 — `0` would deadlock every step, a
+    /// programmer error, so it panics rather than silently coercing).
+    pub fn new(
+        spawner: S,
+        cache: StepCache,
+        emitter: Arc<EventEmitter>,
+        max_concurrency: usize,
+        retry: RetryPolicy,
+    ) -> Self {
+        assert!(max_concurrency >= 1, "max_concurrency must be >= 1");
+        Self {
+            spawner: Arc::new(spawner),
+            cache,
+            emitter,
+            max_concurrency,
+            retry,
+        }
+    }
+
+    /// Execute one run to a terminal [`RunReport`].
+    ///
+    /// Validates the pinned def, emits `run_started` (stamping `content_hash`),
+    /// executes the root graph by readiness with bounded concurrency, then emits
+    /// EXACTLY ONE terminal run event — `workflow_completed`, `run_failed`, or
+    /// `run_cancelled` — on EVERY exit path (a step failure AND an infra error
+    /// both emit `run_failed`, the latter with `infra: true`, so a board/FE fold
+    /// never leaves a phantom forever-in-flight run). `Err` is reserved for INFRA
+    /// failures (cache io, event persist, invalid def); a failed/cancel run is a
+    /// successful `Ok(RunReport)` with the matching [`RunStatus`].
+    pub async fn run(&self, spec: RunSpec, cancel: CancelToken) -> Result<RunReport, EngineError> {
+        validate(&spec.definition).map_err(EngineError::Invalid)?;
+        let content_hash = format!("{:016x}", spec.definition.content_hash());
+
+        let ctx = Arc::new(RunCtx {
+            run_id: spec.run_id.clone(),
+            workflow_id: spec.definition.id.clone(),
+            branch: spec.branch,
+            snapshot: spec.snapshot,
+            spawner: self.spawner.clone(),
+            cache: self.cache.clone(),
+            emitter: self.emitter.clone(),
+            sem: Arc::new(Semaphore::new(self.max_concurrency)),
+            retry: self.retry.clone(),
+            cancel,
+        });
+
+        ctx.emit(
+            EventName::RunStarted,
+            None,
+            json!({ "content_hash": content_hash }),
+        )
+        .await?;
+
+        // Execute the ROOT graph (an owned clone — the def is never re-read).
+        let graph = spec.definition.graph.clone();
+        let outcome = run_graph(
+            ctx.clone(),
+            graph,
+            StepKey::new(),
+            false,
+            Arc::new(Vec::new()),
+        )
+        .await;
+
+        match outcome {
+            Ok(output) => {
+                ctx.emit(EventName::WorkflowCompleted, None, json!({}))
+                    .await?;
+                Ok(RunReport {
+                    run_id: ctx.run_id.clone(),
+                    status: RunStatus::Completed,
+                    output,
+                    content_hash,
+                    error: None,
+                })
+            }
+            Err(StepOrEngine::Step(fail)) => {
+                ctx.emit(
+                    EventName::RunFailed,
+                    Some(fail.step_key.clone()),
+                    json!({ "attempts": fail.attempts, "error": fail.detail }),
+                )
+                .await?;
+                Ok(RunReport {
+                    run_id: ctx.run_id.clone(),
+                    status: RunStatus::Failed,
+                    output: Value::Null,
+                    content_hash,
+                    error: Some(format!("step {} failed: {}", fail.step_key, fail.detail)),
+                })
+            }
+            Err(StepOrEngine::Cancelled) => {
+                ctx.emit(EventName::RunCancelled, None, json!({})).await?;
+                Ok(RunReport {
+                    run_id: ctx.run_id.clone(),
+                    status: RunStatus::Cancelled,
+                    output: Value::Null,
+                    content_hash,
+                    error: None,
+                })
+            }
+            // A real infra error propagates (never masked by the fail-fast
+            // cancel). Emit a TERMINAL `run_failed` FIRST so board/FE consumers
+            // never see a phantom forever-in-flight run: after `run_started` an
+            // engine error (unexecutable residue, conditional-not-wired, cache
+            // io, corrupt def) is still a run-FAILURE disposition on the board.
+            // `infra: true` distinguishes it from a step-level failure. The emit
+            // is best-effort — the ORIGINAL infra error `e` MUST be the value
+            // that propagates, so a secondary event-persist error cannot mask
+            // the root cause (swallowed with this why-comment per HYLLA.md §8;
+            // if the emit failed the durable log still holds `run_started` +
+            // every prior `step_*`, and the caller gets the typed `e`).
+            Err(StepOrEngine::Engine(e)) => {
+                let _ = ctx
+                    .emit(
+                        EventName::RunFailed,
+                        None,
+                        json!({ "error": e.to_string(), "infra": true }),
+                    )
+                    .await;
+                Err(e)
+            }
+        }
+    }
+}
+
+/// A scope's completed-step outputs (`node_id → output`), shared for concurrent
+/// sibling reads/writes. `std::sync::Mutex` (never held across `.await`).
+type Outputs = Arc<Mutex<BTreeMap<String, Value>>>;
+
+/// Execute one graph scope by readiness. Ready nodes (in-degree 0) run
+/// concurrently in a `JoinSet` bounded by the shared semaphore; completing a node
+/// decrements its successors and enqueues newly-ready ones. On the first
+/// step-failure or cancel, scheduling stops + the token is cancelled, but every
+/// in-flight task is drained (join-all-only). Returns the scope's aggregate
+/// output `{node_id: output}`.
+fn run_graph<S: AgentSpawner + 'static>(
+    ctx: Arc<RunCtx<S>>,
+    graph: Graph,
+    base_key: StepKey,
+    sequential: bool,
+    ancestors: Arc<Vec<Outputs>>,
+) -> BoxFut<'static, NodeResult> {
+    Box::pin(async move {
+        if ctx.cancel.is_cancelled() {
+            return Err(StepOrEngine::Cancelled);
+        }
+
+        let scope: Outputs = Arc::new(Mutex::new(BTreeMap::new()));
+        let scopes: Arc<Vec<Outputs>> = {
+            let mut v = (*ancestors).clone();
+            v.push(scope.clone());
+            Arc::new(v)
+        };
+
+        let nodes: HashMap<String, Node> = graph
+            .nodes
+            .iter()
+            .map(|n| (n.id().to_string(), n.clone()))
+            .collect();
+        let edges = effective_edges(&graph, sequential);
+
+        // In-degree + successor adjacency over the effective edges.
+        let mut indeg: HashMap<String, usize> = nodes.keys().map(|k| (k.clone(), 0)).collect();
+        let mut succ: HashMap<String, Vec<String>> = HashMap::new();
+        for e in &edges {
+            if let Some(d) = indeg.get_mut(&e.to) {
+                *d += 1;
+            }
+            succ.entry(e.from.clone()).or_default().push(e.to.clone());
+        }
+        // Ready set in declaration order (deterministic scheduling).
+        let mut ready: Vec<String> = graph
+            .nodes
+            .iter()
+            .map(|n| n.id().to_string())
+            .filter(|id| indeg.get(id).copied().unwrap_or(0) == 0)
+            .collect();
+
+        let mut set: JoinSet<Result<(String, Value), StepOrEngine>> = JoinSet::new();
+        let mut first_err: Option<StepOrEngine> = None;
+
+        loop {
+            // Schedule every ready node unless we are already failing/cancelling.
+            if first_err.is_none() && !ctx.cancel.is_cancelled() {
+                for id in ready.drain(..) {
+                    let node = nodes.get(&id).expect("ready id is a node").clone();
+                    let ctx2 = ctx.clone();
+                    let key = base_key.clone();
+                    let scopes2 = scopes.clone();
+                    set.spawn(async move {
+                        let out = run_node(ctx2, node.clone(), key, scopes2).await?;
+                        Ok((node.id().to_string(), out))
+                    });
+                }
+            } else {
+                ready.clear();
+            }
+
+            if set.is_empty() {
+                break;
+            }
+
+            match set.join_next().await {
+                Some(Ok(Ok((id, out)))) => {
+                    scope.lock().expect("scope mutex").insert(id.clone(), out);
+                    if let Some(children) = succ.get(&id) {
+                        for c in children {
+                            if let Some(d) = indeg.get_mut(c) {
+                                *d = d.saturating_sub(1);
+                                if *d == 0 {
+                                    ready.push(c.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                Some(Ok(Err(e))) => {
+                    // Fail-fast: cancel so in-flight agent spawns tree-kill, but
+                    // keep draining the set (join-all-only). A real error outranks
+                    // any placeholder `Cancelled` from a sibling subtree.
+                    let real = !matches!(e, StepOrEngine::Cancelled);
+                    set_err(&mut first_err, e);
+                    if real {
+                        ctx.cancel.cancel();
+                    }
+                }
+                Some(Err(join_err)) => {
+                    set_err(
+                        &mut first_err,
+                        StepOrEngine::Engine(EngineError::Task(join_err.to_string())),
+                    );
+                    ctx.cancel.cancel();
+                }
+                None => break,
+            }
+        }
+
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+        if ctx.cancel.is_cancelled() {
+            return Err(StepOrEngine::Cancelled);
+        }
+
+        // Fail-loud on unexecutable residue: with no error/cancel, EVERY node in
+        // a fully-drained scope must have completed. A leftover node (in-degree
+        // never hit 0 — e.g. a validator-sanctioned intra-loop-body back-edge
+        // cycle readiness cannot drive) would otherwise be silently skipped and
+        // the scope returned as success (HYLLA.md §3 fail-loud; W5 readiness =
+        // incoming edges satisfied is broken for that def class).
+        let map = scope.lock().expect("scope mutex").clone();
+        if map.len() != nodes.len() {
+            let mut unexecuted: Vec<String> = nodes
+                .keys()
+                .filter(|k| !map.contains_key(*k))
+                .cloned()
+                .collect();
+            unexecuted.sort();
+            return Err(StepOrEngine::Engine(EngineError::UnexecutableResidue {
+                scope_key: base_key.render(),
+                unexecuted,
+            }));
+        }
+        Ok(Value::Object(map.into_iter().collect::<Map<_, _>>()))
+    })
+}
+
+/// Dispatch one node by kind: leaf kinds spawn an agent, containers recurse.
+async fn run_node<S: AgentSpawner + 'static>(
+    ctx: Arc<RunCtx<S>>,
+    node: Node,
+    base_key: StepKey,
+    scopes: Arc<Vec<Outputs>>,
+) -> NodeResult {
+    // Compute the def hash BEFORE destructuring (leaf cache-key half).
+    let step_def_hash = node.step_def_hash();
+    match node {
+        Node::Agent {
+            id,
+            agent_type,
+            inputs,
+        } => {
+            let key = base_key.push(StepSeg::Step(id));
+            run_leaf(ctx, key, agent_type, inputs, step_def_hash, scopes).await
+        }
+        Node::Judge { id, inputs } => {
+            let key = base_key.push(StepSeg::Step(id));
+            run_leaf(ctx, key, "judge".into(), inputs, step_def_hash, scopes).await
+        }
+        Node::Fusion { id, inputs } => {
+            let key = base_key.push(StepSeg::Step(id));
+            run_leaf(ctx, key, "fusion".into(), inputs, step_def_hash, scopes).await
+        }
+        Node::Parallel { id, body } => {
+            let key = base_key.push(StepSeg::Step(id));
+            run_graph(ctx, body, key, false, scopes).await
+        }
+        Node::Pipeline { id, body } => {
+            let key = base_key.push(StepSeg::Step(id));
+            run_graph(ctx, body, key, true, scopes).await
+        }
+        Node::Loop {
+            id,
+            body,
+            max_iterations,
+        } => {
+            // `max_iterations` is validator-guaranteed `Some(>=1)`; a `None` here
+            // is a corrupt-post-validate invariant break — fail loud (own typed
+            // variant, not the panic channel), never silent.
+            let max = max_iterations.ok_or_else(|| {
+                StepOrEngine::Engine(EngineError::CorruptDefinition {
+                    step_key: base_key.clone().push(StepSeg::Step(id.clone())).render(),
+                    detail: "loop missing max_iterations post-validate".into(),
+                })
+            })?;
+            let mut last = Value::Null;
+            for n in 0..max {
+                let key = base_key.clone().push(StepSeg::LoopInstance(id.clone(), n));
+                last = run_graph(ctx.clone(), body.clone(), key, false, scopes.clone()).await?;
+            }
+            Ok(last)
+        }
+        Node::Conditional { id, .. } => {
+            let key = base_key.push(StepSeg::Step(id));
+            Err(StepOrEngine::Engine(EngineError::ConditionalNotWired {
+                step_key: key.render(),
+            }))
+        }
+    }
+}
+
+/// Execute one leaf (agent/judge/fusion): resolve inputs → cache-check → (on
+/// miss) retryable agent spawn → cache the success. Emits the step lifecycle
+/// events (a cache HIT emits `step_scheduled` + `step_completed` with NO
+/// `agent_spawned` — the zero-respawn signal for resume, AC2).
+async fn run_leaf<S: AgentSpawner + 'static>(
+    ctx: Arc<RunCtx<S>>,
+    key: StepKey,
+    agent_type: String,
+    inputs: Inputs,
+    step_def_hash: u64,
+    scopes: Arc<Vec<Outputs>>,
+) -> NodeResult {
+    let key_str = key.render();
+    let resolved = resolve_inputs(&inputs, &scopes, &key_str)?;
+    let ih = input_hash(&resolved, step_def_hash);
+
+    // Cache hit → skip the spawn entirely.
+    if let Some(cached) = ctx.cache.get(&ctx.run_id, &key_str, ih).await? {
+        ctx.emit(
+            EventName::StepScheduled,
+            Some(key_str.clone()),
+            json!({ "cached": true }),
+        )
+        .await?;
+        ctx.emit(
+            EventName::StepCompleted,
+            Some(key_str.clone()),
+            json!({ "cached": true }),
+        )
+        .await?;
+        return Ok(cached.output);
+    }
+
+    ctx.emit(EventName::StepScheduled, Some(key_str.clone()), json!({}))
+        .await?;
+
+    let mut attempt: u32 = 0;
+    loop {
+        if ctx.cancel.is_cancelled() {
+            return Err(StepOrEngine::Cancelled);
+        }
+        ctx.emit(
+            EventName::StepStarted,
+            Some(key_str.clone()),
+            json!({ "attempt": attempt }),
+        )
+        .await?;
+
+        // Bounded concurrency: hold a permit across the spawn. RACE the acquire
+        // against cancel — a step queued on a full semaphore when cancel fires
+        // must NOT wake, take the freed permit, and spawn its agent: the real
+        // harness would launch a fresh isolated process + spend tokens + write
+        // audit rows AFTER the user cancelled (HYLLA.md §8 every task
+        // cancellable; run_graph's "stops scheduling new steps" contract).
+        let _permit = tokio::select! {
+            biased;
+            _ = ctx.cancel.cancelled() => return Err(StepOrEngine::Cancelled),
+            permit = ctx.sem.clone().acquire_owned() => {
+                permit.expect("engine semaphore never closed")
+            }
+        };
+        // Re-check AFTER acquiring: `biased` prefers cancel, but a cancel that
+        // lands in the window between the permit resolving and here still must
+        // abort before emitting `agent_spawned` / calling the spawner — never a
+        // post-cancel spawn.
+        if ctx.cancel.is_cancelled() {
+            return Err(StepOrEngine::Cancelled);
+        }
+        ctx.emit(
+            EventName::AgentSpawned,
+            Some(key_str.clone()),
+            json!({ "agent_type": agent_type }),
+        )
+        .await?;
+
+        let req = AgentSpawnRequest {
+            run_id: ctx.run_id.clone(),
+            step_key: key_str.clone(),
+            agent_type: agent_type.clone(),
+            branch: ctx.branch.clone(),
+            snapshot: ctx.snapshot,
+            inputs: resolved.clone(),
+        };
+        let res = ctx.spawner.spawn(req, ctx.cancel.clone()).await;
+        drop(_permit);
+
+        match res {
+            Ok(outcome) => {
+                let result = StepResult {
+                    output: outcome.output,
+                };
+                ctx.cache.put(&ctx.run_id, &key_str, ih, &result).await?;
+                ctx.emit(EventName::StepCompleted, Some(key_str.clone()), json!({}))
+                    .await?;
+                return Ok(result.output);
+            }
+            Err(e) => {
+                // A cancel that raced the spawn surfaces as a spawn `Err`; that
+                // is a CANCELLATION, not a retryable failure — never burn a
+                // retry (or a full backoff sleep) on it (HYLLA.md §8).
+                if ctx.cancel.is_cancelled() {
+                    return Err(StepOrEngine::Cancelled);
+                }
+                if attempt < ctx.retry.max_retries {
+                    attempt += 1;
+                    ctx.emit(
+                        EventName::StepRetrying,
+                        Some(key_str.clone()),
+                        json!({ "attempt": attempt }),
+                    )
+                    .await?;
+                    // Cancel-aware backoff: a cancel during the sleep aborts the
+                    // retry at once rather than stalling up to `max_backoff_ms`
+                    // (every task cancellable — HYLLA.md §8).
+                    tokio::select! {
+                        _ = tokio::time::sleep(ctx.retry.backoff(attempt)) => {}
+                        _ = ctx.cancel.cancelled() => return Err(StepOrEngine::Cancelled),
+                    }
+                    continue;
+                }
+                ctx.emit(
+                    EventName::StepFailed,
+                    Some(key_str.clone()),
+                    json!({ "attempts": attempt + 1, "error": e.to_string() }),
+                )
+                .await?;
+                return Err(StepOrEngine::Step(StepFailure {
+                    step_key: key_str,
+                    attempts: attempt + 1,
+                    detail: e.to_string(),
+                }));
+            }
+        }
+    }
+}
+
+/// Resolve a leaf's `inputs` selectors into a JSON object by looking up completed
+/// step outputs innermost→outermost (lexical scope). A selector backed by no
+/// completed step is fail-loud [`EngineError::SelectorUnresolved`] (it must be
+/// backed by a dependency edge that ordered it after its source).
+fn resolve_inputs(
+    inputs: &Inputs,
+    scopes: &[Outputs],
+    step_key: &str,
+) -> Result<Value, StepOrEngine> {
+    let mut obj = Map::new();
+    for (name, sel) in inputs {
+        let val = lookup(sel, scopes).ok_or_else(|| {
+            StepOrEngine::Engine(EngineError::SelectorUnresolved {
+                step_key: step_key.to_string(),
+                selector: sel.step.clone(),
+            })
+        })?;
+        obj.insert(name.clone(), val);
+    }
+    Ok(Value::Object(obj))
+}
+
+/// Look up a selector's value in the scope chain (inner→outer); `field` narrows
+/// to one output field (absent field → `null`, never a hard error — a partial
+/// upstream is a data shape, not an engine fault).
+fn lookup(sel: &Selector, scopes: &[Outputs]) -> Option<Value> {
+    for scope in scopes.iter().rev() {
+        let map = scope.lock().expect("scope mutex");
+        if let Some(v) = map.get(&sel.step) {
+            return Some(match &sel.field {
+                Some(f) => v.get(f).cloned().unwrap_or(Value::Null),
+                None => v.clone(),
+            });
+        }
+    }
+    None
+}
+
+/// The edges to run a graph by. A non-sequential scope (root / `parallel` body)
+/// runs by its declared edges verbatim. A `pipeline` body is ALWAYS a total order
+/// in declaration order (def.rs `Pipeline` = "Sequential sub-DAG"): synthesize the
+/// consecutive-pair chain and UNION it with any declared edges (deduped). A
+/// PARTIAL edge set on a pipeline (e.g. only `a->b` for `[a,b,c]`) therefore never
+/// silently drops the chain and lets a later step race an earlier one — the
+/// falsifier-proven defect (a `c` running concurrent with `a`). Dedup is
+/// load-bearing: a duplicated edge would double-count an in-degree and schedule
+/// the successor twice.
+///
+/// `pub(crate)` so [`crate::validate`] can single-source the SAME edge set the
+/// engine schedules by — a validator that consulted only DECLARED edges would
+/// contradict the runtime (accept a pipeline the engine cycles on, or reject a
+/// pipeline the engine runs race-free).
+pub(crate) fn effective_edges(graph: &Graph, sequential: bool) -> Vec<crate::def::Edge> {
+    if !sequential {
+        return graph.edges.clone();
+    }
+    let mut edges: Vec<crate::def::Edge> = graph
+        .nodes
+        .windows(2)
+        .map(|w| crate::def::Edge {
+            from: w[0].id().to_string(),
+            to: w[1].id().to_string(),
+        })
+        .collect();
+    for e in &graph.edges {
+        if !edges.iter().any(|x| x.from == e.from && x.to == e.to) {
+            edges.push(e.clone());
+        }
+    }
+    edges
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::{Board, Column};
+    use crate::def::{DEFINITION_SCHEMA_VERSION, Edge};
+    use hylla_settings::SettingsDb;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // ---- fake-harness AgentSpawner: a REAL subprocess echoing scripted NDJSON
+    // (`sh -c` that sleeps then `printf`s a `{"output": …}` line), never a mock
+    // object. Counts spawns + tracks peak concurrency + records every request. ----
+
+    /// Scripted behavior for one spawn, chosen per request.
+    #[derive(Clone)]
+    enum Behavior {
+        /// Emit `{"output": value}` after `sleep_ms`, succeed.
+        Ok(Value, u64),
+        /// A real subprocess that exits nonzero → spawn error.
+        Fail,
+    }
+
+    struct FakeHarness {
+        spawns: Arc<AtomicUsize>,
+        live: Arc<AtomicUsize>,
+        max_live: Arc<AtomicUsize>,
+        received: Arc<Mutex<Vec<AgentSpawnRequest>>>,
+        decide: Arc<dyn Fn(&AgentSpawnRequest) -> Behavior + Send + Sync>,
+    }
+
+    impl FakeHarness {
+        fn new(decide: impl Fn(&AgentSpawnRequest) -> Behavior + Send + Sync + 'static) -> Self {
+            Self {
+                spawns: Arc::new(AtomicUsize::new(0)),
+                live: Arc::new(AtomicUsize::new(0)),
+                max_live: Arc::new(AtomicUsize::new(0)),
+                received: Arc::new(Mutex::new(Vec::new())),
+                decide: Arc::new(decide),
+            }
+        }
+    }
+
+    /// Run a real `sh -c` subprocess; `$1` carries the payload verbatim (no
+    /// shell-escaping needed — it rides a distinct argv slot).
+    async fn run_sh(script: &str, arg: &str) -> std::io::Result<std::process::Output> {
+        let script = script.to_string();
+        let arg = arg.to_string();
+        tokio::task::spawn_blocking(move || {
+            std::process::Command::new("sh")
+                .arg("-c")
+                .arg(&script)
+                .arg("sh") // $0
+                .arg(&arg) // $1
+                .output()
+        })
+        .await
+        .expect("spawn_blocking join")
+    }
+
+    impl AgentSpawner for FakeHarness {
+        fn spawn(
+            &self,
+            req: AgentSpawnRequest,
+            _cancel: CancelToken,
+        ) -> impl Future<Output = Result<AgentOutcome, AgentSpawnError>> + Send {
+            let behavior = (self.decide)(&req);
+            let spawns = self.spawns.clone();
+            let live = self.live.clone();
+            let max_live = self.max_live.clone();
+            let received = self.received.clone();
+            async move {
+                received.lock().expect("received").push(req.clone());
+                match behavior {
+                    Behavior::Fail => {
+                        spawns.fetch_add(1, Ordering::SeqCst);
+                        let out = run_sh("exit 3", "")
+                            .await
+                            .map_err(|e| AgentSpawnError::Spawn(e.to_string()))?;
+                        Err(AgentSpawnError::Failed(format!(
+                            "subprocess exit {:?}",
+                            out.status.code()
+                        )))
+                    }
+                    Behavior::Ok(output, sleep_ms) => {
+                        spawns.fetch_add(1, Ordering::SeqCst);
+                        let n = live.fetch_add(1, Ordering::SeqCst) + 1;
+                        max_live.fetch_max(n, Ordering::SeqCst);
+                        let ndjson = json!({ "output": output }).to_string();
+                        let secs = sleep_ms as f64 / 1000.0;
+                        let res =
+                            run_sh(&format!("sleep {secs}; printf '%s\\n' \"$1\""), &ndjson).await;
+                        live.fetch_sub(1, Ordering::SeqCst);
+                        let out = res.map_err(|e| AgentSpawnError::Spawn(e.to_string()))?;
+                        let text = String::from_utf8_lossy(&out.stdout);
+                        let parsed: Value = text
+                            .lines()
+                            .find(|l| !l.trim().is_empty())
+                            .and_then(|l| serde_json::from_str(l).ok())
+                            .ok_or_else(|| AgentSpawnError::Spawn("no NDJSON line".into()))?;
+                        Ok(AgentOutcome {
+                            output: parsed.get("output").cloned().unwrap_or(Value::Null),
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- helpers ----
+
+    async fn emitter() -> Arc<EventEmitter> {
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        Arc::new(EventEmitter::new(db, 4096))
+    }
+
+    fn agent(id: &str, ty: &str, inputs: Inputs) -> Node {
+        Node::Agent {
+            id: id.into(),
+            agent_type: ty.into(),
+            inputs,
+        }
+    }
+
+    fn sel(step: &str, field: Option<&str>) -> Selector {
+        Selector {
+            step: step.into(),
+            field: field.map(String::from),
+        }
+    }
+
+    fn def(id: &str, graph: Graph) -> WorkflowDefinition {
+        WorkflowDefinition {
+            id: id.into(),
+            name: "t".into(),
+            schema_version: DEFINITION_SCHEMA_VERSION,
+            graph,
+        }
+    }
+
+    fn spec(run_id: &str, definition: WorkflowDefinition) -> RunSpec {
+        RunSpec {
+            run_id: run_id.into(),
+            definition,
+            branch: "main".into(),
+            snapshot: 7,
+        }
+    }
+
+    /// A std-only tempdir guard (no `tempfile` dev-dep): unique per (pid, nanos,
+    /// counter); removed on drop.
+    struct TmpDir(PathBuf);
+
+    impl TmpDir {
+        fn new() -> Self {
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let p = std::env::temp_dir().join(format!(
+                "hylla-wf-{}-{}-{}",
+                std::process::id(),
+                nanos,
+                N.fetch_add(1, Ordering::SeqCst)
+            ));
+            std::fs::create_dir_all(&p).expect("create tempdir");
+            TmpDir(p)
+        }
+    }
+
+    impl Drop for TmpDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0); // best-effort cleanup
+        }
+    }
+
+    fn cache_dir() -> (TmpDir, StepCache) {
+        let tmp = TmpDir::new();
+        let cache = StepCache::new(tmp.0.clone());
+        (tmp, cache)
+    }
+
+    /// A pipeline `s0 → s1 → … → s{n-1}` where each step reads its predecessor.
+    fn chain_def(n: usize) -> WorkflowDefinition {
+        let mut nodes = Vec::new();
+        let mut edges = Vec::new();
+        for i in 0..n {
+            let inputs: Inputs = if i == 0 {
+                Inputs::new()
+            } else {
+                BTreeMap::from([("prev".to_string(), sel(&format!("s{}", i - 1), Some("v")))])
+            };
+            nodes.push(agent(&format!("s{i}"), "enrichment", inputs));
+            if i > 0 {
+                edges.push(Edge {
+                    from: format!("s{}", i - 1),
+                    to: format!("s{i}"),
+                });
+            }
+        }
+        def("wf-chain", Graph { nodes, edges })
+    }
+
+    // ---- AC1: fan-out ordering + concurrency cap vs the fake-harness subprocess ----
+
+    #[tokio::test]
+    async fn ac1_fanout_is_bounded_by_max_concurrency() {
+        // Root graph = 5 INDEPENDENT agent nodes (no edges) → all ready at once.
+        let nodes: Vec<Node> = (0..5)
+            .map(|i| agent(&format!("f{i}"), "enrichment", Inputs::new()))
+            .collect();
+        let d = def(
+            "wf-fanout",
+            Graph {
+                nodes,
+                edges: vec![],
+            },
+        );
+
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 200));
+        let spawns = fake.spawns.clone();
+        let max_live = fake.max_live.clone();
+
+        let (_tmp, cache) = cache_dir();
+        let engine = Engine::new(fake, cache, emitter().await, 2, RetryPolicy::none());
+        let report = engine
+            .run(spec("run-fanout", d), CancelToken::new())
+            .await
+            .expect("run");
+
+        assert_eq!(report.status, RunStatus::Completed);
+        assert_eq!(spawns.load(Ordering::SeqCst), 5, "every step spawned once");
+        let peak = max_live.load(Ordering::SeqCst);
+        assert!(peak <= 2, "concurrency cap breached: peak {peak} > 2");
+        assert!(peak >= 2, "fan-out never overlapped: peak {peak} < 2");
+    }
+
+    // ---- AC2: resume replays cached steps with ZERO harness spawns ----
+
+    #[tokio::test]
+    async fn ac2_resume_replays_cache_zero_respawns() {
+        // Fail step s3 on the FIRST run so s0..s2 cache but the run fails at s3.
+        let (_tmp, cache) = cache_dir();
+        let fake1 = FakeHarness::new(|req| {
+            if req.step_key == "s3" {
+                Behavior::Fail
+            } else {
+                Behavior::Ok(json!({ "v": 1 }), 0)
+            }
+        });
+        let spawns1 = fake1.spawns.clone();
+        let engine1 = Engine::new(
+            fake1,
+            cache.clone(),
+            emitter().await,
+            4,
+            RetryPolicy::none(),
+        );
+        let r1 = engine1
+            .run(spec("run-resume", chain_def(5)), CancelToken::new())
+            .await
+            .expect("run1");
+        assert_eq!(r1.status, RunStatus::Failed);
+        // s0,s1,s2 succeeded + s3 attempted (failed) = 4 spawns.
+        assert_eq!(spawns1.load(Ordering::SeqCst), 4, "run1 spawn count");
+
+        // Resume: SAME run_id + cache dir, spawner now succeeds everywhere.
+        let fake2 = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let spawns2 = fake2.spawns.clone();
+        let received2 = fake2.received.clone();
+        let engine2 = Engine::new(
+            fake2,
+            cache.clone(),
+            emitter().await,
+            4,
+            RetryPolicy::none(),
+        );
+        let r2 = engine2
+            .run(spec("run-resume", chain_def(5)), CancelToken::new())
+            .await
+            .expect("run2");
+        assert_eq!(r2.status, RunStatus::Completed);
+        // ONLY s3 + s4 re-run; s0..s2 are cache hits.
+        assert_eq!(spawns2.load(Ordering::SeqCst), 2, "resume respawn count");
+        let keys: Vec<String> = received2
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.step_key.clone())
+            .collect();
+        assert_eq!(keys, vec!["s3".to_string(), "s4".to_string()]);
+    }
+
+    // ---- AC3: upstream input mutation ⇒ cache miss ----
+
+    #[tokio::test]
+    async fn ac3_upstream_mutation_is_a_cache_miss() {
+        // Two-step chain a→b (b reads a.v). Run 1 with a.agent_type="alpha";
+        // resume with a.agent_type="beta" (a's step_def_hash + output change) ⇒
+        // a misses + re-spawns, and b's resolved input (a's output) changes ⇒ b
+        // misses + re-spawns too.
+        let (_tmp, cache) = cache_dir();
+
+        fn two_step(a_ty: &str, a_out: i64) -> (WorkflowDefinition, i64) {
+            let g = Graph {
+                nodes: vec![
+                    agent("a", a_ty, Inputs::new()),
+                    agent(
+                        "b",
+                        "enrichment",
+                        BTreeMap::from([("src".to_string(), sel("a", Some("v")))]),
+                    ),
+                ],
+                edges: vec![Edge {
+                    from: "a".into(),
+                    to: "b".into(),
+                }],
+            };
+            (def("wf-mut", g), a_out)
+        }
+
+        // Run 1: a outputs {v:1}.
+        let (d1, _) = two_step("alpha", 1);
+        let fake1 = FakeHarness::new(|req| {
+            let v = if req.step_key == "a" { 1 } else { 9 };
+            Behavior::Ok(json!({ "v": v }), 0)
+        });
+        let spawns1 = fake1.spawns.clone();
+        let e1 = Engine::new(
+            fake1,
+            cache.clone(),
+            emitter().await,
+            2,
+            RetryPolicy::none(),
+        );
+        e1.run(spec("run-mut", d1), CancelToken::new())
+            .await
+            .expect("r1");
+        assert_eq!(spawns1.load(Ordering::SeqCst), 2, "run1 spawns a+b");
+
+        // Run 2 (same run_id): a's def changed → a output {v:2}; both must miss.
+        let (d2, _) = two_step("beta", 2);
+        let fake2 = FakeHarness::new(|req| {
+            let v = if req.step_key == "a" { 2 } else { 99 };
+            Behavior::Ok(json!({ "v": v }), 0)
+        });
+        let spawns2 = fake2.spawns.clone();
+        let received2 = fake2.received.clone();
+        let e2 = Engine::new(
+            fake2,
+            cache.clone(),
+            emitter().await,
+            2,
+            RetryPolicy::none(),
+        );
+        e2.run(spec("run-mut", d2), CancelToken::new())
+            .await
+            .expect("r2");
+        assert_eq!(
+            spawns2.load(Ordering::SeqCst),
+            2,
+            "both re-spawn on mutation"
+        );
+        let keys: Vec<String> = received2
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.step_key.clone())
+            .collect();
+        assert!(keys.contains(&"a".to_string()) && keys.contains(&"b".to_string()));
+    }
+
+    /// Cache-level miss on a different `input_hash` (structural key sensitivity).
+    #[tokio::test]
+    async fn cache_key_input_hash_sensitivity() {
+        let (_tmp, cache) = cache_dir();
+        let r = StepResult {
+            output: json!({ "x": 1 }),
+        };
+        cache.put("run", "s0", 111, &r).await.expect("put");
+        assert_eq!(cache.get("run", "s0", 111).await.expect("get"), Some(r));
+        assert_eq!(cache.get("run", "s0", 222).await.expect("get"), None);
+        assert_eq!(cache.get("run", "s9", 111).await.expect("get"), None);
+    }
+
+    // ---- AC4: crash → fresh engine over durable cache resumes ----
+
+    #[tokio::test]
+    async fn ac4_crash_recovery_from_durable_cache() {
+        // A `kill -9` loses ALL in-memory state but keeps fsync'd cache files.
+        // Model it: engine1 completes s0,s1 then FAILS s2 (durable s0,s1); build a
+        // BRAND-NEW engine (fresh spawner, fresh emitter/db) over the SAME cache
+        // dir and resume — s0,s1 are hits (zero respawn), s2+ run.
+        let (_tmp, cache) = cache_dir();
+        let fake1 = FakeHarness::new(|req| {
+            if req.step_key == "s2" {
+                Behavior::Fail
+            } else {
+                Behavior::Ok(json!({ "v": 1 }), 0)
+            }
+        });
+        let spawns1 = fake1.spawns.clone();
+        let engine1 = Engine::new(
+            fake1,
+            cache.clone(),
+            emitter().await,
+            4,
+            RetryPolicy::none(),
+        );
+        let r1 = engine1
+            .run(spec("run-crash", chain_def(4)), CancelToken::new())
+            .await
+            .expect("run1");
+        assert_eq!(r1.status, RunStatus::Failed);
+        assert_eq!(spawns1.load(Ordering::SeqCst), 3, "s0,s1 ok + s2 fail");
+        drop(engine1); // simulate process death.
+
+        // Fresh process: new engine, new spawner, new event db, same cache dir.
+        let fake2 = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let spawns2 = fake2.spawns.clone();
+        let received2 = fake2.received.clone();
+        let engine2 = Engine::new(
+            fake2,
+            cache.clone(),
+            emitter().await,
+            4,
+            RetryPolicy::none(),
+        );
+        let r2 = engine2
+            .run(spec("run-crash", chain_def(4)), CancelToken::new())
+            .await
+            .expect("run2");
+        assert_eq!(r2.status, RunStatus::Completed);
+        assert_eq!(spawns2.load(Ordering::SeqCst), 2, "only s2,s3 after crash");
+        let keys: Vec<String> = received2
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.step_key.clone())
+            .collect();
+        assert_eq!(keys, vec!["s2".to_string(), "s3".to_string()]);
+    }
+
+    // ---- AC5: agent steps carry pinned branch+snapshot; enrich/concept spawn
+    // nothing directly (§1.1.30 binds the spawner) ----
+
+    #[tokio::test]
+    async fn ac5_every_spawn_pins_branch_and_snapshot() {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let received = fake.received.clone();
+        // agent_types cover the internal-agent kinds §1.1.30 names explicitly.
+        let g = Graph {
+            nodes: vec![
+                agent("e", "enrichment", Inputs::new()),
+                agent("c", "concept_map", Inputs::new()),
+            ],
+            edges: vec![],
+        };
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+        engine
+            .run(
+                RunSpec {
+                    run_id: "run-pin".into(),
+                    definition: def("wf-pin", g),
+                    branch: "feature/x".into(),
+                    snapshot: 42,
+                },
+                CancelToken::new(),
+            )
+            .await
+            .expect("run");
+        let reqs = received.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        for r in reqs.iter() {
+            assert_eq!(r.branch, "feature/x", "every spawn pins the run branch");
+            assert_eq!(r.snapshot, 42, "every spawn pins the run snapshot");
+        }
+    }
+
+    /// §1.1.30 grep-lock: the enrichment + concept crates hold ZERO direct
+    /// process-spawn paths and no hylla-harness dep — the engine's spawner seam is
+    /// the ONLY spawn point. Regresses loudly if either crate grows one.
+    #[test]
+    fn ac5_enrich_concept_have_no_direct_spawn_paths() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("crates dir");
+        let forbidden = [
+            "Command::new(",
+            "std::process::Command",
+            "tokio::process",
+            "process::Command",
+        ];
+        for crate_name in ["hylla-enrich", "hylla-concept"] {
+            let src = root.join(crate_name).join("src");
+            let mut files = Vec::new();
+            collect_rs(&src, &mut files);
+            assert!(!files.is_empty(), "no sources scanned for {crate_name}");
+            for f in &files {
+                let text = std::fs::read_to_string(f).expect("read source");
+                for pat in forbidden {
+                    assert!(
+                        !text.contains(pat),
+                        "{crate_name} has a direct spawn path ({pat}) in {}: §1.1.30 binds the spawner",
+                        f.display()
+                    );
+                }
+            }
+            // No hylla-harness dependency edge either.
+            let manifest = std::fs::read_to_string(root.join(crate_name).join("Cargo.toml"))
+                .expect("read manifest");
+            assert!(
+                !manifest.contains("hylla-harness"),
+                "{crate_name} must not depend on hylla-harness"
+            );
+        }
+    }
+
+    /// Recursively collect `.rs` files under `dir`.
+    fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                collect_rs(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    // ---- AC6: the def snapshot is pinned at run start ----
+
+    #[tokio::test]
+    async fn ac6_run_pins_the_def_snapshot() {
+        // The engine runs the def VALUE it was handed; a different def persisted
+        // to settings.db mid-run is irrelevant (never re-read). Assert the run
+        // executed the passed def (its unique node) + stamped its content_hash.
+        let (_tmp, cache) = cache_dir();
+        let db = SettingsDb::open_in_memory().await.expect("db");
+        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+
+        let passed = def(
+            "wf-pin6",
+            Graph {
+                nodes: vec![agent("only_in_passed", "enrichment", Inputs::new())],
+                edges: vec![],
+            },
+        );
+        // Persist a DIFFERENT def under the same id, to prove it is ignored.
+        let stored = def(
+            "wf-pin6",
+            Graph {
+                nodes: vec![agent("only_in_stored", "enrichment", Inputs::new())],
+                edges: vec![],
+            },
+        );
+        stored.persist(&db).await.expect("persist stored");
+
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let received = fake.received.clone();
+        let engine = Engine::new(fake, cache, emitter.clone(), 2, RetryPolicy::none());
+        let report = engine
+            .run(spec("run-pin6", passed.clone()), CancelToken::new())
+            .await
+            .expect("run");
+
+        assert_eq!(report.status, RunStatus::Completed);
+        assert_eq!(
+            report.content_hash,
+            format!("{:016x}", passed.content_hash())
+        );
+        let keys: Vec<String> = received
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.step_key.clone())
+            .collect();
+        assert_eq!(
+            keys,
+            vec!["only_in_passed".to_string()],
+            "ran the PASSED def"
+        );
+
+        // The run_started event carries the pinned content_hash.
+        let evs = emitter
+            .events_after(Some("0"), Some("run-pin6"), None)
+            .await
+            .expect("evs");
+        let started = evs
+            .items
+            .iter()
+            .find(|e| e.name == EventName::RunStarted)
+            .expect("run_started");
+        assert_eq!(started.payload["content_hash"], json!(report.content_hash));
+    }
+
+    // ---- loop bound + conditional fail-loud + cancel + board fold ----
+
+    #[tokio::test]
+    async fn loop_runs_exactly_max_iterations() {
+        let (_tmp, cache) = cache_dir();
+        let body = Graph {
+            nodes: vec![agent("w", "enrichment", Inputs::new())],
+            edges: vec![],
+        };
+        let d = def(
+            "wf-loop",
+            Graph {
+                nodes: vec![Node::Loop {
+                    id: "l".into(),
+                    body,
+                    max_iterations: Some(3),
+                }],
+                edges: vec![],
+            },
+        );
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let spawns = fake.spawns.clone();
+        let received = fake.received.clone();
+        let engine = Engine::new(fake, cache, emitter().await, 2, RetryPolicy::none());
+        let r = engine
+            .run(spec("run-loop", d), CancelToken::new())
+            .await
+            .expect("run");
+        assert_eq!(r.status, RunStatus::Completed);
+        assert_eq!(
+            spawns.load(Ordering::SeqCst),
+            3,
+            "bounded loop = 3 iterations"
+        );
+        let keys: Vec<String> = received
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.step_key.clone())
+            .collect();
+        assert_eq!(keys, vec!["l#0/w", "l#1/w", "l#2/w"]);
+    }
+
+    #[tokio::test]
+    async fn conditional_is_fail_loud() {
+        let (_tmp, cache) = cache_dir();
+        let d = def(
+            "wf-cond",
+            Graph {
+                nodes: vec![Node::Conditional {
+                    id: "c".into(),
+                    arms: vec![crate::def::Arm {
+                        predicate: None,
+                        body: Graph {
+                            nodes: vec![agent("x", "enrichment", Inputs::new())],
+                            edges: vec![],
+                        },
+                    }],
+                }],
+                edges: vec![],
+            },
+        );
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({}), 0));
+        let engine = Engine::new(fake, cache, emitter().await, 2, RetryPolicy::none());
+        let err = engine
+            .run(spec("run-cond", d), CancelToken::new())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, EngineError::ConditionalNotWired { .. }),
+            "got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn infra_error_emits_terminal_run_failed_event() {
+        // An infra error (here: ConditionalNotWired) after `run_started` must
+        // still emit a TERMINAL `run_failed` so no phantom forever-in-flight run
+        // survives on the board/FE. The typed error still propagates via `Err`.
+        let (_tmp, cache) = cache_dir();
+        let db = SettingsDb::open_in_memory().await.expect("db");
+        let emitter = Arc::new(EventEmitter::new(db, 4096));
+        let d = def(
+            "wf-infra",
+            Graph {
+                nodes: vec![Node::Conditional {
+                    id: "c".into(),
+                    arms: vec![crate::def::Arm {
+                        predicate: None,
+                        body: Graph {
+                            nodes: vec![agent("x", "enrichment", Inputs::new())],
+                            edges: vec![],
+                        },
+                    }],
+                }],
+                edges: vec![],
+            },
+        );
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({}), 0));
+        let engine = Engine::new(fake, cache, emitter.clone(), 2, RetryPolicy::none());
+        let err = engine
+            .run(spec("run-infra", d), CancelToken::new())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, EngineError::ConditionalNotWired { .. }),
+            "typed infra error still propagates: {err:?}"
+        );
+        // The board never sees a phantom run: a terminal run_failed is durable,
+        // marked infra, with NO trailing workflow_completed.
+        let evs = emitter
+            .events_after(Some("0"), Some("run-infra"), None)
+            .await
+            .expect("evs");
+        let failed = evs
+            .items
+            .iter()
+            .find(|e| e.name == EventName::RunFailed)
+            .expect("terminal run_failed emitted on infra error");
+        assert_eq!(failed.payload["infra"], json!(true));
+        assert!(
+            !evs.items
+                .iter()
+                .any(|e| e.name == EventName::WorkflowCompleted),
+            "no workflow_completed on an infra-error run"
+        );
+        // Exactly ONE terminal run event (run_failed) closes the run — a fold
+        // consumer sees a closed run, never a phantom forever-in-flight one.
+        let terminals = evs
+            .items
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.name,
+                    EventName::RunFailed | EventName::RunCancelled | EventName::WorkflowCompleted
+                )
+            })
+            .count();
+        assert_eq!(terminals, 1, "exactly one terminal run event");
+    }
+
+    #[tokio::test]
+    async fn retry_then_success() {
+        // First attempt fails, retry succeeds → the step (and run) completes.
+        let (_tmp, cache) = cache_dir();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let a2 = attempts.clone();
+        let fake = FakeHarness::new(move |_| {
+            if a2.fetch_add(1, Ordering::SeqCst) == 0 {
+                Behavior::Fail
+            } else {
+                Behavior::Ok(json!({ "v": 1 }), 0)
+            }
+        });
+        let d = def(
+            "wf-retry",
+            Graph {
+                nodes: vec![agent("s", "enrichment", Inputs::new())],
+                edges: vec![],
+            },
+        );
+        let engine = Engine::new(
+            fake,
+            cache,
+            emitter().await,
+            2,
+            RetryPolicy {
+                max_retries: 2,
+                base_backoff_ms: 1,
+                max_backoff_ms: 4,
+            },
+        );
+        let r = engine
+            .run(spec("run-retry", d), CancelToken::new())
+            .await
+            .expect("run");
+        assert_eq!(r.status, RunStatus::Completed);
+        assert_eq!(attempts.load(Ordering::SeqCst), 2, "one fail + one success");
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_the_run() {
+        // Long-running steps; cancel mid-flight → run reports Cancelled and drains
+        // (join-all-only, no orphaned tasks).
+        let (_tmp, cache) = cache_dir();
+        let nodes: Vec<Node> = (0..4)
+            .map(|i| agent(&format!("s{i}"), "enrichment", Inputs::new()))
+            .collect();
+        let d = def(
+            "wf-cancel",
+            Graph {
+                nodes,
+                edges: vec![],
+            },
+        );
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 1500));
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+        let cancel = CancelToken::new();
+        let c2 = cancel.clone();
+        let handle = tokio::spawn(async move { engine.run(spec("run-cancel", d), c2).await });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        cancel.cancel();
+        let r = handle.await.expect("join").expect("run");
+        assert_eq!(r.status, RunStatus::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn loop_body_cycle_is_unexecutable_residue() {
+        // The validator sanctions a back-edge cycle INSIDE a loop body ("the loop
+        // supplies the iteration"), but the readiness pass gives no back-edge
+        // iteration semantics: a↔b ⇒ indeg{a:1,b:1} ⇒ nothing ever ready. That
+        // must fail LOUD (UnexecutableResidue), never silently return an empty
+        // scope as a completed run (HYLLA.md §3).
+        let (_tmp, cache) = cache_dir();
+        let body = Graph {
+            nodes: vec![
+                agent("a", "enrichment", Inputs::new()),
+                agent("b", "enrichment", Inputs::new()),
+            ],
+            edges: vec![
+                Edge {
+                    from: "a".into(),
+                    to: "b".into(),
+                },
+                Edge {
+                    from: "b".into(),
+                    to: "a".into(),
+                },
+            ],
+        };
+        let d = def(
+            "wf-loopcycle",
+            Graph {
+                nodes: vec![Node::Loop {
+                    id: "l".into(),
+                    body,
+                    max_iterations: Some(2),
+                }],
+                edges: vec![],
+            },
+        );
+        // Guard: the def is validator-legal (else this would test nothing).
+        validate(&d).expect("loop-body cycle validates Ok");
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({}), 0));
+        let spawns = fake.spawns.clone();
+        let engine = Engine::new(fake, cache, emitter().await, 2, RetryPolicy::none());
+        let err = engine
+            .run(spec("run-loopcycle", d), CancelToken::new())
+            .await
+            .unwrap_err();
+        match err {
+            EngineError::UnexecutableResidue { unexecuted, .. } => {
+                assert_eq!(unexecuted, vec!["a".to_string(), "b".to_string()]);
+            }
+            other => panic!("expected UnexecutableResidue, got {other:?}"),
+        }
+        assert_eq!(
+            spawns.load(Ordering::SeqCst),
+            0,
+            "no body step ever ran (fail-loud before any spawn)"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_aborts_retry_backoff_promptly() {
+        // A retrying step in its backoff sleep must abort on cancel at once, not
+        // stall the whole run up to `max_backoff_ms` (HYLLA.md §8 every task
+        // cancellable). Always-fail spawn + 5s backoff; cancel at ~100ms.
+        let (_tmp, cache) = cache_dir();
+        let d = def(
+            "wf-cancel-backoff",
+            Graph {
+                nodes: vec![agent("s", "enrichment", Inputs::new())],
+                edges: vec![],
+            },
+        );
+        let fake = FakeHarness::new(|_| Behavior::Fail);
+        let engine = Engine::new(
+            fake,
+            cache,
+            emitter().await,
+            2,
+            RetryPolicy {
+                max_retries: 5,
+                base_backoff_ms: 5_000,
+                max_backoff_ms: 5_000,
+            },
+        );
+        let cancel = CancelToken::new();
+        let c2 = cancel.clone();
+        let start = std::time::Instant::now();
+        let handle =
+            tokio::spawn(async move { engine.run(spec("run-cancel-backoff", d), c2).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        cancel.cancel();
+        let r = handle.await.expect("join").expect("run");
+        let elapsed = start.elapsed();
+        assert_eq!(r.status, RunStatus::Cancelled);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "cancel raced the 5s backoff but run took {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn engine_events_fold_into_board() {
+        // The W4 kanban board is a pure fold of the engine's emitted events.
+        let (_tmp, cache) = cache_dir();
+        let db = SettingsDb::open_in_memory().await.expect("db");
+        let emitter = Arc::new(EventEmitter::new(db, 4096));
+        let d = chain_def(3);
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let engine = Engine::new(fake, cache, emitter.clone(), 2, RetryPolicy::none());
+        engine
+            .run(spec("run-board", d), CancelToken::new())
+            .await
+            .expect("run");
+
+        let evs = emitter
+            .events_after(Some("0"), Some("run-board"), None)
+            .await
+            .expect("evs");
+        let board = Board::fold(&evs.items);
+        for step in ["s0", "s1", "s2"] {
+            assert_eq!(board.column_of(step), Some(Column::Done), "{step} not Done");
+        }
+    }
+
+    // ---- W5-fix: a step QUEUED on a full semaphore when cancel fires must not
+    // wake, take the freed permit, and spawn its agent (post-cancel spawn) ----
+
+    #[tokio::test]
+    async fn cancel_while_queued_on_permit_never_spawns() {
+        // cap=1 + two 600ms steps: one holds the only permit + runs, the other
+        // BLOCKS on `acquire_owned`. Cancel at 100ms. The queued step must abort
+        // WITHOUT spawning — pre-fix it woke on the freed permit and launched a
+        // real agent AFTER cancel (spends tokens + writes audit rows).
+        let (_tmp, cache) = cache_dir();
+        let db = SettingsDb::open_in_memory().await.expect("db");
+        let emitter = Arc::new(EventEmitter::new(db, 4096));
+        let d = def(
+            "wf-cancel-permit",
+            Graph {
+                nodes: vec![
+                    agent("s0", "enrichment", Inputs::new()),
+                    agent("s1", "enrichment", Inputs::new()),
+                ],
+                edges: vec![],
+            },
+        );
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 600));
+        let spawns = fake.spawns.clone();
+        let engine = Engine::new(fake, cache, emitter.clone(), 1, RetryPolicy::none());
+        let cancel = CancelToken::new();
+        let c2 = cancel.clone();
+        let handle =
+            tokio::spawn(async move { engine.run(spec("run-cancel-permit", d), c2).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        cancel.cancel();
+        let r = handle.await.expect("join").expect("run");
+        assert_eq!(r.status, RunStatus::Cancelled);
+        // Exactly ONE step ever reached the spawner (the permit holder); the
+        // queued sibling never spawned post-cancel.
+        assert_eq!(
+            spawns.load(Ordering::SeqCst),
+            1,
+            "a step queued on the permit must not spawn after cancel"
+        );
+
+        // Durable-log proof: exactly one `agent_spawned`, and none AFTER the
+        // terminal `run_cancelled`.
+        let evs = emitter
+            .events_after(Some("0"), Some("run-cancel-permit"), None)
+            .await
+            .expect("evs");
+        let spawned_idxs: Vec<usize> = evs
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.name == EventName::AgentSpawned)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            spawned_idxs.len(),
+            1,
+            "exactly one agent_spawned in the durable log"
+        );
+        let cancelled_at = evs
+            .items
+            .iter()
+            .position(|e| e.name == EventName::RunCancelled)
+            .expect("run_cancelled emitted");
+        assert!(
+            spawned_idxs.iter().all(|&i| i < cancelled_at),
+            "no agent_spawned after run_cancelled"
+        );
+    }
+
+    // ---- W5-fix: a pipeline with a PARTIAL edge set stays a total order ----
+
+    #[tokio::test]
+    async fn pipeline_with_partial_edges_stays_sequential() {
+        // Pipeline `[a,b,c]` declaring ONLY `a->b`. Pre-fix `effective_edges`
+        // returned the declared edges verbatim (chain synthesized only when
+        // edges were EMPTY), so `c` had in-degree 0 and ran concurrent with `a`
+        // (peak 2) — violating def.rs `Pipeline` = "Sequential sub-DAG". The
+        // engine now unions the declaration chain, so peak concurrency == 1.
+        let (_tmp, cache) = cache_dir();
+        let pipeline = Node::Pipeline {
+            id: "p".into(),
+            body: Graph {
+                nodes: vec![
+                    agent("a", "enrichment", Inputs::new()),
+                    agent("b", "enrichment", Inputs::new()),
+                    agent("c", "enrichment", Inputs::new()),
+                ],
+                edges: vec![Edge {
+                    from: "a".into(),
+                    to: "b".into(),
+                }],
+            },
+        };
+        let d = def(
+            "wf-pipeline-partial",
+            Graph {
+                nodes: vec![pipeline],
+                edges: vec![],
+            },
+        );
+        // cap=4 so the concurrency cap cannot MASK a sequencing bug.
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 150));
+        let spawns = fake.spawns.clone();
+        let max_live = fake.max_live.clone();
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+        let r = engine
+            .run(spec("run-pipeline-partial", d), CancelToken::new())
+            .await
+            .expect("run");
+        assert_eq!(r.status, RunStatus::Completed);
+        assert_eq!(spawns.load(Ordering::SeqCst), 3, "all three body steps ran");
+        assert_eq!(
+            max_live.load(Ordering::SeqCst),
+            1,
+            "pipeline peak intra-concurrency must be 1 (total order)"
+        );
+    }
+
+    // ---- W5-fix / AC4 (real kill): re-exec self as a child, SIGKILL it mid-run
+    // after early steps fsync, then resume EXACTLY the remaining steps ----
+
+    /// Child-role spawner: early steps return at once (the engine fsync-caches
+    /// them); `s2` parks forever so the parent can SIGKILL the child while s0,s1
+    /// are already durable. Pure in-process — a SIGKILL orphans no grandchild.
+    struct BlockingChildSpawner;
+
+    impl AgentSpawner for BlockingChildSpawner {
+        async fn spawn(
+            &self,
+            req: AgentSpawnRequest,
+            _cancel: CancelToken,
+        ) -> Result<AgentOutcome, AgentSpawnError> {
+            if req.step_key == "s2" {
+                // Park until the parent kills us; s0,s1 are already fsync'd.
+                std::future::pending::<()>().await;
+            }
+            Ok(AgentOutcome {
+                output: json!({ "v": 1 }),
+            })
+        }
+    }
+
+    /// Count completed `*.json` cache entries under `base` (the `.json.tmp`
+    /// write-ahead files are excluded, so this never counts a half-written step).
+    fn count_cache_files(base: &Path) -> usize {
+        fn rec(dir: &Path, n: &mut usize) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    rec(&p, n);
+                } else if p.extension().is_some_and(|x| x == "json") {
+                    *n += 1;
+                }
+            }
+        }
+        let mut n = 0;
+        rec(base, &mut n);
+        n
+    }
+
+    #[tokio::test]
+    async fn ac4_real_sigkill_crash_recovery() {
+        // CHILD role (re-exec'd with the marker env): run a 4-chain over the
+        // SHARED cache dir; s0,s1 fsync then s2 parks → the parent SIGKILLs us.
+        if std::env::var("HYLLA_WF_CRASH_CHILD").is_ok() {
+            let base = PathBuf::from(std::env::var("HYLLA_WF_CRASH_CACHE").expect("cache env"));
+            let run_id = std::env::var("HYLLA_WF_CRASH_RUNID").expect("runid env");
+            let cache = StepCache::new(base);
+            let db = SettingsDb::open_in_memory().await.expect("child db");
+            let emitter = Arc::new(EventEmitter::new(db, 4096));
+            let engine = Engine::new(BlockingChildSpawner, cache, emitter, 4, RetryPolicy::none());
+            let spec = RunSpec {
+                run_id,
+                definition: chain_def(4),
+                branch: "main".into(),
+                snapshot: 7,
+            };
+            // Blocks in s2 until the parent SIGKILLs this process.
+            let _ = engine.run(spec, CancelToken::new()).await;
+            return;
+        }
+
+        // PARENT role: a shared cache dir the child writes to (kept alive here).
+        let tmp = TmpDir::new();
+        let base = tmp.0.clone();
+        let run_id = "run-crash-real";
+        let exe = std::env::current_exe().expect("current_exe");
+        let mut child = std::process::Command::new(exe)
+            .env("HYLLA_WF_CRASH_CHILD", "1")
+            .env("HYLLA_WF_CRASH_CACHE", &base)
+            .env("HYLLA_WF_CRASH_RUNID", run_id)
+            .args([
+                "--exact",
+                "engine::tests::ac4_real_sigkill_crash_recovery",
+                "--nocapture",
+            ])
+            .spawn()
+            .expect("spawn child test process");
+
+        // Wait until s0 AND s1 are durably fsync'd (2 cache files), then SIGKILL
+        // the child mid-run (parked in s2). Bounded poll — never hangs CI.
+        let start = std::time::Instant::now();
+        loop {
+            if count_cache_files(&base) >= 2 {
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(30) {
+                let _ = child.kill();
+                panic!("child never durably cached s0,s1 within 30s");
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        child.kill().expect("SIGKILL child"); // real SIGKILL on Unix
+        let status = child.wait().expect("reap child");
+        assert!(!status.success(), "child was killed, not a clean exit");
+
+        // FRESH engine, SAME cache dir (= a new process after the crash). Resume
+        // must HIT s0,s1 (zero respawn) and run EXACTLY the remaining s2,s3.
+        let cache = StepCache::new(base);
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let spawns = fake.spawns.clone();
+        let received = fake.received.clone();
+        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+        let r = engine
+            .run(spec(run_id, chain_def(4)), CancelToken::new())
+            .await
+            .expect("resume");
+        assert_eq!(r.status, RunStatus::Completed);
+        assert_eq!(
+            spawns.load(Ordering::SeqCst),
+            2,
+            "only s2,s3 re-run after the SIGKILL"
+        );
+        let keys: Vec<String> = received
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.step_key.clone())
+            .collect();
+        assert_eq!(keys, vec!["s2".to_string(), "s3".to_string()]);
+    }
+}
