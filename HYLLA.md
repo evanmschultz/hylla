@@ -104,6 +104,14 @@ Decided, load-bearing every wave:
   untrusted content fenced ⟪HYLLA_DATA⟫ (helper in hylla-llm).
 - **FIVE INVARIANTS (SPEC §1.1.22–26)**: NO SILENT CAPS · SEARCH-FIRST · AGENT-DRIVEN
   ENRICHMENT default · PER-MODEL THRESHOLDS · GENERATED TOOL DOCS.
+- **Embeddings guard + tiering + usage skills (ratified 2026-07-14, DL-41)**: per-model
+  `max_input_tokens` pre-flight guard, typed per-item InputTooLong, batch isolates offender,
+  reported (never silent) resummarize|split|reject fallback (SPEC §6.3.2); node-split op user+
+  orch-decidable, FE + orch MCP only (§6.10); per-algo model + reasoning-effort tiering keys
+  editable FE + orch MCP, gated agent MCP config-mutation-free (§7.7/§5.4); Hylla ships harness
+  usage skills — agent-protocol skill seeded into every spawned RunDir + user onboarding skill,
+  tool docs from generated registry (§6.14). OUR dev/tests embeddings = OpenAI API; contributors
+  BYO (no bundled default, fail-loud unset).
 - **Trust boundary (ratified 2026-07-13, amended same day)**: TWO surfaces, distinct rules.
   (1) **Ingestion** — MAY target untrusted sources (deps, third-party repos, arbitrary PDFs):
   git clone + STATIC ANALYSIS ONLY, NEVER runs code and NEVER runs code-executing git ops
@@ -248,8 +256,9 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
 - Concurrency: bounded (tokio + limiter/JoinSet); every task cancellable; cleanup on drop;
   `Send`+`Sync` explicit. Outbound HTTP clients ALWAYS set timeout + connect_timeout.
 - Tests: co-located `#[cfg(test)]` + `tests/`; nextest. Storage paths = real embedded libsql +
-  real bage + real-data fixtures — NO behavioral mock/fake/stub. LLM seam = Ollama local +
-  cheap real API, opt-in.
+  real bage + real-data fixtures — NO behavioral mock/fake/stub. LLM seam opt-in/env-gated:
+  chat/judge = local openai-compat or cheap real API; embeddings = OpenAI API (DL-41, never
+  Ollama for OUR dev/tests).
 - Docstrings MANDATORY, dense (rustdoc; TSDoc in app/): telegraphic, why > what. Missing OR
   verbose-narrative = QA finding.
 - No silent caps anywhere. Reference lookups (Context7/docs.rs) before unfamiliar APIs and

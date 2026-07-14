@@ -74,6 +74,25 @@ sk_units[1]{id,unit,detail}:
   Sk1,"debrief→skill sweep (ATOMIC docs+code)","crate hylla-debrief→hylla-skill; wire names hylla_debrief_*→hylla_skill_*; Recipe→skill def; SPEC §6.13/§7 + all docs; registry↔router parity stays green; single atomic rename — no half-state"
 ```
 
+### Track Em — embedding guard + tiering surfaces (RATIFIED 2026-07-14, DL-41; SPEC §6.3.2/§6.10/§7.7 amendments; Em1 gates E4)
+
+```toon
+em_units[5]{id,unit,detail}:
+  Em1,"embedding input-cap guard (GATES E4)","per-model max_input_tokens + tokenizer config keys (per-model-thresholds pattern, fail-loud unset/unknown model); effective_cap = cap − configurable margin; Embedder port → index-preserving per-item result (typed InputTooLong slot, siblings embed); provider-error classification: item-attributable → offending slot, aggregate/batch-limit → deterministic chunking + sibling retry; phase matrix per SPEC §6.3.2 (summary: resummarize target effective_cap, bounded attempts default 2, terminal reject; content: split|reject only, resummarize INVALID); typed fallback event (node, field, model, tokens, cap, policy, outcome, run id) in run report; embedding_rejected queryable flag = terminal per run; acceptance: tokenizer-mismatch, stale-cap, whole-batch-reject, aggregate-limit, every fallback × both vector fields covered by always-on tests + env-gated OpenAI integration test"
+  Em2,"node-split operation (§6.10 extended)","effective_limit = min(per-kind budget, effective_cap); prose-tier only, semantic boundaries sentence→clause; code NEVER mid-syntax (summary→resummarize, content→reject); split = ONE atomic branch-pinned ChangeSet via apply(): original window closes, fragments = new siblings under original's parent, metadata.split_from + index provenance, no new edge kind; fragments re-embed on creation; CAS conflicts standard; split exhaustion → split_exhausted terminal flag ONCE; explicit split-node op on FE node inspector + trusted orch surface — RESERVED from gated agent MCP by DL-41 capability ruling (graph_edit agent surface unaffected)"
+  Em3,"tiering + effort config family","models.<algo_id> scalar→TABLE migration: .model/.reasoning_effort(low|medium|high|xhigh normalized, adapter-mapped, typed unsupported-effort error)/.max_input_tokens/.tokenizer/.fallback_policy; bare scalar = structured migrate error, no silent coercion; settings-change invalidation: model/cap/policy edits invalidate affected vectors + schedule re-embed/re-split, mixed-dimension index = defect"
+  Em4,"FE + orch-surface customization","settings UI panes for Em3 keys (model, effort, caps, split policy per algo); SPEC §5 amendment unit: define trusted orch surface (transport + authn, non-agent-reachable, §5.4 agent exclusion intact) then orch tools for these keys + prompt templates; until it lands FE = only mutation surface; negative test: gated agent MCP cannot mutate any Em3 key; Playwright vs live backend per FE rules"
+  Em5,"Ollama-default supersession sweep","SPEC §4.3/§6.3/§6.3.1 Go-era 'Ollama default' wording → 'supported openai-compat option, no implicit default, §7.7 fail-loud'; docs-only, pairs with Em3"
+```
+
+### Track Hs — harness usage skills (RATIFIED 2026-07-14, DL-41; SPEC §6.14)
+
+```toon
+hs_units[2]{id,unit,detail}:
+  Hs1,"agent usage skill + RunDir seeding","Agent-Skill wrapper teaching Hylla protocol (search-first, scoped-query-then-drill, enrichment trio/ready feed, GDD-only edit→hylla_gdd_commit, skills, temporal predicates, provider-not-decider); SPAWN-FILTERED render from lagom-gated visible registry (never names a tool absent from that spawn's tools/list); per-harness destination matrix (claude skills dir / CODEX_HOME instruction surface / omp profile) in §14.1 spawn contract + discovery test per harness; explicit consumer emit/install op (concrete command/API, idempotent update + removal) shared w/ §6.13 wrapper emission; content = protected generated blocks (byte-parity w/ registry, CI-checked) + editable prose; canonical store settings.db, RunDir copies = projections"
+  Hs2,"user onboarding skill","teaches human workflow ingest→enrich→concept-map→navigate→GDD→workflows + customization surfaces (tiering, caps, split, prompts); installed via Hs1 emit op (discovery acceptance test); settings.db canonical, editable FE + orch surface, not compiled-in"
+```
+
 ### Track V — versioning redesign Phase A (RATIFIED 2026-07-12/13; lane/core-remediation, PRE-MERGE wave-1 close)
 
 ```toon
@@ -139,8 +158,10 @@ g_units[3]{id,unit,wave,detail}:
   lane, owns hylla-ingest); enrichment per-node durable completion → ready feed re-emits ONLY
   incomplete nodes on restart, never re-spend tokens on done summaries, + crash-recovery test
   locking it (core-remediation lane).
-- **Wave 3:** E4 embeddings-at-creation (own adapter) ∥ E6→E7→E8 concept phases ∥ integration
-  merges to main.
+- **Wave 3:** Em1 embedding guard → E4 embeddings-at-creation (own adapter; Em1 gates it) ∥
+  Em2–Em4 split + tiering/customization surfaces ∥ Hs1–Hs2 usage skills ∥ E6→E7→E8 concept
+  phases ∥ integration merges to main. OUR dev/e2e embeddings = OpenAI via API (DL-41);
+  contributors BYO — tests stay env-gated opt-in real-API.
 - **Wave 4 (single lane, main):** full e2e hardening — Playwright @ real corpus scale, harness
   smoke matrix, fusion eval harness, coverage floor, milestone `/code-review ultra`.
 

@@ -780,3 +780,44 @@ Dev directives (2026-07-14):
   dismiss===deny (never silent untrusted pass), `[role="alert"]` on deny. STILL OWED: the GDD
   MCP write tools must actually CONSULT this gate server-side (pair with the DL-40 GDD LSP/parse
   refusal gate — one unit: GDD edits refuse on untrusted OR missing-LSP OR missing-grammar).
+
+## DL-41 · Embedding input-cap guard + model tiering/customization surfaces + harness usage skills; OUR dev/tests = OpenAI embeddings
+Dev rulings (2026-07-14):
+- **Embedding input-length guard (NEW units, MUST land with/before E4)**: audit finding — the
+  openai-compat Embedder has NO input-length safeguard; Ollama-class servers SILENTLY TRUNCATE
+  over-context `/v1/embeddings` inputs (silent-cap invariant violation → invisibly degraded
+  vectors), OpenAI-class servers 400 the WHOLE batch. Required: per-model `max_input_tokens`
+  config key (per-model-thresholds pattern, no universal constant) + adapter pre-flight length
+  check → typed `LlmError::InputTooLong` PER ITEM (batch isolates offender, never dies whole) +
+  configurable PHASE-SPECIFIC fallback (summary: resummarize bounded → terminal reject; content:
+  split|reject only — resummarize invalid in structural phase; SPEC §6.3.2 matrix) — fallback
+  always REPORTED, never silent; per-(provider,model) tokenizer + cap registry, conservative
+  margin, provider-error classification (full contract in amended §6.3.2, units Em1–Em5).
+- **OUR dev + tests = OpenAI embeddings through the API. No Ollama** for our own dev corpus/e2e.
+  Contributors (even dev mode) BYO models — embeddings, summaries, everything; no bundled default
+  (SPEC §7.7 fail-loud-if-unset already enforces). Test seam stays opt-in real-API/env-gated.
+- **Model tiering + customization = first-class product surface**: easy per-algorithm tiering
+  (summaries model ≠ concept-node model ≠ beyond-codebase edge-mapping model, each with own
+  reasoning-effort), embeddings token caps, node-split policy (whether/how to split oversized
+  nodes so everything stays meaningfully vector-searchable) — ALL user+orch-decidable.
+  `models.<algo_id>` scalar→TABLE (.model/.reasoning_effort/…, §7.7 amendment). Exposed in FE
+  settings UI AND a trusted ORCH surface — separate, non-agent-reachable; §5.4 agent-MCP
+  exclusion intact; concrete orch transport/authn = owed SPEC §5 amendment (Em4), FE = only
+  mutation surface until then. "No bundled default" scopes to ALGORITHM-MODEL resolution —
+  §14.1 harness-profile defaults unaffected; Go-era Ollama-default wording superseded (Em5).
+- **Harness usage skills (NEW units)**: ship Agent-Skill wrappers (§6.13 layer) that teach
+  (a) harness AGENTS to use Hylla properly — search-first, GDD-only edits, enrichment protocol,
+  skill/debrief surfaces; seeded into every hylla-spawned rundir via hylla-harness, offered to
+  consumer harnesses for their own agents; (b) USERS themselves — onboarding/how-to skill.
+  Pairs with the GENERATED TOOL DOCS invariant (§1.1.26).
+- **E2E enrichment plan (dev testing of customizability)**: codex gpt-5.6-luna via SUBSCRIPTION
+  auth (never API key), reasoning_effort=low for summaries, raised for concept mapping; smarter
+  agents (opus/fable) + orch then VERIFY Luna's output quality as an explicit e2e checkpoint.
+  dogfood.db deletion pre-authorized at e2e time → fresh multi-commit multi-paper corpus named
+  `hylla-dev.db`-style (per -dev-suffix persistence ruling; "dogfood" naming retired). The Luna
+  quality checkpoint gets a SCORED RUBRIC (pinned verifier profiles, blinded sample, minimum
+  thresholds, persisted evidence — defined at e2e planning, not vibes) and the corpus gets a
+  versioned manifest (exact path, commit SHAs, paper DOIs, expected ingest counts).
+- **sol/xhigh QA (same day, graphify-grounded)**: 25 findings (6 BLOCKER/18 MAJOR/1 MINOR), all
+  byte-verified real, all folded into the SPEC §6.3.2/§6.10/§7.7/§6.14 amendments + Em1–Em5/Hs1–2
+  unit details above pre-commit. Zero deferred.

@@ -3,8 +3,10 @@
 > THE resume doc. Method: Workflow-tool orchestration; adversarial pairs (proof ∥ sol/xhigh
 > falsification: `git diff -- <scope> | codex exec -m gpt-5.6-sol -c model_reasoning_effort=xhigh
 > -s read-only --skip-git-repo-check -C <repo> '<brief>' -`, wrapper verifies every finding);
+> **EVERY codex dispatch gets the graphify MCP for ITS branch** (mcp_servers.graphify in spawn
+> CODEX_HOME config.toml → target worktree's fresh graphify-out/graph.json; dev rule 2026-07-14);
 > orchestrator-only git; graphify-first; **workspace nextest before EVERY push**. Decisions =
-> `docs/MVP_DECISIONS_LOG.md` (DL-1..39) · residuals = `docs/DEFERRED.md` WG1–WG10.
+> `docs/MVP_DECISIONS_LOG.md` (DL-1..41) · residuals = `docs/DEFERRED.md` WG1–WG10.
 
 ## 0. STANDING DIRECTIVES
 
@@ -14,6 +16,10 @@
   trivia (one-line commit messages). Sol/xhigh = planner + RISKY-unit falsification lens.
 - Codex auth = BYO-auth OR key (subscription auth.json seeding shipped, W9-B). MCPs always
   available to agents; user+orch decide which/how-much via lagom through hylla workflows.
+- **DL-41 e2e enrichment (dev 2026-07-14)**: luna via SUBSCRIPTION auth, effort=low summaries /
+  raised for concept mapping; opus/fable + orch verify Luna output quality (explicit checkpoint).
+  dogfood.db delete PRE-AUTHORIZED at e2e → fresh multi-commit multi-paper `hylla-dev.db`.
+  OUR dev/tests embeddings = OpenAI via API, no Ollama; contributors BYO.
 
 ## 1. STATE (measured at close, 2026-07-14)
 
@@ -67,9 +73,13 @@
    **V3b/G13 `hylla_gdd_commit`** (promote_working is built+tested; only the MCP tool is missing)
    → G6/G9 → **G12** (deny-builtin-tools e2e = the dogfood PROOF) → CR1–3 → WG1 root-cause
    (evict must close incident edge windows; read-side defenses hold meanwhile).
-5. **Group 6 wave-3/4**: E4 embeddings-at-creation (+WG6 vector snapshot columns), E6→E8,
-   Playwright@scale, fusion blind eval, cargo-fuzz (AF1), Q3 size gate + WG9 ruling, Q4 feature
-   matrix, /code-review ultra.
+5. **Group 6 wave-3/4**: **Em1 embedding input-cap guard FIRST (gates E4; DL-41 — openai_compat
+   has NO length guard today; Ollama-class silent truncation = silent-cap violation)** → E4
+   embeddings-at-creation (+WG6 vector snapshot columns) ∥ Em2 node-split op ∥ Em3 tiering/effort
+   config family ∥ Em4 FE + orch-surface customization (incl. owed SPEC §5 orch-surface
+   amendment) ∥ Em5 Ollama-default supersession sweep ∥ Hs1–Hs2 harness usage skills
+   (SPEC §6.14) ∥ E6→E8, Playwright@scale, fusion blind eval, cargo-fuzz (AF1), Q3 size gate +
+   WG9 ruling, Q4 feature matrix, /code-review ultra.
 6. **Codex tiers through the product (Option A)**: luna/terra/sol as harness profiles via the
    codex adapter (auth shipped). One empirical check owed: openai/codex#24135 — does
    approval_policy="never" allow MCP tool calls non-interactively on 0.144.4.
