@@ -116,6 +116,31 @@ pub const REGISTRY: &[ToolSpec] = &[
         mutating: false,
         planned: false,
     },
+    // audit.db read surface (SPEC §1.1.31 / §14.5): read-only projections over
+    // the promoted tool-call stream. Grouped under `Read` (a doc-only grouping,
+    // no gating semantics) because they are pure reads — no dedicated category
+    // is warranted for three tools sharing the Read heading.
+    ToolSpec {
+        wire_name: "hylla_audit_query_workflow",
+        summary: "Lists the audit.db runs promoted under a workflow id, newest first.",
+        category: ToolCategory::Read,
+        mutating: false,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_audit_query_agent",
+        summary: "Lists the audit.db runs promoted for an agent id, newest first.",
+        category: ToolCategory::Read,
+        mutating: false,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_audit_query_run",
+        summary: "Lists one run's ordered tool-call stream from audit.db.",
+        category: ToolCategory::Read,
+        mutating: false,
+        planned: false,
+    },
     ToolSpec {
         wire_name: "hylla_enrichment_context",
         summary: "Returns a node's CONTAINMENT children + their summaries as grounding.",

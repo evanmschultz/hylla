@@ -33,6 +33,9 @@ pub mod tools {
     /// Graphify-parity analytics tools: `hylla_god_nodes`,
     /// `hylla_shortest_path`, `hylla_graph_stats`, `hylla_community`.
     pub mod analytics;
+    /// `hylla_audit_query_{workflow,agent,run}` — read-only projections over
+    /// the `audit.db` promoted tool-call stream (SPEC §14.5).
+    pub mod audit;
     /// `hylla_submit_concepts` / `hylla_link_corpus` — the concept
     /// submission + cross-domain analogy pipeline.
     pub mod concepts;
@@ -125,6 +128,12 @@ pub struct HyllaServer {
     /// [`TrustGate`] via [`HyllaServer::with_trust`]; read-only servers that
     /// never edit leave it `None`.
     trust: Option<TrustGate>,
+    /// The `audit.db` read handle the `hylla_audit_query_*` tools query
+    /// (SPEC §14.5). `None` = no audit store wired: those tools fail LOUD
+    /// (`AuditQueryToolError::AuditNotConfigured`), never fabricate an empty
+    /// stream — absent-audit and no-runs-yet are distinct states. Cheap to
+    /// clone (an `Arc` handle), so it rides the per-connection `Clone`.
+    audit: Option<hylla_audit::AuditDb>,
 }
 
 impl std::fmt::Debug for HyllaServer {
@@ -173,6 +182,7 @@ impl HyllaServer {
             storage,
             gdd: std::sync::Arc::new(hylla_gdd::Coordinator::new(wal_dir.into())),
             trust: None,
+            audit: None,
         }
     }
 
@@ -186,6 +196,27 @@ impl HyllaServer {
     pub fn with_trust(mut self, gate: TrustGate) -> Self {
         self.trust = Some(gate);
         self
+    }
+
+    /// Wires the `audit.db` read handle the `hylla_audit_query_*` tools query
+    /// (SPEC §14.5). Builder-style — read-only/GDD-only servers that never
+    /// serve audit queries leave it unset, and those tools then fail loud
+    /// (`AuditNotConfigured`) rather than fabricating an empty stream.
+    #[must_use]
+    pub fn with_audit(mut self, audit: hylla_audit::AuditDb) -> Self {
+        self.audit = Some(audit);
+        self
+    }
+
+    /// The wired `audit.db` handle, or [`tools::audit::AuditQueryToolError::
+    /// AuditNotConfigured`] when none is configured — the fail-loud source the
+    /// `hylla_audit_query_*` tools resolve their store through.
+    pub(crate) fn audit_db(
+        &self,
+    ) -> Result<&hylla_audit::AuditDb, tools::audit::AuditQueryToolError> {
+        self.audit
+            .as_ref()
+            .ok_or(tools::audit::AuditQueryToolError::AuditNotConfigured)
     }
 
     /// Replays any GDD edit-session WAL intent a prior process left dangling
@@ -250,6 +281,7 @@ impl HyllaServer {
             + Self::gdd_tool_router()
             + Self::shadow_tool_router()
             + Self::ingest_tool_router()
+            + Self::audit_tool_router()
     }
 
     /// The live router's full tool set, filtered down to what this server's
@@ -514,6 +546,39 @@ mod tests {
             crate::registry::find("hylla_ingest").is_some(),
             "hylla_ingest is live/callable but missing from registry::REGISTRY"
         );
+    }
+
+    /// W6b counterpart to the analytics/enrich router tests: proves the three
+    /// `hylla_audit_query_*` tools are BOTH live/callable through the summed
+    /// router AND named (live, non-planned) in `registry::REGISTRY` — the U5
+    /// registry↔router parity suite extended to the new audit query surface.
+    /// The server is built WITHOUT an audit.db (`new`, no `with_audit`): router
+    /// presence is independent of whether the store is wired, so the parity
+    /// gate holds regardless.
+    #[tokio::test]
+    async fn combined_router_lists_every_audit_query_tool_and_the_registry_agrees() {
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await);
+        let router_names: std::collections::HashSet<_> = server
+            .visible_router_tools()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        for wire_name in [
+            "hylla_audit_query_workflow",
+            "hylla_audit_query_agent",
+            "hylla_audit_query_run",
+        ] {
+            assert!(
+                router_names.contains(wire_name),
+                "{wire_name} missing from the live router's tool list"
+            );
+            let spec = crate::registry::find(wire_name)
+                .unwrap_or_else(|| panic!("{wire_name} missing from registry::REGISTRY"));
+            assert!(
+                !spec.planned,
+                "{wire_name} must be a live (non-planned) entry"
+            );
+        }
     }
 
     /// SPEC §1.1.26 GENERATED TOOL DOCS — the load-bearing bidirectional
