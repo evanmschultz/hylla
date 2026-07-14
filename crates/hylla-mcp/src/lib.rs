@@ -680,3 +680,381 @@ mod tests {
         );
     }
 }
+
+/// AUTHORITY CONFORMANCE SWEEP (G14-B5) — the invariant gate that FAILS the
+/// build when a FUTURE `R`/`RProjection` tool is added WITHOUT the bounded-read
+/// authority contract, so the next tool cannot silently skip it. Every leg is
+/// table-driven from [`crate::registry::REGISTRY`] (never a hand-listed tool
+/// array): a new live read-class entry is swept in automatically and trips the
+/// gate until it carries the contract.
+///
+/// Three legs:
+///   1. [`tests_conformance::every_live_read_tool_is_routed_and_mandates_the_authority_contract`]
+///      — SCHEMA leg (generic, straight off the live combined router): every
+///      live `R`/`RProjection` entry IS routed AND its wire schema mandates the
+///      `artifact_id`+`branch`+`version_pin` triple (missing-authority →
+///      deserialization rejection) with `additionalProperties:false` (unknown
+///      extra field → rejection).
+///   2. [`tests_conformance::bound_server_refuses_every_read_class_off_scope_with_zero_graph_data`]
+///      — BEHAVIORAL leg (real in-memory libsql, two branches, secret content
+///      on `dev`, server bound to `main`): for EACH swept name the shared
+///      [`HyllaServer::resolve_authority`] funnel refuses artifact-B /
+///      branch-`dev` / snapshot-`N+1` with the stable typed tag, and the FULL
+///      serialized wire error carries ZERO graph data (no seeded id/label/
+///      content) — the G14-D zero-data leg.
+///   3. [`tests_conformance::missing_authority_is_typed_and_pre_storage_for_every_read_class`]
+///      — an empty (present-but-invalid) authority tuple is a typed
+///      `authority-missing` refusal resolved BEFORE any storage touch.
+///
+/// LIMITATION (fail-loud honest, not a silent gap): a per-tool live JSON-RPC
+/// round trip through the router is NOT reachable from this crate's tests —
+/// rmcp's `Peer`/`RequestContext` constructor is crate-private AND the `client`
+/// role is absent from the workspace feature pin (`server`+`transport-io`
+/// only); builders may not add features. The behavioral legs therefore drive
+/// the ONE shared `resolve_authority` choke point EVERY read tool's body
+/// funnels through (that every tool DOES funnel through it is locked by leg 1's
+/// schema gate + the U5 routed-parity suite above), which is exactly where the
+/// artifact/branch/snapshot refusals + error-body hygiene live.
+#[cfg(test)]
+mod tests_conformance {
+    use std::sync::Arc;
+
+    use hylla_model::{
+        ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotPredicate,
+        SnapshotWindow,
+    };
+    use hylla_storage_libsql::LibsqlStorage;
+    use pretty_assertions::assert_eq;
+    use serde_json::Value;
+
+    use super::*;
+    use crate::authority::{AuthorityBinding, VersionPin};
+    use crate::registry::{AuthorityClass, REGISTRY};
+    use crate::tools::search::ToolError;
+
+    /// Unique dev-branch graph data that must NEVER appear in a refusal body.
+    const SECRET_NAME: &str = "SUPERSECRETdevpayloadA1B2";
+    const SECRET_CONTENT: &str = "SECRETcontentbodyZZ9-do-not-leak";
+    const SECRET_SEGMENT: &str = "supersecretsegmentfile.rs";
+
+    fn main_ref() -> ArtifactRef {
+        ArtifactRef::new("github.com/hylla-io/g14b5-fixture", "main").unwrap()
+    }
+
+    fn dev_ref() -> ArtifactRef {
+        ArtifactRef::new("github.com/hylla-io/g14b5-fixture", "dev").unwrap()
+    }
+
+    /// THE swept set: every live (`!planned`) registry entry classified `R` or
+    /// `RProjection`. The single source the whole sweep iterates — a new read
+    /// tool lands here automatically the moment it is registered.
+    fn live_read_class_wire_names() -> Vec<&'static str> {
+        let names: Vec<&'static str> = REGISTRY
+            .iter()
+            .filter(|t| {
+                !t.planned && matches!(t.authority, AuthorityClass::R | AuthorityClass::RProjection)
+            })
+            .map(|t| t.wire_name)
+            .collect();
+        assert!(
+            !names.is_empty(),
+            "the sweep must cover at least one live read-class tool"
+        );
+        names
+    }
+
+    fn plain_node(a: &ArtifactRef, seg: &str, kind: &str, name: &str, snap: Snapshot) -> Node {
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(a).segment(seg).build(),
+                scope: Scope::Artifact(a.clone()),
+                kind: kind.into(),
+                name: name.into(),
+                locator: None,
+                content: None,
+            },
+            version: SnapshotWindow::open(snap),
+            enrichment: None,
+        }
+    }
+
+    fn changeset(scope: Scope, nodes: Vec<Node>) -> ChangeSet {
+        ChangeSet {
+            scope,
+            evict_file_paths: Vec::new(),
+            nodes,
+            edges: Vec::new(),
+        }
+    }
+
+    /// A real in-memory store seeded with an innocuous `main` node and a
+    /// SECRET-labelled `dev` node (name + content + id-segment all carry the
+    /// secret), plus a `HyllaServer` bound to `main` @ committed band 1. Returns
+    /// the server and the secret dev node's full id string (the exact bytes a
+    /// leak would surface). The store genuinely HOLDS the secret so the
+    /// zero-leak result is real, not an empty-store artifact.
+    async fn bound_to_main_server() -> (HyllaServer, String) {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let main = main_ref();
+        let dev = dev_ref();
+        let one = Snapshot::committed(1).unwrap();
+
+        let main_node = plain_node(&main, "main_ok.rs", "code.Function", "mainok", one);
+        let mut dev_node = plain_node(&dev, SECRET_SEGMENT, "code.Function", SECRET_NAME, one);
+        dev_node.core.content = Some(SECRET_CONTENT.into());
+        let secret_id = dev_node.core.id.to_string();
+
+        storage
+            .apply(changeset(Scope::Artifact(main.clone()), vec![main_node]))
+            .await
+            .expect("apply main");
+        storage
+            .apply(changeset(Scope::Artifact(dev.clone()), vec![dev_node]))
+            .await
+            .expect("apply dev secret");
+
+        let binding = AuthorityBinding {
+            artifact: main.clone(),
+            version_pin: VersionPin::Snapshot(one),
+            version_range: None,
+            identity: None,
+        };
+        let server = HyllaServer::new(
+            ScopeBinding::unrestricted().with_authority(Some(binding)),
+            Arc::new(storage),
+        );
+        (server, secret_id)
+    }
+
+    /// Drives the shared `resolve_authority` funnel and returns the typed
+    /// [`McpError`] refusal — the choke point every read tool routes through.
+    /// A success (or a non-`Scope` error) is a fail-loud conformance failure.
+    async fn refuse(
+        server: &HyllaServer,
+        name: &str,
+        artifact_id: &str,
+        branch: &str,
+        pin: &str,
+        what: &str,
+    ) -> McpError {
+        match server
+            .resolve_authority(artifact_id.to_string(), branch.to_string(), pin, None)
+            .await
+        {
+            Ok(_) => panic!("{name}: {what} must be refused, but resolve_authority succeeded"),
+            Err(ToolError::Scope(m)) => m,
+            Err(other) => panic!("{name}: {what} expected a typed McpError refusal, got {other:?}"),
+        }
+    }
+
+    /// Serializes the FULL wire error a refusal maps to (`McpError` →
+    /// `rmcp::ErrorData` → JSON) and asserts it carries the stable machine tag
+    /// AND leaks none of the seeded graph-data strings.
+    fn assert_tagged_and_leak_free(
+        name: &str,
+        err: McpError,
+        expected_tag: &str,
+        secrets: &[&str],
+    ) {
+        let data: rmcp::ErrorData = err.into();
+        let wire = serde_json::to_string(&data).expect("error data serializes");
+        assert!(
+            wire.contains(expected_tag),
+            "{name}: refusal must carry the stable tag `{expected_tag}` — got {wire}"
+        );
+        for secret in secrets {
+            assert!(
+                !wire.contains(secret),
+                "{name}: refusal wire body leaked graph data `{secret}` — {wire}"
+            );
+        }
+    }
+
+    /// Leg 1 (AC1a schema + AC1b): every live read-class registry entry is
+    /// routed and its wire schema mandates the authority triple + rejects
+    /// unknown fields. Generic — reads schemas straight off the live combined
+    /// router, so a new tool is swept automatically.
+    #[tokio::test]
+    async fn every_live_read_tool_is_routed_and_mandates_the_authority_contract() {
+        let schemas: std::collections::HashMap<
+            String,
+            std::sync::Arc<serde_json::Map<String, Value>>,
+        > = HyllaServer::combined_tool_router()
+            .list_all()
+            .into_iter()
+            .map(|t| (t.name.to_string(), t.input_schema))
+            .collect();
+
+        for name in live_read_class_wire_names() {
+            let schema = schemas.get(name).unwrap_or_else(|| {
+                panic!(
+                    "{name} is classified R/RProjection in REGISTRY but has NO routed \
+                     implementation — a read-class tool cannot exist unrouted"
+                )
+            });
+
+            // AC1b: an unknown/extra wire field must be rejected, never dropped.
+            assert_eq!(
+                schema.get("additionalProperties"),
+                Some(&Value::Bool(false)),
+                "{name} must set deny_unknown_fields (additionalProperties:false) so an \
+                 extra wire field is rejected, not silently ignored"
+            );
+
+            // AC1a: the authority triple is schema-mandatory, so a request that
+            // omits any of it fails deserialization before any handler/storage.
+            let required = schema
+                .get("required")
+                .and_then(Value::as_array)
+                .unwrap_or_else(|| {
+                    panic!("{name} schema has no `required` array — authority is not mandatory")
+                });
+            for field in ["artifact_id", "branch", "version_pin"] {
+                assert!(
+                    required.iter().any(|v| v.as_str() == Some(field)),
+                    "{name} must make `{field}` mandatory (schema `required`) so a \
+                     missing-authority call is rejected at deserialization"
+                );
+            }
+        }
+    }
+
+    /// Leg 2 (AC2 bound matrix + AC3 zero-data e2e): a main-bound server refuses
+    /// an off-scope artifact / off-branch (`dev`) / snapshot-past-ceiling call
+    /// for EVERY swept read tool with the stable typed tag, and no refusal body
+    /// leaks the secret dev-branch content seeded in a REAL store.
+    #[tokio::test]
+    async fn bound_server_refuses_every_read_class_off_scope_with_zero_graph_data() {
+        let (server, secret_id) = bound_to_main_server().await;
+        let main = main_ref();
+        let secrets = [
+            SECRET_NAME,
+            SECRET_CONTENT,
+            secret_id.as_str(),
+            SECRET_SEGMENT,
+        ];
+
+        for name in live_read_class_wire_names() {
+            // (i) artifact B — outside the bound artifact.
+            let err = refuse(
+                &server,
+                name,
+                "github.com/hylla-io/g14b5-OTHER",
+                "main",
+                "@LATEST",
+                "an off-scope artifact",
+            )
+            .await;
+            assert_eq!(
+                err,
+                McpError::ArtifactOutOfScope {
+                    artifact_id: "github.com/hylla-io/g14b5-OTHER".into(),
+                },
+                "{name}: artifact B must be artifact-out-of-scope"
+            );
+            assert_tagged_and_leak_free(name, err, "artifact-out-of-scope", &secrets);
+
+            // (ii) branch dev — the SECRET branch; must never surface its data.
+            let err = refuse(
+                &server,
+                name,
+                main.artifact_id.as_str(),
+                "dev",
+                "@LATEST",
+                "an off-branch (dev) call",
+            )
+            .await;
+            assert_eq!(
+                err,
+                McpError::BranchMismatch {
+                    requested: "dev".into(),
+                    pinned: "main".into(),
+                },
+                "{name}: branch dev must be branch-mismatch"
+            );
+            assert_tagged_and_leak_free(name, err, "branch-mismatch", &secrets);
+
+            // (iii) snapshot N+1 — band 2, past the pinned band-1 ceiling.
+            let err = refuse(
+                &server,
+                name,
+                main.artifact_id.as_str(),
+                "main",
+                "snapshot:2000000",
+                "a snapshot past the pinned ceiling",
+            )
+            .await;
+            assert_eq!(
+                err,
+                McpError::SnapshotBoundExceeded {
+                    requested: Snapshot::committed(2).unwrap().value(),
+                    ceiling: Snapshot::committed(1).unwrap().value(),
+                },
+                "{name}: snapshot N+1 must be snapshot-bound-exceeded"
+            );
+            assert_tagged_and_leak_free(name, err, "snapshot-bound-exceeded", &secrets);
+        }
+    }
+
+    /// AC1c: a well-formed, in-scope, at-ceiling bound call resolves to a
+    /// concrete [`BoundedRead`] pinned to the bound artifact+snapshot — the
+    /// success shape the shared funnel returns for every read tool.
+    #[tokio::test]
+    async fn a_well_formed_in_scope_bound_call_resolves_to_a_concrete_bounded_read() {
+        let (server, _secret) = bound_to_main_server().await;
+        let main = main_ref();
+        for name in live_read_class_wire_names() {
+            let bounded = server
+                .resolve_authority(
+                    main.artifact_id.to_string(),
+                    "main".into(),
+                    "snapshot:1000000",
+                    None,
+                )
+                .await
+                .unwrap_or_else(|e| {
+                    panic!("{name}: an in-scope at-ceiling bound call must succeed: {e:?}")
+                });
+            assert_eq!(
+                bounded.at,
+                SnapshotPredicate::At(Snapshot::committed(1).unwrap()),
+                "{name}: the resolved read point is the pinned committed snapshot"
+            );
+            assert_eq!(
+                bounded.artifact_ref, main,
+                "{name}: pinned to the bound artifact"
+            );
+        }
+    }
+
+    /// Leg 3 (AC1a resolve-level): an empty (present-but-invalid) authority
+    /// tuple is a typed `authority-missing` refusal resolved BEFORE any storage
+    /// touch — no secret from the seeded store can surface.
+    #[tokio::test]
+    async fn missing_authority_is_typed_and_pre_storage_for_every_read_class() {
+        let (server, secret_id) = bound_to_main_server().await;
+        let secrets = [
+            SECRET_NAME,
+            SECRET_CONTENT,
+            secret_id.as_str(),
+            SECRET_SEGMENT,
+        ];
+        for name in live_read_class_wire_names() {
+            let err = refuse(
+                &server,
+                name,
+                "",
+                "main",
+                "@LATEST",
+                "an empty artifact_id (missing authority)",
+            )
+            .await;
+            assert!(
+                matches!(err, McpError::AuthorityMissing { .. }),
+                "{name}: an empty artifact_id must be a typed authority-missing refusal, got {err:?}"
+            );
+            assert_tagged_and_leak_free(name, err, "authority-missing", &secrets);
+        }
+    }
+}
