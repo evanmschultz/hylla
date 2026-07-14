@@ -465,3 +465,21 @@ FIX WAVE: unit FE1cX (sigmaSettings node program + pick-framebuffer fix + poll s
 fable falsification) → FE1eX (un-fixme growth+fold, fix misattributed block comment, full suite
 green 3 viewports). Backend cross-unit asks accumulated (non-blocking, DEFERRED rows): trust_list
 envelope parity devserver↔Tauri, /trust_delete route, de-ingest route for e2e corpus hygiene.
+
+## DL-30 · FE1 GraphView + T4 COMPLETE; root-cause corrections; wave-C + workflow-engine dispatch
+FE1cX green r1 (fable falsifier refuted r0 once), FE1eX green r0 — full graph e2e suite green,
+growth + fold un-fixme'd, 3 viewports, 0 console errors, live 64k corpus. Root-cause CORRECTIONS
+(both original DL-29 hypotheses disproven by builders — verify-first working):
+- FC2 fold-miss ≠ reducer pickability; ACTUAL = panel-dock canvas-shrink (md:w-80 dock shrank
+  canvas 320px → sigma re-fit → node jumped off click pixel). Fixed via overlay panel; fold
+  stays dblclick.
+- FC3 poll-stall = SigmaContainer recreated Sigma in-place on refetch; sigma.refresh() raced
+  FA2 kill() emptying nodePrograms → circle-program crash → ErrorBoundary swallowed the poller.
+  Fixed via key={revision} clean remount.
+RATIFIED: growth-lock delegation FE1cX→FE1eX (landed); FC3 remount trade-off (discards settled
+FA2 layout per refetch — crash-avoidance > continuity; incremental-update = later perf unit);
+UX-polish notes logged not blocking (320px pointer-dead band under overlay panel; remount resets
+fold/camera mid-growth). Local gates green: xtask ci + tsc + vitest 367/0.
+NEXT DISPATCH (parallel, disjoint): FE wave C (FE2 search → FE3 artifacts serial on GraphPage;
+FE4a Tauri settings cmds ∥) + workflow-engine W3 rquickjs hooks ∥ W4 events/kanban (same crate,
+disjoint files; W3 fable falsification per §1.1.28).
