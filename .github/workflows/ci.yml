@@ -65,12 +65,49 @@ jobs:
             - name: cargo clippy (deny warnings)
               run: cargo clippy --all-targets --all-features --workspace -- -D warnings
 
-    # Test tier: nextest under llvm-cov + coverage floor, against the embedded
-    # libsql adapter (Docker-free). Instrumented build graph only.
+    # Test tier: plain nextest, no coverage instrumentation — the BLOCKING
+    # correctness gate. Light enough (one debug graph, no profraw) for the
+    # 2-core hosted runner.
+    test:
+        name: test (nextest)
+        runs-on: ubuntu-latest
+        timeout-minutes: 45
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v5
+
+            - name: Free runner disk
+              run: |
+                  sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+                  df -h /
+
+            - name: Install stable Rust toolchain
+              uses: dtolnay/rust-toolchain@stable
+
+            - name: Cache cargo build artifacts
+              uses: Swatinem/rust-cache@v2
+              with:
+                  key: test
+
+            - name: Install cargo-nextest
+              uses: taiki-e/install-action@v2
+              with:
+                  tool: cargo-nextest
+
+            - name: cargo nextest
+              run: cargo nextest run --locked --all-features --workspace --no-fail-fast
+
+    # Coverage tier: ADVISORY on the hosted runner (continue-on-error) — the
+    # instrumented build repeatedly killed the 2-core/7GB runner log-lessly
+    # (2026-07-13/14, four runs) even after disk reclaim. The 70% floor is NOT
+    # relaxed: `cargo xtask ci` enforces it locally as the merge gate before
+    # every push (HYLLA.md §2). Revisit at wave-4 CI hygiene (GV3): larger
+    # runner or per-crate coverage batching makes this blocking again.
     coverage:
-        name: test + coverage (nextest · llvm-cov)
+        name: coverage (llvm-cov · advisory)
         runs-on: ubuntu-latest
         timeout-minutes: 60
+        continue-on-error: true
         steps:
             - name: Checkout
               uses: actions/checkout@v5

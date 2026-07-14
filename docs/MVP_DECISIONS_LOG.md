@@ -432,3 +432,18 @@ dev-only bin). Then FE1b re-verify (proof+falsify vs tree), then FE1c→FE1d→T
 scope excursion (GraphPage wiring + 2 test files, self-flagged) RATIFIED — §9 Playwright law
 makes store/hook untestable without a mount surface. store.ts selection-reconcile NIT → FE1c
 holds it (falsifier flagged; FE1c spec amended at dispatch).
+
+## DL-28 · CI restructure: lint ∥ test blocking, coverage advisory on hosted runner
+GH Actions failures diagnosed (dev question 2026-07-13): last green Jul 10 (17min warm cache);
+today's 130-commit push = cold triple-build (standalone fmt/clippy + xtask ci clippy + llvm-cov
+instrumented graph, 13GB measured) on 2-core/7GB/14GB-disk ubuntu-latest → runner death ~59min,
+zero logs uploaded, 2 failures. Fix sequence: (1) 44eed94 disk-reclaim + dedupe + 50min timeout —
+run survived to timeout but could not finish; (2) fc69a8e split lint ∥ coverage — lint GREEN in
+5min (cache works), coverage still died ~58min LOG-LESS even with ~39GB free disk → residual
+suspect = 7GB RAM during instrumented linking; logs never materialized (4 runs, all blob-404).
+(3) RULED (timeboxed per dev "continue and finish the MVP"): blocking CI = lint + plain nextest
+(new `test` job, no instrumentation); `coverage` job stays but continue-on-error ADVISORY. The
+70% floor is NOT relaxed — `cargo xtask ci` enforces it locally before every push (the actual
+merge gate). Re-blocking coverage in CI = wave-4 GV3 scope (larger runner or per-crate batching);
+DEFERRED row added. Watch: if the advisory coverage job ever completes on the hosted runner,
+promote it back to blocking.
