@@ -11,6 +11,11 @@
 //!   persist-then-broadcast [`EventEmitter`] over the append-only settings.db log.
 //! - [`board`] — the versioned PURE kanban fold ([`Board`]) of events → columns.
 //!
+//! W3 adds the sandboxed JS hook runtime (§1.1.28 security invariant):
+//! - [`hooks`] — the rquickjs/quickjs-ng [`HookRuntime`] with all four guardrails
+//!   (memory/stack/interrupt-ops+deadline/gc) + injected `hylla` ops-only surface
+//!   + seeded deterministic clock/rng, backing conditional/fan-out/reducer hooks.
+//!
 //! Persistence deliberately RIDES the existing `hylla-settings` repos (the
 //! `workflow_defs` JSON envelope + the `workflow_events` append-only log), so no
 //! schema is duplicated. [`WorkflowDefinition::persist`]/[`load`] serialize the
@@ -19,6 +24,7 @@
 pub mod board;
 pub mod def;
 pub mod event;
+pub mod hooks;
 pub mod selector;
 pub mod validate;
 
@@ -30,6 +36,7 @@ pub use def::{
 pub use event::{
     Event, EventEmitter, EventError, EventId, EventIdGen, EventListing, EventName, EventScope,
 };
+pub use hooks::{HookError, HookKind, HookLimits, HookRuntime};
 pub use selector::{Selector, StepKey, StepSeg, resolves};
 pub use validate::{MAX_NESTING, ValidationCode, ValidationError, validate};
 
