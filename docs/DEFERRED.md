@@ -84,11 +84,17 @@ trust_resid[2]{id,what,why_accepted,revisit}:
   TR2,"settings-layer trust match is lexical (no symlink resolution) — pre-clone path recording needs it","enforcement point (T2 MCP gate) fs::canonicalize()s the real existing repo root before trust_check, closing the symlink escape where it matters","T2 must carry the canonicalize step (DL-12); if a caller gates without it, re-open"
 ```
 
-## CI (DL-28)
+## CI (DL-31 — CI1 RESOLVED)
+
+CI1 (re-block coverage) RESOLVED 2026-07-13 by DL-31: coverage is now NIGHTLY-BLOCKING (cron +
+workflow_dispatch, continue-on-error deleted) rather than advisory-on-push. Root cause was a
+cache-starvation loop (push cadence + cancel-in-progress + rust-cache save-on-success), fixed
+structurally: main runs complete, cache-on-failure on all jobs, coverage off the push path. Per-push
+= lint + nextest (blocking, warm 8-19min). The 70% floor stays HARD locally via cargo xtask ci.
 
 ```toon
-ci_deferred[1]{id,what,why_deferred,unblocked_by}:
-  CI1,"re-block coverage job in GH Actions (currently continue-on-error advisory; blocking = lint + plain nextest)","instrumented llvm-cov build kills the 2-core/7GB hosted runner log-lessly even with ~39GB disk freed (4 runs 2026-07-13/14); 70% floor still HARD-enforced locally via cargo xtask ci before every push","GV3 wave-4: larger runner OR per-crate coverage batching; promote back to blocking the moment an advisory run completes green on hosted"
+ci_watch[1]{id,what,why,unblocked_by}:
+  CI2,"confirm warm per-push CI returns to 8-19min baseline; escalate to larger runner ONLY if warm test still >30min","first main run post-DL-31 is cold (~50-60min) but completes uncancelled + warms cache; subsequent pushes should be fast","observe next 3 main runs (gh run list); larger runner = dev cost/plan call if still slow"
 ```
 
 ## Environment / housekeeping (small, forgettable — hence here)
