@@ -277,6 +277,79 @@ export interface EnrichmentCoverage {
 }
 
 /**
+ * How a spawned harness parses its own stdout — `hylla_settings::OutputMode`
+ * on-disk tokens (`Json`→`"json"`, `Jsonl`→`"jsonl"`, `Text`→`"text"`).
+ * Validated fail-loud at the client seam, NEVER `as`-cast off a raw wire string.
+ */
+export type HarnessOutputMode = "json" | "jsonl" | "text";
+
+/**
+ * How a spawned harness authenticates — `hylla_settings::ApiAuthMode` on-disk
+ * tokens. `"api_key"` ⇒ {@link HarnessProfile.api_key_env_var} names the env var
+ * a run reads its key from; `"subscription"` ⇒ no key (harness OAuth).
+ */
+export type HarnessAuthMode = "subscription" | "api_key";
+
+/**
+ * One `harness_profiles` row on the wire — byte-mirror of `HarnessWire`
+ * (devserver.rs) / `HarnessProfileWire` (src-tauri/settings_cmds.rs), itself the
+ * full 10-field `hylla_settings::HarnessProfile` tuple (SPEC §14.1). Both legs
+ * carry the IDENTICAL shape; enum fields are lowercase string tokens.
+ *
+ * SECURITY (HYLLA.md §12): `api_key_env_var` is the NAME of an env var, NEVER a
+ * secret value — the value stays in the environment/keychain and never crosses
+ * this seam. `updated_at` (Unix seconds) is OUTPUT-only: the backend restamps it
+ * on every upsert, so an inbound value is ignored.
+ */
+export interface HarnessProfile {
+  /** Primary key: harness prefix (`claude`, `codex`, `omp`, …). */
+  prefix: string;
+  /** Interactive launch command. */
+  cmd: string;
+  /** Headless (isolated per-run) launch command. */
+  headless_cmd: string;
+  /** Argument vector (default `[]`). */
+  args: string[];
+  /** Environment overrides (default `{}`). */
+  env: Record<string, string>;
+  /** Working directory; `null` = per-run tmp dir (SPEC §14.1 isolation). */
+  cwd: string | null;
+  /** Config dir seeded with a clean MCP profile (defeats parent inherit). */
+  config_dir: string;
+  /** Optional MCP seed config (arbitrary JSON); `null` = no seed. */
+  mcp_seed: unknown | null;
+  /** stdout parse mode. */
+  output_mode: HarnessOutputMode;
+  /** Per-run timeout (ms); MUST be `> 0` (backend `CHECK` + typed guard). */
+  timeout_ms: number;
+  /** Authentication mode. */
+  api_auth_mode: HarnessAuthMode;
+  /** NAME of the env var holding the API key — NEVER the value; `null` for subscription. */
+  api_key_env_var: string | null;
+  /** Override base URL for the API endpoint; `null` = harness default. */
+  api_base_url: string | null;
+  /** Last-write time as Unix epoch SECONDS — OUTPUT-only (backend restamps). */
+  updated_at: number;
+}
+
+/**
+ * One prompt-registry row on the wire — byte-mirror of devserver `PromptRow` /
+ * src-tauri `PromptTemplateWire`, itself `hylla_settings::PromptTemplate`
+ * (SPEC §14.3). Key = `(node_type, action)`; there is NO generic fallback on
+ * read (HYLLA.md §1) — a missing key fails loud, never a substituted default.
+ */
+export interface PromptTemplate {
+  /** Node-TYPE half of the composite key (e.g. `function`, `module`). */
+  node_type: string;
+  /** ACTION half of the composite key (e.g. `summarize`, `enrich`). */
+  action: string;
+  /** Template body — round-tripped byte-exact (whitespace/fences preserved). */
+  template: string;
+  /** Last-write time as Unix epoch SECONDS — OUTPUT-only (backend restamps). */
+  updated_at: number;
+}
+
+/**
  * Trust-path classification — mirrors `hylla_settings::TrustKind` on-disk tokens
  * (`Dir`→`"dir"`, `Repo`→`"repo"`). Coverage-identical; the split is UX metadata.
  *

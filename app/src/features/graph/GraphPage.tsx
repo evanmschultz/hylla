@@ -13,8 +13,10 @@ import type Graph from "graphology";
 
 import { guardTrust } from "../trust/gate";
 import { TrustDialog } from "../trust/TrustDialog";
+import ArtifactPane from "./ArtifactPane";
 import { GraphCanvas, seedLayout } from "./GraphCanvas";
 import { NodeDetailPanel } from "./NodeDetailPanel";
+import { SearchPane } from "./SearchPane";
 import { baseSigmaSettings, SIGMA_CANVAS_STYLE } from "./sigmaSettings";
 import { useGraphStore } from "./store";
 import { toGraphology } from "./toGraphology";
@@ -136,6 +138,7 @@ function GraphBody(): React.ReactElement {
   const head = useGraphStore((s) => s.head);
   const error = useGraphStore((s) => s.error);
   const revision = useGraphStore((s) => s.revision);
+  const scope = useGraphStore((s) => s.scope);
 
   // Build the graphology model from the current view (idempotent; re-runs only
   // when the view identity changes, i.e. on a head-delta refetch) and seed FA2
@@ -167,6 +170,16 @@ function GraphBody(): React.ReactElement {
   }
 
   if (status === "empty") {
+    // "Ingest a repository" is only the correct affordance when NOTHING is
+    // ingested. `scope === "Corpus"` is a user-chosen whole-corpus PROJECTION
+    // (ArtifactPane's "Whole corpus" toggle, FE3) that can legitimately land
+    // here even on a populated corpus — the decl-level view is a REDUCTION of
+    // raw storage counts, not a 1:1 mirror (live-confirmed: a non-zero corpus
+    // `graph_stats.node_count` can still yield `graph_view.node_total === 0`
+    // for the same scope). Telling the user to re-ingest a corpus that
+    // already has data is actively misleading, so the corpus case gets its
+    // own honest copy instead of reusing the "nothing ingested" message.
+    const isCorpusScope = scope === "Corpus";
     return (
       <main className="flex min-h-dvh items-center justify-center p-6">
         <div
@@ -174,8 +187,17 @@ function GraphBody(): React.ReactElement {
           role="status"
           data-testid="graph-empty"
         >
-          <p className="font-medium text-foreground">Nothing ingested yet</p>
-          <p>Ingest a repository to populate the graph.</p>
+          {isCorpusScope ? (
+            <>
+              <p className="font-medium text-foreground">No nodes in the whole-corpus view</p>
+              <p>This scope's rendered projection is empty — try an individual artifact from the picker.</p>
+            </>
+          ) : (
+            <>
+              <p className="font-medium text-foreground">Nothing ingested yet</p>
+              <p>Ingest a repository to populate the graph.</p>
+            </>
+          )}
         </div>
       </main>
     );
@@ -217,6 +239,11 @@ function GraphBody(): React.ReactElement {
           style={SIGMA_CANVAS_STYLE}
         >
           <GraphCanvas graph={graph} />
+          {/* Search pane lives INSIDE SigmaContainer so it can `useSigma()` to
+              fly the camera to a clicked hit (same context GraphCanvas reads).
+              Remounts with this keyed subtree on refetch (query resets) — see
+              SearchPane's doc for why that is the consistent behavior. */}
+          <SearchPane />
         </SigmaContainer>
         {/* FE1b data-layer acceptance testids retained sr-only (screen-reader +
             Playwright assertable) — the visible HUD lives in GraphCanvas. */}
@@ -262,13 +289,16 @@ function GraphBody(): React.ReactElement {
 
 /**
  * Graph window root: the lifecycle body ({@link GraphBody}) plus the always-mounted
- * trust-gated {@link IngestLauncher}. The launcher sits OUTSIDE the status branches
- * so its {@link TrustDialog} can surface over any state (empty / loading / ready).
+ * trust-gated {@link IngestLauncher} and the {@link ArtifactPane} scope picker (FE3).
+ * Both sit OUTSIDE the status branches so they surface over any state (empty /
+ * loading / ready) — a picker is useful even before the default scope resolves,
+ * and the ingest dialog must reach every lifecycle phase.
  */
 export default function GraphPage(): React.ReactElement {
   return (
     <>
       <GraphBody />
+      <ArtifactPane />
       <IngestLauncher />
     </>
   );

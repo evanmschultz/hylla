@@ -22,6 +22,9 @@ import type {
   ArtifactRef,
   ArtifactSummary,
   EnrichmentCoverage,
+  HarnessAuthMode,
+  HarnessOutputMode,
+  HarnessProfile,
   GraphHead,
   GraphStats,
   GraphView,
@@ -31,6 +34,7 @@ import type {
   NodeDetail,
   NodeId,
   Page,
+  PromptTemplate,
   Scope,
   SearchHit,
   SearchQuery,
@@ -106,10 +110,42 @@ function rowFromDevserver(r: TrustRowWire): TrustedPath {
   };
 }
 
+/** Narrows a raw harness `output_mode` token fail-loud (never `as`-cast). */
+function parseOutputMode(raw: unknown): HarnessOutputMode {
+  if (raw === "json" || raw === "jsonl" || raw === "text") return raw;
+  throw new HyllaClientError(
+    "decode",
+    `unexpected harness output_mode ${JSON.stringify(raw)} (want "json"/"jsonl"/"text")`,
+  );
+}
+
+/** Narrows a raw harness `api_auth_mode` token fail-loud (never `as`-cast). */
+function parseAuthMode(raw: unknown): HarnessAuthMode {
+  if (raw === "subscription" || raw === "api_key") return raw;
+  throw new HyllaClientError(
+    "decode",
+    `unexpected harness api_auth_mode ${JSON.stringify(raw)} (want "subscription"/"api_key")`,
+  );
+}
+
+/**
+ * Re-validates a wire harness row into a {@link HarnessProfile}, narrowing both
+ * enum tokens fail-loud. WHY at the seam: a widened/typo'd backend token would
+ * otherwise be trusted straight into a bogus union member and mis-drive the
+ * profile form — an unexpected token is a typed `decode` error, never coerced.
+ */
+function parseHarnessProfile(raw: HarnessProfile): HarnessProfile {
+  return {
+    ...raw,
+    output_mode: parseOutputMode(raw.output_mode),
+    api_auth_mode: parseAuthMode(raw.api_auth_mode),
+  };
+}
+
 /**
  * The FE-facing Hylla capability surface — the exact method set the graph UI,
- * search box, node inspector, ingest flow, and trust modal consume. Both
- * `createHyllaClient` implementations satisfy this identically.
+ * search box, node inspector, ingest flow, trust modal, and settings screens
+ * consume. Both `createHyllaClient` implementations satisfy this identically.
  */
 export interface HyllaClient {
   /** Every artifact storage tracks, for the artifact picker. */
@@ -146,6 +182,26 @@ export interface HyllaClient {
    * loud when it cuts rows (never a silent cap).
    */
   trustList(limit?: number): Promise<TrustListing>;
+  /** Every harness profile, prefix-ordered + fully drained (both enum tokens re-validated). */
+  harnessList(): Promise<HarnessProfile[]>;
+  /**
+   * Upserts a harness profile (upsert on `prefix`). Fail-loud backend guards:
+   * zero `timeout_ms` / unknown enum token → typed error; `api_key_env_var`
+   * carries only an env-var NAME, never a secret value (HYLLA.md §12).
+   */
+  harnessUpsert(profile: HarnessProfile): Promise<void>;
+  /** Deletes the profile named `prefix` (idempotent from the FE's view). */
+  harnessDelete(prefix: string): Promise<void>;
+  /** Every prompt template, `(node_type, action)`-ordered + fully drained (SPEC §14.3). */
+  promptList(): Promise<PromptTemplate[]>;
+  /**
+   * Upserts the template for `(node_type, action)` (upsert on the composite key).
+   * `template` round-trips byte-exact; there is NO generic fallback on read
+   * (HYLLA.md §1) so an unregistered key stays a fail-loud miss, never a default.
+   */
+  promptUpsert(nodeType: string, action: string, template: string): Promise<void>;
+  /** Deletes the template for `(node_type, action)` (idempotent from the FE's view). */
+  promptDelete(nodeType: string, action: string): Promise<void>;
 }
 
 /**
@@ -266,6 +322,74 @@ class HyllaTransportClient implements HyllaClient {
       return { items: items.slice(0, limit), truncated: true };
     }
     return { items, truncated: false };
+  }
+
+  async harnessList(): Promise<HarnessProfile[]> {
+    const t = this.transport;
+    const rows =
+      t.kind === "tauri"
+        ? await tauriInvoke<HarnessProfile[]>("hylla_harness_list")
+        : await httpRequest<HarnessProfile[]>(t.baseUrl, "/harness");
+    return rows.map(parseHarnessProfile);
+  }
+
+  async harnessUpsert(profile: HarnessProfile): Promise<void> {
+    const t = this.transport;
+    if (t.kind === "tauri") {
+      // Tauri `hylla_harness_upsert` takes the wire tuple under a `profile` arg.
+      await tauriInvoke("hylla_harness_upsert", { profile });
+      return;
+    }
+    // devserver: `POST /harness` with the wire tuple as the body (204 on success).
+    await httpRequest<null>(t.baseUrl, "/harness", { body: profile });
+  }
+
+  async harnessDelete(prefix: string): Promise<void> {
+    const t = this.transport;
+    if (t.kind === "tauri") {
+      // Tauri returns `true`/`false` (removed vs already-absent) — discarded: an
+      // absent row is a no-op success from the FE's idempotent-delete view.
+      await tauriInvoke<boolean>("hylla_harness_delete", { prefix });
+      return;
+    }
+    // devserver: `DELETE /harness?prefix=<p>` (204 removed / 404 absent → http err).
+    await httpRequest<null>(t.baseUrl, "/harness", { method: "DELETE", query: { prefix } });
+  }
+
+  async promptList(): Promise<PromptTemplate[]> {
+    const t = this.transport;
+    // Wire shape is fixed (4 scalar fields); no enum to re-narrow, so the drained
+    // rows pass straight through — the byte-exact `template` is the load-bearing bit.
+    return t.kind === "tauri"
+      ? tauriInvoke<PromptTemplate[]>("hylla_prompt_list")
+      : httpRequest<PromptTemplate[]>(t.baseUrl, "/prompt");
+  }
+
+  async promptUpsert(nodeType: string, action: string, template: string): Promise<void> {
+    const t = this.transport;
+    if (t.kind === "tauri") {
+      // Tauri `hylla_prompt_upsert` takes the three key/body parts as named args.
+      await tauriInvoke("hylla_prompt_upsert", { nodeType, action, template });
+      return;
+    }
+    // devserver: `POST /prompt` with `{node_type, action, template}` (204 on success).
+    await httpRequest<null>(t.baseUrl, "/prompt", {
+      body: { node_type: nodeType, action, template },
+    });
+  }
+
+  async promptDelete(nodeType: string, action: string): Promise<void> {
+    const t = this.transport;
+    if (t.kind === "tauri") {
+      // Returns removed/already-absent bool — discarded (idempotent-delete view).
+      await tauriInvoke<boolean>("hylla_prompt_delete", { nodeType, action });
+      return;
+    }
+    // devserver: `DELETE /prompt?node_type=&action=` (204 removed / 404 absent).
+    await httpRequest<null>(t.baseUrl, "/prompt", {
+      method: "DELETE",
+      query: { node_type: nodeType, action },
+    });
   }
 }
 

@@ -109,18 +109,24 @@ export function resolveFeApiUrl(): string {
 export type HttpQuery = Record<string, string | undefined>;
 
 /**
- * Low-level HTTP call against the devserver. `body` present ⇒ POST JSON;
- * else GET with `query`. Every non-2xx becomes a `kind: "http"`
- * {@link HyllaClientError} (with the status + response text), a fetch throw a
- * `kind: "network"`, and a JSON parse failure a `kind: "decode"` — so no
- * failure ever returns a bogus value or is swallowed.
+ * Low-level HTTP call against the devserver. Method inference: explicit
+ * `method` wins; else `body` present ⇒ POST JSON, else GET with `query` (the
+ * `DELETE /harness?prefix=` route needs the explicit override — it carries a
+ * query but no body, which would otherwise infer GET). Every non-2xx becomes a
+ * `kind: "http"` {@link HyllaClientError} (with the status + response text), a
+ * fetch throw a `kind: "network"`, and a JSON parse failure a `kind: "decode"` —
+ * so no failure ever returns a bogus value or is swallowed.
+ *
+ * A `204 No Content` body (the harness upsert/delete routes) parses to
+ * `null as T` rather than a decode error — an empty body is the success signal,
+ * not malformed JSON.
  *
  * @typeParam T the decoded response shape (caller-asserted against the Rust DTO)
  */
 export async function httpRequest<T>(
   baseUrl: string,
   path: string,
-  opts?: { query?: HttpQuery; body?: unknown },
+  opts?: { query?: HttpQuery; body?: unknown; method?: "GET" | "POST" | "DELETE" },
 ): Promise<T> {
   const url = new URL(path, baseUrl);
   if (opts?.query) {
@@ -129,10 +135,11 @@ export async function httpRequest<T>(
     }
   }
   const hasBody = opts?.body !== undefined;
+  const method = opts?.method ?? (hasBody ? "POST" : "GET");
   let res: Response;
   try {
     res = await fetch(url, {
-      method: hasBody ? "POST" : "GET",
+      method,
       headers: hasBody ? { "content-type": "application/json" } : undefined,
       body: hasBody ? JSON.stringify(opts?.body) : undefined,
       // Hard deadline: a hung route aborts as a `TimeoutError` DOMException,
@@ -153,6 +160,9 @@ export async function httpRequest<T>(
       status: res.status,
     });
   }
+  // A 204 (or otherwise empty body) is a success signal, not JSON — return
+  // `null as T` instead of tripping the decode path on `""` (harness routes).
+  if (res.status === 204) return null as T;
   try {
     return (await res.json()) as T;
   } catch (cause) {
