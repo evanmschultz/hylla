@@ -80,6 +80,23 @@ Bridge + read-cage are DONE and live-proven. Remaining: **V3b/G13 → G14-C (beh
 ~6–8 units total (G7×4, G14-C, V3b, G12). Orchestration dogfood (Hylla running its own build
 agents) additionally wants W1b + §3.6 codex routing. Everything else is polish, not blocker.
 
+## 4b. LSP RULING (DL-40, dev 2026-07-14 EOD) — REQUIRED for proper GDD
+
+- **BYO-LSP ratified**: Hylla never bundles language servers. Devs bring system binaries (18 FE
+  presets + user-defined). Supersedes SPEC §1.1.12's Go-era "distribution bundles LSPs" —
+  SPEC amendment unit owed (also: state BYO + fail-loud posture user-facing; today it's nowhere).
+- **HARD GATE (not built yet — new GDD-group unit)**: missing LSP for a language = SCREAM (typed
+  error, FE + MCP surfaced) and **GDD code edits REFUSE** for that language. Same for parsing:
+  no bage grammar = typed GDD refusal. Never a silent degraded edit.
+- **Cross-repo work in `../bage` (we own it) — REQUIRED**: persistent-LSP lifecycle +
+  hover/goto-def/find-refs (bage's known gaps). GDD needs this to work properly; no hylla-side
+  workaround.
+- **Edge-resolution reality (SPEC §1.1.11)**: ratified invariant = LSP-required for graph
+  creation (tree-sitter cannot resolve cross-file calls/aliases/vendoring — those ARE the dep
+  edges). Shipped ingest is tree-sitter-static-only = the grammar-walk FALLBACK tier. Trust
+  reconciliation: untrusted ingest stays static-only PERMANENTLY (LSPs execute code-adjacent
+  tooling); TRUSTED repos get LSP-assisted edge resolution. New lane, sequence with Track S/GDD.
+
 ## 5. MISSING REAL E2E (carried forward deliberately — the honest gaps)
 
 - **G12 does not exist yet**: no e2e proves an agent with Read/Edit/Write DENIED completes a full
