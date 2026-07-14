@@ -1,5 +1,6 @@
 pub mod hylla;
 pub mod modules;
+pub mod settings_cmds;
 pub mod trust;
 
 use modules::{agent, fs, git, history, lsp, net, pty, secrets, shell, workspace};
@@ -286,6 +287,13 @@ pub fn run() {
             trust::hylla_trust_check,
             trust::hylla_trust_set,
             trust::hylla_trust_list,
+            settings_cmds::hylla_harness_list,
+            settings_cmds::hylla_harness_upsert,
+            settings_cmds::hylla_harness_delete,
+            settings_cmds::hylla_prompt_list,
+            settings_cmds::hylla_prompt_upsert,
+            settings_cmds::hylla_prompt_get,
+            settings_cmds::hylla_prompt_delete,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -1,0 +1,578 @@
+//! Tauri settings commands: `settings.db`'s harness-profile + prompt-template
+//! CRUD surfaces (FE4a; SPEC §14.1 harness tuple, §14.3 prompt registry).
+//!
+//! Thin `#[tauri::command]` wrappers over [`hylla_settings::SettingsDb`],
+//! mirroring the HTTP shims in `hylla-fe-api`'s devserver so the Tauri app and
+//! the Playwright devserver expose ONE settings vocabulary. `OutputMode` /
+//! `ApiAuthMode` carry no serde, so the wire uses lowercase string tokens
+//! ([`output_mode_str`]/[`parse_output_mode`], …); an unknown token is a typed
+//! IPC `Err`, never a silent default-coerce (HYLLA.md §3 fail-loud).
+//!
+//! SECURITY (HYLLA.md §12, acceptance-2): the wire harness type
+//! ([`HarnessProfileWire`]) carries the API-key env-var NAME
+//! ([`HarnessProfileWire::api_key_env_var`]) and NEVER a secret value — proven
+//! at compile time by [`tests::wire_has_no_secret_value_field`] (a total
+//! destructure that a future value field would break). The library mirrors this
+//! at the type + schema level (`hylla_settings::harness::no_secret_value_field`).
+//!
+//! WHY a donor for upsert: [`HarnessProfile::updated_at`] is a
+//! `time::OffsetDateTime`, but `time` is only a TRANSITIVE dep here (can't be
+//! named to construct a value). `harness_upsert` restamps `updated_at = now()`
+//! regardless, so the wire→profile step copies the field from a startup-captured
+//! donor row ([`crate::hylla::HyllaState::harness_ts_donor`]); the value is
+//! overwritten before it ever reaches storage. Output uses the inherent
+//! `unix_timestamp()` accessor (no import needed) for the same reason.
+//!
+//! Each command is a one-liner over a plain `*_impl` fn taking `&SettingsDb`
+//! (harness upsert also a `&HarnessProfile` donor) so the bodies stay
+//! unit-testable against a real in-memory `settings.db` without booting Tauri —
+//! the `crate::trust` module's off-Tauri-testable pattern.
+
+use std::collections::BTreeMap;
+
+use camino::Utf8PathBuf;
+use hylla_settings::{ApiAuthMode, HarnessProfile, OutputMode, SettingsDb};
+use tauri::State;
+
+use crate::hylla::HyllaState;
+
+/// The full 10-field harness tuple on the wire (SPEC §14.1), enum fields as
+/// lowercase string tokens. `updated_at` (Unix seconds) is OUTPUT-only —
+/// `harness_upsert` restamps it, so any inbound value is ignored.
+///
+/// There is deliberately NO api-key VALUE field: `api_key_env_var` is the NAME
+/// of the env var a run reads its key from (HYLLA.md §12). Adding a value field
+/// would break [`tests::wire_has_no_secret_value_field`]'s total destructure.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct HarnessProfileWire {
+    /// Primary key: harness prefix (`claude`, `codex`, `omp`, …).
+    pub prefix: String,
+    /// Interactive launch command.
+    pub cmd: String,
+    /// Headless (isolated per-run) launch command.
+    pub headless_cmd: String,
+    /// Argument vector.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Environment overrides.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Working dir; `None` = per-run tmp dir (SPEC §14.1 isolation).
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Config dir seeded with a clean MCP profile.
+    pub config_dir: String,
+    /// Optional MCP seed config; `None` = no seed.
+    #[serde(default)]
+    pub mcp_seed: Option<serde_json::Value>,
+    /// stdout parse mode wire token (`json` / `jsonl` / `text`).
+    pub output_mode: String,
+    /// Per-run timeout in ms; MUST be `> 0` (crate rejects `0`, fail-loud).
+    pub timeout_ms: u64,
+    /// Auth mode wire token (`subscription` / `api_key`).
+    pub api_auth_mode: String,
+    /// NAME of the env var holding the API key — NEVER the value; `None` for
+    /// subscription auth.
+    #[serde(default)]
+    pub api_key_env_var: Option<String>,
+    /// Override base URL; `None` = harness default.
+    #[serde(default)]
+    pub api_base_url: Option<String>,
+    /// Last-write time (Unix seconds), OUTPUT-only (restamped on upsert).
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+/// One prompt-template row on the wire; `updated_at` = Unix seconds.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PromptTemplateWire {
+    /// Node type half of the `(node_type, action)` key.
+    pub node_type: String,
+    /// Action half of the `(node_type, action)` key.
+    pub action: String,
+    /// The template body.
+    pub template: String,
+    /// Last-write time (Unix seconds).
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+/// [`OutputMode`] → wire token.
+fn output_mode_str(m: OutputMode) -> &'static str {
+    match m {
+        OutputMode::Json => "json",
+        OutputMode::Jsonl => "jsonl",
+        OutputMode::Text => "text",
+    }
+}
+
+/// Wire token → [`OutputMode`]; an unknown token is a typed IPC error
+/// (fail-loud — never default-coerced).
+fn parse_output_mode(s: &str) -> Result<OutputMode, String> {
+    match s {
+        "json" => Ok(OutputMode::Json),
+        "jsonl" => Ok(OutputMode::Jsonl),
+        "text" => Ok(OutputMode::Text),
+        other => Err(format!(
+            "unknown output_mode {other:?} (expected \"json\", \"jsonl\", or \"text\")"
+        )),
+    }
+}
+
+/// [`ApiAuthMode`] → wire token.
+fn auth_mode_str(m: ApiAuthMode) -> &'static str {
+    match m {
+        ApiAuthMode::Subscription => "subscription",
+        ApiAuthMode::ApiKey => "api_key",
+    }
+}
+
+/// Wire token → [`ApiAuthMode`]; an unknown token is a typed IPC error
+/// (fail-loud — never default-coerced).
+fn parse_auth_mode(s: &str) -> Result<ApiAuthMode, String> {
+    match s {
+        "subscription" => Ok(ApiAuthMode::Subscription),
+        "api_key" => Ok(ApiAuthMode::ApiKey),
+        other => Err(format!(
+            "unknown api_auth_mode {other:?} (expected \"subscription\" or \"api_key\")"
+        )),
+    }
+}
+
+/// Projects a stored [`HarnessProfile`] to its wire form (enums stringified,
+/// `updated_at` as Unix seconds via the inherent accessor).
+fn to_wire_profile(p: HarnessProfile) -> HarnessProfileWire {
+    HarnessProfileWire {
+        prefix: p.prefix,
+        cmd: p.cmd,
+        headless_cmd: p.headless_cmd,
+        args: p.args,
+        env: p.env,
+        cwd: p.cwd.map(Utf8PathBuf::into_string),
+        config_dir: p.config_dir.into_string(),
+        mcp_seed: p.mcp_seed,
+        output_mode: output_mode_str(p.output_mode).into(),
+        timeout_ms: p.timeout_ms,
+        api_auth_mode: auth_mode_str(p.api_auth_mode).into(),
+        api_key_env_var: p.api_key_env_var,
+        api_base_url: p.api_base_url,
+        updated_at: p.updated_at.unix_timestamp(),
+    }
+}
+
+/// Wire → [`HarnessProfile`]. Unknown enum tokens fail loud; `updated_at` is
+/// copied from `donor` (the un-nameable `OffsetDateTime` workaround) and is
+/// overwritten by `harness_upsert`'s restamp before it reaches storage.
+fn from_wire_profile(
+    wire: HarnessProfileWire,
+    donor: &HarnessProfile,
+) -> Result<HarnessProfile, String> {
+    Ok(HarnessProfile {
+        prefix: wire.prefix,
+        cmd: wire.cmd,
+        headless_cmd: wire.headless_cmd,
+        args: wire.args,
+        env: wire.env,
+        cwd: wire.cwd.map(Utf8PathBuf::from),
+        config_dir: Utf8PathBuf::from(wire.config_dir),
+        mcp_seed: wire.mcp_seed,
+        output_mode: parse_output_mode(&wire.output_mode)?,
+        timeout_ms: wire.timeout_ms,
+        api_auth_mode: parse_auth_mode(&wire.api_auth_mode)?,
+        api_key_env_var: wire.api_key_env_var,
+        api_base_url: wire.api_base_url,
+        updated_at: donor.updated_at,
+    })
+}
+
+/// Projects a stored [`hylla_settings::PromptTemplate`] to its wire form.
+fn to_wire_prompt(p: hylla_settings::PromptTemplate) -> PromptTemplateWire {
+    PromptTemplateWire {
+        node_type: p.node_type,
+        action: p.action,
+        template: p.template,
+        updated_at: p.updated_at.unix_timestamp(),
+    }
+}
+
+// --- harness ----------------------------------------------------------------
+
+/// Off-Tauri core of [`hylla_harness_list`]: every profile, fully drained
+/// (harness sets are small — no `limit`, so no cap to report).
+async fn harness_list_impl(settings: &SettingsDb) -> Result<Vec<HarnessProfileWire>, String> {
+    let listing = settings
+        .harness_list(None)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(listing.items.into_iter().map(to_wire_profile).collect())
+}
+
+/// Lists every harness profile ordered by prefix (fully drained) for the FE's
+/// harness settings screen.
+#[tauri::command]
+pub async fn hylla_harness_list(
+    state: State<'_, HyllaState>,
+) -> Result<Vec<HarnessProfileWire>, String> {
+    harness_list_impl(state.settings()).await
+}
+
+/// Off-Tauri core of [`hylla_harness_upsert`]: parses enum tokens (fail-loud on
+/// unknown) then upserts. Zero `timeout_ms` is rejected by the crate before any
+/// write ([`hylla_settings::SettingsError::InvalidTimeout`]).
+async fn harness_upsert_impl(
+    settings: &SettingsDb,
+    donor: &HarnessProfile,
+    wire: HarnessProfileWire,
+) -> Result<(), String> {
+    let profile = from_wire_profile(wire, donor)?;
+    settings
+        .harness_upsert(&profile)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Upserts a harness profile (upsert on `prefix`). Unknown `output_mode` /
+/// `api_auth_mode` token or `timeout_ms == 0` fails loud; no secret VALUE is
+/// ever accepted (the wire carries only the key env-var NAME).
+#[tauri::command]
+pub async fn hylla_harness_upsert(
+    state: State<'_, HyllaState>,
+    profile: HarnessProfileWire,
+) -> Result<(), String> {
+    harness_upsert_impl(state.settings(), state.harness_ts_donor(), profile).await
+}
+
+/// Off-Tauri core of [`hylla_harness_delete`]; `true` iff a row was removed.
+async fn harness_delete_impl(settings: &SettingsDb, prefix: &str) -> Result<bool, String> {
+    settings
+        .harness_delete(prefix)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Deletes the harness profile named `prefix`; returns `true` if one was
+/// removed, `false` if it was already absent.
+#[tauri::command]
+pub async fn hylla_harness_delete(
+    state: State<'_, HyllaState>,
+    prefix: String,
+) -> Result<bool, String> {
+    harness_delete_impl(state.settings(), &prefix).await
+}
+
+// --- prompt -----------------------------------------------------------------
+
+/// Off-Tauri core of [`hylla_prompt_list`]: every template, fully drained.
+async fn prompt_list_impl(settings: &SettingsDb) -> Result<Vec<PromptTemplateWire>, String> {
+    let listing = settings
+        .prompt_list(None)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(listing.items.into_iter().map(to_wire_prompt).collect())
+}
+
+/// Lists every prompt template ordered by `(node_type, action)` (fully drained)
+/// for the FE's prompt registry screen.
+#[tauri::command]
+pub async fn hylla_prompt_list(
+    state: State<'_, HyllaState>,
+) -> Result<Vec<PromptTemplateWire>, String> {
+    prompt_list_impl(state.settings()).await
+}
+
+/// Off-Tauri core of [`hylla_prompt_upsert`].
+async fn prompt_upsert_impl(
+    settings: &SettingsDb,
+    node_type: &str,
+    action: &str,
+    template: &str,
+) -> Result<(), String> {
+    settings
+        .prompt_upsert(node_type, action, template)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Upserts the template for `(node_type, action)` (per type × action — NO
+/// generic fallback exists on read).
+#[tauri::command]
+pub async fn hylla_prompt_upsert(
+    state: State<'_, HyllaState>,
+    node_type: String,
+    action: String,
+    template: String,
+) -> Result<(), String> {
+    prompt_upsert_impl(state.settings(), &node_type, &action, &template).await
+}
+
+/// Off-Tauri core of [`hylla_prompt_get`]: a `(node_type, action)` miss is the
+/// crate's typed fail-loud `PromptNotFound`, surfaced verbatim — NEVER a
+/// silently-substituted default template (HYLLA.md §1).
+async fn prompt_get_impl(
+    settings: &SettingsDb,
+    node_type: &str,
+    action: &str,
+) -> Result<PromptTemplateWire, String> {
+    let template = settings
+        .prompt_get(node_type, action)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(to_wire_prompt(template))
+}
+
+/// Fetches the template for `(node_type, action)`. A miss is a typed IPC error
+/// (fail-loud, exact key in the message) — there is NO generic fallback.
+#[tauri::command]
+pub async fn hylla_prompt_get(
+    state: State<'_, HyllaState>,
+    node_type: String,
+    action: String,
+) -> Result<PromptTemplateWire, String> {
+    prompt_get_impl(state.settings(), &node_type, &action).await
+}
+
+/// Off-Tauri core of [`hylla_prompt_delete`]; `true` iff a row was removed.
+async fn prompt_delete_impl(
+    settings: &SettingsDb,
+    node_type: &str,
+    action: &str,
+) -> Result<bool, String> {
+    settings
+        .prompt_delete(node_type, action)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Deletes the template for `(node_type, action)`; returns `true` if one was
+/// removed, `false` if it was already absent.
+#[tauri::command]
+pub async fn hylla_prompt_delete(
+    state: State<'_, HyllaState>,
+    node_type: String,
+    action: String,
+) -> Result<bool, String> {
+    prompt_delete_impl(state.settings(), &node_type, &action).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn db() -> SettingsDb {
+        SettingsDb::open_in_memory().await.expect("open settings")
+    }
+
+    /// Seeds defaults and returns a donor profile supplying the un-nameable
+    /// `OffsetDateTime` for wire→profile construction (mirrors the app's
+    /// startup capture).
+    async fn seeded_with_donor(db: &SettingsDb) -> HarnessProfile {
+        db.seed_default_harness_profiles().await.expect("seed");
+        db.harness_list(Some(1))
+            .await
+            .expect("list")
+            .items
+            .into_iter()
+            .next()
+            .expect("a seeded donor row")
+    }
+
+    fn sample_wire(prefix: &str, timeout_ms: u64) -> HarnessProfileWire {
+        let mut env = BTreeMap::new();
+        env.insert("FOO".into(), "bar".into());
+        env.insert("BAZ".into(), "qux".into());
+        HarnessProfileWire {
+            prefix: prefix.into(),
+            cmd: "x".into(),
+            headless_cmd: "x -q".into(),
+            args: vec!["a".into(), "b c".into(), "--flag=1".into()],
+            env,
+            cwd: None,
+            config_dir: "cfg".into(),
+            mcp_seed: Some(serde_json::json!({ "mcpServers": {} })),
+            output_mode: "jsonl".into(),
+            timeout_ms,
+            api_auth_mode: "api_key".into(),
+            api_key_env_var: Some("MY_KEY_NAME".into()),
+            api_base_url: Some("https://example.test/v1".into()),
+            updated_at: 0,
+        }
+    }
+
+    /// Acceptance (1): harness CRUD round-trips through the wire — upsert then
+    /// list preserves args/env/config exactly; delete removes it.
+    #[tokio::test]
+    async fn harness_crud_roundtrip_through_wire() {
+        let db = db().await;
+        let donor = seeded_with_donor(&db).await;
+
+        harness_upsert_impl(&db, &donor, sample_wire("mine", 90_000))
+            .await
+            .expect("upsert");
+
+        let listed = harness_list_impl(&db).await.expect("list");
+        let got = listed
+            .iter()
+            .find(|p| p.prefix == "mine")
+            .expect("upserted row present");
+        assert_eq!(got.args, vec!["a", "b c", "--flag=1"]);
+        assert_eq!(got.env.get("FOO").map(String::as_str), Some("bar"));
+        assert_eq!(got.env.get("BAZ").map(String::as_str), Some("qux"));
+        assert_eq!(got.config_dir, "cfg");
+        assert_eq!(got.output_mode, "jsonl");
+        assert_eq!(got.api_auth_mode, "api_key");
+        assert_eq!(got.api_key_env_var.as_deref(), Some("MY_KEY_NAME"));
+        assert_eq!(got.timeout_ms, 90_000);
+        assert!(got.updated_at > 0, "upsert restamped updated_at");
+
+        assert!(
+            harness_delete_impl(&db, "mine").await.expect("delete"),
+            "delete removed the row"
+        );
+        assert!(
+            !harness_list_impl(&db)
+                .await
+                .expect("list")
+                .iter()
+                .any(|p| p.prefix == "mine"),
+            "deleted row gone"
+        );
+        // Deleting an absent prefix reports false, never errors.
+        assert!(!harness_delete_impl(&db, "mine").await.expect("re-delete"));
+    }
+
+    /// Acceptance (1): the three seeded defaults are visible through the list
+    /// command (claude / codex / omp).
+    #[tokio::test]
+    async fn seeded_defaults_visible_through_list() {
+        let db = db().await;
+        db.seed_default_harness_profiles().await.expect("seed");
+        let listed = harness_list_impl(&db).await.expect("list");
+        let prefixes: Vec<&str> = listed.iter().map(|p| p.prefix.as_str()).collect();
+        for want in ["claude", "codex", "omp"] {
+            assert!(
+                prefixes.contains(&want),
+                "seeded {want:?} visible: {prefixes:?}"
+            );
+        }
+    }
+
+    /// Zero `timeout_ms` is rejected before any write (fail-loud, delegated to
+    /// the crate); nothing lands.
+    #[tokio::test]
+    async fn zero_timeout_rejected_no_write() {
+        let db = db().await;
+        let donor = seeded_with_donor(&db).await;
+        assert!(
+            harness_upsert_impl(&db, &donor, sample_wire("z", 0))
+                .await
+                .is_err(),
+            "zero timeout rejected"
+        );
+        assert!(
+            !harness_list_impl(&db)
+                .await
+                .expect("list")
+                .iter()
+                .any(|p| p.prefix == "z"),
+            "no zero-timeout row leaked"
+        );
+    }
+
+    /// Unknown enum wire tokens (output_mode / api_auth_mode) fail loud and
+    /// never reach the db.
+    #[tokio::test]
+    async fn unknown_enum_tokens_fail_loud() {
+        let db = db().await;
+        let donor = seeded_with_donor(&db).await;
+
+        let mut bad_mode = sample_wire("bm", 1000);
+        bad_mode.output_mode = "yaml".into();
+        assert!(harness_upsert_impl(&db, &donor, bad_mode).await.is_err());
+
+        let mut bad_auth = sample_wire("ba", 1000);
+        bad_auth.api_auth_mode = "oauth2".into();
+        assert!(harness_upsert_impl(&db, &donor, bad_auth).await.is_err());
+
+        assert!(
+            !harness_list_impl(&db)
+                .await
+                .expect("list")
+                .iter()
+                .any(|p| p.prefix == "bm" || p.prefix == "ba"),
+            "no bad-token row leaked"
+        );
+    }
+
+    /// Acceptance (2), compile-time proof: destructuring EVERY field of
+    /// [`HarnessProfileWire`] without `..` — a future secret-VALUE field
+    /// (`api_key`, `api_secret`, …) would fail to compile, forcing review. The
+    /// sole credential-shaped field holds a NAME, never a value.
+    #[test]
+    fn wire_has_no_secret_value_field() {
+        let HarnessProfileWire {
+            prefix: _,
+            cmd: _,
+            headless_cmd: _,
+            args: _,
+            env: _,
+            cwd: _,
+            config_dir: _,
+            mcp_seed: _,
+            output_mode: _,
+            timeout_ms: _,
+            api_auth_mode: _,
+            api_key_env_var,
+            api_base_url: _,
+            updated_at: _,
+        } = sample_wire("k", 1);
+        assert_eq!(api_key_env_var.as_deref(), Some("MY_KEY_NAME"));
+    }
+
+    /// Acceptance (1): prompt CRUD round-trips — upsert/get/list/delete over the
+    /// wire; a miss is a typed fail-loud error (NO generic fallback).
+    #[tokio::test]
+    async fn prompt_crud_roundtrip_and_miss_fails_loud() {
+        let db = db().await;
+        prompt_upsert_impl(&db, "function", "summarize", "T1")
+            .await
+            .expect("upsert");
+        let got = prompt_get_impl(&db, "function", "summarize")
+            .await
+            .expect("get");
+        assert_eq!(got.template, "T1");
+        assert!(got.updated_at > 0);
+
+        // Overwrite same key.
+        prompt_upsert_impl(&db, "function", "summarize", "T2")
+            .await
+            .expect("overwrite");
+        assert_eq!(
+            prompt_get_impl(&db, "function", "summarize")
+                .await
+                .expect("get")
+                .template,
+            "T2"
+        );
+
+        // A DIFFERENT action is a miss → typed fail-loud error, no fallback.
+        let err = prompt_get_impl(&db, "function", "translate")
+            .await
+            .expect_err("miss must error");
+        assert!(
+            err.contains("translate"),
+            "error names the missing key: {err}"
+        );
+
+        assert_eq!(prompt_list_impl(&db).await.expect("list").len(), 1);
+        assert!(prompt_delete_impl(&db, "function", "summarize")
+            .await
+            .expect("delete"));
+        assert!(prompt_list_impl(&db).await.expect("list").is_empty());
+        assert!(
+            !prompt_delete_impl(&db, "function", "summarize")
+                .await
+                .expect("re-delete"),
+            "deleting an absent template reports false"
+        );
+    }
+}

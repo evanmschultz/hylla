@@ -22,7 +22,7 @@ use hylla_fe_api::{
 };
 use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
-use hylla_settings::SettingsDb;
+use hylla_settings::{HarnessProfile, SettingsDb};
 use hylla_storage::{GraphHead, Storage};
 use hylla_storage_libsql::LibsqlStorage;
 use tauri::State;
@@ -38,14 +38,29 @@ pub struct HyllaState {
     /// surface ([`crate::trust`]) via [`HyllaState::settings`]; more consumers
     /// (harness/workflow crates) land later.
     settings: SettingsDb,
+    /// A seeded harness row captured at startup, held ONLY to supply a
+    /// `time::OffsetDateTime` value for the settings commands' wire→
+    /// [`HarnessProfile`] conversion ([`crate::settings_cmds`]): `time` is a
+    /// transitive-only dep here so its type can't be named to construct one,
+    /// and `harness_upsert` overwrites `updated_at = now()` regardless — any
+    /// real value is correct. Mirrors the devserver's `harness_ts_donor`.
+    harness_ts_donor: HarnessProfile,
 }
 
 impl HyllaState {
     /// Borrows the open `settings.db` handle. The trust authority surface
-    /// ([`crate::trust`]) gates GDD/edit trust decisions through it; kept an
-    /// accessor (not a `pub` field) so the handle stays module-owned.
+    /// ([`crate::trust`]) gates GDD/edit trust decisions through it; the
+    /// settings commands ([`crate::settings_cmds`]) drive harness/prompt CRUD
+    /// through it. Kept an accessor (not a `pub` field) so the handle stays
+    /// module-owned.
     pub(crate) fn settings(&self) -> &SettingsDb {
         &self.settings
+    }
+
+    /// Borrows the startup-captured harness donor — see [`HyllaState`]'s field
+    /// doc for WHY a donor row exists (the un-nameable `OffsetDateTime`).
+    pub(crate) fn harness_ts_donor(&self) -> &HarnessProfile {
+        &self.harness_ts_donor
     }
 }
 
@@ -224,9 +239,32 @@ async fn build_state_with(
 
     // Open + migrate `settings.db` at the same persistent root; held for life.
     let settings = SettingsDb::open(&dirs.settings_db.path).await?;
+    let harness_ts_donor = seed_and_capture_donor(&settings).await?;
 
     let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(storage));
-    Ok(HyllaState { api, settings })
+    Ok(HyllaState {
+        api,
+        settings,
+        harness_ts_donor,
+    })
+}
+
+/// Idempotently seeds the default harness profiles (SPEC §14.1 — so the FE
+/// harness list is never empty on first run) and returns one row as the
+/// [`HyllaState::harness_ts_donor`]. Seeding always leaves ≥3 rows, so the
+/// capture never fails on a real db; an empty result is a loud error, never a
+/// silent skip.
+async fn seed_and_capture_donor(
+    settings: &SettingsDb,
+) -> Result<HarnessProfile, Box<dyn std::error::Error>> {
+    settings.seed_default_harness_profiles().await?;
+    settings
+        .harness_list(Some(1))
+        .await?
+        .items
+        .into_iter()
+        .next()
+        .ok_or_else(|| "seed_default_harness_profiles produced no rows".into())
 }
 
 /// Blocks the setup thread to build the real, on-disk [`HyllaState`] at the
@@ -261,7 +299,15 @@ mod tests {
         let storage = Arc::new(storage);
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(storage.clone()));
         let settings = SettingsDb::open_in_memory().await.expect("settings");
-        (HyllaState { api, settings }, storage)
+        let harness_ts_donor = seed_and_capture_donor(&settings).await.expect("donor");
+        (
+            HyllaState {
+                api,
+                settings,
+                harness_ts_donor,
+            },
+            storage,
+        )
     }
 
     /// Acceptance (a): `build_state_with(Some(base))` twice sequentially, with an
