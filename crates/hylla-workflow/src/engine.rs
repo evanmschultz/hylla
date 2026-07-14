@@ -2378,28 +2378,59 @@ mod tests {
         );
     }
 
-    /// AC5 (cancellation): cancelling while a predicate busy-loops still JOINS the
-    /// blocking eval task (bounded by the hook deadline) and reports `Cancelled` —
-    /// no detached quickjs thread outlives the run.
-    #[tokio::test]
-    async fn conditional_cancel_joins_blocking_eval() {
-        let (_tmp, cache) = cache_dir();
-        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
-        let d = cond_def(
-            Inputs::new(),
-            vec![
-                arm(Some("(() => { while (true) {} })()"), "t"),
-                arm(None, "d"),
-            ],
-        );
-        let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
-        let cancel = CancelToken::new();
-        let c2 = cancel.clone();
-        let run = tokio::spawn(async move { engine.run(seeded_spec("r", d, 1), cancel).await });
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        c2.cancel();
-        let r = run.await.expect("join run").expect("run");
-        assert_eq!(r.status, RunStatus::Cancelled);
+    /// AC5 (cancellation) + W9-D falsifier RIDER: cancelling while a predicate
+    /// busy-loops must JOIN the blocking eval task BEFORE `run` returns — no
+    /// detached quickjs thread outlives the run. LOCKED via blocking-pool
+    /// saturation: the runtime is built with a SINGLE blocking thread, so the
+    /// parked `while(true)` predicate owns it until its 1s hook deadline. Once
+    /// `run` returns `Cancelled`, a probe `spawn_blocking` MUST complete fast —
+    /// proving the eval task was reaped (the `handle.await` at `run_conditional`'s
+    /// cancel arm ran). Delete that join and the detached predicate still owns the
+    /// sole blocking thread, the probe queues behind it, and the 300ms timeout
+    /// trips → this test FAILS (the join is load-bearing, not decorative).
+    #[test]
+    fn conditional_cancel_joins_blocking_eval() {
+        use std::sync::atomic::AtomicBool;
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let (_tmp, cache) = cache_dir();
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            let d = cond_def(
+                Inputs::new(),
+                vec![
+                    arm(Some("(() => { while (true) {} })()"), "t"),
+                    arm(None, "d"),
+                ],
+            );
+            let engine = Engine::new(fake, cache, emitter().await, 4, RetryPolicy::none());
+            let cancel = CancelToken::new();
+            let c2 = cancel.clone();
+            let run = tokio::spawn(async move { engine.run(seeded_spec("r", d, 1), cancel).await });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            c2.cancel();
+            let r = run.await.expect("join run").expect("run");
+            assert_eq!(r.status, RunStatus::Cancelled);
+
+            // Join-lock probe: the sole blocking thread must be FREE now. Without
+            // the cancel-arm join the detached predicate holds it until the 1s
+            // deadline, so this probe cannot complete within 300ms.
+            let marker = Arc::new(AtomicBool::new(false));
+            let m2 = marker.clone();
+            let probe = tokio::task::spawn_blocking(move || m2.store(true, Ordering::SeqCst));
+            tokio::time::timeout(Duration::from_millis(300), probe)
+                .await
+                .expect("blocking thread free ⇒ predicate eval was joined")
+                .expect("probe join");
+            assert!(
+                marker.load(Ordering::SeqCst),
+                "probe ran ⇒ join reaped the eval task"
+            );
+        });
     }
 
     /// AC6/AC7 (same-seed byte replay): two fresh runs (distinct run ids, distinct
