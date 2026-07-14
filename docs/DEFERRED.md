@@ -84,6 +84,13 @@ trust_resid[2]{id,what,why_accepted,revisit}:
   TR2,"settings-layer trust match is lexical (no symlink resolution) — pre-clone path recording needs it","enforcement point (T2 MCP gate) fs::canonicalize()s the real existing repo root before trust_check, closing the symlink escape where it matters","T2 must carry the canonicalize step (DL-12); if a caller gates without it, re-open"
 ```
 
+## CI (DL-28)
+
+```toon
+ci_deferred[1]{id,what,why_deferred,unblocked_by}:
+  CI1,"re-block coverage job in GH Actions (currently continue-on-error advisory; blocking = lint + plain nextest)","instrumented llvm-cov build kills the 2-core/7GB hosted runner log-lessly even with ~39GB disk freed (4 runs 2026-07-13/14); 70% floor still HARD-enforced locally via cargo xtask ci before every push","GV3 wave-4: larger runner OR per-crate coverage batching; promote back to blocking the moment an advisory run completes green on hosted"
+```
+
 ## Environment / housekeeping (small, forgettable — hence here)
 
 ```toon
