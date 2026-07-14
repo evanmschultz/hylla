@@ -105,7 +105,7 @@ structurally: main runs complete, cache-on-failure on all jobs, coverage off the
 
 ```toon
 ci_watch[1]{id,what,why,unblocked_by}:
-  CI2,"confirm warm per-push CI returns to 8-19min baseline; escalate to larger runner ONLY if warm test still >30min","first main run post-DL-31 is cold (~50-60min) but completes uncancelled + warms cache; subsequent pushes should be fast","observe next 3 main runs (gh run list); larger runner = dev cost/plan call if still slow"
+  CI2,"test job dies ~58min mid-cargo-nextest UNDER the 90min cap = runner DEATH not timeout; prime suspect OOM on 7GB (build+link ~50 test binaries all-features). Fixes applied incrementally: DL-31 (cache-starvation) + 733800b (CARGO_INCREMENTAL=0 + debuginfo=0 to cut RAM/disk). ESCALATION if still OOMs: larger GH runner (Team/Enterprise, dev cost/plan call) OR split build↔run OR cap link parallelism. Local native = 1124/1124 GREEN so code is sound; this is pure infra. act repro blocked (default image lacks node; needs 53GB full image)","observe run on 733800b; if still dies mid-nextest → dev decides runner upgrade"
 ```
 
 ## Environment / housekeeping (small, forgettable — hence here)
