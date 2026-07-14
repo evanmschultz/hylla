@@ -6,10 +6,20 @@
 # a stuck test and REPORTS it by name, turning a silent whole-job hang into a
 # normal, attributable test failure. The whole suite runs in ~12s locally, so
 # 45s×2 = 90s only ever fires on a genuine deadlock, never a legitimately slow
-# test. `terminate-after` sends SIGTERM→SIGKILL so a wedged child dies too.
+# test. `terminate-after` sends SIGTERM→SIGKILL to the test's PROCESS GROUP —
+# note a descendant that calls setsid/setpgid escapes that group, so this names
+# and kills the test, not necessarily every grandchild (DL-37).
+#
+# global-timeout: suite-wide ceiling. Per-test guards don't cover teardown
+# waits outside the test group or an accumulation of many slow tests; the
+# whole suite runs ~12s locally / single-digit minutes warm on CI, so 20m only
+# fires on a systemic wedge — and fails the RUN PHASE instead of eating the
+# job's 90min cap (DL-37).
 [profile.default]
 slow-timeout = { period = "45s", terminate-after = 2 }
+global-timeout = "20m"
 
 # CI mirrors default; kept explicit so a future CI-only tweak has a home.
 [profile.ci]
 slow-timeout = { period = "45s", terminate-after = 2 }
+global-timeout = "20m"

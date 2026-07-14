@@ -639,3 +639,32 @@ false-NEGATIVE (missed lie) is the ACCEPTED safe direction for an advisory audit
 audit AGENT independently reads the full stream to catch it. Fix the common cases; document + STOP
 on exotic residuals. This is the LAST W8 round — after it, commit W7+W8 regardless (the
 safety-critical accusation-free property is done).
+
+## DL-37 · Coverage → own workflow; ci.yml comment corrections; nextest global-timeout; killpg postmortem caveats (external sol/xhigh review)
+CI was consulted externally (codex exec gpt-5.6-sol, model_reasoning_effort=xhigh, read-only
+sandbox — first live dogfood of the codex-consult path; ChatGPT-subscription auth confirmed
+working). Findings adopted:
+- **Latent starvation bug FOUND before it fired**: a scheduled run uses the default-branch ref, so
+  the nightly coverage job in ci.yml shared concurrency group `ci-ci-refs/heads/main` with main
+  pushes — a pending nightly can be evicted by the next push (GitHub keeps only the LATEST pending
+  run per group even with cancel-in-progress:false), and a started nightly could block push CI for
+  up to its full cap; the scheduled event also re-ran lint+test. FIX: coverage moved to
+  `.github/workflows/coverage.yml`, own `coverage-${ref}` group, 150min COLD cap (never-warmed
+  cache key; lower to measured warm p95+margin after 1 cold + 2 warm successes), free-disk assert
+  ≥25GB (fail-loud vs silent runner-image drift), build/test/report phase-split steps.
+- **Postmortem corrections logged** (comments fixed in ci.yml): (a) "main runs complete" protects
+  only the RUNNING run — queued main runs are still replaced (latest-pending-only), not FIFO; (b)
+  caches are immutable + rust-cache skips save on exact hit, so cache-on-failure converges ONCE per
+  key, not incrementally; (c) OOM (58min mid-nextest death) stays an UNVERIFIED hypothesis, not a
+  root cause — evidence never isolated exit-137/kernel record; (d) the 1min + 41min "cancelled"
+  runs were queue eviction, not cancelled builds.
+- **nextest `global-timeout = "20m"`** (default + ci profiles): suite-wide ceiling so a systemic
+  wedge fails the run phase attributably instead of eating the job's 90min cap. Documented limit:
+  slow-timeout kills the test's process GROUP — a setsid/setpgid descendant escapes it.
+- **Deferred to a dispatched Rust unit** (not orch-writable): bound the post-signal `child.wait()`
+  in hylla-harness spawn.rs (currently unbounded if signaling fails; typed reap-timeout error) +
+  Linux test where a descendant calls setsid. Cache-health telemetry ($GITHUB_STEP_SUMMARY
+  exact-hit/restore-key/sizes + repo cache-usage API alerting) + toolchain pinning strategy =
+  DEFERRED.md candidates, not blockers.
+- 90min test cap NOT lowered yet per review: lower only after a deliberate cold-miss measurement
+  (cold p95 + 10-15min is the formula, not warm runtime + guesswork).
