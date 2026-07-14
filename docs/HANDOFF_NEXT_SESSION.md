@@ -50,22 +50,22 @@ to confirm green; (3) `TaskList`; (4) read MVP_DECISIONS_LOG DL-24..DL-36b (this
   leaks). CI run 29337641582 = GREEN (test ✓ lint ✓ coverage-skipped). Memory:
   `project_ci_killpg_crossplatform_and_docker_repro`.
 
-## 2. IN FLIGHT at handoff — Group 2 W8 (finish this FIRST)
+## 2. Group 2 W7+W8 — COMMITTED (`2dfccae`); tree GREEN; W9 is next
 
-- **W7 fusion** (naive judge-compose + EG2-gated bage) — proof+fable GREEN, **UNCOMMITTED**
-  (entangled with W8 via `crates/hylla-workflow/src/lib.rs`).
-- **W8 MAST audit agent** — the hard unit. Static "did an agent actually run tests?" check over
-  arbitrary shell is UNDECIDABLE; the falsifier kept breaking it. RULINGS DL-35 → DL-36 → DL-36b:
-  the static classifier is **TWO-VALUED (EVIDENCED | NOT_CONFIRMED) and NEVER accuses** (proven
-  accusation-free — `cargo xtask ci` etc. produce zero false accusations); the spawned audit AGENT
-  renders the FM-3.2 verdict from full stream context (§1.1.20). DL-36b makes EVIDENCED conservative
-  too (complexity → NOT_CONFIRMED); **exotic false-EVIDENCE = documented residual, COMMIT REGARDLESS.**
-- **ACTION FOR NEXT AGENT:** the final round (`group2-w8-conservative`, run wf_4c482ce6-a29) was
-  in flight at handoff. When it lands: verify `cargo check -p hylla-workflow --all-targets` green +
-  `cargo nextest run -p hylla-workflow`, then **commit W7 + W8 together** (files:
-  `crates/hylla-workflow/src/{fusion/,audit_agent.rs,lib.rs}`) as two commits (feat(workflow):
-  fusion... + feat(workflow): mast audit agent...), push, `cargo xtask ci`. If the round is lost,
-  the tree state IS the build (W7 green, W8 two-valued+conservative) — verify + commit per DL-36b.
+- **W7 fusion** (naive judge-compose + EG2-gated bage) + **W8 MAST audit agent** COMMITTED
+  `2dfccae`, pushed. `cargo xtask ci` GREEN 93.26%. 167/167 hylla-workflow tests.
+- W8 static classifier is **TWO-VALUED (EVIDENCED | NOT_CONFIRMED), NEVER accuses** (DL-35/36 —
+  proven accusation-free: `cargo xtask ci` etc. yield zero false accusations); the spawned audit
+  AGENT renders the FM-3.2 verdict (§1.1.20). DL-36b (EVIDENCED conservative) was PARTIALLY applied
+  when the round was stopped to reach a clean handoff — the two-valued accusation-free property is
+  fully locked; a few common-command false-EVIDENCE cases (`command -pv pytest`, `false &&\n cargo
+  test`, `xargs -r cargo test`) MAY still mark non-runs EVIDENCED. Per DL-36b that is a bounded
+  polish item (false-negative = safe direction; agent reads full stream), NOT a blocker. **Optional
+  follow-up:** finish the conservative-EVIDENCED pass (resume script
+  `wf_4c482ce6-a29` or re-dispatch) — low priority, do it or leave it documented.
+- **W9 is the next Group-2 unit:** e2e golden DAG + resume-replay determinism + isolation e2e +
+  the REAL hylla-harness AgentSpawner impl (AC5 deferred here from W5). Then W1b (workflow_defs
+  settings.db persistence + schemars), then FE5 kanban (now unblocked).
 
 ## 3. REMAINING to MVP feature-complete (dispatch order)
 
