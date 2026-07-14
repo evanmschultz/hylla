@@ -1,11 +1,20 @@
 # Hylla CI — pure-Rust rewrite.
 #
-# Two parallel jobs mirroring the `cargo xtask ci` merge gate, split because the
-# workspace outgrew one serial job on the 2-core hosted runner (observed
-# 2026-07-13: clippy debug build + llvm-cov instrumented build serially = 60-90
-# min cold and >14GB disk → runner death with NO logs). lint ∥ coverage halves
-# both wall clock and per-job disk. Same gates, same floor — xtask ci stays the
-# single local aggregate (HYLLA.md §2); this file mirrors it, never diverges.
+# PER-PUSH (fast, blocking): lint + test. COLD build of this 567-dep workspace
+# (aws-lc-sys/libsql-ffi/20 tree-sitter grammars, C builds) is ~50-60min on the
+# 2-core hosted runner; WARM it is 8-19min (measured, runs pre-2026-07-13). The
+# whole "CI hangs >2h" class was a cache-STARVATION loop, not a hang: rapid push
+# cadence + cancel-in-progress cancelled every run before Swatinem/rust-cache
+# (saves on success only) could warm the cache → perpetual cold restart. Fixed
+# by (a) main runs complete (cancel only PRs), (b) cache-on-failure so even a
+# timed-out job persists artifacts, (c) coverage moved off the push path.
+#
+# NIGHTLY (blocking where it runs): coverage. The instrumented llvm-cov graph is
+# a second ~13-14GB build; running it on every push gated nothing (it was
+# continue-on-error) while doubling compute. Nightly-blocking is strictly
+# stronger than DL-28's advisory stopgap. The HARD 70% floor is enforced locally
+# by `cargo xtask ci` before every push (HYLLA.md §2) — this file mirrors that
+# gate, never weakens it.
 #
 # Tool versions are intentionally NOT pinned here: dtolnay/rust-toolchain@stable
 # tracks the current stable Rust, and taiki-e/install-action fetches the latest
@@ -19,11 +28,16 @@ on:
     push:
         branches:
             - main
+    schedule:
+        # Nightly 03:00 UTC — the blocking coverage run (see coverage job `if:`).
+        - cron: "0 3 * * *"
     workflow_dispatch:
 
 concurrency:
     group: ci-${{ github.workflow }}-${{ github.ref }}
-    cancel-in-progress: true
+    # Cancel superseded PR runs, but let main runs COMPLETE — a cancelled run
+    # saves no rust-cache, so cancelling main is what starved the cache.
+    cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
     CARGO_TERM_COLOR: always
@@ -55,6 +69,10 @@ jobs:
               uses: Swatinem/rust-cache@v2
               with:
                   key: lint
+                  # Persist artifacts even when the job fails/times out — a
+                  # cancelled/failed run otherwise saves nothing, so cold builds
+                  # never converge. This is what broke the starvation loop.
+                  cache-on-failure: true
 
             - name: env-guard
               run: cargo run -p xtask -- env-guard
@@ -90,6 +108,7 @@ jobs:
               uses: Swatinem/rust-cache@v2
               with:
                   key: test
+                  cache-on-failure: true
 
             - name: Install cargo-nextest
               uses: taiki-e/install-action@v2
@@ -99,17 +118,17 @@ jobs:
             - name: cargo nextest
               run: cargo nextest run --locked --all-features --workspace --no-fail-fast
 
-    # Coverage tier: ADVISORY on the hosted runner (continue-on-error) — the
-    # instrumented build repeatedly killed the 2-core/7GB runner log-lessly
-    # (2026-07-13/14, four runs) even after disk reclaim. The 70% floor is NOT
-    # relaxed: `cargo xtask ci` enforces it locally as the merge gate before
-    # every push (HYLLA.md §2). Revisit at wave-4 CI hygiene (GV3): larger
-    # runner or per-crate coverage batching makes this blocking again.
+    # Coverage tier: NIGHTLY, BLOCKING where it runs (schedule + manual only).
+    # The instrumented llvm-cov graph is a second ~13-14GB build; on every push
+    # it doubled compute while gating nothing (was continue-on-error). Nightly-
+    # blocking is strictly stronger than DL-28's advisory stopgap (DL-31). The
+    # 70% floor also stays HARD locally via `cargo xtask ci` before every push
+    # (HYLLA.md §2) — the per-push signal is not lost, only relocated.
     coverage:
-        name: coverage (llvm-cov · advisory)
+        name: coverage (llvm-cov · nightly)
         runs-on: ubuntu-latest
-        timeout-minutes: 60
-        continue-on-error: true
+        timeout-minutes: 90
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         steps:
             - name: Checkout
               uses: actions/checkout@v5
@@ -129,6 +148,7 @@ jobs:
               uses: Swatinem/rust-cache@v2
               with:
                   key: coverage
+                  cache-on-failure: true
 
             - name: Install cargo-nextest + cargo-llvm-cov
               uses: taiki-e/install-action@v2

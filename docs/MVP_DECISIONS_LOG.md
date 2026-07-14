@@ -483,3 +483,31 @@ fold/camera mid-growth). Local gates green: xtask ci + tsc + vitest 367/0.
 NEXT DISPATCH (parallel, disjoint): FE wave C (FE2 search → FE3 artifacts serial on GraphPage;
 FE4a Tauri settings cmds ∥) + workflow-engine W3 rquickjs hooks ∥ W4 events/kanban (same crate,
 disjoint files; W3 fable falsification per §1.1.28).
+
+## DL-31 · CI root cause = cache-starvation loop (not a hang); composite best-practice fix (supersedes DL-28)
+Dev flagged CI running >2h. Dedicated research workflow (wf_661de17d, fable diag+research+synth,
+tool-verified) found the REAL cause — my own doing, not a code/runner defect:
+- Cold --all-features build of the 567-dep workspace (aws-lc-sys/libsql-ffi/20 tree-sitter C
+  builds) = ~50-60min on the 2-core hosted runner; WARM = 8-19min (4 historical successes prove
+  the runner is SUFFICIENT warm).
+- The ultracode push cadence (<60min between pushes) + `cancel-in-progress: true` cancelled every
+  run before it finished; Swatinem/rust-cache saves ONLY on job success (cache-on-failure default
+  false); the 2026-07-13 job-split minted fresh cache keys → NO run since has ever saved a warm
+  cache → perpetual cold restart that LOOKED like a >2h hang. Individual jobs never exceeded 60min.
+- The earlier log-less deaths were a distinct disk class (13-14GB instrumented graph vs 14GB free)
+  already fixed by the free-disk reclaim step (~25GB → ~39GB free).
+FIX (composite, best-practice — research ranked #1 over buying a bigger runner which treats the
+symptom, costs money, needs Team/Enterprise, and doesn't stop cancellation defeating cache saves):
+1. `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}` — PRs still cancel superseded runs;
+   MAIN runs COMPLETE so the rust-cache post-hook can finally warm the cache.
+2. `cache-on-failure: true` on all 3 rust-cache steps — even a timed-out job persists compiled
+   artifacts, so cold builds converge incrementally instead of restarting from zero.
+3. Coverage job → NIGHTLY (cron 0 3 * * *) + workflow_dispatch, `if:`-gated, BLOCKING where it
+   runs (continue-on-error DELETED). Removes the second 13-14GB instrumented graph from every push.
+   This SUPERSEDES DL-28's advisory-on-push stopgap: a continue-on-error job gating nothing was the
+   smell; nightly-blocking is strictly stronger. The HARD 70% floor still runs locally via
+   `cargo xtask ci` before every push (HYLLA.md §2) — per-push signal relocated, not lost.
+Rejected: larger runner (escalation only if warm test still >30min — dev cost/plan call), sccache
+(misses the C-build heavy tail), nextest --partition (bottleneck is build not run), feature-matrix
+(only hylla-fe-api has features = no-op). LESSON: fast autonomous push cadence + cancel-in-progress
++ save-on-success caching = self-inflicted cache starvation; the fix is structural, ~8 lines YAML.
