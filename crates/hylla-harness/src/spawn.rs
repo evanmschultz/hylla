@@ -17,7 +17,12 @@
 //!   that deliberately `setsid`/`setpgid`s itself into a NEW group leaves this
 //!   group and structurally escapes `killpg` — an inherent process-group
 //!   teardown limit, not covered here; §14.1 isolation assumes non-daemonizing
-//!   children.) Signalling is the direct
+//!   children. Such an escapee that keeps a stdout write end open does NOT hang
+//!   the run: the post-teardown drain is bounded and fails loud with
+//!   [`SpawnError::DrainTimeout`]; the leader reap is separately bounded by
+//!   [`SpawnError::ReapTimeout`]. A `#[cfg(target_os = "linux")]` test exercises
+//!   this exact escape via a real `setsid` descendant — the runtime kill/reap of
+//!   the escaped group is a documented Linux follow-up.) Signalling is the direct
 //!   `killpg(2)` syscall (via `libc`) — portable across macOS + Linux, unlike the
 //!   prior `kill(1)` negative-pgid shell-out which Linux util-linux misparsed,
 //!   silently failing the group signal and leaking descendants (see
@@ -60,9 +65,53 @@ const KILL_GRACE: Duration = Duration::from_millis(300);
 /// fail-loud ([`SpawnError::DrainTimeout`]) over an unbounded await.
 const POST_KILL_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Upper bound on the post-signal reap wait (DL-37). After [`tree_kill`] SIGKILLs
+/// the group the leader should be reapable near-instantly; this backstops a leader
+/// wedged in an uninterruptible (D) state so a teardown can never hang the run
+/// forever — fail-loud ([`SpawnError::ReapTimeout`]) over an unbounded
+/// `child.wait()`. DISTINCT hang surface from [`POST_KILL_DRAIN_TIMEOUT`] (which
+/// bounds the stdout drain), so it carries its own const + its own typed failure.
+const POST_SIGNAL_REAP_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// stdout read chunk. Chunks are teed to the transcript verbatim, so this only
 /// trades syscall count against buffer size — not correctness.
 const READ_CHUNK: usize = 8 * 1024;
+
+/// Abort-on-drop wrapper around a [`tokio::task::JoinHandle`]. WHY: a bare
+/// `JoinHandle` drop only DETACHES the task — it keeps running. For the drain
+/// task (owns stdout + the transcript file) that means every non-explicit exit
+/// path (a `?` early-return, an external drop of the owning future) leaks it
+/// silently. This guard makes abort-on-exit the DEFAULT for every path;
+/// `abort()` is idempotent so it composes with the existing explicit
+/// abort+join calls on the elapsed/error legs (harmless double-abort).
+struct AbortOnDropJoinHandle<T>(tokio::task::JoinHandle<T>);
+
+impl<T> AbortOnDropJoinHandle<T> {
+    /// Delegates to the inner handle; idempotent (safe to call again in
+    /// [`Drop::drop`] or after an explicit abort elsewhere).
+    fn abort(&self) {
+        self.0.abort();
+    }
+}
+
+impl<T> Drop for AbortOnDropJoinHandle<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl<T> std::future::Future for AbortOnDropJoinHandle<T> {
+    type Output = Result<T, tokio::task::JoinError>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        // `JoinHandle<T>` is `Unpin`, so `Self` (single-field newtype over it)
+        // is auto-`Unpin` too — safe to reach in via `get_mut`.
+        std::pin::Pin::new(&mut self.get_mut().0).poll(cx)
+    }
+}
 
 /// Folds a harness's raw stdout lines into normalized [`RunEvent`]s.
 ///
@@ -193,10 +242,26 @@ pub enum SpawnError {
     },
     /// The stdout drain did not finish within [`POST_KILL_DRAIN_TIMEOUT`] after
     /// the process group was torn down — a descendant held the pipe open past
-    /// its own SIGKILL (uninterruptible state). Surfaced fail-loud rather than
-    /// hanging the run indefinitely.
+    /// its own SIGKILL (uninterruptible state, OR a `setsid`/`setpgid` descendant
+    /// that escaped `killpg` into a new group and kept a write end open; see the
+    /// module docstring). Surfaced fail-loud rather than hanging the run
+    /// indefinitely.
     #[error("stdout drain did not complete within the post-kill timeout")]
     DrainTimeout,
+    /// The child was not reaped within [`POST_SIGNAL_REAP_TIMEOUT`] after its
+    /// process group was tree-killed — the leader is wedged past its own SIGKILL
+    /// (uninterruptible state) or the group signal was lost. Distinct from
+    /// [`DrainTimeout`]: this bounds the WAIT-for-exit, that bounds the
+    /// post-teardown stdout drain — two independent hang surfaces, two typed
+    /// failures (DL-37). `disposition` records which race arm forced the teardown
+    /// (`"timed_out"` / `"cancelled"`) for operator triage.
+    #[error("child reap did not complete within {timeout_ms}ms after {disposition} teardown")]
+    ReapTimeout {
+        /// The elapsed bound in ms (= [`POST_SIGNAL_REAP_TIMEOUT`]).
+        timeout_ms: u64,
+        /// Which race arm forced the teardown: `"timed_out"` or `"cancelled"`.
+        disposition: &'static str,
+    },
 }
 
 /// Bounded headless spawn engine.
@@ -253,17 +318,32 @@ impl SpawnEngine {
             return Err(SpawnError::ZeroTimeout);
         }
 
-        // Held for the whole lifetime → caps concurrent live children. `_permit`
-        // dropped on return releases the slot. Semaphore is never closed, so the
-        // acquire cannot error.
-        let _permit = self
-            .permits
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("spawn-engine semaphore is never closed");
-
+        // Duration clock starts BEFORE the queue wait so a request cancelled while
+        // still queued reports a truthful (non-zero) duration.
         let started = Instant::now();
+
+        // Held for the whole lifetime → caps concurrent live children. `_permit`
+        // dropped on return releases the slot. Race acquisition against `cancel`:
+        // a request cancelled WHILE QUEUED (all permits busy) must return without
+        // ever spawning a process — biased so a fired token wins a free permit.
+        // Semaphore is never closed, so the acquire itself cannot error.
+        let _permit = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                return Ok(RunOutcome {
+                    status: OutcomeStatus::Cancelled,
+                    exit_code: None,
+                    events: Vec::new(),
+                    usage: None,
+                    result_text: None,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                });
+            }
+            permit = self.permits.clone().acquire_owned() => {
+                permit.expect("spawn-engine semaphore is never closed")
+            }
+        };
+
         let transcript = tokio::fs::OpenOptions::new()
             .write(true)
             .append(true)
@@ -288,8 +368,14 @@ impl SpawnEngine {
 
         // Drain runs concurrently with the deadline/cancel race so a chatty child
         // can't fill the pipe and deadlock us. It owns stdout + the transcript
-        // file + the parser, returning the folded events at EOF.
-        let drain = tokio::spawn(drain_stdout(stdout, transcript, parser));
+        // file + the parser, returning the folded events at EOF. Wrapped in an
+        // abort-on-drop guard: a bare `JoinHandle` merely DETACHES on drop, so
+        // the `child.wait()` `?` early-return below (or any external drop of
+        // this `run()` future) would otherwise leak the task holding stdout +
+        // the transcript file open. Explicit abort+join on the elapsed legs
+        // stays — `abort()` is idempotent, so this composes safely with them.
+        let mut drain =
+            AbortOnDropJoinHandle(tokio::spawn(drain_stdout(stdout, transcript, parser)));
 
         let reason = {
             let deadline = tokio::time::sleep(Duration::from_millis(req.timeout_ms));
@@ -325,25 +411,45 @@ impl SpawnEngine {
                 if let Some(pgid) = pgid {
                     tree_kill(pgid).await;
                 }
-                // Reap the (now-killed) child so it isn't left a zombie.
-                child
-                    .wait()
-                    .await
-                    .map_err(|source| SpawnError::Io { source })?
+                // Reap the (now-killed) child so it isn't left a zombie — BOUNDED
+                // (DL-37): a leader wedged past SIGKILL must not hang the run
+                // forever. On elapse abort+join the drain (it may be blocked on a
+                // still-open pipe) so it can never outlive this call, then fail
+                // loud with the teardown disposition.
+                match bounded_reap(&mut child, POST_SIGNAL_REAP_TIMEOUT, reason.disposition()).await
+                {
+                    Ok(status) => status,
+                    Err(e) => {
+                        drain.abort();
+                        // Aborted task: JoinError(Cancelled) expected, nothing to
+                        // salvage — awaited only to guarantee it has stopped.
+                        let _ = (&mut drain).await;
+                        return Err(e);
+                    }
+                }
             }
         };
 
         // The group is now down, so every stdout write end is closed and the drain
         // reaches EOF promptly. Bound it anyway (fail-loud over an unbounded await):
-        // a descendant wedged past its SIGKILL must not hang the run forever.
-        // JoinError only on panic/cancel of the drain task (we never cancel it);
-        // surface as an io error rather than swallow.
-        let (events, drain_err) = tokio::time::timeout(POST_KILL_DRAIN_TIMEOUT, drain)
-            .await
-            .map_err(|_elapsed| SpawnError::DrainTimeout)?
-            .map_err(|e| SpawnError::Io {
-                source: std::io::Error::other(e),
-            })?;
+        // a descendant wedged past its SIGKILL — OR a `setsid` descendant that
+        // escaped `killpg` and kept a write end open (see module docstring) — must
+        // not hang the run forever. Bound via `&mut drain` so on elapse we still
+        // hold the handle to abort+join it (a dropped `JoinHandle` merely detaches,
+        // leaking the task); the transcript bytes are already durably written, so
+        // the abort loses nothing. JoinError only on panic/abort; surface as io.
+        let (events, drain_err) =
+            match tokio::time::timeout(POST_KILL_DRAIN_TIMEOUT, &mut drain).await {
+                Ok(joined) => joined.map_err(|e| SpawnError::Io {
+                    source: std::io::Error::other(e),
+                })?,
+                Err(_elapsed) => {
+                    drain.abort();
+                    // Aborted task: awaited only to guarantee it has stopped.
+                    let _ = (&mut drain).await;
+                    return Err(SpawnError::DrainTimeout);
+                }
+            };
         if let Some(source) = drain_err {
             return Err(SpawnError::Io { source });
         }
@@ -382,6 +488,41 @@ enum TermReason {
     TimedOut,
     /// The cancellation token fired first.
     Cancelled,
+}
+
+impl TermReason {
+    /// Teardown-disposition label carried in [`SpawnError::ReapTimeout`] so an
+    /// operator can tell WHICH race arm forced the (then-wedged) teardown. Only
+    /// TimedOut/Cancelled reach the bounded reap; `Exited` never times out there
+    /// (already reaped by `child.wait()` in the select), so its label is
+    /// diagnostic-only.
+    fn disposition(&self) -> &'static str {
+        match self {
+            TermReason::Exited(_) => "exited",
+            TermReason::TimedOut => "timed_out",
+            TermReason::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// Reap `child`, BOUNDED by `timeout` (DL-37). Returns the exit status once the
+/// (already-signalled) child is reaped, or [`SpawnError::ReapTimeout`] tagged with
+/// `disposition` if the wait outlives the bound — never an unbounded `child.wait()`
+/// that a wedged leader could hang forever. The caller owns any drain-abort on the
+/// elapsed leg; this helper only wraps the wait so it is unit-testable against a
+/// real, deliberately-unsignalled child.
+async fn bounded_reap(
+    child: &mut tokio::process::Child,
+    timeout: Duration,
+    disposition: &'static str,
+) -> Result<std::process::ExitStatus, SpawnError> {
+    match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(status) => status.map_err(|source| SpawnError::Io { source }),
+        Err(_elapsed) => Err(SpawnError::ReapTimeout {
+            timeout_ms: timeout.as_millis() as u64,
+            disposition,
+        }),
+    }
 }
 
 /// Build the child `Command`: cleared env + resolved map ONLY, cwd, piped stdout,
@@ -629,7 +770,7 @@ mod tests {
     /// assert a specific forked descendant was reaped — never `pkill -f` (which
     /// would reach other sessions' processes).
     async fn pid_alive(pid: i32) -> bool {
-        Command::new("kill")
+        let status = Command::new("kill")
             .arg("-0")
             .arg(pid.to_string())
             .stdin(Stdio::null())
@@ -637,8 +778,11 @@ mod tests {
             .stderr(Stdio::null())
             .status()
             .await
-            .map(|s| s.success())
-            .unwrap_or(false)
+            // Fail loud: a probe-spawn failure (missing `kill`, exec error) is
+            // NOT the same as "reaped" — silently mapping it to `false` would
+            // let a broken probe read as a false PASS on cleanup assertions.
+            .expect("kill probe must spawn");
+        status.success()
     }
 
     /// Count live processes whose full command line matches `marker`.
@@ -869,6 +1013,197 @@ mod tests {
         );
         // All children reaped after cancel.
         assert_eq!(pgrep_count(marker).await, 0, "no leaked children");
+    }
+
+    /// Acceptance-(4): the bounded reap helper's TIMEOUT leg against a REAL,
+    /// deliberately-UNSIGNALLED child. `sleep` is left running (never killed), so
+    /// `child.wait()` cannot return inside the 100ms bound ⇒ `ReapTimeout` tagged
+    /// with the disposition — proving the wait is bounded, not unbounded. Then we
+    /// SIGKILL + reap that EXACT pid (its own group via `process_group(0)`) and
+    /// poll it to death, so the test leaks nothing.
+    #[tokio::test]
+    async fn bounded_reap_times_out_then_exact_pid_is_reaped() {
+        let (_tmp, dir) = seeded("h3-reap-timeout").await;
+        // Unique magic duration ⇒ pgrep-identifiable without a pattern kill.
+        let dur = 94555u32.to_string();
+        let r = req(&dir, vec!["sleep", &dur], 10_000);
+        let mut child = build_command(&r).spawn().expect("spawn sleep");
+        let pid = child.id().expect("live pid") as i32;
+
+        // Unsignalled live child ⇒ wait outlives the bound ⇒ ReapTimeout.
+        let err = bounded_reap(&mut child, Duration::from_millis(100), "timed_out")
+            .await
+            .expect_err("a live unsignalled child must not reap within 100ms");
+        assert!(
+            matches!(
+                err,
+                SpawnError::ReapTimeout {
+                    timeout_ms: 100,
+                    disposition: "timed_out"
+                }
+            ),
+            "got {err:?}"
+        );
+
+        // Kill its group (pgid == pid) and reap for real — now bounded reap succeeds.
+        signal_group(pid, libc::SIGKILL);
+        let status = bounded_reap(&mut child, Duration::from_secs(5), "timed_out")
+            .await
+            .expect("reap after SIGKILL");
+        assert!(!status.success(), "killed child is not a success exit");
+
+        // Exact-pid liveness poll ⇒ no leak (never a pattern match).
+        let mut alive = true;
+        for _ in 0..40 {
+            if !pid_alive(pid).await {
+                alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!alive, "reaped pid {pid} must be gone");
+    }
+
+    /// Acceptance-(3): a request cancelled WHILE QUEUED on the semaphore never
+    /// spawns a process. One permit, held by a blocker; a second run queues on
+    /// acquire; cancel it while queued ⇒ it returns `Cancelled` with EMPTY events
+    /// and its argv marker NEVER appears in the process table (pgrep == 0 both
+    /// during the queue wait and after).
+    #[tokio::test]
+    async fn queued_cancelled_request_never_starts_a_process() {
+        let engine = SpawnEngine::new(1);
+
+        // Blocker occupies the single permit for the whole test.
+        let (_tmp0, d0) = seeded("h3-q-blocker").await;
+        let cancel0 = CancellationToken::new();
+        let (e0, c0) = (engine.clone(), cancel0.clone());
+        let blocker = tokio::spawn(async move {
+            let _tmp0 = _tmp0;
+            let r = req(&d0, vec!["sh", "-c", "sleep 90"], 60_000);
+            e0.run(r, Box::new(RawLineParser), c0).await
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await; // ensure permit taken
+
+        // Queued run: its unique marker must never reach the process table.
+        let marker = "hylla_q_marker_never_runs_91733";
+        let (_tmp1, d1) = seeded("h3-q-queued").await;
+        let cancel1 = CancellationToken::new();
+        let (e1, c1) = (engine.clone(), cancel1.clone());
+        let queued = tokio::spawn(async move {
+            let _tmp1 = _tmp1;
+            let script = format!("echo started; sleep 91733 # {marker}");
+            let r = req(&d1, vec!["sh", "-c", &script], 60_000);
+            e1.run(r, Box::new(RawLineParser), c1).await
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            pgrep_count(marker).await,
+            0,
+            "queued run must not spawn while blocked on the permit"
+        );
+
+        cancel1.cancel();
+        let out = queued.await.expect("join queued").expect("run");
+        assert_eq!(out.status, OutcomeStatus::Cancelled);
+        assert!(
+            out.events.is_empty(),
+            "cancelled-while-queued run produced no output: {:?}",
+            out.events
+        );
+        assert_eq!(
+            pgrep_count(marker).await,
+            0,
+            "queued cancelled run must never have started a process"
+        );
+
+        // Release the blocker.
+        cancel0.cancel();
+        let _ = blocker.await.expect("join blocker");
+    }
+
+    /// SIGKILL-on-drop guard for the `setsid`-escaped test pid. WHY a drop guard
+    /// (not a plain post-hoc kill): the escaped process is already running by
+    /// the time its pid is parsed off the transcript, and several fallible
+    /// assertions follow — a panicking one must still kill it via unwind. The
+    /// constructor ALSO signals immediately (not only on drop) so the
+    /// happy-path poll loop observes the reap promptly instead of waiting for
+    /// scope exit; the `Drop` impl is then a harmless idempotent backstop.
+    #[cfg(target_os = "linux")]
+    struct EscapedPidGuard(i32);
+
+    #[cfg(target_os = "linux")]
+    impl EscapedPidGuard {
+        fn new(pid: i32) -> Self {
+            // SAFETY: pure FFI signal delivery on a pid we just parsed off our
+            // own transcript; ESRCH (already dead) is a tolerated no-op.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            Self(pid)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for EscapedPidGuard {
+        fn drop(&mut self) {
+            // SAFETY: same as `new` — idempotent re-signal, ESRCH tolerated.
+            unsafe { libc::kill(self.0, libc::SIGKILL) };
+        }
+    }
+
+    /// Acceptance-(5): the documented `setsid` process-group ESCAPE. A descendant
+    /// `setsid`s into a NEW session/group (structurally escaping our `killpg` on
+    /// the leader's pgid) and keeps the stdout write end open via `exec sleep`, so
+    /// the post-teardown drain never EOFs. The run must still terminate — bounded
+    /// and fail-loud with [`SpawnError::DrainTimeout`], NEVER hanging. Cleanup
+    /// targets ONLY the escaped pid recorded on the transcript (never a pattern).
+    ///
+    /// `#[cfg(target_os = "linux")]`: this does NOT run on the macOS dev host — it
+    /// compiles under cfg and is the documented Linux runtime follow-up. Elapses
+    /// after `POST_KILL_DRAIN_TIMEOUT` (~10s), so it is Linux-CI-only by design.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn setsid_descendant_escape_is_bounded_by_drain_timeout() {
+        let (_tmp, dir) = seeded("h3-setsid-escape").await;
+        // Inner sh prints its own pid, then `exec`s sleep (same pid) so the escaped
+        // process is pgrep-identifiable AND holds fd1 (our stdout pipe) open. The
+        // leader `sleep 90` outlives the 300ms deadline ⇒ tree_kill path.
+        let script = "setsid sh -c 'echo escaped=$$; exec sleep 98777' & sleep 90".to_string();
+        let r = req(&dir, vec!["sh", "-c", &script], 300);
+
+        let run_result = SpawnEngine::new(1)
+            .run(r, Box::new(RawLineParser), CancellationToken::new())
+            .await;
+
+        // Recover the escaped pid from the verbatim transcript (events are empty
+        // on the DrainTimeout error path) and arm cleanup BEFORE any of the
+        // fallible assertions below. WHY: the escaped `sleep 98777` (~27h) is
+        // already running by the time `run()` returned above — a panicking
+        // `assert!`/`expect` from here on must still SIGKILL it via unwind,
+        // never leak it on a failed-assertion CI run.
+        let transcript = tokio::fs::read_to_string(dir.transcript().as_std_path())
+            .await
+            .unwrap_or_default();
+        let escaped: Option<i32> = transcript.lines().find_map(|l| {
+            l.strip_prefix("escaped=")
+                .and_then(|s| s.trim().parse().ok())
+        });
+        let _cleanup = escaped.map(EscapedPidGuard::new);
+
+        let err =
+            run_result.expect_err("setsid escapee holding the pipe must bound via DrainTimeout");
+        assert!(matches!(err, SpawnError::DrainTimeout), "got {err:?}");
+        let escaped = escaped.expect("escaped pid recorded on transcript");
+
+        // Confirm the recorded pid is gone. `EscapedPidGuard::new` above already
+        // issued a synchronous SIGKILL, so this just polls for the reap.
+        let mut alive = true;
+        for _ in 0..40 {
+            if !pid_alive(escaped).await {
+                alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!alive, "escaped pid {escaped} must be cleaned up");
     }
 
     #[tokio::test]
