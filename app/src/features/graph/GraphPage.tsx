@@ -135,6 +135,7 @@ function GraphBody(): React.ReactElement {
   const view = useGraphStore((s) => s.view);
   const head = useGraphStore((s) => s.head);
   const error = useGraphStore((s) => s.error);
+  const revision = useGraphStore((s) => s.revision);
 
   // Build the graphology model from the current view (idempotent; re-runs only
   // when the view identity changes, i.e. on a head-delta refetch) and seed FA2
@@ -198,7 +199,19 @@ function GraphBody(): React.ReactElement {
         className="relative h-full min-w-0 flex-1 overflow-hidden"
         data-testid="graph-canvas-root"
       >
+        {/* Keyed by the store refetch `revision` so a head-delta refetch (new
+            graphology instance) REMOUNTS this subtree wholesale — a clean
+            unmount(kill)→mount(new Sigma) ordering. WITHOUT the key react-sigma
+            recreates the Sigma in place and GraphCanvas's `sigma.refresh()`
+            effect races the `kill()` that empties `nodePrograms` → `no program
+            for node type "circle"` crash → GraphErrorBoundary (DL-29 FC1/FC3).
+            TRADE-OFF (orch-noted): the full remount discards the settled FA2
+            layout and re-seeds/re-settles from scratch each head-delta refetch.
+            Acceptable now (correctness/crash-avoidance > layout continuity); an
+            incremental-graph-update path that preserves FA2 state across refetch
+            is a later perf unit if refetch cadence bites at corpus scale. */}
         <SigmaContainer
+          key={revision}
           graph={graph as unknown as Graph}
           settings={baseSigmaSettings()}
           style={SIGMA_CANVAS_STYLE}
@@ -221,7 +234,28 @@ function GraphBody(): React.ReactElement {
           </p>
         </div>
       </main>
-      <NodeDetailPanel />
+      {/* Panel OVERLAYS the canvas (md+ `absolute right-0`), never a width-
+          consuming flex dock. WHY (DL-29 FC2, live-proven): docking `md:w-80`
+          shrinks the `flex-1` canvas 320px → sigma re-fits → the just-selected
+          node JUMPS ~half the panel width off the click pixel, so the fold
+          dblclick's 2nd click (and any select-then-dblclick) misses the node
+          → `doubleClickNode` never fires. Overlaying keeps the canvas full-
+          width + node coords STABLE across select, so same-pixel fold works;
+          the canvas stays full-viewport at rest (fills-viewport acceptance).
+          NodeDetailPanel's own `md:static` fills this absolute wrapper; its
+          `<md` `fixed inset-0` overlay escapes the wrapper unchanged.
+          SCROLL OWNERSHIP (DL-29 FC2 fix-round regression): a `md:static` child
+          takes content-driven height, so the panel's own `overflow-y-auto` is
+          DEAD (it never overflows itself) and tall detail (edge lists) fell
+          below the fold under GraphBody's `overflow-hidden`. The wrapper — NOT
+          the panel — carries the md+ scroll: `md:inset-y-0` pins it to the
+          viewport height, `md:overflow-y-auto` scrolls the overflowing panel
+          in place. Single scrollbar (panel height==content → no inner scroll).
+          `<md` unaffected: wrapper is class-less there, panel escapes via
+          `fixed`. Panel component untouched (out of FE1cX allowlist). */}
+      <div className="md:absolute md:inset-y-0 md:right-0 md:z-30 md:overflow-y-auto">
+        <NodeDetailPanel />
+      </div>
     </div>
   );
 }

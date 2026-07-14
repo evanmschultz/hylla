@@ -198,8 +198,12 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     }, selId);
     expect(highlighted).toBe(true);
 
-    // Click empty stage → selection clears.
-    await page.mouse.click(rootBox.x + rootBox.width - 4, rootBox.y + rootBox.height - 4);
+    // Click empty stage → selection clears. Target the TOP-CENTER edge: with a
+    // selection active the FE1d detail panel overlays the RIGHT edge (DL-29 FC2
+    // fix — full-width stable canvas), the IngestLauncher owns the bottom-left,
+    // and the HUD (top-left) is `pointer-events-none`; top-center is empty canvas
+    // stage at every viewport, so the click resolves to `clickStage`.
+    await page.mouse.click(rootBox.x + rootBox.width * 0.5, rootBox.y + 6);
     await expect(page.getByTestId("graph-selection")).toHaveText("selected: none", {
       timeout: 8_000,
     });
@@ -280,4 +284,115 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(0);
     await expect.poll(async () => hudCount(page, "graph-hidden-count")).toBe(0);
   });
+
+  // DL-29 FC2 regression: SELECT (single click) a node — which opens the FE1d
+  // detail panel — THEN double-click the SAME pixel to fold, and again to
+  // expand. ROOT-CAUSE CORRECTION (FE1cX, live-proven): FC2's stated hypothesis
+  // — the select→`sigma.refresh` + focus reducer (GraphCanvas.tsx:128) dropping
+  // the focused node from the WebGL pick framebuffer — was DISPROVEN; the
+  // reducer keeps every node pickable. The ACTUAL defect: the docked panel
+  // (`md:w-80`) shrank the `flex-1` canvas 320px on select → sigma re-fit → the
+  // node jumped off the click pixel → the fold dblclick's 2nd click missed →
+  // `doubleClickNode` never fired (folded stuck at 0). Fixed by overlaying the
+  // panel (GraphPage) so the canvas width — and thus every node's screen coord —
+  // is STABLE across select; fold stays dblclick (spec-mandated, NOT papered
+  // over to single-click). Asserts the exact select-then-dblclick-same-node flow
+  // the FE1e probe hit.
+  test("select then double-click the SAME node folds + expands (canvas stable)", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-1280x800", "select+fold nav runs once (md+ dock path)");
+    await allowCors(page);
+    // Console MUST stay clean across load + select + fold re-renders — the FC1
+    // `no program for node type "circle"` crash would surface here (acceptance 3).
+    const consoleErrors: string[] = [];
+    page.on("console", (m) => { if (m.type() === "error") consoleErrors.push(m.text()); });
+    page.on("pageerror", (e) => consoleErrors.push(e.message));
+    await page.goto(GRAPH_URL);
+    await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 30_000 });
+    await page.waitForTimeout(SETTLE_MS);
+
+    const root = page.getByTestId("graph-canvas-root");
+    const rootBox = await root.boundingBox();
+    expect(rootBox).not.toBeNull();
+    if (!rootBox) return;
+    // Scan the LEFT ~70% only: the overlay panel covers the right edge post-
+    // select, so a node there could be occluded — the fix keeps LEFT nodes put.
+    const leftBox = { ...rootBox, width: rootBox.width * 0.72 };
+    const foldable = await scanForNode(page, leftBox, true);
+    expect(foldable, "corpus must expose a foldable node in the left canvas").not.toBeNull();
+    if (!foldable) return;
+
+    // Single-click selects → the panel opens as an OVERLAY (canvas unchanged).
+    await page.mouse.click(foldable.sx, foldable.sy);
+    await expect.poll(async () => (await page.getByTestId("graph-selection").textContent()) ?? "", { timeout: 8_000 }).not.toContain("none");
+    await expect(page.getByTestId("node-detail-panel")).toBeVisible({ timeout: 8_000 });
+    // Canvas width is UNCHANGED by the select (the whole point — node coords stable).
+    const afterBox = await root.boundingBox();
+    expect(afterBox?.width).toBeCloseTo(rootBox.width, 0);
+
+    // Fold the SAME pixel, then expand the SAME pixel — both must land the node.
+    await page.mouse.dblclick(foldable.sx, foldable.sy);
+    await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(1);
+    expect(await hudCount(page, "graph-hidden-count")).toBeGreaterThan(0);
+    await page.mouse.dblclick(foldable.sx, foldable.sy);
+    await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(0);
+    await expect.poll(async () => hudCount(page, "graph-hidden-count")).toBe(0);
+
+    await expect(page.locator('[role="alert"], [data-tone="error"]')).toHaveCount(0);
+    expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+  });
+
+  test("md+ detail overlay scrolls its own content (no below-fold clip)", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "desktop-1280x800", "md+ overlay scroll path only");
+    await allowCors(page);
+    await page.goto(GRAPH_URL);
+    await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 30_000 });
+    await page.waitForTimeout(SETTLE_MS);
+
+    const root = page.getByTestId("graph-canvas-root");
+    const rootBox = await root.boundingBox();
+    expect(rootBox).not.toBeNull();
+    if (!rootBox) return;
+    const leftBox = { ...rootBox, width: rootBox.width * 0.72 };
+    const node = await scanForNode(page, leftBox);
+    expect(node, "corpus must expose a selectable node").not.toBeNull();
+    if (!node) return;
+
+    await page.mouse.click(node.sx, node.sy);
+    await expect(page.getByTestId("node-detail-panel")).toBeVisible({ timeout: 8_000 });
+
+    // DL-29 FC2 fix-round REGRESSION LOCK: the `md:static` panel is content-height,
+    // so its own `overflow-y-auto` is inert — the md+ scroll MUST live on the
+    // wrapper (parentElement). Assert the wrapper is a height-pinned scroll
+    // container: `overflow-y: auto` + clientHeight bounded to the viewport (NOT
+    // content-driven), so any taller detail scrolls in place instead of clipping
+    // below GraphBody's `overflow-hidden`. A content-height wrapper (the
+    // regression) would blow clientHeight past the viewport → fail here.
+    const wrap = await page.getByTestId("node-detail-panel").evaluate((el) => {
+      const w = el.parentElement as HTMLElement;
+      const cs = getComputedStyle(w);
+      return {
+        overflowY: cs.overflowY,
+        clientHeight: w.clientHeight,
+        scrollHeight: w.scrollHeight,
+        vh: window.innerHeight,
+      };
+    });
+    expect(wrap.overflowY).toBe("auto");
+    expect(wrap.clientHeight).toBeLessThanOrEqual(wrap.vh);
+    // Content fully reachable: either it fits, or the wrapper can scroll to it.
+    expect(wrap.scrollHeight).toBeGreaterThanOrEqual(wrap.clientHeight);
+  });
+
+  // NOTE (DL-29 FC1/FC3) — DELEGATED to FE1eX, ORCH-RATIFICATION REQUIRED:
+  // Acceptance-2 (out-of-process `/ingest` → head-advance within 2 poll ticks +
+  // one graph_view refetch, no `circle`-program crash) is NOT locked by an
+  // in-repo FE1cX spec. RATIONALE for the delegation (not skipped-silently): a
+  // concurrent multi-second `/ingest` holds the write-serialized devserver mutex
+  // and starves the PARALLEL graph-data.spec poll-cadence test (headCount→0), so
+  // a second parallel write-heavy spec is a cross-unit infra tension (worker cap
+  // or write-starvation-tolerant poll assertion) FE1eX/orch owns, not FE1cX. The
+  // BEHAVIOR itself is live-proven by FE1cX falsifier probes (head advances
+  // within 2 ticks + exactly one graph_view refetch + sigma remount + 0 console
+  // errors); the missing artifact is the durable regression LOCK, re-armed by
+  // FE1eX's graph.spec.ts `test.fixme`. Orch must ratify this delegation.
 });

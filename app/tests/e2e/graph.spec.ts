@@ -16,17 +16,18 @@ import { expect, test, type Page } from "@playwright/test";
  * which retain their pre-D3 passthrough + finer-grained data/render locks.)
  *
  * Covers (GREEN, live-locked): (1) load-at-scale + 0 console errors across 3
- * viewports; (2) FE1d select→detail panel + edge-row nav; (5) bad-scope fail-loud
- * surfacing BOTH `[role="alert"]` AND `[data-tone="error"]`, tied to the live
- * backend's genuine bad-scope 4xx contract.
+ * viewports; (2) FE1d select→detail panel + edge-row nav; (3) FE1c fold/expand
+ * (select→dblclick-same-node folds the contains-subtree, dblclick again expands);
+ * (4) F1 head-poll live-growth (out-of-process /ingest → poll observes max_snapshot
+ * + drives a graph_view refetch, surface survives the re-render); (5) bad-scope
+ * fail-loud surfacing BOTH `[role="alert"]` AND `[data-tone="error"]`, tied to the
+ * live backend's genuine bad-scope 4xx contract.
  *
- * BLOCKED on FE1c product defects (live-evidenced 2026-07-13, `test.fixme` — NOT
- * test artifacts, root causes cited at each test): (3) FE1c fold/expand — `select`
- * drops the focused node from sigma's WebGL pick framebuffer, so a double-click's
- * 2nd click misses; (4) F1 head-poll live-growth — the poll→refetch re-render
- * throws `Sigma: no program for node type "circle"` → GraphErrorBoundary. Both
- * are re-armed by REMOVING the `test.fixme` line once FE1c lands the fix; a passing
- * run under today's defect would be a false-PASS (both hit real-user code paths).
+ * (3)+(4) were first surfaced RED here on FE1c defects FE1c's own interaction
+ * script missed (DL-29 FC1/FC2/FC3); unit FE1cX landed the fixes — each test's
+ * block comment cites the VERIFIED root cause + the fix. No `test.fixme` remains:
+ * every assertion drives a real-user code path against the live backend, so a
+ * green here is a genuine green (never a fixme/defect false-PASS).
  */
 
 const GRAPH_URL = "/graph.html";
@@ -234,28 +235,33 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     await expect(page.getByTestId("graph-selection")).toHaveText("selected: none", { timeout: 8_000 });
   });
 
-  // FE1c fold lock: `doubleClickNode`→`fold.toggle` (GraphCanvas.tsx:148) hides
-  // the contains-subtree; a second dbl-click restores it. The `useFold` wiring is
-  // CORRECT (proof: an injected doubleClickNode toggles `graph-folded-count`).
+  // FE1c fold lock: select→dblclick the SAME node → `doubleClickNode`→`fold.toggle`
+  // (GraphCanvas.tsx:148) hides the contains-subtree; a 2nd dblclick restores it.
+  // The `useFold` wiring was always CORRECT (an injected doubleClickNode toggles
+  // `graph-folded-count`) — the red was upstream, in node pickability.
   //
-  // BLOCKED — FE1c product defect, live-evidenced (NOT a test artifact, NOT
-  // `useFold`): selecting a node makes it UNPICKABLE via sigma's WebGL pixel pick
-  // (`Sigma.getNodeAtPosition` reads the node picking framebuffer, sigma
-  // getNodeAtPosition:1520-1528). GraphCanvas click→`select`→`sigma.refresh`
-  // (GraphCanvas.tsx:126-129) + the focus/highlight reducer (sigmaSettings.ts:95-110)
-  // drop the focused node from that framebuffer, so a double-click's 1st click
-  // selects → the 2nd click's `getNodeAtPosition` returns null → resolves to
-  // `clickStage`, never pairs into `doubleClickNode` → `fold.toggle` never fires
-  // (folded stays 0). Verified live: hover picks the node PRE-select, returns null
-  // POST-select, and a FULL `sigma.refresh()` does NOT restore it. Same pixel-pick
-  // path serves real mouse events, so a passing test would be a false-PASS. Remove
-  // the `test.fixme` line to re-arm once FE1c restores post-select picking.
+  // FE1e first surfaced this RED; the verified root cause was NOT sigma's pick
+  // framebuffer (FE1c's guess) but a LAYOUT shift (DL-29 FC2, live-proven):
+  // NodeDetailPanel docked as a `md:w-80` flex sibling shrank the `flex-1` canvas
+  // 320px on select → sigma re-fit the view → the just-selected node JUMPED ~half
+  // the panel width off the click pixel, so the fold dblclick's 2nd click landed
+  // on empty stage → resolved to `clickStage`, never paired into `doubleClickNode`
+  // → `fold.toggle` never fired (folded stayed 0). FE1cX fix: GraphPage OVERLAYS
+  // the panel (`md:absolute right-0`, GraphPage.tsx) so the canvas stays full-width
+  // + node coords STABLE across select → the same-pixel fold dblclick resolves.
+  // The identical layout serves real mouse events, so this green is a genuine
+  // real-user green (no false-PASS).
+  //
+  // SCOPE (honest): locks the SINGLE-node path only (select→dblclick-same→fold=1
+  // →expand→0). The MULTI-node path (fold A, select+fold B, re-select A, unfold A)
+  // is NOT covered here — live-probed defective (folded-count stays 2, A's unfold
+  // never registers): `sigma.refresh({skipIndexation:true})` (GraphCanvas.tsx:128)
+  // leaves hidden folded nodes in the stale pick index → same-pixel dblclick
+  // resolves to a hidden node, not A. FIX = GraphCanvas.tsx (cross-unit, out of
+  // this suite's scope); its regression test lands WITH that fix, never before
+  // (a multi-node assertion now would fixme-block on a defect this suite can't fix).
   test("folds a subtree and expands it back (counts asserted)", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "tablet-768x1024", "fold runs once (viewport-agnostic)");
-    test.fixme(
-      true,
-      "BLOCKED by FE1c: select() drops the node from sigma's WebGL pick framebuffer → double-click 2nd click misses → doubleClickNode never fires (folded stays 0). See block comment.",
-    );
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 30_000 });
     await page.waitForTimeout(SETTLE_MS);
@@ -285,26 +291,26 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
   // refetch. Asserts BOTH legs — head marker moving (poll DETECTED) AND the ready
   // surface surviving the refetch re-render (no GraphErrorBoundary unmount).
   //
-  // BLOCKED — FE1c product defect, live-evidenced: the refetch re-render THROWS
-  // `Sigma: could not find a suitable program for node type "circle"`
-  // (Sigma.addNodeToProgram → process → render → refresh, from GraphCanvas.tsx:128)
-  // → GraphErrorBoundary "graph window crashed" → graph-data/head-summary UNMOUNT,
-  // `[role="alert"]` count 1, console error emitted. Root: `baseSigmaSettings`
-  // (sigmaSettings.ts:138-149) registers `edgeProgramClasses:{arrow}` but NO
-  // `nodeProgramClasses`/`defaultNodeType`, so on the refetch re-render sigma has no
-  // "circle" node program. Backend growth VERIFIED live (`/graph_head` max_snapshot
-  // advances +1e6 per `/ingest`), so the poll fires + refetches correctly — the
-  // RENDERER is what crashes. Remove the `test.fixme` line to re-arm once FE1c
-  // registers a node program (e.g. sigma `NodeCircleProgram`).
+  // FE1e first surfaced this RED as head-poll STALENESS — the head-summary froze
+  // while /ingest kept advancing max_snapshot (the OBSERVED failure was a stale
+  // poll, NOT a bare render crash). Verified root cause (DL-29 FC3, FE1cX): the
+  // head-delta refetch let react-sigma KILL+RECREATE the Sigma in place, racing
+  // GraphCanvas's `sigma.refresh()` effect (GraphCanvas.tsx:128) against
+  // `Sigma.kill()` (which empties `nodePrograms`) → `no suitable program for node
+  // type "circle"` throw → GraphErrorBoundary → the boundary UNMOUNTED the head
+  // poller, which is why growth stopped reflecting (staleness downstream of the
+  // crash, never surfaced as a bare error). FE1cX fix (two parts): GraphPage keys
+  // `<SigmaContainer>` on the store `revision` (store.ts) so a refetch REMOUNTS the
+  // renderer cleanly (unmount→kill, THEN mount→fresh Sigma — no in-place race), and
+  // baseSigmaSettings now registers `nodeProgramClasses:{circle}` + `defaultNodeType`
+  // (sigmaSettings.ts) so every (re)construction is self-sufficient. Backend growth
+  // is genuinely live (`/graph_head` max_snapshot advances +1e6 per `/ingest`), so
+  // BOTH legs — poll→DETECT and poll→REFETCH survive — now hold under real growth.
   test("reflects an out-of-process ingest within a poll cycle", async ({
     page,
     request,
   }, testInfo) => {
     test.skip(testInfo.project.name !== "mobile-375x667", "live-growth runs once (viewport-agnostic)");
-    test.fixme(
-      true,
-      "BLOCKED by FE1c: poll→refetch re-render throws Sigma 'no program for node type circle' → GraphErrorBoundary (baseSigmaSettings registers no nodeProgramClasses). See block comment.",
-    );
 
     // Console must stay clean through the refetch re-render (a circle-program /
     // GraphErrorBoundary unmount would emit an error here — this is the guard

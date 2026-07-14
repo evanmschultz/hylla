@@ -12,7 +12,7 @@
  * typed graphology model (which owns only SEMANTIC attrs, never render state).
  */
 
-import { EdgeArrowProgram } from "sigma/rendering";
+import { EdgeArrowProgram, NodeCircleProgram } from "sigma/rendering";
 import type { Settings } from "sigma/settings";
 import type { EdgeDisplayData, NodeDisplayData } from "sigma/types";
 
@@ -125,18 +125,27 @@ export function reduceEdge(
 }
 
 /**
- * Static sigma frame: WebGL arrow edges, sparse labels (dense labels tank fps at
- * corpus scale), z-index ordering ON (highlight paints over dim). Reducers are
- * NOT set here — GraphCanvas installs the {@link RenderState}-closed reducers via
- * `useSetSettings` so they see live selection/fold state.
+ * Static sigma frame: WebGL circle nodes + arrow edges, sparse labels (dense
+ * labels tank fps at corpus scale), z-index ordering ON (highlight paints over
+ * dim). Reducers are NOT set here — GraphCanvas installs the {@link RenderState}-
+ * closed reducers via `useSetSettings` so they see live selection/fold state.
  *
- * Untyped (`Partial<Settings>`, default `Attributes` generics): `EdgeArrowProgram`
- * is authored against `Attributes`, so parametrizing on the Hylla attr types
- * would reject the program class — the reducers re-narrow their `data` at the
- * call site (GraphCanvas) instead.
+ * WHY register `circle` EXPLICITLY (not lean on sigma's default merge): a graph
+ * refetch (F1 head-delta) re-creates the Sigma instance AND drives partial
+ * `skipIndexation` refreshes from the FA2 worker's attribute-update path; under
+ * that path sigma resolves each node against `nodeProgramClasses` by
+ * `defaultNodeType` and throws `no suitable program for node type "circle"` if
+ * the type is absent — crashing the whole graph window into GraphErrorBoundary
+ * (live-proven: DL-29 FC1, poll→refetch re-render). Pinning the program + the
+ * default type here makes every (re)construction self-sufficient. `NodeCircleProgram`
+ * is authored against `Attributes` (like `EdgeArrowProgram`), which is why this
+ * stays `Partial<Settings>` untyped — the reducers re-narrow `data` at the call
+ * site (GraphCanvas) instead of parametrizing the program classes.
  */
 export function baseSigmaSettings(): Partial<Settings> {
   return {
+    defaultNodeType: "circle",
+    nodeProgramClasses: { circle: NodeCircleProgram },
     defaultEdgeType: "arrow",
     edgeProgramClasses: { arrow: EdgeArrowProgram },
     labelColor: { color: "#e5e5e5" },
