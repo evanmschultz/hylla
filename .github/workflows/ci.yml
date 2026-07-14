@@ -44,6 +44,14 @@ env:
     RUST_BACKTRACE: 1
     # Coverage floor mirroring xtask's gate (xtask/src/main.rs coverage()).
     COVERAGE_FLOOR: "70"
+    # Cut peak memory + disk on the 2-core/7GB hosted runner: incremental
+    # compilation is useless in a fresh CI checkout and inflates memory/disk;
+    # debuginfo=0 drops the DWARF the linker holds in RAM (a prime OOM driver
+    # linking ~50 test binaries) — tests don't need it to run. Suspected cause
+    # of the 58min mid-nextest runner death (2026-07-14), under the 90min cap.
+    CARGO_INCREMENTAL: "0"
+    CARGO_PROFILE_DEV_DEBUG: "0"
+    CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
     # Lint tier: env-guard + fmt + clippy (deny warnings). Debug build graph only.
