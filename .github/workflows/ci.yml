@@ -89,9 +89,12 @@ jobs:
     test:
         name: test (nextest)
         runs-on: ubuntu-latest
-        # 60 not 45: the COLD first build (fresh cache key, --all-features on 2
-        # cores) needs ~50min; warm runs are far under. Observed 2026-07-14.
-        timeout-minutes: 60
+        # 90min: a FULLY cold build+test of this 567-dep workspace on 2 cores
+        # exceeds 60min (observed 07-14: 58min build, timed out mid-test). This
+        # ceiling only bites the FIRST cold run — cache-on-failure persists its
+        # artifacts so the next run resumes warm and finishes in single-digit
+        # minutes. Do NOT lower until a warm run confirms the ~8-19min baseline.
+        timeout-minutes: 90
         steps:
             - name: Checkout
               uses: actions/checkout@v5
