@@ -165,3 +165,10 @@ w9g14_residuals[10]{id,what,why_deferred,unblocked_by}:
   WG9,"release hylla binary = 33.1MiB vs <=30MiB budget (strip=symbols, thin-LTO, cgu=1 already) — rquickjs+lagom+workflow/harness stack added this wave; xtask size gate itself UNBUILT (Q3)","dev-ruled functionality-first; budget adjustable when capability needs it — needs a dev ruling (bump vs Q4 feature-matrix slim build) + Q3 gate to enforce it","dev ruling + Q3 unit (fold AF3 cargo-bloat snapshot)"
   WG10,"Engine<WorkflowAgentSpawner> literal-Engine live e2e impossible from hylla-harness (EventEmitter needs hylla-settings dep)","spawner keystone e2e covers mint->isolate->spawn->promote->GC; Engine wrapper covered by e2e_golden vs real subprocesses","add hylla-settings dev-dep to hylla-harness if literal Engine-level live e2e is wanted"
 ```
+
+## RM23 · untrusted-repo LSP behind defense-in-depth sandboxing (DL-40b, 2026-07-14)
+
+```toon
+rm23[1]{id,what,why_deferred,unblocked_by}:
+  RM23,"allow LSP-assisted parsing/edge-resolution on UNTRUSTED repos (proper SPEC §1.1.11 cross-file edges for untrusted corpora)","high-value LSPs execute repo code during analysis (rust-analyzer build.rs+proc-macros, tsserver tsconfig plugins, gopls toolchain exec) — untrusted stays tree-sitter-static-only until containment is PROVEN","Hylla ships defense-in-depth sandboxing AS A TOOL (RM22 pdfium-worker class: subprocess+OS-sandbox, no network, no lagom, rundir-caged, per-server exec-vectors force-disabled, inert servers like pyright first) + verified cannot-corrupt-the-system story + adversarial sandbox falsification on the ingest surface BEFORE first untrusted LSP run"
+```

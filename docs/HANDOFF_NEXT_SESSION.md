@@ -94,8 +94,13 @@ agents) additionally wants W1b + §3.6 codex routing. Everything else is polish,
 - **Edge-resolution reality (SPEC §1.1.11)**: ratified invariant = LSP-required for graph
   creation (tree-sitter cannot resolve cross-file calls/aliases/vendoring — those ARE the dep
   edges). Shipped ingest is tree-sitter-static-only = the grammar-walk FALLBACK tier. Trust
-  reconciliation: untrusted ingest stays static-only PERMANENTLY (LSPs execute code-adjacent
-  tooling); TRUSTED repos get LSP-assisted edge resolution. New lane, sequence with Track S/GDD.
+  reconciliation (DL-40b): untrusted ingest stays static-only as the DEFAULT (rust-analyzer runs
+  build.rs/proc-macros, tsserver loads tsconfig plugins — analysis ≠ inert); TRUSTED repos get
+  LSP-assisted edge resolution. **RM23 (roadmap)**: once Hylla ships defense-in-depth sandboxing
+  as a tool (RM22 pdfium-worker class: subprocess + OS sandbox, no network, exec-vectors
+  force-disabled, inert servers first), untrusted-repo LSP becomes allowed for PROPER parsing —
+  hard precondition: a verified cannot-corrupt-the-system story + adversarial falsification of
+  the sandbox on the ingest surface FIRST. New lane, sequence with Track S/GDD.
 
 ## 5. MISSING REAL E2E (carried forward deliberately — the honest gaps)
 

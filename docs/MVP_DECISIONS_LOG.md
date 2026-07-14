@@ -748,3 +748,17 @@ Dev rulings (2026-07-14 EOD):
   sequenced with Track S / GDD group.
 - Docs gap: BYO-LSP + fail-loud posture is stated nowhere user-facing — fold into the SPEC
   amendment unit.
+
+## DL-40b · Untrusted-repo LSP: static-only STAYS the default; sandboxed-LSP tier = ROADMAP RM23
+Dev ruling (2026-07-14, after exec-vector review): several high-value LSPs execute repo code as
+part of analysis (rust-analyzer build.rs + proc-macros; tsserver tsconfig plugins; gopls
+toolchain-directive exec paths) — so untrusted ingest KEEPS tree-sitter-static-only as the
+default. NOT permanent: **RM23** — when Hylla ships proper defense-in-depth sandboxing AS A TOOL
+(subprocess + OS-sandbox worker class, RM22 pdfium-worker architecture: no network, no lagom,
+rundir-caged, exec-vectors force-disabled per server — rust-analyzer sans build-scripts/
+proc-macros, tsserver sans plugins, pyright-class inert servers first), untrusted-repo LSP
+becomes allowed so untrusted corpora parse PROPERLY (cross-file edge resolution per SPEC
+§1.1.11). HARD PRECONDITION: a solid, verified this-cannot-corrupt-the-system story FIRST —
+sandbox escape analysis + adversarial falsification on the ingest surface (the falsifier class
+that DOES hunt exec vulns per the trust ruling) before any untrusted LSP runs. Until RM23:
+untrusted = static-only, trusted = full LSP (DL-40).
