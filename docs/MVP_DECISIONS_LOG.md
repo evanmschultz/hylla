@@ -724,3 +724,27 @@ W9-E inputs drop) and claude wrappers refuted 5+ sol BLOCKERs — dual-lens veri
 load-bearing both directions. Residuals WG1-WG10 → DEFERRED.md. Binary 33.1MiB vs ≤30 budget =
 WG9, needs dev ruling. Tier ruling operational: luna/terra/sol + opus/fable only (sonnet/haiku =
 trivial one-liners only). NEXT: W1b finish → FE5 kanban → Group 3 weights (Wt1 serial chain).
+
+## DL-40 · LSP ruling: BYO-binary ratified; NO GDD edits without the language's LSP; bage persistent-LSP = required cross-repo work; LSP edge-resolution gap surfaced
+Dev rulings (2026-07-14 EOD):
+- **BYO-LSP RATIFIED** — Hylla never bundles language servers; devs bring system-installed
+  binaries (the 18 FE presets + user-defined stay). This SUPERSEDES SPEC §1.1.12's Go-era
+  "Hylla DISTRIBUTION bundles LSPs" clause (SPEC amendment = a doc unit; §1.1.12's
+  single-self-contained-binary half stands).
+- **FAIL-LOUD, HARD-GATE**: a missing LSP for a language = SCREAM (typed, surfaced in FE + MCP
+  error) and **GDD code edits REFUSE** for that language until its LSP is present. Same posture
+  for parsing: no bage grammar for the file = typed GDD refusal (never a silent degraded edit).
+  NOT built yet — GDD today consults no LSP at all; this is a new gate unit in the GDD group.
+- **bage persistent-LSP lifecycle = REQUIRED for GDD to work properly** — cross to `../bage`
+  (we own it) and build it there: persistent server lifecycle + hover/goto-def/find-refs (the
+  known bage gaps). Hylla-side work consumes it; no hylla-side workaround.
+- **LSP edge-resolution reality check (surfaced, needs scheduling)**: SPEC §1.1.11 ratifies
+  LSP-required-from-day-one for graph creation (tree-sitter cannot resolve cross-file calls /
+  path aliases / vendoring — "these ARE the dep-graph edges"). The SHIPPED Rust ingest is
+  tree-sitter-static-only via bage = the §1.1.11 grammar-walk FALLBACK tier, not the target.
+  Reconciliation with the trust boundary: untrusted ingest stays static-only PERMANENTLY (LSPs
+  execute code-adjacent tooling — never on untrusted sources); TRUSTED repos get LSP-assisted
+  edge resolution (ingest precision + GDD). LSP-edge-resolution lane = new plan unit(s),
+  sequenced with Track S / GDD group.
+- Docs gap: BYO-LSP + fail-loud posture is stated nowhere user-facing — fold into the SPEC
+  amendment unit.
