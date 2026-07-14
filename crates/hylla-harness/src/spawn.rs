@@ -457,7 +457,10 @@ impl SpawnEngine {
         let outcome_status = match reason {
             TermReason::TimedOut => OutcomeStatus::TimedOut,
             TermReason::Cancelled => OutcomeStatus::Cancelled,
-            TermReason::Exited(_) => classify_exit(&status),
+            // Consults BOTH the exit status AND the parsed terminal result — a
+            // harness can exit 0 after emitting `Result{is_error:true}` (W9-E
+            // audit-honesty rider), so `events` is load-bearing here.
+            TermReason::Exited(_) => classify_exit(&status, &events),
         };
         let exit_code = match outcome_status {
             OutcomeStatus::Success | OutcomeStatus::Failed => status.code(),
@@ -675,17 +678,55 @@ fn signal_group(pgid: i32, sig: libc::c_int) {
     }
 }
 
-/// Map a self-terminated child's exit status to an [`OutcomeStatus`]. Exit 0 =
-/// success; nonzero code = failure; no code (died by signal we did not send) =
-/// externally killed.
-fn classify_exit(status: &std::process::ExitStatus) -> OutcomeStatus {
+/// Map a self-terminated child's exit status + parsed event stream to an
+/// [`OutcomeStatus`]. Nonzero code = [`Failed`]; no code (died by a signal we did
+/// not send) = [`Killed`]; exit 0 = [`Success`] **only when** the terminal result
+/// is not an error.
+///
+/// # Why exit 0 is necessary but NOT sufficient (W9-E audit-honesty rider)
+/// A harness can print a terminal `Result{is_error:true}` (a refused/errored
+/// turn) and STILL exit 0 — claude stream-json + codex JSONL both do. Trusting the
+/// exit code alone classified that as [`Success`], and the workflow spawner then
+/// promoted it "ok" (a dishonest audit row: the run reported its own failure). So
+/// exit 0 is cross-checked against the parsed terminal result: an errored result
+/// downgrades to [`Failed`] (exit_code stays `Some(0)`, preserved verbatim).
+///
+/// [`Failed`]'s own docstring already defines this exact case ("exited non-zero,
+/// OR its terminal result was an error") — reusing it keeps the fix inside this
+/// unit's `spawn.rs`-only scope. A dedicated `ReportedError` variant would need
+/// out-of-scope edits to `outcome.rs` (the enum) + every exhaustive match on it
+/// (`workflow::outcome_label`); [`Failed`] is the honest, spec-documented
+/// disposition here and maps to the audit label "error", never "ok".
+///
+/// [`Success`]: OutcomeStatus::Success
+/// [`Failed`]: OutcomeStatus::Failed
+/// [`Killed`]: OutcomeStatus::Killed
+fn classify_exit(status: &std::process::ExitStatus, events: &[RunEvent]) -> OutcomeStatus {
     if status.success() {
-        OutcomeStatus::Success
+        if terminal_is_error(events) {
+            OutcomeStatus::Failed
+        } else {
+            OutcomeStatus::Success
+        }
     } else if status.code().is_some() {
         OutcomeStatus::Failed
     } else {
         OutcomeStatus::Killed
     }
+}
+
+/// Whether the LAST terminal [`RunEvent::Result`] in the stream flagged the run
+/// errored. No `Result` event (e.g. a plaintext run that never emits one) ⇒
+/// `false` — absence of a terminal error is not an error.
+fn terminal_is_error(events: &[RunEvent]) -> bool {
+    events
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            RunEvent::Result { is_error, .. } => Some(*is_error),
+            _ => None,
+        })
+        .unwrap_or(false)
 }
 
 /// Last token-usage snapshot in the stream, if any (harness-agnostic roll-up).
@@ -713,6 +754,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::profile::OutputMode;
     use crate::rundir::RunDir;
 
     /// A run dir seeded under a fresh tempdir; the `TempDir` guard is returned so
@@ -838,6 +880,65 @@ mod tests {
             .expect("run");
         assert_eq!(out.status, OutcomeStatus::Failed);
         assert_eq!(out.exit_code, Some(7));
+    }
+
+    #[tokio::test]
+    async fn exit_zero_with_errored_terminal_result_is_failed_not_success() {
+        // W9-E audit-honesty rider (spawn.rs classify_exit): a REAL `sh -c` child
+        // prints a terminal claude `result` line flagged `is_error:true`, then
+        // exits 0. Pre-fix classify_exit trusted the 0 and returned Success → the
+        // workflow spawner promoted it "ok" (dishonest). Post-fix the parsed
+        // terminal result downgrades it to Failed (exit_code preserved Some(0)).
+        let (_tmp, dir) = seeded("h3-reported-error").await;
+        let result_line = r#"{"type":"result","subtype":"error","is_error":true,"result":"boom"}"#;
+        let script = format!("printf '%s\\n' '{result_line}'; exit 0");
+        let r = req(&dir, vec!["sh", "-c", &script], 10_000);
+        let out = SpawnEngine::new(1)
+            .run(
+                r,
+                crate::parse::parser_for_mode(OutputMode::ClaudeJson),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("run");
+
+        assert_eq!(
+            out.status,
+            OutcomeStatus::Failed,
+            "exit 0 + Result{{is_error:true}} must classify Failed, not Success: {:?}",
+            out.events
+        );
+        // The zero exit is preserved verbatim — honesty is in the disposition, not
+        // a rewritten exit code.
+        assert_eq!(out.exit_code, Some(0));
+        // The terminal result event carried the error flag the classifier read.
+        assert!(
+            out.events
+                .iter()
+                .any(|e| matches!(e, RunEvent::Result { is_error: true, .. })),
+            "terminal errored Result event present: {:?}",
+            out.events
+        );
+    }
+
+    #[tokio::test]
+    async fn exit_zero_with_clean_terminal_result_stays_success() {
+        // Guard the other side: exit 0 + a NON-errored terminal result is still
+        // Success (the fix downgrades ONLY on a genuine reported error).
+        let (_tmp, dir) = seeded("h3-clean-result").await;
+        let result_line = r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#;
+        let script = format!("printf '%s\\n' '{result_line}'; exit 0");
+        let r = req(&dir, vec!["sh", "-c", &script], 10_000);
+        let out = SpawnEngine::new(1)
+            .run(
+                r,
+                crate::parse::parser_for_mode(OutputMode::ClaudeJson),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("run");
+        assert_eq!(out.status, OutcomeStatus::Success);
+        assert_eq!(out.exit_code, Some(0));
     }
 
     #[tokio::test]

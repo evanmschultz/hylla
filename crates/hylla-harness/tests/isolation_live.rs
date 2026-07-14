@@ -41,7 +41,7 @@ use hylla_harness::profile::HarnessProfile;
 use hylla_harness::rundir::{RunDir, SeededRunDir};
 use hylla_harness::{
     ClaudeAdapter, CodexAdapter, HarnessAdapter, OmpAdapter, OutcomeStatus, OutputMode, Policy,
-    PreparedSpawn, SpawnEngine, UpstreamCommand, mint_and_seed, parser_for_mode,
+    PreparedSpawn, SpawnCredentials, SpawnEngine, UpstreamCommand, mint_and_seed, parser_for_mode,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -49,14 +49,11 @@ use tokio_util::sync::CancellationToken;
 /// in a spawned harness's loaded-server set or transcript, isolation leaked.
 const SENTINEL: &str = "hylla_parent_leak_sentinel_7f3a2b";
 
-/// Flags the live harness CLIs require at spawn but the H7 defaults / H4 adapters
-/// do NOT yet emit (verified live 2026-07-12, out of H9 scope to fix — surfaced to
-/// orch): claude `--output-format stream-json` under `-p` errors without
-/// `--verbose`; codex `exec` refuses a non-git cwd without `--skip-git-repo-check`
-/// (the isolated per-run `workspace/` is never a repo). Injected here via
-/// `profile.args` so the live isolation run can actually reach a stream.
-const CLAUDE_STREAM_FLAG: &str = "--verbose";
-const CODEX_NONGIT_FLAG: &str = "--skip-git-repo-check";
+// NOTE (unit W9-B → W9-G): the two harness-fixed spawn flags this test used to
+// double-inject via `profile.args` — claude `--verbose` (stream-json under `-p`)
+// and codex `--skip-git-repo-check` (non-git isolated workspace) — now ride the
+// H7 default `headless_cmd` (see `defaults.rs`). Injecting them again here would
+// duplicate the flag in the live argv, so the constants + `args` inserts are gone.
 
 /// Deterministic single-word smoke prompt: a clean run must reach a terminal
 /// result carrying text.
@@ -124,15 +121,22 @@ fn fake_polluted_home() -> (tempfile::TempDir, Utf8PathBuf) {
     (tmp, home)
 }
 
-/// Materialize every credential-free [`hylla_harness::SeedFile`] a
-/// [`PreparedSpawn`] carries into the seeded run tree BEFORE spawning (the caller
-/// half of the adapter's two-step contract).
+/// Materialize the caller half of the adapter's two-step spawn contract: every
+/// credential-free [`hylla_harness::SeedFile`] (written verbatim) AND every
+/// [`hylla_harness::SensitiveCopy`] (FS→FS copy, 0600 — a subscription `auth.json`
+/// into the isolated `CODEX_HOME`, unit W9-B) BEFORE spawning.
 fn write_seed_files(prep: &PreparedSpawn) {
     for f in &prep.seed_files {
         if let Some(parent) = f.path.parent() {
             fs::create_dir_all(parent.as_std_path()).unwrap();
         }
         fs::write(f.path.as_std_path(), &f.contents).unwrap();
+    }
+    for c in &prep.sensitive_copies {
+        if let Some(parent) = c.dest.parent() {
+            fs::create_dir_all(parent.as_std_path()).unwrap();
+        }
+        c.materialize().expect("materialize subscription auth copy");
     }
 }
 
@@ -183,11 +187,8 @@ async fn claude_bare_run_loads_only_seeded_servers_and_smoke_succeeds() {
     // fake $HOME — which `--bare` + `--strict-mcp-config` must defeat.
     let mut env = base_env(&home);
     env.insert("ANTHROPIC_API_KEY".to_string(), key);
-    let mut args = hylla_harness::default_claude().args;
-    args.insert(0, CLAUDE_STREAM_FLAG.to_string());
     let profile = HarnessProfile {
         env,
-        args,
         config_seed: hylla_harness::profile::ConfigSeed {
             config_dir: run.claude(),
             mcp_seed: serde_json::json!({ "mcpServers": {} }),
@@ -196,8 +197,11 @@ async fn claude_bare_run_loads_only_seeded_servers_and_smoke_succeeds() {
     };
     profile.validate().expect("profile validates");
 
+    // claude `--bare` = Subscription auth_mode with NO auth.json copy leg (the
+    // ANTHROPIC_API_KEY value rides env; `--bare` skips OAuth/keychain), so the
+    // W9-B contract call carries no spawn credentials.
     let prep = ClaudeAdapter
-        .prepare(&profile, &run, SMOKE_PROMPT)
+        .prepare_with_credentials(&profile, &run, SMOKE_PROMPT, &SpawnCredentials::None)
         .expect("prepare claude");
     write_seed_files(&prep);
 
@@ -245,29 +249,56 @@ async fn claude_bare_run_loads_only_seeded_servers_and_smoke_succeeds() {
 //           the sentinel-polluted parent ~/.codex); smoke parses to a RunOutcome.
 // ---------------------------------------------------------------------------
 
+/// Resolve the OPERATOR's REAL `~/.codex/auth.json` (the test process's own HOME,
+/// NOT the fake polluted one the child sees) and COPY it to a throwaway temp file
+/// used as the explicit [`SpawnCredentials::Subscription`] source. `None` ⇒ no
+/// subscription material on this host (⇒ UNKNOWN).
+///
+/// This is the dev's OWN ChatGPT subscription on the dev's OWN machine (SPEC
+/// §14.1: caller-supplied `auth.json` path IS the W9-B contract). Copying to a
+/// temp source keeps the real credential file untouched by the run.
+fn host_codex_subscription_source() -> Option<(tempfile::TempDir, Utf8PathBuf)> {
+    let real_home = std::env::var("HOME").ok()?;
+    let real_auth = Utf8PathBuf::from(real_home).join(".codex/auth.json");
+    if !real_auth.as_std_path().exists() {
+        return None;
+    }
+    let tmp = tempfile::tempdir().expect("auth source tempdir");
+    let src = Utf8PathBuf::from_path_buf(tmp.path().join("auth.json")).expect("utf8 src");
+    fs::copy(real_auth.as_std_path(), src.as_std_path()).expect("copy host auth.json");
+    Some((tmp, src))
+}
+
+// ---------------------------------------------------------------------------
+// (c) + (d) codex: CODEX_HOME-isolated run sees ONLY the generated config +
+//           an OWNER-ONLY copy of the dev's OWN subscription auth (never the
+//           sentinel-polluted parent ~/.codex). With subscription material present
+//           the smoke is an ASSERTED terminal result; absent it, UNKNOWN loudly.
+// ---------------------------------------------------------------------------
+
 #[tokio::test]
-#[ignore = "spawns real `codex`; set HYLLA_TEST_HARNESS=1 to run"]
+#[ignore = "spawns real `codex`; set HYLLA_TEST_HARNESS=1 (+ ~/.codex/auth.json) to run"]
 async fn codex_isolated_home_sees_only_generated_config_and_smoke_runs() {
     require_harness_opt_in();
 
     let (_home_tmp, home) = fake_polluted_home();
     let (_tmp, run) = seeded_run("h9-codex").await;
 
-    // Codex SUBSCRIPTION auth lives in the parent `~/.codex/auth.json`, which the
-    // isolated CODEX_HOME deliberately does NOT carry. `OPENAI_API_KEY` (if set) is
-    // injected but is NOT accepted by codex's ChatGPT-subscription websocket
-    // endpoint (verified live 2026-07-12: 401 on wss://api.openai.com/v1/responses)
-    // — so an end-to-end codex answer is UNKNOWN headless. The DETERMINISTIC
-    // isolation invariants below stand regardless of auth.
-    let mut env = base_env(&home);
-    if let Ok(k) = std::env::var("OPENAI_API_KEY") {
-        env.insert("OPENAI_API_KEY".to_string(), k);
-    }
-    let mut args = hylla_harness::default_codex().args;
-    args.push(CODEX_NONGIT_FLAG.to_string());
+    // W9-B/W9-G: codex Subscription auth is materialized by COPYING the caller's
+    // auth.json into the isolated CODEX_HOME/auth.json (0600, copy-not-link) — the
+    // sentinel-polluted parent ~/.codex is NEVER read (CODEX_HOME redirects config
+    // AND auth resolution). Probe the host for the dev's own auth.json.
+    let auth_source = host_codex_subscription_source();
+    let credentials = match &auth_source {
+        Some((_guard, src)) => SpawnCredentials::Subscription {
+            auth_source: src.clone(),
+        },
+        None => SpawnCredentials::None,
+    };
+
+    let env = base_env(&home);
     let profile = HarnessProfile {
         env,
-        args,
         config_seed: hylla_harness::profile::ConfigSeed {
             config_dir: run.codex_home(),
             mcp_seed: serde_json::json!({ "mcpServers": {} }),
@@ -276,23 +307,48 @@ async fn codex_isolated_home_sees_only_generated_config_and_smoke_runs() {
     };
     profile.validate().expect("profile validates");
 
+    // No subscription material on this host AND no api-key path for the ChatGPT
+    // endpoint ⇒ this case cannot authenticate. Report UNKNOWN loudly (a bail, not
+    // a silent pass) rather than run an un-authenticatable spawn.
+    if auth_source.is_none() {
+        panic!(
+            "codex subscription auth material absent (~/.codex/auth.json not found) — this \
+             live case cannot authenticate; record UNKNOWN (do NOT treat as pass/fail)"
+        );
+    }
+
     let prep = CodexAdapter
-        .prepare(&profile, &run, SMOKE_PROMPT)
+        .prepare_with_credentials(&profile, &run, SMOKE_PROMPT, &credentials)
         .expect("prepare codex");
     write_seed_files(&prep);
 
-    // Structural (c): the ONLY config the isolated CODEX_HOME carries is our
-    // generated config.toml — the sentinel-polluted parent ~/.codex is unreachable.
+    // Structural (c): the isolated CODEX_HOME carries ONLY our generated
+    // credential-free config.toml — the sentinel-polluted parent ~/.codex is
+    // unreachable.
     let generated = fs::read_to_string(run.codex_home().join("config.toml").as_std_path())
         .expect("generated codex config.toml present");
     assert!(
         !generated.contains(SENTINEL),
         "generated codex config.toml carried the parent sentinel"
     );
+    // The auth.json now PRESENT under CODEX_HOME is the isolated OWNER-ONLY COPY of
+    // the dev's own subscription (isolation = a copy in the run tree, never a read
+    // of the parent). Assert it exists + is 0600.
+    let isolated_auth = run.codex_home().join("auth.json");
     assert!(
-        !run.codex_home().join("auth.json").as_std_path().exists(),
-        "isolated CODEX_HOME must not carry a parent auth.json"
+        isolated_auth.as_std_path().exists(),
+        "subscription auth.json must be copied into the isolated CODEX_HOME"
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(isolated_auth.as_std_path())
+            .expect("auth.json metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "isolated auth.json must be owner-only (0600)");
+    }
 
     let outcome = SpawnEngine::new(1)
         .run(
@@ -315,19 +371,18 @@ async fn codex_isolated_home_sees_only_generated_config_and_smoke_runs() {
         !transcript.contains(SENTINEL),
         "sentinel appeared in the codex transcript ⇒ parent ~/.codex leaked"
     );
-    // The parser folded the real (possibly 401-degraded) stream into a RunOutcome.
-    assert!(
-        !outcome.events.is_empty(),
-        "codex stream parsed to zero events"
-    );
 
-    // (d) smoke: end-to-end model answer is UNKNOWN headless — subscription auth is
-    // in the parent ~/.codex (unavailable in isolation) and OPENAI_API_KEY 401s on
-    // the ChatGPT endpoint. Reported honestly, never asserted as Success.
-    eprintln!(
-        "H9 codex smoke: UNKNOWN (status={:?}) — subscription auth unavailable in isolated \
-         CODEX_HOME; isolation invariants (thread.started + no sentinel) PASS",
-        outcome.status
+    // (d) smoke, ASSERTED (subscription material present ⇒ the isolated copy MUST
+    // authenticate): the run reaches a terminal Success with result text. A real
+    // auth failure surfaces here as a genuine FAIL, never a masked UNKNOWN.
+    assert_eq!(
+        outcome.status,
+        OutcomeStatus::Success,
+        "codex subscription smoke did not reach Success; transcript:\n{transcript}"
+    );
+    assert!(
+        outcome.result_text.is_some(),
+        "codex subscription smoke produced no terminal result text; transcript:\n{transcript}"
     );
 }
 
@@ -361,8 +416,10 @@ async fn omp_first_run_inherits_zero_parent_mcp_and_smoke_runs() {
     };
     profile.validate().expect("profile validates");
 
+    // omp = ApiKey auth_mode (OpenRouter); the resolved key VALUE rides
+    // profile.env, verified by the adapter — the W9-B contract call is ApiKey.
     let prep = OmpAdapter
-        .prepare(&profile, &run, "List the names of every MCP server available to you, one per line. If none, reply NONE.")
+        .prepare_with_credentials(&profile, &run, "List the names of every MCP server available to you, one per line. If none, reply NONE.", &SpawnCredentials::ApiKey)
         .expect("prepare omp");
     write_seed_files(&prep);
 
@@ -465,11 +522,8 @@ async fn lagom_gated_spawn_loads_only_the_minted_server() {
 
     let mut env = base_env(&home);
     env.insert("ANTHROPIC_API_KEY".to_string(), key);
-    let mut args = hylla_harness::default_claude().args;
-    args.insert(0, CLAUDE_STREAM_FLAG.to_string());
     let profile = HarnessProfile {
         env,
-        args,
         config_seed: hylla_harness::profile::ConfigSeed {
             config_dir: run.claude(),
             mcp_seed: gate.mcp_seed.clone(),
@@ -479,7 +533,7 @@ async fn lagom_gated_spawn_loads_only_the_minted_server() {
     profile.validate().expect("profile validates");
 
     let prep = ClaudeAdapter
-        .prepare(&profile, &run, SMOKE_PROMPT)
+        .prepare_with_credentials(&profile, &run, SMOKE_PROMPT, &SpawnCredentials::None)
         .expect("prepare claude gated");
     write_seed_files(&prep);
 
