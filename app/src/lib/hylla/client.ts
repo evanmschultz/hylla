@@ -11,6 +11,7 @@
 
 import {
   DEFAULT_FE_API_URL,
+  HyllaClientError,
   httpRequest,
   isTauriRuntime,
   resolveFeApiUrl,
@@ -35,8 +36,12 @@ import type {
   SearchQuery,
   StorableTrustDecision,
   TrustDecision,
+  TrustDecisionEnvelope,
   TrustedPath,
   TrustKind,
+  TrustListing,
+  TrustListWire,
+  TrustRowWire,
 } from "./types";
 
 /**
@@ -49,6 +54,56 @@ import type {
 function scopeToQuery(scope: Scope | null): { artifact_id?: string; branch?: string } {
   if (scope === null || scope === "Corpus") return {};
   return { artifact_id: scope.Artifact.artifact_id, branch: scope.Artifact.branch };
+}
+
+/**
+ * Narrows a raw trust-decision wire token to {@link TrustDecision}, fail-loud on
+ * anything else. WHY validate at the seam (DL-27 F2): both trust routes return
+ * `{ decision: string }` — a widened/typo'd/new backend token would otherwise
+ * be `as`-cast into a bogus union member and silently mis-drive the trust gate.
+ * An unexpected token is a typed `decode` {@link HyllaClientError}, never coerced.
+ */
+function parseTrustDecision(raw: unknown): TrustDecision {
+  if (raw === "trusted" || raw === "denied" || raw === "unknown") return raw;
+  throw new HyllaClientError(
+    "decode",
+    `unexpected trust decision token ${JSON.stringify(raw)} (want "trusted"/"denied"/"unknown")`,
+  );
+}
+
+/**
+ * Narrows a trust-list row's decision to {@link StorableTrustDecision}: a stored
+ * row is NEVER `"unknown"` (the lookup-only sentinel), so that token in a list
+ * response is a corrupt-row `decode` error, not a silently-tolerated value.
+ */
+function parseStorableDecision(raw: unknown): StorableTrustDecision {
+  const decision = parseTrustDecision(raw);
+  if (decision === "unknown") {
+    throw new HyllaClientError("decode", `trust list row carries non-storable "unknown" decision`);
+  }
+  return decision;
+}
+
+/** Narrows a raw trust-kind wire token to {@link TrustKind}, fail-loud on else. */
+function parseTrustKind(raw: unknown): TrustKind {
+  if (raw === "dir" || raw === "repo") return raw;
+  throw new HyllaClientError(
+    "decode",
+    `unexpected trust kind token ${JSON.stringify(raw)} (want "dir"/"repo")`,
+  );
+}
+
+/**
+ * Normalizes a devserver `TrustRow` (Unix-seconds `decided_at`) into the canonical
+ * {@link TrustedPath}, validating both classification tokens fail-loud.
+ */
+function rowFromDevserver(r: TrustRowWire): TrustedPath {
+  return {
+    path: r.path,
+    kind: parseTrustKind(r.kind),
+    decision: parseStorableDecision(r.decision),
+    decided_at: r.decided_at,
+  };
 }
 
 /**
@@ -84,8 +139,13 @@ export interface HyllaClient {
    * sentinel is rejected at COMPILE time, never sent to the write route.
    */
   trustSet(path: string, kind: TrustKind, decision: StorableTrustDecision): Promise<void>;
-  /** Lists trusted/denied paths (bounded when `limit` given). */
-  trustList(limit?: number): Promise<Page<TrustedPath>>;
+  /**
+   * Lists trusted/denied paths, normalized to {@link TrustListing}. `limit`
+   * bounds the result — honored natively on the Tauri leg; applied as a
+   * client-side slice on the fully-drained devserver leg with `truncated` set
+   * loud when it cuts rows (never a silent cap).
+   */
+  trustList(limit?: number): Promise<TrustListing>;
 }
 
 /**
@@ -156,9 +216,15 @@ class HyllaTransportClient implements HyllaClient {
 
   async trustCheck(path: string): Promise<TrustDecision> {
     const t = this.transport;
-    return t.kind === "tauri"
-      ? tauriInvoke("hylla_trust_check", { path })
-      : httpRequest(t.baseUrl, "/trust/check", { query: { path } });
+    if (t.kind === "tauri") {
+      // Tauri `hylla_trust_check` returns the BARE decision token (no envelope).
+      return parseTrustDecision(await tauriInvoke<string>("hylla_trust_check", { path }));
+    }
+    // devserver: `POST /trust_check { path } -> { decision }`; extract + validate.
+    const res = await httpRequest<TrustDecisionEnvelope>(t.baseUrl, "/trust_check", {
+      body: { path },
+    });
+    return parseTrustDecision(res.decision);
   }
 
   async trustSet(path: string, kind: TrustKind, decision: StorableTrustDecision): Promise<void> {
@@ -167,16 +233,39 @@ class HyllaTransportClient implements HyllaClient {
       await tauriInvoke("hylla_trust_set", { path, kind, decision });
       return;
     }
-    await httpRequest(t.baseUrl, "/trust/set", { body: { path, kind, decision } });
+    // devserver: `POST /trust_set { path, kind, decision }`; echoes the stored
+    // `{ decision }` — discarded (a non-2xx already threw an http error).
+    await httpRequest<TrustDecisionEnvelope>(t.baseUrl, "/trust_set", {
+      body: { path, kind, decision },
+    });
   }
 
-  async trustList(limit?: number): Promise<Page<TrustedPath>> {
+  async trustList(limit?: number): Promise<TrustListing> {
     const t = this.transport;
-    return t.kind === "tauri"
-      ? tauriInvoke("hylla_trust_list", { limit: limit ?? null })
-      : httpRequest(t.baseUrl, "/trust/list", {
-          query: { limit: limit !== undefined ? String(limit) : undefined },
-        });
+    if (t.kind === "tauri") {
+      // Tauri leg: `{ items, truncated }` envelope, RFC3339 `decided_at` →
+      // convert to Unix seconds so ONE canonical `TrustedPath` shape ships.
+      const wire = await tauriInvoke<TrustListWire>("hylla_trust_list", {
+        limit: limit ?? null,
+      });
+      return {
+        items: wire.items.map((e) => ({
+          path: e.path,
+          kind: parseTrustKind(e.kind),
+          decision: parseStorableDecision(e.decision),
+          decided_at: Math.floor(Date.parse(e.decided_at) / 1000),
+        })),
+        truncated: wire.truncated,
+      };
+    }
+    // devserver: `GET /trust_list` fully drains a bare `TrustRow[]` (no limit
+    // param). Apply `limit` client-side and report the cut loud (no silent cap).
+    const rows = await httpRequest<TrustRowWire[]>(t.baseUrl, "/trust_list");
+    const items = rows.map(rowFromDevserver);
+    if (limit !== undefined && items.length > limit) {
+      return { items: items.slice(0, limit), truncated: true };
+    }
+    return { items, truncated: false };
   }
 }
 

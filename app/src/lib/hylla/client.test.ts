@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHyllaClient } from "./client";
+import { HyllaClientError } from "./transport";
 import type { GraphViewQuery, Scope } from "./types";
 
 /**
@@ -31,6 +32,42 @@ describe("serde wire-shape fidelity", () => {
       '{"scope":{"Artifact":{"artifact_id":"github.com/me/foo","branch":"main"}},' +
         '"kinds":["code.Function"],"include_communities":false}',
     );
+  });
+});
+
+/**
+ * Acceptance (c) — DL-27 F2: a trust decision token outside the known set is a
+ * typed `decode` {@link HyllaClientError}, NEVER silently `as`-cast into a bogus
+ * union member. Offline (fetch stubbed) so the fail-loud path is deterministic.
+ */
+describe("trust decision fail-loud extraction (offline)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const httpClient = createHyllaClient({
+    transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+  });
+
+  function stubFetch(body: unknown): void {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+  }
+
+  it("extracts a valid decision from the `{ decision }` envelope", async () => {
+    stubFetch({ decision: "trusted" });
+    await expect(httpClient.trustCheck("/w")).resolves.toBe("trusted");
+  });
+
+  it("throws a typed decode error on an unexpected decision token", async () => {
+    stubFetch({ decision: "bogus" });
+    await expect(httpClient.trustCheck("/w")).rejects.toMatchObject({
+      name: "HyllaClientError",
+      kind: "decode",
+    });
+    await expect(httpClient.trustCheck("/w")).rejects.toBeInstanceOf(HyllaClientError);
   });
 });
 
@@ -80,6 +117,38 @@ describe.skipIf(!liveUrl)("HTTP transport vs live devserver", () => {
       const n = view.nodes[0];
       expect(typeof n.core.id).toBe("string");
       expect(typeof n.has_children).toBe("boolean");
+    }
+  });
+
+  /**
+   * Acceptance (b) — DL-27 F2: trustSet → trustCheck → trustList round-trips
+   * against the REAL `/trust_set` `/trust_check` `/trust_list` devserver routes
+   * (real bytes). Uses a unique absolute path so a persistent settings.db is not
+   * polluted with a fixed fixture across runs.
+   */
+  it("trust set/check/list round-trips against the live trust routes", async () => {
+    const path = `/tmp/hylla-fe-trust-probe-${Date.now()}`;
+    await client.trustSet(path, "dir", "trusted");
+    // Deepest-ancestor-wins: the exact path resolves to what we just stored.
+    expect(await client.trustCheck(path)).toBe("trusted");
+    // A path with no covering ancestor is `unknown`, never coerced.
+    expect(await client.trustCheck("/no/such/ancestor/anywhere")).toBe("unknown");
+
+    const listing = await client.trustList();
+    expect(typeof listing.truncated).toBe("boolean");
+    const row = listing.items.find((r) => r.path === path);
+    expect(row).toBeDefined();
+    expect(row?.kind).toBe("dir");
+    expect(row?.decision).toBe("trusted");
+    // decided_at is normalized to Unix SECONDS at the client seam.
+    expect(typeof row?.decided_at).toBe("number");
+    expect(row?.decided_at).toBeGreaterThan(0);
+
+    // Client-side `limit` slicing reports the cut loud (no silent cap).
+    if (listing.items.length > 1) {
+      const capped = await client.trustList(1);
+      expect(capped.items.length).toBe(1);
+      expect(capped.truncated).toBe(true);
     }
   });
 });

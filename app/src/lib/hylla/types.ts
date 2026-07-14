@@ -302,14 +302,79 @@ export type TrustDecision = "trusted" | "denied" | "unknown";
 export type StorableTrustDecision = Exclude<TrustDecision, "unknown">;
 
 /**
+ * The shared `{ decision }` envelope BOTH trust decision routes return
+ * (`POST /trust_check`, `POST /trust_set` → `TrustDecisionResp`, devserver.rs).
+ * `decision` is the RAW wire string — it is extracted + fail-loud-validated into
+ * {@link TrustDecision} at the client seam, NEVER trusted as a pre-narrowed
+ * union straight off the wire (an unexpected token = typed `decode` error).
+ */
+export interface TrustDecisionEnvelope {
+  decision: string;
+}
+
+/**
+ * One devserver `GET /trust_list` row — `TrustRow` (devserver.rs). All-string
+ * classification fields + `decided_at` as Unix SECONDS (i64;
+ * `t.decided_at.unix_timestamp()`). BACKEND-DRIFT CAVEAT (surfaced to orch): the
+ * Tauri leg's `hylla_trust_list` returns a `{ items, truncated }` envelope with
+ * `decided_at` as an RFC3339 STRING instead — the two backends are asymmetric;
+ * the client normalizes both to {@link TrustListing} + Unix-seconds
+ * {@link TrustedPath.decided_at} at the seam.
+ */
+export interface TrustRowWire {
+  path: string;
+  kind: string;
+  decision: string;
+  /** Unix epoch SECONDS (devserver `unix_timestamp()`). */
+  decided_at: number;
+}
+
+/**
+ * The Tauri `hylla_trust_list` envelope — `TrustListWire` (src-tauri/trust.rs);
+ * carries the crate's explicit `truncated` flag (SPEC §1.1.22, no silent cap).
+ * `decided_at` is RFC3339 here (see {@link TrustRowWire} drift caveat).
+ */
+export interface TrustListWire {
+  items: TrustEntryWire[];
+  truncated: boolean;
+}
+
+/** One Tauri `TrustListWire` row — `TrustEntryWire`; `decided_at` RFC3339 UTC. */
+export interface TrustEntryWire {
+  path: string;
+  kind: string;
+  decision: string;
+  decided_at: string;
+}
+
+/**
  * One `trusted_paths` row — `hylla_settings::TrustedPath`. `path` is canonical-
  * absolute; `decision` is only ever `"trusted"`/`"denied"` (never `"unknown"`).
- * See {@link TrustKind} for the D2/T4a wire-shape caveat.
+ * `kind`/`decision` are the NARROWED unions (validated fail-loud at the client
+ * seam, never `as`-cast off a raw wire string). See {@link TrustKind} for the
+ * D2/T4a wire-shape caveat.
  */
 export interface TrustedPath {
   path: string;
   kind: TrustKind;
   decision: StorableTrustDecision;
-  /** RFC3339 UTC recording timestamp. */
-  decided_at: string;
+  /**
+   * Recording time as Unix epoch SECONDS — the devserver leg's native form
+   * (pass-through on the live-tested path); the Tauri leg's RFC3339 string is
+   * converted to this at the client seam so ONE canonical type crosses the
+   * FE surface. `new Date(decided_at * 1000)` to render.
+   */
+  decided_at: number;
+}
+
+/**
+ * Normalized client-side trust listing — the ONE shape `HyllaClient.trustList`
+ * resolves to on BOTH legs. `truncated` is the explicit non-silent cut signal
+ * (SPEC §1.1.22): the Tauri leg passes the crate's flag through; the devserver
+ * leg fully drains, so `truncated` is set only when a caller-supplied `limit`
+ * client-side-slices rows that DID come back (never a silently swallowed cap).
+ */
+export interface TrustListing {
+  items: TrustedPath[];
+  truncated: boolean;
 }

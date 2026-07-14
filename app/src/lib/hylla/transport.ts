@@ -70,6 +70,19 @@ export type Transport = { kind: "tauri" } | { kind: "http"; baseUrl: string };
 export const DEFAULT_FE_API_URL = "http://127.0.0.1:4952";
 
 /**
+ * Per-request HTTP deadline (ms). WHY a hard timeout (DL-27 F1): `fetch` has NO
+ * default timeout — a stalled devserver route (backend wedged / TCP black hole)
+ * would leave the promise pending FOREVER, latching the graph poller's
+ * `inFlight` guard (`useGraphData.ts`) so no `[role="alert"]` ever fires and the
+ * next poll tick can never re-arm. `AbortSignal.timeout` converts the hang into
+ * a `kind: "network"` rejection, unlatching the poller and surfacing the error.
+ * 10s > the slowest legit read (drained `graph_view` at corpus scale) yet short
+ * enough that a wedged backend recovers within one poll cycle. Single named
+ * const so the deadline is tuned in ONE place.
+ */
+export const HTTP_TIMEOUT_MS = 10_000;
+
+/**
  * True when running inside the Tauri shell. Detection = presence of the
  * `__TAURI_INTERNALS__` global the runtime injects (v2's canonical probe) —
  * absent in Vite dev, the browser, and vitest's node env, all of which take the
@@ -122,9 +135,17 @@ export async function httpRequest<T>(
       method: hasBody ? "POST" : "GET",
       headers: hasBody ? { "content-type": "application/json" } : undefined,
       body: hasBody ? JSON.stringify(opts?.body) : undefined,
+      // Hard deadline: a hung route aborts as a `TimeoutError` DOMException,
+      // caught below as `kind: "network"` — never a pending-forever promise.
+      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
     });
   } catch (cause) {
-    throw new HyllaClientError("network", `request to ${url.pathname} failed`, { cause });
+    // `AbortSignal.timeout` rejects with a `TimeoutError` DOMException; report it
+    // distinctly (still `network` kind — no response arrived) so the surfaced
+    // alert names the deadline rather than a generic connect failure.
+    const timedOut = cause instanceof DOMException && cause.name === "TimeoutError";
+    const reason = timedOut ? `timed out after ${HTTP_TIMEOUT_MS}ms` : "failed";
+    throw new HyllaClientError("network", `request to ${url.pathname} ${reason}`, { cause });
   }
   if (!res.ok) {
     const detail = await res.text().catch(() => "");

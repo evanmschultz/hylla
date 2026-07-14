@@ -86,9 +86,15 @@ function GraphFallback(): React.ReactElement {
   );
 }
 
-ReactDOM.createRoot(
-  document.getElementById("graph-root") as HTMLElement,
-).render(
+// Fail loud if the mount point is missing (bad/renamed graph.html) rather than
+// letting an `as HTMLElement` cast feed `null` into `createRoot` — that throws a
+// bare, source-less `TypeError` deep in React. An explicit throw names the cause.
+const graphRoot = document.getElementById("graph-root");
+if (!graphRoot) {
+  throw new Error('graph window bootstrap: #graph-root missing from graph.html — cannot mount');
+}
+
+ReactDOM.createRoot(graphRoot).render(
   <React.StrictMode>
     <GraphErrorBoundary>
       <React.Suspense fallback={<GraphFallback />}>
