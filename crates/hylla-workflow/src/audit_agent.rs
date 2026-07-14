@@ -68,7 +68,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::engine::{AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken};
+use crate::engine::{
+    AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, SpawnAuthority,
+};
 use crate::event::{Event, EventId, EventIdGen, EventName};
 
 /// The `run_kind` (and `agent_type`) tag the audit agent spawns itself under, so
@@ -1436,12 +1438,19 @@ pub enum SpawnAuditError {
 /// the spawner so an in-flight run is tree-killed. The old internal `CancelToken::new()`
 /// mint made the audit spawn uncancellable — the bug this fixes.
 ///
+/// `authority` is EXPLICIT + optional (G14-D / AC2): a standalone audit spawn may
+/// run outside a workflow run, so the caller passes the [`SpawnAuthority`] it holds
+/// (or `None`) — this entry point never INVENTS an artifact. Inside a workflow the
+/// engine folds the run's frozen authority for its own spawns; a direct `spawn_audit`
+/// caller supplies its own.
+///
 /// # Errors
 /// [`SpawnAuditError::CancelledBeforeSpawn`] if cancelled pre-dispatch;
 /// [`SpawnAuditError::Spawn`] if the spawn or the agent run fails.
 pub async fn spawn_audit<S: AgentSpawner>(
     spawner: &S,
     run_id: impl Into<String>,
+    authority: Option<SpawnAuthority>,
     branch: impl Into<String>,
     snapshot: i64,
     input: Value,
@@ -1456,6 +1465,7 @@ pub async fn spawn_audit<S: AgentSpawner>(
         agent_type: AUDIT_RUN_KIND.to_string(),
         branch: branch.into(),
         snapshot,
+        authority,
         inputs: input,
     };
     Ok(spawner.spawn(req, cancel.clone()).await?)
@@ -2612,7 +2622,12 @@ mod tests {
         ) -> impl std::future::Future<Output = Result<AgentOutcome, AgentSpawnError>> + Send
         {
             *self.seen.lock().expect("lock") = Some(req);
-            async { Ok(AgentOutcome { output: json!({}) }) }
+            async {
+                Ok(AgentOutcome {
+                    output: json!({}),
+                    audit_run_id: None,
+                })
+            }
         }
     }
 
@@ -2623,9 +2638,14 @@ mod tests {
         let spy = SpyingSpawner {
             seen: std::sync::Mutex::new(None),
         };
+        let authority = SpawnAuthority {
+            workflow_id: "wf-9".into(),
+            artifact_id: "github.com/acme/audited".into(),
+        };
         spawn_audit(
             &spy,
             "run-9",
+            Some(authority.clone()),
             "main",
             42,
             json!({"runs": []}),
@@ -2638,6 +2658,33 @@ mod tests {
         assert_eq!(req.agent_type, "audit");
         assert_eq!(req.branch, "main");
         assert_eq!(req.snapshot, 42);
+        // AC2: the caller's EXPLICIT authority rides through verbatim (not invented).
+        assert_eq!(req.authority.as_ref(), Some(&authority));
+    }
+
+    /// AC2: a standalone audit spawn with NO workflow context passes `None`
+    /// explicitly — the entry point never fabricates an artifact identity.
+    #[tokio::test]
+    async fn spawn_audit_allows_absent_authority() {
+        let spy = SpyingSpawner {
+            seen: std::sync::Mutex::new(None),
+        };
+        spawn_audit(
+            &spy,
+            "run-s",
+            None,
+            "main",
+            7,
+            json!({}),
+            &CancelToken::new(),
+        )
+        .await
+        .expect("spawn");
+        let req = spy.seen.lock().expect("lock").clone().expect("recorded");
+        assert_eq!(
+            req.authority, None,
+            "absent authority stays None (not invented)"
+        );
     }
 
     /// AC3: cancelling the caller-owned token BEFORE dispatch structurally prevents
@@ -2650,7 +2697,7 @@ mod tests {
         };
         let cancel = CancelToken::new();
         cancel.cancel();
-        let res = spawn_audit(&spy, "run-c", "main", 7, json!({}), &cancel).await;
+        let res = spawn_audit(&spy, "run-c", None, "main", 7, json!({}), &cancel).await;
         assert!(matches!(res, Err(SpawnAuditError::CancelledBeforeSpawn)));
         assert!(
             spy.seen.lock().expect("lock").is_none(),

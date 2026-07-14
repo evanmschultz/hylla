@@ -283,10 +283,27 @@ fn fsync_dir(dir: &Path) -> Result<(), EngineError> {
     })
 }
 
+/// The workflow + artifact identity a real spawner CANNOT infer from a bare
+/// branch+snapshot (G14-D): which workflow definition owns this run and which
+/// pinned artifact the lagom policy scopes it to (§1.1.30 authority + §14.5 audit
+/// linkage). Atomic — an `artifact_id` is only meaningful UNDER its owning
+/// workflow, so both travel as ONE unit; a spawner never gets an orphan artifact.
+/// The whole authority is `Option` on a request only so a STANDALONE audit/fusion
+/// spawn dispatched outside a workflow run can pass `None` explicitly rather than
+/// INVENT an artifact (AC2) — inside a run it is always `Some`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnAuthority {
+    /// Owning workflow definition id.
+    pub workflow_id: String,
+    /// Pinned artifact id the run is lagom-scoped to (mandatory within a run).
+    pub artifact_id: String,
+}
+
 /// The resolved request one agent step hands the spawner. Carries the run's
 /// PINNED `branch` + `snapshot` (§1.1.30 lagom authority: the real impl mints a
 /// policy pinning these as fixed tool args, so the agent structurally cannot read
-/// or write another branch/snapshot) plus the resolved upstream `inputs`.
+/// or write another branch/snapshot), the [`SpawnAuthority`] (workflow + artifact
+/// identity the spawner cannot infer, G14-D), plus the resolved upstream `inputs`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentSpawnRequest {
     /// Owning run id.
@@ -300,6 +317,9 @@ pub struct AgentSpawnRequest {
     pub branch: String,
     /// Pinned snapshot — lagom policy bound.
     pub snapshot: i64,
+    /// Workflow + artifact identity (G14-D). `Some` on every engine-created
+    /// request; `None` only for a standalone spawn with no workflow context.
+    pub authority: Option<SpawnAuthority>,
     /// Resolved upstream inputs (a JSON object; also the `input_hash` preimage).
     pub inputs: Value,
 }
@@ -310,6 +330,11 @@ pub struct AgentSpawnRequest {
 pub struct AgentOutcome {
     /// The step's output value.
     pub output: Value,
+    /// The child audit run id the HARNESS minted (UUIDv7 per RunMeta) and
+    /// promoted its transcript under (§14.5). The workflow only TRANSPORTS it —
+    /// never the workflow run id (shared by many steps). `Some` ⇒ the engine
+    /// emits one [`EventName::AgentPromotedToAudit`]; `None` ⇒ no promotion.
+    pub audit_run_id: Option<String>,
 }
 
 /// Agent-spawn failure — a run that could not reach a successful outcome (infra
@@ -317,12 +342,38 @@ pub struct AgentOutcome {
 /// impl maps hylla-harness `SpawnError`/non-`Success` `OutcomeStatus` here.
 #[derive(Debug, Error)]
 pub enum AgentSpawnError {
-    /// The agent run reached a terminal non-success disposition.
+    /// The agent run reached a terminal non-success disposition (no promoted
+    /// transcript — e.g. the run failed before audit promotion).
     #[error("agent run failed: {0}")]
     Failed(String),
+    /// A terminal non-success run whose transcript WAS promoted to `audit.db`
+    /// (the harness minted + returned the child audit run id). Distinct from
+    /// [`Self::Failed`] — kept as a NEW variant (not a field on `Failed`) so the
+    /// existing `Failed(String)` constructor in sibling fusion code stays
+    /// untouched — and matched by the engine to emit exactly one
+    /// [`EventName::AgentPromotedToAudit`] for the returned promotion.
+    #[error("agent run failed (audit {audit_run_id}): {detail}")]
+    FailedAudited {
+        /// Terminal-failure detail.
+        detail: String,
+        /// The promoted child audit run id (harness-minted UUIDv7).
+        audit_run_id: String,
+    },
     /// The spawn itself failed (exec/io) before a terminal disposition.
     #[error("agent spawn error: {0}")]
     Spawn(String),
+}
+
+/// The promoted child audit run id carried by a spawn RETURN (success or a
+/// terminal promoted failure), or `None` when nothing was promoted. Single source
+/// the engine consults to emit exactly one [`EventName::AgentPromotedToAudit`] per
+/// returned promotion (AC3) — a `Spawn` error (no run) never promotes.
+fn returned_audit_run_id(res: &Result<AgentOutcome, AgentSpawnError>) -> Option<&str> {
+    match res {
+        Ok(o) => o.audit_run_id.as_deref(),
+        Err(AgentSpawnError::FailedAudited { audit_run_id, .. }) => Some(audit_run_id),
+        Err(_) => None,
+    }
 }
 
 /// The single agent-spawn seam (§1.1.30 binds the spawner). The engine models
@@ -347,8 +398,12 @@ pub trait AgentSpawner: Send + Sync {
 pub struct RunSpec {
     /// Stable run id (cache namespace + event `run_id`).
     pub run_id: String,
-    /// The frozen definition to execute.
+    /// The frozen definition to execute (its `id` is the run's `workflow_id`).
     pub definition: WorkflowDefinition,
+    /// Pinned artifact id every spawn is lagom-scoped to (G14-D). MANDATORY — a
+    /// workflow run always pins ONE artifact; the engine folds it (with the
+    /// definition id) into each spawn's [`SpawnAuthority`], never inventing one.
+    pub artifact_id: String,
     /// Pinned branch handed to every agent spawn.
     pub branch: String,
     /// Pinned snapshot handed to every agent spawn.
@@ -503,6 +558,7 @@ type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 struct RunCtx<S> {
     run_id: String,
     workflow_id: String,
+    artifact_id: String,
     branch: String,
     snapshot: i64,
     spawner: Arc<S>,
@@ -581,6 +637,7 @@ impl<S: AgentSpawner + 'static> Engine<S> {
         let ctx = Arc::new(RunCtx {
             run_id: spec.run_id.clone(),
             workflow_id: spec.definition.id.clone(),
+            artifact_id: spec.artifact_id,
             branch: spec.branch,
             snapshot: spec.snapshot,
             spawner: self.spawner.clone(),
@@ -958,10 +1015,29 @@ async fn run_leaf<S: AgentSpawner + 'static>(
             agent_type: agent_type.clone(),
             branch: ctx.branch.clone(),
             snapshot: ctx.snapshot,
+            // The SAME frozen authority for every spawn of this run (AC4): the
+            // definition id + the run's pinned artifact.
+            authority: Some(SpawnAuthority {
+                workflow_id: ctx.workflow_id.clone(),
+                artifact_id: ctx.artifact_id.clone(),
+            }),
             inputs: resolved.clone(),
         };
         let res = ctx.spawner.spawn(req, ctx.cancel.clone()).await;
         drop(_permit);
+
+        // Transport the harness-returned promotion (§14.5): exactly ONE
+        // `agent_promoted_to_audit` per spawn RETURN that carries an audit run id
+        // — success OR a terminal promoted failure. A cache hit returns earlier
+        // (no spawn), so it can never reach here ⇒ NONE for cache hits (AC3).
+        if let Some(audit_run_id) = returned_audit_run_id(&res) {
+            ctx.emit(
+                EventName::AgentPromotedToAudit,
+                Some(key_str.clone()),
+                json!({ "audit_run_id": audit_run_id }),
+            )
+            .await?;
+        }
 
         match res {
             Ok(outcome) => {
@@ -1090,6 +1166,7 @@ mod tests {
     use super::*;
     use crate::board::{Board, Column};
     use crate::def::{DEFINITION_SCHEMA_VERSION, Edge};
+    use crate::event::Event;
     use hylla_settings::SettingsDb;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1102,8 +1179,14 @@ mod tests {
     enum Behavior {
         /// Emit `{"output": value}` after `sleep_ms`, succeed.
         Ok(Value, u64),
+        /// Succeed IMMEDIATELY carrying a promoted child audit run id (harness
+        /// transported it) — the AC3 promotion path, no subprocess needed (a
+        /// real-data provider of the harness's returned id, not a behavioral mock).
+        OkAudit(Value, String),
         /// A real subprocess that exits nonzero → spawn error.
         Fail,
+        /// A terminal promoted failure carrying an audit run id (AC3 failure leg).
+        FailAudit(String),
     }
 
     struct FakeHarness {
@@ -1157,6 +1240,20 @@ mod tests {
             async move {
                 received.lock().expect("received").push(req.clone());
                 match behavior {
+                    Behavior::OkAudit(output, audit_run_id) => {
+                        spawns.fetch_add(1, Ordering::SeqCst);
+                        Ok(AgentOutcome {
+                            output,
+                            audit_run_id: Some(audit_run_id),
+                        })
+                    }
+                    Behavior::FailAudit(audit_run_id) => {
+                        spawns.fetch_add(1, Ordering::SeqCst);
+                        Err(AgentSpawnError::FailedAudited {
+                            detail: "scripted terminal failure".into(),
+                            audit_run_id,
+                        })
+                    }
                     Behavior::Fail => {
                         spawns.fetch_add(1, Ordering::SeqCst);
                         let out = run_sh("exit 3", "")
@@ -1185,6 +1282,7 @@ mod tests {
                             .ok_or_else(|| AgentSpawnError::Spawn("no NDJSON line".into()))?;
                         Ok(AgentOutcome {
                             output: parsed.get("output").cloned().unwrap_or(Value::Null),
+                            audit_run_id: None,
                         })
                     }
                 }
@@ -1227,6 +1325,7 @@ mod tests {
         RunSpec {
             run_id: run_id.into(),
             definition,
+            artifact_id: "github.com/acme/repo".into(),
             branch: "main".into(),
             snapshot: 7,
         }
@@ -1549,6 +1648,7 @@ mod tests {
                 RunSpec {
                     run_id: "run-pin".into(),
                     definition: def("wf-pin", g),
+                    artifact_id: "github.com/acme/pinned".into(),
                     branch: "feature/x".into(),
                     snapshot: 42,
                 },
@@ -1558,10 +1658,139 @@ mod tests {
             .expect("run");
         let reqs = received.lock().unwrap();
         assert_eq!(reqs.len(), 2);
+        // AC4: EVERY spawn receives the SAME frozen workflow/artifact/branch/
+        // snapshot authority — the run's identity, not a per-step invention.
+        let want_authority = SpawnAuthority {
+            workflow_id: "wf-pin".into(),
+            artifact_id: "github.com/acme/pinned".into(),
+        };
         for r in reqs.iter() {
             assert_eq!(r.branch, "feature/x", "every spawn pins the run branch");
             assert_eq!(r.snapshot, 42, "every spawn pins the run snapshot");
+            assert_eq!(
+                r.authority.as_ref(),
+                Some(&want_authority),
+                "every spawn carries the run's frozen workflow+artifact authority"
+            );
         }
+    }
+
+    /// AC3 (success leg): a spawn returning a promoted audit run id ⇒ EXACTLY ONE
+    /// `agent_promoted_to_audit` in the durable log, carrying that id; a plain
+    /// success (no promotion) emits NONE.
+    #[tokio::test]
+    async fn ac3_promoted_success_emits_one_audit_event() {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|req: &AgentSpawnRequest| {
+            if req.step_key == "p" {
+                Behavior::OkAudit(json!({ "v": 1 }), "audit-p".into())
+            } else {
+                Behavior::Ok(json!({ "v": 1 }), 0)
+            }
+        });
+        let g = Graph {
+            nodes: vec![
+                agent("p", "enrichment", Inputs::new()),
+                agent("q", "enrichment", Inputs::new()),
+            ],
+            edges: vec![],
+        };
+        let db = SettingsDb::open_in_memory().await.expect("db");
+        let emitter = Arc::new(EventEmitter::new(db, 4096));
+        let engine = Engine::new(fake, cache, emitter.clone(), 4, RetryPolicy::none());
+        engine
+            .run(spec("run-promo", def("wf-promo", g)), CancelToken::new())
+            .await
+            .expect("run");
+        let evs = emitter
+            .events_after(Some("0"), Some("run-promo"), None)
+            .await
+            .expect("evs");
+        let promos: Vec<&Event> = evs
+            .items
+            .iter()
+            .filter(|e| e.name == EventName::AgentPromotedToAudit)
+            .collect();
+        assert_eq!(promos.len(), 1, "exactly one promotion event (only step p)");
+        assert_eq!(promos[0].step_key.as_deref(), Some("p"));
+        assert_eq!(promos[0].payload["audit_run_id"], json!("audit-p"));
+    }
+
+    /// AC3 (failure leg): a TERMINAL promoted failure still emits exactly one
+    /// `agent_promoted_to_audit` (the transcript was promoted even though the run
+    /// failed), then the run reports `Failed`.
+    #[tokio::test]
+    async fn ac3_promoted_failure_emits_one_audit_event() {
+        let (_tmp, cache) = cache_dir();
+        let fake = FakeHarness::new(|_| Behavior::FailAudit("audit-f".into()));
+        let g = Graph {
+            nodes: vec![agent("x", "enrichment", Inputs::new())],
+            edges: vec![],
+        };
+        let db = SettingsDb::open_in_memory().await.expect("db");
+        let emitter = Arc::new(EventEmitter::new(db, 4096));
+        let engine = Engine::new(fake, cache, emitter.clone(), 4, RetryPolicy::none());
+        let r = engine
+            .run(spec("run-fpromo", def("wf-fpromo", g)), CancelToken::new())
+            .await
+            .expect("run");
+        assert_eq!(r.status, RunStatus::Failed);
+        let evs = emitter
+            .events_after(Some("0"), Some("run-fpromo"), None)
+            .await
+            .expect("evs");
+        let promos: Vec<&Event> = evs
+            .items
+            .iter()
+            .filter(|e| e.name == EventName::AgentPromotedToAudit)
+            .collect();
+        assert_eq!(promos.len(), 1, "one promotion for the terminal failure");
+        assert_eq!(promos[0].payload["audit_run_id"], json!("audit-f"));
+    }
+
+    /// AC3 (cache leg): a resumed run whose steps are all cache HITS re-spawns
+    /// nothing, so it emits ZERO `agent_promoted_to_audit` (no double-promotion on
+    /// resume). Runs the promoted step once (1 event), then re-runs the same
+    /// (run_id, def) over the same cache dir (0 new events).
+    #[tokio::test]
+    async fn ac3_cache_hit_emits_no_audit_event() {
+        let (_tmp, cache) = cache_dir();
+        let g = || Graph {
+            nodes: vec![agent("p", "enrichment", Inputs::new())],
+            edges: vec![],
+        };
+        let db = SettingsDb::open_in_memory().await.expect("db");
+        let emitter = Arc::new(EventEmitter::new(db, 4096));
+
+        let fake1 = FakeHarness::new(|_| Behavior::OkAudit(json!({ "v": 1 }), "audit-p".into()));
+        let e1 = Engine::new(
+            fake1,
+            cache.clone(),
+            emitter.clone(),
+            4,
+            RetryPolicy::none(),
+        );
+        e1.run(spec("run-cache", def("wf-cache", g())), CancelToken::new())
+            .await
+            .expect("run1");
+
+        // Second run: same run_id + def ⇒ cache hit, no spawn. Any spawn here is a
+        // bug (would double-promote); assert the spawner is never called.
+        let fake2 = FakeHarness::new(|_| panic!("cache hit must not re-spawn"));
+        let e2 = Engine::new(fake2, cache, emitter.clone(), 4, RetryPolicy::none());
+        e2.run(spec("run-cache", def("wf-cache", g())), CancelToken::new())
+            .await
+            .expect("run2");
+
+        let promos = emitter
+            .events_after(Some("0"), Some("run-cache"), None)
+            .await
+            .expect("evs")
+            .items
+            .into_iter()
+            .filter(|e| e.name == EventName::AgentPromotedToAudit)
+            .count();
+        assert_eq!(promos, 1, "cache-hit resume emits no new promotion event");
     }
 
     /// §1.1.30 grep-lock: the enrichment + concept crates hold ZERO direct
@@ -1601,6 +1830,21 @@ mod tests {
                 "{crate_name} must not depend on hylla-harness"
             );
         }
+    }
+
+    /// AC5: `hylla-workflow` itself holds ZERO `hylla-harness` dependency — the
+    /// harness spawner is injected THROUGH the [`AgentSpawner`] port, never a
+    /// compile-time edge (keeps the provider-not-decider crate boundary; the
+    /// manifest-guard pattern mirrors [`ac5_enrich_concept_have_no_direct_spawn_paths`]).
+    #[test]
+    fn ac5_workflow_has_no_hylla_harness_dep() {
+        let manifest =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+                .expect("read manifest");
+        assert!(
+            !manifest.contains("hylla-harness"),
+            "hylla-workflow must not depend on hylla-harness (spawner is a port)"
+        );
     }
 
     /// Recursively collect `.rs` files under `dir`.
@@ -2151,6 +2395,7 @@ mod tests {
             }
             Ok(AgentOutcome {
                 output: json!({ "v": 1 }),
+                audit_run_id: None,
             })
         }
     }
@@ -2198,6 +2443,7 @@ mod tests {
             let spec = RunSpec {
                 run_id,
                 definition: chain_def(4),
+                artifact_id: "github.com/acme/repo".into(),
                 branch: "main".into(),
                 snapshot: 7,
             };

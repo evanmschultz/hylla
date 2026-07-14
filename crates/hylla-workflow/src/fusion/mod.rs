@@ -28,7 +28,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::engine::{AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken};
+use crate::engine::{
+    AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, SpawnAuthority,
+};
 use crate::event::{EventEmitter, EventError, EventName};
 
 pub use bage::{BlindEval, ensure_eval_gate};
@@ -179,6 +181,12 @@ pub struct FusionCtx {
     pub branch: String,
     /// Pinned snapshot — lagom policy bound.
     pub snapshot: i64,
+    /// Pinned artifact id (G14-D). EXPLICIT + optional (AC2): a fusion panel run
+    /// outside a workflow may have none — `spawn_agent` then hands `None` rather
+    /// than inventing one. `Some` ⇒ each sub-agent gets the full [`SpawnAuthority`]
+    /// (this ctx's `workflow_id` + `artifact_id`); the `workflow_id` field stays
+    /// mandatory because events always need it even when no artifact is pinned.
+    pub artifact_id: Option<String>,
 }
 
 /// Fusion failures — typed, branched never string-matched (HYLLA.md §8).
@@ -314,8 +322,9 @@ pub(crate) async fn emit(
 }
 
 /// Drive ONE fusion sub-agent (judge/pairwise/gap) through the [`AgentSpawner`]
-/// seam, inheriting the ctx's pinned branch+snapshot. `sub` becomes the spawn's
-/// `<step_key>/<sub>` instance path. Returns the agent's raw output value.
+/// seam, inheriting the ctx's pinned branch+snapshot AND its workflow+artifact
+/// [`SpawnAuthority`] (G14-D). `sub` becomes the spawn's `<step_key>/<sub>`
+/// instance path. Returns the agent's raw output value.
 pub(crate) async fn spawn_agent<S: AgentSpawner>(
     spawner: &S,
     ctx: &FusionCtx,
@@ -324,12 +333,19 @@ pub(crate) async fn spawn_agent<S: AgentSpawner>(
     inputs: Value,
     cancel: &CancelToken,
 ) -> Result<Value, FusionError> {
+    // Authority is present ONLY when the ctx pins an artifact — never invented
+    // (AC2): no artifact ⇒ `None`, and workflow_id alone is not an authority.
+    let authority = ctx.artifact_id.clone().map(|artifact_id| SpawnAuthority {
+        workflow_id: ctx.workflow_id.clone(),
+        artifact_id,
+    });
     let req = AgentSpawnRequest {
         run_id: ctx.run_id.clone(),
         step_key: format!("{}/{}", ctx.step_key, sub),
         agent_type: agent_type.to_string(),
         branch: ctx.branch.clone(),
         snapshot: ctx.snapshot,
+        authority,
         inputs,
     };
     let out = spawner.spawn(req, cancel.clone()).await?;
@@ -399,7 +415,10 @@ pub(crate) mod testutil {
         ) -> impl Future<Output = Result<AgentOutcome, AgentSpawnError>> + Send {
             let n = self.calls.fetch_add(1, Ordering::SeqCst);
             self.seen.lock().expect("seen").push(req.clone());
-            let res = (self.decide)(&req, n).map(|output| AgentOutcome { output });
+            let res = (self.decide)(&req, n).map(|output| AgentOutcome {
+                output,
+                audit_run_id: None,
+            });
             async move { res }
         }
     }
@@ -418,6 +437,7 @@ pub(crate) mod testutil {
             step_key: "fuse".into(),
             branch: "main".into(),
             snapshot: 7,
+            artifact_id: Some("github.com/acme/fused".into()),
         }
     }
 
@@ -458,6 +478,7 @@ pub(crate) mod testutil {
 mod tests {
     use super::testutil::*;
     use super::*;
+    use serde_json::json;
 
     /// AC4: the EG2 flag is OFF by default — bage never runs unless explicitly
     /// enabled AND eval-proven.
@@ -481,6 +502,42 @@ mod tests {
         ));
         assert!(guard_nonzero_mass(&segs(&[("a0", " ")]), "k").is_ok());
         assert!(guard_nonzero_mass(&segs(&[("a0", "x")]), "k").is_ok());
+    }
+
+    /// AC1/AC2: `spawn_agent` folds the ctx's workflow+artifact into each
+    /// sub-agent's [`SpawnAuthority`] when the ctx pins an artifact, and hands
+    /// `None` (never invented) when it does not.
+    #[tokio::test]
+    async fn spawn_agent_carries_ctx_authority() {
+        // Artifact pinned ⇒ full authority.
+        let spawner = ScriptedSpawner::new(|_, _| Ok(json!({ "ok": true })));
+        spawn_agent(
+            &spawner,
+            &ctx(),
+            "judge",
+            "j",
+            json!({}),
+            &CancelToken::new(),
+        )
+        .await
+        .expect("spawn");
+        let req = spawner.requests().pop().expect("one request");
+        assert_eq!(
+            req.authority,
+            Some(SpawnAuthority {
+                workflow_id: "wf-fuse".into(),
+                artifact_id: "github.com/acme/fused".into(),
+            })
+        );
+
+        // No artifact ⇒ None (workflow_id alone is not an authority).
+        let spawner = ScriptedSpawner::new(|_, _| Ok(json!({ "ok": true })));
+        let mut c = ctx();
+        c.artifact_id = None;
+        spawn_agent(&spawner, &c, "judge", "j", json!({}), &CancelToken::new())
+            .await
+            .expect("spawn");
+        assert_eq!(spawner.requests().pop().expect("one").authority, None);
     }
 
     /// AUDrange converter golden (pure): `audit_fraction` = `pct/100.0`; a percent

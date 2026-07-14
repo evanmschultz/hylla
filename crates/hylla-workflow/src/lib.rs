@@ -56,7 +56,7 @@ pub use def::{
 };
 pub use engine::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Engine,
-    EngineError, RetryPolicy, RunReport, RunSpec, RunStatus, StepCache, StepResult,
+    EngineError, RetryPolicy, RunReport, RunSpec, RunStatus, SpawnAuthority, StepCache, StepResult,
 };
 pub use event::{
     Event, EventEmitter, EventError, EventId, EventIdGen, EventListing, EventName, EventScope,
