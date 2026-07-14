@@ -15,11 +15,12 @@
 //! - [`Listing`] + cursor-drained list reads honor SPEC §1.1.22 (no silent
 //!   caps): default reads drain fully, an explicit `limit` reports truncation.
 //! - Repos are inherent `impl SettingsDb` blocks per table (`settings`,
-//!   `harness`, `prompt`, `workflow` modules).
+//!   `harness`, `prompt`, `workflow`, `event_log` modules).
 //! - Secrets never land here: harness profiles carry an env-var *NAME*
 //!   ([`HarnessProfile::api_key_env_var`]), never a secret value (HYLLA.md §12).
 
 mod error;
+mod event_log;
 mod harness;
 mod migrate;
 mod prompt;
@@ -29,6 +30,7 @@ mod util;
 mod workflow;
 
 pub use error::SettingsError;
+pub use event_log::EventRow;
 pub use harness::{ApiAuthMode, HarnessProfile, OutputMode};
 pub use migrate::SCHEMA_VERSION;
 pub use prompt::PromptTemplate;
@@ -88,8 +90,8 @@ mod tests {
     use super::*;
 
     /// Acceptance (a): a fresh open migrates through every step to
-    /// `user_version = SCHEMA_VERSION` (v2), creating all base + trust tables,
-    /// and re-opening the same file is idempotent.
+    /// `user_version = SCHEMA_VERSION` (v3), creating all base + trust +
+    /// event-log tables, and re-opening the same file is idempotent.
     #[tokio::test]
     async fn fresh_open_creates_tables_at_current_version() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -100,7 +102,7 @@ mod tests {
 
         let v = pragma_user_version(&db).await;
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(v, 2);
+        assert_eq!(v, 3);
 
         for table in [
             "settings",
@@ -108,6 +110,7 @@ mod tests {
             "prompt_templates",
             "workflow_defs",
             "trusted_paths",
+            "workflow_events",
         ] {
             let mut rows = db
                 .conn()
@@ -147,7 +150,7 @@ mod tests {
             err,
             SettingsError::UnsupportedSchemaVersion {
                 found: 999,
-                supported: 2
+                supported: 3
             }
         ));
     }
@@ -179,9 +182,9 @@ mod tests {
             .expect("seed v1");
         }
 
-        // Open migrates 1 -> 2.
+        // Open migrates 1 -> 3 (through the v2 + v3 steps).
         let db = SettingsDb::open(&path).await.expect("open v1 file");
-        assert_eq!(pragma_user_version(&db).await, 2);
+        assert_eq!(pragma_user_version(&db).await, 3);
 
         // trusted_paths now exists and the trust API works.
         db.trust_set(
@@ -196,9 +199,9 @@ mod tests {
             crate::TrustDecision::Trusted
         );
 
-        // Re-open: idempotent no-op, still v2, data preserved.
+        // Re-open: idempotent no-op, still v3, data preserved.
         let db2 = SettingsDb::open(&path).await.expect("reopen");
-        assert_eq!(pragma_user_version(&db2).await, 2);
+        assert_eq!(pragma_user_version(&db2).await, 3);
         assert_eq!(
             db2.trust_check("/seed/repo/y").await.expect("check2"),
             crate::TrustDecision::Trusted

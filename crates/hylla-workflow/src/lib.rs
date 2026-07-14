@@ -6,19 +6,29 @@
 //! - [`validate`] — the static per-delta validator (typed `{code,path,message}`).
 //! - [`selector`] — lexically-scoped step [`Selector`]s + `step_key` instancing.
 //!
-//! Persistence deliberately RIDES the existing `hylla-settings` `workflow_defs`
-//! repo (a JSON `definition` column gated by `CHECK(json_valid)`): the table +
-//! CRUD already exist there, so adding a second table would duplicate schema and
-//! violate the lean/consistent bar. [`WorkflowDefinition::persist`]/[`load`]
-//! serialize the typed DAG through that repo.
+//! W4 adds the runtime observation layer:
+//! - [`event`] — the closed [`EventName`] taxonomy + UUIDv7 [`Event`] envelope +
+//!   persist-then-broadcast [`EventEmitter`] over the append-only settings.db log.
+//! - [`board`] — the versioned PURE kanban fold ([`Board`]) of events → columns.
+//!
+//! Persistence deliberately RIDES the existing `hylla-settings` repos (the
+//! `workflow_defs` JSON envelope + the `workflow_events` append-only log), so no
+//! schema is duplicated. [`WorkflowDefinition::persist`]/[`load`] serialize the
+//! typed DAG; [`EventEmitter`] appends/streams events through that log.
 
+pub mod board;
 pub mod def;
+pub mod event;
 pub mod selector;
 pub mod validate;
 
+pub use board::{Board, Column};
 pub use def::{
     Arm, DEFINITION_SCHEMA_VERSION, Edge, Graph, Inputs, Node, WorkflowDefinition, canonical_json,
     input_hash,
+};
+pub use event::{
+    Event, EventEmitter, EventError, EventId, EventIdGen, EventListing, EventName, EventScope,
 };
 pub use selector::{Selector, StepKey, StepSeg, resolves};
 pub use validate::{MAX_NESTING, ValidationCode, ValidationError, validate};

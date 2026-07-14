@@ -1,0 +1,259 @@
+//! The `workflow_events` repo: the APPEND-ONLY workflow event log (WAVE2 W4).
+//!
+//! Storage half of the typed event taxonomy — this crate owns only the
+//! primitive-column persistence (the typed [`hylla_workflow` envelope] maps to
+//! and from an [`EventRow`]); it never interprets `name`/`scope` strings. The
+//! contract that makes `id` a stable subscription CURSOR:
+//!
+//! - **Append-only.** [`SettingsDb::event_append`] issues INSERT exclusively —
+//!   there is NO update/delete path. A duplicate `id` violates the PK and fails
+//!   loud (a re-mint bug, never silently coalesced).
+//! - **Monotonic ids.** Callers mint `id` as a monotonic UUIDv7 string, so
+//!   lexicographic `id` order == emission order; [`SettingsDb::events_after`]
+//!   streams strictly-later rows (`id > cursor`) in that order.
+//! - **`"0"` = full replay.** Any real UUIDv7 sorts after the literal `"0"`, so
+//!   `events_after(Some("0"), …)` (or `None`) returns the whole log — the input
+//!   a pure fold (kanban board) replays to reproduce state exactly.
+//!
+//! [`hylla_workflow` envelope]: the `Event` type in the `hylla-workflow` crate.
+
+use libsql::{Row, Value};
+use serde_json::Value as Json;
+
+use crate::util::Listing;
+use crate::{SettingsDb, SettingsError};
+
+/// One `workflow_events` row — the primitive-column form of a workflow event
+/// envelope. `scope`/`name` are opaque wire strings here; the `hylla-workflow`
+/// crate owns their typed meaning. Nullable columns (`run_id`/`workflow`/
+/// `step_key`) are `None` for run-scoped events with no step instance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventRow {
+    /// Monotonic UUIDv7 string — primary key AND subscription cursor.
+    pub id: String,
+    /// Emission wall-clock (Unix milliseconds); denormalized from `id`'s
+    /// timestamp prefix for cheap display without decoding the UUID.
+    pub ts_ms: i64,
+    /// Coarse event scope (denormalized filter index; single source = `name`).
+    pub scope: String,
+    /// Owning run id, if any.
+    pub run_id: Option<String>,
+    /// Owning workflow id, if any.
+    pub workflow: Option<String>,
+    /// `/`-joined step instance path, if the event targets a step.
+    pub step_key: Option<String>,
+    /// The event name (snake_case wire string; closed taxonomy in workflow).
+    pub name: String,
+    /// Arbitrary per-event JSON payload (DB-gated `CHECK(json_valid)`).
+    pub payload: Json,
+}
+
+impl SettingsDb {
+    /// Appends one event row (INSERT-only; append-only log).
+    ///
+    /// # Errors
+    /// JSON serialization or driver failures — including a PK collision on a
+    /// duplicate `id` (surfaced loud as [`SettingsError::Backend`]; a re-minted
+    /// id is a bug, never a silent no-op) or the `CHECK(json_valid)` guard.
+    pub async fn event_append(&self, row: &EventRow) -> Result<(), SettingsError> {
+        let payload_text = serde_json::to_string(&row.payload)?;
+        self.conn()
+            .execute(
+                "INSERT INTO workflow_events \
+                 (id, ts_ms, scope, run_id, workflow, step_key, name, payload) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                libsql::params![
+                    row.id.clone(),
+                    row.ts_ms,
+                    row.scope.clone(),
+                    row.run_id.clone(),
+                    row.workflow.clone(),
+                    row.step_key.clone(),
+                    row.name.clone(),
+                    payload_text,
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Streams events with `id > after` (or from the very start when `after` is
+    /// `None` or `"0"`), optionally scoped to one `run_id`, ordered by `id`
+    /// (== emission order). Drain / reported-truncation per SPEC §1.1.22.
+    ///
+    /// The extra bound params rule out reusing the shared `list_drained` helper
+    /// (which reserves `?1` for its own limit probe), so the drain + `limit + 1`
+    /// truncation probe are inlined here with the same no-silent-cap semantics.
+    ///
+    /// # Errors
+    /// Reconstruction or driver failures.
+    pub async fn events_after(
+        &self,
+        after: Option<&str>,
+        run_id: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<Listing<EventRow>, SettingsError> {
+        let mut sql = String::from(
+            "SELECT id, ts_ms, scope, run_id, workflow, step_key, name, payload \
+             FROM workflow_events",
+        );
+        let mut conds: Vec<String> = Vec::new();
+        let mut params: Vec<Value> = Vec::new();
+        if let Some(cursor) = after {
+            params.push(Value::Text(cursor.to_string()));
+            conds.push(format!("id > ?{}", params.len()));
+        }
+        if let Some(run) = run_id {
+            params.push(Value::Text(run.to_string()));
+            conds.push(format!("run_id = ?{}", params.len()));
+        }
+        if !conds.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&conds.join(" AND "));
+        }
+        sql.push_str(" ORDER BY id");
+
+        match limit {
+            // Explicit limit: fetch one extra row as a truncation probe.
+            Some(n) => {
+                let probe = n.saturating_add(1);
+                params.push(Value::Integer(probe as i64));
+                sql.push_str(&format!(" LIMIT ?{}", params.len()));
+                let mut rows = self.conn().query(&sql, params).await?;
+                let mut items = Vec::with_capacity(n);
+                let mut count = 0usize;
+                while let Some(row) = rows.next().await? {
+                    count += 1;
+                    if count <= n {
+                        items.push(row_to_event(&row)?);
+                    }
+                }
+                Ok(Listing {
+                    items,
+                    truncated: count > n,
+                })
+            }
+            // No limit: drain the whole cursor; truncation is impossible.
+            None => {
+                let mut rows = self.conn().query(&sql, params).await?;
+                let mut items = Vec::new();
+                while let Some(row) = rows.next().await? {
+                    items.push(row_to_event(&row)?);
+                }
+                Ok(Listing {
+                    items,
+                    truncated: false,
+                })
+            }
+        }
+    }
+}
+
+/// Reconstructs an [`EventRow`] from a full-column row.
+fn row_to_event(row: &Row) -> Result<EventRow, SettingsError> {
+    let id: String = row.get(0)?;
+    let ts_ms: i64 = row.get(1)?;
+    let scope: String = row.get(2)?;
+    let run_id: Option<String> = row.get(3)?;
+    let workflow: Option<String> = row.get(4)?;
+    let step_key: Option<String> = row.get(5)?;
+    let name: String = row.get(6)?;
+    let payload_text: String = row.get(7)?;
+    Ok(EventRow {
+        id,
+        ts_ms,
+        scope,
+        run_id,
+        workflow,
+        step_key,
+        name,
+        payload: serde_json::from_str(&payload_text)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn row(id: &str, run: &str, name: &str) -> EventRow {
+        EventRow {
+            id: id.into(),
+            ts_ms: 1,
+            scope: "step".into(),
+            run_id: Some(run.into()),
+            workflow: Some("wf".into()),
+            step_key: Some("s".into()),
+            name: name.into(),
+            payload: json!({}),
+        }
+    }
+
+    /// Append + full-log replay from `"0"` returns every row in id order.
+    #[tokio::test]
+    async fn append_then_replay_from_zero() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        for id in ["a", "b", "c"] {
+            db.event_append(&row(id, "r", "step_started"))
+                .await
+                .expect("append");
+        }
+        let all = db
+            .events_after(Some("0"), None, None)
+            .await
+            .expect("replay");
+        let ids: Vec<_> = all.items.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert!(!all.truncated);
+        // None cursor is equivalent to "0" (full log).
+        let none = db.events_after(None, None, None).await.expect("none");
+        assert_eq!(none.items, all.items);
+    }
+
+    /// `events_after(cursor)` is strictly monotonic (only rows past the cursor).
+    #[tokio::test]
+    async fn events_after_cursor_is_strict() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        for id in ["a", "b", "c"] {
+            db.event_append(&row(id, "r", "step_started"))
+                .await
+                .expect("append");
+        }
+        let tail = db.events_after(Some("a"), None, None).await.expect("tail");
+        let ids: Vec<_> = tail.items.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["b", "c"]);
+    }
+
+    /// A duplicate id fails loud on the PK (append-only, never coalesced).
+    #[tokio::test]
+    async fn duplicate_id_rejected() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.event_append(&row("x", "r", "step_started"))
+            .await
+            .expect("first");
+        let err = db.event_append(&row("x", "r", "step_started")).await;
+        assert!(matches!(err, Err(SettingsError::Backend(_))));
+    }
+
+    /// Run filter isolates one run's stream; limit reports truncation.
+    #[tokio::test]
+    async fn run_filter_and_truncation() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.event_append(&row("a", "r1", "step_started"))
+            .await
+            .unwrap();
+        db.event_append(&row("b", "r2", "step_started"))
+            .await
+            .unwrap();
+        db.event_append(&row("c", "r1", "step_completed"))
+            .await
+            .unwrap();
+        let r1 = db.events_after(None, Some("r1"), None).await.expect("r1");
+        let ids: Vec<_> = r1.items.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["a", "c"]);
+        assert!(!r1.truncated);
+        let capped = db.events_after(None, None, Some(2)).await.expect("cap");
+        assert_eq!(capped.items.len(), 2);
+        assert!(capped.truncated);
+    }
+}
