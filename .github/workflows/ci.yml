@@ -126,7 +126,14 @@ jobs:
               with:
                   tool: cargo-nextest
 
-            - name: cargo nextest
+            # Split build from run so a step-level conclusion localizes any
+            # runner death: an empty/failed "Build test binaries" = build-phase
+            # OOM/timeout; a green build + dead "Run tests" = a test-phase hang
+            # or OOM. (Diagnostic for the ~58min mid-nextest death, 2026-07-14.)
+            - name: Build test binaries
+              run: cargo nextest run --locked --all-features --workspace --no-run
+
+            - name: Run tests
               run: cargo nextest run --locked --all-features --workspace --no-fail-fast
 
     # Coverage tier: NIGHTLY, BLOCKING where it runs (schedule + manual only).
