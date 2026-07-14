@@ -2181,6 +2181,14 @@ mod tests {
         // CHILD role (re-exec'd with the marker env): run a 4-chain over the
         // SHARED cache dir; s0,s1 fsync then s2 parks → the parent SIGKILLs us.
         if std::env::var("HYLLA_WF_CRASH_CHILD").is_ok() {
+            // Orphan self-reap: if the parent dies before SIGKILLing us (or a
+            // test harness loses track of this re-exec'd process), a detached
+            // watchdog thread hard-exits so we never hold an inherited output
+            // pipe open — the CI-hang failure mode nextest cannot reap for us.
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_secs(60));
+                std::process::exit(70);
+            });
             let base = PathBuf::from(std::env::var("HYLLA_WF_CRASH_CACHE").expect("cache env"));
             let run_id = std::env::var("HYLLA_WF_CRASH_RUNID").expect("runid env");
             let cache = StepCache::new(base);
@@ -2212,6 +2220,13 @@ mod tests {
                 "engine::tests::ac4_real_sigkill_crash_recovery",
                 "--nocapture",
             ])
+            // Detach the child's std streams from OUR inherited handles. Under
+            // nextest the parent test's stdout is a captured pipe; an inherited
+            // child that outlives its reap keeps that pipe open and the harness
+            // blocks reading it forever (the CI "Run tests" hang, 2026-07-14).
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
             .expect("spawn child test process");
 
