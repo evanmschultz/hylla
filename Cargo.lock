@@ -2512,6 +2512,7 @@ name = "hylla-harness"
 version = "0.1.0"
 dependencies = [
  "camino",
+ "hylla-audit",
  "insta",
  "lagom-core",
  "pretty_assertions",
@@ -2573,6 +2574,7 @@ dependencies = [
  "async-trait",
  "camino",
  "futures",
+ "hylla-audit",
  "hylla-blob-fs",
  "hylla-concept",
  "hylla-config",

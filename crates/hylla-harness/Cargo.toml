@@ -20,6 +20,9 @@ thiserror = { workspace = true }
 camino = { workspace = true }
 url = { workspace = true }
 lagom-core = { workspace = true }
+# transcript promotion to audit.db on run completion (§14.5); output sink, not a
+# config-input dep — does not breach H8 (which bars hylla-settings config reads).
+hylla-audit = { path = "../hylla-audit" }
 
 [dev-dependencies]
 tempfile = { workspace = true }

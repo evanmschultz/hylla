@@ -23,6 +23,8 @@ hylla-gdd = { path = "../hylla-gdd" }
 hylla-llm = { path = "../hylla-llm" }
 hylla-config = { path = "../hylla-config" }
 hylla-settings = { path = "../hylla-settings" }
+# audit.db read surface: hylla_audit_query_* MCP tools (§14.5)
+hylla-audit = { path = "../hylla-audit" }
 rmcp = { workspace = true }
 schemars = { workspace = true }
 uuid = { workspace = true }
