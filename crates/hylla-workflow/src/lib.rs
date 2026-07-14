@@ -22,19 +22,33 @@
 //!   keyed `(run_id, step_key, input_hash)`, cancel-as-tree-kill, and the single
 //!   [`AgentSpawner`] seam (§1.1.30) pinning branch+snapshot on every agent spawn.
 //!
+//! W8 adds the end-of-workflow audit agent (SPEC §14.2/§14.5, DL-10):
+//! - [`audit_agent`] — the closed MAST [`FailureMode`] taxonomy (14 verified
+//!   arXiv-2503.13657v3 modes), the typed [`AuditReport`] (contribution % +
+//!   findings + `audit_discrepancy` events + prompting-vs-model verdict) with a
+//!   stub-value guard, and [`spawn_audit`] routing the auditor through the
+//!   [`AgentSpawner`] seam `run_kind = audit` (itself audited).
+//!
 //! Persistence deliberately RIDES the existing `hylla-settings` repos (the
 //! `workflow_defs` JSON envelope + the `workflow_events` append-only log), so no
 //! schema is duplicated. [`WorkflowDefinition::persist`]/[`load`] serialize the
 //! typed DAG; [`EventEmitter`] appends/streams events through that log.
 
+pub mod audit_agent;
 pub mod board;
 pub mod def;
 pub mod engine;
 pub mod event;
+pub mod fusion;
 pub mod hooks;
 pub mod selector;
 pub mod validate;
 
+pub use audit_agent::{
+    AUDIT_RUN_KIND, AgentContribution, AgentRunView, AuditDiscrepancy, AuditReport,
+    AuditReportError, AuditSuspect, ClaimedCheck, EvidenceVerdict, FailureMode, MastFinding,
+    RootCause, SpawnAuditError, ToolCallView, audit_report_prompt, audit_workflow, spawn_audit,
+};
 pub use board::{Board, Column};
 pub use def::{
     Arm, DEFINITION_SCHEMA_VERSION, Edge, Graph, Inputs, Node, WorkflowDefinition, canonical_json,
@@ -46,6 +60,10 @@ pub use engine::{
 };
 pub use event::{
     Event, EventEmitter, EventError, EventId, EventIdGen, EventListing, EventName, EventScope,
+};
+pub use fusion::{
+    BlindEval, Contribution, EvalRecord, FusionConfig, FusionCtx, FusionError, FusionOutcome,
+    JudgeVerdict, PanelResponse, Segment, attribute, ensure_eval_gate, fuse, fuse_naive,
 };
 pub use hooks::{HookError, HookKind, HookLimits, HookRuntime};
 pub use selector::{Selector, StepKey, StepSeg, resolves};
