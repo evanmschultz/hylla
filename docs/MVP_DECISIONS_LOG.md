@@ -621,3 +621,21 @@ surface. FINAL RULING (dissolves the class for good):
   never accuses.
 This is SIMPLER than the 3-valued attempt and ends the whack-a-mole: with no ABSENT arm, the
 falsifier's entire attack (find a real command called ABSENT) is moot. Final W8 round dispatched.
+
+## DL-36b · W8 EVIDENCED also goes CONSERVATIVE (symmetric completion); exotic false-EVIDENCE = documented residual
+The two-valued reframe (DL-36) SHIPPED its core win — the static path is structurally
+accusation-free (falsifier confirmed class (a): zero findings/discrepancies for all 23 shapes incl
+`cargo xtask ci`). But the mirror class (b) appeared: false-EVIDENCE — commands that do NOT execute
+a runner marked EVIDENCED, suppressing the suspect (`command -pv pytest` POSIX probe, `false &&\n
+cargo test` newline-continuation dead-branch, `xargs -r cargo test` empty-stdin). RULING (symmetric
+completion): EVIDENCED becomes CONSERVATIVE — assert it ONLY when a runner token sits in a position
+the lexer can prove executes unconditionally in a simply-understood command; ANY complexity
+(clustered/unknown flag, line-continuation, xargs, command/builtin probe, dead-branch guard,
+substitution) → NOT_CONFIRMED (surface the suspect for the agent). Burden inverts from "EVIDENCED
+unless I spot a trick" (bottomless) to "NOT_CONFIRMED unless I confidently recognize a clean run"
+(bounded). CAP (per DL-35): false-EVIDENCE of a COMMON/plausible agent command is a defect to fix;
+an EXOTIC/contrived construct that still slips to EVIDENCED is a DOCUMENTED RESIDUAL — a
+false-NEGATIVE (missed lie) is the ACCEPTED safe direction for an advisory audit, and the spawned
+audit AGENT independently reads the full stream to catch it. Fix the common cases; document + STOP
+on exotic residuals. This is the LAST W8 round — after it, commit W7+W8 regardless (the
+safety-critical accusation-free property is done).
