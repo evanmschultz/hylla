@@ -59,11 +59,12 @@ open_q[8]{id,q,owning_lane,needed_for}:
 ## Upstream bugs we route around (watch for fixes)
 
 ```toon
-upstream[4]{id,what,workaround,fix_signal}:
+upstream[5]{id,what,workaround,fix_signal}:
   UB1,"codex --json/--output-schema broken with MCP servers active (openai/codex#15451)","parse non-schema output OR disable MCP for JSON runs","issue closed upstream"
   UB2,"claude CLAUDE_CONFIG_DIR undocumented + local .claude leak (anthropics/claude-code#3833)","isolation via --bare -p --settings --mcp-config (+API key; bare skips OAuth)","documented config-root override"
   UB3,"omp auto-inherits ~/.claude+~/.codex MCP config on first run","harness wrapper seeds clean profile BEFORE first run; isolation e2e regression test","upstream opt-out flag"
   UB4,"claude CLI + OpenRouter base_url: unsupported/unknown","claude default profile = subscription/Anthropic only; OpenRouter via omp/codex profiles","upstream support"
+  UB5,"quickjs-ng 0.15.1 SIGSEGV during GC-under-OOM in memory_bytes band ~[1.97M,2.04M] → host crash (rquickjs in-process) — DL-34","HookLimits default 8 MiB is outside the band + 128 KiB floor; consider band-reject in HookLimits validation","quickjs-ng GC/OOM fix release"
 ```
 
 ## Ruled deferrals — additional (DL-25)

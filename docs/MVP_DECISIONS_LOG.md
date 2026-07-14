@@ -550,3 +550,19 @@ compiler-enumerated + ~60 NodeCore/Edge literal sites for Wt1). Rulings:
   Wt2a; Wt5 = doc-only cross-refs (build nothing, EG1 stays deferred).
 PARKED: weights build waits until hylla-workflow (W3 fix in flight) settles — Wt1 ripples hylla-model
 which hylla-workflow consumes; concurrent = DL-23 compile-race hazard. Deck ready to dispatch.
+
+## DL-34 · W3 rquickjs hook sandbox SHIPPED (731a1c4); OOM classification host-owned; upstream GC hazard tracked
+W3 landed green (3 QA rounds; the memory-classification defect fully closed). Mechanism: custom
+CapAllocator sets a host-owned oom_hit flag on any over-cap alloc; classify() decides MemoryExceeded
+from that flag + engine Type::is_void (covers Null/Undefined/Uninitialized degenerate throws) — ZERO
+exception-text match on the memory path (only the stack sentinel string-matches, SPEC-permitted;
+rquickjs 0.12 exposes no host stack flag). Falsifier: 88/88 alloc probes + 28 near-cap mislabel
+attacks = 0 misclassifications; author degenerate throws at generous cap stay Script (no
+over-classification). 59/59 tests incl all 10 §1.1.28 cap tests. NIT fixed: audit-facing
+Script.message renders what the AUTHOR threw (host-side render_thrown_value, no JS ToString
+re-entrancy under a hit cap) not Rust Debug wrapper leakage.
+UPSTREAM HAZARD (UB5, tracked, non-blocking): quickjs-ng 0.15.1 can SIGSEGV during GC-under-OOM in a
+narrow memory_bytes band ~[1.97M, 2.04M]; quickjs is in-process so a segfault crashes the host.
+DEFAULT memory_bytes = 8 MiB is SAFE (well outside the band) + 128 KiB hard floor; risk only if an
+author explicitly sets a cap in that band. Documented on the field; consider band-reject in
+HookLimits validation later.
