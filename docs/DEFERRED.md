@@ -75,6 +75,16 @@ ruled_extra[1]{id,what,why,revisit}:
 
 (BC1 band-consistency sweep SHIPPED 2026-07-13 `ac577bb` — 5 live prod sites converted incl. 2 tuple-ctor mints the grep missed; methodology note in MVP_DECISIONS_LOG DL-25 addendum.)
 
+## FE-surfaced backend gaps (DL-30/DL-32, non-blocking; devserver is dev-only)
+
+```toon
+fe_backend[4]{id,what,why_deferred,unblocked_by}:
+  FB1,"search language facet: adapter 500s on language filter (no language column on nodes); every SearchHit.language=null. FE2 dropped the facet, kept SearchQuery.language seam as forward wire-mirror","search works on kind facet + full-text; language filtering is additive, not MVP-blocking","add language column to node search projection (hylla-search/storage), then re-enable FE2 facet"
+  FB2,"trust_list envelope parity: devserver /trust_list returns bare TrustRow[]+Unix-i64 vs Tauri hylla_trust_list {items,truncated}+RFC3339; FE client normalizes both at seam (no silent cap)","both legs work; FE handles the asymmetry correctly; long-term the two Rust legs should align","align devserver + Tauri trust_list wire shape (small rust unit)"
+  FB3,"no /trust_delete route on devserver; e2e revoke = overwrite-to-denied","inert for tests (unique disposable paths); real revoke exists via trust_set denied","add /trust_delete devserver route + Tauri cmd"
+  FB4,"no de-ingest route: e2e growth tests accumulate nodes in the shared corpus; can't un-pollute","tests use isolated artifact ids (graph-e2e-growth); acceptable for dev devserver","add a devserver de-ingest/reset route for e2e hygiene"
+```
+
 ## Trust-substrate residuals (DL-14, accepted for MVP)
 
 ```toon
