@@ -35,6 +35,23 @@ pub enum AuditError {
     #[error("stored audit row failed to reconstruct a valid value: {0}")]
     CorruptRow(String),
 
+    /// [`crate::AuditDb::promote_if_absent`] found the `run_id` already durable
+    /// but with a DIFFERENT `transcript_xxh64` — the retry is not the same run (a
+    /// `run_id` collision or a divergent promotion marker). Surfaced fail-loud
+    /// instead of reporting the stored run's counts as though the caller's own
+    /// (different) data had landed. A same-payload retry stays a silent no-op.
+    #[error(
+        "promote_if_absent divergence for run {run_id}: stored transcript_xxh64 {stored} != incoming {incoming}"
+    )]
+    PromoteDivergence {
+        /// The colliding `run_id`.
+        run_id: String,
+        /// The `transcript_xxh64` already durable for that `run_id`.
+        stored: String,
+        /// The `transcript_xxh64` the retry tried to promote.
+        incoming: String,
+    },
+
     /// An underlying libsql driver failure (SQL, IO, or a constraint violation
     /// — e.g. a duplicate `run_id` PK on a re-`promote`).
     #[error("audit.db backend error: {0}")]

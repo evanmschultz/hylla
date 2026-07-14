@@ -22,6 +22,7 @@ pub mod gate;
 pub mod outcome;
 pub mod parse;
 pub mod profile;
+pub mod promote;
 pub mod rundir;
 pub mod settings_boundary;
 pub mod spawn;
@@ -39,6 +40,9 @@ pub use outcome::{OutcomeError, OutcomeStatus, RunEvent, RunOutcome, Usage};
 pub use parse::{ClaudeJsonParser, CodexJsonlParser, TextParser, parser_for_mode};
 pub use profile::{
     ApiConfig, AuthMode, ConfigSeed, HarnessProfile, HarnessProfileError, OutputMode,
+};
+pub use promote::{
+    PromoteError, RecoveryReport, promote_on_completion, recover_pending_promotions,
 };
 pub use settings_boundary::{from_settings_json, to_settings_json};
 pub use spawn::{LineParser, RawLineParser, SpawnEngine, SpawnError, SpawnRequest};

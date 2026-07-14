@@ -35,14 +35,48 @@ pub use model::{
     ToolCallRecord,
 };
 
-use camino::Utf8Path;
-use libsql::{Builder, Connection, TransactionBehavior, Value, params};
+use std::sync::Arc;
+use std::time::Duration;
 
-/// Handle to an open `audit.db`. Wraps one [`libsql::Connection`] (a cheap
-/// `Arc`-backed `Clone`), so the value is freely shareable.
+use camino::Utf8Path;
+use libsql::{Builder, Connection, Database, TransactionBehavior, Value, params};
+
+/// Per-connection SQLite busy timeout for the on-disk path: a concurrent writer
+/// that finds the write lock held WAITS up to this long (retrying) instead of
+/// erroring `SQLITE_BUSY` immediately. This is what makes two concurrent
+/// [`AuditDb::promote_if_absent`] retries of the same run serialize cleanly (see
+/// [`Db::File`]) rather than the loser bombing out.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The connection-acquisition strategy behind an [`AuditDb`]. Two variants because
+/// the concurrency-safety mechanism differs by substrate — a single shared
+/// [`libsql::Connection`] is NOT safe to drive from concurrent tasks (a second
+/// `BEGIN IMMEDIATE` on the same sqlite session errors "cannot start a transaction
+/// within a transaction", and concurrent statement execution corrupts session
+/// state), so the production path never shares one.
+enum Db {
+    /// Sequential in-memory TEST substrate. A libsql `:memory:` database is
+    /// PRIVATE per sqlite handle (`sqlite3_open_v2(":memory:")` opens fresh
+    /// storage each `connect()`), so per-call connections could not share state —
+    /// memory therefore keeps ONE connection. Tests never drive it concurrently,
+    /// so the shared-connection hazard does not apply here; production uses
+    /// [`Db::File`].
+    Memory(Connection),
+    /// On-disk `audit.db` (production, SPEC §14.5). A FRESH connection is opened
+    /// per operation so concurrent callers each get an independent sqlite session
+    /// — no shared-session hazard. Concurrent writers serialize via SQLite file
+    /// locking + [`BUSY_TIMEOUT`]: the loser of a `BEGIN IMMEDIATE` race waits for
+    /// the winner to commit, then observes the winner's row (idempotent no-op),
+    /// never a "transaction within a transaction" error.
+    File(Arc<Database>),
+}
+
+/// Handle to an open `audit.db`. Cheap to [`Clone`] (an `Arc`/`Connection` handle,
+/// no duplicated storage) so it is freely shareable across concurrent run
+/// completions.
 #[derive(Clone)]
 pub struct AuditDb {
-    conn: Connection,
+    db: Arc<Db>,
 }
 
 impl AuditDb {
@@ -57,13 +91,19 @@ impl AuditDb {
         let db = Builder::new_local(path.as_ref().as_std_path())
             .build()
             .await?;
+        // Migrate on a throwaway connection; the durable schema is shared by every
+        // per-operation connection opened later against the same file.
         let conn = db.connect()?;
         migrate::migrate(&conn).await?;
-        Ok(Self { conn })
+        Ok(Self {
+            db: Arc::new(Db::File(Arc::new(db))),
+        })
     }
 
-    /// Opens a purely in-memory `audit.db` (test substrate; nothing survives
-    /// drop). Runs the same migrations as [`AuditDb::open`].
+    /// Opens a purely in-memory `audit.db` (sequential test substrate; nothing
+    /// survives drop). Runs the same migrations as [`AuditDb::open`]. Keeps ONE
+    /// connection (see [`Db::Memory`]) — the concurrency-safe per-call model is the
+    /// on-disk [`AuditDb::open`] path.
     ///
     /// # Errors
     /// Driver or migration failures.
@@ -71,7 +111,27 @@ impl AuditDb {
         let db = Builder::new_local(":memory:").build().await?;
         let conn = db.connect()?;
         migrate::migrate(&conn).await?;
-        Ok(Self { conn })
+        Ok(Self {
+            db: Arc::new(Db::Memory(conn)),
+        })
+    }
+
+    /// Acquire a connection for one operation. Memory returns its shared
+    /// connection (cheap `Arc` clone); File opens a FRESH sqlite session with
+    /// [`BUSY_TIMEOUT`] set so concurrent writers serialize by waiting on the file
+    /// lock instead of racing on one shared session (the concurrency-safety
+    /// contract for [`promote_if_absent`]).
+    ///
+    /// [`promote_if_absent`]: AuditDb::promote_if_absent
+    async fn acquire(&self) -> Result<Connection, AuditError> {
+        match &*self.db {
+            Db::Memory(conn) => Ok(conn.clone()),
+            Db::File(db) => {
+                let conn = db.connect()?;
+                conn.busy_timeout(BUSY_TIMEOUT)?;
+                Ok(conn)
+            }
+        }
     }
 
     /// Verbatim-ingests a completed run: its [`RunMeta`] row plus its full
@@ -81,7 +141,9 @@ impl AuditDb {
     /// self-verifying — no follow-up query needed.
     ///
     /// Re-promoting a `run_id` already present fails loud on the PK
-    /// ([`AuditError::Backend`]); a run is promoted exactly once.
+    /// ([`AuditError::Backend`]); a run is promoted exactly once. Use
+    /// [`AuditDb::promote_if_absent`] for the crash-retry path where a duplicate
+    /// must be a no-op, not an error.
     ///
     /// # Errors
     /// [`AuditError::EmptyRunId`] for an empty `run_id`; driver / constraint
@@ -96,68 +158,115 @@ impl AuditDb {
             return Err(AuditError::EmptyRunId);
         }
 
-        let tx = self
-            .conn
+        let conn = self.acquire().await?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        insert_run_atomic(&tx, run, tool_calls, contributions).await?;
+        tx.commit().await?;
+        Ok(PromoteReport {
+            tool_calls_written: tool_calls.len(),
+            contributions_written: contributions.len(),
+        })
+    }
+
+    /// Idempotent promote for the crash-retry path (W6a): a `run_id` already
+    /// present is a NO-OP that returns its EXISTING durable row counts, never a
+    /// PK failure. First promotion writes verbatim exactly like [`promote`];
+    /// every re-promotion of the same `run_id` re-reports the already-written
+    /// counts and touches nothing.
+    ///
+    /// Why a distinct entrypoint (not "promote that swallows dup"): the harness
+    /// completion path writes a promotion-pending marker, promotes, then GCs the
+    /// rundir; a crash between marker + clear re-drives promotion on the next
+    /// startup, so THIS call must tolerate the already-promoted run — while the
+    /// strict [`promote`] stays the exactly-once contract for first ingest.
+    ///
+    /// Concurrency (the crash-retry path is inherently racy — two run completions
+    /// or a completion racing a startup recovery may drive the SAME `run_id` at
+    /// once): the probe + insert run inside ONE `IMMEDIATE` transaction, and on the
+    /// on-disk substrate ([`Db::File`]) each call holds its OWN sqlite session, so
+    /// `BEGIN IMMEDIATE` takes the file write lock up front and concurrent callers
+    /// serialize via that lock + [`BUSY_TIMEOUT`] (the loser waits, then observes
+    /// the winner's row and no-ops) — never a racing double insert, never a
+    /// "transaction within a transaction" error. A shared single connection could
+    /// give neither guarantee, which is why [`Db::File`] connects per call.
+    ///
+    /// Fail-loud on divergence: if the `run_id` is already present but its stored
+    /// `transcript_xxh64` differs from `run.transcript_xxh64`, the retry is NOT the
+    /// same run (a `run_id` collision / divergent marker) — surfaced as
+    /// [`AuditError::PromoteDivergence`] rather than silently reporting stale
+    /// counts as if the caller's data had landed. A same-payload retry stays a
+    /// no-op.
+    ///
+    /// [`promote`]: AuditDb::promote
+    ///
+    /// # Errors
+    /// [`AuditError::EmptyRunId`] for an empty `run_id`;
+    /// [`AuditError::PromoteDivergence`] on a same-`run_id` payload mismatch;
+    /// driver failures (rolled back — the probe + insert are one transaction).
+    pub async fn promote_if_absent(
+        &self,
+        run: &RunMeta,
+        tool_calls: &[ToolCallRecord],
+        contributions: &[Contribution],
+    ) -> Result<PromoteReport, AuditError> {
+        if run.run_id.trim().is_empty() {
+            return Err(AuditError::EmptyRunId);
+        }
+
+        let conn = self.acquire().await?;
+        let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
 
-        tx.execute(
-            "INSERT INTO runs (
-                run_id, workflow_id, agent_id, run_kind, step_key, harness, model,
-                started_ms, ended_ms, outcome, usage_json, transcript_xxh64
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                run.run_id.clone(),
-                opt_text(run.workflow_id.clone()),
-                run.agent_id.clone(),
-                run.run_kind.clone(),
-                opt_text(run.step_key.clone()),
-                run.harness.clone(),
-                run.model.clone(),
-                run.started_ms,
-                opt_int(run.ended_ms),
-                run.outcome.clone(),
-                run.usage_json.clone(),
-                run.transcript_xxh64.clone(),
-            ],
+        let already = count_text(
+            &tx,
+            "SELECT COUNT(*) FROM runs WHERE run_id = ?1",
+            &run.run_id,
         )
         .await?;
-
-        for call in tool_calls {
-            tx.execute(
-                "INSERT INTO tool_calls (
-                    run_id, seq, ts_ms, tool_name, args_json, result_digest, result_bytes, is_error
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    run.run_id.clone(),
-                    call.seq,
-                    call.ts_ms,
-                    call.tool_name.clone(),
-                    call.args_json.clone(),
-                    call.result_digest.clone(),
-                    call.result_bytes,
-                    i64::from(call.is_error),
-                ],
+        if already > 0 {
+            // Same run_id already durable: verify it is the SAME run before
+            // reporting a no-op. A divergent transcript digest ⇒ id collision /
+            // divergent marker — fail loud, never pass off stale counts as "landed".
+            let stored_xxh64 = scalar_text(
+                &tx,
+                "SELECT transcript_xxh64 FROM runs WHERE run_id = ?1",
+                &run.run_id,
             )
             .await?;
-        }
-
-        for c in contributions {
-            tx.execute(
-                "INSERT INTO contributions (
-                    run_id, step_key, region_anchor_xxh64, agent_id, pct
-                 ) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    run.run_id.clone(),
-                    opt_text(c.step_key.clone()),
-                    c.region_anchor_xxh64.clone(),
-                    c.agent_id.clone(),
-                    c.pct,
-                ],
+            if stored_xxh64 != run.transcript_xxh64 {
+                // Read-only tx: rollback (drop) releases the lock; nothing written.
+                return Err(AuditError::PromoteDivergence {
+                    run_id: run.run_id.clone(),
+                    stored: stored_xxh64,
+                    incoming: run.transcript_xxh64.clone(),
+                });
+            }
+            // No-op: report the counts already durable for this run so the caller
+            // sees a stable, non-zero row count on every retry (never a dup write).
+            let tool_calls_written = count_text(
+                &tx,
+                "SELECT COUNT(*) FROM tool_calls WHERE run_id = ?1",
+                &run.run_id,
             )
-            .await?;
+            .await? as usize;
+            let contributions_written = count_text(
+                &tx,
+                "SELECT COUNT(*) FROM contributions WHERE run_id = ?1",
+                &run.run_id,
+            )
+            .await? as usize;
+            // Read-only tx: commit (nothing written) releases the lock cleanly.
+            tx.commit().await?;
+            return Ok(PromoteReport {
+                tool_calls_written,
+                contributions_written,
+            });
         }
 
+        insert_run_atomic(&tx, run, tool_calls, contributions).await?;
         tx.commit().await?;
         Ok(PromoteReport {
             tool_calls_written: tool_calls.len(),
@@ -170,8 +279,8 @@ impl AuditDb {
     /// # Errors
     /// Reconstruction or driver failures.
     pub async fn run(&self, run_id: &str) -> Result<Option<RunMeta>, AuditError> {
-        let mut rows = self
-            .conn
+        let conn = self.acquire().await?;
+        let mut rows = conn
             .query(&format!("{RUN_SELECT} WHERE run_id = ?1"), [run_id])
             .await?;
         match rows.next().await? {
@@ -190,7 +299,8 @@ impl AuditDb {
         limit: Option<usize>,
     ) -> Result<Listing<RunMeta>, AuditError> {
         let sql = format!("{RUN_SELECT} WHERE workflow_id = ?1 ORDER BY started_ms DESC, run_id");
-        list_drained(&self.conn, &sql, vec![text(workflow_id)], limit, |r| {
+        let conn = self.acquire().await?;
+        list_drained(&conn, &sql, vec![text(workflow_id)], limit, |r| {
             run_from_row(r)
         })
         .await
@@ -206,7 +316,8 @@ impl AuditDb {
         limit: Option<usize>,
     ) -> Result<Listing<RunMeta>, AuditError> {
         let sql = format!("{RUN_SELECT} WHERE agent_id = ?1 ORDER BY started_ms DESC, run_id");
-        list_drained(&self.conn, &sql, vec![text(agent_id)], limit, |r| {
+        let conn = self.acquire().await?;
+        list_drained(&conn, &sql, vec![text(agent_id)], limit, |r| {
             run_from_row(r)
         })
         .await
@@ -222,7 +333,8 @@ impl AuditDb {
         limit: Option<usize>,
     ) -> Result<Listing<ToolCallRecord>, AuditError> {
         let sql = format!("{CALL_SELECT} WHERE run_id = ?1 ORDER BY seq");
-        list_drained(&self.conn, &sql, vec![text(run_id)], limit, |r| {
+        let conn = self.acquire().await?;
+        list_drained(&conn, &sql, vec![text(run_id)], limit, |r| {
             tool_call_from_row(r)
         })
         .await
@@ -251,8 +363,8 @@ impl AuditDb {
             Retention::Forever => ("forever".to_owned(), None),
         };
 
-        let tx = self
-            .conn
+        let conn = self.acquire().await?;
+        let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
 
@@ -319,10 +431,14 @@ impl AuditDb {
         Ok(report)
     }
 
-    /// Borrows the underlying connection (tests only).
+    /// Borrows the shared in-memory connection (tests only). Memory-substrate
+    /// only — the on-disk path has no single long-lived connection to borrow.
     #[cfg(test)]
     pub(crate) fn conn(&self) -> &Connection {
-        &self.conn
+        match &*self.db {
+            Db::Memory(conn) => conn,
+            Db::File(_) => panic!("conn() test accessor is the memory substrate only"),
+        }
     }
 }
 
@@ -334,6 +450,76 @@ const RUN_SELECT: &str = "SELECT run_id, workflow_id, agent_id, run_kind, step_k
 const CALL_SELECT: &str = "SELECT seq, ts_ms, tool_name, args_json, result_digest, \
      result_bytes, is_error FROM tool_calls";
 
+/// Verbatim-inserts one run + its tool-call stream + contributions into the open
+/// transaction `tx` (one INSERT per record). Shared by [`AuditDb::promote`] (dup
+/// `run_id` fails loud on the `runs` PK) and [`AuditDb::promote_if_absent`]
+/// (which guards absence first). Does NOT commit — the caller owns the txn
+/// boundary so it can wrap the insert with a prior existence probe atomically.
+async fn insert_run_atomic(
+    tx: &libsql::Transaction,
+    run: &RunMeta,
+    tool_calls: &[ToolCallRecord],
+    contributions: &[Contribution],
+) -> Result<(), AuditError> {
+    tx.execute(
+        "INSERT INTO runs (
+            run_id, workflow_id, agent_id, run_kind, step_key, harness, model,
+            started_ms, ended_ms, outcome, usage_json, transcript_xxh64
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            run.run_id.clone(),
+            opt_text(run.workflow_id.clone()),
+            run.agent_id.clone(),
+            run.run_kind.clone(),
+            opt_text(run.step_key.clone()),
+            run.harness.clone(),
+            run.model.clone(),
+            run.started_ms,
+            opt_int(run.ended_ms),
+            run.outcome.clone(),
+            run.usage_json.clone(),
+            run.transcript_xxh64.clone(),
+        ],
+    )
+    .await?;
+
+    for call in tool_calls {
+        tx.execute(
+            "INSERT INTO tool_calls (
+                run_id, seq, ts_ms, tool_name, args_json, result_digest, result_bytes, is_error
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                run.run_id.clone(),
+                call.seq,
+                call.ts_ms,
+                call.tool_name.clone(),
+                call.args_json.clone(),
+                call.result_digest.clone(),
+                call.result_bytes,
+                i64::from(call.is_error),
+            ],
+        )
+        .await?;
+    }
+
+    for c in contributions {
+        tx.execute(
+            "INSERT INTO contributions (
+                run_id, step_key, region_anchor_xxh64, agent_id, pct
+             ) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                run.run_id.clone(),
+                opt_text(c.step_key.clone()),
+                c.region_anchor_xxh64.clone(),
+                c.agent_id.clone(),
+                c.pct,
+            ],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// Runs a scalar `COUNT(*)` with a single `i64` `?1` parameter.
 async fn count(tx: &libsql::Transaction, sql: &str, param: i64) -> Result<u64, AuditError> {
     let mut rows = tx.query(sql, [param]).await?;
@@ -343,6 +529,34 @@ async fn count(tx: &libsql::Transaction, sql: &str, param: i64) -> Result<u64, A
         .ok_or_else(|| AuditError::CorruptRow("COUNT(*) returned no row".into()))?;
     let n: i64 = row.get(0)?;
     Ok(n.max(0) as u64)
+}
+
+/// Runs a scalar `COUNT(*)` with a single TEXT `?1` parameter (e.g. a `run_id`
+/// existence / row-count probe).
+async fn count_text(tx: &libsql::Transaction, sql: &str, param: &str) -> Result<u64, AuditError> {
+    let mut rows = tx.query(sql, [param]).await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| AuditError::CorruptRow("COUNT(*) returned no row".into()))?;
+    let n: i64 = row.get(0)?;
+    Ok(n.max(0) as u64)
+}
+
+/// Reads one scalar TEXT column with a single TEXT `?1` parameter (e.g. the
+/// stored `transcript_xxh64` for a divergence check). Errs [`AuditError::CorruptRow`]
+/// if the query returns no row (the caller has already confirmed the row exists).
+async fn scalar_text(
+    tx: &libsql::Transaction,
+    sql: &str,
+    param: &str,
+) -> Result<String, AuditError> {
+    let mut rows = tx.query(sql, [param]).await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| AuditError::CorruptRow("scalar TEXT query returned no row".into()))?;
+    Ok(row.get(0)?)
 }
 
 /// Cursor-drained list read honoring SPEC §1.1.22. `base_sql` MUST end after
@@ -553,6 +767,116 @@ mod tests {
 
         let got = db.run("r1").await.expect("run").expect("some");
         assert_eq!(got, run("r1", Some("wf1"), "a", 100));
+    }
+
+    /// First `promote_if_absent` writes verbatim; a SECOND call with the same
+    /// run_id is a no-op that returns the EXISTING counts — no error, no dup rows
+    /// (W6a AC4). A strict `promote` of the same id would instead PK-fail, so the
+    /// two entrypoints are distinct by design.
+    #[tokio::test]
+    async fn promote_if_absent_is_idempotent_no_dup_rows_no_error() {
+        let db = AuditDb::open_in_memory().await.expect("open");
+        let calls: Vec<_> = (0..3).map(call).collect();
+        let contribs = vec![contrib("a", 1.0)];
+
+        let first = db
+            .promote_if_absent(&run("r1", Some("wf1"), "a", 100), &calls, &contribs)
+            .await
+            .expect("first");
+        assert_eq!(first.tool_calls_written, 3);
+        assert_eq!(first.contributions_written, 1);
+
+        // Re-drive with the SAME run_id (crash-retry) => no-op, same counts.
+        let second = db
+            .promote_if_absent(&run("r1", Some("wf1"), "a", 100), &calls, &contribs)
+            .await
+            .expect("second is a no-op, not a PK error");
+        assert_eq!(second.tool_calls_written, 3, "existing count re-reported");
+        assert_eq!(second.contributions_written, 1);
+
+        // No duplicate rows landed.
+        let listed = db.tool_calls("r1", None).await.expect("calls");
+        assert_eq!(listed.items.len(), 3, "no dup tool_call rows");
+        assert_eq!(listed.items, calls);
+
+        // Strict promote of the SAME id now fails loud (exactly-once contract).
+        let err = db
+            .promote(&run("r1", Some("wf1"), "a", 100), &calls, &contribs)
+            .await
+            .expect_err("strict promote must PK-fail on dup");
+        assert!(matches!(err, AuditError::Backend(_)), "got {err:?}");
+    }
+
+    /// Concurrency contract (W6a MUST-FIX): on the ON-DISK substrate, N tasks
+    /// racing `promote_if_absent` for the SAME run_id over a shared `AuditDb` all
+    /// succeed (one winner inserts, the rest observe its row and no-op) — never a
+    /// "transaction within a transaction" error, never duplicate rows. This is the
+    /// real production path (audit.db is a file); the per-call connection + file
+    /// lock + busy_timeout serialize the writers.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_same_run_id_promotes_serialize_no_error_no_dup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
+        let db = AuditDb::open(&path).await.expect("open file db");
+
+        let calls: Vec<_> = (0..5).map(call).collect();
+        let contribs = vec![contrib("a", 1.0)];
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let db = db.clone();
+            let calls = calls.clone();
+            let contribs = contribs.clone();
+            handles.push(tokio::spawn(async move {
+                db.promote_if_absent(&run("race", Some("wf1"), "a", 100), &calls, &contribs)
+                    .await
+            }));
+        }
+        for h in handles {
+            let report = h.await.expect("task join").expect("no promote error");
+            // Every task — winner or no-op loser — reports the stable durable counts.
+            assert_eq!(report.tool_calls_written, 5);
+            assert_eq!(report.contributions_written, 1);
+        }
+
+        // Exactly ONE set of rows landed despite 8 concurrent drives.
+        let listed = db.tool_calls("race", None).await.expect("calls");
+        assert_eq!(listed.items.len(), 5, "no duplicate rows under concurrency");
+    }
+
+    /// A same-run_id retry with a DIVERGENT `transcript_xxh64` is fail-loud
+    /// [`AuditError::PromoteDivergence`], never a stale-count no-op (W6a NIT). A
+    /// same-payload retry stays a no-op (covered above).
+    #[tokio::test]
+    async fn promote_if_absent_diverging_transcript_is_fail_loud() {
+        let db = AuditDb::open_in_memory().await.expect("open");
+        let calls: Vec<_> = (0..2).map(call).collect();
+        db.promote_if_absent(&run("r1", Some("wf1"), "a", 100), &calls, &[])
+            .await
+            .expect("first");
+
+        let mut divergent = run("r1", Some("wf1"), "a", 100);
+        divergent.transcript_xxh64 = "feedface".to_owned(); // != stored "deadbeef"
+        let err = db
+            .promote_if_absent(&divergent, &calls, &[])
+            .await
+            .expect_err("divergent transcript must fail loud");
+        assert!(
+            matches!(err, AuditError::PromoteDivergence { .. }),
+            "got {err:?}"
+        );
+    }
+
+    /// `promote_if_absent` rejects an empty run_id fail-loud, same as `promote`.
+    #[tokio::test]
+    async fn promote_if_absent_rejects_empty_run_id() {
+        let db = AuditDb::open_in_memory().await.expect("open");
+        let err = db
+            .promote_if_absent(&run("", None, "a", 1), &[], &[])
+            .await
+            .expect_err("must reject");
+        assert!(matches!(err, AuditError::EmptyRunId));
     }
 
     /// An empty run_id is rejected fail-loud before any write.
