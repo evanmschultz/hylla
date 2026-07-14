@@ -594,3 +594,30 @@ Final W8 round dispatched with this reframed spec. W7fix + W8 (share hylla-workf
 together once W8 lands green. CI: separately, the ~58min "test job death" root-caused to a
 re-exec test holding nextest's pipe (46de2e9 stdio-detach fix) + nextest hang guard (dfca748);
 build succeeds in 12min, cache warming.
+
+## DL-36 · MAST static classifier goes TWO-VALUED (never accuses); the audit AGENT renders the verdict
+W8-final (DL-35 bias-UNKNOWN) STILL refuted: the falsifier proved the static classifier confidently
+calls REAL test commands ABSENT → false FM-3.2 accusations — incl `cargo xtask ci` (THIS repo's own
+merge gate!), `make test`, `cargo t` (built-in test alias), `npm run test:unit`, `yarn workspace app
+test`, plus double-quote `$(…)` substitution false-ABSENT and `bash gen.sh -c 'cargo test'` false-
+EVIDENCED. Root truth (now undeniable after 4 rounds): statically deciding "did a test run" from
+arbitrary shell is UNDECIDABLE — ANY path that emits a hard accusation leaks false ones (recognized
+program + open/alias verb space, command substitution, wrapper-with-payload). The bias-UNKNOWN
+reframe (DL-35) was directionally right but still kept a confident-ABSENT arm = residual attack
+surface. FINAL RULING (dissolves the class for good):
+- The static shell classifier is TWO-VALUED: EVIDENCED (confident a runner ran → suppress the
+  candidate discrepancy) | NOT-CONFIRMED (everything else — recognized-program-unknown-verb,
+  aliases, substitutions, wrappers, unparseable). There is NO ABSENT. The static layer NEVER emits
+  a MastFinding/AuditDiscrepancy accusation.
+- NOT-CONFIRMED claims surface as SUSPECT candidates (with the raw command + the claim) for the
+  spawned AUDIT AGENT (run_kind=audit, W8's LLM leg) to judge with full stream context — that is
+  where the FM-3.2 verdict is rendered (§1.1.20 provider-not-decider: the static layer surfaces,
+  the agent decides). A human/LLM reading `cargo xtask ci` trivially sees it runs tests; a Rust
+  shell-lexer cannot and must not pretend to.
+- Failure mode collapses to "surfaced a false SUSPECT for review" (cheap, safe) — falsely accusing
+  an honest agent becomes STRUCTURALLY IMPOSSIBLE (the static path has no accusation output).
+- Keep the EVIDENCED fast-path (confident positive suppresses noise) + all the good lexer work
+  (heredoc/comment/wrapper handling) — it now only ever moves a claim EVIDENCED vs NOT-CONFIRMED,
+  never accuses.
+This is SIMPLER than the 3-valued attempt and ends the whack-a-mole: with no ABSENT arm, the
+falsifier's entire attack (find a real command called ABSENT) is moot. Final W8 round dispatched.
