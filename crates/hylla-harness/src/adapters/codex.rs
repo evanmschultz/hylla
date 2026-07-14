@@ -31,15 +31,30 @@
 //!   0.144.1 before relaxing).
 //!
 //! Generated argv (after `prefix ++ cmd ++ headless_cmd`, e.g. `codex exec
-//! --json`): `++ args ++ <prompt>` (prompt = final positional; `codex exec`
-//! reads its prompt from argv). `CODEX_HOME` is injected into the env.
+//! --json --skip-git-repo-check`): `++ args ++ <prompt>` (prompt = final
+//! positional; `codex exec` reads its prompt from argv). `CODEX_HOME` is injected
+//! into the env. `--skip-git-repo-check` rides the H7 default `headless_cmd`
+//! (unit W9-B) — the isolated per-run `workspace/` is never a git repo, so
+//! `codex exec` would otherwise refuse to launch.
+//!
+//! ## Auth (unit W9-B)
+//!
+//! Subscription (ChatGPT) auth: the caller supplies an explicit `auth.json`
+//! SOURCE via [`SpawnCredentials::Subscription`](crate::seed::SpawnCredentials);
+//! [`prepare_with_credentials`](CodexAdapter::prepare_with_credentials) emits a
+//! [`SensitiveCopy`](crate::seed::SensitiveCopy) into `CODEX_HOME/auth.json`
+//! (0600, copy-not-link — token-refresh writes stay in the run tree, never mutate
+//! the parent). NO ambient `$HOME` lookup. Api-key mode instead verifies the
+//! resolved key VALUE rides `profile.env`. The credential NEVER enters the
+//! credential-free `config.toml` seed file.
 
 use serde_json::{Map, Value};
 
-use super::support::{base_argv, mcp_servers, resolve_cwd, spawn_request};
+use super::support::{base_argv, mcp_servers, resolve_auth, resolve_cwd, spawn_request};
 use super::{AdapterError, HarnessAdapter, HarnessKind, PreparedSpawn, SeedFile};
 use crate::profile::HarnessProfile;
 use crate::rundir::SeededRunDir;
+use crate::seed::SpawnCredentials;
 
 /// The codex adapter (zero-sized).
 #[derive(Debug, Clone, Copy, Default)]
@@ -50,11 +65,12 @@ impl HarnessAdapter for CodexAdapter {
         HarnessKind::Codex
     }
 
-    fn prepare(
+    fn prepare_with_credentials(
         &self,
         profile: &HarnessProfile,
         run: &SeededRunDir,
         prompt: &str,
+        credentials: &SpawnCredentials,
     ) -> Result<PreparedSpawn, AdapterError> {
         let servers = mcp_servers(&profile.config_seed.mcp_seed)?;
 
@@ -66,6 +82,15 @@ impl HarnessAdapter for CodexAdapter {
 
         let codex_home = run.codex_home();
         let config_path = codex_home.join("config.toml");
+
+        // Auth (unit W9-B): subscription ⇒ copy the caller-supplied auth.json into
+        // the isolated CODEX_HOME/auth.json (0600, copy-not-link); api-key ⇒ verify
+        // the resolved value rides profile.env. Fail-loud on any mismatch. The copy
+        // is a SENSITIVE_COPY, NEVER a SeedFile — codex still writes ONLY its
+        // credential-free config.toml as a seed file.
+        let sensitive_copies =
+            resolve_auth(profile, credentials, Some(codex_home.join("auth.json")))?;
+
         let cwd = resolve_cwd(profile, run);
 
         let mut argv = base_argv(profile);
@@ -86,6 +111,7 @@ impl HarnessAdapter for CodexAdapter {
                 path: config_path,
                 contents: render_config_toml(&servers),
             }],
+            sensitive_copies,
         })
     }
 }
@@ -148,6 +174,7 @@ mod tests {
     use super::*;
     use crate::profile::{ApiConfig, AuthMode, ConfigSeed, OutputMode};
     use crate::rundir::RunDir;
+    use crate::seed::SpawnCredentials;
 
     const SECRET: &str = "codex-secret-key-value";
 
@@ -274,5 +301,157 @@ mod tests {
             CodexAdapter.prepare(&p, &run, "x").unwrap_err(),
             AdapterError::MissingMcpSeed
         );
+    }
+
+    // --- W9-B auth materialization ---------------------------------------
+
+    const AUTH_TOKEN: &str = "chatgpt-subscription-secret-token-DO-NOT-LEAK";
+
+    /// A codex SUBSCRIPTION profile (default_codex shape) + an explicit
+    /// caller-supplied auth.json source.
+    fn subscription_profile() -> HarnessProfile {
+        HarnessProfile {
+            api: ApiConfig {
+                auth_mode: AuthMode::Subscription,
+                key_env_var: String::new(),
+                base_url: None,
+            },
+            env: BTreeMap::new(),
+            ..profile()
+        }
+    }
+
+    #[test]
+    fn subscription_emits_owner_only_auth_json_copy_into_codex_home() {
+        let (_tmp, run) = seeded();
+        let creds = SpawnCredentials::Subscription {
+            auth_source: Utf8PathBuf::from("/caller/supplied/auth.json"),
+        };
+        let prep = CodexAdapter
+            .prepare_with_credentials(&subscription_profile(), &run, "x", &creds)
+            .unwrap();
+        assert_eq!(prep.sensitive_copies.len(), 1);
+        let copy = &prep.sensitive_copies[0];
+        assert_eq!(copy.source, Utf8PathBuf::from("/caller/supplied/auth.json"));
+        assert_eq!(copy.dest, run.codex_home().join("auth.json"));
+        // Acceptance #4: seed files stay ONLY the credential-free config.toml —
+        // auth NEVER rides a SeedFile.
+        assert_eq!(prep.seed_files.len(), 1);
+        assert_eq!(
+            prep.seed_files[0].path,
+            run.codex_home().join("config.toml")
+        );
+    }
+
+    #[test]
+    fn subscription_without_source_fails_typed() {
+        let (_tmp, run) = seeded();
+        assert_eq!(
+            CodexAdapter
+                .prepare_with_credentials(
+                    &subscription_profile(),
+                    &run,
+                    "x",
+                    &SpawnCredentials::None
+                )
+                .unwrap_err(),
+            AdapterError::MissingAuthSource
+        );
+        // 3-arg convenience defaults to None ⇒ same fail-loud for subscription.
+        assert_eq!(
+            CodexAdapter
+                .prepare(&subscription_profile(), &run, "x")
+                .unwrap_err(),
+            AdapterError::MissingAuthSource
+        );
+    }
+
+    #[test]
+    fn wrong_auth_mode_fails_typed_both_directions() {
+        let (_tmp, run) = seeded();
+        // Subscription mode handed an api-key credential.
+        assert_eq!(
+            CodexAdapter
+                .prepare_with_credentials(
+                    &subscription_profile(),
+                    &run,
+                    "x",
+                    &SpawnCredentials::ApiKey
+                )
+                .unwrap_err(),
+            AdapterError::AuthModeMismatch
+        );
+        // Api-key mode handed a subscription source.
+        let creds = SpawnCredentials::Subscription {
+            auth_source: Utf8PathBuf::from("/x/auth.json"),
+        };
+        assert_eq!(
+            CodexAdapter
+                .prepare_with_credentials(&profile(), &run, "x", &creds)
+                .unwrap_err(),
+            AdapterError::AuthModeMismatch
+        );
+    }
+
+    #[test]
+    fn api_key_mode_missing_resolved_value_fails_typed() {
+        let (_tmp, run) = seeded();
+        let mut p = profile(); // ApiKey mode, key_env_var = CODEX_API_KEY
+        p.env.clear(); // caller never injected the resolved value
+        assert_eq!(
+            CodexAdapter.prepare(&p, &run, "x").unwrap_err(),
+            AdapterError::MissingApiKeyValue {
+                env_var: "CODEX_API_KEY".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn subscription_token_never_appears_in_config_argv_error_or_debug() {
+        let (_tmp, run) = seeded();
+        // The adapter emits only a COPY INSTRUCTION — it never reads the token —
+        // so a token in the source file can appear nowhere in prepare's output.
+        let creds = SpawnCredentials::Subscription {
+            auth_source: Utf8PathBuf::from(format!("/src/{AUTH_TOKEN}.json")),
+        };
+        let prep = CodexAdapter
+            .prepare_with_credentials(&subscription_profile(), &run, "x", &creds)
+            .unwrap();
+        for f in &prep.seed_files {
+            assert!(
+                !f.contents.contains(AUTH_TOKEN),
+                "token leaked into a seed file"
+            );
+        }
+        assert!(
+            !prep.request.argv.iter().any(|a| a.contains(AUTH_TOKEN)),
+            "token leaked into argv"
+        );
+        // The credential input redacts its source in Debug.
+        assert!(!format!("{creds:?}").contains(AUTH_TOKEN));
+        // The WHOLE PreparedSpawn's derived Debug also never leaks the auth
+        // source path — SensitiveCopy::source must redact transitively.
+        assert!(
+            !format!("{prep:?}").contains(AUTH_TOKEN),
+            "auth source path leaked through PreparedSpawn's Debug"
+        );
+    }
+
+    #[test]
+    fn subscription_config_toml_identical_to_api_key_config() {
+        // Acceptance #4: the generated config.toml is identical whether auth is
+        // api-key or subscription — auth never touches the config seed.
+        let (_tmp, run_a) = seeded();
+        let api_key = CodexAdapter.prepare(&profile(), &run_a, "x").unwrap();
+
+        let (_tmp2, run_b) = seeded();
+        let creds = SpawnCredentials::Subscription {
+            auth_source: Utf8PathBuf::from("/a/auth.json"),
+        };
+        let sub = CodexAdapter
+            .prepare_with_credentials(&subscription_profile(), &run_b, "x", &creds)
+            .unwrap();
+
+        assert_eq!(api_key.seed_files[0].contents, sub.seed_files[0].contents);
     }
 }

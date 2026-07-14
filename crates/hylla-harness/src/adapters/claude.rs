@@ -11,20 +11,24 @@
 //! HANDOFF decision 7; code.claude.com/docs cli-reference + headless.
 //!
 //! The default profile ([`crate::defaults::default_claude`]) already carries
-//! `--bare -p --output-format stream-json` in `headless_cmd`. This adapter
+//! `--bare -p --output-format stream-json --verbose` in `headless_cmd`
+//! (`--verbose` is REQUIRED by `--output-format stream-json` under `-p`, else the
+//! CLI errors before streaming — moved from a test-only workaround to the H7
+//! default, unit W9-B). This adapter
 //! appends ONLY the path-bearing isolation flags it must generate per run:
 //! `--settings <run>/claude/settings.json --mcp-config <run>/claude/mcp.json
 //! --strict-mcp-config`, then user `args`, then the prompt as the final
 //! positional argument (the H3 engine spawns with a null stdin, so the prompt
 //! rides argv — `claude -p "<prompt>"`).
 
-use super::support::{base_argv, mcp_servers, resolve_cwd, spawn_request};
+use super::support::{base_argv, mcp_servers, resolve_auth, resolve_cwd, spawn_request};
 use super::{AdapterError, HarnessAdapter, HarnessKind, PreparedSpawn, SeedFile};
 use crate::profile::HarnessProfile;
 use crate::rundir::SeededRunDir;
+use crate::seed::SpawnCredentials;
 
 /// The claude adapter (zero-sized — no per-run state; all inputs flow through
-/// [`HarnessAdapter::prepare`]).
+/// [`HarnessAdapter::prepare_with_credentials`]).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ClaudeAdapter;
 
@@ -33,15 +37,22 @@ impl HarnessAdapter for ClaudeAdapter {
         HarnessKind::Claude
     }
 
-    fn prepare(
+    fn prepare_with_credentials(
         &self,
         profile: &HarnessProfile,
         run: &SeededRunDir,
         prompt: &str,
+        credentials: &SpawnCredentials,
     ) -> Result<PreparedSpawn, AdapterError> {
         // Isolation gate: refuse to spawn without a clean MCP seed (null ⇒ hard
         // fail; empty map = valid zero-servers isolation).
         let servers = mcp_servers(&profile.config_seed.mcp_seed)?;
+
+        // Auth (unit W9-B): claude authenticates subscription via `--bare` (skips
+        // OAuth/keychain) — no auth.json copy leg (dest = None) — and api-key via
+        // the ANTHROPIC_API_KEY value in profile.env (verified here). Fail-loud on
+        // an absent key value or an auth-mode/credential mismatch.
+        let sensitive_copies = resolve_auth(profile, credentials, None)?;
 
         let claude_dir = run.claude();
         let settings_path = claude_dir.join("settings.json");
@@ -89,6 +100,7 @@ impl HarnessAdapter for ClaudeAdapter {
                     contents: serde_json::to_string_pretty(&mcp).expect("seed json serializes"),
                 },
             ],
+            sensitive_copies,
         })
     }
 }
@@ -258,6 +270,61 @@ mod tests {
             .unwrap();
         let v: serde_json::Value = serde_json::from_str(&mcp.contents).unwrap();
         assert_eq!(v["mcpServers"], json!({}));
+    }
+
+    #[test]
+    fn api_key_mode_missing_resolved_value_fails_typed() {
+        // W9-B acceptance #3: api-key mode requires the resolved value in env.
+        let (_tmp, run) = seeded();
+        let mut p = profile(); // ApiKey mode, ANTHROPIC_API_KEY in env
+        p.env.clear();
+        assert_eq!(
+            ClaudeAdapter.prepare(&p, &run, "hi").unwrap_err(),
+            AdapterError::MissingApiKeyValue {
+                env_var: "ANTHROPIC_API_KEY".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn api_key_mode_rejects_subscription_credentials() {
+        let (_tmp, run) = seeded();
+        let creds = crate::seed::SpawnCredentials::Subscription {
+            auth_source: Utf8PathBuf::from("/x/auth.json"),
+        };
+        assert_eq!(
+            ClaudeAdapter
+                .prepare_with_credentials(&profile(), &run, "hi", &creds)
+                .unwrap_err(),
+            AdapterError::AuthModeMismatch
+        );
+    }
+
+    #[test]
+    fn none_auth_mode_rejects_supplied_credentials_instead_of_discarding() {
+        // A `None`-auth profile handed a credential is a caller bug — must fail
+        // loud, not silently accept-and-discard the supplied credential.
+        let (_tmp, run) = seeded();
+        let mut p = profile();
+        p.api.auth_mode = AuthMode::None;
+
+        let sub_creds = crate::seed::SpawnCredentials::Subscription {
+            auth_source: Utf8PathBuf::from("/x/auth.json"),
+        };
+        assert_eq!(
+            ClaudeAdapter
+                .prepare_with_credentials(&p, &run, "hi", &sub_creds)
+                .unwrap_err(),
+            AdapterError::AuthModeMismatch
+        );
+        assert_eq!(
+            ClaudeAdapter
+                .prepare_with_credentials(&p, &run, "hi", &crate::seed::SpawnCredentials::ApiKey)
+                .unwrap_err(),
+            AdapterError::AuthModeMismatch
+        );
+        // `SpawnCredentials::None` against `AuthMode::None` still succeeds.
+        assert!(ClaudeAdapter.prepare(&p, &run, "hi").is_ok());
     }
 
     #[test]

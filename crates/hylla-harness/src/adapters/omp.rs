@@ -23,10 +23,11 @@
 //! placeholder, so an empty value means the caller never finalized the profile
 //! for a run; refusing prevents a fallback to parent state.
 
-use super::support::{base_argv, mcp_servers, spawn_request};
+use super::support::{base_argv, mcp_servers, resolve_auth, spawn_request};
 use super::{AdapterError, HarnessAdapter, HarnessKind, PreparedSpawn, SeedFile};
 use crate::profile::HarnessProfile;
 use crate::rundir::SeededRunDir;
+use crate::seed::SpawnCredentials;
 
 /// The omp adapter (zero-sized).
 #[derive(Debug, Clone, Copy, Default)]
@@ -37,11 +38,12 @@ impl HarnessAdapter for OmpAdapter {
         HarnessKind::Omp
     }
 
-    fn prepare(
+    fn prepare_with_credentials(
         &self,
         profile: &HarnessProfile,
         run: &SeededRunDir,
         prompt: &str,
+        credentials: &SpawnCredentials,
     ) -> Result<PreparedSpawn, AdapterError> {
         // omp unseeded ⇒ hard fail: an empty config_dir means the caller never
         // finalized the profile for a run; omp would auto-inherit parent state.
@@ -50,6 +52,11 @@ impl HarnessAdapter for OmpAdapter {
         }
         // Isolation gate (shared): null MCP seed ⇒ hard fail.
         let servers = mcp_servers(&profile.config_seed.mcp_seed)?;
+
+        // Auth (unit W9-B): omp authenticates via its isolated profile — no
+        // auth.json copy leg (dest = None). Api-key mode verifies the resolved
+        // key VALUE rides profile.env; fail-loud on absence or auth-mode mismatch.
+        let sensitive_copies = resolve_auth(profile, credentials, None)?;
 
         // omp's dir auto-inherit makes cwd load-bearing for isolation: it reads
         // `.mcp.json`/`.claude`/`.codex` FROM cwd, so the cwd MUST be the seeded
@@ -97,6 +104,7 @@ impl HarnessAdapter for OmpAdapter {
                 path: seed_path,
                 contents: serde_json::to_string_pretty(&mcp).expect("seed json serializes"),
             }],
+            sensitive_copies,
         })
     }
 }
@@ -252,5 +260,26 @@ mod tests {
             OmpAdapter.prepare(&p, &run, "x").unwrap_err(),
             AdapterError::MissingMcpSeed
         );
+    }
+
+    #[test]
+    fn api_key_mode_missing_resolved_value_fails_typed() {
+        // W9-B acceptance #3: api-key mode requires the resolved value in env.
+        let (_tmp, run) = seeded();
+        let mut p = profile(); // ApiKey mode, OPENROUTER_API_KEY in env
+        p.env.clear();
+        assert_eq!(
+            OmpAdapter.prepare(&p, &run, "x").unwrap_err(),
+            AdapterError::MissingApiKeyValue {
+                env_var: "OPENROUTER_API_KEY".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn api_key_spawn_carries_no_sensitive_copies() {
+        let (_tmp, run) = seeded();
+        let prep = OmpAdapter.prepare(&profile(), &run, "x").unwrap();
+        assert!(prep.sensitive_copies.is_empty());
     }
 }

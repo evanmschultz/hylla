@@ -24,6 +24,7 @@ pub mod parse;
 pub mod profile;
 pub mod promote;
 pub mod rundir;
+pub mod seed;
 pub mod settings_boundary;
 pub mod spawn;
 
@@ -44,5 +45,6 @@ pub use profile::{
 pub use promote::{
     PromoteError, RecoveryReport, promote_on_completion, recover_pending_promotions,
 };
+pub use seed::{SensitiveCopy, SensitiveCopyError, SpawnCredentials};
 pub use settings_boundary::{from_settings_json, to_settings_json};
 pub use spawn::{LineParser, RawLineParser, SpawnEngine, SpawnError, SpawnRequest};

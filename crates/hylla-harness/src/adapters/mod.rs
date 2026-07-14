@@ -16,8 +16,9 @@
 //! a live process. The engine owns the actual write (real files, no mocks).
 //!
 //! The default profiles (unit H7, [`crate::defaults`]) carry the harness-fixed
-//! flags in `headless_cmd` (`--bare -p --output-format stream-json` for claude,
-//! `exec --json` for codex, `-p` for omp). The adapter appends ONLY the flags it
+//! flags in `headless_cmd` (`--bare -p --output-format stream-json --verbose` for
+//! claude, `exec --json --skip-git-repo-check` for codex, `-p` for omp — the last
+//! two moved from test-only workarounds in unit W9-B). The adapter appends ONLY the flags it
 //! must generate at spawn time — the ones that need a per-run [`SeededRunDir`]
 //! path or an isolation env var the default cannot know.
 //!
@@ -42,6 +43,13 @@
 //! auth, omp profile), whose value rides in [`SpawnRequest::env`] (from the
 //! caller-resolved `profile.env`), never in a written file. Snapshot tests
 //! assert no key value appears in any `seed_files` content.
+//!
+//! A subscription auth token (codex `auth.json`) rides a DISTINCT channel —
+//! [`PreparedSpawn::sensitive_copies`], a [`SensitiveCopy`] the caller
+//! materializes with an owner-only (0600) filesystem copy — so it never transits
+//! an inline `SeedFile` `String`. The [`SpawnCredentials`] input to
+//! [`HarnessAdapter::prepare_with_credentials`] is NON-serialized and its
+//! auth-source path is redacted in Debug (unit W9-B; see [`crate::seed`]).
 
 pub mod claude;
 pub mod codex;
@@ -52,6 +60,7 @@ use thiserror::Error;
 
 use crate::profile::HarnessProfile;
 use crate::rundir::SeededRunDir;
+use crate::seed::{SensitiveCopy, SpawnCredentials};
 use crate::spawn::SpawnRequest;
 
 pub use claude::ClaudeAdapter;
@@ -101,6 +110,13 @@ pub struct PreparedSpawn {
     pub request: SpawnRequest,
     /// Credential-free config files to write before spawn.
     pub seed_files: Vec<SeedFile>,
+    /// Credential-BEARING copies to materialize before spawn — a DISTINCT channel
+    /// from [`Self::seed_files`] so a subscription token never rides an inline
+    /// `String` (unit W9-B). Empty for api-key / no-auth spawns; carries the
+    /// isolated `CODEX_HOME/auth.json` copy for codex subscription mode. The
+    /// caller runs [`SensitiveCopy::materialize`] (0600 FS→FS copy) for each entry
+    /// BEFORE handing `request` to the spawn engine.
+    pub sensitive_copies: Vec<SensitiveCopy>,
 }
 
 /// Adapter preparation failures — typed variants (never string-matched) per the
@@ -146,6 +162,31 @@ pub enum AdapterError {
     /// codex-cli 0.144.1 — verify before relaxing).
     #[error("codex #15451: --output-schema is incompatible with active MCP servers; drop one")]
     CodexSchemaWithMcp,
+    /// `auth_mode == ApiKey` but the resolved key VALUE is absent from
+    /// `profile.env` under `api.key_env_var` — the caller never injected the
+    /// spawn-time secret, so the run cannot authenticate. Carries the env-var
+    /// NAME only (never the value), fail-loud rather than spawn unauthenticated
+    /// (SPEC §12 credential hygiene). Unit W9-B.
+    #[error("api-key auth requires the resolved value of env var {env_var} in profile.env")]
+    MissingApiKeyValue {
+        /// The env-var NAME whose resolved value was expected (never a value).
+        env_var: String,
+    },
+    /// `auth_mode == Subscription` on a harness that copies an `auth.json`
+    /// (codex) but no [`SpawnCredentials::Subscription`] source was supplied —
+    /// there is nothing to copy into the isolated `CODEX_HOME`, so the run would
+    /// fall back to ambient parent auth (the exact escape isolation forbids).
+    /// Unit W9-B.
+    #[error(
+        "subscription auth requires an explicit auth.json source (SpawnCredentials::Subscription)"
+    )]
+    MissingAuthSource,
+    /// The supplied [`SpawnCredentials`] variant contradicts the profile's
+    /// `api.auth_mode` (e.g. api-key mode handed a subscription source, or
+    /// subscription mode handed [`SpawnCredentials::ApiKey`]). Fail-loud rather
+    /// than silently pick one — the two auth models never mix. Unit W9-B.
+    #[error("spawn credentials do not match the profile auth_mode")]
+    AuthModeMismatch,
 }
 
 /// One external headless harness: turn a validated profile + seeded run dir +
@@ -155,20 +196,39 @@ pub trait HarnessAdapter {
     /// Which harness this adapter drives.
     fn kind(&self) -> HarnessKind;
 
-    /// Build the [`PreparedSpawn`]. Pure + synchronous — no I/O; generated
-    /// configs are returned as [`SeedFile`]s for the caller to write. Hard-fails
-    /// ([`AdapterError`]) rather than emit a run whose isolation/output contract
-    /// is unmet (missing seed, codex schema⊕MCP conflict, omp unseeded).
-    ///
-    /// `run` is a [`SeededRunDir`] by type-state: the isolated tree provably
-    /// exists (unit H2), so the spawn request can never reference an unseeded
-    /// dir. `profile` is assumed already [`HarnessProfile::validate`]d by the
-    /// caller.
+    /// Credential-free convenience: prepare with no spawn credentials
+    /// ([`SpawnCredentials::None`]). Back-compat entry for api-key-in-`env`
+    /// spawns that need no `auth.json` copy; delegates to
+    /// [`prepare_with_credentials`](Self::prepare_with_credentials). A
+    /// subscription-mode profile that requires an `auth.json` source fails loud
+    /// here ([`AdapterError::MissingAuthSource`]).
     fn prepare(
         &self,
         profile: &HarnessProfile,
         run: &SeededRunDir,
         prompt: &str,
+    ) -> Result<PreparedSpawn, AdapterError> {
+        self.prepare_with_credentials(profile, run, prompt, &SpawnCredentials::None)
+    }
+
+    /// Build the [`PreparedSpawn`]. Pure + synchronous — no I/O; generated
+    /// configs are returned as [`SeedFile`]s and credential copies as
+    /// [`SensitiveCopy`]s for the caller to materialize. Hard-fails
+    /// ([`AdapterError`]) rather than emit a run whose isolation/output/auth
+    /// contract is unmet (missing seed, codex schema⊕MCP conflict, omp unseeded,
+    /// absent api-key value, missing subscription source, auth-mode mismatch).
+    ///
+    /// `credentials` is a NON-serialized spawn-time input (unit W9-B): a
+    /// subscription source is turned into a [`SensitiveCopy`]; an api-key spawn is
+    /// verified to carry its resolved value in `profile.env`. `run` is a
+    /// [`SeededRunDir`] by type-state (unit H2). `profile` is assumed already
+    /// [`HarnessProfile::validate`]d by the caller.
+    fn prepare_with_credentials(
+        &self,
+        profile: &HarnessProfile,
+        run: &SeededRunDir,
+        prompt: &str,
+        credentials: &SpawnCredentials,
     ) -> Result<PreparedSpawn, AdapterError>;
 }
 
@@ -184,12 +244,80 @@ pub fn adapter_for(kind: HarnessKind) -> Box<dyn HarnessAdapter> {
 
 /// Shared helpers for the three adapters (crate-internal).
 pub(crate) mod support {
+    use camino::Utf8PathBuf;
     use serde_json::{Map, Value};
 
     use super::AdapterError;
-    use crate::profile::HarnessProfile;
+    use crate::profile::{AuthMode, HarnessProfile};
     use crate::rundir::SeededRunDir;
+    use crate::seed::{SensitiveCopy, SpawnCredentials};
     use crate::spawn::SpawnRequest;
+
+    /// Reconcile the profile's declared `api.auth_mode` with the spawn-time
+    /// [`SpawnCredentials`] and produce the credential-copy instructions
+    /// (unit W9-B). Shared by all three adapters so the auth policy lives in ONE
+    /// place; fail-loud typed on any mismatch — never spawn an under- or
+    /// mis-authenticated run.
+    ///
+    /// - `auth_json_dest = Some(dest)` ⇒ this harness copies a subscription
+    ///   `auth.json` into its isolated home (codex → `CODEX_HOME/auth.json`);
+    ///   `None` ⇒ the harness authenticates subscription differently and needs no
+    ///   copy (claude `--bare`, omp isolated profile).
+    /// - **ApiKey**: the resolved key VALUE must already sit in `profile.env`
+    ///   under `key_env_var`; a subscription source here is a mismatch.
+    /// - **Subscription**: a source yields one [`SensitiveCopy`] when the harness
+    ///   copies auth (else none); absence is a hard fail for auth-copying
+    ///   harnesses; an api-key credential here is a mismatch.
+    /// - **None**: no credentials required; a Subscription/ApiKey credential
+    ///   supplied against a `None`-auth profile is a mismatch (fail loud, never
+    ///   silently discarded).
+    pub(crate) fn resolve_auth(
+        profile: &HarnessProfile,
+        credentials: &SpawnCredentials,
+        auth_json_dest: Option<Utf8PathBuf>,
+    ) -> Result<Vec<SensitiveCopy>, AdapterError> {
+        match (profile.api.auth_mode, credentials) {
+            (AuthMode::ApiKey, SpawnCredentials::Subscription { .. }) => {
+                Err(AdapterError::AuthModeMismatch)
+            }
+            (AuthMode::ApiKey, _) => {
+                require_api_key(profile)?;
+                Ok(Vec::new())
+            }
+            (AuthMode::Subscription, SpawnCredentials::ApiKey) => {
+                Err(AdapterError::AuthModeMismatch)
+            }
+            (AuthMode::Subscription, SpawnCredentials::Subscription { auth_source }) => {
+                Ok(match auth_json_dest {
+                    Some(dest) => vec![SensitiveCopy::new(auth_source.clone(), dest)],
+                    None => Vec::new(),
+                })
+            }
+            (AuthMode::Subscription, SpawnCredentials::None) => match auth_json_dest {
+                // An auth-copying harness (codex) has nothing to copy → fail loud.
+                Some(_) => Err(AdapterError::MissingAuthSource),
+                None => Ok(Vec::new()),
+            },
+            (AuthMode::None, SpawnCredentials::None) => Ok(Vec::new()),
+            // A `None`-auth profile handed a Subscription/ApiKey credential is a
+            // caller bug — silently discarding supplied credentials would mask
+            // it. Fail loud rather than accept-and-drop.
+            (AuthMode::None, SpawnCredentials::Subscription { .. } | SpawnCredentials::ApiKey) => {
+                Err(AdapterError::AuthModeMismatch)
+            }
+        }
+    }
+
+    /// api-key presence check: the resolved key VALUE must be present + non-empty
+    /// in `profile.env` under `api.key_env_var`. The error carries the NAME only.
+    fn require_api_key(profile: &HarnessProfile) -> Result<(), AdapterError> {
+        match profile.env.get(&profile.api.key_env_var) {
+            Some(v) if !v.is_empty() => Ok(()),
+            _ => Err(AdapterError::MissingApiKeyValue {
+                env_var: profile.api.key_env_var.clone(),
+            }),
+        }
+    }
 
     /// Resolved cwd: explicit `profile.cwd` wins, else the seeded workspace.
     pub(crate) fn resolve_cwd(profile: &HarnessProfile, run: &SeededRunDir) -> camino::Utf8PathBuf {

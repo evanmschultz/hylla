@@ -54,8 +54,9 @@ fn openrouter_base_url() -> Url {
 /// **No `base_url` ever** — Claude Code's subscription auth path only speaks to
 /// Anthropic's own endpoint; pointing it at OpenRouter is unsupported (SPEC UB4).
 /// `--bare -p` = full isolation tier (skips hooks/skills/plugins/`.mcp.json`/`CLAUDE.md`/
-/// `~/.claude` discovery; PLAN_V0.1.0.md decision 7); `--output-format stream-json` pairs
-/// with [`OutputMode::ClaudeJson`]. Path-bearing isolation flags (`--settings`,
+/// `~/.claude` discovery; PLAN_V0.1.0.md decision 7); `--output-format stream-json --verbose`
+/// pairs with [`OutputMode::ClaudeJson`] (`--verbose` is required to stream under `-p`, unit
+/// W9-B). Path-bearing isolation flags (`--settings`,
 /// `--mcp-config`, `--strict-mcp-config`, `--append-system-prompt-file`) are NOT included
 /// here — they need a [`crate::rundir::SeededRunDir`]'s generated paths, so the spawn
 /// adapter (H4) appends them at spawn time, not this default.
@@ -68,6 +69,10 @@ pub fn default_claude() -> HarnessProfile {
             "-p".to_string(),
             "--output-format".to_string(),
             "stream-json".to_string(),
+            // `--output-format stream-json` under `-p` errors without `--verbose`
+            // (verified live 2026-07-12) — a harness-fixed flag, so it belongs in
+            // the default headless_cmd, not a test-only workaround (unit W9-B).
+            "--verbose".to_string(),
         ],
         args: vec!["--model".to_string(), CLAUDE_DEFAULT_MODEL.to_string()],
         env: BTreeMap::new(),
@@ -88,8 +93,11 @@ pub fn default_claude() -> HarnessProfile {
 
 /// Default `HarnessProfile` for Codex, subscription (ChatGPT-auth) mode.
 ///
-/// `codex exec --json` pairs with [`OutputMode::CodexJsonl`] (H4 applies the `#15451`
-/// `--json`+`--output-schema`+MCP workaround). No `--model` arg: ChatGPT-authenticated
+/// `codex exec --json --skip-git-repo-check` pairs with [`OutputMode::CodexJsonl`] (H4 applies
+/// the `#15451` `--json`+`--output-schema`+MCP workaround; `--skip-git-repo-check` lets codex
+/// launch in the isolated non-repo per-run workspace, unit W9-B). Subscription (ChatGPT) auth
+/// is materialized per run by the H4 adapter, which copies a caller-supplied `auth.json` into
+/// the isolated `CODEX_HOME` (never an ambient `$HOME` lookup). No `--model` arg: ChatGPT-authenticated
 /// Codex sessions auto-track OpenAI's current recommended model rather than needing one
 /// pinned (verified via `developers.openai.com/codex/models` + Codex CLI docs, fetched
 /// 2026-07-12) — pinning here would silently drift from what "subscription default"
@@ -99,7 +107,15 @@ pub fn default_codex() -> HarnessProfile {
     HarnessProfile {
         prefix: Vec::new(),
         cmd: "codex".to_string(),
-        headless_cmd: vec!["exec".to_string(), "--json".to_string()],
+        headless_cmd: vec![
+            "exec".to_string(),
+            "--json".to_string(),
+            // The isolated per-run `workspace/` is never a git repo, so `codex
+            // exec` refuses to launch without this (verified live 2026-07-12) —
+            // harness-fixed, moved from a test-only workaround to the default
+            // headless_cmd (unit W9-B).
+            "--skip-git-repo-check".to_string(),
+        ],
         args: Vec::new(),
         env: BTreeMap::new(),
         cwd: None,
@@ -181,6 +197,26 @@ mod tests {
         ] {
             assert_eq!(profile.validate(), Ok(()), "{name} default must validate");
         }
+    }
+
+    #[test]
+    fn claude_default_headless_cmd_carries_verbose_for_stream_json() {
+        // W9-B acceptance #5: --verbose moved from a test-only workaround into the
+        // default headless_cmd (required to stream under -p).
+        let p = default_claude();
+        assert!(p.headless_cmd.contains(&"--verbose".to_string()));
+        assert!(p.headless_cmd.contains(&"stream-json".to_string()));
+    }
+
+    #[test]
+    fn codex_default_headless_cmd_carries_skip_git_repo_check() {
+        // W9-B acceptance #5: --skip-git-repo-check moved into the default
+        // headless_cmd (the isolated per-run workspace is never a git repo).
+        assert!(
+            default_codex()
+                .headless_cmd
+                .contains(&"--skip-git-repo-check".to_string())
+        );
     }
 
     #[test]
