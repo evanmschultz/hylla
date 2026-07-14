@@ -138,7 +138,18 @@ fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
             "method": "tools/call",
             "params": {
                 "name": "hylla_search",
-                "arguments": {"query": "distinctivecliingestsearchtarget"},
+                // G14-B3: the primary read tools now require the mandatory
+                // authority triple (artifact_id/branch/version_pin) at the top
+                // level under `deny_unknown_fields`. Pin the SAME artifact the
+                // ingest above created; `@LATEST` resolves to the sole committed
+                // snapshot this fresh single-ingest db holds (deterministic — one
+                // ingest, one snapshot).
+                "arguments": {
+                    "query": "distinctivecliingestsearchtarget",
+                    "artifact_id": "github.com/hylla-io/cli-search-regression-fixture",
+                    "branch": "main",
+                    "version_pin": "@LATEST",
+                },
             },
         }),
     );
