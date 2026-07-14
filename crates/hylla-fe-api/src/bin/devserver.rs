@@ -26,7 +26,8 @@ use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, Query, Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -44,6 +45,7 @@ use hylla_settings::{
 use hylla_storage::{GraphHead, Storage};
 use hylla_storage_libsql::LibsqlStorage;
 use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
 
 /// Built-in default for [`resolve_addr`] — the pinned FE devserver bind
 /// address (`docs/MVP_BUILD_PLAN.md`: "the `hylla-fe-api` axum devserver
@@ -134,6 +136,55 @@ struct AppState {
     /// `updated_at` with `now()` regardless, so any real value is correct —
     /// captured once from the seeded defaults at startup (always ≥1 row).
     harness_ts_donor: Arc<HarnessProfile>,
+    /// Serializes ALL write handlers (ENV-2 fix, DL-27). Both backing stores —
+    /// the corpus `LibsqlStorage` and the `settings.db` `SettingsDb` — each
+    /// hold ONE `libsql::Connection` (`lib.rs:292`), and a single connection
+    /// forbids concurrent `BEGIN IMMEDIATE` (`apply.rs:102`): two writers
+    /// racing on the shared conn surfaced the intermittent 500 "cannot start a
+    /// transaction within a transaction" under concurrent poll+ingest. ONE
+    /// mutex conservatively serializes every writer (`/ingest`, `/trust_set`,
+    /// `/harness` POST/DELETE, `/prompt` POST/DELETE) — slightly over-broad
+    /// (the two conns are independent) but minimal-correct and ample for a
+    /// dev bin; reads stay fully concurrent (plain SELECTs open no txn, so
+    /// read+write never trips the guard).
+    write_lock: Arc<Mutex<()>>,
+}
+
+/// Dev-only permissive CORS (ENV-1, DL-27). This bin exists solely so
+/// browser-context Playwright (`Origin: http://localhost:1420`) can hit the
+/// REAL backend without test-side header injection; `tower-http`'s cors layer
+/// is not a workspace dep, so the minimal preflight + header set is hand-rolled
+/// here. NOT a production posture — `*`-origin + all-methods is deliberately
+/// wide for LOCAL DEV ONLY; the shipped surface is the Tauri `invoke` shim,
+/// never this HTTP server. `OPTIONS` is short-circuited to `204` before routing
+/// (no per-route preflight handlers needed); every other response gets the
+/// same ACAO/methods/headers stamped on the way out.
+async fn dev_cors(req: Request, next: Next) -> Response {
+    let is_preflight = req.method() == Method::OPTIONS;
+    let mut resp = if is_preflight {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(req).await
+    };
+    let h = resp.headers_mut();
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, POST, DELETE, OPTIONS"),
+    );
+    // Wildcard rather than a fixed `content-type`: this dev bin's posture is
+    // deliberately permissive (matches the `*`-origin above), so any header a
+    // future FE sends (auth/custom) is allowed without a silent preflight
+    // block. Safe here because ACAO is `*` (never credentialed), where `*`
+    // Allow-Headers is honored; NOT a production posture (dev bin only).
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("*"),
+    );
+    resp
 }
 
 async fn list_artifacts(
@@ -248,6 +299,9 @@ async fn ingest_start(
     State(state): State<AppState>,
     Json(req): Json<IngestRequest>,
 ) -> Result<Json<IngestSummary>, FeError> {
+    // ENV-2: hold the write-lock for the whole ingest apply so a concurrent
+    // writer cannot open a second `BEGIN IMMEDIATE` on the shared corpus conn.
+    let _write = state.write_lock.lock().await;
     Ok(Json(state.api.ingest_start(req).await?))
 }
 
@@ -340,6 +394,7 @@ async fn main() -> Result<(), BoxError> {
         api,
         settings: Arc::new(settings),
         harness_ts_donor: Arc::new(harness_ts_donor),
+        write_lock: Arc::new(Mutex::new(())),
     };
     let app = Router::new()
         .route("/artifacts", get(list_artifacts))
@@ -363,6 +418,9 @@ async fn main() -> Result<(), BoxError> {
             "/prompt",
             get(prompt_list).post(prompt_upsert).delete(prompt_delete),
         )
+        // Dev CORS wraps the whole router so an `OPTIONS` preflight on ANY path
+        // is answered before routing (`dev_cors`). Applied last = outermost.
+        .layer(axum::middleware::from_fn(dev_cors))
         .with_state(state);
 
     let addr = resolve_addr()?;
@@ -579,6 +637,8 @@ async fn trust_set(
 ) -> Result<Json<TrustDecisionResp>, SettingsHttpError> {
     let kind = parse_trust_kind(&req.kind)?;
     let decision = parse_trust_decision(&req.decision)?;
+    // ENV-2: serialize settings.db writers (parse/validate 400s stay lock-free).
+    let _write = state.write_lock.lock().await;
     state
         .settings
         .trust_set(req.path.as_str(), kind, decision)
@@ -708,6 +768,8 @@ async fn harness_upsert(
     WireJson(wire): WireJson<HarnessWire>,
 ) -> Result<StatusCode, SettingsHttpError> {
     let profile = wire.into_profile(&state.harness_ts_donor)?;
+    // ENV-2: serialize settings.db writers (wire-parse 400s stay lock-free).
+    let _write = state.write_lock.lock().await;
     state.settings.harness_upsert(&profile).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -723,6 +785,8 @@ async fn harness_delete(
     State(state): State<AppState>,
     Query(q): Query<PrefixParam>,
 ) -> Result<StatusCode, SettingsHttpError> {
+    // ENV-2: serialize settings.db writers.
+    let _write = state.write_lock.lock().await;
     if state.settings.harness_delete(&q.prefix).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -773,6 +837,8 @@ async fn prompt_upsert(
     State(state): State<AppState>,
     WireJson(req): WireJson<PromptUpsertReq>,
 ) -> Result<StatusCode, SettingsHttpError> {
+    // ENV-2: serialize settings.db writers.
+    let _write = state.write_lock.lock().await;
     state
         .settings
         .prompt_upsert(&req.node_type, &req.action, &req.template)
@@ -792,6 +858,8 @@ async fn prompt_delete(
     State(state): State<AppState>,
     Query(q): Query<PromptKeyParam>,
 ) -> Result<StatusCode, SettingsHttpError> {
+    // ENV-2: serialize settings.db writers.
+    let _write = state.write_lock.lock().await;
     if state
         .settings
         .prompt_delete(&q.node_type, &q.action)
