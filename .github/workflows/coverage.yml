@@ -78,13 +78,14 @@ jobs:
               with:
                   tool: cargo-nextest,cargo-llvm-cov
 
-            # Mirrors xtask coverage(): llvm-cov + nextest + floor. Build,
-            # test, and report are SEPARATE steps so a failure localizes to a
-            # phase (build OOM/timeout vs test hang vs report/floor).
-            - name: Build instrumented test binaries
-              run: cargo llvm-cov --no-report --locked --all-features --workspace nextest --no-run
-
-            - name: Run tests (instrumented)
+            # Mirrors xtask coverage(): llvm-cov + nextest + floor. Build+run
+            # is ONE step by tool constraint: `--no-report` may not combine
+            # with `--no-run` (llvm-cov rejects it — verified on the first
+            # cold run, 29350146594), so the build/run phase split used in
+            # ci.yml's plain-nextest job is not available here. The report
+            # step stays separate; nextest's slow-timeout + global-timeout
+            # still name/bound a test-phase hang inside this step.
+            - name: Build + run tests (instrumented)
               run: cargo llvm-cov --no-report --locked --all-features --workspace nextest --no-fail-fast
 
             - name: Coverage report + floor
