@@ -17,7 +17,7 @@ use hylla_model::{
     ApplyReport, ChangeSet, ConfidenceTier, Edge, Enrichment, EnrichmentStatus, Locator, Node,
     Snapshot, SnapshotWindow,
 };
-use hylla_storage::CasExpectation;
+use hylla_storage::{CasExpectation, CasIntent};
 use libsql::{Transaction, TransactionBehavior};
 
 use crate::{LibsqlError, LibsqlStorage, scope_columns};
@@ -116,6 +116,13 @@ impl LibsqlStorage {
     /// time. A concurrent summary submit or veracity write is therefore never
     /// silently reverted (lost update).
     ///
+    /// Intent ([`CasExpectation::intent`]): `Structural` (default) is the GDD
+    /// re-ingest above. `VeracityWrite` (§14.4 external-fact path) flips two
+    /// things — the gate keys on `version_start` ALONE (the target is a
+    /// locator-less paper root with no `region_hash`), and the graft KEEPS the
+    /// caller's `veracity` for `expect.node_id` (that caller IS the authority),
+    /// while still grafting enrichment + every sibling's veracity forward.
+    ///
     /// # Errors
     /// - [`LibsqlError::CasDrift`] if `expect`'s node has no open row, drifted
     ///   its `version_start`, or drifted its `region_hash`.
@@ -169,7 +176,15 @@ impl LibsqlStorage {
             // write either happened-before (and is carried forward) or
             // serializes after this whole CAS write. Re-run on every retry
             // attempt — each fresh transaction sees fresh state.
-            match graft_open_carryforward(&tx, scope_kind, artifact_id, branch, &mut cs.nodes).await
+            match graft_open_carryforward(
+                &tx,
+                scope_kind,
+                artifact_id,
+                branch,
+                &mut cs.nodes,
+                &expect,
+            )
+            .await
             {
                 Ok(()) => {}
                 Err(e) if is_retryable_lock(&e) && attempt < CAS_BUSY_MAX_ATTEMPTS => {
@@ -368,16 +383,22 @@ async fn write_batch(
     Ok(windows_closed)
 }
 
-/// Replaces every batch node's `enrichment` AND `veracity` with its identity's
-/// CURRENTLY open-row values, read inside the caller's `IMMEDIATE` transaction —
-/// the [`LibsqlStorage::apply_cas`] graft that keeps a concurrent in-place
-/// `hylla_submit_summary` (same `version_start`, invisible to the CAS gate) or
-/// a prior veracity write from being clobbered by a structural batch built from
-/// a stale read. `veracity` is grafted for the SAME reason as `enrichment`: a
-/// structural re-ingest node carries no external-fact weight, so upserting it
-/// unguarded would silently NULL a durable value the open row held (lost
-/// update). A node with no open row (freshly minted in this batch) keeps
-/// whatever the caller supplied.
+/// Replaces every batch node's `enrichment` (and, under [`CasIntent::Structural`],
+/// its `veracity`) with its identity's CURRENTLY open-row values, read inside the
+/// caller's `IMMEDIATE` transaction — the [`LibsqlStorage::apply_cas`] graft that
+/// keeps a concurrent in-place `hylla_submit_summary` (same `version_start`,
+/// invisible to the CAS gate) or a prior veracity write from being clobbered by a
+/// batch built from a stale read.
+///
+/// `veracity` is grafted for the SAME reason as `enrichment`: a STRUCTURAL
+/// re-ingest node carries no external-fact weight, so upserting it unguarded
+/// would silently NULL a durable value the open row held (lost update). The ONE
+/// exception is the [`CasIntent::VeracityWrite`] target (`expect.node_id` under
+/// that intent): that caller IS the veracity authority, so its supplied value is
+/// KEPT — grafting the open row's veracity over it would revert the very write
+/// this call exists to make. Enrichment is ALWAYS grafted (both intents), and a
+/// node with no open row (freshly minted in this batch) keeps whatever the caller
+/// supplied.
 ///
 /// # Errors
 /// [`LibsqlError::Backend`]/[`LibsqlError::Json`] on a libsql or
@@ -388,8 +409,15 @@ async fn graft_open_carryforward(
     artifact_id: &str,
     branch: &str,
     nodes: &mut [Node],
+    expect: &CasExpectation,
 ) -> Result<(), LibsqlError> {
     for node in nodes {
+        // The one node whose caller-supplied veracity is authoritative: the
+        // VeracityWrite target. Every other node (siblings, or ANY node under
+        // Structural intent) grafts the open row's veracity forward.
+        let keep_caller_veracity =
+            matches!(expect.intent, CasIntent::VeracityWrite) && node.core.id == expect.node_id;
+
         let mut rows = tx
             .query(
                 "SELECT enrichment_json, veracity FROM nodes
@@ -406,10 +434,12 @@ async fn graft_open_carryforward(
             .as_deref()
             .map(serde_json::from_str::<Enrichment>)
             .transpose()?;
-        // f64→f32 narrow, mirroring `row_to_node` hydration; a stored value is
-        // already range-validated so it round-trips without a re-check.
-        let veracity: Option<f64> = row.get(1)?;
-        node.core.veracity = veracity.map(|v| v as f32);
+        if !keep_caller_veracity {
+            // f64→f32 narrow, mirroring `row_to_node` hydration; a stored value
+            // is already range-validated so it round-trips without a re-check.
+            let veracity: Option<f64> = row.get(1)?;
+            node.core.veracity = veracity.map(|v| v as f32);
+        }
     }
     Ok(())
 }
@@ -476,6 +506,14 @@ async fn cas_gate(
                 open_start
             ),
         });
+    }
+
+    // VeracityWrite (§14.4): the target is a locator-less paper root, so there is
+    // NO region_hash to anchor — `version_start` (checked above) IS the whole CAS.
+    // Returning here BEFORE the locator requirement is what lets a paper root pass
+    // a gate the Structural arm would reject for "no locator".
+    if matches!(expect.intent, CasIntent::VeracityWrite) {
+        return Ok(());
     }
 
     let Some(json) = locator_json else {
@@ -1314,6 +1352,7 @@ mod tests {
             node_id: located_id(),
             expected_version_start: Snapshot::new(version_start),
             expected_region_hash: HashHex::parse(region_hex).unwrap(),
+            intent: CasIntent::Structural,
         }
     }
 
@@ -1602,6 +1641,160 @@ mod tests {
                 "{segment}: the concurrent veracity write survives the structural CAS batch"
             );
         }
+    }
+
+    /// A [`CasExpectation`] for the LOCATOR-LESS `node_at` identity ("thing") —
+    /// the docload.rs paper-root shape a §14.4 veracity write targets — under a
+    /// chosen [`CasIntent`]. `expected_region_hash` is a placeholder: it is never
+    /// consulted under `VeracityWrite` (the whole point — a paper root has none).
+    fn paper_expectation(version_start: i64, intent: CasIntent) -> CasExpectation {
+        use hylla_model::HashHex;
+        CasExpectation {
+            node_id: NodeIdBuilder::new(&artifact()).segment("thing").build(),
+            expected_version_start: Snapshot::new(version_start),
+            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            intent,
+        }
+    }
+
+    /// A concurrent enrichment record with a distinct `summary`, for proving the
+    /// veracity-write graft preserves an in-flight summary.
+    fn concurrent_summary(summary: &str) -> Enrichment {
+        Enrichment {
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: EnrichmentStatus::Enriched,
+            summary: summary.to_string(),
+        }
+    }
+
+    /// ACCEPTANCE (Wt2c2c): the §14.4 external-fact pipeline CAS-writes a paper
+    /// root's `veracity` through `apply_cas` under [`CasIntent::VeracityWrite`].
+    /// Read HEAD at v1, a concurrent enrichment/apply write advances it to v2,
+    /// then a STALE-expectation veracity CAS must fail LOUD (never a stale
+    /// overwrite) — and a retry off a FRESH read lands, setting `veracity` while
+    /// PRESERVING the concurrent write's summary (the graft never NULLs it).
+    #[tokio::test]
+    async fn veracity_write_cas_rejects_stale_expectation_then_lands_on_retry() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let id = NodeIdBuilder::new(&artifact()).segment("thing").build();
+
+        // A paper root ingested at v1 — locator-less (docload.rs roots carry no
+        // locator), `veracity` unset. This is what the retraction pipeline reads.
+        storage
+            .apply(changeset_with(vec![node_at(1)]))
+            .await
+            .expect("seed paper root v1");
+
+        // A concurrent enrichment/apply write lands a summary AND advances the
+        // open row to v2 AFTER the pipeline's v1 read.
+        let mut enriched = node_at(2);
+        enriched.enrichment = Some(concurrent_summary("concurrent summary"));
+        storage
+            .apply(changeset_with(vec![enriched]))
+            .await
+            .expect("concurrent enrichment write to v2");
+
+        // STALE veracity CAS (expectation still v1) → typed CasDrift, zero writes.
+        let mut stale = node_at(3);
+        stale.core.veracity = Some(0.0);
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![stale]),
+                paper_expectation(1, CasIntent::VeracityWrite),
+            )
+            .await
+            .expect_err("stale veracity CAS must be rejected");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+
+        // HEAD untouched: still the concurrent v2 write, no v3 row minted.
+        let head = storage.get_node(&scope, &id).await.expect("HEAD");
+        assert_eq!(head.version.version_start, Snapshot::new(2));
+        assert_eq!(head.core.veracity, None, "the rejected CAS set nothing");
+
+        // Retry off a FRESH read (open row is v2): the veracity write lands.
+        let mut fresh = node_at(3);
+        fresh.core.veracity = Some(0.0);
+        let report = storage
+            .apply_cas(
+                changeset_with(vec![fresh]),
+                paper_expectation(2, CasIntent::VeracityWrite),
+            )
+            .await
+            .expect("fresh veracity CAS lands");
+        assert_eq!(report.windows_closed, 1, "the v2 window closed");
+
+        let head = storage
+            .get_node(&scope, &id)
+            .await
+            .expect("HEAD after veracity write");
+        assert_eq!(head.version.version_start, Snapshot::new(3));
+        assert_eq!(
+            head.core.veracity,
+            Some(0.0),
+            "veracity set by the write — the caller's value is kept, not grafted away"
+        );
+        assert_eq!(
+            head.enrichment.as_ref().map(|e| e.summary.as_str()),
+            Some("concurrent summary"),
+            "the concurrent summary is PRESERVED (grafted), never NULLed by the stale veracity batch"
+        );
+    }
+
+    /// The gate anchor contrast: a locator-less paper root CANNOT pass a
+    /// `Structural` CAS (no `region_hash` to anchor — `CasDrift` "no locator"),
+    /// but the SAME node passes a [`CasIntent::VeracityWrite`] CAS keyed on
+    /// `version_start` alone. A version_start mismatch is still LOUD under
+    /// veracity intent — the lineage gate is never dropped, only the region arm.
+    #[tokio::test]
+    async fn veracity_intent_gates_locatorless_root_on_version_start_where_structural_cannot() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let id = NodeIdBuilder::new(&artifact()).segment("thing").build();
+
+        storage
+            .apply(changeset_with(vec![node_at(1)]))
+            .await
+            .expect("seed locator-less paper root v1");
+
+        // Structural intent has no anchor for a locator-less node → CasDrift.
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![node_at(2)]),
+                paper_expectation(1, CasIntent::Structural),
+            )
+            .await
+            .expect_err("structural CAS on a locator-less node has no region anchor");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+
+        // VeracityWrite intent gates on version_start ALONE → the same node lands.
+        let mut verac = node_at(2);
+        verac.core.veracity = Some(0.7);
+        let report = storage
+            .apply_cas(
+                changeset_with(vec![verac]),
+                paper_expectation(1, CasIntent::VeracityWrite),
+            )
+            .await
+            .expect("veracity CAS gates on version_start alone");
+        assert_eq!(report.windows_closed, 1);
+        let head = storage.get_node(&scope, &id).await.expect("HEAD");
+        assert_eq!(head.core.veracity, Some(0.7));
+
+        // A version_start mismatch under veracity intent is STILL LOUD CasDrift
+        // (open row is v2, expectation names v1).
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![node_at(3)]),
+                paper_expectation(1, CasIntent::VeracityWrite),
+            )
+            .await
+            .expect_err("stale version_start under veracity intent must be rejected");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
     }
 
     /// The batch must contain the node it claims to CAS — a mismatch is a

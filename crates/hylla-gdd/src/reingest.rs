@@ -32,7 +32,7 @@ use hylla_model::{
     ChangeSet, HashHex, HashHexError, LocatorError, ModelError, Node, Scope, Snapshot,
     SnapshotWindow,
 };
-use hylla_storage::{CasExpectation, WorkingAdvance, WorkingClose, WorkingSetOp};
+use hylla_storage::{CasExpectation, CasIntent, WorkingAdvance, WorkingClose, WorkingSetOp};
 use thiserror::Error;
 
 /// Errors folding an [`EditResult`] into a [`Node`]'s locator.
@@ -326,6 +326,8 @@ pub fn cas_expectation(existing: &Node) -> Result<CasExpectation, ReingestError>
         node_id: existing.core.id.clone(),
         expected_version_start: existing.version.version_start,
         expected_region_hash: locator.region_hash.clone(),
+        // GDD structural re-ingest — the default region+version anchored CAS.
+        intent: CasIntent::Structural,
     })
 }
 

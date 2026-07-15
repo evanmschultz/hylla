@@ -18,8 +18,8 @@ use hylla_model::{
     Cursor, HashHex, NodeQuery, ReleaseStamp, Scope, SearchQuery, Snapshot, SnapshotPredicate,
 };
 use hylla_storage::{
-    SnapshotVersion, Storage, StorageError, WorkingAdvance, WorkingAdvanceConflict, WorkingClose,
-    WorkingSetOp,
+    CasExpectation, CasIntent, SnapshotVersion, Storage, StorageError, WorkingAdvance,
+    WorkingAdvanceConflict, WorkingClose, WorkingSetOp,
 };
 
 use crate::fixtures::{
@@ -49,6 +49,7 @@ where
     working_band_hidden_from_ranges_visible_to_exact_at(&mk_fresh_store).await;
     snapshot_version_mapping_roundtrip_and_conflict(&mk_fresh_store).await;
     node_veracity_round_trips_through_the_port(&mk_fresh_store).await;
+    veracity_write_cas_through_the_port(&mk_fresh_store).await;
     working_advance_single_and_set_through_trait_object(&mk_fresh_store).await;
     search_and_vector_recall_smoke(&mk_fresh_store).await;
 }
@@ -94,6 +95,86 @@ where
             "{segment}: veracity must round-trip through the port exactly"
         );
     }
+}
+
+/// Weighted-graph port invariant (§14.4 external-fact path, Wt2c2c): the
+/// retraction pipeline CAS-writes a paper root's `veracity` through
+/// [`Storage::apply_cas`] under [`CasIntent::VeracityWrite`] — a locator-less
+/// node no `Structural` CAS could anchor. Locked in the PORT suite so ANY adapter
+/// honors the version_start-only gate + caller-veracity-kept semantics: a STALE
+/// expectation is a LOUD [`StorageError::CasDrift`] (never a stale overwrite),
+/// and a fresh-read retry lands, setting `veracity` through the trait object.
+async fn veracity_write_cas_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    // Dispatch through the port — the surface every real consumer holds.
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+
+    // A locator-less paper root at v1 (the docload.rs root shape) — what the
+    // retraction pipeline reads before deriving a veracity score.
+    let seed = make_node(&artifact, "veracity-root", 1);
+    let id = seed.core.id.clone();
+    store
+        .apply(make_changeset(scope.clone(), vec![seed]))
+        .await
+        .expect("seed paper root v1");
+
+    // A concurrent forward write advances the open row to v2 after that read.
+    let bump = make_node(&artifact, "veracity-root", 2);
+    store
+        .apply(make_changeset(scope.clone(), vec![bump]))
+        .await
+        .expect("concurrent forward write to v2");
+
+    // `expected_region_hash` is a placeholder — never consulted under
+    // `VeracityWrite` (a paper root has none); the gate is version_start alone.
+    let expectation = |version_start: i64| CasExpectation {
+        node_id: id.clone(),
+        expected_version_start: Snapshot::new(version_start),
+        expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
+        intent: CasIntent::VeracityWrite,
+    };
+
+    // STALE veracity CAS (expectation still v1) → typed CasDrift, zero writes.
+    let mut stale = make_node(&artifact, "veracity-root", 3);
+    stale.core.veracity = Some(1.0);
+    let err = store
+        .apply_cas(make_changeset(scope.clone(), vec![stale]), expectation(1))
+        .await
+        .expect_err("a stale veracity CAS must fail loud, never a stale overwrite");
+    assert!(
+        matches!(err, StorageError::CasDrift { .. }),
+        "stale veracity-intent CAS must be CasDrift, got {err:?}"
+    );
+    let head = store
+        .get_node(&scope, &id)
+        .await
+        .expect("HEAD after reject");
+    assert_eq!(head.core.veracity, None, "the rejected CAS set no veracity");
+
+    // Fresh-read retry (open row is v2) lands, setting veracity through the port.
+    let mut fresh = make_node(&artifact, "veracity-root", 3);
+    fresh.core.veracity = Some(1.0);
+    store
+        .apply_cas(make_changeset(scope.clone(), vec![fresh]), expectation(2))
+        .await
+        .expect("a fresh-read veracity CAS lands");
+    let head = store
+        .get_node(&scope, &id)
+        .await
+        .expect("HEAD after veracity write");
+    assert_eq!(
+        head.core.veracity,
+        Some(1.0),
+        "the caller's veracity is set through the port (kept, not grafted away)"
+    );
 }
 
 /// GDD working-band advance (single + set), exercised through a `&dyn Storage`

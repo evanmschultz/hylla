@@ -13,6 +13,7 @@
 //! store: &dyn Storage, ...)`, the FE API, the MCP tool handlers) needs
 //! `&dyn Storage`, not a generic parameter.
 
+use std::collections::HashMap;
 use std::num::NonZeroU32;
 
 use async_trait::async_trait;
@@ -136,6 +137,66 @@ pub struct DoiBinding {
     pub node_id: NodeId,
 }
 
+/// One row of the NON-VERSIONED activation side-table (SPEC §14.4 layer 3,
+/// §1.1.27 weight separation): a node's cumulative usage signal — the THIRD
+/// distinct weight axis, kept apart from `veracity` (durable external fact,
+/// versioned via `apply()`) and `confidence` (provenance trust, on the edge).
+///
+/// Activation is the ONLY weight that is NOT time-travelled: it answers "how
+/// often / how recently was this node ACTUALLY served to an agent", a live
+/// usage statistic that would be meaningless to snapshot. It therefore lives
+/// in its own side-table, UPSERTed IN PLACE (no history rows, no window
+/// closing), and NEVER flows through [`Storage::apply`]/`ChangeSet` (the sole
+/// `nodes`/`edges` write unit) — a reinforce must mint no graph snapshot and
+/// must not perturb a temporal read (the §14.4 acceptance: an `as_of` read is
+/// byte-identical before/after any activation write). Storage persists only
+/// the two raw counters; the decay + rerank-blend SEMANTICS are owned by
+/// `hylla-search` (`activation::decayed`), never here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Activation {
+    /// Total reinforcements (serves) — the monotonically-growing UCB visit
+    /// count. Each `record_activation` occurrence of the id bumps it by one;
+    /// never negative (a corrupt negative row fails LOUD on read).
+    pub usage_count: u64,
+    /// The most recent [`Snapshot`] the node was reinforced at (the recency
+    /// axis the decay fn measures distance FROM). The UPSERT takes the `MAX`,
+    /// so a late reinforce carrying an older snapshot never rewinds recency.
+    pub last_used_snapshot: Snapshot,
+}
+
+/// What KIND of write an [`Storage::apply_cas`] call performs — selects the CAS
+/// gate anchor + veracity-graft semantics for the ONE shared entrypoint (no
+/// fourth write primitive: `apply` + `apply_cas` + `promote_working` stay THE
+/// write entrypoints, SPEC storage ruling).
+///
+/// Two writers share `apply_cas` but need OPPOSITE handling of two things:
+/// - VERACITY GRAFT. `Structural` (the GDD graph-leg re-ingest) carries NO
+///   external-fact weight, so [`Storage::apply_cas`] grafts the open row's
+///   `veracity` forward — a structural batch built from a stale read never
+///   NULLs a durable weight (lost update). `VeracityWrite` IS the veracity
+///   authority (§14.4 retraction pipeline), so the caller's supplied `veracity`
+///   for the CAS-named node is KEPT, not reverted by the graft.
+/// - GATE ANCHOR. `Structural` anchors on BOTH `version_start` AND `region_hash`
+///   (a byte-addressable code node always has a locator). A veracity target is a
+///   paper root (`locator = None`, docload.rs) with NO `region_hash` — so
+///   `VeracityWrite` gates on `expected_version_start` ALONE (still a LOUD typed
+///   [`crate::StorageError::CasDrift`] on lineage drift, never a silent
+///   overwrite), and `CasExpectation::expected_region_hash` is NOT consulted.
+///
+/// `Default` = `Structural`: an expectation built without naming an intent is
+/// byte-identical to the pre-existing GDD CAS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CasIntent {
+    /// GDD structural re-ingest (default): graft the open row's `veracity`
+    /// forward; gate on `version_start` + `region_hash`.
+    #[default]
+    Structural,
+    /// External-fact veracity write (§14.4): KEEP the caller's `veracity` for
+    /// the CAS-named node; gate on `version_start` alone (paper roots are
+    /// locator-less, so `expected_region_hash` is never consulted).
+    VeracityWrite,
+}
+
 /// The graph-leg compare-and-set expectation for one GDD edit (SPEC
 /// §6.7.6.2).
 ///
@@ -165,8 +226,16 @@ pub struct CasExpectation {
     pub node_id: NodeId,
     /// The `version_start` the node's open row must still carry.
     pub expected_version_start: Snapshot,
-    /// The `region_hash` the node's open-row locator must still carry.
+    /// The `region_hash` the node's open-row locator must still carry —
+    /// consulted ONLY under [`CasIntent::Structural`]; a [`CasIntent::VeracityWrite`]
+    /// targets a locator-less paper root and gates on `expected_version_start`
+    /// alone, so this field is ignored (the veracity caller may set any value).
     pub expected_region_hash: HashHex,
+    /// What KIND of CAS write this is ([`CasIntent`]) — selects the gate anchor
+    /// (`region_hash` vs `version_start`-only) and whether the open row's
+    /// `veracity` is grafted forward or the caller's is kept. Defaults to
+    /// `Structural` (the GDD CAS); `VeracityWrite` is the §14.4 external-fact path.
+    pub intent: CasIntent,
 }
 
 /// One in-progress GDD working-band edit to apply via
@@ -653,6 +722,62 @@ pub trait Storage: Send + Sync {
         Err(StorageError::ExternalFactsUnsupported)
     }
 
+    /// Reinforces each node in `ids` at `snapshot` — the NON-VERSIONED usage
+    /// write (SPEC §14.4 layer 3, §1.1.27). Per id an in-place UPSERT:
+    /// `usage_count += 1`, `last_used_snapshot = max(existing, snapshot)`. NO
+    /// version window opens/closes and NO history row is minted — activation
+    /// is a live statistic, not time-travelled state — so this NEVER goes
+    /// through [`Storage::apply`]/`ChangeSet` and NEVER perturbs a temporal
+    /// read (the §14.4 acceptance). A repeated id within one call counts once
+    /// per occurrence; an empty `ids` slice is a no-op success.
+    ///
+    /// Called by `hylla-search`'s MCP search leg on the ids ACTUALLY SERVED to
+    /// an agent (OQ8) — usage = co-retrieval the agent received, so ranking
+    /// self-reinforcement stays honest (a hit elided by a budget was not
+    /// served, so is not reinforced).
+    ///
+    /// # Errors
+    /// - [`StorageError::ActivationUnsupported`] from this DEFAULT — an adapter
+    ///   with no activation side-table inherits a fail-loud reject rather than
+    ///   a silent drop that would lose the usage signal; the embedded libsql
+    ///   adapter OVERRIDES this with the real UPSERT. Mirrors the
+    ///   [`Storage::record_external_facts`] default precedent.
+    /// - [`StorageError::Backend`] on a backend failure.
+    async fn record_activation(
+        &self,
+        ids: &[NodeId],
+        snapshot: Snapshot,
+    ) -> Result<(), StorageError> {
+        // Bind args so the fail-loud default is a real signature match, not a
+        // lint-suppressed stub; an unsupported adapter never reinforces usage.
+        let _ = (ids, snapshot);
+        Err(StorageError::ActivationUnsupported)
+    }
+
+    /// Batch-reads the current [`Activation`] for each id in `ids`, keyed by
+    /// [`NodeId`]. Entries are present ONLY for ids that have a recorded row —
+    /// an unrecorded id is ABSENT from the map, never fabricated as a zero
+    /// row (a "never served" node and a hypothetical "served then fully
+    /// decayed" node are distinct, and the blend must tell them apart).
+    /// Order-independent; EVERY id in `ids` is read with NO implicit cap (SPEC
+    /// §1.1.22) — the adapter drains all matches (batching internally as needed
+    /// to stay under any statement limit), never silently truncating the slice.
+    ///
+    /// # Errors
+    /// - [`StorageError::ActivationUnsupported`] from this DEFAULT — an adapter
+    ///   with no side-table cannot answer; an empty map would be a silent "no
+    ///   node was ever used" lie, so the read fails LOUD (same posture as
+    ///   [`Storage::list_external_facts`]).
+    /// - [`StorageError::Backend`] on a backend failure, or a corrupt (negative)
+    ///   stored `usage_count`.
+    async fn activations(
+        &self,
+        ids: &[NodeId],
+    ) -> Result<HashMap<NodeId, Activation>, StorageError> {
+        let _ = ids;
+        Err(StorageError::ActivationUnsupported)
+    }
+
     /// The SOLE write primitive: applies `cs` atomically — every node/edge
     /// upsert and every file eviction in the batch lands, or none of it
     /// does. Adapters validate the whole batch (see
@@ -1119,6 +1244,33 @@ mod tests {
         assert!(matches!(
             store.doi_bindings("10.1/a").await,
             Err(StorageError::ExternalFactsUnsupported)
+        ));
+    }
+
+    /// Both activation methods' DEFAULT bodies fail LOUD with
+    /// [`StorageError::ActivationUnsupported`] — never a silent success (write
+    /// leg) or a silent empty map (read leg, which would falsely assert "no
+    /// node was ever used"). Locks the fail-loud default for an adapter with no
+    /// activation side-table.
+    #[tokio::test]
+    async fn activation_methods_default_to_unsupported() {
+        use hylla_model::Snapshot;
+
+        let store = DefaultOnlyStore;
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let node_id = hylla_model::NodeIdBuilder::new(&artifact)
+            .segment("p")
+            .build();
+
+        assert!(matches!(
+            store
+                .record_activation(std::slice::from_ref(&node_id), Snapshot::new(1))
+                .await,
+            Err(StorageError::ActivationUnsupported)
+        ));
+        assert!(matches!(
+            store.activations(std::slice::from_ref(&node_id)).await,
+            Err(StorageError::ActivationUnsupported)
         ));
     }
 

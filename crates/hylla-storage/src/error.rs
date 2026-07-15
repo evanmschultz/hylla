@@ -144,6 +144,18 @@ pub enum StorageError {
     #[error("external-fact side-store is not supported by this storage adapter")]
     ExternalFactsUnsupported,
 
+    /// [`crate::traits::Storage::record_activation`] / `activations`'s DEFAULT
+    /// reject: an adapter that does not back the NON-VERSIONED activation
+    /// side-table (SPEC §14.4 layer 3, §1.1.27 — the usage signal owned by
+    /// `hylla-search`, never carried through `apply()`) inherits a fail-loud
+    /// "unsupported" rather than a silent success (write leg) or a silent
+    /// empty map (read leg, which would falsely assert "no node was ever
+    /// used"). The embedded libsql adapter OVERRIDES both methods and never
+    /// returns this. Mirrors the [`StorageError::ExternalFactsUnsupported`]
+    /// precedent.
+    #[error("activation side-table is not supported by this storage adapter")]
+    ActivationUnsupported,
+
     /// An adapter-internal failure (transport, driver, serialization) that
     /// callers cannot branch on by variant — wrapped opaquely so this crate
     /// never needs to depend on `libsql`/driver crates to express it.

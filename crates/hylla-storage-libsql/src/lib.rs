@@ -25,6 +25,7 @@
 //! LibsqlStorage` block below is exactly that promised "mechanical
 //! delegation", written once here rather than duplicated per module.
 
+pub mod activation;
 pub mod advance;
 pub mod apply;
 pub mod artifact;
@@ -39,6 +40,7 @@ pub mod schema;
 pub mod search;
 pub mod vector;
 
+use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::Path;
 
@@ -49,7 +51,7 @@ use hylla_model::{
     ModelError, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery,
 };
 use hylla_storage::{
-    ArtifactMeta, CasExpectation, DoiBinding, ExternalFact, GraphHead, PromoteReport,
+    Activation, ArtifactMeta, CasExpectation, DoiBinding, ExternalFact, GraphHead, PromoteReport,
     PromoteWorking, ReconcileReport, SnapshotVersion, Storage, StorageError, VectorIndex,
     WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingSetOp,
 };
@@ -412,6 +414,25 @@ impl Storage for LibsqlStorage {
 
     async fn doi_bindings(&self, doi: &str) -> Result<Vec<DoiBinding>, StorageError> {
         LibsqlStorage::doi_bindings(self, doi)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn record_activation(
+        &self,
+        ids: &[NodeId],
+        snapshot: hylla_model::Snapshot,
+    ) -> Result<(), StorageError> {
+        LibsqlStorage::record_activation(self, ids, snapshot)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn activations(
+        &self,
+        ids: &[NodeId],
+    ) -> Result<HashMap<NodeId, Activation>, StorageError> {
+        LibsqlStorage::activations(self, ids)
             .await
             .map_err(StorageError::from)
     }

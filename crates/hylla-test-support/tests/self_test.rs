@@ -333,12 +333,19 @@ impl Storage for InMemoryStorage {
                     detail: "version_start drifted".to_string(),
                 });
             }
-            let region = row.node.core.locator.as_ref().map(|l| &l.region_hash);
-            if region != Some(&expect.expected_region_hash) {
-                return Err(StorageError::CasDrift {
-                    id: expect.node_id.clone(),
-                    detail: "region_hash drifted".to_string(),
-                });
+            // Region anchor is a STRUCTURAL-only gate. A `VeracityWrite`
+            // (§14.4) targets a locator-less paper root with no `region_hash`,
+            // so it gates on `version_start` alone (checked above) — mirroring
+            // the libsql adapter's intent branch so this double stays a faithful
+            // contract mirror.
+            if !matches!(expect.intent, hylla_storage::CasIntent::VeracityWrite) {
+                let region = row.node.core.locator.as_ref().map(|l| &l.region_hash);
+                if region != Some(&expect.expected_region_hash) {
+                    return Err(StorageError::CasDrift {
+                        id: expect.node_id.clone(),
+                        detail: "region_hash drifted".to_string(),
+                    });
+                }
             }
 
             // Enrichment graft (trait contract): a concurrent in-place summary

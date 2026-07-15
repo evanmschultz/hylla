@@ -37,6 +37,12 @@
 //! [`crate::apply`]/`ChangeSet` (the ONLY `nodes`/`edges` write unit), exactly
 //! like the non-versioned activation side-table — so a fact fetch or a `--doi`
 //! bind never mints a graph snapshot.
+//!
+//! A third such side-table, `activation` (SPEC §14.4 layer 3, §1.1.27, served
+//! by [`crate::activation`]), holds the NON-VERSIONED usage signal
+//! (`usage_count`, `last_used_snapshot`) UPSERTed in place — likewise never
+//! through `apply()`, so a reinforce mints no snapshot and leaves temporal
+//! reads byte-identical.
 
 use crate::{LibsqlError, LibsqlStorage};
 
@@ -132,6 +138,12 @@ CREATE TABLE IF NOT EXISTS doi_nodes (
 );
 
 CREATE INDEX IF NOT EXISTS idx_doi_nodes_doi ON doi_nodes (doi);
+
+CREATE TABLE IF NOT EXISTS activation (
+    node_id TEXT PRIMARY KEY,
+    usage_count INTEGER NOT NULL,
+    last_used_snapshot INTEGER NOT NULL
+);
 "#;
 
 /// The three promoted enrichment columns, `(name, sql_type, json_path)`,
