@@ -31,7 +31,8 @@
 use std::collections::BTreeMap;
 
 use camino::Utf8PathBuf;
-use hylla_settings::{ApiAuthMode, HarnessProfile, OutputMode, SettingsDb};
+use hylla_fe_api::{WorkflowEvent, WorkflowEventPage};
+use hylla_settings::{ApiAuthMode, EventRow, HarnessProfile, OutputMode, SettingsDb};
 use tauri::State;
 
 use crate::hylla::HyllaState;
@@ -354,6 +355,69 @@ pub async fn hylla_prompt_delete(
     prompt_delete_impl(state.settings(), &node_type, &action).await
 }
 
+// --- workflow events --------------------------------------------------------
+
+/// [`EventRow`] → serde-pure [`WorkflowEvent`]. Byte-identical to the devserver
+/// bin's `event_row_to_wire` (transport parity, K1): the Tauri and HTTP legs
+/// project ONE wire shape. `payload` moves as a first-class JSON value — no
+/// re-encode, so it round-trips byte-exact (never a double-encoded string).
+fn event_row_to_wire(row: EventRow) -> WorkflowEvent {
+    WorkflowEvent {
+        id: row.id,
+        ts_ms: row.ts_ms,
+        scope: row.scope,
+        run_id: row.run_id,
+        workflow: row.workflow,
+        step_key: row.step_key,
+        name: row.name,
+        payload: row.payload,
+    }
+}
+
+/// Off-Tauri core of [`hylla_workflow_events`]: drains `events_after`
+/// (event_log.rs:90) and maps rows to the wire shape, mirroring the devserver
+/// bin's `fetch_workflow_events` so the two transports stay assertion-parity
+/// locked. `truncated` propagates the storage no-silent-cap signal LOUD
+/// (SPEC §1.1.22). Plain fn over `&SettingsDb` = unit-testable without booting
+/// Tauri.
+async fn workflow_events_impl(
+    settings: &SettingsDb,
+    after: Option<&str>,
+    run_id: Option<&str>,
+    limit: Option<usize>,
+) -> Result<WorkflowEventPage, String> {
+    let listing = settings
+        .events_after(after, run_id, limit)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(WorkflowEventPage {
+        items: listing.items.into_iter().map(event_row_to_wire).collect(),
+        truncated: listing.truncated,
+    })
+}
+
+/// The append-only workflow event log as a cursor-paged page (event_log.rs:90),
+/// the Tauri leg of the devserver's `GET /workflow_events`. The FE replays with
+/// `after="0"` (or `None`) then polls with the last-seen `id`; `run_id`
+/// isolates one run's stream; `limit` reports `truncated` loud (never a silent
+/// cap). A driver failure is a typed IPC `Err` string (fail-loud), never a
+/// panic.
+#[tauri::command]
+pub async fn hylla_workflow_events(
+    state: State<'_, HyllaState>,
+    after: Option<String>,
+    run_id: Option<String>,
+    limit: Option<usize>,
+) -> Result<WorkflowEventPage, String> {
+    workflow_events_impl(
+        state.settings(),
+        after.as_deref(),
+        run_id.as_deref(),
+        limit,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,5 +638,94 @@ mod tests {
                 .expect("re-delete"),
             "deleting an absent template reports false"
         );
+    }
+
+    /// Seeds one workflow event row. Mirrors the devserver test's `ev` helper so
+    /// the two legs assert over identical fixtures (transport parity).
+    fn ev(id: &str, run: &str, name: &str, payload: serde_json::Value) -> EventRow {
+        EventRow {
+            id: id.into(),
+            ts_ms: 1,
+            scope: "step".into(),
+            run_id: Some(run.into()),
+            workflow: Some("wf".into()),
+            step_key: Some("root/a".into()),
+            name: name.into(),
+            payload,
+        }
+    }
+
+    /// Acceptance (3): append→query returns id-ordered items; `run_id` filter
+    /// isolates one run; `limit` clips + reports `truncated` loud — semantics
+    /// byte-identical to the K1 devserver leg (`workflow_events_replay_filter_and_truncation`).
+    #[tokio::test]
+    async fn workflow_events_replay_filter_and_truncation() {
+        let db = db().await;
+        // 3 rows across 2 runs, appended out of id order to prove ordering is by id.
+        db.event_append(&ev("0190-c", "r2", "step_started", serde_json::json!({"k": 3})))
+            .await
+            .expect("append c");
+        db.event_append(&ev("0190-a", "r1", "step_started", serde_json::json!({"k": 1})))
+            .await
+            .expect("append a");
+        db.event_append(&ev("0190-b", "r1", "step_completed", serde_json::json!({"k": 2})))
+            .await
+            .expect("append b");
+
+        // Full replay ("0"): id-ordered, all three.
+        let all = workflow_events_impl(&db, Some("0"), None, None)
+            .await
+            .expect("replay");
+        assert!(!all.truncated, "unlimited drain never truncates");
+        let ids: Vec<&str> = all.items.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["0190-a", "0190-b", "0190-c"], "ordered by id");
+
+        // `run_id` filter isolates r1's two rows only.
+        let r1 = workflow_events_impl(&db, Some("0"), Some("r1"), None)
+            .await
+            .expect("run filter");
+        let r1_ids: Vec<&str> = r1.items.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(r1_ids, ["0190-a", "0190-b"], "run filter isolates r1");
+
+        // `after` cursor: strictly-later rows only (no off-by-one at the cursor id).
+        let after_a = workflow_events_impl(&db, Some("0190-a"), None, None)
+            .await
+            .expect("after cursor");
+        let after_ids: Vec<&str> = after_a.items.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(after_ids, ["0190-b", "0190-c"], "after excludes cursor row");
+
+        // `limit=1` clips AND reports truncated (no silent cap, SPEC §1.1.22).
+        let clipped = workflow_events_impl(&db, Some("0"), None, Some(1))
+            .await
+            .expect("limit");
+        assert_eq!(clipped.items.len(), 1);
+        assert!(clipped.truncated, "limit clipped → truncated flag loud");
+    }
+
+    /// Acceptance (3): `payload` survives the Tauri leg as a first-class JSON
+    /// value, never a double-encoded string — the same falsifier target the K1
+    /// devserver leg locks (`workflow_event_payload_is_not_double_encoded`).
+    #[tokio::test]
+    async fn workflow_events_payload_is_not_double_encoded() {
+        let db = db().await;
+        db.event_append(&ev(
+            "0190-a",
+            "r1",
+            "step_completed",
+            serde_json::json!({"nested": {"n": 1}, "arr": [true, null]}),
+        ))
+        .await
+        .expect("append");
+
+        let page = workflow_events_impl(&db, Some("0"), None, None)
+            .await
+            .expect("query");
+        let v = serde_json::to_value(&page.items[0]).expect("to_value");
+        assert!(
+            v["payload"].is_object(),
+            "payload must be a JSON object, got {:?}",
+            v["payload"]
+        );
+        assert_eq!(v["payload"]["nested"]["n"], serde_json::json!(1));
     }
 }
