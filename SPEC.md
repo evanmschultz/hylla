@@ -2488,10 +2488,15 @@ Layer 1 — `veracity: f32 [0,1]` (default 1.0) on NodeCore + Edge, written via 
 (versioned, time-travelable). Sources: Crossref/Retraction-Watch PRIMARY (REST + daily CSV),
 OpenAlex `is_retracted` SECONDARY (7.5% RW-miss). Retraction ingest mints
 `retracts|corrects|concern|reinstates` edges vs DOI-keyed Paper nodes + sets veracity
-(Retraction→0, Concern→~0.5, Reinstatement→restore; mapping table = weights-lane open item
-OQ3). Layer 2 (EVAL-GATED) — derived TrustRank w/ negative seeds, incremental Monte-Carlo,
+(Retraction→0, Concern→~0.5, Reinstatement→veracity None — "no adverse external fact", history
+preserved by versioned apply(); RULED 2026-07-14 w/ Wt2c2: within-run same-DOI conflicts resolve
+latest-event-date-wins, ties by source priority RW>Crossref>OpenAlex, all events kept in
+external_facts + conflicts reported). Layer 2 (EVAL-GATED) — derived TrustRank w/ negative seeds, incremental Monte-Carlo,
 regenerable side-table. Layer 3 — `activation` side-table (usage_count, last_used_snapshot — renamed 2026-07-13;
-Hebbian co-retrieval reinforcement + power-law decay w/ floor), owned by hylla-search, NEVER
+Hebbian co-retrieval reinforcement + exponential half-life decay w/ floor — "power-law"
+wording AMENDED 2026-07-14: the ratified DL-33 config key `decay_half_life_snapshots` is a
+half-life parameterization, which is exponential by construction; the load-bearing properties
+are the mandatory floor + monotone decay, both invariant-tested), owned by hylla-search, NEVER
 via `apply()` (§1.1.27). Rerank: `final = score · g(veracity) · h(trust) · r(activation) +
 UCB_exploration_bonus` — UCB + decay floor mandatory (anti rich-get-richer). Poisoning defense:
 veracity/trust from external DOI-keyed facts ONLY. Per-model calibration per §1.1.25.

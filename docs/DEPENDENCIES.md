@@ -27,6 +27,7 @@
 | sha2 | 0.11.0 | **fresh breaking bump** over 0.10 — verify RustCrypto Digest traits on first use |
 | xxhash-rust | 0.8.16 | enable `xxh3` feature; **xxHash64** is the bage region-anchor hash |
 | ignore | 0.4.27 | ripgrep's walker |
+| csv | 1.4.0 | Retraction-Watch daily-CSV parser (Wt2c1). Verified 2026-07-14: crates.io newest stable, released 2025-10-17 (well past 72h-age floor), not yanked, zero RUSTSEC advisories (no crates/csv dir in advisory-db), BurntSushi canonical parser (DL-33 OQ4) |
 | toml | 1.1.2 | crates.io shows `1.1.2+spec-1.1.0`; pin `"1.1.2"`. **1.x line** (past 0.8) |
 | camino | 1.2.4 | Utf8PathBuf |
 | insta | 1.48.0 | snapshot tests (+ cargo-insta) |

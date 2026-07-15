@@ -148,11 +148,13 @@ cargo check --locked -q          # quick sanity
 cargo nextest run -p <crate>     # focused tests
 ```
 
-**Dependency policy:** absolute latest STABLE of every dep; `latest` buggy → fix root cause,
-never downgrade; `[patch]`/git-rev = vuln-fix/forks only; verified pins + sources in
-`docs/DEPENDENCIES.md`; audit before each wave. Orch may `cargo add`/`update`; agents NEVER
-(surface to orch). **NEVER assume a "latest" version** — verify the concrete artifact
-(crates.io/docs.rs/GitHub release) and cite it.
+**Dependency policy:** absolute latest STABLE of every dep **that is >72h old** (younger =
+supply-chain/fresh-regression window → take previous stable, note pending bump); `latest`
+buggy → fix root cause, never downgrade; `[patch]`/git-rev = vuln-fix/forks only; verified
+pins + sources in `docs/DEPENDENCIES.md`; audit before each wave. Orch may `cargo add`/`update`;
+agents NEVER (surface to orch). **NEVER assume a "latest" version** — verify the concrete
+artifact (release date, yanked flag, RUSTSEC advisory-db) and record the verification + date in
+DEPENDENCIES.md; registry resolution alone ≠ verification.
 
 ## 3. Quality bar — production-grade or it does not ship
 

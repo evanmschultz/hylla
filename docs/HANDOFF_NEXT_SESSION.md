@@ -1,161 +1,141 @@
-# HANDOFF — next session (2026-07-14 EOD · W9 + G14-A/B/D COMPLETE · main = dc07400, CI green)
+# HANDOFF — next session (2026-07-14 late · Groups A DONE + B 6/8 units DONE · main = b668d5b + docs commit)
 
 > THE resume doc. Method: Workflow-tool orchestration; adversarial pairs (proof ∥ sol/xhigh
 > falsification: `git diff -- <scope> | codex exec -m gpt-5.6-sol -c model_reasoning_effort=xhigh
-> -s read-only --skip-git-repo-check -C <repo> '<brief>' -`, wrapper verifies every finding);
+> -s read-only --skip-git-repo-check -C <repo> '<brief>'` — trailing `-` arg errors, omit it);
 > **EVERY codex dispatch gets the graphify MCP for ITS branch** (mcp_servers.graphify in spawn
 > CODEX_HOME config.toml → target worktree's fresh graphify-out/graph.json; dev rule 2026-07-14);
 > orchestrator-only git; graphify-first; **workspace nextest before EVERY push**. Decisions =
-> `docs/MVP_DECISIONS_LOG.md` (DL-1..41) · residuals = `docs/DEFERRED.md` WG1–WG10.
+> `docs/MVP_DECISIONS_LOG.md` (DL-1..43) · residuals = `docs/DEFERRED.md` WG1–WG10.
 
 ## 0. STANDING DIRECTIVES
 
 - Ultracode to MVP feature-complete; stop only for serious architectural questions; log every
   decision; push per green group (DL-24).
-- **Tiers: codex gpt-5.6-{luna,terra,sol} + claude {opus,fable} ONLY. No sonnet/haiku** except
-  trivia (one-line commit messages). Sol/xhigh = planner + RISKY-unit falsification lens.
+- **Tiers (DL-42 locked)**: builders = opus; falsification = fable + sol/xhigh lens on RISKY
+  units (storage/GDD/MCP contract/concurrency), opus + terra lens on routine; proof = opus;
+  planning = fable. No sonnet/haiku except trivia. Planner tier recs advisory, orch ratifies.
 - Codex auth = BYO-auth OR key (subscription auth.json seeding shipped, W9-B). MCPs always
   available to agents; user+orch decide which/how-much via lagom through hylla workflows.
 - **DL-41 e2e enrichment (dev 2026-07-14)**: luna via SUBSCRIPTION auth, effort=low summaries /
-  raised for concept mapping; opus/fable + orch verify Luna output quality (explicit checkpoint).
-  dogfood.db delete PRE-AUTHORIZED at e2e → fresh multi-commit multi-paper `hylla-dev.db`.
-  OUR dev/tests embeddings = OpenAI via API, no Ollama; contributors BYO.
+  raised for concept mapping; opus/fable + orch verify Luna output quality (explicit checkpoint,
+  SCORED RUBRIC + corpus manifest per DL-41 amendment). dogfood.db delete PRE-AUTHORIZED at e2e
+  → fresh multi-commit multi-paper `hylla-dev.db`. OUR dev/tests embeddings = OpenAI via API,
+  no Ollama; contributors BYO.
+- **Dependency rule (dev 2026-07-14)**: latest stable AND >72h old; every new dep VERIFIED
+  (release date, yanked flag, RUSTSEC advisory-db) + recorded in DEPENDENCIES.md with date;
+  registry resolution alone ≠ verification. (HYLLA.md §2 amended; csv 1.4.0 = the worked example.)
 
-## 1. STATE (measured at close, 2026-07-14)
+## 1. STATE (measured at close, 2026-07-14 late)
 
-- **Gates**: `cargo xtask ci` ALL GREEN · coverage **94.63% line / 93.84% region / 89.81% fn**
-  (floor 70) · workspace **1445/1445** (12 env-gated skips) · clippy -D warnings + fmt clean ·
-  CI green, nightly coverage isolated (`coverage.yml`) + validated cold.
-- **Live tier 5/5 PASS on real binaries+tokens**: claude bare isolation · codex subscription-auth
-  isolated 0600 auth.json · omp non-inherit · lagom minted-server-only · **real claude through
-  the production `WorkflowAgentSpawner` under a polluted fake HOME** (audit row by workflow+step,
-  RunDir GC'd only after promotion).
-- **Binary**: release `hylla` = **33.1 MiB** vs ≤30 budget (already strip=symbols/thin-LTO/cgu=1/
-  panic=abort) — **WG9, needs dev ruling** (budget bump vs Q4 feature-matrix slim build); the
-  xtask `size` gate itself is unbuilt (Q3).
-- **Size of the thing** (rak): Rust 77,427 code + 26,797 comment lines (112,884 total, 20 crates);
-  FE ~63k TS/TSX code lines; repo 200,354 lines. Heaviest: mcp/tools 12.4k · workflow 10.5k ·
-  storage-libsql 8.9k · harness 5.9k.
-- **Speed (measured only — NO runtime benchmark suite exists yet)**: warm workspace tests 14s;
-  CI warm lint ~2min / test ~6.5min (cold 50–60min once, cached); warm release build 1m40s;
-  live isolated agent spawn 1.3–6.8s. Graph-op latency benchmarks = wave-3 hardening slot.
-- **QA telemetry (why the dual lens stays)**: sol/xhigh caught 1 BLOCKER + 3 MAJORs that
-  builders+proof missed (W9-E dropped req.inputs; VersionRange deserialize bypass; imports_find
-  hydration leak; confounded cache test); claude wrappers refuted 5+ sol false BLOCKERs with byte
-  evidence. Every finding fixed pre-commit; zero deferred MAJORs.
+- **Gates run this close**: `cargo nextest run --workspace` = **1572 passed / 12 skipped
+  (env-gated) / 0 failed** · `cargo clippy --workspace --all-targets -- -D warnings` clean ·
+  `cargo fmt --check` clean (all re-verified independently by QA agents AND orch).
+  **NOT run this session**: `cargo xtask ci` (coverage floor), size gate (unbuilt Q3), gh CI
+  post-push — check Actions after this push lands.
+- **This session shipped 17 commits** (45563de..b668d5b + trailing docs commit): DL-41
+  embeddings/tiering/skills governance (sol-QA'd, 25 findings folded) · Group A complete ·
+  Group B 6/8 units complete. All build units adversarially QA'd (proof ∥ falsification, sol
+  lens on risky); every closed finding fixed pre-commit.
+- **QA telemetry this session**: falsification lens caught, pre-commit: W1b-1 untested v1-load
+  gate · Wt1 GDD-legs dropping veracity + clippy fail · Wt3 snapshot-unit collapse (activation
+  would die to floor in production — sol) · Wt4 dead production weights config + double-reinforce
+  · Wt2c2a same-DOI silent last-write-wins + CAS race · K8 parallel-seeder EventId collision ·
+  K7 tauri-transport poller wedge. Zero false-BLOCKER sol findings this session (graphify-MCP
+  grounding per new rule).
 
-## 2. SHIPPED this session (all pushed, all adversarially green — full text DL-37..39)
+## 2. GROUP STATUS (task list mirrors this)
 
-- **CI**: coverage → own workflow + concurrency isolation (starvation bug found by sol BEFORE it
-  fired); nextest global-timeout 20m; killpg-era hangs closed; lesson enforced: per-crate green ≠
-  push-safe (a wire-contract change broke hylla-cli's integration test → 3 red runs).
-- **W9 A–G complete**: bounded teardown · SpawnCredentials (subscription + typed key-env) · spawn
-  authority + audit events · inline-JS conditional predicates + hook-seed cache identity (def
-  schema v2) · **production WorkflowAgentSpawner** (fenced inputs via hylla-llm fence_untrusted,
-  promotion-before-return on all four terminal paths, retained-evidence on infra errors, UUIDv7
-  child runs) · golden DAG + SIGKILL byte-replay determinism · live bridge e2e + classify_exit
-  honesty (exit-0-after-error ≠ "ok").
-- **G14 A/B/D complete**: AuthorityClass on all 28 registry entries + version_pin/version_range
-  wire + 7 stable error tags + atomic bound serve · temporally bounded reads across ALL 11 live
-  R/RProjection tools with per-family leak tests (pin-N/branch/working-row/partial-authority) +
-  registry-driven conformance sweep (future tools auto-swept) + zero-data bound-server e2e ·
-  lagom overlay compiler (live-schema pins, @LATEST rejected at mint, verify vs PERSISTED
-  MintRecord). G14-C (write-band) deliberately sequenced behind G7 → GDD group.
+- **Group A — DONE**: W1b-1 (typed persist/load validation gate, e8da82d) · W1b-2 (schemars
+  schema gen, c03b36f) · FE5 kanban complete K1–K8 (8efcab9, b3e4b3b, 6a3197b, 9e7384c, 418d81e,
+  810511d, 8946f60): devserver `GET /workflow_events` + tauri command + client seam (both
+  transports, timeouts on BOTH legs) + board fold mirror + polling hook + board UI; Playwright
+  green at 375/768/1280 vs live seeded stack; kanban.html entry, 250KB budget section.
+- **Group B — 6/8 DONE, 2 REMAIN**:
+  DONE: Wt1 veracity port (02a6e86) · Wt2a external_facts+doi_bindings (e6ee119) · Wt2b weights
+  config (6b862ce) · Wt2c1 retraction clients/parsers, csv 1.4.0 (cc4e8c2) · Wt3 activation
+  side-table w/ band-unit decay (71ec9e2) · Wt4 rerank blend `score·g(veracity)·r(activation)
+  +UCB` wired into `hylla serve` via cascade-resolved WeightsConfig + exactly-once served-id
+  reinforce (8ef9a6e) · Wt2c2a fix-1 deterministic same-DOI conflict resolution (b668d5b).
+  REMAINING (the ONLY unfinished build work from this session):
+  1. **Wt2c2c-r** — REWORK the veracity-intent CAS per DL-43's 4 falsifier MAJORs (committed
+     71ec9e2 as groundwork, ZERO production callers, additive + workspace-green; MAJORs verbatim
+     in DL-43: version_start-only token insufficient vs same-version in-place re-apply ·
+     working-band exemption leak · multi-node batch drops sibling veracity · in-memory double
+     not a faithful mirror). RISKY: fable falsification + sol lens.
+  2. **Wt2c2a-wire** — swap retraction pipeline's plain read-modify-write apply() (KNOWN
+     lost-update race, tolerated interim per DL-43) onto the reworked CAS; bounded retry.
+  3. **Wt2c2b** — CLI half, NEVER BUILT: `--doi` on doc ingest (single-root fail-loud ruling),
+     `hylla ingest retractions` subcommand, typed Report::Retraction (report.rs edits ratified).
+- **Groups C–F — NOT STARTED** (dispatch order unchanged): C = Sk1 atomic debrief→skill rename →
+  Track S S1–S4 · D = GDD critical path G7→G14-C→V3b/G13→G6/G9→**G12 dogfood proof**→CR1–3→WG1
+  + DL-40 LSP hard gate + ../bage LSP-lifecycle · E = codex Option A (first unit: live #24135
+  check — approval_policy=never + MCP non-interactive on 0.144.4) · F = wave-3/4: **Em1 embedding
+  guard GATES E4** (DL-41), Em2–Em5, Hs1–Hs2 usage skills, E4, E6→E8, Playwright@scale, AF1
+  fuzz, Q3 size gate + WG9 ruling, Q4, /code-review ultra → then the DL-41 Luna e2e phase.
 
-## 3. REMAINING to MVP feature-complete (dispatch order)
+## 3. WORKED PLANS ON DISK (reuse, don't replan)
 
-1. **W1b finish** — workflow_defs in settings.db are opaque JSON; add deserialize/validate vs
-   WorkflowDefinition (schema v2!) + schemars. Then **FE5 kanban** (W4 event stream exists).
-2. **Group 3 weights** (deck DL-33): SERIAL Wt1 veracity → Wt2a external_facts → Wt3 activation →
-   then Wt2b config ∥ Wt2c retraction ∥ Wt4 rerank+UCB. Wt5 TrustRank stays EG1-deferred.
-3. **Group 4**: Sk1 rename (debrief→skill, ATOMIC, first of MCP-name work) → Track S S1–S4.
-4. **Group 5 GDD**: G7 mode-2 legs → G14-C (write pins/CAS/working-band/shadow-session) →
-   **V3b/G13 `hylla_gdd_commit`** (promote_working is built+tested; only the MCP tool is missing)
-   → G6/G9 → **G12** (deny-builtin-tools e2e = the dogfood PROOF) → CR1–3 → WG1 root-cause
-   (evict must close incident edge windows; read-side defenses hold meanwhile).
-5. **Group 6 wave-3/4**: **Em1 embedding input-cap guard FIRST (gates E4; DL-41 — openai_compat
-   has NO length guard today; Ollama-class silent truncation = silent-cap violation)** → E4
-   embeddings-at-creation (+WG6 vector snapshot columns) ∥ Em2 node-split op ∥ Em3 tiering/effort
-   config family ∥ Em4 FE + orch-surface customization (incl. owed SPEC §5 orch-surface
-   amendment) ∥ Em5 Ollama-default supersession sweep ∥ Hs1–Hs2 harness usage skills
-   (SPEC §6.14) ∥ E6→E8, Playwright@scale, fusion blind eval, cargo-fuzz (AF1), Q3 size gate +
-   WG9 ruling, Q4 feature matrix, /code-review ultra.
-6. **Codex tiers through the product (Option A)**: luna/terra/sol as harness profiles via the
-   codex adapter (auth shipped). One empirical check owed: openai/codex#24135 — does
-   approval_policy="never" allow MCP tool calls non-interactively on 0.144.4.
+Ratified unit specs with byte-verified seam facts sit in session scratchpad JSONs (planning run
+wn0eho248: W1b/FE5/weights full decomposition; wave2_specs.json / wave3_specs.json extracts).
+Scratchpad is session-scoped — if gone, the decomposition method + all rulings survive in
+DL-42/DL-43 and this doc; Groups C–F were never planned in detail (fresh fable planners needed).
 
-## 4. FULL-DOGFOOD critical path (agents edit ONLY through Hylla)
+## 4. FULL-DOGFOOD critical path (unchanged)
 
-Bridge + read-cage are DONE and live-proven. Remaining: **V3b/G13 → G14-C (behind G7) → G12** —
-~6–8 units total (G7×4, G14-C, V3b, G12). Orchestration dogfood (Hylla running its own build
-agents) additionally wants W1b + §3.6 codex routing. Everything else is polish, not blocker.
+Bridge + read-cage DONE and live-proven (W9/G14). Remaining: **G7 → G14-C → V3b/G13 → G12**
+(~6–8 units) + W1b (now DONE) + §3.6 codex routing. G12 = THE proof (agent with builtin file
+tools denied completes read→edit→commit through GDD MCP alone).
 
-## 4b. LSP RULING (DL-40, dev 2026-07-14 EOD) — REQUIRED for proper GDD
+## 5. MISSING REAL E2E (honest gaps, carried + new)
 
-- **BYO-LSP ratified**: Hylla never bundles language servers. Devs bring system binaries (18 FE
-  presets + user-defined). Supersedes SPEC §1.1.12's Go-era "distribution bundles LSPs" —
-  SPEC amendment unit owed (also: state BYO + fail-loud posture user-facing; today it's nowhere).
-- **HARD GATE (not built yet — new GDD-group unit)**: missing LSP for a language = SCREAM (typed
-  error, FE + MCP surfaced) and **GDD code edits REFUSE** for that language. Same for parsing:
-  no bage grammar = typed GDD refusal. Never a silent degraded edit.
-- **Cross-repo work in `../bage` (we own it) — REQUIRED**: persistent-LSP lifecycle +
-  hover/goto-def/find-refs (bage's known gaps). GDD needs this to work properly; no hylla-side
-  workaround.
-- **Edge-resolution reality (SPEC §1.1.11)**: ratified invariant = LSP-required for graph
-  creation (tree-sitter cannot resolve cross-file calls/aliases/vendoring — those ARE the dep
-  edges). Shipped ingest is tree-sitter-static-only = the grammar-walk FALLBACK tier. Trust
-  reconciliation (DL-40b): untrusted ingest stays static-only as the DEFAULT (rust-analyzer runs
-  build.rs/proc-macros, tsserver loads tsconfig plugins — analysis ≠ inert); TRUSTED repos get
-  LSP-assisted edge resolution. **RM23 (roadmap)**: once Hylla ships defense-in-depth sandboxing
-  as a tool (RM22 pdfium-worker class: subprocess + OS sandbox, no network, exec-vectors
-  force-disabled, inert servers first), untrusted-repo LSP becomes allowed for PROPER parsing —
-  hard precondition: a verified cannot-corrupt-the-system story + adversarial falsification of
-  the sandbox on the ingest surface FIRST. New lane, sequence with Track S/GDD.
+- G12 does not exist (blocked on V3b/G13; Group D).
+- Engine-literal live e2e (WG10) still indirect.
+- FE Playwright ran vs kanban_demo-seeded settings.db (3 runs, ~40 events) — NOT at 64k/95k
+  corpus scale; @scale = Group F.
+- B5 funnel residual (WG8) stands.
+- cargo-fuzz AF1 unrun; no graph-op runtime benchmarks (paper posture).
+- **Wt2c2a's veracity write races concurrent ingest until Wt2c2c-r + wire land (DL-43).**
+- Coverage floor not re-measured this session (nextest+clippy only); nightly coverage.yml will
+  tell, or run `cargo xtask ci` first thing.
+- dogfood.db node_embeddings = 0 rows (E4 unbuilt) — vector search returns nothing on the dev
+  corpus until Group F; FTS/graph-nav/kanban surfaces are the testable ones today.
 
-## 5. MISSING REAL E2E (carried forward deliberately — the honest gaps)
-
-- **G12 does not exist yet**: no e2e proves an agent with Read/Edit/Write DENIED completes a full
-  read→edit→commit cycle through GDD MCP alone. This is THE dogfood proof; blocked on V3b/G13.
-- **Engine-literal live e2e** (WG10): the live keystone test drives `WorkflowAgentSpawner`
-  directly (Engine::new needs hylla-settings EventEmitter — dep boundary). Engine wrapper is
-  covered by e2e_golden vs real subprocesses; add hylla-settings dev-dep if literal is wanted.
-- **FE Playwright@scale** vs the live dogfood corpus = wave-3 (FE QA so far ran at build-time
-  scale, not 64k-node scale).
-- **B5 funnel residual** (WG8): behavioral conformance exercises the shared resolve_authority
-  funnel, not each tool body (rmcp client feature absent) — a future schema-correct but
-  funnel-skipping tool body escapes behavioral detection until G12/review.
-- **cargo-fuzz on SARIF/PDF hostile inputs** (AF1) unrun.
-- **No graph-op runtime benchmarks** — speed claims limited to build/test/CI walls (paper
-  posture: publish nothing without methodology).
-
-## 6. RUN IT (FE + dev db — for the dev, works today)
+## 6. RUN IT (FE + dev db — works today)
 
 ```bash
-# 1. backend: FeApi devserver on 127.0.0.1:4952 against the persistent dogfood corpus (138MB)
+# 1. backend: devserver on 127.0.0.1:4952 vs dogfood corpus + a seeded workflow-events db
 cd /Users/evanschultz/Developer/hylla/hylla/main
+PATH="$HOME/.cargo/bin:$PATH" cargo run -p hylla-workflow --example kanban_demo -- /tmp/wf-settings.db
 PATH="$HOME/.cargo/bin:$PATH" cargo run -p hylla-fe-api --features devserver --bin devserver -- \
-  --db .hylla/dogfood.db
+  --db .hylla/dogfood.db --settings-db /tmp/wf-settings.db
 
-# 2. FE: vite on http://localhost:1420 (graph page = /graph.html; terax shell = /)
-cd app && pnpm install && pnpm dev
-
-# graph view: pan/zoom/fold/detail over the live corpus; search + artifacts + settings UI wired.
-# full desktop shell instead: cd app && pnpm tauri dev   (Tauri v2 window over the same surface)
-# fresh corpus instead of dogfood: hylla ingest <path> --db <new.db>, then --db <new.db> above.
-# trust popup: GDD/edit surfaces refuse until the repo/dir is trusted (settings.db, T4 dialog).
+# 2. FE: vite on http://localhost:1420
+cd app && pnpm dev
+# graph page = /graph.html · KANBAN (new) = /kanban.html · terax shell = /
+# desktop shell: cd app && pnpm tauri dev
 ```
 
-Devserver is dev-only (CORS + trust/settings HTTP routes for browser Playwright; FB1–4 gaps
-listed in DEFERRED). `.hylla/db.sqlite3` = small scratch corpus; `dogfood.db` = the 64k-node one.
+Trust popup gates GDD/edit surfaces until repo trusted (settings.db). `.hylla/db.sqlite3` =
+scratch; `dogfood.db` = 95k-node corpus (66% SlotAnchor; enrichment sparse: 27 expresses /
+14 analogous-to; 0 embeddings — see §5).
 
 ## 7. Gotchas that stay true
 
-- Builders misuse `blocked` for non-blocking notes → read it before treating a unit as blocked.
-- Builder scope-budget self-blocks are GOOD — ratify the re-split; SERIALIZE same-crate sub-units.
+- Builders misuse `blocked` for non-blocking notes — read it (this session: Wt2c2a fixer's block
+  was REAL and correct; scope-budget self-blocks are GOOD, ratify the re-split).
 - Wire-contract changes sweep workspace callers in-unit; workspace nextest before push, always.
-- sol falsifier: trailing `-` arg sometimes errors (retry without); a run may return no verdict —
-  wrapper sets codex_ran=false and attacks on its own.
-- graphify MCP tools may not load in a session (check); post-commit hook rebuilds graph.json.
-- Homebrew rust shadows rustup → PATH-prefix `$HOME/.cargo/bin` for xtask/coverage.
-- Memory (`~/.claude/projects/<encoded>/memory/MEMORY.md`): tier ruling, codex auth ruling,
-  CI process lesson, killpg/Docker-repro method.
+- Parallel builders on one worktree: DISJOINT file sets enforced in briefs; same-file units
+  SERIALIZE (Wt3/Wt2c2c overlap on traits.rs/contract.rs forced a shared commit — plan around).
+- LSP diagnostics lag parallel-agent trees — trust `cargo check`, not the IDE stream.
+- sol falsifier: trailing `-` arg errors (omit); a run may return no verdict → wrapper attacks
+  alone. Sol under graphify-MCP grounding produced ZERO false BLOCKERs this session.
+- Workflow-tool StructuredOutput retry-cap kills a chain stage (K5 wave-1) — treat orphaned
+  builder output as unverified draft, re-verify + finish, don't rebuild blind.
+- graphify MCP loads from session cwd: bare-root sessions need the `.mcp.json` symlink →
+  main/.mcp.json (EXISTS since this session; agents symlink already existed).
+- Homebrew rust shadows rustup → PATH-prefix `$HOME/.cargo/bin`.
+- `git commit` style: subject-line ONLY, no body/trailers (user CLAUDE.md overrides harness
+  trailer default — one violation early this session, 45563de carries a trailer; do not repeat).
+- Memory (`~/.claude/projects/<encoded>/memory/MEMORY.md`): tier ruling, codex auth + graphify
+  rules, 72h dep rule, Luna e2e ruling, CI process lessons.

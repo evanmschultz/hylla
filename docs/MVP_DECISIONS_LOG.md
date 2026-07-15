@@ -821,3 +821,50 @@ Dev rulings (2026-07-14):
 - **sol/xhigh QA (same day, graphify-grounded)**: 25 findings (6 BLOCKER/18 MAJOR/1 MINOR), all
   byte-verified real, all folded into the SPEC §6.3.2/§6.10/§7.7/§6.14 amendments + Em1–Em5/Hs1–2
   unit details above pre-commit. Zero deferred.
+
+## DL-42 · Groups A+B build rulings (orch, 2026-07-14, ultracode run; planner-surfaced forks ratified at dispatch)
+- **W1b**: schemars schema = GENERATED ARTIFACT only (serde deny_unknown_fields + validate() =
+  the runtime gate; no jsonschema runtime dep); stored v1 defs = typed reject, NO migration
+  (pre-MVP). schemars 1.2 workspace-ref into hylla-workflow (orch-added).
+- **FE5**: own kanban.html entry (graph.html idiom); ~1s cursor poll (SSE/WS deferred);
+  client-side run derivation at MVP scale; kanban size budget 250 KB gzip; e2e seed = ONE
+  globalSetup seeder (parallel-project EventId collision fix); tauri transport gained
+  poller timeout (falsifier-caught wedge).
+- **Weights**: Reinstate→veracity None (no adverse fact; history via versioned apply);
+  retraction topology = external.RetractionNotice node + DependsOn-family relation_kind verb
+  edges; same-DOI within-run conflicts = latest-event-date wins, tie→source priority
+  RW>Crossref>OpenAlex, all events kept in external_facts + conflicts REPORTED (SPEC §14.4
+  updated); `hylla ingest retractions` subcommand; --doi binds the SINGLE doc root, multi-root =
+  typed fail-loud; Wt4 blocked_by Wt2b (config-first, no default-constant drift); SPEC §14.4
+  "power-law"→exponential half-life w/ floor (the ratified half-life key IS exponential; floor +
+  monotonicity are the invariants); activation decay distance = BAND units via single-sourced
+  Snapshot::SCALE (sol-caught unit-collapse MAJOR); csv 1.4.0 orch-added.
+- **Wt2c2c (storage)**: apply_cas extended with caller-declared VERACITY WRITE INTENT (no fourth
+  write entrypoint) — skips carry-forward veracity revert for intent-named nodes, locator-less
+  doc roots CAS on version_start; default path byte-identical (GDD regression = the lock).
+- **Tier practice locked**: builders opus, falsification fable + sol/xhigh lens on risky units,
+  planner tier recs advisory; codex spawns get graphify MCP in CODEX_HOME (per-branch graph).
+
+## DL-43 · Wt2c2c veracity-intent CAS: groundwork COMMITTED, falsifier verdict = REWORK REQUIRED (2026-07-14 EOD)
+Wt2c2c (CasIntent{Structural,VeracityWrite} on CasExpectation) built, proof-passed (workspace
+1572 green, default Structural path byte-identical, GDD regressions untouched-green), committed
+71ec9e2 as GROUNDWORK — additive, ZERO production callers, so no production behavior is wrong
+today. Fable falsifier (sol-grounded, every finding byte-verified) returned 4 standing MAJORs
+that BLOCK wiring the retraction pipeline onto it; per-plan Wiring (Wt2c2a CAS rewire) + CLI
+(Wt2c2b) stages deliberately NOT dispatched. Required rework (new unit Wt2c2c-r, RISKY):
+1. **version_start is NOT a sufficient CAS token under VeracityWrite**: same-version in-place
+   ON CONFLICT re-apply (idempotent/crash wipe+redo path) mutates content WITHOUT advancing
+   version_start → stale CAS passes, clobbers. Needs a second anchor for locator-less nodes
+   (content-hash or row seq/updated counter) — design call at dispatch.
+2. **Working-band exemption leaks**: apply_cas skips reject_working_band; a VeracityWrite batch
+   minted at working(N,seq) is accepted then destroyed by reconcile (silent durable-fact loss)
+   or re-stamped by an unrelated promote. VeracityWrite must reject working-band snapshots.
+3. **Multi-node veracity batch silently drops siblings**: keep-caller-veracity keys on the ONE
+   expect.node_id; pipeline batches multiple papers per scope → all but one lose veracity while
+   the report claims full success. Intent must carry a node-id SET (or per-node intent).
+4. **InMemoryStorage double not a faithful mirror** (grafts enrichment only, never veracity) —
+   builder's mirror claim falsified; port-suite VeracityWrite test passes trivially. Double must
+   mirror the veracity graft + a 2-veracity-node batch port test.
+Wt2c2a interim state: determinism/conflict-resolution fix COMMITTED (b668d5b); its veracity
+write is still plain read-modify-write apply() (the known lost-update race, falsifier M1) —
+acceptable ONLY until Wt2c2c-r lands, tracked as the FIRST unit of the next session.
