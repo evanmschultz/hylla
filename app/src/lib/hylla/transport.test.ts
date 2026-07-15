@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { httpRequest, HyllaClientError } from "./transport";
+import { invoke } from "@tauri-apps/api/core";
+import { httpRequest, HTTP_TIMEOUT_MS, HyllaClientError, tauriInvoke } from "./transport";
+
+// Stub the v2 IPC bridge so the `invoke` leg is drivable under vitest's node env
+// (no Tauri runtime); the timeout race is pure timer logic, no DOM.
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 /**
  * Direct coverage for the browser HTTP leg the settings e2e cannot reach: the
@@ -66,5 +71,58 @@ describe("httpRequest transport primitive (offline)", () => {
     await expect(
       httpRequest<null>(BASE, "/harness", { method: "DELETE", query: { prefix: "ghost" } }),
     ).rejects.toBeInstanceOf(HyllaClientError);
+  });
+});
+
+/**
+ * The `invoke` leg's hard deadline (DL-27 F1, mirror of the HTTP timeout). A
+ * hung Tauri command must reject as a typed `kind: "tauri"` error rather than
+ * pend forever and latch a poller's `inFlight` guard — the exact wedge the
+ * browser HTTP leg already defends. Fake timers drive the race deterministically.
+ */
+describe("tauriInvoke deadline (offline)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("rejects with a typed tauri timeout when invoke never settles", async () => {
+    vi.useFakeTimers();
+    // A command whose IPC reply never arrives (wedged backend thread).
+    vi.mocked(invoke).mockReturnValue(new Promise<never>(() => {}));
+
+    const p = tauriInvoke("hylla_workflow_events", undefined, 5_000);
+    const assertion = expect(p).rejects.toMatchObject({
+      name: "HyllaClientError",
+      kind: "tauri",
+      message: expect.stringContaining("timed out after 5000ms"),
+    });
+    // Trip the deadline; advanceTimersByTimeAsync also flushes the race microtask.
+    await vi.advanceTimersByTimeAsync(5_000);
+    await assertion;
+  });
+
+  it("resolves the invoke value when it settles before the deadline (no timeout)", async () => {
+    vi.useFakeTimers();
+    vi.mocked(invoke).mockResolvedValue({ items: [], truncated: false });
+
+    const out = await tauriInvoke<{ items: unknown[]; truncated: boolean }>(
+      "hylla_workflow_events",
+    );
+    expect(out).toEqual({ items: [], truncated: false });
+    // Deadline default = the shared HTTP budget (single source of truth).
+    expect(HTTP_TIMEOUT_MS).toBe(10_000);
+    // The timer was cleared on the fast path — no pending handle fires late.
+    await vi.advanceTimersByTimeAsync(HTTP_TIMEOUT_MS);
+  });
+
+  it("wraps a plain-string invoke rejection as a typed tauri error", async () => {
+    vi.mocked(invoke).mockRejectedValue("FeError: no such workflow");
+
+    await expect(tauriInvoke("hylla_workflow_events")).rejects.toMatchObject({
+      name: "HyllaClientError",
+      kind: "tauri",
+      message: "FeError: no such workflow",
+    });
   });
 });

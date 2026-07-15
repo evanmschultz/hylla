@@ -176,16 +176,40 @@ export async function httpRequest<T>(
  * `kind: "tauri"` {@link HyllaClientError}, so both legs raise the SAME typed
  * error type to `client.ts`.
  *
+ * HARD DEADLINE (mirrors the HTTP leg, {@link HTTP_TIMEOUT_MS}; DL-27 F1): the
+ * v2 `invoke` promise has NO timeout — a wedged Tauri command (hung backend
+ * thread / dropped IPC reply) would pend FOREVER, latching a poller's `inFlight`
+ * guard so no `[role="alert"]` ever fires and the next tick can never re-arm
+ * (the exact stall the HTTP leg already defends). `Promise.race` against a timer
+ * converts the hang into a `kind: "tauri"` rejection, unlatching the poller and
+ * surfacing the banner. The timer is always cleared (win OR lose) so no stray
+ * handle leaks past a fast resolve.
+ *
  * @typeParam T the command's return shape (matches the Rust command signature)
  */
 export async function tauriInvoke<T>(
   command: string,
   args?: Record<string, unknown>,
+  timeoutMs: number = HTTP_TIMEOUT_MS,
 ): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new HyllaClientError("tauri", `invoke ${command} timed out after ${timeoutMs}ms`),
+        ),
+      timeoutMs,
+    );
+  });
   try {
-    return await invoke<T>(command, args);
+    return await Promise.race([invoke<T>(command, args), deadline]);
   } catch (cause) {
+    // A timeout already IS the typed error — re-raise as-is, never re-wrap.
+    if (cause instanceof HyllaClientError) throw cause;
     const message = typeof cause === "string" ? cause : `invoke ${command} failed`;
     throw new HyllaClientError("tauri", message, { cause });
+  } finally {
+    clearTimeout(timer);
   }
 }

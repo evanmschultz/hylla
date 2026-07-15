@@ -243,9 +243,11 @@ describe("deriveRuns", () => {
     const r2 = runs[1];
     expect(r1.status).toBe("failed");
     expect(r1.lastTsMs).toBe(150);
+    expect(r1.startedTsMs).toBe(100); // first-appearance ts = run start
     expect(r1.workflow).toBe("wf");
     expect(r2.status).toBe("running"); // in-flight
     expect(r2.lastTsMs).toBe(130);
+    expect(r2.startedTsMs).toBe(110); // start pinned to first event, not latest
   });
 
   it("maps each terminal event kind to its status; ignores null run_id", () => {

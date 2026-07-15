@@ -159,6 +159,10 @@ export interface RunSummary {
   status: RunStatus;
   /** Latest `ts_ms` observed across the run's events (recency marker). */
   lastTsMs: number;
+  /** `ts_ms` of the run's FIRST event (id-ordered log ⇒ run start). Surfaced in
+   * the run selector so duplicate-workflow-named runs are disambiguable by
+   * start time for keyboard + screen-reader users (a11y). */
+  startedTsMs: number;
 }
 
 /**
@@ -200,6 +204,8 @@ export function deriveRuns(events: Iterable<WorkflowEvent>): RunSummary[] {
         workflow: event.workflow,
         status: "running",
         lastTsMs: event.ts_ms,
+        // First-appearance ts = run start (log is id-ordered == emission order).
+        startedTsMs: event.ts_ms,
       };
       byRun.set(event.run_id, summary);
     }

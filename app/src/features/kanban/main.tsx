@@ -19,38 +19,19 @@ import ReactDOM from "react-dom/client";
  * (terax-inherited), so the shell locks a strict-clean Suspense/error-boundary
  * scaffold now rather than retrofitting it later.
  *
- * WHY lazy placeholder: keeps the eventual heavy board (K8) out of this
- * window's eager modulepreload — it loads on demand once KanbanBoard mounts,
- * proving the eager budget stays free of the sigma/xterm stacks.
+ * WHY lazy import: keeps the board + its poll stack out of this window's eager
+ * modulepreload — it loads on demand once KanbanBoard mounts, proving the eager
+ * budget stays free of the sigma/xterm stacks.
  */
 
-/** Placeholder board — K8 replaces this with the real column/card UI. */
-function KanbanBoardPlaceholder(): React.ReactElement {
-  return (
-    <main className="flex min-h-dvh flex-col gap-2 p-6">
-      <h1 className="text-2xl font-semibold tracking-tight">Kanban</h1>
-      <p className="text-muted-foreground" data-testid="kanban-empty">
-        No board yet.
-      </p>
-    </main>
-  );
-}
-
-// `?__forceKanbanError` = deterministic chunk-load-failure injection for the
-// error-boundary acceptance test. Gated to DEV so the crash branch is DCE'd out
-// of production (never ships test scaffolding); Playwright exercises it against
-// `vite dev` where DEV is true.
-const KanbanBoard = React.lazy(() =>
-  import.meta.env.DEV &&
-  new URLSearchParams(window.location.search).has("__forceKanbanError")
-    ? Promise.reject(new Error("forced kanban chunk load failure"))
-    : Promise.resolve({ default: KanbanBoardPlaceholder }),
-);
+const KanbanBoard = React.lazy(() => import("./KanbanPage"));
 
 /**
  * Catches lazy-chunk load rejection + render crashes below the Suspense
  * boundary and surfaces them as a `[role="alert"]` (never console-only) so the
- * failure is user-visible + Playwright-assertable.
+ * failure is user-visible. Guards genuine chunk-load / render faults; no test
+ * scaffolding injects a synthetic failure (the live poller's own error surface
+ * covers the backend-unreachable path in KanbanPage).
  */
 class KanbanErrorBoundary extends React.Component<
   { children: React.ReactNode },

@@ -12,6 +12,10 @@ import { defineConfig, devices } from "@playwright/test";
  */
 export default defineConfig({
   testDir: "./tests/e2e",
+  // Seeds the kanban corpus ONCE before all projects fork — kanban_demo mints
+  // deterministic EventIds, so concurrent seeders on one settings.db collide on
+  // the append-only PK (see tests/global-setup.ts). No-op unless HYLLA_SETTINGS_DB.
+  globalSetup: "./tests/global-setup.ts",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
