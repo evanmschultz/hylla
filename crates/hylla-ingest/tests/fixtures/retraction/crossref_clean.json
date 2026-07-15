@@ -1,0 +1,9 @@
+{
+  "_provenance": "SYNTHETIC — a work with no retraction updates (OQ6).",
+  "status": "ok",
+  "message-type": "work",
+  "message": {
+    "DOI": "10.1234/synthetic.clean",
+    "title": ["A Perfectly Fine Paper"]
+  }
+}

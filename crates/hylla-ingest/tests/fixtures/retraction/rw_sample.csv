@@ -1,0 +1,5 @@
+# SYNTHETIC Retraction Watch fixture — REAL column headers, INVENTED rows (OQ6). No dataset row copied; RW license unresolved.
+Record ID,Title,Subject,Institution,Journal,Publisher,Country,Author,URLS,ArticleType,RetractionDate,RetractionDOI,RetractionPubMedID,OriginalPaperDate,OriginalPaperDOI,OriginalPaperPubMedID,RetractionNature,Reason,Paywalled,Notes
+1,Synthetic Study A,Life Sciences,Synthetic U,Journal of Synthesis,Synthetic Press,United States,A. Nonymous,,Research Article,5/1/2020 0:00,10.1234/retract.a,0,1/1/2018 0:00,10.1234/synthetic.a,0,Retraction,Fabrication of Data,No,synthetic
+2,Synthetic Study B,Physics,Synthetic Institute,Journal of Concern,Concern Press,Canada,B. Author,,Research Article,6/2/2021 0:00,10.1234/concern.b,0,2/2/2019 0:00,10.1234/synthetic.b,0,Expression of concern,Data Issues,No,synthetic
+3,Synthetic Study C,Chemistry,Synthetic College,Journal of Reinstatement,Reinstate Press,United Kingdom,C. Writer,,Research Article,7/3/2022 0:00,10.1234/reinstate.c,0,3/3/2020 0:00,https://doi.org/10.1234/Synthetic.C,0,Reinstatement,Error Corrected,No,synthetic

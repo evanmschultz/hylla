@@ -1,0 +1,18 @@
+{
+  "_provenance": "SYNTHETIC — real Crossref notice SHAPE with update-to, invented DOIs (OQ6).",
+  "status": "ok",
+  "message-type": "work",
+  "message": {
+    "DOI": "10.1234/synthetic.notice",
+    "title": ["Expression of Concern"],
+    "update-to": [
+      {
+        "updated": { "date-parts": [[2022, 1, 1]] },
+        "DOI": "10.1234/synthetic.original",
+        "type": "expression_of_concern",
+        "label": "Expression of concern for: Synthetic Original",
+        "source": "publisher"
+      }
+    ]
+  }
+}

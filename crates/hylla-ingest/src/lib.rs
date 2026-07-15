@@ -8,6 +8,7 @@ pub mod git;
 pub mod parser;
 pub mod pipeline;
 pub mod report;
+pub mod retraction;
 pub mod router;
 pub mod runner;
 pub mod skiplist;
@@ -32,6 +33,9 @@ pub use git::{
 pub use parser::{FileParser, ParseFileError, ParsedBlock, ParsedFile};
 pub use pipeline::{IngestError, IngestPipeline};
 pub use report::{IngestReport, SkipReason, SkippedFile};
+pub use retraction::{
+    RetractionError, RetractionEvent, RetractionKind, RetractionSource, normalize_doi,
+};
 pub use router::Route;
 pub use runner::{
     BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file, run_file,

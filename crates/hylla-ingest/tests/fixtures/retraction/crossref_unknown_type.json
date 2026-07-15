@@ -1,0 +1,15 @@
+{
+  "_provenance": "SYNTHETIC — update entry with an unmapped type token to prove fail-loud (OQ6).",
+  "message": {
+    "DOI": "10.1234/synthetic.x",
+    "updated-by": [
+      {
+        "updated": { "date-parts": [[2020, 1, 1]] },
+        "DOI": "10.1234/synthetic.n",
+        "type": "banana",
+        "label": "?",
+        "source": "publisher"
+      }
+    ]
+  }
+}
