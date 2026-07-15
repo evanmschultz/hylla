@@ -22,6 +22,7 @@ pub mod layers;
 pub mod pdf_gate;
 pub mod provenance;
 pub mod thresholds;
+pub mod weights;
 
 pub use cascade::Cascade;
 pub use data_dir::{DataDirs, HYLLA_APP_ID, PathProvenance, ResolvedPath, resolve_data_dirs};
@@ -29,6 +30,7 @@ pub use layers::Layer;
 pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML, PdfGateCaps, resolve_pdf_gate_caps};
 pub use provenance::{Provenance, Resolved};
 pub use thresholds::{ModelThresholds, ThresholdTable};
+pub use weights::{WEIGHTS_DEFAULTS_TOML, WeightsConfig, resolve_weights_config};
 
 use std::path::PathBuf;
 
@@ -115,4 +117,21 @@ pub enum ConfigError {
          got {value}, there is no `0 = unlimited`)"
     )]
     InvalidCap { key: String, value: i64 },
+
+    /// A weighted-graph tuning parameter (blend weight, UCB coefficient, or
+    /// activation decay half-life/floor) resolved to a value outside its
+    /// valid domain — e.g. a negative half-life, a floor outside
+    /// `[0.0, 1.0]`, a NaN/±∞. These keys are GLOBAL (DL-33 OQ7), so this is
+    /// a corpus-wide misconfiguration, never a per-model one. Fail-loud:
+    /// never silently clamped or default-coerced (§1.1.22). `domain` is the
+    /// single-sourced valid-range string from the offending key's check.
+    #[error(
+        "weights config key `{key}` = {value} is outside its valid domain ({domain}); \
+         no silent clamp"
+    )]
+    WeightOutOfDomain {
+        key: String,
+        value: f64,
+        domain: &'static str,
+    },
 }
