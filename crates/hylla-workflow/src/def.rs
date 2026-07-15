@@ -37,7 +37,7 @@ pub type Inputs = BTreeMap<String, Selector>;
 /// A complete workflow definition: identity + the root [`Graph`]. Persisted via
 /// [`crate::WorkflowDefinition::persist`]; its [`Self::content_hash`] is frozen
 /// at run start so mid-run edits cannot perturb an in-flight run.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WorkflowDefinition {
     /// Stable workflow id (settings.db primary key).
@@ -53,7 +53,7 @@ pub struct WorkflowDefinition {
 /// One DAG scope: its `nodes` plus intra-scope `edges`. Edges connect node ids
 /// *within the same graph only* (validator-enforced); nesting is expressed by a
 /// node owning a child `Graph`, never by an edge crossing scopes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Graph {
     /// Nodes in this scope.
@@ -65,7 +65,7 @@ pub struct Graph {
 
 /// A directed dependency edge `from → to` between two node ids in the same
 /// [`Graph`]. Cycles are rejected everywhere except inside a `loop` body.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Edge {
     /// Upstream node id.
@@ -82,7 +82,7 @@ pub struct Edge {
 /// the capability-scoped sandbox over the owning [`Node::Conditional`]'s resolved
 /// `inputs` (exposed as `hylla.input`); it MUST return a JSON boolean. The
 /// engine picks the FIRST arm whose predicate is `true`, else the default arm.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Arm {
     /// Inline JS boolean predicate gating this arm; `None` = default arm.
@@ -97,7 +97,7 @@ pub struct Arm {
 /// a nested [`Graph`] (or [`Arm`]s). `loop.max_iterations` is `Option` at the
 /// serde layer *only* so the validator can reject its absence as a typed error
 /// rather than serde silently defaulting an unbounded loop.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Node {
     /// A typed agent step (resolved to a hylla-harness spawn by W5).
@@ -232,6 +232,20 @@ pub fn conditional_input_hash(resolved_inputs: &Value, step_def_hash: u64, hook_
     buf.extend_from_slice(&step_def_hash.to_le_bytes());
     buf.extend_from_slice(&hook_seed.to_le_bytes());
     xxh64(&buf, 0)
+}
+
+/// JSON Schema (draft 2020-12, via `schemars` 1.x) for the [`WorkflowDefinition`]
+/// wire — the GENERATED artifact FE editors / MCP tool docs contract against
+/// (GENERATED TOOL DOCS invariant, SPEC §1.1.26). Derived straight from the serde
+/// types so it can never drift from the wire: `#[serde(deny_unknown_fields)]`
+/// surfaces as `"additionalProperties": false`, the internally-tagged [`Node`]
+/// (`tag = "kind"`, snake_case) as a `oneOf` of `kind`-const subschemas.
+///
+/// PUBLICATION-ONLY: runtime raw-JSON validation stays serde `deny_unknown_fields`
+/// plus [`crate::validate`] (W1b-1) — NO `jsonschema` runtime dep. `schema_for!`
+/// walks the derives, so adding a `Node` variant / field auto-extends the schema.
+pub fn definition_json_schema() -> schemars::Schema {
+    schemars::schema_for!(WorkflowDefinition)
 }
 
 /// xxHash64 over the canonical-JSON encoding of `v` (seed 0).
@@ -498,5 +512,91 @@ mod tests {
     fn canonical_json_sorts_and_minifies() {
         let v = json!({ "b": 1, "a": { "d": 2, "c": 3 } });
         assert_eq!(canonical_json(&v), r#"{"a":{"c":3,"d":2},"b":1}"#);
+    }
+
+    /// W1b-2 AC1: `#[serde(deny_unknown_fields)]` on the top-level def surfaces as
+    /// `"additionalProperties": false` in the generated schema — the schema is a
+    /// faithful mirror of the strict wire, so a doc-tool client rejects extra keys
+    /// exactly as serde load does.
+    #[test]
+    fn schema_top_level_denies_additional_properties() {
+        let schema = serde_json::to_value(definition_json_schema()).expect("schema→value");
+        assert_eq!(
+            schema["additionalProperties"],
+            json!(false),
+            "deny_unknown_fields must generate additionalProperties:false"
+        );
+    }
+
+    /// W1b-2 AC2: the internally-tagged `Node` (`tag = "kind"`, snake_case) expands
+    /// to a `oneOf` whose `kind` const on each subschema enumerates EXACTLY the
+    /// seven node kinds — no drift from the serde variant set.
+    #[test]
+    fn schema_node_kind_enumerates_seven_variants() {
+        let schema = serde_json::to_value(definition_json_schema()).expect("schema→value");
+        let variants = schema["$defs"]["Node"]["oneOf"]
+            .as_array()
+            .expect("Node.oneOf array");
+        let mut kinds: Vec<String> = variants
+            .iter()
+            .map(|v| {
+                v["properties"]["kind"]["const"]
+                    .as_str()
+                    .expect("kind const string")
+                    .to_string()
+            })
+            .collect();
+        kinds.sort();
+        let mut expected = vec![
+            "agent",
+            "judge",
+            "fusion",
+            "parallel",
+            "pipeline",
+            "conditional",
+            "loop",
+        ];
+        expected.sort();
+        assert_eq!(
+            kinds, expected,
+            "Node kind consts must be exactly the seven"
+        );
+    }
+
+    /// W1b-2 AC3: the top-level definition object requires `id/name/schema_version/
+    /// graph` — the four always-emitted fields (none `#[serde(default)]`).
+    #[test]
+    fn schema_top_level_required_fields() {
+        let schema = serde_json::to_value(definition_json_schema()).expect("schema→value");
+        let required: Vec<&str> = schema["required"]
+            .as_array()
+            .expect("required array")
+            .iter()
+            .map(|v| v.as_str().expect("required entry string"))
+            .collect();
+        for f in ["id", "name", "schema_version", "graph"] {
+            assert!(
+                required.contains(&f),
+                "top-level must require {f}: {required:?}"
+            );
+        }
+    }
+
+    /// W1b-2 AC4: the golden def's serde JSON is structurally consistent with the
+    /// schema's required top-level props (presence check — no external validator
+    /// dep pulled). Locks that the generated schema describes the SAME wire the
+    /// serde types emit.
+    #[test]
+    fn golden_json_carries_schema_required_props() {
+        let schema = serde_json::to_value(definition_json_schema()).expect("schema→value");
+        let body = serde_json::to_value(golden()).expect("golden→value");
+        let obj = body.as_object().expect("def is a JSON object");
+        for f in schema["required"].as_array().expect("required array") {
+            let key = f.as_str().expect("required entry string");
+            assert!(
+                obj.contains_key(key),
+                "golden def missing required prop {key}"
+            );
+        }
     }
 }

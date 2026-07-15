@@ -15,7 +15,7 @@ use crate::def::Graph;
 
 /// A reference from a named input to an upstream step's output. `field == None`
 /// means the whole step output; `Some(f)` narrows to one field.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Selector {
     /// The referenced node id (must resolve in lexical scope).
