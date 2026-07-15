@@ -60,6 +60,9 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
         // Separate production window entry (FE1a). Own eager bundle; the heavy
         // sigma/graphology stack loads on demand via the 'graph' chunk below.
         graph: path.resolve(__dirname, "graph.html"),
+        // Kanban window entry (K6). Own eager bundle; the K8 board UI loads on
+        // demand so this window's eager modulepreload stays free of sigma/xterm.
+        kanban: path.resolve(__dirname, "kanban.html"),
       },
       // Oxc drops `debugger` by default. These calls return undefined, so
       // marking them pure lets DCE strip them from production builds.
