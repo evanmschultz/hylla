@@ -168,6 +168,7 @@ mod tests {
             name: "x".into(),
             locator: None,
             content: None,
+            veracity: None,
         }
     }
 

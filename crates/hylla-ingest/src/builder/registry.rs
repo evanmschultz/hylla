@@ -135,6 +135,7 @@ mod tests {
                 name: slug.into(),
                 locator: None,
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,

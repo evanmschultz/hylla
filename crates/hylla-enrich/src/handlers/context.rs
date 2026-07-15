@@ -295,7 +295,9 @@ pub fn gate_inputs(
 
 /// The full store-backed answer to `hylla_enrichment_context`: the target
 /// node itself plus its containment children's resolved status.
-#[derive(Debug, Clone, PartialEq, Eq)]
+// `Eq` not derived: embeds `Node`, now `PartialEq`-only (its `NodeCore`
+// carries `veracity: Option<f32>`).
+#[derive(Debug, Clone, PartialEq)]
 pub struct EnrichmentContext {
     /// The node being asked about.
     pub node: Node,
@@ -380,6 +382,7 @@ mod tests {
                 name: segment.into(),
                 locator: None,
                 content: None,
+                veracity: None,
             },
             // Committed band (`% SCALE == 0`): a raw `Snapshot::new(1)` reads as
             // WORKING (`is_working()`), which the snapshot-bounded `read_node_at`
@@ -399,6 +402,7 @@ mod tests {
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
             version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
         }
     }

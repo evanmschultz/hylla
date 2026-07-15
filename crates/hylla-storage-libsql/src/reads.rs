@@ -36,10 +36,11 @@ use crate::page::build_page;
 use crate::{LibsqlError, LibsqlStorage, scope_columns};
 
 const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, kind, name, \
-     locator_json, version_start, version_end, enrichment_json, content";
+     locator_json, version_start, version_end, enrichment_json, content, veracity";
 
 const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, edge_family, \
-     relation_kind, algo_provenance, confidence, confidence_tier, version_start, version_end";
+     relation_kind, algo_provenance, confidence, confidence_tier, version_start, version_end, \
+     veracity";
 
 impl LibsqlStorage {
     /// Reads one node by `id` within `scope`, at HEAD (the currently-open
@@ -615,6 +616,10 @@ fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
     let version_end: Option<i64> = row.get(8)?;
     let enrichment_json: Option<String> = row.get(9)?;
     let content: Option<String> = row.get(10)?;
+    // NULL veracity hydrates to `None` (no external fact asserted) — the
+    // truthful legacy value for pre-veracity rows; `f64`→`f32` narrowing is
+    // exact for the `[0.0, 1.0]` weights `apply` validates and writes.
+    let veracity: Option<f64> = row.get(11)?;
 
     let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
     let id = parse_node_id(&node_id)?;
@@ -633,6 +638,8 @@ fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
             name: name.into(),
             locator,
             content,
+            #[allow(clippy::cast_possible_truncation)]
+            veracity: veracity.map(|v| v as f32),
         },
         version: SnapshotWindow {
             version_start: Snapshot::new(version_start),
@@ -657,6 +664,9 @@ fn row_to_edge(row: &Row) -> Result<Edge, LibsqlError> {
     let confidence_tier: String = row.get(9)?;
     let version_start: i64 = row.get(10)?;
     let version_end: Option<i64> = row.get(11)?;
+    // NULL veracity → `None`; production never writes `Some` on edges yet
+    // (DL-33 OQ2, EG1-gated), but the column round-trips faithfully regardless.
+    let veracity: Option<f64> = row.get(12)?;
 
     let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
     let from = parse_node_id(&from_id)?;
@@ -679,6 +689,8 @@ fn row_to_edge(row: &Row) -> Result<Edge, LibsqlError> {
         #[allow(clippy::cast_possible_truncation)]
         confidence: confidence as f32,
         confidence_tier,
+        #[allow(clippy::cast_possible_truncation)]
+        veracity: veracity.map(|v| v as f32),
         version: SnapshotWindow {
             version_start: Snapshot::new(version_start),
             version_end: version_end.map(Snapshot::new),
@@ -731,6 +743,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: Tier::Extracted,
+            veracity: None,
             version: SnapshotWindow::open(Snapshot::new(version)),
         }
     }
@@ -827,6 +840,7 @@ mod tests {
                     file_norm_hash: HashHex::parse("0000000000000003").unwrap(),
                 }),
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
@@ -1187,6 +1201,7 @@ mod tests {
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
             confidence_tier: Tier::Extracted,
+            veracity: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         };
         // Same (from, to) as `contains` but a distinct family+verb — must
@@ -1213,6 +1228,60 @@ mod tests {
         assert_eq!(got[1].relation_kind.as_deref(), Some("imports"));
     }
 
+    /// Wt1 AC5: `Edge.veracity` exists, serializes, and hydrates through real
+    /// libsql. Production edge paths always write `None` (EG1-gated, DL-33
+    /// OQ2) — proven by the sibling `imports` edge from the production-shaped
+    /// `edge_between` builder reading back `None` — while a test-only
+    /// `Some(0.7)` proves the column round-trips a real value faithfully when
+    /// EG1 later starts writing it.
+    #[tokio::test]
+    async fn edge_veracity_column_round_trips_and_production_edges_read_none() {
+        let storage = store().await;
+        let artifact = artifact();
+        let a = make_node(&artifact, "a", 1);
+        let b = make_node(&artifact, "b", 1);
+
+        // Test-only `Some(0.7)` on a `contains` edge (identity distinct from
+        // the production `imports` edge below).
+        let with_verac = Edge {
+            from: NodeIdBuilder::new(&artifact).segment("a").build(),
+            to: NodeIdBuilder::new(&artifact).segment("b").build(),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "structural-ingest@v1".into(),
+            confidence: 1.0,
+            confidence_tier: Tier::Extracted,
+            veracity: Some(0.7),
+            version: SnapshotWindow::open(Snapshot::new(1)),
+        };
+        with_verac.validate().expect("valid edge");
+        // Production-shaped builder — veracity defaults None.
+        let prod = edge_between(&artifact, "a", "b", 1);
+        assert_eq!(
+            prod.veracity, None,
+            "production edge builder writes no fact"
+        );
+
+        let mut cs = make_changeset(Scope::Artifact(artifact.clone()), vec![a, b]);
+        cs.edges = vec![with_verac, prod];
+        apply(&storage, cs).await;
+
+        let mut got: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(Scope::Artifact(artifact)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("stream item"))
+            .collect()
+            .await;
+        got.sort_by_key(|e| e.edge_family.as_str());
+        assert_eq!(got[0].edge_family, EdgeFamily::Contains);
+        assert_eq!(got[0].veracity, Some(0.7), "Some veracity hydrates exactly");
+        assert_eq!(got[1].edge_family, EdgeFamily::DependsOn);
+        assert_eq!(got[1].veracity, None, "production imports edge reads None");
+    }
+
     /// Read-path fail-loud: a row whose stored family/relation_kind combo the
     /// model rejects (here a `contains` edge carrying a verb — impossible via
     /// `apply`, only reachable through raw corruption) surfaces as
@@ -1232,6 +1301,7 @@ mod tests {
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
             confidence_tier: Tier::Extracted,
+            veracity: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         };
         let mut cs = make_changeset(Scope::Artifact(artifact.clone()), vec![a, b]);

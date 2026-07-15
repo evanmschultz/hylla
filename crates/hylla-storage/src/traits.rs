@@ -114,7 +114,9 @@ pub struct CasExpectation {
 /// row) or an in-place advance (working open row) is decided by the adapter
 /// from `expected_snapshot`, so a caller cannot desync a session flag from the
 /// actual row band.
-#[derive(Debug, Clone, PartialEq, Eq)]
+// `Eq` not derived: embeds `Node`, now `PartialEq`-only (its `NodeCore`
+// carries `veracity: Option<f32>`).
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorkingAdvance {
     /// The NEW state of the edited node. Its identity (`core.id` + `core.scope`)
     /// selects the open row to advance; its `core` fields (name/kind/locator/
@@ -177,7 +179,8 @@ pub struct WorkingClose {
 /// (V2b-F1) and is already range-validated by [`Snapshot::working`]. It is a
 /// working-band snapshot by that construction (a create is an uncommitted
 /// mid-session mint; a committed mint is `apply`/`promote_working`'s job).
-#[derive(Debug, Clone, PartialEq, Eq)]
+// `Eq` not derived: embeds `Node` (see `WorkingAdvance`).
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorkingOpen {
     /// The NEW node to insert. Its identity (`core.id` + `core.scope`) selects
     /// the must-be-ABSENT open row; its `core` fields become the new row's
@@ -198,7 +201,8 @@ pub struct WorkingOpen {
 /// would add a heap allocation per edit on the common path to save bytes only on
 /// the rarer delete — the wrong trade for an edit-loop primitive.
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq, Eq)]
+// `Eq` not derived: `Advance`/`Open` embed `Node` (see `WorkingAdvance`).
+#[derive(Debug, Clone, PartialEq)]
 pub enum WorkingSetOp {
     /// Advance the node's working state in place / open its first working row
     /// off an EXISTING open row (existing [`Storage::advance_working`]

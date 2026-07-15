@@ -156,6 +156,7 @@ pub async fn submit_concepts(
                 name: SmolStr::from(slug.as_str()),
                 locator: None,
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(CONCEPT_VERSION),
             enrichment: None,
@@ -181,6 +182,7 @@ pub async fn submit_concepts(
                 algo_provenance: SmolStr::from(HUMAN_CURATED_PROVENANCE),
                 confidence: 1.0,
                 confidence_tier: ConfidenceTier::Extracted,
+                veracity: None,
                 version: SnapshotWindow::open(edge_version),
             })
             .collect();

@@ -39,6 +39,7 @@ pub fn make_node(artifact: &ArtifactRef, segment: &str, version: i64) -> Node {
             name: segment.into(),
             locator: None,
             content: None,
+            veracity: None,
         },
         version: SnapshotWindow::open(Snapshot::new(version)),
         enrichment: None,

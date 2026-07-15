@@ -196,7 +196,7 @@ impl LibsqlStorage {
         // over-fetch pattern `reads.rs`'s `nodes_page` uses.
         let fetch_limit = i64::from(DEFAULT_SEARCH_LIMIT) + 1;
         let sql = format!(
-            "SELECT n.node_id, n.kind, n.name, -bm25(nodes_fts) AS relevance
+            "SELECT n.node_id, n.kind, n.name, -bm25(nodes_fts) AS relevance, n.veracity
              FROM nodes_fts
              JOIN nodes n ON n.rowid = nodes_fts.rowid
              WHERE {}
@@ -389,6 +389,9 @@ fn row_to_hit(row: &Row) -> Result<SearchHit, LibsqlError> {
     let kind: String = row.get(1)?;
     let name: String = row.get(2)?;
     let relevance: f64 = row.get(3)?;
+    // Projected straight from `nodes.veracity` so a reranker (Wt4) never
+    // per-hit-fetches the node; NULL → `None` (no external fact asserted).
+    let veracity: Option<f64> = row.get(4)?;
 
     let id = parse_node_id(&node_id)?;
 
@@ -401,6 +404,8 @@ fn row_to_hit(row: &Row) -> Result<SearchHit, LibsqlError> {
         language: None,
         #[allow(clippy::cast_possible_truncation)]
         score: relevance as f32,
+        #[allow(clippy::cast_possible_truncation)]
+        veracity: veracity.map(|v| v as f32),
     })
 }
 
@@ -548,6 +553,52 @@ mod tests {
         // `language` is present on the type (compiles) even though this
         // adapter has no data to populate it with yet.
         assert_eq!(page.items[0].language, None);
+    }
+
+    /// Wt1 AC4: a hit projects `veracity` straight from the `nodes.veracity`
+    /// column — a fixture node written with `Some(0.0)` surfaces its exact
+    /// value on the hit (Wt4 reranker never per-hit-fetches), while an
+    /// unset-veracity node yields `None`.
+    #[tokio::test]
+    async fn search_hit_projects_veracity_from_the_nodes_column() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let mut with_verac = make_node(&artifact, "veracprobe_zero", 1);
+        with_verac.core.name = "veracprobe".into();
+        with_verac.core.veracity = Some(0.0);
+        let mut without = make_node(&artifact, "veracprobe_none", 1);
+        without.core.name = "veracprobe".into();
+        without.core.veracity = None;
+        let with_id = with_verac.core.id.clone();
+        let without_id = without.core.id.clone();
+        storage
+            .apply(make_changeset(scope.clone(), vec![with_verac, without]))
+            .await
+            .expect("apply");
+
+        let page = storage
+            .search(SearchQuery {
+                query: "veracprobe".to_string(),
+                scope: Some(scope),
+                ..Default::default()
+            })
+            .await
+            .expect("search");
+
+        let hit_with = page
+            .items
+            .iter()
+            .find(|h| h.id == with_id)
+            .expect("Some hit");
+        assert_eq!(hit_with.veracity, Some(0.0), "Some(0.0) projected exactly");
+        let hit_without = page
+            .items
+            .iter()
+            .find(|h| h.id == without_id)
+            .expect("None hit");
+        assert_eq!(hit_without.veracity, None, "unset veracity projects None");
     }
 
     #[tokio::test]

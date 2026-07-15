@@ -98,6 +98,11 @@ struct AdvancePlan {
     /// (structural edit never mints or drops enrichment). `None`/ignored for
     /// an in-place advance, which leaves enrichment columns untouched.
     carried_enrichment: Option<String>,
+    /// The prior row's `veracity` (f64, as stored), carried forward onto a
+    /// first-edit successor / OPEN row so a durable external-fact weight is
+    /// never NULLed by a structural edit. `None`/ignored for an in-place
+    /// advance, which leaves the `veracity` column untouched.
+    carried_veracity: Option<f64>,
 }
 
 /// CAS read leg for ONE op (advance OR close): reads its single open row under
@@ -131,7 +136,7 @@ async fn validate_and_plan(
     // the compare-then-write is race-free.
     let mut rows = tx
         .query(
-            "SELECT version_start, locator_json, enrichment_json FROM nodes
+            "SELECT version_start, locator_json, enrichment_json, veracity FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NULL",
             (scope_kind, artifact_id, branch, node_id),
@@ -144,6 +149,7 @@ async fn validate_and_plan(
     let open_start: i64 = row.get(0)?;
     let locator_json: Option<String> = row.get(1)?;
     let carried_enrichment: Option<String> = row.get(2)?;
+    let carried_veracity: Option<f64> = row.get(3)?;
 
     // Exactly-one-open-row is the crate's identity invariant; a second open row
     // is corrupt lineage, surfaced loudly rather than advancing an arbitrary
@@ -184,6 +190,7 @@ async fn validate_and_plan(
         first_edit,
         open_start,
         carried_enrichment,
+        carried_veracity,
     })
 }
 
@@ -234,13 +241,17 @@ async fn validate_and_plan_open(
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?,
+        // The fresh node's OWN veracity (f32→f64 widen), not carried — a create
+        // has no predecessor row to inherit an external-fact weight from.
+        carried_veracity: o.node.core.veracity.map(f64::from),
     })
 }
 
 /// INSERTs one FRESH open working row for `node` at `new_snapshot`, projecting
 /// its `enrichment_json` into the queryable `enrichment_status`/`review_due`/
 /// `review_pass` columns via the SAME `json_extract` shape `apply` uses (so a
-/// filter over those columns can never disagree with the blob). Shared by an
+/// filter over those columns can never disagree with the blob) and writing the
+/// caller-carried `veracity` verbatim. Shared by an
 /// advance's first-edit close+insert and an OPEN's create/move-dest insert — the
 /// two write legs that mint a brand-new working row. A plain INSERT (never an
 /// upsert): the caller already proved the target `version_start` is free (a
@@ -253,8 +264,7 @@ async fn insert_working_row(
     artifact_id: &str,
     branch: &str,
     node: &hylla_model::Node,
-    new_snapshot: Snapshot,
-    enrichment_json: Option<String>,
+    plan: &AdvancePlan,
 ) -> Result<(), LibsqlError> {
     let file_path = node
         .core
@@ -267,16 +277,24 @@ async fn insert_working_row(
         .as_ref()
         .map(serde_json::to_string)
         .transpose()?;
+    // Both carried columns come off the PLAN, not `node`: on a first edit
+    // `node` is the structural-edit successor (`None` enrichment + `None`
+    // veracity) and must inherit the closed committed row's blob AND its durable
+    // external-fact weight; on an OPEN the plan already holds the fresh node's
+    // OWN values. Reading `node.core.veracity` here would silently NULL the
+    // committed weight on every first edit.
+    let enrichment_json = plan.carried_enrichment.clone();
+    let veracity = plan.carried_veracity;
     tx.execute(
         "INSERT INTO nodes
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
              locator_json, version_start, version_end, enrichment_json,
-             enrichment_status, review_due, review_pass, content)
+             enrichment_status, review_due, review_pass, content, veracity)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10,
              json_extract(?10, '$.status'),
              json_extract(?10, '$.review_due'),
              json_extract(?10, '$.review_pass'),
-             ?11)",
+             ?11, ?12)",
         (
             scope_kind,
             artifact_id,
@@ -286,9 +304,10 @@ async fn insert_working_row(
             node.core.name.as_str(),
             file_path,
             locator_json,
-            new_snapshot.value(),
+            plan.new_snapshot.value(),
             enrichment_json,
             node.core.content.clone(),
+            veracity,
         ),
     )
     .await?;
@@ -315,16 +334,7 @@ async fn execute_plan(
         // no prior open row — the anti-clobber gate proved it), so this cannot
         // collide with an existing row.
         WorkingSetOp::Open(o) => {
-            insert_working_row(
-                tx,
-                scope_kind,
-                artifact_id,
-                branch,
-                &o.node,
-                new_snapshot,
-                plan.carried_enrichment.clone(),
-            )
-            .await?;
+            insert_working_row(tx, scope_kind, artifact_id, branch, &o.node, plan).await?;
             Ok(0)
         }
 
@@ -373,16 +383,7 @@ async fn execute_plan(
                 ),
             )
             .await?;
-            insert_working_row(
-                tx,
-                scope_kind,
-                artifact_id,
-                branch,
-                &req.node,
-                new_snapshot,
-                plan.carried_enrichment.clone(),
-            )
-            .await?;
+            insert_working_row(tx, scope_kind, artifact_id, branch, &req.node, plan).await?;
             Ok(1)
         }
 
@@ -404,6 +405,12 @@ async fn execute_plan(
                 .as_ref()
                 .map(serde_json::to_string)
                 .transpose()?;
+            // veracity is LEFT INTACT (not in the SET list), exactly like the
+            // enrichment columns: a working edit is structural and carries no
+            // external-fact weight, so re-setting it from the edit node (always
+            // `None`) would silently clobber a durable value the open row holds
+            // (e.g. one grafted forward on the first edit or written via
+            // `apply`). It travels with the row untouched.
             tx.execute(
                 "UPDATE nodes
                     SET version_start = ?1, kind = ?2, name = ?3, file_path = ?4,
@@ -610,6 +617,7 @@ mod tests {
                     file_norm_hash: HashHex::parse("eff696b098387009").expect("valid hash"),
                 }),
                 content: Some(name.to_string()),
+                veracity: None,
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
             enrichment: None,
@@ -1036,6 +1044,64 @@ mod tests {
         assert_eq!(enr.status, EnrichmentStatus::Enriched);
         assert_eq!(enr.review_pass, 7);
         assert!(enr.review_due);
+    }
+
+    /// Wt1 fix-round: a node COMMITTED with `veracity = Some(0.5)` via `apply`
+    /// must keep that durable external-fact weight through the GDD write legs.
+    /// The first edit (close committed + INSERT successor) inherits it even
+    /// though the structural edit node carries `None`; a following in-place
+    /// advance leaves it intact (never re-set from the always-`None` edit node).
+    #[tokio::test]
+    async fn committed_veracity_survives_first_edit_then_in_place_advance() {
+        let (store, a) = fresh().await;
+        let committed = Snapshot::committed(2).unwrap().value();
+        let mut seed = located_node(&a, "n", committed, "committed", REGION_A);
+        seed.core.veracity = Some(0.5);
+        // Through the REAL public write path (`apply`), not `seed_raw`.
+        store
+            .apply(changeset(&a, seed))
+            .await
+            .expect("apply committed node with veracity");
+        let id = NodeIdBuilder::new(&a).segment("n").build();
+        let scope = Scope::Artifact(a.clone());
+
+        // FIRST edit: successor working row inherits committed Some(0.5).
+        let r1 = store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "n", 0, "edit1", REGION_A),
+                expected_snapshot: Snapshot::committed(2).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("first edit");
+        let head1 = store
+            .get_node(&scope, &id)
+            .await
+            .expect("head after first edit");
+        assert_eq!(
+            head1.core.veracity,
+            Some(0.5),
+            "first-edit successor carries committed veracity forward"
+        );
+
+        // IN-PLACE advance: veracity column untouched, still Some(0.5).
+        store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "n", 0, "edit2", REGION_A),
+                expected_snapshot: r1.new_snapshot,
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("in-place advance");
+        let head2 = store
+            .get_node(&scope, &id)
+            .await
+            .expect("head after in-place");
+        assert_eq!(
+            head2.core.veracity,
+            Some(0.5),
+            "in-place advance leaves veracity intact"
+        );
     }
 
     /// A mixed fold — 1 committed first-touch + 2 already-working siblings —

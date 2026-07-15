@@ -88,6 +88,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }

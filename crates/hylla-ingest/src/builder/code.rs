@@ -612,6 +612,7 @@ fn file_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) 
             name: file_segment.into(),
             locator: None,
             content: None,
+            veracity: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -627,6 +628,7 @@ fn anchor_node(id: &NodeId, scope: &Scope, stable_slug: &str, version: Snapshot)
             name: stable_slug.into(),
             locator: None,
             content: None,
+            veracity: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -647,6 +649,7 @@ fn decl_node(
             name: effective_name(&block.name).into(),
             locator: Some(block.locator.clone()),
             content: None,
+            veracity: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -662,6 +665,7 @@ fn import_target_node(id: &NodeId, scope: &Scope, target: &str, version: Snapsho
             name: target.into(),
             locator: None,
             content: None,
+            veracity: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -678,6 +682,7 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -
         algo_provenance: "hylla-ingest.code_builder@0.1.0".into(),
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
         version: SnapshotWindow::open(version),
     }
 }
@@ -692,6 +697,7 @@ fn import_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> 
         algo_provenance: "hylla-ingest.imports@0.1.0".into(),
         confidence: 0.6,
         confidence_tier: ConfidenceTier::Inferred,
+        veracity: None,
         version: SnapshotWindow::open(version),
     }
 }
@@ -709,6 +715,7 @@ fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> 
         algo_provenance: "hylla-ingest.rename_registry@0.1.0".into(),
         confidence: 0.8,
         confidence_tier: ConfidenceTier::Inferred,
+        veracity: None,
         version: SnapshotWindow::open(version),
     }
 }

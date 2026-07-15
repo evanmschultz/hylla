@@ -316,6 +316,7 @@ fn file_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) 
             name: file_segment.into(),
             locator: None,
             content: None,
+            veracity: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -331,6 +332,7 @@ fn anchor_node(id: &NodeId, scope: &Scope, stable_slug: &str, version: Snapshot)
             name: stable_slug.into(),
             locator: None,
             content: None,
+            veracity: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -352,6 +354,7 @@ fn section_node(
             name: title.into(),
             locator: Some(locator),
             content: None,
+            veracity: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -368,6 +371,7 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -
         algo_provenance: "hylla-ingest.doc_builder@0.1.0".into(),
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
         version: SnapshotWindow::open(version),
     }
 }
@@ -383,6 +387,7 @@ fn rename_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> 
         algo_provenance: "hylla-ingest.doc_rename_registry@0.1.0".into(),
         confidence: 0.8,
         confidence_tier: ConfidenceTier::Inferred,
+        veracity: None,
         version: SnapshotWindow::open(version),
     }
 }

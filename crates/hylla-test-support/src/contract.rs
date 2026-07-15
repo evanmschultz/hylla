@@ -48,8 +48,52 @@ where
     at_predicate_returns_closed_history_row(&mk_fresh_store).await;
     working_band_hidden_from_ranges_visible_to_exact_at(&mk_fresh_store).await;
     snapshot_version_mapping_roundtrip_and_conflict(&mk_fresh_store).await;
+    node_veracity_round_trips_through_the_port(&mk_fresh_store).await;
     working_advance_single_and_set_through_trait_object(&mk_fresh_store).await;
     search_and_vector_recall_smoke(&mk_fresh_store).await;
+}
+
+/// Weighted-graph port invariant (DL-33 OQ1): a node's `veracity` — a durable
+/// external-fact weight distinct from `confidence`/`activation` — must survive
+/// `apply` → `get_node` unchanged for BOTH the present-fact cases (`Some(0.0)`,
+/// `Some(0.5)`) AND the no-fact-asserted case (`None`, the truthful legacy
+/// value). Locked in the PORT suite so any adapter (the libsql adapter AND a
+/// future vector-less/Nebula seam) is held to round-tripping the weight, never
+/// silently coercing an unset weight to a fabricated `Some` or dropping a set
+/// one.
+async fn node_veracity_round_trips_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+
+    let cases = [
+        ("verac-zero", Some(0.0_f32)),
+        ("verac-half", Some(0.5_f32)),
+        ("verac-none", None),
+    ];
+    for (segment, veracity) in cases {
+        let mut node = make_node(&artifact, segment, 1);
+        node.core.veracity = veracity;
+        store
+            .apply(make_changeset(scope.clone(), vec![node.clone()]))
+            .await
+            .expect("apply node with a veracity variant");
+
+        let got = store
+            .get_node(&scope, &node.core.id)
+            .await
+            .expect("get_node round-trip");
+        assert_eq!(
+            got.core.veracity, veracity,
+            "{segment}: veracity must round-trip through the port exactly"
+        );
+    }
 }
 
 /// GDD working-band advance (single + set), exercised through a `&dyn Storage`

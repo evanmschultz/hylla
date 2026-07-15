@@ -108,6 +108,7 @@ mod tests {
                 name: name.into(),
                 locator: None,
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
@@ -260,6 +261,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: hylla_model::ConfidenceTier::Extracted,
+            veracity: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         };
         storage
@@ -305,6 +307,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: hylla_model::ConfidenceTier::Extracted,
+            veracity: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         };
         storage
@@ -433,6 +436,7 @@ mod tests {
                 name: format!("temporaltok {label}").into(),
                 locator: None,
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(snap),
             enrichment: None,

@@ -26,6 +26,7 @@ fn seed_node(name: &str, kind: &str) -> Node {
             name: name.into(),
             locator: None,
             content: None,
+            veracity: None,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
@@ -42,6 +43,7 @@ fn flags_edge(from: &NodeId, to: &NodeId, artifact: &ArtifactRef) -> Edge {
         algo_provenance: "test-fixture@0.0.0".into(),
         confidence: 0.7,
         confidence_tier: ConfidenceTier::Inferred,
+        veracity: None,
         version: SnapshotWindow::open(Snapshot::new(2)),
     }
 }

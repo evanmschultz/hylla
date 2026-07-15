@@ -161,6 +161,7 @@ mod tests {
                 name: slug.into(),
                 locator: None,
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -176,6 +177,7 @@ mod tests {
                 name: segment.into(),
                 locator: None,
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: None,
@@ -192,6 +194,7 @@ mod tests {
             algo_provenance: "human-curated".into(),
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         }
     }

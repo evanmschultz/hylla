@@ -92,6 +92,17 @@ pub struct SearchHit {
     pub language: Option<SmolStr>,
     /// Relevance score; adapter-defined scale, higher is more relevant.
     pub score: f32,
+    /// Durable external-fact weight of the matched node, `None` = no fact
+    /// asserted (weighted-graph ruling; DL-33). The keyword/FTS search path
+    /// projects it STRAIGHT from the `nodes.veracity` column so a reranker
+    /// (Wt4, `veracity·trust·activation` blend) never per-hit-fetches the node
+    /// just to read this. EXCEPTION: the pure vector-index capability smoke
+    /// (`node_embeddings` has no graph columns — like `kind`/`name`/`score`)
+    /// leaves it `None`; a caller wanting the weight there resolves it via
+    /// `get_node`. Wt4 (the reranker) is what actually consumes this field.
+    /// `#[serde(default)]` keeps pre-veracity hit JSON deserializing to `None`.
+    #[serde(default)]
+    pub veracity: Option<f32>,
 }
 
 #[cfg(test)]
@@ -196,9 +207,11 @@ mod tests {
             name: SmolStr::from("HandleRequest"),
             language: Some(SmolStr::from("go")),
             score: 0.87,
+            veracity: Some(0.5),
         };
         assert_eq!(hit.id, id);
         assert_eq!(hit.language.as_deref(), Some("go"));
         assert!(hit.score > 0.0);
+        assert_eq!(hit.veracity, Some(0.5));
     }
 }

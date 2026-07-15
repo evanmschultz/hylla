@@ -95,6 +95,7 @@ mod tests {
                 name: SmolStr::from(name),
                 locator: None,
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
@@ -151,6 +152,7 @@ mod tests {
             algo_provenance: SmolStr::from("tree-sitter@0.1.0"),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         });
 

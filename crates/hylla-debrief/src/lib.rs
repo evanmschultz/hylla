@@ -204,6 +204,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: hylla_model::ConfidenceTier::Extracted,
+            veracity: None,
             version: hylla_model::SnapshotWindow::open(hylla_model::Snapshot::new(1)),
         }];
         storage.apply(cs).await.expect("apply");
@@ -238,6 +239,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
             version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
         }
     }

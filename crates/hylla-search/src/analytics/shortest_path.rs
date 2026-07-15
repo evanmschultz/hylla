@@ -191,6 +191,7 @@ mod tests {
                 name: segment.into(),
                 locator: None,
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(snap),
             enrichment: None,
@@ -211,6 +212,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
             version: SnapshotWindow::open(snap),
         }
     }

@@ -88,6 +88,7 @@ fn mk_node(
                 file_norm_hash: HashHex::parse(norm_hash(&XxHasher, src.as_bytes())).unwrap(),
             }),
             content: None,
+            veracity: None,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,

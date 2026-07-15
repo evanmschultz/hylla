@@ -71,6 +71,7 @@ async fn edit_then_changed_range_reingest_updates_graph_and_leaves_summary_untou
             name: "a".into(),
             locator: Some(locator_for(path.as_str(), GO_SRC, "func a() {}")),
             content: None,
+            veracity: None,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: Some(Enrichment {
@@ -181,6 +182,7 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
             name: "Widget".into(),
             locator: None,
             content: None,
+            veracity: None,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: Some(Enrichment {
@@ -201,6 +203,7 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
             name: "Helper".into(),
             locator: None,
             content: None,
+            veracity: None,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
@@ -214,6 +217,7 @@ async fn rename_migrates_edges_and_keeps_summary_consistent_through_storage() {
         algo_provenance: "tree-sitter@0.1.0".into(),
         confidence: 0.95,
         confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
         version: SnapshotWindow::open(Snapshot::new(1)),
     };
 
@@ -327,6 +331,7 @@ async fn intersection_reingest_keeps_siblings_exact_after_an_edit() {
             name: needle.into(),
             locator: Some(locator_for(path.as_str(), GO_SRC, needle)),
             content: None,
+            veracity: None,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
@@ -434,6 +439,7 @@ fn qa_node(
                 file_norm_hash: HashHex::parse(norm_hash(&XxHasher, src.as_bytes())).unwrap(),
             }),
             content: None,
+            veracity: None,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,
@@ -808,6 +814,7 @@ async fn enclosing_node_stays_editable_after_an_inner_edit() {
                 file_norm_hash: HashHex::parse(norm_hash(&XxHasher, RS_SRC.as_bytes())).unwrap(),
             }),
             content: None,
+            veracity: None,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,

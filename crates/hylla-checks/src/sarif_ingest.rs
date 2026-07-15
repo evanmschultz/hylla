@@ -157,6 +157,7 @@ pub async fn land_findings(
                 name: format!("{}: {}", finding.tool_name, finding.rule_id).into(),
                 locator: None,
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
@@ -172,6 +173,7 @@ pub async fn land_findings(
                 algo_provenance: SARIF_INGEST_PROVENANCE.into(),
                 confidence: 0.7,
                 confidence_tier: ConfidenceTier::Inferred,
+                veracity: None,
                 version: SnapshotWindow::open(version),
             });
             edged += 1;
@@ -265,6 +267,7 @@ mod tests {
                 name: name.into(),
                 locator: Some(locator),
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,

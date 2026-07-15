@@ -578,6 +578,7 @@ async fn link_corpus_preserves_a_human_curated_edge_and_demotes_the_losing_candi
         algo_provenance: SmolStr::from(hylla_concept::HUMAN_CURATED_PROVENANCE),
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
         version: SnapshotWindow::open(Snapshot::new(1)),
     };
     store

@@ -243,6 +243,10 @@ fn embedding_row_to_hit(row: &Row) -> Result<SearchHit, LibsqlError> {
         name: "".into(),
         language: None,
         score: 0.0,
+        // `node_embeddings` is a pure vector index, not a graph projection —
+        // like `kind`/`name`/`score`, `veracity` is left unset here; a caller
+        // wanting it looks the node up via `get_node`.
+        veracity: None,
     })
 }
 

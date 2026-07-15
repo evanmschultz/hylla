@@ -463,6 +463,7 @@ impl Storage for InMemoryStorage {
                 name: row.node.core.name.clone(),
                 language: None,
                 score: 1.0,
+                veracity: row.node.core.veracity,
             })
             .collect();
         Ok(Page::complete(hits))
@@ -532,6 +533,7 @@ async fn default_advance_working_impls_are_unsupported() {
                 name: "n".into(),
                 locator: None,
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(Snapshot::committed(2).expect("committed(2)")),
             enrichment: None,

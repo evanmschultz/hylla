@@ -163,6 +163,7 @@ pub async fn land_drift_findings(
                 name: format!("{}: {}", drift.package, drift_kind_rule_id(drift.kind)).into(),
                 locator: None,
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(version),
             enrichment: None,
@@ -178,6 +179,7 @@ pub async fn land_drift_findings(
                 algo_provenance: DRIFT_PROVENANCE.into(),
                 confidence: 1.0,
                 confidence_tier: ConfidenceTier::Extracted,
+                veracity: None,
                 version: SnapshotWindow::open(version),
             });
             edged += 1;

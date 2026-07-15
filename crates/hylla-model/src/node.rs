@@ -60,7 +60,11 @@ where
 }
 
 /// Errors validating a [`NodeCore`] or [`Node`].
-#[derive(Debug, Error, PartialEq, Eq)]
+///
+/// `Eq` is deliberately NOT derived: [`NodeError::VeracityOutOfRange`] carries
+/// an `f32` (no total order/`Eq`), mirroring [`crate::edge::EdgeError`]'s
+/// `ConfidenceOutOfRange`. `PartialEq` is enough for the crate's assertions.
+#[derive(Debug, Error, PartialEq)]
 pub enum NodeError {
     /// `kind` names the node's structural role (e.g. `code.Function`,
     /// `doc.Page`) and is required for every node.
@@ -73,12 +77,24 @@ pub enum NodeError {
     /// Propagated from the node's optional [`Locator`], if present.
     #[error("node locator invalid: {0}")]
     InvalidLocator(#[from] LocatorError),
+    /// `veracity`, when present, is a durable external-fact weight defined on
+    /// `[0.0, 1.0]` (DL-33 OQ1) — mirrors [`crate::edge::EdgeError`]'s
+    /// `ConfidenceOutOfRange`. `None` (no external fact) is always valid;
+    /// out-of-band `Some` fails loud, never clamped.
+    #[error("node veracity must be within [0.0, 1.0], got {value}")]
+    VeracityOutOfRange {
+        /// The offending out-of-range value.
+        value: f32,
+    },
 }
 
 /// The pure identity + locator shape shared by every consumer that only
 /// needs to know "which node, what kind, where" without caring about
 /// enrichment or version state (e.g. dependency-graph leveling).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// `Eq` intentionally NOT derived: the `veracity: Option<f32>` field has no
+// total-order/`Eq` (mirrors `Edge`, which is `PartialEq`-only for the same
+// reason). `PartialEq` covers every equality assertion in the crate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeCore {
     /// Stable hierarchical identifier (SPEC §6.9).
     pub id: NodeId,
@@ -98,6 +114,15 @@ pub struct NodeCore {
     /// duplicate storage (per the content-duplication invariant, SPEC
     /// around line 55).
     pub content: Option<String>,
+    /// Durable external-fact weight in `[0.0, 1.0]` (weighted-graph ruling
+    /// 2026-07-12; DL-33 OQ1) — `veracity` ≠ `confidence` (provenance trust)
+    /// ≠ `activation` (usage). `None` = NO external fact asserted, the ONLY
+    /// truthful legacy value: writing `1.0` as a fabricated measurement is
+    /// forbidden (OQ1). Flows through `apply()`; validated in `[0.0, 1.0]`
+    /// fail-loud. `#[serde(default)]` keeps pre-veracity JSON (no field)
+    /// deserializing to `None`.
+    #[serde(default)]
+    pub veracity: Option<f32>,
 }
 
 impl Validate for NodeCore {
@@ -113,13 +138,21 @@ impl Validate for NodeCore {
         if let Some(locator) = &self.locator {
             locator.validate()?;
         }
+        if let Some(v) = self.veracity
+            && !(0.0..=1.0).contains(&v)
+        {
+            return Err(NodeError::VeracityOutOfRange { value: v });
+        }
         Ok(())
     }
 }
 
 /// A full graph node: identity/locator plus version lineage and (once
 /// enriched) the flat enrichment predicates.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// `Eq` intentionally NOT derived: the `veracity: Option<f32>` field has no
+// total-order/`Eq` (mirrors `Edge`, which is `PartialEq`-only for the same
+// reason). `PartialEq` covers every equality assertion in the crate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     /// Identity, kind, and locator.
     pub core: NodeCore,
@@ -174,6 +207,7 @@ mod tests {
             name: SmolStr::from("do_thing"),
             locator: Some(locator()),
             content: None,
+            veracity: None,
         }
     }
 
@@ -207,6 +241,58 @@ mod tests {
             n.validate().unwrap_err(),
             NodeError::InvalidLocator(_)
         ));
+    }
+
+    #[test]
+    fn veracity_none_is_valid_and_is_the_default_serde_shape() {
+        let mut n = node_core();
+        n.veracity = None;
+        assert!(n.validate().is_ok());
+        // Pre-veracity JSON (field absent) must deserialize to None via serde
+        // default. Derive the legacy shape by removing the field from the
+        // parsed object (field-order independent) rather than string-replacing
+        // a specific serialization or hardcoding NodeId/Scope wire shape.
+        let mut value = serde_json::to_value(&n).expect("serialize");
+        value
+            .as_object_mut()
+            .expect("node serializes to a JSON object")
+            .remove("veracity")
+            .expect("current serialization carries the veracity field");
+        assert!(
+            value.get("veracity").is_none(),
+            "legacy JSON omits the field"
+        );
+        let back: NodeCore = serde_json::from_value(value).expect("legacy JSON without veracity");
+        assert_eq!(back.veracity, None);
+    }
+
+    #[test]
+    fn veracity_boundary_values_are_accepted() {
+        let mut n = node_core();
+        n.veracity = Some(0.0);
+        assert!(n.validate().is_ok());
+        n.veracity = Some(1.0);
+        assert!(n.validate().is_ok());
+    }
+
+    #[test]
+    fn veracity_above_one_is_rejected() {
+        let mut n = node_core();
+        n.veracity = Some(1.5);
+        assert_eq!(
+            n.validate().unwrap_err(),
+            NodeError::VeracityOutOfRange { value: 1.5 }
+        );
+    }
+
+    #[test]
+    fn veracity_below_zero_is_rejected() {
+        let mut n = node_core();
+        n.veracity = Some(-0.1);
+        assert_eq!(
+            n.validate().unwrap_err(),
+            NodeError::VeracityOutOfRange { value: -0.1 }
+        );
     }
 
     #[test]

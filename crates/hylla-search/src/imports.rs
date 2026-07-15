@@ -110,6 +110,9 @@ pub async fn imports_find(
             // limitation) — `None` here for the same honest reason.
             language: None,
             score: IMPORT_HIT_SCORE,
+            // Import-facet projection carries no external-fact weight (this
+            // path doesn't read the node's veracity column) — `None`.
+            veracity: None,
         });
     }
 
@@ -177,6 +180,7 @@ mod tests {
                 name: name.into(),
                 locator: None,
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
@@ -208,6 +212,7 @@ mod tests {
                     file_norm_hash: hash,
                 }),
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
@@ -224,6 +229,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }
@@ -308,6 +314,7 @@ mod tests {
             algo_provenance: "tree-sitter@0.1.0".into(),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         };
 

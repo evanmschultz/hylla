@@ -234,6 +234,7 @@ mod tests {
             algo_provenance: SmolStr::from(algo_provenance),
             confidence,
             confidence_tier: tier,
+            veracity: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }

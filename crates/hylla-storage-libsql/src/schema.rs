@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     review_due INTEGER,
     review_pass INTEGER,
     content TEXT,
+    veracity REAL,
     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
 );
 
@@ -81,6 +82,7 @@ CREATE TABLE IF NOT EXISTS edges (
     algo_provenance TEXT NOT NULL,
     confidence REAL NOT NULL,
     confidence_tier TEXT NOT NULL,
+    veracity REAL,
     version_start INTEGER NOT NULL,
     version_end INTEGER,
     PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
@@ -163,6 +165,7 @@ impl LibsqlStorage {
         self.conn.execute_batch(SCHEMA_SQL).await?;
         self.ensure_enrichment_columns().await?;
         self.ensure_snapshot_version_scheme_column().await?;
+        self.ensure_veracity_columns().await?;
         self.conn.execute_batch(ENRICHMENT_INDEX_SQL).await?;
         self.ensure_search_schema().await?;
         self.ensure_vector_schema().await?;
@@ -210,6 +213,51 @@ impl LibsqlStorage {
             self.conn
                 .execute("ALTER TABLE snapshot_versions ADD COLUMN scheme TEXT", ())
                 .await?;
+        }
+        Ok(())
+    }
+
+    /// Additively grows a pre-existing `nodes` AND `edges` table with the
+    /// nullable `veracity REAL` column (weighted-graph ruling; DL-33 OQ1/OQ2).
+    /// Fresh databases already carry it from `CREATE TABLE`; this only fires on
+    /// a database shaped before the column existed.
+    ///
+    /// TOUCHES ZERO ROWS on purpose: `NULL` IS the truthful legacy value —
+    /// a pre-veracity row asserted NO external fact, and `row_to_node`/
+    /// `row_to_edge` hydrate `NULL` → `None`. Backfilling any number (e.g.
+    /// `1.0`) would fabricate a measurement, exactly what OQ1 forbids — so,
+    /// unlike the enrichment backfill, there is no `UPDATE`.
+    ///
+    /// Idempotent per table: reads `pragma_table_info` first and only
+    /// `ALTER TABLE ... ADD COLUMN` when `veracity` is genuinely absent (SQLite
+    /// has no `ADD COLUMN IF NOT EXISTS`; re-adding is a hard error, so the
+    /// presence check is load-bearing), mirroring
+    /// [`Self::ensure_snapshot_version_scheme_column`].
+    ///
+    /// # Errors
+    /// [`LibsqlError::Backend`] if a `pragma_table_info` query or an
+    /// `ALTER TABLE` fails.
+    async fn ensure_veracity_columns(&self) -> Result<(), LibsqlError> {
+        for table in ["nodes", "edges"] {
+            let mut present = false;
+            let mut rows = self
+                .conn
+                .query(
+                    &format!("SELECT name FROM pragma_table_info('{table}')"),
+                    (),
+                )
+                .await?;
+            while let Some(row) = rows.next().await? {
+                if row.get::<String>(0)? == "veracity" {
+                    present = true;
+                    break;
+                }
+            }
+            if !present {
+                self.conn
+                    .execute(&format!("ALTER TABLE {table} ADD COLUMN veracity REAL"), ())
+                    .await?;
+            }
         }
         Ok(())
     }
@@ -444,5 +492,162 @@ mod tests {
         assert_eq!(row.get::<String>(0).expect("status"), "enriched");
         assert_eq!(row.get::<i64>(1).expect("review_due"), 1);
         assert_eq!(row.get::<i64>(2).expect("review_pass"), 7);
+    }
+
+    /// Wt1 AC3 upgrade-path proof: a database whose `nodes`/`edges` tables were
+    /// shaped BEFORE `veracity` existed must open fine after
+    /// [`LibsqlStorage::ensure_schema`] adds the column additively, and its
+    /// legacy rows must hydrate `veracity = None` THROUGH the real
+    /// `row_to_node`/`row_to_edge` read path — NULL is the truthful legacy value
+    /// (no external fact), never a fabricated backfill.
+    ///
+    /// The legacy fixture uses the EXACT tokens the adapter itself writes
+    /// (`scope_columns`/apply): lowercase `scope_kind` (`artifact`/`corpus`),
+    /// corpus rows carrying the EMPTY-string `artifact_id`/`branch` sentinel,
+    /// and `artifact@branch/segment` node ids — so the rows survive
+    /// `scope_from_columns`/`parse_node_id` hydration rather than only a raw
+    /// `SELECT veracity` (which never exercised the reader). A corpus row is
+    /// included to lock the empty-`artifact_id` hydration path too.
+    #[tokio::test]
+    async fn ensure_schema_adds_veracity_column_additively_and_legacy_rows_hydrate_none() {
+        use std::num::NonZeroU32;
+
+        use hylla_model::{ArtifactRef, EdgeQuery, NodeIdBuilder, NodeQuery, Scope};
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+
+        // Real stored identity shapes: an artifact scope keyed by
+        // (artifact_id, branch), plus a corpus row the adapter writes with the
+        // empty-string artifact_id/branch sentinel.
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").expect("valid ref");
+        let node_id = NodeIdBuilder::new(&artifact).segment("f").build();
+        let from_id = NodeIdBuilder::new(&artifact).segment("n1").build();
+        let to_id = NodeIdBuilder::new(&artifact).segment("n2").build();
+        let corpus_id = NodeIdBuilder::new(&artifact).segment("concept").build();
+
+        // Pre-veracity table shapes (no `veracity` column).
+        storage
+            .conn
+            .execute_batch(
+                r#"
+                CREATE TABLE nodes (
+                    scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
+                    node_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
+                    file_path TEXT, locator_json TEXT,
+                    version_start INTEGER NOT NULL, version_end INTEGER,
+                    enrichment_json TEXT, content TEXT,
+                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+                );
+                CREATE TABLE edges (
+                    scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
+                    from_id TEXT NOT NULL, to_id TEXT NOT NULL, edge_family TEXT NOT NULL,
+                    relation_kind TEXT NOT NULL DEFAULT '', algo_provenance TEXT NOT NULL,
+                    confidence REAL NOT NULL, confidence_tier TEXT NOT NULL,
+                    version_start INTEGER NOT NULL, version_end INTEGER,
+                    PRIMARY KEY (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
+                );
+                "#,
+            )
+            .await
+            .expect("seed pre-veracity table shapes");
+
+        // Bound-param inserts with the adapter's real tokens (lowercase
+        // scope_kind; corpus row = empty artifact_id/branch).
+        storage
+            .conn
+            .execute(
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                 VALUES ('artifact', ?1, 'main', ?2, 'code.Function', 'f', 1)",
+                ("github.com/me/foo", node_id.as_str()),
+            )
+            .await
+            .expect("seed legacy artifact node");
+        storage
+            .conn
+            .execute(
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                 VALUES ('corpus', '', '', ?1, 'concept.Concept', 'c', 1)",
+                [corpus_id.as_str()],
+            )
+            .await
+            .expect("seed legacy corpus node");
+        storage
+            .conn
+            .execute(
+                "INSERT INTO edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family,
+                    relation_kind, algo_provenance, confidence, confidence_tier, version_start)
+                 VALUES ('artifact', ?1, 'main', ?2, ?3, 'depends_on', 'imports', 'ts@0.1.0', 0.9, 'EXTRACTED', 1)",
+                ("github.com/me/foo", from_id.as_str(), to_id.as_str()),
+            )
+            .await
+            .expect("seed legacy artifact edge");
+
+        // The upgrade opens fine and adds the column additively.
+        storage
+            .ensure_schema()
+            .await
+            .expect("ensure_schema upgrade");
+
+        let limit = NonZeroU32::new(16).expect("non-zero");
+
+        // Artifact node hydrates through `row_to_node` with veracity None.
+        let art_page = storage
+            .nodes_page(
+                NodeQuery {
+                    scope: Some(Scope::Artifact(artifact.clone())),
+                    ..Default::default()
+                },
+                limit,
+                None,
+            )
+            .await
+            .expect("read legacy artifact node");
+        let art = art_page
+            .items
+            .iter()
+            .find(|n| n.core.id == node_id)
+            .expect("legacy artifact node hydrates");
+        assert_eq!(
+            art.core.veracity, None,
+            "artifact node hydrates None veracity"
+        );
+
+        // Corpus node (empty artifact_id sentinel) hydrates through the same
+        // reader with veracity None.
+        let corpus_page = storage
+            .nodes_page(
+                NodeQuery {
+                    scope: Some(Scope::Corpus),
+                    ..Default::default()
+                },
+                limit,
+                None,
+            )
+            .await
+            .expect("read legacy corpus node");
+        let corpus = corpus_page
+            .items
+            .iter()
+            .find(|n| n.core.id == corpus_id)
+            .expect("legacy corpus node hydrates");
+        assert_eq!(
+            corpus.core.veracity, None,
+            "corpus node hydrates None veracity"
+        );
+
+        // Edge hydrates through `row_to_edge` with veracity None.
+        let edge_page = storage
+            .edges_page(
+                EdgeQuery {
+                    scope: Some(Scope::Artifact(artifact)),
+                    ..Default::default()
+                },
+                limit,
+                None,
+            )
+            .await
+            .expect("read legacy edge");
+        let edge = edge_page.items.first().expect("legacy edge hydrates");
+        assert_eq!(edge.veracity, None, "edge hydrates None veracity");
     }
 }

@@ -204,6 +204,7 @@ fn doc_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) -
             name: file_segment.into(),
             locator: None,
             content: None,
+            veracity: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -227,6 +228,7 @@ fn page_node(id: &NodeId, scope: &Scope, index: usize, version: Snapshot, text: 
             name: format!("page-{index}").into(),
             locator: None,
             content: (!text.is_empty()).then_some(text),
+            veracity: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -243,6 +245,7 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -
         algo_provenance: "hylla-ingest.docload_builder@0.1.0".into(),
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
         version: SnapshotWindow::open(version),
     }
 }

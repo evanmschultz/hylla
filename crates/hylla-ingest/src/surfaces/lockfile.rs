@@ -132,6 +132,7 @@ impl SurfaceWalker for LockfileWalker {
                     name: name.into(),
                     locator: Some(locator),
                     content: None,
+                    veracity: None,
                 },
                 version: SnapshotWindow::open(version),
                 enrichment: None,

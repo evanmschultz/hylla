@@ -109,11 +109,12 @@ impl LibsqlStorage {
     /// at the node's SAME `version_start` (§1.1.24's ratified
     /// enrichment-in-place), which the version/region gate cannot see. So the
     /// batch's `enrichment` fields are NOT trusted from the caller's
-    /// (possibly stale) read — [`graft_open_enrichment`] re-reads every batch
-    /// node's currently-open enrichment INSIDE this same transaction and
-    /// carries that forward, making "structural re-ingest never touches
-    /// enrichment" hold at commit time, not merely at read time. A concurrent
-    /// summary submit is therefore never silently reverted.
+    /// (possibly stale) read — [`graft_open_carryforward`] re-reads every batch
+    /// node's currently-open enrichment AND `veracity` INSIDE this same
+    /// transaction and carries them forward, making "structural re-ingest never
+    /// touches enrichment or veracity" hold at commit time, not merely at read
+    /// time. A concurrent summary submit or veracity write is therefore never
+    /// silently reverted (lost update).
     ///
     /// # Errors
     /// - [`LibsqlError::CasDrift`] if `expect`'s node has no open row, drifted
@@ -162,13 +163,14 @@ impl LibsqlStorage {
                 Err(e) => return Err(e),
             }
 
-            // Same-transaction enrichment graft (see the method doc): the
-            // open rows read here are pinned by this IMMEDIATE transaction's
-            // write lock, so a concurrent in-place summary submit either
-            // happened-before (and is carried forward) or serializes after
-            // this whole CAS write. Re-run on every retry attempt — each
-            // fresh transaction sees fresh state.
-            match graft_open_enrichment(&tx, scope_kind, artifact_id, branch, &mut cs.nodes).await {
+            // Same-transaction enrichment+veracity graft (see the method doc):
+            // the open rows read here are pinned by this IMMEDIATE transaction's
+            // write lock, so a concurrent in-place summary submit / veracity
+            // write either happened-before (and is carried forward) or
+            // serializes after this whole CAS write. Re-run on every retry
+            // attempt — each fresh transaction sees fresh state.
+            match graft_open_carryforward(&tx, scope_kind, artifact_id, branch, &mut cs.nodes).await
+            {
                 Ok(()) => {}
                 Err(e) if is_retryable_lock(&e) && attempt < CAS_BUSY_MAX_ATTEMPTS => {
                     drop(tx);
@@ -366,18 +368,21 @@ async fn write_batch(
     Ok(windows_closed)
 }
 
-/// Replaces every batch node's `enrichment` with its identity's CURRENTLY
-/// open-row enrichment, read inside the caller's `IMMEDIATE` transaction —
+/// Replaces every batch node's `enrichment` AND `veracity` with its identity's
+/// CURRENTLY open-row values, read inside the caller's `IMMEDIATE` transaction —
 /// the [`LibsqlStorage::apply_cas`] graft that keeps a concurrent in-place
-/// `hylla_submit_summary` (same `version_start`, invisible to the CAS gate)
-/// from being clobbered by a structural batch built from a stale read. A node
-/// with no open row (freshly minted in this batch) keeps whatever the caller
-/// supplied.
+/// `hylla_submit_summary` (same `version_start`, invisible to the CAS gate) or
+/// a prior veracity write from being clobbered by a structural batch built from
+/// a stale read. `veracity` is grafted for the SAME reason as `enrichment`: a
+/// structural re-ingest node carries no external-fact weight, so upserting it
+/// unguarded would silently NULL a durable value the open row held (lost
+/// update). A node with no open row (freshly minted in this batch) keeps
+/// whatever the caller supplied.
 ///
 /// # Errors
 /// [`LibsqlError::Backend`]/[`LibsqlError::Json`] on a libsql or
 /// enrichment-deserialization failure.
-async fn graft_open_enrichment(
+async fn graft_open_carryforward(
     tx: &Transaction,
     scope_kind: &str,
     artifact_id: &str,
@@ -387,7 +392,7 @@ async fn graft_open_enrichment(
     for node in nodes {
         let mut rows = tx
             .query(
-                "SELECT enrichment_json FROM nodes
+                "SELECT enrichment_json, veracity FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                    AND version_end IS NULL",
                 (scope_kind, artifact_id, branch, node.core.id.as_str()),
@@ -401,6 +406,10 @@ async fn graft_open_enrichment(
             .as_deref()
             .map(serde_json::from_str::<Enrichment>)
             .transpose()?;
+        // f64→f32 narrow, mirroring `row_to_node` hydration; a stored value is
+        // already range-validated so it round-trips without a re-check.
+        let veracity: Option<f64> = row.get(1)?;
+        node.core.veracity = veracity.map(|v| v as f32);
     }
     Ok(())
 }
@@ -534,13 +543,16 @@ async fn apply_node(
     let review_pass = node.enrichment.as_ref().map(|e| i64::from(e.review_pass));
     let version_end = node.version.version_end.map(Snapshot::value);
     let content = node.core.content.clone();
+    // Durable external-fact weight (DL-33 OQ1); `None` stores SQL NULL — the
+    // truthful "no fact asserted" legacy value, never a fabricated number.
+    let veracity = node.core.veracity.map(f64::from);
 
     tx.execute(
         "INSERT INTO nodes
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
              locator_json, version_start, version_end, enrichment_json,
-             enrichment_status, review_due, review_pass, content)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             enrichment_status, review_due, review_pass, content, veracity)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT (scope_kind, artifact_id, branch, node_id, version_start) DO UPDATE SET
             kind = excluded.kind,
             name = excluded.name,
@@ -551,7 +563,8 @@ async fn apply_node(
             enrichment_status = excluded.enrichment_status,
             review_due = excluded.review_due,
             review_pass = excluded.review_pass,
-            content = excluded.content",
+            content = excluded.content,
+            veracity = excluded.veracity",
         (
             scope_kind,
             artifact_id,
@@ -568,6 +581,7 @@ async fn apply_node(
             review_due,
             review_pass,
             content,
+            veracity,
         ),
     )
     .await?;
@@ -608,17 +622,22 @@ async fn apply_edge(
     .await?;
 
     let version_end = edge.version.version_end.map(Snapshot::value);
+    // Durable external-fact weight (DL-33 OQ2). The field exists NOW so the
+    // column + wire shape are fixed, but production code leaves it `None`
+    // (stored SQL NULL) until EG1 — round-tripped faithfully regardless.
+    let veracity = edge.veracity.map(f64::from);
 
     tx.execute(
         "INSERT INTO edges
             (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
-             algo_provenance, confidence, confidence_tier, version_start, version_end)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             algo_provenance, confidence, confidence_tier, veracity, version_start, version_end)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind, version_start)
          DO UPDATE SET
             algo_provenance = excluded.algo_provenance,
             confidence = excluded.confidence,
             confidence_tier = excluded.confidence_tier,
+            veracity = excluded.veracity,
             version_end = excluded.version_end",
         (
             scope_kind,
@@ -631,6 +650,7 @@ async fn apply_edge(
             edge.algo_provenance.as_str(),
             f64::from(edge.confidence),
             confidence_tier_str(edge.confidence_tier),
+            veracity,
             new_start,
             version_end,
         ),
@@ -813,6 +833,7 @@ mod tests {
                 name: "thing".into(),
                 locator: None,
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
@@ -1057,6 +1078,74 @@ mod tests {
         );
     }
 
+    /// Wt1 AC1: node `veracity` round-trips through real libsql for the full
+    /// boundary set `Some(0.0)`/`Some(0.5)`/`None` — reads hydrate EXACTLY what
+    /// was written (`Some(0.0)` is a real asserted zero-fact, distinct from
+    /// `None` = no fact). Each identity is distinct so all three coexist.
+    #[tokio::test]
+    async fn node_veracity_round_trips_some_and_none_through_libsql() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let cases = [
+            ("verac_zero", Some(0.0f32)),
+            ("verac_half", Some(0.5)),
+            ("verac_none", None),
+        ];
+
+        let mut nodes = Vec::new();
+        for (segment, veracity) in cases {
+            let mut n = node_at(1);
+            n.core.id = NodeIdBuilder::new(&artifact()).segment(segment).build();
+            n.core.name = segment.into();
+            n.core.veracity = veracity;
+            nodes.push(n);
+        }
+        storage
+            .apply(changeset_with(nodes))
+            .await
+            .expect("apply three veracity variants");
+
+        for (segment, expected) in cases {
+            let back = storage
+                .get_node(
+                    &scope,
+                    &NodeIdBuilder::new(&artifact()).segment(segment).build(),
+                )
+                .await
+                .expect("read back");
+            assert_eq!(
+                back.core.veracity, expected,
+                "{segment}: veracity hydrates exactly"
+            );
+        }
+    }
+
+    /// Wt1 AC2: an out-of-range `Some` veracity is rejected typed with ZERO
+    /// writes (validate-all-before-any-write) — never silently clamped.
+    #[tokio::test]
+    async fn out_of_range_veracity_is_rejected_before_any_write() {
+        for bad in [1.5f32, -0.1] {
+            let storage = store().await;
+            let mut n = node_at(1);
+            n.core.veracity = Some(bad);
+            let err = storage
+                .apply(changeset_with(vec![n]))
+                .await
+                .expect_err("out-of-range veracity must be rejected");
+            assert!(
+                matches!(err, LibsqlError::Validation(_)),
+                "typed, got {err:?}"
+            );
+            let mut rows = storage
+                .conn
+                .query("SELECT COUNT(*) FROM nodes", ())
+                .await
+                .unwrap();
+            let count: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
+            assert_eq!(count, 0, "rejected apply wrote nothing for {bad}");
+        }
+    }
+
     /// Builds an enriched node under a distinct identity `segment`, carrying a
     /// fully-populated [`Enrichment`] record for round-trip / filter proofs.
     fn enriched_node(segment: &str, status: EnrichmentStatus, review_pass: u32) -> Node {
@@ -1069,6 +1158,7 @@ mod tests {
                 name: segment.into(),
                 locator: None,
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: Some(Enrichment {
@@ -1207,6 +1297,7 @@ mod tests {
                     file_norm_hash: HashHex::parse(FILE_HASH).unwrap(),
                 }),
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
@@ -1454,6 +1545,61 @@ mod tests {
                 head.enrichment.as_ref().map(|e| e.summary.as_str()),
                 Some(summary),
                 "{segment}: the concurrent submit survives the structural CAS batch"
+            );
+        }
+    }
+
+    /// Wt1 fix-round (lost-update): a `veracity` written IN PLACE at the same
+    /// `version_start` is invisible to the CAS gate exactly like an enrichment
+    /// submit. The same-transaction graft must carry it into the structural
+    /// batch (built from a STALE `veracity = None` read) so HEAD never silently
+    /// NULLs a durable external-fact weight.
+    #[tokio::test]
+    async fn apply_cas_grafts_a_concurrent_in_place_veracity_write() {
+        let storage = store().await;
+
+        // A (edited) + B (sibling) open at v1 — the state the GDD edit READ.
+        let a_v1 = located_node_seg("located", 1, REGION_A);
+        let b_v1 = located_node_seg("sibling", 1, REGION_B);
+        storage
+            .apply(changeset_with(vec![a_v1.clone(), b_v1.clone()]))
+            .await
+            .expect("seed A + B at v1");
+
+        // Concurrent veracity writes land IN PLACE at v1 (same version_start /
+        // region_hash) AFTER the edit's read but BEFORE its CAS write.
+        let mut a_verac = a_v1.clone();
+        a_verac.core.veracity = Some(0.5);
+        let mut b_verac = b_v1.clone();
+        b_verac.core.veracity = Some(0.9);
+        storage
+            .apply(changeset_with(vec![a_verac, b_verac]))
+            .await
+            .expect("in-place veracity writes at v1");
+
+        // Structural batch built from the STALE read: veracity = None on both.
+        let report = storage
+            .apply_cas(
+                changeset_with(vec![
+                    located_node_seg("located", 2, REGION_B),
+                    located_node_seg("sibling", 2, REGION_B),
+                ]),
+                expectation(1, REGION_A),
+            )
+            .await
+            .expect("CAS gate passes — the in-place veracity write is invisible to it");
+        assert_eq!(report.windows_closed, 2);
+
+        // HEAD (v2) retains BOTH grafted weights — never a silent NULL.
+        let scope = Scope::Artifact(artifact());
+        for (segment, veracity) in [("located", 0.5f32), ("sibling", 0.9f32)] {
+            let id = NodeIdBuilder::new(&artifact()).segment(segment).build();
+            let head = storage.get_node(&scope, &id).await.expect("HEAD row");
+            assert_eq!(head.version.version_start, Snapshot::new(2));
+            assert_eq!(
+                head.core.veracity,
+                Some(veracity),
+                "{segment}: the concurrent veracity write survives the structural CAS batch"
             );
         }
     }

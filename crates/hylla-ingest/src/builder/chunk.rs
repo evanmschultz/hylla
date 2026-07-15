@@ -315,6 +315,7 @@ fn chunk_node(id: &NodeId, scope: &Scope, name: &str, content: String, version: 
             name: name.into(),
             locator: None,
             content: Some(content),
+            veracity: None,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,
@@ -331,6 +332,7 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -
         algo_provenance: "hylla-ingest.chunk_builder@0.1.0".into(),
         confidence: 1.0,
         confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
         version: SnapshotWindow::open(version),
     }
 }

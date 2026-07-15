@@ -127,6 +127,12 @@ pub enum EdgeError {
     /// ceiling (SPEC §7).
     #[error("edge confidence must be within [0.0, 1.0], got {value}")]
     ConfidenceOutOfRange { value: f32 },
+    /// `veracity`, when present, is a durable external-fact weight on
+    /// `[0.0, 1.0]` (weighted-graph ruling; DL-33 OQ1) — mirrors
+    /// `ConfidenceOutOfRange`. `None` (no external fact) always valid;
+    /// out-of-band `Some` fails loud.
+    #[error("edge veracity must be within [0.0, 1.0], got {value}")]
+    VeracityOutOfRange { value: f32 },
 }
 
 /// A directed, provenance-carrying relationship between two nodes.
@@ -151,6 +157,15 @@ pub struct Edge {
     pub confidence: f32,
     /// Coarse trust bucket derived from how the edge was sourced.
     pub confidence_tier: ConfidenceTier,
+    /// Durable external-fact weight in `[0.0, 1.0]` (weighted-graph ruling
+    /// 2026-07-12; DL-33 OQ2) — `veracity` ≠ `confidence`. Field exists NOW
+    /// so the storage column + wire shape are fixed, but STAYS `None`: no
+    /// production path writes `Some` on edges until EG1 (eval-gated TrustRank,
+    /// DEFERRED.md). `None` = no external fact asserted. Validated in
+    /// `[0.0, 1.0]` fail-loud; `#[serde(default)]` keeps pre-veracity JSON
+    /// deserializing to `None`.
+    #[serde(default)]
+    pub veracity: Option<f32>,
     /// The `(version_start, version_end)` lineage window this edge is valid
     /// for.
     pub version: SnapshotWindow,
@@ -193,6 +208,11 @@ impl Validate for Edge {
                 value: self.confidence,
             });
         }
+        if let Some(v) = self.veracity
+            && !(0.0..=1.0).contains(&v)
+        {
+            return Err(EdgeError::VeracityOutOfRange { value: v });
+        }
         Ok(())
     }
 }
@@ -219,6 +239,7 @@ mod tests {
             algo_provenance: SmolStr::from("tree-sitter@0.1.0"),
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }
@@ -330,6 +351,52 @@ mod tests {
         assert!(e.validate().is_ok());
         e.confidence = 1.0;
         assert!(e.validate().is_ok());
+    }
+
+    #[test]
+    fn veracity_none_is_valid_and_defaults_from_legacy_json() {
+        let e = edge();
+        assert_eq!(e.veracity, None);
+        assert!(e.validate().is_ok());
+        // Field absent in pre-veracity JSON must default to None. Remove the
+        // field from the parsed object (field-order independent) rather than
+        // string-replacing a specific serialization.
+        let mut value = serde_json::to_value(&e).expect("serialize");
+        value
+            .as_object_mut()
+            .expect("edge serializes to a JSON object")
+            .remove("veracity")
+            .expect("current serialization carries the veracity field");
+        assert!(
+            value.get("veracity").is_none(),
+            "legacy JSON omits the field"
+        );
+        let back: Edge = serde_json::from_value(value).expect("legacy edge JSON");
+        assert_eq!(back.veracity, None);
+    }
+
+    #[test]
+    fn veracity_boundary_values_are_accepted() {
+        let mut e = edge();
+        e.veracity = Some(0.0);
+        assert!(e.validate().is_ok());
+        e.veracity = Some(1.0);
+        assert!(e.validate().is_ok());
+    }
+
+    #[test]
+    fn veracity_out_of_range_is_rejected_both_ends() {
+        let mut e = edge();
+        e.veracity = Some(1.5);
+        assert_eq!(
+            e.validate().unwrap_err(),
+            EdgeError::VeracityOutOfRange { value: 1.5 }
+        );
+        e.veracity = Some(-0.1);
+        assert_eq!(
+            e.validate().unwrap_err(),
+            EdgeError::VeracityOutOfRange { value: -0.1 }
+        );
     }
 
     #[test]

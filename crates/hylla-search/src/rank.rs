@@ -154,6 +154,7 @@ mod tests {
             name: name.into(),
             language: None,
             score,
+            veracity: None,
         }
     }
 

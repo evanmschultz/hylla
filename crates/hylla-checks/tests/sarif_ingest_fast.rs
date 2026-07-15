@@ -62,6 +62,7 @@ fn code_node(name: &str, locator: Locator) -> Node {
             name: name.into(),
             locator: Some(locator),
             content: None,
+            veracity: None,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,

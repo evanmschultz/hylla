@@ -218,6 +218,7 @@ mod tests {
                 name: name.into(),
                 locator: None,
                 content: None,
+                veracity: None,
             },
             version: SnapshotWindow::open(snap),
             enrichment: None,

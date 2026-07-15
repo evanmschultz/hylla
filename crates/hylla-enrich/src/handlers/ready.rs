@@ -118,6 +118,7 @@ mod tests {
                 name: segment.into(),
                 locator: None,
                 content: None,
+                veracity: None,
             },
             // Committed band: raw `Snapshot::new(1)` reads as WORKING, which the
             // snapshot-bounded ready stream now skips.
@@ -142,6 +143,7 @@ mod tests {
             algo_provenance: "structural-ingest@v1".into(),
             confidence: 1.0,
             confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
             version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
         }
     }
@@ -156,6 +158,7 @@ mod tests {
             algo_provenance: "hylla-ingest.imports@0.1.0".into(),
             confidence: 0.6,
             confidence_tier: ConfidenceTier::Inferred,
+            veracity: None,
             version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
         }
     }

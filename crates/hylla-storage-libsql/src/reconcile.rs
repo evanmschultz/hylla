@@ -167,6 +167,7 @@ mod tests {
                     file_norm_hash: HashHex::parse("eff696b098387009").expect("valid hash"),
                 }),
                 content: Some(name.to_string()),
+                veracity: None,
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
             enrichment: None,
