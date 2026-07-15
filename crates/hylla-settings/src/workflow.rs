@@ -3,6 +3,13 @@
 //! `CHECK(json_valid(definition))`; the typed API round-trips a
 //! [`serde_json::Value`], and the DB `CHECK` rejects any malformed raw insert
 //! loudly (acceptance (f)) — no silently-stored garbage envelope.
+//!
+//! This repo is intentionally `Value`-typed and stays UNAWARE of the workflow
+//! DAG shape (dep direction: `hylla-settings` cannot see `hylla-workflow`). The
+//! FAIL-LOUD semantic gate — static validation, `schema_version` acceptance, and
+//! envelope↔body consistency — lives ONE layer up in
+//! `hylla_workflow::WorkflowDefinition::{persist,load}`; this layer only
+//! guarantees the bytes are well-formed JSON.
 
 use libsql::{Row, Value};
 use serde_json::Value as Json;

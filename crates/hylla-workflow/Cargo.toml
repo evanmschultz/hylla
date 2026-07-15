@@ -19,6 +19,7 @@ xxhash-rust = { workspace = true }
 tokio = { workspace = true }
 rquickjs = { workspace = true }
 hylla-settings = { path = "../hylla-settings" }
+schemars.workspace = true
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }

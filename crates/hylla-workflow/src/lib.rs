@@ -73,8 +73,13 @@ use hylla_settings::{SettingsDb, SettingsError};
 use thiserror::Error;
 
 /// Failures round-tripping a [`WorkflowDefinition`] through `settings.db`.
-/// Typed (never string-matched): a driver/`CHECK` failure and a JSON
-/// (de)serialization failure are distinct branches.
+///
+/// Typed (never string-matched) — each branch is a distinct fail-loud gate so
+/// callers/tests discriminate via `matches!` on the variant, never a message
+/// substring (HYLLA.md §8). The gate is HERE (the typed crate), not in the
+/// `Value`-typed `hylla-settings` repo (dep direction: settings cannot see the
+/// DAG types), so a bad def is rejected BEFORE any row is written on persist and
+/// AFTER deserialization on load.
 #[derive(Debug, Error)]
 pub enum WorkflowPersistError {
     /// The underlying `settings.db` repo failed (driver, `CHECK(json_valid)`, …).
@@ -84,15 +89,62 @@ pub enum WorkflowPersistError {
     /// version skew or corruption, surfaced loudly rather than coerced.
     #[error("workflow definition (de)serialization failed: {0}")]
     Json(#[from] serde_json::Error),
+    /// The def failed static [`validate`] — persist refuses to write it; load
+    /// refuses to hand back an invalid stored def. Carries every typed
+    /// [`ValidationError`] so the FE/MCP editor pins each to its `path`.
+    #[error("workflow definition failed validation ({} violations)", .0.len())]
+    Invalid(Vec<ValidationError>),
+    /// The def's `schema_version` ≠ [`DEFINITION_SCHEMA_VERSION`]. On persist a
+    /// stale-format def is refused (no row written); on load a v1 stored def is
+    /// rejected outright — pre-MVP, NO migration path (orch ruling W1b-1), so an
+    /// old snapshot fails loud instead of being silently coerced.
+    #[error("workflow definition schema_version {stored} ≠ expected {expected}")]
+    SchemaVersionMismatch {
+        /// The version found on the def/envelope.
+        stored: i64,
+        /// The only accepted version ([`DEFINITION_SCHEMA_VERSION`]).
+        expected: i64,
+    },
+    /// The stored envelope's indexed column disagrees with the serialized def
+    /// body (`id` or `schema_version`). The `workflow_defs` row duplicates these
+    /// as top-level columns for querying; a divergence = corruption/tampering, so
+    /// load fails loud rather than trusting either side.
+    #[error(
+        "workflow envelope/definition mismatch on {field}: envelope={envelope} definition={definition}"
+    )]
+    EnvelopeMismatch {
+        /// The disagreeing field name (`"id"` / `"schema_version"`).
+        field: &'static str,
+        /// The value on the envelope column.
+        envelope: String,
+        /// The value inside the serialized definition body.
+        definition: String,
+    },
 }
 
 impl WorkflowDefinition {
-    /// Upserts this definition into `settings.db` (via the `workflow_defs` repo).
-    /// The typed DAG serializes to the repo's JSON `definition` column.
+    /// Upserts this definition into `settings.db` (via the `workflow_defs` repo)
+    /// AFTER passing the two write gates — nothing is written on reject.
+    ///
+    /// Gates (fail-loud, in order): (1) static [`validate`] → [`Invalid`] on any
+    /// violation; (2) `schema_version` must equal [`DEFINITION_SCHEMA_VERSION`] →
+    /// [`SchemaVersionMismatch`] otherwise. Only then does the typed DAG
+    /// serialize to the repo's JSON `definition` column.
+    ///
+    /// [`Invalid`]: WorkflowPersistError::Invalid
+    /// [`SchemaVersionMismatch`]: WorkflowPersistError::SchemaVersionMismatch
     ///
     /// # Errors
-    /// [`WorkflowPersistError`] on serialization or storage failure.
+    /// [`WorkflowPersistError`] on validation, schema-version skew, serialization,
+    /// or storage failure.
     pub async fn persist(&self, db: &SettingsDb) -> Result<(), WorkflowPersistError> {
+        validate(self).map_err(WorkflowPersistError::Invalid)?;
+        if self.schema_version != DEFINITION_SCHEMA_VERSION {
+            return Err(WorkflowPersistError::SchemaVersionMismatch {
+                stored: self.schema_version,
+                expected: DEFINITION_SCHEMA_VERSION,
+            });
+        }
         let value = serde_json::to_value(self)?;
         db.workflow_upsert(&self.id, &self.name, self.schema_version, &value)
             .await?;
@@ -101,14 +153,52 @@ impl WorkflowDefinition {
 
     /// Loads a definition by id; miss = `Ok(None)`.
     ///
+    /// Read gates (fail-loud, in order): typed deserialize ([`Json`]) → envelope
+    /// vs body consistency (`id` / `schema_version`, [`EnvelopeMismatch`]; the
+    /// row's indexed columns are discarded by the naive path, so a tampered
+    /// envelope would slip through) → `schema_version` ==
+    /// [`DEFINITION_SCHEMA_VERSION`] ([`SchemaVersionMismatch`]) → static
+    /// [`validate`] ([`Invalid`]). A stored def that no longer parses/validates
+    /// is surfaced, never coerced.
+    ///
+    /// [`Json`]: WorkflowPersistError::Json
+    /// [`EnvelopeMismatch`]: WorkflowPersistError::EnvelopeMismatch
+    /// [`SchemaVersionMismatch`]: WorkflowPersistError::SchemaVersionMismatch
+    /// [`Invalid`]: WorkflowPersistError::Invalid
+    ///
     /// # Errors
     /// [`WorkflowPersistError`] on storage failure or a stored envelope that no
-    /// longer deserializes into the current DAG shape.
+    /// longer deserializes/agrees/validates against the current DAG shape.
     pub async fn load(db: &SettingsDb, id: &str) -> Result<Option<Self>, WorkflowPersistError> {
-        match db.workflow_get(id).await? {
-            Some(row) => Ok(Some(serde_json::from_value(row.definition)?)),
-            None => Ok(None),
+        let Some(row) = db.workflow_get(id).await? else {
+            return Ok(None);
+        };
+        // Capture the indexed envelope columns BEFORE `definition` is consumed.
+        let env_id = row.id;
+        let env_schema = row.schema_version;
+        let def: Self = serde_json::from_value(row.definition)?;
+        if env_id != def.id {
+            return Err(WorkflowPersistError::EnvelopeMismatch {
+                field: "id",
+                envelope: env_id,
+                definition: def.id,
+            });
         }
+        if env_schema != def.schema_version {
+            return Err(WorkflowPersistError::EnvelopeMismatch {
+                field: "schema_version",
+                envelope: env_schema.to_string(),
+                definition: def.schema_version.to_string(),
+            });
+        }
+        if def.schema_version != DEFINITION_SCHEMA_VERSION {
+            return Err(WorkflowPersistError::SchemaVersionMismatch {
+                stored: def.schema_version,
+                expected: DEFINITION_SCHEMA_VERSION,
+            });
+        }
+        validate(&def).map_err(WorkflowPersistError::Invalid)?;
+        Ok(Some(def))
     }
 }
 
@@ -116,6 +206,7 @@ impl WorkflowDefinition {
 mod tests {
     use super::*;
     use crate::def::Inputs;
+    use serde_json::json;
 
     /// AC: a definition persists to and loads from a REAL in-memory
     /// `settings.db` unchanged (no mocks — real libsql via hylla-settings).
@@ -154,5 +245,220 @@ mod tests {
                 .expect("load")
                 .is_none()
         );
+    }
+
+    /// One valid single-agent def at the current schema version.
+    fn valid_def(id: &str) -> WorkflowDefinition {
+        WorkflowDefinition {
+            id: id.into(),
+            name: "n".into(),
+            schema_version: DEFINITION_SCHEMA_VERSION,
+            graph: Graph {
+                nodes: vec![Node::Agent {
+                    id: "a".into(),
+                    agent_type: "enrichment".into(),
+                    inputs: Inputs::new(),
+                }],
+                edges: vec![],
+            },
+        }
+    }
+
+    /// A structurally-parseable but validate-FAILING def (two nodes share id
+    /// `a` → [`ValidationCode::DuplicateId`]).
+    fn dup_id_def(id: &str) -> WorkflowDefinition {
+        let mut def = valid_def(id);
+        def.graph.nodes.push(Node::Agent {
+            id: "a".into(),
+            agent_type: "enrichment".into(),
+            inputs: Inputs::new(),
+        });
+        def
+    }
+
+    /// AC1: persist of a def with duplicate node ids → `Invalid` carrying
+    /// `DuplicateId`, and NOTHING is written (workflow_get = Ok(None)).
+    #[tokio::test]
+    async fn persist_duplicate_ids_rejected_no_row() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let err = dup_id_def("wf-dup").persist(&db).await.unwrap_err();
+        let WorkflowPersistError::Invalid(errs) = err else {
+            panic!("expected Invalid, got {err:?}");
+        };
+        assert!(
+            errs.iter().any(|e| e.code == ValidationCode::DuplicateId),
+            "must carry DuplicateId: {errs:?}"
+        );
+        assert!(
+            db.workflow_get("wf-dup").await.expect("get").is_none(),
+            "no row on reject"
+        );
+    }
+
+    /// AC2: persist of an otherwise-valid def stamped `schema_version = 1` →
+    /// `SchemaVersionMismatch{stored:1,expected:2}`, no row.
+    #[tokio::test]
+    async fn persist_stale_schema_version_rejected_no_row() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut def = valid_def("wf-old");
+        def.schema_version = 1;
+        let err = def.persist(&db).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                WorkflowPersistError::SchemaVersionMismatch {
+                    stored: 1,
+                    expected
+                } if expected == DEFINITION_SCHEMA_VERSION
+            ),
+            "expected SchemaVersionMismatch, got {err:?}"
+        );
+        assert!(db.workflow_get("wf-old").await.expect("get").is_none());
+    }
+
+    /// AC3: load of a raw-upserted junk envelope (`{"junk":1}`) → `Json`, never
+    /// `Ok` — deserialize is the first gate.
+    #[tokio::test]
+    async fn load_unparseable_envelope_is_json_err() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.workflow_upsert(
+            "wf-junk",
+            "n",
+            DEFINITION_SCHEMA_VERSION,
+            &json!({ "junk": 1 }),
+        )
+        .await
+        .expect("raw upsert");
+        let err = WorkflowDefinition::load(&db, "wf-junk").await.unwrap_err();
+        assert!(matches!(err, WorkflowPersistError::Json(_)), "got {err:?}");
+    }
+
+    /// AC4: load of a raw-upserted parseable-but-invalid def → `Invalid`
+    /// (envelope agrees; validation is the deepest gate).
+    #[tokio::test]
+    async fn load_parseable_but_invalid_def_is_invalid() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let def = dup_id_def("wf-bad");
+        let value = serde_json::to_value(&def).expect("to_value");
+        db.workflow_upsert("wf-bad", "n", DEFINITION_SCHEMA_VERSION, &value)
+            .await
+            .expect("raw upsert");
+        let err = WorkflowDefinition::load(&db, "wf-bad").await.unwrap_err();
+        let WorkflowPersistError::Invalid(errs) = err else {
+            panic!("expected Invalid, got {err:?}");
+        };
+        assert!(errs.iter().any(|e| e.code == ValidationCode::DuplicateId));
+    }
+
+    /// AC5: envelope `schema_version` ≠ body `schema_version` → `EnvelopeMismatch`
+    /// on the `schema_version` field.
+    #[tokio::test]
+    async fn load_envelope_schema_mismatch() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let value = serde_json::to_value(valid_def("wf-sm")).expect("to_value");
+        // Envelope column disagrees with the body (which stamps v2).
+        db.workflow_upsert("wf-sm", "n", 1, &value)
+            .await
+            .expect("raw upsert");
+        let err = WorkflowDefinition::load(&db, "wf-sm").await.unwrap_err();
+        let WorkflowPersistError::EnvelopeMismatch {
+            field,
+            envelope,
+            definition,
+        } = err
+        else {
+            panic!("expected EnvelopeMismatch, got {err:?}");
+        };
+        assert_eq!(field, "schema_version");
+        assert_eq!(envelope, "1", "envelope column value carried verbatim");
+        assert_eq!(
+            definition,
+            DEFINITION_SCHEMA_VERSION.to_string(),
+            "body value carried verbatim"
+        );
+    }
+
+    /// AC6: envelope `id` ≠ body `id` → `EnvelopeMismatch` on the `id` field.
+    #[tokio::test]
+    async fn load_envelope_id_mismatch() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        // Body id = "real"; stored under a different envelope key.
+        let value = serde_json::to_value(valid_def("real")).expect("to_value");
+        db.workflow_upsert("other", "n", DEFINITION_SCHEMA_VERSION, &value)
+            .await
+            .expect("raw upsert");
+        let err = WorkflowDefinition::load(&db, "other").await.unwrap_err();
+        let WorkflowPersistError::EnvelopeMismatch {
+            field,
+            envelope,
+            definition,
+        } = err
+        else {
+            panic!("expected EnvelopeMismatch, got {err:?}");
+        };
+        assert_eq!(field, "id");
+        assert_eq!(envelope, "other", "envelope key carried verbatim");
+        assert_eq!(definition, "real", "body id carried verbatim");
+    }
+
+    /// AC7 (MAJOR): a stored def whose envelope AND body are CONSISTENTLY at the
+    /// old `schema_version = 1` clears the envelope-mismatch gate and hits the
+    /// dedicated schema gate (lib.rs:194) — pre-MVP no-migration ruling W1b-1.
+    /// Distinct from AC5 (which is caught earlier by the envelope disagreement).
+    #[tokio::test]
+    async fn load_consistent_stale_schema_version_is_mismatch() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut def = valid_def("wf-v1");
+        def.schema_version = 1; // body stamped v1
+        let value = serde_json::to_value(&def).expect("to_value");
+        // Envelope column ALSO v1 → env_schema == def.schema_version, gate passes.
+        db.workflow_upsert("wf-v1", "n", 1, &value)
+            .await
+            .expect("raw upsert");
+        let err = WorkflowDefinition::load(&db, "wf-v1").await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                WorkflowPersistError::SchemaVersionMismatch {
+                    stored: 1,
+                    expected
+                } if expected == DEFINITION_SCHEMA_VERSION
+            ),
+            "expected SchemaVersionMismatch{{stored:1,expected:2}}, got {err:?}"
+        );
+    }
+
+    /// AC8 (MINOR): a VALID def seeded under id X survives later REJECTED persists
+    /// (invalid + stale-version) under the SAME id — nothing partially overwrites
+    /// it, so the original round-trips byte-identical (the two write gates fire
+    /// BEFORE any `workflow_upsert`).
+    #[tokio::test]
+    async fn rejected_persist_leaves_prior_row_intact() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let original = valid_def("wf-keep");
+        original.persist(&db).await.expect("seed persist");
+
+        // Attempt 1: invalid (duplicate ids) under the same id.
+        let inv = dup_id_def("wf-keep");
+        assert!(matches!(
+            inv.persist(&db).await.unwrap_err(),
+            WorkflowPersistError::Invalid(_)
+        ));
+
+        // Attempt 2: stale schema_version under the same id.
+        let mut stale = valid_def("wf-keep");
+        stale.schema_version = 1;
+        assert!(matches!(
+            stale.persist(&db).await.unwrap_err(),
+            WorkflowPersistError::SchemaVersionMismatch { .. }
+        ));
+
+        // Original still loads, byte-identical (content hash + full equality).
+        let loaded = WorkflowDefinition::load(&db, "wf-keep")
+            .await
+            .expect("load")
+            .expect("present");
+        assert_eq!(loaded, original);
+        assert_eq!(loaded.content_hash(), original.content_hash());
     }
 }
