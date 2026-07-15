@@ -14,6 +14,7 @@
 //! typed [`RetractionError::UnrecognizedNature`], NEVER coerced to a default
 //! kind — a mis-mapped kind silently poisons `veracity`.
 
+pub mod apply;
 pub mod crossref;
 pub mod openalex;
 pub mod rw_csv;
@@ -50,7 +51,13 @@ pub fn build_http_client() -> Result<reqwest::Client, RetractionError> {
 /// →restore). The kind is source-agnostic; each source maps its own vocabulary
 /// onto it via the `from_*` constructors so downstream veracity mapping (Wt2c2)
 /// sees one closed set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// `Ord`/`Hash` are derived so the apply pipeline can group + dedup distinct
+/// kinds per DOI (conflict detection) and use the enum's declaration order as
+/// the FINAL, order-independent tiebreak when two same-DOI events share both
+/// date and source (see `apply::select_winner`) — a deterministic total order,
+/// never an input-order-dependent pick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RetractionKind {
     /// Paper withdrawn from the record (RW "Retraction", Crossref
     /// retraction/partial_retraction/withdrawal/removal).
@@ -102,6 +109,46 @@ impl RetractionKind {
                 origin: "crossref",
                 value: raw.to_string(),
             }),
+        }
+    }
+
+    /// The `depends_on` relation-verb this lifecycle state mints on the
+    /// notice→paper edge (SPEC §14.4: `retracts|corrects|concern|reinstates`).
+    /// Single source for the verb the apply pipeline stamps + the edge identity
+    /// it de-dupes on.
+    #[must_use]
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::Retracted => "retracts",
+            Self::Corrected => "corrects",
+            Self::Concern => "concern",
+            Self::Reinstated => "reinstates",
+        }
+    }
+
+    /// The OPAQUE `fact_kind` token stored on the [`crate::retraction::apply`]
+    /// external-fact evidence row — storage never interprets it (SPEC §14.4:
+    /// the vocabulary is the ingest layer's concern).
+    #[must_use]
+    pub fn fact_token(self) -> &'static str {
+        match self {
+            Self::Retracted => "retracted",
+            Self::Corrected => "corrected",
+            Self::Concern => "concern",
+            Self::Reinstated => "reinstated",
+        }
+    }
+}
+
+impl RetractionSource {
+    /// The provenance token stored on the external-fact evidence row so a later
+    /// audit can attribute the veracity signal to its authority.
+    #[must_use]
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::RetractionWatch => "retraction-watch",
+            Self::Crossref => "crossref",
+            Self::OpenAlex => "openalex",
         }
     }
 }
