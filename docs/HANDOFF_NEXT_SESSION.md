@@ -81,6 +81,45 @@ wn0eho248: W1b/FE5/weights full decomposition; wave2_specs.json / wave3_specs.js
 Scratchpad is session-scoped — if gone, the decomposition method + all rulings survive in
 DL-42/DL-43 and this doc; Groups C–F were never planned in detail (fresh fable planners needed).
 
+## 3b. THE ULTRACODE WAVE RECIPE (proven this session — 17 build commits, run it verbatim)
+
+Per group: **plan → ratify → build waves → fix rounds → commit per unit → push per green group.**
+
+1. **Plan**: ONE Workflow run, parallel `ta-rs-planning`/`ta-fe-planning` agents at model=fable,
+   read-only, graphify-first, structured-output schema `{units[]{id,goal,files,acceptance,
+   test_strategy,blocked_by,risk,tier_rec}, notes, unknowns}` + anti-stub/anti-fabrication
+   clauses. Planner notes = byte-verified seam facts (file:line) — gold, pass them to builders.
+2. **Ratify** (orch, between workflows — never inside one): resolve every `unknowns` fork
+   explicitly, log the ruling; ratify tiers (builders=opus regardless of planner rec; fable is
+   the FALSIFICATION escalation); do orch-only pre-actions (cargo add w/ 72h-rule verification,
+   allowlist expansions).
+3. **Build wave**: ONE Workflow per wave; units grouped by DISJOINT file sets run as parallel
+   lanes (same-file units serialize IN the script via sequential awaits + green-gating:
+   `if (!green(prev)) return` — a failed QA stops the lane's chain, never builds on red).
+   Full unit specs travel via a scratchpad JSON the agents Read (id-keyed), not inline prompt
+   bloat. Builder brief: rules block (git read-only, no manifest edits, disjoint files,
+   telegraphic) + spec pointer + orch rulings + "scope explodes → status=blocked with reason".
+4. **QA pair per unit, pipelined** (no cross-unit barrier): proof (opus, re-runs every gate
+   itself, self-report non-authoritative) ∥ falsification (fable + sol/xhigh lens on RISKY,
+   opus no-sol on routine). Sol invocation from the falsifier's own Bash with a seeded isolated
+   CODEX_HOME carrying mcp_servers.graphify → this branch's graph.json; every sol finding
+   BYTE-VERIFIED before adoption; refuted → NIT + refutation evidence.
+5. **Fix round**: new Workflow; fixers get the findings file (extract QA findings to scratchpad
+   JSON) + numbered fix list; each fixer pipes into an independent proof-verify agent. NITs are
+   first-class — fix them. Honest builder blocks → ratify the re-split, don't force.
+6. **Close**: orch runs workspace nextest itself (even though QA did), commits PER UNIT with
+   selective staging (subject-only conventional commits; overlapping-file units share one
+   truthful commit — plan file-disjointness to avoid), pushes per green group (DL-24), updates
+   the decision log (planner-fork rulings + falsifier-forced design changes), refreshes handoff.
+   Post-commit hook rebuilds graphify; verify mtime if paranoid.
+
+Cost telemetry this session: planning ~260k subagent tokens/3 agents; build waves 0.9–2.0M
+tokens each (10–24 agents); total ~6M subagent tokens for 15 units + 3 fix rounds. Falsification
+caught 7 would-be-production bugs pre-commit (§1 list) — the pair is NOT optional overhead.
+Known harness edge: a StructuredOutput retry-cap kill orphans a lane (K5) — recover by treating
+the orphan's files as unverified draft (verify+finish unit), and Read the workflow journal.jsonl
+before assuming an empty result means no work happened.
+
 ## 4. FULL-DOGFOOD critical path (unchanged)
 
 Bridge + read-cage DONE and live-proven (W9/G14). Remaining: **G7 → G14-C → V3b/G13 → G12**
