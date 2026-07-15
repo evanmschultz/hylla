@@ -35,12 +35,13 @@ use camino::Utf8PathBuf;
 use hylla_config::Cascade;
 use hylla_fe_api::{
     ArtifactSummary, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestRequest,
-    IngestSummary, LiveFeApi, NodeDetail, parse_node_id,
+    IngestSummary, LiveFeApi, NodeDetail, WorkflowEvent, WorkflowEventPage, parse_node_id,
 };
 use hylla_model::{ArtifactRef, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{
-    ApiAuthMode, HarnessProfile, OutputMode, SettingsDb, SettingsError, TrustDecision, TrustKind,
+    ApiAuthMode, EventRow, HarnessProfile, OutputMode, SettingsDb, SettingsError, TrustDecision,
+    TrustKind,
 };
 use hylla_storage::{GraphHead, Storage};
 use hylla_storage_libsql::LibsqlStorage;
@@ -291,6 +292,70 @@ async fn enrichment_coverage(
     ))
 }
 
+/// Flat query params for `GET /workflow_events`. All optional: absent `after`
+/// (or `"0"`) = full replay, absent `run_id` = every run, absent `limit` =
+/// fully drained (truncation impossible). `run_id` is snake_case on the wire
+/// (matches `EventRow::run_id`).
+#[derive(Debug, Deserialize)]
+struct WorkflowEventsParams {
+    after: Option<String>,
+    run_id: Option<String>,
+    limit: Option<usize>,
+}
+
+/// [`EventRow`] → serde-pure [`WorkflowEvent`]. Lives HERE (bin), never in the
+/// `hylla-fe-api` lib, so the contract crate keeps no `hylla-settings` dep
+/// (DTO-purity, K1). `payload` is moved as a first-class JSON value — no
+/// re-encode, so it round-trips byte-exact.
+fn event_row_to_wire(row: EventRow) -> WorkflowEvent {
+    WorkflowEvent {
+        id: row.id,
+        ts_ms: row.ts_ms,
+        scope: row.scope,
+        run_id: row.run_id,
+        workflow: row.workflow,
+        step_key: row.step_key,
+        name: row.name,
+        payload: row.payload,
+    }
+}
+
+/// Core of `GET /workflow_events`: drains `events_after` and maps rows to the
+/// wire shape. Factored out of the axum handler so the co-located test can
+/// exercise it against a real in-memory `SettingsDb` without constructing a
+/// full `AppState`. `truncated` propagates the storage no-silent-cap signal
+/// LOUD (SPEC §1.1.22).
+async fn fetch_workflow_events(
+    settings: &SettingsDb,
+    after: Option<&str>,
+    run_id: Option<&str>,
+    limit: Option<usize>,
+) -> Result<WorkflowEventPage, SettingsError> {
+    let listing = settings.events_after(after, run_id, limit).await?;
+    Ok(WorkflowEventPage {
+        items: listing.items.into_iter().map(event_row_to_wire).collect(),
+        truncated: listing.truncated,
+    })
+}
+
+/// `GET /workflow_events?after=&run_id=&limit=`: the append-only workflow event
+/// log as a cursor-paged JSON stream (event_log.rs:90). The FE replays with
+/// `after="0"` then polls with the last-seen `id`; `run_id` isolates one run's
+/// stream; `limit` reports `truncated` loud (never a silent cap).
+async fn workflow_events(
+    State(state): State<AppState>,
+    Query(params): Query<WorkflowEventsParams>,
+) -> Result<Json<WorkflowEventPage>, SettingsHttpError> {
+    let page = fetch_workflow_events(
+        &state.settings,
+        params.after.as_deref(),
+        params.run_id.as_deref(),
+        params.limit,
+    )
+    .await?;
+    Ok(Json(page))
+}
+
 /// `POST /ingest`: runs a code-only ingest synchronously and returns its
 /// terminal [`IngestSummary`] in the response body (U7 ruling (b) — the
 /// fake-async run-handle + SSE-poll machinery is deleted; the request holds
@@ -418,6 +483,7 @@ async fn main() -> Result<(), BoxError> {
             "/prompt",
             get(prompt_list).post(prompt_upsert).delete(prompt_delete),
         )
+        .route("/workflow_events", get(workflow_events))
         // Dev CORS wraps the whole router so an `OPTIONS` preflight on ANY path
         // is answered before routing (`dev_cors`). Applied last = outermost.
         .layer(axum::middleware::from_fn(dev_cors))
@@ -980,5 +1046,75 @@ mod tests {
             ))),
             StatusCode::INTERNAL_SERVER_ERROR
         );
+    }
+
+    /// Seeds an [`EventRow`] for the `/workflow_events` core test.
+    fn ev(id: &str, run: &str, name: &str, payload: serde_json::Value) -> EventRow {
+        EventRow {
+            id: id.into(),
+            ts_ms: 1,
+            scope: "step".into(),
+            run_id: Some(run.into()),
+            workflow: Some("wf".into()),
+            step_key: Some("root/a".into()),
+            name: name.into(),
+            payload,
+        }
+    }
+
+    /// `fetch_workflow_events` against a REAL in-memory `SettingsDb` (no mocks):
+    /// 3 rows across 2 runs → id-ordered full replay; `run_id` filter isolates
+    /// one run; `limit=1` clips + reports `truncated:true` (loud cap); `after`
+    /// cursor yields strictly-later rows; payload is a first-class JSON value.
+    #[tokio::test]
+    async fn workflow_events_replay_filter_and_truncation() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.event_append(&ev("a", "r1", "step_started", serde_json::json!({"k": 1})))
+            .await
+            .expect("a");
+        db.event_append(&ev("b", "r2", "step_started", serde_json::json!({"k": 2})))
+            .await
+            .expect("b");
+        db.event_append(&ev(
+            "c",
+            "r1",
+            "step_completed",
+            serde_json::json!({"k": 3}),
+        ))
+        .await
+        .expect("c");
+
+        // Full replay: id order, no truncation.
+        let all = fetch_workflow_events(&db, Some("0"), None, None)
+            .await
+            .expect("replay");
+        let ids: Vec<_> = all.items.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert!(!all.truncated);
+        // Payload is a real JSON object, not a re-encoded string.
+        assert!(all.items[0].payload.is_object());
+        assert_eq!(all.items[0].payload["k"], serde_json::json!(1));
+
+        // run_id filter isolates r1 (a, c) — no bleed from r2's `b`.
+        let r1 = fetch_workflow_events(&db, None, Some("r1"), None)
+            .await
+            .expect("r1");
+        let r1_ids: Vec<_> = r1.items.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(r1_ids, ["a", "c"]);
+
+        // limit=1 → clipped, truncated reported loud.
+        let capped = fetch_workflow_events(&db, None, None, Some(1))
+            .await
+            .expect("cap");
+        assert_eq!(capped.items.len(), 1);
+        assert_eq!(capped.items[0].id, "a");
+        assert!(capped.truncated);
+
+        // after=b → strictly-later rows only (c), not b itself.
+        let tail = fetch_workflow_events(&db, Some("b"), None, None)
+            .await
+            .expect("tail");
+        let tail_ids: Vec<_> = tail.items.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(tail_ids, ["c"]);
     }
 }

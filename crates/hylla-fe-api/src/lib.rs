@@ -14,6 +14,6 @@ pub mod dto;
 pub use api::{FeApi, LiveFeApi};
 pub use dto::{
     ArtifactSummary, DECL_LEVEL_EXCLUDED_KINDS, EnrichmentCoverage, FeError, GraphNode, GraphView,
-    GraphViewQuery, IngestRequest, IngestSummary, NodeDetail, parse_node_id,
-    passes_decl_level_filter,
+    GraphViewQuery, IngestRequest, IngestSummary, NodeDetail, WorkflowEvent, WorkflowEventPage,
+    parse_node_id, passes_decl_level_filter,
 };

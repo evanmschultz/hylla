@@ -232,6 +232,51 @@ pub fn parse_node_id(raw: &str) -> Result<NodeId, serde_json::Error> {
     serde_json::from_value(serde_json::Value::String(raw.to_owned()))
 }
 
+/// One workflow-event row on the FE wire — the serde-pure projection of
+/// `hylla_settings::EventRow` (which carries NO serde derives, event_log.rs:30,
+/// and whose crate this contract crate must NOT depend on in `lib`). The
+/// `EventRow`→`WorkflowEvent` conversion lives ONLY in the devserver bin /
+/// src-tauri command shim (both already dep `hylla-settings`); keeping this
+/// shape adapter-free is what lets `cargo check -p hylla-fe-api` (no features)
+/// link no settings crate.
+///
+/// `id` is the monotonic UUIDv7 subscription cursor (event_log.rs:32): FE
+/// replays the whole log with `after="0"` then polls with the last-seen `id`.
+/// `payload` is a first-class JSON value (NOT a re-encoded string) so it
+/// round-trips byte-exact through the wire.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowEvent {
+    /// Monotonic UUIDv7 string — subscription cursor AND primary key.
+    pub id: String,
+    /// Emission wall-clock (Unix milliseconds).
+    pub ts_ms: i64,
+    /// Coarse event scope wire token (opaque here; `hylla-workflow` owns it).
+    pub scope: String,
+    /// Owning run id, if any (`None` for pre-run/annotation events).
+    pub run_id: Option<String>,
+    /// Owning workflow id, if any.
+    pub workflow: Option<String>,
+    /// `/`-joined step instance path, if the event targets a step.
+    pub step_key: Option<String>,
+    /// Snake_case event name (closed taxonomy in `hylla-workflow`).
+    pub name: String,
+    /// Per-event JSON payload — a real JSON value, never a double-encoded
+    /// string.
+    pub payload: serde_json::Value,
+}
+
+/// A page of [`WorkflowEvent`]s from the `events_after` cursor stream
+/// (event_log.rs:90). `truncated` propagates the storage-layer no-silent-cap
+/// signal LOUD (SPEC §1.1.22): `true` iff a caller-supplied `limit` clipped
+/// the drain, so the FE knows to page again rather than assume it saw the tail.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowEventPage {
+    /// The events, ordered by `id` (== emission order).
+    pub items: Vec<WorkflowEvent>,
+    /// `true` iff `limit` clipped the result — never a silent cap.
+    pub truncated: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
@@ -259,5 +304,45 @@ mod tests {
     fn parse_node_id_round_trips_a_plain_string() {
         let id = parse_node_id("github.com/me/foo@main/lib.rs").expect("parses");
         assert_eq!(id.as_str(), "github.com/me/foo@main/lib.rs");
+    }
+
+    /// `payload` serializes as a first-class JSON value, NOT a re-encoded
+    /// string: the object survives a JSON round-trip byte-exact (the
+    /// double-encoding falsifier target for K1).
+    #[test]
+    fn workflow_event_payload_is_not_double_encoded() {
+        let ev = WorkflowEvent {
+            id: "0190-a".into(),
+            ts_ms: 42,
+            scope: "step".into(),
+            run_id: Some("r1".into()),
+            workflow: Some("wf".into()),
+            step_key: Some("root/a".into()),
+            name: "step_completed".into(),
+            payload: serde_json::json!({"nested": {"n": 1}, "arr": [true, null]}),
+        };
+        let v = serde_json::to_value(&ev).expect("to_value");
+        // The `payload` field is an OBJECT in the serialized form, never a
+        // JSON string holding escaped JSON.
+        assert!(
+            v["payload"].is_object(),
+            "payload must be a JSON object, got {:?}",
+            v["payload"]
+        );
+        assert_eq!(v["payload"]["nested"]["n"], serde_json::json!(1));
+        let back: WorkflowEvent = serde_json::from_value(v).expect("from_value");
+        assert_eq!(back, ev);
+    }
+
+    /// `WorkflowEventPage` carries the truncated flag through serde untouched.
+    #[test]
+    fn workflow_event_page_truncated_round_trips() {
+        let page = WorkflowEventPage {
+            items: vec![],
+            truncated: true,
+        };
+        let back: WorkflowEventPage =
+            serde_json::from_value(serde_json::to_value(&page).unwrap()).unwrap();
+        assert!(back.truncated);
     }
 }
