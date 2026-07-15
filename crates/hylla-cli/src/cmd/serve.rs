@@ -68,7 +68,13 @@ pub async fn run(config_path: Option<&Utf8Path>, args: &ServeArgs) -> anyhow::Re
     // from — one home for the whole process, unlike the retired per-call
     // scratch dir (SPEC §6.7.6, G2).
     let wal_dir = common::resolve_gdd_wal_dir(config_path)?;
-    let server = HyllaServer::with_gdd_wal(scope, Arc::new(storage), wal_dir);
+    // Resolve the weighted-graph rerank tuning (SPEC §14.4) through the ONE
+    // config cascade and inject it — WITHOUT this the served rank silently
+    // falls back to `HyllaServer`'s compiled-in defaults and the operator's
+    // `[weights]` config is dead. Fail-loud here (before serving a byte) on any
+    // out-of-domain/missing/non-numeric value per weights.rs validation.
+    let weights = common::resolve_weights(config_path)?;
+    let server = HyllaServer::with_gdd_wal(scope, Arc::new(storage), wal_dir).with_weights(weights);
     // Startup crash-recovery: converge any edit-session intent a prior
     // process left dangling BEFORE serving (SPEC §6.7.6 step 5). Fail loud —
     // a WAL that cannot be recovered must not be silently served over.

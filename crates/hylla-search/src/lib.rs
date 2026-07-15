@@ -15,9 +15,12 @@
 //!   back to arbitrary substring content matching).
 //! - [`rank`] — qualified-identifier tokenization (so `pkg.Foo` searches for
 //!   the identifier `Foo`, not the literal punctuated string) plus a
-//!   behavior-over-data-carrier ranking bias, and the token-budget /
+//!   behavior-over-data-carrier ranking bias, the token-budget /
 //!   reported-elision cut (SPEC §1.1.22 NO SILENT CAPS applied to a
-//!   character/token budget, not just a row count).
+//!   character/token budget, not just a row count), and the SPEC §14.4
+//!   weighted-graph [`rank::blend`] (`score · g(veracity) · r(activation) +
+//!   UCB`; Wt4) that reweights an already-ranked page by the durable + usage
+//!   weight axes.
 //! - [`vector`] — a thin wrapper over the storage adapter's capability-probed
 //!   [`hylla_storage::VectorIndex`].
 //! - [`keyword`] — the top-level [`keyword::search`] entry point that wires
@@ -25,16 +28,22 @@
 //! - [`analytics`] — graphify-parity read-side analytics (`god_nodes`,
 //!   `shortest_path`, `graph_stats`, `get_community`) the Go MVP never had
 //!   (`docs/RUST_REWRITE_LESSONS.md`'s parity table).
+//! - [`activation`] — the pure recency/usage decay curve over the NON-VERSIONED
+//!   activation side-table (SPEC §14.4 layer 3, §1.1.27); the rerank blend
+//!   (Wt4) multiplies rank scores by it, cold nodes floored (anti
+//!   rich-get-richer), NEVER through `apply()`.
 
+pub mod activation;
 pub mod analytics;
 pub mod imports;
 pub mod keyword;
 pub mod rank;
 pub mod vector;
 
+pub use activation::decayed;
 pub use imports::imports_find;
-pub use keyword::search;
-pub use rank::{Budgeted, apply_token_budget, rerank, tokenize_qualified};
+pub use keyword::{search, search_weighted};
+pub use rank::{BlendWeights, Budgeted, apply_token_budget, blend, rerank, tokenize_qualified};
 pub use vector::vector_search;
 
 use hylla_storage::StorageError;

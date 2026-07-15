@@ -141,6 +141,34 @@ pub struct HyllaServer {
     /// stream — absent-audit and no-runs-yet are distinct states. Cheap to
     /// clone (an `Arc` handle), so it rides the per-connection `Clone`.
     audit: Option<hylla_audit::AuditDb>,
+    /// The resolved weighted-graph rerank tuning (SPEC §14.4; §1.1.27; DL-33
+    /// OQ7) the `hylla_search` leg blends with. Defaults to the built-in
+    /// `WEIGHTS_DEFAULTS_TOML` layer (so every read-only/test server ranks with
+    /// the shipped constants without threading config); a production serve path
+    /// overrides it with the config-cascade-resolved values via
+    /// [`HyllaServer::with_weights`]. Cheap to clone (five `Resolved<f64>`), so
+    /// it rides the per-connection `Clone`.
+    weights: hylla_config::WeightsConfig,
+}
+
+/// The built-in default [`hylla_config::WeightsConfig`], resolved from the
+/// compile-time-fixed `WEIGHTS_DEFAULTS_TOML` layer.
+///
+/// The `expect`s are build-time invariants, NOT runtime data handling: the
+/// TOML is a `const &str` and its five keys + domains are locked by
+/// `hylla-config`'s `weights.rs` tests, so a failure here would be a broken
+/// build caught by CI, never a user/config error path. Production does NOT go
+/// through this — it resolves the real cascade and injects via
+/// [`HyllaServer::with_weights`]; this only backstops constructors that predate
+/// the weights field so they keep ranking with the shipped defaults.
+fn default_weights() -> hylla_config::WeightsConfig {
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(
+        hylla_config::Layer::defaults(hylla_config::WEIGHTS_DEFAULTS_TOML)
+            .expect("WEIGHTS_DEFAULTS_TOML is a valid defaults layer (weights.rs tests)"),
+    );
+    hylla_config::resolve_weights_config(&cascade)
+        .expect("WEIGHTS_DEFAULTS_TOML resolves all five weights keys in-domain (weights.rs tests)")
 }
 
 impl std::fmt::Debug for HyllaServer {
@@ -190,7 +218,26 @@ impl HyllaServer {
             gdd: std::sync::Arc::new(hylla_gdd::Coordinator::new(wal_dir.into())),
             trust: None,
             audit: None,
+            weights: default_weights(),
         }
+    }
+
+    /// Overrides the weighted-graph rerank tuning (SPEC §14.4) the
+    /// `hylla_search` leg blends with. Builder-style so the existing
+    /// [`HyllaServer::new`]/[`HyllaServer::with_gdd_wal`] signatures stay
+    /// untouched (every read-only/test server keeps the `WEIGHTS_DEFAULTS_TOML`
+    /// defaults); a production serve path resolves the ONE config cascade and
+    /// injects the result here so search ranks with the operator's tuning.
+    #[must_use]
+    pub fn with_weights(mut self, weights: hylla_config::WeightsConfig) -> Self {
+        self.weights = weights;
+        self
+    }
+
+    /// The resolved weighted-graph rerank tuning the `hylla_search` leg blends
+    /// with (defaults unless [`HyllaServer::with_weights`] overrode them).
+    pub(crate) fn weights(&self) -> &hylla_config::WeightsConfig {
+        &self.weights
     }
 
     /// Wires the persisted-trust gate (DL-1/DL-10/DL-12) every GDD/edit leg

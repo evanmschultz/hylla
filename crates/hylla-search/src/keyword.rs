@@ -9,9 +9,10 @@
 //! it only decides WHAT query text to send and HOW to reorder what comes
 //! back.
 
-use hylla_model::{Page, SearchHit, SearchQuery};
+use hylla_model::{NodeId, Page, SearchHit, SearchQuery, Snapshot};
 use hylla_storage::Storage;
 
+use crate::rank::BlendWeights;
 use crate::{SearchError, imports, rank};
 
 /// Runs `query` against `storage`, applying (in order):
@@ -81,6 +82,50 @@ pub async fn search(
 
     let mut page = storage.search(inner_query).await?;
     page.items = rank::rerank(page.items, &query.query);
+    Ok(page)
+}
+
+/// [`search`] plus the SPEC §14.4 weighted-graph blend (Wt4): after the FTS +
+/// keyword-bias ranking, batch-reads each returned hit's [`Activation`] and
+/// applies [`rank::blend`] (`score · g(veracity) · r(activation) + UCB`) as
+/// the final ranking stage.
+///
+/// A SEPARATE entry point, not a change to [`search`]'s signature, because the
+/// blend needs tuning parameters (`weights`) and a recency reference (`now`)
+/// the plain FTS callers (e.g. the FE devserver) neither have nor should be
+/// forced to resolve — the MCP search leg, which owns the config cascade and
+/// the resolved read pin, is the one caller that wires the weighted rank (and,
+/// on top of THIS, the OQ8 reinforce-on-served write — this function itself
+/// only READS activations, never records them, so it can never perturb the
+/// usage signal it ranks by).
+///
+/// The blend reorders WITHIN the page the adapter already ranked+truncated:
+/// each [`SearchHit`] carries its `veracity` (projected pin-bounded by the FTS
+/// adapter), so no per-hit node refetch is needed; a hit the adapter's own
+/// limit elided is simply not in `page.items` and is neither blended nor
+/// (upstream) reinforced. `query.snapshot`/`after` thread through [`search`]
+/// unchanged; `now` is the caller's resolved read pin, the recency origin the
+/// activation decay measures from.
+///
+/// # Errors
+/// Propagates any [`hylla_storage::StorageError`] from the FTS read or the
+/// `activations` batch (an adapter with no activation side-table fails LOUD as
+/// [`hylla_storage::StorageError::ActivationUnsupported`] — never a silent
+/// unblended fallthrough).
+pub async fn search_weighted(
+    storage: &dyn Storage,
+    query: SearchQuery,
+    weights: &BlendWeights,
+    now: Snapshot,
+) -> Result<Page<SearchHit>, SearchError> {
+    let mut page = search(storage, query).await?;
+    if page.items.is_empty() {
+        // No hits ⇒ nothing to blend, and skip the activation round-trip.
+        return Ok(page);
+    }
+    let ids: Vec<NodeId> = page.items.iter().map(|hit| hit.id.clone()).collect();
+    let activations = storage.activations(&ids).await?;
+    page.items = rank::blend(page.items, &activations, weights, now);
     Ok(page)
 }
 
@@ -488,5 +533,141 @@ mod tests {
             vec!["temporaltok versionone"],
             "the snapshot pin must reach the adapter — At(1) sees window 1, not window 2"
         );
+    }
+
+    /// Default-parity blend weights for the weighted-search tests.
+    const BLEND_W: crate::rank::BlendWeights = crate::rank::BlendWeights {
+        veracity_weight: 1.0,
+        activation_weight: 0.5,
+        ucb_c: std::f64::consts::SQRT_2,
+        decay_half_life_snapshots: 30.0,
+        decay_floor: 0.1,
+    };
+
+    /// Wt4 write-isolation: `search_weighted` only READS the activation
+    /// side-table to rank — it must NEVER record usage (the OQ8 reinforce hook
+    /// lives one layer up, in the MCP search tool, on SERVED ids). After a
+    /// weighted search the table stays empty, so a plain `hylla-search` caller
+    /// (e.g. the FE devserver) can never silently reinforce.
+    #[tokio::test]
+    async fn search_weighted_reads_activation_but_records_nothing() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let target = node(
+            &artifact,
+            "probe.rs",
+            "code.Function",
+            "weightedisolationprobe",
+        );
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![target.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+
+        let query = SearchQuery {
+            query: "weightedisolationprobe".to_string(),
+            scope: Some(scope),
+            ..Default::default()
+        };
+        let page = search_weighted(&storage, query, &BLEND_W, Snapshot::new(1))
+            .await
+            .expect("weighted search");
+        assert_eq!(page.items.len(), 1, "the target must still surface");
+
+        // The activation table has no row for the served id — reads never write.
+        let acts = storage
+            .activations(std::slice::from_ref(&target.core.id))
+            .await
+            .expect("activations read");
+        assert!(
+            acts.is_empty(),
+            "search_weighted must not reinforce — recorded {} rows",
+            acts.len()
+        );
+    }
+
+    /// Wt4 isolation: the plain (unweighted) `search` entry never touches the
+    /// activation side-table at all — no blend, no read, no write.
+    #[tokio::test]
+    async fn plain_search_never_records_activation() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let target = node(&artifact, "p.rs", "code.Function", "plainisolationprobe");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![target.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+
+        let query = SearchQuery {
+            query: "plainisolationprobe".to_string(),
+            scope: Some(scope),
+            ..Default::default()
+        };
+        let page = search(&storage, query).await.expect("plain search");
+        assert_eq!(page.items.len(), 1);
+
+        let acts = storage
+            .activations(std::slice::from_ref(&target.core.id))
+            .await
+            .expect("activations read");
+        assert!(acts.is_empty(), "plain search must not reinforce");
+    }
+
+    /// Wt4 end-to-end over real libsql: a retracted node (`veracity 0.0`,
+    /// written via `apply` so it is time-travelled) ranks BELOW an
+    /// equal-relevance clean node once the blend gates it.
+    #[tokio::test]
+    async fn search_weighted_suppresses_a_retracted_node_below_a_clean_one() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        // Identical FTS text ⇒ identical bm25 relevance; veracity is the only
+        // differentiator the blend can key on.
+        let mut retracted = node(
+            &artifact,
+            "retracted.rs",
+            "code.Function",
+            "veracityblendterm",
+        );
+        retracted.core.veracity = Some(0.0);
+        let clean = node(&artifact, "clean.rs", "code.Function", "veracityblendterm");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![retracted.clone(), clean.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+
+        let query = SearchQuery {
+            query: "veracityblendterm".to_string(),
+            scope: Some(scope),
+            ..Default::default()
+        };
+        let page = search_weighted(&storage, query, &BLEND_W, Snapshot::new(1))
+            .await
+            .expect("weighted search");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(
+            page.items[0].id, clean.core.id,
+            "the clean node must outrank the retracted (veracity 0) one"
+        );
+        assert_eq!(page.items[1].id, retracted.core.id);
     }
 }

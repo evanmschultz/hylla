@@ -304,6 +304,13 @@ impl HyllaServer {
                 params.version_range.as_deref(),
             )
             .await?;
+        // The resolved pin is ALWAYS a concrete `At(snapshot)` (authority_gate
+        // guarantees it) — the recency origin the activation decay measures
+        // from AND the snapshot the reinforce is stamped at.
+        let now = match bounded.at {
+            hylla_model::SnapshotPredicate::At(snap) => snap,
+            other => unreachable!("resolve_bounded_read always yields At(_): {other:?}"),
+        };
         let query = hylla_model::SearchQuery {
             query: params.query,
             fields: params.fields.into_iter().map(Into::into).collect(),
@@ -314,13 +321,53 @@ impl HyllaServer {
             snapshot: Some(bounded.at),
             after: params.cursor.map(hylla_model::Cursor::new),
         };
-        let page = hylla_search::search(self.storage(), query).await?;
+        // Weighted rank (SPEC §14.4): fold the durable veracity + non-versioned
+        // activation axes into the ranking with the server's resolved weights.
+        let weights = {
+            let w = self.weights();
+            hylla_search::BlendWeights {
+                veracity_weight: w.veracity_weight.value,
+                activation_weight: w.activation_weight.value,
+                ucb_c: w.ucb_c.value,
+                decay_half_life_snapshots: w.decay_half_life_snapshots.value,
+                decay_floor: w.decay_floor.value,
+            }
+        };
+        let page = hylla_search::search_weighted(self.storage(), query, &weights, now).await?;
 
+        // Scope-filter to the hits the caller may actually see, THEN reinforce
+        // (OQ8): usage = what the agent was really served, so a scope-elided or
+        // budget-elided hit is never counted — keeps the ranking self-reinforce
+        // honest for the audit tier.
         let scope_binding = self.scope();
-        let items = page
+        let served: Vec<hylla_model::SearchHit> = page
             .items
             .into_iter()
             .filter(|hit| visible(scope_binding, hit.kind.as_str(), hit.language.as_deref()))
+            .collect();
+        // Reinforce each served node EXACTLY ONCE. A single node can surface
+        // multiple times in `served` — the imports facet emits one hit per
+        // matching `imports` edge (imports.rs), so a node importing a package
+        // via two edges appears twice — but usage = "the agent was served this
+        // node", a per-node retrieval fact, not a per-edge one. `record_activation`
+        // increments once per slice element (activation.rs has no internal
+        // de-dup — "each execute is its own increment"), so a duplicated id
+        // would double-count. De-dup HERE, order-preserving (first occurrence
+        // kept) so the reinforce set mirrors ranked order.
+        let mut seen = std::collections::HashSet::new();
+        let served_ids: Vec<hylla_model::NodeId> = served
+            .iter()
+            .filter(|hit| seen.insert(hit.id.clone()))
+            .map(|hit| hit.id.clone())
+            .collect();
+        if !served_ids.is_empty() {
+            // Reinforce the SERVED ids only — the sole activation-write surface
+            // (plain `hylla_search::search`/`Storage::search` never records).
+            self.storage().record_activation(&served_ids, now).await?;
+        }
+
+        let items = served
+            .into_iter()
             .map(|hit| SearchHitDto {
                 id: hit.id.to_string(),
                 kind: hit.kind.to_string(),
@@ -343,8 +390,8 @@ mod tests {
     use std::sync::Arc;
 
     use hylla_model::{
-        ArtifactRef, ChangeSet, HashHex, Node, NodeCore, NodeIdBuilder, Scope, Snapshot,
-        SnapshotWindow,
+        ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, HashHex, Node, NodeCore,
+        NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
     };
     use hylla_storage::WorkingAdvance;
     use hylla_storage_libsql::LibsqlStorage;
@@ -758,5 +805,213 @@ mod tests {
         let id = NodeIdBuilder::new(&artifact).segment("a.rs").build();
         let parsed = parse_node_id(id.to_string());
         assert_eq!(parsed, id);
+    }
+
+    /// A node like [`node`] but carrying a `veracity` fact (Wt4 blend input).
+    fn node_veracity(
+        artifact: &ArtifactRef,
+        segment: &str,
+        name: &str,
+        veracity: Option<f32>,
+    ) -> Node {
+        let mut n = node(artifact, segment, "code.Function", name);
+        n.core.veracity = veracity;
+        n
+    }
+
+    /// SPEC §14.4 acceptance, end-to-end through the MCP tool over real libsql:
+    /// a retracted paper (`veracity 0.0`) drops BELOW an otherwise-equal-scored
+    /// clean hit once the weighted blend gates it.
+    #[tokio::test]
+    async fn hylla_search_ranks_a_retracted_hit_below_an_equal_clean_hit() {
+        let artifact = artifact();
+        // Identical FTS text ⇒ identical bm25 relevance; veracity differs only.
+        let retracted = node_veracity(&artifact, "retracted.rs", "veracityrankterm", Some(0.0));
+        let clean = node_veracity(&artifact, "clean.rs", "veracityrankterm", None);
+        let server = server_with(
+            vec![retracted.clone(), clean.clone()],
+            ScopeBinding::unrestricted(),
+        )
+        .await;
+
+        let out = server
+            .run_search(params_at("veracityrankterm", &artifact, "@LATEST"))
+            .await
+            .expect("weighted search");
+        assert_eq!(out.items.len(), 2);
+        assert_eq!(
+            out.items[0].id,
+            clean.core.id.to_string(),
+            "the clean hit must outrank the retracted (veracity 0) one"
+        );
+        assert_eq!(out.items[1].id, retracted.core.id.to_string());
+    }
+
+    /// OQ8 reinforce-on-served: each `hylla_search` call bumps the SERVED ids'
+    /// `usage_count` by exactly one (served once per call), no more.
+    #[tokio::test]
+    async fn hylla_search_reinforces_served_ids_once_per_call() {
+        let artifact = artifact();
+        let target = node(&artifact, "served.rs", "code.Function", "reinforceprobe");
+        let server = server_with(vec![target.clone()], ScopeBinding::unrestricted()).await;
+
+        for _ in 0..2 {
+            let out = server
+                .run_search(params_at("reinforceprobe", &artifact, "@LATEST"))
+                .await
+                .expect("search");
+            assert_eq!(out.items.len(), 1);
+        }
+
+        let acts = server
+            .storage()
+            .activations(std::slice::from_ref(&target.core.id))
+            .await
+            .expect("activations read");
+        assert_eq!(
+            acts.get(&target.core.id).map(|a| a.usage_count),
+            Some(2),
+            "two searches each serving the hit ⇒ usage_count 2"
+        );
+    }
+
+    /// De-dup on reinforce: a node served MULTIPLE times in one page (here via
+    /// the imports facet, which emits one hit per matching `imports` edge — so
+    /// an importer with two edges to same-named packages appears twice) is
+    /// reinforced by EXACTLY ONE, not once per duplicate. Usage is a per-node
+    /// retrieval fact, not per-edge; without the `run_search` de-dup the raw
+    /// `served_ids` slice would double-count through `record_activation`.
+    #[tokio::test]
+    async fn hylla_search_reinforces_a_multiply_served_node_by_exactly_one() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        // One importer, two DISTINCT package nodes that share the display name
+        // "dedupglamour", each reached by its own `imports` edge from the
+        // importer — the imports facet matches BOTH edges and returns the
+        // importer twice.
+        let importer = node(&artifact, "importer.rs", "code.File", "importer.rs");
+        let pkg_a = node(&artifact, "pkg-a", "code.Import", "dedupglamour");
+        let pkg_b = node(&artifact, "pkg-b", "code.Import", "dedupglamour");
+        let imports_edge = |to: &Node| Edge {
+            from: importer.core.id.clone(),
+            to: to.core.id.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("imports".into()),
+            scope: scope.clone(),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 0.9,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+        };
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .ensure_search_schema()
+            .await
+            .expect("ensure_search_schema");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![importer.clone(), pkg_a.clone(), pkg_b.clone()],
+                edges: vec![imports_edge(&pkg_a), imports_edge(&pkg_b)],
+            })
+            .await
+            .expect("apply");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let out = server
+            .run_search(SearchParams {
+                imports: Some("dedupglamour".into()),
+                ..params_at("", &artifact, "@LATEST")
+            })
+            .await
+            .expect("imports-facet search");
+        assert!(
+            out.items.len() >= 2,
+            "the importer must be served once per matching imports edge (>=2), \
+             so the de-dup is actually exercised"
+        );
+
+        let acts = server
+            .storage()
+            .activations(std::slice::from_ref(&importer.core.id))
+            .await
+            .expect("activations read");
+        assert_eq!(
+            acts.get(&importer.core.id).map(|a| a.usage_count),
+            Some(1),
+            "a node served twice in one page reinforces usage_count by exactly 1"
+        );
+    }
+
+    /// OQ8 audit-honesty: a hit the storage page truncated away (never served)
+    /// is NOT reinforced — only the served page's ids get a row.
+    #[tokio::test]
+    async fn hylla_search_does_not_reinforce_budget_elided_hits() {
+        let artifact = artifact();
+        let total = 25;
+        let mut nodes = Vec::with_capacity(total);
+        for i in 0..total {
+            let mut n = node(&artifact, &format!("elide{i}.rs"), "code.Function", "x");
+            n.core.name = "elideprobeterm".into();
+            nodes.push(n);
+        }
+        let all_ids: Vec<_> = nodes.iter().map(|n| n.core.id.clone()).collect();
+        let server = server_with(nodes, ScopeBinding::unrestricted()).await;
+
+        let out = server
+            .run_search(params_at("elideprobeterm", &artifact, "@LATEST"))
+            .await
+            .expect("search");
+        assert!(out.truncated, "25 hits must overflow one page");
+
+        // Exactly the served page's ids were reinforced — the elided remainder
+        // has no activation row (never fabricated, never served).
+        let acts = server
+            .storage()
+            .activations(&all_ids)
+            .await
+            .expect("activations read");
+        assert_eq!(
+            acts.len(),
+            out.items.len(),
+            "only the {} served hits are reinforced, not all {total}",
+            out.items.len()
+        );
+        assert!(acts.len() < total, "some hits were elided, not reinforced");
+    }
+
+    /// OQ8 write-surface isolation: a scope-filtered-OUT hit is never served,
+    /// so it is never reinforced even though it matched the query.
+    #[tokio::test]
+    async fn hylla_search_does_not_reinforce_scope_filtered_hits() {
+        let artifact = artifact();
+        let hidden = node(&artifact, "hidden.rs", "code.Class", "scopefilterreinforce");
+        let id = hidden.core.id.clone();
+        let mut scope = ScopeBinding::unrestricted();
+        scope.kinds_allow = Some(std::collections::HashSet::from([String::from(
+            "code.Function",
+        )]));
+        let server = server_with(vec![hidden], scope).await;
+
+        let out = server
+            .run_search(params_at("scopefilterreinforce", &artifact, "@LATEST"))
+            .await
+            .expect("search");
+        assert!(out.items.is_empty(), "the code.Class hit is scope-filtered");
+
+        let acts = server
+            .storage()
+            .activations(std::slice::from_ref(&id))
+            .await
+            .expect("activations read");
+        assert!(
+            acts.is_empty(),
+            "a hit filtered out before serving must never be reinforced"
+        );
     }
 }

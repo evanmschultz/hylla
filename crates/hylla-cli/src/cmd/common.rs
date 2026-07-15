@@ -20,7 +20,10 @@
 
 use anyhow::Context;
 use camino::Utf8Path;
-use hylla_config::{Cascade, DataDirs, PathProvenance, ResolvedPath, resolve_data_dirs};
+use hylla_config::{
+    Cascade, DataDirs, Layer, PathProvenance, ResolvedPath, WEIGHTS_DEFAULTS_TOML, WeightsConfig,
+    resolve_data_dirs, resolve_weights_config,
+};
 use hylla_storage::Storage;
 use hylla_storage_libsql::LibsqlStorage;
 
@@ -43,10 +46,39 @@ use hylla_storage_libsql::LibsqlStorage;
 /// with the empty-storage-default model.
 const DEFAULT_CONFIG_TOML: &str = "[gdd]\nwal_dir = \".hylla/gdd-wal\"\n";
 
-/// Builds the standard three-layer cascade (built-in defaults < an optional
-/// `--config` TOML file < the process environment) every subcommand shares.
+/// Builds the shared cascade every subcommand uses: built-in defaults (this
+/// crate's [`DEFAULT_CONFIG_TOML`] + `hylla-config`'s [`WEIGHTS_DEFAULTS_TOML`],
+/// disjoint keys, folded as ONE conceptual defaults layer) < an optional
+/// `--config` TOML file < the process environment.
+///
+/// The weights defaults live IN this shared cascade (not a private one built at
+/// resolve time) precisely so `--config`/env override the rerank tuning through
+/// the exact same precedence as every other key — `hylla serve` reads the
+/// operator's `[weights]` values, not silent compiled-in constants, and
+/// `config show` reports them alongside everything else. `resolve_weights_config`
+/// would otherwise fail-loud `MissingKey` since `DEFAULT_CONFIG_TOML` carries
+/// only `gdd.wal_dir`.
 pub fn build_cascade(config_path: Option<&Utf8Path>) -> anyhow::Result<Cascade> {
-    Cascade::standard(DEFAULT_CONFIG_TOML, config_path).context("resolve hylla config cascade")
+    let mut cascade = Cascade::new();
+    cascade
+        .push(Layer::defaults(DEFAULT_CONFIG_TOML).context("build the built-in defaults layer")?);
+    cascade
+        .push(Layer::defaults(WEIGHTS_DEFAULTS_TOML).context("build the weights defaults layer")?);
+    if let Some(path) = config_path {
+        cascade.push(Layer::from_file(path).context("load the --config TOML layer")?);
+    }
+    cascade.push(Layer::from_env());
+    Ok(cascade)
+}
+
+/// Resolves the five weighted-graph rerank tuning parameters (SPEC §14.4) from
+/// the shared cascade, fail-loud + provenance-tracked (out-of-domain / missing /
+/// non-numeric = typed `ConfigError`, never a silent clamp). `hylla serve`
+/// injects the result into `HyllaServer::with_weights` so the served rank uses
+/// the operator's tuning rather than the crate's compiled-in fallback.
+pub fn resolve_weights(config_path: Option<&Utf8Path>) -> anyhow::Result<WeightsConfig> {
+    let cascade = build_cascade(config_path)?;
+    resolve_weights_config(&cascade).context("resolve weighted-graph rerank tuning")
 }
 
 /// Resolves `gdd.wal_dir` — the durable home the server-owned GDD
@@ -154,5 +186,53 @@ mod tests {
             .await
             .expect("open on-disk storage, creating its parent dir");
         assert!(db_path.parent().unwrap().is_dir());
+    }
+
+    /// With no `--config`, the shared cascade still resolves all five weights
+    /// keys from the folded `WEIGHTS_DEFAULTS_TOML` defaults layer — proving the
+    /// serve path never fails-loud `MissingKey` on a fresh install.
+    #[test]
+    fn resolve_weights_resolves_the_shipped_defaults_with_no_config() {
+        let w = resolve_weights(None).expect("weights resolve from defaults alone");
+        assert_eq!(w.veracity_weight.value, 1.0);
+        assert_eq!(w.activation_weight.value, 0.5);
+        assert_eq!(w.decay_floor.value, 0.1);
+    }
+
+    /// A `[weights]` override in the `--config` TOML beats the compiled-in
+    /// default through the exact shared-cascade precedence — the operator's
+    /// rerank tuning is what `hylla serve` would inject, not a silent constant.
+    #[test]
+    fn resolve_weights_config_file_overrides_a_default_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
+        std::fs::write(&path, "[weights]\nactivation_weight = 0.75\n").unwrap();
+
+        let w = resolve_weights(Some(&path)).expect("weights resolve with file override");
+        assert_eq!(
+            w.activation_weight.value, 0.75,
+            "the file layer must beat the folded default"
+        );
+        // Unspecified keys still fall through to the shipped defaults.
+        assert_eq!(w.veracity_weight.value, 1.0);
+    }
+
+    /// An out-of-domain `[weights]` value is a typed fail-loud
+    /// [`hylla_config::ConfigError::WeightOutOfDomain`] surfaced BEFORE serving —
+    /// never a silent clamp (SPEC §1.1.22).
+    #[test]
+    fn resolve_weights_out_of_domain_value_fails_loud() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
+        std::fs::write(&path, "[weights]\nactivation_weight = 2.0\n").unwrap();
+
+        let err = resolve_weights(Some(&path)).expect_err("2.0 is out of [0.0, 1.0]");
+        let cfg = err
+            .downcast_ref::<hylla_config::ConfigError>()
+            .expect("typed ConfigError survives anyhow context");
+        assert!(
+            matches!(cfg, hylla_config::ConfigError::WeightOutOfDomain { .. }),
+            "an out-of-domain weight must be a typed WeightOutOfDomain, got {cfg:?}"
+        );
     }
 }
