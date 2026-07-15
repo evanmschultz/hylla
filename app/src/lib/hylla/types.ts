@@ -451,3 +451,86 @@ export interface TrustListing {
   items: TrustedPath[];
   truncated: boolean;
 }
+
+/**
+ * The CLOSED workflow-event taxonomy — a byte-exact mirror of the Rust golden
+ * snapshot `EventName::ALL` (`crates/hylla-workflow/src/event.rs:510-531`), in
+ * the EXACT wire order. WHY pinned here as a runtime array (not just a type):
+ * the kanban fold (`features/kanban/board.ts`, K4) must exhaustively map every
+ * name to a column, and its taxonomy-drift test iterates THIS list — so a
+ * backend add/rename/drop surfaces as one failing FE test rather than a silent
+ * unhandled event. `as const` freezes both the values and the tuple length so
+ * {@link WorkflowEventName} derives from it (single source of truth).
+ */
+export const WORKFLOW_EVENT_NAMES = [
+  "run_started",
+  "run_failed",
+  "run_cancelled",
+  "workflow_completed",
+  "step_scheduled",
+  "step_started",
+  "step_completed",
+  "step_failed",
+  "step_retrying",
+  "step_skipped",
+  "gate_passed",
+  "gate_blocked",
+  "human_gate_waiting",
+  "human_gate_resumed",
+  "qa_failed_repeated",
+  "audit_discrepancy",
+  "fusion_panel_completed",
+  "fusion_degraded",
+  "agent_spawned",
+  "agent_promoted_to_audit",
+] as const;
+
+/**
+ * One member of the closed workflow-event taxonomy — the union derived from
+ * {@link WORKFLOW_EVENT_NAMES}. Typing `WorkflowEvent.name` as this (rather than
+ * bare `string`) lets the kanban fold branch exhaustively; consistent with the
+ * other closed-enum wire unions here (e.g. {@link EdgeFamily}), it is NOT
+ * runtime-revalidated at the seam — only trust tokens (which drive the trust
+ * gate) get fail-loud narrowing.
+ */
+export type WorkflowEventName = (typeof WORKFLOW_EVENT_NAMES)[number];
+
+/**
+ * One durable workflow-event log row on the wire — byte-mirror of the serde-pure
+ * `hylla_fe_api::WorkflowEvent` DTO (`crates/hylla-fe-api/src/dto.rs`), itself an
+ * inline map of `hylla_settings::EventRow` (`event_log.rs:31-49`; that struct has
+ * NO `Serialize` derive, so the wire DTO lives in fe-api). Nullable columns are
+ * `None` → `null` for run-scoped events with no step instance.
+ */
+export interface WorkflowEvent {
+  /** Monotonic UUIDv7 string — primary key AND the `after` replay cursor. */
+  id: string;
+  /** Emission wall-clock (Unix MILLISECONDS; denormalized from `id`'s prefix). */
+  ts_ms: number;
+  /** Coarse event scope (denormalized filter index; single source = `name`). */
+  scope: string;
+  /** Owning run id, or `null` for a non-run-scoped event. */
+  run_id: string | null;
+  /** Owning workflow id, or `null`. */
+  workflow: string | null;
+  /** `/`-joined step-instance path, or `null` when the event targets no step. */
+  step_key: string | null;
+  /** The event name — a {@link WorkflowEventName} from the closed taxonomy. */
+  name: WorkflowEventName;
+  /**
+   * Arbitrary per-event JSON payload (`serde_json::Value`; DB `CHECK(json_valid)`
+   * guarded). `unknown`, never `any` — a consumer narrows before use.
+   */
+  payload: unknown;
+}
+
+/**
+ * One bounded page of {@link WorkflowEvent}s from `events_after` — byte-mirror of
+ * `hylla_fe_api::WorkflowEventPage`. `truncated` is the explicit non-silent cut
+ * signal (SPEC §1.1.22): `true` iff an explicit `limit` cut off further rows, so
+ * a caller resumes from the last item's `id` as the next `after` cursor.
+ */
+export interface WorkflowEventPage {
+  items: WorkflowEvent[];
+  truncated: boolean;
+}

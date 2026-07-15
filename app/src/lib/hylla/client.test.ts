@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
 import { createHyllaClient } from "./client";
 import { HyllaClientError } from "./transport";
-import type { GraphViewQuery, Scope } from "./types";
+import { WORKFLOW_EVENT_NAMES, type GraphViewQuery, type Scope } from "./types";
+
+// Mock the Tauri IPC bridge so the forced-`tauri` transport arm is exercisable
+// under node (vitest) — the module binds `invoke` at import, so the mock must be
+// hoisted. Only the workflowEvents tauri test touches it; other legs stub fetch.
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 /**
  * Acceptance (2): the TS wire types serialize BYTE-compatible with serde's
@@ -68,6 +74,102 @@ describe("trust decision fail-loud extraction (offline)", () => {
       kind: "decode",
     });
     await expect(httpClient.trustCheck("/w")).rejects.toBeInstanceOf(HyllaClientError);
+  });
+});
+
+/**
+ * Acceptance (K3): the closed workflow-event taxonomy is byte-equal to the Rust
+ * golden snapshot (`event.rs:510-531`) and both transport arms hit the correct
+ * route/command with `run_id` snake_cased + undefined params omitted. Offline
+ * (fetch + invoke stubbed at the transport boundary — not a behavioral backend).
+ */
+describe("workflowEvents client seam (offline)", () => {
+  const invokeMock = vi.mocked(invoke);
+  afterEach(() => {
+    vi.restoreAllMocks();
+    invokeMock.mockReset();
+  });
+
+  it("WORKFLOW_EVENT_NAMES is the exact 20-name golden taxonomy, in order", () => {
+    expect(WORKFLOW_EVENT_NAMES).toHaveLength(20);
+    expect(WORKFLOW_EVENT_NAMES).toEqual([
+      "run_started",
+      "run_failed",
+      "run_cancelled",
+      "workflow_completed",
+      "step_scheduled",
+      "step_started",
+      "step_completed",
+      "step_failed",
+      "step_retrying",
+      "step_skipped",
+      "gate_passed",
+      "gate_blocked",
+      "human_gate_waiting",
+      "human_gate_resumed",
+      "qa_failed_repeated",
+      "audit_discrepancy",
+      "fusion_panel_completed",
+      "fusion_degraded",
+      "agent_spawned",
+      "agent_promoted_to_audit",
+    ]);
+  });
+
+  it("http arm targets GET /workflow_events with snake_case run_id + stringified limit", async () => {
+    let captured: URL | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      captured = new URL(String(input));
+      return new Response(JSON.stringify({ items: [], truncated: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    const page = await client.workflowEvents({ after: "01HZ", runId: "run-7", limit: 1 });
+    expect(captured?.pathname).toBe("/workflow_events");
+    expect(captured?.searchParams.get("after")).toBe("01HZ");
+    // WHY assert `run_id` not `runId`: the wire is snake_case; a camelCase leak
+    // here would silently never filter by run (board fold cross-run collision).
+    expect(captured?.searchParams.get("run_id")).toBe("run-7");
+    expect(captured?.searchParams.get("limit")).toBe("1");
+    // truncated flag typed + surfaced, never dropped.
+    expect(page.truncated).toBe(true);
+  });
+
+  it("http arm omits every query param when called with no opts", async () => {
+    let captured: URL | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      captured = new URL(String(input));
+      return new Response(JSON.stringify({ items: [], truncated: false }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    await client.workflowEvents();
+    expect(captured?.pathname).toBe("/workflow_events");
+    // Undefined params dropped, never sent as "" (HttpQuery idiom).
+    expect(captured?.search).toBe("");
+  });
+
+  it("tauri arm invokes hylla_workflow_events with runId (bridge snake_cases to run_id)", async () => {
+    invokeMock.mockResolvedValue({ items: [], truncated: false });
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+    const page = await client.workflowEvents({ after: "a", runId: "r", limit: 5 });
+    expect(invokeMock).toHaveBeenCalledWith("hylla_workflow_events", {
+      after: "a",
+      runId: "r",
+      limit: 5,
+    });
+    expect(page.truncated).toBe(false);
   });
 });
 

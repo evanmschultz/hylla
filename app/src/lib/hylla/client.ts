@@ -46,6 +46,7 @@ import type {
   TrustListing,
   TrustListWire,
   TrustRowWire,
+  WorkflowEventPage,
 } from "./types";
 
 /**
@@ -202,6 +203,18 @@ export interface HyllaClient {
   promptUpsert(nodeType: string, action: string, template: string): Promise<void>;
   /** Deletes the template for `(node_type, action)` (idempotent from the FE's view). */
   promptDelete(nodeType: string, action: string): Promise<void>;
+  /**
+   * Replays durable workflow events with `id > after` (or from the start when
+   * `after` is omitted / `"0"`), optionally scoped to one `runId`, `id`-ordered
+   * (== emission order). `limit` bounds the page and surfaces
+   * {@link WorkflowEventPage.truncated} loud (SPEC §1.1.22, no silent cap) — poll
+   * with the last item's `id` as the next `after`. Precedent = `graphHead` (F1).
+   */
+  workflowEvents(opts?: {
+    after?: string;
+    runId?: string;
+    limit?: number;
+  }): Promise<WorkflowEventPage>;
 }
 
 /**
@@ -389,6 +402,34 @@ class HyllaTransportClient implements HyllaClient {
     await httpRequest<null>(t.baseUrl, "/prompt", {
       method: "DELETE",
       query: { node_type: nodeType, action },
+    });
+  }
+
+  async workflowEvents(opts?: {
+    after?: string;
+    runId?: string;
+    limit?: number;
+  }): Promise<WorkflowEventPage> {
+    const t = this.transport;
+    if (t.kind === "tauri") {
+      // Tauri `hylla_workflow_events(after, run_id, limit)` — camelCase args are
+      // snake_cased to the Rust params by the invoke bridge (`runId` → `run_id`);
+      // absent opts pass `undefined` (→ `null` = the "no filter" Option arms).
+      return tauriInvoke("hylla_workflow_events", {
+        after: opts?.after,
+        runId: opts?.runId,
+        limit: opts?.limit,
+      });
+    }
+    // devserver: `GET /workflow_events?after&run_id&limit` (flat query; snake_case
+    // `run_id` on the wire, `limit` stringified). Undefined params are dropped by
+    // `httpRequest`, never sent as "" (HttpQuery idiom, transport.ts:109).
+    return httpRequest(t.baseUrl, "/workflow_events", {
+      query: {
+        after: opts?.after,
+        run_id: opts?.runId,
+        limit: opts?.limit === undefined ? undefined : String(opts.limit),
+      },
     });
   }
 }
