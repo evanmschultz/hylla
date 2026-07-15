@@ -132,6 +132,18 @@ pub enum StorageError {
     #[error("advance_working_set was given an empty request set")]
     WorkingAdvanceEmptySet,
 
+    /// [`crate::traits::Storage::record_external_facts`] /
+    /// `list_external_facts` / `record_doi_binding` / `doi_bindings`'s DEFAULT
+    /// reject: an adapter that does not back the external-fact + DOI-binding
+    /// side-store (SPEC §14.4, the DOI-keyed evidence `veracity` grounds on)
+    /// inherits a fail-loud "unsupported" rather than a silent success (write
+    /// legs) or a silent empty `Vec` (read legs — which would falsely assert "no
+    /// evidence/binding exists"). The embedded libsql adapter OVERRIDES all four
+    /// methods with the real side-store and never returns this. Mirrors the
+    /// [`StorageError::WorkingAdvanceUnsupported`] precedent.
+    #[error("external-fact side-store is not supported by this storage adapter")]
+    ExternalFactsUnsupported,
+
     /// An adapter-internal failure (transport, driver, serialization) that
     /// callers cannot branch on by variant — wrapped opaquely so this crate
     /// never needs to depend on `libsql`/driver crates to express it.

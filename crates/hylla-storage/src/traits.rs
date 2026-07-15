@@ -73,6 +73,69 @@ pub struct SnapshotVersion {
     pub git_hash: Option<String>,
 }
 
+/// One append-only external-fact provenance row (SPEC §14.4, weighted-graph
+/// ruling): the durable, DOI-keyed evidence a node's `veracity` is derived
+/// FROM — never the veracity number itself.
+///
+/// Veracity poisoning defense (SPEC.md:2496-2497): `veracity` is only ever set
+/// from an external, source-attributed fact (a Retraction-Watch / Crossref /
+/// OpenAlex record), so the provenance MUST outlive and ground the score. This
+/// row is that ground truth: which `doi`, what the source asserted
+/// (`fact_kind`), where it came from (`source`), the raw response
+/// (`payload_json`, opaque to storage), and WHEN it was retrieved
+/// (`retrieved_at`). Storage stays domain-neutral — it never interprets
+/// `fact_kind`/`payload_json`; the retraction vocabulary + veracity mapping
+/// live in the ingest/concept layer (Wt2c1/Wt2c2). Append-only: a later fetch
+/// of the same DOI records a NEW row (history of what was seen when), never an
+/// overwrite — so `list_external_facts` can replay the full evidence trail.
+///
+/// This is NOT a graph row: it never goes through [`Storage::apply`]/`ChangeSet`
+/// (which is the ONLY write unit for `nodes`/`edges`). It lives in its own
+/// side-store, exactly like the non-versioned activation side-table, so a fact
+/// fetch never mints a graph snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalFact {
+    /// The DOI the fact is keyed to (the join key `doi_bindings` maps to a
+    /// [`NodeId`]). Stored verbatim; storage does no DOI normalization.
+    pub doi: String,
+    /// What the source asserted, as an OPAQUE token (e.g. `"retracted"` /
+    /// `"concern"` / `"reinstated"`). Storage never interprets it — the
+    /// retraction vocabulary is the ingest layer's (Wt2c1) concern.
+    pub fact_kind: String,
+    /// Provenance of the assertion (e.g. `"retraction-watch"` / `"crossref"` /
+    /// `"openalex"`), so a later audit can attribute the veracity signal.
+    pub source: String,
+    /// The raw source payload as a JSON string, carried OPAQUELY (storage never
+    /// parses it) — the lossless evidence the ingest layer re-reads.
+    pub payload_json: String,
+    /// Caller-supplied retrieval instant (epoch millis) — WHEN this evidence was
+    /// observed, the append-only history axis. Storage never generates it (no
+    /// hidden clock), so the provenance timestamp is always the fetcher's.
+    pub retrieved_at: i64,
+}
+
+/// One DOI↔[`NodeId`] binding row (SPEC §14.4): links a retraction-source DOI
+/// to the graph node it identifies (a paper root ingested with `--doi`, OQ5),
+/// so Wt2c2 can match an incoming [`ExternalFact`] to the node whose `veracity`
+/// it grounds.
+///
+/// Written at `--doi` doc ingest, read back by the veracity-matching pass. The
+/// binding carries the node's [`Scope`] alongside its id because the id alone,
+/// while globally unique, is reconstructed through `scope_kind` columns on the
+/// storage side — keeping the round-trip symmetric with every other stored node
+/// reference. A DOI MAY bind more than one node (idempotent per `(doi, scope,
+/// node)`); re-binding the same pair is a no-op, never a conflict, so a paper
+/// re-ingested at the same DOI never fails loud on a benign repeat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DoiBinding {
+    /// The DOI this node is bound to (verbatim; storage does no normalization).
+    pub doi: String,
+    /// The scope the bound node lives in (an artifact paper root, or corpus).
+    pub scope: Scope,
+    /// The bound node's id.
+    pub node_id: NodeId,
+}
+
 /// The graph-leg compare-and-set expectation for one GDD edit (SPEC
 /// §6.7.6.2).
 ///
@@ -510,6 +573,86 @@ pub trait Storage: Send + Sync {
         r: &ArtifactRef,
     ) -> Result<Vec<SnapshotVersion>, StorageError>;
 
+    /// Appends external-fact provenance rows (SPEC §14.4) — the DOI-keyed
+    /// evidence `veracity` is derived FROM (poisoning defense
+    /// SPEC.md:2496-2497), NOT the score itself.
+    ///
+    /// Append-only: every call adds rows, so a re-fetch of the same DOI records
+    /// a fresh observation rather than overwriting — the full evidence history
+    /// stays replayable via [`Storage::list_external_facts`]. This is a
+    /// side-store write, NOT a graph write: it never touches `nodes`/`edges` and
+    /// never goes through [`Storage::apply`]/`ChangeSet`, so recording a fact
+    /// mints no graph snapshot.
+    ///
+    /// # Errors
+    /// - [`StorageError::ExternalFactsUnsupported`] from this DEFAULT — an
+    ///   adapter that does not back the external-fact side-store inherits a
+    ///   fail-loud reject (never a silent drop that would lose the evidence a
+    ///   veracity score must ground on); the embedded libsql adapter OVERRIDES
+    ///   this with the real append. Mirrors the [`Storage::promote_working`]
+    ///   default precedent.
+    /// - [`StorageError::Backend`] on a backend failure.
+    async fn record_external_facts(&self, facts: &[ExternalFact]) -> Result<(), StorageError> {
+        // Bind the arg so the fail-loud default is a real signature match, not a
+        // lint-suppressed stub; an unsupported adapter never stores evidence.
+        let _ = facts;
+        Err(StorageError::ExternalFactsUnsupported)
+    }
+
+    /// Reads every [`ExternalFact`] recorded for `doi`, cursor-drained by the
+    /// adapter internally — every matching row, ascending by `retrieved_at`
+    /// (the append/observation order the veracity-matching pass replays), with
+    /// NO implicit page cap (SPEC §1.1.22 NO SILENT CAPS). Insertion order
+    /// breaks `retrieved_at` ties so a same-instant batch stays stable.
+    ///
+    /// # Errors
+    /// - [`StorageError::ExternalFactsUnsupported`] from this DEFAULT — an
+    ///   adapter with no side-store cannot answer; returning an empty `Vec`
+    ///   would be a silent no-op falsely asserting "no evidence exists", so the
+    ///   read fails LOUD (unlike [`Storage::reconcile_working_band`], whose
+    ///   empty default IS the truthful answer for a store with no working band).
+    /// - [`StorageError::Backend`] on a backend failure.
+    async fn list_external_facts(&self, doi: &str) -> Result<Vec<ExternalFact>, StorageError> {
+        let _ = doi;
+        Err(StorageError::ExternalFactsUnsupported)
+    }
+
+    /// Records a DOI↔node binding (SPEC §14.4) — written at `--doi` doc ingest
+    /// (OQ5), consumed by the Wt2c2 veracity match. Idempotent per `(doi,
+    /// scope, node)`: re-binding the same pair is a no-op, never a conflict, so
+    /// a paper re-ingested at the same DOI never fails on a benign repeat. A
+    /// side-store write, never a graph write.
+    ///
+    /// # Errors
+    /// - [`StorageError::ExternalFactsUnsupported`] from this DEFAULT — an
+    ///   adapter that does not back the binding side-store inherits a fail-loud
+    ///   reject; the embedded libsql adapter OVERRIDES this with the real write.
+    /// - [`StorageError::Backend`] on a backend failure.
+    async fn record_doi_binding(
+        &self,
+        doi: &str,
+        scope: &Scope,
+        node_id: &NodeId,
+    ) -> Result<(), StorageError> {
+        let _ = (doi, scope, node_id);
+        Err(StorageError::ExternalFactsUnsupported)
+    }
+
+    /// Reads every [`DoiBinding`] recorded for `doi`, cursor-drained (every
+    /// matching row, NO implicit cap — SPEC §1.1.22). A DOI may bind multiple
+    /// nodes; each is returned once (idempotent-dedup by the write side).
+    ///
+    /// # Errors
+    /// - [`StorageError::ExternalFactsUnsupported`] from this DEFAULT — an
+    ///   adapter with no side-store cannot answer; an empty `Vec` would be a
+    ///   silent "no binding exists" lie, so the read fails LOUD.
+    /// - [`StorageError::Backend`] on a backend failure, or a corrupt stored
+    ///   `scope_kind`/`node_id` column (wrapped opaquely).
+    async fn doi_bindings(&self, doi: &str) -> Result<Vec<DoiBinding>, StorageError> {
+        let _ = doi;
+        Err(StorageError::ExternalFactsUnsupported)
+    }
+
     /// The SOLE write primitive: applies `cs` atomically — every node/edge
     /// upsert and every file eviction in the batch lands, or none of it
     /// does. Adapters validate the whole batch (see
@@ -845,6 +988,138 @@ mod tests {
     fn _assert_arc_dyn_storage_is_send_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<std::sync::Arc<dyn Storage>>();
+    }
+
+    /// A zero-behavior [`Storage`] double that implements ONLY the non-default
+    /// methods (every one `unimplemented!()`) so the four external-fact methods
+    /// fall through to their trait DEFAULT bodies. It exists solely to invoke
+    /// those defaults — it is NOT a behavioral storage mock (it stores nothing
+    /// and answers nothing), so it does not violate the "real libsql, no mocks"
+    /// rule; the OVERRIDE is proven against real libsql in the adapter's
+    /// contract suite.
+    struct DefaultOnlyStore;
+
+    #[async_trait]
+    impl Storage for DefaultOnlyStore {
+        async fn ensure_schema(&self) -> Result<(), StorageError> {
+            unimplemented!()
+        }
+        async fn upsert_artifact(
+            &self,
+            _r: &ArtifactRef,
+            _m: &ArtifactMeta,
+        ) -> Result<(), StorageError> {
+            unimplemented!()
+        }
+        async fn get_artifact(&self, _r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
+            unimplemented!()
+        }
+        async fn delete_artifact(&self, _r: &ArtifactRef) -> Result<(), StorageError> {
+            unimplemented!()
+        }
+        async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
+            unimplemented!()
+        }
+        async fn record_snapshot_version(
+            &self,
+            _r: &ArtifactRef,
+            _mapping: &SnapshotVersion,
+        ) -> Result<(), StorageError> {
+            unimplemented!()
+        }
+        async fn snapshot_versions(
+            &self,
+            _r: &ArtifactRef,
+        ) -> Result<Vec<SnapshotVersion>, StorageError> {
+            unimplemented!()
+        }
+        async fn apply(&self, _cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+            unimplemented!()
+        }
+        async fn apply_cas(
+            &self,
+            _cs: ChangeSet,
+            _expect: CasExpectation,
+        ) -> Result<ApplyReport, StorageError> {
+            unimplemented!()
+        }
+        async fn get_node(&self, _scope: &Scope, _id: &NodeId) -> Result<Node, StorageError> {
+            unimplemented!()
+        }
+        fn nodes(&self, _q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
+            unimplemented!()
+        }
+        async fn nodes_page(
+            &self,
+            _q: NodeQuery,
+            _limit: NonZeroU32,
+            _after: Option<Cursor>,
+        ) -> Result<Page<Node>, StorageError> {
+            unimplemented!()
+        }
+        fn edges(&self, _q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+            unimplemented!()
+        }
+        async fn edges_page(
+            &self,
+            _q: EdgeQuery,
+            _limit: NonZeroU32,
+            _after: Option<Cursor>,
+        ) -> Result<Page<Edge>, StorageError> {
+            unimplemented!()
+        }
+        async fn dep_drift(&self, _r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
+            unimplemented!()
+        }
+        async fn graph_head(&self, _scope: Option<Scope>) -> Result<GraphHead, StorageError> {
+            unimplemented!()
+        }
+        async fn search(&self, _q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
+            unimplemented!()
+        }
+        fn vector(&self) -> Option<&dyn VectorIndex> {
+            unimplemented!()
+        }
+    }
+
+    /// Every external-fact method's DEFAULT body fails LOUD with
+    /// [`StorageError::ExternalFactsUnsupported`] — never a silent success
+    /// (write legs) or a silent empty `Vec` (read legs, which would falsely
+    /// assert "no evidence/binding exists"). Locks the promote_working-style
+    /// fail-loud default for an adapter with no external-fact side-store.
+    #[tokio::test]
+    async fn external_fact_methods_default_to_unsupported() {
+        let store = DefaultOnlyStore;
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let node_id = hylla_model::NodeIdBuilder::new(&artifact)
+            .segment("p")
+            .build();
+        let fact = ExternalFact {
+            doi: "10.1/a".into(),
+            fact_kind: "retracted".into(),
+            source: "retraction-watch".into(),
+            payload_json: "{}".into(),
+            retrieved_at: 1,
+        };
+
+        assert!(matches!(
+            store.record_external_facts(&[fact]).await,
+            Err(StorageError::ExternalFactsUnsupported)
+        ));
+        assert!(matches!(
+            store.list_external_facts("10.1/a").await,
+            Err(StorageError::ExternalFactsUnsupported)
+        ));
+        assert!(matches!(
+            store
+                .record_doi_binding("10.1/a", &Scope::Corpus, &node_id)
+                .await,
+            Err(StorageError::ExternalFactsUnsupported)
+        ));
+        assert!(matches!(
+            store.doi_bindings("10.1/a").await,
+            Err(StorageError::ExternalFactsUnsupported)
+        ));
     }
 
     #[test]

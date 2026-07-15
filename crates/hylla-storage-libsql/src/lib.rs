@@ -29,6 +29,7 @@ pub mod advance;
 pub mod apply;
 pub mod artifact;
 pub mod cursor;
+pub mod external_facts;
 pub mod mapping;
 pub mod page;
 pub mod promote;
@@ -48,9 +49,9 @@ use hylla_model::{
     ModelError, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery,
 };
 use hylla_storage::{
-    ArtifactMeta, CasExpectation, GraphHead, PromoteReport, PromoteWorking, ReconcileReport,
-    SnapshotVersion, Storage, StorageError, VectorIndex, WorkingAdvance, WorkingAdvanceConflict,
-    WorkingAdvanceReport, WorkingSetOp,
+    ArtifactMeta, CasExpectation, DoiBinding, ExternalFact, GraphHead, PromoteReport,
+    PromoteWorking, ReconcileReport, SnapshotVersion, Storage, StorageError, VectorIndex,
+    WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingSetOp,
 };
 use libsql::{Builder, Connection};
 use thiserror::Error;
@@ -382,6 +383,35 @@ impl Storage for LibsqlStorage {
         r: &ArtifactRef,
     ) -> Result<Vec<SnapshotVersion>, StorageError> {
         LibsqlStorage::snapshot_versions(self, r)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn record_external_facts(&self, facts: &[ExternalFact]) -> Result<(), StorageError> {
+        LibsqlStorage::record_external_facts(self, facts)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn list_external_facts(&self, doi: &str) -> Result<Vec<ExternalFact>, StorageError> {
+        LibsqlStorage::list_external_facts(self, doi)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn record_doi_binding(
+        &self,
+        doi: &str,
+        scope: &Scope,
+        node_id: &NodeId,
+    ) -> Result<(), StorageError> {
+        LibsqlStorage::record_doi_binding(self, doi, scope, node_id)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn doi_bindings(&self, doi: &str) -> Result<Vec<DoiBinding>, StorageError> {
+        LibsqlStorage::doi_bindings(self, doi)
             .await
             .map_err(StorageError::from)
     }

@@ -29,6 +29,14 @@
 //! source of truth that [`crate::reads::row_to_node`] hydrates from; the
 //! promoted columns are a redundant filter/index surface only, written from
 //! the SAME record on every upsert so they can never drift.
+//!
+//! Two further tables carry the veracity side-store (SPEC §14.4, served by
+//! [`crate::external_facts`]): `external_facts` (append-only DOI-keyed evidence
+//! `veracity` is derived FROM) and `doi_nodes` (the DOI↔node binding). Both are
+//! DELIBERATELY outside the graph write path — never touched by
+//! [`crate::apply`]/`ChangeSet` (the ONLY `nodes`/`edges` write unit), exactly
+//! like the non-versioned activation side-table — so a fact fetch or a `--doi`
+//! bind never mints a graph snapshot.
 
 use crate::{LibsqlError, LibsqlStorage};
 
@@ -101,6 +109,29 @@ CREATE TABLE IF NOT EXISTS snapshot_versions (
     git_hash TEXT,
     PRIMARY KEY (artifact_id, branch, snapshot)
 );
+
+CREATE TABLE IF NOT EXISTS external_facts (
+    rowid INTEGER PRIMARY KEY,
+    doi TEXT NOT NULL,
+    fact_kind TEXT NOT NULL,
+    source TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    retrieved_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_external_facts_doi
+    ON external_facts (doi, retrieved_at, rowid);
+
+CREATE TABLE IF NOT EXISTS doi_nodes (
+    doi TEXT NOT NULL,
+    scope_kind TEXT NOT NULL,
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    PRIMARY KEY (doi, scope_kind, artifact_id, branch, node_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_doi_nodes_doi ON doi_nodes (doi);
 "#;
 
 /// The three promoted enrichment columns, `(name, sql_type, json_path)`,
