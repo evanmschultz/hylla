@@ -132,7 +132,8 @@ EMBEDDING_DIM) — prune this block at 4-lane merge (main code still hardcoded u
 ## Audit follow-ups (from 2026-07-12 quality audit; too deep for Wave 0/1 — do not lose)
 
 ```toon
-audit_fu_extra[2]{id,what,why_deferred,unblocked_by}:
+audit_fu_extra[3]{id,what,why_deferred,unblocked_by}:
+  AF7,"heterogeneous-version plain-apply batch + eviction closes windows at MAX batch version (apply.rs validate_batch/evict) → overlapping windows constructible (A@v2-open + unnamed U@v3-closed + evict(A.path) leaves both A windows containing v2); falsifier-surfaced 2026-07-17, byte-verified plausible, pre-existing semantics","no live caller mixes versions+evictions today (VeracityWrite paper roots locator-less, no evict path); mid-Group-B fix out of unit scope","versioning-hardening unit (G6/G9 adjacency, pairs w/ WG1): reject mixed-version batches with evictions or close per-row"
   AF5,"prod std::env::set_var plumbing (hylla-cli ingest.rs:216,230 + hylla-mcp tools/ingest.rs set HYLLA_DOC__PDFIUM_LIB_PATH for hylla-doc loader)","env-as-IPC violates sole-env-reader SPIRIT (guard covers reads only); pre-existing, works; proper fix = explicit pdfium path param through config/loader API","small refactor unit any wave; touches hylla-doc loader signature"
   AF6,"builders repeatedly leave rustfmt-dirty code (2 lane gates failed fmt-only)","process nit; fix = fmt-before-done clause now standard in spawn prompts","monitor; if recurs after clause, add PostToolUse fmt hook"
 ```

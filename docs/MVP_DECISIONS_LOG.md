@@ -949,3 +949,23 @@ real-SKIP mechanism (the 12-skipped pattern), not PASS-with-eprintln.
 Orch notes: hylla-harness load-flake pair (timeout_kills_process_and_all_descendants,
 concurrency_is_bounded_by_the_semaphore — PASS isolated, flake under full-workspace load)
 → DEFERRED HK7. Zero refuted sol findings this wave (graphify-grounded again).
+
+## DL-47 · Wt2c2c-r rounds 2-3 verdicts + round-4 ruling (orch, 2026-07-17)
+Round-2 (G1-G7 guards) proof PASS; falsifier: 2 MAJOR (anchors-map completeness unenforced;
+StorageError::WorkingBandApply missing at port) + 3 MINOR + 2 NIT → all fixed round 3.
+Round-3 (H1-H7) proof PASS incl. runtime-reproduced dup-identity BLOCKER kill; falsifier
+EXECUTED a fresh counterexample: dup-EDGE-identity Structural CAS = Ok + HEAD edge silently
+dead (H1 guard scanned nodes only) + 4 double-parity MINORs (evict-under-VeracityWrite
+unguarded; double partial-mutation post-reject; double DROPS cs.edges entirely; closed-row
+same-PK upsert divergence). Falsifier routed the accept-vs-round-4 fork to orch.
+**RULING: round 4, structural close** — the recurring finding source is the InMemoryStorage
+double's patchwork apply_locked; round 4 rewrites it ONCE to staged all-or-nothing WITH a full
+edge path (edge semantics become port-testable — Track S/XH2 depend on edges), extends the dup
+guard to edge identity (J1), rejects evictions under VeracityWrite (J2), fixes the pre-existing
+release.rs:257 doc link (J6). Accepted deviations: H7 Backend(_)-typed forward-only assert
+stands (dedicated StorageError::NotForward variant = future error unit, out of scope);
+edge-veracity graft = EG1-latent, stays routed to Wt2c2a-wire + noted in trait doc (J7).
+Commit-gate wording tightened for round 4: pre-existing out-of-surface findings = routed
+findings, not FAIL drivers (convergence criterion; prevents perpetual-FAIL on adjacent scope).
+QA telemetry: falsification EXECUTED counterexamples 2 rounds running (probe crate in
+scratchpad) — this unit's method finding: runtime probes > static review for CAS surfaces.
