@@ -60,7 +60,38 @@ pub enum IneligibleReason {
     ExternalStub,
     /// The node has no content to ground a summary in (e.g. an empty file).
     NoContent,
+    /// A tier-2 analysis-substrate node (SPEC §1.2.4.4, §6.2): a structural
+    /// resource/control-flow site (allocation, resource acquire/release, early
+    /// return, panic, defer, spawn, lock acquire/release) emitted by static
+    /// analysis to be *graph-walked by skills*, never summarized. Distinct from
+    /// [`AnonymousBlock`](IneligibleReason::AnonymousBlock) — a tier-2 node is a
+    /// deliberate substrate emission with its own identity/locator, not an
+    /// unnamed scope folded into a parent's context — so the reasons must not be
+    /// conflated (a caller reporting *why* a node was skipped needs the true
+    /// cause). Classified BEFORE tier-2 nodes can exist (this ordering is
+    /// load-bearing: unknown kinds default `Summarizable`, so shipping this
+    /// denylist entry ahead of the emitter prevents a window where substrate
+    /// nodes get wastefully summarized).
+    AnalysisSubstrate,
 }
+
+/// The frozen tier-2 analysis-substrate structural subtypes (SPEC §1.2.4.4):
+/// resource + control-flow sites static analysis emits for the skill graph.
+/// Kept as an explicit const (not inline match literals) so the set is
+/// enumerable by tests and stays a single source of truth in lockstep with the
+/// bage tier-2 emitter (S2b). Matched on the `<domain>.<Subtype>` subtype
+/// segment, so a `code.Allocation` kind hits `"Allocation"`.
+pub const TIER2_ANALYSIS_SUBSTRATE_SUBTYPES: [&str; 9] = [
+    "Allocation",
+    "ResourceAcquisition",
+    "ResourceRelease",
+    "EarlyReturn",
+    "Panic",
+    "Defer",
+    "Spawn",
+    "LockAcquire",
+    "LockRelease",
+];
 
 /// Classifies [`NodeCore`]s for enrichment eligibility.
 ///
@@ -106,6 +137,13 @@ impl EligibilityPolicy for DefaultEligibilityPolicy {
             "Block" | "AnonymousBlock" => Eligibility::Ineligible(IneligibleReason::AnonymousBlock),
             "ExternalStub" | "Stub" | "ImportTarget" => {
                 Eligibility::Ineligible(IneligibleReason::ExternalStub)
+            }
+            // Tier-2 substrate: ineligible (never a summary target) yet
+            // `satisfies_containment` (see below) so a parent whose only
+            // children are substrate sites is still containment-complete with
+            // zero summaries and never deadlocks the bottom-up cascade.
+            k if TIER2_ANALYSIS_SUBSTRATE_SUBTYPES.contains(&k) => {
+                Eligibility::Ineligible(IneligibleReason::AnalysisSubstrate)
             }
             _ => Eligibility::Summarizable,
         }
@@ -197,6 +235,48 @@ mod tests {
             policy.classify(&node_with_kind("code.ImportTarget")),
             Eligibility::Ineligible(IneligibleReason::ExternalStub)
         );
+    }
+
+    #[test]
+    fn every_tier2_kind_is_ineligible_analysis_substrate() {
+        // §1.2.4.4: the whole frozen tier-2 set classifies Ineligible with the
+        // distinct AnalysisSubstrate reason — never AnonymousBlock/ExternalStub.
+        let policy = DefaultEligibilityPolicy;
+        for subtype in TIER2_ANALYSIS_SUBSTRATE_SUBTYPES {
+            let kind = format!("code.{subtype}");
+            assert_eq!(
+                policy.classify(&node_with_kind(&kind)),
+                Eligibility::Ineligible(IneligibleReason::AnalysisSubstrate),
+                "tier-2 kind {kind} must be Ineligible(AnalysisSubstrate)"
+            );
+        }
+    }
+
+    #[test]
+    fn tier2_substrate_counts_satisfied_but_is_not_summarizable() {
+        // The dual property that keeps parents from deadlocking: a substrate
+        // node is NOT a summary target, yet satisfies a parent's containment.
+        let policy = DefaultEligibilityPolicy;
+        let e = policy.classify(&node_with_kind("code.LockAcquire"));
+        assert_eq!(
+            e,
+            Eligibility::Ineligible(IneligibleReason::AnalysisSubstrate)
+        );
+        assert_ne!(e, Eligibility::Summarizable);
+        assert!(e.satisfies_containment());
+    }
+
+    #[test]
+    fn tier1_decls_stay_summarizable_alongside_tier2() {
+        // Regression guard: adding the tier-2 arm must not reclassify real
+        // decls/doc sections — code.Function / doc.Section stay Summarizable.
+        let policy = DefaultEligibilityPolicy;
+        for kind in ["code.Function", "doc.Section"] {
+            assert_eq!(
+                policy.classify(&node_with_kind(kind)),
+                Eligibility::Summarizable
+            );
+        }
     }
 
     #[test]

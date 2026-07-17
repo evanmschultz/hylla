@@ -179,4 +179,99 @@ mod tests {
 
         assert!(containment_complete(&parent, &children, &HashMap::new(), &ineligible).is_ok());
     }
+
+    // --- S2c: tier-2 analysis-substrate integration (policy -> gate/ready) ---
+
+    use hylla_model::{NodeCore, Scope};
+
+    use crate::plan::EnrichmentPlan;
+    use crate::policy::{DefaultEligibilityPolicy, Eligibility, EligibilityPolicy};
+    use crate::ready::EnrichState;
+
+    fn node(seg: &str, kind: &str) -> NodeCore {
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        NodeCore {
+            id: NodeIdBuilder::new(&artifact).segment(seg).build(),
+            scope: Scope::Artifact(artifact),
+            kind: kind.into(),
+            name: seg.into(),
+            locator: None,
+            content: None,
+            veracity: None,
+        }
+    }
+
+    /// Drives the real [`DefaultEligibilityPolicy`] over `nodes`, returning the
+    /// ids it classifies `Ineligible` — the exact set the pipeline feeds the
+    /// gate/ready feed. Ties the S2c policy change to the gate assertions
+    /// rather than hand-listing an ineligible set that could silently drift.
+    fn ineligible_ids(nodes: &[NodeCore]) -> HashSet<NodeId> {
+        let policy = DefaultEligibilityPolicy;
+        nodes
+            .iter()
+            .filter(|n| !matches!(policy.classify(n), Eligibility::Summarizable))
+            .map(|n| n.id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn parent_function_with_only_tier2_children_is_complete_with_zero_summaries() {
+        // §1.2.4.4: a Function whose only containment children are tier-2
+        // substrate sites is containment-complete with NO summaries — mirrors
+        // `all_children_ineligible_is_complete_with_zero_summaries` but the
+        // ineligible set is produced by the real policy over tier-2 kinds.
+        let parent_node = node("fn", "code.Function");
+        let children_nodes = [
+            node("alloc", "code.Allocation"),
+            node("lock", "code.LockAcquire"),
+            node("unlock", "code.LockRelease"),
+        ];
+        let children: Vec<NodeId> = children_nodes.iter().map(|n| n.id.clone()).collect();
+        let ineligible = ineligible_ids(&children_nodes);
+        assert_eq!(ineligible.len(), 3, "all three tier-2 children ineligible");
+
+        assert!(
+            containment_complete(&parent_node.id, &children, &HashMap::new(), &ineligible).is_ok(),
+            "Function with only tier-2 children must be complete with zero summaries"
+        );
+    }
+
+    #[test]
+    fn ready_feed_never_emits_a_tier2_node_as_a_summary_target() {
+        // Pipeline classifies tier-2 substrate Ineligible -> marks it satisfied
+        // (same slot as an enriched node) -> the ready feed must therefore never
+        // offer it as a summarize-me unit. Parent Function depends on the
+        // substrate child; once the child is marked satisfied the Function
+        // becomes ready, the child never does.
+        let parent_node = node("fn", "code.Function");
+        let child_node = node("alloc", "code.Allocation");
+        let nodes = [parent_node.clone(), child_node.clone()];
+        let deps = vec![(parent_node.id.clone(), child_node.id.clone())];
+        let plan = EnrichmentPlan::from_graph(&nodes, &deps).unwrap();
+
+        // Mark every policy-ineligible node satisfied, exactly as the pipeline
+        // does for substrate before computing the frontier.
+        let mut state = EnrichState::new();
+        for id in ineligible_ids(&nodes) {
+            state.mark_satisfied(id);
+        }
+
+        let batch = plan.ready(&state);
+        // The only ready summary target is the Function; the tier-2 child is
+        // absent from every unit's node set.
+        assert!(
+            batch
+                .units
+                .iter()
+                .flat_map(|u| &u.node_ids)
+                .all(|n| *n != child_node.id),
+            "tier-2 substrate node must never be a ready summary target"
+        );
+        assert_eq!(
+            batch.units.len(),
+            1,
+            "exactly the parent Function is ready to summarize"
+        );
+        assert_eq!(batch.units[0].node_ids, vec![parent_node.id]);
+    }
 }

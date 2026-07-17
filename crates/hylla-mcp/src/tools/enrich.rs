@@ -120,6 +120,7 @@ fn ineligible_reason_str(reason: hylla_enrich::IneligibleReason) -> &'static str
         hylla_enrich::IneligibleReason::AnonymousBlock => "anonymous_block",
         hylla_enrich::IneligibleReason::ExternalStub => "external_stub",
         hylla_enrich::IneligibleReason::NoContent => "no_content",
+        hylla_enrich::IneligibleReason::AnalysisSubstrate => "analysis_substrate",
     }
 }
 
