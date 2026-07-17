@@ -3,9 +3,10 @@
 > Loaded as agent memory from the workspace root by ANY harness (`CLAUDE.md` / `AGENTS.md` are
 > one-line pointer stubs to this file). Also the project's living architecture doc — read it
 > before making changes. **If anything conflicts, HYLLA.md wins.**
-> Read-first set: `docs/MVP_EXECUTION_PLAN.md` (active plan) · `docs/PLATFORM_VISION.md`
-> (ratified rulings) · `docs/DEFERRED.md` (everything postponed + why) ·
-> `docs/RUST_REWRITE_LESSONS.md` · `docs/DEPENDENCIES.md` (verified pins).
+> Read-first set: `docs/HANDOFF_NEXT_SESSION.md` (ACTIVE sequencing — Groups A–F) ·
+> `docs/MVP_EXECUTION_PLAN.md` (unit specs/tracks; wave framing superseded by handoff groups) ·
+> `docs/PLATFORM_VISION.md` (ratified rulings) · `docs/DEFERRED.md` (everything postponed +
+> why) · `docs/RUST_REWRITE_LESSONS.md` · `docs/DEPENDENCIES.md` (verified pins).
 
 ## 1. What Hylla is
 
@@ -280,7 +281,7 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
 ## 10. Architecture map (per-crate; invariants inline)
 
 ```toon
-crates[20]{crate,role,invariants_gotchas}:
+crates[24]{crate,role,invariants_gotchas}:
   hylla-model,"NodeCore/Edge/ChangeSet/VersionWindow/search types (leaf, no hylla deps)","Edge.kind = relation identity today (§2.10 edge_family/relation_kind unit pending); confidence=provenance trust ≠ veracity; ChangeSet = ONLY write unit, validate-all-before-any-write, single scope; VersionWindow→SnapshotWindow rename pending (Phase A: Snapshot=ingest-count i64 ≠ Version=release identity i64 + mapping table) half-open, end=None=HEAD, forward-only per (artifact,branch); ArtifactRef{artifact_id,branch} mandatory non-empty"
   hylla-config,"SOLE env/config reader; layered cascade (defaults < TOML < env)","fail-loud, provenance-tracked; db paths resolve HERE (storage.db_path; platform app_data_dir + -dev suffix + HYLLA_DATA_DIR per persistence ruling)"
   hylla-storage,"Storage trait (port)","atomic apply(ChangeSet); Option<VectorIndex> capability probe; opaque Cursor; adapter-blended search(); typed temporal predicates on node/edge streams (snapshot/version/ordinal comparisons; as_of = sugar — was as_of_version; search/vector/path = HEAD-only today)"
@@ -294,17 +295,23 @@ crates[20]{crate,role,invariants_gotchas}:
   hylla-findings,"SARIF ingest","serde-typed; validate() before use; fuzz pending (AF1)"
   hylla-checks,"graph checks (zizmor fixture = real 1.26.1 capture)","GraphCheck trait = planned extension point"
   hylla-deps,"dependency graph surfaces","cross-surface JOIN posture"
-  hylla-edit + hylla-gdd,"GDD edit leg: two-phase dual-write coordinator, region anchors","xxHash64 anchor contract vs bage; rollback swallow has why-comment; G0 inventory scopes completion; gdd.rs next_version per-edit mint = superseded BUG — Phase A interim until G6/G9: live-graph leg, typed contained-arm error, PROBE4 fixed, PROBE5 un-ignored per F2"
+  hylla-gdd,"GDD edit leg (whole leg lives here — NO separate hylla-edit crate): two-phase dual-write coordinator, region anchors","xxHash64 anchor contract vs bage; rollback swallow has why-comment; G0 inventory scopes completion; gdd.rs next_version per-edit mint = superseded BUG — Phase A interim until G6/G9: live-graph leg, typed contained-arm error, PROBE4 fixed, PROBE5 un-ignored per F2"
   hylla-mcp,"rmcp stdio server, tool registry, debriefs, generated docs","registry↔router bidirectional parity (U5); wire names hylla_debrief_*; hylla_gdd_commit = sole commit surface (MVP, Phase A); view.rs let _ writeln needs why-comments (Q6)"
   hylla-cli,"clap bin `hylla`, typed Report seam, --json","db default .hylla/db.sqlite3 relative cwd (until persistence lane); feature matrix llm/doc/serve/gdd = Q4; Unix-timestamp default snapshot (cmd/ingest.rs) KILLED per ruling → ingest-count semantics, Phase A code fix"
   hylla-fe-api,"FE contract crate","U7: sync ingest_start (fake-async deleted); storage adapter dep belongs in devserver bin ONLY (task #8); typed FeError (U8)"
-  hylla-test-support,"real-data fixtures, shared harnesses","NO behavioral mocks by construction"
+  hylla-test-support,"real-data fixtures, shared harnesses, storage port contract suite + InMemoryStorage port double","NO behavioral mocks by construction; double must stay a FAITHFUL port mirror (DL-43 M4)"
+  hylla-settings,"settings.db (settings, harness tuples, prompt templates, workflow defs, trusted_paths)","migrate.rs versioned schema; trust.rs trust_set/revoke/list/check (NFC + case-fold rules per DL-14)"
+  hylla-harness,"harness runner: 10-field tuple, isolated RunDir spawns, lagom gate","own tmp dir + settings + MCP config per spawn, no parent inheritance (§14.1); orphan reap = libc::killpg (CI2); secrets = names persist, values spawn-time-only"
+  hylla-workflow,"DAG engine + rquickjs hooks + fusion (naive/bage) + kanban events + MAST audit agent","HookLimits 8MiB default (UB5 quickjs band); schemars schema = generated artifact only, serde+validate() = runtime gate (DL-42)"
+  hylla-audit,"audit.db store: agent tool-call streams, per workflow/agent/run query","third db; retention default 30d settable, 'forever' allowed (OQ7); rundir transcript promotes on completion before GC"
+  hylla-blob-fs,"content-addressed BlobStore filesystem impl","split out of hylla-doc; lossless doc bytes"
+  hylla-debrief,"graph-pull/graph-nav primitive (Sk1 renames to hylla-skill — ATOMIC, pending)","wire names hylla_debrief_* until Sk1; findings + suggested_next + UNKNOWNS, never verdicts"
   xtask,"gate runner: ci, size (Q3)","fix broken targets, never bypass"
   app/,"terax fork (Tauri v2 + React 19), excluded from workspace","hylla crates consumed as path deps from src-tauri; keep LICENSE+attribution; size-limit budgets stay"
 ```
 
-New crates landing per plan: hylla-settings (settings.db), hylla-harness (+lagom gate),
-hylla-workflow (+fusion, audit). Full lane/wave detail: `docs/MVP_EXECUTION_PLAN.md`.
+Planned rename: hylla-debrief→hylla-skill (Sk1, Group C). Active sequencing =
+`docs/HANDOFF_NEXT_SESSION.md` §2; unit specs/tracks = `docs/MVP_EXECUTION_PLAN.md`.
 
 ## 11. Known gotchas
 

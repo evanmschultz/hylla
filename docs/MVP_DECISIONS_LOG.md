@@ -780,6 +780,11 @@ Dev directives (2026-07-14):
   dismiss===deny (never silent untrusted pass), `[role="alert"]` on deny. STILL OWED: the GDD
   MCP write tools must actually CONSULT this gate server-side (pair with the DL-40 GDD LSP/parse
   refusal gate — one unit: GDD edits refuse on untrusted OR missing-LSP OR missing-grammar).
+  AMENDED 2026-07-16 (byte-verified): the TRUST half of that owed unit is SHIPPED — hylla-mcp
+  `TrustGate` (lib.rs:87, `with_trust`) + server-side `trust_gate()` calls on every GDD write
+  leg (tools/gdd.rs:341,433,524,611-612) with fs::canonicalize + symlink-escape test
+  (`tools_gdd_trust_gate_canonicalizes_symlinked_repo_root_before_check`). Still owed = the
+  LSP/missing-grammar refusal half only (zero LSP consultation in GDD paths; Group D unit).
 
 ## DL-41 · Embedding input-cap guard + model tiering/customization surfaces + harness usage skills; OUR dev/tests = OpenAI embeddings
 Dev rulings (2026-07-14):
@@ -868,3 +873,14 @@ that BLOCK wiring the retraction pipeline onto it; per-plan Wiring (Wt2c2a CAS r
 Wt2c2a interim state: determinism/conflict-resolution fix COMMITTED (b668d5b); its veracity
 write is still plain read-modify-write apply() (the known lost-update race, falsifier M1) —
 acceptable ONLY until Wt2c2c-r lands, tracked as the FIRST unit of the next session.
+
+## DL-44 · Wt2c2c-r MAJOR-1 design fork ratified: second CAS anchor = CONTENT-HASH (orch, 2026-07-16 dispatch)
+DL-43 M1 left the locator-less second anchor as "content-hash or row seq/updated counter —
+design call at dispatch". RATIFIED: **content-hash** (xxHash64 over node content, the GDD
+region_hash OCC idiom). VeracityWrite CAS compare = version_start AND content_hash; stale hash
+= typed CAS conflict, so same-version in-place re-apply (idempotent/crash wipe+redo) is detected
+directly. Rejected alternative: new monotonic row-seq column (schema migration for a counter
+that duplicates what the content already proves; inconsistent with the existing anchor idiom).
+Stored-column vs computed-at-compare = builder implementation detail; compare must be atomic in
+the apply txn. Group B wave-1 dispatched on this ruling (Wt2c2c-r RISKY fable+sol falsification
+∥ Wt2c2b routine, disjoint file sets; Wt2c2a-wire gated on Wt2c2c-r green).

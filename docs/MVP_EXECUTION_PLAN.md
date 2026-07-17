@@ -1,4 +1,4 @@
-# MVP EXECUTION PLAN — parallel worktrees (drafted 2026-07-12; ACTIVE — wave-0 done, wave-1 built on lanes, merge consent-gated)
+# MVP EXECUTION PLAN — unit specs + tracks (drafted 2026-07-12; wave-0/1 DONE, 4-lane merge landed 2026-07-13 — wave framing SUPERSEDED by `docs/HANDOFF_NEXT_SESSION.md` §2 Groups A–F, which is the ACTIVE sequencing; this doc stays authoritative for unit specs/tracks S/Sk/Em/Hs/V/Q/G)
 
 > Integrates `docs/PLATFORM_VISION.md` (items 1–8 = MVP scope; 9–13 roadmap-excluded) with
 > `docs/REMEDIATION_AND_ENRICHMENT_PLAN.md` (tracks A U1–U9, B E1–E8, N N1, C GDD). Method
