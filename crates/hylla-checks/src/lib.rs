@@ -16,8 +16,10 @@
 
 pub mod graphcheck;
 pub mod sarif_ingest;
+pub mod tier2_pairing;
 pub mod topology;
 
 pub use graphcheck::{CheckError, GraphCheck};
 pub use sarif_ingest::{IngestError, LandReport, land_findings};
+pub use tier2_pairing::{LockBalanceCheck, ResourceLeakCheck, SpawnHygieneCheck};
 pub use topology::GodObjectCheck;
