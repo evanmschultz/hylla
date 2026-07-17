@@ -1035,3 +1035,18 @@ In-wire cheap guards ruled in: working-band head typed reject (class stays AF7),
 kind-mismatch fail-loud (escaping stays AF8), normalize_doi lowercase-before-strip +
 dx.doi.org (pre-existing Wt2c1, 5 lines, in-crate), parse_event_date range validation
 (feed-poisoning defense §14.4). M7 doc/test tidies. Commit gate re-runs fable+sol.
+
+## DL-52 · Wt2c2a-wire COMMITTED (0efd978, 2026-07-17) — GROUP B COMPLETE
+M-round proof PASS (settled_idempotent gone, head-aware derivation, verb-aware idempotency all
+byte-verified; 12 new lifecycle/probe tests); falsifier residue = ONE in-surface MAJOR (M6
+zero-sentinel date poisoning `0/0/2200` wins verdict) + 4 REFUTED sol findings + routed items.
+Final micro round N1-N4 landed (date sentinel ISO-missing-only both-branch tests · typed
+ControlCharDoi reject · verb-aware docstring · live-fetch tests → real #[ignore] SKIP,
+killing the last eprintln false-PASS pattern in the crate). Routed to AF7: (h) VeracityWrite
+working-band TOCTOU (needs adapter in-txn open-row is_working reject) + (i) persist_band_
+advance meta lost-update (needs atomic meta advance op). Orch gates pre-commit: workspace
+nextest 1623 passed / 15 skipped / 0 failed, clippy -D warnings clean, fmt clean.
+**Group B totals**: 3 units, 10 QA rounds, ~4.9M subagent tokens, 2 BLOCKERs + 9 MAJORs
+runtime-proven and killed pre-commit, 50+ new invariant tests. Retraction stack now: CLI
+(d9d43f2) + CAS (7932a63) + wire (0efd978) — race-free, lifecycle-correct, feed-poisoning
+hardened, honest-reporting. Push per DL-24 standing consent; Group C (Sk1 pre-actions) next.
