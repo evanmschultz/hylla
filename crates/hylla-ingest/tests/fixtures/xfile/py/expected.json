@@ -1,0 +1,120 @@
+{
+  "language": "python",
+  "description": "Python cross-file resolution corpus: 2-hop re-export chain (core -> api -> facade), import cycle (cycle_a <-> cycle_b), plain/aliased/star(glob)/submodule imports, a same-name distractor (alt.helper), and two expected-AMBIGUOUS LSP-only sites.",
+  "notes": [
+    "core.py and alt.py both define `helper`; resolution must select by import path.",
+    "consumer.py locally shadows the star-imported `helper` for later occurrence-resolution tests.",
+    "`from . import core` is a submodule import; to_symbol is the submodule name `core`.",
+    "cycle_a.py <-> cycle_b.py form an import cycle.",
+    "conditional.py targets `fast`/`slow` that intentionally do not exist in the corpus — it is the conditional_import AMBIGUOUS site, not a resolved edge.",
+    "nspkg/ deliberately omits __init__.py so nspkg is a namespace package."
+  ],
+  "files": [
+    "alt.py",
+    "api.py",
+    "conditional.py",
+    "consumer.py",
+    "core.py",
+    "cycle_a.py",
+    "cycle_b.py",
+    "facade.py",
+    "ns_consumer.py",
+    "nspkg/mod.py"
+  ],
+  "resolved": [
+    {
+      "from_file": "api.py",
+      "specifier": ".core",
+      "alias": null,
+      "glob": false,
+      "to_file": "core.py",
+      "to_symbol": "helper",
+      "hops": [],
+      "kind": "re_export"
+    },
+    {
+      "from_file": "facade.py",
+      "specifier": ".api",
+      "alias": null,
+      "glob": false,
+      "to_file": "core.py",
+      "to_symbol": "helper",
+      "hops": ["api.py"],
+      "kind": "re_export"
+    },
+    {
+      "from_file": "consumer.py",
+      "specifier": ".api",
+      "alias": null,
+      "glob": false,
+      "to_file": "api.py",
+      "to_symbol": "widget",
+      "hops": [],
+      "kind": "import"
+    },
+    {
+      "from_file": "consumer.py",
+      "specifier": ".core",
+      "alias": "h",
+      "glob": false,
+      "to_file": "core.py",
+      "to_symbol": "helper",
+      "hops": [],
+      "kind": "import"
+    },
+    {
+      "from_file": "consumer.py",
+      "specifier": ".api",
+      "alias": null,
+      "glob": true,
+      "to_file": "api.py",
+      "to_symbol": "*",
+      "hops": [],
+      "kind": "import"
+    },
+    {
+      "from_file": "consumer.py",
+      "specifier": ".",
+      "alias": null,
+      "glob": false,
+      "to_file": "core.py",
+      "to_symbol": "core",
+      "hops": [],
+      "kind": "import"
+    },
+    {
+      "from_file": "cycle_a.py",
+      "specifier": ".cycle_b",
+      "alias": null,
+      "glob": false,
+      "to_file": "cycle_b.py",
+      "to_symbol": "beta",
+      "hops": [],
+      "kind": "import"
+    },
+    {
+      "from_file": "cycle_b.py",
+      "specifier": ".cycle_a",
+      "alias": null,
+      "glob": false,
+      "to_file": "cycle_a.py",
+      "to_symbol": "alpha",
+      "hops": [],
+      "kind": "import"
+    }
+  ],
+  "ambiguous": [
+    {
+      "from_file": "conditional.py",
+      "site": "try: from fast import speed / except ImportError: from slow import speed",
+      "class": "conditional_import",
+      "reason": "the bound module depends on runtime import availability; a static resolver cannot pick one edge"
+    },
+    {
+      "from_file": "ns_consumer.py",
+      "site": "from nspkg import mod",
+      "class": "python_namespace_package",
+      "reason": "nspkg has no __init__.py; the providing directory is sys.path-dependent and may be split across entries"
+    }
+  ]
+}

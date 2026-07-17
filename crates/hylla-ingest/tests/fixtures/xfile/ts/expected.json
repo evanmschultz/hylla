@@ -1,0 +1,142 @@
+{
+  "language": "typescript",
+  "description": "TS cross-file resolution corpus: 2-hop re-export chain (models -> index -> barrel), star re-export, import cycle (cycle_a <-> cycle_b), plain/aliased/namespace(glob)/default imports, a tsconfig `paths` alias (@app/helpers), and two expected-AMBIGUOUS LSP-only sites.",
+  "notes": [
+    "consumer.ts's `make` import resolves THROUGH index.ts's re-export back to models.ts (hop recorded).",
+    "paths.ts resolves only when the tsconfig `paths` mapping is honored; a mapping-blind resolver would fail it.",
+    "consumer.ts locally shadows the imported `make` for later occurrence-resolution tests.",
+    "cycle_a.ts <-> cycle_b.ts form an import cycle.",
+    "default import binds the module's `default` export symbol; to_symbol is \"default\"."
+  ],
+  "files": [
+    "barrel.ts",
+    "conditional.ts",
+    "consumer.ts",
+    "cycle_a.ts",
+    "cycle_b.ts",
+    "defaultexp.ts",
+    "dynamic.ts",
+    "helpers/index.ts",
+    "index.ts",
+    "models.ts",
+    "paths.ts",
+    "tsconfig.json",
+    "util.ts"
+  ],
+  "resolved": [
+    {
+      "from_file": "index.ts",
+      "specifier": "./models",
+      "alias": null,
+      "glob": false,
+      "to_file": "models.ts",
+      "to_symbol": "make",
+      "hops": [],
+      "kind": "re_export"
+    },
+    {
+      "from_file": "index.ts",
+      "specifier": "./util",
+      "alias": null,
+      "glob": true,
+      "to_file": "util.ts",
+      "to_symbol": "*",
+      "hops": [],
+      "kind": "re_export"
+    },
+    {
+      "from_file": "barrel.ts",
+      "specifier": "./index",
+      "alias": null,
+      "glob": false,
+      "to_file": "models.ts",
+      "to_symbol": "make",
+      "hops": ["index.ts"],
+      "kind": "re_export"
+    },
+    {
+      "from_file": "consumer.ts",
+      "specifier": "./index",
+      "alias": null,
+      "glob": false,
+      "to_file": "models.ts",
+      "to_symbol": "make",
+      "hops": ["index.ts"],
+      "kind": "import"
+    },
+    {
+      "from_file": "consumer.ts",
+      "specifier": "./models",
+      "alias": "build",
+      "glob": false,
+      "to_file": "models.ts",
+      "to_symbol": "make",
+      "hops": [],
+      "kind": "import"
+    },
+    {
+      "from_file": "consumer.ts",
+      "specifier": "./models",
+      "alias": "models",
+      "glob": true,
+      "to_file": "models.ts",
+      "to_symbol": "*",
+      "hops": [],
+      "kind": "import"
+    },
+    {
+      "from_file": "consumer.ts",
+      "specifier": "./defaultexp",
+      "alias": "root",
+      "glob": false,
+      "to_file": "defaultexp.ts",
+      "to_symbol": "default",
+      "hops": [],
+      "kind": "import"
+    },
+    {
+      "from_file": "paths.ts",
+      "specifier": "@app/helpers",
+      "alias": null,
+      "glob": false,
+      "to_file": "helpers/index.ts",
+      "to_symbol": "helper",
+      "hops": [],
+      "kind": "import"
+    },
+    {
+      "from_file": "cycle_a.ts",
+      "specifier": "./cycle_b",
+      "alias": null,
+      "glob": false,
+      "to_file": "cycle_b.ts",
+      "to_symbol": "beta",
+      "hops": [],
+      "kind": "import"
+    },
+    {
+      "from_file": "cycle_b.ts",
+      "specifier": "./cycle_a",
+      "alias": null,
+      "glob": false,
+      "to_file": "cycle_a.ts",
+      "to_symbol": "alpha",
+      "hops": [],
+      "kind": "import"
+    }
+  ],
+  "ambiguous": [
+    {
+      "from_file": "dynamic.ts",
+      "site": "import(name)",
+      "class": "dynamic_dispatch",
+      "reason": "dynamic import with a runtime specifier; target module not statically knowable"
+    },
+    {
+      "from_file": "conditional.ts",
+      "site": "cond ? require(\"./cycle_a\") : require(\"./cycle_b\")",
+      "class": "conditional_import",
+      "reason": "require target selected by runtime control flow; a static resolver cannot pick one edge"
+    }
+  ]
+}

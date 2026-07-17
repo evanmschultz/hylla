@@ -1,0 +1,76 @@
+{
+  "language": "go",
+  "description": "Go cross-file resolution corpus: package imports (plain + aliased), a package-level re-export (api.Helper = core.Helper), a same-name distractor (alt.Helper), and two expected-AMBIGUOUS LSP-only sites (dot-import, vendoring). Go forbids package import cycles (compile error) and has no `pub use`-style re-export, so 2-hop-chain and cycle shapes are covered by the rust/ts/py corpora and documented here as a language-difference data point.",
+  "notes": [
+    "Go import specifiers are package paths; to_symbol is the package's local binding name, to_file a representative file of that package.",
+    "core/ and alt/ both export Helper; the import path disambiguates.",
+    "api.go's `var Helper = core.Helper` is Go's re-export idiom (no first-class re-export syntax).",
+    "Go rejects import cycles at compile time, so no cycle fixture exists here by design.",
+    "dot-import and vendored import are the two AMBIGUOUS sites and carry no resolved edge."
+  ],
+  "files": [
+    "alt/alt.go",
+    "api/api.go",
+    "consumer/consumer.go",
+    "core/core.go",
+    "dothelper/dothelper.go",
+    "go.mod",
+    "vendor/thirdparty.example/lib/lib.go"
+  ],
+  "resolved": [
+    {
+      "from_file": "api/api.go",
+      "specifier": "example.com/x/core",
+      "alias": null,
+      "glob": false,
+      "to_file": "core/core.go",
+      "to_symbol": "core",
+      "hops": [],
+      "kind": "import"
+    },
+    {
+      "from_file": "api/api.go",
+      "specifier": "example.com/x/core",
+      "alias": null,
+      "glob": false,
+      "to_file": "core/core.go",
+      "to_symbol": "Helper",
+      "hops": [],
+      "kind": "re_export"
+    },
+    {
+      "from_file": "consumer/consumer.go",
+      "specifier": "example.com/x/api",
+      "alias": null,
+      "glob": false,
+      "to_file": "api/api.go",
+      "to_symbol": "api",
+      "hops": [],
+      "kind": "import"
+    },
+    {
+      "from_file": "consumer/consumer.go",
+      "specifier": "example.com/x/core",
+      "alias": "c",
+      "glob": false,
+      "to_file": "core/core.go",
+      "to_symbol": "core",
+      "hops": [],
+      "kind": "import"
+    }
+  ],
+  "ambiguous": [
+    {
+      "from_file": "consumer/consumer.go",
+      "site": ". \"example.com/x/dothelper\"",
+      "class": "go_dot_import",
+      "reason": "dot import injects exported names unqualified; bare identifiers cannot be statically bound to the source package"
+    },
+    {
+      "from_file": "consumer/consumer.go",
+      "site": "\"thirdparty.example/lib\"",
+      "class": "vendoring",
+      "reason": "import resolves to the vendor/ copy or the module cache depending on build mode"
+    }
+  ]
+}
