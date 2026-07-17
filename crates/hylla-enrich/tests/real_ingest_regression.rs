@@ -18,7 +18,11 @@ use async_trait::async_trait;
 use camino::Utf8PathBuf;
 use futures::stream::BoxStream;
 use hylla_enrich::handlers::context::containment_children;
-use hylla_enrich::{DefaultEligibilityPolicy, SummarySubmission, submit_summaries};
+use hylla_enrich::policy::TIER2_ANALYSIS_SUBSTRATE_SUBTYPES;
+use hylla_enrich::{
+    DefaultEligibilityPolicy, Eligibility, EligibilityPolicy, IneligibleReason, SummarySubmission,
+    submit_summaries,
+};
 use hylla_ingest::builder::code::CodeBuilder;
 use hylla_ingest::builder::registry::NodeLookup;
 use hylla_ingest::parser::FileParser;
@@ -220,6 +224,114 @@ fn fixture_repo() -> TempDir {
 
 fn utf8_root(dir: &TempDir) -> Utf8PathBuf {
     Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("temp dir path is valid UTF-8")
+}
+
+/// A real Rust fixture repo whose one function opens a file and drops a value —
+/// the canonical bage tier-2 emission case: `File::open(..)` mints a
+/// `code.ResourceAcquisition` site, `drop(..)` a `code.ResourceRelease` site
+/// (see `hylla_ingest`'s `builder_code` S2b acceptance for the identical
+/// source). Byte-identical to that upstream fixture so an emitter drift breaks
+/// both suites in lockstep.
+fn tier2_fixture_repo() -> TempDir {
+    let dir = TempDir::new().expect("tempdir");
+    std::fs::write(
+        dir.path().join("work.rs"),
+        "use std::fs::File;\nfn work() {\n    File::open(\"x\").ok();\n    drop(0);\n}\n",
+    )
+    .expect("write work.rs");
+    dir
+}
+
+/// EA1 — the true end-to-end assert S2b/S2c only proved at the wire seam: a
+/// tier-2 substrate node that came out of REAL ingest (`hylla_ingest`'s bage
+/// parse + `CodeBuilder`), fed through the production
+/// [`DefaultEligibilityPolicy`], classifies `Ineligible(AnalysisSubstrate)` —
+/// never summarized, never wrongly `Summarizable`. `hylla-ingest`'s own S2b
+/// test asserts the emitted subtypes match the denylist by string; the
+/// `hylla-enrich` policy test asserts the classifier over hand-built kinds.
+/// Neither proves the two agree on nodes the real emitter actually writes —
+/// this closes that gap (the crate that can dev-dep both is the only place it
+/// can be proven), and guards the load-bearing property: a parent whose only
+/// children are substrate sites is containment-complete with ZERO summaries,
+/// so `AnalysisSubstrate` must also `satisfies_containment`.
+#[tokio::test]
+async fn real_ingested_tier2_substrate_nodes_classify_ineligible_analysis_substrate() {
+    let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    Storage::ensure_schema(&storage)
+        .await
+        .expect("ensure_schema");
+    let shared = SharedLibsql(Arc::new(storage));
+
+    let repo = tier2_fixture_repo();
+    let root = utf8_root(&repo);
+    let artifact = ArtifactRef::new("github.com/hylla-io/enrich-tier2-fixture", "main")
+        .expect("well-formed artifact ref");
+
+    // Real bage parse + real code builder — the same path `Route::Bage`
+    // dispatches a `.rs` file through; drives `parsed.sites` -> tier-2
+    // `code.<Family>` node emission (see `builder::code` tier-2 block).
+    let parser = FileParser::new();
+    let file_path = root.join("work.rs");
+    let parsed = parser
+        .parse_file(&file_path)
+        .expect("real bage parse of the tier-2 fixture");
+    let build = CodeBuilder::new(&shared)
+        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .await
+        .expect("real CodeBuilder::build_file over the parsed fixture");
+
+    let policy = DefaultEligibilityPolicy;
+
+    // Feed EVERY real-ingested tier-2 `code.<Family>` node through the policy.
+    // Membership is decided by the policy crate's OWN frozen taxonomy const
+    // (single source of truth, not a private copy), so a denylist edit that
+    // drops a family would surface here rather than silently pass.
+    let mut families_seen: Vec<&str> = Vec::new();
+    for node in &build.nodes {
+        let kind = node.core.kind.as_str();
+        let subtype = kind.rsplit('.').next().unwrap_or(kind);
+        if !kind.starts_with("code.") || !TIER2_ANALYSIS_SUBSTRATE_SUBTYPES.contains(&subtype) {
+            continue;
+        }
+        let e = policy.classify(&node.core);
+        assert_eq!(
+            e,
+            Eligibility::Ineligible(IneligibleReason::AnalysisSubstrate),
+            "real-ingested tier-2 node {kind:?} must classify Ineligible(AnalysisSubstrate), got {e:?}"
+        );
+        // Load-bearing: substrate satisfies containment (zero summaries) so a
+        // parent of only-substrate children never deadlocks the cascade.
+        assert!(
+            e.satisfies_containment(),
+            "{kind:?} substrate must satisfy containment"
+        );
+        families_seen.push(subtype);
+    }
+
+    // The fixture is chosen so ingest MUST emit both families — proves the
+    // loop above actually ran over real substrate nodes, not vacuously.
+    assert!(
+        families_seen.contains(&"ResourceAcquisition"),
+        "File::open must yield a real code.ResourceAcquisition node; saw {families_seen:?}"
+    );
+    assert!(
+        families_seen.contains(&"ResourceRelease"),
+        "drop(..) must yield a real code.ResourceRelease node; saw {families_seen:?}"
+    );
+
+    // Over-broad-denylist guard: the real tier-1 `work` function decl the same
+    // ingest emitted stays Summarizable — the substrate carve-out must not
+    // reclassify actual summary targets.
+    let func = build
+        .nodes
+        .iter()
+        .find(|n| n.core.name.as_str() == "work" && n.core.kind.as_str().starts_with("code."))
+        .expect("real tier-1 code decl for fn work");
+    assert_eq!(
+        policy.classify(&func.core),
+        Eligibility::Summarizable,
+        "the real tier-1 fn decl must stay Summarizable alongside its tier-2 substrate children"
+    );
 }
 
 #[tokio::test]
