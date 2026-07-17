@@ -874,6 +874,32 @@ Wt2c2a interim state: determinism/conflict-resolution fix COMMITTED (b668d5b); i
 write is still plain read-modify-write apply() (the known lost-update race, falsifier M1) —
 acceptable ONLY until Wt2c2c-r lands, tracked as the FIRST unit of the next session.
 
+## DL-53 · bage lane COMPLETE (bage 9ddbc22 = tag v0.8.0, 2026-07-17) — S1/XB1/XB2 shipped, hylla pin bumped
+Lane totals: 3 units, 13 QA rounds, ~2.8M subagent tokens, 75+ new bage tests (271 total green).
+**S1 tier-2 sites (4 rounds)**: language-blind classifier → per-language tables → separator
+shapes → AST-node-kind derivation (field/selector/attribute/member = Dot; scoped = Path; the
+text-scan heuristic deleted). Rulings: Path-spawn gated {tokio,thread}; non-UTF8/OOB ranges
+skip sites wholesale; turbofish via AST path unwrap.
+**XB1 facts (2 rounds)**: nested use-tree recursion to leaf symbols (phantom-composite `_`
+fallback deleted), nested-glob signal, crate-root strip; `self` leaf = module (XH consumer
+note).
+**XB2 scopes (7 rounds — the falsification loop earned every round)**: never-guess enforced
+through five structural levels: (1) exhaustive per-grammar pattern collectors, (2) unknown-
+pattern POISON backstop (gap → Undecidable, never false definite), (3) naive collector DELETED
+(bypass = compile error), (4) terminal name-introducer audit table §8d.1 (HANDLED/NON-BINDING/
+KNOWN-GAP w/ stated collision consequences — the table IS the contract), (5) unification of
+scope rules (ALL Go implicit-block statements incl. switch/select clause bodies; ALL Rust
+generic-param positions incl. impl/trait level; assoc-item names path-only; Python aug-assign
+binds wherever assignment binds). Convergence ruling (round 6): residual honest KNOWN-GAP rows
+close the unit — consumers (XH3) treat non-definite as Undecidable.
+**Process finds**: 2 builder blind-spot tests caught (probing only the happy scope) — QA
+prompts now demand tests AT the previously-false scope; 1 shell-write policy deviation
+(perl -pi) → Edit-only clause standard; 1 stray falsifier probe file broke bage CI clippy →
+probes confined to session scratchpad + gates = repo's own CI commands.
+**Tag flow**: v0.8.0 pushed (tag refs carry objects; cargo resolves); bage main is
+PR-protected → **PR-to-main = pending dev consent item** (commit 9ddbc22 safe on remote via
+tag). hylla Cargo.toml pin bumped v0.7.0→v0.8.0 + DEPENDENCIES.md row updated.
+
 ## DL-44 · Wt2c2c-r MAJOR-1 design fork ratified: second CAS anchor = CONTENT-HASH (orch, 2026-07-16 dispatch)
 DL-43 M1 left the locator-less second anchor as "content-hash or row seq/updated counter —
 design call at dispatch". RATIFIED: **content-hash** (xxHash64 over node content, the GDD

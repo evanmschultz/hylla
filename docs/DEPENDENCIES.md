@@ -50,7 +50,7 @@
 
 | Crate | Pin | Notes |
 |---|---|---|
-| **bage** (`hylla-io/bage`) | **0.7.0** (`tag = "v0.7.0"`, released 2026-07-07; latest, verified 2026-07-10) | git dep; edition 2024; single crate `bage`; uses tree-sitter 0.26.10. Matches `Cargo.toml` pin. **Node contract in the repo's `HYLLA_NODE_CONTRACT.md`** |
+| **bage** (`hylla-io/bage`) | **0.8.0** (`tag = "v0.8.0"`, tagged 2026-07-17 = commit 9ddbc22, OUR first-party crate — 72h rule N/A; verified by full adversarial QA this session: tier-2 sites S1 ×4 rounds, import/export facts XB1 ×2, scope resolution XB2 ×7; 271 bage tests green) | git dep; edition 2024; single crate `bage`; uses tree-sitter 0.26.10. Matches `Cargo.toml` pin. **Node contract §8/§8b-§8d + audit table in the repo's `HYLLA_NODE_CONTRACT.md`**. NOTE: tag pushed; bage `main` is PR-protected — PR-to-main pending dev consent (tag ref carries the objects, cargo resolves fine) |
 | tree-sitter (core) | 0.26.10 | Rust runtime bindings (ABI 14 & 15) |
 | tree-sitter-rust | 0.24.2 | |
 | tree-sitter-go | 0.25.0 | |
