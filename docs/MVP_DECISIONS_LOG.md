@@ -969,3 +969,18 @@ Commit-gate wording tightened for round 4: pre-existing out-of-surface findings 
 findings, not FAIL drivers (convergence criterion; prevents perpetual-FAIL on adjacent scope).
 QA telemetry: falsification EXECUTED counterexamples 2 rounds running (probe crate in
 scratchpad) — this unit's method finding: runtime probes > static review for CAS surfaces.
+
+## DL-48 · Wt2c2c-r round-4 verdict + round-5 ruling (orch, 2026-07-17)
+Round-4 (J1-J7 incl. double apply_locked staged-all-or-nothing rewrite w/ edge path) proof
+PASS, all J-fixes byte-verified; falsifier (3 runtime probes + sol) found ONE new in-surface
+BLOCKER — reject_working_band scans version_START only, so a batch row CLOSED at a
+working-band version_end passes VeracityWrite CAS and the next reconcile_working_band silently
+REOPENS it (probe5: Ok(2) → reconcile reopened=1, DL-43 MAJOR-2 class via the end column) —
+plus one in-surface typed-parity MINOR (double's scope check runs after the gate → CasDrift
+where adapter says ScopeMismatch). Pre-existing runtime-proven eviction holes (no forward-only
+guard on evict close, probe6 corrupt [5,2) window; working-band edges strand under Structural;
+double lacks evict staging; changeset doc drift) = ROUTED per DL-47 convergence rule →
+DEFERRED **AF7 cluster** (expanded row) for the G6/G9 versioning-hardening unit.
+**RULING: round 5 surgical** (K1 chain version_end into both guard sites + port-lock; K2 hoist
+double scope check pre-gate; K3 changeset doc truth) — then commit gate. Convergence real:
+round findings 8→7→5→3 in-surface, each round's class structurally closed not patched.
