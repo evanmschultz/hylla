@@ -1,5 +1,11 @@
-//! `hylla ingest <repo>` — walks a repo, structurally parses it, and lands
-//! it in the graph via [`hylla_ingest::IngestPipeline`].
+//! `hylla ingest repo <repo>` — walks a repo, structurally parses it, and
+//! lands it in the graph via [`hylla_ingest::IngestPipeline`]; and
+//! `hylla ingest retractions` — the veracity-reconcile leg (see
+//! [`crate::cmd::retraction`]). The two are clap SUBCOMMANDS under `ingest`
+//! ([`IngestAction`]) so the retraction leg can carry its own required args
+//! without contorting the repo-ingest positional (the `subcommand_negates_reqs`
+//! pattern mixes a required positional with a peer subcommand poorly — clean
+//! sibling arms beat that).
 //!
 //! The ingest snapshot is auto-derived by ingest-count (next committed band
 //! after the artifact's current max; first ingest = band 1) — the KILLED
@@ -24,20 +30,38 @@
 //! rather than failing the whole ingest — the same behavior this command
 //! had before the key existed.
 
+use std::num::NonZeroU32;
+
 use anyhow::Context;
 use camino::{Utf8Path, Utf8PathBuf};
-use clap::Args;
+use clap::{Args, Subcommand};
 use hylla_blob_fs::FsBlobStore;
 use hylla_config::Resolved;
 use hylla_doc::PdfiumDocLoader;
-use hylla_ingest::{CommitProvenance, GitError, IngestPipeline, IngestReport, head_provenance};
-use hylla_model::{ArtifactRef, ReleaseStamp, Snapshot, Version};
+use hylla_ingest::{
+    CommitProvenance, GitError, IngestPipeline, IngestReport, head_provenance, normalize_doi,
+};
+use hylla_model::{ArtifactRef, NodeQuery, ReleaseStamp, Scope, Snapshot, Version};
 use hylla_storage::{SnapshotVersion, Storage, StorageError};
 use hylla_storage_libsql::LibsqlStorage;
+use serde::Serialize;
 
 use crate::cmd::common;
+use crate::cmd::retraction::RetractionArgs;
 
-/// CLI arguments for `hylla ingest`.
+/// The `hylla ingest` subcommand tree: structural repo/doc ingest, or the
+/// retraction veracity-reconcile leg. Two peer arms (never a repo-positional +
+/// negated-req contortion) so each carries only its own args.
+#[derive(Debug, Subcommand)]
+pub enum IngestAction {
+    /// Ingest a repo/artifact/doc into the graph (`hylla ingest repo <repo>`).
+    Repo(IngestArgs),
+    /// Reconcile retraction-source facts into paper `veracity`
+    /// (`hylla ingest retractions`) — see [`crate::cmd::retraction`].
+    Retractions(RetractionArgs),
+}
+
+/// CLI arguments for `hylla ingest repo`.
 #[derive(Debug, Args)]
 pub struct IngestArgs {
     /// Path to the repo root to ingest.
@@ -71,12 +95,51 @@ pub struct IngestArgs {
     /// given; no effect on non-git ingests (which already record no row).
     #[arg(long)]
     pub allow_dirty: bool,
+    /// Bind this DOI to the ingested paper's `doc.Doc` root (OQ5, SPEC §14.4)
+    /// so a later `hylla ingest retractions` run can match a retraction-source
+    /// fact to the node whose `veracity` it grounds. The DOI is NORMALIZED
+    /// ([`normalize_doi`]) before binding so it keys identically to the
+    /// normalized DOI the retraction match side re-derives.
+    ///
+    /// FAIL-LOUD single-root (DL-42): the bind targets the SINGLE `doc.Doc`
+    /// root the ingest produced. Zero roots (e.g. a `--doi` on a code repo) or
+    /// MORE THAN ONE (a multi-paper walk) is a typed [`DoiBindError`], never a
+    /// silent partial binding to an arbitrary root.
+    #[arg(long)]
+    pub doi: Option<String>,
+}
+
+/// The CLI-side result of `hylla ingest repo`: the committed [`IngestReport`]
+/// PLUS an optional post-ingest `--doi` bind failure.
+///
+/// The `--doi` bind runs AFTER the graph is committed (its `doc.Doc` root must
+/// exist at HEAD), so a bind failure must NOT erase the truthful record of the
+/// nodes/edges already written. It is REPORTED here — surfaced in both `--json`
+/// (an additive `doi_bind_error` field) and the human line — while the process
+/// still exits non-zero (fail-loud, DL-46 / SPEC §1.1.22 NO SILENT CAPS; see
+/// [`crate::report::Report::exit_code`]). `#[serde(flatten)]` keeps the
+/// committed counts at the top level so a harness reading `nodes_written` etc.
+/// is unbroken; `doi_bind_error` is omitted entirely on a clean run.
+#[derive(Debug, Serialize)]
+pub struct IngestRunReport {
+    /// The committed structural-ingest counts (nodes/edges/blobs/windows).
+    #[serde(flatten)]
+    pub ingest: IngestReport,
+    /// A post-ingest `--doi` bind failure, if any — the `Display` (with
+    /// `anyhow` context) of the typed [`DoiBindError`]. `None` on a clean run;
+    /// a non-`None` value drives a non-zero process exit while this report is
+    /// still printed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doi_bind_error: Option<String>,
 }
 
 /// Ingests `args.repo` at `args.artifact_id`/`args.branch` through the storage
 /// backend `config_path`'s cascade resolves, at the auto ingest-count snapshot,
 /// then records the optional snapshot↔version mapping.
-pub async fn run(config_path: Option<&Utf8Path>, args: IngestArgs) -> anyhow::Result<IngestReport> {
+pub async fn run(
+    config_path: Option<&Utf8Path>,
+    args: IngestArgs,
+) -> anyhow::Result<IngestRunReport> {
     // Validate + bit-pack `--release-version` FIRST, before ANY write (before
     // `pipeline.ingest` consumes a committed band). The mapping row is recorded
     // AFTER a successful ingest, but parsing must fail BEFORE it: a malformed or
@@ -136,7 +199,117 @@ pub async fn run(config_path: Option<&Utf8Path>, args: IngestArgs) -> anyhow::Re
         args.allow_dirty,
     )
     .await?;
-    Ok(report)
+
+    // OQ5 DOI binding: recorded AFTER a successful ingest so the `doc.Doc`
+    // root it targets actually exists at HEAD. A binding failure (no root /
+    // multi-root, DL-42) is REPORTED-NOT-FATAL (DL-46): the ingest itself
+    // stands (the graph is already committed — tearing it down would be the
+    // real data loss), so the committed [`IngestReport`] stays visible in
+    // `--json`, and the typed bind error rides on `doi_bind_error`. The process
+    // still exits non-zero (see [`crate::report::Report::exit_code`]) so the
+    // operator never believes a veracity anchor was set when it was not — a
+    // fail-loud surface, not a swallowed error.
+    let doi_bind_error = match args.doi.as_deref() {
+        Some(doi) => match bind_doi_to_single_root(&storage, &artifact, doi).await {
+            Ok(()) => None,
+            Err(err) => Some(format!("{err:#}")),
+        },
+        None => None,
+    };
+    Ok(IngestRunReport {
+        ingest: report,
+        doi_bind_error,
+    })
+}
+
+/// A `--doi` bind could not resolve to exactly ONE `doc.Doc` root (DL-42) —
+/// typed so a caller branches the two fail-loud shapes rather than string-
+/// matching, and the exact `Display` line is what a scripting operator sees.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DoiBindError {
+    /// The ingested artifact carried NO `doc.Doc` root to bind (e.g. `--doi`
+    /// on a code-only repo, or a PDF that produced no doc spine).
+    NoDocRoot {
+        /// The DOI that had nothing to bind to.
+        doi: String,
+        /// The `artifact_id/branch` that produced no doc root.
+        artifact: String,
+    },
+    /// The ingest produced MORE THAN ONE `doc.Doc` root; `--doi` binds a single
+    /// paper, so a multi-paper walk is refused whole rather than bound to an
+    /// arbitrary root (never a silent partial binding).
+    MultipleDocRoots {
+        /// The DOI that could not be unambiguously bound.
+        doi: String,
+        /// The `artifact_id/branch` with the ambiguous roots.
+        artifact: String,
+    },
+}
+
+impl std::fmt::Display for DoiBindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DoiBindError::NoDocRoot { doi, artifact } => write!(
+                f,
+                "--doi {doi} binds a doc.Doc root, but ingest of {artifact} produced none"
+            ),
+            DoiBindError::MultipleDocRoots { doi, artifact } => write!(
+                f,
+                "--doi {doi} binds a SINGLE doc.Doc root, but ingest of {artifact} produced more than one (refusing to bind an arbitrary one)"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DoiBindError {}
+
+/// Binds `doi` to the single `doc.Doc` root at HEAD in this artifact scope, or
+/// fails loud ([`DoiBindError`]) when there is not exactly one.
+///
+/// Probes HEAD for `doc.Doc` nodes with an EXPLICIT `limit` of 2 (never an
+/// unbounded drain, SPEC §1.1.22): one page of ≤2 is all the single-vs-many
+/// decision needs — `len >= 2` (or a truncated page) is unambiguously
+/// multi-root, `len == 1` is the bind target, `len == 0` is none. The DOI is
+/// normalized before the write so it keys identically to the retraction match
+/// side's re-derived key. Idempotent at the storage layer (re-binding the same
+/// `(doi, scope, node)` is a no-op), so a re-ingest of the same paper never
+/// fails on a benign repeat.
+async fn bind_doi_to_single_root(
+    storage: &LibsqlStorage,
+    artifact: &ArtifactRef,
+    doi: &str,
+) -> anyhow::Result<()> {
+    let scope = Scope::Artifact(artifact.clone());
+    let query = NodeQuery {
+        scope: Some(scope.clone()),
+        kinds: vec!["doc.Doc".into()],
+        file_path: None,
+        snapshot: None,
+    };
+    // limit=2: enough to distinguish none / one / many without draining.
+    let page = Storage::nodes_page(storage, query, NonZeroU32::new(2).unwrap(), None)
+        .await
+        .context("probe doc.Doc roots for --doi binding")?;
+    let artifact_label = format!("{}/{}", artifact.artifact_id, artifact.branch);
+    if page.items.len() >= 2 || (page.truncated && !page.items.is_empty()) {
+        return Err(DoiBindError::MultipleDocRoots {
+            doi: doi.to_string(),
+            artifact: artifact_label,
+        }
+        .into());
+    }
+    let Some(root) = page.items.into_iter().next() else {
+        return Err(DoiBindError::NoDocRoot {
+            doi: doi.to_string(),
+            artifact: artifact_label,
+        }
+        .into());
+    };
+    let normalized = normalize_doi(doi).context("normalize --doi before binding")?;
+    Storage::record_doi_binding(storage, &normalized, &scope, &root.core.id)
+        .await
+        .with_context(|| format!("bind DOI {normalized} to {}", root.core.id))?;
+    Ok(())
 }
 
 /// Next COMMITTED ingest snapshot for `artifact`: band `N+1` where `N` is the
@@ -147,7 +320,7 @@ pub async fn run(config_path: Option<&Utf8Path>, args: IngestArgs) -> anyhow::Re
 /// Fail-loud on any storage read error or band overflow; never a coerced
 /// snapshot. The result is strictly forward of `latest_version`, so the
 /// pipeline's own forward-only guard always admits it.
-async fn next_committed_snapshot(
+pub(crate) async fn next_committed_snapshot(
     storage: &LibsqlStorage,
     artifact: &ArtifactRef,
 ) -> anyhow::Result<Snapshot> {
@@ -361,18 +534,20 @@ mod tests {
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,
+                doi: None,
             },
         )
         .await
         .expect("ingest a real fixture repo");
 
-        assert_eq!(report.files_walked, 1);
-        assert_eq!(report.files_ingested, 1);
-        assert_eq!(report.files_skipped, 0);
+        assert_eq!(report.ingest.files_walked, 1);
+        assert_eq!(report.ingest.files_ingested, 1);
+        assert_eq!(report.ingest.files_skipped, 0);
         assert!(
-            report.nodes_written > 0,
+            report.ingest.nodes_written > 0,
             "expected real non-zero node count"
         );
+        assert!(report.doi_bind_error.is_none(), "no --doi given");
     }
 
     /// The load-bearing live-wiring proof: with `doc.pdfium_lib_path` set
@@ -431,6 +606,7 @@ mod tests {
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,
+                doi: None,
             },
         )
         .await;
@@ -440,13 +616,16 @@ mod tests {
         }
         let report = report.expect("ingest the real PDF fixture corpus with pdfium wired");
 
-        assert_eq!(report.files_ingested, 2, "both real PDFs must be loaded");
         assert_eq!(
-            report.files_skipped, 0,
+            report.ingest.files_ingested, 2,
+            "both real PDFs must be loaded"
+        );
+        assert_eq!(
+            report.ingest.files_skipped, 0,
             "no PDF should be skipped once doc.pdfium_lib_path is wired: {report:?}"
         );
         assert!(
-            report.nodes_written > 100,
+            report.ingest.nodes_written > 100,
             "expected real non-trivial node count from two real papers, got: {report:?}"
         );
     }
@@ -487,6 +666,7 @@ mod tests {
                 release_version: None,
                 release_label: None,
                 allow_dirty: false,
+                doi: None,
             },
         )
         .await
@@ -539,6 +719,7 @@ mod tests {
             release_version: None,
             release_label: None,
             allow_dirty: false,
+            doi: None,
         };
         let artifact = ArtifactRef::new("github.com/hylla-io/monotonic", "main").unwrap();
 
@@ -584,6 +765,7 @@ mod tests {
                 release_version: Some("1.2.3".to_string()),
                 release_label: None,
                 allow_dirty: false,
+                doi: None,
             },
         )
         .await
@@ -623,6 +805,7 @@ mod tests {
                 release_version: None,
                 release_label: Some("rc.1".to_string()),
                 allow_dirty: false,
+                doi: None,
             },
         )
         .await
@@ -657,6 +840,7 @@ mod tests {
                 release_version: Some("9.9.9".to_string()),
                 release_label: Some("rc.1".to_string()),
                 allow_dirty: true,
+                doi: None,
             },
         )
         .await
@@ -693,6 +877,7 @@ mod tests {
                 release_version: Some("2097152.0.0".to_string()),
                 release_label: None,
                 allow_dirty: false,
+                doi: None,
             },
         )
         .await
@@ -747,6 +932,7 @@ mod tests {
                 release_version: Some("1.2.x".to_string()),
                 release_label: None,
                 allow_dirty: false,
+                doi: None,
             },
         )
         .await
@@ -1067,5 +1253,212 @@ mod tests {
         .unwrap();
         assert_eq!(sem.lower, Some(Snapshot::committed(2).unwrap()));
         assert_eq!(sem.upper, Some(Snapshot::committed(2).unwrap()));
+    }
+
+    // --- `--doi` single-root binding (DL-42), tested against REAL libsql ---
+
+    fn doi_artifact() -> ArtifactRef {
+        ArtifactRef::new("github.com/hylla-io/doi-bind", "main").unwrap()
+    }
+
+    /// Seeds `n` `doc.Doc` roots into a fresh in-memory store under
+    /// [`doi_artifact`], each at committed band 1.
+    async fn seed_doc_roots(n: usize) -> LibsqlStorage {
+        use hylla_model::{Node, NodeCore, NodeIdBuilder, SnapshotWindow};
+
+        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        Storage::ensure_schema(&storage).await.unwrap();
+        let scope = Scope::Artifact(doi_artifact());
+        let nodes = (0..n)
+            .map(|i| Node {
+                core: NodeCore {
+                    id: NodeIdBuilder::new(&doi_artifact())
+                        .segment(format!("paper{i}.pdf"))
+                        .build(),
+                    scope: scope.clone(),
+                    kind: "doc.Doc".into(),
+                    name: format!("Paper {i}").into(),
+                    locator: None,
+                    content: None,
+                    veracity: None,
+                },
+                version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+                enrichment: None,
+            })
+            .collect();
+        Storage::apply(
+            &storage,
+            hylla_model::ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes,
+                edges: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        storage
+    }
+
+    /// One `doc.Doc` root + `--doi` binds it (NORMALIZED), so a later retraction
+    /// match resolves the DOI to that node.
+    #[tokio::test]
+    async fn doi_binds_the_single_doc_root_normalized() {
+        let storage = seed_doc_roots(1).await;
+        bind_doi_to_single_root(&storage, &doi_artifact(), "https://doi.org/10.1234/AbC")
+            .await
+            .expect("single root binds");
+
+        // The binding keys on the NORMALIZED DOI (bare, lowercased), matching
+        // the retraction match side.
+        let bindings = Storage::doi_bindings(&storage, "10.1234/abc")
+            .await
+            .expect("read bindings");
+        assert_eq!(bindings.len(), 1, "exactly one binding recorded");
+        assert_eq!(bindings[0].scope, Scope::Artifact(doi_artifact()));
+    }
+
+    /// Two `doc.Doc` roots + `--doi` = typed [`DoiBindError::MultipleDocRoots`]
+    /// with the EXACT message, and NO partial binding (DL-42).
+    #[tokio::test]
+    async fn doi_multi_root_is_typed_fail_loud_with_no_partial_binding() {
+        let storage = seed_doc_roots(2).await;
+        let err = bind_doi_to_single_root(&storage, &doi_artifact(), "10.1/x")
+            .await
+            .expect_err("two roots must be refused");
+
+        // Typed + exact Display (a scripting operator reads this line verbatim).
+        let typed = err
+            .downcast_ref::<DoiBindError>()
+            .expect("typed DoiBindError survives anyhow");
+        assert_eq!(
+            *typed,
+            DoiBindError::MultipleDocRoots {
+                doi: "10.1/x".to_string(),
+                artifact: "github.com/hylla-io/doi-bind/main".to_string(),
+            }
+        );
+        assert_eq!(
+            err.to_string(),
+            "--doi 10.1/x binds a SINGLE doc.Doc root, but ingest of \
+             github.com/hylla-io/doi-bind/main produced more than one \
+             (refusing to bind an arbitrary one)"
+        );
+
+        // NO partial binding: nothing was written for the DOI.
+        let bindings = Storage::doi_bindings(&storage, "10.1/x")
+            .await
+            .expect("read bindings");
+        assert!(
+            bindings.is_empty(),
+            "multi-root must record no binding: {bindings:?}"
+        );
+    }
+
+    /// Zero `doc.Doc` roots (e.g. `--doi` on a code repo) = typed
+    /// [`DoiBindError::NoDocRoot`] with the EXACT message.
+    #[tokio::test]
+    async fn doi_no_root_is_typed_fail_loud() {
+        let storage = seed_doc_roots(0).await;
+        let err = bind_doi_to_single_root(&storage, &doi_artifact(), "10.2/y")
+            .await
+            .expect_err("no root must be refused");
+        let typed = err.downcast_ref::<DoiBindError>().expect("typed error");
+        assert_eq!(
+            *typed,
+            DoiBindError::NoDocRoot {
+                doi: "10.2/y".to_string(),
+                artifact: "github.com/hylla-io/doi-bind/main".to_string(),
+            }
+        );
+        assert_eq!(
+            err.to_string(),
+            "--doi 10.2/y binds a doc.Doc root, but ingest of \
+             github.com/hylla-io/doi-bind/main produced none"
+        );
+    }
+
+    /// F4 (DL-46) reported-not-fatal: `--doi` on a CODE repo (zero `doc.Doc`
+    /// roots) commits the structural ingest and then fails the bind. `run` must
+    /// return `Ok` (the graph committed — not torn down), the committed counts
+    /// stay real + visible in `--json`, `doi_bind_error` carries the typed
+    /// NoDocRoot line, and the wrapped [`Report`](crate::report::Report) exits
+    /// non-zero. Locks the exact JSON shape a scripting harness reads on a
+    /// bind-failure run.
+    #[tokio::test]
+    async fn doi_bind_failure_is_reported_not_fatal_report_prints_but_exits_nonzero() {
+        let (_repo_dir, repo) = tiny_repo();
+        let data_dir = tempfile::tempdir().unwrap();
+        let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"));
+
+        // A tiny Rust repo produces NO `doc.Doc` root, so the post-commit
+        // `--doi` bind fails NoDocRoot — but the structural ingest already
+        // committed and must survive.
+        let report = run(
+            Some(&config_path),
+            IngestArgs {
+                repo,
+                artifact_id: "github.com/hylla-io/doi-nofatal".to_string(),
+                branch: "main".to_string(),
+                release_version: None,
+                release_label: None,
+                allow_dirty: false,
+                doi: Some("10.5/z".to_string()),
+            },
+        )
+        .await
+        .expect("bind failure is reported-not-fatal, not a run error");
+
+        // Committed counts are real + preserved (the ingest was NOT torn down).
+        assert!(
+            report.ingest.nodes_written > 0,
+            "committed ingest counts survive a bind failure: {report:?}"
+        );
+        // The typed NoDocRoot line rides on the reported field.
+        let bind_err = report
+            .doi_bind_error
+            .as_deref()
+            .expect("bind failure is reported");
+        assert!(
+            bind_err.contains("--doi 10.5/z binds a doc.Doc root")
+                && bind_err.contains("produced none"),
+            "reported bind error is the typed NoDocRoot line: {bind_err}"
+        );
+
+        // The committed graph actually persisted (band 1 recorded).
+        let storage = common::open_storage(Some(&config_path)).await.unwrap();
+        let artifact = ArtifactRef::new("github.com/hylla-io/doi-nofatal", "main").unwrap();
+        assert_eq!(
+            Storage::get_artifact(&storage, &artifact)
+                .await
+                .unwrap()
+                .latest_version,
+            Snapshot::committed(1).unwrap(),
+            "the ingest committed despite the bind failure"
+        );
+
+        // Wrapped in the Report seam: it still exits NON-ZERO (fail-loud) even
+        // though the report prints, and the `--json` shape carries BOTH the
+        // committed counts AND `doi_bind_error`.
+        let wrapped = crate::report::Report::Ingest(report);
+        assert_eq!(
+            format!("{:?}", wrapped.exit_code()),
+            format!("{:?}", std::process::ExitCode::FAILURE),
+            "a reported-not-fatal bind failure exits non-zero"
+        );
+        let json = serde_json::to_string(&wrapped).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["kind"], "Ingest");
+        assert!(
+            v["nodes_written"].as_u64().unwrap() > 0,
+            "committed counts flatten to the top level: {json}"
+        );
+        assert!(
+            v["doi_bind_error"]
+                .as_str()
+                .unwrap()
+                .contains("produced none"),
+            "the bind error is additive on the JSON: {json}"
+        );
     }
 }

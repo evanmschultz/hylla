@@ -60,6 +60,7 @@ fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
             "--config",
             config_path.to_str().unwrap(),
             "ingest",
+            "repo",
             repo_dir.to_str().unwrap(),
             "--artifact-id",
             "github.com/hylla-io/cli-search-regression-fixture",

@@ -12,6 +12,8 @@ use serde::Serialize;
 use crate::cmd::config::ConfigReport;
 use crate::cmd::data::MigrateReport;
 use crate::cmd::debrief::DebriefReport;
+use crate::cmd::ingest::IngestRunReport;
+use crate::cmd::retraction::RetractionReport;
 use crate::cmd::trust::TrustReport;
 
 /// One subcommand's typed result, tagged by kind so `--json` output is
@@ -20,8 +22,8 @@ use crate::cmd::trust::TrustReport;
 #[serde(tag = "kind")]
 pub enum Report {
     /// `hylla ingest`'s result — the real, non-zero counts an ingest run
-    /// produced.
-    Ingest(hylla_ingest::IngestReport),
+    /// produced, plus any reported-not-fatal `--doi` bind failure (DL-46).
+    Ingest(IngestRunReport),
     /// `hylla debrief`'s result.
     Debrief(DebriefReport),
     /// `hylla config show`'s result.
@@ -30,6 +32,9 @@ pub enum Report {
     Migrate(MigrateReport),
     /// `hylla trust {list,add,revoke}`'s result.
     Trust(TrustReport),
+    /// `hylla ingest retractions`' result — real veracity-reconcile counts plus
+    /// resolved conflicts + unmatched DOIs surfaced verbatim.
+    Retraction(RetractionReport),
 }
 
 impl Report {
@@ -46,33 +51,53 @@ impl Report {
         }
     }
 
+    /// The process exit status this report implies. `FAILURE` when the run
+    /// carried a reported-not-fatal error — today only a committed ingest whose
+    /// post-commit `--doi` bind failed (DL-46): the report still PRINTS (the
+    /// committed counts stay visible), but the operator's exit code is non-zero
+    /// so a scripting harness detects the bind failure. Every other report is
+    /// `SUCCESS`.
+    pub fn exit_code(&self) -> std::process::ExitCode {
+        match self {
+            Report::Ingest(r) if r.doi_bind_error.is_some() => std::process::ExitCode::FAILURE,
+            _ => std::process::ExitCode::SUCCESS,
+        }
+    }
+
     fn human(&self) -> String {
         match self {
             Report::Ingest(r) => {
                 let mut line = format!(
                     "ingested {} file(s) ({} skipped): {} node(s), {} edge(s), {} blob(s), {} version window(s) closed",
-                    r.files_ingested,
-                    r.files_skipped,
-                    r.nodes_written,
-                    r.edges_written,
-                    r.blobs_stored,
-                    r.windows_closed
+                    r.ingest.files_ingested,
+                    r.ingest.files_skipped,
+                    r.ingest.nodes_written,
+                    r.ingest.edges_written,
+                    r.ingest.blobs_stored,
+                    r.ingest.windows_closed
                 );
                 // Surface the V7 pre-ingest sweep whenever it cleaned anything —
                 // a destructive removal of crashed/abandoned GDD edit residue is
                 // never silent (SPEC §1.1.22 NO SILENT CAPS). Steady-state clean
                 // sweeps stay quiet so the common line is uncluttered.
-                if !r.reconcile.is_clean() {
+                if !r.ingest.reconcile.is_clean() {
                     line.push_str(&format!(
                         "; reconcile: {} working row(s) removed, {} committed HEAD reopened",
-                        r.reconcile.working_rows_removed, r.reconcile.committed_rows_reopened
+                        r.ingest.reconcile.working_rows_removed,
+                        r.ingest.reconcile.committed_rows_reopened
                     ));
-                    if !r.reconcile.bands_ahead.is_empty() {
+                    if !r.ingest.reconcile.bands_ahead.is_empty() {
                         line.push_str(&format!(
                             ", band(s) ahead of head {:?}",
-                            r.reconcile.bands_ahead
+                            r.ingest.reconcile.bands_ahead
                         ));
                     }
+                }
+                // Surface a reported-not-fatal `--doi` bind failure on the human
+                // line too (DL-46 / NO SILENT CAPS): the ingest committed, but
+                // the operator must see the DOI was NOT bound.
+                if let Some(err) = &r.doi_bind_error {
+                    line.push_str(&format!("; WARNING: --doi bind failed: {err}"));
                 }
                 line
             }
@@ -125,6 +150,35 @@ impl Report {
                 r.blobs_from,
                 r.blobs_to,
             ),
+            Report::Retraction(r) => {
+                let mut line = format!(
+                    "retractions: parsed {} event(s) from {:?}; matched {}, {} veracity write(s), \
+                     {} window(s) closed, {} fact(s); {} unmatched, {} conflict(s)",
+                    r.events_parsed,
+                    r.sources,
+                    r.events_matched,
+                    r.veracity_writes,
+                    r.windows_closed,
+                    r.facts_recorded,
+                    r.unmatched.len(),
+                    r.conflicts.len(),
+                );
+                // Surface conflicts + unmatched DOIs verbatim (NO SILENT CAPS,
+                // SPEC §1.1.22): a scripting operator on the human line still
+                // sees WHICH DOIs disagreed / had no binding, not just a count.
+                if !r.conflicts.is_empty() {
+                    for c in &r.conflicts {
+                        line.push_str(&format!(
+                            "\n  conflict {}: {:?} -> winner {} ({})",
+                            c.doi, c.kinds, c.winner, c.winner_source
+                        ));
+                    }
+                }
+                if !r.unmatched.is_empty() {
+                    line.push_str(&format!("\n  unmatched: {:?}", r.unmatched));
+                }
+                line
+            }
         }
     }
 }
@@ -234,15 +288,57 @@ mod tests {
         );
     }
 
+    /// F2 (DL-46): `Report::Retraction.human()` surfaces the conflict DOIs and
+    /// the unmatched DOIs VERBATIM (NO SILENT CAPS, SPEC §1.1.22) — a human-line
+    /// operator sees WHICH DOIs disagreed / had no binding, not just counts.
+    #[test]
+    fn retraction_human_surfaces_conflict_and_unmatched_dois_verbatim() {
+        use crate::cmd::retraction::{RetractionConflictReport, RetractionReport};
+
+        let report = Report::Retraction(RetractionReport {
+            events_parsed: 3,
+            sources: vec!["retraction-watch-csv:/dumps/rw.csv".to_string()],
+            events_matched: 2,
+            notices_minted: 1,
+            edges_minted: 1,
+            veracity_writes: 1,
+            windows_closed: 1,
+            facts_recorded: 2,
+            scopes_applied: 1,
+            unmatched: vec!["10.9999/unbound.z".to_string()],
+            conflicts: vec![RetractionConflictReport {
+                doi: "10.1234/synthetic.a".to_string(),
+                kinds: vec!["retracted".to_string(), "concern".to_string()],
+                winner: "retracted".to_string(),
+                winner_source: "retraction-watch".to_string(),
+            }],
+        });
+        let line = report.human();
+        // The conflicting DOI + its resolution appear verbatim, not a count.
+        assert!(
+            line.contains("conflict 10.1234/synthetic.a")
+                && line.contains("winner retracted (retraction-watch)"),
+            "conflict DOI surfaced verbatim: {line}"
+        );
+        // The unmatched DOI appears verbatim, never dropped to a bare number.
+        assert!(
+            line.contains("unmatched:") && line.contains("10.9999/unbound.z"),
+            "unmatched DOI surfaced verbatim: {line}"
+        );
+    }
+
     /// F3: a steady-state clean sweep keeps the ingest line uncluttered — no
     /// reconcile clause when nothing was removed.
     #[test]
     fn clean_ingest_human_line_omits_the_reconcile_clause() {
-        let report = Report::Ingest(hylla_ingest::IngestReport {
-            files_ingested: 1,
-            nodes_written: 2,
-            edges_written: 1,
-            ..Default::default()
+        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                files_ingested: 1,
+                nodes_written: 2,
+                edges_written: 1,
+                ..Default::default()
+            },
+            doi_bind_error: None,
         });
         let line = report.human();
         assert!(
@@ -255,14 +351,17 @@ mod tests {
     /// removals + reopened HEAD + any band-ahead signal (NO SILENT CAP).
     #[test]
     fn dirty_ingest_human_line_surfaces_reconcile_removals() {
-        let report = Report::Ingest(hylla_ingest::IngestReport {
-            files_ingested: 1,
-            reconcile: hylla_storage::ReconcileReport {
-                working_rows_removed: 3,
-                committed_rows_reopened: 1,
-                bands_ahead: vec![5],
+        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                files_ingested: 1,
+                reconcile: hylla_storage::ReconcileReport {
+                    working_rows_removed: 3,
+                    committed_rows_reopened: 1,
+                    bands_ahead: vec![5],
+                },
+                ..Default::default()
             },
-            ..Default::default()
+            doi_bind_error: None,
         });
         let line = report.human();
         assert!(

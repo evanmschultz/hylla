@@ -1,0 +1,31 @@
+---
+source: crates/hylla-cli/src/cmd/retraction.rs
+expression: json
+---
+{
+  "events_parsed": 3,
+  "sources": [
+    "retraction-watch-csv:/dumps/rw.csv"
+  ],
+  "events_matched": 2,
+  "notices_minted": 1,
+  "edges_minted": 1,
+  "veracity_writes": 1,
+  "windows_closed": 1,
+  "facts_recorded": 2,
+  "scopes_applied": 1,
+  "unmatched": [
+    "10.9999/unbound.z"
+  ],
+  "conflicts": [
+    {
+      "doi": "10.1234/synthetic.a",
+      "kinds": [
+        "retracted",
+        "concern"
+      ],
+      "winner": "retracted",
+      "winner_source": "retraction-watch"
+    }
+  ]
+}

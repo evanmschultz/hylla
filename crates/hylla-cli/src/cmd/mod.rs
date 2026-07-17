@@ -22,6 +22,7 @@ pub mod config;
 pub mod data;
 pub mod debrief;
 pub mod ingest;
+pub mod retraction;
 pub mod serve;
 pub mod trust;
 
@@ -56,8 +57,13 @@ pub struct Cli {
 pub enum Commands {
     /// Serves the Hylla MCP surface over stdio.
     Serve(serve::ServeArgs),
-    /// Ingests a repo/artifact into the graph.
-    Ingest(ingest::IngestArgs),
+    /// Ingests a repo/artifact into the graph, or reconciles retraction
+    /// sources into paper veracity (`repo`/`retractions` subcommands).
+    Ingest {
+        /// Which ingest action to run.
+        #[command(subcommand)]
+        action: ingest::IngestAction,
+    },
     /// Runs a debrief recipe against the graph.
     Debrief(debrief::DebriefArgs),
     /// Configuration inspection.
@@ -92,7 +98,14 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
             serve::run(config_path, &args).await?;
             Ok(None)
         }
-        Commands::Ingest(args) => Ok(Some(Report::Ingest(ingest::run(config_path, args).await?))),
+        Commands::Ingest { action } => match action {
+            ingest::IngestAction::Repo(args) => {
+                Ok(Some(Report::Ingest(ingest::run(config_path, args).await?)))
+            }
+            ingest::IngestAction::Retractions(args) => Ok(Some(Report::Retraction(
+                retraction::run(config_path, args).await?,
+            ))),
+        },
         Commands::Debrief(args) => Ok(Some(Report::Debrief(
             debrief::run(config_path, args).await?,
         ))),
@@ -118,11 +131,12 @@ mod tests {
     }
 
     #[test]
-    fn parses_ingest_with_all_flags() {
+    fn parses_ingest_repo_with_all_flags() {
         let cli = Cli::parse_from([
             "hylla",
             "--json",
             "ingest",
+            "repo",
             "/tmp/repo",
             "--artifact-id",
             "github.com/me/foo",
@@ -133,18 +147,49 @@ mod tests {
             "--release-label",
             "rc.1",
             "--allow-dirty",
+            "--doi",
+            "10.1/x",
         ]);
         assert!(cli.json);
         match cli.command {
-            Commands::Ingest(args) => {
+            Commands::Ingest {
+                action: ingest::IngestAction::Repo(args),
+            } => {
                 assert_eq!(args.repo, "/tmp/repo");
                 assert_eq!(args.artifact_id, "github.com/me/foo");
                 assert_eq!(args.branch, "dev");
                 assert_eq!(args.release_version.as_deref(), Some("1.2.3"));
                 assert_eq!(args.release_label.as_deref(), Some("rc.1"));
                 assert!(args.allow_dirty);
+                assert_eq!(args.doi.as_deref(), Some("10.1/x"));
             }
-            other => panic!("expected Ingest, got {other:?}"),
+            other => panic!("expected Ingest/Repo, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_ingest_retractions_subcommand() {
+        let cli = Cli::parse_from([
+            "hylla",
+            "ingest",
+            "retractions",
+            "--artifact-id",
+            "github.com/me/foo",
+            "--rw-csv",
+            "/dumps/rw.csv",
+        ]);
+        match cli.command {
+            Commands::Ingest {
+                action: ingest::IngestAction::Retractions(args),
+            } => {
+                assert_eq!(args.artifact_id, "github.com/me/foo");
+                assert_eq!(
+                    args.rw_csv.as_deref().map(camino::Utf8Path::as_str),
+                    Some("/dumps/rw.csv")
+                );
+                assert!(!args.live);
+            }
+            other => panic!("expected Ingest/Retractions, got {other:?}"),
         }
     }
 

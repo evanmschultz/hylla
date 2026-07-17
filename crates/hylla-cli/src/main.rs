@@ -28,8 +28,12 @@ async fn main() -> std::process::ExitCode {
 
     match run(cli).await {
         Ok(Some(report)) => {
+            // Print first (the committed report stays visible even on a
+            // reported-not-fatal failure), then let the report decide the exit
+            // status — a `--doi` bind failure prints its counts yet exits
+            // non-zero (DL-46).
             report.print(json);
-            std::process::ExitCode::SUCCESS
+            report.exit_code()
         }
         Ok(None) => std::process::ExitCode::SUCCESS,
         Err(err) => {

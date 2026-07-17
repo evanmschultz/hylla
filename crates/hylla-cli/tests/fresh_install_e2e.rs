@@ -151,6 +151,7 @@ fn fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched() {
         &[
             "--json",
             "ingest",
+            "repo",
             repo_dir.to_str().unwrap(),
             "--artifact-id",
             "github.com/hylla-io/fresh-install-e2e-fixture",
