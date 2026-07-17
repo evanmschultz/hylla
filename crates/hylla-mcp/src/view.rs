@@ -34,7 +34,7 @@ pub fn generate_docs() -> String {
         ToolCategory::Read,
         ToolCategory::Enrichment,
         ToolCategory::Concept,
-        ToolCategory::Debrief,
+        ToolCategory::Skill,
         ToolCategory::Gdd,
         ToolCategory::Ingest,
     ] {
@@ -66,7 +66,7 @@ fn category_heading(category: ToolCategory) -> &'static str {
         ToolCategory::Read => "Read / search / nav",
         ToolCategory::Enrichment => "Enrichment gate pair",
         ToolCategory::Concept => "Concepts",
-        ToolCategory::Debrief => "Debriefs",
+        ToolCategory::Skill => "Skills",
         ToolCategory::Gdd => "GDD graph-edit + shadow",
         ToolCategory::Ingest => "Ingest",
     }
@@ -133,11 +133,11 @@ mod tests {
     }
 
     #[test]
-    fn generated_docs_group_debrief_tools_under_their_own_heading() {
+    fn generated_docs_group_skill_tools_under_their_own_heading() {
         let docs = generate_docs();
-        assert!(docs.contains("## Debriefs"));
-        let debrief_section_start = docs.find("## Debriefs").unwrap();
-        let after = &docs[debrief_section_start..];
-        assert!(after.contains("hylla_debrief_run"));
+        assert!(docs.contains("## Skills"));
+        let skill_section_start = docs.find("## Skills").unwrap();
+        let after = &docs[skill_section_start..];
+        assert!(after.contains("hylla_skill_run"));
     }
 }

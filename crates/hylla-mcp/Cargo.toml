@@ -1,6 +1,6 @@
 [package]
 name = "hylla-mcp"
-description = "MCP surface over rmcp/stdio: scope-gated typed tools with generated docs (search, read, analytics, enrich, concepts, debrief, ingest, gdd)"
+description = "MCP surface over rmcp/stdio: scope-gated typed tools with generated docs (search, read, analytics, enrich, concepts, skill, ingest, gdd)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,7 @@ authors.workspace = true
 hylla-model = { path = "../hylla-model" }
 hylla-storage = { path = "../hylla-storage" }
 hylla-search = { path = "../hylla-search" }
-hylla-debrief = { path = "../hylla-debrief" }
+hylla-skill = { path = "../hylla-skill" }
 hylla-enrich = { path = "../hylla-enrich" }
 hylla-concept = { path = "../hylla-concept" }
 hylla-ingest = { path = "../hylla-ingest" }

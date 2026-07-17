@@ -1,7 +1,7 @@
 //! `suggest_next` — deterministically turns a [`GraphGroup`]'s boundary
 //! edges into next-step candidates.
 //!
-//! Hylla is a provider, never a verdict-giver (SPEC §1.1.20): a debrief
+//! Hylla is a provider, never a verdict-giver (SPEC §1.1.20): a skill
 //! result never tells the consuming agent what to do next, it only surfaces
 //! *candidates* the agent may choose to pull further. Those candidates are
 //! exactly the edges in the group that point at a node the bounded BFS
@@ -16,7 +16,7 @@ use hylla_model::NodeId;
 
 use crate::group::GraphGroup;
 
-/// One candidate the caller may choose to pull into a follow-up debrief —
+/// One candidate the caller may choose to pull into a follow-up skill —
 /// never a ranked/verdict output, just "this edge leads somewhere the
 /// bounded walk didn't go."
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +35,7 @@ pub struct SuggestedNext {
 /// on `group.edges`' iteration order: two `GraphGroup`s with the same nodes
 /// and edges but a different edge-collection order must still produce the
 /// same `suggest_next` output, because a consuming agent harness re-running
-/// the same debrief must see the same suggestions regardless of storage
+/// the same skill must see the same suggestions regardless of storage
 /// adapter iteration order.
 pub fn suggest_next(group: &GraphGroup) -> Vec<SuggestedNext> {
     let visited: HashSet<&NodeId> = group.nodes.iter().collect();

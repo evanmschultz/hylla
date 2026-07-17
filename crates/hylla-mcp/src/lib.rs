@@ -14,7 +14,7 @@
 //! graphify-parity analytics tools; each wire name they implement is drawn
 //! from [`registry::REGISTRY`], which is why the registry was declared
 //! complete up front rather than grown reactively. Later build units
-//! (mcp-enrich/concept/debrief-tools, mcp-ingest-tool) add further `tools::*`
+//! (mcp-enrich/concept/skill-tools, mcp-ingest-tool) add further `tools::*`
 //! submodules the same way.
 
 pub mod authority;
@@ -41,9 +41,6 @@ pub mod tools {
     /// `hylla_submit_concepts` / `hylla_link_corpus` — the concept
     /// submission + cross-domain analogy pipeline.
     pub mod concepts;
-    /// `hylla_debrief_run` / `hylla_debrief_list` — the deterministic
-    /// recipe layer.
-    pub mod debrief;
     /// `hylla_enrichment_context` / `hylla_submit_summary` /
     /// `hylla_enrichment_ready` — the agent-driven enrichment tool trio.
     pub mod enrich;
@@ -64,6 +61,9 @@ pub mod tools {
     /// `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` —
     /// the shadow-workspace lifecycle.
     pub mod shadow;
+    /// `hylla_skill_run` / `hylla_skill_list` — the deterministic
+    /// skill layer.
+    pub mod skill;
 }
 
 pub use authority::{
@@ -331,7 +331,7 @@ impl HyllaServer {
             + Self::link_tool_router()
             + Self::enrich_tool_router()
             + Self::concepts_tool_router()
-            + Self::debrief_tool_router()
+            + Self::skill_tool_router()
             + Self::gdd_tool_router()
             + Self::shadow_tool_router()
             + Self::ingest_tool_router()
@@ -523,7 +523,7 @@ mod tests {
         }
     }
 
-    /// The mcp-enrich/concept/debrief-tools counterpart to the analytics
+    /// The mcp-enrich/concept/skill-tools counterpart to the analytics
     /// test above: proves the live router carries all 7 wire names this
     /// unit ships AND that every one of them also appears in
     /// [`crate::registry::REGISTRY`] — closing the QA-found gap where
@@ -531,7 +531,7 @@ mod tests {
     /// through the summed router but absent from the registry (and thus
     /// silently missing from `tools/list`'s generated docs).
     #[tokio::test]
-    async fn combined_router_lists_every_enrich_concept_debrief_tool_and_the_registry_agrees() {
+    async fn combined_router_lists_every_enrich_concept_skill_tool_and_the_registry_agrees() {
         let server = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await);
         let router_names: std::collections::HashSet<_> = server
             .visible_router_tools()
@@ -544,8 +544,8 @@ mod tests {
             "hylla_enrichment_ready",
             "hylla_submit_concepts",
             "hylla_link_corpus",
-            "hylla_debrief_run",
-            "hylla_debrief_list",
+            "hylla_skill_run",
+            "hylla_skill_list",
         ] {
             assert!(
                 router_names.contains(wire_name),
@@ -578,7 +578,7 @@ mod tests {
         assert!(names.contains(&String::from("hylla_search")));
     }
 
-    /// The U4.7 counterpart to the analytics/enrich-concept-debrief router
+    /// The U4.7 counterpart to the analytics/enrich-concept-skill router
     /// tests above: proves `hylla_ingest` is BOTH live/callable through the
     /// summed router AND named in `crate::registry::REGISTRY` — the exact
     /// registry↔router gap this build unit was dispatched to close (the

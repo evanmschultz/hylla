@@ -21,7 +21,7 @@ hylla-doc = { path = "../hylla-doc" }
 camino = { workspace = true }
 hylla-ingest = { path = "../hylla-ingest" }
 hylla-search = { path = "../hylla-search" }
-hylla-debrief = { path = "../hylla-debrief" }
+hylla-skill = { path = "../hylla-skill" }
 hylla-enrich = { path = "../hylla-enrich" }
 hylla-concept = { path = "../hylla-concept" }
 hylla-gdd = { path = "../hylla-gdd" }

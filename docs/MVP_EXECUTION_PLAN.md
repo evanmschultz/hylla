@@ -67,11 +67,11 @@ s_units[4]{id,unit,detail}:
   S4,"drill-down deps (RM9 slice)","traverse open-source dep graph N layers (workflows, lockfiles) so a poisoned dep surface is navigable → dev pivots/pins the dep"
 ```
 
-### Track Sk — debrief→skill rename (RATIFIED 2026-07-13; back to standard language)
+### Track Sk — skill rename (RATIFIED 2026-07-13 DL-45; back to standard language) — LANDED
 
 ```toon
-sk_units[1]{id,unit,detail}:
-  Sk1,"debrief→skill sweep (ATOMIC docs+code)","crate hylla-debrief→hylla-skill; wire names hylla_debrief_*→hylla_skill_*; Recipe→skill def; SPEC §6.13/§7 + all docs; registry↔router parity stays green; single atomic rename — no half-state"
+sk_units[1]{id,unit,detail,status}:
+  Sk1,"skill rename sweep (ATOMIC docs+code)","crate hylla-skill; wire names hylla_skill_run/hylla_skill_list; SkillDef/SkillResult; SPEC §6.13/§6.14 + all normative docs swept; registry↔router parity green; clean break — no aliases","LANDED"
 ```
 
 ### Track Em — embedding guard + tiering surfaces (RATIFIED 2026-07-14, DL-41; SPEC §6.3.2/§6.10/§7.7 amendments; Em1 gates E4)

@@ -1,5 +1,5 @@
 //! `hylla config show` — prints the resolved configuration, with
-//! provenance, using the exact same cascade `serve`/`ingest`/`debrief`
+//! provenance, using the exact same cascade `serve`/`ingest`/`skill`
 //! construct their storage from (see [`crate::cmd::common`]).
 
 use camino::Utf8Path;

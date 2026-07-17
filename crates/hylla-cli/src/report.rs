@@ -11,9 +11,9 @@ use serde::Serialize;
 
 use crate::cmd::config::ConfigReport;
 use crate::cmd::data::MigrateReport;
-use crate::cmd::debrief::DebriefReport;
 use crate::cmd::ingest::IngestRunReport;
 use crate::cmd::retraction::RetractionReport;
+use crate::cmd::skill::SkillReport;
 use crate::cmd::trust::TrustReport;
 
 /// One subcommand's typed result, tagged by kind so `--json` output is
@@ -24,8 +24,8 @@ pub enum Report {
     /// `hylla ingest`'s result — the real, non-zero counts an ingest run
     /// produced, plus any reported-not-fatal `--doi` bind failure (DL-46).
     Ingest(IngestRunReport),
-    /// `hylla debrief`'s result.
-    Debrief(DebriefReport),
+    /// `hylla skill`'s result.
+    Skill(SkillReport),
     /// `hylla config show`'s result.
     Config(ConfigReport),
     /// `hylla data migrate`'s result — source→target paths + copied counts.
@@ -101,8 +101,8 @@ impl Report {
                 }
                 line
             }
-            Report::Debrief(r) => format!(
-                "debrief visited {} node(s) (truncated={}); {} suggestion(s), {} unknown(s)",
+            Report::Skill(r) => format!(
+                "skill visited {} node(s) (truncated={}); {} suggestion(s), {} unknown(s)",
                 r.nodes.len(),
                 r.truncated,
                 r.suggested_next.len(),

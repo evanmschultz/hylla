@@ -1,6 +1,6 @@
-//! `hylla debrief <recipe-path>` — runs a [`hylla_debrief::Recipe`] TOML
+//! `hylla skill <skill-path>` — runs a [`hylla_skill::SkillDef`] TOML
 //! file against the storage backend, printing the resulting
-//! [`hylla_debrief::DebriefResult`] (group + findings + suggested_next +
+//! [`hylla_skill::SkillResult`] (group + findings + suggested_next +
 //! unknowns — never a verdict, SPEC §1.1.20).
 
 use std::num::NonZeroU32;
@@ -8,19 +8,19 @@ use std::num::NonZeroU32;
 use anyhow::Context;
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::Args;
-use hylla_debrief::{GraphSource, Recipe, ScopeRegistry, run_debrief};
 use hylla_model::{ArtifactRef, EdgeQuery, NodeId, Scope, SnapshotPredicate};
+use hylla_skill::{GraphSource, ScopeRegistry, SkillDef, run_skill};
 use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
 use serde::Serialize;
 
 use crate::cmd::common;
 
-/// CLI arguments for `hylla debrief`.
+/// CLI arguments for `hylla skill`.
 #[derive(Debug, Args)]
-pub struct DebriefArgs {
-    /// Path to a debrief recipe TOML file (see [`hylla_debrief::Recipe`]).
-    pub recipe_path: Utf8PathBuf,
-    /// The artifact `recipe.scope_key` resolves to.
+pub struct SkillArgs {
+    /// Path to a skill definition TOML file (see [`hylla_skill::SkillDef`]).
+    pub skill_path: Utf8PathBuf,
+    /// The artifact the skill def's `scope_key` resolves to.
     #[arg(long)]
     pub artifact_id: String,
     /// The artifact's branch.
@@ -33,7 +33,7 @@ pub struct DebriefArgs {
 }
 
 /// One suggested follow-up, wire-shaped for `--json` — mirrors
-/// [`hylla_debrief::SuggestedNext`] field-for-field.
+/// [`hylla_skill::SuggestedNext`] field-for-field.
 #[derive(Debug, Serialize)]
 pub struct SuggestedNextReport {
     /// The node just outside the group's boundary.
@@ -42,11 +42,11 @@ pub struct SuggestedNextReport {
     pub via_edge_kind: String,
 }
 
-/// `hylla debrief`'s typed result — group + findings + suggested_next +
-/// unknowns, matching [`hylla_debrief::DebriefResult`]'s own "never a
+/// `hylla skill`'s typed result — group + findings + suggested_next +
+/// unknowns, matching [`hylla_skill::SkillResult`]'s own "never a
 /// verdict" contract field-for-field.
 #[derive(Debug, Serialize)]
-pub struct DebriefReport {
+pub struct SkillReport {
     /// Nodes visited, in BFS discovery order.
     pub nodes: Vec<String>,
     /// The bound this walk was run with.
@@ -69,7 +69,7 @@ pub struct DebriefReport {
 const EDGE_DRAIN_PAGE_SIZE: u32 = 500;
 
 /// Adapts `&LibsqlStorage` to [`GraphSource`] — the same one-line-forwarding
-/// pattern `hylla-mcp`'s own `hylla_debrief_run` tool uses, duplicated here
+/// pattern `hylla-mcp`'s own `hylla_skill_run` tool uses, duplicated here
 /// (rather than shared) because `hylla-mcp`'s adapter is private to that
 /// crate and this CLI has no dependency-direction reason to expose it.
 /// Drains `LibsqlStorage::edges_page` in a loop (rather than the `Storage`
@@ -166,33 +166,30 @@ fn parse_node_id(raw: String) -> NodeId {
         .expect("NodeId's Deserialize is a validation-free newtype over a String")
 }
 
-/// Runs `args.recipe_path` against the storage backend `config_path`'s
+/// Runs `args.skill_path` against the storage backend `config_path`'s
 /// cascade resolves.
-pub async fn run(
-    config_path: Option<&Utf8Path>,
-    args: DebriefArgs,
-) -> anyhow::Result<DebriefReport> {
+pub async fn run(config_path: Option<&Utf8Path>, args: SkillArgs) -> anyhow::Result<SkillReport> {
     let storage = common::open_storage(config_path).await?;
 
-    let toml = std::fs::read_to_string(&args.recipe_path)
-        .with_context(|| format!("read recipe file {}", args.recipe_path))?;
-    let recipe = Recipe::from_toml(&toml).context("parse debrief recipe TOML")?;
+    let toml = std::fs::read_to_string(&args.skill_path)
+        .with_context(|| format!("read skill definition file {}", args.skill_path))?;
+    let skill_def = SkillDef::from_toml(&toml).context("parse skill definition TOML")?;
 
     let artifact = ArtifactRef::new(args.artifact_id, args.branch)
         .context("construct ArtifactRef from --artifact-id/--branch")?;
     let mut scopes = ScopeRegistry::new();
-    scopes.register(recipe.scope_key.clone(), Scope::Artifact(artifact));
+    scopes.register(skill_def.scope_key.clone(), Scope::Artifact(artifact));
 
     let seeds: Vec<NodeId> = args.seeds.into_iter().map(parse_node_id).collect();
 
     let source = StorageSource(&storage);
-    // The CLI is the unbounded/manual debrief surface (no lagom pin): read HEAD.
-    // The authority-pinned path is the MCP `hylla_debrief_run` tool.
-    let result = run_debrief(&source, &scopes, &recipe, &seeds, None)
+    // The CLI is the unbounded/manual skill surface (no lagom pin): read HEAD.
+    // The authority-pinned path is the MCP `hylla_skill_run` tool.
+    let result = run_skill(&source, &scopes, &skill_def, &seeds, None)
         .await
-        .context("run debrief")?;
+        .context("run skill")?;
 
-    Ok(DebriefReport {
+    Ok(SkillReport {
         nodes: result
             .group
             .nodes
@@ -225,7 +222,7 @@ mod tests {
     use super::*;
 
     fn artifact() -> ArtifactRef {
-        ArtifactRef::new("github.com/hylla-io/cli-debrief-fixture", "main").unwrap()
+        ArtifactRef::new("github.com/hylla-io/cli-skill-fixture", "main").unwrap()
     }
 
     fn node(artifact: &ArtifactRef, segment: &str) -> Node {
@@ -259,19 +256,19 @@ mod tests {
         }
     }
 
-    /// Real, in-process libsql-backed proof: a recipe file on disk, seeded
-    /// graph data, and a real bounded-BFS debrief run producing group +
+    /// Real, in-process libsql-backed proof: a skill def file on disk, seeded
+    /// graph data, and a real bounded-BFS skill run producing group +
     /// suggested_next with no verdict field anywhere in the report type.
     ///
     /// `run` opens its own fresh in-memory storage per call (via
     /// `common::open_storage`), so a store seeded here cannot be handed to
     /// a later `run(...)` call over the same handle. This test therefore
-    /// exercises `run_debrief` (the exact call `run` itself delegates to,
+    /// exercises `run_skill` (the exact call `run` itself delegates to,
     /// using this module's own `StorageSource` adapter) against a
     /// hand-opened, hand-seeded store — the real engine call, proven
     /// against real storage, without that process-boundary mismatch.
     #[tokio::test]
-    async fn debrief_run_returns_a_bounded_graph_group_from_a_real_recipe_file() {
+    async fn skill_run_returns_a_bounded_graph_group_from_a_real_skill_def_file() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let a = node(&artifact, "a.rs");
@@ -279,10 +276,10 @@ mod tests {
         let edges = vec![imports_edge(&artifact, &a, &b)];
 
         let config_dir = tempfile::tempdir().unwrap();
-        let recipe_path =
-            camino::Utf8PathBuf::from_path_buf(config_dir.path().join("recipe.toml")).unwrap();
+        let skill_path =
+            camino::Utf8PathBuf::from_path_buf(config_dir.path().join("skill.toml")).unwrap();
         std::fs::write(
-            &recipe_path,
+            &skill_path,
             "name = \"trace-imports\"\nscope_key = \"target\"\nedge_kinds = [\"imports\"]\nbound = 50\n",
         )
         .unwrap();
@@ -299,26 +296,30 @@ mod tests {
             .await
             .expect("apply");
 
-        let recipe = Recipe::from_toml(&std::fs::read_to_string(&recipe_path).unwrap()).unwrap();
+        let skill_def =
+            SkillDef::from_toml(&std::fs::read_to_string(&skill_path).unwrap()).unwrap();
         let mut scopes = ScopeRegistry::new();
-        scopes.register(recipe.scope_key.clone(), Scope::Artifact(artifact.clone()));
+        scopes.register(
+            skill_def.scope_key.clone(),
+            Scope::Artifact(artifact.clone()),
+        );
         let source = StorageSource(&storage);
-        let result = run_debrief(
+        let result = run_skill(
             &source,
             &scopes,
-            &recipe,
+            &skill_def,
             std::slice::from_ref(&a.core.id),
             None,
         )
         .await
-        .expect("run_debrief");
+        .expect("run_skill");
 
         assert_eq!(result.group.nodes, vec![a.core.id, b.core.id]);
         assert!(!result.group.truncated);
     }
 
     #[tokio::test]
-    async fn run_rejects_a_recipe_file_that_does_not_exist() {
+    async fn run_rejects_a_skill_def_file_that_does_not_exist() {
         let config_dir = tempfile::tempdir().unwrap();
         let config_path =
             camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
@@ -326,21 +327,21 @@ mod tests {
 
         let err = run(
             Some(&config_path),
-            DebriefArgs {
-                recipe_path: camino::Utf8PathBuf::from_path_buf(
+            SkillArgs {
+                skill_path: camino::Utf8PathBuf::from_path_buf(
                     config_dir.path().join("missing.toml"),
                 )
                 .unwrap(),
-                artifact_id: "github.com/hylla-io/cli-debrief-fixture".to_string(),
+                artifact_id: "github.com/hylla-io/cli-skill-fixture".to_string(),
                 branch: "main".to_string(),
                 seeds: Vec::new(),
             },
         )
         .await
-        .expect_err("missing recipe file must be an error");
+        .expect_err("missing skill definition file must be an error");
         assert!(
             err.downcast_ref::<std::io::Error>().is_some(),
-            "expected the root cause to be the io::Error from a missing recipe file, got: {err:#}"
+            "expected the root cause to be the io::Error from a missing skill definition file, got: {err:#}"
         );
     }
 }

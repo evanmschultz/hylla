@@ -1,4 +1,4 @@
-//! The `hylla` command tree: `serve`, `ingest`, `debrief`, `config show`.
+//! The `hylla` command tree: `serve`, `ingest`, `skill`, `config show`.
 //!
 //! [`run`] is the single dispatch point `main.rs` calls into — it returns
 //! `Result<Option<Report>, anyhow::Error>` rather than always producing a
@@ -12,18 +12,18 @@
 //! outside this crate consumes its error types), which is exactly the case
 //! the project's error-handling rule carves out for `anyhow`; the typed
 //! errors from every library crate this CLI calls into (`hylla-config`,
-//! `hylla-model`, `hylla-storage-libsql`, `hylla-debrief`, `hylla-ingest`,
+//! `hylla-model`, `hylla-storage-libsql`, `hylla-skill`, `hylla-ingest`,
 //! `hylla-mcp`) stay fully reachable via `anyhow::Error::downcast_ref` (see
-//! `cmd::ingest`'s and `cmd::debrief`'s own tests) — `anyhow` layers
+//! `cmd::ingest`'s and `cmd::skill`'s own tests) — `anyhow` layers
 //! human-readable context without erasing them.
 
 pub mod common;
 pub mod config;
 pub mod data;
-pub mod debrief;
 pub mod ingest;
 pub mod retraction;
 pub mod serve;
+pub mod skill;
 pub mod trust;
 
 use camino::Utf8PathBuf;
@@ -64,8 +64,8 @@ pub enum Commands {
         #[command(subcommand)]
         action: ingest::IngestAction,
     },
-    /// Runs a debrief recipe against the graph.
-    Debrief(debrief::DebriefArgs),
+    /// Runs a skill against the graph.
+    Skill(skill::SkillArgs),
     /// Configuration inspection.
     Config {
         /// Which configuration action to run.
@@ -106,9 +106,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
                 retraction::run(config_path, args).await?,
             ))),
         },
-        Commands::Debrief(args) => Ok(Some(Report::Debrief(
-            debrief::run(config_path, args).await?,
-        ))),
+        Commands::Skill(args) => Ok(Some(Report::Skill(skill::run(config_path, args).await?))),
         Commands::Config { action } => Ok(Some(Report::Config(config::run(config_path, action)?))),
         Commands::Data { action } => Ok(Some(Report::Migrate(data::run(config_path, action)?))),
         Commands::Trust(args) => Ok(Some(Report::Trust(trust::run(config_path, args).await?))),

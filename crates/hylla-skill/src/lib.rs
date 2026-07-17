@@ -1,6 +1,6 @@
-//! Debrief graph-pull primitive for Hylla (SPEC §1.1.20).
+//! Skill graph-pull primitive for Hylla (SPEC §1.1.20).
 //!
-//! Hylla is a deterministic PROVIDER, never an agent harness: a debrief
+//! Hylla is a deterministic PROVIDER, never an agent harness: a skill
 //! returns a bounded [`group::GraphGroup`], any [`Finding`]s observed while
 //! building it, a set of deterministic [`suggest::SuggestedNext`]
 //! candidates, and an `unknowns` list of gaps the caller should be aware of
@@ -8,14 +8,14 @@
 //! The consuming agent harness decides what any of this means; this crate
 //! only ever hands back facts about the graph it walked.
 //!
-//! This module wires the other four together: [`recipe::Recipe`] (the TOML
+//! This module wires the other four together: [`skilldef::SkillDef`] (the TOML
 //! policy), [`scope::ScopeProvider`] (key -> concrete `Scope`, no hardcoded
 //! switch), [`group::build_graph_group`] (the bounded BFS), and
 //! [`suggest::suggest_next`] (the deterministic boundary candidates).
 
 pub mod group;
-pub mod recipe;
 pub mod scope;
+pub mod skilldef;
 pub mod suggest;
 
 use hylla_model::{NodeId, SnapshotPredicate};
@@ -23,16 +23,16 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use group::{GraphGroup, GraphSource, build_graph_group};
-pub use recipe::{Recipe, RecipeError};
 pub use scope::{ScopeError, ScopeProvider, ScopeRegistry};
+pub use skilldef::{SkillDef, SkillDefError};
 pub use suggest::{SuggestedNext, suggest_next};
 
-/// One observation surfaced while building a debrief group.
+/// One observation surfaced while building a skill group.
 ///
 /// Deliberately minimal (a typed placeholder, not a raw `String`) pending
 /// this crate depending on `hylla-findings`' richer, SARIF-backed `Finding`
 /// in a later wave — kept as its own type now so wiring that in later is a
-/// field-shape change inside `DebriefResult`, not a new field.
+/// field-shape change inside `SkillResult`, not a new field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
     /// A human-readable observation (e.g. "seed node has no outgoing
@@ -40,18 +40,18 @@ pub struct Finding {
     pub message: String,
 }
 
-/// The result of one debrief run: a graph-group + findings + suggested next
+/// The result of one skill run: a graph-group + findings + suggested next
 /// steps + unknowns — and, by construction, no verdict or decision field.
 /// Every field is `pub` and there is no accessor that could hide one, so a
 /// caller destructuring this type (as this crate's own tests do) is proof
 /// by exhaustive pattern match that this is everything it carries.
 #[derive(Debug, Clone, PartialEq)]
-pub struct DebriefResult {
-    /// The bounded graph pull this debrief performed.
+pub struct SkillResult {
+    /// The bounded graph pull this skill performed.
     pub group: GraphGroup,
     /// Observations surfaced while building `group`.
     pub findings: Vec<Finding>,
-    /// Deterministic candidates for a follow-up debrief, computed from
+    /// Deterministic candidates for a follow-up skill, computed from
     /// `group`'s boundary.
     pub suggested_next: Vec<SuggestedNext>,
     /// Free-text gaps the caller should know about (e.g. the walk was
@@ -61,13 +61,13 @@ pub struct DebriefResult {
     pub unknowns: Vec<String>,
 }
 
-/// Errors running a debrief end to end.
+/// Errors running a skill end to end.
 #[derive(Debug, Error)]
-pub enum DebriefError<E: std::error::Error + Send + Sync + 'static> {
-    /// The recipe failed to parse or validate.
-    #[error("recipe error: {0}")]
-    Recipe(#[from] RecipeError),
-    /// `recipe.scope_key` did not resolve to a concrete scope.
+pub enum SkillError<E: std::error::Error + Send + Sync + 'static> {
+    /// The skill def failed to parse or validate.
+    #[error("skill definition error: {0}")]
+    SkillDef(#[from] SkillDefError),
+    /// `skill_def.scope_key` did not resolve to a concrete scope.
     #[error("scope resolution error: {0}")]
     Scope(#[from] ScopeError),
     /// The underlying [`GraphSource`] failed while walking the graph.
@@ -75,45 +75,45 @@ pub enum DebriefError<E: std::error::Error + Send + Sync + 'static> {
     Source(E),
 }
 
-/// Runs `recipe` against `source`, resolving its scope via `scopes` and
+/// Runs `skill_def` against `source`, resolving its scope via `scopes` and
 /// walking breadth-first from `seeds` AS OF the temporal pin `at`.
 ///
 /// `seeds` come from the caller (typically a prior `hylla_search` result)
-/// rather than the recipe itself — see [`Recipe`]'s doc for why a recipe
-/// carries policy, not identity.
+/// rather than the skill def itself — see [`SkillDef`]'s doc for why a skill
+/// def carries policy, not identity.
 ///
 /// `at` is the resolved authority pin (SPEC §14.1): the MCP tool passes the
 /// snapshot its call-authority resolves to, so EVERY edge the walk traverses
-/// is bounded to that snapshot — a pin-N debrief cannot reach a node an N+1
+/// is bounded to that snapshot — a pin-N skill cannot reach a node an N+1
 /// edge would add. `None` = HEAD (the unbounded/manual CLI path).
 ///
 /// # Errors
-/// See [`DebriefError`]'s variants.
-pub async fn run_debrief<S: GraphSource>(
+/// See [`SkillError`]'s variants.
+pub async fn run_skill<S: GraphSource>(
     source: &S,
     scopes: &dyn ScopeProvider,
-    recipe: &Recipe,
+    skill_def: &SkillDef,
     seeds: &[NodeId],
     at: Option<SnapshotPredicate>,
-) -> Result<DebriefResult, DebriefError<S::Error>> {
-    let scope = scopes.resolve(&recipe.scope_key)?;
-    let bound = recipe.bound();
+) -> Result<SkillResult, SkillError<S::Error>> {
+    let scope = scopes.resolve(&skill_def.scope_key)?;
+    let bound = skill_def.bound();
 
-    let group = build_graph_group(source, &scope, seeds, bound, &recipe.edge_kinds, at)
+    let group = build_graph_group(source, &scope, seeds, bound, &skill_def.edge_kinds, at)
         .await
-        .map_err(DebriefError::Source)?;
+        .map_err(SkillError::Source)?;
 
     let mut unknowns = Vec::new();
     if group.truncated {
         unknowns.push(format!(
-            "graph group truncated at bound={} — more reachable nodes exist beyond this debrief's walk",
+            "graph group truncated at bound={} — more reachable nodes exist beyond this skill's walk",
             bound.get()
         ));
     }
 
     let suggested_next = suggest_next(&group);
 
-    Ok(DebriefResult {
+    Ok(SkillResult {
         group,
         findings: Vec::new(),
         suggested_next,
@@ -138,7 +138,7 @@ mod tests {
 
     /// Real, in-process (no Docker) libsql-backed `GraphSource` — this is
     /// what wires `LibsqlStorage`'s own real `edges` read into
-    /// `build_graph_group`'s port, proving the debrief flow against a real
+    /// `build_graph_group`'s port, proving the skill flow against a real
     /// storage backend rather than a hand-rolled fixture graph.
     impl GraphSource for LibsqlStorage {
         type Error = hylla_storage_libsql::LibsqlError;
@@ -244,7 +244,7 @@ mod tests {
         }
     }
 
-    fn recipe_toml() -> &'static str {
+    fn skill_def_toml() -> &'static str {
         r#"
         name = "trace-imports"
         scope_key = "primary"
@@ -254,9 +254,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_debrief_against_real_storage_reports_truncation_and_a_suggestion() {
+    async fn run_skill_against_real_storage_reports_truncation_and_a_suggestion() {
         let (storage, artifact) = seeded_store().await;
-        let recipe = Recipe::from_toml(recipe_toml()).expect("recipe");
+        let skill_def = SkillDef::from_toml(skill_def_toml()).expect("skill def");
 
         let mut scopes = ScopeRegistry::new();
         scopes.register("primary", Scope::Artifact(artifact.clone()));
@@ -264,19 +264,19 @@ mod tests {
         let seed = NodeIdBuilder::new(&artifact).segment("a").build();
         // HEAD read (`None`): the fixture seeds unscaled `Snapshot::new(1)` open
         // rows, so the current-window read sees them.
-        let result = run_debrief(
+        let result = run_skill(
             &storage,
             &scopes,
-            &recipe,
+            &skill_def,
             std::slice::from_ref(&seed),
             None,
         )
         .await
-        .expect("run_debrief");
+        .expect("run_skill");
 
         // Destructuring proves at compile time this type carries exactly
         // these four fields — no verdict/decision field exists to omit.
-        let DebriefResult {
+        let SkillResult {
             group,
             findings,
             suggested_next,
@@ -295,13 +295,13 @@ mod tests {
     #[tokio::test]
     async fn unresolvable_scope_key_is_a_typed_error() {
         let (storage, _artifact) = seeded_store().await;
-        let recipe = Recipe::from_toml(recipe_toml()).expect("recipe");
+        let skill_def = SkillDef::from_toml(skill_def_toml()).expect("skill def");
         let scopes = ScopeRegistry::new(); // nothing registered
 
-        let err = run_debrief(&storage, &scopes, &recipe, &[], None)
+        let err = run_skill(&storage, &scopes, &skill_def, &[], None)
             .await
             .unwrap_err();
-        assert!(matches!(err, DebriefError::Scope(_)));
+        assert!(matches!(err, SkillError::Scope(_)));
     }
 
     /// Traversal-specific authority proof: a group built AS OF committed band 1
@@ -327,24 +327,24 @@ mod tests {
         cs2.edges = vec![imports_edge(&artifact, &a, &c, 2)];
         storage.apply(cs2).await.expect("apply band 2");
 
-        let recipe = Recipe::from_toml(
+        let skill_def = SkillDef::from_toml(
             "name = \"trace-imports\"\nscope_key = \"primary\"\nedge_kinds = [\"imports\"]\nbound = 50\n",
         )
-        .expect("recipe");
+        .expect("skill def");
         let mut scopes = ScopeRegistry::new();
         scopes.register("primary", scope);
         let seed = a.core.id.clone();
 
         // Pinned at band 1: the band-2 edge a->c never traverses, so c is absent.
-        let pinned = run_debrief(
+        let pinned = run_skill(
             &storage,
             &scopes,
-            &recipe,
+            &skill_def,
             std::slice::from_ref(&seed),
             Some(SnapshotPredicate::at(Snapshot::committed(1).unwrap())),
         )
         .await
-        .expect("run_debrief at band 1");
+        .expect("run_skill at band 1");
         assert_eq!(
             pinned.group.nodes,
             vec![a.core.id.clone(), b.core.id.clone()],
@@ -356,15 +356,15 @@ mod tests {
         );
 
         // HEAD (`None`): the band-2 edge is now in-window, so c is reachable.
-        let head = run_debrief(
+        let head = run_skill(
             &storage,
             &scopes,
-            &recipe,
+            &skill_def,
             std::slice::from_ref(&seed),
             None,
         )
         .await
-        .expect("run_debrief at HEAD");
+        .expect("run_skill at HEAD");
         assert_eq!(
             head.group.nodes,
             vec![a.core.id, b.core.id, c.core.id],
@@ -374,10 +374,10 @@ mod tests {
 
     #[test]
     fn bound_type_stays_non_zero_end_to_end() {
-        // Compile-time proof that `Recipe::bound` and `GraphGroup::bound`
+        // Compile-time proof that `SkillDef::bound` and `GraphGroup::bound`
         // stay in the NonZeroU32 domain rather than degrading to a plain
         // u32 anywhere along the way.
-        let recipe = Recipe::from_toml(recipe_toml()).unwrap();
-        let _bound: NZU32 = recipe.bound();
+        let skill_def = SkillDef::from_toml(skill_def_toml()).unwrap();
+        let _bound: NZU32 = skill_def.bound();
     }
 }

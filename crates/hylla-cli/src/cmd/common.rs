@@ -4,7 +4,7 @@
 //! libsql now" ruling).
 //!
 //! Centralized here rather than duplicated per `cmd::*` module because
-//! `serve`, `ingest`, `debrief`, and `config show` all need the exact same
+//! `serve`, `ingest`, `skill`, and `config show` all need the exact same
 //! "which config file, which db path" resolution — drift between them would
 //! mean e.g. `hylla serve` and `hylla ingest` silently pointing at different
 //! databases.
@@ -98,7 +98,7 @@ pub fn resolve_gdd_wal_dir(config_path: Option<&Utf8Path>) -> anyhow::Result<Str
 /// from `config_path`'s cascade, feeding NO Tauri base (`None`) — the CLI is
 /// the non-Tauri edge, so the root is an explicit `data_dir`/`HYLLA_DATA_DIR`
 /// override or the platform default (SPEC §14.3). Every subcommand routes
-/// its locations through this one call, so `serve`/`ingest`/`debrief`/
+/// its locations through this one call, so `serve`/`ingest`/`skill`/
 /// `config show` can never disagree about where state lives.
 pub fn resolve_dirs(config_path: Option<&Utf8Path>) -> anyhow::Result<DataDirs> {
     let cascade = build_cascade(config_path)?;
@@ -142,7 +142,7 @@ pub async fn open_corpus_storage(corpus: &ResolvedPath) -> anyhow::Result<Libsql
 }
 
 /// Convenience for subcommands that need only the corpus store (`serve`,
-/// `debrief`): resolves [`DataDirs`] from `config_path` and opens its
+/// `skill`): resolves [`DataDirs`] from `config_path` and opens its
 /// corpus db. `ingest` instead calls [`resolve_dirs`] +
 /// [`open_corpus_storage`] directly so it can also reach `blobs`.
 pub async fn open_storage(config_path: Option<&Utf8Path>) -> anyhow::Result<LibsqlStorage> {

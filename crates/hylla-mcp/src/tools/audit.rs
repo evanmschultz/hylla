@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use crate::HyllaServer;
 
 /// Every audit-query tool method fails with one of these — a local type (not a
-/// shared MCP error) for the same reason `tools::debrief::DebriefToolError` is:
+/// shared MCP error) for the same reason `tools::skill::SkillToolError` is:
 /// each tool module owns its own failure surface so a variant added for one
 /// tool never widens another's contract.
 #[derive(Debug, thiserror::Error)]

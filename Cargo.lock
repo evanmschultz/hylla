@@ -2320,7 +2320,6 @@ dependencies = [
  "hylla-blob-fs",
  "hylla-concept",
  "hylla-config",
- "hylla-debrief",
  "hylla-doc",
  "hylla-enrich",
  "hylla-gdd",
@@ -2330,6 +2329,7 @@ dependencies = [
  "hylla-model",
  "hylla-search",
  "hylla-settings",
+ "hylla-skill",
  "hylla-storage",
  "hylla-storage-libsql",
  "insta",
@@ -2375,25 +2375,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
- "toml",
- "tracing",
-]
-
-[[package]]
-name = "hylla-debrief"
-version = "0.1.0"
-dependencies = [
- "futures",
- "hylla-model",
- "hylla-storage",
- "hylla-storage-libsql",
- "hylla-test-support",
- "pretty_assertions",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
  "toml",
  "tracing",
 ]
@@ -2606,7 +2587,6 @@ dependencies = [
  "hylla-blob-fs",
  "hylla-concept",
  "hylla-config",
- "hylla-debrief",
  "hylla-doc",
  "hylla-enrich",
  "hylla-gdd",
@@ -2615,6 +2595,7 @@ dependencies = [
  "hylla-model",
  "hylla-search",
  "hylla-settings",
+ "hylla-skill",
  "hylla-storage",
  "hylla-storage-libsql",
  "hylla-test-support",
@@ -2679,6 +2660,25 @@ dependencies = [
  "time",
  "tokio",
  "unicode-normalization",
+]
+
+[[package]]
+name = "hylla-skill"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "hylla-model",
+ "hylla-storage",
+ "hylla-storage-libsql",
+ "hylla-test-support",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "toml",
+ "tracing",
 ]
 
 [[package]]

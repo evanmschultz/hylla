@@ -10,10 +10,11 @@
 //! against, not a mirror of whatever happens to already be wired.
 //!
 //! Wire-name discipline (SPEC §1.1.20, project CLAUDE.md): the Hylla-side
-//! primitive is always a **debrief** (`hylla_debrief_*`); `hylla_skill_*` is
-//! the deprecated Go-era alias and MUST NOT appear anywhere in this
-//! greenfield registry — enforced by the `no_legacy_skill_aliases` test
-//! below (a `#[cfg(test)]` item, so it cannot be an intra-doc link target).
+//! primitive is always a **skill** (`hylla_skill_*`); the old `hylla_debrief_*`
+//! coinage is dropped (rename ratified 2026-07-13) and MUST NOT appear
+//! anywhere in this registry — enforced by the `no_legacy_debrief_aliases`
+//! test below (a `#[cfg(test)]` item, so it cannot be an intra-doc link
+//! target).
 
 /// The AUTHORITY class of a tool — which lagom-pinned authority domain it acts
 /// in, and therefore which per-spawn pin dimensions its future enforcing
@@ -37,9 +38,9 @@ pub enum AuthorityClass {
     /// corpus-global concept-group projection, so it is snapshot-ceilinged like
     /// [`Self::R`] but its unit of scope is the corpus, not one artifact subtree.
     RProjection,
-    /// OTHER authority domain — audit.db queries + debrief-recipe listing. Not
+    /// OTHER authority domain — audit.db queries + skill listing. Not
     /// the corpus graph at all: pinned by workflow/agent/run id (audit) or the
-    /// spawn's recipe set (debrief_list), never by artifact snapshot.
+    /// spawn's skill set (skill_list), never by artifact snapshot.
     O,
     /// Graph METADATA write via `apply()` (`hylla_submit_summary`,
     /// `hylla_submit_concepts`). Same read pins as [`Self::R`] PLUS the write is
@@ -70,8 +71,8 @@ pub enum ToolCategory {
     Enrichment,
     /// Concept submission.
     Concept,
-    /// Deterministic recipe layer.
-    Debrief,
+    /// Deterministic skill layer.
+    Skill,
     /// GDD graph-edit + shadow lifecycle.
     Gdd,
     /// Privileged ingest lifecycle.
@@ -245,17 +246,17 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     ToolSpec {
-        wire_name: "hylla_debrief_run",
-        summary: "Runs a named .hylla/debriefs/ recipe.",
-        category: ToolCategory::Debrief,
+        wire_name: "hylla_skill_run",
+        summary: "Runs a named .hylla/skills/ skill.",
+        category: ToolCategory::Skill,
         mutating: false,
         authority: AuthorityClass::R,
         planned: false,
     },
     ToolSpec {
-        wire_name: "hylla_debrief_list",
-        summary: "Lists the debrief recipes available to the current spawn.",
-        category: ToolCategory::Debrief,
+        wire_name: "hylla_skill_list",
+        summary: "Lists the skills available to the current spawn.",
+        category: ToolCategory::Skill,
         mutating: false,
         authority: AuthorityClass::O,
         planned: false,
@@ -375,25 +376,25 @@ mod tests {
     }
 
     #[test]
-    fn no_legacy_skill_aliases() {
-        // SPEC §1.1.20 / project CLAUDE.md: the greenfield build never ships
-        // the Go-era `hylla_skill_*` deprecated alias names.
+    fn no_legacy_debrief_aliases() {
+        // SPEC §1.1.20 / project CLAUDE.md: the debrief→skill rename is atomic —
+        // the dropped `hylla_debrief_*` coinage never appears on the wire.
         for tool in REGISTRY {
             assert!(
-                !tool.wire_name.starts_with("hylla_skill_"),
-                "{} is a legacy hylla_skill_* alias, not permitted in the greenfield registry",
+                !tool.wire_name.starts_with("hylla_debrief_"),
+                "{} is a dropped hylla_debrief_* name, not permitted after the skill rename",
                 tool.wire_name
             );
         }
     }
 
     #[test]
-    fn debrief_category_tools_use_the_debrief_wire_prefix() {
+    fn skill_category_tools_use_the_skill_wire_prefix() {
         for tool in REGISTRY {
-            if tool.category == ToolCategory::Debrief {
+            if tool.category == ToolCategory::Skill {
                 assert!(
-                    tool.wire_name.starts_with("hylla_debrief_"),
-                    "{} is categorized Debrief but lacks the hylla_debrief_ prefix",
+                    tool.wire_name.starts_with("hylla_skill_"),
+                    "{} is categorized Skill but lacks the hylla_skill_ prefix",
                     tool.wire_name
                 );
             }
@@ -449,8 +450,8 @@ mod tests {
             ("hylla_enrichment_ready", R),
             ("hylla_submit_concepts", Wm),
             ("hylla_link_corpus", C),
-            ("hylla_debrief_run", R),
-            ("hylla_debrief_list", O),
+            ("hylla_skill_run", R),
+            ("hylla_skill_list", O),
             ("hylla_graph_edit", WgS),
             ("hylla_graph_edit_add_node", WgS),
             ("hylla_graph_edit_add_edge", WgS),

@@ -1,18 +1,18 @@
-//! `hylla_debrief_run` / `hylla_debrief_list` — the deterministic recipe
+//! `hylla_skill_run` / `hylla_skill_list` — the deterministic skill-def
 //! layer (SPEC §6.13/§1.1.20).
 //!
-//! `hylla-debrief` is pure domain logic with no filesystem recipe loader yet
-//! (`.hylla/debriefs/*.toml` config-cascade loading is a later build unit,
-//! not this one — see `docs/RUST_REWRITE_EVALUATION.md`'s "debrief-engine"
-//! open questions). This module ships a small, fixed [`BUILTIN_RECIPES`]
+//! `hylla-skill` is pure domain logic with no filesystem skill-def loader yet
+//! (`.hylla/skills/*.toml` config-cascade loading is a later build unit,
+//! not this one — see `docs/RUST_REWRITE_EVALUATION.md`'s skill-engine
+//! open questions). This module ships a small, fixed [`BUILTIN_SKILLS`]
 //! table instead of inventing a loader outside this unit's file scope: every
-//! entry is a real, valid [`hylla_debrief::Recipe`] TOML, `hylla_debrief_list`
-//! reflects it verbatim, and `hylla_debrief_run` resolves a request's
-//! `recipe_name` against it before delegating to
-//! [`hylla_debrief::run_debrief`] — the actual bounded-BFS engine this unit
+//! entry is a real, valid [`hylla_skill::SkillDef`] TOML, `hylla_skill_list`
+//! reflects it verbatim, and `hylla_skill_run` resolves a request's
+//! `skill_name` against it before delegating to
+//! [`hylla_skill::run_skill`] — the actual bounded-BFS engine this unit
 //! wires up, unchanged.
 //!
-//! Every field [`hylla_debrief::DebriefResult`] carries maps straight onto
+//! Every field [`hylla_skill::SkillResult`] carries maps straight onto
 //! the wire output below (group + findings + suggested_next + unknowns) —
 //! by construction there is no verdict/decision field to add (SPEC §1.1.20).
 
@@ -29,48 +29,48 @@ use crate::HyllaServer;
 /// `tools::enrich::EnrichToolError`'s doc for why this is a local type
 /// rather than a shared one.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum DebriefToolError {
-    /// The built-in recipe's TOML failed to parse/validate (should never
-    /// happen for a recipe shipped in [`BUILTIN_RECIPES`] — surfaced as a
-    /// typed error rather than a panic anyway, since a future recipe added
+pub(crate) enum SkillToolError {
+    /// The built-in skill def's TOML failed to parse/validate (should never
+    /// happen for a skill def shipped in [`BUILTIN_SKILLS`] — surfaced as a
+    /// typed error rather than a panic anyway, since a future skill def added
     /// to the table could still have a mistake in it).
     #[error(transparent)]
-    Recipe(#[from] hylla_debrief::RecipeError),
-    /// The debrief engine itself failed (a scope-resolution miss, or the
+    SkillDef(#[from] hylla_skill::SkillDefError),
+    /// The skill engine itself failed (a scope-resolution miss, or the
     /// underlying storage read).
     #[error(transparent)]
-    Debrief(#[from] hylla_debrief::DebriefError<hylla_storage::StorageError>),
+    Skill(#[from] hylla_skill::SkillError<hylla_storage::StorageError>),
     /// The call's authority tuple (`artifact_id`/`branch`/`version_pin`/
     /// `version_range`) was partial, unresolvable, or out of the spawn's bound
     /// — resolved through the shared [`HyllaServer::resolve_authority`] funnel
     /// BEFORE any traversal, exactly like every other read tool (SPEC §14.1).
     #[error(transparent)]
     Authority(#[from] super::search::ToolError),
-    /// `recipe_name` did not match any entry in [`BUILTIN_RECIPES`].
-    #[error("no built-in debrief recipe named `{name}`")]
-    RecipeNotFound {
+    /// `skill_name` did not match any entry in [`BUILTIN_SKILLS`].
+    #[error("no built-in skill named `{name}`")]
+    SkillNotFound {
         /// The unresolved name.
         name: String,
     },
 }
 
-impl From<DebriefToolError> for rmcp::ErrorData {
-    fn from(err: DebriefToolError) -> Self {
+impl From<SkillToolError> for rmcp::ErrorData {
+    fn from(err: SkillToolError) -> Self {
         match err {
             // Reuse `ToolError`'s own precise mapping so an authority refusal
             // keeps its SPEC-named `hylla_error` tag (authority-missing /
             // artifact-out-of-scope / branch-mismatch), not a flat internal.
-            DebriefToolError::Authority(inner) => inner.into(),
+            SkillToolError::Authority(inner) => inner.into(),
             other => rmcp::ErrorData::internal_error(other.to_string(), None),
         }
     }
 }
 
-/// Adapts `&dyn hylla_storage::Storage` to [`hylla_debrief::GraphSource`] —
+/// Adapts `&dyn hylla_storage::Storage` to [`hylla_skill::GraphSource`] —
 /// same one-line-forwarding rationale as `tools::enrich::StorageAdapter`.
 struct StorageSource<'a>(&'a dyn hylla_storage::Storage);
 
-impl hylla_debrief::GraphSource for StorageSource<'_> {
+impl hylla_skill::GraphSource for StorageSource<'_> {
     type Error = hylla_storage::StorageError;
 
     async fn outgoing_edges(
@@ -126,10 +126,10 @@ impl hylla_debrief::GraphSource for StorageSource<'_> {
     }
 }
 
-/// `(name, one-line summary, recipe TOML)` for every built-in debrief this
+/// `(name, one-line summary, skill-def TOML)` for every built-in skill this
 /// spawn exposes — see module doc for why this is fixed rather than loaded
-/// from `.hylla/debriefs/`.
-const BUILTIN_RECIPES: &[(&str, &str, &str)] = &[
+/// from `.hylla/skills/`.
+const BUILTIN_SKILLS: &[(&str, &str, &str)] = &[
     (
         "trace-imports",
         "Bounded BFS along imports edges from the given seeds.",
@@ -152,24 +152,24 @@ const BUILTIN_RECIPES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// One built-in recipe, wire-shaped.
+/// One built-in skill, wire-shaped.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct DebriefListEntry {
-    /// The recipe's name, the `recipe_name` a `hylla_debrief_run` call
+pub struct SkillListEntry {
+    /// The skill's name, the `skill_name` a `hylla_skill_run` call
     /// resolves.
     pub name: String,
     /// One-line purpose.
     pub summary: String,
 }
 
-/// `hylla_debrief_list` output.
+/// `hylla_skill_list` output.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct DebriefListOutput {
-    /// Every debrief recipe available to the current spawn.
-    pub recipes: Vec<DebriefListEntry>,
+pub struct SkillListOutput {
+    /// Every skill available to the current spawn.
+    pub skills: Vec<SkillListEntry>,
 }
 
-/// Wire params for `hylla_debrief_run`.
+/// Wire params for `hylla_skill_run`.
 ///
 /// Carries the SAME mandatory authority triple every other read tool does
 /// (`artifact_id` + `branch` + `version_pin`, optional `version_range`): the
@@ -180,10 +180,10 @@ pub struct DebriefListOutput {
 /// deserialization error, never a silently-ignored no-op (SPEC §1.1.22).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct DebriefRunParams {
-    /// The recipe to run, by name (see `hylla_debrief_list`).
-    pub recipe_name: String,
-    /// The bound artifact the recipe's `scope_key` resolves to — MANDATORY
+pub struct SkillRunParams {
+    /// The skill to run, by name (see `hylla_skill_list`).
+    pub skill_name: String,
+    /// The bound artifact the skill's `scope_key` resolves to — MANDATORY
     /// authority (SPEC §3.1.3).
     pub artifact_id: String,
     /// The bound artifact's branch — MANDATORY; branch is an identity key,
@@ -203,7 +203,7 @@ pub struct DebriefRunParams {
 }
 
 /// A bounded-BFS graph pull, wire-shaped — mirrors
-/// [`hylla_debrief::GraphGroup`] field-for-field.
+/// [`hylla_skill::GraphGroup`] field-for-field.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct GraphGroupDto {
     /// Nodes visited, in BFS discovery order.
@@ -225,12 +225,12 @@ pub struct SuggestedNextDto {
     pub via_edge_kind: String,
 }
 
-/// `hylla_debrief_run` output — group + findings + suggested_next +
+/// `hylla_skill_run` output — group + findings + suggested_next +
 /// unknowns, and by construction (this type has exactly these four public
 /// fields) never a verdict or decision.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct DebriefRunOutput {
-    /// The bounded graph pull this debrief performed.
+pub struct SkillRunOutput {
+    /// The bounded graph pull this skill performed.
     pub group: GraphGroupDto,
     /// Observations surfaced while building `group`.
     pub findings: Vec<String>,
@@ -240,31 +240,28 @@ pub struct DebriefRunOutput {
     pub unknowns: Vec<String>,
 }
 
-#[tool_router(router = debrief_tool_router, vis = "pub(crate)")]
+#[tool_router(router = skill_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
-    /// Lists the debrief recipes available to the current spawn.
+    /// Lists the skills available to the current spawn.
     #[tool(
-        name = "hylla_debrief_list",
-        description = "Lists the debrief recipes available to the current spawn."
+        name = "hylla_skill_list",
+        description = "Lists the skills available to the current spawn."
     )]
-    async fn hylla_debrief_list_tool(&self) -> Result<Json<DebriefListOutput>, rmcp::ErrorData> {
-        self.scope().check_tool("hylla_debrief_list")?;
-        Ok(self.run_debrief_list())
+    async fn hylla_skill_list_tool(&self) -> Result<Json<SkillListOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_skill_list")?;
+        Ok(self.run_skill_list())
     }
 
-    /// Runs a named debrief recipe: a bounded, scope-resolved graph pull
+    /// Runs a named skill: a bounded, scope-resolved graph pull
     /// returning a `GraphGroup` + findings + `suggested_next` + unknowns —
     /// never a verdict (SPEC §1.1.20/§6.13).
-    #[tool(
-        name = "hylla_debrief_run",
-        description = "Runs a named debrief recipe."
-    )]
-    async fn hylla_debrief_run_tool(
+    #[tool(name = "hylla_skill_run", description = "Runs a named skill.")]
+    async fn hylla_skill_run_tool(
         &self,
-        Parameters(params): Parameters<DebriefRunParams>,
-    ) -> Result<Json<DebriefRunOutput>, rmcp::ErrorData> {
-        self.scope().check_tool("hylla_debrief_run")?;
-        self.run_debrief_run(params)
+        Parameters(params): Parameters<SkillRunParams>,
+    ) -> Result<Json<SkillRunOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_skill_run")?;
+        self.run_skill_run(params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -272,11 +269,11 @@ impl HyllaServer {
 }
 
 impl HyllaServer {
-    fn run_debrief_list(&self) -> Json<DebriefListOutput> {
-        Json(DebriefListOutput {
-            recipes: BUILTIN_RECIPES
+    fn run_skill_list(&self) -> Json<SkillListOutput> {
+        Json(SkillListOutput {
+            skills: BUILTIN_SKILLS
                 .iter()
-                .map(|(name, summary, _)| DebriefListEntry {
+                .map(|(name, summary, _)| SkillListEntry {
                     name: (*name).to_string(),
                     summary: (*summary).to_string(),
                 })
@@ -284,17 +281,17 @@ impl HyllaServer {
         })
     }
 
-    async fn run_debrief_run(
+    async fn run_skill_run(
         &self,
-        params: DebriefRunParams,
-    ) -> Result<DebriefRunOutput, DebriefToolError> {
-        let (_, _, toml) = BUILTIN_RECIPES
+        params: SkillRunParams,
+    ) -> Result<SkillRunOutput, SkillToolError> {
+        let (_, _, toml) = BUILTIN_SKILLS
             .iter()
-            .find(|(name, _, _)| *name == params.recipe_name)
-            .ok_or_else(|| DebriefToolError::RecipeNotFound {
-                name: params.recipe_name.clone(),
+            .find(|(name, _, _)| *name == params.skill_name)
+            .ok_or_else(|| SkillToolError::SkillNotFound {
+                name: params.skill_name.clone(),
             })?;
-        let recipe = hylla_debrief::Recipe::from_toml(toml)?;
+        let skill_def = hylla_skill::SkillDef::from_toml(toml)?;
 
         // Authority mandatory: resolve the call's artifact/branch/pin through the
         // shared funnel BEFORE any traversal — `bounded.artifact_ref` is the ONE
@@ -308,9 +305,9 @@ impl HyllaServer {
                 params.version_range.as_deref(),
             )
             .await?;
-        let mut scopes = hylla_debrief::ScopeRegistry::new();
+        let mut scopes = hylla_skill::ScopeRegistry::new();
         scopes.register(
-            recipe.scope_key.clone(),
+            skill_def.scope_key.clone(),
             Scope::Artifact(bounded.artifact_ref.clone()),
         );
 
@@ -322,9 +319,9 @@ impl HyllaServer {
 
         let source = StorageSource(self.storage());
         let result =
-            hylla_debrief::run_debrief(&source, &scopes, &recipe, &seeds, Some(bounded.at)).await?;
+            hylla_skill::run_skill(&source, &scopes, &skill_def, &seeds, Some(bounded.at)).await?;
 
-        Ok(DebriefRunOutput {
+        Ok(SkillRunOutput {
             group: GraphGroupDto {
                 nodes: result
                     .group
@@ -364,7 +361,7 @@ mod tests {
     use crate::ScopeBinding;
 
     fn artifact() -> ArtifactRef {
-        ArtifactRef::new("github.com/hylla-io/mcp-debrief-fixture", "main").unwrap()
+        ArtifactRef::new("github.com/hylla-io/mcp-skill-fixture", "main").unwrap()
     }
 
     /// A node opened at COMMITTED band 1 (scaled) — so `@LATEST` and an explicit
@@ -443,21 +440,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hylla_debrief_list_returns_every_builtin_recipe() {
+    async fn hylla_skill_list_returns_every_builtin_skill() {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
-        let Json(out) = server.run_debrief_list();
-        assert_eq!(out.recipes.len(), BUILTIN_RECIPES.len());
-        assert!(out.recipes.iter().any(|r| r.name == "trace-imports"));
+        let Json(out) = server.run_skill_list();
+        assert_eq!(out.skills.len(), BUILTIN_SKILLS.len());
+        assert!(out.skills.iter().any(|r| r.name == "trace-imports"));
     }
 
-    /// The load-bearing acceptance behavior: `hylla_debrief_run` returns a
+    /// The load-bearing acceptance behavior: `hylla_skill_run` returns a
     /// real, bounded `GraphGroup` (with truncation reported) walked over a
     /// real libsql-backed store.
     #[tokio::test]
-    async fn hylla_debrief_run_returns_a_bounded_graph_group() {
+    async fn hylla_skill_run_returns_a_bounded_graph_group() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let a = node(&artifact, "a.rs");
@@ -482,8 +479,8 @@ mod tests {
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
         let out = server
-            .run_debrief_run(DebriefRunParams {
-                recipe_name: "trace-imports".into(),
+            .run_skill_run(SkillRunParams {
+                skill_name: "trace-imports".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 version_pin: "@LATEST".into(),
@@ -491,7 +488,7 @@ mod tests {
                 seeds: vec![a.core.id.to_string()],
             })
             .await
-            .expect("debrief_run");
+            .expect("skill_run");
 
         // `trace-imports`'s bound (50) comfortably fits this 3-node chain,
         // so the walk visits every reachable node and reports no
@@ -509,15 +506,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hylla_debrief_run_rejects_an_unknown_recipe_name() {
+    async fn hylla_skill_run_rejects_an_unknown_skill_name() {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
         let artifact = artifact();
 
         let err = server
-            .run_debrief_run(DebriefRunParams {
-                recipe_name: "does-not-exist".into(),
+            .run_skill_run(SkillRunParams {
+                skill_name: "does-not-exist".into(),
                 artifact_id: artifact.artifact_id.to_string(),
                 branch: artifact.branch.to_string(),
                 version_pin: "@LATEST".into(),
@@ -525,10 +522,10 @@ mod tests {
                 seeds: Vec::new(),
             })
             .await
-            .expect_err("an unknown recipe name must be a typed error");
+            .expect_err("an unknown skill name must be a typed error");
         assert!(matches!(
             err,
-            DebriefToolError::RecipeNotFound { name } if name == "does-not-exist"
+            SkillToolError::SkillNotFound { name } if name == "does-not-exist"
         ));
     }
 
@@ -552,9 +549,9 @@ mod tests {
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
     }
 
-    fn run_params(artifact: &ArtifactRef, pin: &str, seeds: Vec<String>) -> DebriefRunParams {
-        DebriefRunParams {
-            recipe_name: "trace-imports".into(),
+    fn run_params(artifact: &ArtifactRef, pin: &str, seeds: Vec<String>) -> SkillRunParams {
+        SkillRunParams {
+            skill_name: "trace-imports".into(),
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
             version_pin: pin.into(),
@@ -566,7 +563,7 @@ mod tests {
     /// AC2: a band-1 pin excludes an edge (and its endpoint) minted at band 2 —
     /// the traversal read is snapshot-bounded, not a HEAD widening.
     #[tokio::test]
-    async fn hylla_debrief_run_pin_n_cannot_see_n_plus_1() {
+    async fn hylla_skill_run_pin_n_cannot_see_n_plus_1() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let a = node_at(&artifact, "a.rs", 1);
@@ -588,9 +585,9 @@ mod tests {
 
         let pin = format!("snapshot:{}", Snapshot::committed(1).unwrap().value());
         let at_1 = server
-            .run_debrief_run(run_params(&artifact, &pin, vec![a.core.id.to_string()]))
+            .run_skill_run(run_params(&artifact, &pin, vec![a.core.id.to_string()]))
             .await
-            .expect("debrief at band 1");
+            .expect("skill at band 1");
         assert_eq!(
             at_1.group.nodes,
             vec![a.core.id.to_string(), b.core.id.to_string()],
@@ -598,21 +595,21 @@ mod tests {
         );
 
         let head = server
-            .run_debrief_run(run_params(
+            .run_skill_run(run_params(
                 &artifact,
                 "@LATEST",
                 vec![a.core.id.to_string()],
             ))
             .await
-            .expect("debrief at HEAD");
+            .expect("skill at HEAD");
         assert_eq!(head.group.nodes.len(), 3, "@LATEST (band 2) reaches c too");
     }
 
-    /// AC: a main-bound debrief never traverses a dev-branch edge/endpoint.
+    /// AC: a main-bound skill never traverses a dev-branch edge/endpoint.
     #[tokio::test]
-    async fn hylla_debrief_run_branch_a_cannot_see_branch_b() {
+    async fn hylla_skill_run_branch_a_cannot_see_branch_b() {
         let main = artifact();
-        let dev = ArtifactRef::new("github.com/hylla-io/mcp-debrief-fixture", "dev").unwrap();
+        let dev = ArtifactRef::new("github.com/hylla-io/mcp-skill-fixture", "dev").unwrap();
         let main_a = node(&main, "a.rs");
         let main_b = node(&main, "b.rs");
         let dev_a = node(&dev, "a.rs");
@@ -632,13 +629,13 @@ mod tests {
         .await;
 
         let out = server
-            .run_debrief_run(run_params(
+            .run_skill_run(run_params(
                 &main,
                 "@LATEST",
                 vec![main_a.core.id.to_string()],
             ))
             .await
-            .expect("debrief on main");
+            .expect("skill on main");
         assert_eq!(
             out.group.nodes,
             vec![main_a.core.id.to_string(), main_b.core.id.to_string()],
@@ -647,11 +644,11 @@ mod tests {
     }
 
     /// AC (B3 hydration class): a working-band edge (its open window straddles a
-    /// committed `At` pin) never traverses in a committed-pinned debrief —
+    /// committed `At` pin) never traverses in a committed-pinned skill —
     /// mirrors `read_node_at`'s is_working skip. Built with a real `Snapshot::new`
     /// working-shaped edge `apply` accepts (band-0, sub-SCALE).
     #[tokio::test]
-    async fn hylla_debrief_run_working_band_edge_never_surfaces() {
+    async fn hylla_skill_run_working_band_edge_never_surfaces() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let a = node_at(&artifact, "a.rs", 1);
@@ -674,9 +671,9 @@ mod tests {
 
         let pin = format!("snapshot:{}", Snapshot::committed(1).unwrap().value());
         let out = server
-            .run_debrief_run(run_params(&artifact, &pin, vec![a.core.id.to_string()]))
+            .run_skill_run(run_params(&artifact, &pin, vec![a.core.id.to_string()]))
             .await
-            .expect("committed-pinned debrief");
+            .expect("committed-pinned skill");
         assert_eq!(
             out.group.nodes,
             vec![a.core.id.to_string(), b.core.id.to_string()],
@@ -689,17 +686,17 @@ mod tests {
     }
 
     /// AC1/AC6: a partial authority tuple (empty `artifact_id`) fails loud as a
-    /// typed `AuthorityMissing` BEFORE any traversal — the recipe is valid, so
+    /// typed `AuthorityMissing` BEFORE any traversal — the skill def is valid, so
     /// this reaches (and is rejected by) the authority funnel.
     #[tokio::test]
-    async fn hylla_debrief_run_partial_authority_is_authority_missing_pre_storage() {
+    async fn hylla_skill_run_partial_authority_is_authority_missing_pre_storage() {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
         let err = server
-            .run_debrief_run(DebriefRunParams {
-                recipe_name: "trace-imports".into(),
+            .run_skill_run(SkillRunParams {
+                skill_name: "trace-imports".into(),
                 artifact_id: String::new(),
                 branch: "main".into(),
                 version_pin: "@LATEST".into(),
@@ -710,7 +707,7 @@ mod tests {
             .expect_err("an empty artifact_id must fail loud pre-storage");
         assert!(matches!(
             err,
-            DebriefToolError::Authority(super::super::search::ToolError::Scope(
+            SkillToolError::Authority(super::super::search::ToolError::Scope(
                 crate::McpError::AuthorityMissing { .. }
             ))
         ));
@@ -722,7 +719,7 @@ mod tests {
     /// group. The per-endpoint existence gate drops both — band-2 seed=a yields
     /// ONLY a; band-1 (pre-eviction) yields both a and b.
     #[tokio::test]
-    async fn hylla_debrief_run_evicted_endpoint_never_leaks_into_pinned_group() {
+    async fn hylla_skill_run_evicted_endpoint_never_leaks_into_pinned_group() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let a = located_node_at(&artifact, "a.rs", 1);
@@ -757,9 +754,9 @@ mod tests {
 
         let pin1 = format!("snapshot:{}", Snapshot::committed(1).unwrap().value());
         let at_1 = server
-            .run_debrief_run(run_params(&artifact, &pin1, vec![a.core.id.to_string()]))
+            .run_skill_run(run_params(&artifact, &pin1, vec![a.core.id.to_string()]))
             .await
-            .expect("debrief at band 1");
+            .expect("skill at band 1");
         assert_eq!(
             at_1.group.nodes,
             vec![a.core.id.to_string(), b.core.id.to_string()],
@@ -768,9 +765,9 @@ mod tests {
 
         let pin2 = format!("snapshot:{}", Snapshot::committed(2).unwrap().value());
         let at_2 = server
-            .run_debrief_run(run_params(&artifact, &pin2, vec![a.core.id.to_string()]))
+            .run_skill_run(run_params(&artifact, &pin2, vec![a.core.id.to_string()]))
             .await
-            .expect("debrief at band 2");
+            .expect("skill at band 2");
         assert_eq!(
             at_2.group.nodes,
             vec![a.core.id.to_string()],
@@ -781,7 +778,7 @@ mod tests {
     /// Finding-3 regression: a seed that does not exist at the pin (here a
     /// foreign id never applied) is dropped from the group, never echoed back.
     #[tokio::test]
-    async fn hylla_debrief_run_nonexistent_seed_is_dropped_not_echoed() {
+    async fn hylla_skill_run_nonexistent_seed_is_dropped_not_echoed() {
         let artifact = artifact();
         let a = node(&artifact, "a.rs");
         let server = server_with_bands(vec![(
@@ -793,9 +790,9 @@ mod tests {
 
         let ghost = NodeIdBuilder::new(&artifact).segment("ghost.rs").build();
         let out = server
-            .run_debrief_run(run_params(&artifact, "@LATEST", vec![ghost.to_string()]))
+            .run_skill_run(run_params(&artifact, "@LATEST", vec![ghost.to_string()]))
             .await
-            .expect("debrief with a ghost seed");
+            .expect("skill with a ghost seed");
         assert!(
             out.group.nodes.is_empty(),
             "a nonexistent seed is dropped, never echoed into the group"

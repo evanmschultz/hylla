@@ -144,24 +144,24 @@ Already present (reuse `{ workspace = true }`): tokio, futures, async-trait, ser
 
 ---
 
-## WAVE 4 — search + analytics + debriefs + MCP (rmcp) + CLI
+## WAVE 4 — search + analytics + skills + MCP (rmcp) + CLI
 
-**Goal:** the MCP surface — search-first, graphify-parity analytics, deterministic debriefs, scope-gated typed tools with GENERATED docs — plus the CLI. **Search-first invariant lands here.**
+**Goal:** the MCP surface — search-first, graphify-parity analytics, deterministic skills, scope-gated typed tools with GENERATED docs — plus the CLI. **Search-first invariant lands here.**
 
 | id | name | crate(s) | file scope | acceptance (test cmd) | blocked_by | deps |
 |---|---|---|---|---|---|---|
 | U4.1 | search-projection | hylla-search (NEW) | `src/{lib,keyword,vector,imports,rank}.rs` | thin projection over `Storage::search`; `imports` filter + `hylla_imports_find` reverse-lookup; qualified-identifier tokenization ranks import/usage first; behavior-over-data-carrier bias; token budget + reported elisions. fast (libsql): NL query returns right nodes (beats substring); imports.find works; `language` on every hit. `cargo nextest run -p hylla-search` | U1.9 | — |
 | U4.2 | analytics | hylla-search | `src/analytics/{god_nodes,shortest_path,stats,community}.rs` | graphify-parity: `god_nodes` (global degree/centrality), `shortest_path`, `graph_stats`, `get_community`. fast (libsql): parity assertions on fixture corpus. `cargo nextest run -p hylla-search analytics` | U1.8 | petgraph |
-| U4.3 | debrief-core | hylla-debrief (NEW) | `src/{lib,recipe,group,suggest,scope}.rs` | TOML `Recipe`; bounded-BFS `GraphGroup` (truncation REPORTED, never silent); deterministic `suggest_next`; `ScopeRegistry`/`ScopeProvider` (no hardcoded scope-key switch). fast: recipe parse, BFS bound reported, suggest_next determinism, provider-not-verdict (returns group+findings+suggested_next+UNKNOWNS, never a verdict). `cargo nextest run -p hylla-debrief` | U1.8 | — |
+| U4.3 | skill-core | hylla-skill (NEW) | `src/{lib,skilldef,group,suggest,scope}.rs` | TOML `SkillDef`; bounded-BFS `GraphGroup` (truncation REPORTED, never silent); deterministic `suggest_next`; `ScopeRegistry`/`ScopeProvider` (no hardcoded scope-key switch). fast: skill-def parse, BFS bound reported, suggest_next determinism, provider-not-verdict (returns group+findings+suggested_next+UNKNOWNS, never a verdict). `cargo nextest run -p hylla-skill` | U1.8 | — |
 | U4.4 | mcp-skeleton | hylla-mcp (NEW) | `src/{lib,scope,registry,error,view,filter}.rs` | rmcp `#[tool_router(server_handler)]` + stdio (`transport-io`); mandatory §1.1.16 scope gate (kinds/language allow-deny, out-of-scope-write raised); typed IO via `Parameters<T>`/`Json<T>`; **GENERATED tool docs from the registry table (§1.1.26)** with a test asserting docs==registry. **VERIFY rmcp serve/stdio call-site + schemars compat FIRST.** fast: `tools/list` reflects scope; doc-drift test. `cargo nextest run -p hylla-mcp` | U1.4 | uuid |
 | U4.5 | mcp-read-tools | hylla-mcp | `src/tools/{search,read,analytics,link}.rs` | `hylla_search`/`hylla_node_full`/`hylla_graph_nav`(tunneling)/`hylla_imports_find` + analytics tools wired. fast integration: stdio JSON round-trip returns typed results, scope-filtered. `cargo nextest run -p hylla-mcp read` | U4.4, U4.1, U4.2 | — |
-| U4.6 | mcp-enrich+concept+debrief-tools | hylla-mcp | `src/tools/{enrich,concepts,debrief}.rs` | enrichment trio + `hylla_submit_concepts` + `hylla_debrief_run`/`hylla_debrief_list` wired (wire-name discipline, no `hylla_skill_*` aliases in greenfield). fast integration: enrichment submit gated over stdio; debrief run returns GraphGroup. `cargo nextest run -p hylla-mcp enrich` | U4.4, U3.4, U3.7, U4.3 | — |
+| U4.6 | mcp-enrich+concept+skill-tools | hylla-mcp | `src/tools/{enrich,concepts,skill}.rs` | enrichment trio + `hylla_submit_concepts` + `hylla_skill_run`/`hylla_skill_list` wired (wire-name discipline, clean break — no aliases). fast integration: enrichment submit gated over stdio; skill run returns GraphGroup. `cargo nextest run -p hylla-mcp enrich` | U4.4, U3.4, U3.7, U4.3 | — |
 | U4.7 | mcp-ingest-tool | hylla-mcp | `src/tools/ingest.rs` | privileged `hylla_ingest` (`full` tier only) → IngestReport. fast integration: ingest fixture over stdio→counts. `cargo nextest run -p hylla-mcp ingest` | U4.4, U2.6 | — |
-| U4.8 | cli | hylla-cli (NEW) | `src/{main,cmd/*,report}.rs` | clap tree (`serve` stdio, `ingest`, `debrief`, `config show`); typed `Report` + global `--json`; transport-injected server construction; **stdout protocol purity** on `serve` (no log bleed into stdio). fast: `--json` shape snapshot (insta); serve stdout-purity test. `cargo nextest run -p hylla-cli` | U4.4, U4.7, U1.10 | — |
+| U4.8 | cli | hylla-cli (NEW) | `src/{main,cmd/*,report}.rs` | clap tree (`serve` stdio, `ingest`, `skill`, `config show`); typed `Report` + global `--json`; transport-injected server construction; **stdout protocol purity** on `serve` (no log bleed into stdio). fast: `--json` shape snapshot (insta); serve stdout-purity test. `cargo nextest run -p hylla-cli` | U4.4, U4.7, U1.10 | — |
 
 **Parallelism map:** L0 `U4.1 ∥ U4.2 ∥ U4.3 ∥ U4.4` → L1 `U4.5 ∥ U4.6 ∥ U4.7` → L2 `U4.8`.
 
-**Exit gate:** `cargo xtask ci` green; `hylla serve` over stdio answers `hylla_search` with the right nodes on a real ingested fixture (search-first proven); generated tool docs match the registry (doc-drift test passes); debrief returns a bounded GraphGroup with reported elisions.
+**Exit gate:** `cargo xtask ci` green; `hylla serve` over stdio answers `hylla_search` with the right nodes on a real ingested fixture (search-first proven); generated tool docs match the registry (doc-drift test passes); skill returns a bounded GraphGroup with reported elisions.
 
 ---
 

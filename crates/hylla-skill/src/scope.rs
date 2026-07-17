@@ -1,9 +1,9 @@
-//! `ScopeProvider` / `ScopeRegistry` — resolves a [`Recipe::scope_key`]
+//! `ScopeProvider` / `ScopeRegistry` — resolves a [`SkillDef::scope_key`]
 //! string into a concrete [`hylla_model::Scope`] without this crate ever
 //! hardcoding what the keys mean.
 //!
-//! [`Recipe`](crate::recipe::Recipe) is deliberately generic over
-//! `scope_key`: a debrief-core crate that knows about specific scope names
+//! [`SkillDef`](crate::skilldef::SkillDef) is deliberately generic over
+//! `scope_key`: a skill-core crate that knows about specific scope names
 //! (an artifact alias, "corpus", a per-repo nickname) would have to grow a
 //! `match scope_key { ... }` every time a caller wants a new key, which is
 //! exactly the kind of hardcoded-switch coupling the SPEC rules out here.

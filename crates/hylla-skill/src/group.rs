@@ -1,7 +1,7 @@
-//! `GraphGroup` — the bounded-BFS result a debrief run returns, with
+//! `GraphGroup` — the bounded-BFS result a skill run returns, with
 //! truncation always reported explicitly (SPEC §1.1.22 NO SILENT CAPS).
 //!
-//! A debrief is a graph-pull, not an unbounded traversal: [`build_graph_group`]
+//! A skill is a graph-pull, not an unbounded traversal: [`build_graph_group`]
 //! walks breadth-first from a caller-supplied seed set, stopping once it has
 //! visited `bound` distinct nodes. Unlike `hylla-storage`'s `nodes_page`
 //! (which truncates a single flat read), this stops a *traversal* early —
@@ -39,9 +39,9 @@ pub trait GraphSource: Send + Sync {
     /// `at` is the caller's resolved temporal pin, threaded straight into the
     /// storage read's `EdgeQuery.snapshot` so an edge minted at a LATER
     /// snapshot (N+1) is invisible to a pin-N traversal — the whole reason a
-    /// debrief is bounded to one authority pin (SPEC §3.1.3, §14.1). `None`
+    /// skill is bounded to one authority pin (SPEC §3.1.3, §14.1). `None`
     /// reads HEAD (the current open windows) — the unbounded/manual path a CLI
-    /// debrief takes.
+    /// skill takes.
     fn outgoing_edges(
         &self,
         scope: &Scope,

@@ -67,7 +67,7 @@
      lost-update race, tolerated interim per DL-43) onto the reworked CAS; bounded retry.
   3. **Wt2c2b** — CLI half, NEVER BUILT: `--doi` on doc ingest (single-root fail-loud ruling),
      `hylla ingest retractions` subcommand, typed Report::Retraction (report.rs edits ratified).
-- **Groups C–F — NOT STARTED** (dispatch order unchanged): C = Sk1 atomic debrief→skill rename →
+- **Groups C–F — NOT STARTED** (dispatch order unchanged): C = Sk1 skill rename (LANDED) →
   Track S S1–S4 · D = GDD critical path G7→G14-C→V3b/G13→G6/G9→**G12 dogfood proof**→CR1–3→WG1
   + DL-40 LSP hard gate + ../bage LSP-lifecycle · E = codex Option A (first unit: live #24135
   check — approval_policy=never + MCP non-interactive on 0.144.4) · F = wave-3/4: **Em1 embedding

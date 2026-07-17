@@ -1,6 +1,6 @@
 [package]
-name = "hylla-debrief"
-description = "Debrief graph-pull primitive: recipes, bounded GraphGroup, deterministic suggested_next — a provider, never a verdict"
+name = "hylla-skill"
+description = "Skill graph-pull primitive: skill defs, bounded GraphGroup, deterministic suggested_next — a provider, never a verdict"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

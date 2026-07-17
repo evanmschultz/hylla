@@ -1,7 +1,7 @@
 # lagom projection: "researcher" — read-only exploration of a Hylla corpus.
 #
 # Sealed allowlist (`default-presence = "drop"`): a researcher spawn gets
-# search/navigation/analytics/debrief tools ONLY. It can never mutate the
+# search/navigation/analytics/skill tools ONLY. It can never mutate the
 # graph, run a privileged ingest, open a GDD shadow workspace, or write a
 # summary/concept — those wire names are dropped below for documentation,
 # but the `default-presence = "drop"` line already covers anything not
@@ -49,15 +49,15 @@ description = "Exhaustive node/edge counts by kind and confidence tier (read-onl
 presence = "keep"
 description = "Lists corpus concept groups as communities (read-only)."
 
-# --- debrief -------------------------------------------------------------
+# --- skill ---------------------------------------------------------------
 
-[tools.hylla_debrief_run]
+[tools.hylla_skill_run]
 presence = "keep"
-description = "Runs a named .hylla/debriefs/ recipe (read-only provider, never a verdict)."
+description = "Runs a named .hylla/skills/ skill (read-only provider, never a verdict)."
 
-[tools.hylla_debrief_list]
+[tools.hylla_skill_list]
 presence = "keep"
-description = "Lists the debrief recipes available to this spawn (read-only)."
+description = "Lists the skills available to this spawn (read-only)."
 
 # --- explicitly sealed off (documentation; default-presence already drops these) ---
 

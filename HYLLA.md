@@ -19,15 +19,15 @@ Codex, omp, …) and API keys; Hylla builds no LLM infrastructure.
 Decided, load-bearing every wave:
 
 - **Provider-not-decider CORE (SPEC §1.1.20, amended 2026-07-12).** The core crates supply
-  grounded graph context; debriefs return graph-group + findings + `suggested_next` + UNKNOWNS —
+  grounded graph context; skills return graph-group + findings + `suggested_next` + UNKNOWNS —
   never verdicts. The HARNESS LAYER (workflow engine, harness runner, fusion, audit) sits in
   separate crates ON TOP; provider purity is a core-crate-boundary invariant, not a repo-wide
   ban.
-- **Skill = graph-pull/graph-nav primitive** (RENAME RATIFIED 2026-07-13: debrief→skill, back to
-  standard language; the old "debrief" coinage is dropped). Target wire names `hylla_skill_*`,
-  crate `hylla-skill` (was `hylla-debrief`), `Recipe`→skill def. Sweep (docs + code, ATOMIC) =
-  plan unit Sk1; until Sk1 lands, existing `hylla_debrief_*` names remain in code/SPEC — no
-  half-rename. Skills traverse the static graph (tier-1 + tier-2 nodes, §6.2) to surface state
+- **Skill = graph-pull/graph-nav primitive** (RENAME LANDED, ratified 2026-07-13 DL-45: standard
+  language; the old "debrief" coinage is dropped, clean break — no aliases). Wire names
+  `hylla_skill_run` / `hylla_skill_list`, crate `hylla-skill`, types `SkillDef`/`SkillResult`,
+  CLI `hylla skill`. Atomic sweep (docs + code) = plan unit Sk1, landed. Skills traverse the
+  static graph (tier-1 + tier-2 nodes, §6.2) to surface state
   and prevent-before-it-happens findings (e.g. resource opened, never released), never verdicts.
 - **Concept mapping = cross-domain concept groups**: embeddings PREFILTER + LLM pairwise
   VERDICT (both, never slug-match) over ENFORCED bottom-up summaries grounded in ALL containment
@@ -296,7 +296,7 @@ crates[24]{crate,role,invariants_gotchas}:
   hylla-checks,"graph checks (zizmor fixture = real 1.26.1 capture)","GraphCheck trait = planned extension point"
   hylla-deps,"dependency graph surfaces","cross-surface JOIN posture"
   hylla-gdd,"GDD edit leg (whole leg lives here — NO separate hylla-edit crate): two-phase dual-write coordinator, region anchors","xxHash64 anchor contract vs bage; rollback swallow has why-comment; G0 inventory scopes completion; gdd.rs next_version per-edit mint = superseded BUG — Phase A interim until G6/G9: live-graph leg, typed contained-arm error, PROBE4 fixed, PROBE5 un-ignored per F2"
-  hylla-mcp,"rmcp stdio server, tool registry, debriefs, generated docs","registry↔router bidirectional parity (U5); wire names hylla_debrief_*; hylla_gdd_commit = sole commit surface (MVP, Phase A); view.rs let _ writeln needs why-comments (Q6)"
+  hylla-mcp,"rmcp stdio server, tool registry, skills, generated docs","registry↔router bidirectional parity (U5); wire names hylla_skill_*; hylla_gdd_commit = sole commit surface (MVP, Phase A); view.rs let _ writeln needs why-comments (Q6)"
   hylla-cli,"clap bin `hylla`, typed Report seam, --json","db default .hylla/db.sqlite3 relative cwd (until persistence lane); feature matrix llm/doc/serve/gdd = Q4; Unix-timestamp default snapshot (cmd/ingest.rs) KILLED per ruling → ingest-count semantics, Phase A code fix"
   hylla-fe-api,"FE contract crate","U7: sync ingest_start (fake-async deleted); storage adapter dep belongs in devserver bin ONLY (task #8); typed FeError (U8)"
   hylla-test-support,"real-data fixtures, shared harnesses, storage port contract suite + InMemoryStorage port double","NO behavioral mocks by construction; double must stay a FAITHFUL port mirror (DL-43 M4)"
@@ -305,13 +305,13 @@ crates[24]{crate,role,invariants_gotchas}:
   hylla-workflow,"DAG engine + rquickjs hooks + fusion (naive/bage) + kanban events + MAST audit agent","HookLimits 8MiB default (UB5 quickjs band); schemars schema = generated artifact only, serde+validate() = runtime gate (DL-42)"
   hylla-audit,"audit.db store: agent tool-call streams, per workflow/agent/run query","third db; retention default 30d settable, 'forever' allowed (OQ7); rundir transcript promotes on completion before GC"
   hylla-blob-fs,"content-addressed BlobStore filesystem impl","split out of hylla-doc; lossless doc bytes"
-  hylla-debrief,"graph-pull/graph-nav primitive (Sk1 renames to hylla-skill — ATOMIC, pending)","wire names hylla_debrief_* until Sk1; findings + suggested_next + UNKNOWNS, never verdicts"
+  hylla-skill,"graph-pull/graph-nav primitive (Sk1 rename landed)","wire names hylla_skill_run/hylla_skill_list; types SkillDef/SkillResult, BUILTIN_SKILLS; findings + suggested_next + UNKNOWNS, never verdicts"
   xtask,"gate runner: ci, size (Q3)","fix broken targets, never bypass"
   app/,"terax fork (Tauri v2 + React 19), excluded from workspace","hylla crates consumed as path deps from src-tauri; keep LICENSE+attribution; size-limit budgets stay"
 ```
 
-Planned rename: hylla-debrief→hylla-skill (Sk1, Group C). Active sequencing =
-`docs/HANDOFF_NEXT_SESSION.md` §2; unit specs/tracks = `docs/MVP_EXECUTION_PLAN.md`.
+Active sequencing = `docs/HANDOFF_NEXT_SESSION.md` §2; unit specs/tracks =
+`docs/MVP_EXECUTION_PLAN.md`.
 
 ## 11. Known gotchas
 

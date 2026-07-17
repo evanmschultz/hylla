@@ -4,7 +4,7 @@
 
 Hylla ingests polyglot code, documents, and configuration into a versioned
 knowledge graph, enforces bottom-up hierarchical summaries, mints cross-domain
-concept-analogy edges, and serves grounded **debriefs** and search over MCP.
+concept-analogy edges, and serves grounded **skills** and search over MCP.
 
 Hylla does not reason and it does not decide. The agent harness above it does
 that. Hylla's job is to supply grounded, bounded, provenance-tracked context —
@@ -33,16 +33,16 @@ Hylla builds all of it — source, docs, config, dependency graph — into **one
 versioned graph**, so a question that used to require a sprawling manual hunt
 becomes a single bounded query.
 
-### The primitive: debriefs
+### The primitive: skills
 
-A **debrief** is Hylla's deterministic, token-aware graph pull. You ask about
+A **skill** is Hylla's deterministic, token-aware graph pull. You ask about
 one thing; you get back a small connected starting set of nodes, the findings
 the graph already knows, `suggested_next` leads, and the explicit UNKNOWNS.
 
-A debrief **never renders a verdict** and never makes a decision. It reports
+A skill **never renders a verdict** and never makes a decision. It reports
 what the graph knows and shows the agent where to look next — the agent
 dispatches follow-up work (tests, sweeps, deeper reads), then re-runs the
-debrief and repeats. Because navigation is near-pure-programmatic, a *cheap*
+skill and repeats. Because navigation is near-pure-programmatic, a *cheap*
 model can mechanically trace an issue from the same simple question that a
 *premier* model uses to go far deeper with higher confidence.
 
@@ -102,7 +102,7 @@ them, no speculative abstraction.
 - **Surfaces.** A **Tauri v2 + SolidJS + TypeScript** desktop app (built from
   scratch, with a small self-consistent design system) and an **MCP stdio**
   server. The MCP surface is search-first: keyword + vector search, path and
-  neighborhood traversal, graph stats, and debriefs.
+  neighborhood traversal, graph stats, and skills.
 
 Verified dependency pins live in `docs/DEPENDENCIES.md` (owned by a separate
 research pass) — this README intentionally does not hardcode version numbers.

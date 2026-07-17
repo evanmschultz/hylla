@@ -19,7 +19,7 @@
 //! behind a `dyn`), while [`HyllaServer::storage`] only ever hands out a
 //! borrowed `&dyn hylla_storage::Storage`. A thin borrowing newtype closes
 //! that gap the same way `tools::enrich::StorageAdapter` and
-//! `tools::debrief::StorageSource` already do for their own generic ports —
+//! `tools::skill::StorageSource` already do for their own generic ports —
 //! this module's version implements the FULL `Storage` port (rather than a
 //! narrower capability trait) because `IngestPipeline` itself needs the full
 //! port, not just a projection of it.
@@ -30,7 +30,7 @@
 //! `HyllaServer::combined_tool_router` never summed an `ingest_tool_router`
 //! term in — a client could see the tool advertised and then get a "no such
 //! method" on `tools/call`. This module's `#[tool_router]` block plus the
-//! `lib.rs` wiring closes that gap the same way the enrich/concept/debrief
+//! `lib.rs` wiring closes that gap the same way the enrich/concept/skill
 //! unit closed its own analogous one.
 
 use async_trait::async_trait;
