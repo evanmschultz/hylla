@@ -53,6 +53,18 @@ pub enum ParseFileError {
         #[source]
         source: LocatorError,
     },
+    /// A block's `[start_byte, end_byte)` range did not fall on UTF-8
+    /// character boundaries within the file text (would `panic!` on a raw
+    /// `str` index). bage node ranges always align to boundaries, so this
+    /// signals a bage regression — surfaced rather than panicking.
+    #[error("block {kind:?} {name:?} range [{start_byte}, {end_byte}) off char boundary in {path}")]
+    BlockSlice {
+        path: Utf8PathBuf,
+        kind: String,
+        name: String,
+        start_byte: usize,
+        end_byte: usize,
+    },
 }
 
 /// One declaration-level block of a parsed file: the grammar node kind
@@ -67,6 +79,13 @@ pub struct ParsedBlock {
     pub name: String,
     /// Byte/line range + region/file hashes anchoring this block.
     pub locator: Locator,
+    /// The EXACT source slice this block's locator byte range covers
+    /// (`text[start_byte..end_byte]`) — grounds `NodeCore.content` for the
+    /// decl node per SPEC §6.2 content-duplication (DL-45 FULL conformance).
+    /// Byte-for-byte the file source, never normalized/lossy. `None` iff the
+    /// file is not valid UTF-8 (bage still hashes/parses raw bytes, but no
+    /// lossless `String` slice exists — absence, NOT a lossy substitution).
+    pub content: Option<String>,
 }
 
 /// The result of parsing one file: its routed language, the whole-file
@@ -86,6 +105,11 @@ pub struct ParsedFile {
     pub file_norm_hash: HashHex,
     /// Declaration-level blocks in source order.
     pub blocks: Vec<ParsedBlock>,
+    /// The whole-file source text (byte-for-byte the bytes read from disk)
+    /// — grounds the `code.File` node's `NodeCore.content` per SPEC §6.2
+    /// content-duplication (DL-45: file node content == full file text).
+    /// `None` iff the file is not valid UTF-8 (see [`ParsedBlock::content`]).
+    pub content: Option<String>,
 }
 
 /// Wraps a `bage::parser::Adapter` behind the one call `hylla-ingest` needs:
@@ -123,6 +147,13 @@ impl FileParser {
             path: file_path.to_owned(),
             source,
         })?;
+        // Content grounding (SPEC §6.2) needs a lossless `str` view of the
+        // exact bytes. bage still parses/hashes raw bytes, so a non-UTF-8
+        // file is NOT a parse failure (would regress ingest of odd-encoding
+        // files + the GDD anchor hash-parity fixtures); instead `content`
+        // is `None` — honest absence, never a lossy `from_utf8_lossy`
+        // substitution that would break "content == EXACT source slice".
+        let text: Option<&str> = std::str::from_utf8(&src).ok();
         let lang = Lang::for_path(file_path.as_str());
         let tree = self
             .adapter
@@ -174,10 +205,29 @@ impl FileParser {
                         name: block.name.clone(),
                         source,
                     })?;
+                // EXACT source slice over the block's byte range (only when
+                // the file is UTF-8). `.get` (not raw `str` indexing) so a
+                // bage range off a char boundary surfaces typed instead of
+                // panicking; `None` file text => `None` content.
+                let content = match text {
+                    Some(t) => Some(
+                        t.get(block.start_byte..block.end_byte)
+                            .ok_or_else(|| ParseFileError::BlockSlice {
+                                path: file_path.to_owned(),
+                                kind: block.kind.clone(),
+                                name: block.name.clone(),
+                                start_byte: block.start_byte,
+                                end_byte: block.end_byte,
+                            })?
+                            .to_owned(),
+                    ),
+                    None => None,
+                };
                 Ok(ParsedBlock {
                     kind: block.kind,
                     name: block.name,
                     locator,
+                    content,
                 })
             })
             .collect::<Result<Vec<_>, ParseFileError>>()?;
@@ -188,6 +238,7 @@ impl FileParser {
             file_raw_hash,
             file_norm_hash,
             blocks,
+            content: text.map(str::to_owned),
         })
     }
 }
@@ -280,6 +331,62 @@ mod tests {
         let h = XxHasher;
         assert_eq!(parsed.file_raw_hash.as_str(), raw_hash(&h, &bytes));
         assert_eq!(parsed.file_norm_hash.as_str(), norm_hash(&h, &bytes));
+    }
+
+    /// SPEC §6.2 / DL-45 FULL conformance: every block's `content` is the
+    /// EXACT source slice of its locator byte range, and the file `content`
+    /// is the whole file byte-for-byte — asserted against a re-read of the
+    /// raw bytes (no re-derivation from the parser's own view).
+    #[test]
+    fn block_and_file_content_are_exact_source_slices() {
+        let dir = TempDir::new().expect("create temp dir");
+        let src = "fn foo() -> i32 {\n    1\n}\n\nfn bar() -> i32 {\n    2\n}\n";
+        let path = write_fixture(&dir, "lib.rs", src);
+
+        let parsed = FileParser::new().parse_file(&path).expect("parse fixture");
+
+        let bytes = std::fs::read(&path).expect("re-read fixture");
+        let text = std::str::from_utf8(&bytes).expect("fixture is UTF-8");
+        assert_eq!(
+            parsed.content.as_deref(),
+            Some(text),
+            "file content == whole file text"
+        );
+        for block in &parsed.blocks {
+            let start = block.locator.start_byte as usize;
+            let end = block.locator.end_byte as usize;
+            assert_eq!(
+                block.content.as_deref(),
+                Some(&text[start..end]),
+                "block {:?} content == exact source slice of its byte range",
+                block.name
+            );
+        }
+        // First fn body byte range covers exactly its own source, no more.
+        assert_eq!(
+            parsed.blocks[0].content.as_deref(),
+            Some("fn foo() -> i32 {\n    1\n}")
+        );
+    }
+
+    /// Non-UTF-8 file bytes still PARSE (bage hashes/parses raw bytes), but
+    /// `content` is `None` — honest absence, never a lossy/empty
+    /// substitution (would break "content == EXACT source slice").
+    #[test]
+    fn non_utf8_file_parses_with_none_content_never_lossy() {
+        let dir = TempDir::new().expect("create temp dir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("bad.rs"))
+            .expect("temp dir path is valid UTF-8");
+        std::fs::write(&path, [0x66, 0x6e, 0xff, 0xfe]).expect("write non-utf8 bytes");
+
+        let parsed = FileParser::new()
+            .parse_file(&path)
+            .expect("non-utf8 file still parses (raw-byte hashing)");
+        assert_eq!(parsed.content, None, "no lossless text => None, not lossy");
+        assert!(
+            parsed.blocks.iter().all(|b| b.content.is_none()),
+            "every block content is None for a non-utf8 file"
+        );
     }
 
     #[test]

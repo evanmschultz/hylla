@@ -104,6 +104,7 @@ mod tests {
                 file_raw_hash: HashHex::parse("ef46db3751d8e999").unwrap(),
                 file_norm_hash: HashHex::parse("ef46db3751d8e999").unwrap(),
             },
+            content: None,
         }
     }
 

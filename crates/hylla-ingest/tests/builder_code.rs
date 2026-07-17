@@ -722,3 +722,65 @@ async fn builder_code_real_multi_decl_file_mints_unique_ids_for_every_declaratio
         .await
         .expect("apply must accept the whole real-file build output");
 }
+
+/// SPEC §6.2 / DL-45 content-duplication FULL conformance at the builder
+/// seam: the `code.File` node carries the whole file source byte-for-byte,
+/// and every decl node carries the EXACT source slice of its locator byte
+/// range — asserted against the on-disk source, and the build still applies
+/// (`Node::validate` accepts the populated content). Identity is untouched:
+/// re-ingest of the same source keeps the same ids (covered elsewhere), so
+/// this only pins the content grounding.
+#[tokio::test]
+async fn builder_code_file_and_decl_nodes_carry_exact_source_content() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/content", "main").unwrap();
+    let dir = TempDir::new().unwrap();
+    let reader = StoreReader(&storage);
+
+    let src = "fn foo() -> i32 {\n    1\n}\n\nimpl Foo {\n    fn method(&self) {}\n}\n";
+    let path = write_fixture(&dir, src);
+    let parsed = FileParser::new().parse_file(&path).unwrap();
+    let out = CodeBuilder::new(&reader)
+        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .await
+        .expect("build");
+
+    let file_node = out
+        .nodes
+        .iter()
+        .find(|n| n.core.kind.as_str() == "code.File")
+        .expect("file node present");
+    assert_eq!(
+        file_node.core.content.as_deref(),
+        Some(src),
+        "file node content == whole file text"
+    );
+
+    // Every decl node's content == the exact slice of its own locator range.
+    let mut decl_count = 0usize;
+    for node in &out.nodes {
+        if let Some(loc) = &node.core.locator {
+            let start = loc.start_byte as usize;
+            let end = loc.end_byte as usize;
+            assert_eq!(
+                node.core.content.as_deref(),
+                Some(&src[start..end]),
+                "decl {:?} content == exact source slice",
+                node.core.name.as_str()
+            );
+            decl_count += 1;
+        }
+    }
+    assert!(decl_count >= 3, "fn foo + impl Foo + method all located");
+
+    // Applies cleanly — validate() accepts the populated content field.
+    storage
+        .apply(ChangeSet {
+            scope: Scope::Artifact(artifact),
+            evict_file_paths: Vec::new(),
+            nodes: out.nodes,
+            edges: out.edges,
+        })
+        .await
+        .expect("apply accepts content-bearing nodes");
+}

@@ -134,8 +134,13 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
             .build();
 
         let mut out = BuildOutput::default();
-        out.nodes
-            .push(file_node(&file_id, &scope, &file_segment, version));
+        out.nodes.push(file_node(
+            &file_id,
+            &scope,
+            &file_segment,
+            parsed.content.clone(),
+            version,
+        ));
 
         let positions = ids::nest(&parsed.blocks);
 
@@ -603,7 +608,18 @@ async fn resolve_unmatched_group<R: NodeLookup>(
     Ok((decisions, anchor_nodes))
 }
 
-fn file_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) -> Node {
+/// Builds the `code.File` node. `content` = the whole-file source text
+/// (SPEC §6.2 content-duplication, DL-45 FULL conformance) — the file node
+/// carries the entire file byte-for-byte so a skill/enrichment reader never
+/// re-reads disk to see a file's source. `None` iff the file is not valid
+/// UTF-8 (see [`crate::parser::ParsedFile::content`]).
+fn file_node(
+    id: &NodeId,
+    scope: &Scope,
+    file_segment: &str,
+    content: Option<String>,
+    version: Snapshot,
+) -> Node {
     Node {
         core: NodeCore {
             id: id.clone(),
@@ -611,7 +627,7 @@ fn file_node(id: &NodeId, scope: &Scope, file_segment: &str, version: Snapshot) 
             kind: "code.File".into(),
             name: file_segment.into(),
             locator: None,
-            content: None,
+            content,
             veracity: None,
         },
         version: SnapshotWindow::open(version),
@@ -635,6 +651,11 @@ fn anchor_node(id: &NodeId, scope: &Scope, stable_slug: &str, version: Snapshot)
     }
 }
 
+/// Builds one declaration node. `content` = the EXACT source slice of the
+/// block's locator byte range (`ParsedBlock::content`, SPEC §6.2
+/// content-duplication, DL-45 FULL conformance) — identity still keys on
+/// the locator's `region_hash`, not on this field, so populating it does not
+/// disturb the two-pass content-match/ordinal-fallback resolution.
 fn decl_node(
     id: &NodeId,
     scope: &Scope,
@@ -648,7 +669,7 @@ fn decl_node(
             kind: format!("code.{}", block.kind).into(),
             name: effective_name(&block.name).into(),
             locator: Some(block.locator.clone()),
-            content: None,
+            content: block.content.clone(),
             veracity: None,
         },
         version: SnapshotWindow::open(version),
