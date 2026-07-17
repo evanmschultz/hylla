@@ -984,3 +984,18 @@ DEFERRED **AF7 cluster** (expanded row) for the G6/G9 versioning-hardening unit.
 **RULING: round 5 surgical** (K1 chain version_end into both guard sites + port-lock; K2 hoist
 double scope check pre-gate; K3 changeset doc truth) — then commit gate. Convergence real:
 round findings 8→7→5→3 in-surface, each round's class structurally closed not patched.
+
+## DL-49 · Wt2c2c-r COMMITTED (7932a63, 2026-07-17) — falsification PASS at round 5 + micro-hardening
+Round-5 commit gate: proof PASS + falsification **PASS** (first PASS in 5 rounds; zero refuted
+sol findings across all rounds). Residual 5 MINORs: 2 trivial test-strength fixes + 1 double
+plain-apply ordering — shipped same-commit via micro round (HEAD-blind port assert →
+At(committed)-visible; edge closed-into-working-band port test kills the .chain(version_end)
+mutant; scope-precedes-working-band order locked both backends); 2 ratified-design windows
+(Structural locator-drift blindness, ungated Structural siblings) → DEFERRED AF7(f)/(g) for
+G6/G9. Unit totals: 6 QA rounds, ~2.9M subagent tokens, 25+ new invariant tests, 3 RUNTIME
+counterexamples killed (dup-node eviction, dup-edge eviction, working-band-end reconcile
+resurrection), InMemoryStorage double rewritten to staged all-or-nothing WITH edge path (edge
+semantics now port-testable — Track S/XH2 dependency). Orch re-ran workspace nextest pre-commit:
+1602 passed / 13 skipped / 0 failed. Wt2c2a-wire dispatched next per groupB_wire.json spec
+(W1 CAS rewire + bounded retry, W2 artifact scoping, W3 split structural/veracity writes +
+typed batch-shape enforcement, W4 advance compat).
