@@ -884,3 +884,37 @@ that duplicates what the content already proves; inconsistent with the existing 
 Stored-column vs computed-at-compare = builder implementation detail; compare must be atomic in
 the apply txn. Group B wave-1 dispatched on this ruling (Wt2c2c-r RISKY fable+sol falsification
 ∥ Wt2c2b routine, disjoint file sets; Wt2c2a-wire gated on Wt2c2c-r green).
+
+## DL-45 · Group C planning ratified (orch, 2026-07-16; 2 fable planners, byte-verified decks — units Sk1a/Sk1b, X0/XB1/XB2/XH1/XH2/XH3/XD1, S1/S2a/S2b/S2c/S3a/S3b/S4)
+All planner-surfaced forks ratified:
+- **Sk1 symbol targets**: Recipe→SkillDef, RecipeError→SkillDefError, DebriefResult→SkillResult,
+  run_debrief→run_skill, CLI `hylla skill`, Report::Skill, DebriefListOutput.recipes→
+  SkillListOutput.skills, `.hylla/debriefs/`→`.hylla/skills/`, SPEC `[debriefs]`→`[skills]`.
+  Clean break, NO deprecated aliases (RUST_REWRITE_EVALUATION.md:938 posture).
+- **Sk1b historical-doc policy**: normative docs (SPEC, HYLLA.md, README, plan docs, packaging)
+  fully swept; archival/historical docs (RUST_REWRITE_EVALUATION/LESSONS, BAKEOFF, DISCUSSIONS,
+  MVP_DECISIONS_LOG, docs/research/*) keep Go-era "debrief" verbatim as record.
+- **XH3 verb**: NEW `references` relation_kind for decl→decl resolved symbol refs (an import
+  edge ≠ a use-site reference); §2.10 edge_family unit = NOT a blocker (Edge.kind mechanism as
+  used by weights' DependsOn-family verbs).
+- **bage release train**: bage-side units serialize in ONE lane (S1 → XB1 → XB2, shared
+  inspect.rs + HYLLA_NODE_CONTRACT.md), ONE new bage tag at lane close, ONE orch dep bump in
+  hylla Cargo.toml before S2b/XH2 dispatch. Orch runs tag + bump; builders run bage's own
+  cargo test in the ../bage/main worktree.
+- **S1 API shape**: bage-side family classification (Site{family: Tier2Family enum}) — bage owns
+  per-language grammar tables; Hylla consumes typed families.
+- **S2a content**: FULL SPEC §6.2 conformance — decl node content = exact source slice, file
+  node = whole file text (functionality-first per dev size ruling; revisit blob-dedup only if
+  corpus-scale size bites — noted in DEFERRED).
+- **Lock kinds**: NEW code.LockAcquire/code.LockRelease kinds + SPEC §6.2 table amendment
+  (explicit > overloading ResourceAcquisition with metadata).
+- **S3a depth**: containment-presence pairing = MVP slice; per-function CFG dominance upgrade →
+  DEFERRED.md entry (orch records at S3a landing).
+- **S4 scope**: within-corpus lockfile/workflow nav slice ONLY (zero clone/network; RM9 full
+  drill-down stays deferred behind RM20/RM21).
+- **Tier-2 identity**: disposable per-ingest IDs (parent slug + family + ordinal), NO
+  slot-registry anchors — GDD anchors target tier-1 blocks only.
+- **S1 language set (first drop)**: Rust, Go, Python, TS/JS; others follow-on.
+- **Sequencing (load-bearing)**: Sk1a+Sk1b land FIRST (one commit, orch git-mv/manifest
+  pre-actions); S2c precedes S2b (tier-2 must never be summarizable in any merged state);
+  S2a precedes S2b; S3b builds on renamed SkillDef symbols.
