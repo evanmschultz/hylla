@@ -118,6 +118,7 @@ env[6]{id,what,why_open,action}:
   HK4,"memory-file prune of superseded Go-era handoffs (rollout item 8)","dev-run rm required","dev runs rm"
   HK5,"typescript-language-server missing globally (`npm i -g typescript-language-server typescript`)","plugin enabled but dead — matters once app/ is TS-heavy (terax fork!)","install before next FE wave (fe-terax check already ran without it)"
   HK6,"graph has 2 self-loop edges (doc concept extraction; was 3, incremental 2026-07-13 update)","cosmetic health-check flag","next full graph rebuild — verify gone, then close row"
+  HK7,"hylla-harness load-flake pair: timeout_kills_process_and_all_descendants + concurrency_is_bounded_by_the_semaphore fail under full-workspace fail-fast load, PASS isolated + on rerun (falsifier-observed 2026-07-17)","timing-sensitive under CPU contention; nextest hang guard (45s×2) already in place","if recurrence: per-test timeout bump or nextest threads-required annotation; watch next few workspace runs"
 ```
 
 ## Wave-0-scheduled (NOT deferred — listed so nothing slips between docs)

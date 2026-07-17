@@ -918,3 +918,34 @@ All planner-surfaced forks ratified:
 - **Sequencing (load-bearing)**: Sk1a+Sk1b land FIRST (one commit, orch git-mv/manifest
   pre-actions); S2c precedes S2b (tier-2 must never be summarizable in any merged state);
   S2a precedes S2b; S3b builds on renamed SkillDef symbols.
+
+## DL-46 · Group B wave-1 QA rulings (orch, 2026-07-17; Wt2c2c-r falsification FAIL → fix round; Wt2c2b dual-PASS w/ minors)
+Wt2c2c-r: proof PASS (all DL-43 M1–M4 byte-verified fixed), fable+sol falsification returned
+1 MAJOR + 5 MINOR + 2 NIT. Rulings for the fix round (NITs first-class):
+1. **Per-node anchors (fixes the MAJOR)**: CasIntent::VeracityWrite carries a per-node anchor
+   MAP {node_id → expected_version_start + expected_content_hash} covering the gated node AND
+   every authoritative sibling; cas_gate checks ALL entries in-txn; absent/evicted anchored
+   node = typed conflict (kills the stale-sibling clobber AND the evicted-node resurrection).
+2. **Kill the placeholder (folds the NIT now — we are reshaping the variant anyway)**: anchors
+   move INTO CasIntent variants (Structural{expected_region_hash}, VeracityWrite{anchors});
+   CasExpectation.expected_region_hash placeholder deleted; GDD Structural call sites update
+   mechanically, behavior locked by existing tests.
+3. **VeracityWrite must ADVANCE version_start**: same-version in-place veracity CAS = typed
+   reject (competing same-version writers now collide loudly); retry idempotency = caller
+   read-check-skip, documented on the trait.
+4. **content_fingerprint includes locator.file_path** (path IS re-ingest-rewritten structural
+   content); line/col stay excluded with doc-stated why.
+5. **Double = FULL mirror**: working-band reject + batch-contains-gated-node + single-guard
+   atomicity across gate+graft+write; port-suite cases lock each axis.
+6. **Discriminating M1 tests both directions** (open-row-matches/incoming-differs must PASS;
+   incoming-matches/open-row-drifted must REJECT).
+7. Trait/method/contract-comment doc sync to the two-intent contract.
+Wt2c2b (dual PASS): **artifact-scoping of retraction matching folds into Wt2c2a-wire**
+(apply_retractions gains an artifact-scope filter arg — hylla-ingest is that unit's scope);
+CLI fix round meanwhile: docstring reworded to global-match truth · Report::Retraction human()
+test added · --doi bind failure keeps the committed IngestReport visible in --json
+(reported-not-fatal, exit stays non-zero) · live env-gated test uses the workspace's existing
+real-SKIP mechanism (the 12-skipped pattern), not PASS-with-eprintln.
+Orch notes: hylla-harness load-flake pair (timeout_kills_process_and_all_descendants,
+concurrency_is_bounded_by_the_semaphore — PASS isolated, flake under full-workspace load)
+→ DEFERRED HK7. Zero refuted sol findings this wave (graphify-grounded again).
