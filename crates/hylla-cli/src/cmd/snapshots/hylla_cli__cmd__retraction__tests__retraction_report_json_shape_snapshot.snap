@@ -11,12 +11,22 @@ expression: json
   "notices_minted": 1,
   "edges_minted": 1,
   "veracity_writes": 1,
-  "windows_closed": 1,
+  "structural_windows_closed": 0,
+  "veracity_windows_closed": 1,
   "facts_recorded": 2,
   "scopes_applied": 1,
   "unmatched": [
     "10.9999/unbound.z"
   ],
+  "skipped_out_of_scope": [
+    "10.5555/elsewhere.q"
+  ],
+  "skipped_idempotent": [],
+  "forward_blocked": [],
+  "working_band_blocked": [],
+  "notice_collisions": [],
+  "retry_exhausted": [],
+  "cas_retries": 0,
   "conflicts": [
     {
       "doi": "10.1234/synthetic.a",

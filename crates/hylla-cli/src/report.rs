@@ -151,21 +151,35 @@ impl Report {
                 r.blobs_to,
             ),
             Report::Retraction(r) => {
+                // L4: counts for ALL outcome vectors ALWAYS appear (a `0` is a
+                // truthful "none", never an omission), then every non-empty
+                // vector's DOIs are echoed VERBATIM below (NO SILENT CAPS, SPEC
+                // §1.1.22) — a scripting operator sees WHICH DOIs, not just a
+                // number. `cas_retries` + the split window counts are surfaced
+                // so a contended/time-travel run is auditable from the line.
                 let mut line = format!(
                     "retractions: parsed {} event(s) from {:?}; matched {}, {} veracity write(s), \
-                     {} window(s) closed, {} fact(s); {} unmatched, {} conflict(s)",
+                     {} structural + {} veracity window(s) closed, {} fact(s); {} unmatched, \
+                     {} out-of-scope, {} idempotent, {} forward-blocked, \
+                     {} working-band-blocked, {} notice-collision(s), {} retry-exhausted, \
+                     {} cas-retr(y/ies), {} conflict(s)",
                     r.events_parsed,
                     r.sources,
                     r.events_matched,
                     r.veracity_writes,
-                    r.windows_closed,
+                    r.structural_windows_closed,
+                    r.veracity_windows_closed,
                     r.facts_recorded,
                     r.unmatched.len(),
+                    r.skipped_out_of_scope.len(),
+                    r.skipped_idempotent.len(),
+                    r.forward_blocked.len(),
+                    r.working_band_blocked.len(),
+                    r.notice_collisions.len(),
+                    r.retry_exhausted.len(),
+                    r.cas_retries,
                     r.conflicts.len(),
                 );
-                // Surface conflicts + unmatched DOIs verbatim (NO SILENT CAPS,
-                // SPEC §1.1.22): a scripting operator on the human line still
-                // sees WHICH DOIs disagreed / had no binding, not just a count.
                 if !r.conflicts.is_empty() {
                     for c in &r.conflicts {
                         line.push_str(&format!(
@@ -176,6 +190,39 @@ impl Report {
                 }
                 if !r.unmatched.is_empty() {
                     line.push_str(&format!("\n  unmatched: {:?}", r.unmatched));
+                }
+                if !r.skipped_out_of_scope.is_empty() {
+                    line.push_str(&format!("\n  out-of-scope: {:?}", r.skipped_out_of_scope));
+                }
+                if !r.skipped_idempotent.is_empty() {
+                    line.push_str(&format!(
+                        "\n  idempotent (already at target): {:?}",
+                        r.skipped_idempotent
+                    ));
+                }
+                for f in &r.forward_blocked {
+                    line.push_str(&format!(
+                        "\n  forward-blocked {}: {} HEAD@{} >= target@{}",
+                        f.doi, f.node_id, f.head_snapshot, f.target_snapshot
+                    ));
+                }
+                for w in &r.working_band_blocked {
+                    line.push_str(&format!(
+                        "\n  working-band-blocked {}: {} HEAD@{} (uncommitted GDD row)",
+                        w.doi, w.node_id, w.head_snapshot
+                    ));
+                }
+                for c in &r.notice_collisions {
+                    line.push_str(&format!(
+                        "\n  notice-collision {}: {} is a {} (not overwritten)",
+                        c.doi, c.node_id, c.found_kind
+                    ));
+                }
+                for e in &r.retry_exhausted {
+                    line.push_str(&format!(
+                        "\n  retry-exhausted {}: {} after {} attempt(s)",
+                        e.doi, e.node_id, e.attempts
+                    ));
                 }
                 line
             }
@@ -293,19 +340,47 @@ mod tests {
     /// operator sees WHICH DOIs disagreed / had no binding, not just counts.
     #[test]
     fn retraction_human_surfaces_conflict_and_unmatched_dois_verbatim() {
-        use crate::cmd::retraction::{RetractionConflictReport, RetractionReport};
+        use crate::cmd::retraction::{
+            RetractionConflictReport, RetractionExhaustionReport, RetractionForwardConflictReport,
+            RetractionNoticeCollisionReport, RetractionReport, RetractionWorkingBandConflictReport,
+        };
 
         let report = Report::Retraction(RetractionReport {
-            events_parsed: 3,
+            events_parsed: 6,
             sources: vec!["retraction-watch-csv:/dumps/rw.csv".to_string()],
             events_matched: 2,
             notices_minted: 1,
             edges_minted: 1,
             veracity_writes: 1,
-            windows_closed: 1,
+            structural_windows_closed: 0,
+            veracity_windows_closed: 1,
             facts_recorded: 2,
             scopes_applied: 1,
             unmatched: vec!["10.9999/unbound.z".to_string()],
+            skipped_out_of_scope: vec!["10.5555/elsewhere.q".to_string()],
+            skipped_idempotent: vec!["10.7777/already.done".to_string()],
+            forward_blocked: vec![RetractionForwardConflictReport {
+                doi: "10.3333/newer.state".to_string(),
+                node_id: "n:paper".to_string(),
+                head_snapshot: 5_000_000,
+                target_snapshot: 3_000_000,
+            }],
+            working_band_blocked: vec![RetractionWorkingBandConflictReport {
+                doi: "10.6666/mid.edit".to_string(),
+                node_id: "n:editing".to_string(),
+                head_snapshot: 2_000_001,
+            }],
+            notice_collisions: vec![RetractionNoticeCollisionReport {
+                doi: "10.8888/collide".to_string(),
+                node_id: "n:squatter".to_string(),
+                found_kind: "code.File".to_string(),
+            }],
+            retry_exhausted: vec![RetractionExhaustionReport {
+                doi: "10.4444/contended".to_string(),
+                node_id: "n:contended".to_string(),
+                attempts: 8,
+            }],
+            cas_retries: 2,
             conflicts: vec![RetractionConflictReport {
                 doi: "10.1234/synthetic.a".to_string(),
                 kinds: vec!["retracted".to_string(), "concern".to_string()],
@@ -324,6 +399,40 @@ mod tests {
         assert!(
             line.contains("unmatched:") && line.contains("10.9999/unbound.z"),
             "unmatched DOI surfaced verbatim: {line}"
+        );
+        // L4: every one of the five new outcome vectors renders its DOIs
+        // verbatim, and cas_retries + the split window counts are on the line.
+        assert!(
+            line.contains("out-of-scope:") && line.contains("10.5555/elsewhere.q"),
+            "out-of-scope DOI verbatim: {line}"
+        );
+        assert!(
+            line.contains("idempotent (already at target):")
+                && line.contains("10.7777/already.done"),
+            "idempotent DOI verbatim: {line}"
+        );
+        assert!(
+            line.contains("forward-blocked 10.3333/newer.state")
+                && line.contains("HEAD@5000000 >= target@3000000"),
+            "forward-blocked entry verbatim: {line}"
+        );
+        assert!(
+            line.contains("retry-exhausted 10.4444/contended")
+                && line.contains("after 8 attempt(s)"),
+            "retry-exhausted entry verbatim: {line}"
+        );
+        assert!(
+            line.contains("working-band-blocked 10.6666/mid.edit") && line.contains("HEAD@2000001"),
+            "working-band-blocked entry verbatim: {line}"
+        );
+        assert!(
+            line.contains("notice-collision 10.8888/collide") && line.contains("is a code.File"),
+            "notice-collision entry verbatim: {line}"
+        );
+        assert!(
+            line.contains("2 cas-retr(y/ies)")
+                && line.contains("0 structural + 1 veracity window(s) closed"),
+            "cas_retries + split windows on the line: {line}"
         );
     }
 

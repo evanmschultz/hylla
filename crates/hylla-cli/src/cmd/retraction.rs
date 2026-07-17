@@ -18,15 +18,13 @@
 //! band of `--artifact-id/--branch` (via [`ingest::next_committed_snapshot`]),
 //! forward of that band so `apply`'s forward-only guard admits it.
 //!
-//! # Matching scope (GLOBAL today — DL-46)
-//! `--artifact-id/--branch` derive ONLY the write SNAPSHOT band; they do NOT
-//! yet scope which DOIs match. `apply_retractions` matches every parsed DOI
-//! against ALL persisted `doi_bindings` across the corpus, so a DOI bound under
-//! a DIFFERENT artifact is still matched and rewritten at this run's band. The
-//! artifact-scope filter that restricts matching to this artifact's bindings
-//! lands with `Wt2c2a-wire` (that unit owns the `apply_retractions`
-//! artifact-scope arg — hylla-ingest); this CLI wires the pipeline as-is until
-//! then and does not claim a scoping it cannot enforce.
+//! # Matching scope (artifact-scoped — DL-46, W2)
+//! `--artifact-id/--branch` derive the write SNAPSHOT band AND scope which DOIs
+//! participate: the `ArtifactRef` is passed to `apply_retractions`, which
+//! matches a parsed DOI only against `doi_bindings` UNDER this artifact. A DOI
+//! bound under a DIFFERENT artifact is counted in
+//! [`RetractionReport::skipped_out_of_scope`] (NO SILENT CAPS), never rewritten
+//! at this run's band.
 //!
 //! # Conflicts / fallbacks (NO SILENT CAPS, SPEC §1.1.22)
 //! The apply pipeline resolves same-DOI disagreements deterministically and
@@ -84,11 +82,64 @@ pub struct RetractionConflictReport {
     pub winner_source: String,
 }
 
+/// One paper root the run could not advance (HEAD already at/beyond the target
+/// band with a different veracity) — the CLI's serializable mirror of the ingest
+/// crate's non-`Serialize` `RetractionForwardConflict` (W4).
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct RetractionForwardConflictReport {
+    /// The normalized DOI whose paper root could not advance.
+    pub doi: String,
+    /// The paper root node whose HEAD blocked the write.
+    pub node_id: String,
+    /// The paper root's current open-row `version_start` (packed `i64`).
+    pub head_snapshot: i64,
+    /// The run's target veracity-write snapshot (packed `i64`).
+    pub target_snapshot: i64,
+}
+
+/// One paper root whose veracity CAS exhausted its bounded drift retries — the
+/// CLI's serializable mirror of the ingest crate's non-`Serialize`
+/// `RetractionExhaustion` (W1).
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct RetractionExhaustionReport {
+    /// The normalized DOI whose paper root kept losing the race.
+    pub doi: String,
+    /// The contended paper root node.
+    pub node_id: String,
+    /// How many drift rebuilds were attempted before giving up.
+    pub attempts: u32,
+}
+
+/// One matched paper root held because its HEAD is at a NON-committed working
+/// band (M3) — the CLI's serializable mirror of `RetractionWorkingBandConflict`.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct RetractionWorkingBandConflictReport {
+    /// The normalized DOI whose paper root is at a working band.
+    pub doi: String,
+    /// The working-band paper root node.
+    pub node_id: String,
+    /// The paper root's working-band open-row `version_start` (packed `i64`).
+    pub head_snapshot: i64,
+}
+
+/// One DOI whose notice id collided with a pre-existing FOREIGN-kind node (M4) —
+/// the CLI's serializable mirror of `RetractionNoticeCollision`.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct RetractionNoticeCollisionReport {
+    /// The normalized DOI whose notice id collided.
+    pub doi: String,
+    /// The colliding node id.
+    pub node_id: String,
+    /// The foreign kind found there (not `external.RetractionNotice`).
+    pub found_kind: String,
+}
+
 /// `hylla ingest retractions`' typed result — the REAL counts one reconcile run
-/// produced, plus the resolved conflicts + unmatched DOIs surfaced verbatim
-/// (NO SILENT CAPS). This is the CLI's own `Serialize` shape over the
-/// non-`Serialize` [`RetractionApplyReport`], so `--json` stays contract-stable
-/// independent of the ingest crate's internal type.
+/// produced, plus the resolved conflicts + unmatched/out-of-scope DOIs +
+/// idempotent/forward/exhaustion outcomes surfaced verbatim (NO SILENT CAPS).
+/// This is the CLI's own `Serialize` shape over the non-`Serialize`
+/// [`RetractionApplyReport`], so `--json` stays contract-stable independent of
+/// the ingest crate's internal type.
 #[derive(Debug, Serialize)]
 pub struct RetractionReport {
     /// Total events parsed from all selected sources BEFORE matching.
@@ -104,14 +155,43 @@ pub struct RetractionReport {
     pub edges_minted: u64,
     /// Paper nodes whose `veracity` was (re)written.
     pub veracity_writes: u64,
-    /// Prior version windows closed by the veracity writes (time-travel proof).
-    pub windows_closed: u64,
+    /// Prior version windows closed by the STRUCTURAL leg (notice/edge
+    /// identity-triple re-open) — the provenance-axis time-travel proof (L6).
+    pub structural_windows_closed: u64,
+    /// Prior version windows closed by the VERACITY CAS leg (a paper root's
+    /// prior `veracity` row) — the veracity-axis time-travel proof (L6).
+    pub veracity_windows_closed: u64,
     /// External-fact evidence rows appended (one per matched event).
     pub facts_recorded: u64,
     /// Distinct scopes that took an atomic `apply`.
     pub scopes_applied: u64,
     /// Normalized DOIs with NO binding — reported, never dropped.
     pub unmatched: Vec<String>,
+    /// DOIs bound only under a DIFFERENT artifact than this run's target (W2) —
+    /// counted + surfaced, never rewritten at the wrong band.
+    pub skipped_out_of_scope: Vec<String>,
+    /// DOIs FULLY idempotent for a paper root (DL-51.2 / M2 verb-aware key): the
+    /// root already carried the winner's target `veracity` AND the winner's verb
+    /// edge (notice→paper `relation_kind`) was already present at HEAD — only THEN
+    /// is a re-run a true no-op (no CAS, no notice re-upsert). Veracity-equality
+    /// ALONE is NOT idempotent (a Concern→Corrected share veracity 0.5 but must
+    /// still mint the `corrects` edge). Mirrors the ingest apply report.
+    pub skipped_idempotent: Vec<String>,
+    /// Paper roots whose veracity CAS observed a CONCURRENT advance to/beyond the
+    /// derived band (DL-51.1) — reported, never clobbered backward.
+    pub forward_blocked: Vec<RetractionForwardConflictReport>,
+    /// Matched paper roots held because HEAD sits at a NON-committed working band
+    /// (M3) — reported, never clobbered into a live GDD session.
+    pub working_band_blocked: Vec<RetractionWorkingBandConflictReport>,
+    /// DOIs whose notice id collided with a pre-existing FOREIGN-kind node (M4) —
+    /// reported + skipped, the foreign node never overwritten.
+    pub notice_collisions: Vec<RetractionNoticeCollisionReport>,
+    /// Paper roots whose veracity CAS lost every bounded drift retry (W1) —
+    /// surfaced typed; the run finished every other DOI.
+    pub retry_exhausted: Vec<RetractionExhaustionReport>,
+    /// Total genuine-drift CAS rebuilds this run (W1) — `0` on an uncontended
+    /// or idempotent run.
+    pub cas_retries: u64,
     /// Per-DOI disagreements resolved this run (empty when sources agreed).
     pub conflicts: Vec<RetractionConflictReport>,
 }
@@ -128,10 +208,51 @@ impl RetractionReport {
             notices_minted: apply.notices_minted,
             edges_minted: apply.edges_minted,
             veracity_writes: apply.veracity_writes,
-            windows_closed: apply.windows_closed,
+            structural_windows_closed: apply.structural_windows_closed,
+            veracity_windows_closed: apply.veracity_windows_closed,
             facts_recorded: apply.facts_recorded,
             scopes_applied: apply.scopes_applied,
             unmatched: apply.unmatched,
+            skipped_out_of_scope: apply.skipped_out_of_scope,
+            skipped_idempotent: apply.skipped_idempotent,
+            forward_blocked: apply
+                .forward_blocked
+                .into_iter()
+                .map(|f| RetractionForwardConflictReport {
+                    doi: f.doi,
+                    node_id: f.node_id,
+                    head_snapshot: f.head_snapshot,
+                    target_snapshot: f.target_snapshot,
+                })
+                .collect(),
+            working_band_blocked: apply
+                .working_band_blocked
+                .into_iter()
+                .map(|w| RetractionWorkingBandConflictReport {
+                    doi: w.doi,
+                    node_id: w.node_id,
+                    head_snapshot: w.head_snapshot,
+                })
+                .collect(),
+            notice_collisions: apply
+                .notice_collisions
+                .into_iter()
+                .map(|c| RetractionNoticeCollisionReport {
+                    doi: c.doi,
+                    node_id: c.node_id,
+                    found_kind: c.found_kind,
+                })
+                .collect(),
+            retry_exhausted: apply
+                .retry_exhausted
+                .into_iter()
+                .map(|e| RetractionExhaustionReport {
+                    doi: e.doi,
+                    node_id: e.node_id,
+                    attempts: e.attempts,
+                })
+                .collect(),
+            cas_retries: apply.cas_retries,
             conflicts: apply
                 .conflicts
                 .into_iter()
@@ -201,7 +322,7 @@ pub async fn run(
     let snapshot = ingest::next_committed_snapshot(&storage, &artifact).await?;
     let retrieved_at = now_epoch_millis()?;
 
-    let apply = apply_retractions(&storage, &events, snapshot, retrieved_at)
+    let apply = apply_retractions(&storage, &events, snapshot, retrieved_at, &artifact)
         .await
         .context("apply retraction events to graph veracity")?;
 
@@ -385,7 +506,14 @@ mod tests {
         assert_eq!(report.veracity_writes, 1);
         assert_eq!(report.notices_minted, 1);
         assert_eq!(report.facts_recorded, 1);
-        assert_eq!(report.windows_closed, 1, "the paper's band-1 window closed");
+        assert_eq!(
+            report.veracity_windows_closed, 1,
+            "the paper's band-1 window closed by the veracity leg"
+        );
+        assert_eq!(
+            report.structural_windows_closed, 0,
+            "a fresh notice mint closes no structural window"
+        );
         assert!(report.unmatched.is_empty());
         assert!(report.conflicts.is_empty());
 
@@ -484,10 +612,18 @@ mod tests {
             notices_minted: 1,
             edges_minted: 1,
             veracity_writes: 1,
-            windows_closed: 1,
+            structural_windows_closed: 0,
+            veracity_windows_closed: 1,
             facts_recorded: 2,
             scopes_applied: 1,
             unmatched: vec!["10.9999/unbound.z".to_string()],
+            skipped_out_of_scope: vec!["10.5555/elsewhere.q".to_string()],
+            skipped_idempotent: Vec::new(),
+            forward_blocked: Vec::new(),
+            working_band_blocked: Vec::new(),
+            notice_collisions: Vec::new(),
+            retry_exhausted: Vec::new(),
+            cas_retries: 0,
             conflicts: vec![RetractionConflictReport {
                 doi: "10.1234/synthetic.a".to_string(),
                 kinds: vec!["retracted".to_string(), "concern".to_string()],

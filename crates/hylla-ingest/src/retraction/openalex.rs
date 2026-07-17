@@ -115,14 +115,20 @@ mod tests {
         client().expect("openalex client builds");
     }
 
-    /// Live OpenAlex hit — env-gated (`HYLLA_RETRACTION_LIVE=1`); SKIP-reports
-    /// when unset (never a false PASS). DOI = a real known retraction.
+    /// Live OpenAlex hit — the opt-in network tier. `#[ignore]` IS the SKIP
+    /// mechanism (workspace convention, matches `live_query_doi_env_gated`): a
+    /// bare `cargo nextest run` reports it SKIPPED (never a false PASS via an
+    /// eprintln early-return), and a deliberate run that forgot the env var fails
+    /// LOUD on the assert rather than silently no-op'ing. DOI = a real known
+    /// retraction.
     #[tokio::test]
+    #[ignore = "hits live OpenAlex; set HYLLA_RETRACTION_LIVE=1 to run"]
     async fn live_openalex_fetch() {
-        if std::env::var("HYLLA_RETRACTION_LIVE").ok().as_deref() != Some("1") {
-            eprintln!("SKIP live_openalex_fetch: set HYLLA_RETRACTION_LIVE=1 to run");
-            return;
-        }
+        assert_eq!(
+            std::env::var("HYLLA_RETRACTION_LIVE").as_deref(),
+            Ok("1"),
+            "HYLLA_RETRACTION_LIVE=1 must be set to run the live OpenAlex tier"
+        );
         let c = client().unwrap();
         let events = fetch_work(&c, "10.1016/S0140-6736(97)11096-0")
             .await

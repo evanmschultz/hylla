@@ -220,15 +220,20 @@ mod tests {
         client().expect("crossref client builds");
     }
 
-    /// Live Crossref hit — env-gated (`HYLLA_RETRACTION_LIVE=1`). Reports SKIP
-    /// to stdout when unset so an unrun test is never a false PASS. DOI =
-    /// a real known retraction (Wakefield 1998, Lancet).
+    /// Live Crossref hit — the opt-in network tier. `#[ignore]` IS the SKIP
+    /// mechanism (workspace convention, matches `live_query_doi_env_gated`): a
+    /// bare `cargo nextest run` reports it SKIPPED (never a false PASS via an
+    /// eprintln early-return), and a deliberate run that forgot the env var fails
+    /// LOUD on the assert rather than silently no-op'ing. DOI = a real known
+    /// retraction (Wakefield 1998, Lancet).
     #[tokio::test]
+    #[ignore = "hits live Crossref; set HYLLA_RETRACTION_LIVE=1 to run"]
     async fn live_crossref_fetch() {
-        if std::env::var("HYLLA_RETRACTION_LIVE").ok().as_deref() != Some("1") {
-            eprintln!("SKIP live_crossref_fetch: set HYLLA_RETRACTION_LIVE=1 to run");
-            return;
-        }
+        assert_eq!(
+            std::env::var("HYLLA_RETRACTION_LIVE").as_deref(),
+            Ok("1"),
+            "HYLLA_RETRACTION_LIVE=1 must be set to run the live Crossref tier"
+        );
         let c = client().unwrap();
         let events = fetch_work(&c, "10.1016/S0140-6736(97)11096-0")
             .await

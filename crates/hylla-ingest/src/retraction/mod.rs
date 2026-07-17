@@ -190,20 +190,40 @@ pub struct RetractionEvent {
 ///
 /// Strips the common resolver prefixes and surrounding whitespace so the same
 /// paper keys identically whether a source emits `https://doi.org/10.x/Y`,
-/// `doi:10.x/y`, or `10.X/y`. Empty after stripping = [`RetractionError::EmptyDoi`].
+/// `doi:10.x/y`, or `10.X/y`. Empty after stripping = [`RetractionError::EmptyDoi`];
+/// an embedded ASCII control char (`0x00`-`0x1F`, `0x7F`) = fail-loud
+/// [`RetractionError::ControlCharDoi`] (N2) — a hostile source line (embedded
+/// newline / ANSI escape) must NEVER key a node-id segment or leak into a human
+/// report line, so it is rejected here, not carried downstream as a bare key.
 pub fn normalize_doi(raw: &str) -> Result<String, RetractionError> {
-    let trimmed = raw.trim();
-    let bare = trimmed
+    // Lowercase BEFORE prefix-stripping (M5): the resolver prefixes are
+    // ASCII-literal, so an UPPER/mixed-case resolver (`HTTPS://DOI.ORG/...`,
+    // `DOI:...`) would otherwise slip past every `strip_prefix` and key as a
+    // distinct DOI from its bare form. DOIs are case-insensitive, so lowering
+    // first is lossless AND makes the strip case-robust. All four resolver host
+    // spellings (`doi.org`/`dx.doi.org` × `http`/`https`) + the `doi:` scheme
+    // collapse to one bare key.
+    let lowered = raw.trim().to_ascii_lowercase();
+    let bare = lowered
         .strip_prefix("https://doi.org/")
-        .or_else(|| trimmed.strip_prefix("http://doi.org/"))
-        .or_else(|| trimmed.strip_prefix("https://dx.doi.org/"))
-        .or_else(|| trimmed.strip_prefix("doi:"))
-        .unwrap_or(trimmed)
+        .or_else(|| lowered.strip_prefix("http://doi.org/"))
+        .or_else(|| lowered.strip_prefix("https://dx.doi.org/"))
+        .or_else(|| lowered.strip_prefix("http://dx.doi.org/"))
+        .or_else(|| lowered.strip_prefix("doi:"))
+        .unwrap_or(&lowered)
         .trim();
     if bare.is_empty() {
         return Err(RetractionError::EmptyDoi);
     }
-    Ok(bare.to_ascii_lowercase())
+    // N2: reject an embedded ASCII control char (a trailing/leading one is already
+    // trimmed; this catches a MID-DOI newline or ANSI escape). Left in, it would
+    // taint a node-id segment and corrupt a terminal on the unmatched report line.
+    // The error carries NO raw payload, so surfacing it can never re-inject the
+    // control bytes into an operator's terminal.
+    if bare.chars().any(|c| c.is_ascii_control()) {
+        return Err(RetractionError::ControlCharDoi);
+    }
+    Ok(bare.to_string())
 }
 
 /// Errors from any retraction source client or parser.
@@ -243,6 +263,11 @@ pub enum RetractionError {
     /// A DOI was empty after normalization.
     #[error("empty DOI")]
     EmptyDoi,
+    /// A DOI carried an embedded ASCII control char (N2) — rejected so it never
+    /// keys a node-id segment or corrupts a report line. Payload-free by design:
+    /// the offending bytes are never echoed back.
+    #[error("DOI contains a control character")]
+    ControlCharDoi,
 }
 
 #[cfg(test)]
@@ -306,6 +331,46 @@ mod tests {
             normalize_doi("  https://doi.org/  ").unwrap_err(),
             RetractionError::EmptyDoi
         ));
+    }
+
+    /// N2: a DOI carrying an embedded ASCII control char (newline + ANSI escape)
+    /// is rejected typed — never returned as a bare key that could taint a node-id
+    /// segment or corrupt a terminal on the unmatched report line. The error is
+    /// payload-free, so its Display never re-injects the control bytes.
+    #[test]
+    fn control_char_doi_is_rejected_and_report_clean() {
+        let hostile = "10.1234/ab\n\x1b[31mcd";
+        assert!(matches!(
+            normalize_doi(hostile).unwrap_err(),
+            RetractionError::ControlCharDoi
+        ));
+        // A bare ESC (ANSI escape lead) and a bare NUL are likewise rejected.
+        assert!(matches!(
+            normalize_doi("10.1/\x1b").unwrap_err(),
+            RetractionError::ControlCharDoi
+        ));
+        assert!(matches!(
+            normalize_doi("10.1/a\x00b").unwrap_err(),
+            RetractionError::ControlCharDoi
+        ));
+        // Report line stays clean: the rendered error carries no control bytes.
+        let rendered = RetractionError::ControlCharDoi.to_string();
+        assert!(!rendered.chars().any(|c| c.is_ascii_control()));
+    }
+
+    /// M5: an UPPER-case resolver prefix normalizes to the SAME bare key as the
+    /// lowercase bare DOI — the lowercase-before-strip fix (an event fetched as
+    /// `HTTPS://DOI.ORG/10.1/X` must join a binding recorded as `10.1/x`).
+    #[test]
+    fn uppercase_resolver_prefix_normalizes_to_bare_key() {
+        assert_eq!(normalize_doi("HTTPS://DOI.ORG/10.1/X").unwrap(), "10.1/x");
+        assert_eq!(normalize_doi("HTTP://DX.DOI.ORG/10.2/Y").unwrap(), "10.2/y");
+        assert_eq!(normalize_doi("DOI:10.3/Z").unwrap(), "10.3/z");
+        // Same paper, three spellings ⇒ one key.
+        assert_eq!(
+            normalize_doi("https://dx.doi.org/10.1/x").unwrap(),
+            normalize_doi("HTTPS://DOI.ORG/10.1/X").unwrap()
+        );
     }
 
     #[test]
