@@ -139,7 +139,8 @@ audit_fu_extra[3]{id,what,why_deferred,unblocked_by}:
 ```
 
 ```toon
-audit_fu[4]{id,what,why_deferred,unblocked_by}:
+audit_fu[5]{id,what,why_deferred,unblocked_by}:
+  AF8,"NodeCore id↔scope coherence unvalidated: a node with core.scope=Artifact(X) but NodeId prefixed for Y is constructible via public apply(); scope-trusting consumers (retraction binding filter) inherit the hole (falsifier-routed 2026-07-17)","requires an already-buggy writer to exploit (CLI --doi binds the actually-ingested root); model-level validation gap predates the wire unit","model/apply validation unit: NodeCore::validate (or apply-time) enforces id-prefix ↔ scope artifact coherence"
   AF1,"fuzz SARIF + PDF ingest w/ hostile inputs","audit was static-read only; untrusted-input panic behavior on malformed bytes unverified (memory-amplification on huge PDFs unconfirmed)","gdd-e2e lane hardening slot (Wave 4) — cargo-fuzz targets on sarif_ingest + doc loader"
   AF2,"rust-analyzer pub-item cross-crate dead-code sweep","audit confirmed dead DEPS only; dead pub ITEMS need findReferences per symbol across 20 crates","scripted LSP sweep unit, any idle wave"
   AF3,"cargo-bloat per-crate byte snapshot + CI diff","cargo-bloat not installed during audit; size deltas are estimates","install + snapshot at Q3 (xtask size gate) landing; then diff in CI"

@@ -999,3 +999,23 @@ semantics now port-testable — Track S/XH2 dependency). Orch re-ran workspace n
 1602 passed / 13 skipped / 0 failed. Wt2c2a-wire dispatched next per groupB_wire.json spec
 (W1 CAS rewire + bounded retry, W2 artifact scoping, W3 split structural/veracity writes +
 typed batch-shape enforcement, W4 advance compat).
+
+## DL-50 · Wt2c2a-wire QA verdicts + fix-round rulings (orch, 2026-07-17)
+Wire build (W1-W4) proof PASS — CAS rewire genuine (DriftInjector = real libsql decorator
+forcing true CasDrift in the TOCTOU window; race test asserts BOTH writes survive). Falsifier
+(5 runtime probes P1-P5 + sol) FAIL: **BLOCKER** = retraction runs derive next_committed_
+snapshot but never PERSIST the artifact-meta band advance → with W4's forward check a
+reinstate/correction at the re-derived same band is permanently forward_blocked (P4; regression
+vs the racy-but-working in-place path — masked in tests by explicit bands). MAJORs: backward-
+band run aborts WHOLESALE on the structural leg, poisoning sibling DOIs (P2); same-band rerun
+re-upserts notice with enrichment=None, wiping real summaries (violates never-re-spend crash
+ruling); CLI human() renders none of the five new vectors (NO SILENT CAPS breach on the human
+surface). Fix-round rulings: band advance persists via the SAME meta mechanism ingest uses ·
+per-DOI pre-check routes backward DOIs to forward_blocked BEFORE structural mints · structural
+leg gets read-check-skip (enrichment survival test) · report.rs human() scope expansion
+AUTHORIZED (counts always + verbatim non-empty vectors) · skipped_out_of_scope fires only when
+ZERO in-scope bindings · windows_closed split structural/veracity · notice mint deduped per DOI
+· guard rejects dup node ids (deterministic bug ≠ 8 retries + retry_exhausted mask) · P1/P2/
+P3/P4/P5 all locked as invariant tests + full lifecycle test (retract→reinstate→correction).
+Routed: id↔scope coherence validation gap → DEFERRED **AF8** (model/apply validation unit).
+Falsifier refuted 1 sol finding (read-check-skip TOCTOU = report-tag divergence only).
