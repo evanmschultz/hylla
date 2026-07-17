@@ -897,8 +897,9 @@ prompts now demand tests AT the previously-false scope; 1 shell-write policy dev
 (perl -pi) → Edit-only clause standard; 1 stray falsifier probe file broke bage CI clippy →
 probes confined to session scratchpad + gates = repo's own CI commands.
 **Tag flow**: v0.8.0 pushed (tag refs carry objects; cargo resolves); bage main is
-PR-protected → **PR-to-main = pending dev consent item** (commit 9ddbc22 safe on remote via
-tag). hylla Cargo.toml pin bumped v0.7.0→v0.8.0 + DEPENDENCIES.md row updated.
+PR-protected → PR #37 opened with dev consent and **MERGED 2026-07-17** (merge commit — 9ddbc22
+reachable from main, 65 CI checks green). hylla Cargo.toml pin bumped v0.7.0→v0.8.0 +
+DEPENDENCIES.md row updated.
 
 ## DL-44 · Wt2c2c-r MAJOR-1 design fork ratified: second CAS anchor = CONTENT-HASH (orch, 2026-07-16 dispatch)
 DL-43 M1 left the locator-less second anchor as "content-hash or row seq/updated counter —
