@@ -8,6 +8,7 @@ pub mod git;
 pub mod parser;
 pub mod pipeline;
 pub mod report;
+pub mod resolve;
 pub mod retraction;
 pub mod router;
 pub mod runner;
