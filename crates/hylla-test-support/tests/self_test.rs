@@ -34,6 +34,16 @@ struct StoredRow {
     node: Node,
 }
 
+/// One stored edge row — the edge counterpart of [`StoredRow`]. Both open and
+/// closed edge windows are kept, exactly as nodes are, so an `as_of` edge read
+/// could resolve a closed window (the double now writes edges through the SAME
+/// close/upsert path as nodes, J4 — previously `cs.edges` was silently dropped).
+#[derive(Clone)]
+struct StoredEdge {
+    seq: u64,
+    edge: Edge,
+}
+
 /// Everything the in-memory backend owns, behind one lock. Every trait
 /// method below locks, does purely synchronous work, and drops the guard
 /// before returning — there is no `.await` inside a held lock.
@@ -41,6 +51,9 @@ struct StoredRow {
 struct Inner {
     artifacts: HashMap<ArtifactRef, ArtifactMeta>,
     rows: Vec<StoredRow>,
+    /// Edge rows, kept as their own lineage store (J4). Shares `next_seq` with
+    /// `rows` so cursor tokens stay globally unique.
+    edges: Vec<StoredEdge>,
     next_seq: u64,
     /// Write-once snapshot↔version mapping, keyed by `(artifact, packed
     /// snapshot i64)` — the real PK the libsql adapter enforces via
@@ -82,6 +95,29 @@ impl std::fmt::Display for NotForwardError {
 }
 
 impl std::error::Error for NotForwardError {}
+
+/// A node/edge declared a `scope` different from the `ChangeSet.scope` it was
+/// applied under — the same single-scope invariant the libsql adapter's
+/// `validate_batch` enforces (apply.rs `ScopeMismatch`, checked for both `apply`
+/// and `apply_cas`). Wrapped opaquely in [`StorageError::Backend`] at the port,
+/// exactly as the adapter's `LibsqlError::ScopeMismatch` maps (`other => Backend`
+/// in its `From`), so the double is a FAITHFUL mirror (H3).
+#[derive(Debug)]
+struct ScopeMismatchError {
+    id: NodeId,
+}
+
+impl std::fmt::Display for ScopeMismatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "item {} declares a scope different from the ChangeSet scope",
+            self.id
+        )
+    }
+}
+
+impl std::error::Error for ScopeMismatchError {}
 
 impl InMemoryStorage {
     fn new() -> Self {
@@ -151,6 +187,263 @@ impl InMemoryStorage {
         matched.sort_by_key(|row| row.seq);
         matched
     }
+
+    /// Edge counterpart of [`Self::matching_rows`] (J4): applies `q`'s
+    /// scope/endpoint/kind/snapshot filters with the SAME predicate semantics —
+    /// HEAD = open window; `At` = point-in-time containment; the four
+    /// inequalities compare `version_start` and are committed-band-only. Kind
+    /// filters on the edge's semantic label ([`Edge::label`]), matching the
+    /// adapter's `COALESCE(NULLIF(relation_kind,''), edge_family)`.
+    fn matching_edges(inner: &Inner, q: &EdgeQuery) -> Vec<StoredEdge> {
+        let mut matched: Vec<StoredEdge> = inner
+            .edges
+            .iter()
+            .filter(|row| {
+                if let Some(scope) = &q.scope
+                    && &row.edge.scope != scope
+                {
+                    return false;
+                }
+                if let Some(from) = &q.from
+                    && &row.edge.from != from
+                {
+                    return false;
+                }
+                if let Some(to) = &q.to
+                    && &row.edge.to != to
+                {
+                    return false;
+                }
+                if !q.kinds.is_empty() && !q.kinds.iter().any(|k| k.as_str() == row.edge.label()) {
+                    return false;
+                }
+                let committed_only = row.edge.version.version_start.value() % Snapshot::SCALE == 0;
+                match q.snapshot {
+                    None => row.edge.version.is_open(),
+                    Some(SnapshotPredicate::At(v)) => row.edge.version.contains(v),
+                    Some(SnapshotPredicate::Before(v)) => {
+                        committed_only && row.edge.version.version_start < v
+                    }
+                    Some(SnapshotPredicate::AtOrBefore(v)) => {
+                        committed_only && row.edge.version.version_start <= v
+                    }
+                    Some(SnapshotPredicate::After(v)) => {
+                        committed_only && row.edge.version.version_start > v
+                    }
+                    Some(SnapshotPredicate::AtOrAfter(v)) => {
+                        committed_only && row.edge.version.version_start >= v
+                    }
+                }
+            })
+            .cloned()
+            .collect();
+        matched.sort_by_key(|row| row.seq);
+        matched
+    }
+}
+
+/// The forward-only window-close write body shared by [`InMemoryStorage::apply`]
+/// and [`InMemoryStorage::apply_cas`], run against an already-locked [`Inner`].
+/// Extracting it lets `apply_cas` hold ONE guard across gate + graft + write
+/// (DL-46.5 axis 3 — no TOCTOU window between the CAS check and the write that a
+/// second lock-and-apply would reopen).
+///
+/// STAGED all-or-nothing (J3): every mutation lands in SCRATCH copies of the
+/// node/edge stores; they are swapped back into `inner` ONLY after the whole
+/// batch succeeds. On ANY typed reject (forward-only, scope) the scratch copies
+/// are dropped and `inner` is byte-identical to the pre-call state — the atomic
+/// `apply(ChangeSet)` contract the libsql adapter gets for free from a rolled-back
+/// transaction. Edges flow through the SAME close/upsert/forward-only path as
+/// nodes (J4 — previously `cs.edges` was scope-checked then silently dropped, a
+/// "FULL mirror" violation).
+/// First GDD working-band snapshot among `cs`'s node/edge window ENDS (K1
+/// probe5): scans `version_start` AND `version_end` of every node and edge,
+/// returning the offending `i64` value. Byte-mirrors the libsql adapter's
+/// `reject_working_band` flatten — a committed `version_start` closed INTO the
+/// working band (`version_end % SCALE != 0`) is the reconcile-RESURRECTION shape
+/// the old `version_start`-only scan let slip. A working band is `>= SCALE` and
+/// off a committed `SCALE` boundary (`% SCALE != 0`).
+fn working_band_offender(cs: &ChangeSet) -> Option<i64> {
+    let is_wb = |s: Snapshot| s.value() >= Snapshot::SCALE && s.value() % Snapshot::SCALE != 0;
+    let node_snaps = cs
+        .nodes
+        .iter()
+        .flat_map(|n| std::iter::once(n.version.version_start).chain(n.version.version_end));
+    let edge_snaps = cs
+        .edges
+        .iter()
+        .flat_map(|e| std::iter::once(e.version.version_start).chain(e.version.version_end));
+    node_snaps
+        .chain(edge_snaps)
+        .find(|s| is_wb(*s))
+        .map(|s| s.value())
+}
+
+/// Scope-parity guard (H3, K2): every node/edge must declare the batch's scope,
+/// the single-scope invariant the libsql adapter's `validate_batch` enforces
+/// (`LibsqlError::ScopeMismatch`, mapped to `Backend`). Factored so BOTH the
+/// plain `apply` (via `apply_locked`) AND `apply_cas` can run it in the SAME
+/// pre-gate position the adapter does (validate_batch at apply.rs:153, before the
+/// CAS gate) — a mixed-scope + stale-CAS batch must reject with the scope class,
+/// not the gate's `CasDrift`, on BOTH backends.
+fn check_scope_parity(cs: &ChangeSet) -> Result<(), StorageError> {
+    for node in &cs.nodes {
+        if node.core.scope != cs.scope {
+            return Err(StorageError::Backend(Box::new(ScopeMismatchError {
+                id: node.core.id.clone(),
+            })));
+        }
+    }
+    for edge in &cs.edges {
+        if edge.scope != cs.scope {
+            return Err(StorageError::Backend(Box::new(ScopeMismatchError {
+                id: edge.from.clone(),
+            })));
+        }
+    }
+    Ok(())
+}
+
+fn apply_locked(inner: &mut Inner, cs: &ChangeSet) -> Result<ApplyReport, StorageError> {
+    // Scope parity (H3): checked BEFORE any staging, wrapped in `Backend` exactly
+    // as the adapter's `LibsqlError::ScopeMismatch` maps. Kept here for the plain
+    // `apply` path; `apply_cas` runs the same guard hoisted before its gate (K2).
+    check_scope_parity(cs)?;
+
+    // Stage: mutate COPIES so a mid-batch reject never leaves partial writes.
+    let mut rows = inner.rows.clone();
+    let mut edges = inner.edges.clone();
+    let mut next_seq = inner.next_seq;
+    let mut windows_closed = 0u64;
+
+    for node in &cs.nodes {
+        windows_closed += stage_node(&mut rows, &mut next_seq, node)?;
+    }
+    for edge in &cs.edges {
+        windows_closed += stage_edge(&mut edges, &mut next_seq, edge)?;
+    }
+
+    // Full-batch success — commit the scratch stores atomically.
+    inner.rows = rows;
+    inner.edges = edges;
+    inner.next_seq = next_seq;
+
+    let mut report = ApplyReport::for_changeset(cs);
+    report.windows_closed = windows_closed;
+    Ok(report)
+}
+
+/// Stages one node into `rows`, mirroring the libsql adapter's `apply_node`:
+/// (1) close any still-open row of this identity whose `version_start` is
+/// strictly earlier (forward-only via [`Snapshot::is_forward_from`]; a backward
+/// write is a TYPED reject, never a panic that would poison the suite mutex);
+/// (2) UPSERT at exactly this `version_start` — replacing IN PLACE any existing
+/// row at that PK REGARDLESS of open/closed state (J5c: the adapter's
+/// `ON CONFLICT (… version_start) DO UPDATE` keeps ONE row and re-opens a closed
+/// one), else pushing a fresh row. Returns 1 if it closed a prior window, else 0.
+fn stage_node(
+    rows: &mut Vec<StoredRow>,
+    next_seq: &mut u64,
+    node: &Node,
+) -> Result<u64, StorageError> {
+    let mut closed = 0u64;
+    // (1) close_open_node_window analog: the SINGLE open row for this identity.
+    if let Some(idx) = rows.iter().position(|row| {
+        row.node.version.is_open()
+            && row.node.core.scope == node.core.scope
+            && row.node.core.id == node.core.id
+    }) {
+        let open_start = rows[idx].node.version.version_start;
+        let new_start = node.version.version_start;
+        if new_start != open_start {
+            // Same-version is the idempotent in-place upsert (handled in (2));
+            // only a strictly-forward advance closes the prior window, a
+            // backward write fails LOUD exactly like the adapter's
+            // `SnapshotWindow::close` guard.
+            let closed_window = rows[idx].node.version.close(new_start).map_err(|_| {
+                StorageError::Backend(Box::new(NotForwardError {
+                    id: node.core.id.clone(),
+                    attempted: new_start.value(),
+                    current: open_start.value(),
+                }))
+            })?;
+            rows[idx].node.version = closed_window;
+            closed = 1;
+        }
+    }
+    // (2) UPSERT by (scope, id, version_start) regardless of open/closed — the
+    // ON CONFLICT DO UPDATE that keeps a single row per PK and re-opens a closed
+    // window in place when the incoming row is open (J5c).
+    if let Some(idx) = rows.iter().position(|row| {
+        row.node.core.scope == node.core.scope
+            && row.node.core.id == node.core.id
+            && row.node.version.version_start == node.version.version_start
+    }) {
+        rows[idx].node = node.clone();
+    } else {
+        let seq = *next_seq;
+        *next_seq += 1;
+        rows.push(StoredRow {
+            seq,
+            node: node.clone(),
+        });
+    }
+    Ok(closed)
+}
+
+/// Edge counterpart of [`stage_node`] (J4) — identical close/upsert shape keyed
+/// on the edge identity tuple `(scope, from, to, edge_family, relation_kind)`
+/// instead of a node id, mirroring the adapter's `apply_edge` +
+/// `close_open_edge_window`. Returns 1 if it closed a prior edge window, else 0.
+fn stage_edge(
+    edges: &mut Vec<StoredEdge>,
+    next_seq: &mut u64,
+    edge: &Edge,
+) -> Result<u64, StorageError> {
+    let mut closed = 0u64;
+    if let Some(idx) = edges
+        .iter()
+        .position(|row| row.edge.version.is_open() && edge_identity_eq(&row.edge, edge))
+    {
+        let open_start = edges[idx].edge.version.version_start;
+        let new_start = edge.version.version_start;
+        if new_start != open_start {
+            let closed_window = edges[idx].edge.version.close(new_start).map_err(|_| {
+                StorageError::Backend(Box::new(NotForwardError {
+                    id: edge.from.clone(),
+                    attempted: new_start.value(),
+                    current: open_start.value(),
+                }))
+            })?;
+            edges[idx].edge.version = closed_window;
+            closed = 1;
+        }
+    }
+    if let Some(idx) = edges.iter().position(|row| {
+        edge_identity_eq(&row.edge, edge)
+            && row.edge.version.version_start == edge.version.version_start
+    }) {
+        edges[idx].edge = edge.clone();
+    } else {
+        let seq = *next_seq;
+        *next_seq += 1;
+        edges.push(StoredEdge {
+            seq,
+            edge: edge.clone(),
+        });
+    }
+    Ok(closed)
+}
+
+/// `true` when two edges share the ON CONFLICT identity tuple MINUS
+/// `version_start` — `(scope, from, to, edge_family, relation_kind)`, exactly the
+/// key the libsql adapter's edge PK collapses on.
+fn edge_identity_eq(a: &Edge, b: &Edge) -> bool {
+    a.scope == b.scope
+        && a.from == b.from
+        && a.to == b.to
+        && a.edge_family == b.edge_family
+        && a.relation_kind == b.relation_kind
 }
 
 #[async_trait]
@@ -245,60 +538,29 @@ impl Storage for InMemoryStorage {
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
         cs.validate()?;
-
+        // Scope parity FIRST (K2 ordering): the libsql adapter's plain `apply`
+        // runs `validate_batch` (which raises `ScopeMismatch`) BEFORE
+        // `reject_working_band` (apply.rs:82-83), so a mixed-scope + working-band
+        // batch must reject with the SCOPE class (`Backend`), never
+        // `WorkingBandApply`, on BOTH backends. Hoisted here so the double byte-
+        // mirrors that order — `apply_locked` re-runs the (idempotent) check for
+        // the pure-scope path.
+        check_scope_parity(&cs)?;
+        // Working-band guard (H4 + K1 probe5): the general write unit must NOT
+        // land a GDD working-band row — it is the residue `reconcile_working_band`
+        // sweeps, so accepting it is silent data loss. Mirrors the libsql adapter's
+        // `reject_working_band` at apply.rs: scans BOTH window ends of every
+        // node/edge, so a committed `version_start` closed INTO the working band
+        // (`version_end % SCALE != 0`, the row reconcile RESURRECTS) rejects too.
+        // Working-band writes go through `advance_working`, never `apply`.
+        if let Some(bad) = working_band_offender(&cs) {
+            return Err(StorageError::WorkingBandApply { version_start: bad });
+        }
         let mut inner = self
             .inner
             .lock()
             .expect("self-test mutex is never poisoned");
-
-        // Pass 1: check every node's forward-only constraint against
-        // current state WITHOUT mutating anything, so a single violation
-        // rejects the whole batch (all-or-nothing) with zero writes.
-        for node in &cs.nodes {
-            if let Some(existing) = inner.rows.iter().find(|row| {
-                row.node.version.is_open()
-                    && row.node.core.scope == node.core.scope
-                    && row.node.core.id == node.core.id
-            }) && !node
-                .version
-                .version_start
-                .is_forward_from(existing.node.version.version_start)
-            {
-                return Err(StorageError::Backend(Box::new(NotForwardError {
-                    id: node.core.id.clone(),
-                    attempted: node.version.version_start.value(),
-                    current: existing.node.version.version_start.value(),
-                })));
-            }
-        }
-
-        // Pass 2: everything validated — perform the writes.
-        let mut windows_closed = 0u64;
-        for node in &cs.nodes {
-            if let Some(existing_idx) = inner.rows.iter().position(|row| {
-                row.node.version.is_open()
-                    && row.node.core.scope == node.core.scope
-                    && row.node.core.id == node.core.id
-            }) {
-                let closed = inner.rows[existing_idx]
-                    .node
-                    .version
-                    .close(node.version.version_start)
-                    .expect("forward-only already checked in pass 1");
-                inner.rows[existing_idx].node.version = closed;
-                windows_closed += 1;
-            }
-            let seq = inner.next_seq;
-            inner.next_seq += 1;
-            inner.rows.push(StoredRow {
-                seq,
-                node: node.clone(),
-            });
-        }
-
-        let mut report = ApplyReport::for_changeset(&cs);
-        report.windows_closed = windows_closed;
-        Ok(report)
+        apply_locked(&mut inner, &cs)
     }
 
     async fn apply_cas(
@@ -306,63 +568,230 @@ impl Storage for InMemoryStorage {
         cs: ChangeSet,
         expect: hylla_storage::CasExpectation,
     ) -> Result<ApplyReport, StorageError> {
+        use hylla_storage::CasIntent;
+
         let mut cs = cs;
-        // A real in-memory compare-and-set (SPEC §6.7.6.2), not a stub: the
-        // edited node's open row must still match `expect` on BOTH
-        // `version_start` (closes ABA) AND `region_hash` (content anchor), or
-        // the write is refused LOUD with `CasDrift` — mirroring the libsql
-        // adapter's gate so this harness double keeps the same contract.
+        cs.validate()?;
+
+        // Scope parity hoisted BEFORE the gate (K2): the adapter's `validate_batch`
+        // (apply.rs:153) rejects a foreign-scope node/edge before any CAS gate, so a
+        // mixed-scope + stale-CAS batch must reject with the scope class here too,
+        // not the gate's `CasDrift`. `apply_locked` keeps its own copy for plain
+        // `apply`; running it here matches the adapter's pre-gate ordering exactly.
+        check_scope_parity(&cs)?;
+
+        // H1 (runtime-proven BLOCKER): a CAS batch carrying TWO rows for one node
+        // identity is a caller bug — `apply_locked`'s ordered same-`version_start`
+        // upsert would silently in-place clobber the CAS-anchored row (the
+        // `[thing@v2 open, thing@v2 closed@v3]` counterexample lands the identity
+        // dead). Reject BOTH intents up-front, mirroring the adapter's
+        // `reject_duplicate_cas_identity`, before any gate/graft/write.
         {
-            let inner = self
-                .inner
-                .lock()
-                .expect("self-test mutex is never poisoned");
-            let open = inner
-                .rows
-                .iter()
-                .find(|row| row.node.version.is_open() && row.node.core.id == expect.node_id);
-            let Some(row) = open else {
+            let mut seen = std::collections::BTreeSet::new();
+            for node in &cs.nodes {
+                if !seen.insert(node.core.id.clone()) {
+                    return Err(StorageError::CasDrift {
+                        id: node.core.id.clone(),
+                        detail: "apply_cas batch carries multiple rows for one node identity"
+                            .to_string(),
+                    });
+                }
+            }
+            // J1: the SAME clobber hazard on EDGES — a batch
+            // `[E@v2 open, E@v2 closed-at-v3]` would land the edge with NO open
+            // row (HEAD edge count 0) yet return Ok. Key on the ON CONFLICT tuple
+            // MINUS version_start (scope uniform per batch), mirroring the
+            // adapter's `reject_duplicate_cas_identity` edge arm.
+            let mut seen_edges = std::collections::BTreeSet::new();
+            for edge in &cs.edges {
+                let key = (
+                    edge.from.as_str().to_string(),
+                    edge.to.as_str().to_string(),
+                    edge.edge_family.as_str().to_string(),
+                    edge.relation_kind.as_deref().unwrap_or("").to_string(),
+                );
+                if !seen_edges.insert(key) {
+                    return Err(StorageError::CasDrift {
+                        id: edge.from.clone(),
+                        detail: "apply_cas batch carries multiple rows for one edge identity"
+                            .to_string(),
+                    });
+                }
+            }
+        }
+
+        // Pre-transaction fail-loud guards mirroring the libsql adapter (DL-46.5,
+        // making this double a FULL mirror):
+        if let CasIntent::VeracityWrite { anchors } = &expect.intent {
+            // (0) anchor-map completeness (G1): an EMPTY map gates nothing, and a
+            //     map OMITTING the gated root would leave its veracity ungated /
+            //     silently grafted away — both LOUD rejects, mirroring the adapter.
+            if anchors.is_empty() {
                 return Err(StorageError::CasDrift {
                     id: expect.node_id.clone(),
-                    detail: "no open row for node identity".to_string(),
-                });
-            };
-            if row.node.version.version_start != expect.expected_version_start {
-                return Err(StorageError::CasDrift {
-                    id: expect.node_id.clone(),
-                    detail: "version_start drifted".to_string(),
+                    detail: "VeracityWrite anchors map is empty".to_string(),
                 });
             }
-            // Region anchor is a STRUCTURAL-only gate. A `VeracityWrite`
-            // (§14.4) targets a locator-less paper root with no `region_hash`,
-            // so it gates on `version_start` alone (checked above) — mirroring
-            // the libsql adapter's intent branch so this double stays a faithful
-            // contract mirror.
-            if !matches!(expect.intent, hylla_storage::CasIntent::VeracityWrite) {
-                let region = row.node.core.locator.as_ref().map(|l| &l.region_hash);
-                if region != Some(&expect.expected_region_hash) {
+            if !anchors.contains_key(&expect.node_id) {
+                return Err(StorageError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "VeracityWrite anchors map omits the gated node_id".to_string(),
+                });
+            }
+            // J2: eviction is unanchored destructive re-ingest machinery — it has
+            // no place in a veracity CAS. Reject LOUD, mirroring the adapter.
+            if !cs.evict_file_paths.is_empty() {
+                return Err(StorageError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "VeracityWrite batch carries evict_file_paths".to_string(),
+                });
+            }
+            // (a) working-band reject — a VeracityWrite targets a COMMITTED paper
+            //     root, so a working-band snapshot (N*SCALE + seq, seq>0) is a
+            //     caller bug `reconcile` would destroy (MAJOR-2). Scans BOTH window
+            //     ends of every node/edge like the adapter's reject_working_band
+            //     (K1 probe5: a committed start closed into the working band is the
+            //     reconcile-RESURRECTION shape), and raises the typed
+            //     WorkingBandApply variant, not a Backend-wrapped stand-in (G2 —
+            //     the double must match the adapter's typed reject exactly).
+            if let Some(bad) = working_band_offender(&cs) {
+                return Err(StorageError::WorkingBandApply { version_start: bad });
+            }
+            // (b) advance requirement (DL-46.3): every anchored node's batch row
+            //     must strictly advance past its anchor, must be PRESENT, and must
+            //     land OPEN at HEAD (G4 — a closed window is a silent eviction).
+            for (id, anchor) in anchors {
+                let Some(node) = cs.nodes.iter().find(|n| &n.core.id == id) else {
+                    return Err(StorageError::CasDrift {
+                        id: id.clone(),
+                        detail: "veracity anchor names a node absent from the batch".to_string(),
+                    });
+                };
+                if node.version.version_end.is_some() {
+                    return Err(StorageError::CasDrift {
+                        id: id.clone(),
+                        detail: "veracity write batch row is closed but must land open at HEAD"
+                            .to_string(),
+                    });
+                }
+                if node.version.version_start <= anchor.expected_version_start {
+                    return Err(StorageError::CasDrift {
+                        id: id.clone(),
+                        detail: "veracity write must advance version_start".to_string(),
+                    });
+                }
+            }
+        }
+        // (c) batch-must-contain-gated-node (both intents).
+        if !cs.nodes.iter().any(|n| n.core.id == expect.node_id) {
+            return Err(StorageError::CasDrift {
+                id: expect.node_id.clone(),
+                detail: "changeset does not contain the CAS-expected node".to_string(),
+            });
+        }
+
+        // ONE guard held across gate + graft + write (DL-46.5 axis 3): dropping
+        // it and re-locking in a separate `apply` would reopen a TOCTOU window a
+        // real single-writer transaction closes.
+        let mut inner = self
+            .inner
+            .lock()
+            .expect("self-test mutex is never poisoned");
+
+        // Gate — intent-selected, mirroring the libsql adapter (M4). `Structural`
+        // checks ONE node on version_start + `region_hash`; `VeracityWrite` checks
+        // EVERY anchored node in the map on version_start + `content_fingerprint`
+        // (DL-46.1), any drifted OR absent open row a LOUD `CasDrift`.
+        //
+        // The lookup is SCOPE-FILTERED (G3a — mirrors the adapter's open_cas_row
+        // scope_kind/artifact_id/branch filter) and DUPLICATE-DETECTING (G3b — a
+        // second open row for one identity is corrupt lineage, LOUD like the
+        // adapter, never a CAS against an arbitrary one).
+        let cs_scope = cs.scope.clone();
+        let open_row = |inner: &Inner, id: &NodeId| -> Result<Option<Node>, StorageError> {
+            let mut matches = inner.rows.iter().filter(|row| {
+                row.node.version.is_open()
+                    && row.node.core.scope == cs_scope
+                    && &row.node.core.id == id
+            });
+            let first = matches.next().map(|row| row.node.clone());
+            if first.is_some() && matches.next().is_some() {
+                return Err(StorageError::CasDrift {
+                    id: id.clone(),
+                    detail: "multiple open rows for identity (corrupt version lineage)".to_string(),
+                });
+            }
+            Ok(first)
+        };
+        match &expect.intent {
+            CasIntent::Structural {
+                expected_region_hash,
+            } => {
+                let Some(row) = open_row(&inner, &expect.node_id)? else {
+                    return Err(StorageError::CasDrift {
+                        id: expect.node_id.clone(),
+                        detail: "no open row for node identity".to_string(),
+                    });
+                };
+                if row.version.version_start != expect.expected_version_start {
+                    return Err(StorageError::CasDrift {
+                        id: expect.node_id.clone(),
+                        detail: "version_start drifted".to_string(),
+                    });
+                }
+                let region = row.core.locator.as_ref().map(|l| &l.region_hash);
+                if region != Some(expected_region_hash) {
                     return Err(StorageError::CasDrift {
                         id: expect.node_id.clone(),
                         detail: "region_hash drifted".to_string(),
                     });
                 }
             }
-
-            // Enrichment graft (trait contract): a concurrent in-place summary
-            // submit is invisible to the gate above, so the batch's enrichment
-            // is replaced by each identity's CURRENT open-row enrichment —
-            // mirroring the libsql adapter's same-transaction graft.
-            for node in &mut cs.nodes {
-                if let Some(open) = inner.rows.iter().find(|row| {
-                    row.node.version.is_open()
-                        && row.node.core.scope == node.core.scope
-                        && row.node.core.id == node.core.id
-                }) {
-                    node.enrichment = open.node.enrichment.clone();
+            CasIntent::VeracityWrite { anchors } => {
+                for (id, anchor) in anchors {
+                    let Some(row) = open_row(&inner, id)? else {
+                        return Err(StorageError::CasDrift {
+                            id: id.clone(),
+                            detail: "no open row for node identity".to_string(),
+                        });
+                    };
+                    if row.version.version_start != anchor.expected_version_start {
+                        return Err(StorageError::CasDrift {
+                            id: id.clone(),
+                            detail: "version_start drifted".to_string(),
+                        });
+                    }
+                    if row.core.content_fingerprint() != anchor.expected_content_hash {
+                        return Err(StorageError::CasDrift {
+                            id: id.clone(),
+                            detail: "content_hash drifted".to_string(),
+                        });
+                    }
                 }
             }
         }
-        self.apply(cs).await
+
+        // Same-transaction graft (trait contract): a concurrent in-place summary
+        // submit / veracity write is invisible to the gate above, so each batch
+        // node's `enrichment` — and, EXCEPT for the VeracityWrite anchored nodes,
+        // its `veracity` — is replaced by the identity's CURRENT open-row value.
+        // Mirroring the adapter's veracity graft IS M4.
+        for node in &mut cs.nodes {
+            // Scope is already baked into `open_row` (G3a), so the graft reads the
+            // same scoped open row the gate validated.
+            if let Some(open) = open_row(&inner, &node.core.id)? {
+                node.enrichment = open.enrichment.clone();
+                let keep_caller_veracity = match &expect.intent {
+                    CasIntent::VeracityWrite { anchors } => anchors.contains_key(&node.core.id),
+                    CasIntent::Structural { .. } => false,
+                };
+                if !keep_caller_veracity {
+                    node.core.veracity = open.core.veracity;
+                }
+            }
+        }
+
+        apply_locked(&mut inner, &cs)
     }
 
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
@@ -427,22 +856,51 @@ impl Storage for InMemoryStorage {
         }
     }
 
-    fn edges(&self, _q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
-        // The contract suite covers node semantics only (edge coverage is
-        // each adapter's own responsibility, per `fixtures::make_changeset`
-        // doc comment) — an always-empty stream still satisfies the trait
-        // and object-safety without pretending to a behavior nothing here
-        // exercises.
-        stream::iter(std::iter::empty()).boxed()
+    fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        // Real edge reads now the double writes edges through the same
+        // close/upsert path as nodes (J4) — the port suite's edge invariants
+        // (forward-only, dup reject, post-reject state) read these back.
+        let inner = self
+            .inner
+            .lock()
+            .expect("self-test mutex is never poisoned");
+        let rows = Self::matching_edges(&inner, &q);
+        drop(inner);
+        stream::iter(rows.into_iter().map(|row| Ok(row.edge))).boxed()
     }
 
     async fn edges_page(
         &self,
-        _q: EdgeQuery,
-        _limit: NonZeroU32,
-        _after: Option<Cursor>,
+        q: EdgeQuery,
+        limit: NonZeroU32,
+        after: Option<Cursor>,
     ) -> Result<Page<Edge>, StorageError> {
-        Ok(Page::complete(Vec::new()))
+        let inner = self
+            .inner
+            .lock()
+            .expect("self-test mutex is never poisoned");
+        let rows = Self::matching_edges(&inner, &q);
+        drop(inner);
+
+        let after_seq = after.as_ref().map(Self::seq_from_cursor);
+        let remaining: Vec<StoredEdge> = rows
+            .into_iter()
+            .filter(|row| after_seq.is_none_or(|a| row.seq > a))
+            .collect();
+
+        let limit = limit.get() as usize;
+        if remaining.len() > limit {
+            let last_seq = remaining[limit - 1].seq;
+            let items = remaining
+                .into_iter()
+                .take(limit)
+                .map(|row| row.edge)
+                .collect();
+            Ok(Page::truncated(items, Self::cursor_for(last_seq)))
+        } else {
+            let items = remaining.into_iter().map(|row| row.edge).collect();
+            Ok(Page::complete(items))
+        }
     }
 
     async fn dep_drift(&self, _r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
@@ -495,11 +953,21 @@ impl Storage for InMemoryStorage {
             node_count += 1;
             max_snapshot = max_snapshot.max(row.node.version.version_start.value());
         }
-        // This backend stores NO edges (see `edges`), so `edge_count` is a
-        // truthful 0 for its own state — never a fabricated count.
+        // Open (HEAD) edge rows only — the same predicate as nodes (J4), so the
+        // marker reflects the double's real edge state, never a fabricated 0.
+        let mut edge_count: u64 = 0;
+        for row in inner
+            .edges
+            .iter()
+            .filter(|row| row.edge.version.is_open())
+            .filter(|row| scope.as_ref().is_none_or(|s| &row.edge.scope == s))
+        {
+            edge_count += 1;
+            max_snapshot = max_snapshot.max(row.edge.version.version_start.value());
+        }
         Ok(GraphHead {
             node_count,
-            edge_count: 0,
+            edge_count,
             max_snapshot,
         })
     }

@@ -325,9 +325,11 @@ pub fn cas_expectation(existing: &Node) -> Result<CasExpectation, ReingestError>
     Ok(CasExpectation {
         node_id: existing.core.id.clone(),
         expected_version_start: existing.version.version_start,
-        expected_region_hash: locator.region_hash.clone(),
-        // GDD structural re-ingest — the default region+version anchored CAS.
-        intent: CasIntent::Structural,
+        // GDD structural re-ingest — the region+version anchored CAS; the region
+        // anchor now lives INSIDE the intent (DL-46.2).
+        intent: CasIntent::Structural {
+            expected_region_hash: locator.region_hash.clone(),
+        },
     })
 }
 

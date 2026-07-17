@@ -156,6 +156,24 @@ pub enum StorageError {
     #[error("activation side-table is not supported by this storage adapter")]
     ActivationUnsupported,
 
+    /// [`crate::traits::Storage::apply_cas`] under
+    /// [`crate::CasIntent::VeracityWrite`] (or a plain [`crate::traits::Storage::apply`])
+    /// was handed a batch minting a node/edge at a GDD *working-band* snapshot
+    /// (`>= SCALE`, off a committed `SCALE` boundary). A veracity write / general
+    /// apply targets COMMITTED content, so a working-band row is exactly the
+    /// residue the next ingest's `reconcile_working_band` would silently DESTROY
+    /// (DL-43 MAJOR-2) — rejected LOUD with zero writes. Distinct from
+    /// [`StorageError::WorkingAdvance`], the LEGITIMATE GDD edit primitive: this
+    /// is the general/veracity path refusing working-band residue it must never
+    /// create. Callers branch on the VARIANT, never `Display` text.
+    #[error(
+        "apply rejected: version_start {version_start} is a GDD working band (>= SCALE, off a committed boundary) — working-band writes go through advance_working/promote_working"
+    )]
+    WorkingBandApply {
+        /// The offending packed `version_start`.
+        version_start: i64,
+    },
+
     /// An adapter-internal failure (transport, driver, serialization) that
     /// callers cannot branch on by variant — wrapped opaquely so this crate
     /// never needs to depend on `libsql`/driver crates to express it.

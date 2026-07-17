@@ -279,6 +279,9 @@ impl From<LibsqlError> for hylla_storage::StorageError {
             LibsqlError::WorkingAdvanceEmptySet => {
                 hylla_storage::StorageError::WorkingAdvanceEmptySet
             }
+            LibsqlError::WorkingBandApply { version_start } => {
+                hylla_storage::StorageError::WorkingBandApply { version_start }
+            }
             other => hylla_storage::StorageError::Backend(Box::new(other)),
         }
     }

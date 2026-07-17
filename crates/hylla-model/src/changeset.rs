@@ -39,9 +39,13 @@ pub enum ChangeSetError {
 pub struct ChangeSet {
     /// The scope this batch writes into.
     pub scope: Scope,
-    /// File paths whose previously-ingested nodes/edges should be evicted
-    /// (closed out) as part of this same atomic write — e.g. a file deleted
-    /// or fully re-parsed since the last ingest.
+    /// File paths whose previously-ingested NODES should be evicted (closed
+    /// out) as part of this same atomic write — e.g. a file deleted or fully
+    /// re-parsed since the last ingest. The adapter's eviction closes NODE
+    /// windows ONLY (`apply.rs` `write_batch`); incident EDGE windows are left
+    /// open today (read-side endpoint-existence defenses hold — WG1). Whether
+    /// eviction should also close incident edges is a DEFERRED decision
+    /// (`docs/DEFERRED.md` AF7 item (e) + WG1), not current behavior.
     pub evict_file_paths: Vec<Utf8PathBuf>,
     /// Nodes to upsert.
     pub nodes: Vec<Node>,

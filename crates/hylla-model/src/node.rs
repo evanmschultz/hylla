@@ -19,12 +19,93 @@
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 use thiserror::Error;
+use xxhash_rust::xxh64::xxh64;
 
 use crate::enrichment::Enrichment;
 use crate::ids::NodeId;
-use crate::locator::{Locator, LocatorError};
+use crate::locator::{HashHex, Locator, LocatorError};
 use crate::scope::Scope;
 use crate::snapshot::SnapshotWindow;
+
+/// Deterministic xxHash64 fingerprint of a node's CONTENT-defining fields — the
+/// second CAS anchor a locator-less paper root has (DL-44), keyed alongside
+/// `version_start` on the [`crate::ChangeSet`] §14.4 `VeracityWrite` path.
+///
+/// WHY it exists: `version_start` alone is NOT a sufficient CAS token for a
+/// veracity write. A same-`version_start` in-place re-apply (the idempotent /
+/// crash wipe+redo path) mutates a paper root's content WITHOUT advancing the
+/// snapshot, so a stale-read veracity CAS gated on `version_start` only would
+/// pass and clobber the concurrent re-ingest (DL-43 MAJOR-1). A code node closes
+/// this via its locator's `region_hash`; a paper root has no locator, so this
+/// content fingerprint IS its region-hash analog (the GDD anchor idiom).
+///
+/// WHAT it covers: exactly the STRUCTURAL content a re-ingest rewrites — `kind`,
+/// `name`, `content`, and (when present) the locator's stable primitives
+/// (`file_path` + the region/file hashes + the node's own byte extent; `line`/
+/// `col` excluded, see the locator block below). It
+/// DELIBERATELY excludes `veracity` and `enrichment`: those are the grafted
+/// weights (`apply_cas` carries the open row's values forward), so a legitimate
+/// in-place enrichment/veracity submit at the same `version_start` must NOT read
+/// as content drift, and the veracity write itself changes `veracity` (folding
+/// it in would make the CAS self-defeatingly always-mismatch).
+///
+/// Length-prefixed field framing (u64 LE len ‖ bytes) makes the byte stream
+/// injective, so no two distinct field tuples collide by concatenation
+/// (`"ab"+"c"` ≠ `"a"+"bc"`). Presence tags (`0`/`1`) keep `content: None`
+/// distinct from `content: Some("")` and a located node distinct from a
+/// locator-less one.
+#[must_use]
+pub fn content_fingerprint(
+    kind: &str,
+    name: &str,
+    content: Option<&str>,
+    locator: Option<&Locator>,
+) -> HashHex {
+    fn push(buf: &mut Vec<u8>, bytes: &[u8]) {
+        buf.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        buf.extend_from_slice(bytes);
+    }
+
+    let mut buf: Vec<u8> = Vec::new();
+    push(&mut buf, kind.as_bytes());
+    push(&mut buf, name.as_bytes());
+    match content {
+        Some(c) => {
+            buf.push(1);
+            push(&mut buf, c.as_bytes());
+        }
+        None => buf.push(0),
+    }
+    match locator {
+        Some(l) => {
+            buf.push(1);
+            // `file_path` IS structural content: a re-ingest that relocates a
+            // node to a new path rewrites it (DL-46.4), so a same-`version_start`
+            // in-place move must read as content drift and reject a stale
+            // VeracityWrite CAS — folding the path in is what makes it. `start_
+            // line/col`/`end_line/col` are excluded as DERIVED/REDUNDANT, NOT as
+            // upstream-edit-drift protection: they are a line-oriented presentation
+            // of the SAME positions `start_byte`/`end_byte` already pin exactly, so
+            // folding them in adds no discriminating power (two rows equal on the
+            // byte extent are equal on line/col too). The anchor is NOT
+            // upstream-edit-stable in any case — `file_raw_hash`/`file_norm_hash`
+            // are ALREADY folded in, so any file change drifts the fingerprint
+            // regardless; line/col would merely duplicate the byte extent, never
+            // guard a drift.
+            push(&mut buf, l.file_path.as_str().as_bytes());
+            push(&mut buf, l.region_hash.as_str().as_bytes());
+            push(&mut buf, l.file_raw_hash.as_str().as_bytes());
+            push(&mut buf, l.file_norm_hash.as_str().as_bytes());
+            buf.extend_from_slice(&l.start_byte.to_le_bytes());
+            buf.extend_from_slice(&l.end_byte.to_le_bytes());
+        }
+        None => buf.push(0),
+    }
+    // xxh64 → exactly 16 lowercase-hex chars, the `HashHex` well-formedness
+    // contract; the parse can never fail for a `{:016x}` u64 rendering.
+    HashHex::parse(format!("{:016x}", xxh64(&buf, 0)))
+        .expect("xxh64 renders as 16 lowercase-hex chars")
+}
 
 /// The per-item validation contract for anything a `ChangeSet` can carry.
 ///
@@ -125,6 +206,24 @@ pub struct NodeCore {
     pub veracity: Option<f32>,
 }
 
+impl NodeCore {
+    /// This node's [`content_fingerprint`] — the §14.4 `VeracityWrite` CAS
+    /// content anchor (DL-44). The caller-side counterpart to the gate's
+    /// row-derived hash: a retraction-pipeline writer reads a paper root, calls
+    /// this on what it read, and passes the result as its CAS expectation so a
+    /// concurrent same-`version_start` content mutation is caught, never
+    /// clobbered.
+    #[must_use]
+    pub fn content_fingerprint(&self) -> HashHex {
+        content_fingerprint(
+            &self.kind,
+            &self.name,
+            self.content.as_deref(),
+            self.locator.as_ref(),
+        )
+    }
+}
+
 impl Validate for NodeCore {
     type Error = NodeError;
 
@@ -214,6 +313,79 @@ mod tests {
     #[test]
     fn well_formed_node_core_validates() {
         assert!(node_core().validate().is_ok());
+    }
+
+    #[test]
+    fn content_fingerprint_is_deterministic_and_16_lowercase_hex() {
+        let a = node_core().content_fingerprint();
+        let b = node_core().content_fingerprint();
+        assert_eq!(a, b, "same inputs must hash identically");
+        assert_eq!(a.as_str().len(), 16, "xxh64 renders as 16 hex chars");
+        assert!(
+            a.as_str()
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+            "HashHex form is lowercase hex"
+        );
+    }
+
+    #[test]
+    fn content_fingerprint_tracks_content_but_ignores_veracity_and_enrichment() {
+        let base = node_core();
+        // veracity is a grafted weight, NOT content — must not perturb the hash.
+        let mut veracity_only = base.clone();
+        veracity_only.veracity = Some(0.7);
+        assert_eq!(
+            base.content_fingerprint(),
+            veracity_only.content_fingerprint(),
+            "veracity is excluded from the content anchor"
+        );
+        // Any real content change MUST move the hash (the DL-44 anchor's point).
+        let mut mutated = base.clone();
+        mutated.content = Some("new body".into());
+        assert_ne!(
+            base.content_fingerprint(),
+            mutated.content_fingerprint(),
+            "a content mutation must change the fingerprint"
+        );
+        // None vs Some("") are distinct (presence tag), not conflated.
+        let mut empty = base.clone();
+        empty.content = Some(String::new());
+        assert_ne!(
+            base.content_fingerprint(),
+            empty.content_fingerprint(),
+            "content None must not collide with Some(\"\")"
+        );
+    }
+
+    #[test]
+    fn content_fingerprint_tracks_file_path_but_ignores_line_col() {
+        let base = node_core();
+        // DL-46.4: a re-ingest that relocates the node to a new path REWRITES it,
+        // so the path is structural content — moving it must change the anchor.
+        let mut moved = base.clone();
+        moved.locator.as_mut().unwrap().file_path = Utf8PathBuf::from("src/other.rs");
+        assert_ne!(
+            base.content_fingerprint(),
+            moved.content_fingerprint(),
+            "a file_path change must move the fingerprint"
+        );
+        // line/col are derived presentations that shift on an unrelated edit
+        // ABOVE the node (byte extent unchanged) — they must NOT perturb the
+        // anchor, or an upstream edit would spuriously reject a stale CAS.
+        let mut shifted = base.clone();
+        {
+            let l = shifted.locator.as_mut().unwrap();
+            l.start_line += 5;
+            l.start_col += 2;
+            l.end_line += 5;
+            l.end_col += 2;
+        }
+        assert_eq!(
+            base.content_fingerprint(),
+            shifted.content_fingerprint(),
+            "a line/col shift with an unchanged byte extent must not move the fingerprint"
+        );
     }
 
     #[test]

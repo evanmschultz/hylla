@@ -13,11 +13,13 @@
 //! `ChangeSet` lands atomically or not at all (SPEC "the sole atomic write
 //! primitive" ruling).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use hylla_model::{
     ApplyReport, ChangeSet, ConfidenceTier, Edge, Enrichment, EnrichmentStatus, Locator, Node,
-    Snapshot, SnapshotWindow,
+    NodeId, Snapshot, SnapshotWindow,
 };
-use hylla_storage::{CasExpectation, CasIntent};
+use hylla_storage::{CasExpectation, CasIntent, VeracityAnchor};
 use libsql::{Transaction, TransactionBehavior};
 
 use crate::{LibsqlError, LibsqlStorage, scope_columns};
@@ -116,16 +118,29 @@ impl LibsqlStorage {
     /// time. A concurrent summary submit or veracity write is therefore never
     /// silently reverted (lost update).
     ///
-    /// Intent ([`CasExpectation::intent`]): `Structural` (default) is the GDD
-    /// re-ingest above. `VeracityWrite` (§14.4 external-fact path) flips two
-    /// things — the gate keys on `version_start` ALONE (the target is a
-    /// locator-less paper root with no `region_hash`), and the graft KEEPS the
-    /// caller's `veracity` for `expect.node_id` (that caller IS the authority),
-    /// while still grafting enrichment + every sibling's veracity forward.
+    /// Intent ([`CasExpectation::intent`]): `Structural` is the GDD re-ingest
+    /// above — gates ONE node on `version_start` + `region_hash`. `VeracityWrite`
+    /// (§14.4 external-fact path) differs on four axes — the gate keys a PER-NODE
+    /// anchor MAP (DL-46.1): every anchored id (gated root + authoritative
+    /// siblings) is checked in-txn on `version_start` + `content_hash` (a
+    /// locator-less paper root has no `region_hash`, so its
+    /// [`hylla_model::content_fingerprint`] is the second anchor, DL-44), and an
+    /// absent/evicted anchored node is a LOUD `CasDrift` (no resurrection); the
+    /// graft KEEPS the caller's `veracity` for EVERY anchored id (a multi-paper
+    /// batch, MAJOR-3) while grafting enrichment + unnamed nodes' veracity
+    /// forward; each anchored batch row MUST ADVANCE past its anchor (DL-46.3, so
+    /// a same-version in-place veracity write cannot silently clobber a competing
+    /// writer); and the working-band exemption does NOT apply (a committed paper
+    /// root, MAJOR-2).
     ///
     /// # Errors
-    /// - [`LibsqlError::CasDrift`] if `expect`'s node has no open row, drifted
-    ///   its `version_start`, or drifted its `region_hash`.
+    /// - [`LibsqlError::CasDrift`] if an anchored node has no open row, drifted
+    ///   its `version_start`/`region_hash`/`content_hash`, a `VeracityWrite`
+    ///   batch row failed to advance past its anchor (DL-46.3), `cs` omits
+    ///   `expect.node_id`, or `cs` carries a DUPLICATE node identity (H1 — the
+    ///   ordered ON CONFLICT upsert would silently clobber the CAS-anchored row).
+    /// - [`LibsqlError::WorkingBandApply`] if a `VeracityWrite` batch mints at a
+    ///   GDD working-band snapshot (MAJOR-2).
     /// - Every error [`LibsqlStorage::apply`] can raise (validation, scope,
     ///   version, backend), plus [`LibsqlError::Backend`] if transient lock
     ///   contention outlives [`CAS_BUSY_MAX_ATTEMPTS`] fresh-transaction
@@ -135,12 +150,65 @@ impl LibsqlStorage {
         cs: ChangeSet,
         expect: CasExpectation,
     ) -> Result<ApplyReport, LibsqlError> {
-        let mut cs = cs;
         let batch_version = validate_batch(&cs)?;
 
-        // The CAS is single-node structural re-ingest: the batch MUST carry
-        // the node it gates, or the expectation is meaningless (fail-loud
-        // rather than silently CAS one node while writing an unrelated batch).
+        // H1 (runtime-proven BLOCKER): a CAS batch carrying TWO rows for one node
+        // identity is a caller bug the ordered ON CONFLICT upsert would resolve as
+        // a silent in-place clobber — reject BOTH intents up-front, before any of
+        // the version/working-band checks (`reject_non_advancing_veracity` inspects
+        // only the `.find()`-first row, so a `[thing@v2 open, thing@v2 closed@v3]`
+        // batch would otherwise slip the gate and land the identity dead).
+        reject_duplicate_cas_identity(&cs)?;
+
+        // A VeracityWrite (§14.4) targets a COMMITTED paper root, so — unlike the
+        // legitimate working-band Structural GDD edit this CAS otherwise exempts —
+        // a working-band snapshot in its batch is a caller bug that `reconcile`
+        // would silently destroy (or an unrelated `promote` would re-stamp): DL-43
+        // MAJOR-2. Reject it LOUD, before any transaction opens. The batch must
+        // also ADVANCE each anchored node past its expected `version_start`
+        // (DL-46.3): a same-version in-place veracity write does not close a
+        // window, so two competing same-version writers would both pass the gate
+        // and the second would silently clobber the first — forcing an advance
+        // makes them collide on the version anchor instead.
+        if let CasIntent::VeracityWrite { anchors } = &expect.intent {
+            // The anchor map IS the veracity CAS (G1/DL-46.1): an EMPTY map gates
+            // nothing (a silent no-CAS write of caller veracity), and a map that
+            // OMITS the gated root leaves `expect.node_id`'s veracity ungated —
+            // and, worse, `graft_open_carryforward` would then compute
+            // `keep_caller_veracity = false` for the gated root and SILENTLY
+            // REVERT it to the open row's value. Both are caller bugs, rejected
+            // LOUD before any transaction opens (mis-keyed map can no longer
+            // silently revert the gated root's veracity).
+            if anchors.is_empty() {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "VeracityWrite anchors map is empty (gates no node)".to_string(),
+                });
+            }
+            if !anchors.contains_key(&expect.node_id) {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "VeracityWrite anchors map omits the gated node_id (its veracity would be ungated / silently grafted away)".to_string(),
+                });
+            }
+            // J2: eviction is re-ingest machinery — an UNANCHORED, destructive
+            // window-close (`write_batch` closes every open row under the path
+            // before this batch's rows land). A VeracityWrite gates ONE committed
+            // paper root; letting it also carry `evict_file_paths` would slip a
+            // CAS-unprotected mass close past the anchor. Reject LOUD, zero writes.
+            if !cs.evict_file_paths.is_empty() {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "VeracityWrite batch carries evict_file_paths (unanchored destructive close has no place in a veracity CAS)".to_string(),
+                });
+            }
+            reject_working_band(&cs)?;
+            reject_non_advancing_veracity(&cs, anchors)?;
+        }
+
+        // The CAS gates `expect.node_id`: the batch MUST carry it, or the
+        // expectation is meaningless (fail-loud rather than silently CAS one node
+        // while writing an unrelated batch).
         if !cs.nodes.iter().any(|n| n.core.id == expect.node_id) {
             return Err(LibsqlError::CasDrift {
                 id: expect.node_id,
@@ -156,10 +224,33 @@ impl LibsqlStorage {
         let mut attempt: u32 = 0;
         loop {
             attempt += 1;
-            let tx = self
+            // Per-attempt graft target (G5): the graft OVERWRITES enrichment +
+            // (non-authoritative) veracity in place, so a retry must start from
+            // the PRISTINE caller batch. Mutating a single shared `cs` across
+            // attempts would leak attempt-N's grafted values into attempt-(N+1)'s
+            // no-open-row branch (where the graft leaves the node untouched),
+            // silently writing a stale carried-forward value instead of the
+            // caller's original. Cloning per attempt keeps each retry a fresh
+            // fresh-transaction read (SPEC §6.7.6.2), not a mutation-accreting one.
+            let mut cs_attempt = cs.clone();
+
+            // Open the gate transaction under the SAME bounded lock-retry as the
+            // rest of the CAS path (G6): a transient BUSY/LOCKED on the BEGIN
+            // IMMEDIATE itself is retryable, not an immediate hard failure.
+            let tx = match self
                 .conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
-                .await?;
+                .await
+            {
+                Ok(tx) => tx,
+                Err(e) => {
+                    let err = LibsqlError::Backend(e);
+                    if is_retryable_lock(&err) && attempt < CAS_BUSY_MAX_ATTEMPTS {
+                        continue;
+                    }
+                    return Err(err);
+                }
+            };
 
             match cas_gate(&tx, scope_kind, artifact_id, branch, &expect).await {
                 Ok(()) => {}
@@ -181,7 +272,7 @@ impl LibsqlStorage {
                 scope_kind,
                 artifact_id,
                 branch,
-                &mut cs.nodes,
+                &mut cs_attempt.nodes,
                 &expect,
             )
             .await
@@ -194,17 +285,25 @@ impl LibsqlStorage {
                 Err(e) => return Err(e),
             }
 
-            let windows_closed =
-                match write_batch(&tx, &cs, scope_kind, artifact_id, branch, batch_version).await {
-                    Ok(n) => n,
-                    Err(e) if is_retryable_lock(&e) && attempt < CAS_BUSY_MAX_ATTEMPTS => {
-                        drop(tx);
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                };
+            let windows_closed = match write_batch(
+                &tx,
+                &cs_attempt,
+                scope_kind,
+                artifact_id,
+                branch,
+                batch_version,
+            )
+            .await
+            {
+                Ok(n) => n,
+                Err(e) if is_retryable_lock(&e) && attempt < CAS_BUSY_MAX_ATTEMPTS => {
+                    drop(tx);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
 
-            let mut report = ApplyReport::for_changeset(&cs);
+            let mut report = ApplyReport::for_changeset(&cs_attempt);
             report.windows_closed = windows_closed;
 
             match tx.commit().await {
@@ -257,30 +356,164 @@ fn is_gdd_working_band(s: Snapshot) -> bool {
 }
 
 /// Rejects a [`ChangeSet`] (the GENERAL, non-GDD write unit) whose any
-/// node/edge `version_start` lands in a GDD working band — the systemic guard
-/// that closes the raw-`+1` mint class (F1): such a row is exactly what the
-/// next ingest's `reconcile_working_band` DESTROYS, so accepting it is silent
-/// data loss. Working-band writes are legitimate ONLY through
-/// `advance_working`/`promote_working` (the GDD leg), never `apply`. Checked
-/// BEFORE any write, so a rejection guarantees zero writes.
+/// node/edge `version_start` OR `version_end` lands in a GDD working band — the
+/// systemic guard that closes the raw-`+1` mint class (F1): such a row is
+/// exactly what the next ingest's `reconcile_working_band` mutates, so
+/// accepting it is silent data loss. Working-band writes are legitimate ONLY
+/// through `advance_working`/`promote_working` (the GDD leg), never `apply`.
+/// Checked BEFORE any write, so a rejection guarantees zero writes.
 ///
-/// NOT applied to `apply_cas`: that is the GDD graph-leg CAS primitive and its
-/// working-band writes are the legitimate edit path this guard exempts.
+/// Both window ends are scanned (K1, runtime-proven probe5): a committed
+/// `version_start` closed INTO the working band (`version_end % SCALE != 0`) is
+/// NOT the row `reconcile_working_band` deletes — it is the row reconcile
+/// RESURRECTS (`UPDATE ... SET version_end = NULL`, [`crate::reconcile`]). A
+/// `VeracityWrite` batch carrying an unnamed sibling closed at a working-band
+/// `version_end` thus passed the old `version_start`-only scan (`Ok`), then the
+/// next ingest re-opened the closed window — a phantom resurrection the CAS
+/// exists to forbid. Scanning `version_end` too rejects it LOUD, zero writes.
+///
+/// Applied to `apply_cas` ONLY under [`CasIntent::VeracityWrite`] (a committed
+/// paper-root write, DL-43 MAJOR-2): the `Structural` GDD graph-leg arm is
+/// EXEMPT because its working-band writes are the legitimate edit path.
 ///
 /// # Errors
-/// [`LibsqlError::WorkingBandApply`] carrying the first offending
-/// `version_start`.
+/// [`LibsqlError::WorkingBandApply`] carrying the first offending snapshot (its
+/// `version_start` field is the window-end value when the end is the offender —
+/// the offending snapshot, not necessarily a start).
 fn reject_working_band(cs: &ChangeSet) -> Result<(), LibsqlError> {
-    let offender = cs
+    // Flatten each window to BOTH its ends: a committed start closed into the
+    // working band is a reconcile-resurrection hazard, not just a working start.
+    let node_snaps = cs
         .nodes
         .iter()
-        .map(|n| n.version.version_start)
-        .chain(cs.edges.iter().map(|e| e.version.version_start))
+        .flat_map(|n| std::iter::once(n.version.version_start).chain(n.version.version_end));
+    let edge_snaps = cs
+        .edges
+        .iter()
+        .flat_map(|e| std::iter::once(e.version.version_start).chain(e.version.version_end));
+    let offender = node_snaps
+        .chain(edge_snaps)
         .find(|s| is_gdd_working_band(*s));
     if let Some(s) = offender {
         return Err(LibsqlError::WorkingBandApply {
             version_start: s.value(),
         });
+    }
+    Ok(())
+}
+
+/// Rejects an `apply_cas` batch carrying TWO rows for the SAME node identity
+/// (H1, runtime-proven BLOCKER). [`write_batch`] applies batch rows IN ORDER,
+/// each an idempotent `ON CONFLICT (… version_start) DO UPDATE` upsert; a second
+/// row at the same `version_start` OVERWRITES the first in place — INCLUDING its
+/// `version_end` and `veracity`. A CAS batch `[thing@v2 open veracity=0.9,
+/// thing@v2 closed-at-v3]` thus passes [`reject_non_advancing_veracity`] (which
+/// inspects only the `.find()`-first row) yet lands the identity with NO open row
+/// and its veracity DESTROYED — a silent success the CAS exists to forbid. The
+/// general [`LibsqlStorage::apply`] path tolerates same-identity rows (documented
+/// last-wins in-place upsert), but a CAS gates ONE anchored lineage, so a
+/// duplicate is ALWAYS a caller bug here — rejected for BOTH intents. Checked
+/// BEFORE any transaction opens, so a rejection guarantees zero writes.
+///
+/// The SAME clobber hazard exists for EDGES (J1, runtime-proven `dupattack2`):
+/// [`apply_edge`]'s `ON CONFLICT (scope_kind, artifact_id, branch, from_id, to_id,
+/// edge_family, relation_kind, version_start) DO UPDATE` upsert lets a second batch
+/// row for one edge identity clobber the first in place — a batch
+/// `[E@v2 open, E@v2 closed-at-v3]` lands the edge with NO open row (HEAD edge
+/// count 0) yet returns `Ok`. Edge duplicates are keyed on the identity tuple
+/// MINUS `version_start` (scope is uniform per batch, [`validate_batch`]),
+/// mirroring the ON CONFLICT target EXACTLY, so two rows for one lineage at ANY
+/// version reject.
+///
+/// # Errors
+/// [`LibsqlError::CasDrift`] naming the first duplicated node/edge identity.
+fn reject_duplicate_cas_identity(cs: &ChangeSet) -> Result<(), LibsqlError> {
+    let mut seen: BTreeSet<&NodeId> = BTreeSet::new();
+    for node in &cs.nodes {
+        if !seen.insert(&node.core.id) {
+            return Err(LibsqlError::CasDrift {
+                id: node.core.id.clone(),
+                detail: "apply_cas batch carries multiple rows for one node identity \
+                         (ordered ON CONFLICT upsert would silently clobber the CAS-anchored row)"
+                    .to_string(),
+            });
+        }
+    }
+    // Edge identity = the ON CONFLICT key minus `version_start`:
+    // (from, to, edge_family, relation_kind). Empty-string encodes
+    // `relation_kind = None`, exactly as `apply_edge` stores it.
+    let mut seen_edges: BTreeSet<(&str, &str, &str, &str)> = BTreeSet::new();
+    for edge in &cs.edges {
+        let key = (
+            edge.from.as_str(),
+            edge.to.as_str(),
+            edge.edge_family.as_str(),
+            edge.relation_kind.as_deref().unwrap_or(""),
+        );
+        if !seen_edges.insert(key) {
+            return Err(LibsqlError::CasDrift {
+                id: edge.from.clone(),
+                detail: format!(
+                    "apply_cas batch carries multiple rows for one edge identity \
+                     ({}->{} family={} relation={}) — ordered ON CONFLICT upsert would \
+                     silently clobber the CAS-anchored lineage",
+                    edge.from.as_str(),
+                    edge.to.as_str(),
+                    edge.edge_family.as_str(),
+                    edge.relation_kind.as_deref().unwrap_or("<none>"),
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Rejects a [`CasIntent::VeracityWrite`] batch that does NOT strictly advance an
+/// anchored node past its `expected_version_start` (DL-46.3). A same-`version_start`
+/// veracity write upserts IN PLACE (no window close), so two writers reading the
+/// same open row would both pass the gate and the second would silently clobber
+/// the first (lost update). Requiring an advance makes the second collide on the
+/// version anchor instead. Checked BEFORE any transaction opens, so a rejection
+/// guarantees zero writes; a caller retries idempotency by read-check-skip, never
+/// a re-issued same-version write.
+///
+/// # Errors
+/// [`LibsqlError::CasDrift`] naming the first anchored node whose batch row fails
+/// to advance (or is absent from the batch — an anchored node whose veracity the
+/// caller claims to write MUST be present to write it).
+fn reject_non_advancing_veracity(
+    cs: &ChangeSet,
+    anchors: &BTreeMap<NodeId, VeracityAnchor>,
+) -> Result<(), LibsqlError> {
+    for (id, anchor) in anchors {
+        let Some(node) = cs.nodes.iter().find(|n| &n.core.id == id) else {
+            return Err(LibsqlError::CasDrift {
+                id: id.clone(),
+                detail: "veracity anchor names a node absent from the batch".to_string(),
+            });
+        };
+        // The batch row for an anchored node MUST land at HEAD (G4): a
+        // pre-closed window (`version_end = Some(_)`) would advance past the
+        // anchor yet leave the identity with NO open row — a silent-eviction the
+        // CAS otherwise succeeds through, so the very veracity we claim to write
+        // lands on a dead row. Reject LOUD before any transaction opens.
+        if node.version.version_end.is_some() {
+            return Err(LibsqlError::CasDrift {
+                id: id.clone(),
+                detail: "veracity write batch row is closed (version_end set) but must land open at HEAD".to_string(),
+            });
+        }
+        if node.version.version_start <= anchor.expected_version_start {
+            return Err(LibsqlError::CasDrift {
+                id: id.clone(),
+                detail: format!(
+                    "veracity write must advance version_start past {} but batch row is {} \
+                     (same-version in-place write / competing writer)",
+                    anchor.expected_version_start.value(),
+                    node.version.version_start.value()
+                ),
+            });
+        }
     }
     Ok(())
 }
@@ -392,13 +625,14 @@ async fn write_batch(
 ///
 /// `veracity` is grafted for the SAME reason as `enrichment`: a STRUCTURAL
 /// re-ingest node carries no external-fact weight, so upserting it unguarded
-/// would silently NULL a durable value the open row held (lost update). The ONE
-/// exception is the [`CasIntent::VeracityWrite`] target (`expect.node_id` under
-/// that intent): that caller IS the veracity authority, so its supplied value is
-/// KEPT — grafting the open row's veracity over it would revert the very write
-/// this call exists to make. Enrichment is ALWAYS grafted (both intents), and a
-/// node with no open row (freshly minted in this batch) keeps whatever the caller
-/// supplied.
+/// would silently NULL a durable value the open row held (lost update). The
+/// exceptions are the [`CasIntent::VeracityWrite`] AUTHORITATIVE nodes — every
+/// id keyed in the intent's `anchors` map (the gated root AND every authoritative
+/// sibling, DL-43 MAJOR-3 / DL-46.1): those callers ARE the veracity authority,
+/// so their supplied values are KEPT — grafting the open row's veracity over them
+/// would revert the very write this call exists to make. Enrichment is ALWAYS
+/// grafted (both intents), and a node with no open row (freshly minted in this
+/// batch) keeps whatever the caller supplied.
 ///
 /// # Errors
 /// [`LibsqlError::Backend`]/[`LibsqlError::Json`] on a libsql or
@@ -412,11 +646,16 @@ async fn graft_open_carryforward(
     expect: &CasExpectation,
 ) -> Result<(), LibsqlError> {
     for node in nodes {
-        // The one node whose caller-supplied veracity is authoritative: the
-        // VeracityWrite target. Every other node (siblings, or ANY node under
+        // The nodes whose caller-supplied veracity is authoritative under
+        // VeracityWrite: EVERY id keyed in the anchor map (the gated root AND
+        // every authoritative sibling, DL-43 MAJOR-3 / DL-46.1 — a multi-paper
+        // batch must preserve EVERY anchored root's veracity, not just the gated
+        // one). Every other node (unnamed batch nodes, or ANY node under
         // Structural intent) grafts the open row's veracity forward.
-        let keep_caller_veracity =
-            matches!(expect.intent, CasIntent::VeracityWrite) && node.core.id == expect.node_id;
+        let keep_caller_veracity = match &expect.intent {
+            CasIntent::VeracityWrite { anchors } => anchors.contains_key(&node.core.id),
+            CasIntent::Structural { .. } => false,
+        };
 
         let mut rows = tx
             .query(
@@ -445,23 +684,31 @@ async fn graft_open_carryforward(
 }
 
 /// The compare-and-set predicate (SPEC §6.7.6.2), run inside the same
-/// `IMMEDIATE` transaction as the write it gates. Reads the node's single
-/// currently-open row and asserts it still matches `expect` on BOTH
-/// `version_start` (§3.1.2 monotonic lineage — this is what closes ABA, since
-/// content A→B→A restores `region_hash` but never `version_start`) AND
-/// `region_hash` (content anchor, §6.7.6.1). Any mismatch — or a missing /
-/// duplicated open row — is a LOUD [`LibsqlError::CasDrift`], never a silent
-/// no-op.
+/// `IMMEDIATE` transaction as the write it gates, dispatching on
+/// [`CasExpectation::intent`]:
 ///
-/// `region_hash` lives inside the `locator_json` blob (not its own column),
-/// so it is compared in-code after deserializing the stored locator rather
-/// than as a raw `WHERE region_hash = ?` clause; inside `IMMEDIATE` (write
+/// - [`CasIntent::Structural`] — gates the SINGLE node `expect.node_id` on BOTH
+///   `version_start` (§3.1.2 monotonic lineage — closes ABA, since content
+///   A→B→A restores `region_hash` but never `version_start`) AND the intent's
+///   `expected_region_hash` (content anchor, §6.7.6.1).
+/// - [`CasIntent::VeracityWrite`] — gates EVERY id in the per-node `anchors` map
+///   (DL-46.1: the gated root AND every authoritative sibling), each on its own
+///   `version_start` + `content_hash` ([`hylla_model::content_fingerprint`], the
+///   region-hash analog a locator-less paper root has instead, DL-44). Checking
+///   every entry in THIS transaction is what closes the stale-sibling clobber and
+///   the evicted-node resurrection a single-node gate let through: an anchored
+///   node that drifted OR has no open row is a LOUD [`LibsqlError::CasDrift`].
+///
+/// `region_hash`/content live inside the `locator_json`/`content` columns (not a
+/// dedicated hash column), so they are compared in-code after reading the stored
+/// row rather than as a raw `WHERE ... = ?` clause; inside `IMMEDIATE` (write
 /// lock held) this read-then-compare is race-free, exactly as SPEC §6.7.6.2's
 /// index-key-uniqueness argument guarantees for the `WHERE`-predicate form.
 ///
 /// # Errors
-/// [`LibsqlError::CasDrift`] on drift; [`LibsqlError::Backend`]/
-/// [`LibsqlError::Json`] on a libsql or locator-deserialization failure.
+/// [`LibsqlError::CasDrift`] on drift/missing/duplicate open row;
+/// [`LibsqlError::Backend`]/[`LibsqlError::Json`] on a libsql or
+/// locator-deserialization failure.
 async fn cas_gate(
     tx: &Transaction,
     scope_kind: &str,
@@ -469,73 +716,149 @@ async fn cas_gate(
     branch: &str,
     expect: &CasExpectation,
 ) -> Result<(), LibsqlError> {
+    match &expect.intent {
+        CasIntent::Structural {
+            expected_region_hash,
+        } => {
+            let row = open_cas_row(tx, scope_kind, artifact_id, branch, &expect.node_id).await?;
+            if row.version_start != expect.expected_version_start.value() {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: format!(
+                        "version_start expected {} but open row is {} (concurrent write / ABA)",
+                        expect.expected_version_start.value(),
+                        row.version_start
+                    ),
+                });
+            }
+            let Some(json) = row.locator_json else {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail:
+                        "open row has no locator (not byte-addressable) to anchor a CAS against"
+                            .to_string(),
+                });
+            };
+            let locator: Locator = serde_json::from_str(&json)?;
+            if locator.region_hash != *expected_region_hash {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: format!(
+                        "region_hash expected {} but open row is {} (concurrent edit to this node)",
+                        expected_region_hash.as_str(),
+                        locator.region_hash.as_str()
+                    ),
+                });
+            }
+            Ok(())
+        }
+        CasIntent::VeracityWrite { anchors } => {
+            // Check EVERY anchored node in this same transaction (DL-46.1). A
+            // missing open row surfaces as CasDrift from `open_cas_row` — an
+            // evicted anchored sibling can never resurrect via the graft's
+            // else-continue because the gate rejects the whole batch first.
+            for (id, anchor) in anchors {
+                let row = open_cas_row(tx, scope_kind, artifact_id, branch, id).await?;
+                if row.version_start != anchor.expected_version_start.value() {
+                    return Err(LibsqlError::CasDrift {
+                        id: id.clone(),
+                        detail: format!(
+                            "version_start expected {} but open row is {} (concurrent write / ABA)",
+                            anchor.expected_version_start.value(),
+                            row.version_start
+                        ),
+                    });
+                }
+                // The paper root is locator-less, so the second anchor is the
+                // open row's `content_fingerprint` — gating on `version_start`
+                // alone let a same-snapshot in-place content re-apply slip a
+                // stale CAS through (DL-43 MAJOR-1).
+                let open_locator = row
+                    .locator_json
+                    .as_deref()
+                    .map(serde_json::from_str::<Locator>)
+                    .transpose()?;
+                let open_hash = hylla_model::content_fingerprint(
+                    &row.kind,
+                    &row.name,
+                    row.content.as_deref(),
+                    open_locator.as_ref(),
+                );
+                if open_hash != anchor.expected_content_hash {
+                    return Err(LibsqlError::CasDrift {
+                        id: id.clone(),
+                        detail: format!(
+                            "content_hash expected {} but open row is {} (concurrent in-place content re-apply)",
+                            anchor.expected_content_hash.as_str(),
+                            open_hash.as_str()
+                        ),
+                    });
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The single currently-open row's CAS-relevant fields for one identity.
+struct OpenCasRow {
+    version_start: i64,
+    locator_json: Option<String>,
+    kind: String,
+    name: String,
+    content: Option<String>,
+}
+
+/// Reads the SINGLE currently-open row for `node_id` inside the caller's
+/// `IMMEDIATE` transaction — the shared read every [`cas_gate`] anchor check is
+/// grounded in. A missing open row (evicted / never ingested) OR a duplicated
+/// one (corrupt version lineage) is a LOUD [`LibsqlError::CasDrift`], never a
+/// silent CAS against an arbitrary row.
+///
+/// # Errors
+/// [`LibsqlError::CasDrift`] on a missing/duplicate open row;
+/// [`LibsqlError::Backend`] on a libsql read failure.
+async fn open_cas_row(
+    tx: &Transaction,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    node_id: &NodeId,
+) -> Result<OpenCasRow, LibsqlError> {
     let mut rows = tx
         .query(
-            "SELECT version_start, locator_json FROM nodes
+            "SELECT version_start, locator_json, kind, name, content FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NULL",
-            (scope_kind, artifact_id, branch, expect.node_id.as_str()),
+            (scope_kind, artifact_id, branch, node_id.as_str()),
         )
         .await?;
 
     let Some(row) = rows.next().await? else {
         return Err(LibsqlError::CasDrift {
-            id: expect.node_id.clone(),
+            id: node_id.clone(),
             detail: "no open row for node identity (evicted or never ingested)".to_string(),
         });
     };
-    let open_start: i64 = row.get(0)?;
-    let locator_json: Option<String> = row.get(1)?;
+    let out = OpenCasRow {
+        version_start: row.get(0)?,
+        locator_json: row.get(1)?,
+        kind: row.get(2)?,
+        name: row.get(3)?,
+        content: row.get(4)?,
+    };
 
     // Exactly-one-open-row is the crate's own identity invariant; a second
     // open row means corrupt lineage, surfaced loudly rather than silently
     // CAS-ing against an arbitrary one.
     if rows.next().await?.is_some() {
         return Err(LibsqlError::CasDrift {
-            id: expect.node_id.clone(),
+            id: node_id.clone(),
             detail: "multiple open rows for identity (corrupt version lineage)".to_string(),
         });
     }
 
-    if open_start != expect.expected_version_start.value() {
-        return Err(LibsqlError::CasDrift {
-            id: expect.node_id.clone(),
-            detail: format!(
-                "version_start expected {} but open row is {} (concurrent write / ABA)",
-                expect.expected_version_start.value(),
-                open_start
-            ),
-        });
-    }
-
-    // VeracityWrite (§14.4): the target is a locator-less paper root, so there is
-    // NO region_hash to anchor — `version_start` (checked above) IS the whole CAS.
-    // Returning here BEFORE the locator requirement is what lets a paper root pass
-    // a gate the Structural arm would reject for "no locator".
-    if matches!(expect.intent, CasIntent::VeracityWrite) {
-        return Ok(());
-    }
-
-    let Some(json) = locator_json else {
-        return Err(LibsqlError::CasDrift {
-            id: expect.node_id.clone(),
-            detail: "open row has no locator (not byte-addressable) to anchor a CAS against"
-                .to_string(),
-        });
-    };
-    let locator: Locator = serde_json::from_str(&json)?;
-    if locator.region_hash != expect.expected_region_hash {
-        return Err(LibsqlError::CasDrift {
-            id: expect.node_id.clone(),
-            detail: format!(
-                "region_hash expected {} but open row is {} (concurrent edit to this node)",
-                expect.expected_region_hash.as_str(),
-                locator.region_hash.as_str()
-            ),
-        });
-    }
-
-    Ok(())
+    Ok(out)
 }
 
 /// Closes any open prior window for `node`'s identity, then upserts its row
@@ -928,6 +1251,74 @@ mod tests {
             .await
             .expect("committed-boundary apply succeeds");
         assert_eq!(report.nodes_written, 1);
+    }
+
+    /// A node whose window OPENS on a committed boundary but CLOSES into a GDD
+    /// working band (`version_end % SCALE != 0`) — the probe5 shape. The
+    /// `version_start` is committed, so the old `version_start`-only guard let
+    /// it through.
+    fn node_closed_into_working(committed_start: i64, working_end: i64) -> Node {
+        let mut n = node_at(committed_start);
+        n.version = SnapshotWindow::open(Snapshot::new(committed_start))
+            .close(Snapshot::new(working_end))
+            .expect("close forward");
+        n
+    }
+
+    /// K1 HAZARD PROOF (probe5): a COMMITTED row closed INTO the working band is
+    /// NOT swept by `reconcile_working_band` — it is RESURRECTED
+    /// (`version_end → NULL`). Seeded raw (guard bypassed), one reconcile pass
+    /// re-opens the closed window, proving the resurrection the guard must
+    /// forbid at the write boundary is real.
+    #[tokio::test]
+    async fn reconcile_resurrects_a_committed_row_closed_into_working_band() {
+        let storage = store().await;
+        let committed = Snapshot::committed(1).unwrap().value();
+        let working = committed + 1; // N*SCALE + 1, a working-band snapshot
+        storage
+            .seed_raw(changeset_with(vec![node_closed_into_working(
+                committed, working,
+            )]))
+            .await
+            .expect("seed the closed-into-working row raw (guard bypassed)");
+
+        let report = storage
+            .reconcile_working_band(&artifact(), 1)
+            .await
+            .expect("reconcile");
+        assert_eq!(
+            report.committed_rows_reopened, 1,
+            "reconcile resurrects the committed row closed into the working band"
+        );
+    }
+
+    /// K1 GUARD (probe5 closed): plain `apply` REJECTS a `ChangeSet` whose node
+    /// closes into a GDD working band (committed `version_start`, working-band
+    /// `version_end`) — the shape `reconcile` would resurrect. Rejected LOUD and
+    /// typed carrying the offending END snapshot, with ZERO writes: the
+    /// resurrection is no longer constructible through `apply`.
+    #[tokio::test]
+    async fn apply_rejects_a_working_band_version_end() {
+        let storage = store().await;
+        let committed = Snapshot::committed(1).unwrap().value();
+        let working = committed + 1;
+        let err = storage
+            .apply(changeset_with(vec![node_closed_into_working(
+                committed, working,
+            )]))
+            .await
+            .expect_err("closed-into-working ChangeSet must be rejected");
+        assert!(
+            matches!(err, LibsqlError::WorkingBandApply { version_start } if version_start == working),
+            "typed WorkingBandApply carrying the offending window END, got {err:?}"
+        );
+        let mut rows = storage
+            .conn
+            .query("SELECT COUNT(*) FROM nodes", ())
+            .await
+            .expect("count query");
+        let count: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
+        assert_eq!(count, 0, "rejected apply performed no writes");
     }
 
     /// The acceptance test this unit exists for: apply twice at increasing
@@ -1351,8 +1742,9 @@ mod tests {
         CasExpectation {
             node_id: located_id(),
             expected_version_start: Snapshot::new(version_start),
-            expected_region_hash: HashHex::parse(region_hex).unwrap(),
-            intent: CasIntent::Structural,
+            intent: CasIntent::Structural {
+                expected_region_hash: HashHex::parse(region_hex).unwrap(),
+            },
         }
     }
 
@@ -1645,16 +2037,36 @@ mod tests {
 
     /// A [`CasExpectation`] for the LOCATOR-LESS `node_at` identity ("thing") —
     /// the docload.rs paper-root shape a §14.4 veracity write targets — under a
-    /// chosen [`CasIntent`]. `expected_region_hash` is a placeholder: it is never
-    /// consulted under `VeracityWrite` (the whole point — a paper root has none).
+    /// chosen [`CasIntent`]. `expected_version_start` is consulted only under
+    /// `Structural`; a `VeracityWrite` carries per-node versions in its anchors.
     fn paper_expectation(version_start: i64, intent: CasIntent) -> CasExpectation {
-        use hylla_model::HashHex;
         CasExpectation {
             node_id: NodeIdBuilder::new(&artifact()).segment("thing").build(),
             expected_version_start: Snapshot::new(version_start),
-            expected_region_hash: HashHex::parse(REGION_A).unwrap(),
             intent,
         }
+    }
+
+    /// The stable [`hylla_model::content_fingerprint`] of the `node_at`/"thing"
+    /// paper root (content/locator-less, so version-independent) — the DL-44
+    /// content anchor a `VeracityWrite` expectation carries.
+    fn paper_hash() -> hylla_model::HashHex {
+        node_at(1).core.content_fingerprint()
+    }
+
+    /// A single-paper [`CasIntent::VeracityWrite`] whose one anchor is the "thing"
+    /// paper root at `version_start` + [`paper_hash`] — the common
+    /// retraction-pipeline shape (DL-46.1 per-node map, one entry).
+    fn veracity_intent(version_start: i64) -> CasIntent {
+        let mut anchors = BTreeMap::new();
+        anchors.insert(
+            NodeIdBuilder::new(&artifact()).segment("thing").build(),
+            VeracityAnchor {
+                expected_version_start: Snapshot::new(version_start),
+                expected_content_hash: paper_hash(),
+            },
+        );
+        CasIntent::VeracityWrite { anchors }
     }
 
     /// A concurrent enrichment record with a distinct `summary`, for proving the
@@ -1705,7 +2117,7 @@ mod tests {
         let err = storage
             .apply_cas(
                 changeset_with(vec![stale]),
-                paper_expectation(1, CasIntent::VeracityWrite),
+                paper_expectation(1, veracity_intent(1)),
             )
             .await
             .expect_err("stale veracity CAS must be rejected");
@@ -1722,7 +2134,7 @@ mod tests {
         let report = storage
             .apply_cas(
                 changeset_with(vec![fresh]),
-                paper_expectation(2, CasIntent::VeracityWrite),
+                paper_expectation(2, veracity_intent(2)),
             )
             .await
             .expect("fresh veracity CAS lands");
@@ -1761,11 +2173,17 @@ mod tests {
             .await
             .expect("seed locator-less paper root v1");
 
-        // Structural intent has no anchor for a locator-less node → CasDrift.
+        // Structural intent has no anchor for a locator-less node → CasDrift
+        // (the open row carries no locator to match the region against).
         let err = storage
             .apply_cas(
                 changeset_with(vec![node_at(2)]),
-                paper_expectation(1, CasIntent::Structural),
+                paper_expectation(
+                    1,
+                    CasIntent::Structural {
+                        expected_region_hash: hylla_model::HashHex::parse(REGION_A).unwrap(),
+                    },
+                ),
             )
             .await
             .expect_err("structural CAS on a locator-less node has no region anchor");
@@ -1777,7 +2195,7 @@ mod tests {
         let report = storage
             .apply_cas(
                 changeset_with(vec![verac]),
-                paper_expectation(1, CasIntent::VeracityWrite),
+                paper_expectation(1, veracity_intent(1)),
             )
             .await
             .expect("veracity CAS gates on version_start alone");
@@ -1790,7 +2208,7 @@ mod tests {
         let err = storage
             .apply_cas(
                 changeset_with(vec![node_at(3)]),
-                paper_expectation(1, CasIntent::VeracityWrite),
+                paper_expectation(1, veracity_intent(1)),
             )
             .await
             .expect_err("stale version_start under veracity intent must be rejected");
@@ -1813,5 +2231,781 @@ mod tests {
             .await
             .expect_err("changeset omits the CAS-expected node");
         assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+    }
+
+    /// A locator-less paper root under `segment`, for multi-paper VeracityWrite
+    /// batches (docload.rs root shape — no locator, `veracity` unset).
+    fn paper_node(segment: &str, version_start: i64) -> Node {
+        let artifact = artifact();
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact).segment(segment).build(),
+                scope: Scope::Artifact(artifact),
+                kind: "doc.Paper".into(),
+                name: segment.into(),
+                locator: None,
+                content: None,
+                veracity: None,
+            },
+            version: SnapshotWindow::open(Snapshot::new(version_start)),
+            enrichment: None,
+        }
+    }
+
+    /// DL-43 MAJOR-1 / DL-44: `version_start` alone is NOT a sufficient
+    /// VeracityWrite CAS token. A same-`version_start` in-place content re-apply
+    /// (the idempotent / crash wipe+redo path) mutates the paper root's content
+    /// WITHOUT advancing the snapshot; a stale-content veracity CAS must fail
+    /// LOUD on the `content_hash` anchor (never the silent clobber the
+    /// version-only groundwork allowed).
+    #[tokio::test]
+    async fn veracity_cas_rejects_same_version_content_reapply() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let id = NodeIdBuilder::new(&artifact()).segment("thing").build();
+
+        // A paper root at v1 with the content the pipeline READS.
+        let mut original = node_at(1);
+        original.core.content = Some("original body".into());
+        storage
+            .apply(changeset_with(vec![original.clone()]))
+            .await
+            .expect("seed v1");
+        // The expectation captures the fingerprint of what was read.
+        let stale_hash = original.core.content_fingerprint();
+
+        // A concurrent idempotent re-apply lands at the SAME version_start=1,
+        // mutating content in place (no window close, no forward advance).
+        let mut reapplied = node_at(1);
+        reapplied.core.content = Some("mutated body".into());
+        storage
+            .apply(changeset_with(vec![reapplied]))
+            .await
+            .expect("in-place content re-apply at v1");
+
+        // Veracity CAS from the stale read: version_start still matches (open row
+        // is v1) but content drifted → LOUD CasDrift on the content anchor. The
+        // batch row advances to v2 (DL-46.3), so the reject is the content anchor.
+        let mut write = node_at(2);
+        write.core.veracity = Some(0.0);
+        let mut anchors = BTreeMap::new();
+        anchors.insert(
+            id.clone(),
+            VeracityAnchor {
+                expected_version_start: Snapshot::new(1),
+                expected_content_hash: stale_hash,
+            },
+        );
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![write]),
+                CasExpectation {
+                    node_id: id.clone(),
+                    expected_version_start: Snapshot::new(1),
+                    intent: CasIntent::VeracityWrite { anchors },
+                },
+            )
+            .await
+            .expect_err("stale content at the same version_start must be rejected");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+
+        // HEAD untouched: still the v1 re-applied content, veracity unset.
+        let head = storage.get_node(&scope, &id).await.expect("HEAD");
+        assert_eq!(head.version.version_start, Snapshot::new(1));
+        assert_eq!(head.core.veracity, None, "the rejected CAS set nothing");
+        assert_eq!(head.core.content.as_deref(), Some("mutated body"));
+    }
+
+    /// DL-43 MAJOR-2: the GDD working-band exemption does NOT extend to a
+    /// VeracityWrite (a COMMITTED paper-root write). A veracity batch minted at a
+    /// working-band snapshot is a caller bug `reconcile` would silently destroy —
+    /// rejected LOUD and typed, before any transaction opens.
+    #[tokio::test]
+    async fn veracity_cas_rejects_working_band_batch() {
+        let storage = store().await;
+        let working = Snapshot::committed(1).unwrap().value() + 1;
+        let mut write = node_at(working);
+        write.core.veracity = Some(0.0);
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![write]),
+                paper_expectation(1, veracity_intent(1)),
+            )
+            .await
+            .expect_err("a working-band VeracityWrite batch must be rejected");
+        assert!(
+            matches!(err, LibsqlError::WorkingBandApply { version_start } if version_start == working),
+            "typed WorkingBandApply carrying the offender, got {err:?}"
+        );
+        // Zero writes: the guard runs before the transaction opens.
+        let mut rows = storage
+            .conn
+            .query("SELECT COUNT(*) FROM nodes", ())
+            .await
+            .expect("count query");
+        let count: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
+        assert_eq!(count, 0, "rejected veracity CAS performed no writes");
+    }
+
+    /// DL-43 MAJOR-3: a multi-paper VeracityWrite batch preserves the caller's
+    /// veracity for the gated node AND every named authoritative sibling — none
+    /// silently grafted away — while an UNNAMED node still grafts the open row's
+    /// value forward (proving the set is load-bearing, not blanket-keep). The
+    /// report is truthful (all windows closed).
+    #[tokio::test]
+    async fn veracity_cas_multi_paper_batch_preserves_all_named_veracity() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+
+        // Three locator-less paper roots at v1. C is seeded with NO veracity so
+        // the graft carrying its open value forward is observable as `None`.
+        let a = paper_node("paper-a", 1);
+        let b = paper_node("paper-b", 1);
+        let c = paper_node("paper-c", 1);
+        storage
+            .apply(changeset_with(vec![a.clone(), b.clone(), c.clone()]))
+            .await
+            .expect("seed A+B+C v1");
+
+        let a_id = NodeIdBuilder::new(&artifact()).segment("paper-a").build();
+        let b_id = NodeIdBuilder::new(&artifact()).segment("paper-b").build();
+        let c_id = NodeIdBuilder::new(&artifact()).segment("paper-c").build();
+
+        // Batch: A gated, B a named authoritative sibling (both carry caller
+        // veracity that must survive); C unnamed carries a caller veracity that
+        // MUST be overwritten by the graft (open row was `None`).
+        let mut a2 = paper_node("paper-a", 2);
+        a2.core.veracity = Some(0.3);
+        let mut b2 = paper_node("paper-b", 2);
+        b2.core.veracity = Some(0.8);
+        let mut c2 = paper_node("paper-c", 2);
+        c2.core.veracity = Some(0.1);
+
+        // Anchor BOTH A and B (DL-46.1 per-node map) at v1 + their fingerprints;
+        // C is unnamed. Every anchored batch row advances v1→v2 (DL-46.3).
+        let mut anchors = BTreeMap::new();
+        anchors.insert(
+            a_id.clone(),
+            VeracityAnchor {
+                expected_version_start: Snapshot::new(1),
+                expected_content_hash: a.core.content_fingerprint(),
+            },
+        );
+        anchors.insert(
+            b_id.clone(),
+            VeracityAnchor {
+                expected_version_start: Snapshot::new(1),
+                expected_content_hash: b.core.content_fingerprint(),
+            },
+        );
+        let report = storage
+            .apply_cas(
+                changeset_with(vec![a2, b2, c2]),
+                CasExpectation {
+                    node_id: a_id.clone(),
+                    expected_version_start: Snapshot::new(1),
+                    intent: CasIntent::VeracityWrite { anchors },
+                },
+            )
+            .await
+            .expect("multi-paper veracity CAS lands");
+        assert_eq!(report.windows_closed, 3, "all three v1 windows closed");
+
+        let ha = storage.get_node(&scope, &a_id).await.expect("HEAD A");
+        let hb = storage.get_node(&scope, &b_id).await.expect("HEAD B");
+        let hc = storage.get_node(&scope, &c_id).await.expect("HEAD C");
+        assert_eq!(
+            ha.core.veracity,
+            Some(0.3),
+            "gated node keeps caller veracity"
+        );
+        assert_eq!(
+            hb.core.veracity,
+            Some(0.8),
+            "named authoritative sibling keeps caller veracity, never grafted away"
+        );
+        assert_eq!(
+            hc.core.veracity, None,
+            "an UNNAMED node grafts the open row's veracity (None) forward, dropping the caller's value"
+        );
+    }
+
+    /// DL-46.1 (the MAJOR): a per-node anchor map gates EVERY authoritative
+    /// sibling in-txn. A sibling concurrently advanced AFTER the read (its open
+    /// row drifted its `version_start`) makes the whole batch a LOUD CasDrift
+    /// with ZERO writes — the single-node groundwork clobbered it because only
+    /// the gated node was checked. FAILS against pre-fix behavior: pre-fix, B's
+    /// staleness was never inspected, so B's caller veracity would land.
+    #[tokio::test]
+    async fn veracity_cas_rejects_a_stale_authoritative_sibling_and_writes_nothing() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let a_id = NodeIdBuilder::new(&artifact()).segment("paper-a").build();
+        let b_id = NodeIdBuilder::new(&artifact()).segment("paper-b").build();
+
+        storage
+            .apply(changeset_with(vec![
+                paper_node("paper-a", 1),
+                paper_node("paper-b", 1),
+            ]))
+            .await
+            .expect("seed A+B v1 (what the pipeline read)");
+        // A racing writer advances B to v2 AFTER the pipeline's v1 read.
+        storage
+            .apply(changeset_with(vec![paper_node("paper-b", 2)]))
+            .await
+            .expect("concurrent advance of B to v2");
+
+        // Batch anchors A@v1 + B@v1; both batch rows advance, so the reject is
+        // the GATE catching B's drifted open row (v2 ≠ anchored v1).
+        let mut a2 = paper_node("paper-a", 2);
+        a2.core.veracity = Some(0.3);
+        let mut b3 = paper_node("paper-b", 3);
+        b3.core.veracity = Some(0.8);
+        let mut anchors = BTreeMap::new();
+        anchors.insert(
+            a_id.clone(),
+            VeracityAnchor {
+                expected_version_start: Snapshot::new(1),
+                expected_content_hash: paper_node("paper-a", 1).core.content_fingerprint(),
+            },
+        );
+        anchors.insert(
+            b_id.clone(),
+            VeracityAnchor {
+                expected_version_start: Snapshot::new(1),
+                expected_content_hash: paper_node("paper-b", 1).core.content_fingerprint(),
+            },
+        );
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![a2, b3]),
+                CasExpectation {
+                    node_id: a_id.clone(),
+                    expected_version_start: Snapshot::new(1),
+                    intent: CasIntent::VeracityWrite { anchors },
+                },
+            )
+            .await
+            .expect_err("a stale authoritative sibling must fail the whole batch");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+
+        // Zero writes: A never got its veracity, B's HEAD is still the racing v2.
+        let ha = storage.get_node(&scope, &a_id).await.expect("HEAD A");
+        let hb = storage.get_node(&scope, &b_id).await.expect("HEAD B");
+        assert_eq!(ha.version.version_start, Snapshot::new(1));
+        assert_eq!(ha.core.veracity, None, "gated node got nothing");
+        assert_eq!(hb.version.version_start, Snapshot::new(2), "B untouched");
+    }
+
+    /// DL-46.1: an anchored sibling that was EVICTED (its window closed, no open
+    /// row) is a LOUD CasDrift — it can never resurrect via the graft's
+    /// else-continue because the gate rejects the whole batch first. FAILS
+    /// against pre-fix behavior: pre-fix never read the sibling's open row, so
+    /// its batch row would land, re-opening an evicted identity.
+    #[tokio::test]
+    async fn veracity_cas_rejects_an_evicted_authoritative_sibling() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let a_id = NodeIdBuilder::new(&artifact()).segment("paper-a").build();
+        let sib_id = NodeIdBuilder::new(&artifact()).segment("sib").build();
+
+        // A = locator-less paper root; sib = located (so it can be evicted by
+        // file_path). Both open at v1.
+        storage
+            .apply(changeset_with(vec![
+                paper_node("paper-a", 1),
+                located_node_seg("sib", 1, REGION_A),
+            ]))
+            .await
+            .expect("seed A + located sib v1");
+        // Evict sib's file: closes its window, leaving NO open row (a marker node
+        // supplies the batch version the eviction closes at).
+        let evict = ChangeSet {
+            scope: Scope::Artifact(artifact()),
+            evict_file_paths: vec!["src/lib.rs".into()],
+            nodes: vec![paper_node("evict-marker", 2)],
+            edges: Vec::new(),
+        };
+        storage.apply(evict).await.expect("evict sib's file");
+
+        // Batch anchors A@v1 + sib@v1 and includes both (advancing v1→v2). The
+        // gate reads sib → no open row → CasDrift, before any write.
+        let mut a2 = paper_node("paper-a", 2);
+        a2.core.veracity = Some(0.3);
+        let mut sib2 = located_node_seg("sib", 2, REGION_A);
+        sib2.core.veracity = Some(0.8);
+        let mut anchors = BTreeMap::new();
+        anchors.insert(
+            a_id.clone(),
+            VeracityAnchor {
+                expected_version_start: Snapshot::new(1),
+                expected_content_hash: paper_node("paper-a", 1).core.content_fingerprint(),
+            },
+        );
+        anchors.insert(
+            sib_id.clone(),
+            VeracityAnchor {
+                expected_version_start: Snapshot::new(1),
+                expected_content_hash: located_node_seg("sib", 1, REGION_A)
+                    .core
+                    .content_fingerprint(),
+            },
+        );
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![a2, sib2]),
+                CasExpectation {
+                    node_id: a_id.clone(),
+                    expected_version_start: Snapshot::new(1),
+                    intent: CasIntent::VeracityWrite { anchors },
+                },
+            )
+            .await
+            .expect_err("an evicted authoritative sibling must fail the batch");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+
+        // Zero writes / no resurrection: A untouched, sib has no open row.
+        let ha = storage.get_node(&scope, &a_id).await.expect("HEAD A");
+        assert_eq!(ha.core.veracity, None, "gated node got nothing");
+        let sib_head = storage.get_node(&scope, &sib_id).await;
+        assert!(
+            matches!(sib_head, Err(LibsqlError::NodeNotFound { .. })),
+            "sib stays evicted (no open row), never resurrected: {sib_head:?}"
+        );
+    }
+
+    /// DL-46.3: `VeracityWrite` must ADVANCE version_start. Two competing writers
+    /// both read the paper root at v1; the first lands (advancing v1→v2), the
+    /// second — issuing a same-`version_start` in-place write at v1 — is a LOUD
+    /// typed reject, never a silent overwrite of the first writer's value.
+    #[tokio::test]
+    async fn veracity_cas_rejects_a_non_advancing_same_version_write() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let id = NodeIdBuilder::new(&artifact()).segment("thing").build();
+
+        storage
+            .apply(changeset_with(vec![node_at(1)]))
+            .await
+            .expect("seed paper root v1");
+
+        // Writer 1 advances v1→v2, setting veracity 0.3.
+        let mut w1 = node_at(2);
+        w1.core.veracity = Some(0.3);
+        storage
+            .apply_cas(
+                changeset_with(vec![w1]),
+                paper_expectation(2, veracity_intent(1)),
+            )
+            .await
+            .expect("writer 1 lands (advancing)");
+
+        // Writer 2 (from the same v1 read) tries a same-version in-place write at
+        // v2, anchored at v2 → non-advancing (2 ≤ 2) → typed reject, zero writes.
+        let mut w2 = node_at(2);
+        w2.core.veracity = Some(0.9);
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![w2]),
+                paper_expectation(2, veracity_intent(2)),
+            )
+            .await
+            .expect_err("a same-version in-place veracity write must be rejected");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+
+        // The first writer's value stands — never silently clobbered.
+        let head = storage.get_node(&scope, &id).await.expect("HEAD");
+        assert_eq!(head.version.version_start, Snapshot::new(2));
+        assert_eq!(
+            head.core.veracity,
+            Some(0.3),
+            "writer 1's veracity is intact; writer 2 was rejected, not silently applied"
+        );
+    }
+
+    /// DL-46.6: the content gate anchors on the OPEN ROW, not the incoming batch
+    /// node — proven both directions. Direction 1 (PASS): the open row matches
+    /// the anchor while the INCOMING node carries different content — the gate
+    /// passes (it never inspects the incoming node's content).
+    #[tokio::test]
+    async fn veracity_cas_content_gate_passes_on_open_row_match_despite_incoming_drift() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let id = NodeIdBuilder::new(&artifact()).segment("thing").build();
+
+        let mut seed = node_at(1);
+        seed.core.content = Some("open body".into());
+        storage
+            .apply(changeset_with(vec![seed.clone()]))
+            .await
+            .expect("seed v1 = 'open body'");
+        let anchor_hash = seed.core.content_fingerprint();
+
+        // Incoming write carries DIFFERENT content than the anchor, yet the OPEN
+        // ROW still matches the anchor → gate passes, write lands.
+        let mut write = node_at(2);
+        write.core.content = Some("totally different incoming".into());
+        write.core.veracity = Some(0.5);
+        let mut anchors = BTreeMap::new();
+        anchors.insert(
+            id.clone(),
+            VeracityAnchor {
+                expected_version_start: Snapshot::new(1),
+                expected_content_hash: anchor_hash,
+            },
+        );
+        storage
+            .apply_cas(
+                changeset_with(vec![write]),
+                CasExpectation {
+                    node_id: id.clone(),
+                    expected_version_start: Snapshot::new(1),
+                    intent: CasIntent::VeracityWrite { anchors },
+                },
+            )
+            .await
+            .expect("gate anchors on the open row, not the incoming node's content");
+        let head = storage.get_node(&scope, &id).await.expect("HEAD");
+        assert_eq!(head.core.veracity, Some(0.5));
+        assert_eq!(
+            head.core.content.as_deref(),
+            Some("totally different incoming")
+        );
+    }
+
+    /// DL-46.6 direction 2 (REJECT): the INCOMING node's fingerprint equals the
+    /// anchor, but the OPEN ROW drifted (a concurrent in-place content re-apply)
+    /// → gate rejects. Proves the compare is against the stored row, never the
+    /// caller-supplied incoming content.
+    #[tokio::test]
+    async fn veracity_cas_content_gate_rejects_on_open_row_drift_despite_incoming_match() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let id = NodeIdBuilder::new(&artifact()).segment("thing").build();
+
+        let mut seed = node_at(1);
+        seed.core.content = Some("open body".into());
+        storage
+            .apply(changeset_with(vec![seed.clone()]))
+            .await
+            .expect("seed v1 = 'open body'");
+        let anchor_hash = seed.core.content_fingerprint();
+
+        // Concurrent in-place re-apply drifts the OPEN ROW's content at v1.
+        let mut reapply = node_at(1);
+        reapply.core.content = Some("drifted body".into());
+        storage
+            .apply(changeset_with(vec![reapply]))
+            .await
+            .expect("in-place content drift at v1");
+
+        // Incoming write's content EQUALS the anchor ('open body'), but the open
+        // row drifted → reject on the open-row content anchor.
+        let mut write = node_at(2);
+        write.core.content = Some("open body".into());
+        write.core.veracity = Some(0.5);
+        let mut anchors = BTreeMap::new();
+        anchors.insert(
+            id.clone(),
+            VeracityAnchor {
+                expected_version_start: Snapshot::new(1),
+                expected_content_hash: anchor_hash,
+            },
+        );
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![write]),
+                CasExpectation {
+                    node_id: id.clone(),
+                    expected_version_start: Snapshot::new(1),
+                    intent: CasIntent::VeracityWrite { anchors },
+                },
+            )
+            .await
+            .expect_err("open-row content drift must reject even when incoming matches the anchor");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+
+        let head = storage.get_node(&scope, &id).await.expect("HEAD");
+        assert_eq!(head.version.version_start, Snapshot::new(1));
+        assert_eq!(head.core.veracity, None, "the rejected CAS set nothing");
+        assert_eq!(head.core.content.as_deref(), Some("drifted body"));
+    }
+
+    /// G1: an EMPTY `anchors` map gates NO node — a silent no-CAS write of the
+    /// caller's veracity. Rejected LOUD before any transaction opens, zero writes.
+    #[tokio::test]
+    async fn veracity_cas_rejects_an_empty_anchors_map() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let id = NodeIdBuilder::new(&artifact()).segment("thing").build();
+        storage
+            .apply(changeset_with(vec![node_at(1)]))
+            .await
+            .expect("seed v1");
+
+        let mut write = node_at(2);
+        write.core.veracity = Some(0.0);
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![write]),
+                paper_expectation(
+                    1,
+                    CasIntent::VeracityWrite {
+                        anchors: BTreeMap::new(),
+                    },
+                ),
+            )
+            .await
+            .expect_err("an empty anchors map gates nothing and must be rejected");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+
+        // Zero writes: HEAD untouched at v1, veracity unset.
+        let head = storage.get_node(&scope, &id).await.expect("HEAD");
+        assert_eq!(head.version.version_start, Snapshot::new(1));
+        assert_eq!(head.core.veracity, None, "the rejected CAS set nothing");
+    }
+
+    /// G1 (mis-keyed map): a `VeracityWrite` whose `anchors` map OMITS the gated
+    /// `node_id` (keys only a sibling) is rejected LOUD — proving the gated root's
+    /// veracity SURVIVES. Pre-fix, `graft_open_carryforward` computed
+    /// `keep_caller_veracity = false` for the un-anchored gated root and silently
+    /// REVERTED its veracity to the open row's value; now the whole batch fails.
+    #[tokio::test]
+    async fn veracity_cas_rejects_anchors_missing_gated_node_and_gated_veracity_survives() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let id = NodeIdBuilder::new(&artifact()).segment("thing").build();
+
+        // Seed the gated root at v1 WITH a durable veracity that must survive.
+        let mut seed = node_at(1);
+        seed.core.veracity = Some(0.5);
+        storage
+            .apply(changeset_with(vec![seed]))
+            .await
+            .expect("seed gated root v1 with veracity");
+
+        // The batch would advance the gated root to v2 with a new veracity, but
+        // the anchor map keys a DIFFERENT node ("other"), never the gated root.
+        let mut write = node_at(2);
+        write.core.veracity = Some(0.9);
+        let mut anchors = BTreeMap::new();
+        anchors.insert(
+            NodeIdBuilder::new(&artifact()).segment("other").build(),
+            VeracityAnchor {
+                expected_version_start: Snapshot::new(1),
+                expected_content_hash: paper_hash(),
+            },
+        );
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![write]),
+                paper_expectation(1, CasIntent::VeracityWrite { anchors }),
+            )
+            .await
+            .expect_err("anchors omitting the gated node must be rejected");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+
+        // The gated root's veracity is intact — never silently grafted away.
+        let head = storage.get_node(&scope, &id).await.expect("HEAD");
+        assert_eq!(head.version.version_start, Snapshot::new(1));
+        assert_eq!(
+            head.core.veracity,
+            Some(0.5),
+            "the gated root's veracity survives the rejected mis-keyed CAS"
+        );
+    }
+
+    /// H1 (runtime-proven BLOCKER): a `VeracityWrite` batch carrying TWO rows for
+    /// the SAME identity slips `reject_non_advancing_veracity` (it inspects only
+    /// the `.find()`-first row) — but `write_batch`'s ordered ON CONFLICT upsert
+    /// then lets the SECOND row overwrite the first IN PLACE. The exact
+    /// counterexample `[thing@v2 open veracity=0.9, thing@v2 closed-at-v3]` would
+    /// land the identity with NO open row and its veracity DESTROYED. The up-front
+    /// dup-identity guard now rejects it LOUD (`CasDrift`) with ZERO writes: the
+    /// seeded open row + its veracity stay intact.
+    #[tokio::test]
+    async fn veracity_cas_rejects_a_duplicate_identity_batch_and_writes_nothing() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let id = NodeIdBuilder::new(&artifact()).segment("thing").build();
+
+        // Seed the paper root at v1 WITH a durable veracity that must survive.
+        let mut seed = node_at(1);
+        seed.core.veracity = Some(0.5);
+        storage
+            .apply(changeset_with(vec![seed]))
+            .await
+            .expect("seed v1 with veracity");
+
+        // The exact counterexample: two rows, same identity "thing" at v2 — the
+        // first open with a caller veracity, the second PRE-CLOSED at v3.
+        let mut open_row = node_at(2);
+        open_row.core.veracity = Some(0.9);
+        let mut closed_row = node_at(2);
+        closed_row.core.veracity = None;
+        closed_row.version = SnapshotWindow::open(Snapshot::new(2))
+            .close(Snapshot::new(3))
+            .expect("close v2 at v3");
+
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![open_row, closed_row]),
+                paper_expectation(1, veracity_intent(1)),
+            )
+            .await
+            .expect_err("a duplicate-identity CAS batch must be rejected");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+
+        // Zero writes: the seeded open v1 row and its veracity are byte-intact.
+        let head = storage.get_node(&scope, &id).await.expect("HEAD");
+        assert_eq!(
+            head.version.version_start,
+            Snapshot::new(1),
+            "open row intact at v1"
+        );
+        assert_eq!(head.version.version_end, None, "still open at HEAD");
+        assert_eq!(
+            head.core.veracity,
+            Some(0.5),
+            "veracity intact — the rejected dup CAS destroyed nothing"
+        );
+    }
+
+    /// G4: an anchored batch row carrying a CLOSED window (`version_end = Some`)
+    /// is rejected LOUD — it would advance past the anchor yet leave the identity
+    /// with no open row (silent eviction the CAS otherwise succeeds through).
+    #[tokio::test]
+    async fn veracity_cas_rejects_a_closed_window_anchored_row() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let id = NodeIdBuilder::new(&artifact()).segment("thing").build();
+        storage
+            .apply(changeset_with(vec![node_at(1)]))
+            .await
+            .expect("seed v1");
+
+        // A batch row that advances v1→v2 but is PRE-CLOSED at v3 (no HEAD row).
+        let mut write = node_at(2);
+        write.core.veracity = Some(0.0);
+        write.version = SnapshotWindow::open(Snapshot::new(2))
+            .close(Snapshot::new(3))
+            .expect("close v2 at v3");
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![write]),
+                paper_expectation(1, veracity_intent(1)),
+            )
+            .await
+            .expect_err("a closed-window anchored veracity row must be rejected");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+
+        // HEAD intact: still the open v1 row, veracity unset.
+        let head = storage.get_node(&scope, &id).await.expect("HEAD");
+        assert_eq!(head.version.version_start, Snapshot::new(1));
+        assert_eq!(head.version.version_end, None, "root still open at HEAD");
+        assert_eq!(head.core.veracity, None, "the rejected CAS set nothing");
+    }
+
+    /// Builds a `DependsOn`/`imports` edge under this artifact's scope, from
+    /// `located` to `to_seg`, at `version` (optionally pre-closed at `close_at`)
+    /// — the `dupattack2` edge shape.
+    fn edge_at(to_seg: &str, version: i64, close_at: Option<i64>) -> Edge {
+        let artifact = artifact();
+        let version = {
+            let open = SnapshotWindow::open(Snapshot::new(version));
+            match close_at {
+                Some(c) => open.close(Snapshot::new(c)).expect("close edge window"),
+                None => open,
+            }
+        };
+        Edge {
+            from: located_id(),
+            to: NodeIdBuilder::new(&artifact).segment(to_seg).build(),
+            edge_family: hylla_model::EdgeFamily::DependsOn,
+            relation_kind: Some("imports".into()),
+            scope: Scope::Artifact(artifact),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 0.9,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version,
+        }
+    }
+
+    async fn total_edge_rows(storage: &LibsqlStorage) -> i64 {
+        let mut rows = storage
+            .conn
+            .query("SELECT COUNT(*) FROM edges", ())
+            .await
+            .unwrap();
+        rows.next().await.unwrap().unwrap().get(0).unwrap()
+    }
+
+    /// J1 (runtime-proven `dupattack2`): a CAS batch carrying TWO rows for one
+    /// EDGE identity `[E@v2 open, E@v2 closed-at-v3]` slips
+    /// `reject_non_advancing_veracity` (nodes-only) but `write_batch`'s ordered
+    /// ON CONFLICT edge upsert would land the edge with NO open row (HEAD edge
+    /// count 0) yet return `Ok(2)`. The edge arm of `reject_duplicate_cas_identity`
+    /// now rejects it LOUD (`CasDrift`) with ZERO edge writes — proven under a
+    /// `Structural` batch (the exact counterexample shape).
+    #[tokio::test]
+    async fn apply_cas_rejects_a_duplicate_edge_identity_batch_and_writes_nothing() {
+        let storage = store().await;
+        storage
+            .apply(changeset_with(vec![located_node(1, REGION_A)]))
+            .await
+            .expect("seed located node v1");
+
+        // T advances v1→v2; the SAME edge identity appears twice — open at v2 and
+        // pre-closed at v3.
+        let mut cs = changeset_with(vec![located_node(2, REGION_A)]);
+        cs.edges.push(edge_at("dep", 2, None));
+        cs.edges.push(edge_at("dep", 2, Some(3)));
+
+        let err = storage
+            .apply_cas(cs, expectation(1, REGION_A))
+            .await
+            .expect_err("a duplicate-edge-identity CAS batch must be rejected");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+
+        // Zero writes: the reject runs before any transaction opens, so no edge
+        // row landed AND the node stayed at v1.
+        assert_eq!(total_edge_rows(&storage).await, 0, "no edge rows written");
+        let head = open_row(&storage).await;
+        assert_eq!(
+            head.version.version_start,
+            Snapshot::new(1),
+            "the located node stayed at v1 — the whole batch was rejected"
+        );
+    }
+
+    /// J2: a `VeracityWrite` batch carrying `evict_file_paths` is a LOUD
+    /// `CasDrift` reject — eviction is unanchored destructive re-ingest machinery
+    /// with no place in a veracity CAS. Zero writes.
+    #[tokio::test]
+    async fn veracity_cas_rejects_evict_file_paths() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let id = NodeIdBuilder::new(&artifact()).segment("thing").build();
+        storage
+            .apply(changeset_with(vec![node_at(1)]))
+            .await
+            .expect("seed v1");
+
+        let mut write = node_at(2);
+        write.core.veracity = Some(0.0);
+        let mut cs = changeset_with(vec![write]);
+        cs.evict_file_paths.push("src/lib.rs".into());
+        let err = storage
+            .apply_cas(cs, paper_expectation(1, veracity_intent(1)))
+            .await
+            .expect_err("a VeracityWrite batch with evict_file_paths must be rejected");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+
+        // HEAD intact: still the open v1 row, veracity unset.
+        let head = storage.get_node(&scope, &id).await.expect("HEAD");
+        assert_eq!(head.version.version_start, Snapshot::new(1));
+        assert_eq!(head.core.veracity, None, "the rejected CAS set nothing");
     }
 }

@@ -13,7 +13,7 @@
 //! store: &dyn Storage, ...)`, the FE API, the MCP tool handlers) needs
 //! `&dyn Storage`, not a generic parameter.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
 
 use async_trait::async_trait;
@@ -175,26 +175,104 @@ pub struct Activation {
 ///   `veracity` forward — a structural batch built from a stale read never
 ///   NULLs a durable weight (lost update). `VeracityWrite` IS the veracity
 ///   authority (§14.4 retraction pipeline), so the caller's supplied `veracity`
-///   for the CAS-named node is KEPT, not reverted by the graft.
-/// - GATE ANCHOR. `Structural` anchors on BOTH `version_start` AND `region_hash`
-///   (a byte-addressable code node always has a locator). A veracity target is a
-///   paper root (`locator = None`, docload.rs) with NO `region_hash` — so
-///   `VeracityWrite` gates on `expected_version_start` ALONE (still a LOUD typed
-///   [`crate::StorageError::CasDrift`] on lineage drift, never a silent
-///   overwrite), and `CasExpectation::expected_region_hash` is NOT consulted.
+///   is KEPT for EVERY id named in its `anchors` map — a multi-paper batch
+///   preserves every authoritative root's caller veracity, not just the gated
+///   one (DL-43 MAJOR-3). An unnamed node in the batch grafts forward like a
+///   `Structural` node.
+/// - GATE ANCHOR. `Structural` anchors ONE node (`expect.node_id`) on BOTH
+///   `version_start` (`expect.expected_version_start`) AND its own
+///   `expected_region_hash` (a byte-addressable code node always has a locator).
+///   `VeracityWrite` targets paper roots (`locator = None`, docload.rs) with NO
+///   `region_hash`, and gates a PER-NODE anchor MAP (DL-46.1): every entry
+///   `{node_id → VeracityAnchor{expected_version_start, expected_content_hash}}`
+///   — the gated root AND every authoritative sibling — is checked IN THE SAME
+///   transaction. An anchored node that drifted its `version_start`, drifted its
+///   content, or has NO open row (evicted / never ingested) is a LOUD
+///   [`crate::StorageError::CasDrift`]. This closes both the stale-sibling
+///   clobber and the evicted-node resurrection a single-node gate let through
+///   (DL-46.1). The content hash is the paper root's
+///   [`hylla_model::content_fingerprint`] (its region-hash analog): gating on
+///   `version_start` ALONE let a same-snapshot in-place re-apply mutate content
+///   and slip a stale CAS through (DL-43 MAJOR-1).
 ///
-/// `Default` = `Structural`: an expectation built without naming an intent is
-/// byte-identical to the pre-existing GDD CAS.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// `VeracityWrite` MUST ADVANCE (DL-46.3): each anchored node's batch row must
+/// carry a `version_start` strictly greater than that node's
+/// `expected_version_start` — a same-`version_start` in-place veracity CAS is a
+/// LOUD reject, so two competing same-version writers collide on the version
+/// anchor instead of one silently clobbering the other. Retry idempotency is a
+/// caller read-check-skip: a writer that finds its target already at the
+/// intended veracity re-reads and skips, it does not re-issue a same-version
+/// write.
+///
+/// `VeracityWrite` also does NOT inherit the GDD working-band exemption: a
+/// veracity write targets a COMMITTED paper root, so a working-band snapshot in
+/// its batch is a caller bug that `reconcile` would destroy — [`Storage::apply_cas`]
+/// fail-loud rejects it (DL-43 MAJOR-2), unlike the legitimate working-band
+/// `Structural` GDD edit.
+///
+/// CALLER OBLIGATION (G7): a `VeracityWrite` batch SHOULD carry only its
+/// anchored (authoritative) roots — an UNNAMED structural node rides the
+/// graft-forward path (its open-row `veracity` is carried, mirroring plain
+/// `apply`), so bundling unrelated structural work into a veracity batch is a
+/// silent-no-op for that node's caller-supplied weight, not a write. The same
+/// obligation extends to EDGES (H6): a `VeracityWrite` batch SHOULD carry NO
+/// `edges` — edge rows have no anchor and no graft, so `write_batch`'s ON CONFLICT
+/// upserts them IN PLACE (overwriting `confidence`/`veracity`/window) with no
+/// CAS protection, exactly the unguarded structural side-write the node obligation
+/// forbids. Whether the wire layer ENFORCES anchored-only, edge-free batches or
+/// merely ASSERTS the obligation is routed to `Wt2c2a-wire` (noted, not built
+/// here). The unguarded edge `veracity` this upsert would carry is INERT today:
+/// no live writer sets `Edge::veracity` (it stays `None`, apply.rs:922-924), so
+/// the edge-veracity graft this clause anticipates becomes a real concern only at
+/// EG1 (eval-gated TrustRank) — the `Wt2c2a-wire` routing stands until then.
+///
+/// NOT `Default`/`Copy`: `Structural` carries a `HashHex` anchor (the GDD caller
+/// always has the pre-edit `region_hash`) and `VeracityWrite` a `BTreeMap`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CasIntent {
-    /// GDD structural re-ingest (default): graft the open row's `veracity`
-    /// forward; gate on `version_start` + `region_hash`.
-    #[default]
-    Structural,
+    /// GDD structural re-ingest: graft the open row's `veracity` forward; gate
+    /// `expect.node_id` on `expect.expected_version_start` + this
+    /// `expected_region_hash` (the pre-edit region anchor the file leg resolved
+    /// against).
+    Structural {
+        /// The `region_hash` the gated node's open-row locator must still carry —
+        /// a concurrent in-place edit to THIS node changes it (§6.7.6.1). Moved
+        /// INTO the variant (DL-46.2) so it is UNREPRESENTABLE for the veracity
+        /// path that has no region to anchor.
+        expected_region_hash: HashHex,
+    },
     /// External-fact veracity write (§14.4): KEEP the caller's `veracity` for
-    /// the CAS-named node; gate on `version_start` alone (paper roots are
-    /// locator-less, so `expected_region_hash` is never consulted).
-    VeracityWrite,
+    /// every id in `anchors`; gate each anchored node on `version_start` +
+    /// `content_hash` in one transaction (paper roots are locator-less, so no
+    /// region anchor exists).
+    VeracityWrite {
+        /// Per-node CAS anchors (DL-46.1): the gated root AND every authoritative
+        /// sibling a multi-paper retraction batch writes, each mapped to the
+        /// `version_start` + `content_fingerprint` its currently-open row MUST
+        /// still carry. `Storage::apply_cas` checks EVERY entry in-txn; any
+        /// drifted/absent anchored node is a LOUD `CasDrift`. MUST contain
+        /// `expect.node_id` (the gated root). Every key's caller `veracity` is
+        /// KEPT (authoritative); an unnamed batch node grafts forward.
+        anchors: BTreeMap<NodeId, VeracityAnchor>,
+    },
+}
+
+/// One node's compare-and-set anchor pair for a [`CasIntent::VeracityWrite`]
+/// (DL-46.1): the `version_start` + `content_fingerprint` an authoritative
+/// paper root's currently-open row MUST still match for the veracity batch to
+/// land. Both are needed — `version_start` closes ABA/forward-advance, the
+/// content hash catches a same-`version_start` in-place re-apply (DL-43 MAJOR-1)
+/// a locator-less root has no `region_hash` to guard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VeracityAnchor {
+    /// The `version_start` this node's open row must still carry (monotonic
+    /// lineage, §3.1.2). The batch's row for this node must ADVANCE strictly
+    /// PAST it (DL-46.3), so competing same-version writers collide here.
+    pub expected_version_start: Snapshot,
+    /// The [`hylla_model::content_fingerprint`] this node's open row must still
+    /// carry — the second anchor (DL-44) that catches an in-place content
+    /// mutation at an unchanged `version_start`.
+    pub expected_content_hash: HashHex,
 }
 
 /// The graph-leg compare-and-set expectation for one GDD edit (SPEC
@@ -216,25 +294,25 @@ pub enum CasIntent {
 ///   round-tripped row. (Enrichment submits write in place at the SAME
 ///   `version_start` and are invisible to this gate — which is why
 ///   [`Storage::apply_cas`] grafts the open row's enrichment inside its own
-///   transaction instead of trusting the batch's.)
-/// - `expected_region_hash` — the content anchor: the pre-edit `region_hash`
-///   the file leg was resolved against. A concurrent edit to THIS node
-///   changes it (§6.7.6.1).
+///   transaction instead of trusting the batch's.) Consulted ONLY under
+///   [`CasIntent::Structural`]; a [`CasIntent::VeracityWrite`] carries the gated
+///   root's `version_start` PER-NODE inside its `anchors` map instead.
+/// - The content anchor lives in the [`CasIntent`] (DL-46.2):
+///   `Structural{expected_region_hash}` for a byte-addressable code node,
+///   `VeracityWrite{anchors}` for the locator-less paper-root path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CasExpectation {
-    /// Identity of the node the CAS gates.
+    /// Identity of the node the CAS gates. Under `VeracityWrite` this is the
+    /// gated root and MUST also appear as a key in the intent's `anchors` map.
     pub node_id: NodeId,
-    /// The `version_start` the node's open row must still carry.
+    /// The `version_start` the gated node's open row must still carry — the
+    /// `Structural` version anchor. Ignored under `VeracityWrite` (per-node
+    /// version lives in `anchors`).
     pub expected_version_start: Snapshot,
-    /// The `region_hash` the node's open-row locator must still carry —
-    /// consulted ONLY under [`CasIntent::Structural`]; a [`CasIntent::VeracityWrite`]
-    /// targets a locator-less paper root and gates on `expected_version_start`
-    /// alone, so this field is ignored (the veracity caller may set any value).
-    pub expected_region_hash: HashHex,
     /// What KIND of CAS write this is ([`CasIntent`]) — selects the gate anchor
-    /// (`region_hash` vs `version_start`-only) and whether the open row's
-    /// `veracity` is grafted forward or the caller's is kept. Defaults to
-    /// `Structural` (the GDD CAS); `VeracityWrite` is the §14.4 external-fact path.
+    /// (`region_hash` vs per-node `content_hash` map) and whether the open row's
+    /// `veracity` is grafted forward or the caller's is kept. `Structural` = the
+    /// GDD CAS; `VeracityWrite` = the §14.4 external-fact path.
     pub intent: CasIntent,
 }
 
@@ -785,29 +863,53 @@ pub trait Storage: Send + Sync {
     /// write.
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError>;
 
-    /// The GDD graph-leg compare-and-set variant of [`Storage::apply`] (SPEC
-    /// §6.7.6.2): applies `cs` atomically ONLY if the node named by `expect`
-    /// still matches its [`CasExpectation`] — same `version_start` AND same
-    /// `region_hash` on its currently-open row.
+    /// The compare-and-set variant of [`Storage::apply`] (SPEC §6.7.6.2),
+    /// serving TWO writers selected by [`CasExpectation::intent`]:
     ///
-    /// The gate and the batch write run in ONE `BEGIN IMMEDIATE` transaction
-    /// so no concurrent commit can slip between the check and the write
-    /// (single-writer TOCTOU closure, §6.7.6.2). A drifted node fails LOUD
-    /// with [`StorageError::CasDrift`] and writes nothing — never a silent
-    /// no-op that would orphan the already-landed file edit. Adapters retry a
-    /// bounded number of times on transient lock contention, each on a fresh
-    /// transaction.
+    /// - [`CasIntent::Structural`] — the GDD graph-leg re-ingest. Applies `cs`
+    ///   atomically ONLY if `expect.node_id`'s currently-open row still matches
+    ///   `expect.expected_version_start` AND the intent's `expected_region_hash`.
+    ///   The open row's `veracity` is GRAFTED forward (a structural batch carries
+    ///   no external-fact weight, so a stale-read batch never NULLs a durable
+    ///   value). Working-band snapshots in `cs` are EXEMPT (the legitimate GDD
+    ///   edit path).
+    /// - [`CasIntent::VeracityWrite`] — the §14.4 external-fact path. Gates a
+    ///   PER-NODE anchor map (DL-46.1): EVERY entry `{id → {version_start,
+    ///   content_hash}}` — the gated root AND every authoritative sibling — must
+    ///   match its open row IN THE SAME transaction; any drifted OR absent
+    ///   (evicted/never-ingested) anchored node fails LOUD. The caller's
+    ///   `veracity` is KEPT for every anchored id (a multi-paper batch preserves
+    ///   all named roots, MAJOR-3); an unnamed batch node grafts forward. Each
+    ///   anchored node's batch row MUST ADVANCE its `version_start` strictly past
+    ///   the anchor (DL-46.3) — a same-version in-place veracity CAS is a reject.
+    ///   A working-band snapshot in `cs` is REJECTED (a committed paper-root
+    ///   write, MAJOR-2). Retry idempotency is a caller read-check-skip, never a
+    ///   re-issued same-version write.
     ///
-    /// `cs` must contain the node identified by `expect.node_id` (this is the
-    /// structural re-ingest of a GDD edit).
+    /// The gate and the batch write run in ONE `BEGIN IMMEDIATE` transaction so
+    /// no concurrent commit can slip between check and write (single-writer
+    /// TOCTOU closure, §6.7.6.2). Any drift fails LOUD with
+    /// [`StorageError::CasDrift`] and writes nothing — never a silent no-op that
+    /// would orphan an already-landed file edit. Adapters retry a bounded number
+    /// of times on transient lock contention, each on a fresh transaction.
     ///
-    /// Enrichment channel: `hylla_submit_summary` writes enrichment IN PLACE
-    /// at an unchanged `version_start`, invisible to the version/region gate.
-    /// Adapters therefore re-read each batch node's currently-open enrichment
-    /// inside the SAME transaction and carry it into the write ("structural
-    /// re-ingest never touches enrichment" enforced at commit time), so a
-    /// concurrent summary submit is never silently reverted by a batch built
-    /// from a stale read.
+    /// `cs` must contain the node identified by `expect.node_id`.
+    ///
+    /// Enrichment channel: `hylla_submit_summary` writes enrichment IN PLACE at
+    /// an unchanged `version_start`, invisible to the gate. Adapters therefore
+    /// re-read each batch node's currently-open enrichment inside the SAME
+    /// transaction and carry it into the write, so a concurrent summary submit is
+    /// never silently reverted by a stale-read batch.
+    ///
+    /// # Errors
+    /// - [`StorageError::CasDrift`] — an anchored node has no open row, drifted
+    ///   its `version_start`/`region_hash`/`content_hash`, has multiple open rows
+    ///   (corrupt lineage), a `VeracityWrite` batch row failed to ADVANCE past
+    ///   its anchor (DL-46.3), or `cs` omits `expect.node_id`.
+    /// - [`StorageError::WorkingBandApply`] — a `VeracityWrite` batch minted a
+    ///   node/edge at a GDD working-band snapshot (MAJOR-2).
+    /// - Every error [`Storage::apply`] can raise (validation, scope, forward-
+    ///   only, backend).
     async fn apply_cas(
         &self,
         cs: ChangeSet,

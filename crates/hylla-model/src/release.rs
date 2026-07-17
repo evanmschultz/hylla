@@ -254,7 +254,7 @@ pub enum VersionScheme {
 impl VersionScheme {
     /// The stable TEXT token persisted in `snapshot_versions.scheme` AND the
     /// serde wire name — single-sourced here so the DB column and JSON never
-    /// diverge, and so [`VersionScheme::from_str`] round-trips it.
+    /// diverge, and so the [`FromStr`](std::str::FromStr) impl round-trips it.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
