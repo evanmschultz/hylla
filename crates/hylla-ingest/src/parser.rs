@@ -17,7 +17,7 @@
 //! into the line-per-block text fallback.
 
 use bage::hashing::{XxHasher, norm_hash, raw_hash};
-use bage::inspect::{self, OpenedFile};
+use bage::inspect::{self, OpenedFile, Tier2Family};
 use bage::parser::{Adapter, Lang, ParseError, ParserPort as BageParserPort};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{HashHex, Locator, LocatorError};
@@ -88,9 +88,46 @@ pub struct ParsedBlock {
     pub content: Option<String>,
 }
 
+/// One tier-2 analysis-substrate site (bage `tier2_sites`, DL-45 / SPEC
+/// §6.7.8): a resource/control-flow signal — allocation, resource
+/// acquire/release, early return, panic, defer, spawn, lock acquire/release —
+/// selected over the SAME parse tree as [`ParsedBlock`] but from a SEPARATE
+/// surface so the tier-1 declaration outline stays byte-identical.
+///
+/// Unlike [`ParsedBlock`], a site carries NO slot-registry identity: sites are
+/// DISPOSABLE (re-derived every parse, never anchored across edits), so the
+/// code builder mints a deterministic id from (enclosing decl, family,
+/// intra-parent ordinal) alone — never a content/ordinal anchor. Overlap is
+/// intentional (a Go `defer f.Close()` is BOTH a `Defer` and a
+/// `ResourceRelease` site).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedSite {
+    /// The classified tier-2 family (canonical taxonomy, NOT the raw grammar
+    /// kind) — the code builder mints kind `code.<Family>` from this so it
+    /// lands in the enrichment substrate denylist.
+    pub family: Tier2Family,
+    /// The grammar node kind that produced the site (`call_expression`,
+    /// `return_expression`, …), kept for provenance/debugging; identity keys
+    /// on `family`, never this raw kind.
+    pub kind: String,
+    /// Best-effort call target / first named child (`File::open`, `drop`);
+    /// empty for a bare statement form (`return;`).
+    pub name: String,
+    /// Full locator (byte/line range + region/file hashes) grounding the site
+    /// node — columns derived here (bage `Site` carries only byte offsets +
+    /// lines), file hashes shared with the parent file.
+    pub locator: Locator,
+    /// EXACT source slice of the site's byte range. bage emits `content`
+    /// byte-for-byte the source and SKIPS any OOB/non-UTF-8 site wholesale, so
+    /// this is always a lossless, in-bounds substring of the enclosing decl's
+    /// own content (SPEC §6.2 content-duplication).
+    pub content: String,
+}
+
 /// The result of parsing one file: its routed language, the whole-file
-/// hashes (raw + normalized — the GDD drift-classification pair), and every
-/// declaration-level block bage's outline found.
+/// hashes (raw + normalized — the GDD drift-classification pair), every
+/// declaration-level block bage's outline found, and every tier-2 site bage's
+/// analysis substrate classified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedFile {
     /// Repo-relative path that was parsed.
@@ -105,6 +142,10 @@ pub struct ParsedFile {
     pub file_norm_hash: HashHex,
     /// Declaration-level blocks in source order.
     pub blocks: Vec<ParsedBlock>,
+    /// Tier-2 analysis-substrate sites in source order (empty for an opt-out
+    /// language or the grammar-free text fallback — a valid absence, never an
+    /// error, per bage's tier-2 contract §8b).
+    pub sites: Vec<ParsedSite>,
     /// The whole-file source text (byte-for-byte the bytes read from disk)
     /// — grounds the `code.File` node's `NodeCore.content` per SPEC §6.2
     /// content-duplication (DL-45: file node content == full file text).
@@ -232,12 +273,56 @@ impl FileParser {
             })
             .collect::<Result<Vec<_>, ParseFileError>>()?;
 
+        // Tier-2 sites over the SAME tree (separate surface from
+        // `read_blocks`, so the tier-1 outline stays byte-identical). bage
+        // guarantees each emitted site's byte range is in-bounds + valid
+        // UTF-8 (OOB/non-UTF-8 sites skipped wholesale), so `content` is
+        // always the lossless source slice; the locator only adds the columns
+        // + file hashes bage's `Site` does not carry.
+        let sites = inspect::tier2_sites(&opened)
+            .into_iter()
+            .map(|site| {
+                let start_col = byte_col(&src, site.start_byte);
+                let end_col = byte_col(&src, site.end_byte);
+                let region_hash = HashHex::parse(site.region_hash.clone())
+                    .expect("bage region_hash is always a well-formed 16-char hex digest");
+                let locator = Locator {
+                    file_path: file_path.to_owned(),
+                    start_byte: site.start_byte as u64,
+                    end_byte: site.end_byte as u64,
+                    start_line: site.start_line as u32,
+                    start_col,
+                    end_line: site.end_line as u32,
+                    end_col,
+                    region_hash,
+                    file_raw_hash: file_raw_hash.clone(),
+                    file_norm_hash: file_norm_hash.clone(),
+                };
+                locator
+                    .validate()
+                    .map_err(|source| ParseFileError::Locator {
+                        path: file_path.to_owned(),
+                        kind: site.kind.clone(),
+                        name: site.name.clone(),
+                        source,
+                    })?;
+                Ok(ParsedSite {
+                    family: site.family,
+                    kind: site.kind,
+                    name: site.name,
+                    locator,
+                    content: site.content,
+                })
+            })
+            .collect::<Result<Vec<_>, ParseFileError>>()?;
+
         Ok(ParsedFile {
             file_path: file_path.to_owned(),
             lang,
             file_raw_hash,
             file_norm_hash,
             blocks,
+            sites,
             content: text.map(str::to_owned),
         })
     }
@@ -387,6 +472,58 @@ mod tests {
             parsed.blocks.iter().all(|b| b.content.is_none()),
             "every block content is None for a non-utf8 file"
         );
+    }
+
+    /// bage tier-2 substrate surfaces `File::open` + `drop` as
+    /// `ResourceAcquisition`/`ResourceRelease` sites with validated locators
+    /// whose `content` is the exact source slice; the tier-1 outline (`blocks`)
+    /// is unaffected (still just the enclosing function).
+    #[test]
+    fn rust_fixture_surfaces_tier2_resource_sites_with_exact_content() {
+        let dir = TempDir::new().expect("create temp dir");
+        // No `let` binding: bage's outline emits a decl block for a `let`, so
+        // keeping the sites bare expression statements makes the enclosing
+        // decl the FUNCTION (matches the code builder's containment target).
+        let src = "use std::fs::File;\nfn work() {\n    File::open(\"x\").ok();\n    drop(0);\n}\n";
+        let path = write_fixture(&dir, "lib.rs", src);
+
+        let parsed = FileParser::new().parse_file(&path).expect("parse fixture");
+
+        let families: Vec<Tier2Family> = parsed.sites.iter().map(|s| s.family).collect();
+        assert!(
+            families.contains(&Tier2Family::ResourceAcquisition),
+            "File::open must classify ResourceAcquisition: {families:?}"
+        );
+        assert!(
+            families.contains(&Tier2Family::ResourceRelease),
+            "drop(f) must classify ResourceRelease: {families:?}"
+        );
+        for site in &parsed.sites {
+            site.locator
+                .validate()
+                .expect("site locator never inverted");
+            let start = site.locator.start_byte as usize;
+            let end = site.locator.end_byte as usize;
+            assert_eq!(
+                site.content,
+                src[start..end],
+                "site content == exact source slice of its byte range"
+            );
+        }
+        // Tier-1 outline untouched: still just the tier-1 decls (the `use`
+        // and the fn) — the tier-2 surface never mutates `blocks`.
+        let names: Vec<&str> = parsed.blocks.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, vec!["std::fs::File", "work"]);
+    }
+
+    /// An opt-out language (JSON has no tier-2 table) yields NO sites — a valid
+    /// absence, never an error — so ingest of such a file is unchanged.
+    #[test]
+    fn opt_out_language_yields_no_tier2_sites() {
+        let dir = TempDir::new().expect("create temp dir");
+        let path = write_fixture(&dir, "config.json", "{\n  \"name\": \"hylla\"\n}\n");
+        let parsed = FileParser::new().parse_file(&path).expect("parse fixture");
+        assert!(parsed.sites.is_empty(), "JSON is a tier-2 opt-out language");
     }
 
     #[test]

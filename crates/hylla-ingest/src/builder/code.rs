@@ -50,9 +50,11 @@ use hylla_model::{
 };
 use thiserror::Error;
 
+use bage::inspect::Tier2Family;
+
 use crate::builder::ids::{self, BlockPos};
 use crate::builder::registry::{self, NodeLookup, SlotResolution};
-use crate::parser::ParsedFile;
+use crate::parser::{ParsedBlock, ParsedFile, ParsedSite};
 
 /// Tree-sitter node kinds this crate currently recognizes as an import
 /// statement. Only `use_declaration` (Rust) is verified live against bage
@@ -351,6 +353,42 @@ impl<'r, R: NodeLookup> CodeBuilder<'r, R> {
 
             resolved_segments.push(own_segments);
             resolved_ids.push(id);
+        }
+
+        // Tier-2 analysis-substrate sites (DL-45 / SPEC §6.7.8). One node per
+        // bage `tier2_sites` site, kind `code.<Family>` (canonical taxonomy,
+        // matching `hylla-enrich`'s substrate denylist so each classifies
+        // `Ineligible(AnalysisSubstrate)`), contained by its innermost
+        // enclosing tier-1 decl (or the file node when no decl encloses it).
+        //
+        // Identity is DETERMINISTIC + DISPOSABLE: (enclosing decl segments +
+        // family + intra-(parent, family) ordinal) — NO slot-registry anchor
+        // and NO content/ordinal-fallback pass. Sites are re-derived every
+        // parse and never carried across edits, so a stable slot key would be
+        // meaningless; the deterministic id lets a forward-only re-ingest
+        // close the prior window + mint fresh via the same identity triple.
+        // Tier-2 nodes deliberately get NEITHER `imports` NOR `renamed-to`/LLM
+        // edges — three-tier sourcing routes those to tier-1 decls only.
+        let mut tier2_ordinals: HashMap<(Option<usize>, &'static str), u32> = HashMap::new();
+        for site in &parsed.sites {
+            let enclosing = innermost_enclosing_block(&parsed.blocks, site);
+            let (parent_segments, parent_id): (&[String], &NodeId) = match enclosing {
+                Some(p) => (&resolved_segments[p], &resolved_ids[p]),
+                None => (std::slice::from_ref(&file_segment), &file_id),
+            };
+            let family = family_kind(site.family);
+            let counter = tier2_ordinals.entry((enclosing, family)).or_insert(0);
+            let ordinal = *counter;
+            *counter += 1;
+
+            let mut own_segments = parent_segments.to_vec();
+            own_segments.push(format!("#tier2:{family}:{ordinal}"));
+            let id = ids::build_id(artifact, &own_segments);
+
+            out.nodes
+                .push(tier2_node(&id, &scope, site, family, version));
+            out.edges
+                .push(contains_edge(parent_id, &id, &scope, version));
         }
 
         // Defense in depth against a resolution bug reintroducing the
@@ -686,6 +724,90 @@ fn import_target_node(id: &NodeId, scope: &Scope, target: &str, version: Snapsho
             name: target.into(),
             locator: None,
             content: None,
+            veracity: None,
+        },
+        version: SnapshotWindow::open(version),
+        enrichment: None,
+    }
+}
+
+/// The canonical PascalCase family name for a tier-2 site's kind
+/// (`code.<Family>`). Kept an EXPLICIT match (never `Debug`/derive) so the
+/// wire kind is a deliberate contract byte-for-byte in lockstep with
+/// `hylla-enrich`'s `TIER2_ANALYSIS_SUBSTRATE_SUBTYPES` denylist — a silent
+/// rename on either side would break enrichment eligibility classification.
+fn family_kind(family: Tier2Family) -> &'static str {
+    match family {
+        Tier2Family::Allocation => "Allocation",
+        Tier2Family::ResourceAcquisition => "ResourceAcquisition",
+        Tier2Family::ResourceRelease => "ResourceRelease",
+        Tier2Family::EarlyReturn => "EarlyReturn",
+        Tier2Family::Panic => "Panic",
+        Tier2Family::Defer => "Defer",
+        Tier2Family::Spawn => "Spawn",
+        Tier2Family::LockAcquire => "LockAcquire",
+        Tier2Family::LockRelease => "LockRelease",
+    }
+}
+
+/// Index (into `blocks`) of the innermost tier-1 decl whose byte range fully
+/// encloses `site`, or `None` when no decl encloses it (a top-level statement
+/// — then contained by the file node). Blocks are well-nested, so "innermost"
+/// is the enclosing block with the greatest `start_byte` (deepest); an exact
+/// `start_byte` tie breaks to the smaller `end_byte`. NEVER by source order —
+/// enclosure is a pure byte-range fact, order-independent.
+fn innermost_enclosing_block(blocks: &[ParsedBlock], site: &ParsedSite) -> Option<usize> {
+    let s = site.locator.start_byte;
+    let e = site.locator.end_byte;
+    let mut best: Option<usize> = None;
+    for (i, b) in blocks.iter().enumerate() {
+        if b.locator.start_byte <= s && e <= b.locator.end_byte {
+            best = match best {
+                None => Some(i),
+                Some(bi) => {
+                    let cur = &blocks[bi].locator;
+                    let cand = &b.locator;
+                    if cand.start_byte > cur.start_byte
+                        || (cand.start_byte == cur.start_byte && cand.end_byte < cur.end_byte)
+                    {
+                        Some(i)
+                    } else {
+                        Some(bi)
+                    }
+                }
+            };
+        }
+    }
+    best
+}
+
+/// Builds one tier-2 analysis-substrate node. `kind` = `code.<Family>` (the
+/// canonical family, matching the enrichment substrate denylist); `name` = the
+/// site's best-effort call target, falling back to the family name when bage
+/// found no named child (a bare `return;`) so `Node::validate` never rejects
+/// an empty name. `content` = the exact source slice (SPEC §6.2, always a
+/// byte-substring of the enclosing decl's content). No slot anchor: identity
+/// is disposable, keyed only on the deterministic id built by the caller.
+fn tier2_node(
+    id: &NodeId,
+    scope: &Scope,
+    site: &ParsedSite,
+    family: &str,
+    version: Snapshot,
+) -> Node {
+    let name = if site.name.is_empty() {
+        family
+    } else {
+        site.name.as_str()
+    };
+    Node {
+        core: NodeCore {
+            id: id.clone(),
+            scope: scope.clone(),
+            kind: format!("code.{family}").into(),
+            name: name.into(),
+            locator: Some(site.locator.clone()),
+            content: Some(site.content.clone()),
             veracity: None,
         },
         version: SnapshotWindow::open(version),

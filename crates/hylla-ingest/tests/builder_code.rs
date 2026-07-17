@@ -18,6 +18,36 @@ use hylla_model::{
 use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
 use tempfile::TempDir;
 
+/// The frozen tier-2 substrate subtype set — kept a private copy of
+/// `hylla_enrich::policy::TIER2_ANALYSIS_SUBSTRATE_SUBTYPES`, NOT a dep import:
+/// `hylla-enrich` already dev-deps `hylla-ingest`, so importing it here would
+/// form a dev-dependency cycle. Asserting the emitted `code.<Family>` subtypes
+/// are EXACTLY this set locks the S2b↔S2c wire contract at the seam; the real
+/// policy-classifies-Ineligible end-to-end assert lives in `hylla-enrich`
+/// (which can depend both ways). A drift on either side breaks this test.
+const TIER2_SUBSTRATE_SUBTYPES: [&str; 9] = [
+    "Allocation",
+    "ResourceAcquisition",
+    "ResourceRelease",
+    "EarlyReturn",
+    "Panic",
+    "Defer",
+    "Spawn",
+    "LockAcquire",
+    "LockRelease",
+];
+
+/// The `<Subtype>` segment of a `<domain>.<Subtype>` kind (mirrors the
+/// enrichment policy's own `subtype` derivation).
+fn subtype(kind: &str) -> &str {
+    kind.rsplit('.').next().unwrap_or(kind)
+}
+
+fn is_tier2(node: &Node) -> bool {
+    node.core.kind.as_str().starts_with("code.")
+        && TIER2_SUBSTRATE_SUBTYPES.contains(&subtype(node.core.kind.as_str()))
+}
+
 /// Adapts [`LibsqlStorage::get_node`] (which errors on a missing row) to the
 /// `Option`-returning [`NodeLookup`] port `hylla-ingest`'s registry depends
 /// on — the real in-process-libsql implementor this crate's production code
@@ -783,4 +813,285 @@ async fn builder_code_file_and_decl_nodes_carry_exact_source_content() {
         })
         .await
         .expect("apply accepts content-bearing nodes");
+}
+
+/// The `fn work` decl id for the tier-2 fixtures below.
+fn fn_decl_id(nodes: &[Node], name: &str) -> NodeId {
+    foo_decl_id_named(nodes, name)
+}
+
+/// S2b acceptance (1,2,3): ingesting a Rust fn with `File::open` + `drop`
+/// mints `code.ResourceAcquisition` + `code.ResourceRelease` tier-2 nodes,
+/// each with an EXTRACTED `contains` edge from its enclosing FUNCTION node,
+/// each node's content a byte-substring of the parent decl's content, and NO
+/// INFERRED/`imports`/`renamed-to` edge ever touches a tier-2 node.
+#[tokio::test]
+async fn builder_code_tier2_sites_emit_nodes_with_extracted_containment_and_no_inferred_edges() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/tier2", "main").unwrap();
+    let dir = TempDir::new().unwrap();
+    let reader = StoreReader(&storage);
+
+    // Bare expression-statement sites (no `let` binding, which bage emits as
+    // its own decl block) => the innermost enclosing decl is the FUNCTION.
+    let src = "use std::fs::File;\nfn work() {\n    File::open(\"x\").ok();\n    drop(0);\n}\n";
+    let path = write_fixture(&dir, src);
+    let parsed = FileParser::new().parse_file(&path).unwrap();
+    let out = CodeBuilder::new(&reader)
+        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .await
+        .expect("build");
+
+    let work_id = fn_decl_id(&out.nodes, "work");
+    let work_content = out
+        .nodes
+        .iter()
+        .find(|n| n.core.id == work_id)
+        .unwrap()
+        .core
+        .content
+        .clone()
+        .expect("fn work has content");
+
+    let acq = out
+        .nodes
+        .iter()
+        .find(|n| n.core.kind.as_str() == "code.ResourceAcquisition")
+        .expect("File::open -> code.ResourceAcquisition node");
+    let rel = out
+        .nodes
+        .iter()
+        .find(|n| n.core.kind.as_str() == "code.ResourceRelease")
+        .expect("drop(f) -> code.ResourceRelease node");
+
+    // Content-duplication invariant (SPEC §6.2): each tier-2 node's content is
+    // a byte-substring of its enclosing decl's content.
+    for site in [acq, rel] {
+        let c = site
+            .core
+            .content
+            .as_deref()
+            .expect("tier-2 node has content");
+        assert!(
+            work_content.contains(c),
+            "tier-2 content {c:?} must be a substring of parent decl content"
+        );
+        // EXTRACTED `contains` edge from the enclosing FUNCTION node.
+        let contains = out
+            .edges
+            .iter()
+            .find(|e| e.label() == "contains" && e.to == site.core.id)
+            .expect("contains edge into the tier-2 node");
+        assert_eq!(
+            contains.from, work_id,
+            "contained by the enclosing function"
+        );
+        assert_eq!(
+            contains.confidence_tier,
+            hylla_model::ConfidenceTier::Extracted
+        );
+    }
+
+    // No INFERRED edge and no imports/renamed-to edge ever touches a tier-2
+    // node (three-tier sourcing: only tier-1 decls source those).
+    let tier2_ids: std::collections::HashSet<NodeId> = out
+        .nodes
+        .iter()
+        .filter(|n| is_tier2(n))
+        .map(|n| n.core.id.clone())
+        .collect();
+    assert_eq!(tier2_ids.len(), 2, "exactly the two resource-site nodes");
+    for e in &out.edges {
+        let touches = tier2_ids.contains(&e.from) || tier2_ids.contains(&e.to);
+        if touches {
+            assert_eq!(
+                e.confidence_tier,
+                hylla_model::ConfidenceTier::Extracted,
+                "no INFERRED edge on a tier-2 node: {e:?}"
+            );
+            assert!(
+                e.label() != "imports" && e.label() != "renamed-to",
+                "no imports/renamed-to edge on a tier-2 node: {e:?}"
+            );
+        }
+    }
+
+    storage
+        .apply(ChangeSet {
+            scope: Scope::Artifact(artifact),
+            evict_file_paths: Vec::new(),
+            nodes: out.nodes,
+            edges: out.edges,
+        })
+        .await
+        .expect("apply accepts tier-2 nodes/edges");
+}
+
+/// S2b acceptance (7, in-crate seam proxy): every emitted `code.<Family>`
+/// tier-2 node's subtype is EXACTLY one of the frozen substrate taxonomy the
+/// enrichment policy classifies `Ineligible(AnalysisSubstrate)`. The true
+/// end-to-end policy assert lives in `hylla-enrich` (a dev-dep cycle blocks
+/// importing it here — see `TIER2_SUBSTRATE_SUBTYPES`).
+#[tokio::test]
+async fn builder_code_tier2_node_kinds_match_the_enrichment_substrate_taxonomy() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/tier2-kinds", "main").unwrap();
+    let dir = TempDir::new().unwrap();
+    let reader = StoreReader(&storage);
+
+    let src = "use std::fs::File;\nfn work() {\n    File::open(\"x\").ok();\n    drop(0);\n    return;\n}\n";
+    let path = write_fixture(&dir, src);
+    let parsed = FileParser::new().parse_file(&path).unwrap();
+    let out = CodeBuilder::new(&reader)
+        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .await
+        .expect("build");
+
+    let tier2: Vec<&Node> = out.nodes.iter().filter(|n| is_tier2(n)).collect();
+    assert!(!tier2.is_empty(), "fixture must produce tier-2 nodes");
+    for n in &tier2 {
+        assert!(
+            TIER2_SUBSTRATE_SUBTYPES.contains(&subtype(n.core.kind.as_str())),
+            "emitted kind {:?} must be a substrate subtype the policy denylists",
+            n.core.kind.as_str()
+        );
+        assert!(
+            !n.core.name.as_str().is_empty(),
+            "tier-2 node name never empty"
+        );
+    }
+}
+
+/// S2b acceptance (6): two byte-identical sibling `drop()` calls in one
+/// function get DISTINCT tier-2 ids (intra-parent ordinal disambiguates), and
+/// the whole build has no duplicate node id.
+#[tokio::test]
+async fn builder_code_identical_sibling_sites_get_distinct_ids() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/tier2-siblings", "main").unwrap();
+    let dir = TempDir::new().unwrap();
+    let reader = StoreReader(&storage);
+
+    let src = "fn work() {\n    let a = 1;\n    let b = 2;\n    drop(a);\n    drop(b);\n}\n";
+    let path = write_fixture(&dir, src);
+    let parsed = FileParser::new().parse_file(&path).unwrap();
+    let out = CodeBuilder::new(&reader)
+        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .await
+        .expect("build");
+
+    let releases: Vec<&Node> = out
+        .nodes
+        .iter()
+        .filter(|n| n.core.kind.as_str() == "code.ResourceRelease")
+        .collect();
+    assert_eq!(releases.len(), 2, "two drop() calls -> two release sites");
+    assert_ne!(
+        releases[0].core.id, releases[1].core.id,
+        "identical sibling sites must resolve DISTINCT ids"
+    );
+
+    // Applies cleanly (the whole-output DuplicateNodeId guard passed).
+    storage
+        .apply(ChangeSet {
+            scope: Scope::Artifact(artifact),
+            evict_file_paths: Vec::new(),
+            nodes: out.nodes,
+            edges: out.edges,
+        })
+        .await
+        .expect("apply accepts distinct sibling tier-2 nodes");
+}
+
+/// S2b acceptance (4): a forward-only re-ingest of the same source closes the
+/// prior tier-2 windows and mints fresh at the new snapshot — deterministic
+/// disposable ids keep the SAME identity triple, so `apply` upserts (no
+/// `DuplicateNodeId`), and the tier-2 node still resolves at HEAD.
+#[tokio::test]
+async fn builder_code_tier2_forward_only_reingest_closes_windows_and_mints_fresh() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/tier2-reingest", "main").unwrap();
+    let scope = Scope::Artifact(artifact.clone());
+    let dir = TempDir::new().unwrap();
+    let reader = StoreReader(&storage);
+
+    let src = "fn work() {\n    let f = 1;\n    drop(f);\n}\n";
+    let path = write_fixture(&dir, src);
+    let parsed = FileParser::new().parse_file(&path).unwrap();
+
+    let out_v1 = CodeBuilder::new(&reader)
+        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .await
+        .expect("build v1");
+    let rel_id_v1 = out_v1
+        .nodes
+        .iter()
+        .find(|n| n.core.kind.as_str() == "code.ResourceRelease")
+        .expect("release node v1")
+        .core
+        .id
+        .clone();
+    storage
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: out_v1.nodes,
+            edges: out_v1.edges,
+        })
+        .await
+        .expect("apply v1");
+
+    let out_v2 = CodeBuilder::new(&reader)
+        .build_file(&artifact, Snapshot::new(2), &parsed)
+        .await
+        .expect("build v2 — deterministic ids, never DuplicateNodeId");
+    let rel_id_v2 = out_v2
+        .nodes
+        .iter()
+        .find(|n| n.core.kind.as_str() == "code.ResourceRelease")
+        .expect("release node v2")
+        .core
+        .id
+        .clone();
+    assert_eq!(
+        rel_id_v1, rel_id_v2,
+        "a disposable tier-2 id is deterministic across re-ingest (same identity triple)"
+    );
+    storage
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: out_v2.nodes,
+            edges: out_v2.edges,
+        })
+        .await
+        .expect("apply v2 upserts the tier-2 node, closing v1's window");
+
+    let head = storage
+        .get_node(&scope, &rel_id_v1)
+        .await
+        .expect("tier-2 node still resolves at HEAD after re-ingest");
+    assert_eq!(head.core.kind.as_str(), "code.ResourceRelease");
+}
+
+/// S2b acceptance (5): a file with NO tier-2 sites (only a plain decl) mints
+/// ZERO tier-2 nodes — ingest is byte-identical to before this unit.
+#[tokio::test]
+async fn builder_code_file_with_no_tier2_sites_mints_no_substrate_nodes() {
+    let storage = store().await;
+    let artifact = ArtifactRef::new("github.com/me/no-tier2", "main").unwrap();
+    let dir = TempDir::new().unwrap();
+    let reader = StoreReader(&storage);
+
+    let path = write_fixture(&dir, "fn foo() -> i32 {\n    1\n}\n");
+    let parsed = FileParser::new().parse_file(&path).unwrap();
+    let out = CodeBuilder::new(&reader)
+        .build_file(&artifact, Snapshot::new(1), &parsed)
+        .await
+        .expect("build");
+
+    assert!(
+        out.nodes.iter().all(|n| !is_tier2(n)),
+        "a file with no resource/control-flow sites mints no tier-2 nodes"
+    );
 }
