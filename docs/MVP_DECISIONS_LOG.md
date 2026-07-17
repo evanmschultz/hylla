@@ -1019,3 +1019,19 @@ ZERO in-scope bindings · windows_closed split structural/veracity · notice min
 P3/P4/P5 all locked as invariant tests + full lifecycle test (retract→reinstate→correction).
 Routed: id↔scope coherence validation gap → DEFERRED **AF8** (model/apply validation unit).
 Falsifier refuted 1 sol finding (read-check-skip TOCTOU = report-tag divergence only).
+
+## DL-51 · Wire fix-round-2 rulings (orch, 2026-07-17; L-round proof PASS, falsifier 2 in-surface MAJORs)
+L-round landed all 10 items (band persist, per-DOI pre-check, structural read-check-skip,
+human() five vectors, semantics/counters/guards); falsifier probes then showed BOTH L-round
+design choices leak: (1) settled_idempotent gate → crash + winner-change resurrects the P4
+deadlock AND no-op resyncs inflate meta bands unboundedly (phantom bands break Snapshot=
+ingest-count semantics); (2) veracity-VALUE-only idempotency silently drops lifecycle
+provenance edges (Concern→Corrected both 0.5 → corrects edge never minted; first-Reinstate vs
+legacy None mints nothing). RULINGS: **M1 head-aware band derivation** — run band = max(meta+1,
+in-scope head bands+1), meta advances ONLY on performed_write, settled_idempotent DELETED
+(crash converges structurally, no storage-crate atomic rider needed); **M2 verb-aware
+idempotency** — skip only when veracity matches AND winner's verb edge exists at HEAD.
+In-wire cheap guards ruled in: working-band head typed reject (class stays AF7), notice-id
+kind-mismatch fail-loud (escaping stays AF8), normalize_doi lowercase-before-strip +
+dx.doi.org (pre-existing Wt2c1, 5 lines, in-crate), parse_event_date range validation
+(feed-poisoning defense §14.4). M7 doc/test tidies. Commit gate re-runs fable+sol.
