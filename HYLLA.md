@@ -171,10 +171,12 @@ Every change is judged against ALL of these, not just "it works":
   config (env overrides); see `SECURITY.md`.
 - **Size**: small-ish fast binary as a CONSEQUENCE of good YAGNI code — never a gate that
   blocks needed capability (dev-ruled 2026-07-13: functionality/usability/correctness FIRST,
-  optimize later). Budget (xtask-enforced, adjustable when capability needs it): full CLI
-  ≤30 MiB (target 26), slim sidecar ≤22 MiB; JS bundle keeps terax size-limit budgets — bumping
-  them for the graph-rendering stack is AUTHORIZED. Honest floor ~20 MiB (libsql-ffi + rustls +
-  tree-sitter — deliberate) — no vanity chasing.
+  optimize later). Budget (xtask-enforced when Q3 lands, adjustable when capability needs it):
+  full CLI ≤36 MiB (dev-ruled 2026-07-18, DL-55 — was ≤30; measured 33.1 after the
+  rquickjs/lagom/workflow stack, +headroom for Groups D–F), slim sidecar ≤22 MiB (re-baseline
+  at Q4); JS bundle keeps terax size-limit budgets — bumping them for the graph-rendering stack
+  is AUTHORIZED. Honest floor ~20 MiB (libsql-ffi + rustls + tree-sitter — deliberate) — no
+  vanity chasing.
 - **Architecture**: smallest concrete design; YAGNI restrains speculation, NOT the spec —
   fully-planned spec'd features get their designed structure completely; traits-as-ports ONLY at
   real seams (≥2 impls existing or SPEC-planned: storage, LLM, parser); fail-loud ALWAYS (no

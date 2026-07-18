@@ -933,6 +933,14 @@ hop = file-edge-only) — all conservative-direction, none constructs a false de
 bage ImportFact.conditional flag unit (cfg-gated imports currently SKIP-reported golden gap);
 single-parse widening (runner output carries facts, removes second read).
 
+## DL-55 · Size budget BUMPED (dev-ruled 2026-07-18): full CLI ≤30 → ≤36 MiB — WG9 closed
+Dev ruling on the WG9 fork ("bump vs Q4 slim build"): **bump**. Full-CLI budget ≤36 MiB
+(measured 33.1 after the rquickjs/lagom/workflow/harness stack; headroom for Groups D–F).
+Slim sidecar ≤22 MiB stands pro forma, re-baselined when Q4 feature-matrix builds it.
+HYLLA.md §3 Size updated; DEFERRED WG9 row closed-as-ruling. Enforcement = the Q3 xtask size
+gate (Group F) built AT the new budget, with the AF3 cargo-bloat snapshot folded in.
+Functionality-first posture (2026-07-13) unchanged; honest floor ~20 MiB unchanged.
+
 ## DL-44 · Wt2c2c-r MAJOR-1 design fork ratified: second CAS anchor = CONTENT-HASH (orch, 2026-07-16 dispatch)
 DL-43 M1 left the locator-less second anchor as "content-hash or row seq/updated counter —
 design call at dispatch". RATIFIED: **content-hash** (xxHash64 over node content, the GDD
