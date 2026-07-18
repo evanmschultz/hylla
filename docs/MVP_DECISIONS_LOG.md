@@ -986,6 +986,27 @@ guard docs, known-gap enumeration in goldens + AF record, guard firing test, amb
 degrade). Recurring lesson upheld: scope-model truth lives in bage; hylla guards are
 defense-in-depth, never the fix.
 
+## DL-58 · XH3 CLOSED (14ca8f5) + S3b COMMITTED (1ea4417) + bage v0.8.2-v0.8.4 train (orch, 2026-07-18)
+**XH3 took SIX adversarial gates**, each runtime-probed, ending at a two-sided invariant:
+(hylla) definite decl edges ONLY on target-binding CHOKEPOINT-proved uniqueness —
+resolve_decl_target gathers ALL candidates (own decls, re-export branches both alias
+directions, split origins, glob poison) with exactly-one → definite, else file-edge/Ambiguous;
+per-layer checks deleted; (bage) candidate facts COMPLETE — v0.8.2 import placement scoping
+(fn-body imports scope-bound, Rust mod boundaries halt import lookup, Python dotted heads),
+v0.8.3 definition-name occurrence drop (SIX drop classes, a definition site is never a use),
+v0.8.4 export-fact completeness (restricted-vis, brace-group leaf-flatten, glob rows,
+bare-module, {self}, pub extern crate; §8c known limitations = false-AMBIGUITY direction only).
+Bage occurrence/fact ledger now: F4 attributes → BF1 path+imports+export-from+extern-crate →
+BF2 placement scope → BF3 definition names → BF4 export completeness. Honest residuals
+enumerated (code.rs header + AF15 + golden known_gaps, probed-corpus-scoped wording):
+TS §8d.1 nested-enum/namespace/using (bage scope-binding roadmap), macro-expanded exports
+(wrong-target, gap-lock test flips on the future bage fix), Python export-fact folding,
+member-suffix hop file-edge, nested-mod scope-less rows, CrateRootAmbiguous typed both-roots.
+**S3b** landed under DL-56 rulings: CheckRegistry port trait (provider-pure) + Tier2CheckRegistry
+in hylla-mcp, UnknownCheck pre-validation, CommittedOnlyReads working-band filter,
+description==summary parity. Orch gates pre-commit: 1754/15/0. Tags v0.8.2/3/4 pushed;
+**PR #38 carries v0.8.1-v0.8.4, pending dev merge**. Remaining Group C: S4 → XD1 → push.
+
 ## DL-44 · Wt2c2c-r MAJOR-1 design fork ratified: second CAS anchor = CONTENT-HASH (orch, 2026-07-16 dispatch)
 DL-43 M1 left the locator-less second anchor as "content-hash or row seq/updated counter —
 design call at dispatch". RATIFIED: **content-hash** (xxHash64 over node content, the GDD
