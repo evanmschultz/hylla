@@ -941,6 +941,29 @@ HYLLA.md §3 Size updated; DEFERRED WG9 row closed-as-ruling. Enforcement = the 
 gate (Group F) built AT the new budget, with the AF3 cargo-bloat snapshot folded in.
 Functionality-first posture (2026-07-13) unchanged; honest floor ~20 MiB unchanged.
 
+## DL-56 · XH3 wave-1 verdicts + S3b seam rulings (orch, 2026-07-18)
+**XH3** build+proof landed the references pass (exact count-pinned Rust goldens, never-guess
+negatives), but the fable falsifier's EXECUTED probes found the fabrication class lives in
+**bage's occurrence stream**: qualified-path NAME-position identifiers buffered as occurrences
+→ `crate::internal::helper()` false-resolves a same-named unused import → wrong-target
+Extracted/1.0 references edge (BLOCKER, "do not ship live"); plus fn-body use/import
+identifiers counted as body uses (MAJOR), test-suite blind spots (count-pin collapse via
+short()+HashSet; goldens carry zero references rows; TS/Go untested — MAJOR), recursive
+self-reference silently dropped by the shared from==to guard (MINOR), cfg-gated import used
+in a body inherits AF11 (MINOR). ROUTING: source fix = bage **BF1** (drop path-position +
+import-declaration + TSX-intrinsic + TS-index-signature identifiers from the occurrence
+stream — the F4 attribute-drop precedent), then bage v0.8.1 tag + bump + XH3 fix round
+(goldens gain references rows incl. FORBIDDEN, per-edge asserts replace set-collapse,
+self-reference policy documented). XH3 stays UNCOMMITTED until then.
+**S3b** blocked HONESTLY on the anticipated crate-dep seam (hylla-checks/hylla-findings
+unreachable from skill/mcp; no cycle). RULINGS: **FORK-A = (i)** CheckRegistry port trait in
+hylla-skill (provider-pure, no checks dep) + concrete Tier2CheckRegistry in hylla-mcp; orch
+added hylla-checks + hylla-findings to hylla-mcp/Cargo.toml (pre-action). **FORK-B**:
+from_toml stays registry-free — empty check name = SkillDefError at parse; NAME-existence =
+run-time typed CheckRunError::UnknownCheck (fail-loud at the run boundary). Acceptance #3
+corrected: checks field surfaces via SkillRunParams/SkillListEntry schemars in tools/skill.rs
+(view.rs renders registry docs, not TOML fields). Re-dispatched as BF1 ∥ S3b.
+
 ## DL-44 · Wt2c2c-r MAJOR-1 design fork ratified: second CAS anchor = CONTENT-HASH (orch, 2026-07-16 dispatch)
 DL-43 M1 left the locator-less second anchor as "content-hash or row seq/updated counter —
 design call at dispatch". RATIFIED: **content-hash** (xxHash64 over node content, the GDD
