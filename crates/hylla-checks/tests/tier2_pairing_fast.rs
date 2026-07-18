@@ -121,6 +121,11 @@ async fn unpaired_resource_acquisition_is_flagged_at_the_acquire_site() {
     assert_eq!(f.rule_id, "tier2/resource-acquire-without-release");
     assert!(!f.reasons.is_empty(), "reasons non-empty");
     assert!(f.reasons[0].contains("code.ResourceAcquisition"));
+    assert!(
+        f.reasons.iter().any(|r| r.contains("RAII")),
+        "RAII FP nuance carried in reasons[] (S3a parity): {:?}",
+        f.reasons
+    );
     let loc = f.source_location.as_ref().expect("source_location Some");
     assert_eq!(loc.start_line, Some(10), "located at the acquire site");
     f.validate().expect("findings are falsifiable");

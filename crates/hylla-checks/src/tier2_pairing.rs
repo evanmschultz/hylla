@@ -182,6 +182,12 @@ fn unpaired_findings(
 /// Presence-only (see module doc): a scope with any release/defer of that
 /// family is cleared. CFG dominance is DEFERRED, so this under-reports rather
 /// than guessing per-resource matches.
+///
+/// RAII nuance is recorded in every finding's `reasons`, mirroring
+/// [`LockBalanceCheck`]: in RAII languages (Rust `File`/`Drop`, C++ RAII
+/// wrappers) the value's `Drop` releases the resource with NO explicit release
+/// SITE, so a "missing release" is frequently a FALSE POSITIVE — a review
+/// signal, never a verdict.
 pub struct ResourceLeakCheck;
 
 #[async_trait]
@@ -193,7 +199,9 @@ impl GraphCheck for ResourceLeakCheck {
     fn doc(&self) -> &str {
         "Flags a resource acquisition (code.ResourceAcquisition) whose enclosing decl scope \
          contains no code.ResourceRelease/code.Defer sibling. Containment-presence pairing only \
-         (per-path CFG dominance deferred) — a scope with any matching release is cleared."
+         (per-path CFG dominance deferred) — a scope with any matching release is cleared. HIGH \
+         false-positive rate in RAII languages (value Drop releases with no explicit release \
+         site) — every finding records this in reasons[]; it is a review signal, never a verdict."
     }
 
     async fn run(
@@ -207,7 +215,10 @@ impl GraphCheck for ResourceLeakCheck {
             RESOURCE_ACQUIRE,
             &[RESOURCE_RELEASE, DEFER],
             "tier2/resource-acquire-without-release",
-            None,
+            Some(
+                "RAII nuance: in RAII languages the value's Drop releases the resource with no \
+                 explicit code.ResourceRelease site — a missing release may be a false positive.",
+            ),
         ))
     }
 }
@@ -329,6 +340,14 @@ mod tests {
         assert!(
             LockBalanceCheck.doc().contains("false-positive"),
             "RAII FP nuance must be stated in doc()"
+        );
+    }
+
+    #[test]
+    fn resource_check_records_raii_false_positive_nuance_in_doc() {
+        assert!(
+            ResourceLeakCheck.doc().contains("false-positive"),
+            "RAII FP nuance must be stated in the resource-leak doc() (S3a parity)"
         );
     }
 }
