@@ -86,6 +86,10 @@ graphify-out/
 
 # vendored native libs (downloaded per-host)
 vendor/
+# fixture corpora: vendor/ dirs there ARE test payloads (go vendoring AMBIGUOUS class) —
+# the global rule above swallowed one and broke CI-only (golden files==on-disk assert, 2026-07-18)
+!crates/*/tests/fixtures/**/vendor/
+!crates/*/tests/fixtures/**/vendor/**
 
 # local dogfood corpora (multi-MB, fetched per-host)
 fixtures/papers/
