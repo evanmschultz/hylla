@@ -86,6 +86,15 @@ pub struct IngestReport {
     /// BEFORE applying — surfaced here so the recovery is never silent
     /// (SPEC §1.1.22 NO SILENT CAPS), not folded into the write counts.
     pub reconcile: ReconcileReport,
+    /// Repo-relative paths of NESTED `go.mod`/`tsconfig.json` files the walk
+    /// yielded but the XH2 cross-file resolver did NOT consult — it builds ONE
+    /// corpus-global `Project` rooted at the repo root, so a monorepo
+    /// sub-package's config is currently out of scope (per-config Project
+    /// scoping is roadmap). Surfaced here (never silently ignored, SPEC §1.1.22
+    /// NO SILENT CAPS) so a caller sees which sub-package aliases/module roots
+    /// were not applied. Empty on the common single-project repo.
+    #[serde(default)]
+    pub ignored_project_configs: Vec<Utf8PathBuf>,
 }
 
 #[cfg(test)]
@@ -106,6 +115,7 @@ mod tests {
         assert_eq!(r.blobs_stored, 0);
         assert_eq!(r.windows_closed, 0);
         assert!(r.reconcile.is_clean());
+        assert!(r.ignored_project_configs.is_empty());
     }
 
     #[test]
@@ -131,6 +141,7 @@ mod tests {
             blobs_stored: 0,
             windows_closed: 0,
             reconcile: ReconcileReport::empty(),
+            ignored_project_configs: vec![Utf8PathBuf::from("sub/go.mod")],
         };
         let json = serde_json::to_string(&report).unwrap();
         let back: IngestReport = serde_json::from_str(&json).unwrap();

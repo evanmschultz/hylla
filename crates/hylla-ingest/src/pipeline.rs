@@ -19,6 +19,7 @@
 //! completion order), so the emitted `ChangeSet` and [`IngestReport`] are
 //! byte-identical to a serial run regardless of how tasks interleave.
 
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -29,10 +30,13 @@ use thiserror::Error;
 use tokio::task::JoinSet;
 
 use crate::Route;
+use crate::builder::code::DeclIndexRole;
 use crate::builder::registry::NodeLookup;
+use crate::builder::{CrossFileOutput, link_imports};
 use crate::cancel::CancelToken;
-use crate::parser::FileParser;
+use crate::parser::{FileLinkage, FileParser};
 use crate::report::{IngestReport, SkippedFile};
+use crate::resolve::{Project, ResolveError};
 use crate::runner::{
     self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file,
 };
@@ -134,6 +138,18 @@ where
     /// than proceeding to apply on top of a partial working state.
     #[error("reconcile stranded working-band rows: {0}")]
     Reconcile(#[source] StorageError),
+    /// A walked project-config file (`tsconfig.json`) that the XH2 cross-file
+    /// resolver needs did not parse. Fail-loud (never a silent no-alias
+    /// fallback): a silently-skipped alias map would fabricate `External`
+    /// verdicts for every aliased import, so a malformed config aborts the
+    /// ingest rather than degrading resolution invisibly.
+    #[error("parse project config for {repo}: {source}")]
+    ResolveConfig {
+        /// The repo root whose project config failed to parse.
+        repo: Utf8PathBuf,
+        #[source]
+        source: ResolveError,
+    },
 }
 
 /// Adapts any [`Storage`] to [`NodeLookup`] by turning
@@ -363,6 +379,13 @@ where
         // makes the parallel `ChangeSet`/report byte-identical to a serial run.
         let mut per_file: Vec<Option<FileWork>> = (0..walked.len()).map(|_| None).collect();
 
+        // Per-file cross-file linkage FACTS (bage import/export, §8c), keyed by
+        // walk index like `per_file`. Filled only for `Route::Bage` code files
+        // (markdown/unsupported languages yield `None`); consumed by the
+        // single-writer XH2 pass below AFTER every worker finishes.
+        let mut per_file_linkage: Vec<Option<FileLinkage>> =
+            (0..walked.len()).map(|_| None).collect();
+
         // `Route::Doc` stays serial: its `DocLoader` is not `Send`, so it
         // cannot cross a `JoinSet` task boundary. These are the minority
         // (papers/PDFs) and pdfium is a process-global `OnceCell` anyway.
@@ -400,7 +423,7 @@ where
         if !bage.is_empty() {
             let workers = concurrency.max(1).min(bage.len());
             let queue = Arc::new(std::sync::Mutex::new(bage.into_iter()));
-            let mut set: JoinSet<Vec<(usize, Utf8PathBuf, BageResult)>> = JoinSet::new();
+            let mut set: JoinSet<Vec<BageWorkerItem>> = JoinSet::new();
             for _ in 0..workers {
                 let queue = Arc::clone(&queue);
                 let reader = Arc::clone(&reader);
@@ -420,7 +443,21 @@ where
                         let res =
                             run_bage_file(&parser, reader.as_ref(), &artifact, version, &file)
                                 .await;
-                        out.push((idx, file.path, res));
+                        // Cross-file FACTS (§8c) extracted in the SAME parallel
+                        // worker (a second parse over the same bytes — the
+                        // runner's `Send`-safe output does not carry facts).
+                        // Only for a successful build; a parse failure here is
+                        // fail-loud (never a silent empty linkage). The first
+                        // parse's raw hash is threaded so the re-read is
+                        // cross-checked (mid-ingest edit = fail-loud, not a
+                        // content/edge split-brain).
+                        let linkage = match &res {
+                            Ok(out) => {
+                                parser.extract_linkage(&file.path, out.file_raw_hash.as_ref())
+                            }
+                            Err(_) => Ok(None),
+                        };
+                        out.push((idx, file.path, res, linkage));
                     }
                     out
                 });
@@ -432,9 +469,16 @@ where
                 // masking it as a skipped file. Dropping `set` on this return
                 // aborts any still-running siblings.
                 let batch = joined.expect("ingest build worker panicked");
-                for (idx, path, res) in batch {
+                for (idx, path, res, linkage) in batch {
                     let out = res.map_err(IngestError::from_bage)?;
+                    let linkage = linkage.map_err(|source| {
+                        IngestError::Build(RunFileError::Parse {
+                            path: path.clone(),
+                            source,
+                        })
+                    })?;
                     per_file[idx] = Some(FileWork::Built { path, out });
+                    per_file_linkage[idx] = linkage;
                 }
             }
         }
@@ -468,6 +512,26 @@ where
             }
         }
 
+        // XH2 — corpus-level cross-file `imports` pass. Runs HERE, after every
+        // worker's output is folded and BEFORE the single `apply`, so it reads
+        // the fully-assembled node set (concurrent producers, one writer) and
+        // its edges land in the SAME atomic batch. Skipped entirely when no
+        // file produced linkage facts (a docs-only ingest).
+        // Nested-project-config report-truth is INDEPENDENT of linkage: a
+        // config-only / unsupported-language tree still has unconsulted nested
+        // `go.mod`/`tsconfig.json`. Scan UNCONDITIONALLY (SPEC §1.1.22 NO SILENT
+        // CAPS) — the `link_imports` pass below still gates on linkage.
+        let ignored_project_configs = scan_ignored_project_configs(repo, &nodes);
+        if per_file_linkage.iter().any(Option::is_some) {
+            let cross = build_cross_file(repo, &artifact, version, &nodes, &per_file_linkage)
+                .map_err(|source| IngestError::ResolveConfig {
+                    repo: repo.to_owned(),
+                    source,
+                })?;
+            nodes.extend(cross.nodes);
+            edges.extend(cross.edges);
+        }
+
         let cs = ChangeSet {
             scope,
             evict_file_paths,
@@ -497,6 +561,7 @@ where
             blobs_stored,
             windows_closed: apply_report.windows_closed,
             reconcile,
+            ignored_project_configs,
         })
     }
 }
@@ -528,6 +593,233 @@ impl FileWork {
 /// The `Send`-safe result a bage build worker sends back across the task
 /// boundary (concrete `StorageError`, no `DocLoader` type param).
 type BageResult = Result<FileBuildOutput, BageBuildError<StorageError>>;
+
+/// One bage worker's per-file result: walk index, walked path, the build
+/// result, and the cross-file linkage extraction result (both `Send`-safe,
+/// reassembled in walk order on the single-writer edge).
+type BageWorkerItem = (
+    usize,
+    Utf8PathBuf,
+    BageResult,
+    Result<Option<FileLinkage>, crate::parser::ParseFileError>,
+);
+
+/// Repo-relative view of a walked path: the resolver + fact specifiers work in
+/// repo-relative space (a Rust `crate::api` binds `api.rs`), while node ids key
+/// on the walked string; this strips the root so the two meet. A path already
+/// relative (walk of a relative root) passes through unchanged.
+fn rel(repo: &Utf8Path, path: &Utf8Path) -> Utf8PathBuf {
+    match path.strip_prefix(repo) {
+        Ok(r) => r.to_owned(),
+        Err(_) => {
+            // The ONLY legit strip-failure is an already-relative `path` (walk of
+            // a relative root has no `repo` prefix to strip). An ABSOLUTE path
+            // that is not under `repo` means node ids would key on a path outside
+            // the repo — a walk/normalization bug; fail loud in debug builds
+            // rather than silently mis-key the resolver's file/decl indices.
+            debug_assert!(
+                path.is_relative(),
+                "rel(): absolute path `{path}` not under repo root `{repo}` — walk/normalization bug"
+            );
+            path.to_owned()
+        }
+    }
+}
+
+/// Whether decl span `outer` STRICTLY encloses span `inner` (byte-range
+/// containment, order-independent): `outer` starts at/before and ends at/after
+/// `inner`, and the two are not the identical span. Equal spans (or the same
+/// node compared to itself) are NOT enclosure — only a genuinely nested member
+/// is filtered from the top-level import index.
+fn encloses(outer: (u64, u64), inner: (u64, u64)) -> bool {
+    outer.0 <= inner.0 && inner.1 <= outer.1 && (outer.0 < inner.0 || inner.1 < outer.1)
+}
+
+/// Builds the XH2 cross-file `imports` nodes/edges from the fully-assembled node
+/// set + per-file linkage facts.
+///
+/// Indexes every `code.File` node (repo-relative path → id) and, via the per-
+/// kind [`decl_index_role`](crate::builder::code::decl_index_role) POLICY, every
+/// IMPORTABLE tier-1 decl node (`(repo-relative path, name)` → id) straight off
+/// the assembled nodes — the file/decl ids the build fan-out already minted,
+/// never re-derived. Per role: `CandidateAndSpan` decls key the origin index and
+/// contribute an enclosing span; Rust `impl` (`SpanOnly`) contributes only its
+/// span so its methods stay off top level without becoming an origin; Python
+/// `decorated_definition` (`Transparent`) contributes NEITHER so its wrapped
+/// inner def binds; tier-2 substrate + non-decl kinds (`Excluded`) are dropped
+/// so a `use foo` can never bind a same-named substrate site (false-`Extracted`).
+///
+/// The resolver [`Project`] is built from those file paths plus the repo-ROOT
+/// `go.mod` / `tsconfig.json` (content read from the assembled file node, no disk
+/// re-read); a malformed `tsconfig.json` is fail-loud [`ResolveError`], never a
+/// silent no-alias fallback. Nested-config report-truth is handled separately by
+/// [`scan_ignored_project_configs`] (runs unconditionally, this fn only when
+/// linkage exists).
+fn build_cross_file(
+    repo: &Utf8Path,
+    artifact: &ArtifactRef,
+    version: Snapshot,
+    nodes: &[Node],
+    per_file_linkage: &[Option<FileLinkage>],
+) -> Result<CrossFileOutput, ResolveError> {
+    let mut files: BTreeSet<Utf8PathBuf> = BTreeSet::new();
+    let mut file_ids: HashMap<Utf8PathBuf, NodeId> = HashMap::new();
+    let mut decls: HashMap<(Utf8PathBuf, String), NodeId> = HashMap::new();
+    let mut go_mod: Option<&str> = None;
+    let mut tsconfig: Option<&str> = None;
+
+    // Decl candidates (repo-rel file, name, [start,end) byte span, id) gathered
+    // in a first pass so top-level filtering can consult every same-file range.
+    let mut decl_cands: Vec<(Utf8PathBuf, String, u64, u64, NodeId)> = Vec::new();
+    // Every decl byte span per file, for the enclosure test below.
+    let mut ranges_by_file: HashMap<Utf8PathBuf, Vec<(u64, u64)>> = HashMap::new();
+
+    for node in nodes {
+        let kind = node.core.kind.as_str();
+        if kind == "code.File" {
+            let r = rel(repo, Utf8Path::new(node.core.name.as_str()));
+            if r.as_str() == "go.mod" {
+                go_mod = node.core.content.as_deref();
+            } else if r.as_str() == "tsconfig.json" {
+                tsconfig = node.core.content.as_deref();
+            }
+            // NESTED configs (monorepo sub-packages) are surfaced by
+            // `scan_ignored_project_configs` (unconditional), not here.
+            files.insert(r.clone());
+            file_ids.insert(r, node.core.id.clone());
+        } else if let Some(loc) = &node.core.locator {
+            // Per-kind index POLICY (see `DeclIndexRole`): the three roles were
+            // conflated by the old boolean filter, each collapse re-opening a
+            // false-`Extracted` gate on a different axis. Classify once, then:
+            //   CandidateAndSpan → import origin AND encloses its members;
+            //   SpanOnly (Rust `impl`, TS `namespace`/`internal_module`, AND every
+            //     unlisted kind by default) → encloses members, NOT an origin (so a
+            //     method/nested export never first-wins over a top-level decl of
+            //     the same name; conservative span, never a fabricated bind);
+            //   Transparent (Python `decorated_definition`, TS `ambient_declaration`)
+            //     → neither, so the wrapped inner def stays top-level and binds (no
+            //     decorator-name false-bind, no swallowed inner-def decl edge);
+            //   Excluded (File/ImportTarget/tier-2) → neither.
+            match crate::builder::code::decl_index_role(kind) {
+                DeclIndexRole::CandidateAndSpan => {
+                    let r = rel(repo, &loc.file_path);
+                    ranges_by_file
+                        .entry(r.clone())
+                        .or_default()
+                        .push((loc.start_byte, loc.end_byte));
+                    decl_cands.push((
+                        r,
+                        node.core.name.as_str().to_string(),
+                        loc.start_byte,
+                        loc.end_byte,
+                        node.core.id.clone(),
+                    ));
+                }
+                DeclIndexRole::SpanOnly => {
+                    let r = rel(repo, &loc.file_path);
+                    ranges_by_file
+                        .entry(r)
+                        .or_default()
+                        .push((loc.start_byte, loc.end_byte));
+                }
+                DeclIndexRole::Transparent | DeclIndexRole::Excluded => {}
+            }
+        }
+    }
+
+    // Only TOP-LEVEL decls key the (path, name) import index: a decl whose byte
+    // range is strictly enclosed by another decl in the same file is a NESTED
+    // member (a method inside an `impl`/`class`, a fn inside a fn). An import
+    // binds the file-level item, so a nested same-named decl appearing earlier in
+    // source must never win the entry — restricting to top-level removes that
+    // shadow. Order-preserving first-wins among top-level decls keeps the id
+    // stable when a top-level name legitimately repeats (a struct + its `impl`).
+    for (r, name, start, end, id) in decl_cands {
+        let enclosed = ranges_by_file
+            .get(&r)
+            .is_some_and(|spans| spans.iter().any(|&(s, e)| encloses((s, e), (start, end))));
+        if enclosed {
+            continue;
+        }
+        decls.entry((r, name)).or_insert(id);
+    }
+
+    let mut project = Project::new(files);
+    if let Some(text) = go_mod {
+        project = project.with_go_mod(text);
+    }
+    if let Some(text) = tsconfig {
+        project = project.with_tsconfig(text)?;
+    }
+
+    // Re-key each linkage's walked path to repo-relative so it matches the
+    // resolver + the `file_ids`/`decls` keys.
+    let linkages: Vec<FileLinkage> = per_file_linkage
+        .iter()
+        .flatten()
+        .map(|l| FileLinkage {
+            file_path: rel(repo, &l.file_path),
+            lang: l.lang,
+            imports: l.imports.clone(),
+            exports: l.exports.clone(),
+        })
+        .collect();
+
+    Ok(link_imports(
+        artifact, version, &project, &linkages, &file_ids, &decls,
+    ))
+}
+
+/// Scans the assembled node set for project-config files walked but NOT consulted
+/// by the one corpus-global resolver [`Project`] (rooted at the repo root).
+/// Returns the SORTED repo-relative paths for the report (SPEC §1.1.22 NO SILENT
+/// CAPS). Runs UNCONDITIONALLY, independent of import linkage: a config-only /
+/// unsupported-language tree still has unconsulted configs the operator must see —
+/// gating this on linkage (the fix2 regression) left the report-truth field
+/// silently empty.
+///
+/// Two unconsulted classes:
+///   * NESTED `go.mod`/`tsconfig.json` (monorepo sub-packages) — the ROOT
+///     `go.mod`/`tsconfig.json` IS consulted, a nested same-basename one is not.
+///   * `jsconfig.json` and `tsconfig.*.json` VARIANTS (`tsconfig.base.json`,
+///     `tsconfig.app.json`, …) at ANY location — the resolver reads only the bare
+///     root `tsconfig.json` and does NOT follow `extends`, so an alias defined in
+///     a base/variant config is silently lost. Counted+reported here; per-config
+///     Project scoping and `extends`-chain consultation are roadmap (a routed
+///     known-gap). Until then the field is truthful, never silent.
+fn scan_ignored_project_configs(repo: &Utf8Path, nodes: &[Node]) -> Vec<Utf8PathBuf> {
+    let mut ignored: Vec<Utf8PathBuf> = Vec::new();
+    for node in nodes {
+        if node.core.kind.as_str() != "code.File" {
+            continue;
+        }
+        let r = rel(repo, Utf8Path::new(node.core.name.as_str()));
+        // Root `go.mod`/`tsconfig.json` IS consulted — exclude only those two.
+        if r.as_str() == "go.mod" || r.as_str() == "tsconfig.json" {
+            continue;
+        }
+        if is_unconsulted_project_config(&r) {
+            ignored.push(r);
+        }
+    }
+    ignored.sort();
+    ignored
+}
+
+/// Whether repo-relative path `r`'s basename is an unconsulted project config:
+/// a nested `go.mod`/`tsconfig.json`, a `jsconfig.json`, or a `tsconfig.*.json`
+/// variant (`tsconfig.base.json`/`tsconfig.app.json` — NOT the bare
+/// `tsconfig.json`, which the caller already excluded at the root). The bare
+/// `tsconfig.json` still returns true here for a NESTED path (caller filtered the
+/// root case), so nested-vs-variant both surface.
+fn is_unconsulted_project_config(r: &Utf8Path) -> bool {
+    match r.file_name() {
+        Some("go.mod" | "tsconfig.json" | "jsconfig.json") => true,
+        // `tsconfig.<x>.json` variants — `extends`-chain bases never consulted.
+        Some(name) => name.starts_with("tsconfig.") && name.ends_with(".json"),
+        None => false,
+    }
+}
 
 impl<LE> IngestError<LE>
 where
@@ -816,6 +1108,121 @@ mod tests {
         assert!(
             second.reconcile.bands_ahead.is_empty(),
             "working band 1 is not ahead of head band 1"
+        );
+    }
+
+    /// P2: a NESTED `go.mod` (monorepo sub-package) is walked but the corpus-
+    /// global XH2 resolver does NOT consult it. The report SURFACES it (SPEC
+    /// §1.1.22 NO SILENT CAPS) — the root `go.mod` is consulted, the nested one
+    /// is reported ignored, never silently dropped. Locks the exact report line.
+    #[tokio::test]
+    async fn nested_project_config_is_surfaced_in_the_report_never_silently_ignored() {
+        let dir = TempDir::new().expect("tempdir");
+        let p = dir.path();
+        std::fs::write(p.join("go.mod"), "module example.com/root\n\ngo 1.22\n")
+            .expect("root go.mod");
+        std::fs::write(p.join("main.go"), "package main\n\nfunc main() {}\n").expect("main.go");
+        std::fs::create_dir_all(p.join("sub")).expect("mkdir sub");
+        std::fs::write(p.join("sub/go.mod"), "module example.com/sub\n\ngo 1.22\n")
+            .expect("nested go.mod");
+        std::fs::write(p.join("sub/lib.go"), "package sub\n\nfunc Lib() {}\n").expect("lib.go");
+        let root = utf8_root(&dir);
+
+        let storage = store().await;
+        let (blobs, _bd) = blob_store();
+        let pl = pipeline(storage, blobs);
+        let report = pl
+            .ingest(
+                &root,
+                ArtifactRef::new("github.com/me/nested", "main").unwrap(),
+                Snapshot::new(1),
+            )
+            .await
+            .expect("ingest nested-config repo");
+
+        assert_eq!(
+            report.ignored_project_configs,
+            vec![Utf8PathBuf::from("sub/go.mod")],
+            "nested sub/go.mod must be surfaced ignored (root consulted): {report:?}"
+        );
+    }
+
+    /// Q3 regression: a config-ONLY tree yields NO import linkage, so the old
+    /// `build_cross_file` gate skipped the nested-config scan entirely and the
+    /// report field lied (empty). The scan now runs UNCONDITIONALLY: a nested
+    /// `tsconfig.json` with zero linkage consumers is still surfaced.
+    #[tokio::test]
+    async fn nested_config_surfaced_even_when_no_file_produces_linkage() {
+        let dir = TempDir::new().expect("tempdir");
+        let p = dir.path();
+        std::fs::write(p.join("tsconfig.json"), "{\n  \"compilerOptions\": {}\n}\n")
+            .expect("root tsconfig");
+        std::fs::create_dir_all(p.join("pkg")).expect("mkdir pkg");
+        std::fs::write(
+            p.join("pkg/tsconfig.json"),
+            "{\n  \"compilerOptions\": {}\n}\n",
+        )
+        .expect("nested tsconfig");
+        std::fs::write(p.join("README.md"), "# config only\n").expect("readme");
+        let root = utf8_root(&dir);
+
+        let storage = store().await;
+        let (blobs, _bd) = blob_store();
+        let pl = pipeline(storage, blobs);
+        let report = pl
+            .ingest(
+                &root,
+                ArtifactRef::new("github.com/me/config-only", "main").unwrap(),
+                Snapshot::new(1),
+            )
+            .await
+            .expect("ingest config-only repo");
+
+        assert_eq!(
+            report.ignored_project_configs,
+            vec![Utf8PathBuf::from("pkg/tsconfig.json")],
+            "nested pkg/tsconfig.json must surface even with zero linkage: {report:?}"
+        );
+    }
+
+    /// R3 NIT: the resolver reads only the bare root `tsconfig.json` and does not
+    /// follow `extends`, so `jsconfig.json` and `tsconfig.*.json` VARIANTS
+    /// (`tsconfig.base.json`) carry aliases that are silently lost. They are now
+    /// counted+reported (never silent) at ANY location — the bare root
+    /// `tsconfig.json` alone stays excluded (it IS consulted).
+    #[tokio::test]
+    async fn jsconfig_and_tsconfig_variants_are_surfaced() {
+        let dir = TempDir::new().expect("tempdir");
+        let p = dir.path();
+        let cfg = "{\n  \"compilerOptions\": {}\n}\n";
+        std::fs::write(p.join("tsconfig.json"), cfg).expect("root tsconfig (consulted)");
+        std::fs::write(p.join("tsconfig.base.json"), cfg).expect("root variant");
+        std::fs::write(p.join("jsconfig.json"), cfg).expect("root jsconfig");
+        std::fs::create_dir_all(p.join("web")).expect("mkdir web");
+        std::fs::write(p.join("web/tsconfig.app.json"), cfg).expect("nested variant");
+        std::fs::write(p.join("README.md"), "# variants\n").expect("readme");
+        let root = utf8_root(&dir);
+
+        let storage = store().await;
+        let (blobs, _bd) = blob_store();
+        let pl = pipeline(storage, blobs);
+        let report = pl
+            .ingest(
+                &root,
+                ArtifactRef::new("github.com/me/ts-variants", "main").unwrap(),
+                Snapshot::new(1),
+            )
+            .await
+            .expect("ingest variant-config repo");
+
+        assert_eq!(
+            report.ignored_project_configs,
+            vec![
+                Utf8PathBuf::from("jsconfig.json"),
+                Utf8PathBuf::from("tsconfig.base.json"),
+                Utf8PathBuf::from("web/tsconfig.app.json"),
+            ],
+            "jsconfig.json + tsconfig.*.json variants surface; bare root tsconfig.json does not: {report:?}"
         );
     }
 }

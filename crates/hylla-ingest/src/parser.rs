@@ -17,7 +17,7 @@
 //! into the line-per-block text fallback.
 
 use bage::hashing::{XxHasher, norm_hash, raw_hash};
-use bage::inspect::{self, OpenedFile, Tier2Family};
+use bage::inspect::{self, ExportFact, Facts, ImportFact, OpenedFile, Tier2Family};
 use bage::parser::{Adapter, Lang, ParseError, ParserPort as BageParserPort};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{HashHex, Locator, LocatorError};
@@ -65,6 +65,30 @@ pub enum ParseFileError {
         start_byte: usize,
         end_byte: usize,
     },
+    /// The file changed on disk BETWEEN the first parse (node content/hashes)
+    /// and the linkage re-read (a second `std::fs::read`): a concurrent editor
+    /// save inside the ingest window. The two passes would otherwise ground
+    /// node content on `expected` bytes and `imports` edges on `actual` bytes in
+    /// the SAME atomic apply — a silent content/edge divergence. Fail loud so
+    /// the run journal wipes+redoes (SPEC §1.1.22 NO SILENT CAPS) rather than
+    /// commit a split-brain file. Removed once the single-parse widening lands.
+    #[error("file {path} changed between parse and linkage re-read (raw hash {} -> {})", .expected.as_str(), .actual.as_str())]
+    ContentChanged {
+        path: Utf8PathBuf,
+        expected: HashHex,
+        actual: HashHex,
+    },
+    /// The linkage re-read's raw digest string from bage failed [`HashHex::parse`]
+    /// (not a fixed 16-hex value) — a bage regression, not a content change. Kept
+    /// DISTINCT from [`ContentChanged`] so the error never asserts a false
+    /// `expected != actual` divergence with a self-contradictory identical pair;
+    /// the malformed digest is carried verbatim for diagnosis. Practically
+    /// unreachable (bage `raw_hash` is a fixed 16-hex digest), surfaced not
+    /// panicked (SPEC §1.1.22 NO SILENT CAPS).
+    ///
+    /// [`ContentChanged`]: ParseFileError::ContentChanged
+    #[error("malformed raw digest {digest:?} from bage on re-read of {path}")]
+    MalformedDigest { path: Utf8PathBuf, digest: String },
 }
 
 /// One declaration-level block of a parsed file: the grammar node kind
@@ -151,6 +175,31 @@ pub struct ParsedFile {
     /// content-duplication (DL-45: file node content == full file text).
     /// `None` iff the file is not valid UTF-8 (see [`ParsedBlock::content`]).
     pub content: Option<String>,
+}
+
+/// One file's cross-file linkage FACTS (bage `extract_facts`, §8c / XB1): the
+/// structured import/re-export/export constructs the corpus-level XH2 pass
+/// joins into real `imports` edges. A SEPARATE surface from [`ParsedBlock`]
+/// (tier-1 outline) and [`ParsedSite`] (tier-2 substrate) so the anchored node
+/// contract stays byte-identical; facts are DISPOSABLE (re-derived per parse,
+/// never anchored) so this carries no locator/identity.
+///
+/// `file_path` is the path as walked (the same string [`ParsedFile::file_path`]
+/// and the code builder's file-node id key on); the XH2 pass normalizes it to
+/// repo-relative before handing specifiers to the resolver. `lang` is retained
+/// so the pass can pick the resolver's per-language rules without re-routing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileLinkage {
+    /// Path as walked (matches [`ParsedFile::file_path`] / the file-node id key).
+    pub file_path: Utf8PathBuf,
+    /// The language whose module-resolution rules apply to these facts.
+    pub lang: Lang,
+    /// Import constructs (`use`/`import`/`from`), source-order.
+    pub imports: Vec<ImportFact>,
+    /// Export constructs (Rust `pub`, TS `export`), source-order; empty for
+    /// Python/Go (no syntactic export construct) — a valid absence, never an
+    /// error.
+    pub exports: Vec<ExportFact>,
 }
 
 /// Wraps a `bage::parser::Adapter` behind the one call `hylla-ingest` needs:
@@ -325,6 +374,85 @@ impl FileParser {
             sites,
             content: text.map(str::to_owned),
         })
+    }
+}
+
+impl FileParser {
+    /// Extracts the cross-file [`FileLinkage`] for `file_path` — the bage
+    /// import/export FACTS (§8c) the corpus-level XH2 pass joins into edges.
+    ///
+    /// A SEPARATE, lighter pass than [`Self::parse_file`]: it reads + parses the
+    /// file and runs `extract_facts` only (no outline/tier-2/hashing/content).
+    /// The XH2 resolution pass runs AFTER the parallel build fan-out (the
+    /// single-writer seam), where the worker's `ParsedFile` is already dropped,
+    /// so facts are re-derived here rather than threaded through the runner's
+    /// `Send`-safe output (a future unit widening that output removes the second
+    /// parse). `Facts::Unsupported` (a language with no bage query set, or the
+    /// text fallback) yields `None` — a typed absence, never a guessed fact.
+    ///
+    /// `expected_raw_hash` = the raw-byte hash the FIRST parse ([`Self::parse_file`]
+    /// via `run_bage_file`) computed for the same file; this re-read's raw hash
+    /// is cross-checked against it and a mismatch is fail-loud
+    /// [`ParseFileError::ContentChanged`] — closing the TOCTOU window where an
+    /// editor save between the two reads would ground node content and `imports`
+    /// edges on DIFFERENT bytes inside one atomic apply. `None` skips the check
+    /// (the markdown route yields no linkage and computes no first-parse hash).
+    ///
+    /// # Errors
+    /// [`ParseFileError::Read`]/[`ParseFileError::Parse`] on I/O or a parse
+    /// failure — surfaced (never a silent empty linkage that would drop real
+    /// cross-file edges); [`ParseFileError::ContentChanged`] on a mid-ingest edit.
+    pub fn extract_linkage(
+        &self,
+        file_path: &Utf8Path,
+        expected_raw_hash: Option<&HashHex>,
+    ) -> Result<Option<FileLinkage>, ParseFileError> {
+        let src = std::fs::read(file_path).map_err(|source| ParseFileError::Read {
+            path: file_path.to_owned(),
+            source,
+        })?;
+        if let Some(expected) = expected_raw_hash {
+            let digest = raw_hash(&self.hasher, &src);
+            // bage's raw_hash is a fixed 16-hex-char digest, so parse cannot fail
+            // on well-formed output; a malformed digest is a bage regression, NOT
+            // a content change — surface it as its OWN typed variant carrying the
+            // raw string (never a self-contradictory ContentChanged{expected==actual}).
+            let actual =
+                HashHex::parse(digest.clone()).map_err(|_| ParseFileError::MalformedDigest {
+                    path: file_path.to_owned(),
+                    digest,
+                })?;
+            if &actual != expected {
+                return Err(ParseFileError::ContentChanged {
+                    path: file_path.to_owned(),
+                    expected: expected.clone(),
+                    actual,
+                });
+            }
+        }
+        let lang = Lang::for_path(file_path.as_str());
+        let tree = self
+            .adapter
+            .parse(lang, &src)
+            .map_err(|source| ParseFileError::Parse {
+                path: file_path.to_owned(),
+                lang,
+                source,
+            })?;
+        let opened = OpenedFile {
+            path: file_path.as_str().to_owned(),
+            lang,
+            tree,
+        };
+        match inspect::extract_facts(&opened) {
+            Facts::Supported { imports, exports } => Ok(Some(FileLinkage {
+                file_path: file_path.to_owned(),
+                lang,
+                imports,
+                exports,
+            })),
+            Facts::Unsupported { .. } => Ok(None),
+        }
     }
 }
 
@@ -536,5 +664,74 @@ mod tests {
         assert_eq!(parsed.lang, Lang::Text);
         assert_eq!(parsed.blocks.len(), 2);
         assert!(parsed.blocks.iter().all(|b| b.kind == "line"));
+    }
+
+    /// Q5 TOCTOU: the matching first-parse hash lets the linkage re-read through;
+    /// a STALE expected hash (file edited between the two reads) is fail-loud
+    /// [`ParseFileError::ContentChanged`], never a silent content/edge split.
+    #[test]
+    fn extract_linkage_cross_checks_first_parse_hash() {
+        let dir = TempDir::new().expect("create temp dir");
+        let path = write_fixture(&dir, "lib.rs", "use crate::api::Thing;\n\nfn work() {}\n");
+        let parser = FileParser::new();
+        let parsed = parser.parse_file(&path).expect("parse fixture");
+
+        // Correct hash → re-read agrees, linkage returned.
+        let linkage = parser
+            .extract_linkage(&path, Some(&parsed.file_raw_hash))
+            .expect("matching hash passes");
+        assert!(linkage.is_some(), "rust `use` yields Supported linkage");
+
+        // Stale/mismatched hash → the mid-ingest edit is surfaced, not clobbered.
+        let stale = HashHex::parse("0000000000000000").expect("valid 16-hex");
+        let err = parser
+            .extract_linkage(&path, Some(&stale))
+            .expect_err("stale hash must fail loud");
+        assert!(
+            matches!(err, ParseFileError::ContentChanged { .. }),
+            "expected ContentChanged, got {err:?}"
+        );
+
+        // `None` skips the check entirely (markdown/doc route).
+        assert!(
+            parser.extract_linkage(&path, None).is_ok(),
+            "None expected-hash skips the cross-check"
+        );
+    }
+
+    /// R2 NIT: the malformed-digest fallback is its OWN variant, never a
+    /// self-contradictory `ContentChanged{expected == actual}`. A real content
+    /// change carries DISTINCT expected/actual; the (unreachable) malformed digest
+    /// carries the raw string and does not assert a hash transition at all.
+    #[test]
+    fn malformed_digest_variant_is_distinct_from_content_changed() {
+        let path = Utf8PathBuf::from("m.rs");
+        let malformed = ParseFileError::MalformedDigest {
+            path: path.clone(),
+            digest: "not-hex".to_string(),
+        };
+        let msg = malformed.to_string();
+        assert!(
+            msg.contains("malformed") && msg.contains("not-hex"),
+            "MalformedDigest must surface the raw digest, got {msg:?}"
+        );
+        assert!(
+            !msg.contains("->"),
+            "MalformedDigest must NOT claim a hash transition, got {msg:?}"
+        );
+
+        let a = HashHex::parse("0000000000000000").expect("16-hex");
+        let b = HashHex::parse("1111111111111111").expect("16-hex");
+        let changed = ParseFileError::ContentChanged {
+            path,
+            expected: a.clone(),
+            actual: b.clone(),
+        };
+        assert_ne!(
+            a.as_str(),
+            b.as_str(),
+            "a genuine ContentChanged carries distinct expected/actual"
+        );
+        assert!(changed.to_string().contains("->"));
     }
 }

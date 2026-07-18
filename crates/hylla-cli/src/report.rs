@@ -99,6 +99,18 @@ impl Report {
                 if let Some(err) = &r.doi_bind_error {
                     line.push_str(&format!("; WARNING: --doi bind failed: {err}"));
                 }
+                // Surface NESTED project configs the one corpus-global resolver did
+                // NOT consult (monorepo sub-package `go.mod`/`tsconfig.json`). The
+                // --json field always carries them; the human line must too on a
+                // monorepo (SPEC §1.1.22 NO SILENT CAPS) — else the operator never
+                // sees the unconsulted configs. Quiet when none.
+                if !r.ingest.ignored_project_configs.is_empty() {
+                    line.push_str(&format!(
+                        "; {} nested project config(s) not consulted: {:?}",
+                        r.ingest.ignored_project_configs.len(),
+                        r.ingest.ignored_project_configs
+                    ));
+                }
                 line
             }
             Report::Skill(r) => format!(
@@ -480,6 +492,43 @@ mod tests {
         assert!(
             line.contains("band(s) ahead of head [5]"),
             "band-ahead surfaced: {line}"
+        );
+    }
+
+    /// Q4: a monorepo with unconsulted nested project configs surfaces them on
+    /// the human line (NO SILENT CAPS) — mirrors the reconcile/doi pattern.
+    #[test]
+    fn ingest_human_line_surfaces_unconsulted_nested_configs() {
+        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                files_ingested: 2,
+                ignored_project_configs: vec![camino::Utf8PathBuf::from("pkg/tsconfig.json")],
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        let line = report.human();
+        assert!(
+            line.contains("1 nested project config(s) not consulted")
+                && line.contains("pkg/tsconfig.json"),
+            "nested configs surfaced on human line: {line}"
+        );
+    }
+
+    /// Q4 negative: no nested configs → the clause is absent (quiet common case).
+    #[test]
+    fn ingest_human_line_omits_nested_config_clause_when_none() {
+        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                files_ingested: 1,
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        assert!(
+            !report.human().contains("nested project config"),
+            "no clause when empty: {}",
+            report.human()
         );
     }
 }

@@ -278,6 +278,62 @@ fn resolve_rust(module_path: &str, project: &Project) -> Resolution {
     Resolution::Ambiguous(AmbiguityReason::UnwalkedTarget)
 }
 
+/// After a [`Resolution::Resolved`], whether `module_path`'s segments extend
+/// BEYOND the resolved file — i.e. the file was bound by a PREFIX of the path and
+/// the trailing segments name in-file MEMBERS, not the module itself. Rust
+/// `use crate::m::E::V` gives `resolve_rust` the specifier `crate::m::E`, which
+/// binds `m.rs` consuming only `m`, leaving `E` (a type INSIDE `m.rs`); the
+/// imported item `V` is then `E`'s variant — a DEEP sub-path, never a top-level
+/// decl of `m.rs`. When this returns true the decl lookup MUST degrade to a
+/// file-edge-only bind: looking the bare last segment (`V`) up against the file
+/// would fabricate an edge to an unrelated same-named top-level decl (the XH2
+/// qualified-path scope-erasure false bind).
+///
+/// Only Rust's `crate::`-deep paths embed members in the specifier this way.
+/// TS/Python/Go specifiers resolve the WHOLE module (the imported item is always
+/// a direct top-level member), so they never leave a suffix — return false.
+pub fn resolved_leaves_member_suffix(
+    lang: Language,
+    module_path: &str,
+    resolved_file: &Utf8Path,
+) -> bool {
+    match lang {
+        Language::Rust => rust_leaves_member_suffix(module_path, resolved_file),
+        Language::TypeScript | Language::Python | Language::Go => false,
+    }
+}
+
+/// Rust half of [`resolved_leaves_member_suffix`]: true iff the `crate::`-rooted
+/// `module_path` has MORE `::` segments than the resolved file's module depth.
+/// The file's depth mirrors `resolve_rust`'s own candidate forms (`a/b.rs` and
+/// `a/b/mod.rs` both = depth 2), so `rest.len() > depth` is exactly "the resolver
+/// consumed a proper prefix, leaving member segments". A non-`crate` root never
+/// bound a file here, so it leaves no suffix.
+fn rust_leaves_member_suffix(module_path: &str, resolved_file: &Utf8Path) -> bool {
+    let segments: Vec<&str> = module_path.split("::").collect();
+    let Some((&"crate", rest)) = segments.split_first() else {
+        return false;
+    };
+    let rest_len = rest.iter().filter(|s| **s != "*").count();
+    rest_len > rust_file_module_depth(resolved_file)
+}
+
+/// Module-path depth of a resolved Rust file: `m.rs`/`m/mod.rs` = 1, `a/b.rs` =
+/// 2. Strips the `.rs`/`/mod.rs` suffix `resolve_rust` appended, then counts
+/// path components — the inverse of the `base.rs`/`base/mod.rs` candidate join.
+fn rust_file_module_depth(file: &Utf8Path) -> usize {
+    let s = file.as_str();
+    let stem = s
+        .strip_suffix("/mod.rs")
+        .or_else(|| s.strip_suffix(".rs"))
+        .unwrap_or(s);
+    if stem.is_empty() {
+        0
+    } else {
+        stem.split('/').count()
+    }
+}
+
 /// TS: apply a tsconfig `paths` alias if one matches, else treat the specifier
 /// as relative to `from_file`'s directory; a bare (non-relative, non-alias)
 /// specifier is a package import = [`Resolution::External`]. A relative/aliased
@@ -474,6 +530,53 @@ mod tests {
             ),
             Resolution::Resolved(Utf8PathBuf::from("api.rs"))
         );
+    }
+
+    #[test]
+    fn member_suffix_flags_deep_rust_path_only() {
+        // `crate::m::E` binds `m.rs` (depth 1) with rest ["m","E"] → leftover "E"
+        // is an in-file member → the further item is a deep sub-path.
+        assert!(resolved_leaves_member_suffix(
+            Language::Rust,
+            "crate::m::E",
+            Utf8Path::new("m.rs")
+        ));
+        // `crate::m::foo` (rest ["m"], depth 1) binds `m.rs` fully → no suffix.
+        assert!(!resolved_leaves_member_suffix(
+            Language::Rust,
+            "crate::m",
+            Utf8Path::new("m.rs")
+        ));
+        // `mod.rs` form has the same depth as the flat form.
+        assert!(resolved_leaves_member_suffix(
+            Language::Rust,
+            "crate::m::E",
+            Utf8Path::new("m/mod.rs")
+        ));
+        // When `m/E.rs` is a real submodule (depth 2 == rest.len) there is no
+        // leftover — the item IS a top-level decl of `E.rs`.
+        assert!(!resolved_leaves_member_suffix(
+            Language::Rust,
+            "crate::m::E",
+            Utf8Path::new("m/E.rs")
+        ));
+        // A trailing glob never counts as a member segment.
+        assert!(!resolved_leaves_member_suffix(
+            Language::Rust,
+            "crate::m::*",
+            Utf8Path::new("m.rs")
+        ));
+        // Non-Rust specifiers resolve the whole module → never a member suffix.
+        assert!(!resolved_leaves_member_suffix(
+            Language::Python,
+            "a.b.c",
+            Utf8Path::new("a/b/c.py")
+        ));
+        assert!(!resolved_leaves_member_suffix(
+            Language::TypeScript,
+            "./t",
+            Utf8Path::new("t.ts")
+        ));
     }
 
     #[test]

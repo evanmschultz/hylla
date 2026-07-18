@@ -8,7 +8,7 @@
 use bage::parser::Lang;
 use camino::Utf8PathBuf;
 use hylla_doc::DocLoader;
-use hylla_model::{ArtifactRef, Edge, Node, Snapshot};
+use hylla_model::{ArtifactRef, Edge, HashHex, Node, Snapshot};
 use hylla_storage::BlobStore;
 use thiserror::Error;
 
@@ -104,6 +104,12 @@ pub struct FileBuildOutput {
     /// `1 + page_count` for `Route::Doc` (Layer0 raw bytes + one Layer1
     /// image per page).
     pub blobs_stored: u64,
+    /// Raw-byte hash of the file as the FIRST parse read it (code route only;
+    /// `None` for markdown/doc, which produce no cross-file linkage). Threaded
+    /// to `extract_linkage` so its independent re-read is cross-checked against
+    /// these bytes — a mismatch (mid-ingest editor save) is fail-loud, closing
+    /// the TOCTOU divergence window between the two reads.
+    pub file_raw_hash: Option<HashHex>,
 }
 
 /// One walked file's outcome: built into graph content, or explicitly
@@ -163,6 +169,8 @@ where
                 nodes: out.nodes,
                 edges: out.edges,
                 blobs_stored,
+                // Doc route produces no cross-file linkage → no re-read to guard.
+                file_raw_hash: None,
             }))
         }
         Route::Bage(_) => Ok(FileOutcome::Built(
@@ -206,6 +214,8 @@ where
                 nodes: out.nodes,
                 edges: out.edges,
                 blobs_stored: 0,
+                // Markdown produces no cross-file linkage → no re-read to guard.
+                file_raw_hash: None,
             })
         }
         Route::Bage(_) => {
@@ -216,6 +226,9 @@ where
                         path: walked.path.clone(),
                         source,
                     })?;
+            // Captured BEFORE `parsed` is consumed — the linkage re-read is
+            // cross-checked against these first-read bytes (TOCTOU guard).
+            let file_raw_hash = Some(parsed.file_raw_hash.clone());
             let out = CodeBuilder::new(code_reader)
                 .build_file(artifact, version, &parsed)
                 .await?;
@@ -223,6 +236,7 @@ where
                 nodes: out.nodes,
                 edges: out.edges,
                 blobs_stored: 0,
+                file_raw_hash,
             })
         }
         Route::Doc => unreachable!(

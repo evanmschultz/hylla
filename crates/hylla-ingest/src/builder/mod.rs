@@ -19,7 +19,7 @@ pub mod ids;
 pub mod registry;
 
 pub use chunk::{ChunkBuildOutput, ChunkParams, ChunkParamsError, build_page_chunks, chunk_text};
-pub use code::{BuildError, BuildOutput, CodeBuilder};
+pub use code::{BuildError, BuildOutput, CodeBuilder, CrossFileOutput, file_node_id, link_imports};
 pub use doc::{DocBuildError, DocBuildOutput, DocBuilder};
 pub use docload::{DocLoadBuildError, DocLoadBuilder, DocLoadOutput, PageContent};
 pub use ids::{BlockPos, build_id, nest};

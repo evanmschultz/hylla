@@ -286,11 +286,13 @@ async fn builder_code_stable_reingest_of_an_unrenamed_decl_keeps_the_same_id_and
     );
 }
 
-/// Containment + import-edge acceptance: a nested `impl` method is
-/// `contains`-linked from the `impl` block (not the file), and a Rust `use`
-/// statement mints an `INFERRED` `imports` edge from the file node.
+/// Containment acceptance: a nested `impl` method is `contains`-linked from the
+/// `impl` block (not the file). Since XH2, `build_file` NO LONGER mints
+/// `imports` edges — a single file cannot decide its own cross-file targets, so
+/// import edges are minted corpus-wide by `link_imports` after the whole build
+/// fan-out. This locks that a per-file build emits ZERO `imports` edges.
 #[tokio::test]
-async fn builder_code_containment_and_import_edges_are_built_with_the_right_provenance() {
+async fn builder_code_containment_edges_are_built_and_no_per_file_import_edge_is_minted() {
     let storage = store().await;
     let artifact = ArtifactRef::new("github.com/me/edges", "main").unwrap();
     let dir = TempDir::new().unwrap();
@@ -334,15 +336,11 @@ async fn builder_code_containment_and_import_edges_are_built_with_the_right_prov
         hylla_model::ConfidenceTier::Extracted
     );
 
-    let import = out
-        .edges
-        .iter()
-        .find(|e| e.label() == "imports")
-        .expect("an imports edge for the use_declaration");
-    assert_eq!(
-        import.confidence_tier,
-        hylla_model::ConfidenceTier::Inferred,
-        "LSP-deferred ruling: import edges are tagged INFERRED"
+    assert!(
+        out.edges.iter().all(|e| e.label() != "imports"),
+        "build_file must mint NO imports edge (XH2 moved import linkage to the \
+         corpus-level cross-file pass): {:?}",
+        out.edges
     );
 }
 
