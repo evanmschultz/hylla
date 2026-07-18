@@ -901,6 +901,38 @@ PR-protected → PR #37 opened with dev consent and **MERGED 2026-07-17** (merge
 reachable from main, 65 CI checks green). hylla Cargo.toml pin bumped v0.7.0→v0.8.0 +
 DEPENDENCIES.md row updated.
 
+## DL-54 · Group C Track S/Xf wave verdicts + XH2 six-round history (orch, 2026-07-17/18)
+**Landed green this stretch** (each opus-built, proof-verified; risky units fable-falsified):
+S2a content population (ca79f13) · S2c tier-2 ineligibility (5da03ac) · S2b tier-2 emission
+(8d253cf, fable PASS — disposable IDs, content-duplication invariant, taxonomy lockstep) ·
+XH1 resolver (b89a07a) · S3a pairing checks (a1d0e24, dual PASS — findings-never-verdicts,
+RAII FP honesty) · EA1 e2e classify assert (58923db).
+**XH2 (cross-file import edges) took SIX adversarial rounds** — every round's findings
+runtime-proven via probe crates against real libsql: R1 cycle fabrication + alias mislink +
+cfg leak → R2 (fix) tier-2-as-origin BLOCKER + nested-config silence → R3 three-role kind
+policy, but role table conflated → R4 allow-by-default refuted (attribute_item/foreign_mod/
+class_pattern/ambient binds) → R5 deny-by-default over-corrected (span loss leaked namespace
+members) + module-alias + qualified-path classes → R6 **fixed point**: candidacy
+deny-by-default allowlist (IMPORTABLE_DECL_KINDS, evidence-quoted from bage), span
+conservative-by-default (SpanOnly — enclosure only removes candidates), Transparent wrappers
+explicit (decorated_definition, ambient_declaration), member-suffix guard on BOTH direct and
+re-export-hop paths, whole-module imports = file-edge only. Final probe suite: 20 fabrication
+shapes locked as real-pipeline tests. TOCTOU dual-read closed w/ content-hash cross-check
+(typed ContentChanged/MalformedDigest). ignored_project_configs truthful + CLI human line.
+**Method findings (standing)**: (1) falsifier probe harnesses (path-dep bin crates executing
+real ingests) out-caught static review EVERY round — mandatory on risky units alongside the
+sol lens; (2) sol lens was under-applied in Group C rounds 1-5 vs DL-42 (fable-only) —
+restored at R6-adjacent gates; deviation recorded, both tools required on risky units
+going forward; (3) two builder blind-spot tests caught (probing only the happy scope/shape)
+— QA briefs must demand tests AT the previously-false scope; (4) recurring lesson: fix the
+CLASS not the instance — every XH2 lap that patched an instance leaked; the three laps that
+ended classes (role enum, deny-default, span-default) were the ones that stuck.
+**Routed residuals → DEFERRED**: XH2 known-gap set (self:: id collision, TS value/type
+first-wins, symlink-skip surfacing, tsconfig extends-chain consultation, unresolved re-export
+hop = file-edge-only) — all conservative-direction, none constructs a false decl bind;
+bage ImportFact.conditional flag unit (cfg-gated imports currently SKIP-reported golden gap);
+single-parse widening (runner output carries facts, removes second read).
+
 ## DL-44 · Wt2c2c-r MAJOR-1 design fork ratified: second CAS anchor = CONTENT-HASH (orch, 2026-07-16 dispatch)
 DL-43 M1 left the locator-less second anchor as "content-hash or row seq/updated counter —
 design call at dispatch". RATIFIED: **content-hash** (xxHash64 over node content, the GDD

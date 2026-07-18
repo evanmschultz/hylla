@@ -67,6 +67,13 @@ s_units[4]{id,unit,detail}:
   S4,"drill-down deps (RM9 slice)","traverse open-source dep graph N layers (workflows, lockfiles) so a poisoned dep surface is navigable → dev pivots/pins the dep"
 ```
 
+STATUS 2026-07-18: S1 LANDED (bage v0.8.0 tier2_sites §8b) · S2 LANDED as S2a/S2b/S2c
+(content ca79f13, emission 8d253cf, enrichment-ineligibility 5da03ac) · S3 = S3a LANDED
+(a1d0e24, hylla-checks tier2_pairing; presence-only, CFG → DEFERRED AF9) + S3b PENDING
+(skill check-packs; spec in HANDOFF §3) · S4 PENDING. Track Xf (DL-45, cross-file edges):
+X0/XB1/XB2/XH1/XH2 LANDED (bage facts/scopes + resolver + edge pass; DL-54 fixed-point
+design, residuals AF10-AF12) · XH3 PENDING (spec in HANDOFF §3) · XD1 PENDING (last).
+
 ### Track Sk — skill rename (RATIFIED 2026-07-13 DL-45; back to standard language) — LANDED
 
 ```toon
