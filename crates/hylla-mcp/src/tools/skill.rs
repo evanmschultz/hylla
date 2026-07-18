@@ -16,8 +16,16 @@
 //! the wire output below (group + findings + suggested_next + unknowns) —
 //! by construction there is no verdict/decision field to add (SPEC §1.1.20).
 
-use futures::TryStreamExt;
-use hylla_model::{EdgeQuery, NodeId, NodeQuery, Scope};
+use async_trait::async_trait;
+use futures::stream::BoxStream;
+use futures::{StreamExt, TryStreamExt};
+use hylla_model::{
+    ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, Node, NodeId,
+    NodeQuery, Page, Scope, SearchHit, SearchQuery,
+};
+use hylla_storage::{
+    ArtifactMeta, CasExpectation, GraphHead, SnapshotVersion, Storage, StorageError, VectorIndex,
+};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -126,6 +134,218 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
     }
 }
 
+/// A check-scoped [`Storage`] view that DROPS working-band GDD rows from the
+/// node/edge streams a tier-2 check drains (§14.1 hygiene). The S3a pairing
+/// checks are snapshot-unaware — they read the raw `nodes`/`edges` streams at
+/// HEAD (`snapshot: None`), which would otherwise surface an in-flight GDD
+/// edit's working-band rows in a committed-pinned skill run. This borrowing
+/// newtype filters them out so a check reads only COMMITTED graph structure,
+/// mirroring [`StorageSource`]'s `is_working` skip on the pull side.
+///
+/// Only `nodes`/`edges` are overridden (the sole reads the tier-2 checks
+/// perform); every other method delegates verbatim, and the working-band WRITE
+/// methods inherit the trait's fail-loud defaults — this view is constructed
+/// solely to pass to a read-only `GraphCheck::run`, never used as a general
+/// store.
+struct CommittedOnlyReads<'a>(&'a dyn Storage);
+
+#[async_trait]
+impl Storage for CommittedOnlyReads<'_> {
+    fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
+        self.0
+            .nodes(q)
+            .filter(|res| {
+                // Keep committed rows + any error (surfaced, never swallowed).
+                let keep = !matches!(res, Ok(n) if n.version.version_start.is_working());
+                async move { keep }
+            })
+            .boxed()
+    }
+
+    fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+        self.0
+            .edges(q)
+            .filter(|res| {
+                let keep = !matches!(res, Ok(e) if e.version.version_start.is_working());
+                async move { keep }
+            })
+            .boxed()
+    }
+
+    async fn ensure_schema(&self) -> Result<(), StorageError> {
+        self.0.ensure_schema().await
+    }
+
+    async fn upsert_artifact(&self, r: &ArtifactRef, m: &ArtifactMeta) -> Result<(), StorageError> {
+        self.0.upsert_artifact(r, m).await
+    }
+
+    async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
+        self.0.get_artifact(r).await
+    }
+
+    async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), StorageError> {
+        self.0.delete_artifact(r).await
+    }
+
+    async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
+        self.0.list_artifacts().await
+    }
+
+    async fn record_snapshot_version(
+        &self,
+        r: &ArtifactRef,
+        mapping: &SnapshotVersion,
+    ) -> Result<(), StorageError> {
+        self.0.record_snapshot_version(r, mapping).await
+    }
+
+    async fn snapshot_versions(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Vec<SnapshotVersion>, StorageError> {
+        self.0.snapshot_versions(r).await
+    }
+
+    async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+        self.0.apply(cs).await
+    }
+
+    async fn apply_cas(
+        &self,
+        cs: ChangeSet,
+        expect: CasExpectation,
+    ) -> Result<ApplyReport, StorageError> {
+        self.0.apply_cas(cs, expect).await
+    }
+
+    async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
+        self.0.get_node(scope, id).await
+    }
+
+    async fn nodes_page(
+        &self,
+        q: NodeQuery,
+        limit: std::num::NonZeroU32,
+        after: Option<Cursor>,
+    ) -> Result<Page<Node>, StorageError> {
+        self.0.nodes_page(q, limit, after).await
+    }
+
+    async fn edges_page(
+        &self,
+        q: EdgeQuery,
+        limit: std::num::NonZeroU32,
+        after: Option<Cursor>,
+    ) -> Result<Page<Edge>, StorageError> {
+        self.0.edges_page(q, limit, after).await
+    }
+
+    async fn dep_drift(&self, r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
+        self.0.dep_drift(r).await
+    }
+
+    async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
+        self.0.graph_head(scope).await
+    }
+
+    async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
+        self.0.search(q).await
+    }
+
+    fn vector(&self) -> Option<&dyn VectorIndex> {
+        self.0.vector()
+    }
+}
+
+/// The concrete [`hylla_skill::CheckRegistry`] wiring the three S3a
+/// [`hylla_checks::GraphCheck`] impls to their DL-56 check-pack names (FORK-A:
+/// the port trait is provider-pure in `hylla-skill`; the impl — which alone
+/// links `hylla-checks`/`hylla-findings` — lives here in the MCP wiring).
+///
+/// Borrows `&dyn Storage` because a check run is a scoped read within a single
+/// `run_skill_run` call; the tier-2 pack is fixed now, further packs planned
+/// (the seam's justification).
+struct Tier2CheckRegistry<'a>(&'a dyn hylla_storage::Storage);
+
+impl hylla_skill::CheckRegistry for Tier2CheckRegistry<'_> {
+    fn contains(&self, name: &str) -> bool {
+        matches!(
+            name,
+            "tier2.resource-acquire-without-release"
+                | "tier2.lock-acquire-without-release"
+                | "tier2.spawn-without-join"
+        )
+    }
+
+    async fn run_check(
+        &self,
+        name: &str,
+        scope: &Scope,
+    ) -> Result<Vec<hylla_skill::Finding>, hylla_skill::CheckRunError> {
+        use hylla_checks::GraphCheck;
+
+        // Tier-2 pairing checks read a whole artifact subtree; a non-artifact
+        // (corpus) scope has no artifact to load — fail loud rather than run an
+        // empty check. Skill scope_keys resolve to `Scope::Artifact` via the
+        // authority funnel, so this is a defensive typed guard, not a hot path.
+        let artifact = match scope {
+            Scope::Artifact(artifact) => artifact,
+            other => {
+                return Err(hylla_skill::CheckRunError::Failed {
+                    name: name.to_string(),
+                    source: format!("tier-2 checks require an artifact scope; got {other:?}")
+                        .into(),
+                });
+            }
+        };
+
+        let check: Box<dyn GraphCheck> = match name {
+            "tier2.resource-acquire-without-release" => Box::new(hylla_checks::ResourceLeakCheck),
+            "tier2.lock-acquire-without-release" => Box::new(hylla_checks::LockBalanceCheck),
+            "tier2.spawn-without-join" => Box::new(hylla_checks::SpawnHygieneCheck),
+            other => {
+                return Err(hylla_skill::CheckRunError::UnknownCheck {
+                    name: other.to_string(),
+                });
+            }
+        };
+
+        // Run the check over a COMMITTED-only view: an in-flight GDD edit's
+        // working-band rows must never surface in a committed-pinned skill run
+        // (§14.1). Snapshot-pin threading into the checks stays a deferred unit.
+        let committed = CommittedOnlyReads(self.0);
+        let findings = check.run(&committed, artifact).await.map_err(|err| {
+            hylla_skill::CheckRunError::Failed {
+                name: name.to_string(),
+                source: Box::new(err),
+            }
+        })?;
+
+        Ok(findings
+            .into_iter()
+            .map(|f| skill_finding_from(name, f))
+            .collect())
+    }
+}
+
+/// Projects a `hylla-findings` [`hylla_findings::Finding`] onto the
+/// provider-pure [`hylla_skill::Finding`] (which cannot name the richer type):
+/// `message` = the falsifiable rule id headline, `check` = the composed check's
+/// name, `reasons`/`source_location` carried through verbatim.
+fn skill_finding_from(check: &str, f: hylla_findings::Finding) -> hylla_skill::Finding {
+    hylla_skill::Finding {
+        message: f.rule_id,
+        check: check.to_string(),
+        reasons: f.reasons,
+        source_location: f.source_location.map(|loc| hylla_skill::SourceLocation {
+            file_path: loc.file_path.to_string(),
+            start_line: loc.start_line,
+            start_column: loc.start_column,
+        }),
+    }
+}
+
 /// `(name, one-line summary, skill-def TOML)` for every built-in skill this
 /// spawn exposes — see module doc for why this is fixed rather than loaded
 /// from `.hylla/skills/`.
@@ -150,6 +370,21 @@ const BUILTIN_SKILLS: &[(&str, &str, &str)] = &[
         bound = 50
         "#,
     ),
+    (
+        "audit-resource-pairing",
+        "Bounded imports pull PLUS the tier-2 resource/lock/spawn pairing checks (DL-56 check-pack).",
+        r#"
+        name = "audit-resource-pairing"
+        scope_key = "target"
+        edge_kinds = ["imports"]
+        bound = 50
+        checks = [
+            "tier2.resource-acquire-without-release",
+            "tier2.lock-acquire-without-release",
+            "tier2.spawn-without-join",
+        ]
+        "#,
+    ),
 ];
 
 /// One built-in skill, wire-shaped.
@@ -160,6 +395,12 @@ pub struct SkillListEntry {
     pub name: String,
     /// One-line purpose.
     pub summary: String,
+    /// The graph-checks this skill runs alongside its bounded pull (DL-56
+    /// check-pack composition), by name — empty for a pure pull. Surfaced here
+    /// (schemars schema) so a caller sees WHICH checks a skill will evaluate
+    /// before running it; the check names resolve against the spawn's
+    /// [`Tier2CheckRegistry`] at run time.
+    pub checks: Vec<String>,
 }
 
 /// `hylla_skill_list` output.
@@ -225,6 +466,33 @@ pub struct SuggestedNextDto {
     pub via_edge_kind: String,
 }
 
+/// Where a finding points on disk, wire-shaped — mirrors
+/// [`hylla_skill::SourceLocation`].
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SourceLocationDto {
+    /// Repo-relative path the finding points into.
+    pub file_path: String,
+    /// 1-based start line, when the check resolved one.
+    pub start_line: Option<u32>,
+    /// 1-based start column, when the check resolved one.
+    pub start_column: Option<u32>,
+}
+
+/// One finding from a skill's composed check-pack, wire-shaped — mirrors
+/// [`hylla_skill::Finding`]. Carries `reasons` + `source_location` so it is
+/// FALSIFIABLE (why + where), never a verdict (§1.1.20).
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FindingDto {
+    /// One-line headline (the check's rule id, or a plain walk observation).
+    pub message: String,
+    /// The check that produced this finding; empty for a walk observation.
+    pub check: String,
+    /// Why the finding fired — falsifiable, one reason per entry.
+    pub reasons: Vec<String>,
+    /// Where the finding points, when the check resolved a location.
+    pub source_location: Option<SourceLocationDto>,
+}
+
 /// `hylla_skill_run` output — group + findings + suggested_next +
 /// unknowns, and by construction (this type has exactly these four public
 /// fields) never a verdict or decision.
@@ -232,8 +500,9 @@ pub struct SuggestedNextDto {
 pub struct SkillRunOutput {
     /// The bounded graph pull this skill performed.
     pub group: GraphGroupDto,
-    /// Observations surfaced while building `group`.
-    pub findings: Vec<String>,
+    /// Findings from the skill's composed check-pack (empty for a pure pull —
+    /// then byte-identical `[]` to a pre-DL-56 run).
+    pub findings: Vec<FindingDto>,
     /// Deterministic follow-up candidates.
     pub suggested_next: Vec<SuggestedNextDto>,
     /// Free-text gaps the caller should know about.
@@ -255,7 +524,10 @@ impl HyllaServer {
     /// Runs a named skill: a bounded, scope-resolved graph pull
     /// returning a `GraphGroup` + findings + `suggested_next` + unknowns —
     /// never a verdict (SPEC §1.1.20/§6.13).
-    #[tool(name = "hylla_skill_run", description = "Runs a named skill.")]
+    #[tool(
+        name = "hylla_skill_run",
+        description = "Runs a named skill: a bounded graph pull plus its composed check-pack findings."
+    )]
     async fn hylla_skill_run_tool(
         &self,
         Parameters(params): Parameters<SkillRunParams>,
@@ -273,9 +545,18 @@ impl HyllaServer {
         Json(SkillListOutput {
             skills: BUILTIN_SKILLS
                 .iter()
-                .map(|(name, summary, _)| SkillListEntry {
+                .map(|(name, summary, toml)| SkillListEntry {
                     name: (*name).to_string(),
                     summary: (*summary).to_string(),
+                    // `checks` is authored in the def's TOML; surface it so a
+                    // caller sees a skill's check-pack before running it. The
+                    // builtins are a compile-time-fixed const validated by
+                    // `every_builtin_skill_def_parses` — a parse failure here
+                    // would be a broken build, not a user error (same posture as
+                    // the def parse in `run_skill_run`).
+                    checks: hylla_skill::SkillDef::from_toml(toml)
+                        .expect("BUILTIN_SKILLS TOML parses (every_builtin_skill_def_parses)")
+                        .checks,
                 })
                 .collect(),
         })
@@ -318,8 +599,21 @@ impl HyllaServer {
             .collect();
 
         let source = StorageSource(self.storage());
-        let result =
-            hylla_skill::run_skill(&source, &scopes, &skill_def, &seeds, Some(bounded.at)).await?;
+        // The composed check-pack runs against the SAME bound storage the pull
+        // reads; `Tier2CheckRegistry` alone links `hylla-checks` (FORK-A). An
+        // unknown/blank check name is fail-loud (`CheckRunError`), never a silent
+        // skip (FORK-B); findings are token-bounded + truncation reported by
+        // `run_skill_with_checks`.
+        let checks = Tier2CheckRegistry(self.storage());
+        let result = hylla_skill::run_skill_with_checks(
+            &source,
+            &scopes,
+            &skill_def,
+            &seeds,
+            Some(bounded.at),
+            &checks,
+        )
+        .await?;
 
         Ok(SkillRunOutput {
             group: GraphGroupDto {
@@ -332,7 +626,20 @@ impl HyllaServer {
                 bound: result.group.bound.get(),
                 truncated: result.group.truncated,
             },
-            findings: result.findings.into_iter().map(|f| f.message).collect(),
+            findings: result
+                .findings
+                .into_iter()
+                .map(|f| FindingDto {
+                    message: f.message,
+                    check: f.check,
+                    reasons: f.reasons,
+                    source_location: f.source_location.map(|loc| SourceLocationDto {
+                        file_path: loc.file_path,
+                        start_line: loc.start_line,
+                        start_column: loc.start_column,
+                    }),
+                })
+                .collect(),
             suggested_next: result
                 .suggested_next
                 .into_iter()
@@ -797,5 +1104,289 @@ mod tests {
             out.group.nodes.is_empty(),
             "a nonexistent seed is dropped, never echoed into the group"
         );
+    }
+
+    /// A tier-2 site node of `kind` at COMMITTED band 1 with a byte locator, so
+    /// the S3a pairing checks resolve a `source_location`. Distinct from
+    /// `node_at` (kind `code.Function`, no locator).
+    fn tier2_node(
+        artifact: &ArtifactRef,
+        segment: &str,
+        kind: &str,
+        file: &str,
+        line: u32,
+    ) -> Node {
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(artifact).segment(segment).build(),
+                scope: Scope::Artifact(artifact.clone()),
+                kind: kind.into(),
+                name: segment.into(),
+                locator: Some(Locator {
+                    file_path: file.into(),
+                    start_byte: 0,
+                    end_byte: 10,
+                    start_line: line,
+                    start_col: 5,
+                    end_line: line,
+                    end_col: 15,
+                    region_hash: HashHex::parse("ea797be75ac87c05").expect("valid hex"),
+                    file_raw_hash: HashHex::parse("ea797be75ac87c05").expect("valid hex"),
+                    file_norm_hash: HashHex::parse("eff696b098387009").expect("valid hex"),
+                }),
+                content: None,
+                veracity: None,
+            },
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            enrichment: None,
+        }
+    }
+
+    /// A `Contains` edge (parent -> child) at COMMITTED band 1 — the containment
+    /// the pairing checks reason over.
+    fn contains_edge(artifact: &ArtifactRef, parent: &Node, child: &Node) -> Edge {
+        Edge {
+            from: parent.core.id.clone(),
+            to: child.core.id.clone(),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 0.9,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+        }
+    }
+
+    #[test]
+    fn every_builtin_skill_def_parses() {
+        // Locks the `run_skill_list`/`run_skill_run` `expect`s on the const table:
+        // a broken builtin TOML is a build/test failure, never a runtime error.
+        for (name, _, toml) in BUILTIN_SKILLS {
+            hylla_skill::SkillDef::from_toml(toml)
+                .unwrap_or_else(|e| panic!("builtin `{name}` must parse: {e}"));
+        }
+    }
+
+    /// Acceptance #3 (list side): the check-pack skill surfaces its `checks`
+    /// through `SkillListEntry`; a pure-pull skill lists none (back-compat).
+    #[tokio::test]
+    async fn hylla_skill_list_surfaces_the_check_pack() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let Json(out) = server.run_skill_list();
+        let audit = out
+            .skills
+            .iter()
+            .find(|s| s.name == "audit-resource-pairing")
+            .expect("audit skill listed");
+        assert_eq!(audit.checks.len(), 3);
+        assert!(
+            audit
+                .checks
+                .contains(&"tier2.spawn-without-join".to_string())
+        );
+        let trace = out
+            .skills
+            .iter()
+            .find(|s| s.name == "trace-imports")
+            .expect("trace-imports listed");
+        assert!(trace.checks.is_empty(), "a pure-pull skill lists no checks");
+    }
+
+    /// Load-bearing acceptance: `audit-resource-pairing` over a REAL libsql
+    /// S2b-shaped corpus (a `code.ResourceAcquisition` in a function scope with
+    /// no release sibling) returns findings carrying reasons + source_location
+    /// ALONGSIDE group + suggested_next — `SkillRunOutput` has no verdict field.
+    #[tokio::test]
+    async fn hylla_skill_run_check_pack_emits_located_findings_alongside_group() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let func = tier2_node(&artifact, "open_reader", "code.function_item", "a.rs", 2);
+        let acquire = tier2_node(
+            &artifact,
+            "File_open",
+            "code.ResourceAcquisition",
+            "a.rs",
+            3,
+        );
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![func.clone(), acquire.clone()],
+                edges: vec![contains_edge(&artifact, &func, &acquire)],
+            })
+            .await
+            .expect("apply");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let pin = format!("snapshot:{}", Snapshot::committed(1).unwrap().value());
+        let out = server
+            .run_skill_run(SkillRunParams {
+                skill_name: "audit-resource-pairing".into(),
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                version_pin: pin,
+                version_range: None,
+                seeds: vec![func.core.id.to_string()],
+            })
+            .await
+            .expect("skill run");
+
+        let leak = out
+            .findings
+            .iter()
+            .find(|f| f.check == "tier2.resource-acquire-without-release")
+            .expect("the unreleased acquire must flag a resource-leak finding");
+        assert!(
+            !leak.reasons.is_empty(),
+            "a check finding carries falsifiable reasons"
+        );
+        let loc = leak
+            .source_location
+            .as_ref()
+            .expect("the finding is located at the acquire site");
+        assert_eq!(loc.file_path, "a.rs");
+        assert_eq!(loc.start_line, Some(3));
+        // The pull still happened alongside the checks.
+        assert_eq!(out.group.nodes, vec![func.core.id.to_string()]);
+        // A pinned run with checks discloses the S3a HEAD-evaluation caveat
+        // (NO SILENT CAPS honesty), never conflating it with the pinned group.
+        assert!(
+            out.unknowns.iter().any(|u| u.contains("COMMITTED HEAD")),
+            "a pinned check-pack run must disclose the committed-HEAD-evaluation caveat"
+        );
+    }
+
+    /// §14.1 hygiene: a `code.ResourceAcquisition` opened at a GDD WORKING band
+    /// must NOT surface in a committed-pinned check run — `CommittedOnlyReads`
+    /// drops working-band rows before the tier-2 check drains them, so an
+    /// in-flight edit's leak site never leaks into a committed skill result.
+    #[tokio::test]
+    async fn hylla_skill_run_check_pack_ignores_working_band_sites() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let func = tier2_node(&artifact, "open_reader", "code.function_item", "a.rs", 2);
+        let mut acquire = tier2_node(
+            &artifact,
+            "File_open",
+            "code.ResourceAcquisition",
+            "a.rs",
+            3,
+        );
+        // Re-open the acquire at a WORKING band (`Snapshot::new(1)` is is_working
+        // yet below the GDD band `apply`'s guard rejects — the same fixture shape
+        // the working-band edge test uses).
+        acquire.version = SnapshotWindow::open(Snapshot::new(1));
+        assert!(
+            acquire.version.version_start.is_working(),
+            "the fixture's acquire site must be working-band for this guard test"
+        );
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![func.clone(), acquire.clone()],
+                edges: vec![contains_edge(&artifact, &func, &acquire)],
+            })
+            .await
+            .expect("apply");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let pin = format!("snapshot:{}", Snapshot::committed(1).unwrap().value());
+        let out = server
+            .run_skill_run(SkillRunParams {
+                skill_name: "audit-resource-pairing".into(),
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                version_pin: pin,
+                version_range: None,
+                seeds: vec![func.core.id.to_string()],
+            })
+            .await
+            .expect("skill run");
+
+        assert!(
+            !out.findings
+                .iter()
+                .any(|f| f.check == "tier2.resource-acquire-without-release"),
+            "a working-band acquisition site must not surface in a committed check run"
+        );
+    }
+
+    /// §1.1.26 GENERATED TOOL DOCS: the live `#[tool]` description an agent's
+    /// `tools/list` receives MUST equal the `registry::REGISTRY` summary the
+    /// generated docs are built from — no drift between the two surfaces for the
+    /// skill tools (the exact gap the S3b falsifier flagged).
+    #[test]
+    fn skill_tool_descriptions_match_registry_summaries() {
+        for tool in HyllaServer::skill_tool_router().list_all() {
+            let spec = crate::registry::find(tool.name.as_ref())
+                .unwrap_or_else(|| panic!("skill tool {} absent from registry", tool.name));
+            let description = tool.description.as_deref().unwrap_or_default();
+            assert_eq!(
+                description, spec.summary,
+                "wire description for {} drifts from registry summary",
+                tool.name
+            );
+        }
+    }
+
+    /// Back-compat lock: a pure-pull skill (no checks) yields empty findings and
+    /// none of the check-only unknowns — byte-identical to a pre-DL-56 run.
+    #[tokio::test]
+    async fn hylla_skill_run_without_checks_is_back_compat() {
+        let artifact = artifact();
+        let a = node(&artifact, "a.rs");
+        let server = server_with_bands(vec![(
+            Scope::Artifact(artifact.clone()),
+            vec![a.clone()],
+            Vec::new(),
+        )])
+        .await;
+
+        let out = server
+            .run_skill_run(run_params(
+                &artifact,
+                "@LATEST",
+                vec![a.core.id.to_string()],
+            ))
+            .await
+            .expect("skill run");
+        assert!(out.findings.is_empty(), "no checks => empty findings ([])");
+        assert!(
+            !out.unknowns.iter().any(|u| u.contains("COMMITTED HEAD")),
+            "no checks => no committed-HEAD-evaluation caveat"
+        );
+    }
+
+    /// Acceptance #2 (exact wire error): an unknown check name resolved against
+    /// the concrete `Tier2CheckRegistry` is a typed `UnknownCheck`, fail-loud at
+    /// the run boundary (FORK-B) — never a silent skip.
+    #[tokio::test]
+    async fn tier2_registry_unknown_check_is_typed_unknown_check() {
+        use hylla_skill::CheckRegistry;
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let reg = Tier2CheckRegistry(&storage);
+
+        let err = reg
+            .run_check("tier2.does-not-exist", &Scope::Artifact(artifact()))
+            .await
+            .expect_err("an unregistered check must be typed UnknownCheck");
+        assert!(matches!(
+            err,
+            hylla_skill::CheckRunError::UnknownCheck { name } if name == "tier2.does-not-exist"
+        ));
     }
 }

@@ -247,7 +247,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_skill_run",
-        summary: "Runs a named .hylla/skills/ skill.",
+        summary: "Runs a named skill: a bounded graph pull plus its composed check-pack findings.",
         category: ToolCategory::Skill,
         mutating: false,
         authority: AuthorityClass::R,

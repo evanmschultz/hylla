@@ -34,6 +34,14 @@ pub enum SkillDefError {
     /// group later.
     #[error("skill definition bound must be greater than zero")]
     ZeroBound,
+    /// A `checks` entry is empty/blank. NAME-EXISTENCE is a RUN-time concern
+    /// (see [`crate::CheckRunError::UnknownCheck`], resolved against a
+    /// [`crate::CheckRegistry`] — `from_toml` stays registry-free, DL-56
+    /// FORK-B), but a blank name can never name any check and is a config
+    /// typo — reject it loudly at parse rather than dispatch an unresolvable
+    /// empty name later.
+    #[error("skill definition checks[] must not contain an empty/blank name")]
+    BlankCheckName,
 }
 
 /// A named, reusable skill policy: how far to walk the graph and along
@@ -58,6 +66,17 @@ pub struct SkillDef {
     /// `hylla_model::NodeQuery::kinds` uses).
     #[serde(default)]
     pub edge_kinds: Vec<String>,
+    /// Named graph-checks this skill runs ALONGSIDE the bounded pull (DL-56):
+    /// a check-pack composed by NAME, resolved at run time against a
+    /// [`crate::CheckRegistry`] the caller supplies — this crate stays
+    /// provider-pure and never links a concrete check impl. Empty (the
+    /// `#[serde(default)]` case) = no checks: the skill is byte-identical to a
+    /// pre-DL-56 pull (back-compat lock). Name-existence is deliberately NOT
+    /// validated here (a `SkillDef` is reusable across spawns whose registries
+    /// differ) — an unknown name is a fail-loud [`crate::CheckRunError::UnknownCheck`]
+    /// at the run boundary, never a silent skip (FORK-B).
+    #[serde(default)]
+    pub checks: Vec<String>,
     bound: u32,
 }
 
@@ -83,6 +102,9 @@ impl SkillDef {
         }
         if self.bound == 0 {
             return Err(SkillDefError::ZeroBound);
+        }
+        if self.checks.iter().any(|c| c.trim().is_empty()) {
+            return Err(SkillDefError::BlankCheckName);
         }
         Ok(())
     }
@@ -159,6 +181,50 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, SkillDefError::EmptyScopeKey));
+    }
+
+    #[test]
+    fn checks_default_to_empty_when_omitted() {
+        // Back-compat lock: a pre-DL-56 skill def (no `checks` key) parses to an
+        // empty check-pack, so it is byte-identical to a plain bounded pull.
+        let skill_def = SkillDef::from_toml(VALID).expect("parse");
+        assert!(skill_def.checks.is_empty());
+    }
+
+    #[test]
+    fn checks_are_parsed_registry_free() {
+        // `from_toml` never resolves names against a registry (FORK-B) — an
+        // unknown-but-non-blank name parses fine; existence is a run-time error.
+        let skill_def = SkillDef::from_toml(
+            r#"
+            name = "audit"
+            scope_key = "primary"
+            bound = 50
+            checks = ["tier2.resource-acquire-without-release", "not.a.real.check"]
+        "#,
+        )
+        .expect("parse");
+        assert_eq!(
+            skill_def.checks,
+            vec![
+                "tier2.resource-acquire-without-release".to_string(),
+                "not.a.real.check".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn blank_check_name_is_rejected_at_parse() {
+        let err = SkillDef::from_toml(
+            r#"
+            name = "audit"
+            scope_key = "primary"
+            bound = 50
+            checks = ["ok", "   "]
+        "#,
+        )
+        .unwrap_err();
+        assert!(matches!(err, SkillDefError::BlankCheckName));
     }
 
     #[test]

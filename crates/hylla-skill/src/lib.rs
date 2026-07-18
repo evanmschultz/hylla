@@ -27,17 +27,145 @@ pub use scope::{ScopeError, ScopeProvider, ScopeRegistry};
 pub use skilldef::{SkillDef, SkillDefError};
 pub use suggest::{SuggestedNext, suggest_next};
 
-/// One observation surfaced while building a skill group.
+/// The cap on how many [`Finding`]s a single skill run may return (DL-56
+/// token-bounded output, SPEC §1.1.22 NO SILENT CAPS).
 ///
-/// Deliberately minimal (a typed placeholder, not a raw `String`) pending
-/// this crate depending on `hylla-findings`' richer, SARIF-backed `Finding`
-/// in a later wave — kept as its own type now so wiring that in later is a
-/// field-shape change inside `SkillResult`, not a new field.
+/// A check-pack over a large corpus can emit thousands of findings; an
+/// unbounded list would blow the MCP response token budget. When the collected
+/// findings reach this cap the run STOPS collecting, truncates to exactly this
+/// many, and records the truncation in [`SkillResult::unknowns`] — the same
+/// "report, never silently drop" contract [`GraphGroup::truncated`] uses.
+pub const MAX_SKILL_FINDINGS: usize = 256;
+
+/// Where a [`Finding`] points on disk — the check's own source location,
+/// mirrored into this crate so `hylla-skill` need not depend on
+/// `hylla-findings` (provider-purity: a skill result is a plain data carrier).
+///
+/// Line/column are optional because a check may resolve a finding only to a
+/// whole file, not a byte range within it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceLocation {
+    /// Repo-relative path the finding points into.
+    pub file_path: String,
+    /// 1-based start line, when the check resolved one.
+    pub start_line: Option<u32>,
+    /// 1-based start column, when the check resolved one.
+    pub start_column: Option<u32>,
+}
+
+/// One observation surfaced during a skill run — either a walk-time note or a
+/// located, reason-carrying result from a composed graph-check (DL-56).
+///
+/// `reasons` + `source_location` make a check finding FALSIFIABLE (why it fired
+/// and where to look), never a verdict — the consuming harness decides what it
+/// means (provider-not-decider, §1.1.20). `message` is the one-line headline
+/// (a check's rule id, or a plain walk observation); `check` names the check
+/// that produced it (empty for a non-check observation) so a multi-check pack's
+/// findings stay attributable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
-    /// A human-readable observation (e.g. "seed node has no outgoing
-    /// edges").
+    /// A human-readable headline (e.g. a check's rule id, or "seed node has no
+    /// outgoing edges").
     pub message: String,
+    /// The name of the [`CheckRegistry`] check that produced this finding;
+    /// empty for a non-check walk observation.
+    #[serde(default)]
+    pub check: String,
+    /// Why the finding fired — falsifiable, one reason per line. Empty for a
+    /// plain walk observation carrying only `message`.
+    #[serde(default)]
+    pub reasons: Vec<String>,
+    /// Where the finding points, when the check resolved a location.
+    #[serde(default)]
+    pub source_location: Option<SourceLocation>,
+}
+
+/// Errors resolving/running a named check from a [`CheckRegistry`].
+///
+/// Separate from [`SkillError`]'s graph-source error: a check failure is a
+/// distinct authority/config concern (unknown name, or the check's own graph
+/// read failing) the run boundary must surface fail-loud, never fold into a
+/// generic source error or silently drop.
+#[derive(Debug, Error)]
+pub enum CheckRunError {
+    /// The skill def named a check no registry entry provides. Fail-loud at
+    /// the RUN boundary (DL-56 FORK-B) — never a silent skip, so a typo'd or
+    /// out-of-spawn check name is caught the moment it would have run.
+    #[error("no registered check named `{name}`")]
+    UnknownCheck {
+        /// The unresolved check name.
+        name: String,
+    },
+    /// The check resolved but failed while reading the graph.
+    #[error("check `{name}` failed: {source}")]
+    Failed {
+        /// The check that failed.
+        name: String,
+        /// The underlying failure (typically a storage read error), boxed so
+        /// this crate need not name any concrete backend error type.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync + 'static>,
+    },
+}
+
+/// The name→check lookup + run seam a skill's check-pack resolves against
+/// (DL-56 FORK-A). A PORT trait: `hylla-skill` declares it provider-pure (no
+/// dependency on `hylla-checks`), and a concrete registry (the MCP wiring's
+/// `Tier2CheckRegistry`) supplies the actual `GraphCheck` impls. A real seam —
+/// the tier-2 pack today, further packs planned.
+///
+/// Native `async fn` behind an `-> impl Future + Send` return (mirroring
+/// [`GraphSource`]) so an implementor's storage read stays `Send` for the
+/// outer skill future without this crate taking an `async-trait` dependency.
+pub trait CheckRegistry: Send + Sync {
+    /// True iff `name` resolves to a registered check.
+    ///
+    /// The PRE-VALIDATION probe [`run_skill_with_checks`] calls for EVERY
+    /// `checks[]` name BEFORE it collects any findings: an unknown name fails
+    /// loud [`CheckRunError::UnknownCheck`] up front, so the
+    /// [`MAX_SKILL_FINDINGS`] cap can never MASK a later unknown check by
+    /// short-circuiting the collection loop before that check would have run
+    /// (DL-56 FORK-B hole). Cheap + side-effect-free (no graph read), unlike
+    /// [`Self::run_check`].
+    fn contains(&self, name: &str) -> bool;
+
+    /// Runs the check named `name` over `scope`, returning its findings.
+    ///
+    /// # Errors
+    /// [`CheckRunError::UnknownCheck`] when `name` is not registered (fail-loud,
+    /// never a silent skip — FORK-B); [`CheckRunError::Failed`] when the check's
+    /// own graph read fails.
+    fn run_check(
+        &self,
+        name: &str,
+        scope: &hylla_model::Scope,
+    ) -> impl std::future::Future<Output = Result<Vec<Finding>, CheckRunError>> + Send;
+}
+
+/// A [`CheckRegistry`] with no registered checks: every lookup is a fail-loud
+/// [`CheckRunError::UnknownCheck`].
+///
+/// Backs the no-checks [`run_skill`] convenience so a skill def that names a
+/// check but is run WITHOUT a real registry (e.g. the manual CLI path) fails
+/// loudly rather than silently skipping the check (FORK-B). A skill def with an
+/// empty `checks` list never reaches this — [`run_skill`] stays byte-identical.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoChecks;
+
+impl CheckRegistry for NoChecks {
+    fn contains(&self, _name: &str) -> bool {
+        false
+    }
+
+    async fn run_check(
+        &self,
+        name: &str,
+        _scope: &hylla_model::Scope,
+    ) -> Result<Vec<Finding>, CheckRunError> {
+        Err(CheckRunError::UnknownCheck {
+            name: name.to_string(),
+        })
+    }
 }
 
 /// The result of one skill run: a graph-group + findings + suggested next
@@ -73,6 +201,9 @@ pub enum SkillError<E: std::error::Error + Send + Sync + 'static> {
     /// The underlying [`GraphSource`] failed while walking the graph.
     #[error("graph source error: {0}")]
     Source(E),
+    /// A composed check (skill def `checks[]`) failed to resolve or run.
+    #[error("check error: {0}")]
+    Check(#[from] CheckRunError),
 }
 
 /// Runs `skill_def` against `source`, resolving its scope via `scopes` and
@@ -87,6 +218,14 @@ pub enum SkillError<E: std::error::Error + Send + Sync + 'static> {
 /// is bounded to that snapshot — a pin-N skill cannot reach a node an N+1
 /// edge would add. `None` = HEAD (the unbounded/manual CLI path).
 ///
+/// This is the no-checks convenience: it delegates to
+/// [`run_skill_with_checks`] with a [`NoChecks`] registry. A skill def with an
+/// empty `checks` list is therefore byte-identical to the pre-DL-56 behavior;
+/// a skill def that DOES name a check but is run through this (registry-less)
+/// path fails loud with [`CheckRunError::UnknownCheck`] rather than silently
+/// skipping it (FORK-B) — the manual CLI path that wants checks calls
+/// [`run_skill_with_checks`] with a real registry.
+///
 /// # Errors
 /// See [`SkillError`]'s variants.
 pub async fn run_skill<S: GraphSource>(
@@ -95,6 +234,35 @@ pub async fn run_skill<S: GraphSource>(
     skill_def: &SkillDef,
     seeds: &[NodeId],
     at: Option<SnapshotPredicate>,
+) -> Result<SkillResult, SkillError<S::Error>> {
+    run_skill_with_checks(source, scopes, skill_def, seeds, at, &NoChecks).await
+}
+
+/// Runs `skill_def` AND its composed check-pack (`skill_def.checks`, DL-56),
+/// resolving check names against `checks`.
+///
+/// The bounded pull is unchanged from [`run_skill`]; after it, each named check
+/// runs against `checks` over the resolved scope and its findings are collected
+/// into [`SkillResult::findings`] — ALONGSIDE the group + suggested_next, never
+/// a verdict (§1.1.20). Fail-loud on an unknown/failed check (FORK-B). Findings
+/// are token-bounded at [`MAX_SKILL_FINDINGS`]; hitting the cap truncates and is
+/// REPORTED in `unknowns` (NO SILENT CAPS).
+///
+/// Honesty caveat surfaced as an unknown: the S3a checks read the CURRENT
+/// COMMITTED HEAD graph (the concrete `Tier2CheckRegistry` excludes working-band
+/// GDD rows), so when the pull is snapshot-pinned (`at.is_some()`) the findings
+/// are not snapshot-bounded like the group is — reported explicitly rather than
+/// silently conflated. Threading the pin into the checks is a deferred unit.
+///
+/// # Errors
+/// See [`SkillError`]'s variants ([`SkillError::Check`] for a check failure).
+pub async fn run_skill_with_checks<S: GraphSource, R: CheckRegistry>(
+    source: &S,
+    scopes: &dyn ScopeProvider,
+    skill_def: &SkillDef,
+    seeds: &[NodeId],
+    at: Option<SnapshotPredicate>,
+    checks: &R,
 ) -> Result<SkillResult, SkillError<S::Error>> {
     let scope = scopes.resolve(&skill_def.scope_key)?;
     let bound = skill_def.bound();
@@ -111,11 +279,61 @@ pub async fn run_skill<S: GraphSource>(
         ));
     }
 
+    // FORK-B: validate EVERY named check up front, BEFORE collecting any
+    // finding. An unknown name fails loud HERE — never masked by the
+    // MAX_SKILL_FINDINGS cap short-circuiting the collection loop before a later
+    // unknown check would have been reached (the latent FORK-B hole).
+    for check_name in &skill_def.checks {
+        if !checks.contains(check_name) {
+            return Err(SkillError::Check(CheckRunError::UnknownCheck {
+                name: check_name.clone(),
+            }));
+        }
+    }
+
+    let mut findings = Vec::new();
+    let mut truncated_at: Option<usize> = None;
+    for (i, check_name) in skill_def.checks.iter().enumerate() {
+        let check_findings = checks.run_check(check_name, &scope).await?;
+        let mut hit_cap = false;
+        for finding in check_findings {
+            if findings.len() >= MAX_SKILL_FINDINGS {
+                hit_cap = true;
+                break;
+            }
+            findings.push(finding);
+        }
+        if hit_cap {
+            truncated_at = Some(i);
+            break;
+        }
+    }
+    if let Some(i) = truncated_at {
+        // Name the checks that did NOT finish collecting (the capping one +
+        // every later one that never ran) — the cap is REPORTED precisely, never
+        // a vague "produced more" that hides which checks were cut short.
+        let unrun: Vec<&str> = skill_def.checks[i..].iter().map(String::as_str).collect();
+        unknowns.push(format!(
+            "findings truncated at MAX_SKILL_FINDINGS={MAX_SKILL_FINDINGS}; checks not fully \
+             collected: [{}] — re-run a narrower scope to see the rest",
+            unrun.join(", ")
+        ));
+    }
+    if at.is_some() && !skill_def.checks.is_empty() {
+        unknowns.push(
+            "checks evaluated at the COMMITTED HEAD graph state (working-band GDD rows \
+             excluded), not at the pinned snapshot — the tier-2 pairing checks are \
+             snapshot-unaware (S3a), so findings may reflect a later committed snapshot than \
+             the pinned group; threading the pin into the checks is a deferred unit"
+                .to_string(),
+        );
+    }
+
     let suggested_next = suggest_next(&group);
 
     Ok(SkillResult {
         group,
-        findings: Vec::new(),
+        findings,
         suggested_next,
         unknowns,
     })
@@ -369,6 +587,252 @@ mod tests {
             head.group.nodes,
             vec![a.core.id, b.core.id, c.core.id],
             "HEAD sees the band-2 edge's endpoint c too"
+        );
+    }
+
+    /// A real-data check provider (not a behavioral storage mock): it answers
+    /// `run_check` by name from a fixed table, so tests can drive the
+    /// composition/cap/fail-loud paths deterministically. The real S3a-check
+    /// integration lives in `hylla-mcp` over real libsql.
+    struct TableChecks {
+        /// `check name -> the findings it emits`.
+        by_name: std::collections::HashMap<String, Vec<Finding>>,
+    }
+
+    impl CheckRegistry for TableChecks {
+        fn contains(&self, name: &str) -> bool {
+            self.by_name.contains_key(name)
+        }
+
+        async fn run_check(
+            &self,
+            name: &str,
+            _scope: &Scope,
+        ) -> Result<Vec<Finding>, CheckRunError> {
+            self.by_name
+                .get(name)
+                .cloned()
+                .ok_or_else(|| CheckRunError::UnknownCheck {
+                    name: name.to_string(),
+                })
+        }
+    }
+
+    fn located(check: &str, reason: &str) -> Finding {
+        Finding {
+            message: check.to_string(),
+            check: check.to_string(),
+            reasons: vec![reason.to_string()],
+            source_location: Some(SourceLocation {
+                file_path: "src/lib.rs".to_string(),
+                start_line: Some(7),
+                start_column: Some(3),
+            }),
+        }
+    }
+
+    fn skill_def_with_checks(checks: &str) -> SkillDef {
+        SkillDef::from_toml(&format!(
+            "name = \"audit\"\nscope_key = \"primary\"\nedge_kinds = [\"imports\"]\nbound = 50\nchecks = [{checks}]\n"
+        ))
+        .expect("skill def")
+    }
+
+    #[tokio::test]
+    async fn check_pack_findings_carry_reasons_and_location_alongside_group() {
+        let (storage, artifact) = seeded_store().await;
+        let mut scopes = ScopeRegistry::new();
+        scopes.register("primary", Scope::Artifact(artifact.clone()));
+        let skill_def = skill_def_with_checks("\"tier2.resource-acquire-without-release\"");
+        let mut by_name = std::collections::HashMap::new();
+        by_name.insert(
+            "tier2.resource-acquire-without-release".to_string(),
+            vec![located(
+                "tier2.resource-acquire-without-release",
+                "acquisition with no release sibling",
+            )],
+        );
+        let checks = TableChecks { by_name };
+        let seed = NodeIdBuilder::new(&artifact).segment("a").build();
+
+        let result = run_skill_with_checks(
+            &storage,
+            &scopes,
+            &skill_def,
+            std::slice::from_ref(&seed),
+            None,
+            &checks,
+        )
+        .await
+        .expect("run");
+
+        // Findings ride ALONGSIDE the group + suggested_next, carrying reasons +
+        // location — and the type still has no verdict/decision field.
+        let SkillResult {
+            group,
+            findings,
+            suggested_next: _,
+            unknowns: _,
+        } = &result;
+        assert!(!group.nodes.is_empty());
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].check, "tier2.resource-acquire-without-release");
+        assert_eq!(findings[0].reasons.len(), 1);
+        assert_eq!(
+            findings[0]
+                .source_location
+                .as_ref()
+                .map(|l| l.file_path.as_str()),
+            Some("src/lib.rs")
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_check_name_is_fail_loud_at_run_not_silent_skip() {
+        let (storage, artifact) = seeded_store().await;
+        let mut scopes = ScopeRegistry::new();
+        scopes.register("primary", Scope::Artifact(artifact.clone()));
+        let skill_def = skill_def_with_checks("\"not.registered\"");
+        let checks = TableChecks {
+            by_name: std::collections::HashMap::new(),
+        };
+        let seed = NodeIdBuilder::new(&artifact).segment("a").build();
+
+        let err = run_skill_with_checks(
+            &storage,
+            &scopes,
+            &skill_def,
+            std::slice::from_ref(&seed),
+            None,
+            &checks,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            SkillError::Check(CheckRunError::UnknownCheck { name }) if name == "not.registered"
+        ));
+    }
+
+    #[tokio::test]
+    async fn no_checks_registry_makes_a_named_check_fail_loud() {
+        // FORK-B: run_skill (registry-less) over a def naming a check fails loud.
+        let (storage, artifact) = seeded_store().await;
+        let mut scopes = ScopeRegistry::new();
+        scopes.register("primary", Scope::Artifact(artifact.clone()));
+        let skill_def = skill_def_with_checks("\"tier2.spawn-without-join\"");
+        let seed = NodeIdBuilder::new(&artifact).segment("a").build();
+
+        let err = run_skill(
+            &storage,
+            &scopes,
+            &skill_def,
+            std::slice::from_ref(&seed),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            SkillError::Check(CheckRunError::UnknownCheck { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn findings_over_the_cap_are_truncated_and_reported() {
+        let (storage, artifact) = seeded_store().await;
+        let mut scopes = ScopeRegistry::new();
+        scopes.register("primary", Scope::Artifact(artifact.clone()));
+        let skill_def = skill_def_with_checks("\"noisy\"");
+        let noisy: Vec<Finding> = (0..MAX_SKILL_FINDINGS + 10)
+            .map(|i| located("noisy", &format!("reason {i}")))
+            .collect();
+        let mut by_name = std::collections::HashMap::new();
+        by_name.insert("noisy".to_string(), noisy);
+        let checks = TableChecks { by_name };
+        let seed = NodeIdBuilder::new(&artifact).segment("a").build();
+
+        let result = run_skill_with_checks(
+            &storage,
+            &scopes,
+            &skill_def,
+            std::slice::from_ref(&seed),
+            None,
+            &checks,
+        )
+        .await
+        .expect("run");
+        assert_eq!(result.findings.len(), MAX_SKILL_FINDINGS);
+        assert!(
+            result
+                .unknowns
+                .iter()
+                .any(|u| u.contains("findings truncated")),
+            "cap must be REPORTED, never silent"
+        );
+    }
+
+    #[tokio::test]
+    async fn pinned_run_with_checks_reports_head_evaluation_caveat() {
+        let (storage, artifact) = seeded_store().await;
+        let mut scopes = ScopeRegistry::new();
+        scopes.register("primary", Scope::Artifact(artifact.clone()));
+        let skill_def = skill_def_with_checks("\"c\"");
+        let mut by_name = std::collections::HashMap::new();
+        by_name.insert("c".to_string(), Vec::new());
+        let checks = TableChecks { by_name };
+        let seed = NodeIdBuilder::new(&artifact).segment("a").build();
+
+        let result = run_skill_with_checks(
+            &storage,
+            &scopes,
+            &skill_def,
+            std::slice::from_ref(&seed),
+            Some(SnapshotPredicate::at(Snapshot::committed(1).unwrap())),
+            &checks,
+        )
+        .await
+        .expect("run");
+        assert!(
+            result.unknowns.iter().any(|u| u.contains("COMMITTED HEAD")),
+            "a pinned run with checks must disclose the committed-HEAD-evaluation caveat"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_check_after_a_capping_one_is_still_fail_loud() {
+        // FORK-B hole: even when the FIRST check overflows MAX_SKILL_FINDINGS, a
+        // LATER unknown check name is pre-validated up front — the run fails loud
+        // with UnknownCheck, never returning an Ok-truncated result that would
+        // mask the unknown by never reaching it.
+        let (storage, artifact) = seeded_store().await;
+        let mut scopes = ScopeRegistry::new();
+        scopes.register("primary", Scope::Artifact(artifact.clone()));
+        let skill_def = skill_def_with_checks("\"noisy\", \"typo.unknown\"");
+        let noisy: Vec<Finding> = (0..MAX_SKILL_FINDINGS + 10)
+            .map(|i| located("noisy", &format!("reason {i}")))
+            .collect();
+        let mut by_name = std::collections::HashMap::new();
+        by_name.insert("noisy".to_string(), noisy);
+        let checks = TableChecks { by_name };
+        let seed = NodeIdBuilder::new(&artifact).segment("a").build();
+
+        let err = run_skill_with_checks(
+            &storage,
+            &scopes,
+            &skill_def,
+            std::slice::from_ref(&seed),
+            None,
+            &checks,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                SkillError::Check(CheckRunError::UnknownCheck { name }) if name == "typo.unknown"
+            ),
+            "the later unknown check must fail loud, not be masked by the cap"
         );
     }
 
