@@ -50,7 +50,7 @@
 
 | Crate | Pin | Notes |
 |---|---|---|
-| **bage** (`hylla-io/bage`) | **0.8.2** (`tag = "v0.8.2"`, tagged 2026-07-18 = commit bf06f15, OUR first-party crate — 72h rule N/A; v0.8.0 = 13-round adversarial QA + PR #37 MERGED; v0.8.1 = BF1 occurrence purity; v0.8.2 = BF2 import placement scoping (fn-body imports scope-bound, Rust mod boundaries, Python dotted heads), 290 tests green; **PR #38 open pending dev merge, carries v0.8.1+v0.8.2** — tags carry objects, cargo resolves) | git dep; edition 2024; single crate `bage`; tree-sitter 0.26.10. Matches `Cargo.toml` pin. **Node contract §8/§8b-§8d + audit table + occurrence drop-classes + import-scoping rules in `HYLLA_NODE_CONTRACT.md`** |
+| **bage** (`hylla-io/bage`) | **0.8.3** (`tag = "v0.8.3"`, tagged 2026-07-18 = commit 73b4906, OUR first-party crate — 72h rule N/A; v0.8.0 = 13-round adversarial QA + PR #37 MERGED; v0.8.1 = BF1 occurrence purity; v0.8.2 = BF2 import placement scoping; v0.8.3 = BF3 definition-name drop (SIX occurrence drop-classes, enumerated table doc↔code one-for-one), 298 tests green; **PR #38 open pending dev merge, carries v0.8.1-v0.8.3** — tags carry objects, cargo resolves) | git dep; edition 2024; single crate `bage`; tree-sitter 0.26.10. Matches `Cargo.toml` pin. **Node contract §8/§8b-§8d + audit table + occurrence drop-classes + import-scoping rules in `HYLLA_NODE_CONTRACT.md`** |
 | tree-sitter (core) | 0.26.10 | Rust runtime bindings (ABI 14 & 15) |
 | tree-sitter-rust | 0.24.2 | |
 | tree-sitter-go | 0.25.0 | |
