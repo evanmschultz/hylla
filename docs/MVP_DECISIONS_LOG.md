@@ -964,6 +964,28 @@ run-time typed CheckRunError::UnknownCheck (fail-loud at the run boundary). Acce
 corrected: checks field surfaces via SkillRunParams/SkillListEntry schemars in tools/skill.rs
 (view.rs renders registry docs, not TOML fields). Re-dispatched as BF1 ∥ S3b.
 
+## DL-57 · BF1/S3b landed + bage v0.8.1 + XH3 gate-2 verdicts (orch, 2026-07-18)
+**BF1 occurrence purity** dual-PASS + residuals round (export-from-with-source drop,
+extern_crate_declaration, doc alignment) proof-verified → bage 727bfad = **tag v0.8.1**
+(pushed; **PR #38 open pending dev merge**); hylla pinned aa0b6af. **S3b** dual-PASS + routed
+patches landed (UnknownCheck pre-validation via CheckRegistry::contains; CommittedOnlyReads
+working-band filter on the check path — AF13 carries the full snapshot-threading unit;
+tool-description==registry-summary parity test per §1.1.26). **XH3 gate 2** (on v0.8.1):
+proof PASS (all wave-1 fix_recs landed, per-edge golden asserts, fabrication corpora locked);
+falsification FAIL — (1) BLOCKER: fn-body import-scope FLATTENING — bage resolve falls
+through to the FILE-WIDE import set, so a fn-scoped import leaks to sibling fns (fabricated
+Extracted edge on compiling code, probe-proven py+rust) → **BF2** bage-side fix dispatched
+(imports bind into their enclosing scope; sibling → Undecidable); (2) MAJOR: same-file-decl
+guard docstring OVERCLAIMS §8d.1 residual coverage (nested enum/namespace/using/PEP-695
+fabricate through — guard only reaches top-level collisions, zero firing tests); (3) MAJOR:
+same-name multi-decl (file,name) first-wins mints wrong-TARGET edge — ruling: degrade to
+file-edge/Ambiguous on ambiguous target, never pick first; (4) MINORs: TS method coarse-FROM
+(method_definition not CandidateAndSpan — document), sparse non-Rust forbidden oracle, AF11
+inherited. XH3 stays UNCOMMITTED until BF2 lands (v0.8.2) + the hylla honesty round (truthful
+guard docs, known-gap enumeration in goldens + AF record, guard firing test, ambiguous-target
+degrade). Recurring lesson upheld: scope-model truth lives in bage; hylla guards are
+defense-in-depth, never the fix.
+
 ## DL-44 · Wt2c2c-r MAJOR-1 design fork ratified: second CAS anchor = CONTENT-HASH (orch, 2026-07-16 dispatch)
 DL-43 M1 left the locator-less second anchor as "content-hash or row seq/updated counter —
 design call at dispatch". RATIFIED: **content-hash** (xxHash64 over node content, the GDD
