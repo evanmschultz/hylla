@@ -109,6 +109,17 @@ selective-staged → push per green group → refresh handoff. StructuredOutput 
 treat orphan files as unverified draft: verify+finish (Sk1a recovered this way — check
 journal.jsonl + tree state before rebuilding anything).
 
+## 3c. DEV-FACING ITEMS (none blocking; surface at the right moments)
+
+- WG9 size budget: RULED 2026-07-18 (DL-55, ≤36 MiB) — closed. HK5 ts-language-server:
+  INSTALLED 2026-07-18 — closed.
+- HK2 nightly /schedule routine (dev opts in, optional) · HK3 /code-review ultra thresholds
+  (confirm at the Group F milestone review) · HK4 Go-era memory prune (dev-run rm, whenever).
+- bage PR-merge consent needed per future bage lane (ImportFact.conditional AF11; Group D
+  persistent-LSP work) — same flow as PR #37 (branch → PR → merge-commit; tag pushes free).
+- Luna e2e capstone needs codex SUBSCRIPTION auth live in the environment at Group F close
+  (DL-41; auth.json seeding shipped W9-B).
+
 ## 4. FULL-DOGFOOD critical path (unchanged)
 
 G7 → G14-C → V3b/G13 → G12 (+ §3.6 codex routing). G12 = THE proof.

@@ -116,7 +116,7 @@ env[6]{id,what,why_open,action}:
   HK2,"nightly routine via /schedule (Fable rollout item 6)","never set up","dev opts in"
   HK3,"/code-review ultra milestone size-gate thresholds (rollout item 7)","unconfirmed","confirm at first milestone review"
   HK4,"memory-file prune of superseded Go-era handoffs (rollout item 8)","dev-run rm required","dev runs rm"
-  HK5,"typescript-language-server missing globally (`npm i -g typescript-language-server typescript`)","plugin enabled but dead — matters once app/ is TS-heavy (terax fork!)","install before next FE wave (fe-terax check already ran without it)"
+  HK5,"RESOLVED 2026-07-18: typescript-language-server installed globally by dev","closed","prune row at next ledger sweep"
   HK6,"graph has 2 self-loop edges (doc concept extraction; was 3, incremental 2026-07-13 update)","cosmetic health-check flag","next full graph rebuild — verify gone, then close row"
   HK7,"workspace load-flake class: hylla-harness timeout_kills_process_and_all_descendants + concurrency_is_bounded_by_the_semaphore, hylla-cli lagom_compat hylla_serve_tolerates_lagoms_double_initialize_probe (10s serve-spawn timeout) — all fail only under full-workspace parallel load, PASS isolated + on retry (QA-observed 2026-07-17 ×2 runs)","timing-sensitive under CPU contention; nextest hang guard (45s×2) already in place","if recurrence: per-test timeout bump / serve-startup timeout raise / nextest threads-required annotation; watch next few workspace runs"
 ```
