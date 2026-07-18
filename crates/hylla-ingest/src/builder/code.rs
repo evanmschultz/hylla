@@ -51,7 +51,7 @@ use hylla_model::{
 };
 use thiserror::Error;
 
-use bage::inspect::{ExportKind, ImportFact, Tier2Family};
+use bage::inspect::{ImportFact, Tier2Family};
 
 use crate::builder::ids::{self, BlockPos};
 use crate::builder::registry::{self, NodeLookup, SlotResolution};
@@ -1160,109 +1160,242 @@ fn is_whole_module_import(imp: &ImportFact) -> bool {
     !imp.glob && imp.items.len() == 1 && imp.items[0].name == imp.source_specifier
 }
 
-/// The next hop of a re-export chain for `symbol` in `linkage`: `(source_spec,
-/// source_name)`. bage's [`ExportFact`] keys `name` = the SOURCE symbol and
-/// `alias` = the exported-as name, so an aliased re-export (`pub use x as y`,
-/// `export { x as y } from …`) is matched on the exported-as name (`alias`, else
-/// `name`) but the chain must CONTINUE under the source `name` — the origin
-/// module knows the symbol by its own name, never the re-exporter's alias.
-/// `None` = the file OWNS the symbol (chain origin) or does not re-export it.
-fn reexport_source<'a>(linkage: &'a FileLinkage, symbol: &str) -> Option<(&'a str, &'a str)> {
-    linkage.exports.iter().find_map(|e| {
-        let exported_as = e.alias.as_deref().unwrap_or(&e.name);
-        if e.kind == ExportKind::Reexport && exported_as == symbol {
-            e.re_exported_from
-                .as_deref()
-                .map(|spec| (spec, e.name.as_str()))
-        } else {
-            None
-        }
-    })
+/// A single re-export branch of an exported name (see [`reexport_branches`]).
+enum Branch<'a> {
+    /// Onward hop to ANOTHER module: `(source specifier, SOURCE name)`. The chase
+    /// resolves the specifier and continues under the source name — the origin
+    /// module knows the symbol by its own name, never the re-exporter's alias.
+    Module(&'a str, &'a str),
+    /// A SOURCELESS aliased export (`export { make as build }`, no `from`): the
+    /// exported-as name rebinds a SOURCE name in the SAME file. TS models this as
+    /// an `ExportKind::Other` row with `alias` set and `re_exported_from == None`
+    /// (falsifier gate-4 BLOCKER #2: previously ignored, so the exported-as alias
+    /// first-wins bound an unrelated same-named decl instead of the source).
+    SameFile(&'a str),
 }
 
-/// Terminus of a re-export chase.
-enum ReexportEnd {
-    /// The chain settled on a decidable origin: the file that OWNS the symbol
-    /// (or a bare `*` module bind, or a next hop that is External/Ambiguous so
-    /// the current file is the best static terminus). Carries the origin file,
-    /// the alias-TRANSLATED origin symbol, and the intermediate hops chased.
-    Origin(camino::Utf8PathBuf, String, Vec<camino::Utf8PathBuf>),
-    /// A `pub use` / `export … from` CYCLE: the chase revisited a file, so there
-    /// is NO decidable origin. The caller MUST fall to the synthetic
-    /// `code.ImportTarget` + `Ambiguous` arm — never a guessed mid-cycle edge or
-    /// a from==to self-edge (the never-guess fail-safe).
+/// Every DISTINCT re-export branch of `symbol` in `linkage` — the source(s) the
+/// exported-as name forwards to. bage's [`ExportFact`] keys `name` = the SOURCE
+/// symbol and `alias` = the exported-as name, so an aliased re-export
+/// (`pub use x as y`, `export { x as y } from …`) is MATCHED on the exported-as
+/// name but CHASED under the source `name`. Covers BOTH cross-module re-exports
+/// (`re_exported_from` set — any [`ExportKind`], not just `Reexport`, so a
+/// `pub use` tagged `Other` is not lost) AND sourceless aliased exports
+/// (`export { x as y }`, `re_exported_from == None`, `alias` present and ≠ source
+/// — a same-file rename, never a plain owned export).
+///
+/// DISTINCTNESS is the split-origin signal: 2+ distinct branches (`pub use
+/// crate::a::X; pub use crate::b::X`) = a SPLIT the caller degrades to
+/// never-guess; two byte-identical rows collapse to one branch (a re-export
+/// listed twice is not an ambiguity).
+///
+/// bage v0.8.4 export shapes (BF4) that flow through the `exported_as == symbol`
+/// match WITHOUT special-casing: RESTRICTED-visibility re-exports
+/// (`pub(crate) use crate::a::X` → row `name = X`, `visibility = Restricted`) —
+/// coexistence is visibility-AGNOSTIC, a bounded re-export counts like a public
+/// one; brace-group leaves (`pub use crate::{a::X}` → FLATTENED `name = X`,
+/// `re_exported_from = crate::a`); bare-module (`pub use util` → `name = util`,
+/// `re_exported_from = util`); `{self}` (`pub use crate::a::{self}` → module
+/// leaf `name = a`, never a literal `self`); `pub extern crate foo [as bar]`.
+/// GLOB rows (`name = "*"`, `glob = true`) do NOT flow here (no leaf to match) —
+/// the chokepoint treats them as anonymous uniqueness-poison instead.
+fn reexport_branches<'a>(linkage: &'a FileLinkage, symbol: &str) -> Vec<Branch<'a>> {
+    let mut branches: Vec<Branch<'a>> = Vec::new();
+    for e in &linkage.exports {
+        let exported_as = e.alias.as_deref().unwrap_or(&e.name);
+        if exported_as != symbol {
+            continue;
+        }
+        let branch = match e.re_exported_from.as_deref() {
+            // Cross-module re-export (`pub use crate::a::X`, `export … from`).
+            Some(spec) => Branch::Module(spec, e.name.as_str()),
+            // Sourceless rename (`export { make as build }`): a same-file rebind.
+            // A plain owned export (`export function foo` — no alias) is NOT a
+            // branch; only a genuine rename (alias present, alias ≠ source) is.
+            None if e.alias.as_deref().is_some_and(|a| a != e.name) => {
+                Branch::SameFile(e.name.as_str())
+            }
+            None => continue,
+        };
+        let dup = branches.iter().any(|b| match (b, &branch) {
+            (Branch::Module(s1, n1), Branch::Module(s2, n2)) => s1 == s2 && n1 == n2,
+            (Branch::SameFile(n1), Branch::SameFile(n2)) => n1 == n2,
+            _ => false,
+        });
+        if !dup {
+            branches.push(branch);
+        }
+    }
+    branches
+}
+
+/// Outcome of the ONE decl-target binding chokepoint [`resolve_decl_target`].
+/// INVARIANT: `Unique` is returned IFF the chokepoint proved EXACTLY ONE
+/// in-corpus top-level decl candidate for `(start_file, symbol)` across ALL
+/// branches (the file's own decl AND every re-export hop / aliased same-file
+/// rebind). Zero or 2+ candidates collapse to [`DeclTarget::FileEdge`]
+/// (never-guess) — the file→file edge survives, NO decl edge is minted.
+enum DeclTarget {
+    /// Proven-unique origin decl: its id + its file (for the file→file edge).
+    Unique {
+        file: camino::Utf8PathBuf,
+        decl: NodeId,
+    },
+    /// Zero or 2+ candidates — an own-decl that COEXISTS with a re-export of the
+    /// same name (facade own-decl-vs-re-export split), a cross-file split origin
+    /// (2+ providers), an ambiguous multi-decl name, a glob re-export beside any
+    /// named candidate (unknown-member uniqueness-poison), a member-suffix `*`, or
+    /// a whole-module/external terminus. `file` = the best file→file terminus so
+    /// the caller keeps that edge; `None` never occurs post top-level `Resolved`.
+    FileEdge { file: Option<camino::Utf8PathBuf> },
+    /// A re-export CYCLE with no decidable origin — the caller routes to the
+    /// synthetic `code.ImportTarget` fallback (never a mid-cycle guess or a
+    /// from==to self-edge).
     Cycle,
 }
 
-/// Follows a re-export chain from `start_file`/`symbol` to its terminus.
-/// Terminates on the first file that OWNS the symbol (no onward re-export), on
-/// an unresolvable/ambiguous next hop, or — as a distinct typed outcome — on a
-/// CYCLE. The alias translation (see [`reexport_source`]) means the returned
-/// origin symbol is the name the ORIGIN module owns, not the import-site alias.
-fn follow_reexports(
+/// THE single target-binding chokepoint (falsifier gate-4 TERMINAL UNIFICATION).
+/// Both [`link_imports`] and [`link_references`] bind a decl target ONLY through
+/// here. The four earlier per-LAYER ambiguity checks — same-file `ambiguous_
+/// decls`, cross-file export-index split, facade own-decl-vs-re-export, and the
+/// alias-translation arms — each leaked a wrong-TARGET class because they were
+/// applied on DIFFERENT sides of the seam; gathering ALL candidates in ONE walk
+/// closes every hybrid. A definite decl edge exists ONLY on the `Unique` return
+/// (uniqueness PROVED here), never a caller-side first-wins lookup.
+///
+/// Walks the re-export chain from `(start_file, symbol)`; at each file the symbol
+/// may be OWNED by a top-level decl AND/OR re-exported onward. Rules (all
+/// never-guess), evaluated per file:
+///   * OWN decl coexists with ANY re-export branch of the same name → SPLIT
+///     (`pub use crate::a::X` beside `pub const X`; `pub(crate) use crate::a::X`
+///     beside `pub trait X`; `pub use self::X as Y` beside `pub trait Y`;
+///     `export { make as build }` beside `type build`) → ambiguous.
+///   * A GLOB re-export (`pub use crate::a::*`, `export * as ns`) coexists with an
+///     own decl OR any explicit branch → ambiguous (unknown members may re-provide
+///     the symbol cross-namespace; gate-5 S3/S4). Cannot tell which the use binds.
+///   * The name is in `ambiguous_decls` (2+ top-level decls) → ambiguous.
+///   * 2+ DISTINCT re-export branches (cross-file split origin) → ambiguous.
+///   * Exactly one own decl, no branch → the UNIQUE origin.
+///   * Exactly one branch, no own decl → chase it (alias-translated across the
+///     hop, member-suffix + cycle guarded) and recurse.
+///   * `symbol == "*"` (whole-module/glob), a member-suffix hop, or an
+///     unresolvable onward hop → a file-only terminus (no decl — never a
+///     bare-name Owned lookup, the gate-4 `self::X as Y` BLOCKER fix).
+fn resolve_decl_target(
     start_file: &camino::Utf8Path,
     symbol: &str,
     by_path: &HashMap<&camino::Utf8Path, &FileLinkage>,
+    decls: &HashMap<(camino::Utf8PathBuf, String), NodeId>,
+    ambiguous_decls: &HashSet<(camino::Utf8PathBuf, String)>,
     lang: Language,
     project: &Project,
-) -> ReexportEnd {
+) -> DeclTarget {
     let mut cur_file = start_file.to_owned();
     let mut cur_sym = symbol.to_string();
-    let mut hops: Vec<camino::Utf8PathBuf> = Vec::new();
     // Keyed on (file, symbol), NOT file alone: a legal chain may revisit a file
     // under a DIFFERENT symbol (`a` re-exports `b::x` and owns `y`; `b`
-    // re-exports `a::y as x`) — that is decidable, not a cycle. Only revisiting
-    // the SAME (file, symbol) is a true loop with no origin.
+    // re-exports `a::y as x`) — decidable, not a cycle. Only revisiting the SAME
+    // (file, symbol) is a true loop with no origin.
     let mut visited: HashSet<(camino::Utf8PathBuf, String)> = HashSet::new();
     visited.insert((cur_file.clone(), cur_sym.clone()));
 
     loop {
+        // A glob/whole-module sentinel names no decl — file-only terminus.
         if cur_sym == "*" {
-            break;
+            return DeclTarget::FileEdge {
+                file: Some(cur_file),
+            };
         }
-        let Some(linkage) = by_path.get(cur_file.as_path()) else {
-            break;
+        let key = (cur_file.clone(), cur_sym.clone());
+        let multi = ambiguous_decls.contains(&key);
+        let owns = multi || decls.contains_key(&key);
+        let linkage = by_path.get(cur_file.as_path()).copied();
+        let branches = linkage
+            .map(|l| reexport_branches(l, &cur_sym))
+            .unwrap_or_default();
+        // A wildcard re-export (`pub use a::*`, `export * from`, `export * as ns`)
+        // has UNKNOWN members (bage v0.8.4 glob row `name = "*"`), so it may ITSELF
+        // provide `cur_sym`. `reexport_branches` cannot name it (no leaf), so it is
+        // gathered here as an anonymous extra candidate SOURCE: beside an own decl
+        // OR any explicit branch it defeats uniqueness (gate-5 S3 Rust glob
+        // cross-namespace, S4 TS `export * as ns`). Alone (no own decl, no branch)
+        // the symbol may come from the glob only — the chain still terminates at a
+        // file-edge below (no decl to name), never a guessed bind.
+        let has_glob = linkage.is_some_and(|l| l.exports.iter().any(|e| e.glob));
+
+        // AMBIGUITY (never-guess): an own decl AND a re-export of the same name
+        // coexist (facade split), OR 2+ top-level decls of the name, OR 2+
+        // distinct re-export branches (cross-file split origin), OR a glob
+        // re-export coexists with any named candidate (own decl / branch).
+        let glob_poison = has_glob && (owns || !branches.is_empty());
+        if (owns && !branches.is_empty()) || multi || branches.len() >= 2 || glob_poison {
+            return DeclTarget::FileEdge {
+                file: Some(cur_file),
+            };
+        }
+
+        // No re-export onward: the chain terminates HERE.
+        if branches.is_empty() {
+            return match decls.get(&key) {
+                Some(decl) => DeclTarget::Unique {
+                    file: cur_file,
+                    decl: decl.clone(),
+                },
+                // Not owned and not re-exported: recall miss / external leaf —
+                // file-only terminus, never a guessed bind.
+                None => DeclTarget::FileEdge {
+                    file: Some(cur_file),
+                },
+            };
+        }
+
+        // Exactly one branch, no own decl → follow it.
+        let (next_spec, next_sym): (String, String) = match &branches[0] {
+            Branch::Module(spec, name) => (spec.to_string(), name.to_string()),
+            // Same-file rename: stay in this file under the source name.
+            Branch::SameFile(name) => {
+                let name = name.to_string();
+                if !visited.insert((cur_file.clone(), name.clone())) {
+                    return DeclTarget::Cycle;
+                }
+                cur_sym = name;
+                continue;
+            }
         };
-        let Some((next_spec, next_sym)) = reexport_source(linkage, &cur_sym) else {
-            break;
-        };
-        let next_sym = next_sym.to_string();
         match resolve::resolve(
             lang,
             &cur_file,
-            module_path(next_spec),
+            module_path(&next_spec),
             SiteKind::Static,
             project,
         ) {
             Resolution::Resolved(next) => {
-                // Qualified-path scope guard at the HOP (XH2 — same invariant
-                // link_imports applies to the ORIGINAL specifier, code.rs:1376):
-                // a re-export whose source specifier bound `next` by a PREFIX
-                // and left trailing member segments (`pub use crate::n::E::V`
-                // resolves `n.rs`, leaving member `E`) names a DEEP sub-path,
-                // not a top-level decl of `next`. Terminate the chase at `next`
-                // as a `*` (file-only) terminus so the file→file edge survives
-                // but the bare-last-segment decl lookup NEVER binds an unrelated
-                // same-named top-level decl. Without this the T3 guard is
-                // bypassed through the re-export hop (falsifier W1/W2/W7).
-                if resolve::resolved_leaves_member_suffix(lang, module_path(next_spec), &next) {
-                    return ReexportEnd::Origin(next, "*".to_string(), hops);
+                // Qualified-path scope guard at the HOP (XH2): a re-export whose
+                // source specifier bound `next` by a PREFIX leaving trailing
+                // member segments (`pub use crate::n::E::V` → `n.rs` + member `E`)
+                // names a DEEP sub-path, not a top-level decl — file-only terminus
+                // so the bare-last-segment lookup never binds an unrelated decl.
+                if resolve::resolved_leaves_member_suffix(lang, module_path(&next_spec), &next) {
+                    return DeclTarget::FileEdge { file: Some(next) };
                 }
                 if !visited.insert((next.clone(), next_sym.clone())) {
-                    // Cycle: revisited the SAME (file, symbol) — no decidable
-                    // origin. Hand the caller a typed Cycle so it falls to the
-                    // Ambiguous arm, never a mid-cycle edge.
-                    return ReexportEnd::Cycle;
+                    return DeclTarget::Cycle;
                 }
-                hops.push(cur_file.clone());
                 cur_file = next;
-                // Translate the symbol across the (possibly aliased) hop.
                 cur_sym = next_sym;
             }
-            Resolution::External | Resolution::Ambiguous(_) => break,
+            // Unresolvable onward hop: the name IS re-exported (so this file does
+            // NOT own it — coexistence was ruled out above), but the origin left
+            // the corpus → file-only terminus, NEVER a bare-name Owned lookup
+            // (gate-4 BLOCKER #2 `pub use self::X as Y` fix: the old External arm
+            // fell through and bound the coincidental same-named trait).
+            Resolution::External | Resolution::Ambiguous(_) => {
+                return DeclTarget::FileEdge {
+                    file: Some(cur_file),
+                };
+            }
         }
     }
-    ReexportEnd::Origin(cur_file, cur_sym, hops)
 }
 
 /// Records `edge` into `edges` unless it is a from==to self-edge (never a real
@@ -1336,10 +1469,15 @@ fn emit_ambiguous(
 ///
 /// * `file_ids` — repo-relative path → its `code.File` node id.
 /// * `decls` — (repo-relative path, decl name) → decl node id.
+/// * `ambiguous_decls` — `(path, name)` keys with 2+ top-level decls; folded
+///   into the [`resolve_decl_target`] chokepoint as ONE candidate source so a
+///   resolved origin in this set fails uniqueness (no name→decl bind), the
+///   file→file edge unaffected (never-guess).
 ///
-/// For each import: resolve the source module; on `Resolved`, follow re-export
-/// chains per symbol to the origin decl and emit an `Extracted` file→file edge
-/// plus, when the origin decl is known, a name→decl edge; on `External`/
+/// For each import: resolve the source module; on `Resolved`, bind each symbol
+/// through the [`resolve_decl_target`] chokepoint — a `Unique` outcome emits an
+/// `Extracted` file→file edge AND a name→decl edge, a `FileEdge` outcome emits
+/// ONLY the file→file edge (never-guess across a split/ambiguity); on `External`/
 /// `Ambiguous`, OR when a chased symbol hits a re-export CYCLE, emit one deduped
 /// synthetic `code.ImportTarget` node + an `Ambiguous` edge (never a mid-cycle
 /// or self-edge guess). Edges are deduped by `(from, to)` (all share the
@@ -1352,6 +1490,7 @@ pub fn link_imports(
     linkages: &[FileLinkage],
     file_ids: &HashMap<camino::Utf8PathBuf, NodeId>,
     decls: &HashMap<(camino::Utf8PathBuf, String), NodeId>,
+    ambiguous_decls: &HashSet<(camino::Utf8PathBuf, String)>,
 ) -> CrossFileOutput {
     let scope = Scope::Artifact(artifact.clone());
     let mut out = CrossFileOutput::default();
@@ -1396,39 +1535,56 @@ pub fn link_imports(
                     // whole import rather than a mid-cycle guess.
                     let mut cyclic = false;
                     for symbol in import_symbols(imp) {
-                        match follow_reexports(&target, &symbol, &by_path, lang, project) {
-                            ReexportEnd::Origin(origin, origin_sym, _hops) => {
-                                if let Some(to_file) = file_ids.get(&origin) {
-                                    push_import_edge(
-                                        &mut seen_edges,
-                                        &mut out.edges,
-                                        imports_edge(
-                                            from_id,
-                                            to_file,
-                                            &scope,
-                                            version,
-                                            ConfidenceTier::Extracted,
-                                        ),
-                                    );
-                                }
-                                if !leaves_member_suffix
-                                    && origin_sym != "*"
-                                    && let Some(decl_id) = decls.get(&(origin.clone(), origin_sym))
-                                {
-                                    push_import_edge(
-                                        &mut seen_edges,
-                                        &mut out.edges,
-                                        imports_edge(
-                                            from_id,
-                                            decl_id,
-                                            &scope,
-                                            version,
-                                            ConfidenceTier::Extracted,
-                                        ),
-                                    );
-                                }
+                        // The FILE→FILE edge target (always emitted when the
+                        // terminus is in-corpus) and, on `Unique`, the decl edge —
+                        // decl SUPPRESSED under a member-suffix import specifier
+                        // (the T3 guard on the ORIGINAL specifier the chokepoint
+                        // cannot see; it only knows the resolved start file).
+                        let (file_edge, decl_edge) = match resolve_decl_target(
+                            &target,
+                            &symbol,
+                            &by_path,
+                            decls,
+                            ambiguous_decls,
+                            lang,
+                            project,
+                        ) {
+                            DeclTarget::Unique { file, decl } => {
+                                (Some(file), (!leaves_member_suffix).then_some(decl))
                             }
-                            ReexportEnd::Cycle => cyclic = true,
+                            DeclTarget::FileEdge { file } => (file, None),
+                            DeclTarget::Cycle => {
+                                cyclic = true;
+                                (None, None)
+                            }
+                        };
+                        if let Some(f) = &file_edge
+                            && let Some(to_file) = file_ids.get(f)
+                        {
+                            push_import_edge(
+                                &mut seen_edges,
+                                &mut out.edges,
+                                imports_edge(
+                                    from_id,
+                                    to_file,
+                                    &scope,
+                                    version,
+                                    ConfidenceTier::Extracted,
+                                ),
+                            );
+                        }
+                        if let Some(decl_id) = &decl_edge {
+                            push_import_edge(
+                                &mut seen_edges,
+                                &mut out.edges,
+                                imports_edge(
+                                    from_id,
+                                    decl_id,
+                                    &scope,
+                                    version,
+                                    ConfidenceTier::Extracted,
+                                ),
+                            );
                         }
                     }
                     if cyclic {
@@ -1464,14 +1620,468 @@ pub fn link_imports(
     out
 }
 
+// ===========================================================================
+// XH3 — corpus-level decl→decl `references` edge pass.
+//
+// Runs alongside [`link_imports`] on the SAME single-writer seam, over bage's
+// scope/occurrence surface (§8d). For every value-identifier OCCURRENCE bage
+// resolved to `ImportedName` (a definite local import, NEVER a glob member,
+// shadowed local, or poisoned name — bage's never-guess contract), this pass
+// binds the use to the IMPORTED symbol's ORIGIN decl through the SAME XH1
+// resolver + the SINGLE [`resolve_decl_target`] chokepoint (member-suffix guard,
+// split/ambiguity degrade) the imports pass uses, and emits a decl→decl
+// `references` edge from the enclosing decl. `LocalBinding`/`Undecidable`
+// occurrences emit NOTHING (the shadowing +
+// never-guess guarantees hold at the edge layer). A whole-module import name
+// (XB1 `self` leaf) is a file-edge class, not a decl reference — emitted only by
+// the imports pass. Inherits the AF11 known gap (bage `ImportFact` carries no
+// SiteKind, so a #[cfg]/dynamic import's USE, if one existed, would resolve
+// `Static`).
+//
+// UPSTREAM SCOPE-BINDING (bage v0.8.3). Three axes of §8d over-resolution are
+// killed in bage BEFORE occurrences reach here (each probe-verified v0.8.3):
+//   1. Path/import-decl purity (v0.8.1): path-position / import-decl / export-from
+//      / extern-crate identifiers are dropped from `occurrences`, so a qualified
+//      path head (`crate::internal::helper()` beside an unused `use crate::alt::
+//      helper`) and a body-local `use`/`from … import` statement's OWN path
+//      identifier never reach this pass (`qualified_path_collision_*`,
+//      `fn_body_use_*`).
+//   2. Fn-body import SCOPE-BINDING (v0.8.2): an import DECLARED in a function
+//      body binds its local names to that fn's scope ONLY (Rust module/block
+//      boundaries; Python `from m import x` dotted heads). So in
+//      `def g(): from m import helper; helper()` beside `def h(): helper()`,
+//      g's `helper` resolves `ImportedName` (edge g→origin) while h's bare
+//      `helper` falls to `Undecidable` (NO edge from h). The wave-1 flattening
+//      fabrication (a sibling fn inheriting a scoped import) is fixed upstream;
+//      locked BOTH-DIRECTION by `flattening_py_sibling_fn_*` / `flattening_rust_
+//      twin_*` (positive g-edge AND forbidden h-edge).
+//   3. Definition-name purity (v0.8.3): a DECLARATION's OWN name identifier is
+//      dropped from `occurrences` — a definition site is never a use. Kills the
+//      Rust associated-item class (`use crate::origin::helper` beside
+//      `impl S { pub fn helper() {} }`, zero body uses → the assoc-fn decl-name
+//      no longer mis-resolves `ImportedName`); locked FIXED-upstream by
+//      `assoc_item_decl_name_emits_no_reference` (regression tripwire — a bage
+//      downgrade re-fabricates and fails). ALSO closes the Python PEP-695
+//      type-param class: `class C[T]` / `def f[T]` beside `from mod import T`
+//      now scope-bind `T` (both forms probe-verified 0 edges v0.8.3) — the class
+//      the gate-2 round listed LIVE is NO LONGER a residual (Python has NONE).
+//
+// TWO ORTHOGONAL never-guess axes, DO NOT conflate:
+//   (A) SOURCE-occurrence legitimacy — is this `ImportedName` occurrence a
+//       genuine cross-file use, or a bage §8d.1 mis-tag of a LOCAL name? Guarded
+//       by the file-global `decls.contains_key` check below.
+//   (B) TARGET-decl uniqueness — given a genuine import, does it bind EXACTLY
+//       ONE in-corpus origin decl? Decided by the SINGLE [`resolve_decl_target`]
+//       chokepoint (own-decl/re-export/alias candidates gathered together).
+//
+// TARGET UNIFICATION (falsifier gate-4 TERMINAL). Every wrong-TARGET class the
+// earlier rounds leaked — same-file `ambiguous_decls`, cross-file export-index
+// split, facade own-decl-vs-re-export hybrid, `self::X as Y` / `export {x as y}`
+// alias arms — arose because the ambiguity checks lived on DIFFERENT sides of the
+// seam and each new layer slipped past the others. `resolve_decl_target` gathers
+// ALL candidates in ONE walk and mints a decl edge ONLY on proven uniqueness
+// (its `Unique` return); everything else degrades to a file-edge (never-guess).
+// The `ambiguous_decls` set is now just ONE candidate source folded into the
+// chokepoint, not a separate caller-side check. Locked by the gate-4 corpora:
+// `split_origin_reexport_*`, `facade_owndecl_vs_reexport_*` (Rust+TS),
+// `self_alias_reexport_*`, `sourceless_alias_export_*`, plus the same-file
+// `ambiguous_multi_decl_target_*`.
+//
+// AXIS-B SCOPE (gate-5, truthful — NOT a universal structural proof). The
+// candidate universe is `decls`/`ambiguous_decls` (the top-level decl index) PLUS
+// bage-EMITTED re-export/glob rows (§8c). Uniqueness is proven over THAT universe,
+// so completeness rides on bage's fact coverage — the gate-4 "CLOSED structurally"
+// framing was refuted by gate-5 shapes bage v0.8.3 dropped. bage v0.8.4 (BF4)
+// closes them by EMITTING the missing rows — restricted-vis `pub(crate) use`
+// (gate-5 P5), brace-group flatten (S2), bare-module / `{self}` / `pub extern
+// crate` — all now flow through `reexport_branches`; glob rows (`name = "*"`) are
+// gathered as anonymous uniqueness-poison (S3 Rust cross-namespace, S4 TS
+// `export * as ns`). Locked by `facade_owndecl_vs_{pubcrate,bracegroup,glob}_
+// reexport_rust_*` (real-pipeline) + the `xfile_tests` shape units. REMAINING
+// candidate-source gaps (never-guess or routed, not closed here): bage emits ZERO
+// Python export rows, so a Python import-rebind facade (`def X` then `from a
+// import X`) is still a wrong-target risk (AF, DEFERRED.md); a top-level re-export
+// redirecting a MEMBER-suffix import (`use crate::m::E::V` → chased terminus) keeps
+// a wrong-target FILE edge (gate-5 MAJOR, DEFERRED.md); nested-module scope-less
+// export rows (`mod hidden { pub use … }`) are file-wide (NIT, non-compiling
+// consumer only); MACRO-EXPANDED exports — a `pub use`/`pub` item generated by a
+// `macro_rules!` body or a proc-macro (`macro_rules! rex { () => { pub use
+// crate::a::X; }; } rex!();`) — are INVISIBLE to tree-sitter (bage v0.8.4
+// `rust_exports` queries `(use_declaration)`, facts.rs:455; a macro body is an
+// opaque `token_tree`), so the chokepoint sees `owns=true, branches=[],
+// has_glob=false` → false-`Unique` and mints a WRONG-TARGET decl edge to the
+// facade's OWN like-named decl (same candidate-source-hole family as the Python
+// zero-rows gap; WRONG direction, not conservative — gate-5 XH3-seal MAJOR,
+// DEFERRED.md AF15). Locked by `macro_expanded_reexport_binds_own_decl_gap`
+// (known-gap lock — deliberate-flip on the bage-side export-axis fix).
+//
+// SAME-FILE-DECL GUARD SCOPE (axis A, truthful). The `decls.contains_key` guard
+// below covers ONLY the TOP-LEVEL same-file-decl collision subset: a use whose
+// name ALSO names a TOP-LEVEL decl in this file (e.g. `import { E }` beside a
+// top-level `enum E`), a §8d.1 bage mis-tag. VERIFIED FIRING:
+// `guard_fires_on_toplevel_same_name_decl_collision` (top-level TS enum). It is
+// DEFENSE-IN-DEPTH, not a general §8d.1 fix.
+//
+// §8d.1 KNOWN-GAP FABRICATIONS (axis A; AF15; ts golden `references.known_gaps`).
+// SCOPE OF CLAIM: this list enumerates the PROBED false-`ImportedName` classes on
+// bage v0.8.3, NOT a proof of exhaustive coverage — a §8d.1 mis-tag outside the
+// probed corpora is possible and would be conservative or fabricating per bage's
+// tag, orthogonal to the target chokepoint. PROBED residuals (each verified 1
+// fabricated edge v0.8.3, all TypeScript, none colliding with a top-level decl so
+// axis-A guard structurally cannot fire): nested TS `enum` (in a fn/method body);
+// TS `namespace`/`internal_module` (SpanOnly — never in the top-level `decls`
+// index); TS `using` decl (5.2). PROBED-CLOSED: Rust assoc-item decl-name and
+// Python PEP-695 type-params (`class C[T]`/`def f[T]`) both 0 edges v0.8.3 (bage
+// definition-name purity, axis 3); Go probed non-fabricating (generic params in
+// TYPE position; dot-import stays `Undecidable`, glob-member class). Real fix =
+// bage-side scope binding of the probed TS constructs (we own bage).
+//
+// TARGET AMBIGUITY (axis B, all via the chokepoint, never-guess). A resolved
+// import may fail target-uniqueness in several shapes, each → file-edge only:
+//   * SAME-FILE multi-decl: origin `(file, name)` maps to 2+ TOP-LEVEL decls in
+//     ONE file (`pub trait X` + `pub const X`) → `ambiguous_decls` key, folded
+//     into the chokepoint (`ambiguous_multi_decl_target_*`).
+//   * CROSS-FILE split origin: a facade re-exports the SAME name from 2+ DISTINCT
+//     providers (`pub use crate::a::X; pub use crate::b::X`)
+//     (`split_origin_reexport_*`).
+//   * FACADE own-decl-vs-re-export: a facade OWNS `X` AND re-exports `X`
+//     (`pub use crate::a::X` beside `pub const X`; `pub(crate) use crate::a::X`
+//     beside `pub trait X` — gate-5 P5; brace-group `pub use crate::{a::X}` — S2;
+//     `pub use self::X as Y` beside `pub trait Y`; TS `export { make as build }`
+//     beside `type build`) — the hybrid seam the earlier per-layer checks each
+//     missed (`facade_owndecl_vs_reexport_*`, `facade_owndecl_vs_{pubcrate,
+//     bracegroup}_reexport_rust_*`, `self_alias_reexport_*`,
+//     `sourceless_alias_export_*`).
+//   * GLOB uniqueness-poison: a wildcard re-export row (`pub use crate::a::*`,
+//     `export * from`, `export * as ns`; bage `glob = true`, `name = "*"`) has
+//     UNKNOWN members, so beside ANY named candidate (own decl / branch) it defeats
+//     uniqueness — the anonymous extra source (gate-5 S3/S4,
+//     `facade_owndecl_vs_glob_reexport_rust_*` + `glob_reexport_poisons_own_decl`).
+// The imports pass keeps the file→file edge; the reference pass emits nothing.
+//
+// OVER-SUPPRESSION MISS CLASSES (axis A, conservative — MISS, never fabricate;
+// probe-verified v0.8.3). A legit scoped-import reference edge is SILENTLY LOST
+// because the axis-A guard machinery is coarser than bage's per-occurrence scope:
+//   * FILE-GLOBAL GUARD: the `decls.contains_key` guard fires for EVERY use of a
+//     name that also names a top-level decl — including a fn-scoped re-import
+//     (`def helper` top-level + `def g(): from origin import helper; helper()`),
+//     dropping g's real edge (locked by
+//     `over_suppression_global_guard_drops_scoped_reimport`).
+//   * `local_import_index` SCOPE-BLINDNESS: the index is file-level, so two
+//     sibling fns each with `from a import x` collapse `x` to
+//     `LocalImport::Ambiguous` and BOTH lose their (identical-provider) edge.
+//   * @overload / multi-def TARGET: an origin with 2+ top-level defs of the same
+//     name (`@overload def pick` ×N) is in `ambiguous_decls`, so a legit importer
+//     use of `pick` is suppressed (correct FROM, undecidable which decl node).
+// Real fix = carry bage occurrence scope through so a scoped import beats the
+// file-global guard/index, and treat identical duplicate providers as one Member;
+// bage-side scope-id exposure + hylla plumbing (routed known-gap, not corpus).
+//
+// COARSE-FROM CLASS (containment-true, never false — the FROM decl is COARSER
+// than the innermost carrier, but always a real enclosing decl). Two PROBED
+// members, both from a decl kind absent from `decl_spans`:
+//   * TS `method_definition` is not a `CandidateAndSpan` kind, so a use inside a
+//     TS method attributes its FROM to the enclosing CLASS node (the innermost
+//     span present), not the method
+//     (`ts_method_use_coarse_from_attributed_to_class`).
+//   * Python `decorated_definition` is `Transparent` (span omitted), so a use
+//     inside a decorated method attributes its FROM to the enclosing CLASS, not
+//     the method (`py_decorator_use_coarse_from_attributed_to_class`).
+// Real fix = add the child method/decorated span to `decl_spans` (finer FROM
+// granularity); the coarse attribution is a MISS on precision, never a false edge.
+// ===========================================================================
+
+/// Provenance stamp for corpus-level decl→decl `references` edges (XH3). Distinct
+/// from [`IMPORTS_PROVENANCE`] so a query can separate body-level symbol USES
+/// from file-level `imports` — a stale-provenance mix would conflate the two
+/// relation classes.
+const REFERENCES_PROVENANCE: &str = "hylla-ingest.xfile_references@0.1.0";
+
+/// Builds one decl→decl `references` edge — ALWAYS `Extracted`: emitted ONLY
+/// when bage vouched the occurrence `ImportedName` AND the resolver bound a
+/// concrete in-corpus ORIGIN decl. An undecidable use emits NOTHING (there is no
+/// `Ambiguous` reference placeholder — unlike `imports`, a body use with no
+/// decidable origin is simply not a reference edge). `references` rides the open
+/// `depends_on` verb slot (§2.10) like `imports`/`renamed-to`.
+fn references_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -> Edge {
+    Edge {
+        from: from.clone(),
+        to: to.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("references".into()),
+        scope: scope.clone(),
+        algo_provenance: REFERENCES_PROVENANCE.into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(version),
+    }
+}
+
+/// What a local name in a file's import set refers to, for the reference pass.
+/// Only [`LocalImport::Member`] can ground a decl→decl reference.
+#[derive(Debug)]
+enum LocalImport {
+    /// A specific imported symbol: `(source module specifier, SOURCE symbol
+    /// name)`. A body use of the local name references this symbol's origin decl.
+    Member(String, String),
+    /// A whole-module / bare-module import (`import x`, `from . import m`, Go
+    /// `import "x/y"`): the local name binds a MODULE, so a use is a file-edge
+    /// class (XB1 `self` leaf), never a decl reference — emit nothing.
+    Module,
+    /// The local name is provided by TWO+ imports (genuine ambiguity): never
+    /// guess which origin — emit nothing.
+    Ambiguous,
+}
+
+/// Final `/`-`.`-`::`-segment of an import local name (`a::b::C` → `C`),
+/// mirroring bage's own `last_segment` so the key matches the bare identifier
+/// text bage tags `ImportedName`. A glob/`*` sentinel yields `None`.
+fn local_leaf(s: &str) -> Option<&str> {
+    let seg = s.rsplit(['/', '.', ':']).next().unwrap_or(s);
+    if seg.is_empty() || seg == "*" || seg.ends_with('*') {
+        None
+    } else {
+        Some(seg)
+    }
+}
+
+/// Builds `local name → LocalImport` for one file's imports, matching bage's
+/// `imported_local_names` derivation so every key is a name bage could tag
+/// `ImportedName`. Glob imports contribute nothing (members unknown → bage keeps
+/// such uses `Undecidable`); a name provided by two imports collapses to
+/// [`LocalImport::Ambiguous`] (never-guess).
+fn local_import_index(imports: &[ImportFact]) -> HashMap<String, LocalImport> {
+    use std::collections::hash_map::Entry;
+    let mut idx: HashMap<String, LocalImport> = HashMap::new();
+    let put = |idx: &mut HashMap<String, LocalImport>, key: &str, li: LocalImport| {
+        match idx.entry(key.to_string()) {
+            Entry::Vacant(v) => {
+                v.insert(li);
+            }
+            // A second provider of the same local name = genuine ambiguity.
+            Entry::Occupied(mut o) => {
+                o.insert(LocalImport::Ambiguous);
+            }
+        }
+    };
+    for imp in imports {
+        if imp.glob {
+            continue;
+        }
+        if imp.items.is_empty() {
+            // Bare module/side-effect import: binds the module's leaf name.
+            if let Some(leaf) = local_leaf(&imp.source_specifier) {
+                put(&mut idx, leaf, LocalImport::Module);
+            }
+            continue;
+        }
+        let whole = is_whole_module_import(imp);
+        for it in &imp.items {
+            let local = it.alias.as_deref().unwrap_or(&it.name);
+            let Some(leaf) = local_leaf(local) else {
+                continue;
+            };
+            let li = if whole {
+                LocalImport::Module
+            } else {
+                LocalImport::Member(imp.source_specifier.clone(), it.name.clone())
+            };
+            put(&mut idx, leaf, li);
+        }
+    }
+    idx
+}
+
+/// Innermost decl node id (by byte range) whose span encloses `[start, end)` in
+/// `spans` (a file's `(start, end, id)` decl list) — the reference's FROM decl.
+/// `None` = the use sits at module top level (no enclosing decl); references are
+/// decl→decl, so such a use emits nothing. Innermost = greatest `start`, tie
+/// broken to smaller `end` — a pure byte-range fact, never source order (mirrors
+/// [`innermost_enclosing_block`]).
+fn enclosing_decl(spans: &[(u64, u64, NodeId)], start: u64, end: u64) -> Option<&NodeId> {
+    let mut best: Option<&(u64, u64, NodeId)> = None;
+    for cand in spans {
+        if cand.0 <= start && end <= cand.1 {
+            best = match best {
+                None => Some(cand),
+                Some(b) => {
+                    if cand.0 > b.0 || (cand.0 == b.0 && cand.1 < b.1) {
+                        Some(cand)
+                    } else {
+                        Some(b)
+                    }
+                }
+            };
+        }
+    }
+    best.map(|(_, _, id)| id)
+}
+
+/// The decl→decl `references` edges the reference pass contributes (no synthetic
+/// nodes — an undecidable use emits nothing, so there is no `ImportTarget`
+/// fallback here).
+#[derive(Debug, Default)]
+pub struct ReferenceOutput {
+    /// `Extracted` decl→decl `references` edges (deduped by `(from, to)`).
+    pub edges: Vec<Edge>,
+}
+
+/// Corpus-level cross-file `references` pass (XH3). All paths REPO-RELATIVE
+/// (matching [`link_imports`]).
+///
+/// * `scopes_by_file` — repo-relative path → its bage [`ScopeTree`].
+/// * `decls` — (repo-relative path, decl name) → decl node id (the SAME
+///   top-level import-origin index the imports pass keys; the reference target).
+/// * `decl_spans` — repo-relative path → every tier-1 decl's `(start, end, id)`;
+///   used to find the FROM decl ENCLOSING an occurrence (a method/nested fn, so
+///   this is a SUPERSET of `decls`, not restricted to top level).
+///
+/// * `ambiguous_decls` — `(path, name)` keys that map to 2+ TOP-LEVEL decls
+///   (distinct-namespace Rust `trait X`+`const X`, etc.); folded into the
+///   [`resolve_decl_target`] chokepoint as ONE candidate source (a resolved
+///   origin in this set fails uniqueness → no decl edge, never-guess).
+///
+/// For each `ImportedName` occurrence: map its local name to the import that
+/// provides it; a [`LocalImport::Member`] resolves the source module then binds
+/// the ORIGIN decl ONLY through the [`resolve_decl_target`] chokepoint (which
+/// gathers own-decl + re-export + alias candidates and returns `Unique` only on
+/// proven uniqueness) — when that is `Unique` AND the use is inside a decl, emits
+/// a `references` edge. `Module`/`Ambiguous` local
+/// names, a use with no enclosing decl, a chokepoint `FileEdge` (member-suffix
+/// `*`, split/ambiguous target), a `Cycle`, or a name that is ALSO a same-file
+/// TOP-LEVEL decl (§8d.1 false-`ImportedName` guard — top-level subset ONLY, see
+/// the module header for the PROBED known-gap classes) all emit NOTHING. Edges
+/// deduped by `(from, to)`.
+///
+/// RECURSIVE self-reference (a body use whose re-export chase settles back on
+/// the SAME enclosing decl — e.g. `helper2` uses `fh`, a re-export alias OF
+/// `helper2`) is dropped by [`push_import_edge`]'s `from==to` guard. This is
+/// INTENDED, not a missed edge: a self-loop carries no cross-file information —
+/// the whole point of the pass is to surface which OTHER decl a body depends on.
+/// Locked by `tests/xfile_references.rs::self_reference_via_reexport_is_dropped`.
+#[allow(clippy::too_many_arguments)]
+pub fn link_references(
+    artifact: &ArtifactRef,
+    version: Snapshot,
+    project: &Project,
+    linkages: &[FileLinkage],
+    scopes_by_file: &HashMap<camino::Utf8PathBuf, bage::inspect::ScopeTree>,
+    decls: &HashMap<(camino::Utf8PathBuf, String), NodeId>,
+    decl_spans: &HashMap<camino::Utf8PathBuf, Vec<(u64, u64, NodeId)>>,
+    ambiguous_decls: &HashSet<(camino::Utf8PathBuf, String)>,
+) -> ReferenceOutput {
+    let scope = Scope::Artifact(artifact.clone());
+    let mut out = ReferenceOutput::default();
+    let mut seen_edges: HashSet<(NodeId, NodeId)> = HashSet::new();
+
+    let by_path: HashMap<&camino::Utf8Path, &FileLinkage> = linkages
+        .iter()
+        .map(|l| (l.file_path.as_path(), l))
+        .collect();
+
+    for linkage in linkages {
+        let Some(lang) = resolve_language(linkage.lang) else {
+            continue;
+        };
+        let Some(scopes) = scopes_by_file.get(&linkage.file_path) else {
+            continue;
+        };
+        let idx = local_import_index(&linkage.imports);
+        if idx.is_empty() {
+            continue;
+        }
+        let spans = decl_spans.get(&linkage.file_path);
+
+        for occ in &scopes.occurrences {
+            // Only DEFINITE imported names reference cross-file. `LocalBinding`
+            // (shadowing) and `Undecidable` (glob member, unknown global,
+            // poisoned) emit nothing — the never-guess guarantee at the edge.
+            if occ.resolution != bage::inspect::Resolution::ImportedName {
+                continue;
+            }
+            let Some(LocalImport::Member(spec, source_name)) = idx.get(&occ.name) else {
+                // No mapping (defensive), or a Module/Ambiguous local name.
+                continue;
+            };
+            // §8d.1 guard (DEFENSE-IN-DEPTH, TOP-LEVEL SUBSET ONLY): a name that
+            // is ALSO a TOP-LEVEL decl in THIS file is a bage mis-tag (e.g.
+            // `import { E }` beside a top-level `enum E`) — local-decl AND import
+            // = genuinely ambiguous → no edge. VERIFIED FIRING: top-level TS
+            // enum collision (`guard_fires_on_toplevel_same_name_decl_collision`).
+            // This covers ONLY the top-level-collision subset — the residual TS
+            // classes (nested enum, `namespace`/`internal_module` SpanOnly, TS
+            // `using`) do NOT collide with a top-level decl, so the guard
+            // STRUCTURALLY cannot fire and they remain LIVE §8d.1 fabrications
+            // (AF15; ts golden known_gaps; Python PEP-695 CLOSED in bage v0.8.3).
+            // WARNING — over-suppression: this file-global guard ALSO drops a
+            // LEGIT fn-scoped re-import whose name matches a top-level decl (see
+            // the module header OVER-SUPPRESSION block +
+            // `over_suppression_global_guard_drops_scoped_reimport`). Real fix is
+            // bage-side scope binding — this is not a general §8d.1 close.
+            if decls.contains_key(&(linkage.file_path.clone(), occ.name.clone())) {
+                continue;
+            }
+            match resolve::resolve(
+                lang,
+                &linkage.file_path,
+                module_path(spec),
+                SiteKind::Static,
+                project,
+            ) {
+                Resolution::Resolved(target) => {
+                    // Qualified-path member-suffix guard (same as the imports
+                    // pass): a specifier that bound `target` by a PREFIX leaves
+                    // member segments → a deep sub-path, never a top-level decl.
+                    if resolve::resolved_leaves_member_suffix(lang, module_path(spec), &target) {
+                        continue;
+                    }
+                    // ONE chokepoint (gate-4): a decl edge is emitted ONLY when
+                    // `resolve_decl_target` PROVED a unique origin. `FileEdge`
+                    // (split/ambiguous/`*`/external) and `Cycle` emit no reference
+                    // edge (the imports pass keeps any file→file edge).
+                    let DeclTarget::Unique { decl, .. } = resolve_decl_target(
+                        &target,
+                        source_name,
+                        &by_path,
+                        decls,
+                        ambiguous_decls,
+                        lang,
+                        project,
+                    ) else {
+                        continue;
+                    };
+                    let Some(spans) = spans else {
+                        continue;
+                    };
+                    let Some(from_decl) =
+                        enclosing_decl(spans, occ.start_byte as u64, occ.end_byte as u64)
+                    else {
+                        continue;
+                    };
+                    push_import_edge(
+                        &mut seen_edges,
+                        &mut out.edges,
+                        references_edge(from_decl, &decl, &scope, version),
+                    );
+                }
+                // No in-corpus origin decl to reference.
+                Resolution::External | Resolution::Ambiguous(_) => continue,
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod xfile_tests {
-    use std::collections::{BTreeSet, HashMap};
+    use std::collections::{BTreeSet, HashMap, HashSet};
 
+    use bage::facts::ExportVisibility;
     use bage::inspect::{ExportFact, ExportKind, ImportFact, ImportedItem};
     use bage::parser::Lang;
     use camino::Utf8PathBuf;
-    use hylla_model::{ArtifactRef, ConfidenceTier, Snapshot};
+    use hylla_model::{ArtifactRef, ConfidenceTier, Edge, NodeId, Snapshot};
 
     use super::{FileLinkage, file_node_id, link_imports};
     use crate::resolve::Project;
@@ -1498,6 +2108,8 @@ mod xfile_tests {
             kind: ExportKind::Reexport,
             re_exported_from: Some(from.to_string()),
             alias: None,
+            glob: false,
+            visibility: ExportVisibility::Public,
         }
     }
 
@@ -1507,6 +2119,8 @@ mod xfile_tests {
             kind: ExportKind::Function,
             re_exported_from: None,
             alias: None,
+            glob: false,
+            visibility: ExportVisibility::Public,
         }
     }
 
@@ -1518,6 +2132,38 @@ mod xfile_tests {
             kind: ExportKind::Reexport,
             re_exported_from: Some(from.to_string()),
             alias: Some(alias.to_string()),
+            glob: false,
+            visibility: ExportVisibility::Public,
+        }
+    }
+
+    /// A RESTRICTED-visibility re-export (`pub(crate)/pub(super) use crate::<from>
+    /// ::<name>`): bage v0.8.4 EMITS these (kind `Reexport`, `visibility =
+    /// Restricted`) so a bounded re-export coexisting with a same-name own decl is
+    /// detectable. Visibility is coexistence-agnostic in the chokepoint — a
+    /// restricted branch counts exactly like a public one (gate-5 P5).
+    fn restricted_reexport(name: &str, from: &str) -> ExportFact {
+        ExportFact {
+            name: name.to_string(),
+            kind: ExportKind::Reexport,
+            re_exported_from: Some(from.to_string()),
+            alias: None,
+            glob: false,
+            visibility: ExportVisibility::Restricted,
+        }
+    }
+
+    /// A GLOB (wildcard) re-export (`pub use crate::<from>::*`, `export * from`):
+    /// bage row `name = "*"`, `glob = true`. Members are UNKNOWN, so a glob row
+    /// beside any own decl / explicit branch = uniqueness-poison (gate-5 S3/S4).
+    fn glob_reexport(from: &str) -> ExportFact {
+        ExportFact {
+            name: "*".to_string(),
+            kind: ExportKind::Reexport,
+            re_exported_from: Some(from.to_string()),
+            alias: None,
+            glob: true,
+            visibility: ExportVisibility::Public,
         }
     }
 
@@ -1608,6 +2254,7 @@ mod xfile_tests {
             &linkages,
             &file_ids,
             &decls,
+            &HashSet::new(),
         );
 
         // No fabricated resolved edge for the cycle.
@@ -1695,6 +2342,7 @@ mod xfile_tests {
             &linkages,
             &file_ids,
             &decls,
+            &HashSet::new(),
         );
         let app_id = file_node_id(&art, "app.rs");
         let origin_id = file_node_id(&art, "origin.rs");
@@ -1718,6 +2366,161 @@ mod xfile_tests {
             "the same-named decoy.rs::shiny decl must NEVER be bound: {:?}",
             out.edges
         );
+    }
+
+    /// Gate-5 chokepoint fixtures for the bage v0.8.4 export-fact shapes (BF4).
+    /// A three-file facade corpus: `origin.rs` owns the const, `facade.rs` owns a
+    /// SAME-NAME `sym` decl AND re-exports `origin`'s via `reexports`, `consumer`
+    /// imports `sym` from the facade. Returns (out.edges, consumer file id, facade
+    /// file id, origin decl id, facade decl id) so each shape asserts identically:
+    /// coexistence → consumer→facade FILE edge survives, NEVER a decl edge to
+    /// either same-name decl (never-guess). `facade_owns` toggles whether the
+    /// facade holds its own `sym` decl (coexistence vs a lone re-export).
+    fn facade_shape_edges(
+        sym: &str,
+        reexports: Vec<ExportFact>,
+        facade_owns: bool,
+    ) -> (Vec<Edge>, NodeId, NodeId, NodeId, Option<NodeId>) {
+        let art = artifact();
+        let files: BTreeSet<Utf8PathBuf> = ["origin.rs", "facade.rs", "consumer.rs"]
+            .iter()
+            .map(Utf8PathBuf::from)
+            .collect();
+        let project = Project::new(files);
+        let linkages = vec![
+            FileLinkage {
+                file_path: Utf8PathBuf::from("origin.rs"),
+                lang: Lang::Rust,
+                imports: vec![],
+                exports: vec![owned(sym)],
+            },
+            FileLinkage {
+                file_path: Utf8PathBuf::from("facade.rs"),
+                lang: Lang::Rust,
+                imports: vec![],
+                exports: reexports,
+            },
+            FileLinkage {
+                file_path: Utf8PathBuf::from("consumer.rs"),
+                lang: Lang::Rust,
+                imports: vec![imp("crate::facade", sym, false)],
+                exports: vec![],
+            },
+        ];
+        let mut file_ids = HashMap::new();
+        for f in ["origin.rs", "facade.rs", "consumer.rs"] {
+            file_ids.insert(Utf8PathBuf::from(f), file_node_id(&art, f));
+        }
+        let mut decls = HashMap::new();
+        let origin_decl = super::ids::build_id(&art, &["origin.rs".to_string(), sym.to_string()]);
+        decls.insert(
+            (Utf8PathBuf::from("origin.rs"), sym.to_string()),
+            origin_decl.clone(),
+        );
+        let facade_decl = facade_owns.then(|| {
+            let id = super::ids::build_id(&art, &["facade.rs".to_string(), sym.to_string()]);
+            decls.insert(
+                (Utf8PathBuf::from("facade.rs"), sym.to_string()),
+                id.clone(),
+            );
+            id
+        });
+        let out = link_imports(
+            &art,
+            Snapshot::new(1),
+            &project,
+            &linkages,
+            &file_ids,
+            &decls,
+            &HashSet::new(),
+        );
+        (
+            out.edges,
+            file_node_id(&art, "consumer.rs"),
+            file_node_id(&art, "facade.rs"),
+            origin_decl,
+            facade_decl,
+        )
+    }
+
+    /// Asserts the never-guess end state shared by every gate-5 coexistence shape:
+    /// the consumer→facade FILE edge survives (the import WAS processed — the
+    /// no-decl assert is not vacuous), and NO decl edge to either same-name decl.
+    fn assert_no_decl_edge(
+        edges: &[Edge],
+        consumer: &NodeId,
+        facade: &NodeId,
+        origin_decl: &NodeId,
+        facade_decl: &Option<NodeId>,
+    ) {
+        assert!(
+            edges.iter().any(|e| &e.from == consumer && &e.to == facade),
+            "consumer→facade file edge survives: {edges:?}"
+        );
+        assert!(
+            !edges.iter().any(|e| &e.to == origin_decl),
+            "no decl edge to the re-exported origin: {edges:?}"
+        );
+        if let Some(fd) = facade_decl {
+            assert!(
+                !edges.iter().any(|e| &e.to == fd),
+                "no decl edge to the facade's own same-name decl: {edges:?}"
+            );
+        }
+    }
+
+    /// Gate-5 S3 (glob poison): a `pub use crate::origin::*` glob row
+    /// (bage `name = "*"`, `glob = true`) coexists with the facade's own decl.
+    /// Unknown members may re-provide the symbol cross-namespace → poison.
+    #[test]
+    fn glob_reexport_poisons_own_decl_bind() {
+        let (edges, consumer, facade, origin_decl, facade_decl) =
+            facade_shape_edges("X", vec![glob_reexport("crate::origin")], true);
+        assert_no_decl_edge(&edges, &consumer, &facade, &origin_decl, &facade_decl);
+    }
+
+    /// Gate-5 P5 (restricted-vis coexistence): a `pub(crate) use crate::origin::X`
+    /// row (bage `visibility = Restricted`) counts for coexistence exactly like a
+    /// public re-export — own decl + restricted branch → never-guess.
+    #[test]
+    fn restricted_reexport_coexists_own_decl_no_decl_edge() {
+        let (edges, consumer, facade, origin_decl, facade_decl) =
+            facade_shape_edges("X", vec![restricted_reexport("X", "crate::origin")], true);
+        assert_no_decl_edge(&edges, &consumer, &facade, &origin_decl, &facade_decl);
+    }
+
+    /// Gate-5 bare-module facade: `pub use crate::util` (bage flattens to
+    /// `name = util`, `re_exported_from = crate`) coexisting with a same-name own
+    /// decl → coexistence → never-guess (the shape flows in as a named branch).
+    #[test]
+    fn bare_module_reexport_coexists_own_decl_no_decl_edge() {
+        let (edges, consumer, facade, origin_decl, facade_decl) =
+            facade_shape_edges("util", vec![reexport("util", "crate")], true);
+        assert_no_decl_edge(&edges, &consumer, &facade, &origin_decl, &facade_decl);
+    }
+
+    /// Gate-5 `{self}` facade: `pub use crate::origin::{self}` (bage resolves the
+    /// module leaf to `name = origin`, NEVER a literal `self`) coexisting with a
+    /// same-name own decl → coexistence → never-guess.
+    #[test]
+    fn self_group_reexport_coexists_own_decl_no_decl_edge() {
+        let (edges, consumer, facade, origin_decl, facade_decl) =
+            facade_shape_edges("origin", vec![reexport("origin", "crate")], true);
+        assert_no_decl_edge(&edges, &consumer, &facade, &origin_decl, &facade_decl);
+    }
+
+    /// Gate-5 `pub extern crate` facade: `pub extern crate serde` (bage
+    /// `name = serde`, `re_exported_from = serde`) — the source is an EXTERNAL
+    /// crate, so the lone re-export chases off-corpus → file edge, never a guessed
+    /// decl. Asserts the extern-crate row is visible (branch chased, no own-decl
+    /// bare-name bind) yet mints no wrong decl edge.
+    #[test]
+    fn pub_extern_crate_reexport_no_decl_edge() {
+        // No facade own decl: a lone extern-crate re-export whose origin leaves
+        // the corpus must NOT fall back to a bare-name Owned lookup.
+        let (edges, consumer, facade, origin_decl, facade_decl) =
+            facade_shape_edges("serde", vec![reexport("serde", "serde")], false);
+        assert_no_decl_edge(&edges, &consumer, &facade, &origin_decl, &facade_decl);
     }
 
     /// A ≥2-hop re-export chain (`facade` → `api` → `internal`) binds the
@@ -1770,6 +2573,7 @@ mod xfile_tests {
             &linkages,
             &file_ids,
             &decls,
+            &HashSet::new(),
         );
         let facade_id = file_node_id(&art, "facade.rs");
         let internal_id = file_node_id(&art, "internal.rs");
@@ -1962,6 +2766,7 @@ mod xfile_tests {
             &linkages,
             &file_ids,
             &decls,
+            &HashSet::new(),
         );
         let app_id = file_node_id(&art, "app.rs");
         assert!(
@@ -2012,6 +2817,7 @@ mod xfile_tests {
             &linkages,
             &file_ids,
             &decls,
+            &HashSet::new(),
         );
         let targets: Vec<_> = out
             .nodes
@@ -2024,5 +2830,113 @@ mod xfile_tests {
             2,
             "each dir's `./x` needs its OWN Ambiguous ImportTarget, no collision: {targets:?}"
         );
+    }
+
+    // ===================================================================
+    // XH3 — reference-pass pure-helper units (the ScopeTree-independent
+    // logic; end-to-end occurrence resolution is locked by the real-ingest
+    // integration test `tests/xfile_references.rs`).
+    // ===================================================================
+
+    use super::{LocalImport, enclosing_decl, local_import_index, local_leaf};
+
+    fn item(name: &str, alias: Option<&str>) -> ImportedItem {
+        ImportedItem {
+            name: name.to_string(),
+            alias: alias.map(str::to_string),
+        }
+    }
+
+    fn import(spec: &str, items: Vec<ImportedItem>, glob: bool) -> ImportFact {
+        ImportFact {
+            source_specifier: spec.to_string(),
+            items,
+            glob,
+            re_export: false,
+        }
+    }
+
+    /// `local_leaf` mirrors bage's `last_segment` (the bare identifier bage tags
+    /// `ImportedName`) and rejects the glob sentinels that are never a bindable
+    /// local name.
+    #[test]
+    fn local_leaf_takes_last_segment_and_rejects_globs() {
+        assert_eq!(local_leaf("a::b::C"), Some("C"));
+        assert_eq!(local_leaf("os.path"), Some("path"));
+        assert_eq!(local_leaf("x/y/z"), Some("z"));
+        assert_eq!(local_leaf("plain"), Some("plain"));
+        assert_eq!(local_leaf("*"), None);
+        assert_eq!(local_leaf("a::*"), None);
+        assert_eq!(local_leaf(""), None);
+    }
+
+    /// The local-name index maps a MEMBER import to `(specifier, source name)`
+    /// keyed on the LOCAL alias, keeps a whole-module import as `Module` (a
+    /// module ref, never a decl reference — XB1 `self` leaf), skips glob members,
+    /// and collapses a name provided by TWO imports to `Ambiguous` (never-guess).
+    #[test]
+    fn local_import_index_classifies_member_module_glob_and_collision() {
+        let imports = vec![
+            // Aliased member: local `h` → source symbol `helper` in `crate::internal`.
+            import("crate::internal", vec![item("helper", Some("h"))], false),
+            // Whole-module import (`import helper as m` shape): item name == spec.
+            import("helper", vec![item("helper", Some("m"))], false),
+            // Glob: contributes no specific local name.
+            import("crate::api", vec![], true),
+            // Bare module import: binds the module leaf `core` as a module ref.
+            import("crate::core", vec![], false),
+        ];
+        let idx = local_import_index(&imports);
+
+        assert!(
+            matches!(idx.get("h"), Some(LocalImport::Member(spec, name)) if spec == "crate::internal" && name == "helper"),
+            "aliased member `h` → (crate::internal, helper): {:?}",
+            idx.get("h")
+        );
+        assert!(
+            matches!(idx.get("m"), Some(LocalImport::Module)),
+            "whole-module import local `m` is a Module ref, not a decl reference"
+        );
+        assert!(!idx.contains_key("api"), "glob contributes no local name");
+        assert!(
+            matches!(idx.get("core"), Some(LocalImport::Module)),
+            "bare module import binds the module leaf as a Module ref"
+        );
+
+        // Two imports both providing local `dup` → Ambiguous (never guess origin).
+        let collide = vec![
+            import("crate::a", vec![item("dup", None)], false),
+            import("crate::b", vec![item("dup", None)], false),
+        ];
+        assert!(
+            matches!(
+                local_import_index(&collide).get("dup"),
+                Some(LocalImport::Ambiguous)
+            ),
+            "a local name from two imports is Ambiguous"
+        );
+    }
+
+    /// `enclosing_decl` picks the INNERMOST (deepest by byte range) decl that
+    /// contains the occurrence — a method inside an `impl`, never the outer span —
+    /// and returns `None` for a module-top-level use (no enclosing decl → no
+    /// reference edge, since references are decl→decl).
+    #[test]
+    fn enclosing_decl_picks_innermost_and_none_at_top_level() {
+        let art = artifact();
+        let outer = file_node_id(&art, "outer");
+        let inner = file_node_id(&art, "inner");
+        // outer [0,100) encloses inner [40,80).
+        let spans = vec![(0u64, 100u64, outer.clone()), (40u64, 80u64, inner.clone())];
+
+        // A use at [50,55) sits inside BOTH → innermost `inner` wins.
+        assert_eq!(enclosing_decl(&spans, 50, 55), Some(&inner));
+        // A use at [10,15) sits only in `outer`.
+        assert_eq!(enclosing_decl(&spans, 10, 15), Some(&outer));
+        // A use at [200,205) sits in neither → module top level, no FROM decl.
+        assert_eq!(enclosing_decl(&spans, 200, 205), None);
+        // An empty span set (a file with no decls) → no FROM decl.
+        let none: Vec<(u64, u64, NodeId)> = Vec::new();
+        assert_eq!(enclosing_decl(&none, 0, 1), None);
     }
 }

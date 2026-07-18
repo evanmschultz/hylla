@@ -114,5 +114,48 @@
       "class": "conditional_import",
       "reason": "import present only when the `extra` feature is enabled; a config-blind resolver cannot assert the edge"
     }
-  ]
+  ],
+  "references": {
+    "resolved": [
+      {
+        "from_file": "consumer.rs",
+        "from_decl": "run",
+        "to_file": "internal.rs",
+        "to_decl": "helper",
+        "note": "run's body uses `h` = `use crate::internal::helper as h`; the reference binds the origin decl by the use PATH, never the same-named alt::helper distractor"
+      },
+      {
+        "from_file": "cycle_a.rs",
+        "from_decl": "alpha",
+        "to_file": "cycle_b.rs",
+        "to_decl": "beta",
+        "note": "an import cycle's plain owned symbol is a clean origin; follow_reexports chases only re-exports, so this is decidable, never a false cycle"
+      }
+    ],
+    "forbidden": [
+      {
+        "to_file": "alt.rs",
+        "to_decl": "helper",
+        "reason": "same-name distractor: internal.rs and alt.rs both define `helper`; selection is by the use path, so alt::helper is NEVER a reference target"
+      },
+      {
+        "from_file": "consumer.rs",
+        "from_decl": "run",
+        "to_file": "api.rs",
+        "to_decl": "widget",
+        "reason": "`let widget = 5` SHADOWS the imported widget at the use site (LocalBinding) — no cross-file edge"
+      },
+      {
+        "from_file": "shadow.rs",
+        "from_decl": "f",
+        "to_file": "internal.rs",
+        "to_decl": "helper",
+        "reason": "`let helper = 3` SHADOWS the imported helper at the use site (LocalBinding) — no cross-file edge"
+      }
+    ],
+    "known_gaps": [
+      "AF11: a #[cfg]-gated import USED in a body would emit an unconditional Extracted edge (ImportFact carries no SiteKind). conditional.rs's cfg import is never USED, so no edge is emitted here — but the gap is inherited, not closed. See tests/xfile_references.rs for the SKIP report.",
+      "AF10: module-path normalization is fully supported only for Rust; TS/Go/Py positive reference rows are SKIP-reported, not asserted."
+    ]
+  }
 }

@@ -19,7 +19,7 @@
 //! completion order), so the emitted `ChangeSet` and [`IngestReport`] are
 //! byte-identical to a serial run regardless of how tasks interleave.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -32,9 +32,9 @@ use tokio::task::JoinSet;
 use crate::Route;
 use crate::builder::code::DeclIndexRole;
 use crate::builder::registry::NodeLookup;
-use crate::builder::{CrossFileOutput, link_imports};
+use crate::builder::{CrossFileOutput, link_imports, link_references};
 use crate::cancel::CancelToken;
-use crate::parser::{FileLinkage, FileParser};
+use crate::parser::{FileFacts, FileLinkage, FileParser};
 use crate::report::{IngestReport, SkippedFile};
 use crate::resolve::{Project, ResolveError};
 use crate::runner::{
@@ -379,12 +379,12 @@ where
         // makes the parallel `ChangeSet`/report byte-identical to a serial run.
         let mut per_file: Vec<Option<FileWork>> = (0..walked.len()).map(|_| None).collect();
 
-        // Per-file cross-file linkage FACTS (bage import/export, §8c), keyed by
-        // walk index like `per_file`. Filled only for `Route::Bage` code files
-        // (markdown/unsupported languages yield `None`); consumed by the
-        // single-writer XH2 pass below AFTER every worker finishes.
-        let mut per_file_linkage: Vec<Option<FileLinkage>> =
-            (0..walked.len()).map(|_| None).collect();
+        // Per-file cross-file FACTS (bage import/export §8c + scope/occurrence
+        // §8d), keyed by walk index like `per_file`. Filled only for
+        // `Route::Bage` code files (markdown/unsupported languages yield `None`);
+        // consumed by the single-writer XH2 imports + XH3 references passes below
+        // AFTER every worker finishes.
+        let mut per_file_facts: Vec<Option<FileFacts>> = (0..walked.len()).map(|_| None).collect();
 
         // `Route::Doc` stays serial: its `DocLoader` is not `Send`, so it
         // cannot cross a `JoinSet` task boundary. These are the minority
@@ -443,21 +443,21 @@ where
                         let res =
                             run_bage_file(&parser, reader.as_ref(), &artifact, version, &file)
                                 .await;
-                        // Cross-file FACTS (§8c) extracted in the SAME parallel
-                        // worker (a second parse over the same bytes — the
-                        // runner's `Send`-safe output does not carry facts).
-                        // Only for a successful build; a parse failure here is
-                        // fail-loud (never a silent empty linkage). The first
-                        // parse's raw hash is threaded so the re-read is
-                        // cross-checked (mid-ingest edit = fail-loud, not a
-                        // content/edge split-brain).
-                        let linkage = match &res {
+                        // Cross-file FACTS (§8c imports/exports + §8d scopes)
+                        // extracted in the SAME parallel worker (a second parse
+                        // over the same bytes — the runner's `Send`-safe output
+                        // does not carry facts). Only for a successful build; a
+                        // parse failure here is fail-loud (never a silent empty
+                        // linkage). The first parse's raw hash is threaded so the
+                        // re-read is cross-checked (mid-ingest edit = fail-loud,
+                        // not a content/edge split-brain).
+                        let facts = match &res {
                             Ok(out) => {
                                 parser.extract_linkage(&file.path, out.file_raw_hash.as_ref())
                             }
                             Err(_) => Ok(None),
                         };
-                        out.push((idx, file.path, res, linkage));
+                        out.push((idx, file.path, res, facts));
                     }
                     out
                 });
@@ -469,16 +469,16 @@ where
                 // masking it as a skipped file. Dropping `set` on this return
                 // aborts any still-running siblings.
                 let batch = joined.expect("ingest build worker panicked");
-                for (idx, path, res, linkage) in batch {
+                for (idx, path, res, facts) in batch {
                     let out = res.map_err(IngestError::from_bage)?;
-                    let linkage = linkage.map_err(|source| {
+                    let facts = facts.map_err(|source| {
                         IngestError::Build(RunFileError::Parse {
                             path: path.clone(),
                             source,
                         })
                     })?;
                     per_file[idx] = Some(FileWork::Built { path, out });
-                    per_file_linkage[idx] = linkage;
+                    per_file_facts[idx] = facts;
                 }
             }
         }
@@ -512,18 +512,18 @@ where
             }
         }
 
-        // XH2 — corpus-level cross-file `imports` pass. Runs HERE, after every
-        // worker's output is folded and BEFORE the single `apply`, so it reads
-        // the fully-assembled node set (concurrent producers, one writer) and
-        // its edges land in the SAME atomic batch. Skipped entirely when no
-        // file produced linkage facts (a docs-only ingest).
-        // Nested-project-config report-truth is INDEPENDENT of linkage: a
+        // XH2 imports + XH3 references — corpus-level cross-file passes. Run
+        // HERE, after every worker's output is folded and BEFORE the single
+        // `apply`, so they read the fully-assembled node set (concurrent
+        // producers, one writer) and their edges land in the SAME atomic batch.
+        // Skipped entirely when no file produced facts (a docs-only ingest).
+        // Nested-project-config report-truth is INDEPENDENT of facts: a
         // config-only / unsupported-language tree still has unconsulted nested
         // `go.mod`/`tsconfig.json`. Scan UNCONDITIONALLY (SPEC §1.1.22 NO SILENT
-        // CAPS) — the `link_imports` pass below still gates on linkage.
+        // CAPS) — the cross-file pass below still gates on facts.
         let ignored_project_configs = scan_ignored_project_configs(repo, &nodes);
-        if per_file_linkage.iter().any(Option::is_some) {
-            let cross = build_cross_file(repo, &artifact, version, &nodes, &per_file_linkage)
+        if per_file_facts.iter().any(Option::is_some) {
+            let cross = build_cross_file(repo, &artifact, version, &nodes, &per_file_facts)
                 .map_err(|source| IngestError::ResolveConfig {
                     repo: repo.to_owned(),
                     source,
@@ -601,7 +601,7 @@ type BageWorkerItem = (
     usize,
     Utf8PathBuf,
     BageResult,
-    Result<Option<FileLinkage>, crate::parser::ParseFileError>,
+    Result<Option<FileFacts>, crate::parser::ParseFileError>,
 );
 
 /// Repo-relative view of a walked path: the resolver + fact specifiers work in
@@ -635,8 +635,9 @@ fn encloses(outer: (u64, u64), inner: (u64, u64)) -> bool {
     outer.0 <= inner.0 && inner.1 <= outer.1 && (outer.0 < inner.0 || inner.1 < outer.1)
 }
 
-/// Builds the XH2 cross-file `imports` nodes/edges from the fully-assembled node
-/// set + per-file linkage facts.
+/// Builds the XH2 cross-file `imports` nodes/edges AND the XH3 decl→decl
+/// `references` edges from the fully-assembled node set + per-file facts (import
+/// linkage §8c + scope/occurrence §8d).
 ///
 /// Indexes every `code.File` node (repo-relative path → id) and, via the per-
 /// kind [`decl_index_role`](crate::builder::code::decl_index_role) POLICY, every
@@ -660,7 +661,7 @@ fn build_cross_file(
     artifact: &ArtifactRef,
     version: Snapshot,
     nodes: &[Node],
-    per_file_linkage: &[Option<FileLinkage>],
+    per_file_facts: &[Option<FileFacts>],
 ) -> Result<CrossFileOutput, ResolveError> {
     let mut files: BTreeSet<Utf8PathBuf> = BTreeSet::new();
     let mut file_ids: HashMap<Utf8PathBuf, NodeId> = HashMap::new();
@@ -673,6 +674,12 @@ fn build_cross_file(
     let mut decl_cands: Vec<(Utf8PathBuf, String, u64, u64, NodeId)> = Vec::new();
     // Every decl byte span per file, for the enclosure test below.
     let mut ranges_by_file: HashMap<Utf8PathBuf, Vec<(u64, u64)>> = HashMap::new();
+    // Every `CandidateAndSpan` decl's `(start, end, id)` per file: the XH3
+    // reference pass finds an occurrence's ENCLOSING (FROM) decl here. A SUPERSET
+    // of the top-level `decls` index (nested methods/fns included as valid FROMs)
+    // but NOT of `ranges_by_file` — `SpanOnly` `use`/`impl` blocks are excluded
+    // so an import-path identifier is never a fabricated reference FROM.
+    let mut decl_spans: HashMap<Utf8PathBuf, Vec<(u64, u64, NodeId)>> = HashMap::new();
 
     for node in nodes {
         let kind = node.core.kind.as_str();
@@ -707,6 +714,23 @@ fn build_cross_file(
                         .entry(r.clone())
                         .or_default()
                         .push((loc.start_byte, loc.end_byte));
+                    // XH3 FROM-decl index: ONLY a `CandidateAndSpan` decl
+                    // (fn/method/const/… — a real body that can CONTAIN a use)
+                    // is a valid reference FROM. This deliberately EXCLUDES
+                    // `SpanOnly` blocks — an `impl` (its methods are their own
+                    // `CandidateAndSpan` decls, innermost-win) and, critically,
+                    // the `use`/`import` statement itself: bage's outline emits a
+                    // `use crate::a::b` block AND `extract_scopes` emits the path
+                    // identifier `b` as an `ImportedName` occurrence, so counting
+                    // the use-statement as a FROM would fabricate a self-import
+                    // "reference" from the declaration to its own origin. Nested
+                    // members (a method inside an `impl`) still bind: their own
+                    // `CandidateAndSpan` span is the innermost enclosing decl.
+                    decl_spans.entry(r.clone()).or_default().push((
+                        loc.start_byte,
+                        loc.end_byte,
+                        node.core.id.clone(),
+                    ));
                     decl_cands.push((
                         r,
                         node.core.name.as_str().to_string(),
@@ -734,6 +758,14 @@ fn build_cross_file(
     // source must never win the entry — restricting to top-level removes that
     // shadow. Order-preserving first-wins among top-level decls keeps the id
     // stable when a top-level name legitimately repeats (a struct + its `impl`).
+    //
+    // AMBIGUOUS keys (2+ DISTINCT top-level decls of the same name — valid Rust
+    // `pub trait X` + `pub const X`, distinct namespaces, one node `X` + one
+    // `X-2`) are recorded: first-wins hides the second candidate, so a
+    // cross-file import/reference binding this key would mint a WRONG-TARGET
+    // edge. Both passes suppress the decl-level edge for an ambiguous key
+    // (never-guess), keeping only the file→file edge.
+    let mut ambiguous_decls: HashSet<(Utf8PathBuf, String)> = HashSet::new();
     for (r, name, start, end, id) in decl_cands {
         let enclosed = ranges_by_file
             .get(&r)
@@ -741,7 +773,11 @@ fn build_cross_file(
         if enclosed {
             continue;
         }
-        decls.entry((r, name)).or_insert(id);
+        if decls.contains_key(&(r.clone(), name.clone())) {
+            ambiguous_decls.insert((r, name));
+        } else {
+            decls.insert((r, name), id);
+        }
     }
 
     let mut project = Project::new(files);
@@ -752,22 +788,46 @@ fn build_cross_file(
         project = project.with_tsconfig(text)?;
     }
 
-    // Re-key each linkage's walked path to repo-relative so it matches the
-    // resolver + the `file_ids`/`decls` keys.
-    let linkages: Vec<FileLinkage> = per_file_linkage
-        .iter()
-        .flatten()
-        .map(|l| FileLinkage {
-            file_path: rel(repo, &l.file_path),
-            lang: l.lang,
-            imports: l.imports.clone(),
-            exports: l.exports.clone(),
-        })
-        .collect();
+    // Re-key each file's linkage + scope tree to repo-relative so they match the
+    // resolver + the `file_ids`/`decls`/`decl_spans` keys.
+    let mut linkages: Vec<FileLinkage> = Vec::new();
+    let mut scopes_by_file: HashMap<Utf8PathBuf, bage::inspect::ScopeTree> = HashMap::new();
+    for facts in per_file_facts.iter().flatten() {
+        let r = rel(repo, &facts.linkage.file_path);
+        if let Some(scopes) = &facts.scopes {
+            scopes_by_file.insert(r.clone(), scopes.clone());
+        }
+        linkages.push(FileLinkage {
+            file_path: r,
+            lang: facts.linkage.lang,
+            imports: facts.linkage.imports.clone(),
+            exports: facts.linkage.exports.clone(),
+        });
+    }
 
-    Ok(link_imports(
-        artifact, version, &project, &linkages, &file_ids, &decls,
-    ))
+    // XH2 imports first (owns the synthetic `ImportTarget` nodes), then XH3
+    // references (edges only) merged into the SAME output → one atomic batch.
+    let mut out = link_imports(
+        artifact,
+        version,
+        &project,
+        &linkages,
+        &file_ids,
+        &decls,
+        &ambiguous_decls,
+    );
+    let refs = link_references(
+        artifact,
+        version,
+        &project,
+        &linkages,
+        &scopes_by_file,
+        &decls,
+        &decl_spans,
+        &ambiguous_decls,
+    );
+    out.edges.extend(refs.edges);
+    Ok(out)
 }
 
 /// Scans the assembled node set for project-config files walked but NOT consulted

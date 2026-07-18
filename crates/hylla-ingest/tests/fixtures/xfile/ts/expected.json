@@ -138,5 +138,38 @@
       "class": "conditional_import",
       "reason": "require target selected by runtime control flow; a static resolver cannot pick one edge"
     }
-  ]
+  ],
+  "references": {
+    "resolved": [],
+    "forbidden": [
+      {
+        "from_file": "dynamic.ts",
+        "from_decl": "load",
+        "reason": "dynamic import with a runtime specifier is Undecidable — the body use fabricates no reference edge"
+      },
+      {
+        "from_file": "conditional.ts",
+        "from_decl": "pick",
+        "reason": "runtime require() branch is Undecidable — no reference edge out of pick"
+      },
+      {
+        "from_file": "consumer.ts",
+        "from_decl": "run",
+        "to_file": "index.ts",
+        "to_decl": "make",
+        "reason": "`const make = 5` in run SHADOWS the imported `make` from ./index (LocalBinding); the emitted edge binds models.ts/make via the `build` alias, never a re-export-hop index.ts/make"
+      },
+      {
+        "to_file": "util.ts",
+        "to_decl": "VERSION",
+        "reason": "VERSION is a const star-re-exported through index but never USED in any body — a never-used export is never a reference target"
+      }
+    ],
+    "known_gaps": [
+      "AF10: TS module-path normalization is partial; positive reference rows are SKIP-reported, not asserted. The forbidden (never-fabricate) half IS hard-asserted.",
+      "AF15 (§8d.1 SOURCE-occurrence axis, bage v0.8.3, DL-57 gate-4): the same-file-decl guard covers ONLY top-level same-file-decl collisions (verified firing: a top-level `enum E` colliding with `import { E }` — tests/xfile_references.rs::guard_fires_on_toplevel_same_name_decl_collision). SCOPE OF CLAIM: this enumerates the PROBED §8d.1 false-ImportedName classes on v0.8.3, NOT a proof of exhaustive coverage — a mis-tag outside the probed corpora is possible and follows bage's tag, orthogonal to the TARGET chokepoint (see gate-4 note below). PROBED residuals (all TypeScript; each 1 fabricated edge on v0.8.3): a nested TS `enum` inside a fn/method body; a TS `namespace`/`internal_module` (SpanOnly — never in the top-level decl index, so the guard STRUCTURALLY cannot fire); a TS 5.2 `using` declaration whose bound name collides with an imported name. PROBED-CLOSED elsewhere: Python PEP-695 (see py golden), Go (see go golden). Real fix = bage-side scope binding; not corpus-present here.",
+      "AF15 gate-4 TARGET chokepoint: the wrong-TARGET classes the earlier per-layer checks leaked (same-file ambiguous_decls, cross-file export-index split, facade own-decl-vs-re-export, self::X-as-Y and export{x as y} alias arms) are CLOSED by the single resolve_decl_target chokepoint (a decl edge is minted only on proven uniqueness). Locked Rust+TS by tests/xfile_references.rs::{facade_owndecl_vs_reexport_rust,facade_owndecl_vs_aliased_reexport_rust,self_alias_reexport_rust,facade_owndecl_vs_reexport_ts,sourceless_alias_export_ts}_no_decl_edge. This is a STRUCTURAL uniqueness claim (anything the chokepoint cannot prove unique is conservative/file-edge), distinct from the PROBED §8d.1 source-occurrence list above.",
+      "AF15 coarse-FROM: a use inside a TS method attributes its reference FROM to the enclosing CLASS node (method_definition is not a CandidateAndSpan kind, absent from decl_spans). Coarser, never false; locked by tests/xfile_references.rs::ts_method_use_coarse_from_attributed_to_class. The Python decorated-method case is the SAME class (py golden, py_decorator_use_coarse_from_attributed_to_class)."
+    ]
+  }
 }

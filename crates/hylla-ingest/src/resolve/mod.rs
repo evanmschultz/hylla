@@ -91,6 +91,13 @@ pub enum AmbiguityReason {
     /// Reported rather than bound to a guessed path or mislabelled `External`
     /// (relative/`crate::` targets are definitionally inside the project).
     UnwalkedTarget,
+    /// Rust `crate::<base>` where BOTH a `src/<base>` module and a bare repo-root
+    /// `<base>` twin exist at the same depth. Without a `Cargo.toml` crate-root
+    /// anchor the resolver cannot know which is the real module (a flat-root crate
+    /// may legitimately vendor a `src/` subtree, or vice-versa), so two live probe
+    /// candidates = ambiguity — reported, never silently first-wins on `src/`
+    /// (fail-loud / NO SILENT CAPS). Folds into the routed crate-root-anchoring unit.
+    CrateRootAmbiguous,
 }
 
 /// The syntactic form of the import site, classified upstream by the extractor.
@@ -257,6 +264,16 @@ pub fn resolve(
 /// path's prefixes (`a/b/c.rs` ⊐ `a/b.rs` ⊐ `a.rs`, or the `mod.rs` form),
 /// letting the trailing segments be symbols. Non-`crate` roots (std, an extern
 /// crate) are [`Resolution::External`].
+///
+/// CRATE ROOT (gate-5 MINOR): the canonical Cargo layout roots modules at `src/`,
+/// so `crate::a` = `src/a.rs`. At each depth the `src/`-prefixed form and the bare
+/// repo-root form are probed as SEPARATE candidate groups: a src-only crate binds
+/// `src/a.rs`, a flat-root corpus (no `src/` tree) binds the bare `a.rs`. When BOTH
+/// forms exist at the same depth the resolver cannot know the true crate root
+/// without a `Cargo.toml` anchor, so it degrades to
+/// [`AmbiguityReason::CrateRootAmbiguous`] rather than silently first-winning on
+/// `src/` (fail-loud). (Workspace multi-crate `crates/<c>/src/` roots stay an
+/// unwalked-target gap — its own unit, DEFERRED.md.)
 fn resolve_rust(module_path: &str, project: &Project) -> Resolution {
     let segments: Vec<&str> = module_path.split("::").collect();
     let Some((&"crate", rest)) = segments.split_first() else {
@@ -267,11 +284,21 @@ fn resolve_rust(module_path: &str, project: &Project) -> Resolution {
     // Longest prefix first: the deepest real module file wins over its parents.
     for take in (1..=rest.len()).rev() {
         let base = rest[..take].join("/");
-        for cand in [format!("{base}.rs"), format!("{base}/mod.rs")] {
-            let path = Utf8PathBuf::from(cand);
-            if project.contains(&path) {
-                return Resolution::Resolved(path);
+        let src_hit = [format!("src/{base}.rs"), format!("src/{base}/mod.rs")]
+            .into_iter()
+            .map(Utf8PathBuf::from)
+            .find(|p| project.contains(p));
+        let bare_hit = [format!("{base}.rs"), format!("{base}/mod.rs")]
+            .into_iter()
+            .map(Utf8PathBuf::from)
+            .find(|p| project.contains(p));
+        match (src_hit, bare_hit) {
+            // Both roots hold a module for this base → undecidable crate root.
+            (Some(_), Some(_)) => {
+                return Resolution::Ambiguous(AmbiguityReason::CrateRootAmbiguous);
             }
+            (Some(path), None) | (None, Some(path)) => return Resolution::Resolved(path),
+            (None, None) => continue,
         }
     }
     // In-crate path that binds no walked module → broken/unwalked, not external.
@@ -323,6 +350,11 @@ fn rust_leaves_member_suffix(module_path: &str, resolved_file: &Utf8Path) -> boo
 /// path components — the inverse of the `base.rs`/`base/mod.rs` candidate join.
 fn rust_file_module_depth(file: &Utf8Path) -> usize {
     let s = file.as_str();
+    // A Cargo `src/` crate root is not a module segment — strip it so `src/m.rs`
+    // reads as depth 1 (matches `crate::m`), mirroring resolve_rust's src-first
+    // candidate order. Without this the member-suffix guard would mis-count a
+    // src-layout re-export hop (`crate::m::E` → `src/m.rs`) and skip the guard.
+    let s = s.strip_prefix("src/").unwrap_or(s);
     let stem = s
         .strip_suffix("/mod.rs")
         .or_else(|| s.strip_suffix(".rs"))
@@ -530,6 +562,72 @@ mod tests {
             ),
             Resolution::Resolved(Utf8PathBuf::from("api.rs"))
         );
+    }
+
+    /// Gate-5 MINOR: a Cargo `src/` layout roots modules at `src/`, so a pure
+    /// src-layout `crate::a` binds `src/a.rs`; a flat-root corpus (no `src/`) binds
+    /// the bare form. When BOTH forms exist at the same base the crate root is
+    /// undecidable (no `Cargo.toml` anchor) → `Ambiguous(CrateRootAmbiguous)`, never
+    /// a silent src-first win. Member-suffix depth strips the `src/` prefix so the
+    /// hop guard still fires on a src-layout deep path.
+    #[test]
+    fn rust_src_layout_prefers_src_over_root_twin() {
+        // Pure src-layout (only src/a.rs) binds src/a.rs.
+        let src_only = Project::new(files(&["src/a.rs"]));
+        assert_eq!(
+            resolve(
+                Language::Rust,
+                Utf8Path::new("src/consumer.rs"),
+                "crate::a::X",
+                SiteKind::Static,
+                &src_only
+            ),
+            Resolution::Resolved(Utf8PathBuf::from("src/a.rs"))
+        );
+        // Both a root twin AND the src module exist at the same base → the crate
+        // root is undecidable (no Cargo.toml anchor) → Ambiguous, never src-first.
+        let p = Project::new(files(&["a.rs", "src/a.rs"]));
+        assert_eq!(
+            resolve(
+                Language::Rust,
+                Utf8Path::new("src/consumer.rs"),
+                "crate::a::X",
+                SiteKind::Static,
+                &p
+            ),
+            Resolution::Ambiguous(AmbiguityReason::CrateRootAmbiguous)
+        );
+        // Flat-root layout (no src/ tree) still binds the bare form.
+        let flat = Project::new(files(&["a.rs"]));
+        assert_eq!(
+            resolve(
+                Language::Rust,
+                Utf8Path::new("consumer.rs"),
+                "crate::a::X",
+                SiteKind::Static,
+                &flat
+            ),
+            Resolution::Resolved(Utf8PathBuf::from("a.rs"))
+        );
+        // src/ `mod.rs` form resolves too.
+        let modp = Project::new(files(&["src/a/mod.rs"]));
+        assert_eq!(
+            resolve(
+                Language::Rust,
+                Utf8Path::new("src/consumer.rs"),
+                "crate::a",
+                SiteKind::Static,
+                &modp
+            ),
+            Resolution::Resolved(Utf8PathBuf::from("src/a/mod.rs"))
+        );
+        // Member-suffix depth strips `src/`: `crate::m::E` → `src/m.rs` (depth 1),
+        // rest ["m","E"] → leftover "E" is a member (guard fires under src-layout).
+        assert!(resolved_leaves_member_suffix(
+            Language::Rust,
+            "crate::m::E",
+            Utf8Path::new("src/m.rs")
+        ));
     }
 
     #[test]

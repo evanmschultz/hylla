@@ -116,5 +116,20 @@
       "class": "python_namespace_package",
       "reason": "nspkg has no __init__.py; the providing directory is sys.path-dependent and may be split across entries"
     }
-  ]
+  ],
+  "references": {
+    "resolved": [],
+    "forbidden": [
+      {
+        "to_file": "alt.py",
+        "to_decl": "helper",
+        "reason": "same-name distractor: core.py and alt.py both define `helper`; selection is by import path, so alt.helper is NEVER a reference target"
+      }
+    ],
+    "known_gaps": [
+      "AF10: Python module-path normalization is partial; positive reference rows are SKIP-reported, not asserted. The `from .api import *` glob member `helper` shadowed by `helper = 3` is Undecidable in bage (glob member unknown) and never fabricates an edge; the forbidden (never-fabricate) half IS hard-asserted.",
+      "AF15 (§8d.1 SOURCE-occurrence axis, bage v0.8.3, DL-57 gate-4): across the PROBED classes Python fabricates NO §8d.1 false-ImportedName on v0.8.3 (a claim scoped to what was probed, not exhaustive proof). The PEP-695 type-param class the gate-2 round listed LIVE is CLOSED — `class C[T]` AND `def f[T]` beside `from mod import T` both now scope-bind `T` (both forms probe-verified 0 reference edges on v0.8.3 via real IngestPipeline+libsql; v0.8.3 drops definition-name identifiers from occurrences). The wave-1 fn-body-import FLATTENING is FIXED (v0.8.2): a sibling fn no longer inherits a scoped `from m import x` (locked BOTH-DIRECTION by tests/xfile_references.rs::flattening_py_sibling_fn_binds_only_scoped_use). OVER-SUPPRESSION MISS (conservative, never fabricate): a top-level `def helper` + a fn-scoped `from origin import helper` loses g's legit edge to the file-global same-file-decl guard (probe-verified; locked by over_suppression_global_guard_drops_scoped_reimport) — a documented miss, real fix = bage occurrence-scope plumbing.",
+      "AF15 coarse-FROM (Python decorator): a decorator use `@dec` inside a class method attributes its reference FROM to the enclosing CLASS node — `decorated_definition` is Transparent (span omitted from decl_spans), so enclosing_decl finds the class. The SAME coarse-FROM class as the TS method gap (ts golden); containment-true, never false. Locked by tests/xfile_references.rs::py_decorator_use_coarse_from_attributed_to_class. Real fix = add the decorated-method span to decl_spans for finer FROM."
+    ]
+  }
 }

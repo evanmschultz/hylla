@@ -43,6 +43,72 @@ pub struct Golden {
     /// Sites that are structurally undecidable by static resolution and must be
     /// reported AMBIGUOUS, never coerced to a guessed edge.
     pub ambiguous: Vec<AmbiguousSite>,
+    /// XH3 decl→decl `references` expectations: the body-use edges the reference
+    /// pass must emit (`resolved`) and the endpoints it must NEVER emit
+    /// (`forbidden`). `#[serde(default)]` so a corpus can predate the section.
+    #[serde(default)]
+    pub references: ReferencesGolden,
+}
+
+/// XH3 golden references section. `resolved` is fully asserted only for the
+/// Rust corpus (module normalization is AF10-partial for TS/Go/Py — those
+/// positives are SKIP-reported); `forbidden` is HARD-asserted for EVERY
+/// language — that is the never-fabricate lock the wave-1 falsifier's two
+/// executed counterexamples (qualified-path collision, fn-body-only `use`)
+/// exposed the old set-collapsing test could not catch.
+#[derive(Debug, Default, Deserialize)]
+pub struct ReferencesGolden {
+    /// Body-use decl→decl reference edges a correct pass emits.
+    #[serde(default)]
+    pub resolved: Vec<ReferenceRow>,
+    /// Endpoints the pass must NEVER emit. A row with only `to_*` forbids ANY
+    /// edge into that decl (same-name distractor); only `from_*` forbids any
+    /// edge out of it (AMBIGUOUS site never fabricates); both forbid the exact
+    /// pair (shadowed local).
+    #[serde(default)]
+    pub forbidden: Vec<ForbiddenReference>,
+    /// Known-gap notes (AF10 module normalization, AF11 SiteKind) a maintainer
+    /// must NOT silently "fix" away — surfaced by the SKIP report.
+    #[serde(default)]
+    pub known_gaps: Vec<String>,
+}
+
+/// One expected decl→decl `references` edge: enclosing FROM decl → imported
+/// ORIGIN decl (both `(file, decl name)`; nested decls carry the innermost
+/// enclosing decl's name).
+#[derive(Debug, Deserialize)]
+pub struct ReferenceRow {
+    /// File containing the referencing body (relative, `/`-separated).
+    pub from_file: String,
+    /// Enclosing decl whose body holds the use.
+    pub from_decl: String,
+    /// File owning the referenced origin decl.
+    pub to_file: String,
+    /// Referenced origin decl name.
+    pub to_decl: String,
+    /// Why this reference is decidable (documentation only).
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// A reference edge (or half-edge) the pass must never emit. At least one
+/// endpoint pair is present; a present endpoint requires BOTH its file and decl.
+#[derive(Debug, Deserialize)]
+pub struct ForbiddenReference {
+    /// Forbidden FROM file (with `from_decl`), or `None` to match any FROM.
+    #[serde(default)]
+    pub from_file: Option<String>,
+    /// Forbidden FROM decl (with `from_file`), or `None` to match any FROM.
+    #[serde(default)]
+    pub from_decl: Option<String>,
+    /// Forbidden TO file (with `to_decl`), or `None` to match any TO.
+    #[serde(default)]
+    pub to_file: Option<String>,
+    /// Forbidden TO decl (with `to_file`), or `None` to match any TO.
+    #[serde(default)]
+    pub to_decl: Option<String>,
+    /// Why this endpoint must never be a reference (shadow/distractor/AMBIGUOUS).
+    pub reason: String,
 }
 
 /// A single resolved cross-file edge: the specifier as written, the target
@@ -265,6 +331,69 @@ mod tests {
                     site.from_file
                 );
                 seen_classes.insert(site.class);
+            }
+
+            // (c') XH3 references referential integrity: every resolved-row file
+            // exists; every forbidden row names at least one fully-specified
+            // endpoint (file AND decl together), pointing at real files.
+            for r in &golden.references.resolved {
+                assert!(
+                    declared.contains(&r.from_file) && declared.contains(&r.to_file),
+                    "{lang}: references.resolved endpoint file not in corpus: {r:?}"
+                );
+                assert!(
+                    !r.from_decl.is_empty() && !r.to_decl.is_empty(),
+                    "{lang}: references.resolved row has empty decl: {r:?}"
+                );
+            }
+            for f in &golden.references.forbidden {
+                let from_ok = match (&f.from_file, &f.from_decl) {
+                    (Some(file), Some(decl)) => {
+                        assert!(
+                            declared.contains(file),
+                            "{lang}: forbidden.from_file {file:?} not in corpus"
+                        );
+                        assert!(!decl.is_empty(), "{lang}: forbidden.from_decl empty: {f:?}");
+                        true
+                    }
+                    (None, None) => false,
+                    _ => {
+                        panic!("{lang}: forbidden FROM needs BOTH file and decl or neither: {f:?}")
+                    }
+                };
+                let to_ok = match (&f.to_file, &f.to_decl) {
+                    (Some(file), Some(decl)) => {
+                        assert!(
+                            declared.contains(file),
+                            "{lang}: forbidden.to_file {file:?} not in corpus"
+                        );
+                        assert!(!decl.is_empty(), "{lang}: forbidden.to_decl empty: {f:?}");
+                        true
+                    }
+                    (None, None) => false,
+                    _ => panic!("{lang}: forbidden TO needs BOTH file and decl or neither: {f:?}"),
+                };
+                assert!(
+                    from_ok || to_ok,
+                    "{lang}: forbidden row specifies no endpoint: {f:?}"
+                );
+            }
+
+            // (c'') known_gaps NON-EMPTINESS (gate-3 MINOR): every xfile golden
+            // routes AF10/AF15 rows into the XH3 SKIP report — those known-gap
+            // strings are the ONLY record of the residual/miss classes that are
+            // NOT hard-asserted as edges. `#[serde(default)]` let a maintainer
+            // silently DELETE every row and stay green; require the section to be
+            // non-empty wherever the corpus carries a `references` block so a
+            // dropped gap is a hard failure, not an invisible loss of honesty.
+            let has_refs =
+                !golden.references.forbidden.is_empty() || !golden.references.resolved.is_empty();
+            if has_refs {
+                assert!(
+                    !golden.references.known_gaps.is_empty(),
+                    "{lang}: references section present but known_gaps is empty — AF gap rows \
+                     must not be silently deleted"
+                );
             }
         }
 

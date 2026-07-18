@@ -72,5 +72,33 @@
       "class": "vendoring",
       "reason": "import resolves to the vendor/ copy or the module cache depending on build mode"
     }
-  ]
+  ],
+  "references": {
+    "resolved": [],
+    "forbidden": [
+      {
+        "to_file": "alt/alt.go",
+        "to_decl": "Helper",
+        "reason": "same-name distractor: core/ and alt/ both export Helper; the import path disambiguates, so alt.Helper is NEVER a reference target"
+      },
+      {
+        "from_file": "consumer/consumer.go",
+        "from_decl": "Run",
+        "to_file": "core/core.go",
+        "to_decl": "Helper",
+        "reason": "`c.Helper()` is a package-QUALIFIED selector (member access on the aliased package name), not a bare ImportedName occurrence — Go qualified access never fabricates a decl reference edge"
+      },
+      {
+        "from_file": "consumer/consumer.go",
+        "from_decl": "Run",
+        "to_file": "dothelper/dothelper.go",
+        "to_decl": "Dotted",
+        "reason": "`Dotted()` enters scope unqualified via `. import` (dot-import); bage keeps the unqualified use Undecidable (glob-member class), so no reference edge"
+      }
+    ],
+    "known_gaps": [
+      "AF10: Go package-path normalization is partial; positive reference rows are SKIP-reported, not asserted. The forbidden (never-fabricate) half IS hard-asserted.",
+      "AF15 (DL-57 gate-3, bage v0.8.3): Go type params do NOT fabricate a false reference. Correct rationale (the gate-2 'Go has no unqualified imports' wording was wrong — Go dot-import DOES bring names in unqualified, see the `Dotted` forbidden row): a Go generic type param sits in TYPE position, and Go's only unqualified-import path (dot import) keeps the use `Undecidable` (glob-member class, provider sys.path/build-dependent), never `ImportedName` — so no type param can ground a bare-ImportedName decl edge. Among the PROBED §8d.1 source-occurrence classes, only TypeScript still fabricates on v0.8.3 (Python PEP-695 closed; Go probed non-fabricating) — a probed-corpus-scoped claim, not exhaustive proof. The separate gate-4 TARGET wrong-bind classes (facade own-decl-vs-re-export, split origin, alias arms) are closed structurally by the resolve_decl_target chokepoint across languages; see ts/py golden known_gaps."
+    ]
+  }
 }

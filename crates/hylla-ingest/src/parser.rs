@@ -17,7 +17,9 @@
 //! into the line-per-block text fallback.
 
 use bage::hashing::{XxHasher, norm_hash, raw_hash};
-use bage::inspect::{self, ExportFact, Facts, ImportFact, OpenedFile, Tier2Family};
+use bage::inspect::{
+    self, ExportFact, Facts, ImportFact, OpenedFile, ScopeTree, Scopes, Tier2Family,
+};
 use bage::parser::{Adapter, Lang, ParseError, ParserPort as BageParserPort};
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_model::{HashHex, Locator, LocatorError};
@@ -202,6 +204,23 @@ pub struct FileLinkage {
     pub exports: Vec<ExportFact>,
 }
 
+/// One file's cross-file extraction bundle: the import/export [`FileLinkage`]
+/// FACTS the XH2 `imports` pass joins into edges, PLUS the lexical
+/// [`ScopeTree`] (occurrences + typed resolutions) the XH3 `references` pass
+/// joins into decl→decl edges. Both are DISPOSABLE bage surfaces re-derived per
+/// parse (never anchored); grouped so the SINGLE re-parse in
+/// [`FileParser::extract_linkage`] yields both without a third parse. `scopes`
+/// is `None` for a language bage has no scope model for (`Scopes::Unsupported`)
+/// — a typed absence the reference pass branches on, never an empty tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileFacts {
+    /// Import/export/re-export FACTS (bage `extract_facts`, §8c).
+    pub linkage: FileLinkage,
+    /// Lexical scope tree: per-scope bindings + resolved value-identifier
+    /// occurrences (bage `extract_scopes`, §8d). `None` = unsupported language.
+    pub scopes: Option<ScopeTree>,
+}
+
 /// Wraps a `bage::parser::Adapter` behind the one call `hylla-ingest` needs:
 /// read a file, route its language, parse, and emit a [`ParsedFile`].
 ///
@@ -378,11 +397,14 @@ impl FileParser {
 }
 
 impl FileParser {
-    /// Extracts the cross-file [`FileLinkage`] for `file_path` — the bage
-    /// import/export FACTS (§8c) the corpus-level XH2 pass joins into edges.
+    /// Extracts the cross-file [`FileFacts`] for `file_path` — the bage
+    /// import/export FACTS (§8c) the corpus-level XH2 `imports` pass joins into
+    /// edges, PLUS the lexical scope tree (§8d) the XH3 `references` pass joins
+    /// into decl→decl edges. Both come off the SAME re-parse (no third parse).
     ///
     /// A SEPARATE, lighter pass than [`Self::parse_file`]: it reads + parses the
-    /// file and runs `extract_facts` only (no outline/tier-2/hashing/content).
+    /// file and runs `extract_facts` + `extract_scopes` only (no outline/tier-2/
+    /// hashing/content).
     /// The XH2 resolution pass runs AFTER the parallel build fan-out (the
     /// single-writer seam), where the worker's `ParsedFile` is already dropped,
     /// so facts are re-derived here rather than threaded through the runner's
@@ -406,7 +428,7 @@ impl FileParser {
         &self,
         file_path: &Utf8Path,
         expected_raw_hash: Option<&HashHex>,
-    ) -> Result<Option<FileLinkage>, ParseFileError> {
+    ) -> Result<Option<FileFacts>, ParseFileError> {
         let src = std::fs::read(file_path).map_err(|source| ParseFileError::Read {
             path: file_path.to_owned(),
             source,
@@ -445,12 +467,25 @@ impl FileParser {
             tree,
         };
         match inspect::extract_facts(&opened) {
-            Facts::Supported { imports, exports } => Ok(Some(FileLinkage {
-                file_path: file_path.to_owned(),
-                lang,
-                imports,
-                exports,
-            })),
+            Facts::Supported { imports, exports } => {
+                // Scopes come off the SAME `opened` tree (§8d occurrence
+                // resolution): a language with facts but no scope model yields
+                // `None` (never an empty tree the reference pass would misread
+                // as "resolved, zero occurrences").
+                let scopes = match inspect::extract_scopes(&opened) {
+                    Scopes::Supported(tree) => Some(tree),
+                    Scopes::Unsupported { .. } => None,
+                };
+                Ok(Some(FileFacts {
+                    linkage: FileLinkage {
+                        file_path: file_path.to_owned(),
+                        lang,
+                        imports,
+                        exports,
+                    },
+                    scopes,
+                }))
+            }
             Facts::Unsupported { .. } => Ok(None),
         }
     }
@@ -676,11 +711,19 @@ mod tests {
         let parser = FileParser::new();
         let parsed = parser.parse_file(&path).expect("parse fixture");
 
-        // Correct hash → re-read agrees, linkage returned.
-        let linkage = parser
+        // Correct hash → re-read agrees, facts returned (linkage + scopes).
+        let facts = parser
             .extract_linkage(&path, Some(&parsed.file_raw_hash))
-            .expect("matching hash passes");
-        assert!(linkage.is_some(), "rust `use` yields Supported linkage");
+            .expect("matching hash passes")
+            .expect("rust `use` yields Supported facts");
+        assert!(
+            !facts.linkage.imports.is_empty(),
+            "the `use crate::api::Thing` import is extracted"
+        );
+        assert!(
+            facts.scopes.is_some(),
+            "rust has a scope model → Supported scope tree"
+        );
 
         // Stale/mismatched hash → the mid-ingest edit is surfaced, not clobbered.
         let stale = HashHex::parse("0000000000000000").expect("valid 16-hex");
