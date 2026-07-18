@@ -144,6 +144,13 @@ cd app && pnpm dev   # graph.html · kanban.html · terax shell /
 - NEW: bage main is PR-protected (PR + required "check"); TAGS push directly and carry objects
   (cargo resolves a tag before its commit reaches main). bage lane flow: branch → PR →
   MERGE-commit (not squash — keeps the tagged sha on main history).
+- NEW: root .gitignore `vendor/` swallowed a go fixture → LOCAL-green/CI-red (fresh checkout
+  missed the file; the golden files==on-disk assert caught it). Fixed f6d4a60 w/ scoped
+  negation. Lesson: fixture corpora with ignorable names (vendor/, target/, node_modules/)
+  need `git status --short` eyeballing at commit; nested .gitignore inside a golden-enumerated
+  corpus becomes an ORPHAN in the golden — put negations in the ROOT ignore file.
+- NEW: `gh run watch` on "latest run" can grab a STALE run right after push — pin the run id
+  AND verify conclusion against the pushed sha (`gh run list --json headSha,conclusion`).
 - Wire-contract changes sweep workspace callers; workspace nextest before push, always.
 - Parallel builders share ONE worktree: disjoint file sets in briefs; QA mid-wave can see
   sibling breakage (route to the owning unit, don't block).
