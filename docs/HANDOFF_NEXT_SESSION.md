@@ -1,4 +1,4 @@
-# HANDOFF — next session (2026-07-18 · Groups A+B DONE+PUSHED · Group C ~85% — remaining: XH3, S3b, S4, XD1 · main = XH2 close + docs)
+# HANDOFF — next session (2026-07-18 late · Groups A+B+C DONE+PUSHED · main = 961c1f2 · NEXT = Group D GDD critical path, fresh fable planners)
 
 > THE resume doc. Method: Workflow-tool orchestration; adversarial pairs (proof ∥ falsification);
 > **RISKY units get BOTH the sol/xhigh lens AND an executed probe harness** (path-dep bin crate in
@@ -32,10 +32,18 @@
 
 ## 1. STATE (measured at close)
 
-- Gates at close: `cargo nextest run --workspace` ~1703 passed / 15 skipped (env-gated) / 0
-  failed · clippy --workspace --all-targets -D warnings clean · fmt clean. gh CI: orch watched
-  the final push green before stopping — if resuming after a NEW failure, the Docker
-  rust:1-bookworm repro method (CI2) applies.
+- Gates at close: `cargo nextest run --workspace --test-threads=4` = 1766 passed / 15 skipped
+  (env-gated) / 0 failed · clippy --workspace --all-targets -D warnings clean · fmt clean.
+  main = 961c1f2, pushed; gh CI watched green post-push (Docker rust:1-bookworm repro = CI2 if a
+  NEW failure appears). USE `--test-threads=4` on workspace nextest — the unbounded run
+  spuriously TIMEOUTs sub-second tests under cold-build CPU contention (recurred all session; NOT
+  real failures, every crate passes isolated).
+- **Groups A, B, C — DONE + PUSHED.** Group B (retraction stack, DL-42..52). Group C = 13 units
+  over ~35 adversarial QA rounds (DL-53..59): Sk1 skill rename (1b3b840) · X0 fixtures (d9d35d0) ·
+  S2a/S2b/S2c tier-2 substrate (ca79f13/8d253cf/5da03ac) · S3a checks (a1d0e24) · S3b check-packs
+  (1ea4417) · EA1 (58923db) · XH1 resolver (b89a07a) · XH2 cross-file imports (1e43c7a, 6 gates) ·
+  XH3 decl references (14ca8f5, 6 gates, chokepoint uniqueness) · S4 dep-nav + surface subsystem
+  production-wired (35e0875) · XD1 SPEC amendment (961c1f2).
 - **Group B (DONE, pushed)**: retraction stack race-free on the veracity CAS — CLI d9d43f2 ·
   CAS 7932a63 (5 QA rounds, per-node anchors + 7-guard stack) · wire 0efd978 (head-aware bands,
   verb-aware idempotency, feed-poisoning hardening). 2 BLOCKERs + 9 MAJORs runtime-proven
@@ -53,12 +61,13 @@
 
 ## 2. GROUP STATUS
 
-- **A, B — DONE** (see DL-42..52).
-- **C — remaining 4 units** (specs inlined §3 — session planner decks are gone, these survive):
-  XH3 (decl-level references, RISKY) → S3b (skill check-packs) → S4 (dep-nav slice) → XD1
-  (SPEC amendment, last). XH3 blocked_by XB2(done)+XH2(done); S3b blocked_by S3a(done)+Sk1(done);
-  S4 blocked_by S3b. Then: Group C push + graphify refresh + prune Wave-0-scheduled block in
-  DEFERRED.
+- **A, B, C — DONE + PUSHED** (DL-42..59). **START HERE = Group D.**
+- **bage** at v0.8.4 (tag pinned, hylla green); occurrence/import/export/scope contract complete
+  through BF1-BF4. **PR #38 carries v0.8.1-v0.8.4 to bage main — pending dev merge** (tags carry
+  objects, cargo resolves; not blocking). Bage-side ROADMAP owed for XH3 residual precision
+  (AF15): TS §8d.1 scope binding (nested-enum/namespace/using), macro-expanded export facts,
+  Python export-fact folding — all currently honest documented known-gaps, false-ambiguity or
+  documented-wrong-target direction, NOT correctness blockers.
 - **D — GDD critical path (NOT started, fresh fable planners needed)**: G7 → G14-C → V3b/G13
   (hylla_gdd_commit) → G6/G9 (fold AF7 eviction/versioning-hardening cluster + WG1 + AF8 here) →
   **G12 dogfood proof** (agent w/ builtin file tools denied completes read→edit→commit through
@@ -70,35 +79,30 @@
   ruling (33.1MiB vs ≤30MiB budget — needs dev) · Q4 · /code-review ultra.
 - Then the **DL-41 Luna e2e capstone** (fresh hylla-dev.db, scored rubric, corpus manifest).
 
-## 3. GROUP C REMAINING — UNIT SPECS (inlined; DL-45 ratifications stand)
+## 3. GROUP D — DISPATCH FIRST (GDD critical path; fresh fable planners — never decomposed)
 
-- **XH3 — decl-level reference resolution (RISKY: never-guess)**. Files: hylla-ingest
-  builder/code.rs + resolve/ extension + tests. Using bage extract_scopes (§8d — read §8d.1
-  KNOWN-GAP rows; XB1 `self` leaf = the module bound by source_specifier), resolve identifier
-  uses inside decl bodies to imported symbols → decl→decl edges with NEW relation_kind verb
-  `references` (DL-45 ruling; §2.10 edge_family unit NOT a blocker). Local-first, shadowing
-  respected; Undecidable/LSP-only classes (dynamic dispatch, vendoring, namespace pkgs,
-  conditional) → Ambiguous-tier or no edge, NEVER guessed. Acceptance: X0 adversarial goldens
-  incl. FORBIDDEN-edge asserts; shadowed-local emits NO cross-file edge; same-name-two-files
-  lands per import graph never name-global. Falsification-first goldens. REUSE XH2's decl-index
-  role table + member-suffix guards (they exist precisely so XH3 cannot fabricate).
-- **S3b — skill check-pack composition (RISKY: MCP contract)**. Files: hylla-skill
-  {skilldef.rs,lib.rs}, hylla-mcp {registry.rs,lib.rs,view.rs}. SkillDef (BFS-only today:
-  name/scope_key/edge_kinds/bound) gains optional `checks: Vec<String>` naming GraphCheck
-  registry entries (S3a rule_ids, e.g. tier2/resource-acquire-without-release); SkillResult
-  carries the findings alongside group + suggested_next — NEVER verdicts. Unknown check name =
-  typed fail-loud SkillDefError. Registry↔router U5 parity + generated docs green; skill
-  without checks byte-identical (back-compat). Token-bounded output.
-- **S4 — dep-nav slice (routine)**. Files: hylla-deps {manifest.rs,join.rs,nav.rs(new)},
-  hylla-skill builtin fixture. Within-corpus ONLY (RM9 clone stays deferred): depends_on edges
-  between lockfile-declared deps + gh_actions join via CrossSurfaceFinding; built-in skill
-  (edge_kinds=["depends_on"], bound=N user-set, truncation REPORTED). ConfidenceTier on every
-  edge.
-- **XD1 — SPEC §1.1.11 amendment (docs-only, LAST)**. Static-resolution tier contract +
-  AMBIGUOUS classes list matching SHIPPED XH2/XH3 behavior (paper posture — include the
-  DL-54/AF10 known-gap enumeration + the XH2 fixed-point design: deny-by-default candidacy,
-  conservative spans, explicit wrappers, guarded hops); MVP_EXECUTION_PLAN gains Xf track rows
-  marked landed. QA cross-checks every claim vs file:line.
+Sequence (from §2 + full-dogfood §4): **G7 mode-2 metadata legs → G14-C write contract →
+V3b/G13 `hylla_gdd_commit` MCP tool + ingest reconcile → G6/G9** (FOLD IN here: AF7
+eviction/versioning-hardening cluster + WG1 evict-edge-window + AF8 id↔scope coherence — all
+adjacency-ready) **→ G12 THE dogfood proof** (agent with builtin Read/Edit/Write DENIED
+completes read→edit→commit through GDD MCP + hylla_gdd_commit alone) → CR1-3 crash recovery.
+Plus **DL-40 LSP hard gate** (trust half SHIPPED in hylla-mcp gdd.rs trust_gate; LSP/grammar
+refusal half UNBUILT — GDD edits refuse on missing-LSP OR missing-grammar) + `../bage`
+persistent-LSP lifecycle (cross-repo, we own bage; hover/goto-def/find-refs known gaps).
+Fresh fable planning run first (parallel ta-rs-planning, structured decks, byte-verified GDD
+seams from hylla-gdd + hylla-mcp gdd.rs); ratify forks; then build waves. GDD/storage =
+RISKY tier (sol lens + probe harness). See docs/GDD_GAP_INVENTORY.md for the G0 inventory.
+
+Then E (codex Option A) → F (embeddings/skills/concepts/hardening) → DL-41 Luna e2e capstone.
+
+## 3a. GROUP C RESIDUALS (all landed; these are follow-up units, none blocking)
+
+AF7 (versioning-hardening: evict forward-guard, working-band edges, per-row close — fold into
+G6/G9) · AF8 (id↔scope coherence, model/apply unit) · AF9 (tier-2 CFG dominance) · AF10 (non-Rust
+XH positive golden promotion when module-norm lands) · AF11 (bage ImportFact.conditional for
+cfg-gated imports) · AF12 (single-parse widening) · AF13 (check snapshot-pin threading) · AF14
+(check resource bounds + CLI registry) · AF15 (bage-side TS §8d.1 scope binding + macro-export
+facts + Python export folding — XH residual precision). All honest documented known-gaps.
 
 ## 3b. THE WAVE RECIPE (core unchanged; §0 clause additions apply)
 
