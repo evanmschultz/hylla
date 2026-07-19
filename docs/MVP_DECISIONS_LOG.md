@@ -1276,3 +1276,34 @@ write, ast-edit, memory_edit, eval, browser, task, generate_image, github, debug
 honest-limit documented; omp inheritance caveat: seed clean profile FIRST (~/.claude/~/.codex
 bases load under every profile). MCP stays usable both harnesses.
 Wave-2 dispatch: F-D1 ∥ F-B1 ∥ F-L1 ∥ G12a-2 (disjoint scopes); wave-3 = D3s → D3, D1b, D2.
+
+## DL-62 · Wave-2 verdicts + round-3 rulings (orch, 2026-07-18)
+F-L1 DUAL-PASS (committed w/ L1) · G12a-2 DUAL-PASS (committed; R11 requirements.toml pin
+DISPROVEN by builder vs rust-v0.144.6 source — allowed_permission_profiles = BTreeMap keyed
+":read-only" loaded ONLY from /etc/codex system path, $CODEX_HOME write = inert no-op =
+fail-quiet forbidden; sandbox_mode=read-only is the enforcement leg, typed TODO documents the
+pin) · F-D1 proof PASS / falsification FAIL (5 MAJORs verified FIXED; drivers = 2 MINOR +
+2 NIT) · F-B1 proof PASS / falsification FAIL (8/8 ruled items instance-fixed,
+mutation-verified; 1 EXECUTED class-escape MAJOR + 5 fix-introduced MINORs).
+**F-D1-2 rulings (surgical):** (1) version_end-offender test hitting reject_working_band_edges
+through the Structural-CAS entry (apply.rs:441 chain) — builder misattributed plain-apply
+coverage; (2) readded-skip becomes OUTCOME-AWARE (only batch rows with OPEN windows count as
+re-added, nodes AND edges) killing the pre-closed-window resurrection (sol-5 construction B);
+endpoint-existence stays read-side-defended — apply/traits docstring rewritten HONEST (never-
+dangling overclaim removed, B3/B4d defense named); (3) NIT: cross-scope EDGE assert added to
+double_eviction_is_scope_filtered; (4) NIT: concurrent-advance property test (32-task band
+race) added to libsql unit tests. ROUTED sustained: D1b (production adoption); plain-apply/
+evict/Structural-CAS over working rows = AF7 residual KNOWN WINDOW, guard folds into D3s
+(working-band op reshape owns it) — DEFERRED.md AF7 row amended at D3s landing.
+**F-B1-2 rulings:** (M) diagnostics recv Disconnected = FATAL (LspError::Closed) → invalidate
++ respawn; discriminating dead-reader test (the executed probe shape). MINORs: rename() fatal
+transport errors break the deadline loop immediately (typed, never stringified into `last`);
+cell-invalidated ≠ PoolShutdown (distinct variant, with_client retries it; PoolShutdown
+reserved for pool.closed) · close_server moved OUTSIDE the map lock (drain under lock, close
+after release) · RAII lease guard (panic-safe clear; Starting cells exempt from eviction) ·
+cap honesty: reclaim-on-lease-free if trivial else truthful docstring (builder picks, honesty
+mandatory) · diagnostics version-aware (drain stale same-uri lower-version publishes).
+ROUTED sustained: ensure_compile_commands exists-then-write race (pre-existing, trusted-repo
+surface). Refuted-sol ledger: 6 refuted F-B1, 2 refuted F-D1 — all with evidence, graphify
+grounding held.
+Wave-3 = F-D1-2 ∥ F-B1-2 (fable falsification, sol, probes). Wave-4 = D3s ∥ D1b ∥ D2.
