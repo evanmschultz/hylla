@@ -127,6 +127,18 @@ impl Storage for StorageAdapter {
         self.0.list_artifacts().await
     }
 
+    async fn advance_artifact_latest_version(
+        &self,
+        r: &ArtifactRef,
+        candidate: hylla_model::Snapshot,
+    ) -> Result<ArtifactMeta, StorageError> {
+        // Explicit forward (F-D1 M2): the trait default is now fail-loud
+        // `ArtifactAdvanceUnsupported`, so this wrapper MUST delegate to the inner
+        // real adapter (which the D1b band-advance callers reach through it) — the
+        // old inlined non-atomic default would otherwise be silently inherited.
+        self.0.advance_artifact_latest_version(r, candidate).await
+    }
+
     async fn record_snapshot_version(
         &self,
         r: &ArtifactRef,

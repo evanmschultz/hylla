@@ -119,6 +119,180 @@ impl std::fmt::Display for ScopeMismatchError {
 
 impl std::error::Error for ScopeMismatchError {}
 
+/// A `ChangeSet` carried `evict_file_paths` but no nodes/edges to establish the
+/// version the eviction closes at — the same guard the libsql adapter's
+/// `validate_batch` raises as `LibsqlError::EvictionRequiresVersion` (mapped to
+/// `Backend`). Wrapped opaquely in [`StorageError::Backend`] so the double is a
+/// FAITHFUL mirror (AF7(d) — the double previously DROPPED `evict_file_paths`
+/// entirely, staging no eviction and never raising this).
+#[derive(Debug)]
+struct EvictionRequiresVersionError;
+
+impl std::fmt::Display for EvictionRequiresVersionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "evict_file_paths is non-empty but the changeset has no nodes/edges to establish a write version"
+        )
+    }
+}
+
+impl std::error::Error for EvictionRequiresVersionError {}
+
+/// First GDD working-band snapshot among `cs`'s EDGE window ends (AF7(c)):
+/// edges have no working residue, so under the `Structural` CAS arm (which
+/// exempts working-band NODES) a working-band EDGE is a LOUD reject. Mirrors the
+/// adapter's `reject_working_band_edges`. A working band is `>= SCALE` and off a
+/// committed `SCALE` boundary.
+fn working_band_edge_offender(cs: &ChangeSet) -> Option<i64> {
+    let is_wb = |s: Snapshot| s.value() >= Snapshot::SCALE && s.value() % Snapshot::SCALE != 0;
+    cs.edges
+        .iter()
+        .flat_map(|e| std::iter::once(e.version.version_start).chain(e.version.version_end))
+        .find(|s| is_wb(*s))
+        .map(|s| s.value())
+}
+
+/// Stages an eviction against the SCRATCH node/edge stores (AF7(a)/(b)/(e), WG1),
+/// mirroring the libsql adapter's `evict_paths` + `close_incident_edges`: closes
+/// the open NODE windows under each evicted `file_path` AND the incident EDGE
+/// windows anchored to those retired nodes. Per-row + forward-only-guarded (a
+/// backward close is a TYPED `Backend`-wrapped reject, never a corrupt window); an
+/// identity/edge the batch RE-ADDS is skipped (its own `stage_node`/`stage_edge`
+/// owns the window close, so a heterogeneous batch never overlaps). A SAME-START
+/// restatement (open row and restated row share `version_start`) also skips the
+/// evict-close (M-D1 m1) — the in-place upsert owns it and a `close(c2)` on
+/// `open(c2)` would false-reject the shape the no-evict path accepts. Returns the
+/// window count closed.
+fn stage_evictions(
+    rows: &mut [StoredRow],
+    edges: &mut [StoredEdge],
+    cs: &ChangeSet,
+    version: Snapshot,
+) -> Result<u64, StorageError> {
+    use std::collections::BTreeSet;
+
+    let mut closed = 0u64;
+    // OUTCOME-AWARE (F-D1-2 item 2): only a batch row RE-OPENING the identity (an
+    // OPEN window) is `stage_node`'s to close; a pre-CLOSED-window row re-states
+    // history without re-opening HEAD, so it must NOT suppress the evict-close of
+    // the prior open window (mirror of the libsql adapter's `evict_paths`).
+    let readded_open: BTreeSet<&NodeId> = cs
+        .nodes
+        .iter()
+        .filter(|n| n.version.version_end.is_none())
+        .map(|n| &n.core.id)
+        .collect();
+    // DL-63 ruling 2: an identity the batch RE-STATES with a pre-closed window
+    // closes its prior open window at THAT row's `version_start` (adjacent, never
+    // overlapping), not the batch MAX; every other retired identity closes at MAX.
+    // Ruling 1 rejects duplicate identities, so first-wins is unambiguous.
+    let mut restated_close: std::collections::BTreeMap<&NodeId, Snapshot> =
+        std::collections::BTreeMap::new();
+    for n in &cs.nodes {
+        if n.version.version_end.is_some() {
+            restated_close
+                .entry(&n.core.id)
+                .or_insert(n.version.version_start);
+        }
+    }
+    let mut evicted: BTreeSet<NodeId> = BTreeSet::new();
+
+    for path in &cs.evict_file_paths {
+        for row in rows.iter_mut() {
+            // Scope-FILTERED (F-D1 M4): mirror the adapter's
+            // `scope_kind = ? AND artifact_id = ? AND branch = ?` WHERE clause
+            // (apply.rs `evict_paths`). Without it, evicting a path under scope A
+            // would close a same-`file_path` open row under scope B — a
+            // cross-scope over-close the libsql backend never performs.
+            let is_under_path = row.node.version.is_open()
+                && row.node.core.scope == cs.scope
+                && row.node.core.locator.as_ref().map(|l| l.file_path.as_str())
+                    == Some(path.as_str());
+            if !is_under_path {
+                continue;
+            }
+            let id = row.node.core.id.clone();
+            if readded_open.contains(&id) {
+                continue;
+            }
+            let close_at = restated_close.get(&id).copied().unwrap_or(version);
+            // Same-start restatement (M-D1 m1): open row and restated row share
+            // `version_start`, so there is no forward window to close — `stage_node`'s
+            // in-place upsert rewrites the row to its pre-closed shape. `close(c2)` on
+            // `open(c2)` here would false-reject a shape the no-evict path accepts.
+            // Skip the close but still mark the identity retired so its OTHER incident
+            // edges close (mirror of the adapter's `evict_paths`).
+            if close_at == row.node.version.version_start {
+                evicted.insert(id);
+                continue;
+            }
+            let closed_window = row.node.version.close(close_at).map_err(|_| {
+                StorageError::Backend(Box::new(NotForwardError {
+                    id: id.clone(),
+                    attempted: close_at.value(),
+                    current: row.node.version.version_start.value(),
+                }))
+            })?;
+            row.node.version = closed_window;
+            closed += 1;
+            evicted.insert(id);
+        }
+    }
+
+    if !evicted.is_empty() {
+        for edge_row in edges.iter_mut() {
+            // Scope-FILTERED (F-D1 M4): the adapter's `close_incident_edges` scopes
+            // its open-edge lookup to the batch scope; the incident set already
+            // comes from scope-filtered evicted nodes, but guard the edge scope too
+            // so a cross-scope edge sharing an endpoint id can never be over-closed.
+            if !edge_row.edge.version.is_open() || edge_row.edge.scope != cs.scope {
+                continue;
+            }
+            let incident =
+                evicted.contains(&edge_row.edge.from) || evicted.contains(&edge_row.edge.to);
+            if !incident {
+                continue;
+            }
+            // OUTCOME-AWARE (F-D1-2 item 2): only an OPEN-window batch edge
+            // re-opens HEAD and owns its own close; a pre-CLOSED-window edge row
+            // must not suppress the incident-edge evict-close.
+            if cs
+                .edges
+                .iter()
+                .any(|e| e.version.version_end.is_none() && edge_identity_eq(e, &edge_row.edge))
+            {
+                continue;
+            }
+            // DL-63 ruling 2: a pre-CLOSED-window edge restatement closes the stale
+            // open incident edge at THAT row's `version_start` (adjacent, never
+            // overlapping); every other incident edge closes at the batch MAX.
+            let close_at = cs
+                .edges
+                .iter()
+                .find(|e| e.version.version_end.is_some() && edge_identity_eq(e, &edge_row.edge))
+                .map(|e| e.version.version_start)
+                .unwrap_or(version);
+            // Same-start edge restatement (M-D1 m1): `stage_edge`'s in-place upsert
+            // owns the row; no forward window to close (would false-reject), mirror of
+            // the adapter's `close_incident_edges` skip.
+            if close_at == edge_row.edge.version.version_start {
+                continue;
+            }
+            let closed_window = edge_row.edge.version.close(close_at).map_err(|_| {
+                StorageError::Backend(Box::new(NotForwardError {
+                    id: edge_row.edge.from.clone(),
+                    attempted: close_at.value(),
+                    current: edge_row.edge.version.version_start.value(),
+                }))
+            })?;
+            edge_row.edge.version = closed_window;
+            closed += 1;
+        }
+    }
+    Ok(closed)
+}
+
 impl InMemoryStorage {
     fn new() -> Self {
         Self::default()
@@ -316,6 +490,26 @@ fn apply_locked(inner: &mut Inner, cs: &ChangeSet) -> Result<ApplyReport, Storag
     let mut next_seq = inner.next_seq;
     let mut windows_closed = 0u64;
 
+    // Eviction version = the batch's own MAX write version (AF7(d) — mirrors the
+    // adapter's `validate_batch`): an eviction with no accompanying content has no
+    // version to close prior windows at, a LOUD `EvictionRequiresVersion` analog.
+    let batch_version = cs
+        .nodes
+        .iter()
+        .map(|n| n.version.version_start)
+        .chain(cs.edges.iter().map(|e| e.version.version_start))
+        .max();
+    if !cs.evict_file_paths.is_empty() && batch_version.is_none() {
+        return Err(StorageError::Backend(Box::new(
+            EvictionRequiresVersionError,
+        )));
+    }
+    // Evictions stage FIRST (before this batch's own upserts), closing retired
+    // node windows + their incident edge windows (WG1 / AF7(a)(b)(e)).
+    if let Some(version) = batch_version {
+        windows_closed += stage_evictions(&mut rows, &mut edges, cs, version)?;
+    }
+
     for node in &cs.nodes {
         windows_closed += stage_node(&mut rows, &mut next_seq, node)?;
     }
@@ -446,6 +640,34 @@ fn edge_identity_eq(a: &Edge, b: &Edge) -> bool {
         && a.relation_kind == b.relation_kind
 }
 
+/// Detects a batch carrying TWO+ rows for ONE node/edge identity (DL-63 ruling 1),
+/// mirroring the libsql adapter's `find_duplicate_identity`: the ordered in-place
+/// upsert would clobber, and the `[open, closed]` shape slips the eviction re-add
+/// filter (PROBE-D). Returns the first duplicate id (edge names its `from`), or
+/// `None`. Both `apply` (→ `DuplicateBatchIdentity`) and `apply_cas`
+/// (→ `CasDrift`, the CAS-surface variant callers already branch on) reject on it.
+fn find_batch_duplicate(cs: &ChangeSet) -> Option<NodeId> {
+    let mut seen = std::collections::BTreeSet::new();
+    for node in &cs.nodes {
+        if !seen.insert(node.core.id.clone()) {
+            return Some(node.core.id.clone());
+        }
+    }
+    let mut seen_edges = std::collections::BTreeSet::new();
+    for edge in &cs.edges {
+        let key = (
+            edge.from.as_str().to_string(),
+            edge.to.as_str().to_string(),
+            edge.edge_family.as_str().to_string(),
+            edge.relation_kind.as_deref().unwrap_or("").to_string(),
+        );
+        if !seen_edges.insert(key) {
+            return Some(edge.from.clone());
+        }
+    }
+    None
+}
+
 #[async_trait]
 impl Storage for InMemoryStorage {
     async fn ensure_schema(&self) -> Result<(), StorageError> {
@@ -491,6 +713,42 @@ impl Storage for InMemoryStorage {
             .iter()
             .map(|(r, m)| (r.clone(), m.clone()))
             .collect())
+    }
+
+    async fn advance_artifact_latest_version(
+        &self,
+        r: &ArtifactRef,
+        candidate: Snapshot,
+    ) -> Result<ArtifactMeta, StorageError> {
+        // F-D1 M1: a working-band candidate is a caller bug on EVERY impl — a head
+        // advance records committed identity only — rejected LOUD with the typed
+        // variant, ZERO writes, byte-mirroring the adapter's pre-write reject so
+        // the two backends can never diverge on it.
+        let cv = candidate.value();
+        if cv >= Snapshot::SCALE && cv % Snapshot::SCALE != 0 {
+            return Err(StorageError::ArtifactAdvanceWorkingBand { candidate: cv });
+        }
+        // AF7(i): ONE lock across read+decision+write makes this atomic — no
+        // TOCTOU window a concurrent structural band-advance regresses the head
+        // through, faithfully mirroring the adapter's single-statement band-aware
+        // upsert (band compare, NOT raw-value MAX — F-D1 M1).
+        let mut inner = self
+            .inner
+            .lock()
+            .expect("self-test mutex is never poisoned");
+        let meta = match inner.artifacts.get(r) {
+            Some(m) if m.latest_version.band() >= candidate.band() => m.clone(),
+            Some(m) => ArtifactMeta {
+                display_name: m.display_name.clone(),
+                latest_version: candidate,
+            },
+            None => ArtifactMeta {
+                display_name: r.artifact_id.to_string(),
+                latest_version: candidate,
+            },
+        };
+        inner.artifacts.insert(r.clone(), meta.clone());
+        Ok(meta)
     }
 
     async fn record_snapshot_version(
@@ -546,6 +804,19 @@ impl Storage for InMemoryStorage {
         // mirrors that order — `apply_locked` re-runs the (idempotent) check for
         // the pure-scope path.
         check_scope_parity(&cs)?;
+        // DL-63 ruling 1: a duplicate identity in ONE batch is a deterministic
+        // caller bug — the ordered in-place upsert clobbers and its `[open,
+        // closed]` shape slips the eviction re-add filter (PROBE-D). Reject LOUD
+        // with the typed `DuplicateBatchIdentity`, ZERO writes, mirroring the
+        // adapter's plain-apply reject (after validate/scope, before working-band,
+        // exactly as `find_duplicate_identity` sits after `validate_batch` at
+        // apply.rs; distinct from the CAS surface's CasDrift).
+        if let Some(id) = find_batch_duplicate(&cs) {
+            return Err(StorageError::DuplicateBatchIdentity {
+                id,
+                detail: "apply batch carries multiple rows for one identity".to_string(),
+            });
+        }
         // Working-band guard (H4 + K1 probe5): the general write unit must NOT
         // land a GDD working-band row — it is the residue `reconcile_working_band`
         // sweeps, so accepting it is silent data loss. Mirrors the libsql adapter's
@@ -580,44 +851,38 @@ impl Storage for InMemoryStorage {
         // `apply`; running it here matches the adapter's pre-gate ordering exactly.
         check_scope_parity(&cs)?;
 
-        // H1 (runtime-proven BLOCKER): a CAS batch carrying TWO rows for one node
-        // identity is a caller bug — `apply_locked`'s ordered same-`version_start`
-        // upsert would silently in-place clobber the CAS-anchored row (the
-        // `[thing@v2 open, thing@v2 closed@v3]` counterexample lands the identity
-        // dead). Reject BOTH intents up-front, mirroring the adapter's
-        // `reject_duplicate_cas_identity`, before any gate/graft/write.
-        {
-            let mut seen = std::collections::BTreeSet::new();
-            for node in &cs.nodes {
-                if !seen.insert(node.core.id.clone()) {
-                    return Err(StorageError::CasDrift {
-                        id: node.core.id.clone(),
-                        detail: "apply_cas batch carries multiple rows for one node identity"
-                            .to_string(),
-                    });
-                }
-            }
-            // J1: the SAME clobber hazard on EDGES — a batch
-            // `[E@v2 open, E@v2 closed-at-v3]` would land the edge with NO open
-            // row (HEAD edge count 0) yet return Ok. Key on the ON CONFLICT tuple
-            // MINUS version_start (scope uniform per batch), mirroring the
-            // adapter's `reject_duplicate_cas_identity` edge arm.
-            let mut seen_edges = std::collections::BTreeSet::new();
-            for edge in &cs.edges {
-                let key = (
-                    edge.from.as_str().to_string(),
-                    edge.to.as_str().to_string(),
-                    edge.edge_family.as_str().to_string(),
-                    edge.relation_kind.as_deref().unwrap_or("").to_string(),
-                );
-                if !seen_edges.insert(key) {
-                    return Err(StorageError::CasDrift {
-                        id: edge.from.clone(),
-                        detail: "apply_cas batch carries multiple rows for one edge identity"
-                            .to_string(),
-                    });
-                }
-            }
+        // DL-63 ruling 3 (error-precedence parity): the libsql adapter's
+        // `apply_cas` runs `validate_batch` FIRST (apply.rs:153), which raises
+        // `EvictionRequiresVersion` for an empty-content eviction batch (evict
+        // paths non-empty, zero nodes/edges) BEFORE the gate. The double gated
+        // first and surfaced `CasDrift` (missing gated node) — a variant
+        // divergence. Run the same check here, at validate order, wrapped in
+        // `Backend` exactly as `EvictionRequiresVersion` maps at the port, so an
+        // empty-content eviction CAS yields the SAME typed variant on both.
+        let batch_version = cs
+            .nodes
+            .iter()
+            .map(|n| n.version.version_start)
+            .chain(cs.edges.iter().map(|e| e.version.version_start))
+            .max();
+        if !cs.evict_file_paths.is_empty() && batch_version.is_none() {
+            return Err(StorageError::Backend(Box::new(
+                EvictionRequiresVersionError,
+            )));
+        }
+
+        // H1/J1 (runtime-proven BLOCKER): a CAS batch carrying TWO rows for one
+        // node/edge identity is a caller bug — `apply_locked`'s ordered
+        // same-`version_start` upsert would silently in-place clobber the
+        // CAS-anchored row (the `[thing@v2 open, thing@v2 closed@v3]` counterexample
+        // lands the identity dead). Reject BOTH intents up-front, mirroring the
+        // adapter's `find_duplicate_identity` (surfaced as `CasDrift` on the CAS
+        // surface), before any gate/graft/write.
+        if let Some(id) = find_batch_duplicate(&cs) {
+            return Err(StorageError::CasDrift {
+                id,
+                detail: "apply_cas batch carries multiple rows for one identity".to_string(),
+            });
         }
 
         // Pre-transaction fail-loud guards mirroring the libsql adapter (DL-46.5,
@@ -682,6 +947,16 @@ impl Storage for InMemoryStorage {
                 }
             }
         }
+        // AF7(c): the Structural arm exempts working-band NODES (legit GDD edit)
+        // but EDGES have no working residue — a working-band edge would strand
+        // forever (promote/reconcile touch only nodes). Reject LOUD, mirroring the
+        // adapter's `reject_working_band_edges`.
+        if let CasIntent::Structural { .. } = &expect.intent
+            && let Some(bad) = working_band_edge_offender(&cs)
+        {
+            return Err(StorageError::WorkingBandApply { version_start: bad });
+        }
+
         // (c) batch-must-contain-gated-node (both intents).
         if !cs.nodes.iter().any(|n| n.core.id == expect.node_id) {
             return Err(StorageError::CasDrift {
@@ -755,6 +1030,18 @@ impl Storage for InMemoryStorage {
                             detail: "no open row for node identity".to_string(),
                         });
                     };
+                    // AF7(h): a concurrent advance_working may have moved this root
+                    // into a GDD working band after the wire's phase-1 is_working
+                    // check but before this gate; the equality anchor below could
+                    // pass a working start, closing a LIVE working row committed.
+                    // Reject the working open row in-lock, mirroring the adapter.
+                    let start = row.version.version_start.value();
+                    if start >= Snapshot::SCALE && start % Snapshot::SCALE != 0 {
+                        return Err(StorageError::CasDrift {
+                            id: id.clone(),
+                            detail: "open row is a GDD working band (live edit session) — a veracity write must target a committed root".to_string(),
+                        });
+                    }
                     if row.version.version_start != anchor.expected_version_start {
                         return Err(StorageError::CasDrift {
                             id: id.clone(),
@@ -766,6 +1053,26 @@ impl Storage for InMemoryStorage {
                             id: id.clone(),
                             detail: "content_hash drifted".to_string(),
                         });
+                    }
+                }
+                // AF7(h) CLASS close (F-D1 M3): the anchored loop rejects a live
+                // working open row only for anchored ids. An UNNAMED batch sibling
+                // still flows through `stage_node`, which would close its LIVE
+                // working open row into the committed band. Reject a working open
+                // row for EVERY batch node id, mirroring the adapter's batch-wide
+                // sweep. A freshly-minted sibling (no open row) is fine.
+                for node in &cs.nodes {
+                    if anchors.contains_key(&node.core.id) {
+                        continue;
+                    }
+                    if let Some(row) = open_row(&inner, &node.core.id)? {
+                        let start = row.version.version_start.value();
+                        if start >= Snapshot::SCALE && start % Snapshot::SCALE != 0 {
+                            return Err(StorageError::CasDrift {
+                                id: node.core.id.clone(),
+                                detail: "unnamed batch sibling has a GDD working open row — a veracity write must not close a live working row into the committed band".to_string(),
+                            });
+                        }
                     }
                 }
             }
@@ -1027,4 +1334,223 @@ async fn default_advance_working_impls_are_unsupported() {
             .await,
         Err(StorageError::WorkingAdvanceUnsupported)
     ));
+}
+
+/// F-D1 M1 (double mirror): the double's `advance_artifact_latest_version`
+/// rejects a working-band candidate LOUD with the typed variant, ZERO writes —
+/// byte-mirroring the adapter's pre-write reject so the backends never diverge.
+/// FAILS on the pre-fix double (which band-compared but never rejected a
+/// working-band candidate, silently no-oping a `3_000_007`-vs-`3_000_000` case
+/// the libsql raw-`MAX` would have ADVANCED).
+#[tokio::test]
+async fn double_advance_rejects_working_band_candidate() {
+    use hylla_model::Snapshot;
+    let store = InMemoryStorage::new();
+    let artifact = ArtifactRef::new("github.com/hylla-io/fd1-m1", "main").expect("ref");
+
+    // Seed a committed head at band 3.
+    store
+        .advance_artifact_latest_version(&artifact, Snapshot::committed(3).expect("c3"))
+        .await
+        .expect("seed committed band-3 head");
+
+    // A working-band candidate (band 3, off boundary) must reject, not advance.
+    let working = Snapshot::new(Snapshot::committed(3).expect("c3").value() + 7);
+    let err = store
+        .advance_artifact_latest_version(&artifact, working)
+        .await
+        .expect_err("working-band candidate must be rejected");
+    assert!(matches!(
+        err,
+        StorageError::ArtifactAdvanceWorkingBand { candidate } if candidate == working.value()
+    ));
+    let head = store.get_artifact(&artifact).await.expect("head survives");
+    assert_eq!(head.latest_version, Snapshot::committed(3).expect("c3"));
+}
+
+/// F-D1 M3 (double mirror): a `VeracityWrite` whose batch carries an UNNAMED
+/// sibling sitting on a LIVE GDD working open row must reject LOUD (`CasDrift`
+/// naming the sibling), ZERO writes — never close the live working row into the
+/// committed band. FAILS on the pre-fix double, whose anchors-only gate never
+/// checked the unnamed sibling, letting `stage_node` close its working row.
+#[tokio::test]
+async fn double_veracity_write_rejects_unnamed_working_sibling() {
+    use hylla_model::{Snapshot, SnapshotWindow};
+    use hylla_storage::{CasExpectation, CasIntent, VeracityAnchor};
+
+    let store = InMemoryStorage::new();
+    let artifact = ArtifactRef::new("github.com/hylla-io/fd1-m3", "main").expect("ref");
+    let scope = Scope::Artifact(artifact.clone());
+    let committed = Snapshot::committed(2).expect("c2");
+
+    // A committed paper root + a committed sibling (locator-less paper shapes).
+    let root = hylla_test_support::fixtures::make_node(&artifact, "root", committed.value());
+    let sib = hylla_test_support::fixtures::make_node(&artifact, "sib", committed.value());
+    let root_id = root.core.id.clone();
+    let sib_id = sib.core.id.clone();
+    let root_hash = root.core.content_fingerprint();
+    store
+        .apply(hylla_test_support::fixtures::make_changeset(
+            scope.clone(),
+            vec![root, sib],
+        ))
+        .await
+        .expect("seed committed root + sibling");
+
+    // Inject a LIVE working open row for the sibling (the double has no
+    // advance_working; this is the crashed-into-working-band residue shape).
+    {
+        let mut inner = store.inner.lock().expect("mutex");
+        let row = inner
+            .rows
+            .iter_mut()
+            .find(|r| r.node.version.is_open() && r.node.core.id == sib_id)
+            .expect("open sibling row");
+        row.node.version = SnapshotWindow::open(Snapshot::working(2, 1).expect("working(2,1)"));
+    }
+
+    // VeracityWrite anchored ONLY on the committed root; the batch carries the
+    // unnamed sibling forward at a COMMITTED snapshot (v3).
+    let mut root3 = hylla_test_support::fixtures::make_node(
+        &artifact,
+        "root",
+        Snapshot::committed(3).expect("c3").value(),
+    );
+    root3.core.veracity = Some(0.7);
+    let sib3 = hylla_test_support::fixtures::make_node(
+        &artifact,
+        "sib",
+        Snapshot::committed(3).expect("c3").value(),
+    );
+    let mut anchors = std::collections::BTreeMap::new();
+    anchors.insert(
+        root_id.clone(),
+        VeracityAnchor {
+            expected_version_start: committed,
+            expected_content_hash: root_hash,
+        },
+    );
+    let expect = CasExpectation {
+        node_id: root_id.clone(),
+        expected_version_start: committed,
+        intent: CasIntent::VeracityWrite { anchors },
+    };
+    let err = store
+        .apply_cas(
+            hylla_test_support::fixtures::make_changeset(scope.clone(), vec![root3, sib3]),
+            expect,
+        )
+        .await
+        .expect_err("unnamed working sibling must reject");
+    assert!(
+        matches!(err, StorageError::CasDrift { ref id, .. } if id == &sib_id),
+        "reject must be CasDrift naming the sibling, got {err:?}"
+    );
+
+    // ZERO writes: the sibling's working row is untouched, root veracity unset.
+    let sib_head = store.get_node(&scope, &sib_id).await.expect("sib HEAD");
+    assert!(
+        sib_head.version.version_start.is_working(),
+        "the live working sibling row must not be closed into the committed band"
+    );
+    let root_head = store.get_node(&scope, &root_id).await.expect("root HEAD");
+    assert_eq!(
+        root_head.core.veracity, None,
+        "rejected write set no veracity"
+    );
+}
+
+/// F-D1 M4 (double mirror): `stage_evictions` is SCOPE-FILTERED — evicting a
+/// `file_path` under scope A must NOT close a same-`file_path` open row under
+/// scope B. FAILS on the pre-fix double, whose eviction matched on `file_path`
+/// alone (scope-blind) and over-closed the unrelated scope-B row — a
+/// cross-scope over-close the libsql backend's `scope_kind/artifact_id/branch`
+/// WHERE clause never performs.
+#[tokio::test]
+async fn double_eviction_is_scope_filtered() {
+    use hylla_model::Snapshot;
+
+    const REGION: &str = "ef46db3751d8e999";
+    let store = InMemoryStorage::new();
+    let a = ArtifactRef::new("github.com/hylla-io/fd1-m4-a", "main").expect("ref-a");
+    let b = ArtifactRef::new("github.com/hylla-io/fd1-m4-b", "main").expect("ref-b");
+    let scope_a = Scope::Artifact(a.clone());
+    let scope_b = Scope::Artifact(b.clone());
+    let committed = Snapshot::committed(2).expect("c2");
+
+    // Both artifacts carry a located node at the SAME file_path (make_located_node
+    // uses "src/lib.rs" for both), under DIFFERENT scopes.
+    let na = hylla_test_support::fixtures::make_located_node(&a, "na", committed.value(), REGION);
+    let na_id = na.core.id.clone();
+    let nb = hylla_test_support::fixtures::make_located_node(&b, "nb", committed.value(), REGION);
+    let nb2 = hylla_test_support::fixtures::make_node(&b, "nb2", committed.value());
+    let nb_id = nb.core.id.clone();
+    store
+        .apply(hylla_test_support::fixtures::make_changeset(
+            scope_a.clone(),
+            vec![na],
+        ))
+        .await
+        .expect("seed scope-A node");
+    // Scope-B carries a node at the SAME file_path AND an incident edge whose
+    // `from` is the EVICTED scope-A id `na_id` (DL-63 ruling 4: endpoint scope is
+    // unvalidated by the model, so a scope-B edge referencing a scope-A endpoint id
+    // is constructible). The scope-A eviction retires `na_id`, so this edge WOULD
+    // be "incident" scope-blind — only the `stage_evictions` edge-scope clause
+    // (`edge.scope != cs.scope`) spares it. Deleting that clause closes this edge,
+    // failing the survival assertion below — the assert is now DISCRIMINATING.
+    let mut seed_b =
+        hylla_test_support::fixtures::make_changeset(scope_b.clone(), vec![nb, nb2.clone()]);
+    seed_b.edges.push(hylla_model::Edge {
+        from: na_id.clone(),
+        to: nb2.core.id.clone(),
+        edge_family: hylla_model::EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
+        scope: scope_b.clone(),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: hylla_model::ConfidenceTier::Extracted,
+        veracity: None,
+        version: hylla_model::SnapshotWindow::open(committed),
+    });
+    store.apply(seed_b).await.expect("seed scope-B node + edge");
+
+    // Evict "src/lib.rs" under scope A (with a fresh A node to establish the
+    // eviction version).
+    let mut evict = hylla_test_support::fixtures::make_changeset(
+        scope_a.clone(),
+        vec![hylla_test_support::fixtures::make_node(
+            &a,
+            "fresh",
+            Snapshot::committed(3).expect("c3").value(),
+        )],
+    );
+    evict.evict_file_paths.push("src/lib.rs".into());
+    store.apply(evict).await.expect("scope-A eviction applies");
+
+    // The scope-B row at the SAME file_path must SURVIVE (still open at HEAD).
+    let b_head = store
+        .get_node(&scope_b, &nb_id)
+        .await
+        .expect("the scope-B row must survive a scope-A eviction");
+    assert_eq!(
+        b_head.version.version_start, committed,
+        "a scope-A eviction must not close a same-path row under scope B"
+    );
+
+    // The scope-B EDGE must ALSO survive open at HEAD — a scope-A eviction's
+    // incident-edge close is scope-filtered, never reaching a scope-B edge.
+    let b_edges: Vec<_> = store
+        .edges(EdgeQuery {
+            scope: Some(scope_b.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("scope-B edge stream item"))
+        .collect()
+        .await;
+    assert_eq!(
+        b_edges.len(),
+        1,
+        "the scope-B edge must survive a scope-A eviction (open at HEAD), found {b_edges:?}"
+    );
 }

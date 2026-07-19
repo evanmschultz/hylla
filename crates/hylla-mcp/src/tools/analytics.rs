@@ -640,10 +640,13 @@ mod tests {
         let decl = node(&artifact, "real.rs", "code.function_item", "RealFunction");
         let blob = node(&artifact, "blob.json", "code.object", "blob.json");
         let leaf = node(&artifact, "leaf.rs", "code.function_item", "leaf");
+        // One `blob -> leaf` edge — the prior triple was the SAME identity
+        // (family/relation/version), which collapsed to one row under the old
+        // silent last-wins upsert; DL-63 ruling 1 now rejects a duplicate-identity
+        // batch LOUD, so the redundant copies are dropped (degree is unchanged —
+        // they never counted as distinct edges).
         let edges = vec![
             edge(scope.clone(), &decl, &leaf),
-            edge(scope.clone(), &blob, &leaf),
-            edge(scope.clone(), &blob, &leaf),
             edge(scope.clone(), &blob, &leaf),
         ];
         let server = server_with(

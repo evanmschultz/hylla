@@ -192,6 +192,19 @@ impl Storage for CommittedOnlyReads<'_> {
         self.0.list_artifacts().await
     }
 
+    async fn advance_artifact_latest_version(
+        &self,
+        r: &ArtifactRef,
+        candidate: hylla_model::Snapshot,
+    ) -> Result<ArtifactMeta, StorageError> {
+        // Explicit forward (F-D1 M2): the trait default is now fail-loud
+        // `ArtifactAdvanceUnsupported`. This view delegates every non-read method
+        // verbatim to the real inner adapter, so it forwards here too rather than
+        // inherit the fail-loud default (faithful delegation, even though a
+        // read-only check run never advances a head).
+        self.0.advance_artifact_latest_version(r, candidate).await
+    }
+
     async fn record_snapshot_version(
         &self,
         r: &ArtifactRef,

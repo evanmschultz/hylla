@@ -10,7 +10,7 @@
 use hylla_model::{ArtifactRef, Snapshot};
 use hylla_storage::ArtifactMeta;
 
-use crate::{LibsqlError, LibsqlStorage};
+use crate::{LibsqlError, LibsqlStorage, apply::is_gdd_working_band};
 
 impl LibsqlStorage {
     /// Inserts or updates the bookkeeping row for `r`. An existing row (same
@@ -42,6 +42,70 @@ impl LibsqlStorage {
             )
             .await?;
         Ok(())
+    }
+
+    /// Atomically raises `r`'s `latest_version` to `max(existing, candidate)` in
+    /// ONE statement, PRESERVING an existing `display_name` (AF7(i)) — the
+    /// lost-update-free replacement for the retraction/ingest band-advance's
+    /// `get_artifact`-check-then-`upsert_artifact` race, where two concurrent
+    /// structural writers both read the same head and the LOWER write lands last,
+    /// silently regressing `latest_version`.
+    ///
+    /// The `INSERT` seeds a fresh row at `candidate` with `artifact_id` as the
+    /// provisional `display_name` (a retraction may precede any structural
+    /// ingest); `ON CONFLICT` takes the candidate ONLY when its committed BAND is
+    /// strictly greater than the stored head's band — BAND-aware, not a raw-value
+    /// `MAX` (F-D1 M1). The raw `MAX(latest_version, excluded)` this replaced
+    /// DIVERGED from the trait-default/port-double band compare: a working-band
+    /// candidate (`3_000_007`) raw-exceeds a committed head (`3_000_000`) and the
+    /// old upsert ADVANCED to it, while a band compare no-oped — so the two
+    /// backends disagreed. Band division (`/ SCALE`, matching [`Snapshot::band`]'s
+    /// truncating divide for non-negatives) makes them agree, and the write stays
+    /// monotonic under concurrency — a lower-or-equal band candidate is a no-op,
+    /// never a regress. Returns the CURRENT stored meta (a concurrent higher
+    /// advance may already have won; still a truthful head).
+    ///
+    /// A working-band `candidate` (`>= SCALE`, off a committed boundary) is
+    /// rejected LOUD BEFORE any write — a head advance records committed identity
+    /// only (a working-band value is exactly the residue `reconcile_working_band`
+    /// sweeps), and the reject is symmetric with the port double so neither
+    /// backend can create it.
+    ///
+    /// # Errors
+    /// Returns [`LibsqlError::ArtifactAdvanceWorkingBand`] on a working-band
+    /// candidate, [`LibsqlError::Backend`] on a libsql driver failure, or
+    /// [`LibsqlError::ArtifactNotFound`] only if the row vanished between the
+    /// upsert and the read-back (a concurrent `delete_artifact`).
+    pub async fn advance_artifact_latest_version(
+        &self,
+        r: &ArtifactRef,
+        candidate: Snapshot,
+    ) -> Result<ArtifactMeta, LibsqlError> {
+        if is_gdd_working_band(candidate) {
+            return Err(LibsqlError::ArtifactAdvanceWorkingBand {
+                candidate: candidate.value(),
+            });
+        }
+        self.conn
+            .execute(
+                "INSERT INTO artifacts (artifact_id, branch, display_name, latest_version)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(artifact_id, branch) DO UPDATE SET
+                     latest_version = CASE
+                         WHEN excluded.latest_version / ?5 > latest_version / ?5
+                         THEN excluded.latest_version
+                         ELSE latest_version
+                     END",
+                (
+                    r.artifact_id.as_str(),
+                    r.branch.as_str(),
+                    r.artifact_id.as_str(),
+                    candidate.value(),
+                    Snapshot::SCALE,
+                ),
+            )
+            .await?;
+        self.get_artifact(r).await
     }
 
     /// Reads the bookkeeping row for `r`.
@@ -213,6 +277,98 @@ mod tests {
             .delete_artifact(&artifact())
             .await
             .expect("delete again");
+    }
+
+    /// AF7(i): the atomic advance is MONOTONIC and lost-update-free. A lower
+    /// candidate never regresses the head, a higher one advances it, a fresh
+    /// artifact is seeded, and `display_name` is preserved across advances —
+    /// exactly the guarantees a concurrent structural ingest's band-advance needs
+    /// that the old `get`-check-`upsert` idiom could not give.
+    #[tokio::test]
+    async fn advance_latest_version_is_monotonic_and_preserves_display_name() {
+        let storage = store().await;
+        let a = artifact();
+
+        // Fresh artifact: seeded at the candidate (display_name = artifact_id).
+        let seeded = storage
+            .advance_artifact_latest_version(&a, Snapshot::committed(3).unwrap())
+            .await
+            .expect("seed advance");
+        assert_eq!(seeded.latest_version, Snapshot::committed(3).unwrap());
+        assert_eq!(seeded.display_name, a.artifact_id.as_str());
+
+        // Give it a real display_name via the normal upsert path.
+        storage
+            .upsert_artifact(&a, &meta("Foo", Snapshot::committed(3).unwrap().value()))
+            .await
+            .unwrap();
+
+        // A LOWER candidate is a no-op: head stays at 3, name preserved.
+        let regressed = storage
+            .advance_artifact_latest_version(&a, Snapshot::committed(1).unwrap())
+            .await
+            .expect("lower advance");
+        assert_eq!(
+            regressed.latest_version,
+            Snapshot::committed(3).unwrap(),
+            "a lower candidate must never regress the head"
+        );
+        assert_eq!(regressed.display_name, "Foo", "display_name preserved");
+
+        // A HIGHER candidate advances, still preserving the name.
+        let advanced = storage
+            .advance_artifact_latest_version(&a, Snapshot::committed(7).unwrap())
+            .await
+            .expect("higher advance");
+        assert_eq!(advanced.latest_version, Snapshot::committed(7).unwrap());
+        assert_eq!(advanced.display_name, "Foo");
+    }
+
+    /// AF7(i) concurrency lock (F-D1-2 item 4): `advance_artifact_latest_version`
+    /// is atomic AND band-monotonic under REAL concurrent contention. `N` tasks
+    /// race mixed committed bands against one shared libsql connection; every
+    /// advance succeeds (zero errors) and the final head converges on the MAX
+    /// band — never a lost update where a LOWER writer landing last regresses the
+    /// head. The single atomic `INSERT ... ON CONFLICT` band-`CASE` is what makes
+    /// this hold; the `get`-check-`upsert` idiom this replaced could not, and the
+    /// serial monotonic test above cannot discriminate the race.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn advance_latest_version_is_atomic_under_concurrent_band_race() {
+        use tokio::task::JoinSet;
+
+        let storage = store().await;
+        let a = artifact();
+
+        // A deterministic mixed-band permutation of `1..=N` (no rand dep): a
+        // stride-7 walk mod N (gcd(7,32)=1) visits every band exactly once, so
+        // bands arrive SHUFFLED, not monotonically — a lost-update bug surfaces as
+        // a final head below N.
+        const N: i64 = 32;
+        let bands: Vec<i64> = (0..N).map(|i| ((i * 7) % N) + 1).collect();
+
+        let mut set = JoinSet::new();
+        for band in bands {
+            let storage = storage.clone();
+            let a = a.clone();
+            set.spawn(async move {
+                storage
+                    .advance_artifact_latest_version(&a, Snapshot::committed(band).unwrap())
+                    .await
+            });
+        }
+
+        while let Some(joined) = set.join_next().await {
+            joined
+                .expect("advance task must not panic")
+                .expect("every concurrent advance must succeed (zero errors)");
+        }
+
+        let head = storage.get_artifact(&a).await.expect("final head");
+        assert_eq!(
+            head.latest_version,
+            Snapshot::committed(N).unwrap(),
+            "concurrent mixed-band advances must converge on the MAX band, never a lost update"
+        );
     }
 
     #[tokio::test]

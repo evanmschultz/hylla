@@ -694,6 +694,56 @@ pub trait Storage: Send + Sync {
     /// list-then-N-lookups round trip.
     async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError>;
 
+    /// Atomically raises `r`'s [`ArtifactMeta::latest_version`] to the greater
+    /// band of `candidate` vs the current head, PRESERVING `display_name`, and
+    /// returns the resulting meta (AF7(i)).
+    ///
+    /// This is the lost-update-free replacement for the
+    /// `get_artifact`-check-then-`upsert_artifact` idiom a retraction/ingest
+    /// band-advance otherwise races on: two concurrent structural writers both
+    /// read the same `latest_version`, both decide to write forward, and the
+    /// LOWER of the two lands LAST — silently REGRESSING the recorded head. Folding
+    /// read+decision+write into ONE adapter call lets the backend make it atomic
+    /// so the head is monotonic under concurrency.
+    ///
+    /// Semantics (band-, not raw-value-, compared, mirroring the caller's
+    /// `snapshot.band() > meta.latest_version.band()` guard so a working-band
+    /// candidate never advances a committed head): a missing artifact row is
+    /// SEEDED with `r.artifact_id` as `display_name` at `candidate` (the caller's
+    /// forward intent — a retraction may run before any structural ingest); an
+    /// existing row keeps its `display_name` and takes `max(existing, candidate)`
+    /// band.
+    ///
+    /// A working-band `candidate` (`>= SCALE`, off a committed boundary) is a
+    /// caller bug on EVERY impl — a head advance records committed identity only —
+    /// and is rejected LOUD with [`StorageError::ArtifactAdvanceWorkingBand`], zero
+    /// writes, so the backends can never diverge on it (F-D1 M1).
+    ///
+    /// # Errors
+    /// - [`StorageError::ArtifactAdvanceWorkingBand`] on a working-band candidate.
+    /// - [`StorageError::ArtifactAdvanceUnsupported`] from this DEFAULT (F-D1 M2).
+    /// - [`StorageError::Backend`] on a backend failure (overriding adapters).
+    ///
+    /// DEFAULT = a fail-loud [`StorageError::ArtifactAdvanceUnsupported`]. The old
+    /// default INLINED a NON-ATOMIC `get`-check-`upsert` — which any inheriting
+    /// wrapper (the hylla-mcp `StorageAdapter`/`CommittedOnlyReads`) silently
+    /// shipped as a lost-update race under concurrency, the exact bug this op
+    /// exists to close. Deleting the body forces every adapter to provide a REAL
+    /// atomic monotonic advance (the embedded libsql adapter's single-statement
+    /// band-aware upsert, the in-process port double's one-lock op, or an explicit
+    /// forward to an inner store) rather than inherit a broken default. Mirrors the
+    /// [`Storage::record_external_facts`] fail-loud-default precedent.
+    async fn advance_artifact_latest_version(
+        &self,
+        r: &ArtifactRef,
+        candidate: Snapshot,
+    ) -> Result<ArtifactMeta, StorageError> {
+        // Bind both args so the fail-loud default is a real signature match, not a
+        // lint-suppressed stub; an unsupported adapter never advances a head.
+        let _ = (r, candidate);
+        Err(StorageError::ArtifactAdvanceUnsupported)
+    }
+
     /// Records the write-once snapshot↔version mapping row for `r` (SPEC
     /// §3.1.2.2, F4 ruling). Written at ingest (V6) and `hylla_gdd_commit`
     /// (V3).
@@ -861,6 +911,31 @@ pub trait Storage: Send + Sync {
     /// does. Adapters validate the whole batch (see
     /// `ChangeSet::validate`/`StorageError::Validation`) before issuing any
     /// write.
+    ///
+    /// A batch carrying TWO+ rows for ONE node/edge identity is a deterministic
+    /// caller bug (DL-63 ruling 1): the ordered in-place upsert would clobber and
+    /// its `[open, closed]` shape slips the eviction re-add filter (dangling open
+    /// incident edge, PROBE-D). Rejected LOUD as
+    /// [`StorageError::DuplicateBatchIdentity`] with ZERO writes — never a benign
+    /// last-wins collapse — so per-identity outcome is well-defined (one row per
+    /// identity), on BOTH backends.
+    ///
+    /// Eviction ruling (AF7(a)/(e)/WG1): each `evict_file_paths` entry closes
+    /// the still-open NODE windows under that `file_path` AND the incident EDGE
+    /// windows anchored to those retired nodes. This REDUCES dangling edges but
+    /// does NOT guarantee their absence — endpoint existence at HEAD is
+    /// READ-SIDE-DEFENDED (B3/B4d filter dangling edges at query time), never
+    /// write-side-guaranteed (a batch may still add an edge to a never-present
+    /// endpoint). Closes are PER-ROW, forward-only-guarded, with a PER-IDENTITY
+    /// close version (DL-63 ruling 2): an identity the batch RE-OPENS (carries an
+    /// OPEN window) is closed by its own upsert at the identity's new
+    /// `version_start`; an identity the batch RE-STATES with a PRE-CLOSED window
+    /// `[c2,c3)` has its prior open window closed HERE at that restatement's OWN
+    /// `version_start` (c2) — ADJACENT (`[c1,c2)+[c2,c3)`), never the batch MAX
+    /// (c5) that would overlap `[c1,c5)` with the upserted `[c2,c3)`; every other
+    /// retired identity closes at the batch MAX. An eviction/restatement version
+    /// not strictly forward of an open row is a LOUD reject, never a corrupt
+    /// backward window.
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError>;
 
     /// The compare-and-set variant of [`Storage::apply`] (SPEC §6.7.6.2),
@@ -885,6 +960,17 @@ pub trait Storage: Send + Sync {
     ///   A working-band snapshot in `cs` is REJECTED (a committed paper-root
     ///   write, MAJOR-2). Retry idempotency is a caller read-check-skip, never a
     ///   re-issued same-version write.
+    ///
+    /// KNOWN WINDOWS (AF7 (f)/(g), trait-doc'd this unit per DL-60 fork 5 — NOT
+    /// closed here, no live caller hits them): a `Structural` CAS gates the SINGLE
+    /// `expect.node_id` on `version_start` + `region_hash`, so it is blind to
+    /// (f) a SAME-`version_start` locator drift that keeps `region_hash` but
+    /// changes `file_hash`/offset (the `content_fingerprint` second anchor is wired
+    /// to `VeracityWrite` only, DL-46.2), and (g) writes every OTHER node in `cs`
+    /// UNGATED — a re-ingest intersection batch grafts veracity/enrichment forward
+    /// but overwrites a concurrently-applied committed sibling's STRUCTURAL fields
+    /// with the batch's stale read. Both await a per-batch-node Structural anchor
+    /// map (the `VeracityWrite` shape) or a documented single-anchor contract.
     ///
     /// The gate and the batch write run in ONE `BEGIN IMMEDIATE` transaction so
     /// no concurrent commit can slip between check and write (single-writer
@@ -1346,6 +1432,25 @@ mod tests {
         assert!(matches!(
             store.doi_bindings("10.1/a").await,
             Err(StorageError::ExternalFactsUnsupported)
+        ));
+    }
+
+    /// F-D1 M2: `advance_artifact_latest_version`'s DEFAULT fails LOUD with
+    /// [`StorageError::ArtifactAdvanceUnsupported`] — the old default INLINED a
+    /// NON-atomic `get`-check-`upsert` any inheriting wrapper silently shipped as
+    /// a lost-update race. FAILS on the pre-fix trait (which returned an `Ok`
+    /// meta from the racy default) — proves the body was deleted, forcing every
+    /// adapter/wrapper to provide a real atomic advance or an explicit forward.
+    #[tokio::test]
+    async fn advance_artifact_latest_version_defaults_to_unsupported() {
+        use hylla_model::Snapshot;
+        let store = DefaultOnlyStore;
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        assert!(matches!(
+            store
+                .advance_artifact_latest_version(&artifact, Snapshot::committed(1).unwrap())
+                .await,
+            Err(StorageError::ArtifactAdvanceUnsupported)
         ));
     }
 

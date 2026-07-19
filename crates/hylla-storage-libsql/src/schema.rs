@@ -105,6 +105,15 @@ CREATE TABLE IF NOT EXISTS edges (
 CREATE INDEX IF NOT EXISTS idx_edges_identity
     ON edges (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind);
 
+-- Open-edge lookup by `to_id` (F-D1 MIN-2): eviction's incident-edge close
+-- (crate::apply::close_incident_edges) probes per retired node on BOTH endpoints.
+-- The `from_id` side rides idx_edges_identity's leading columns; the `to_id` side
+-- had no index, forcing a full-scope open-edge scan under the write lock. This
+-- partial index (open rows only) serves the indexed per-node `to_id` lookup.
+CREATE INDEX IF NOT EXISTS idx_edges_open_by_to
+    ON edges (scope_kind, artifact_id, branch, to_id)
+    WHERE version_end IS NULL;
+
 CREATE TABLE IF NOT EXISTS snapshot_versions (
     artifact_id TEXT NOT NULL,
     branch TEXT NOT NULL,

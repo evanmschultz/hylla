@@ -66,6 +66,26 @@ pub enum StorageError {
         detail: String,
     },
 
+    /// A plain [`Storage::apply`] batch (the GENERAL write unit) carried TWO+
+    /// rows for ONE node/edge identity (DL-63 ruling 1). The adapter's ordered
+    /// `ON CONFLICT (… version_start) DO UPDATE` upsert would resolve them as a
+    /// silent in-place clobber, whose OUTCOME depends on batch order — a
+    /// `[V@c2 open, V[c2,c3) closed]` pair lands the identity with NO open row
+    /// yet slips the per-row eviction re-add filter, stranding a dangling open
+    /// incident edge (runtime-proven PROBE-D). A duplicate identity in one batch
+    /// is therefore ALWAYS a deterministic caller bug, rejected LOUD with ZERO
+    /// writes so per-identity outcome stays well-defined (one row per identity).
+    /// Distinct from [`Self::CasDrift`] (which the `apply_cas` gate raises for the
+    /// same shape) so a plain-apply caller branches on a non-CAS variant. Callers
+    /// branch on the VARIANT, never on `detail`.
+    #[error("apply batch has a duplicate identity, no writes performed: {id} ({detail})")]
+    DuplicateBatchIdentity {
+        /// The first duplicated node/edge identity (edge names its `from`).
+        id: NodeId,
+        /// Which identity duplicated, for diagnostics only.
+        detail: String,
+    },
+
     /// `record_snapshot_version` was asked to record a mapping for an
     /// `(artifact_id, branch, snapshot)` key that already has a row (SPEC
     /// §3.1.2.2, F4 ruling). The snapshot↔version mapping is WRITE-ONCE: a
@@ -173,6 +193,37 @@ pub enum StorageError {
         /// The offending packed `version_start`.
         version_start: i64,
     },
+
+    /// [`crate::traits::Storage::advance_artifact_latest_version`] was handed a
+    /// candidate that lands in a GDD *working band* (`>= SCALE`, off a committed
+    /// `SCALE` boundary). A head advance records COMMITTED band identity only, so
+    /// a working-band candidate is a caller bug — the residue the next ingest's
+    /// `reconcile_working_band` would sweep. Rejected LOUD on EVERY adapter (the
+    /// libsql adapter's single-statement upsert AND the in-process port double)
+    /// with ZERO writes, so the two backends can never diverge on it (F-D1 M1:
+    /// libsql's old raw-`MAX` upsert would have ADVANCED the head to the
+    /// working-band value while a band-compare no-oped). Callers branch on the
+    /// VARIANT, never `Display` text.
+    #[error(
+        "advance_artifact_latest_version rejected: candidate {candidate} is a GDD working band (>= SCALE, off a committed boundary) — a head advance records committed identity only"
+    )]
+    ArtifactAdvanceWorkingBand {
+        /// The offending packed candidate snapshot value.
+        candidate: i64,
+    },
+
+    /// [`crate::traits::Storage::advance_artifact_latest_version`]'s DEFAULT
+    /// reject: the non-atomic `get`-check-`upsert` reference body was DELETED
+    /// (F-D1 M2) because it silently shipped a NON-atomic lost-update race to any
+    /// adapter inheriting it (the hylla-mcp `StorageAdapter`/`CommittedOnlyReads`
+    /// wrappers). An adapter that does not back an ATOMIC band-monotonic head
+    /// advance now inherits a fail-loud "unsupported" rather than that silent
+    /// race; the embedded libsql adapter, the in-process port double, and the
+    /// forwarding wrappers all OVERRIDE it. Mirrors the
+    /// [`StorageError::WorkingAdvanceUnsupported`]/[`ExternalFactsUnsupported`]
+    /// fail-loud-default precedent.
+    #[error("atomic advance_artifact_latest_version is not supported by this storage adapter")]
+    ArtifactAdvanceUnsupported,
 
     /// An adapter-internal failure (transport, driver, serialization) that
     /// callers cannot branch on by variant — wrapped opaquely so this crate

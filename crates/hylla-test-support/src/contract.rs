@@ -71,6 +71,22 @@ where
     mixed_batch_reject_leaves_state_intact_through_the_port(&mk_fresh_store).await;
     closed_row_reopen_keeps_single_row_through_the_port(&mk_fresh_store).await;
     working_advance_single_and_set_through_trait_object(&mk_fresh_store).await;
+    eviction_closes_nodes_and_incident_edges_through_the_port(&mk_fresh_store).await;
+    eviction_preclosed_readd_still_closes_incident_edge_through_the_port(&mk_fresh_store).await;
+    eviction_reingest_no_overlapping_window_through_the_port(&mk_fresh_store).await;
+    eviction_reingest_readded_edge_no_overlapping_window_through_the_port(&mk_fresh_store).await;
+    eviction_preclosed_restatement_no_overlap_through_the_port(&mk_fresh_store).await;
+    eviction_preclosed_restatement_edge_no_overlap_through_the_port(&mk_fresh_store).await;
+    eviction_samestart_restatement_with_evict_succeeds_through_the_port(&mk_fresh_store).await;
+    apply_rejects_duplicate_node_identity_through_the_port(&mk_fresh_store).await;
+    apply_rejects_duplicate_edge_identity_through_the_port(&mk_fresh_store).await;
+    structural_cas_empty_eviction_variant_parity_through_the_port(&mk_fresh_store).await;
+    eviction_backward_version_rejected_through_the_port(&mk_fresh_store).await;
+    structural_cas_rejects_working_band_edge_through_the_port(&mk_fresh_store).await;
+    structural_cas_rejects_working_band_edge_version_end_through_the_port(&mk_fresh_store).await;
+    advance_latest_version_monotonic_through_the_port(&mk_fresh_store).await;
+    advance_latest_version_working_band_and_band_parity_through_the_port(&mk_fresh_store).await;
+    veracity_write_rejects_working_open_row_through_the_port(&mk_fresh_store).await;
     search_and_vector_recall_smoke(&mk_fresh_store).await;
 }
 
@@ -481,6 +497,7 @@ where
 
     // The batch carries an UNRELATED node, not the gated/anchored one.
     let unrelated = make_node(&artifact, "unrelated", 2);
+    let unrelated_id = unrelated.core.id.clone();
     let mut anchors = std::collections::BTreeMap::new();
     anchors.insert(
         gated_id.clone(),
@@ -506,6 +523,15 @@ where
     );
     let head = store.get_node(&scope, &gated_id).await.expect("HEAD");
     assert_eq!(head.core.veracity, None, "the rejected CAS set no veracity");
+    // ZERO writes (F-D1 MIN-1): the unrelated batch node must NOT have landed —
+    // an all-or-nothing reject writes nothing, not just "no veracity on the root".
+    assert!(
+        matches!(
+            store.get_node(&scope, &unrelated_id).await,
+            Err(StorageError::NodeNotFound { .. })
+        ),
+        "the rejected batch's unrelated node must not survive (zero writes)"
+    );
 }
 
 /// Weighted-graph port invariant (G3c — working-band EDGE): the `VeracityWrite`
@@ -1345,26 +1371,32 @@ where
     let artifact = test_artifact();
     let scope = Scope::Artifact(artifact.clone());
 
-    // A single dup-in-batch apply lands ONE row at v2 that is then closed in place
-    // at v3 (plain apply is last-wins, not CAS): open@v2 then closed@v3 for the
-    // same identity collapses to a single closed row.
-    let open_v2 = make_node(&artifact, "reopen", 2);
-    let id = open_v2.core.id.clone();
-    let mut closed_v2 = make_node(&artifact, "reopen", 2);
-    closed_v2.version = SnapshotWindow::open(Snapshot::new(2))
-        .close(Snapshot::new(3))
-        .expect("close v2 at v3");
+    // Land a CLOSED row at v2 WITHOUT a dup-in-batch collapse (DL-63 ruling 1 now
+    // rejects `[open@v2, closed@[2,3)]` in ONE batch): seed the located identity
+    // open at v2, then EVICT its path with a fresh higher node so the eviction
+    // closes it at v3 → a single closed `[2,3)` row, no open row at HEAD.
+    let seed = make_located_node(&artifact, "reopen", 2, REGION_HEX);
+    let id = seed.core.id.clone();
     store
-        .apply(make_changeset(scope.clone(), vec![open_v2, closed_v2]))
+        .apply(make_changeset(scope.clone(), vec![seed]))
         .await
-        .expect("dup-in-batch apply collapses to one closed row");
+        .expect("seed located open@v2");
+    let mut evict = make_changeset(
+        scope.clone(),
+        vec![make_node(&artifact, "reopen-driver", 3)],
+    );
+    evict.evict_file_paths.push("src/lib.rs".into());
+    store
+        .apply(evict)
+        .await
+        .expect("eviction closes reopen at [2,3)");
     // No open row now.
     assert!(
         matches!(
             store.get_node(&scope, &id).await,
             Err(StorageError::NodeNotFound { .. })
         ),
-        "the identity has no open row after the in-place close"
+        "the identity has no open row after the eviction close"
     );
 
     // Re-upsert OPEN at the SAME version_start=2: must RE-OPEN the closed row in
@@ -1372,7 +1404,7 @@ where
     store
         .apply(make_changeset(
             scope.clone(),
-            vec![make_node(&artifact, "reopen", 2)],
+            vec![make_located_node(&artifact, "reopen", 2, REGION_HEX)],
         ))
         .await
         .expect("re-open at v2");
@@ -2222,4 +2254,1196 @@ where
             .await
             .expect("vector top_k must not error when the adapter advertises the capability");
     }
+}
+
+/// Port invariant (WG1 / AF7(e)/(d) ruling — eviction closes nodes + incident
+/// edges): evicting a `file_path` closes the still-open NODE windows under it AND
+/// the incident EDGE windows anchored to those retired nodes, on BOTH backends. A
+/// node OUTSIDE the path survives, and an eviction carrying NO content is a LOUD
+/// reject (the `EvictionRequiresVersion` analog the double previously lacked — it
+/// silently DROPPED `evict_file_paths`).
+async fn eviction_closes_nodes_and_incident_edges_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let v1 = Snapshot::committed(1).expect("committed 1").value();
+
+    // `under` lives at `src/lib.rs` (make_located_node's path); `ext` has no
+    // locator (not under any path) and must SURVIVE the eviction.
+    let under = make_located_node(&artifact, "evc-under", v1, REGION_HEX);
+    let ext = make_node(&artifact, "evc-ext", v1);
+    let mut seed = make_changeset(scope.clone(), vec![under.clone(), ext.clone()]);
+    seed.edges.push(Edge {
+        from: ext.core.id.clone(),
+        to: under.core.id.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
+        scope: scope.clone(),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(Snapshot::new(v1)),
+    });
+    store.apply(seed).await.expect("seed under+ext+edge");
+
+    // Evict `src/lib.rs` in a batch that carries fresh content (so a write
+    // version exists). `under` is retired; its incident edge closes too.
+    let v2 = Snapshot::committed(2).expect("committed 2").value();
+    let mut evict = make_changeset(scope.clone(), vec![make_node(&artifact, "evc-post", v2)]);
+    evict.evict_file_paths.push("src/lib.rs".into());
+    store.apply(evict).await.expect("eviction applies");
+
+    // The under-path node is gone at HEAD; the external node survives.
+    assert!(
+        matches!(
+            store.get_node(&scope, &under.core.id).await,
+            Err(StorageError::NodeNotFound { .. })
+        ),
+        "the evicted under-path node must be closed at HEAD"
+    );
+    store
+        .get_node(&scope, &ext.core.id)
+        .await
+        .expect("the external node must survive the eviction");
+
+    // The incident edge (ext -> under) is closed — no open edge remains at HEAD.
+    let open_edges: Vec<_> = store
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("edge stream item"))
+        .collect()
+        .await;
+    assert!(
+        open_edges.is_empty(),
+        "the incident edge to the evicted node must be closed, found {open_edges:?}"
+    );
+
+    // Eviction with no content to establish a version is a LOUD reject.
+    let store2 = mk().await;
+    let store2: &dyn Storage = &store2;
+    store2.ensure_schema().await.expect("ensure_schema");
+    let mut empty = make_changeset(scope.clone(), Vec::new());
+    empty.evict_file_paths.push("src/lib.rs".into());
+    let err = store2
+        .apply(empty)
+        .await
+        .expect_err("eviction with no content must be rejected");
+    assert!(
+        matches!(err, StorageError::Backend(_)),
+        "eviction-requires-version surfaces as Backend on both backends, got {err:?}"
+    );
+}
+
+/// Port invariant (F-D1-2 item 2, sol-5 construction B — the re-add skip is
+/// OUTCOME-AWARE): a batch that BOTH evicts a `file_path` AND carries a
+/// PRE-CLOSED (`version_end` set) row for a node under that path must still let
+/// eviction retire the node AND close its incident edges. The pre-fix id-only
+/// re-add set counted the pre-closed row as "re-added", skipping the node in
+/// `evict_paths` so it never entered the evicted set — leaving an incident edge
+/// (NOT carried in the batch) OPEN at HEAD while its endpoint node was ABSENT: a
+/// dangling open edge. Only a row RE-OPENING the identity (open window) is the
+/// upsert's to close; a pre-closed restatement is not. Discriminating on BOTH
+/// backends: the incident edge is OPEN pre-fix, CLOSED post-fix.
+async fn eviction_preclosed_readd_still_closes_incident_edge_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let c1 = Snapshot::committed(1).expect("c1").value();
+    let c2 = Snapshot::committed(2).expect("c2");
+    let c3 = Snapshot::committed(3).expect("c3");
+
+    // `victim` lives at src/lib.rs (make_located_node's path); `ext` has no
+    // locator and must survive. Edge ext -> victim is OPEN and NOT re-added by
+    // the eviction batch, so only the eviction's incident-close can retire it.
+    let victim = make_located_node(&artifact, "pcr-victim", c1, REGION_HEX);
+    let ext = make_node(&artifact, "pcr-ext", c1);
+    let mut seed = make_changeset(scope.clone(), vec![victim.clone(), ext.clone()]);
+    seed.edges.push(Edge {
+        from: ext.core.id.clone(),
+        to: victim.core.id.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
+        scope: scope.clone(),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(Snapshot::new(c1)),
+    });
+    store.apply(seed).await.expect("seed victim+ext+edge");
+
+    // Evict src/lib.rs in a batch whose ONLY content is a PRE-CLOSED [c2,c3) row
+    // for `victim` — a historical restatement, NOT a re-open. batch_version = c2
+    // (the max version_start), forward of the open c1 row.
+    let mut restate = make_located_node(&artifact, "pcr-victim", c2.value(), REGION_HEX);
+    restate.version = SnapshotWindow::open(c2).close(c3).expect("close [c2,c3)");
+    let mut evict = make_changeset(scope.clone(), vec![restate]);
+    evict.evict_file_paths.push("src/lib.rs".into());
+    store
+        .apply(evict)
+        .await
+        .expect("pre-closed re-add eviction applies");
+
+    // `victim` is absent at HEAD (both the open c1 window and the restated
+    // [c2,c3) window are closed); `ext` survives.
+    assert!(
+        matches!(
+            store.get_node(&scope, &victim.core.id).await,
+            Err(StorageError::NodeNotFound { .. })
+        ),
+        "the evicted victim must be absent at HEAD even when re-stated pre-closed"
+    );
+    store
+        .get_node(&scope, &ext.core.id)
+        .await
+        .expect("the external node must survive");
+
+    // THE DISCRIMINATOR: the incident edge must be CLOSED — no open edge at HEAD.
+    // Pre-fix the pre-closed re-add kept `victim` out of the evicted set, so this
+    // edge stayed OPEN (dangling), and this assertion failed.
+    let open_edges: Vec<_> = store
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("edge stream item"))
+        .collect()
+        .await;
+    assert!(
+        open_edges.is_empty(),
+        "incident edge to a pre-closed-re-added evicted node must be closed, found {open_edges:?}"
+    );
+}
+
+/// Port invariant (AF7(a) — no overlapping windows on a heterogeneous batch):
+/// re-ingesting an evicted path with a re-added identity at a LOWER version than
+/// another batch node must NOT close the re-added identity's prior window at the
+/// batch MAX (which would overlap the re-added row). The re-added identity is
+/// closed at its OWN new version instead — at any `as_of` exactly ONE window
+/// contains the point. Locked on BOTH backends; the pre-fix blanket close opened
+/// two simultaneously-resolvable rows.
+async fn eviction_reingest_no_overlapping_window_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+
+    let v2 = Snapshot::committed(2).expect("c2").value();
+    let v3 = Snapshot::committed(3).expect("c3").value();
+    let v5 = Snapshot::committed(5).expect("c5").value();
+
+    // Seed the located identity open at v2.
+    let under = make_located_node(&artifact, "ovl-under", v2, REGION_HEX);
+    store
+        .apply(make_changeset(scope.clone(), vec![under.clone()]))
+        .await
+        .expect("seed under@v2");
+
+    // Re-ingest: RE-ADD `under` at v3 (forward) alongside a HIGHER node@v5 (so the
+    // batch MAX is v5), evicting the path. The re-added identity must be closed at
+    // v3 by its own upsert, never at v5 by the eviction.
+    let mut reingest = make_changeset(
+        scope.clone(),
+        vec![
+            make_located_node(&artifact, "ovl-under", v3, REGION_HEX),
+            make_node(&artifact, "ovl-higher", v5),
+        ],
+    );
+    reingest.evict_file_paths.push("src/lib.rs".into());
+    store.apply(reingest).await.expect("re-ingest applies");
+
+    // At committed(4) exactly ONE window of `under` contains the point (the new
+    // [v3, HEAD) row). The buggy blanket close left [v2, v5) open too → 2 rows.
+    let v4 = Snapshot::committed(4).expect("c4");
+    let at_four: Vec<_> = store
+        .nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(v4)),
+            ..Default::default()
+        })
+        .map(|r| r.expect("node stream item"))
+        .filter(|n| {
+            let is_under = n.core.id == under.core.id;
+            async move { is_under }
+        })
+        .collect()
+        .await;
+    assert_eq!(
+        at_four.len(),
+        1,
+        "exactly one window of the re-added identity may contain committed(4) — no overlap"
+    );
+}
+
+/// Port invariant (F-D1 MIN-1 — re-added EDGE eviction skip, edge analog of the
+/// node overlap guard): an eviction batch that RE-ADDS an incident edge at a LOWER
+/// version than another batch node must NOT close the re-added edge at the batch
+/// MAX via `close_incident_edges` — `apply_edge` owns closing it at its OWN new
+/// version. Otherwise the incident close (`[old, MAX)`) and the re-added row
+/// (`[new < MAX, HEAD)`) OVERLAP, resolving two edge windows at one `as_of`.
+/// Locked on BOTH backends; also guards the F-D1 MIN-2 per-node indexed rewrite of
+/// `close_incident_edges` kept the re-add skip.
+async fn eviction_reingest_readded_edge_no_overlapping_window_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let v2 = Snapshot::committed(2).expect("c2").value();
+    let v3 = Snapshot::committed(3).expect("c3").value();
+    let v5 = Snapshot::committed(5).expect("c5").value();
+
+    // `under` is located at src/lib.rs; `ext` (locator-less) survives. Edge
+    // ext -> under is incident to the evicted node.
+    let under = make_located_node(&artifact, "ree-under", v2, REGION_HEX);
+    let ext = make_node(&artifact, "ree-ext", v2);
+    let mk_edge = |version: i64| Edge {
+        from: ext.core.id.clone(),
+        to: under.core.id.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
+        scope: scope.clone(),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(Snapshot::new(version)),
+    };
+    let mut seed = make_changeset(scope.clone(), vec![under.clone(), ext.clone()]);
+    seed.edges.push(mk_edge(v2));
+    store.apply(seed).await.expect("seed under+ext+edge@v2");
+
+    // Re-ingest: evict the path, RE-ADD `under` and the incident edge at v3, with a
+    // HIGHER node@v5 driving the batch MAX. The re-added edge must be closed at v3
+    // by its own upsert, NEVER at v5 by close_incident_edges.
+    let mut reingest = make_changeset(
+        scope.clone(),
+        vec![
+            make_located_node(&artifact, "ree-under", v3, REGION_HEX),
+            make_node(&artifact, "ree-higher", v5),
+        ],
+    );
+    reingest.edges.push(mk_edge(v3));
+    reingest.evict_file_paths.push("src/lib.rs".into());
+    store.apply(reingest).await.expect("re-ingest applies");
+
+    // At committed(4) exactly ONE window of the edge contains the point (the new
+    // [v3, HEAD) row). A non-skipping incident close leaves [v2, v5) open too → 2.
+    let v4 = Snapshot::committed(4).expect("c4");
+    let at_four: Vec<_> = store
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(v4)),
+            ..Default::default()
+        })
+        .map(|r| r.expect("edge stream item"))
+        .filter(|e| {
+            let is_edge = e.from == ext.core.id && e.to == under.core.id;
+            async move { is_edge }
+        })
+        .collect()
+        .await;
+    assert_eq!(
+        at_four.len(),
+        1,
+        "exactly one window of the re-added edge may contain committed(4) — no overlap"
+    );
+}
+
+/// Port invariant (DL-63 ruling 1 — plain `apply` rejects a duplicate NODE
+/// identity): a batch carrying TWO rows for one node identity is a deterministic
+/// caller bug (the ordered in-place upsert clobbers, and its `[open, closed]`
+/// shape slips the eviction re-add filter → dangling open incident edge, PROBE-D).
+/// BOTH backends reject it LOUD as [`StorageError::DuplicateBatchIdentity`] with
+/// ZERO writes — never the old benign last-wins collapse.
+async fn apply_rejects_duplicate_node_identity_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+
+    // The PROBE-D shape: one open row + one pre-closed row for ONE identity at c2.
+    let open_c2 = make_node(&artifact, "dup", 2);
+    let id = open_c2.core.id.clone();
+    let mut closed_c2 = make_node(&artifact, "dup", 2);
+    closed_c2.version = SnapshotWindow::open(Snapshot::new(2))
+        .close(Snapshot::new(3))
+        .expect("close c2 at c3");
+    let err = store
+        .apply(make_changeset(scope.clone(), vec![open_c2, closed_c2]))
+        .await
+        .expect_err("a duplicate node identity in one plain-apply batch must reject");
+    assert!(
+        matches!(err, StorageError::DuplicateBatchIdentity { .. }),
+        "dup node identity reject must be DuplicateBatchIdentity, got {err:?}"
+    );
+    // ZERO writes: the identity was never created.
+    assert!(
+        matches!(
+            store.get_node(&scope, &id).await,
+            Err(StorageError::NodeNotFound { .. })
+        ),
+        "a rejected dup-identity batch must write nothing"
+    );
+}
+
+/// Port invariant (DL-63 ruling 1 — plain `apply` rejects a duplicate EDGE
+/// identity): a batch carrying TWO rows for one edge identity (`[E@c2 open,
+/// E[c2,c3) closed]`) is a deterministic caller bug the ordered in-place edge
+/// upsert would clobber (landing the edge with NO open row). BOTH backends reject
+/// it LOUD as [`StorageError::DuplicateBatchIdentity`] with ZERO edge writes.
+async fn apply_rejects_duplicate_edge_identity_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+
+    let from = make_node(&artifact, "e-from", 2);
+    let to = make_node(&artifact, "e-to", 2);
+    let mk_edge = |version: SnapshotWindow| Edge {
+        from: from.core.id.clone(),
+        to: to.core.id.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
+        scope: scope.clone(),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version,
+    };
+    let mut cs = make_changeset(scope.clone(), vec![from.clone(), to.clone()]);
+    cs.edges
+        .push(mk_edge(SnapshotWindow::open(Snapshot::new(2))));
+    cs.edges.push(mk_edge(
+        SnapshotWindow::open(Snapshot::new(2))
+            .close(Snapshot::new(3))
+            .expect("close c2 at c3"),
+    ));
+    let err = store
+        .apply(cs)
+        .await
+        .expect_err("a duplicate edge identity in one plain-apply batch must reject");
+    assert!(
+        matches!(err, StorageError::DuplicateBatchIdentity { .. }),
+        "dup edge identity reject must be DuplicateBatchIdentity, got {err:?}"
+    );
+    // ZERO writes: neither endpoint node landed (the whole batch is atomic).
+    assert!(
+        matches!(
+            store.get_node(&scope, &from.core.id).await,
+            Err(StorageError::NodeNotFound { .. })
+        ),
+        "a rejected dup-edge batch must write nothing"
+    );
+}
+
+/// Port invariant (DL-63 ruling 2 — restated NODE closes ADJACENT, never
+/// overlapping): a batch that EVICTS a path AND re-states the evicted identity
+/// with a PRE-CLOSED window `[c2,c3)` alongside a HIGHER sibling@c5 must close the
+/// victim's prior open `[c1, ...)` window at the RESTATEMENT's `version_start` (c2),
+/// NOT the batch MAX (c5). The pre-fix blanket close left `[c1, c5)` open while the
+/// upsert landed `[c2, c3)` INSIDE it — TWO windows at as_of c2 (PROBE-A/B). Both
+/// backends now resolve EXACTLY ONE window at every as_of.
+async fn eviction_preclosed_restatement_no_overlap_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let c1 = Snapshot::committed(1).expect("c1").value();
+    let c2 = Snapshot::committed(2).expect("c2");
+    let c3 = Snapshot::committed(3).expect("c3");
+    let c5 = Snapshot::committed(5).expect("c5").value();
+
+    // Victim located open at c1 under src/lib.rs.
+    let victim = make_located_node(&artifact, "victim", c1, REGION_HEX);
+    let vid = victim.core.id.clone();
+    store
+        .apply(make_changeset(scope.clone(), vec![victim]))
+        .await
+        .expect("seed victim@c1");
+
+    // Batch: evict the path + PRE-CLOSED restatement of victim at [c2,c3) + a
+    // higher sibling@c5 driving the batch MAX.
+    let mut restated = make_located_node(&artifact, "victim", c2.value(), REGION_HEX);
+    restated.version = SnapshotWindow::open(c2).close(c3).expect("close c2 at c3");
+    let mut reingest = make_changeset(
+        scope.clone(),
+        vec![restated, make_node(&artifact, "sibling", c5)],
+    );
+    reingest.evict_file_paths.push("src/lib.rs".into());
+    store.apply(reingest).await.expect("re-ingest applies");
+
+    // The overlap killer: at committed(2) EXACTLY ONE victim window contains the
+    // point (the new [c2,c3) row). Pre-fix left [c1,c5) open too → 2.
+    let count_at = |snap: Snapshot| {
+        let scope = scope.clone();
+        let vid = vid.clone();
+        async move {
+            store
+                .nodes(NodeQuery {
+                    scope: Some(scope),
+                    snapshot: Some(SnapshotPredicate::At(snap)),
+                    ..Default::default()
+                })
+                .filter(move |r| {
+                    let keep = r.as_ref().map(|n| n.core.id == vid).unwrap_or(false);
+                    async move { keep }
+                })
+                .count()
+                .await
+        }
+    };
+    assert_eq!(
+        count_at(c2).await,
+        1,
+        "exactly one victim window may contain committed(2) — [c1,c2)+[c2,c3), no overlap"
+    );
+    // The [c1,c2) window still exists (victim present at c1).
+    assert_eq!(
+        count_at(Snapshot::committed(1).expect("c1")).await,
+        1,
+        "exactly one victim window contains committed(1) — the adjacent [c1,c2) row"
+    );
+}
+
+/// Port invariant (DL-63 ruling 2 — restated incident EDGE closes ADJACENT): the
+/// edge analog of the node overlap guard. A batch that evicts an endpoint node AND
+/// re-states the incident edge with a PRE-CLOSED window `[c2,c3)` alongside a
+/// higher sibling@c5 must close the edge's prior open `[c1, ...)` window at the
+/// restatement's `version_start` (c2), NOT the batch MAX (c5). Pre-fix left
+/// `[c1,c5)` open while `apply_edge` upserted `[c2,c3)` inside it → 2 windows at
+/// as_of c2. Both backends now resolve EXACTLY ONE window at every as_of.
+async fn eviction_preclosed_restatement_edge_no_overlap_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let c1 = Snapshot::committed(1).expect("c1").value();
+    let c2 = Snapshot::committed(2).expect("c2");
+    let c3 = Snapshot::committed(3).expect("c3");
+    let c5 = Snapshot::committed(5).expect("c5").value();
+
+    // `endpoint` is located under src/lib.rs (evictable); `ext` (locator-less)
+    // survives. Edge ext -> endpoint is incident to the evicted node.
+    let endpoint = make_located_node(&artifact, "endpoint", c1, REGION_HEX);
+    let ext = make_node(&artifact, "ext", c1);
+    let mk_edge = |version: SnapshotWindow| Edge {
+        from: ext.core.id.clone(),
+        to: endpoint.core.id.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
+        scope: scope.clone(),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version,
+    };
+    let mut seed = make_changeset(scope.clone(), vec![endpoint.clone(), ext.clone()]);
+    seed.edges
+        .push(mk_edge(SnapshotWindow::open(Snapshot::new(c1))));
+    store.apply(seed).await.expect("seed endpoint+ext+edge@c1");
+
+    // Batch: evict the path (retiring `endpoint`) + PRE-CLOSED edge restatement at
+    // [c2,c3) + a higher sibling@c5 driving the batch MAX.
+    let mut reingest = make_changeset(scope.clone(), vec![make_node(&artifact, "sibling", c5)]);
+    reingest
+        .edges
+        .push(mk_edge(SnapshotWindow::open(c2).close(c3).expect("close")));
+    reingest.evict_file_paths.push("src/lib.rs".into());
+    store.apply(reingest).await.expect("re-ingest applies");
+
+    // At committed(2) EXACTLY ONE edge window contains the point (the new [c2,c3)
+    // row). Pre-fix left [c1,c5) open too → 2.
+    let at_two: Vec<_> = store
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::At(c2)),
+            ..Default::default()
+        })
+        .map(|r| r.expect("edge stream item"))
+        .filter(|e| {
+            let is_edge = e.from == ext.core.id && e.to == endpoint.core.id;
+            async move { is_edge }
+        })
+        .collect()
+        .await;
+    assert_eq!(
+        at_two.len(),
+        1,
+        "exactly one edge window may contain committed(2) — [c1,c2)+[c2,c3), no overlap"
+    );
+}
+
+/// Port invariant (M-D1 m1 — same-start restatement + evict SUCCEEDS): the
+/// false-loud asymmetry killer. A batch `{evict path, restate victim[c2,c3),
+/// restate incident edge[c2,c3)}` whose victim/edge open rows ALREADY START at c2
+/// must SUCCEED — the eviction's per-identity `close_at` equals the open row's own
+/// `version_start` (c2), so there is NO forward window to close; the restatement's
+/// in-place upsert owns the row. Pre-fix `evict_paths`/`close_incident_edges`
+/// unconditionally called `close(c2)` on `open(c2)` → false `NonForwardVersion`
+/// reject, while the IDENTICAL batch WITHOUT `evict_file_paths` succeeds via the
+/// same-start in-place branch (apply.rs:1418/1490). Both backends now: apply
+/// succeeds, victim + edge end EXACTLY at `[c2,c3)`, nothing open at HEAD.
+async fn eviction_samestart_restatement_with_evict_succeeds_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let c2 = Snapshot::committed(2).expect("c2");
+    let c3 = Snapshot::committed(3).expect("c3");
+    let c4 = Snapshot::committed(4).expect("c4");
+
+    // Victim's open row STARTS at c2 (the discriminating shape) under src/lib.rs;
+    // `ext` (locator-less) survives eviction. Incident edge ext -> victim open@c2.
+    let victim = make_located_node(&artifact, "victim", c2.value(), REGION_HEX);
+    let vid = victim.core.id.clone();
+    let ext = make_node(&artifact, "ext", c2.value());
+    let mk_edge = |version: SnapshotWindow| Edge {
+        from: ext.core.id.clone(),
+        to: vid.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
+        scope: scope.clone(),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version,
+    };
+    let mut seed = make_changeset(scope.clone(), vec![victim, ext.clone()]);
+    seed.edges.push(mk_edge(SnapshotWindow::open(c2)));
+    store
+        .apply(seed)
+        .await
+        .expect("seed victim+ext+edge open@c2");
+
+    // Batch: evict src/lib.rs + PRE-CLOSED same-start restatement of victim AND the
+    // incident edge at [c2,c3). No higher sibling — batch MAX is c2, so the evict
+    // `close_at` for both is c2, EQUAL to the open rows' `version_start`.
+    let mut restated = make_located_node(&artifact, "victim", c2.value(), REGION_HEX);
+    restated.version = SnapshotWindow::open(c2).close(c3).expect("close c2 at c3");
+    let mut reingest = make_changeset(scope.clone(), vec![restated]);
+    reingest
+        .edges
+        .push(mk_edge(SnapshotWindow::open(c2).close(c3).expect("close")));
+    reingest.evict_file_paths.push("src/lib.rs".into());
+    // Pre-fix: this rejects NonForwardVersion (close(c2) on open(c2)).
+    store
+        .apply(reingest)
+        .await
+        .expect("same-start restatement + evict must SUCCEED (M-D1 m1)");
+
+    // Victim: EXACTLY the restated [c2,c3) window, nothing else.
+    let victim_at = |snap: Snapshot| {
+        let scope = scope.clone();
+        let vid = vid.clone();
+        async move {
+            store
+                .nodes(NodeQuery {
+                    scope: Some(scope),
+                    snapshot: Some(SnapshotPredicate::At(snap)),
+                    ..Default::default()
+                })
+                .filter(move |r| {
+                    let keep = r.as_ref().map(|n| n.core.id == vid).unwrap_or(false);
+                    async move { keep }
+                })
+                .count()
+                .await
+        }
+    };
+    assert_eq!(
+        victim_at(c2).await,
+        1,
+        "victim resolves EXACTLY one window at committed(2) — the restated [c2,c3)"
+    );
+    assert_eq!(
+        victim_at(c3).await,
+        0,
+        "victim window is [c2,c3) — half-open, absent at committed(3)"
+    );
+    assert!(
+        matches!(
+            store.get_node(&scope, &vid).await,
+            Err(StorageError::NodeNotFound { .. })
+        ),
+        "victim must be CLOSED at HEAD — nothing open after the same-start restatement"
+    );
+
+    // Incident edge: EXACTLY the restated [c2,c3) window, nothing open at HEAD.
+    let edges_at = |snap: Snapshot| {
+        let scope = scope.clone();
+        let ext_id = ext.core.id.clone();
+        let vid = vid.clone();
+        async move {
+            store
+                .edges(EdgeQuery {
+                    scope: Some(scope),
+                    snapshot: Some(SnapshotPredicate::At(snap)),
+                    ..Default::default()
+                })
+                .map(|r| r.expect("edge stream item"))
+                .filter(move |e| {
+                    let keep = e.from == ext_id && e.to == vid;
+                    async move { keep }
+                })
+                .collect::<Vec<_>>()
+                .await
+        }
+    };
+    let at_two = edges_at(c2).await;
+    assert_eq!(
+        at_two.len(),
+        1,
+        "incident edge resolves EXACTLY one window at committed(2)"
+    );
+    assert_eq!(
+        at_two[0].version.version_start, c2,
+        "edge window starts at c2"
+    );
+    assert_eq!(
+        at_two[0].version.version_end,
+        Some(c3),
+        "edge window is the restated [c2,c3) — nothing left open"
+    );
+    assert!(
+        edges_at(c4).await.is_empty(),
+        "incident edge is CLOSED at c3 — nothing open at HEAD (committed(4) empty)"
+    );
+}
+
+/// Port invariant (DL-63 ruling 3 — error-precedence parity): a `Structural`
+/// `apply_cas` whose batch has `evict_file_paths` non-empty but ZERO nodes/edges
+/// (no content to establish the eviction version) must yield the SAME typed
+/// variant on BOTH backends. The libsql adapter runs `validate_batch` FIRST
+/// (`EvictionRequiresVersion`, mapped to `Backend`); the double formerly gated
+/// first and surfaced `CasDrift` (missing gated node). Both now surface `Backend`.
+async fn structural_cas_empty_eviction_variant_parity_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+
+    let mut cs = make_changeset(scope.clone(), vec![]);
+    cs.evict_file_paths.push("src/lib.rs".into());
+    let gated = make_node(&artifact, "gated", 1).core.id;
+    let err = store
+        .apply_cas(
+            cs,
+            CasExpectation {
+                node_id: gated,
+                expected_version_start: Snapshot::new(1),
+                intent: CasIntent::Structural {
+                    expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
+                },
+            },
+        )
+        .await
+        .expect_err("empty-content eviction CAS must reject");
+    assert!(
+        matches!(err, StorageError::Backend(_)),
+        "empty-content eviction CAS must be Backend (EvictionRequiresVersion), not the gate's CasDrift, got {err:?}"
+    );
+}
+
+/// Port invariant (AF7(b) probe6 — eviction is forward-only guarded): an eviction
+/// whose write version is NOT strictly forward of an open row under the path is a
+/// LOUD reject with ZERO writes, never the corrupt backward `[start, version)`
+/// window the blanket UPDATE silently wrote. Locked on BOTH backends.
+async fn eviction_backward_version_rejected_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+
+    let v5 = Snapshot::committed(5).expect("c5").value();
+    let v2 = Snapshot::committed(2).expect("c2").value();
+
+    // Seed a located row open at v5 under the path.
+    let under = make_located_node(&artifact, "bwd-under", v5, REGION_HEX);
+    store
+        .apply(make_changeset(scope.clone(), vec![under.clone()]))
+        .await
+        .expect("seed under@v5");
+
+    // Evict the path in a batch whose only content is a NEW node@v2 — batch MAX is
+    // v2, BEHIND the open v5 row. Closing v5 at v2 is backward → LOUD reject.
+    let mut backward = make_changeset(scope.clone(), vec![make_node(&artifact, "bwd-new", v2)]);
+    backward.evict_file_paths.push("src/lib.rs".into());
+    let err = store
+        .apply(backward)
+        .await
+        .expect_err("a backward eviction close must be rejected");
+    assert!(
+        matches!(err, StorageError::Backend(_)),
+        "backward eviction reject surfaces as Backend on both backends, got {err:?}"
+    );
+
+    // Zero writes: the v5 row is untouched (still open) and the new node is absent.
+    let head = store
+        .get_node(&scope, &under.core.id)
+        .await
+        .expect("the v5 row must survive the rejected eviction");
+    assert_eq!(head.version.version_start, Snapshot::new(v5));
+    assert!(
+        matches!(
+            store
+                .get_node(&scope, &make_node(&artifact, "bwd-new", v2).core.id)
+                .await,
+            Err(StorageError::NodeNotFound { .. })
+        ),
+        "the rejected batch's new node must not survive"
+    );
+}
+
+/// Port invariant (AF7(c) — a Structural CAS rejects working-band EDGES): the
+/// `Structural` GDD arm exempts working-band NODES (the legit edit) but edges have
+/// no working residue (promote/reconcile touch only nodes), so a working-band edge
+/// would strand forever. Both backends reject it LOUD as
+/// [`StorageError::WorkingBandApply`] with ZERO writes.
+async fn structural_cas_rejects_working_band_edge_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let committed = Snapshot::committed(2).expect("c2").value();
+
+    // Seed a located, byte-addressable node the Structural CAS can gate on.
+    let gated = make_located_node(&artifact, "swbe-gated", committed, REGION_HEX);
+    store
+        .apply(make_changeset(scope.clone(), vec![gated.clone()]))
+        .await
+        .expect("seed gated node");
+
+    // A working-band edge snapshot: band 1, off the committed boundary.
+    let working = Snapshot::committed(1).expect("c1").value() + 1;
+    let other = make_node(&artifact, "swbe-other", committed).core.id;
+    let mut cs = make_changeset(
+        scope.clone(),
+        vec![make_located_node(
+            &artifact,
+            "swbe-gated",
+            committed,
+            REGION_HEX,
+        )],
+    );
+    cs.edges.push(Edge {
+        from: gated.core.id.clone(),
+        to: other,
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
+        scope: scope.clone(),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(Snapshot::new(working)),
+    });
+    let expect = CasExpectation {
+        node_id: gated.core.id.clone(),
+        expected_version_start: Snapshot::new(committed),
+        intent: CasIntent::Structural {
+            expected_region_hash: HashHex::parse(REGION_HEX).expect("hex"),
+        },
+    };
+    let err = store
+        .apply_cas(cs, expect)
+        .await
+        .expect_err("a Structural CAS with a working-band edge must be rejected");
+    assert!(
+        matches!(err, StorageError::WorkingBandApply { version_start } if version_start == working),
+        "working-band edge reject is typed WorkingBandApply carrying the offender, got {err:?}"
+    );
+}
+
+/// Port invariant (AF7(c), F-D1-2 item 1 — a Structural CAS rejects an edge closed
+/// INTO a working band): the Structural arm's edge guard scans BOTH window ends,
+/// not just `version_start`. A committed-`version_start` edge whose `version_end`
+/// lands in a GDD working band is the reconcile-RESURRECTION shape (the next
+/// ingest would re-open the closed window) — it must reject LOUD with ZERO writes
+/// on BOTH backends. The pre-existing START-offender test could not catch a
+/// regression that dropped the `version_end` leg of the Structural-CAS edge scan;
+/// this END-offender test locks it.
+async fn structural_cas_rejects_working_band_edge_version_end_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let committed = Snapshot::committed(2).expect("c2").value();
+
+    // Seed a located, byte-addressable node the Structural CAS can gate on.
+    let gated = make_located_node(&artifact, "swbee-gated", committed, REGION_HEX);
+    store
+        .apply(make_changeset(scope.clone(), vec![gated.clone()]))
+        .await
+        .expect("seed gated node");
+
+    // Committed START (c1, on the band boundary — NOT itself an offender), closed
+    // into the working band END: base band 1, seq 1 (`N*SCALE + 1`).
+    let start = Snapshot::committed(1).expect("c1").value();
+    let working_end = start + 1;
+    let other = make_node(&artifact, "swbee-other", committed).core.id;
+    let mut cs = make_changeset(
+        scope.clone(),
+        vec![make_located_node(
+            &artifact,
+            "swbee-gated",
+            committed,
+            REGION_HEX,
+        )],
+    );
+    cs.edges.push(Edge {
+        from: gated.core.id.clone(),
+        to: other,
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
+        scope: scope.clone(),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(Snapshot::new(start))
+            .close(Snapshot::new(working_end))
+            .expect("close forward into the working band"),
+    });
+    let expect = CasExpectation {
+        node_id: gated.core.id.clone(),
+        expected_version_start: Snapshot::new(committed),
+        intent: CasIntent::Structural {
+            expected_region_hash: HashHex::parse(REGION_HEX).expect("hex"),
+        },
+    };
+    let err = store
+        .apply_cas(cs, expect)
+        .await
+        .expect_err("a Structural CAS with an edge closed into the working band must be rejected");
+    assert!(
+        matches!(err, StorageError::WorkingBandApply { version_start } if version_start == working_end),
+        "closed-into-working-band edge reject is typed WorkingBandApply carrying the END, got {err:?}"
+    );
+}
+
+/// Port invariant (AF7(i) — atomic, monotonic head advance): raising an
+/// artifact's `latest_version` is lost-update-free and band-monotonic on BOTH
+/// backends. A lower candidate never regresses the head (both directions
+/// checked), a higher one advances it, a fresh artifact is seeded, and
+/// `display_name` is preserved.
+async fn advance_latest_version_monotonic_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+
+    // Fresh artifact seeds at the candidate.
+    let seeded = store
+        .advance_artifact_latest_version(&artifact, Snapshot::committed(3).expect("c3"))
+        .await
+        .expect("seed advance");
+    assert_eq!(seeded.latest_version, Snapshot::committed(3).expect("c3"));
+
+    // Give it a real display_name via the ordinary upsert path.
+    store
+        .upsert_artifact(
+            &artifact,
+            &hylla_storage::ArtifactMeta {
+                display_name: "Named".to_string(),
+                latest_version: Snapshot::committed(3).expect("c3"),
+            },
+        )
+        .await
+        .expect("name it");
+
+    // A LOWER candidate must NOT regress the head, and preserves the name.
+    let regressed = store
+        .advance_artifact_latest_version(&artifact, Snapshot::committed(1).expect("c1"))
+        .await
+        .expect("lower advance");
+    assert_eq!(
+        regressed.latest_version,
+        Snapshot::committed(3).expect("c3"),
+        "a lower candidate must never regress the recorded head"
+    );
+    assert_eq!(regressed.display_name, "Named");
+
+    // A HIGHER candidate advances, still preserving the name.
+    let advanced = store
+        .advance_artifact_latest_version(&artifact, Snapshot::committed(7).expect("c7"))
+        .await
+        .expect("higher advance");
+    assert_eq!(advanced.latest_version, Snapshot::committed(7).expect("c7"));
+    assert_eq!(advanced.display_name, "Named");
+}
+
+/// Port invariant (F-D1 M1 — band-aware advance + working-band reject, BACKEND
+/// PARITY): the head advance compares committed BANDS, not raw packed values, and
+/// rejects a working-band candidate LOUD on BOTH backends. FAILS on the pre-fix
+/// libsql adapter, whose raw `MAX(latest_version, excluded)` upsert (a) ADVANCED
+/// a committed head to a raw-larger WORKING-band candidate and (b) advanced a
+/// raw-larger band-0 candidate the band-compare no-ops — both divergences the
+/// port double never had. Locks the two backends to identical behavior.
+async fn advance_latest_version_working_band_and_band_parity_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+
+    // Seed a committed head at band 1 (raw 1_000_000).
+    let head = store
+        .advance_artifact_latest_version(&artifact, Snapshot::committed(1).expect("c1"))
+        .await
+        .expect("seed committed band-1 head");
+    assert_eq!(head.latest_version, Snapshot::committed(1).expect("c1"));
+
+    // A WORKING-band candidate (band 1, off boundary, raw 1_000_007) raw-EXCEEDS
+    // the committed head — the pre-fix libsql upsert advanced to it. It must now
+    // be a typed reject on BOTH backends, ZERO head change.
+    let working = Snapshot::new(Snapshot::committed(1).expect("c1").value() + 7);
+    let err = store
+        .advance_artifact_latest_version(&artifact, working)
+        .await
+        .expect_err("a working-band candidate must be rejected on every backend");
+    assert!(
+        matches!(err, StorageError::ArtifactAdvanceWorkingBand { candidate } if candidate == working.value()),
+        "working-band candidate reject must be the typed variant carrying the offender, got {err:?}"
+    );
+    let after = store
+        .get_artifact(&artifact)
+        .await
+        .expect("head survives the rejected working-band advance");
+    assert_eq!(
+        after.latest_version,
+        Snapshot::committed(1).expect("c1"),
+        "a rejected working-band candidate must not move the head"
+    );
+
+    // BAND-0 parity: legacy RAW sub-`SCALE` band-0 heads (`Snapshot::new(1..)`,
+    // NOT working-band residue — `< SCALE`) compare by band, not raw value. On a
+    // FRESH artifact seed a raw band-0 head at 5, then advance with a raw-LARGER
+    // band-0 candidate 7: both are band 0, so the band-compare no-ops on BOTH
+    // backends. The pre-fix libsql raw `MAX(5, 7)` ADVANCED the head to 7 — the
+    // exact divergence from the band-aware double this locks out.
+    let legacy = ArtifactRef::new("github.com/hylla-io/fd1-m1-band0", "main").expect("ref");
+    let seeded = store
+        .advance_artifact_latest_version(&legacy, Snapshot::new(5))
+        .await
+        .expect("seed raw band-0 head at 5");
+    assert_eq!(seeded.latest_version, Snapshot::new(5));
+    let noop = store
+        .advance_artifact_latest_version(&legacy, Snapshot::new(7))
+        .await
+        .expect("raw band-0 candidate is a clean band-compared no-op");
+    assert_eq!(
+        noop.latest_version,
+        Snapshot::new(5),
+        "a same-band (band-0) raw-larger candidate must NOT advance the head on either backend"
+    );
+}
+
+/// Port invariant (F-D1 M3+M5 — a `VeracityWrite` rejects a LIVE GDD working open
+/// row, ANCHORED **or** UNNAMED-sibling): a concurrent `advance_working` may move
+/// a node into a working band after the wire's phase-1 check; the CAS gate must
+/// reject the working open row LOUD (`CasDrift`), never close a live working row
+/// into the committed band. Covers BOTH the anchored root (M5) and an UNNAMED
+/// batch sibling (M3 — the class the pre-fix anchors-only gate missed).
+///
+/// CAPABILITY-STYLE: the working open row is set up via `advance_working`; an
+/// adapter without the working band (the in-process double) rejects that with
+/// `WorkingAdvanceUnsupported` — asserted, then returns (the double's M3 mirror is
+/// locked by its own self-test). A capable adapter (embedded libsql) exercises the
+/// real `CasDrift`. FAILS on the pre-fix libsql gate for the UNNAMED-sibling case.
+async fn veracity_write_rejects_working_open_row_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let committed = Snapshot::committed(2).expect("c2");
+
+    // Located root + located sibling, both committed at v2 (advance_working needs a
+    // region-anchored open row to CAS against).
+    let root = make_located_node(&artifact, "vwor-root", committed.value(), REGION_HEX);
+    let sib = make_located_node(&artifact, "vwor-sib", committed.value(), REGION_HEX);
+    let root_id = root.core.id.clone();
+    let sib_id = sib.core.id.clone();
+    let root_hash = root.core.content_fingerprint();
+    store
+        .apply(make_changeset(scope.clone(), vec![root, sib]))
+        .await
+        .expect("seed committed located root + sibling");
+
+    // Move the SIBLING into a working band via advance_working (the concurrent
+    // GDD edit). Capability probe: the double cannot — assert + return.
+    let advanced = store
+        .advance_working(WorkingAdvance {
+            node: make_located_node(&artifact, "vwor-sib", 0, REGION_HEX),
+            expected_snapshot: committed,
+            expected_region_hash: HashHex::parse(REGION_HEX).expect("hex"),
+        })
+        .await;
+    match advanced {
+        Err(StorageError::WorkingAdvanceUnsupported) => return,
+        Ok(r) => assert!(
+            r.new_snapshot.is_working(),
+            "sibling now at a working snapshot"
+        ),
+        Err(other) => panic!("unexpected advance_working error: {other}"),
+    }
+
+    // A VeracityWrite anchored ONLY on the committed root, but whose batch carries
+    // the UNNAMED sibling at a forward COMMITTED snapshot (v3). The root's open row
+    // is committed (gate passes it); the sibling's open row is a LIVE working band.
+    // Pre-fix: the anchors-only gate never checks the sibling, so apply closes its
+    // working row into the committed band and returns Ok. Post-fix: CasDrift.
+    let mut root3 = make_located_node(
+        &artifact,
+        "vwor-root",
+        Snapshot::committed(3).expect("c3").value(),
+        REGION_HEX,
+    );
+    root3.core.veracity = Some(0.7);
+    let sib3 = make_located_node(
+        &artifact,
+        "vwor-sib",
+        Snapshot::committed(3).expect("c3").value(),
+        REGION_HEX,
+    );
+    let mut anchors = std::collections::BTreeMap::new();
+    anchors.insert(
+        root_id.clone(),
+        VeracityAnchor {
+            expected_version_start: committed,
+            expected_content_hash: root_hash,
+        },
+    );
+    let expect = CasExpectation {
+        node_id: root_id.clone(),
+        expected_version_start: committed,
+        intent: CasIntent::VeracityWrite { anchors },
+    };
+    let err = store
+        .apply_cas(make_changeset(scope.clone(), vec![root3, sib3]), expect)
+        .await
+        .expect_err("an unnamed sibling on a live working open row must reject");
+    assert!(
+        matches!(err, StorageError::CasDrift { ref id, .. } if id == &sib_id),
+        "the reject must be CasDrift naming the working-band sibling, got {err:?}"
+    );
+
+    // ZERO writes: the sibling's working row is untouched (still working at HEAD),
+    // the root's veracity was never set.
+    let sib_head = store
+        .get_node(&scope, &sib_id)
+        .await
+        .expect("sibling working row survives the rejected veracity write");
+    assert!(
+        sib_head.version.version_start.is_working(),
+        "the live working sibling row must not be closed into the committed band"
+    );
+    let root_head = store
+        .get_node(&scope, &root_id)
+        .await
+        .expect("root HEAD after reject");
+    assert_eq!(
+        root_head.core.veracity, None,
+        "the rejected veracity write set no value"
+    );
 }

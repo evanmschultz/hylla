@@ -136,6 +136,25 @@ pub enum LibsqlError {
         version_start: i64,
     },
 
+    /// A plain [`LibsqlStorage::apply`] batch (the GENERAL write unit) carried
+    /// TWO+ rows for ONE node/edge identity (DL-63 ruling 1). The ordered
+    /// `ON CONFLICT (… version_start) DO UPDATE` upsert would resolve them as a
+    /// silent in-place clobber whose outcome depends on batch order — a
+    /// `[V@c2 open, V[c2,c3) closed]` pair lands the identity with NO open row yet
+    /// slips the per-row eviction re-add filter, stranding a dangling open
+    /// incident edge (runtime-proven PROBE-D). Rejected LOUD, ZERO writes, so
+    /// per-identity outcome stays well-defined. Distinct from
+    /// [`Self::CasDrift`] (raised for the same shape on the `apply_cas` path) so a
+    /// plain-apply caller branches on a non-CAS variant; mirrors
+    /// [`hylla_storage::StorageError::DuplicateBatchIdentity`].
+    #[error("apply batch has a duplicate identity, no writes performed: {id} ({detail})")]
+    DuplicateBatchIdentity {
+        /// The first duplicated node/edge identity (edge names its `from`).
+        id: NodeId,
+        /// Which identity duplicated, for diagnostics only.
+        detail: String,
+    },
+
     /// A snapshot-window transition was invalid (e.g. attempting to close a
     /// window at a non-forward snapshot).
     #[error("snapshot window transition invalid: {0}")]
@@ -198,6 +217,20 @@ pub enum LibsqlError {
     /// [`hylla_storage::StorageError::WorkingAdvanceEmptySet`].
     #[error("advance_working_set was given an empty request set")]
     WorkingAdvanceEmptySet,
+
+    /// `advance_artifact_latest_version` was handed a candidate in a GDD
+    /// *working band* (`>= SCALE`, off a committed `SCALE` boundary). A head
+    /// advance records committed identity only, so this is a LOUD zero-write
+    /// reject — the old raw-`MAX` upsert would have ADVANCED the head to the
+    /// working-band value (F-D1 M1), diverging from the band-aware double. Mirrors
+    /// [`hylla_storage::StorageError::ArtifactAdvanceWorkingBand`].
+    #[error(
+        "advance_artifact_latest_version rejected: candidate {candidate} is a GDD working band (>= SCALE, off a committed boundary)"
+    )]
+    ArtifactAdvanceWorkingBand {
+        /// The offending packed candidate snapshot value.
+        candidate: i64,
+    },
 
     /// An adapter-internal libsql failure (driver, SQL syntax, IO).
     #[error("libsql backend error: {0}")]
@@ -267,6 +300,9 @@ impl From<LibsqlError> for hylla_storage::StorageError {
             LibsqlError::CasDrift { id, detail } => {
                 hylla_storage::StorageError::CasDrift { id, detail }
             }
+            LibsqlError::DuplicateBatchIdentity { id, detail } => {
+                hylla_storage::StorageError::DuplicateBatchIdentity { id, detail }
+            }
             LibsqlError::SnapshotVersionConflict { artifact, snapshot } => {
                 hylla_storage::StorageError::SnapshotVersionConflict { artifact, snapshot }
             }
@@ -281,6 +317,9 @@ impl From<LibsqlError> for hylla_storage::StorageError {
             }
             LibsqlError::WorkingBandApply { version_start } => {
                 hylla_storage::StorageError::WorkingBandApply { version_start }
+            }
+            LibsqlError::ArtifactAdvanceWorkingBand { candidate } => {
+                hylla_storage::StorageError::ArtifactAdvanceWorkingBand { candidate }
             }
             other => hylla_storage::StorageError::Backend(Box::new(other)),
         }
@@ -369,6 +408,16 @@ impl Storage for LibsqlStorage {
 
     async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
         LibsqlStorage::list_artifacts(self)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn advance_artifact_latest_version(
+        &self,
+        r: &ArtifactRef,
+        candidate: hylla_model::Snapshot,
+    ) -> Result<ArtifactMeta, StorageError> {
+        LibsqlStorage::advance_artifact_latest_version(self, r, candidate)
             .await
             .map_err(StorageError::from)
     }
