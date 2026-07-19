@@ -1,34 +1,46 @@
-# HANDOFF — next session (2026-07-19 · Group D IN FLIGHT · main = f8e08cb+ · resume = §0b)
+# HANDOFF — next session (2026-07-19 · Group D ~⅔ · main = 1c87e8a · CLEAN STOP · resume = §0b)
 
-## 0b. GROUP-D MID-FLIGHT STATE (2026-07-19, supersedes §2/§3 sequencing below)
+## 0b. GROUP-D RESUME STATE (2026-07-19 clean stop; supersedes §2/§3 sequencing below)
 
-- **DL-60..70 logged** (fork ratifications, per-wave verdicts, all rulings). Decisions log =
-  the authoritative wave-by-wave record; read DL-60 then forward.
-- **COMMITTED**: SD1 (7198e12) · G12a-claude (586cdd6) · L1+F-L1 (3d694a2) · G12a-2
-  codex/omp (388d1ad) · **D1 storage-hardening** (71e6c27, 5 QA rounds) · D1c fe-api
-  (71b1b02) · **D1b ingest** (f556022) — AF7(i) arc CLOSED end-to-end. **B1 bage LSP pool
-  SHIPPED**: lsp-pool branch 0bd07db pushed, **PR #39 open**, dev merges (merge-commit).
-- **UNCOMMITTED LANE (large, deliberate)**: the whole D3s working-band substrate
-  (D3s-1a + F-D3s-1a-2 + D3s-1b items B/C/E/F + D3s-2) lives uncommitted in the tree;
-  commits as ONE unit after wave-11 dual-green + 5-crate gate (DL-70).
-- **IN FLIGHT: wave 11** (run wf_36279f12-22a): W11-1 promote-re-stamp/(N+1)*SCALE closes +
-  band>=1 + abandon-onto-port + reconcile end-scan + PromoteReport.other_working_bands ∥
-  W11-2 gdd next_working clamp + item-D clobber-guard re-land + search At-arm ruling-3
-  exclusion + committed-At coherence + artifact-scope mint enforcement. Both fable-falsified.
-- **NEXT after wave-11 green**: commit D3s series → D3 (4 mode-2 MCP legs; brief carries:
-  corpus-sentinel ArtifactRef for corpus-scope metadata (DL-70 r5), reingest id()→identity()
-  migration when folds carry edge ops) ∥ D2 (AF8 id↔scope + window sanity incl backward
-  caller windows + committedness on upsert_artifact input) → D4 (G14-C) → D5 (G13
-  hylla_gdd_commit, gix-through-Hylla per DL-60) → D6 (shadow over working band; retires
-  shadow.rs laundering) → D7/D8 → L2 → CR1-3 → G12b/c/d.
-- New DEFERRED rows: AF16 (same-band ingest TOCTOU), AF17 (adapter Clone shared-conn txn).
-- Workspace nextest pre-push gate: first run tripped the KNOWN HK7 serve-probe flake under
-  build load (PASS isolated 0.6s) — re-run `--no-fail-fast --test-threads=4` on a QUIET
-  machine before push; push per green group (DL-24) still standing.
-- QA telemetry this session: falsifiers EXECUTED counterexamples in 9/9 risky rounds
-  (sqlite3 divergence, overlap corruption, dup-identity resurrection, dead-server poisoning,
-  band-0 bypass, promoted-history resurrection); fix-the-class rule held — every class
-  ended by a structural close, never a patch. Zero unverified sol findings accepted.
+- **STOPPING POINT = main `1c87e8a` (D3s committed), tree CLEAN, graphify FRESH** (stamped
+  built_at_commit=1c87e8a, 13368n/31530e, zero src newer). Decisions log DL-60..78 =
+  authoritative wave-by-wave record; read DL-60 forward.
+- **COMMITTED THIS SESSION**: SD1 (7198e12) · G12a-claude (586cdd6) · L1+F-L1 (3d694a2) ·
+  G12a-2 codex/omp (388d1ad) · **D1 storage-hardening** (71e6c27) · D1c fe-api (71b1b02) ·
+  **D1b ingest** (f556022) — AF7(i) arc CLOSED · **D3s working-band substrate** (1c87e8a,
+  +7899 LOC, ~40 invariant tests, 9 adversarial rounds, 4 BLOCKERs + 14 executed MAJORs
+  closed pre-commit). **B1 bage LSP pool SHIPPED**: lsp-pool 0bd07db pushed, **PR #39 OPEN**
+  (dev merges, merge-commit not squash).
+- **NOT pushed yet**: main is ahead of origin by this session's commits — push per green
+  group (DL-24 standing consent) once the workspace gate is confirmed green on a quiet
+  machine (`cargo nextest run --workspace --test-threads=4 --no-fail-fast`; watch the HK7
+  serve-probe flake — PASS isolated 0.6s, only fails under cold-build CPU contention).
+- **DISCARDED (re-run next session)**: wave-12 D3 ∥ D2 was mid-build and non-compiling
+  (reingest.rs id()→identity() half-migrated) — restored to HEAD, NOT committed. Briefs
+  live in the wave-12 workflow script (`.../workflows/scripts/group-d-wave12-*.js`); rulings
+  intact. Just re-dispatch.
+- **NEXT (D3 ∥ D2, then serial)**: **D3** = 4 mode-2 graph_edit MCP legs over the substrate
+  (add_node→Open, add_edge→EdgeOpen, remove_edge→EdgeClose, update_metadata→content_hash
+  Advance); trust-gated, registry↔router parity, flip planned:false; corpus-scope metadata
+  rides the corpus-SENTINEL ArtifactRef (DL-70 r5, U2 idiom in hylla-concept); MANDATORY
+  rider = migrate hylla-gdd reingest.rs test helpers op.id()→identity() (panics on edge ops,
+  reingest.rs:1877/1894/1964/1972) BEFORE any fold carries edge ops. **D2** = AF8 id↔scope
+  coherence + window sanity (backward/negative/i64::MIN ends — DL-78 F1 executed, DL-63/67
+  routed) + model-side committedness helper; hylla-model is LEAF, check all consumers
+  compile. Then → **D4** (G14-C write authority) → **D5** (G13 hylla_gdd_commit,
+  gix-through-Hylla per DL-60 fork-3) → **D6** (shadow over working band; retires shadow.rs
+  HEAD-unpinned laundering — sol-3 routed) → **D7/D8** (worktree session + abandon/crash) →
+  **L2** (GDD LSP refusal gate) → **CR1-3** → **G12a-final/b/c/d** (THE dogfood proof).
+- **DEFERRED rows added this session**: AF16 (concurrent same-committed-band ingest TOCTOU),
+  AF17 (libsql adapter Clone shares one connection — IMMEDIATE txn excludes connections not
+  clones). Plus routed: D2 owns the backward-window model-validation class; D6 owns shadow.rs
+  working-row laundering; AF7(g) ungated-Structural-sibling stays the trait-doc'd KNOWN WINDOW.
+- **METHOD that worked (keep it)**: RISKY storage/GDD units = opus build / fable falsification
+  + sol xhigh lens + EXECUTED probe-harness (path-dep bin crate in scratchpad running real
+  libsql ops). Probes out-caught static review EVERY round; fix-the-CLASS (not the instance)
+  ended each class in one structural close. Falsifiers executed counterexamples in ~14/14
+  risky rounds. HARD-won gotcha: NEVER run concurrent `cargo nextest` invocations — they
+  oversubscribe CPU and manufacture false 90s timeouts (recurred all session; one -j4 run).
 
 > THE resume doc. Method: Workflow-tool orchestration; adversarial pairs (proof ∥ falsification);
 > **RISKY units get BOTH the sol/xhigh lens AND an executed probe harness** (path-dep bin crate in
