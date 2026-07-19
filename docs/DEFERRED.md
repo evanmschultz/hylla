@@ -189,3 +189,11 @@ concurrent ingest runs: two committed(N) ingests can both read head committed(N-
 succeed, the second rewrites the first's rows in place at one snapshot. Pre-existing
 read-check-then-apply class (predates D1b; sol S3, byte-verified). Fix = ingest-level
 per-(artifact,branch) serialization or apply-embedded forward guard. G6/G9 adjacency unit.
+
+## AF17 · libsql adapter Clone shares ONE connection — IMMEDIATE txn excludes connections, not clones (routed 2026-07-19, DL-69)
+#[derive(Clone)] LibsqlStorage (lib.rs:375) clones share the connection: BEGIN IMMEDIATE in
+apply/apply_cas/advance_working_set excludes OTHER connections; concurrent ops on clones of
+the same handle can enter/observe an open fold txn (partial-state reads; rolled back writes).
+Pre-existing adapter-wide posture since F5/DL-5, not caller-reachable in current single-writer
+wiring. Fix = per-op connection pool or a write-serializing mutex on the handle. D6/adapter-
+concurrency lane.

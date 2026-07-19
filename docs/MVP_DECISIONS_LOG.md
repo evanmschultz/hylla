@@ -1506,3 +1506,35 @@ rulings (fix-the-class):**
 5. Crate-root pub use for the new working-edge types (builder-flagged 1-line consistency,
    hylla-storage/src/lib.rs was out of its allowlist) rides F-D3s-1a-2.
 Wave-9 = F-D3s-1a-2 (fable falsification + sol + probes). D3s-1b ∥ D3s-2 gated on it.
+
+## DL-69 · F-D3s-1a-2 verdicts + band-0 ruling + wave-10 dispatch (orch, 2026-07-19)
+Proof PASS (all DL-68 rulings byte-verified, 15 discriminators, P1/P2/S1 probe shapes dead);
+falsification FAIL on ONE executed MAJOR + 3 ROUTED + 2 NIT + 2 refuted-sol.
+**RULINGS:**
+1. **Band-0 (the MAJOR)**: the working-band predicate is SINGLE-SOURCED — one pub(crate)
+   helper (canonical semantics: v>=SCALE && v%SCALE!=0; values 1..SCALE-1 = legacy committed
+   band-0 content, NEVER working) used by apply, reconcile, AND advance; advance
+   Open/EdgeOpen/Close/EdgeClose treat band-0 values as COMMITTED (typed reject on
+   open-mint; CommittedClose on close). Snapshot::working(0,seq) = typed reject at advance
+   (working bands start at N>=1 — reconcile.rs:47 invariant now enforced, not assumed);
+   model doc states the band>=1 invariant. Executed B0-CLOSE/B0-MINT shapes = tests.
+2. **Node close-of-committed RATIFIED as built** (builder's interpretation call CORRECT):
+   DL-68 r1 Part B amended — node Close of a committed row is the shipped DL-11 GDD
+   delete-of-committed path (run_delete_file, first-edit-delete) and STAYS; the
+   committed-close reject is EDGE-ONLY (edges are mint-only until D3s-2). Locked by the
+   existing close_of_committed_row_invisible_at_head test.
+3. **Retro-band ghost** (executed RETRO: fresh identity opened working(1,1) visible at
+   as_of committed(2)) → D3s-2 read-predicate item: committed as_of/At() time-travel reads
+   EXCLUDE working-band rows (nodes AND edges); HEAD + working-pinned reads keep them (the
+   working band IS the live overlay). Per-identity forward guard stays as ruled.
+4. **Shared-conn Clone txn posture** (sol-1, pre-existing since F5): → DEFERRED **AF17**.
+5. NITs: dedup-before-validation error-name corner → fixed in wave-10 (validation precedes
+   dedup or dedup keys the validated identity); scope-less WorkingAdvance/WorkingEdgeAdvance
+   errors = consistent with node precedent, doc-noted, revisit only when a multi-scope fold
+   caller exists.
+**Wave-10 = D3s-1b+fix ∥ D3s-2** (disjoint files enforced): D3s-1b+fix owns advance.rs,
+apply.rs, traits.rs docs, contract.rs, self_test.rs (content_hash node arm + DL-62 P2/P3
+folded guards + reject_working_band_edges permit-rework + residue-doc supersede + DL-65
+comment refs + ruling-1 band-0 single-source + NIT dedup order); D3s-2 owns promote.rs,
+reconcile.rs, abandon primitive + ruling-3 read predicate + its OWN new test file
+(tests/working_edge_lifecycle.rs) — NEVER contract.rs/self_test.rs (1b owns those).
