@@ -85,6 +85,17 @@ pub enum SettingsError {
         path: String,
     },
 
+    /// `lsp_get(language)` found no registered server. BYO-ONLY: Hylla ships
+    /// ZERO default LSP configs (UNIT L1, DL-60 fork 7), so an absent language
+    /// is a hard, typed miss carrying the exact lookup key — the L2 gate
+    /// branches on this variant to refuse/prompt, NEVER silently substitutes a
+    /// built-in fallback the caller could mistake for a real registration.
+    #[error("no LSP server registered for language {language:?}")]
+    LspNotRegistered {
+        /// The language key that had no `lsp_servers` row.
+        language: String,
+    },
+
     /// An underlying libsql driver failure (SQL, IO, or a `CHECK`/constraint
     /// violation — e.g. `json_valid` rejecting a malformed `definition`).
     #[error("settings.db backend error: {0}")]

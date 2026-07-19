@@ -22,6 +22,7 @@
 mod error;
 mod event_log;
 mod harness;
+mod lsp;
 mod migrate;
 mod prompt;
 mod settings;
@@ -32,6 +33,7 @@ mod workflow;
 pub use error::SettingsError;
 pub use event_log::EventRow;
 pub use harness::{ApiAuthMode, HarnessProfile, OutputMode};
+pub use lsp::LspServer;
 pub use migrate::SCHEMA_VERSION;
 pub use prompt::PromptTemplate;
 pub use settings::SettingEntry;
@@ -90,8 +92,8 @@ mod tests {
     use super::*;
 
     /// Acceptance (a): a fresh open migrates through every step to
-    /// `user_version = SCHEMA_VERSION` (v3), creating all base + trust +
-    /// event-log tables, and re-opening the same file is idempotent.
+    /// `user_version = SCHEMA_VERSION` (v4), creating all base + trust +
+    /// event-log + lsp tables, and re-opening the same file is idempotent.
     #[tokio::test]
     async fn fresh_open_creates_tables_at_current_version() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -102,7 +104,7 @@ mod tests {
 
         let v = pragma_user_version(&db).await;
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(v, 3);
+        assert_eq!(v, 4);
 
         for table in [
             "settings",
@@ -111,6 +113,7 @@ mod tests {
             "workflow_defs",
             "trusted_paths",
             "workflow_events",
+            "lsp_servers",
         ] {
             let mut rows = db
                 .conn()
@@ -150,7 +153,7 @@ mod tests {
             err,
             SettingsError::UnsupportedSchemaVersion {
                 found: 999,
-                supported: 3
+                supported: 4
             }
         ));
     }
@@ -182,9 +185,9 @@ mod tests {
             .expect("seed v1");
         }
 
-        // Open migrates 1 -> 3 (through the v2 + v3 steps).
+        // Open migrates 1 -> 4 (through the v2 + v3 + v4 steps).
         let db = SettingsDb::open(&path).await.expect("open v1 file");
-        assert_eq!(pragma_user_version(&db).await, 3);
+        assert_eq!(pragma_user_version(&db).await, 4);
 
         // trusted_paths now exists and the trust API works.
         db.trust_set(
@@ -199,9 +202,24 @@ mod tests {
             crate::TrustDecision::Trusted
         );
 
-        // Re-open: idempotent no-op, still v3, data preserved.
+        // v4 `lsp_servers` also materialized by the step migration, not just
+        // `trusted_paths`: set/get round-trips post-upgrade (would fail if the
+        // v3->v4 step never created the table on an upgraded file).
+        let server = LspServer {
+            language: "rust".into(),
+            command: "rust-analyzer".into(),
+            args: vec!["--stdio".into()],
+            root_markers: Some(vec!["Cargo.toml".into()]),
+        };
+        db.lsp_set(&server).await.expect("lsp_set after migrate");
+        assert_eq!(
+            db.lsp_get("rust").await.expect("lsp_get after migrate"),
+            server
+        );
+
+        // Re-open: idempotent no-op, still v4, data preserved.
         let db2 = SettingsDb::open(&path).await.expect("reopen");
-        assert_eq!(pragma_user_version(&db2).await, 3);
+        assert_eq!(pragma_user_version(&db2).await, 4);
         assert_eq!(
             db2.trust_check("/seed/repo/y").await.expect("check2"),
             crate::TrustDecision::Trusted

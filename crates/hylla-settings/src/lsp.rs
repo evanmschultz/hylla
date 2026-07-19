@@ -1,0 +1,321 @@
+//! The `lsp_servers` repo: the BYO Language Server registry (UNIT L1, DL-60
+//! fork 7 — settings.db is the ratified home).
+//!
+//! WHY it exists: the GDD-IDE stack (hover/goto/format/lint) launches a real
+//! language server per language, but Hylla ships NO defaults — different users
+//! run `rust-analyzer` vs a fork, `pyright` vs `pylsp`, custom flags, custom
+//! workspace-root sentinels. Each `(language)` maps to a launch [`LspServer`]:
+//! `command`, its `args`, and optional `root_markers` (workspace-root sentinel
+//! filenames like `Cargo.toml`; `None` = the L2 gate falls back to its own
+//! anchor).
+//!
+//! BYO-ONLY, fail-loud: an unregistered language is a typed
+//! [`SettingsError::LspNotRegistered`] from [`SettingsDb::lsp_get`], NEVER a
+//! silent built-in fallback — the L2 gate (next unit) branches on that variant
+//! to refuse or prompt. Keyed by `language` (PK), so [`SettingsDb::lsp_set`] is
+//! an upsert. Mirrors the [`crate::trust`] repo idiom
+//! (`set`/`remove`/`list`/`get`).
+
+use libsql::{Row, Value};
+
+use crate::util::{self, Listing};
+use crate::{SettingsDb, SettingsError};
+
+/// One `lsp_servers` row: how to launch the language server for `language`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspServer {
+    /// Language key (PK, e.g. `"rust"`). Caller-defined; matched byte-exact.
+    pub language: String,
+    /// Server executable (looked up on `PATH` or an absolute path by the L2
+    /// gate — this repo stores the string verbatim, never resolves it).
+    pub command: String,
+    /// Launch arguments, in order (stored as a JSON array).
+    pub args: Vec<String>,
+    /// Optional workspace-root sentinel filenames (e.g. `["Cargo.toml"]`);
+    /// `None` = the L2 gate uses its own default anchor. Stored as a nullable
+    /// JSON array — an empty `Vec` is DISTINCT from `None` (explicit "no
+    /// markers" vs "unspecified") and round-trips as `[]`.
+    pub root_markers: Option<Vec<String>>,
+}
+
+impl SettingsDb {
+    /// Registers (upsert on `language`) the launch config for a language,
+    /// stamping `updated_at = now()`.
+    ///
+    /// # Errors
+    /// JSON-serialization of `args`/`root_markers`, timestamp, or driver
+    /// failures (incl. a `CHECK(json_valid)` violation on a corrupt blob).
+    pub async fn lsp_set(&self, server: &LspServer) -> Result<(), SettingsError> {
+        let args_json = serde_json::to_string(&server.args)?;
+        // `None` root_markers persist as SQL NULL (distinct from `[]`); the L2
+        // gate reads NULL as "use the default anchor", not "no markers".
+        let root_markers_json = match &server.root_markers {
+            Some(m) => Value::Text(serde_json::to_string(m)?),
+            None => Value::Null,
+        };
+        let now = util::now_rfc3339()?;
+        self.conn()
+            .execute(
+                "INSERT INTO lsp_servers (language, command, args, root_markers, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(language) DO UPDATE SET
+                    command = excluded.command, args = excluded.args,
+                    root_markers = excluded.root_markers,
+                    updated_at = excluded.updated_at",
+                [
+                    Value::Text(server.language.clone()),
+                    Value::Text(server.command.clone()),
+                    Value::Text(args_json),
+                    root_markers_json,
+                    Value::Text(now),
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Removes the registration for `language`; returns `true` iff a row
+    /// existed.
+    ///
+    /// # Errors
+    /// Driver failures.
+    pub async fn lsp_remove(&self, language: &str) -> Result<bool, SettingsError> {
+        let affected = self
+            .conn()
+            .execute(
+                "DELETE FROM lsp_servers WHERE language = ?1",
+                [Value::Text(language.to_string())],
+            )
+            .await?;
+        Ok(affected > 0)
+    }
+
+    /// Lists registrations ordered by `language` (drain / reported-truncation
+    /// per SPEC §1.1.22).
+    ///
+    /// # Errors
+    /// Reconstruction or driver failures.
+    pub async fn lsp_list(
+        &self,
+        limit: Option<usize>,
+    ) -> Result<Listing<LspServer>, SettingsError> {
+        util::list_drained(
+            self.conn(),
+            "SELECT language, command, args, root_markers FROM lsp_servers ORDER BY language",
+            limit,
+            row_to_lsp,
+        )
+        .await
+    }
+
+    /// Fetches the registration for `language`, or fails loud with
+    /// [`SettingsError::LspNotRegistered`] — BYO-ONLY, NEVER a silent default
+    /// (the L2 gate branches on the typed miss).
+    ///
+    /// # Errors
+    /// [`SettingsError::LspNotRegistered`] if unregistered; reconstruction or
+    /// driver failures otherwise.
+    pub async fn lsp_get(&self, language: &str) -> Result<LspServer, SettingsError> {
+        let mut rows = self
+            .conn()
+            .query(
+                "SELECT language, command, args, root_markers FROM lsp_servers \
+                 WHERE language = ?1",
+                [Value::Text(language.to_string())],
+            )
+            .await?;
+        match rows.next().await? {
+            Some(row) => row_to_lsp(&row),
+            None => Err(SettingsError::LspNotRegistered {
+                language: language.to_string(),
+            }),
+        }
+    }
+}
+
+/// Reconstructs an [`LspServer`] from a
+/// `(language, command, args, root_markers)` row. A NULL `root_markers` column
+/// yields `None`; a present JSON array yields `Some(vec)`.
+fn row_to_lsp(row: &Row) -> Result<LspServer, SettingsError> {
+    let language: String = row.get(0)?;
+    let command: String = row.get(1)?;
+    let args_json: String = row.get(2)?;
+    let root_markers_json: Option<String> = row.get(3)?;
+    Ok(LspServer {
+        language,
+        command,
+        args: serde_json::from_str(&args_json)?,
+        root_markers: root_markers_json
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Round-trip: set then get returns the exact record, including `args` and
+    /// `Some(root_markers)`.
+    #[tokio::test]
+    async fn set_get_round_trip_with_markers() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let server = LspServer {
+            language: "rust".into(),
+            command: "rust-analyzer".into(),
+            args: vec!["--stdio".into()],
+            root_markers: Some(vec!["Cargo.toml".into(), "Cargo.lock".into()]),
+        };
+        db.lsp_set(&server).await.expect("set");
+        assert_eq!(db.lsp_get("rust").await.expect("get"), server);
+    }
+
+    /// `None` root_markers persist as SQL NULL and round-trip as `None`,
+    /// DISTINCT from an empty `Vec` which round-trips as `Some([])`.
+    #[tokio::test]
+    async fn none_vs_empty_markers_distinct() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let none = LspServer {
+            language: "go".into(),
+            command: "gopls".into(),
+            args: vec![],
+            root_markers: None,
+        };
+        let empty = LspServer {
+            language: "py".into(),
+            command: "pyright-langserver".into(),
+            args: vec!["--stdio".into()],
+            root_markers: Some(vec![]),
+        };
+        db.lsp_set(&none).await.expect("set none");
+        db.lsp_set(&empty).await.expect("set empty");
+        assert_eq!(db.lsp_get("go").await.expect("get").root_markers, None);
+        assert_eq!(
+            db.lsp_get("py").await.expect("get").root_markers,
+            Some(vec![])
+        );
+    }
+
+    /// Upsert overwrites the launch config for an existing language.
+    #[tokio::test]
+    async fn upsert_overwrites() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.lsp_set(&LspServer {
+            language: "rust".into(),
+            command: "rust-analyzer".into(),
+            args: vec!["--stdio".into()],
+            root_markers: None,
+        })
+        .await
+        .expect("s1");
+        db.lsp_set(&LspServer {
+            language: "rust".into(),
+            command: "ra-fork".into(),
+            args: vec!["-v".into()],
+            root_markers: Some(vec!["Cargo.toml".into()]),
+        })
+        .await
+        .expect("s2");
+        let got = db.lsp_get("rust").await.expect("get");
+        assert_eq!(got.command, "ra-fork");
+        assert_eq!(got.args, vec!["-v".to_string()]);
+        assert_eq!(got.root_markers, Some(vec!["Cargo.toml".to_string()]));
+        assert_eq!(db.lsp_list(None).await.expect("list").items.len(), 1);
+    }
+
+    /// BYO-ONLY fail-loud: an unregistered language is a typed
+    /// [`SettingsError::LspNotRegistered`], NEVER a silent default.
+    #[tokio::test]
+    async fn unregistered_language_is_typed_error() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        // Fresh db ships zero defaults.
+        assert!(db.lsp_list(None).await.expect("list").items.is_empty());
+        let err = db.lsp_get("rust").await.expect_err("must miss");
+        assert!(matches!(
+            err,
+            SettingsError::LspNotRegistered { language } if language == "rust"
+        ));
+    }
+
+    /// Remove reports removal then miss; a removed language reverts to the
+    /// typed `LspNotRegistered` miss.
+    #[tokio::test]
+    async fn remove_reports_then_misses() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.lsp_set(&LspServer {
+            language: "rust".into(),
+            command: "rust-analyzer".into(),
+            args: vec![],
+            root_markers: None,
+        })
+        .await
+        .expect("set");
+        assert!(db.lsp_remove("rust").await.expect("rm"));
+        assert!(!db.lsp_remove("rust").await.expect("rm2"));
+        assert!(matches!(
+            db.lsp_get("rust").await,
+            Err(SettingsError::LspNotRegistered { .. })
+        ));
+    }
+
+    /// List drains fully by default; an explicit limit truncates and reports it
+    /// (SPEC §1.1.22).
+    #[tokio::test]
+    async fn list_drain_vs_limit_truncation() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        for i in 0..4 {
+            db.lsp_set(&LspServer {
+                language: format!("lang{i}"),
+                command: "srv".into(),
+                args: vec![],
+                root_markers: None,
+            })
+            .await
+            .expect("set");
+        }
+        let all = db.lsp_list(None).await.expect("all");
+        assert_eq!(all.items.len(), 4);
+        assert!(!all.truncated);
+        let capped = db.lsp_list(Some(2)).await.expect("capped");
+        assert_eq!(capped.items.len(), 2);
+        assert!(capped.truncated);
+    }
+
+    /// The DB `CHECK(json_valid)` rejects a raw insert with a malformed `args`
+    /// blob (defense-in-depth beyond the typed repo).
+    #[tokio::test]
+    async fn check_constraint_rejects_bad_args_json() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        assert!(
+            db.conn()
+                .execute(
+                    "INSERT INTO lsp_servers (language, command, args, root_markers, updated_at)
+                     VALUES ('rust', 'rust-analyzer', 'not-json', NULL, 'now')",
+                    (),
+                )
+                .await
+                .is_err(),
+            "CHECK(json_valid(args)) must reject a non-JSON args blob"
+        );
+    }
+
+    /// The nullable `root_markers` column's `CHECK(root_markers IS NULL OR
+    /// json_valid)` rejects a raw insert with a malformed (non-NULL, non-JSON)
+    /// blob — the NULL-vs-`[]` distinction must not leave the guard open to a
+    /// corrupt string. Mirrors [`check_constraint_rejects_bad_args_json`].
+    #[tokio::test]
+    async fn check_constraint_rejects_bad_root_markers_json() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        assert!(
+            db.conn()
+                .execute(
+                    "INSERT INTO lsp_servers (language, command, args, root_markers, updated_at)
+                     VALUES ('rust', 'rust-analyzer', '[]', 'not-json', 'now')",
+                    (),
+                )
+                .await
+                .is_err(),
+            "CHECK(root_markers IS NULL OR json_valid(root_markers)) must reject a non-JSON blob"
+        );
+    }
+}

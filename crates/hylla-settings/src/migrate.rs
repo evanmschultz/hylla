@@ -7,18 +7,18 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! Three versions today (v1 base tables, v2 `trusted_paths`, v3
-//! `workflow_events`). Each future change appends a `DDL_V{n}` step keyed on
-//! the pre-step version in [`migrate`] and bumps [`SCHEMA_VERSION`]; every
-//! shipped `DDL_V*` block is FROZEN once released — later reshapes are new
-//! steps, never edits to an old block.
+//! Four versions today (v1 base tables, v2 `trusted_paths`, v3
+//! `workflow_events`, v4 `lsp_servers`). Each future change appends a
+//! `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
+//! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
+//! later reshapes are new steps, never edits to an old block.
 
 use libsql::Connection;
 
 use crate::SettingsError;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch`. The `user_version` stamp is a SEPARATE `execute_batch`
@@ -121,6 +121,28 @@ CREATE TABLE IF NOT EXISTS workflow_events (
 CREATE INDEX IF NOT EXISTS idx_workflow_events_run ON workflow_events (run_id, id);
 "#;
 
+/// The v4 DDL: the `lsp_servers` table backing the BYO LSP registry (UNIT L1,
+/// DL-60 fork 7 — settings.db is the ratified home). One row per `language`
+/// (PK), holding the launch `command`, its `args` (a JSON array), and optional
+/// `root_markers` (a JSON array of workspace-root sentinel filenames, e.g.
+/// `Cargo.toml`; NULL = the L2 gate falls back to its own default anchor).
+///
+/// BYO-ONLY by contract: ZERO rows ship pre-seeded — an absent language is a
+/// typed [`crate::SettingsError::LspNotRegistered`] miss the L2 gate branches
+/// on, NEVER a silent built-in fallback. The `CHECK(json_valid)` guards mirror
+/// the typed repo as defense-in-depth: a raw insert that bypasses [`crate::lsp`]
+/// still cannot store a malformed `args`/`root_markers` JSON blob. FROZEN once
+/// shipped.
+const DDL_V4: &str = r#"
+CREATE TABLE IF NOT EXISTS lsp_servers (
+    language     TEXT PRIMARY KEY NOT NULL,
+    command      TEXT NOT NULL,
+    args         TEXT NOT NULL CHECK (json_valid(args)),
+    root_markers TEXT CHECK (root_markers IS NULL OR json_valid(root_markers)),
+    updated_at   TEXT NOT NULL
+);
+"#;
+
 /// Reads the current `PRAGMA user_version` (0 on a fresh file).
 async fn user_version(conn: &Connection) -> Result<i64, SettingsError> {
     let mut rows = conn.query("PRAGMA user_version", ()).await?;
@@ -164,7 +186,10 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
             2 => {
                 conn.execute_batch(DDL_V3).await?;
             }
-            // Unreachable while SCHEMA_VERSION == 3: every gap has a step above.
+            3 => {
+                conn.execute_batch(DDL_V4).await?;
+            }
+            // Unreachable while SCHEMA_VERSION == 4: every gap has a step above.
             other => {
                 return Err(SettingsError::CorruptRow(format!(
                     "no migration step from schema version {other}"
