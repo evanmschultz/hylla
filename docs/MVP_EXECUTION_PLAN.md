@@ -69,10 +69,17 @@ s_units[4]{id,unit,detail}:
 
 STATUS 2026-07-18: S1 LANDED (bage v0.8.0 tier2_sites §8b) · S2 LANDED as S2a/S2b/S2c
 (content ca79f13, emission 8d253cf, enrichment-ineligibility 5da03ac) · S3 = S3a LANDED
-(a1d0e24, hylla-checks tier2_pairing; presence-only, CFG → DEFERRED AF9) + S3b PENDING
-(skill check-packs; spec in HANDOFF §3) · S4 PENDING. Track Xf (DL-45, cross-file edges):
-X0/XB1/XB2/XH1/XH2 LANDED (bage facts/scopes + resolver + edge pass; DL-54 fixed-point
-design, residuals AF10-AF12) · XH3 PENDING (spec in HANDOFF §3) · XD1 PENDING (last).
+(a1d0e24, hylla-checks tier2_pairing; presence-only, CFG → DEFERRED AF9) + S3b LANDED
+(1ea4417, skill check-pack composition + registry port) · S4 LANDED (35e0875 within-corpus
+dep graph; DL-59 194f425 surface subsystem production-wired). Track Xf (DL-45, cross-file
+edges) COMPLETE: X0/XB1/XB2 LANDED (bage occurrence/scope facts §8b-§8d) · XH1 LANDED
+(b89a07a, static module-path resolver — Resolution::Resolved|External|Ambiguous,
+resolve/mod.rs) · XH2 LANDED (1e43c7a, cross-file import edges — DL-54 fixed-point
+deny-by-default candidacy + conservative spans + member-suffix guards, link_imports
+code.rs:1486; residuals AF10-AF12) · XH3 LANDED (14ca8f5, decl→decl references with the
+resolve_decl_target target-binding uniqueness chokepoint code.rs:1284; residuals AF15) ·
+XD1 LANDED (this unit — SPEC §1.1.11 + §6.7.8 amendment: static-resolution fallback tier
+done properly, paper posture, AMBIGUOUS classes = golden known_gaps + AF10-AF15).
 
 ### Track Sk — skill rename (RATIFIED 2026-07-13 DL-45; back to standard language) — LANDED
 
