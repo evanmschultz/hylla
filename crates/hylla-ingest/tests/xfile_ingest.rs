@@ -134,7 +134,7 @@ async fn golden_rust_resolved_rows_present_and_conditional_gap_skip_reported() {
     let artifact = ArtifactRef::new("github.com/me/xgold-rust", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(1))
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
         .await
         .expect("ingest rust golden corpus");
     let edges = imports_edges(&storage, &scope).await;
@@ -228,7 +228,7 @@ async fn golden_other_langs_negative_half_hard_positive_rows_skip_reported() {
         let artifact = ArtifactRef::new(format!("github.com/me/xgold-{lang}"), "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
         pipeline
-            .ingest(&root, artifact.clone(), Snapshot::new(1))
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
             .unwrap_or_else(|e| panic!("ingest {lang} golden corpus: {e:?}"));
         let edges = imports_edges(&storage, &scope).await;
@@ -320,7 +320,7 @@ async fn python_import_colliding_with_tier2_site_never_binds_the_substrate_node(
     let artifact = ArtifactRef::new("github.com/me/tier2collide", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(1))
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
         .await
         .expect("ingest tier-2 collision fixture");
 
@@ -363,7 +363,7 @@ async fn cross_file_imports_bind_real_targets_and_never_the_distractor() {
     let scope = Scope::Artifact(artifact.clone());
 
     let report = pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(1))
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
         .await
         .expect("ingest the rust xfile corpus");
     assert!(report.edges_written > 0, "real edges landed: {report:?}");
@@ -445,7 +445,7 @@ async fn reingest_unchanged_corpus_is_idempotent() {
     let scope = Scope::Artifact(artifact.clone());
 
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(1))
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
         .await
         .expect("first ingest");
     let first = imports_edges(&storage, &scope).await;
@@ -453,7 +453,7 @@ async fn reingest_unchanged_corpus_is_idempotent() {
     // Re-ingest the UNCHANGED corpus at a forward version: identity-triple
     // upsert, no DuplicateNodeId, same set of head `imports` edges.
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(2))
+        .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
         .await
         .expect("forward re-ingest of unchanged corpus succeeds (idempotent)");
     let second = imports_edges(&storage, &scope).await;
@@ -508,7 +508,7 @@ async fn impl_method_never_shadows_top_level_fn_of_same_name() {
     let artifact = ArtifactRef::new("github.com/me/implshadow", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(1))
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
         .await
         .expect("ingest impl-shadow fixture");
 
@@ -565,7 +565,7 @@ async fn decorated_python_def_binds_inner_fn_never_the_decorator_wrapper() {
     let artifact = ArtifactRef::new("github.com/me/decorated", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(1))
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
         .await
         .expect("ingest decorated-fn fixture");
 
@@ -644,7 +644,7 @@ async fn ingest_probe(
     let artifact = ArtifactRef::new(artifact_id, "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(1))
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
         .await
         .expect("ingest probe fixture");
     // Keep the tempdir alive by leaking it: node ids embed absolute paths, and

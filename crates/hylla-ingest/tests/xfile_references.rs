@@ -147,7 +147,7 @@ async fn ingest_inline(
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
     let artifact = ArtifactRef::new(artifact_id, "main").unwrap();
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(1))
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
         .await
         .unwrap_or_else(|e| panic!("ingest {artifact_id}: {e:?}"));
     let scope = Scope::Artifact(artifact.clone());
@@ -182,7 +182,7 @@ async fn ingest_corpus(
     let artifact = ArtifactRef::new(artifact_id, "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(1))
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
         .await
         .unwrap_or_else(|e| panic!("ingest {lang} references corpus: {e:?}"));
     let edges = references_edges(&storage, &scope).await;
@@ -340,7 +340,7 @@ async fn rust_references_idempotent_and_bind_by_import_graph() {
     let scope = Scope::Artifact(artifact.clone());
 
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(1))
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
         .await
         .expect("first ingest");
     let first = references_edges(&storage, &scope).await;
@@ -348,7 +348,7 @@ async fn rust_references_idempotent_and_bind_by_import_graph() {
     // Forward-only re-ingest of the UNCHANGED corpus (identity-triple upsert):
     // no DuplicateNodeId, and the resolved reference set is byte-stable.
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(2))
+        .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
         .await
         .expect("idempotent re-ingest");
     let second = references_edges(&storage, &scope).await;
@@ -437,7 +437,7 @@ async fn qualified_path_collision_emits_no_reference() {
     let artifact = ArtifactRef::new("github.com/me/xref-qualcollide", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(1))
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
         .await
         .expect("ingest qualified-collision corpus");
     let edges = references_edges(&storage, &scope).await;
@@ -475,7 +475,7 @@ async fn fn_body_use_only_emits_no_reference() {
     let artifact = ArtifactRef::new("github.com/me/xref-bodyuse", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(1))
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
         .await
         .expect("ingest fn-body-use corpus");
     let edges = references_edges(&storage, &scope).await;
@@ -506,7 +506,7 @@ async fn self_reference_via_reexport_is_dropped() {
     let artifact = ArtifactRef::new("github.com/me/xref-selfref", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(1))
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
         .await
         .expect("ingest self-reference corpus");
     let edges = references_edges(&storage, &scope).await;

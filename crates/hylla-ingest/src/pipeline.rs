@@ -25,7 +25,7 @@ use std::sync::Arc;
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_doc::DocLoader;
 use hylla_model::{ArtifactRef, ChangeSet, Edge, Node, NodeId, Scope, Snapshot};
-use hylla_storage::{ArtifactMeta, BlobStore, Storage, StorageError};
+use hylla_storage::{BlobStore, Storage, StorageError};
 use thiserror::Error;
 use tokio::task::JoinSet;
 
@@ -92,14 +92,62 @@ where
         /// The artifact's currently-recorded `latest_version`.
         current: i64,
     },
+    /// THE CLASS (DL-66 ruling 1 / M-D1b ruling 2): the ingest `version`
+    /// snapshot is NOT COMMITTED — a committed snapshot is a NON-NEGATIVE
+    /// integer multiple of [`Snapshot::SCALE`] (`value >= 0 && value % SCALE
+    /// == 0`). This variant covers BOTH non-committed shapes: a working
+    /// sub-sequence (`value % SCALE != 0`) AND a NEGATIVE multiple of SCALE
+    /// (e.g. `Snapshot::new(-SCALE)` — `is_working()` is FALSE for it, yet it
+    /// is not a committed band; [`Snapshot::committed`] rejects the same value
+    /// as [`hylla_model::ModelError::SnapshotBandNegative`]). Structural ingest
+    /// records COMMITTED identity only (ingest-count semantics, committed =
+    /// integer×SCALE; the Unix-timestamp default was KILLED). Validated UP
+    /// FRONT — before the forward guard / reconcile / walk / apply — so a
+    /// rejected ingest is a pure no-op (zero mutation). This is what makes the
+    /// pre-apply raw-value forward guard coherent with the atomic band-compare
+    /// head advance: on a committed value raw-compare ≡ band-compare, so a
+    /// stale meta can never let a same-band re-ingest rewrite graph content in
+    /// place (SPEC §3.1.2.x).
+    #[error(
+        "ingest rejected: snapshot {attempted} is not committed (not a NON-NEGATIVE integer multiple of {scale}; working-band or negative snapshots carry no committed identity at the ingest entry, DL-66/M-D1b)"
+    )]
+    NonCommittedSnapshot {
+        /// The non-committed snapshot value the call attempted to ingest at.
+        attempted: i64,
+        /// The scale factor: a committed snapshot is a non-negative multiple.
+        scale: i64,
+    },
+    /// M-D1b ruling 3 (meta-committedness coherence): the artifact's
+    /// PERSISTED `latest_version` read at the forward guard is itself NOT
+    /// COMMITTED — a working sub-sequence or a negative multiple of
+    /// [`Snapshot::SCALE`]. `latest_version` is the committed head; a
+    /// non-committed value is a POLLUTED/LEGACY row (only reachable via a raw
+    /// out-of-band `upsert_artifact` — the atomic advance refuses working
+    /// bands, [`StorageError::ArtifactAdvanceWorkingBand`]). Admitting it
+    /// breaks the raw-value forward guard: a stale negative/working head lets
+    /// the raw `>` compare pass a same-band committed re-ingest that then
+    /// REWRITES rows in place (the executed S2 shape: seed meta `-1`, then
+    /// `committed(0)` re-ingest twice both `Ok`). Fail-loud rather than
+    /// silently trust a corrupt head.
+    #[error(
+        "ingest rejected: artifact's recorded latest_version {current} is not committed (not a NON-NEGATIVE integer multiple of {scale}; a polluted/legacy head, M-D1b)"
+    )]
+    NonCommittedMeta {
+        /// The non-committed `latest_version` value read from the artifact row.
+        current: i64,
+        /// The scale factor: a committed snapshot is a non-negative multiple.
+        scale: i64,
+    },
     /// A walked file failed to build (parse error, builder error).
     #[error(transparent)]
     Build(#[from] RunFileError<StorageError, LE>),
     /// The accumulated batch failed to apply to storage.
     #[error("apply changeset: {0}")]
     Apply(#[source] StorageError),
-    /// Recording the artifact's new `latest_version` after a successful
-    /// apply failed.
+    /// The atomic band-monotonic `advance_artifact_latest_version` recording the
+    /// artifact's new `latest_version` after a successful apply failed (AF7(i)) —
+    /// e.g. a backend error or a working-band candidate
+    /// ([`StorageError::ArtifactAdvanceWorkingBand`]).
     #[error("record artifact metadata: {0}")]
     UpsertArtifact(#[source] StorageError),
     /// Resolving git provenance for the snapshot↔commit mapping failed
@@ -357,6 +405,36 @@ where
             return Err(IngestError::Cancelled);
         }
 
+        // THE CLASS (DL-66 ruling 1 / M-D1b rulings 1+2): validate snapshot
+        // COMMITTEDNESS UP FRONT. `Storage::apply` ALREADY refuses a
+        // WORKING-band write (`reject_working_band`, pre-txn at apply.rs), so
+        // this guard is NOT the thing that prevents rows landing on the working
+        // path — that would be a false narrative. What the up-front guard buys,
+        // and `apply` does NOT provide:
+        //   (a) a TYPED `IngestError::NonCommittedSnapshot` AT the ingest
+        //       boundary, not a generic `StorageError` surfacing later out of
+        //       apply's reject.
+        //   (b) PRE-RECONCILE zero-mutation ordering: `reconcile_working_band`
+        //       below is itself a WRITE (it DELETES stranded GDD residue), so
+        //       rejecting HERE (above it) makes a rejected ingest a pure no-op;
+        //       admitting a non-committed `version` would let reconcile mutate
+        //       before any apply-leg reject fires.
+        //   (c) closes the raw sub-SCALE / negative silent-no-advance shape.
+        //       For a NEGATIVE multiple of SCALE `apply` gives NO protection at
+        //       all (`reject_working_band` only tests `is_working`, which is
+        //       FALSE for `-SCALE`): admitted, it would write rows then
+        //       band-truncate at the head-advance leg and silently fail to move
+        //       the head, leaving a same-snapshot re-ingest free to rewrite in
+        //       place. Hence the guard rejects `is_working()` OR `value < 0`
+        //       (both = non-committed); on a committed value raw ≡ band compare,
+        //       keeping the raw-value forward guard below coherent.
+        if version.is_working() || version.value() < 0 {
+            return Err(IngestError::NonCommittedSnapshot {
+                attempted: version.value(),
+                scale: Snapshot::SCALE,
+            });
+        }
+
         // Dirty-tree default-reject (ratified): a dirty git work tree matches no
         // commit, so ingesting it without `allow_dirty` would later record a
         // provenance-lying mapping. Checked BEFORE the forward-guard/reconcile/
@@ -383,13 +461,27 @@ where
 
         let head_band = match self.storage.get_artifact(&artifact).await {
             Ok(meta) => {
-                if !version.is_forward_from(meta.latest_version) {
-                    return Err(IngestError::NotForward {
-                        attempted: version.value(),
-                        current: meta.latest_version.value(),
+                // M-D1b ruling 3: the persisted head MUST be committed for the
+                // raw-value forward guard to be coherent. A polluted/legacy
+                // non-committed `latest_version` (working sub-seq or negative
+                // multiple — only reachable via a raw out-of-band
+                // `upsert_artifact`) would let the `>` compare admit a
+                // same-band committed re-ingest that then rewrites rows in
+                // place (executed S2). Fail-loud, never silently trust it.
+                let head = meta.latest_version;
+                if head.is_working() || head.value() < 0 {
+                    return Err(IngestError::NonCommittedMeta {
+                        current: head.value(),
+                        scale: Snapshot::SCALE,
                     });
                 }
-                meta.latest_version.band()
+                if !version.is_forward_from(head) {
+                    return Err(IngestError::NotForward {
+                        attempted: version.value(),
+                        current: head.value(),
+                    });
+                }
+                head.band()
             }
             Err(StorageError::ArtifactNotFound(_)) => 0,
             Err(other) => return Err(IngestError::ReadArtifact(other)),
@@ -619,14 +711,18 @@ where
         };
         let apply_report = self.storage.apply(cs).await.map_err(IngestError::Apply)?;
 
+        // AF7(i): atomic band-monotonic advance, NOT a blind `upsert_artifact`.
+        // Two concurrent structural ingests on the same `(artifact, branch)` both
+        // read-then-wrote the meta and the LOWER band landing last silently
+        // regressed `latest_version`; the single-statement advance folds
+        // read+band-compare+write into one atomic op so the head only ever moves
+        // forward. Forward-only ingest guarantees `version` is committed +
+        // ahead-of-head, so the band compare advances on the common path; a
+        // pre-existing real `display_name` is PRESERVED (advance never clobbers it
+        // back to `artifact_id`), a fresh row is SEEDED with `artifact_id`. The
+        // returned meta is unused here — the advance's monotonicity is the point.
         self.storage
-            .upsert_artifact(
-                &artifact,
-                &ArtifactMeta {
-                    display_name: artifact.artifact_id.to_string(),
-                    latest_version: version,
-                },
-            )
+            .advance_artifact_latest_version(&artifact, version)
             .await
             .map_err(IngestError::UpsertArtifact)?;
 
@@ -1043,14 +1139,28 @@ mod tests {
         let (b1, _d1) = blob_store();
         let serial = pipeline(store().await, b1);
         let serial_report = serial
-            .ingest_inner(&root, artifact.clone(), Snapshot::new(1), &cancel, 1, false)
+            .ingest_inner(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                &cancel,
+                1,
+                false,
+            )
             .await
             .expect("serial ingest");
 
         let (b8, _d8) = blob_store();
         let parallel = pipeline(store().await, b8);
         let parallel_report = parallel
-            .ingest_inner(&root, artifact.clone(), Snapshot::new(1), &cancel, 8, false)
+            .ingest_inner(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                &cancel,
+                8,
+                false,
+            )
             .await
             .expect("parallel ingest");
 
@@ -1080,7 +1190,12 @@ mod tests {
 
         let p = pipeline(storage, blobs);
         let err = p
-            .ingest_with_cancel(&root, artifact.clone(), Snapshot::new(1), &cancel)
+            .ingest_with_cancel(
+                &root,
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+                &cancel,
+            )
             .await
             .expect_err("a pre-cancelled ingest must not succeed");
         assert!(matches!(err, IngestError::Cancelled), "got {err:?}");
@@ -1323,7 +1438,7 @@ mod tests {
             .ingest(
                 &root,
                 ArtifactRef::new("github.com/me/nested", "main").unwrap(),
-                Snapshot::new(1),
+                Snapshot::committed(1).unwrap(),
             )
             .await
             .expect("ingest nested-config repo");
@@ -1361,7 +1476,7 @@ mod tests {
             .ingest(
                 &root,
                 ArtifactRef::new("github.com/me/config-only", "main").unwrap(),
-                Snapshot::new(1),
+                Snapshot::committed(1).unwrap(),
             )
             .await
             .expect("ingest config-only repo");
@@ -1398,7 +1513,7 @@ mod tests {
             .ingest(
                 &root,
                 ArtifactRef::new("github.com/me/ts-variants", "main").unwrap(),
-                Snapshot::new(1),
+                Snapshot::committed(1).unwrap(),
             )
             .await
             .expect("ingest variant-config repo");

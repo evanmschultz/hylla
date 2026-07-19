@@ -10,7 +10,9 @@ use hylla_blob_fs::FsBlobStore;
 use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::pipeline::{IngestError, IngestPipeline};
 use hylla_model::{ArtifactRef, Snapshot};
+use hylla_storage::{ArtifactMeta, Storage, StorageError, WorkingOpen, WorkingSetOp};
 use hylla_storage_libsql::LibsqlStorage;
+use hylla_test_support::fixtures::make_located_node;
 use tempfile::TempDir;
 
 async fn store() -> LibsqlStorage {
@@ -70,7 +72,7 @@ async fn ingest_pipeline_ingests_a_real_multi_lang_fixture_repo_with_non_zero_co
     let artifact = ArtifactRef::new("github.com/me/fixture", "main").unwrap();
 
     let report = pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(1))
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
         .await
         .expect("first ingest succeeds");
 
@@ -110,19 +112,21 @@ async fn ingest_pipeline_rejects_a_re_ingest_at_a_non_forward_version() {
     let artifact = ArtifactRef::new("github.com/me/fixture-forward", "main").unwrap();
 
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(5))
+        .ingest(&root, artifact.clone(), Snapshot::committed(5).unwrap())
         .await
-        .expect("first ingest at version 5 succeeds");
+        .expect("first ingest at committed band 5 succeeds");
 
     let err = pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(3))
+        .ingest(&root, artifact.clone(), Snapshot::committed(3).unwrap())
         .await
-        .expect_err("re-ingest at a lower version must be rejected");
+        .expect_err("re-ingest at a lower committed band must be rejected");
 
+    // Values are the PACKED snapshots (committed = band×SCALE), not the bare
+    // band index — the forward guard reports `version.value()`.
     match err {
         IngestError::NotForward { attempted, current } => {
-            assert_eq!(attempted, 3);
-            assert_eq!(current, 5);
+            assert_eq!(attempted, Snapshot::committed(3).unwrap().value());
+            assert_eq!(current, Snapshot::committed(5).unwrap().value());
         }
         other => panic!("expected IngestError::NotForward, got {other:?}"),
     }
@@ -143,12 +147,12 @@ async fn rejected_reingest_is_a_pure_no_op_against_storage() {
     let artifact = ArtifactRef::new("github.com/me/fixture-noop", "main").unwrap();
 
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(2))
+        .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
         .await
-        .expect("first ingest at version 2 succeeds");
+        .expect("first ingest at committed band 2 succeeds");
 
     pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(1))
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
         .await
         .expect_err("backward re-ingest must be rejected");
 
@@ -157,11 +161,277 @@ async fn rejected_reingest_is_a_pure_no_op_against_storage() {
     // in place) — proving the rejected call left no corrupted intermediate
     // state behind for the next valid ingest to trip over.
     let third = pipeline
-        .ingest(&root, artifact.clone(), Snapshot::new(3))
+        .ingest(&root, artifact.clone(), Snapshot::committed(3).unwrap())
         .await
         .expect("a forward ingest after a rejected backward one still succeeds");
     assert!(
         third.windows_closed > 0,
         "re-ingesting the artifact's known content at a new version must close prior windows: {third:?}"
     );
+}
+
+/// DL-66 ruling 2 (call-site discriminator): an out-of-band `display_name`
+/// (e.g. an FE/orch rename) survives a re-ingest. The atomic band-advance
+/// PRESERVES an existing row's `display_name`; the superseded blind
+/// `upsert_artifact` leg clobbered it back to `artifact_id`. Reverting
+/// pipeline.rs's advance call to a blind upsert MUST fail this assertion.
+#[tokio::test]
+async fn display_name_is_preserved_through_a_reingest() {
+    let storage = store().await;
+    let (blobs, _blob_dir) = blob_store();
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+
+    let repo = fixture_repo();
+    let root = utf8_root(&repo);
+    let artifact = ArtifactRef::new("github.com/me/rename", "main").unwrap();
+
+    // First ingest seeds the artifact row (display_name defaults to artifact_id).
+    pipeline
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+        .await
+        .expect("first ingest seeds the artifact row");
+
+    // Out-of-band rename: a human label distinct from the artifact_id.
+    Storage::upsert_artifact(
+        &storage,
+        &artifact,
+        &ArtifactMeta {
+            display_name: "Human Label".to_string(),
+            latest_version: Snapshot::committed(1).unwrap(),
+        },
+    )
+    .await
+    .expect("set custom display_name");
+
+    // Re-ingest at the next committed band must NOT clobber display_name.
+    pipeline
+        .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+        .await
+        .expect("re-ingest at the next band");
+
+    let meta = Storage::get_artifact(&storage, &artifact)
+        .await
+        .expect("artifact recorded");
+    assert_eq!(
+        meta.display_name, "Human Label",
+        "re-ingest must preserve the out-of-band display_name, not clobber it to artifact_id"
+    );
+    assert_eq!(
+        meta.latest_version,
+        Snapshot::committed(2).unwrap(),
+        "the head advanced to the re-ingest band"
+    );
+}
+
+/// DL-66 ruling 2 / M-D1b ruling 1 (THE CLASS discriminator): a NON-COMMITTED
+/// (working-band) ingest snapshot is a TYPED [`IngestError::NonCommittedSnapshot`]
+/// reject at the ingest boundary, BEFORE reconcile / walk / apply — the
+/// artifact row is never seeded and no graph content lands. Reverting the
+/// up-front guard would NOT let rows land on the working path (`Storage::apply`
+/// itself refuses a working-band write, `reject_working_band`) — but it WOULD
+/// (a) surface a generic `StorageError` instead of this typed variant, and
+/// (b) run the `reconcile_working_band` WRITE before that reject, breaking the
+/// pure-no-op guarantee. This test locks the typed-reject-before-any-write
+/// shape; the residue-untouched ordering is locked separately by
+/// `non_committed_ingest_rejects_above_reconcile`.
+#[tokio::test]
+async fn non_committed_snapshot_is_rejected_through_the_pipeline_before_any_write() {
+    let storage = store().await;
+    let (blobs, _blob_dir) = blob_store();
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+
+    let repo = fixture_repo();
+    let root = utf8_root(&repo);
+    let artifact = ArtifactRef::new("github.com/me/working-band", "main").unwrap();
+
+    // Working-band snapshot (band 1, seq 5) — off a committed boundary.
+    let working = Snapshot::working(1, 5).unwrap();
+    let err = pipeline
+        .ingest(&root, artifact.clone(), working)
+        .await
+        .expect_err("a non-committed (working-band) ingest snapshot must be rejected");
+
+    match err {
+        IngestError::NonCommittedSnapshot { attempted, scale } => {
+            assert_eq!(attempted, working.value());
+            assert_eq!(scale, Snapshot::SCALE);
+        }
+        other => panic!("expected IngestError::NonCommittedSnapshot, got {other:?}"),
+    }
+
+    // Pure no-op: the pre-apply reject writes nothing, so the artifact is absent.
+    let read = Storage::get_artifact(&storage, &artifact).await;
+    assert!(
+        matches!(read, Err(StorageError::ArtifactNotFound(_))),
+        "rejected non-committed ingest must write nothing, got {read:?}"
+    );
+}
+
+/// M-D1b ruling 2 (executed P1): a NEGATIVE multiple of `SCALE` is NOT a
+/// committed snapshot even though `is_working()` is FALSE for it
+/// (`-SCALE % SCALE == 0`). The old `if version.is_working()` guard admitted
+/// it, and `Storage::apply`'s `reject_working_band` also misses it (only tests
+/// `is_working`) — so a negative band would write rows uncaught. The
+/// broadened `is_working() || value < 0` guard typed-rejects it up front.
+#[tokio::test]
+async fn negative_multiple_of_scale_is_rejected_through_the_pipeline() {
+    let storage = store().await;
+    let (blobs, _blob_dir) = blob_store();
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+
+    let repo = fixture_repo();
+    let root = utf8_root(&repo);
+    let artifact = ArtifactRef::new("github.com/me/negative-band", "main").unwrap();
+
+    // Band -1: a NON-negative-multiple committed shape (`is_working()` FALSE).
+    let negative = Snapshot::new(-Snapshot::SCALE);
+    assert!(
+        !negative.is_working(),
+        "guard-condition premise: -SCALE reads committed"
+    );
+
+    let err = pipeline
+        .ingest(&root, artifact.clone(), negative)
+        .await
+        .expect_err("a negative-band snapshot must be rejected");
+    match err {
+        IngestError::NonCommittedSnapshot { attempted, scale } => {
+            assert_eq!(attempted, negative.value());
+            assert_eq!(scale, Snapshot::SCALE);
+        }
+        other => panic!("expected IngestError::NonCommittedSnapshot, got {other:?}"),
+    }
+
+    // Pure no-op: nothing written.
+    let read = Storage::get_artifact(&storage, &artifact).await;
+    assert!(
+        matches!(read, Err(StorageError::ArtifactNotFound(_))),
+        "rejected negative-band ingest must write nothing, got {read:?}"
+    );
+}
+
+/// M-D1b ruling 5 (guard-PLACEMENT discriminator): the committedness guard sits
+/// ABOVE the `reconcile_working_band` sweep — and reconcile is a WRITE (it
+/// DELETES stranded GDD working residue). Seed an open working-band residue row,
+/// then attempt a non-committed ingest whose `version` IS forward of the head
+/// (so the counterfactual "guard below reconcile" WOULD reach + run reconcile).
+/// The typed reject fires first, so the residue is UNTOUCHED — proven by a
+/// POST-check reconcile that still finds + removes it. If the guard were below
+/// reconcile, the ingest's own sweep would have removed the residue and this
+/// post-check would be clean.
+#[tokio::test]
+async fn non_committed_ingest_rejects_above_reconcile() {
+    let storage = store().await;
+    let (blobs, _blob_dir) = blob_store();
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+
+    let repo = fixture_repo();
+    let root = utf8_root(&repo);
+    let artifact = ArtifactRef::new("github.com/me/residue", "main").unwrap();
+
+    // Committed head at band 1 (so reconcile's head_band == 1 in a real ingest).
+    pipeline
+        .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+        .await
+        .expect("seed committed band 1");
+
+    // Seed an OPEN working-band residue row (a crashed/abandoned GDD create):
+    // it only ever existed as working(1,1), so reconcile removes it with no
+    // committed original to reopen.
+    let residue = make_located_node(
+        &artifact,
+        "residue",
+        Snapshot::working(1, 1).unwrap().value(),
+        "aaaaaaaaaaaaaaaa",
+    );
+    Storage::advance_working_set(
+        &storage,
+        vec![WorkingSetOp::Open(WorkingOpen { node: residue })],
+    )
+    .await
+    .expect("seed open working residue");
+
+    // A non-committed ingest whose value IS forward of the head (2*SCALE+5 >
+    // 1*SCALE) — the forward guard would pass, so only the committedness guard's
+    // placement ABOVE reconcile keeps the sweep from running.
+    let working = Snapshot::working(2, 5).unwrap();
+    let err = pipeline
+        .ingest(&root, artifact.clone(), working)
+        .await
+        .expect_err("non-committed ingest must be rejected");
+    assert!(
+        matches!(err, IngestError::NonCommittedSnapshot { .. }),
+        "expected NonCommittedSnapshot, got {err:?}"
+    );
+
+    // Residue UNTOUCHED: the post-check reconcile still finds + removes it,
+    // proving the rejected ingest never ran its own reconcile write.
+    let report = storage
+        .reconcile_working_band(&artifact, 1)
+        .await
+        .expect("post-check reconcile");
+    assert_eq!(
+        report.working_rows_removed, 1,
+        "the residue survived the rejected ingest (guard is above reconcile): {report:?}"
+    );
+}
+
+/// M-D1b ruling 3 (meta-committedness coherence; kills executed S2): a
+/// POLLUTED/legacy `latest_version` (a negative multiple, seeded out-of-band
+/// via a raw `upsert_artifact`) is a typed [`IngestError::NonCommittedMeta`]
+/// reject at the forward-read leg. Without it, the raw-value `>` forward guard
+/// admits a same-band committed re-ingest that REWRITES rows in place: seed meta
+/// `-1`, then `committed(0)` re-ingests twice both `Ok` (the head never advances
+/// past `-1`, so the guard keeps passing). The fail-loud reject closes that.
+#[tokio::test]
+async fn polluted_meta_latest_version_is_typed_reject() {
+    let storage = store().await;
+    let (blobs, _blob_dir) = blob_store();
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+
+    let repo = fixture_repo();
+    let root = utf8_root(&repo);
+    let artifact = ArtifactRef::new("github.com/me/polluted-meta", "main").unwrap();
+
+    // Seed the artifact row via a raw out-of-band upsert with a NON-committed
+    // (negative) latest_version — the S2 pollution shape.
+    Storage::upsert_artifact(
+        &storage,
+        &artifact,
+        &ArtifactMeta {
+            display_name: artifact.artifact_id.to_string(),
+            latest_version: Snapshot::new(-1),
+        },
+    )
+    .await
+    .expect("seed polluted meta");
+
+    let err = pipeline
+        .ingest(&root, artifact.clone(), Snapshot::committed(0).unwrap())
+        .await
+        .expect_err("a polluted non-committed head must be a typed reject");
+    match err {
+        IngestError::NonCommittedMeta { current, scale } => {
+            assert_eq!(current, -1);
+            assert_eq!(scale, Snapshot::SCALE);
+        }
+        other => panic!("expected IngestError::NonCommittedMeta, got {other:?}"),
+    }
+
+    // The head is UNCHANGED (still the polluted -1) — the reject wrote nothing,
+    // so a second identical re-ingest hits the SAME typed reject, never the
+    // rewrite-in-place S2 admitted.
+    let meta = Storage::get_artifact(&storage, &artifact)
+        .await
+        .expect("meta still present");
+    assert_eq!(
+        meta.latest_version,
+        Snapshot::new(-1),
+        "reject left the head untouched"
+    );
+    let err2 = pipeline
+        .ingest(&root, artifact.clone(), Snapshot::committed(0).unwrap())
+        .await
+        .expect_err("second re-ingest is the SAME typed reject, not a silent rewrite");
+    assert!(matches!(err2, IngestError::NonCommittedMeta { .. }));
 }

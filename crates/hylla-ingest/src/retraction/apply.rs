@@ -46,7 +46,7 @@ use hylla_model::{
     NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage::{
-    ArtifactMeta, CasExpectation, CasIntent, ExternalFact, Storage, StorageError, VeracityAnchor,
+    CasExpectation, CasIntent, ExternalFact, Storage, StorageError, VeracityAnchor,
 };
 use smol_str::SmolStr;
 use thiserror::Error;
@@ -295,6 +295,25 @@ pub enum RetractionApplyError {
         /// The offending DOI.
         doi: String,
     },
+    /// M-D1b ruling 6 (up-front committedness, NIT consistency w/ the ingest
+    /// entry): the run's meta-derived FLOOR `snapshot` is NOT COMMITTED — a
+    /// working sub-sequence (`value % SCALE != 0`) or a negative multiple of
+    /// [`Snapshot::SCALE`]. The head-aware band derivation floors on
+    /// `snapshot.band()`, which SILENTLY TRUNCATES a working floor's
+    /// sub-sequence (e.g. `working(5,7).band() == 5`) — so an accidental
+    /// working floor would band-truncate instead of failing loud. Validated
+    /// UP FRONT (before any group read/write) so a non-committed floor is a
+    /// pure no-op typed reject. Production callers always pass a committed
+    /// meta floor, so this never fires on the real path.
+    #[error(
+        "retraction rejected: run floor snapshot {attempted} is not committed (not a NON-NEGATIVE integer multiple of {scale}; a working/negative floor would silently band-truncate, M-D1b)"
+    )]
+    NonCommittedFloor {
+        /// The non-committed floor snapshot value the run was invoked with.
+        attempted: i64,
+        /// The scale factor: a committed snapshot is a non-negative multiple.
+        scale: i64,
+    },
     /// A veracity `apply_cas` batch was built carrying a row that is NOT its
     /// anchored paper root — an extra node, an edge, or an eviction (W3/G7/H6).
     /// A `VeracityWrite` batch must carry EXACTLY its anchored, `veracity`-KEPT
@@ -467,6 +486,17 @@ pub async fn apply_retractions<S>(
 where
     S: Storage + ?Sized,
 {
+    // M-D1b ruling 6: validate the meta-derived FLOOR is COMMITTED UP FRONT —
+    // before any group read/write — so a working/negative floor is a pure
+    // no-op typed reject rather than a silent band-truncate at derivation. The
+    // NIT-consistency mirror of the ingest entry's committedness guard.
+    if snapshot.is_working() || snapshot.value() < 0 {
+        return Err(RetractionApplyError::NonCommittedFloor {
+            attempted: snapshot.value(),
+            scale: Snapshot::SCALE,
+        });
+    }
+
     let mut report = RetractionApplyReport::default();
     let mut facts: Vec<ExternalFact> = Vec::new();
 
@@ -771,31 +801,60 @@ where
     Ok(report)
 }
 
-/// Persists the run's band advance into `target`'s [`ArtifactMeta::latest_version`]
-/// — the SAME meta `cmd::ingest::next_committed_snapshot` reads to pick the NEXT
-/// committed band, mirroring [`IngestPipeline`]'s post-apply `upsert_artifact`
-/// (`pipeline.rs`). It advances the meta FLOOR so a later lifecycle event derives
-/// past this run without re-reading history.
+/// Persists the run's band advance into `target`'s
+/// [`hylla_storage::ArtifactMeta::latest_version`] — the SAME meta
+/// `cmd::ingest::next_committed_snapshot` reads to pick the NEXT committed band,
+/// mirroring [`IngestPipeline`]'s post-apply advance (`pipeline.rs`). It raises
+/// the meta FLOOR so a later lifecycle event derives past this run without
+/// re-reading history.
+///
+/// # Why the ATOMIC op (D1b / AF7(i))
+/// The head-aware derivation (phase 2) stays exactly as-is — `snapshot` is
+/// already forward-of-every-matched-HEAD; ONLY the persist leg swaps. The old
+/// `get_artifact`-check-then-`upsert_artifact` idiom was a read-check-then-write
+/// LOST UPDATE: a concurrent structural ingest advancing the same
+/// `(artifact, branch)` between our read and our write clobbered it with our
+/// lower band landing last (AF7(i)). [`Storage::advance_artifact_latest_version`]
+/// folds read+band-compare+write into ONE atomic backend op, so the head is
+/// monotonic under concurrency. It band-compares (`> latest_version.band()`),
+/// PRESERVES an existing `display_name`, and SEEDS a missing row with
+/// `artifact_id` as display_name (retraction before any structural ingest).
+///
+/// # Behavior DRIFT vs the superseded body (honest, DL-66 ruling 3 / M-D1b 4)
+/// The old `get_artifact`-check-then-`upsert_artifact` body drifts from the
+/// atomic op in THREE observable ways (not one — the earlier "only observable
+/// change" note was wrong):
+/// - MISSING-row band 0: the old body synthesized a band-0 meta and upserted
+///   ONLY when the candidate band exceeded 0 (`snapshot.band() > 0`), so a
+///   band-0 advance against a missing row was a silent NO-OP (row stayed
+///   absent). The atomic op SEEDS the row unconditionally (band 0 included) —
+///   a deliberate convergence with the ingest head-advance leg (missing row +
+///   committed candidate always records the head).
+/// - WORKING-band candidate: the old body band-compared the working band and
+///   silently UPSERTED a working-band `latest_version` into the committed head;
+///   the atomic op typed-REJECTS it ([`StorageError::ArtifactAdvanceWorkingBand`],
+///   surfaced via [`RetractionApplyError::Storage`]) — a head records committed
+///   identity only, never a swallowed working write.
+/// - CONCURRENT regression: the old read-check-then-write LOST an update when a
+///   concurrent advance landed between read and write and the LOWER band wrote
+///   last; the atomic band-compare CONVERGES on the MAX band under contention
+///   (see `concurrent_band_advances_never_regress_head`).
 ///
 /// # Crash-safety ordering (why LAST)
 /// Called AFTER every structural + veracity write lands, and ONLY on a real
 /// write (M1: no settled-idempotent advance). A crash BETWEEN the writes and this
-/// persist leaves `latest_version` stale — but head-aware band derivation
-/// (phase 2) reads the paper HEAD directly, so a rerun still derives a forward
-/// band and CONVERGES even with a stale meta; no phantom band is needed. The
-/// reverse order (band first) would advance past a band whose writes never
-/// landed — a lost update. Hence writes-then-band, never band-then-writes.
-///
-/// Advances only FORWARD (`snapshot.band() > latest_version.band()`) and
-/// PRESERVES an existing `display_name` (a real ingest already named the
-/// artifact; a retraction run must not clobber it). A missing artifact row
-/// (retraction before any structural ingest — unusual, not illegal) seeds the
-/// meta with the artifact_id as display_name, mirroring the pipeline.
+/// persist leaves `latest_version` stale — but head-aware band derivation reads
+/// the paper HEAD directly, so a rerun still derives a forward band and CONVERGES
+/// even with a stale meta; no phantom band is needed. The reverse order (band
+/// first) would advance past a band whose writes never landed — a lost update.
+/// Hence writes-then-band, never band-then-writes.
 ///
 /// # Errors
-/// [`RetractionApplyError::Storage`] on a `get_artifact`/`upsert_artifact`
-/// failure (never a swallowed advance — a lost band would re-introduce the
-/// deadlock silently).
+/// [`RetractionApplyError::Storage`] on an advance failure — including a
+/// [`StorageError::ArtifactAdvanceWorkingBand`] if a working-band `snapshot` ever
+/// reached here (a head advance records committed identity only; the reject
+/// surfaces LOUD, never a swallowed advance that would re-introduce the deadlock
+/// silently).
 async fn persist_band_advance<S>(
     storage: &S,
     target: &ArtifactRef,
@@ -804,25 +863,9 @@ async fn persist_band_advance<S>(
 where
     S: Storage + ?Sized,
 {
-    let meta = match storage.get_artifact(target).await {
-        Ok(m) => m,
-        Err(StorageError::ArtifactNotFound(_)) => ArtifactMeta {
-            display_name: target.artifact_id.to_string(),
-            latest_version: Snapshot::committed(0).expect("band 0 is a valid committed snapshot"),
-        },
-        Err(e) => return Err(e.into()),
-    };
-    if snapshot.band() > meta.latest_version.band() {
-        storage
-            .upsert_artifact(
-                target,
-                &ArtifactMeta {
-                    display_name: meta.display_name,
-                    latest_version: snapshot,
-                },
-            )
-            .await?;
-    }
+    storage
+        .advance_artifact_latest_version(target, snapshot)
+        .await?;
     Ok(())
 }
 
@@ -1255,6 +1298,43 @@ mod tests {
         assert_eq!(facts.len(), 1);
         assert_eq!(facts[0].fact_kind, "retracted");
         assert_eq!(facts[0].source, "retraction-watch");
+    }
+
+    /// M-D1b ruling 6: a WORKING-band run floor is a typed reject BEFORE any
+    /// read/write — never a silent `band()` truncation of its sub-sequence.
+    /// DISCRIMINATING: `working(5,7).band() == 5` would silently derive a band-5
+    /// floor; the up-front guard refuses it, and the run is a pure no-op (the
+    /// paper HEAD veracity stays `None`, no facts recorded).
+    #[tokio::test]
+    async fn working_band_run_floor_is_typed_reject_before_any_write() {
+        let store = seed("10.1/x").await;
+        let working = Snapshot::working(5, 7).unwrap();
+        let err = apply_retractions(
+            &store,
+            &[event("10.1/x", RetractionKind::Retracted)],
+            working,
+            1_700_000_000_000,
+            &artifact(),
+        )
+        .await
+        .expect_err("a working-band run floor must be rejected");
+        match err {
+            RetractionApplyError::NonCommittedFloor { attempted, scale } => {
+                assert_eq!(attempted, working.value());
+                assert_eq!(scale, Snapshot::SCALE);
+            }
+            other => panic!("expected NonCommittedFloor, got {other:?}"),
+        }
+
+        // Pure no-op: the paper HEAD veracity is untouched and no fact landed.
+        assert_eq!(head_paper(&store).await.core.veracity, None);
+        let facts = Storage::list_external_facts(&store, "10.1/x")
+            .await
+            .expect("facts");
+        assert!(
+            facts.is_empty(),
+            "rejected run recorded no facts: {facts:?}"
+        );
     }
 
     #[tokio::test]
@@ -1886,8 +1966,18 @@ mod tests {
             unimplemented!()
         }
         // Delegated (not unimplemented): `apply_retractions` now persists the
-        // band advance (L1) via get/upsert_artifact, so the injector must proxy
-        // both to the real adapter for the CAS/drift tests to reach that step.
+        // band advance (D1b) via the atomic `advance_artifact_latest_version`, so
+        // the injector MUST proxy it to the real adapter for the CAS/drift tests
+        // to reach that step (the trait default fails loud with
+        // `ArtifactAdvanceUnsupported`). `upsert_artifact`/`get_artifact` stay
+        // proxied for the test-support seeding helpers.
+        async fn advance_artifact_latest_version(
+            &self,
+            r: &ArtifactRef,
+            candidate: Snapshot,
+        ) -> Result<ArtifactMeta, StorageError> {
+            Storage::advance_artifact_latest_version(self.inner, r, candidate).await
+        }
         async fn upsert_artifact(
             &self,
             r: &ArtifactRef,
@@ -2437,6 +2527,94 @@ mod tests {
             "reinstate lands at HEAD+1, converging past the stale meta floor"
         );
         assert_eq!(head_paper(&store).await.core.veracity, None);
+    }
+
+    /// D1b / AF7(i): the persist leg now typed-REJECTS a working-band candidate
+    /// LOUD instead of silently writing the residue. DISCRIMINATING vs the old
+    /// `get_artifact`-check-then-`upsert_artifact` idiom: that idiom band-compared
+    /// `2` (working band of `2*SCALE+7`) `> 1` and upserted `latest_version =
+    /// 2*SCALE+7` — a working-band value stamped into the committed head; the
+    /// atomic `advance_artifact_latest_version` refuses it before any write. A head
+    /// advance records committed identity ONLY.
+    #[tokio::test]
+    async fn persist_band_advance_rejects_working_band_candidate_loud() {
+        let store = seed_with_meta("10.1/x").await;
+        let art = artifact();
+        // A working-band snapshot: band 2 boundary + seq 7 residue (off-boundary).
+        let working = Snapshot::new(Snapshot::committed(2).unwrap().value() + 7);
+
+        let err = persist_band_advance(&store, &art, working)
+            .await
+            .expect_err("working-band candidate must be rejected LOUD");
+        assert!(
+            matches!(
+                err,
+                RetractionApplyError::Storage(StorageError::ArtifactAdvanceWorkingBand { .. })
+            ),
+            "expected typed ArtifactAdvanceWorkingBand, got {err:?}"
+        );
+        // No write landed: meta stays at the seeded committed band 1.
+        let meta = Storage::get_artifact(&store, &art).await.expect("meta");
+        assert_eq!(
+            meta.latest_version,
+            Snapshot::committed(1).unwrap(),
+            "reject wrote nothing"
+        );
+    }
+
+    /// D1b / AF7(i) race-shape (M1 probe): concurrent band persists on ONE
+    /// `(artifact, branch)` converge on the MAX band, NEVER a lost update. `N`
+    /// tasks race SHUFFLED committed bands through [`persist_band_advance`] (the
+    /// live retraction/ingest persist leg) against one shared libsql connection;
+    /// the atomic advance keeps the head monotonic. The old
+    /// `get_artifact`-check-then-`upsert_artifact` idiom could not: two writers
+    /// read the same head, both wrote forward, and the LOWER band landing last
+    /// regressed the recorded head below `N`. Real libsql, real concurrency.
+    ///
+    /// LIMIT (honest): this is a NON-DETERMINISTIC race probe — a mutant that
+    /// breaks the atomicity may still pass here on a run where the scheduler
+    /// happens not to interleave the writers. The atomicity itself is locked
+    /// DETERMINISTICALLY at the storage adapter's single-statement
+    /// `INSERT ... ON CONFLICT` band-`CASE`
+    /// (`hylla-storage-libsql` `advance_latest_version_is_atomic_under_concurrent_band_race`,
+    /// artifact.rs); this probe pins the LIVE persist leg wires through to it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_band_advances_never_regress_head() {
+        use tokio::task::JoinSet;
+
+        let store = LibsqlStorage::open_in_memory().await.expect("open");
+        store.ensure_schema().await.expect("schema");
+        let art = artifact();
+
+        // Stride-7 walk mod N (gcd(7,32)=1) visits every band once, SHUFFLED —
+        // a lost update surfaces as a final head below N.
+        const N: i64 = 32;
+        let bands: Vec<i64> = (0..N).map(|i| ((i * 7) % N) + 1).collect();
+
+        let mut set = JoinSet::new();
+        for band in bands {
+            let store = store.clone();
+            let art = art.clone();
+            set.spawn(async move {
+                persist_band_advance(&store, &art, Snapshot::committed(band).unwrap()).await
+            });
+        }
+        while let Some(joined) = set.join_next().await {
+            joined
+                .expect("persist task must not panic")
+                .expect("every concurrent persist must succeed");
+        }
+
+        let meta = Storage::get_artifact(&store, &art)
+            .await
+            .expect("final head");
+        assert_eq!(
+            meta.latest_version,
+            Snapshot::committed(N).unwrap(),
+            "concurrent mixed-band persists must converge on MAX, never a lost update"
+        );
+        // Fresh-row seed path: display_name defaulted to the artifact_id.
+        assert_eq!(meta.display_name, art.artifact_id.as_str());
     }
 
     /// DL-51.1 / M1: paper A at band 5, a fresh paper B at band 1, one run with
