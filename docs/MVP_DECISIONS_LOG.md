@@ -1203,3 +1203,29 @@ nextest 1623 passed / 15 skipped / 0 failed, clippy -D warnings clean, fmt clean
 runtime-proven and killed pre-commit, 50+ new invariant tests. Retraction stack now: CLI
 (d9d43f2) + CAS (7932a63) + wire (0efd978) — race-free, lifecycle-correct, feed-poisoning
 hardened, honest-reporting. Push per DL-24 standing consent; Group C (Sk1 pre-actions) next.
+
+## DL-60 · Group D forks ratified — L0 dispatch (orch, 2026-07-18)
+GROUP_D_PLAN.md forks, all planner RECs accepted (each aligns w/ a standing invariant):
+1. **G6 = SUBSUME** — working band IS the COW overlay; §3.8 shadow_id column DEAD (never
+   built, zero storage support, 3rd isolation mechanism rejected; branch-full-copy violates
+   never-artifact-copy-per-branch). Cost accepted: one concurrent GDD session per
+   (artifact,branch) — lagom pins one branch/spawn; N-concurrent-shadows REOPENS the fork.
+2. Shadow wire names **KEEP** `hylla_shadow_*` over working band (D6); rebranch_id copy retired.
+3. **G13 = gix-commit-THROUGH-Hylla** on the trusted worktree; DL-17 receive-hash SUPERSEDED
+   for the agent path (agent denied raw git cannot mint a hash — G12 requires this), survives
+   as orch/consumer convenience only.
+4. D7 split = orch call at D7 dispatch (deferred).
+5. AF7 f/g ride D1 doc-only; revisit post-G9.
+6. **G12a denies ALL Bash** (shell-write vectors bypass file denies — gate-block-shell-writes
+   lesson, E2E-proven 2026-05-25).
+7. LSP registry = **settings.db lsp_servers** (FE-editable, mirrors trusted_paths); FE preset
+   sync seam = separate FE unit, Group F.
+8. L2 refusal matrix: code grammars = grammar+LSP · config = grammar-only · docs = exempt.
+9. G12c audit = **hash-ledger** (zero deps).
+10. G12c fixture = **rust** (SKIP-reported if no rust-analyzer).
+11. codex/omp builtin-deny mechanism = research dispatch THIS wave (opus per no-sonnet memory
+    rule), gates only the codex/omp halves of G12a; claude half verified, builds now.
+12. CR2 wire = new MCP tools (auditable).
+13. B1/B2 bage flow = standing: branch → PR → merge-commit, tag at lane close, orch pin bump.
+L0 dispatched: D1 ∥ D3 (deck A) ∥ L1 ∥ B1 ∥ G12a-claude ∥ R11 research; SD1 orch-authored in
+parallel. RISKY (D1/D3/B1) = fable falsification + sol lens + probe harness per DL-42.
