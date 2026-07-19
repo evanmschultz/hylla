@@ -1574,3 +1574,35 @@ Lane W11-1 owns promote.rs, reconcile.rs, traits.rs, storage lib.rs, libsql lib.
 tests/working_edge_lifecycle.rs. Lane W11-2 owns apply.rs, advance.rs, reads.rs, search.rs,
 hylla-mcp tools/gdd.rs, contract.rs, self_test.rs. Cross-lane file touch = BLOCKED.
 D3s series commits as ONE unit after wave-11 dual-green + 5-crate gate.
+
+## DL-71 · Wave-11 verdicts: W11-1 dual-PASS; W11-3 advance-leg closer (orch, 2026-07-19)
+**W11-1 DUAL-PASS** — promote re-stamps pre-session closes to (N+1)*SCALE (resurrection
+probe = 0 reopens both abandon+reconcile), band>=1 typed reject, abandon on the Storage
+port, bands_ahead end-scan, other_working_bands surfaced. **W11-2 proof PASS / falsification
+FAIL** — the 5 items land (8 gdd reds gone, 540/540) but 2 EXECUTED MAJORs show the
+Open/Close-scoped rulings left the ADVANCE leg open:
+(M1) derive_new_snapshot branches on raw is_working() not the DL-69 single-sourced
+band predicate → legacy band-0 COMMITTED rows (1..SCALE-1) treated as working → first-edit
+becomes an IN-PLACE update destroying committed content, zero history (product-reachable:
+GDD edit on a legacy band-0 corpus; probe B0-ADV executed). (M2) require_artifact_scope
+guards Open/EdgeOpen only → first-edit Advance on a corpus-scoped committed row mints a
+structurally un-promotable corpus working row (probe CORPUS-ADV executed).
+**RATIFIED deviations**: (a) gdd next_working clamp = max(head_band,1) — DL-70 r6's literal
+max(head,0)+1 was WRONG for ingested heads (band 2 mint, committed-2 skip); intent
+(fresh→working(1,seq) + working band == committed head band) is the ruling. (b) Clobber +
+scope rejects reuse LibsqlError::CasDrift{id,detail} (AF7(h) precedent) — no new variant.
+(c) seed_raw fixture idiom accepted (falsifier proved byte-identical legal-path
+reachability). ROUTED: DUP-AT (mid-session foreign committed write → dup committed truth
+until reconcile) = external-commit-detection roadmap class; reconcile r4 end-scan detects
+on ingest; GDD promote-only discipline prevents in product flow — accepted + noted.
+METHOD NOTE: sol lens timed out at the 600s Bash cap 3× on the full W11-2 diff — future
+falsifiers on >2kLOC diffs split per-file or drop to reduced diff; attack-alone remains
+valid per protocol (falsifier executed 4 probes solo).
+**W11-3 rulings (the D3s closer)**: (1) advance first-edit/derive leg uses the single-
+sourced is_gdd_working_band — band-0/committed expected values take the FIRST-EDIT branch
+(close committed row at working end + mint working(max(head,1),seq) successor), NEVER
+in-place; B0-ADV + C0-FE shapes = tests. (2) require_artifact_scope covers EVERY working-
+row-minting path incl. first-edit Advance (corpus-scope typed reject); CORPUS-ADV shape =
+test. (3) W11-1 MINOR folded: PromoteReport gains restamped_closes count (the re-stamp
+mutation becomes auditable; traits.rs + promote.rs + test). On dual-green: COMMIT the whole
+D3s series as one unit, then 5-crate + workspace gates, then wave-12 = D3 ∥ D2.
