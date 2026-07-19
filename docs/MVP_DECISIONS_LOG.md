@@ -1229,3 +1229,50 @@ GROUP_D_PLAN.md forks, all planner RECs accepted (each aligns w/ a standing inva
 13. B1/B2 bage flow = standing: branch → PR → merge-commit, tag at lane close, orch pin bump.
 L0 dispatched: D1 ∥ D3 (deck A) ∥ L1 ∥ B1 ∥ G12a-claude ∥ R11 research; SD1 orch-authored in
 parallel. RISKY (D1/D3/B1) = fable falsification + sol lens + probe harness per DL-42.
+
+## DL-61 · Group D L0 verdicts + fix-round rulings + D3 re-split (orch, 2026-07-18)
+L0 wave (14 agents, ~1.35M subagent tokens): G12a-claude DUAL-PASS (committed) · L1 PASS w/ 2
+NITs · D1 proof PASS / falsification FAIL (5 in-scope MAJORs, sol 6/6 byte-verified, sqlite3-
+EXECUTED counterexample) · B1 proof PASS / falsification FAIL (1 EXECUTED MAJOR + 4 MINOR,
+1 sol finding REFUTED by live RA+gopls warm-rename probes) · D3 BLOCKED (substrate gap) ·
+R11 research delivered (source-verified at codex rust-v0.144.6).
+**D1 fix-round rulings (F-D1, fix-the-class):**
+1. advance_artifact_latest_version = band-aware EVERYWHERE + typed reject of non-committed
+   (working-band) candidates on ALL impls; contract test w/ working-band + band-0 candidates
+   locks backend parity (kills the libsql raw-MAX divergence).
+2. DELETE the non-atomic trait default body → fail-loud typed default (ExternalFactsUnsupported
+   precedent); hylla-mcp wrappers (tools/ingest.rs StorageAdapter, tools/skill.rs
+   CommittedOnlyReads) explicitly forward — wrapper files ADDED to F-D1 scope.
+3. (h) class close: cas_gate VeracityWrite in-txn working-band open-row reject covers EVERY
+   batch row (unnamed siblings included), not anchors only.
+4. Double stage_evictions + incident-edge close gain scope filters (faithful-mirror DL-43 M4).
+5. (h) becomes port-testable both backends via committed-root → advance_working →
+   VeracityWrite-at-working-start → CasDrift construction; added to contract suite.
+6. MINORs in-round: version_end-offender test, re-added-edge skip test both backends, (c)
+   zero-write assert; close_incident_edges gets to_id index + per-evicted-node lookup.
+7. ROUTED → unit D1b (hylla-ingest, gated on F-D1): persist_band_advance + pipeline.rs adopt
+   the atomic op — AF7(i) not dead until production callers migrate.
+**B1 fix-round rulings (F-B1):** M1 fatal transport errors (Closed/Io) invalidate the pool
+entry → next acquire respawns; readiness truthful (THE class: error-classifying with_client).
+MINORs in-round: didClose-before-reopen on warm path + env-gated warm-real-server test ·
+spawn/init moved OUT of the global map lock (per-key cell; Readiness::Starting becomes
+observable; shutdown = terminal typed state, no silent respawn) · in-flight servers not
+LRU-evictable (leased flag; cap honest) · diag queue carries (uri,version), diagnostics()
+matches requested file. NITs in-round: evict_idle doc-or-caller · reap test loud-SKIP ·
+compile_commands delete gated on content match.
+**L1**: 2 NIT tests in-round (upgrade-path lsp_servers query; root_markers CHECK reject).
+**D3 re-split RATIFIED**: working band (as-built) versions only located file-backed nodes,
+zero edge support — mode-2 needs substrate. NEW unit **D3s** (hylla-storage + -libsql, AFTER
+F-D1 lands — same-file seam): WorkingSetOp gains edge ops (EdgeOpen/EdgeClose keyed on edge
+identity) + locator-less metadata-advance (CAS anchor = content_hash per DL-44 idiom;
+region_hash stays for located rows); port contract tests both backends. THEN D3 wires the 4
+hylla-mcp legs over it. add_node-only partial = prohibited (registry parity).
+**G12a-2 RATIFIED (R11 inputs)**: codex adapter = [features] shell_tool=false +
+unified_exec=false + sandbox_mode=read-only + approval_policy=never + requirements.toml
+allowed_permission_profiles pin (builder MUST verify requirements.toml section syntax vs
+pinned codex source — R11 flagged MEDIUM); omp adapter = tools.approval deny map (bash, edit,
+write, ast-edit, memory_edit, eval, browser, task, generate_image, github, debug, checkpoint)
+— omp has NO structural tool removal (verified absent), approval-deny is the mechanism,
+honest-limit documented; omp inheritance caveat: seed clean profile FIRST (~/.claude/~/.codex
+bases load under every profile). MCP stays usable both harnesses.
+Wave-2 dispatch: F-D1 ∥ F-B1 ∥ F-L1 ∥ G12a-2 (disjoint scopes); wave-3 = D3s → D3, D1b, D2.
