@@ -1669,3 +1669,17 @@ committed DELETION resurrected at HEAD (P8). (MIN) traits.rs port-doc drift (3 s
    promote # Errors lists the forward guard; advance first-edit doc = session band).
 D3s series commit gate = W11-5 dual-green. Convergence: r1/r3/r4 held under attack; the
 whole residual class collapses into the single head-source + mint-authority pair.
+
+## DL-74 · W11-5 items 1/3/4 landed; item-2 re-scope (orch, 2026-07-19)
+W11-5 builder landed rulings 1/3/4 green (unified head source w/ mapping+end-boundaries+
+edges feeding derive/forward-guard/baseline; reopen guard w/ fail-loud reopen_anomalies on
+Reconcile+AbandonReport; port docs synced; P5/P6/P8 discriminators pass) and BLOCKED item 2
+correctly: (A) an honest typed future-band reject needs a NEW variant in hylla-storage
+error.rs (out of allowlist); (B) strict open_band==max(head,1) breaks fresh-store fixtures
+opening at band>=2 over head 0 — which ARE the P7 leapfrog shape. RULINGS: strict equality
+STANDS (DL-73 r2 unchanged; leapfrog opens illegal even in fixtures); fixtures rework to
+seed committed content at the target band (or open at band 1); new SessionBandMismatch-class
+variant authorized in BOTH conflict enums (WorkingAdvanceConflict + WorkingEdgeConflict).
+Ratified: reconcile deriving head in-txn w/ the passed head_band as floor (no port-signature
+change; ingest caller untouched). W11-5b = item 2 + fixture sub-lane (error.rs in scope) +
+the full QA pair as the D3s series commit gate.
