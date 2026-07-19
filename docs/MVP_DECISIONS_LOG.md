@@ -1404,3 +1404,38 @@ Wave-6 = D3s (working-band substrate per DL-61, + comment-ref NIT) ∥ D1b (inge
 atomic advance) ∥ F-B1-5 (micro, proof-only). D2 wave-7 (contract.rs/self_test.rs seam with
 D3s). B1 commits + bage PR after F-B1-5 (standing bage-flow consent). Workspace nextest
 running as pre-push gate.
+
+## DL-66 · B1 SHIPPED (bage PR #39); D3s re-split; D1b fix rulings (orch, 2026-07-19)
+**B1 series COMPLETE** — F-B1-5 proof PASS (premise docs, reserved barrier-marker capacity
+w/ flood discriminator, doc-drift fix). Committed 0bd07db on lsp-pool, pushed, **PR #39
+open** (standing bage-flow consent; merge-commit not squash when dev merges). Series totals:
+5 QA rounds, 20+ pool tests, 2 executed-probe generations, 13 sol refutations w/ evidence.
+**D3s re-split RATIFIED (builder-blocked on scope+size, correctly):**
+- **D3s-1 (mint side)**: traits.rs edge-op structs/variants + residue-doc supersede at
+  traits.rs:536/572/1139/1189 + apply.rs:223/436/451; advance.rs edge-identity CAS leg +
+  content_hash locator-less metadata-advance arm (NoLocator reject at :174 becomes the typed
+  content_hash arm); apply.rs reject-permit rework + DL-62 folded P2/P3 guards; both-backend
+  contract/self_test coverage; DL-65 comment-ref NIT rider.
+- **D3s-2 (lifecycle, gated on D3s-1)**: promote.rs edge residue re-stamp/delete;
+  reconcile.rs stranded-working-edge sweep; storage-side abandon primitive = delete working
+  rows (nodes+edges) for (artifact,branch) — typed, GDD coordinator wires it at D7/D8;
+  residue-doc supersede at promote.rs:29-31 + reconcile.rs:19-20; tests.
+**D1b fix rulings (F-D1b-2):**
+1. THE CLASS (executed MAJOR — raw forward guard vs band persist incoherence): pipeline
+   ingest VALIDATES SNAPSHOT COMMITTEDNESS UP FRONT — non-committed (non-integer×SCALE)
+   ingest snapshot = typed reject BEFORE any write (pre-apply, not post). Aligns w/ the
+   ratified ingest-count semantics (committed = integer×SCALE; the Unix-timestamp default
+   was KILLED); on committed values raw-compare ≡ band-compare, incoherence vanishes.
+   Crate tests using raw Snapshot::new(1..5) migrate to committed(1..5). The byte-false
+   comment at pipeline.rs:629-630 becomes true and stays.
+2. Pipeline-leg discriminating tests: display_name-preservation through re-ingest +
+   non-committed-snapshot typed reject through the pipeline (revert-to-blind-upsert must
+   fail the suite).
+3. MINOR: persist_band_advance docstring documents the missing-row+band-0 seed drift
+   honestly (old no-op vs new seed).
+4. ROUTED → **new unit D1c**: hylla-fe-api api.rs:180-254 read-check-then-write + blind
+   upsert_artifact (display_name clobber-back + lost update) migrates to the atomic op;
+   same committedness validation; small unit, own QA pair.
+Wave-7 = D3s-1 ∥ F-D1b-2 ∥ D1c (disjoint crates). D3s-2 wave-8; D2 after D3s-1 (shared
+contract.rs seam). Workspace nextest pre-push gate re-runs post-wave (first run fail-fast
+tripped on the KNOWN HK7 serve-probe flake under build load; PASS isolated 0.6s).
