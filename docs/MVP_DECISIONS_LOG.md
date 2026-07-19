@@ -1472,3 +1472,37 @@ edge legs vs edges table, lib.rs mapping, both-backend round-trip/conflict tests
 folded guards + reject_working_band_edges permit-rework + residue-doc supersede + DL-65
 comment-ref NIT + tests. D3s-2 (promote/reconcile/abandon) parallels 1b (disjoint files,
 needs only 1a). Wave-8 = D3s-1a ∥ M-D1b. D1b commits after M-D1b green.
+
+## DL-68 · D1b COMMITTED (f556022); D3s-1a round-2 rulings (orch, 2026-07-19)
+**M-D1b**: all 7 rulings byte-verified by proof; its gate run was blocked by the SIBLING
+D3s-1a lane mid-edit (transient E0277) — orch re-ran gates on the final tree: clippy clean,
+nextest 240/240. D1b committed f556022 (committedness guards incl negative multiples +
+NonCommittedMeta pollution reject + placement discriminator + retraction-entry guard +
+honest drift docs + atomic advance adoption). D1b/D1c/AF7(i) arc CLOSED.
+**D3s-1a**: proof PASS; falsification FAIL — 3 executed MAJORs + 6 MINORs. **F-D3s-1a-2
+rulings (fix-the-class):**
+1. advance_working_set ops are WORKING-BAND-ONLY, enforced typed: Open/EdgeOpen snapshot
+   MUST be working-band (committed/negative = typed reject) — kills the executed
+   committed-mint-bypass (P2) AND covers the NODE Open leg sharing the hole; EdgeClose (and
+   Close) target only WORKING open rows — closing a committed row = typed reject (kills P1
+   + makes the mint-only docs TRUE; committed closes are apply/promote's job).
+2. Advance opens get a FORWARD guard vs the identity's latest existing window (open row OR
+   closed-history max end), nodes AND edges — backward re-open = typed reject (kills the
+   executed S1 two-rows-at-one-as_of overlap reintroduction).
+3. MINORs in-round: close-identity validation (Some("") aliasing None = typed reject) ·
+   edge_content_fingerprint length-prefix framing (injective; executed collision dead) ·
+   confidence -0.0 canonicalized to 0.0 at validate/hash (executed false-drift dead) ·
+   closed-window WorkingOpen/WorkingEdgeOpen typed reject (silent open-coercion, node+edge) ·
+   reuse-seq UNIQUE 1555 mapped to a typed conflict on this path · mixed-fold FAILURE-path
+   test (failing edge leg leaves node legs zero-write, both directions).
+4. ROUTED RULINGS: (a) double coverage — node-leg precedent STANDS: InMemoryStorage has no
+   working band; typed WorkingAdvanceUnsupported IS the faithful port default; edge-band
+   state coverage is libsql-only like node advance before it (contract.rs:849 precedent) —
+   accepted, not a gap; (b) shadow.rs HEAD-unpinned working-row laundering (sol-3,
+   byte-verified) → D6 (shadow-over-working-band reimplementation retires that path;
+   noted for the D6 brief). NITs: WorkingAdvanceReport.closed doc covers edge legs;
+   reingest.rs id()→identity() migration REQUIRED in any unit that makes GDD folds carry
+   edge ops (D3s-2/D3 briefs carry this).
+5. Crate-root pub use for the new working-edge types (builder-flagged 1-line consistency,
+   hylla-storage/src/lib.rs was out of its allowlist) rides F-D3s-1a-2.
+Wave-9 = F-D3s-1a-2 (fable falsification + sol + probes). D3s-1b ∥ D3s-2 gated on it.
