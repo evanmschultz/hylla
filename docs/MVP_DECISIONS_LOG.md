@@ -1307,3 +1307,48 @@ ROUTED sustained: ensure_compile_commands exists-then-write race (pre-existing, 
 surface). Refuted-sol ledger: 6 refuted F-B1, 2 refuted F-D1 — all with evidence, graphify
 grounding held.
 Wave-3 = F-D1-2 ∥ F-B1-2 (fable falsification, sol, probes). Wave-4 = D3s ∥ D1b ∥ D2.
+
+## DL-63 · Wave-3 verdicts + round-4 rulings (orch, 2026-07-18)
+F-D1-2 proof PASS / falsification FAIL (2 fix-introduced MAJORs, probe-executed) · F-B1-2
+proof PASS / falsification FAIL (1 MAJOR acceptance violation + class residuals). Convergence
+real both units; round 4 = structural closes, not patches.
+**F-D1-3 rulings:**
+1. Duplicate-identity reject EXTENDED to plain apply (nodes AND edges; H1 was apply_cas-only)
+   — typed deterministic-bug fail-loud, port-locked both backends. Kills PROBE-D (dup
+   [open,closed] rows resurrecting the dangling edge) and makes per-identity outcome
+   well-defined (one row per identity).
+2. Evict-close version for an identity RESTATED in-batch = the restated row's version_start
+   (adjacent windows [c1,c2)+[c2,c3), never overlap); un-restated identities close at batch
+   MAX; forward guard both paths. Kills PROBE-A/B overlap (two windows at one as_of).
+   Discriminating test = the probe shape asserting single-window-per-as_of, nodes + edges +
+   double mirror.
+3. Error-precedence parity pin: empty-content eviction CAS yields the SAME typed variant both
+   backends (double runs its EvictionRequiresVersion analog at validate order); contract test.
+4. Cross-scope edge assert made discriminating: scope-B edge with from = the EVICTED na_id
+   (endpoint scope unvalidated by model) — deleting the scope clause must fail the test.
+ROUTED sustained: sol-1 working-band evict interaction → D3s · sol-4 production adoption →
+D1b · sol-5 caller-supplied backward window passes ChangeSet::validate → FOLDED INTO D2
+scope (model/apply validation unit owns window sanity + id↔scope).
+**F-B1-3 rulings:**
+1. MIN-5 goes REAL: at-cap acquire evicts evictable entries until len<cap BEFORE insert
+   (loop, not evict-1-insert-1 net-zero); docstrings then truthful (overshoot bounded by
+   concurrent-lease burst, reclaimed at next acquire after lease-free); probe shape = test
+   (cap=1 → overshoot 2 → lease free → new-key acquire → len==1).
+2. READER-DEAD FLAG (the class): read_loop exit (EOF/error) sets a persistent flag;
+   call()/diagnostics() observe flag → LspError::Closed (fatal) → invalidate+respawn. Kills
+   the rename half-dead Timeout escape AND any future leg. Test: stdout-EOF-while-pending-
+   empty server → next rename fatal fast (no 30s burn) + respawn.
+3. Warm-reuse false-clean: drain version-less empty clear-publishes triggered by didClose
+   (sync-barrier trick) before returning diagnostics; probe shape = test (call2 returns the
+   real error, not []).
+4. Lease = COUNTER set under the map lock (not post-acquire bool): covers the acquire→guard
+   window + same-key handoff stomp; evictable() = counter==0 && Ready.
+5. ensure_ready re-checks pool.closed before installing a client; post-shutdown install →
+   close client + PoolShutdown; shutdown docstring accurate re in-flight init.
+6. CellInvalidated NEVER public: bounded retry (2) w/ closed-check; exhaustion surfaces the
+   underlying fatal error.
+7. editor.rs:212 idle-reaper docstring made honest.
+8. NITs: DIAG_BUFFER docstring states drop-newest reality + B2 note · clangd shared-root
+   compile_commands ownership = honest doc + ROUTED to B2 (mixed-language-root design).
+Refuted-sol ledger this round: 4 refuted F-B1-2, 0 refuted F-D1-2 (3 routed w/ ruling
+context). Wave-4 = F-D1-3 ∥ F-B1-3, fable falsification + sol + probes; commit gate after.
