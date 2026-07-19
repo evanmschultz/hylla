@@ -1710,3 +1710,33 @@ it silently (NO SILENT CAPS breach; the 'mirrors field-for-field' doc now false)
    (locks both edge UNION arms).
 4. CLI human() appends reopen_anomalies names (bands_ahead precedent).
 D3s series commit gate = W11-5c dual-green.
+
+## DL-76 · W11-5c verdicts: two last executed shapes; W11-5d rulings (orch, 2026-07-19)
+W11-5c proof PASS — all DL-75 rulings byte-verified + locked (CAS-door authority both
+endpoints, wire field restored w/ drop-catching test, edge UNION arms locked [3,5], CLI
+anomalies line); falsifier door-enumeration walked EVERY write surface; gdd no-fallout claim
+verified (zero apply_cas working-mint callers). Falsification FAIL on 2 executed MAJORs +
+2 MINOR + 4 ROUTED:
+(M1 PROBE-R) reopen guard later-truth arms match %SCALE==0 boundaries only while the
+candidate arm accepts raw rows — a LATER COMMITTED RAW deletion window is invisible →
+reconcile silently RESURRECTS a committed-deleted identity (public-API repro; breaches
+DL-73 r3's own never-silent-repair contract).
+(M2 PROBE-X) self-advancing Structural batch: [X@committed(5), A@working(1,1)] in ONE
+atomic CAS — authority compares against PRE-write head (1), passes, then the batch's own
+committed rows advance head past the mint → stranded un-promotable edit, silently swept.
+Letter of DL-75 r1 held; intent violable in one batch. Zero live callers build the shape.
+(MIN) Structural-CAS+evict at working batch_version closes committed incident EDGES into
+the working band; reconcile/abandon lack a committed-EDGE reopen arm (edges assumed
+mint-only) → edge permanently absent from HEAD after a crash sweep; nodes recover, edges
+do not.
+**W11-5d rulings:** (1) reopen-guard later-truth arms take the DL-72 r1 COMPLEMENT
+(% SCALE == 0 OR < SCALE, start and end) — raw committed later truth blocks reopen +
+records the anomaly; PROBE-R = test. (2) Structural-batch self-advance ceiling: a batch
+carrying working-band rows may not ALSO carry committed rows whose band exceeds the
+pre-write session base — typed reject (working mints and head-advancing committed writes
+never share one Structural batch); PROBE-X = test. (3) reconcile/abandon gain the
+committed-EDGE reopen arm mirroring the node leg (edge closed into working band + no later
+truth → reopen; crash sweep no longer erases edges); test. Remaining MINOR + ROUTED items
+sustained as routed (logged in the QA stream, revisit at D6/CR). D3s series commit gate =
+W11-5d dual-green — the falsifier's door enumeration is now complete, these are the last
+in-class shapes it could construct.
