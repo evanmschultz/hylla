@@ -18,12 +18,14 @@
 pub mod drift;
 pub mod join;
 pub mod manifest;
+pub mod nav;
 
 pub use drift::{DepDrift, DriftChecker, DriftKind};
 pub use join::{
     CrossSurfaceFinding, DriftLandReport, JoinError, cross_surface_findings, land_drift_findings,
 };
 pub use manifest::{
-    CargoManifestParser, DeclaredDep, GoManifestParser, LockedDep, ManifestError, ManifestParser,
-    NpmManifestParser,
+    CargoManifestParser, DeclaredDep, GoManifestParser, LockEdge, LockedDep, ManifestError,
+    ManifestParser, NpmManifestParser,
 };
+pub use nav::{DepGraphReport, DependencyGraph, build_dependency_graph, dep_package_id};

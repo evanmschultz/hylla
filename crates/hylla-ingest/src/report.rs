@@ -14,6 +14,8 @@ use camino::Utf8PathBuf;
 use hylla_storage::ReconcileReport;
 use serde::{Deserialize, Serialize};
 
+use crate::surfaces::lockfile::LockfileDependencyReport;
+
 /// Why one walked file was skipped rather than built into the graph.
 ///
 /// A typed enum (never a free-text string) so a caller can branch on the
@@ -95,6 +97,15 @@ pub struct IngestReport {
     /// were not applied. Empty on the common single-project repo.
     #[serde(default)]
     pub ignored_project_configs: Vec<Utf8PathBuf>,
+    /// Per-lockfile within-corpus dependency-graph materialization results (S4)
+    /// — one entry per discovered `Cargo.lock`/`package-lock.json` whose
+    /// `deps.Package`/`depends_on` graph was folded into THIS ingest's atomic
+    /// apply. Each carries `packages_written`/`edges_written`/`edges_unresolved`
+    /// so a caller sees exactly how complete each lockfile's graph is —
+    /// unresolved (ambiguous/absent) children are REPORTED here, never silently
+    /// dropped (SPEC §1.1.22 NO SILENT CAPS). Empty on a repo with no lockfile.
+    #[serde(default)]
+    pub lockfile_dependencies: Vec<LockfileDependencyReport>,
 }
 
 #[cfg(test)]
@@ -142,6 +153,15 @@ mod tests {
             windows_closed: 0,
             reconcile: ReconcileReport::empty(),
             ignored_project_configs: vec![Utf8PathBuf::from("sub/go.mod")],
+            lockfile_dependencies: vec![LockfileDependencyReport {
+                path: Utf8PathBuf::from("Cargo.lock"),
+                ecosystem: "cargo".to_string(),
+                graph: hylla_deps::DepGraphReport {
+                    packages_written: 3,
+                    edges_written: 2,
+                    edges_unresolved: 1,
+                },
+            }],
         };
         let json = serde_json::to_string(&report).unwrap();
         let back: IngestReport = serde_json::from_str(&json).unwrap();

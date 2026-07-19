@@ -78,6 +78,14 @@ pub fn walk(root: &Utf8Path) -> Result<Vec<WalkedFile>, WalkError> {
         if skiplist::is_skipped(&path) {
             continue;
         }
+        // EXCLUSIVE routing (S4 seal): a Dockerfile / `.github/workflows/*.yml`
+        // is minted by its surface walker ONLY. Skipping it here — via the SAME
+        // matcher the walkers INCLUDE with — is what makes routing exclusive,
+        // so the main walk never mints a bage node that silently clobbers the
+        // surface node at the same `(artifact, path)` id.
+        if crate::surfaces::classify::is_surface_owned(root, &path) {
+            continue;
+        }
         let route = router::route(&path);
         files.push(WalkedFile { path, route });
     }
@@ -119,7 +127,41 @@ mod tests {
 
         std::fs::write(root.join("lib.rs"), "fn main() {}\n").expect("write lib.rs");
 
+        // Build-surface files the surface walkers own EXCLUSIVELY — the main
+        // walk must NOT yield these (else a colliding bage node clobbers the
+        // surface node at the same id).
+        std::fs::write(root.join("Dockerfile"), "FROM scratch\n").expect("write Dockerfile");
+        std::fs::create_dir_all(root.join(".github/workflows")).expect("mkdir workflows");
+        std::fs::write(root.join(".github/workflows/ci.yml"), "name: ci\n").expect("write ci.yml");
+
         dir
+    }
+
+    /// EXCLUSIVE routing (S4 seal): a Dockerfile and a root `.github/workflows`
+    /// YAML are surface-owned, so the main structural walk must skip both — no
+    /// bage node at the id the surface walker will mint, no silent clobber.
+    #[test]
+    fn walk_excludes_surface_owned_dockerfile_and_workflow() {
+        let dir = fixture_repo();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf())
+            .expect("temp dir path is valid UTF-8");
+
+        let walked = walk(&root).expect("walk fixture repo");
+        let names: Vec<&str> = walked
+            .iter()
+            .map(|f| f.path.file_name().expect("file has a name"))
+            .collect();
+
+        assert!(
+            !names.contains(&"Dockerfile"),
+            "Dockerfile is surface-owned; the main walk must not route it: {names:?}"
+        );
+        assert!(
+            !names.contains(&"ci.yml"),
+            "root .github/workflows/ci.yml is surface-owned: {names:?}"
+        );
+        // Ordinary source still survives — the exclusion is targeted.
+        assert!(names.contains(&"lib.rs"));
     }
 
     #[test]

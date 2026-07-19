@@ -76,6 +76,15 @@ pub enum GhActionsError {
     NonUtf8(std::path::PathBuf),
 }
 
+/// True when `path` carries a workflow YAML extension (`.yml`/`.yaml`,
+/// case-insensitive). The narrow discriminator this walker uses to INCLUDE a
+/// file, shared verbatim with [`crate::surfaces::classify::is_surface_owned`]
+/// so the main walk's EXCLUDE decision cannot drift from this INCLUDE one.
+pub(crate) fn is_workflow_yaml_ext(path: &Utf8Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("yml") || ext.eq_ignore_ascii_case("yaml"))
+}
+
 /// Discovers `.github/workflows/*.yml`/`*.yaml` files under a repo root and
 /// mints one `ci.Workflow` node per file.
 #[derive(Debug, Default)]
@@ -111,10 +120,7 @@ impl SurfaceWalker for GhActionsWalker {
                 continue;
             }
             let path = Utf8PathBuf::from_path_buf(entry.path()).map_err(GhActionsError::NonUtf8)?;
-            let is_yaml = path.extension().is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("yml") || ext.eq_ignore_ascii_case("yaml")
-            });
-            if is_yaml {
+            if is_workflow_yaml_ext(&path) {
                 paths.push(path);
             }
         }

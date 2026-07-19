@@ -20,6 +20,7 @@ pub mod surfaces {
     //! structural ingest walk. See [`gh_actions::SurfaceWalker`] for the
     //! shared contract.
 
+    pub(crate) mod classify;
     pub mod dockerfile;
     pub mod gh_actions;
     mod locator;
@@ -43,5 +44,7 @@ pub use runner::{
 };
 pub use surfaces::dockerfile::{DockerfileError, DockerfileWalker};
 pub use surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
-pub use surfaces::lockfile::{LockfileError, LockfileWalker};
+pub use surfaces::lockfile::{
+    LockfileDependencyReport, LockfileError, LockfileSurface, LockfileWalker,
+};
 pub use walker::{WalkError, WalkedFile, walk};

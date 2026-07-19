@@ -39,6 +39,31 @@ pub struct LockedDep {
     pub version: String,
 }
 
+/// One INTRA-lockfile dependency edge: a resolved package that names another
+/// resolved package among its own dependencies.
+///
+/// This is the WITHIN-CORPUS transitive graph the lockfile ALREADY encodes
+/// (Cargo.lock's per-`[[package]]` `dependencies` array) — no registry fetch,
+/// no dependency-repo clone (RM9 stays deferred): every endpoint is a package
+/// the SAME lockfile pins. Feeds the `depends_on` materialization in
+/// [`crate::nav`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockEdge {
+    /// Name of the depending (parent) package.
+    pub from_package: String,
+    /// Exact locked version of the depending package (disambiguates a package
+    /// locked at several versions).
+    pub from_version: String,
+    /// Name of the depended-on (child) package.
+    pub to_package: String,
+    /// Child version WHEN the lockfile disambiguates it — Cargo writes the
+    /// version into a dependency entry only when several versions of the child
+    /// are locked. `None` = "the single locked version of `to_package`",
+    /// resolved by the caller against [`ManifestParser::parse_lock`] output so
+    /// this parser never guesses a version the lockfile did not state.
+    pub to_version: Option<String>,
+}
+
 /// Errors a [`ManifestParser`] can fail with.
 ///
 /// Typed per the workspace error policy: a caller ingesting many manifests
@@ -75,6 +100,21 @@ pub trait ManifestParser: Send + Sync {
 
     /// Parses a lockfile's resolved dependency versions.
     fn parse_lock(&self, content: &str) -> Result<Vec<LockedDep>, ManifestError>;
+
+    /// Parses the lockfile's INTERNAL dependency edges — which locked package
+    /// lists which other locked package — for the within-corpus `depends_on`
+    /// graph ([`crate::nav`], S4).
+    ///
+    /// Default is EMPTY, never fabricated: an ecosystem whose lockfile shape
+    /// this crate does not yet walk for edges (npm/go — their resolved
+    /// per-package dependency lists live in shapes this unit was not asked to
+    /// parse) reports ZERO edges, and adding one is a per-ecosystem override,
+    /// not a new code path (same "deliberately narrow" stance as the version
+    /// parsers). Zero edges is a truthful "no within-corpus graph extracted",
+    /// never a silent cap.
+    fn parse_lock_edges(&self, _content: &str) -> Result<Vec<LockEdge>, ManifestError> {
+        Ok(Vec::new())
+    }
 }
 
 /// [`ManifestParser`] for `Cargo.toml` / `Cargo.lock`.
@@ -134,6 +174,45 @@ impl ManifestParser for CargoManifestParser {
                 version: p.version,
             })
             .collect())
+    }
+
+    fn parse_lock_edges(&self, content: &str) -> Result<Vec<LockEdge>, ManifestError> {
+        // Re-parses with the `dependencies` array (absent from `parse_lock`'s
+        // shape, which needs only name+version). Cargo writes a dependency as
+        // `"name"` or `"name version"` — the version ONLY when several
+        // versions of the child are locked and it must disambiguate; splitting
+        // on the first whitespace token yields `(name, Some(version)?)`
+        // exactly.
+        #[derive(Deserialize)]
+        struct CargoLock {
+            #[serde(default)]
+            package: Vec<CargoLockPackage>,
+        }
+        #[derive(Deserialize)]
+        struct CargoLockPackage {
+            name: String,
+            version: String,
+            #[serde(default)]
+            dependencies: Vec<String>,
+        }
+
+        let lock: CargoLock = toml::from_str(content)?;
+        let mut edges = Vec::new();
+        for pkg in &lock.package {
+            for dep in &pkg.dependencies {
+                let mut parts = dep.split_whitespace();
+                let Some(to_package) = parts.next() else {
+                    continue;
+                };
+                edges.push(LockEdge {
+                    from_package: pkg.name.clone(),
+                    from_version: pkg.version.clone(),
+                    to_package: to_package.to_string(),
+                    to_version: parts.next().map(str::to_string),
+                });
+            }
+        }
+        Ok(edges)
     }
 }
 
@@ -375,6 +454,67 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
                 version: "1.40.0".into(),
             }]
         );
+    }
+
+    #[test]
+    fn cargo_lock_edges_read_dependency_arrays_with_and_without_versions() {
+        // `dep-a` depends on `shared` (no version → single locked version) and
+        // on `dep-b`; `dep-b` disambiguates a second `shared 2.0.0`.
+        let lock = r#"
+[[package]]
+name = "dep-a"
+version = "1.0.0"
+dependencies = ["shared", "dep-b 0.5.0"]
+
+[[package]]
+name = "dep-b"
+version = "0.5.0"
+dependencies = ["shared 2.0.0"]
+
+[[package]]
+name = "shared"
+version = "1.1.0"
+
+[[package]]
+name = "shared"
+version = "2.0.0"
+"#;
+        let mut edges = CargoManifestParser.parse_lock_edges(lock).unwrap();
+        edges.sort_by(|a, b| {
+            (a.from_package.as_str(), a.to_package.as_str())
+                .cmp(&(b.from_package.as_str(), b.to_package.as_str()))
+        });
+        assert_eq!(
+            edges,
+            vec![
+                LockEdge {
+                    from_package: "dep-a".into(),
+                    from_version: "1.0.0".into(),
+                    to_package: "dep-b".into(),
+                    to_version: Some("0.5.0".into()),
+                },
+                LockEdge {
+                    from_package: "dep-a".into(),
+                    from_version: "1.0.0".into(),
+                    to_package: "shared".into(),
+                    to_version: None,
+                },
+                LockEdge {
+                    from_package: "dep-b".into(),
+                    from_version: "0.5.0".into(),
+                    to_package: "shared".into(),
+                    to_version: Some("2.0.0".into()),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn npm_parse_lock_edges_defaults_to_empty_never_fabricated() {
+        // The default trait method: an ecosystem this unit does not walk for
+        // intra-lock edges reports ZERO, never a guessed edge.
+        let json = r#"{ "dependencies": { "left-pad": { "version": "1.3.0" } } }"#;
+        assert!(NpmManifestParser.parse_lock_edges(json).unwrap().is_empty());
     }
 
     #[test]

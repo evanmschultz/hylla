@@ -14,6 +14,7 @@ hylla-storage = { path = "../hylla-storage" }
 hylla-search = { path = "../hylla-search" }
 hylla-skill = { path = "../hylla-skill" }
 hylla-checks = { path = "../hylla-checks" }
+hylla-deps = { path = "../hylla-deps" }
 hylla-findings = { path = "../hylla-findings" }
 hylla-enrich = { path = "../hylla-enrich" }
 hylla-concept = { path = "../hylla-concept" }

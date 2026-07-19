@@ -258,24 +258,39 @@ impl Storage for CommittedOnlyReads<'_> {
     }
 }
 
-/// The concrete [`hylla_skill::CheckRegistry`] wiring the three S3a
-/// [`hylla_checks::GraphCheck`] impls to their DL-56 check-pack names (FORK-A:
-/// the port trait is provider-pure in `hylla-skill`; the impl — which alone
-/// links `hylla-checks`/`hylla-findings` — lives here in the MCP wiring).
+/// The `deps/ci-workflow-exposure` cross-surface JOIN check name — reads the
+/// `hylla-deps` `flags`-edge JOIN (NOT a [`hylla_checks::GraphCheck`] impl) and
+/// surfaces every finding that targets a CI (`gh_actions`) workflow node, so a
+/// `trace-dependencies` skill run returns the dep group AND the workflow
+/// exposure in one read (the S4 gh_actions-join deliverable, made reachable
+/// through the ONE user-facing skill path).
+const CI_WORKFLOW_EXPOSURE_CHECK: &str = "deps/ci-workflow-exposure";
+
+/// The surface prefix (`kind` before the first `.`) a CI-workflow finding
+/// target belongs to — the JOIN slice [`CI_WORKFLOW_EXPOSURE_CHECK`] keeps.
+const CI_SURFACE: &str = "ci";
+
+/// The concrete [`hylla_skill::CheckRegistry`] wiring the MCP check-pack names
+/// to their producers (FORK-A: the port trait is provider-pure in
+/// `hylla-skill`; the impls — which alone link `hylla-checks`/`hylla-deps`/
+/// `hylla-findings` — live here in the MCP wiring): the three S3a
+/// [`hylla_checks::GraphCheck`] pairing checks (DL-56) PLUS the S4
+/// [`CI_WORKFLOW_EXPOSURE_CHECK`] cross-surface JOIN.
 ///
 /// Borrows `&dyn Storage` because a check run is a scoped read within a single
-/// `run_skill_run` call; the tier-2 pack is fixed now, further packs planned
-/// (the seam's justification).
+/// `run_skill_run` call; the pack is fixed now, further packs planned (the
+/// seam's justification).
 struct Tier2CheckRegistry<'a>(&'a dyn hylla_storage::Storage);
 
 impl hylla_skill::CheckRegistry for Tier2CheckRegistry<'_> {
     fn contains(&self, name: &str) -> bool {
-        matches!(
-            name,
-            "tier2.resource-acquire-without-release"
-                | "tier2.lock-acquire-without-release"
-                | "tier2.spawn-without-join"
-        )
+        name == CI_WORKFLOW_EXPOSURE_CHECK
+            || matches!(
+                name,
+                "tier2.resource-acquire-without-release"
+                    | "tier2.lock-acquire-without-release"
+                    | "tier2.spawn-without-join"
+            )
     }
 
     async fn run_check(
@@ -299,6 +314,26 @@ impl hylla_skill::CheckRegistry for Tier2CheckRegistry<'_> {
                 });
             }
         };
+
+        // The cross-surface JOIN check is NOT a `GraphCheck` — it reads every
+        // `flags` edge (hylla-deps) over the SAME committed-only view and keeps
+        // the ones targeting a CI workflow. Handled before the `GraphCheck`
+        // dispatch so a trace-dependencies run folds workflow exposure in
+        // alongside its bounded `depends_on` group.
+        if name == CI_WORKFLOW_EXPOSURE_CHECK {
+            let committed = CommittedOnlyReads(self.0);
+            let findings = hylla_deps::cross_surface_findings(&committed, artifact)
+                .await
+                .map_err(|err| hylla_skill::CheckRunError::Failed {
+                    name: name.to_string(),
+                    source: Box::new(err),
+                })?;
+            return Ok(findings
+                .into_iter()
+                .filter(|f| f.surface == CI_SURFACE)
+                .map(|f| ci_workflow_exposure_finding(name, &f))
+                .collect());
+        }
 
         let check: Box<dyn GraphCheck> = match name {
             "tier2.resource-acquire-without-release" => Box::new(hylla_checks::ResourceLeakCheck),
@@ -346,6 +381,26 @@ fn skill_finding_from(check: &str, f: hylla_findings::Finding) -> hylla_skill::F
     }
 }
 
+/// Projects a `hylla-deps` [`hylla_deps::CrossSurfaceFinding`] targeting a CI
+/// workflow onto the provider-pure [`hylla_skill::Finding`]: `message`/`check`
+/// = the JOIN check's rule id, `reasons` names WHICH finding flags WHICH
+/// workflow node (falsifiable, never a verdict — §1.1.20), `source_location`
+/// absent since the JOIN carries node ids, not file spans.
+fn ci_workflow_exposure_finding(
+    check: &str,
+    finding: &hylla_deps::CrossSurfaceFinding,
+) -> hylla_skill::Finding {
+    hylla_skill::Finding {
+        message: check.to_string(),
+        check: check.to_string(),
+        reasons: vec![format!(
+            "finding {} ({}) flags CI workflow node {} ({})",
+            finding.finding_id, finding.finding_kind, finding.target_id, finding.target_kind
+        )],
+        source_location: None,
+    }
+}
+
 /// `(name, one-line summary, skill-def TOML)` for every built-in skill this
 /// spawn exposes — see module doc for why this is fixed rather than loaded
 /// from `.hylla/skills/`.
@@ -368,6 +423,19 @@ const BUILTIN_SKILLS: &[(&str, &str, &str)] = &[
         scope_key = "target"
         edge_kinds = ["calls"]
         bound = 50
+        "#,
+    ),
+    (
+        "trace-dependencies",
+        "Bounded BFS along depends_on edges from the given seeds (within-corpus dep graph, S4) PLUS the deps/ci-workflow-exposure cross-surface JOIN.",
+        r#"
+        name = "trace-dependencies"
+        scope_key = "target"
+        edge_kinds = ["depends_on"]
+        bound = 50
+        checks = [
+            "deps/ci-workflow-exposure",
+        ]
         "#,
     ),
     (
@@ -615,6 +683,24 @@ impl HyllaServer {
         )
         .await?;
 
+        // Temporal-mismatch caveat (S4 seal carryover): a composed check-pack
+        // reads the HEAD-committed graph (`CommittedOnlyReads`), IGNORING the
+        // call's `version_pin` — only the bounded graph PULL honors the pin.
+        // On a PINNED run (`version_pin != @LATEST`) that composes checks, the
+        // findings can name nodes minted AFTER the pinned snapshot. Surface it
+        // in `unknowns` so a consuming agent sees the gap, never comment-only
+        // (pin-aware check reads = deferred AF13). Absent on unpinned/HEAD runs
+        // (no mismatch) and on pure pulls (no check findings).
+        let mut unknowns = result.unknowns;
+        if params.version_pin != "@LATEST" && !skill_def.checks.is_empty() {
+            unknowns.push(format!(
+                "check findings are read from the HEAD-committed graph regardless of \
+                 version_pin={}; the temporal pin applies to the graph pull only \
+                 (pin-aware check reads: deferred, AF13)",
+                params.version_pin
+            ));
+        }
+
         Ok(SkillRunOutput {
             group: GraphGroupDto {
                 nodes: result
@@ -648,7 +734,7 @@ impl HyllaServer {
                     via_edge_kind: s.via_edge_kind,
                 })
                 .collect(),
-            unknowns: result.unknowns,
+            unknowns,
         })
     }
 }
@@ -755,6 +841,8 @@ mod tests {
         let Json(out) = server.run_skill_list();
         assert_eq!(out.skills.len(), BUILTIN_SKILLS.len());
         assert!(out.skills.iter().any(|r| r.name == "trace-imports"));
+        // S4: the within-corpus depends_on dep-nav skill is exposed.
+        assert!(out.skills.iter().any(|r| r.name == "trace-dependencies"));
     }
 
     /// The load-bearing acceptance behavior: `hylla_skill_run` returns a
@@ -1367,6 +1455,405 @@ mod tests {
         assert!(
             !out.unknowns.iter().any(|u| u.contains("COMMITTED HEAD")),
             "no checks => no committed-HEAD-evaluation caveat"
+        );
+    }
+
+    /// E2E (S4 gh_actions-join, made reachable): a `trace-dependencies` skill
+    /// run over a materialized `depends_on` chain returns the bounded dep group
+    /// AND the `deps/ci-workflow-exposure` JOIN finding for a workflow a deps
+    /// finding flags — the deliverable the S4 falsifier found stranded in dead
+    /// code, now user-reachable through the ONE skill path. Elision honesty: the
+    /// 3-node chain fits bound 50 → `truncated` reported false, not silent.
+    #[tokio::test]
+    async fn hylla_skill_run_trace_dependencies_folds_in_ci_workflow_exposure() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        // A real within-corpus depends_on chain root->a->b (hylla-deps producer).
+        let packages = vec![
+            hylla_deps::LockedDep {
+                package: "root".into(),
+                version: "1.0.0".into(),
+            },
+            hylla_deps::LockedDep {
+                package: "a".into(),
+                version: "1.0.0".into(),
+            },
+            hylla_deps::LockedDep {
+                package: "b".into(),
+                version: "1.0.0".into(),
+            },
+        ];
+        let dep_edges = vec![
+            hylla_deps::LockEdge {
+                from_package: "root".into(),
+                from_version: "1.0.0".into(),
+                to_package: "a".into(),
+                to_version: None,
+            },
+            hylla_deps::LockEdge {
+                from_package: "a".into(),
+                from_version: "1.0.0".into(),
+                to_package: "b".into(),
+                to_version: None,
+            },
+        ];
+        let graph = hylla_deps::build_dependency_graph(
+            &artifact,
+            Snapshot::committed(1).unwrap(),
+            "cargo",
+            &packages,
+            &dep_edges,
+        );
+
+        // A ci.Workflow node + a deps.Finding that flags it — the cross-surface
+        // JOIN the deps/ci-workflow-exposure check reads back.
+        let workflow_id = NodeIdBuilder::new(&artifact)
+            .segment(".github/workflows/ci.yml")
+            .build();
+        let finding_id = NodeIdBuilder::new(&artifact)
+            .segment("deps-findings")
+            .segment("root")
+            .build();
+        let mut nodes = graph.nodes;
+        nodes.push(Node {
+            core: NodeCore {
+                id: workflow_id.clone(),
+                scope: scope.clone(),
+                kind: "ci.Workflow".into(),
+                name: "ci.yml".into(),
+                locator: None,
+                content: None,
+                veracity: None,
+            },
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            enrichment: None,
+        });
+        nodes.push(Node {
+            core: NodeCore {
+                id: finding_id.clone(),
+                scope: scope.clone(),
+                kind: "deps.Finding".into(),
+                name: "root: version-mismatch".into(),
+                locator: None,
+                content: None,
+                veracity: None,
+            },
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            enrichment: None,
+        });
+        let mut edges = graph.edges;
+        edges.push(Edge {
+            from: finding_id.clone(),
+            to: workflow_id.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("flags".into()),
+            scope: scope.clone(),
+            algo_provenance: "hylla-deps@0.1.0".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+        });
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes,
+                edges,
+            })
+            .await
+            .expect("apply");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let seed = hylla_deps::dep_package_id(&artifact, "cargo", "root", "1.0.0");
+        let pin = format!("snapshot:{}", Snapshot::committed(1).unwrap().value());
+        let out = server
+            .run_skill_run(SkillRunParams {
+                skill_name: "trace-dependencies".into(),
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                version_pin: pin,
+                version_range: None,
+                seeds: vec![seed.to_string()],
+            })
+            .await
+            .expect("skill run");
+
+        // The bounded depends_on group: root, a, b — in BFS order.
+        assert_eq!(
+            out.group.nodes,
+            vec![
+                hylla_deps::dep_package_id(&artifact, "cargo", "root", "1.0.0").to_string(),
+                hylla_deps::dep_package_id(&artifact, "cargo", "a", "1.0.0").to_string(),
+                hylla_deps::dep_package_id(&artifact, "cargo", "b", "1.0.0").to_string(),
+            ]
+        );
+        assert!(
+            !out.group.truncated,
+            "3-node chain fits bound 50 → truncation reported false, never silent"
+        );
+
+        // The gh_actions JOIN finding is folded in ALONGSIDE the group.
+        let ci = out
+            .findings
+            .iter()
+            .find(|f| f.check == "deps/ci-workflow-exposure")
+            .expect("the flagged workflow surfaces a deps/ci-workflow-exposure finding");
+        assert!(
+            !ci.reasons.is_empty(),
+            "the JOIN finding carries a falsifiable reason"
+        );
+        assert!(
+            ci.reasons[0].contains("ci.Workflow"),
+            "the reason names the flagged CI workflow node, got {:?}",
+            ci.reasons
+        );
+    }
+
+    /// FULL PRODUCTION E2E (S4 pipeline wiring — the falsifier counterexample
+    /// INVERTED): drive the REAL [`hylla_ingest::IngestPipeline::ingest`] over a
+    /// fixture repo carrying a `Cargo.lock` (root->a->b) + a
+    /// `.github/workflows/ci.yml`, then run the `trace-dependencies` skill over
+    /// that INGESTED corpus. Before the fix, ingest never dispatched any surface
+    /// walker → the `depends_on` group came back EMPTY; now the pipeline folds
+    /// the lockfile's `deps.Package`/`depends_on` graph + the `ci.Workflow` node
+    /// into its ONE atomic apply, so the skill returns the bounded chain AND —
+    /// once a finding flags the ingested workflow node — the
+    /// `deps/ci-workflow-exposure` JOIN. Proves reachability through the real
+    /// pipeline, not `walk_surface` called directly.
+    #[tokio::test]
+    async fn full_ingest_pipeline_feeds_trace_dependencies_and_ci_workflow_join() {
+        use std::collections::HashMap;
+
+        use camino::Utf8PathBuf;
+        use futures::StreamExt;
+        use hylla_deps::{DepDrift, DriftKind, dep_package_id, land_drift_findings};
+        use hylla_ingest::IngestPipeline;
+        use hylla_model::NodeQuery;
+        use tempfile::TempDir;
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        // A real repo fixture: a Cargo.lock the main structural walk SKIPS
+        // (derived noise) + a CI workflow — exactly the shape the falsifier
+        // ingested to get an empty group.
+        let repo = TempDir::new().expect("tempdir");
+        std::fs::write(
+            repo.path().join("Cargo.lock"),
+            r#"
+[[package]]
+name = "root"
+version = "1.0.0"
+dependencies = ["a"]
+
+[[package]]
+name = "a"
+version = "1.0.0"
+dependencies = ["b"]
+
+[[package]]
+name = "b"
+version = "1.0.0"
+"#,
+        )
+        .expect("write Cargo.lock");
+        std::fs::create_dir_all(repo.path().join(".github/workflows")).expect("mkdir workflows");
+        std::fs::write(
+            repo.path().join(".github/workflows/ci.yml"),
+            "name: ci\non: push\n",
+        )
+        .expect("write ci.yml");
+        // A Dockerfile too — the other surface the main walk WOULD otherwise
+        // parse as text (ci.yml + Dockerfile are the exact dual-mint pair the
+        // S4 seal fixes; lockfiles avoid it only because they are skiplisted).
+        std::fs::write(repo.path().join("Dockerfile"), "FROM scratch\n").expect("write Dockerfile");
+        // A source file so the structural walk itself has real work too.
+        std::fs::write(
+            repo.path().join("lib.rs"),
+            "pub fn f() -> i32 {\n    1\n}\n",
+        )
+        .expect("write lib.rs");
+        let root = Utf8PathBuf::from_path_buf(repo.path().to_path_buf()).expect("utf8 root");
+
+        // ONE shared in-memory libsql DB (clone shares the backing store) so the
+        // ingest's atomic apply is visible to the skill server.
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+
+        let blob_dir = TempDir::new().expect("blob tempdir");
+        let blobs = hylla_blob_fs::FsBlobStore::new(
+            Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf()).expect("utf8 blob root"),
+        );
+        let pipeline =
+            IngestPipeline::<_, hylla_doc::PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+
+        // Drive the REAL production ingest entry point (non-git tempdir → the
+        // dirty-tree gate admits it).
+        let report = pipeline
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("full pipeline ingest");
+
+        // The lockfile surface graph landed THROUGH the pipeline: report surfaces
+        // the materialization counts (no silent drops).
+        assert_eq!(
+            report.lockfile_dependencies.len(),
+            1,
+            "one Cargo.lock materialized: {report:?}"
+        );
+        let dep = &report.lockfile_dependencies[0].graph;
+        assert_eq!(dep.packages_written, 3);
+        assert_eq!(dep.edges_written, 2, "root->a, a->b");
+        assert_eq!(dep.edges_unresolved, 0);
+
+        // The ci.Workflow node landed in the SAME ingest — read its real id back
+        // (surface-walker ids key on the walked path) to flag it.
+        let nodes: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .map(|r| r.expect("node"))
+            .collect()
+            .await;
+        let workflow = nodes
+            .iter()
+            .find(|n| n.core.kind.as_str() == "ci.Workflow")
+            .expect("the pipeline minted a ci.Workflow node");
+        assert!(
+            nodes
+                .iter()
+                .any(|n| n.core.kind.as_str() == "build.Lockfile.Cargo"),
+            "the build.Lockfile node landed via the pipeline"
+        );
+
+        // EXCLUSIVE routing (S4 seal): exactly ONE node per surface path, with
+        // the surface kind — the main structural walk must NOT have minted a
+        // colliding bage text node at the same id (which would last-wins
+        // clobber the surface node + orphan its blob).
+        let by_file = |leaf: &str| -> Vec<&str> {
+            nodes
+                .iter()
+                .filter(|n| {
+                    n.core
+                        .locator
+                        .as_ref()
+                        .and_then(|l| l.file_path.file_name())
+                        == Some(leaf)
+                })
+                .map(|n| n.core.kind.as_str())
+                .collect()
+        };
+        assert_eq!(
+            by_file("ci.yml"),
+            vec!["ci.Workflow"],
+            "exactly one ci.Workflow node at the workflow path, no colliding file node"
+        );
+        assert_eq!(
+            by_file("Dockerfile"),
+            vec!["build.Dockerfile"],
+            "exactly one build.Dockerfile node at the Dockerfile path, no colliding file node"
+        );
+
+        // Land a real drift finding that FLAGS the ingested workflow node (the
+        // cross-surface producer step SARIF/drift ingest would perform) so the
+        // JOIN has a `flags` edge to surface.
+        let mut target = HashMap::new();
+        target.insert("root".to_string(), workflow.core.id.clone());
+        land_drift_findings(
+            &storage,
+            &artifact,
+            Snapshot::committed(1).unwrap(),
+            &Utf8PathBuf::from("Cargo.toml"),
+            &[DepDrift {
+                package: "root".into(),
+                ecosystem: "cargo".into(),
+                kind: DriftKind::VersionMismatch,
+                manifest_version: Some("2.0.0".into()),
+                locked_version: Some("1.0.0".into()),
+            }],
+            &target,
+        )
+        .await
+        .expect("land flags edge onto the ingested workflow");
+
+        // Now run the skill over the INGESTED corpus.
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        let seed = dep_package_id(&artifact, "cargo", "root", "1.0.0");
+        let pin = format!("snapshot:{}", Snapshot::committed(1).unwrap().value());
+        let out = server
+            .run_skill_run(SkillRunParams {
+                skill_name: "trace-dependencies".into(),
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                version_pin: pin,
+                version_range: None,
+                seeds: vec![seed.to_string()],
+            })
+            .await
+            .expect("skill run over ingested corpus");
+
+        // The bounded depends_on chain — NON-EMPTY, sourced from the real ingest
+        // (the exact defect the falsifier hit: it was empty).
+        assert_eq!(
+            out.group.nodes,
+            vec![
+                dep_package_id(&artifact, "cargo", "root", "1.0.0").to_string(),
+                dep_package_id(&artifact, "cargo", "a", "1.0.0").to_string(),
+                dep_package_id(&artifact, "cargo", "b", "1.0.0").to_string(),
+            ],
+            "the depends_on group traces the ingested lockfile chain"
+        );
+        assert!(!out.group.truncated, "3-node chain fits bound 50");
+
+        // The ci-workflow-exposure JOIN folds in over the ingested workflow.
+        let ci = out
+            .findings
+            .iter()
+            .find(|f| f.check == "deps/ci-workflow-exposure")
+            .expect("the flagged ingested workflow surfaces a ci-workflow-exposure finding");
+        assert!(
+            ci.reasons.iter().any(|r| r.contains("ci.Workflow")),
+            "the JOIN reason names the ingested CI workflow, got {:?}",
+            ci.reasons
+        );
+
+        // S4 carryover: this run is PINNED (snapshot:1) AND composes checks, so
+        // the temporal-mismatch caveat (check findings read HEAD, not the pin)
+        // is surfaced in unknowns — not comment-only.
+        assert!(
+            out.unknowns
+                .iter()
+                .any(|u| u.contains("HEAD-committed") && u.contains("version_pin")),
+            "pinned+checks run discloses the check/pull temporal mismatch: {:?}",
+            out.unknowns
+        );
+
+        // The SAME skill run UNPINNED (@LATEST) carries NO such caveat — there
+        // is no pin/HEAD mismatch to disclose.
+        let unpinned = server
+            .run_skill_run(SkillRunParams {
+                skill_name: "trace-dependencies".into(),
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                version_pin: "@LATEST".into(),
+                version_range: None,
+                seeds: vec![dep_package_id(&artifact, "cargo", "root", "1.0.0").to_string()],
+            })
+            .await
+            .expect("unpinned skill run");
+        assert!(
+            !unpinned
+                .unknowns
+                .iter()
+                .any(|u| u.contains("HEAD-committed")),
+            "unpinned run must NOT carry the pin-mismatch caveat: {:?}",
+            unpinned.unknowns
         );
     }
 

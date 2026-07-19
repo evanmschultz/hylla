@@ -48,7 +48,7 @@ pub enum DockerfileError {
 /// `<suffix>.Dockerfile` (e.g. `frontend.Dockerfile`). Literal prefix/suffix
 /// checks only — no glob/regex — matching the ingest skip-list's own
 /// literal-only convention ([`crate::skiplist`]).
-fn is_dockerfile_name(name: &str) -> bool {
+pub(crate) fn is_dockerfile_name(name: &str) -> bool {
     name == "Dockerfile" || name.starts_with("Dockerfile.") || name.ends_with(".Dockerfile")
 }
 

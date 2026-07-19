@@ -40,6 +40,9 @@ use crate::resolve::{Project, ResolveError};
 use crate::runner::{
     self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file,
 };
+use crate::surfaces::dockerfile::{DockerfileError, DockerfileWalker};
+use crate::surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
+use crate::surfaces::lockfile::{LockfileError, LockfileWalker};
 use crate::walker::{self, WalkError, WalkedFile};
 
 /// Upper bound on concurrently-building `Route::Bage` files when a caller does
@@ -149,6 +152,41 @@ where
         repo: Utf8PathBuf,
         #[source]
         source: ResolveError,
+    },
+    /// The lockfile build-surface walk failed (unreadable lockfile, malformed
+    /// dependency surface). Fail-loud (SPEC §1.1.22): a swallowed lockfile
+    /// error would silently drop the within-corpus `deps.Package`/`depends_on`
+    /// graph the cross-surface JOIN + `trace-dependencies` skill read back.
+    #[error("lockfile surface for {repo}: {source}")]
+    LockfileSurface {
+        /// The repo root whose lockfile surface failed.
+        repo: Utf8PathBuf,
+        // Boxed: `LockfileError::Manifest` embeds a `toml::de::Error`, which
+        // alone is large enough to push `IngestError` (and every `Result` that
+        // returns it) over clippy's `result_large_err` threshold — box the cold
+        // error path rather than bloat the hot `Ok` return.
+        #[source]
+        source: Box<LockfileError>,
+    },
+    /// The GitHub Actions build-surface walk failed (unreadable
+    /// `.github/workflows` dir/file). Fail-loud: a swallowed error would drop
+    /// the `ci.Workflow` nodes the `deps/ci-workflow-exposure` JOIN keys on.
+    #[error("gh-actions surface for {repo}: {source}")]
+    GhActionsSurface {
+        /// The repo root whose workflow surface failed.
+        repo: Utf8PathBuf,
+        #[source]
+        source: GhActionsError,
+    },
+    /// The Dockerfile build-surface walk failed (unreadable Dockerfile).
+    /// Fail-loud: a swallowed error would drop `build.Dockerfile` surface
+    /// nodes with no reported truncation.
+    #[error("dockerfile surface for {repo}: {source}")]
+    DockerfileSurface {
+        /// The repo root whose Dockerfile surface failed.
+        repo: Utf8PathBuf,
+        #[source]
+        source: DockerfileError,
     },
 }
 
@@ -532,6 +570,47 @@ where
             edges.extend(cross.edges);
         }
 
+        // Build-surface walkers (S4): the main structural walk deliberately
+        // routes lockfiles/workflows/Dockerfiles AWAY from itself — lockfiles
+        // via `crate::skiplist`, Dockerfiles/workflows via
+        // `crate::surfaces::classify` (EXCLUSIVE routing) — so these three
+        // narrow walkers are the ONE place a real ingest mints them, with no
+        // colliding bage node at the same id. They run HERE in the read
+        // phase (sync, no storage writes of their own) and fold straight into
+        // the SAME `nodes`/`edges` so ONE atomic `apply` lands the build-surface
+        // nodes + the within-corpus `deps.Package`/`depends_on` graph alongside
+        // everything else — no partial visibility, and re-ingest churns the
+        // open windows forward-only just like a code node (no DuplicateNodeId,
+        // ids are stable per (artifact, path)). Per-surface unresolved counts
+        // fold into the report below (NO SILENT CAPS).
+        let lockfile_surface = LockfileWalker
+            .walk_surface(repo, &artifact, version)
+            .map_err(|source| IngestError::LockfileSurface {
+                repo: repo.to_owned(),
+                source: Box::new(source),
+            })?;
+        nodes.extend(lockfile_surface.output.nodes);
+        edges.extend(lockfile_surface.output.edges);
+        let lockfile_dependencies = lockfile_surface.dependency_reports;
+
+        let workflows = GhActionsWalker
+            .walk(repo, &artifact, version)
+            .map_err(|source| IngestError::GhActionsSurface {
+                repo: repo.to_owned(),
+                source,
+            })?;
+        nodes.extend(workflows.nodes);
+        edges.extend(workflows.edges);
+
+        let dockerfiles = DockerfileWalker
+            .walk(repo, &artifact, version)
+            .map_err(|source| IngestError::DockerfileSurface {
+                repo: repo.to_owned(),
+                source,
+            })?;
+        nodes.extend(dockerfiles.nodes);
+        edges.extend(dockerfiles.edges);
+
         let cs = ChangeSet {
             scope,
             evict_file_paths,
@@ -562,6 +641,7 @@ where
             windows_closed: apply_report.windows_closed,
             reconcile,
             ignored_project_configs,
+            lockfile_dependencies,
         })
     }
 }
@@ -1168,6 +1248,54 @@ mod tests {
         assert!(
             second.reconcile.bands_ahead.is_empty(),
             "working band 1 is not ahead of head band 1"
+        );
+    }
+
+    /// S4 re-ingest idempotency: a repo carrying a `Cargo.lock` + a CI workflow
+    /// ingested TWICE (committed band 1 then 2) must NOT raise `DuplicateNodeId`
+    /// on the surface/deps nodes — their ids are stable per (artifact, path), so
+    /// the second apply UPSERTS them, closing the band-1 windows forward-only
+    /// (windows_closed > 0) rather than colliding. Locks the surface-node churn
+    /// path the pipeline wiring introduced.
+    #[tokio::test]
+    async fn reingest_of_surface_nodes_churns_windows_forward_without_duplicate_id() {
+        let dir = TempDir::new().expect("tempdir");
+        let p = dir.path();
+        std::fs::write(
+            p.join("Cargo.lock"),
+            "[[package]]\nname = \"root\"\nversion = \"1.0.0\"\ndependencies = [\"a\"]\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\n",
+        )
+        .expect("Cargo.lock");
+        std::fs::create_dir_all(p.join(".github/workflows")).expect("mkdir workflows");
+        std::fs::write(p.join(".github/workflows/ci.yml"), "name: ci\n").expect("ci.yml");
+        std::fs::write(p.join("Dockerfile"), "FROM scratch\n").expect("Dockerfile");
+        std::fs::write(p.join("lib.rs"), "pub fn f() -> i32 {\n    1\n}\n").expect("lib.rs");
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/reingest-surfaces", "main").unwrap();
+
+        let storage = store().await;
+        let (blobs, _bd) = blob_store();
+        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs);
+
+        let first = pl
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("first ingest");
+        // The lockfile graph + surface nodes landed on the first pass.
+        assert_eq!(first.lockfile_dependencies.len(), 1);
+        assert_eq!(first.lockfile_dependencies[0].graph.edges_written, 1);
+        assert_eq!(first.windows_closed, 0, "nothing to close on first ingest");
+
+        // Re-ingest at the next committed band: surface + deps nodes re-mint at
+        // stable ids → UPSERT, band-1 windows close forward-only, no collision.
+        let second = pl
+            .ingest(&root, artifact.clone(), Snapshot::committed(2).unwrap())
+            .await
+            .expect("re-ingest must not DuplicateNodeId on surface/deps nodes");
+        assert_eq!(second.lockfile_dependencies.len(), 1);
+        assert!(
+            second.windows_closed > 0,
+            "re-ingest closes the prior band's windows (real time-travel): {second:?}"
         );
     }
 
