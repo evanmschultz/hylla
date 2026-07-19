@@ -1352,3 +1352,31 @@ scope (model/apply validation unit owns window sanity + id↔scope).
    compile_commands ownership = honest doc + ROUTED to B2 (mixed-language-root design).
 Refuted-sol ledger this round: 4 refuted F-B1-2, 0 refuted F-D1-2 (3 routed w/ ruling
 context). Wave-4 = F-D1-3 ∥ F-B1-3, fable falsification + sol + probes; commit gate after.
+
+## DL-64 · Wave-4 verdicts: F-D1-3 DUAL-PASS; F-B1-4 ruling (orch, 2026-07-18)
+**F-D1-3 DUAL-PASS** — first falsification PASS on the D1 series (4 rounds). All 4 DL-63
+rulings mutation-proven both backends (dup-identity reject extended to plain apply w/ typed
+DuplicateBatchIdentity; restated-identity close-at-own-start, adjacent never overlap;
+empty-eviction CAS variant parity; discriminating cross-scope edge assert). PROBE-A/B/D
+constructions DEAD. Residue = 2 MINORs → micro round M-D1 rides the commit: (m1) skip
+evict-close when close_at == open_start (same-start pre-closed restatement + evict behaves
+like the no-evict in-place path; nodes+edges, both backends, test); (m2) open_row_version_start
+docstring honest (close_open_node_window does NOT surface dup open rows; corrupt-lineage
+divergence = DL-43 M4 double-fidelity scope note). ROUTED sustained: closed-history overlap
+(caller-window sanity) → D2; forced downstream fix accepted (analytics.rs test fixture dedup
+— old silent last-wins collapse now rejected LOUD, test-only). 1 refuted sol.
+**F-B1-3**: rulings 1,2,4,5,6,7,8 SURVIVE fable attack (dead-flag class, loop-evict reclaim,
+lease-counter-under-map-lock all mutation-proven). Ruling #3 BOTCHED: lazy 1-clear counter
+instead of the ruled sync-barrier → 2 executed MAJORs (rename-interleaved warm false-clean
+SURVIVES; no-clear-server genuine clean publish misdrained → false DiagnosticsTimeout
+regression). **F-B1-4 rulings**: (1) implement the BARRIER for real — after warm did_open,
+issue a sync round-trip request as an ordering barrier; drain ALL same-uri publishes that
+arrived BEFORE the barrier (order-based, never count/version guessing); first post-barrier
+publish = the answer. Kills S1+S2 by construction; tests = both probe shapes. (2) dead-flag
+TOCTOU: re-check dead AFTER pending-insert (one-shot timeout escape closed). (3) ensure_ready
+re-verifies map membership under the map lock before install (post-check shutdown race).
+(4) CellInvalidated exhaustion on a LIVE pool surfaces the underlying fatal error, never
+PoolShutdown; PoolShutdown docstring stays truthful. (5) NIT: lease decrement debug_assert
+(n>0) not saturating_sub. (6) NIT: serial-close reclaim latency note → B2 observability.
+3 sol refutations sustained w/ evidence. Wave-5 = M-D1 (opus, proof-only re-gate) ∥ F-B1-4
+(opus build, fable falsification). D1 commits after M-D1 green; then wave-6 = D3s ∥ D1b ∥ D2.
