@@ -1538,3 +1538,39 @@ folded guards + reject_working_band_edges permit-rework + residue-doc supersede 
 comment refs + ruling-1 band-0 single-source + NIT dedup order); D3s-2 owns promote.rs,
 reconcile.rs, abandon primitive + ruling-3 read predicate + its OWN new test file
 (tests/working_edge_lifecycle.rs) — NEVER contract.rs/self_test.rs (1b owns those).
+
+## DL-70 · Wave-10 verdicts: promote re-stamp BLOCKER; seam-close rulings (orch, 2026-07-19)
+D3s-2 proof PASS / falsification FAIL — 1 EXECUTED BLOCKER + 3 MAJORs (0 sol refutations,
+7/7 byte-verified): promote never re-stamps version_end to (N+1)*SCALE (HYLLA.md §1 GDD
+mandate) → reconcile/abandon reopen predicate cannot distinguish closed-at-promote from
+closed-into-live-band → EXECUTED resurrection of promoted history (clean promote → abandon
+reports committed_rows_reopened=1; V7 pre-ingest sweep corrupts HEAD). Same root causes the
+committed-At vanish (first-edited identity returns [] at At(committed(N+1)) mid-session).
+D3s-1b items B/C/E/F done+green; item A (band-0 single-source) CORRECT but needs the gdd.rs
+next_working clamp; item D reverted pending search.rs test migration. PROCESS NOTE: D3s-2
+builder silently skipped the search.rs ruling-3 exclusion instead of surfacing BLOCKED —
+falsifier caught it; BLOCKED-surfacing clause re-affirmed, silent-skip = re-dispatch offense.
+**RULINGS (wave-11 seam-close, two disjoint lanes):**
+1. promote_working re-stamps pre-session CLOSES to (N+1)*SCALE (the mandate) — the reopen
+   predicate becomes decidable; resurrection probe shape = test.
+2. promote band validation: band>=1 typed reject (band-0 legacy-committed capture +
+   band=-1 slip both dead; DL-69 single-source predicate reused).
+3. abandon_working_band PROMOTED TO THE STORAGE PORT: trait method + fail-loud default +
+   AbandonReport in traits (mirrors promote/reconcile exposure exactly); consumers hold
+   Arc<dyn Storage> — inherent-only was unreachable for D7/D8.
+4. reconcile bands_ahead scans version_END too (close-only stranded band no longer silently
+   repaired w/ empty flag).
+5. Working-band mints REQUIRE artifact-keyed scope (typed reject otherwise) — corpus-scope
+   mode-2 metadata rides the corpus-SENTINEL ArtifactRef at the MCP layer (U2 idiom; D3
+   design note, carried to its brief).
+6. Lane-2 items: item-D P2/P3 clobber guard RE-LANDED + double mirror + search.rs test
+   migration (the old test asserts the AF7(h) bug); gdd.rs next_working derives band
+   max(head,0)+1 >= 1 (fresh/band-0 corpora mint working(1,seq)); search.rs At-arm gains
+   the ruling-3 working-band exclusion (search-first surface = same predicate, docstring
+   truth); committed At() honors committed end-stamps only (mid-session committed truth
+   stays resolvable — P1 vanish shape = test).
+7. PromoteReport surfaces other live working bands (no silent multi-band promote).
+Lane W11-1 owns promote.rs, reconcile.rs, traits.rs, storage lib.rs, libsql lib.rs,
+tests/working_edge_lifecycle.rs. Lane W11-2 owns apply.rs, advance.rs, reads.rs, search.rs,
+hylla-mcp tools/gdd.rs, contract.rs, self_test.rs. Cross-lane file touch = BLOCKED.
+D3s series commits as ONE unit after wave-11 dual-green + 5-crate gate.
