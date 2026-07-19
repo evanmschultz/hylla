@@ -1683,3 +1683,30 @@ variant authorized in BOTH conflict enums (WorkingAdvanceConflict + WorkingEdgeC
 Ratified: reconcile deriving head in-txn w/ the passed head_band as floor (no port-signature
 change; ingest caller untouched). W11-5b = item 2 + fixture sub-lane (error.rs in scope) +
 the full QA pair as the D3s series commit gate.
+
+## DL-75 · W11-5b verdicts: CAS-door authority; W11-5c rulings (orch, 2026-07-19)
+W11-5b proof PASS (mint authority on Open/EdgeOpen SURVIVES genuine attack; 4 P3/P7
+discriminators + 10 fixture reworks byte-audited; cross-branch isolation probed clean);
+falsification FAIL — 3 MAJOR + 1 MINOR:
+(M1) apply_cas(CasIntent::Structural) — the Phase-A GDD live-graph edit leg — mints
+working-band NODES at ANY caller band + ANY scope (executed: retired band, band-100
+leapfrog, corpus scope all Ok). The session-band authority has a second public door.
+(M2) In-diff wire drop: ReconcileDto omits the new reopen_anomalies field; From<> discards
+it silently (NO SILENT CAPS breach; the 'mirrors field-for-field' doc now false).
+(M3) Fixture rework lost the ONLY edge-arm discriminator for reconcile bands_ahead
+(deleting both edge UNION arms ships green).
+(MIN) CLI human line renders bands_ahead but not reopen_anomalies (json carries it).
+**W11-5c rulings:**
+1. Session-band + artifact-scope AUTHORITY EXTENDS to apply_cas Structural working-NODE
+   writes: working-band rows in a Structural batch must land at band == max(head,1) from
+   the unified source AND artifact-keyed scope — typed reject otherwise. This kills the
+   storage half of the KNOWN superseded gdd next_version per-edit-mint BUG (HYLLA.md §10);
+   any hylla-gdd Phase-A call-site/test fallout is IN SCOPE (the graph leg must derive its
+   working band via the same max(head,1) rule — G6/G9 semantics arriving early).
+   Executed P3/P7/corpus CAS shapes = tests.
+2. ReconcileDto + From gain reopen_anomalies; wire test extends to assert it (the existing
+   'never invisible to the MCP caller' test must actually catch the drop).
+3. reconcile.rs unit test raw-seeds an EDGE row in a band above head → bands_ahead flags it
+   (locks both edge UNION arms).
+4. CLI human() appends reopen_anomalies names (bands_ahead precedent).
+D3s series commit gate = W11-5c dual-green.
