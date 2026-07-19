@@ -1007,6 +1007,26 @@ in hylla-mcp, UnknownCheck pre-validation, CommittedOnlyReads working-band filte
 description==summary parity. Orch gates pre-commit: 1754/15/0. Tags v0.8.2/3/4 pushed;
 **PR #38 carries v0.8.1-v0.8.4, pending dev merge**. Remaining Group C: S4 → XD1 → push.
 
+## DL-59 · S4 dep-nav COMMITTED (35e0875) — surface subsystem wired into production ingest (orch, 2026-07-18)
+S4 dual-PASS after 3 rounds. Build materialized within-corpus depends_on edges + a
+trace-dependencies skill, but the falsifier found the deliverable STRANDED: (1) navigate_
+dependencies/DepNav = dead code (own tests only); (2) the gh_actions JOIN unreachable from any
+surface; (3) then — the deep one — the ENTIRE surface-walker subsystem (gh_actions/dockerfile/
+lockfile) was TEST-ONLY, never dispatched by production Pipeline::ingest (a gap pre-dating this
+session, exposed end-to-end for the first time). Rulings/fixes: DELETE the duplicate BFS
+(builtin skill path = the nav surface); WIRE materialize into hylla-ingest so dep nodes+edges
+land at ingest time; workflow JOIN = a deps/ci-workflow-exposure GraphCheck composed by the
+trace-dependencies check-pack (rides S3b machinery, reachable, working-band-filtered);
+then wire Pipeline::ingest_inner to DISPATCH all three surface walkers, folding BuildOutputs
+into the ONE atomic apply. Final falsifier catch: surface files weren't excluded from the main
+bage walk → same-id double-mint / last-wins clobber → fixed with EXCLUSIVE route-level dispatch
+(classify::is_surface_owned = single matcher, walker skips surface-owned before routing).
+Pinned-run check-caveat surfaced in SkillResult UNKNOWNS (AF13 defers full threading). Orch
+pre-actions: hylla-deps added to hylla-mcp + hylla-ingest manifests (no cycles). Orch gate:
+1766/15/0. Method note: a falsifier reachability probe ("is every shipped fn production-caller-
+reachable?") caught a defect no unit test could — that probe is now standard for
+integration units. Remaining Group C: XD1 (docs) → push.
+
 ## DL-44 · Wt2c2c-r MAJOR-1 design fork ratified: second CAS anchor = CONTENT-HASH (orch, 2026-07-16 dispatch)
 DL-43 M1 left the locator-less second anchor as "content-hash or row seq/updated counter —
 design call at dispatch". RATIFIED: **content-hash** (xxHash64 over node content, the GDD
