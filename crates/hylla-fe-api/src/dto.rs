@@ -43,6 +43,19 @@ pub enum FeError {
     /// well-formed one records byte-identically (one encoding per column).
     #[error(transparent)]
     ReleaseVersion(#[from] hylla_model::release::SemverParseError),
+    /// The ingest SNAPSHOT is not on a committed band boundary
+    /// (`value % SCALE != 0` — a GDD working-band value, exactly the residue
+    /// `reconcile_working_band` sweeps). Rejected UP-FRONT, before any
+    /// `apply`/advance write, so the raw forward guard (`is_forward_from`)
+    /// stays coherent with the band-aware atomic
+    /// `advance_artifact_latest_version` (on committed values raw-compare ≡
+    /// band-compare). Mirrors F-D1b-2's pipeline committedness gate (DL-66) and
+    /// the ratified ingest-count semantics (committed = integer×SCALE).
+    #[error("ingest snapshot {value} is not a committed band boundary (value % SCALE != 0)")]
+    NonCommittedSnapshot {
+        /// The rejected packed snapshot value.
+        value: i64,
+    },
     /// A FE-supplied identifier did not resolve to a known entity.
     ///
     /// NOTE (U8): this variant's name is a historical artifact of the

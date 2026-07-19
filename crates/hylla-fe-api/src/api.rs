@@ -27,7 +27,7 @@ use hylla_model::{
     SearchQuery, Snapshot,
 };
 use hylla_search::analytics::GraphStats;
-use hylla_storage::{ArtifactMeta, GraphHead, SnapshotVersion, Storage, StorageError};
+use hylla_storage::{GraphHead, SnapshotVersion, Storage, StorageError};
 
 use crate::dto::{
     ArtifactSummary, EnrichmentCoverage, FeError, GraphNode, GraphView, GraphViewQuery,
@@ -171,12 +171,36 @@ async fn next_committed_snapshot(
 /// `doc_loader`. A per-file parse failure is likewise counted as skipped
 /// (not fatal to the run) — the acceptance-critical property is that ingest
 /// is never silently short: `files_skipped` always reports the count.
+///
+/// Head bookkeeping lands through the ATOMIC band-monotonic
+/// [`Storage::advance_artifact_latest_version`], NOT a blind
+/// `upsert_artifact`: the old read-check-then-upsert idiom was BOTH a
+/// lost-update race (two concurrent structural writers read the same head, the
+/// LOWER band landing last silently regressed it) AND a `display_name` clobber
+/// (every re-ingest reset a real display name back to the raw `artifact_id`).
+/// A working-band `version` is rejected UP-FRONT (before any read/write) so
+/// the raw `is_forward_from` guard stays coherent with the advance's
+/// band-compare (DL-66, AF7(i)).
 async fn run_code_ingest(
     storage: &dyn Storage,
     repo: &Utf8Path,
     artifact: ArtifactRef,
     version: Snapshot,
 ) -> Result<IngestSummary, FeError> {
+    // Up-front committedness gate (DL-66 F-D1b-2 mirror): the ingest snapshot
+    // MUST sit on a committed band boundary (`% SCALE == 0`). A working-band
+    // value makes the raw `is_forward_from` guard below incoherent with the
+    // band-aware atomic advance (which compares BANDS); rejecting it here,
+    // before any read or write, keeps the two coherent (on committed values
+    // raw-compare ≡ band-compare) and matches the ratified ingest-count
+    // semantics. The public `ingest_start` path auto-derives a committed
+    // snapshot, so this only trips a mis-constructed direct caller.
+    if version.is_working() {
+        return Err(FeError::NonCommittedSnapshot {
+            value: version.value(),
+        });
+    }
+
     match storage.get_artifact(&artifact).await {
         Ok(meta) if !version.is_forward_from(meta.latest_version) => {
             return Err(FeError::Storage(StorageError::Backend(Box::new(
@@ -243,14 +267,16 @@ async fn run_code_ingest(
     };
     let report = storage.apply(cs).await?;
 
+    // AF7(i): ATOMIC band-monotonic advance, NOT a blind `upsert_artifact`. The
+    // single-statement advance folds read+band-compare+write into one op: it
+    // takes `max(existing, candidate)` band (so a concurrent higher advance is
+    // never regressed), PRESERVES an existing `display_name`, and SEEDS a fresh
+    // row with `artifact_id`. The old `upsert_artifact{display_name:
+    // artifact_id, latest_version: version}` did neither — a lost-update race +
+    // a display_name clobber-back. Returned meta unused: monotonicity is the
+    // point. A working-band candidate cannot reach here (gated up front).
     storage
-        .upsert_artifact(
-            &artifact,
-            &ArtifactMeta {
-                display_name: artifact.artifact_id.to_string(),
-                latest_version: version,
-            },
-        )
+        .advance_artifact_latest_version(&artifact, version)
         .await?;
 
     Ok(IngestSummary {
@@ -475,7 +501,7 @@ mod tests {
         NodeIdBuilder, SnapshotWindow,
     };
     use hylla_storage::{
-        CasExpectation, PromoteReport, PromoteWorking, ReconcileReport, VectorIndex,
+        ArtifactMeta, CasExpectation, PromoteReport, PromoteWorking, ReconcileReport, VectorIndex,
         WorkingAdvance, WorkingAdvanceReport, WorkingSetOp,
     };
     use hylla_storage_libsql::LibsqlStorage;
@@ -525,6 +551,20 @@ mod tests {
         }
         async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
             self.inner.get_artifact(r).await
+        }
+        // Explicit forward: the trait DEFAULT is a fail-loud
+        // `ArtifactAdvanceUnsupported`, so a missing forward would break any
+        // ingest routed through this spy (D1c: run_code_ingest now advances the
+        // head atomically instead of a blind upsert). Delegates to the real
+        // band-aware op on the wrapped store.
+        async fn advance_artifact_latest_version(
+            &self,
+            r: &ArtifactRef,
+            candidate: Snapshot,
+        ) -> Result<ArtifactMeta, StorageError> {
+            self.inner
+                .advance_artifact_latest_version(r, candidate)
+                .await
         }
         async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), StorageError> {
             self.inner.delete_artifact(r).await
@@ -1141,5 +1181,86 @@ mod tests {
         .await
         .expect_err("a non-forward snapshot must be rejected");
         assert!(matches!(err, FeError::Storage(_)));
+    }
+
+    /// D1c blind-upsert revert MUST fail here: a forward re-ingest goes through
+    /// the ATOMIC `advance_artifact_latest_version`, which PRESERVES a real
+    /// `display_name`. The superseded `upsert_artifact{display_name:
+    /// artifact_id}` clobbered it back to the raw `artifact_id` on every
+    /// re-ingest — this assertion catches exactly that regression.
+    #[tokio::test]
+    async fn re_ingest_preserves_a_real_display_name() {
+        let storage = store().await;
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/display-name-fixture", "main").unwrap();
+        // Seed a HUMAN-chosen display name at committed band 1 (what an FE
+        // rename / metadata write would set — never the raw artifact_id).
+        storage
+            .upsert_artifact(
+                &artifact,
+                &ArtifactMeta {
+                    display_name: "Human Chosen Name".to_string(),
+                    latest_version: Snapshot::committed(1).unwrap(),
+                },
+            )
+            .await
+            .expect("seed real display_name");
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        // Forward re-ingest at committed band 2.
+        run_code_ingest(
+            storage.as_ref(),
+            &repo,
+            artifact.clone(),
+            Snapshot::committed(2).unwrap(),
+        )
+        .await
+        .expect("forward re-ingest");
+
+        let meta = storage.get_artifact(&artifact).await.expect("get_artifact");
+        assert_eq!(
+            meta.display_name, "Human Chosen Name",
+            "atomic advance PRESERVES display_name (blind upsert clobbered it to artifact_id)"
+        );
+        assert_eq!(
+            meta.latest_version,
+            Snapshot::committed(2).unwrap(),
+            "head advanced to the new committed band"
+        );
+    }
+
+    /// A working-band (non-committed) ingest snapshot is a LOUD typed reject
+    /// BEFORE any write — `apply` never runs, no artifact row lands. Keeps the
+    /// raw forward guard coherent with the band-aware atomic advance (DL-66).
+    #[tokio::test]
+    async fn run_code_ingest_rejects_a_non_committed_snapshot() {
+        let storage = store().await;
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/committed-guard-fixture", "main").unwrap();
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        // `working(1, 5)` = `1_000_005` (% SCALE != 0) — a GDD working-band value
+        // that must never be an ingest snapshot.
+        let working = Snapshot::working(1, 5).unwrap();
+        let err = run_code_ingest(storage.as_ref(), &repo, artifact.clone(), working)
+            .await
+            .expect_err("a working-band snapshot must be rejected up front");
+        assert!(
+            matches!(err, FeError::NonCommittedSnapshot { value } if value == working.value()),
+            "typed NonCommittedSnapshot reject, got {err:?}"
+        );
+        assert!(
+            matches!(
+                storage.get_artifact(&artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "reject preceded every write: no artifact row"
+        );
     }
 }
