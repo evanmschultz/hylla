@@ -49,11 +49,14 @@
   (1ea4417) · EA1 (58923db) · XH1 resolver (b89a07a) · XH2 cross-file imports (1e43c7a, 6 gates) ·
   XH3 decl references (14ca8f5, 6 gates, chokepoint uniqueness) · S4 dep-nav + surface subsystem
   production-wired (35e0875) · XD1 SPEC amendment (961c1f2). Full arc + design in DL-53..59.
-- **IN-FLIGHT at STOP (safe to leave; nothing acts on output without orch)**: two background gh
-  CI confirms (docs-only push 9ddc0b6) + the `group-d-planning` Workflow (two fable planners
-  decomposing the GDD critical path). Planner decks land in the workflow journal/transcript —
-  read them, ratify the G6 fork + AF-cluster placement (log a DL), THEN dispatch the first GDD
-  build wave. Do NOT assume the decks are non-empty; inspect the journal first.
+- **GROUP D DECK PERSISTED → `docs/GROUP_D_PLAN.md`** (byte-verified, main=961c1f2; supersedes
+  the stale ~35% GDD_GAP_INVENTORY). 20 units, dependency-leveled, 13 forks needing orch
+  ratification. **RESUME: ratify Fork #1 (G6 shadow-vs-working-band — planner REC = SUBSUME) +
+  Fork #3 (G13 commit = gix-through-Hylla) FIRST, log a DL, then dispatch L0 = D1 ∥ D3 (deck A)
+  ∥ L1/B1/G12a/SD1 (deck B).** Track V already LANDED most of GDD L0 — see the deck's
+  byte-verified state table, do NOT rebuild whole-file legs / WAL / CAS / promote / mapping /
+  reconcile / G14-A-B-D.
+- CI at stop: 961c1f2 (code) + docs pushes all gh-green.
 - Graphify: FRESH at stop (15.6M, rebuilt by post-commit hook, zero crate files newer). Re-verify
   mtime before the next wave anyway.
 
