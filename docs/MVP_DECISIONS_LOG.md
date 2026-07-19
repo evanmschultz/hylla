@@ -1439,3 +1439,36 @@ open** (standing bage-flow consent; merge-commit not squash when dev merges). Se
 Wave-7 = D3s-1 ∥ F-D1b-2 ∥ D1c (disjoint crates). D3s-2 wave-8; D2 after D3s-1 (shared
 contract.rs seam). Workspace nextest pre-push gate re-runs post-wave (first run fail-fast
 tripped on the KNOWN HK7 serve-probe flake under build load; PASS isolated 0.6s).
+
+## DL-67 · Wave-7 verdicts: D1c committed; M-D1b micro; D3s-1a/1b split (orch, 2026-07-19)
+**D1c DUAL-PASS → committed 71b1b02** (fe-api atomic advance + committedness gate +
+display_name preservation; DrainSpy explicit forward; blind-upsert revert fails suite).
+**F-D1b-2**: proof PASS; falsification FAIL on 1 MAJOR = a NEWLY-introduced byte-false
+guard narrative (pipeline.rs:386-389 + tests/pipeline.rs:227-230 claim guard-revert writes
+rows pre-meta — FALSE, reject_working_band rejects pre-txn at apply.rs:92; the observed
+WorkingBandApply IS the pre-write reject) — the same comment-truth class DL-66 ruled closed.
+**M-D1b micro rulings**: (1) rewrite the guard narrative TRUE (real justification: typed
+error, pre-reconcile zero-mutation, closes the raw sub-SCALE silent-no-advance shape);
+(2) guard also rejects NEGATIVE multiples of SCALE (executed P1: Snapshot::new(-1000000)
+ingested clean; committed() typed-rejects the same band — align w/ SnapshotBandNegative
+semantics); (3) meta-committedness coherence: forward-read validates meta.latest_version is
+committed — typed reject on polluted/legacy meta (kills executed S2 same-snapshot
+rewrite-in-place via out-of-band meta); (4) drift docstring 'ONLY observable change' fixed
+(also documents working-candidate persist→reject + convergence change); (5) guard-PLACEMENT
+discriminator (working-residue-untouched or nonexistent-root shape — reconcile IS a write,
+ordering load-bearing); (6) NIT consistency: same up-front committedness validation at the
+apply_retractions entry (silent band-truncate of working floors → typed); (7) NIT race-test
+docstring notes its non-deterministic-mutant limit. 4 sol refutations + 2 severity
+downgrades sustained w/ reachability analysis.
+**ROUTED → DEFERRED AF16 (new row)**: concurrent same-committed-band ingest TOCTOU —
+forward-read → apply → advance non-atomic ACROSS runs; two committed(N) ingests can both
+pass the forward read and the second rewrites rows in place at one snapshot. Pre-existing,
+pre-dates D1b; fix = ingest-level serialization or apply-embedded forward guard; G6/G9
+adjacency.
+**D3s-1a/1b split RATIFIED** (2nd size block, guardrail correct): 1a = edge working-band
+substrate (traits.rs edge structs/variants + accessor rework, error.rs variants, advance.rs
+edge legs vs edges table, lib.rs mapping, both-backend round-trip/conflict tests);
+1b (gated on 1a) = advance.rs content_hash locator-less node arm + apply.rs DL-62 P2/P3
+folded guards + reject_working_band_edges permit-rework + residue-doc supersede + DL-65
+comment-ref NIT + tests. D3s-2 (promote/reconcile/abandon) parallels 1b (disjoint files,
+needs only 1a). Wave-8 = D3s-1a ∥ M-D1b. D1b commits after M-D1b green.

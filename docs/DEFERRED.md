@@ -182,3 +182,10 @@ w9g14_residuals[10]{id,what,why_deferred,unblocked_by}:
 rm23[1]{id,what,why_deferred,unblocked_by}:
   RM23,"allow LSP-assisted parsing/edge-resolution on UNTRUSTED repos (proper SPEC §1.1.11 cross-file edges for untrusted corpora)","high-value LSPs execute repo code during analysis (rust-analyzer build.rs+proc-macros, tsserver tsconfig plugins, gopls toolchain exec) — untrusted stays tree-sitter-static-only until containment is PROVEN","Hylla ships defense-in-depth sandboxing AS A TOOL (RM22 pdfium-worker class: subprocess+OS-sandbox, no network, no lagom, rundir-caged, per-server exec-vectors force-disabled, inert servers like pyright first) + verified cannot-corrupt-the-system story + adversarial sandbox falsification on the ingest surface BEFORE first untrusted LSP run"
 ```
+
+## AF16 · concurrent same-committed-band ingest TOCTOU (routed 2026-07-19, DL-67)
+Forward-read (pipeline.rs:423) → apply (:659) → advance (:672) are non-atomic ACROSS
+concurrent ingest runs: two committed(N) ingests can both read head committed(N-1), both
+succeed, the second rewrites the first's rows in place at one snapshot. Pre-existing
+read-check-then-apply class (predates D1b; sol S3, byte-verified). Fix = ingest-level
+per-(artifact,branch) serialization or apply-embedded forward guard. G6/G9 adjacency unit.
