@@ -1765,3 +1765,25 @@ W11-5d; docs still say mint-only/nodes-only — the builder-flagged drift).
 CONVERGENCE ASSESSMENT: with caller working-ends banned, the adversarial construction space
 over the CAS door reduces to open-row shapes, all covered by landed guards (authority,
 ceiling, clobber, scope, band predicates). D3s commit gate = W11-5e dual-green.
+
+## DL-78 · W11-5e: THE DOOR HELD; micro W11-5f then D3s COMMIT (orch, 2026-07-19)
+W11-5e proof PASS + falsification CORE CLAIM SURVIVES — "could not refute the door-close":
+sol_b/sol_d die at the port (typed CasDrift, zero write, content intact), legit paths
+probed unaffected (P3 open-row evict recoverable, P4 ceiling, P5 plain-apply), NO open-row
+construction landed against the landed guard stack. Node-only scope RATIFIED (working-band
+EDGES already contract-locked to WorkingBandApply via reject_working_band_edges — the edge
+pre-closed-end class was never a live door). Verdict FAIL solely on F3 = the InMemory
+double does not mirror the node-END-in-working-band reject + zero port-contract coverage
+(DL-43 M4 parity). ROUTED: (F1) caller-constructed i64::MIN/backward version_end via
+serde/public fields lands corrupt windows — PRE-EXISTING model-validation gap → folds into
+D2 (which owns window sanity per DL-63); (F2) AF7(g) ungated-Structural-sibling = the
+trait-doc'd KNOWN WINDOW, stands. NIT: compound working-end+working-edge batch now yields
+CasDrift not WorkingBandApply (guard order) — cosmetic, both zero-write; lock w/ a test.
+**W11-5f micro (then COMMIT)**: (1) double Structural arm mirrors the node-end reject
+(faithful CasDrift analog); (2) port contract test locks the class on BOTH backends;
+(3) compound-offender order test (NIT). Proof-only re-gate — the adversarial question is
+settled. On green: D3s series COMMITS as one unit (DL-71 ruling), graphify refresh,
+quiet-machine workspace nextest, then wave-12 = D3 ∥ D2.
+D3s series QA telemetry (9 adversarial rounds): 4 BLOCKERs + 14 executed MAJORs found and
+structurally closed pre-commit; final round = zero unrefuted in-class findings. Fix-the-
+class held every round.
