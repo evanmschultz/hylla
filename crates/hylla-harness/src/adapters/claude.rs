@@ -27,6 +27,13 @@ use crate::profile::HarnessProfile;
 use crate::rundir::SeededRunDir;
 use crate::seed::SpawnCredentials;
 
+/// Default-deny tool set stamped into every generated `permissions.deny`
+/// (SPEC §1.1.29). GDD MCP is the sole file surface, so all builtin file tools
+/// are denied AND `Bash` is denied WHOLE — shell-write vectors bypass file-tool
+/// denies (DL-60 fork 6), so no pattern allowlist is sound. Order is fixed for a
+/// deterministic generated settings.json (insta snapshot stability).
+const DEFAULT_DENY_TOOLS: [&str; 5] = ["Bash", "Read", "Edit", "Write", "NotebookEdit"];
+
 /// The claude adapter (zero-sized — no per-run state; all inputs flow through
 /// [`HarnessAdapter::prepare_with_credentials`]).
 #[derive(Debug, Clone, Copy, Default)]
@@ -61,9 +68,21 @@ impl HarnessAdapter for ClaudeAdapter {
         // Generated settings: credential-free. `enableAllProjectMcpServers=false`
         // + `--strict-mcp-config` doubly pins the server set to `--mcp-config`
         // only. No apiKeyHelper / key value — auth is the ANTHROPIC_API_KEY env.
+        //
+        // `permissions.deny` = DEFAULT-DENY agent profile (SPEC §1.1.29): the
+        // gated GDD MCP is the ONLY file surface, so every BUILTIN file tool is
+        // denied — Read/Edit/Write/NotebookEdit AND `Bash` ENTIRELY. Bash is
+        // denied whole rather than by pattern because shell-write vectors
+        // (`cat >`, `tee`, `sed -i`, `perl -pi`, `cp`) bypass file-tool denies
+        // (DL-60 fork 6): a pattern allowlist is unsound, so the tool is barred
+        // outright. The 10-field harness tuple carries NO opt-out field, so this
+        // deny set is unconditional (no per-profile relaxation surface exists).
         let settings = serde_json::json!({
             "enableAllProjectMcpServers": false,
             "includeCoAuthoredBy": false,
+            "permissions": {
+                "deny": DEFAULT_DENY_TOOLS,
+            },
         });
         // Generated MCP config: the seed's servers, normalized under mcpServers.
         let mcp = serde_json::json!({ "mcpServers": servers });
@@ -325,6 +344,26 @@ mod tests {
         );
         // `SpawnCredentials::None` against `AuthMode::None` still succeeds.
         assert!(ClaudeAdapter.prepare(&p, &run, "hi").is_ok());
+    }
+
+    #[test]
+    fn generated_settings_default_denies_all_builtin_file_tools_and_bash() {
+        // SPEC §1.1.29 default-deny: the generated profile must bar every builtin
+        // file tool AND Bash whole (DL-60 fork 6 — shell-write vectors bypass
+        // file-tool denies). Assert the EXACT deny list, not a superset.
+        let (_tmp, run) = seeded();
+        let prep = ClaudeAdapter.prepare(&profile(), &run, "hi").unwrap();
+        let settings = prep
+            .seed_files
+            .iter()
+            .find(|f| f.path.file_name() == Some("settings.json"))
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&settings.contents).unwrap();
+        assert_eq!(
+            v["permissions"]["deny"],
+            json!(["Bash", "Read", "Edit", "Write", "NotebookEdit"]),
+            "default profile must deny Bash + all builtin file tools exactly"
+        );
     }
 
     #[test]

@@ -1,9 +1,17 @@
 ---
 source: crates/hylla-harness/src/adapters/claude.rs
-assertion_line: 265
 expression: settings.contents
 ---
 {
   "enableAllProjectMcpServers": false,
-  "includeCoAuthoredBy": false
+  "includeCoAuthoredBy": false,
+  "permissions": {
+    "deny": [
+      "Bash",
+      "Read",
+      "Edit",
+      "Write",
+      "NotebookEdit"
+    ]
+  }
 }
