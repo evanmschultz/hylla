@@ -1740,3 +1740,28 @@ truth → reopen; crash sweep no longer erases edges); test. Remaining MINOR + R
 sustained as routed (logged in the QA stream, revisit at D6/CR). D3s series commit gate =
 W11-5d dual-green — the falsifier's door enumeration is now complete, these are the last
 in-class shapes it could construct.
+
+## DL-77 · W11-5d verdicts: pre-closed-end door removal; W11-5e ruling (orch, 2026-07-19)
+W11-5d proof PASS — all DL-76 items landed + locked (complement arms node+edge w/ sqlite3
+pre/post simulation, self-advance ceiling both endpoints + split-batch follow-up, edge
+reopen arms in reconcile AND abandon, no-over-reject probed). Falsification FAIL — 2 new
+executed MAJORs, BOTH requiring caller-supplied PRE-CLOSED WORKING-END rows in Structural
+CAS batches (zero live callers; the legit GDD path closes via generated
+close_open_node_window, never caller ends): (M1) a working-END-only carrier makes evict run
+at committed batch_version (max over STARTS only) → unrelated committed nodes+edges evicted
+with %SCALE==0 ends invisible to every reopen arm → permanent silent loss after
+abandon/reconcile. (M2) same-PK ON CONFLICT upsert lets a pre-closed row REWRITE a closed
+committed row's deletion end into the working band — later-truth EVIDENCE DESTROYED, next
+reconcile resurrects the committed-deleted identity (guard defeated by evidence destruction,
+not predicate bypass).
+**W11-5e ruling (removes the door, not the shapes)**: Structural CAS batches TYPED-REJECT
+any caller-supplied row (node or edge) whose version_end is Some AND lands in a working band
+— the pre-closed-working-end input class is ILLEGAL at the port (working closes are minted
+by the coordinator's generated close legs or advance_working_set, never caller payloads).
+Both probe shapes (sol_b eviction-loss, sol_d resurrection) die at the door; tests = both
+shapes + a legit-path regression check (GDD first-edit close + evict flows unaffected).
+Rider: traits.rs AbandonReport/reopen_anomalies port docs sync (edge counterparts landed in
+W11-5d; docs still say mint-only/nodes-only — the builder-flagged drift).
+CONVERGENCE ASSESSMENT: with caller working-ends banned, the adversarial construction space
+over the CAS door reduces to open-row shapes, all covered by landed guards (authority,
+ceiling, clobber, scope, band predicates). D3s commit gate = W11-5e dual-green.
