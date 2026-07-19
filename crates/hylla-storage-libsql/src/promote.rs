@@ -13,10 +13,19 @@
 //! - CLOSED working residue (a `version_start` inside band `N` whose window is
 //!   closed) is DELETED — a create-then-delete / edit-then-delete node that
 //!   never reached commit does not persist (SPEC: "uncommitted GDD-only states
-//!   do not persist"). A CLOSED *committed*-band row (`version_start =
-//!   committed(N)`, closed by a first-edit or a mid-session delete) is NOT
-//!   inside the band's open interval, so it is neither re-stamped nor deleted —
-//!   it survives as durable history, keeping `as_of committed(N)` reads intact.
+//!   do not persist").
+//! - PRE-SESSION CLOSES are RE-STAMPED FORWARD (DL-70 ruling 1, the HYLLA.md §1
+//!   "pre-session rows close at (N+1)*SCALE" mandate): a committed row a
+//!   first-edit closed INTO the band (`version_start` on a committed boundary,
+//!   `version_end` a working snapshot in `(N*SCALE, (N+1)*SCALE)`) has its
+//!   `version_end` re-stamped to `committed(N+1)`. A legacy band-0 RAW committed
+//!   original (`version_start < SCALE`) is re-stamped too — the predicate is the
+//!   COMPLEMENT of `is_gdd_working_band` on `version_start` (`% SCALE == 0 OR
+//!   < SCALE`, DL-72 ruling 1). The pre-edit node survives as durable history (so
+//!   `as_of committed(N)` reads stay intact) but now closes at the committed
+//!   boundary, NOT mid-band — otherwise reconcile/abandon's reopen predicate
+//!   (the same complement + `version_end` working) would match it and RESURRECT
+//!   the pre-edit original after a clean promote.
 //! - The write-once `snapshot_versions` mapping is recorded at `committed(N+1)`.
 //!
 //! All-or-nothing: every step runs under ONE `IMMEDIATE` transaction, so a
@@ -26,9 +35,18 @@
 //! [`LibsqlError::SnapshotVersionConflict`], never a silent re-open of the
 //! retired band.
 //!
-//! Only the `nodes` table carries a working band; edges land committed through
-//! [`crate::apply`] and have no working residue, so promotion touches `nodes`
-//! only.
+//! Both `nodes` AND `edges` carry a working band (D3s-1a wired mint-only
+//! `EdgeOpen`/`EdgeClose` legs via [`crate::advance`]), so promotion re-stamps
+//! and drops residue on BOTH tables in the SAME transaction. Edges are
+//! mint-only (D3s-1a): an edge working row's `version_start` is ALWAYS inside
+//! band `N` (no committed edge is ever closed INTO the band, unlike a node's
+//! first-edit), so the pre-session-close re-stamp matches ZERO edge rows today —
+//! it is mirrored on the edge table for symmetry with the node leg (the DL-70
+//! ruling-1 "nodes AND edges" mandate) and to close the class by construction if
+//! edge first-edit closes ever land.
+//! [`PromoteReport::rows_promoted`]/[`residue_deleted`](PromoteReport::residue_deleted)
+//! count rows across BOTH tables (the port type is scope-shared and int-domain;
+//! a per-table split would need a new field on that shared type).
 
 use hylla_model::Snapshot;
 use hylla_storage::{PromoteReport, PromoteWorking};
@@ -52,11 +70,26 @@ impl LibsqlStorage {
     /// # Errors
     /// - [`LibsqlError::SnapshotVersionConflict`] if band `N+1`'s mapping row
     ///   already exists (double-commit) — the `ON CONFLICT DO NOTHING` insert
-    ///   affects zero rows and the transaction drops with zero writes.
+    ///   affects zero rows and the transaction drops with zero writes — OR if
+    ///   committed(N+1) is not STRICTLY forward of the artifact's committed HEAD
+    ///   band (DL-72 ruling 2 forward guard: a non-forward promote would rewrite
+    ///   existing committed truth; zero writes, same typed variant).
     /// - [`LibsqlError::Snapshot`] on `committed(N+1)` band overflow.
     /// - [`LibsqlError::Backend`] on a libsql driver failure — the transaction
     ///   drops uncommitted.
     pub async fn promote_working(&self, req: PromoteWorking) -> Result<PromoteReport, LibsqlError> {
+        // DL-70 ruling 2: only a real GDD working band (N >= 1) can be promoted.
+        // Band 0 addresses the legacy RAW committed content (values `1..SCALE`),
+        // band < 0 is nonsense; either would make the `(N*SCALE, (N+1)*SCALE)`
+        // re-stamp interval below select COMMITTED rows and re-stamp them as if
+        // they were working edits (executed band-0/band=-1 probes). Reuse the
+        // DL-69 single-source working-band predicate on the band's FIRST working
+        // value so this guard and apply/advance/reconcile share ONE definition
+        // of a working band — a value in band N is working iff N >= 1.
+        if !Snapshot::working(req.band, 1).is_ok_and(crate::apply::is_gdd_working_band) {
+            return Err(LibsqlError::PromoteBandInvalid { band: req.band });
+        }
+
         // Derive the target committed band through the domain model so a
         // top-band overflow is a typed error, never a silent i64 wrap. `band`
         // is the WORKING band N; the commit lands at committed(N+1).
@@ -78,6 +111,30 @@ impl LibsqlStorage {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
+
+        // FORWARD GUARD (DL-72 ruling 2): the resulting committed(N+1) MUST be
+        // STRICTLY forward of the artifact's committed HEAD band. Promoting band
+        // `N` when HEAD already sits at `>= N+1` (a foreign/earlier ingest at
+        // committed(N+1), or a mis-sequenced second promote) would RETROACTIVELY
+        // REWRITE existing committed truth at `At(committed(N+1))` — the executed
+        // MIXED-BAND rewrite (the write-once mapping guards only promote-created
+        // mappings, so an ingested committed(N+1) with no mapping row slips past
+        // it). Read HEAD from the SAME session-band source `advance` uses so the
+        // two never diverge. A non-forward promote is a typed zero-write reject;
+        // reusing [`LibsqlError::SnapshotVersionConflict`] at committed(N+1) (the
+        // promote-level typed variant, mapping to the port's same variant) rather
+        // than minting a new error variant — committed(N+1) is already occupied
+        // committed truth, the exact shape that variant names (DL-70/71 reuse
+        // discipline, no sibling-lane error.rs churn).
+        let head_band =
+            crate::advance::artifact_head_committed_band(&tx, scope_kind, artifact_id, branch)
+                .await?;
+        if next_band <= head_band {
+            return Err(LibsqlError::SnapshotVersionConflict {
+                artifact: req.artifact,
+                snapshot: committed_snapshot.value(),
+            });
+        }
 
         // Write-once mapping FIRST (fail-fast on double-commit): an
         // `ON CONFLICT DO NOTHING` insert affecting zero rows means band N+1
@@ -114,6 +171,47 @@ impl LibsqlStorage {
             });
         }
 
+        // DL-70 ruling 7: a promote commits exactly ONE band, so any OTHER live
+        // working band co-resident in the graph is a concurrent/abandoned GDD
+        // session's residue. Surface it (never silently promote or sweep it) so
+        // a multi-band situation is a LOUD signal, not a silent partial commit.
+        // Distinct working bands (from EITHER endpoint, nodes AND edges) other
+        // than `req.band`, collected in-txn before the re-stamp mutates band N.
+        // Band N's own rows all key on band N (`version_start`/`version_end /
+        // SCALE == req.band`) and are excluded by `band != ?5`.
+        let mut other_working_bands = Vec::new();
+        {
+            let mut rows = tx
+                .query(
+                    "SELECT DISTINCT band FROM (
+                         SELECT version_start / ?1 AS band FROM nodes
+                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                            AND version_start >= ?1 AND version_start % ?1 != 0
+                         UNION
+                         SELECT version_start / ?1 AS band FROM edges
+                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                            AND version_start >= ?1 AND version_start % ?1 != 0
+                         UNION
+                         SELECT version_end / ?1 AS band FROM nodes
+                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                            AND version_end IS NOT NULL
+                            AND version_end >= ?1 AND version_end % ?1 != 0
+                         UNION
+                         SELECT version_end / ?1 AS band FROM edges
+                          WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                            AND version_end IS NOT NULL
+                            AND version_end >= ?1 AND version_end % ?1 != 0
+                     )
+                     WHERE band != ?5
+                     ORDER BY band",
+                    (Snapshot::SCALE, scope_kind, artifact_id, branch, req.band),
+                )
+                .await?;
+            while let Some(row) = rows.next().await? {
+                other_working_bands.push(row.get::<i64>(0)?);
+            }
+        }
+
         // RE-STAMP open working rows of band N to committed(N+1). The
         // `version_start > band_scale AND < next_scale` interval selects exactly
         // the working seqs `1..SCALE` and excludes committed(N) (= band_scale),
@@ -136,6 +234,48 @@ impl LibsqlStorage {
             )
             .await?;
 
+        // RE-STAMP pre-session CLOSES forward (DL-70 ruling 1 — THE mandate;
+        // DL-72 ruling 1 band-0 extension): a committed row a first-edit closed
+        // INTO band N has `version_start` on a committed boundary (`% SCALE == 0`)
+        // OR is a legacy band-0 RAW committed value (`< SCALE`, e.g. `new(7)`) —
+        // the COMPLEMENT of `is_gdd_working_band` on `version_start`, so a band-0
+        // original's close is re-stamped too (pre-fix the `% SCALE = 0`-only
+        // predicate left it mid-band and reconcile/abandon RESURRECTED it, the
+        // executed B1 BLOCKER). Its `version_end` is a working snapshot strictly
+        // inside `(band_scale, next_scale)` — the `> band_scale` guard keeps
+        // legacy raw sub-`SCALE` window closes (`version_end < SCALE`) safe.
+        // HYLLA.md §1: on
+        // commit those pre-session rows "close at (N+1)*SCALE". Re-stamping
+        // `version_end` forward to `next_scale` (committed(N+1)) is load-bearing:
+        // otherwise the row stays closed MID-BAND and reconcile/abandon's reopen
+        // predicate (`version_start % SCALE = 0 AND version_end` working) matches
+        // it and RESURRECTS the pre-edit original (executed clean-promote ->
+        // abandon reopened=1 BLOCKER). After this a clean promote leaves ZERO
+        // rows matching that predicate, so the reopen leg is decidable. The
+        // interval is exclusive at both ends: `version_end = band_scale`
+        // (committed(N) history) and `= next_scale` (already forward) are
+        // untouched; no committed boundary lies strictly inside, so only working
+        // closes match. Distinct from the open re-stamp (those are HEAD, counted
+        // in `rows_promoted`); these stay closed history, not re-counted there —
+        // instead the rowcount is surfaced as `restamped_closes` (DL-71 ruling 3)
+        // so the mandate mutation is auditable, never silent.
+        let restamped_node_closes = tx
+            .execute(
+                "UPDATE nodes SET version_end = ?1
+                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                   AND (version_start % ?6 = 0 OR version_start < ?6)
+                   AND version_end > ?5 AND version_end < ?1",
+                (
+                    next_scale,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    band_scale,
+                    Snapshot::SCALE,
+                ),
+            )
+            .await?;
+
         // DELETE closed working residue of band N (mid-session create/edit-
         // then-delete states that never commit). The re-stamped rows are now at
         // `version_start = next_scale` (NOT < next_scale) and open, so they can
@@ -150,11 +290,81 @@ impl LibsqlStorage {
             )
             .await?;
 
+        // EDGE leg, SAME txn (D3s-2): re-stamp OPEN working edge rows of band N
+        // to committed(N+1) — mint-only, so an edge working row's version_start
+        // is always inside `(band_scale, next_scale)` and never a committed
+        // boundary; no PK collision (band N+1 is fresh). The re-stamped rows
+        // then sit at `next_scale` (open), never matching the closed-residue
+        // delete below.
+        let edge_rows_promoted = tx
+            .execute(
+                "UPDATE edges SET version_start = ?1
+                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                   AND version_start > ?5 AND version_start < ?6
+                   AND version_end IS NULL",
+                (
+                    next_scale,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    band_scale,
+                    next_scale,
+                ),
+            )
+            .await?;
+
+        // RE-STAMP pre-session edge CLOSES forward, mirroring the node leg (the
+        // DL-70 ruling 1 mandate is "nodes AND edges"). Edges are mint-only
+        // TODAY (D3s-1a): no committed edge is ever closed INTO the band, so
+        // this matches ZERO rows now. It is retained for symmetry with the node
+        // leg and to close the class by construction when edge first-edit closes
+        // land — the reopen predicate must never find a mid-band edge close. Its
+        // rowcount (0 today) folds into `restamped_closes` alongside the node leg.
+        let restamped_edge_closes = tx
+            .execute(
+                "UPDATE edges SET version_end = ?1
+                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                   AND (version_start % ?6 = 0 OR version_start < ?6)
+                   AND version_end > ?5 AND version_end < ?1",
+                (
+                    next_scale,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    band_scale,
+                    Snapshot::SCALE,
+                ),
+            )
+            .await?;
+
+        // DELETE CLOSED working edge residue of band N (a mid-session
+        // create-then-delete relationship that never commits).
+        let edge_residue_deleted = tx
+            .execute(
+                "DELETE FROM edges
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND version_start > ?4 AND version_start < ?5
+                   AND version_end IS NOT NULL",
+                (scope_kind, artifact_id, branch, band_scale, next_scale),
+            )
+            .await?;
+
         tx.commit().await?;
         Ok(PromoteReport {
             committed_snapshot,
-            rows_promoted,
-            residue_deleted,
+            // NO SILENT CAP: node + edge counts are folded into the shared,
+            // int-domain [`PromoteReport`] fields (a per-table split would need
+            // a new field on that cross-crate port type); both tables' rows are
+            // reported, never dropped.
+            rows_promoted: rows_promoted + edge_rows_promoted,
+            residue_deleted: residue_deleted + edge_residue_deleted,
+            // DL-70 ruling 7: any OTHER live working band co-resident at commit
+            // time, ascending + deduped — never silently promoted/swept.
+            other_working_bands,
+            // DL-71 ruling 3: node + edge pre-session close re-stamps (the W11-1
+            // BLOCKER-fix mandate mutation) surfaced so it is auditable, never
+            // silent. Edge leg is 0 today (edges mint-only, D3s-1a).
+            restamped_closes: restamped_node_closes + restamped_edge_closes,
         })
     }
 }
@@ -559,5 +769,629 @@ mod tests {
             Snapshot::working(2, 1).unwrap().value(),
             "dev branch untouched"
         );
+    }
+
+    /// DL-70 BLOCKER discriminator (item 1): after a CLEAN promote, ZERO rows
+    /// match reconcile/abandon's reopen predicate — the pre-session close was
+    /// re-stamped to `committed(N+1)`. Pre-fix the close stayed at
+    /// `working(1,1)`, so a following abandon AND reconcile each reported
+    /// `committed_rows_reopened = 1`, RESURRECTING the pre-edit row and leaving
+    /// the identity double-opened. This is the executed resurrection shape.
+    #[tokio::test]
+    async fn clean_promote_leaves_no_reopenable_rows() {
+        let (store, a) = fresh().await;
+        seed(
+            &store,
+            &a,
+            "edit",
+            Snapshot::committed(1).unwrap().value(),
+            "v0",
+        )
+        .await;
+        store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "edit", 0, "v1"),
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("first edit");
+        store
+            .promote_working(PromoteWorking {
+                artifact: a.clone(),
+                band: 1,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("promote");
+
+        // The pre-session close now ends at committed(2), NOT working(1,1).
+        let (total, open, open_start) = row_state(&store, id_of(&a, "edit").as_str()).await;
+        assert_eq!((total, open), (2, 1), "one closed history + one open HEAD");
+        assert_eq!(open_start, Some(Snapshot::committed(2).unwrap().value()));
+
+        // abandon: nothing left to discard, NOTHING to reopen (pre-fix: 1).
+        let ab = store.abandon_working_band(&a).await.expect("abandon");
+        assert_eq!(
+            ab.committed_rows_reopened, 0,
+            "clean promote → abandon resurrects nothing (pre-fix 1)"
+        );
+        assert!(ab.is_clean(), "abandon clean: {ab:?}");
+
+        // reconcile: same — a clean promote leaves zero reopenable rows.
+        let rc = store
+            .reconcile_working_band(&a, 2)
+            .await
+            .expect("reconcile");
+        assert_eq!(
+            rc.committed_rows_reopened, 0,
+            "clean promote → reconcile resurrects nothing (pre-fix 1)"
+        );
+        assert!(rc.is_clean(), "reconcile clean: {rc:?}");
+
+        // Identity never double-opened: still exactly one open HEAD at
+        // committed(2) with the edited content.
+        let (total, open, open_start) = row_state(&store, id_of(&a, "edit").as_str()).await;
+        assert_eq!((total, open), (2, 1), "still single open HEAD post-sweep");
+        assert_eq!(open_start, Some(Snapshot::committed(2).unwrap().value()));
+        let head = store
+            .get_node(&Scope::Artifact(a.clone()), &id_of(&a, "edit"))
+            .await
+            .expect("head");
+        assert_eq!(head.core.name.as_str(), "v1", "edited content is HEAD");
+    }
+
+    /// DL-71 ruling 3: [`PromoteReport::restamped_closes`] AUDITS the W11-1
+    /// mandate mutation — the count of pre-session closes re-stamped from
+    /// mid-band to `committed(N+1)`. TWO committed rows first-edited (2 closes
+    /// re-stamped) alongside a pure create-then-delete residue (NOT a re-stamp)
+    /// discriminates the count from `residue_deleted`/`rows_promoted`.
+    #[tokio::test]
+    async fn promote_reports_restamped_close_count() {
+        let (store, a) = fresh().await;
+        // Two committed(2) rows, each first-edited → two pre-session closes.
+        for seg in ["e1", "e2"] {
+            seed(
+                &store,
+                &a,
+                seg,
+                Snapshot::committed(2).unwrap().value(),
+                "v0",
+            )
+            .await;
+            store
+                .advance_working(WorkingAdvance {
+                    node: located_node(&a, seg, 0, "v1"),
+                    expected_snapshot: Snapshot::committed(2).unwrap(),
+                    expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+                })
+                .await
+                .expect("first edit");
+        }
+        // Pure create-then-delete residue: a working row closed mid-session —
+        // NOT a pre-session close, so it must NOT count toward restamped_closes.
+        seed(
+            &store,
+            &a,
+            "ghost",
+            Snapshot::working(2, 1).unwrap().value(),
+            "ghost",
+        )
+        .await;
+        store
+            .advance_working_set(vec![hylla_storage::WorkingSetOp::Close(
+                hylla_storage::WorkingClose {
+                    scope: Scope::Artifact(a.clone()),
+                    id: id_of(&a, "ghost"),
+                    expected_snapshot: Snapshot::working(2, 1).unwrap(),
+                    expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+                },
+            )])
+            .await
+            .expect("close ghost");
+
+        let report = store
+            .promote_working(PromoteWorking {
+                artifact: a.clone(),
+                band: 2,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("promote");
+
+        assert_eq!(
+            report.restamped_closes, 2,
+            "two pre-session closes re-stamped; residue close excluded"
+        );
+        assert_eq!(report.rows_promoted, 2, "two open edits re-stamped to HEAD");
+        assert_eq!(
+            report.residue_deleted, 1,
+            "one create-then-delete residue deleted"
+        );
+    }
+
+    /// A promote with NO first-edit (only a fresh create promoted) re-stamps zero
+    /// pre-session closes — [`PromoteReport::restamped_closes`] is `0`, never a
+    /// silent non-zero.
+    #[tokio::test]
+    async fn promote_with_no_first_edit_reports_zero_restamped() {
+        let (store, a) = fresh().await;
+        // A brand-new working create (no committed predecessor to close).
+        seed(
+            &store,
+            &a,
+            "new",
+            Snapshot::working(2, 1).unwrap().value(),
+            "created",
+        )
+        .await;
+
+        let report = store
+            .promote_working(PromoteWorking {
+                artifact: a.clone(),
+                band: 2,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("promote");
+
+        assert_eq!(
+            report.restamped_closes, 0,
+            "no pre-session close ⇒ zero re-stamps"
+        );
+        assert_eq!(report.rows_promoted, 1, "the create promotes to HEAD");
+    }
+
+    /// DL-70 ruling 2 discriminator (item 2): `band < 1` is a typed reject with
+    /// zero writes — band 0 addresses the legacy RAW committed content
+    /// (`1..SCALE`), band `-1` is nonsense. Pre-fix a band-0 promote's
+    /// `(0, SCALE)` interval re-stamped the raw committed row to committed(1).
+    #[tokio::test]
+    async fn promote_rejects_non_working_band() {
+        let (store, a) = fresh().await;
+        // A legacy RAW committed row in band 0 (value in `1..SCALE`).
+        seed(&store, &a, "raw", 7, "legacy").await;
+        for band in [0_i64, -1] {
+            let err = store
+                .promote_working(PromoteWorking {
+                    artifact: a.clone(),
+                    band,
+                    version: None,
+                    label: None,
+                    git_hash: None,
+                })
+                .await
+                .expect_err("band < 1 must reject");
+            assert!(
+                matches!(err, LibsqlError::PromoteBandInvalid { band: b } if b == band),
+                "band {band} → PromoteBandInvalid, got {err:?}"
+            );
+        }
+        // The raw committed row is byte-untouched (never re-stamped, no mapping).
+        let (total, open, open_start) = row_state(&store, id_of(&a, "raw").as_str()).await;
+        assert_eq!((total, open, open_start), (1, 1, Some(7)), "raw row intact");
+        assert!(
+            store
+                .snapshot_versions(&a)
+                .await
+                .expect("mapping")
+                .is_empty(),
+            "no mapping recorded for a rejected band"
+        );
+    }
+
+    /// SECOND-SESSION (DL-72 ruling 2): the core GDD loop across TWO commits.
+    /// Ingest commits A,B at committed(1); session 1 edits A → promote →
+    /// committed(2); session 2 then edits B (a still-committed(1) row). B's first
+    /// edit MUST mint at the CURRENT session band (2 = HEAD after promote #1), so
+    /// promote(2) → committed(3) and B's edit commits. Pre-fix B minted band 1
+    /// (its OWN band) whose committed(2) mapping already existed → promote(1)
+    /// typed-rejected and the edit was UNCOMMITTABLE (the executed B2 dead-end).
+    #[tokio::test]
+    async fn second_session_edit_mints_current_band_and_commits() {
+        let (store, a) = fresh().await;
+        for seg in ["a", "b"] {
+            seed(
+                &store,
+                &a,
+                seg,
+                Snapshot::committed(1).unwrap().value(),
+                "v0",
+            )
+            .await;
+        }
+        // Session 1: edit A → working(1,1) (head band 1) → promote → committed(2).
+        let r = store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "a", 0, "a-v1"),
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("edit a");
+        assert_eq!(
+            r.new_snapshot,
+            Snapshot::working(1, 1).unwrap(),
+            "A mints session band 1 (head 1)"
+        );
+        store
+            .promote_working(PromoteWorking {
+                artifact: a.clone(),
+                band: 1,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("promote 1");
+
+        // Session 2: edit B (still committed(1)). MUST mint the CURRENT session
+        // band 2 (HEAD after promote #1), not B's OWN band 1.
+        let r = store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "b", 0, "b-v1"),
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("edit b");
+        assert_eq!(
+            r.new_snapshot,
+            Snapshot::working(2, 1).unwrap(),
+            "B mints the CURRENT session band 2, not its own band 1 (pre-fix band 1)"
+        );
+
+        // promote(2) → committed(3): B's edit commits (pre-fix promote(1) conflicts).
+        let report = store
+            .promote_working(PromoteWorking {
+                artifact: a.clone(),
+                band: 2,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("promote 2");
+        assert_eq!(report.committed_snapshot, Snapshot::committed(3).unwrap());
+
+        // B's edit is durable HEAD at committed(3).
+        let head = store
+            .get_node(&Scope::Artifact(a.clone()), &id_of(&a, "b"))
+            .await
+            .expect("head b");
+        assert_eq!(
+            head.core.name.as_str(),
+            "b-v1",
+            "B's edit committed at HEAD"
+        );
+        let (_, _, open_start) = row_state(&store, id_of(&a, "b").as_str()).await;
+        assert_eq!(
+            open_start,
+            Some(Snapshot::committed(3).unwrap().value()),
+            "B open at committed(3)"
+        );
+    }
+
+    /// MIXED-BAND (DL-72 ruling 2 forward guard): promoting band `N` when the
+    /// artifact HEAD already sits at committed(N+1) — a foreign/earlier ingest —
+    /// is a typed reject with ZERO writes; it would RETROACTIVELY REWRITE
+    /// `At(committed(2))` truth. Pre-fix the write-once mapping guarded only
+    /// promote-created mappings, so an ingested committed(2) with no mapping row
+    /// slipped past and the re-stamp rewrote it.
+    #[tokio::test]
+    async fn promote_rejects_non_forward_band_leaving_committed_truth() {
+        let (store, a) = fresh().await;
+        // Pre-existing committed(2) truth (a foreign ingest ahead of any session).
+        seed(
+            &store,
+            &a,
+            "x",
+            Snapshot::committed(2).unwrap().value(),
+            "ingested-v2",
+        )
+        .await;
+        // A band-1 working session co-resident (a mis-sequenced promote(1)).
+        seed(
+            &store,
+            &a,
+            "y",
+            Snapshot::working(1, 1).unwrap().value(),
+            "session-w",
+        )
+        .await;
+
+        let err = store
+            .promote_working(PromoteWorking {
+                artifact: a.clone(),
+                band: 1,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect_err("promote(1) below head committed(2) must reject");
+        assert!(
+            matches!(
+                err,
+                LibsqlError::SnapshotVersionConflict { artifact, snapshot }
+                    if artifact == a && snapshot == Snapshot::committed(2).unwrap().value()
+            ),
+            "non-forward promote → typed conflict at committed(2)"
+        );
+
+        // At(committed(2)) truth intact: x still open at committed(2), no mapping.
+        let (total, open, open_start) = row_state(&store, id_of(&a, "x").as_str()).await;
+        assert_eq!(
+            (total, open, open_start),
+            (1, 1, Some(Snapshot::committed(2).unwrap().value())),
+            "committed(2) truth untouched"
+        );
+        assert!(
+            store
+                .snapshot_versions(&a)
+                .await
+                .expect("mapping")
+                .is_empty(),
+            "no mapping recorded for a rejected non-forward promote"
+        );
+    }
+
+    /// B0-FE-PROMOTE (DL-72 ruling 1): a legacy band-0 RAW committed row
+    /// (`Snapshot::new(7)`) first-edited then promoted — the pre-session close of
+    /// the band-0 original is RE-STAMPED forward (`restamped_closes == 1`, the
+    /// complement predicate reaches `version_start < SCALE`), so `At(committed(2))`
+    /// resolves the SINGLE edited HEAD row. Pre-fix the `% SCALE = 0`-only
+    /// predicate left the band-0 close mid-band (restamped_closes 0, immortal dup).
+    #[tokio::test]
+    async fn b0_fe_promote_restamps_band0_close() {
+        let (store, a) = fresh().await;
+        seed(&store, &a, "n", 7, "legacy").await;
+        let r = store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "n", 0, "edited"),
+                expected_snapshot: Snapshot::new(7),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("band-0 first edit");
+        assert_eq!(
+            r.new_snapshot,
+            Snapshot::working(1, 1).unwrap(),
+            "band-0 head clamped to band 1"
+        );
+
+        let report = store
+            .promote_working(PromoteWorking {
+                artifact: a.clone(),
+                band: 1,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("promote band 1");
+        assert_eq!(report.committed_snapshot, Snapshot::committed(2).unwrap());
+        assert_eq!(
+            report.restamped_closes, 1,
+            "the band-0 pre-session close is re-stamped forward (pre-fix 0)"
+        );
+
+        // At(committed(2)): exactly ONE row — the edited HEAD. The re-stamped
+        // original closes AT committed(2) (exclusive end), so no immortal dup.
+        let as_of = NodeQuery {
+            scope: Some(Scope::Artifact(a.clone())),
+            snapshot: Some(SnapshotPredicate::at(Snapshot::committed(2).unwrap())),
+            ..Default::default()
+        };
+        let seen: Vec<_> = futures::StreamExt::collect::<Vec<_>>(futures::StreamExt::map(
+            store.nodes(as_of),
+            |r| r.expect("row"),
+        ))
+        .await;
+        let matches: Vec<_> = seen
+            .iter()
+            .filter(|n| n.core.id == id_of(&a, "n"))
+            .collect();
+        assert_eq!(matches.len(), 1, "single row at committed(2) — no dup");
+        assert_eq!(matches[0].core.name.as_str(), "edited", "edited HEAD row");
+    }
+
+    /// DL-70 ruling 7 discriminator (item 7): a promote commits ONE band, so a
+    /// co-resident OTHER live working band (a concurrent/abandoned session) is
+    /// surfaced in [`PromoteReport::other_working_bands`] — never silently
+    /// promoted or swept.
+    #[tokio::test]
+    async fn promote_reports_other_live_working_bands() {
+        let (store, a) = fresh().await;
+        seed(
+            &store,
+            &a,
+            "b2",
+            Snapshot::committed(2).unwrap().value(),
+            "v0",
+        )
+        .await;
+        store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "b2", 0, "v1"),
+                expected_snapshot: Snapshot::committed(2).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("edit b2");
+        // A stranded working row in band 4 (a different, live/abandoned band).
+        seed(
+            &store,
+            &a,
+            "b4",
+            Snapshot::working(4, 1).unwrap().value(),
+            "ghost",
+        )
+        .await;
+
+        let report = store
+            .promote_working(PromoteWorking {
+                artifact: a.clone(),
+                band: 2,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("promote");
+        assert_eq!(
+            report.other_working_bands,
+            vec![4],
+            "the co-resident band-4 session is surfaced, not silently promoted"
+        );
+    }
+
+    /// P5 (DL-73 ruling 1): a DELETE-ONLY commit advances committed truth with NO
+    /// new `version_start` — the pre-session close re-stamps to `committed(N+1)`
+    /// (head-source arm c) and the mapping records `committed(N+1)` (arm d). The
+    /// next session's first edit of a still-`committed(1)` sibling MUST mint the
+    /// CURRENT band 2, then `promote(2)` commits. Pre-fix
+    /// `artifact_head_committed_band` scanned committed NODE `version_start`s
+    /// only, so head read 1, the edit RE-MINTED the retired band 1 (whose
+    /// `committed(2)` mapping already existed) → `promote(1)` typed-rejected and
+    /// the edit was UNCOMMITTABLE (the executed delete-flow dead-end at commit #2).
+    #[tokio::test]
+    async fn p5_delete_only_commit_next_edit_mints_current_band_and_commits() {
+        let (store, a) = fresh().await;
+        for seg in ["a", "b"] {
+            seed(
+                &store,
+                &a,
+                seg,
+                Snapshot::committed(1).unwrap().value(),
+                "v0",
+            )
+            .await;
+        }
+        // Session 1: DELETE `a` (close its committed(1) row into the working
+        // band) → promote(1). A pure delete mints NO open working successor.
+        store
+            .advance_working_set(vec![hylla_storage::WorkingSetOp::Close(
+                hylla_storage::WorkingClose {
+                    scope: Scope::Artifact(a.clone()),
+                    id: id_of(&a, "a"),
+                    expected_snapshot: Snapshot::committed(1).unwrap(),
+                    expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+                },
+            )])
+            .await
+            .expect("delete a");
+        store
+            .promote_working(PromoteWorking {
+                artifact: a.clone(),
+                band: 1,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("promote 1 (delete-only)");
+
+        // Session 2: edit `b` (still committed(1)). MUST mint the CURRENT band 2 —
+        // head advanced via `a`'s re-stamped close (arm c) + the committed(2)
+        // mapping (arm d), with NO new committed version_start anywhere.
+        let r = store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "b", 0, "b-v1"),
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("edit b");
+        assert_eq!(
+            r.new_snapshot,
+            Snapshot::working(2, 1).unwrap(),
+            "b mints the CURRENT band 2 after a delete-only commit (pre-fix band 1)"
+        );
+
+        // promote(2) → committed(3): b's edit commits (pre-fix promote(1) conflicts).
+        let report = store
+            .promote_working(PromoteWorking {
+                artifact: a.clone(),
+                band: 2,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("promote 2");
+        assert_eq!(report.committed_snapshot, Snapshot::committed(3).unwrap());
+        let (_, _, open_start) = row_state(&store, id_of(&a, "b").as_str()).await;
+        assert_eq!(
+            open_start,
+            Some(Snapshot::committed(3).unwrap().value()),
+            "b committed at committed(3)"
+        );
+    }
+
+    /// P6 (DL-73 ruling 1 arm d): an EMPTY promote advances committed truth ONLY
+    /// through the write-once `snapshot_versions` mapping — NO row moves at all —
+    /// so the mapping band is the SOLE head signal. After `promote(1)` records
+    /// `committed(2)`, the next edit of a still-`committed(1)` row MUST mint band
+    /// 2. Pre-fix head read 1 (the mapping was ignored) → retired-band re-mint,
+    /// uncommittable at commit #2.
+    #[tokio::test]
+    async fn p6_empty_promote_mapping_advances_head_for_next_edit() {
+        let (store, a) = fresh().await;
+        seed(
+            &store,
+            &a,
+            "x",
+            Snapshot::committed(1).unwrap().value(),
+            "v0",
+        )
+        .await;
+        // EMPTY promote(1): band 1 holds no working rows; only the mapping records
+        // committed(2). Head at promote time = 1 (x committed(1)); next 2 > 1 ✓.
+        let report = store
+            .promote_working(PromoteWorking {
+                artifact: a.clone(),
+                band: 1,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("empty promote 1");
+        assert_eq!(report.rows_promoted, 0, "nothing to promote");
+        assert_eq!(report.restamped_closes, 0, "nothing closed");
+
+        // Edit x (still committed(1)): head advanced to band 2 via the MAPPING
+        // alone — no version_start/version_end boundary moved.
+        let r = store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "x", 0, "x-v1"),
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("edit x");
+        assert_eq!(
+            r.new_snapshot,
+            Snapshot::working(2, 1).unwrap(),
+            "x mints band 2 — the mapping is the only head signal (pre-fix band 1)"
+        );
+        let report = store
+            .promote_working(PromoteWorking {
+                artifact: a.clone(),
+                band: 2,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("promote 2");
+        assert_eq!(report.committed_snapshot, Snapshot::committed(3).unwrap());
     }
 }

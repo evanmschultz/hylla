@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hylla_model::{
     ApplyReport, ChangeSet, ConfidenceTier, Edge, Enrichment, EnrichmentStatus, Locator, Node,
-    NodeId, Snapshot, SnapshotWindow,
+    NodeId, Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage::{CasExpectation, CasIntent, VeracityAnchor};
 use libsql::{Transaction, TransactionBehavior};
@@ -150,6 +150,12 @@ impl LibsqlStorage {
     ///   ordered ON CONFLICT upsert would silently clobber the CAS-anchored row).
     /// - [`LibsqlError::WorkingBandApply`] if a `VeracityWrite` batch mints at a
     ///   GDD working-band snapshot (MAJOR-2).
+    /// - [`LibsqlError::CasDrift`] (W11-5c ruling 1) if a `Structural` batch mints
+    ///   a working-band NODE at a non-artifact scope
+    ///   ([`reject_corpus_scope_working_band`]) or at a band other than the
+    ///   artifact session band `max(head, 1)`
+    ///   ([`reject_structural_working_band_authority`]) — the CAS-door half of the
+    ///   session-band authority the `advance_working_set` open gate enforces.
     /// - Every error [`LibsqlStorage::apply`] can raise (validation, scope,
     ///   version, backend), plus [`LibsqlError::Backend`] if transient lock
     ///   contention outlives [`CAS_BUSY_MAX_ATTEMPTS`] fresh-transaction
@@ -219,12 +225,32 @@ impl LibsqlStorage {
             reject_non_advancing_veracity(&cs, anchors)?;
         }
 
-        // AF7(c): the Structural GDD arm exempts working-band NODES (the legit edit
-        // path) but EDGES have no working residue — promote/reconcile touch only
-        // `nodes`, so a working-band edge would strand forever. Reject it LOUD,
-        // zero writes. (VeracityWrite already rejected every working-band row.)
+        // AF7(c): the Structural GDD arm allows working-band NODES (the legit edit
+        // path) but ONLY at session-band + artifact scope (W11-5c ruling 1, below);
+        // a working-band EDGE has no business ARRIVING in an `apply_cas` BATCH —
+        // working edge rows are minted ONLY through the GDD edge leg
+        // (`advance_working_set` `EdgeOpen`/`EdgeClose`, D3s-1a), never a committed
+        // `apply`/`apply_cas` write. A working-band edge here is a MIS-ROUTED write
+        // (its promote/reconcile/abandon lifecycle lands in D3s-2 and runs through
+        // the working-band leg, not this path), so reject it LOUD, zero writes.
+        // (VeracityWrite already rejected every working-band row.)
         if let CasIntent::Structural { .. } = &expect.intent {
+            // W11-5e (DL-77): a caller-supplied working-band NODE CLOSE is an
+            // ILLEGAL input class — working closes are minted by the coordinator's
+            // generated close legs / advance_working_set, never a caller payload.
+            // Kills the sol_b eviction-loss + sol_d resurrection doors before any
+            // transaction opens (deterministic, zero writes). Working-band EDGES
+            // (open OR closed) are the next guard's job (WorkingBandApply,
+            // contract-locked) — the node arm here closes the door the Structural
+            // working-band-NODE exemption otherwise left open.
+            reject_structural_pre_closed_working_end(&cs)?;
             reject_working_band_edges(&cs)?;
+            // W11-5c ruling 1 (scope arm): a working-band NODE is a GDD session
+            // edit, and a GDD session pins ONE `ArtifactRef` — corpus scope has no
+            // session band, so a corpus-scoped working mint would strand reconcile
+            // residue no session can promote. Deterministic (no DB read), rejected
+            // before the transaction opens; the SESSION-BAND arm runs in-txn below.
+            reject_corpus_scope_working_band(&cs)?;
         }
 
         // The CAS gates `expect.node_id`: the batch MUST carry it, or the
@@ -289,6 +315,36 @@ impl LibsqlStorage {
                     continue;
                 }
                 Err(e) => return Err(e),
+            }
+
+            // W11-5c ruling 1 (session-band arm): a Structural working-band NODE
+            // mint MUST land at the artifact SESSION BAND (`max(head, 1)`, read
+            // in-txn from the ONE authoritative head source shared with `advance`/
+            // `promote`), never a caller-trusted band. A retired band (< session)
+            // is un-promotable — its `committed(N+1)` mapping already exists and
+            // reconcile deletes it — and a leapfrog band (> session) commits a
+            // phantom future. This closes the CAS door on the same authority the
+            // `advance_working_set` open gate enforces (P3 retired + P7 leapfrog).
+            // Under the SAME bounded lock-retry as the rest of the CAS path.
+            // VeracityWrite batches carry no working row here (rejected pre-txn), so
+            // gate on `Structural`.
+            if let CasIntent::Structural { .. } = &expect.intent {
+                match reject_structural_working_band_authority(
+                    &tx,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    &cs_attempt,
+                )
+                .await
+                {
+                    Ok(()) => {}
+                    Err(e) if is_retryable_lock(&e) && attempt < CAS_BUSY_MAX_ATTEMPTS => {
+                        drop(tx);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
             }
 
             // Same-transaction enrichment+veracity graft (see the method doc):
@@ -373,16 +429,55 @@ impl LibsqlStorage {
 }
 
 /// `true` when `s` lands in a GDD *working band* — at or above band 1
-/// (`>= SCALE`) AND off a committed `SCALE` boundary (`% SCALE != 0`). This is
-/// BYTE-IDENTICAL to `reconcile_working_band`'s destroy predicate
-/// ([`crate::reconcile`]): a general `apply()` write landing here would be
-/// silently swept by the next ingest. Legacy RAW sub-`SCALE` band-0 snapshots
-/// (`Snapshot::new(1..)`, the MCP/fe-api ingest paths) are committed content,
-/// NOT working residue, and are deliberately EXCLUDED — the two guards must
-/// never disagree or reconcile would delete rows `apply` accepted.
+/// (`>= SCALE`) AND off a committed `SCALE` boundary (`% SCALE != 0`).
+///
+/// THE SINGLE-SOURCE working-band predicate (DL-69 ruling 1): the SOLE Rust
+/// arbiter shared by `apply` (working-band mint reject), [`crate::advance`]
+/// (open-mint reject + edge `CommittedClose`), and — mirrored as the byte-
+/// identical SQL `version_start >= SCALE AND version_start % SCALE != 0` — by
+/// `reconcile_working_band`'s destroy predicate ([`crate::reconcile`], D3s-2).
+/// The three MUST never disagree or reconcile would delete rows `apply` accepted.
+///
+/// Legacy RAW band-0 snapshots (`1..SCALE-1`, e.g. `Snapshot::new(7)` or a
+/// `Snapshot::working(0, seq)`-shaped value from the MCP/fe-api ingest paths) are
+/// COMMITTED content, NOT working residue, and are deliberately EXCLUDED: the
+/// GDD working band starts at band `N >= 1` (`advance_working` mints
+/// `N*SCALE+seq`), so `working(0, seq)` at `advance` is a typed reject
+/// (`NonWorkingOpenSnapshot` on an open, `CommittedClose` on an edge close) —
+/// the band-`>= 1` invariant enforced here, never assumed downstream.
 pub(crate) fn is_gdd_working_band(s: Snapshot) -> bool {
     let v = s.value();
     v >= Snapshot::SCALE && v % Snapshot::SCALE != 0
+}
+
+/// AF7(h) plain-apply CLOBBER guard (DL-62 P2/P3, DL-70 item b): rejects LOUD if
+/// `open_start` is a LIVE GDD working open row about to be closed by a COMMITTED
+/// `apply`/eviction/structural-CAS write. `apply` mints only committed rows
+/// ([`reject_working_band`] rules working-band batch rows out up front), so an
+/// EXISTING working open row for a batched/evicted identity is a mid-session GDD
+/// edit — closing it into the committed band would DESTROY the in-flight overlay
+/// with no history (the same TOCTOU resurrection the anchored VeracityWrite loop
+/// forbids, here on the non-CAS node/edge close + evict + structural paths). A
+/// committed write MUST NOT touch a live working open row; `advance_working`/
+/// `promote_working` own that band. Surfaced as [`LibsqlError::CasDrift`] naming
+/// `id` — the existing typed-variant space (DL-70 lane-2 note), matching the
+/// VeracityWrite precedent above rather than adding a variant to the sibling
+/// lane's `error.rs`. `id_raw` is the stored node id (or edge `from` id) of the
+/// offending open row; `kind` labels the write path for the reason. Node and
+/// edge close sites all hold the id as a raw column string, so this parses it
+/// (via [`crate::reads::parse_node_id`]) only on the reject path.
+fn reject_working_clobber(id_raw: &str, open_start: i64, kind: &str) -> Result<(), LibsqlError> {
+    if is_gdd_working_band(Snapshot::new(open_start)) {
+        return Err(LibsqlError::CasDrift {
+            id: crate::reads::parse_node_id(id_raw)?,
+            detail: format!(
+                "{kind} would close a LIVE GDD working open row (version_start {open_start}) into \
+                 the committed band — a committed apply must not clobber an in-flight edit \
+                 (advance_working/promote_working own the working band)"
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Rejects a [`ChangeSet`] (the GENERAL, non-GDD write unit) whose any
@@ -433,12 +528,18 @@ fn reject_working_band(cs: &ChangeSet) -> Result<(), LibsqlError> {
 }
 
 /// Rejects an `apply_cas` batch (AF7(c)) carrying an EDGE whose `version_start`
-/// or `version_end` lands in a GDD working band. Edges have NO working residue:
-/// [`LibsqlStorage::promote_working`] re-stamps and [`crate::reconcile`] sweeps
-/// ONLY the `nodes` table (traits.rs contract: "edges land committed via apply
-/// and have no working residue"). A working-band edge would therefore be neither
-/// re-stamped at commit nor swept at reconcile — it strands at a working snapshot
-/// FOREVER, invisible to committed reads yet live at its working `as_of`.
+/// or `version_end` lands in a GDD working band.
+///
+/// SUPERSEDED CONTRACT (D3s-1a): edges CAN now carry a working band — but ONLY
+/// through the GDD edge leg [`LibsqlStorage::advance_working_set`]
+/// (`EdgeOpen`/`EdgeClose`), never a committed `apply`/`apply_cas` write. A
+/// working-band edge ARRIVING in this batch is therefore a MIS-ROUTED write, not
+/// legitimate working residue: `apply_cas` writes committed content, so it must
+/// refuse a working-band edge and send it back through the working-band leg. The
+/// edge promote/reconcile/abandon legs that re-stamp/sweep working edge rows LAND
+/// IN D3s-2 (until then working edge rows are mint-only — opened/closed, never
+/// committed); [`LibsqlStorage::promote_working`] + [`crate::reconcile`] still
+/// touch only the `nodes` table today.
 ///
 /// Applied to the `Structural` GDD arm, which EXEMPTS working-band NODES (the
 /// legitimate in-session edit path) via the `reject_working_band` skip but whose
@@ -458,6 +559,226 @@ fn reject_working_band_edges(cs: &ChangeSet) -> Result<(), LibsqlError> {
         return Err(LibsqlError::WorkingBandApply {
             version_start: s.value(),
         });
+    }
+    Ok(())
+}
+
+/// W11-5e / DL-77 PRE-CLOSED WORKING-END door removal: rejects a `Structural`
+/// `apply_cas` batch carrying a caller-supplied NODE whose `version_end` is
+/// `Some` AND lands in a GDD working band.
+///
+/// A working-band CLOSE is minted EXCLUSIVELY by the coordinator's generated
+/// close legs ([`close_open_node_window`], run inside [`write_batch`]) or by
+/// [`LibsqlStorage::advance_working_set`] — NEVER a caller `ChangeSet` payload.
+/// The `Structural` arm otherwise EXEMPTS working-band NODES (the legit
+/// in-session first-edit OPEN mint, `version_end` None), which left a
+/// caller-supplied working-band NODE END as the door two executed MAJORs walked
+/// past the session-band authority (both crafted the working END at the session
+/// band, so [`reject_structural_working_band_authority`] waved them through):
+/// - `sol_b` EVICTION LOSS: a working-END-ONLY carrier (committed `version_start`,
+///   working `version_end`) keeps [`validate_batch`]'s `batch_version` — the MAX
+///   over version_STARTS only — COMMITTED, so [`evict_paths`] closes UNRELATED
+///   committed rows at a `% SCALE == 0` end INVISIBLE to every reconcile/abandon
+///   reopen arm → permanent silent loss (a legit working edit closes evict targets
+///   at a working end the sweep can reopen; the committed start subverts that).
+/// - `sol_d` RESURRECTION: the same-PK `ON CONFLICT (…, version_start) DO UPDATE
+///   SET version_end` upsert lets a caller row REWRITE a CLOSED committed deletion's
+///   `version_end` into the working band → later-truth EVIDENCE DESTROYED → the
+///   next [`crate::reconcile::reconcile_working_band`] resurrects the
+///   committed-deleted identity (the guard defeated by evidence destruction, not
+///   predicate bypass).
+///
+/// EDGES need no arm here: a working-band EDGE (start OR end) is ALREADY rejected
+/// by [`reject_working_band_edges`] (typed [`LibsqlError::WorkingBandApply`],
+/// contract-locked) — committed `apply_cas` never carries a working edge, opened
+/// OR closed, so the edge pre-closed-end class was never a live door. Scanning
+/// edges here too would only re-type that contract-locked reject.
+///
+/// Deterministic (no DB read) so it runs BEFORE any transaction opens — a
+/// rejection guarantees ZERO writes. Surfaced as [`LibsqlError::CasDrift`] (the
+/// stale-anchor-class fault CAS callers already branch on, matching the sibling
+/// working-band-authority rejects) naming the offending node id.
+///
+/// # Errors
+/// [`LibsqlError::CasDrift`] naming the first node closed into a working band.
+fn reject_structural_pre_closed_working_end(cs: &ChangeSet) -> Result<(), LibsqlError> {
+    if let Some(n) = cs
+        .nodes
+        .iter()
+        .find(|n| n.version.version_end.is_some_and(is_gdd_working_band))
+    {
+        return Err(LibsqlError::CasDrift {
+            id: n.core.id.clone(),
+            detail: format!(
+                "Structural CAS carries a caller NODE closed into a GDD working band \
+                 (version_end {}) — a working-band close is minted only by the coordinator's \
+                 generated close legs or advance_working_set, never a caller payload (the sol_b \
+                 eviction-loss / sol_d resurrection door)",
+                n.version.version_end.map_or(0, |s| s.value())
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// W11-5c ruling 1 (scope arm): rejects a `Structural` `apply_cas` batch that
+/// mints a GDD working-band NODE at a NON-artifact (corpus) scope. A working
+/// band is a live GDD session overlay, and a GDD session pins exactly ONE
+/// `ArtifactRef` ([`hylla_model::Scope::Artifact`]); corpus scope has no session
+/// and thus no [`crate::advance::artifact_head_committed_band`] to authorize a
+/// band, so a corpus working mint would strand reconcile residue no promote/
+/// reconcile can ever reach (both key on `(artifact_id, branch)`). Deterministic
+/// — no DB read — so it runs BEFORE the transaction opens; the session-band
+/// equality arm ([`reject_structural_working_band_authority`]) runs in-txn.
+///
+/// # Errors
+/// [`LibsqlError::CasDrift`] naming the first corpus-scoped working-band node.
+fn reject_corpus_scope_working_band(cs: &ChangeSet) -> Result<(), LibsqlError> {
+    if matches!(cs.scope, Scope::Artifact(_)) {
+        return Ok(());
+    }
+    let offender = cs.nodes.iter().find(|n| {
+        is_gdd_working_band(n.version.version_start)
+            || n.version.version_end.is_some_and(is_gdd_working_band)
+    });
+    if let Some(n) = offender {
+        return Err(LibsqlError::CasDrift {
+            id: n.core.id.clone(),
+            detail: "Structural CAS mints a GDD working-band node at non-artifact (corpus) scope \
+                     — working bands are artifact-keyed (a session pins one ArtifactRef); a corpus \
+                     working write has no session band and strands reconcile residue"
+                .to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// W11-5c ruling 1 (session-band arm): rejects a `Structural` `apply_cas` batch
+/// whose ANY working-band node snapshot (start OR end) lands at a band other than
+/// the artifact SESSION BAND `max(head, 1)`, where `head` is
+/// [`crate::advance::artifact_head_committed_band`] read IN-TXN — the ONE
+/// authoritative head source shared with the `advance_working_set` open gate and
+/// `promote_working`'s forward guard, so the CAS door and the working-band leg
+/// can never disagree on "the current band".
+///
+/// This closes the SECOND public authority door the W11-5b falsification opened:
+/// before this, `apply_cas(Structural)` minted working NODES at ANY caller band
+/// (executed: a RETIRED band `< session` whose `committed(N+1)` mapping already
+/// exists, so promote conflicts and reconcile deletes it — P3; and a LEAPFROG
+/// band `> session` — P7). The `max(_, 1)` clamp matches [`derive_new_snapshot`]
+/// so a band-0/no-committed-content artifact authorizes exactly band 1 (a real
+/// working row), never band 0's fake-committed `working(0,1) == 1`. Corpus scope
+/// is already rejected pre-txn ([`reject_corpus_scope_working_band`]), so a
+/// working row reaching here is artifact-scoped.
+///
+/// PURE read (one aggregate); a committed-only batch (no working node) exits
+/// before the read. Runs after [`cas_gate`], before any write, so a rejection
+/// leaves ZERO writes across the whole CAS.
+///
+/// SELF-ADVANCE CEILING (W11-5d ruling 2, the executed PROBE-X kill): once a
+/// working node is present, the batch may NOT also carry a COMMITTED row (node OR
+/// edge, on EITHER endpoint) whose band EXCEEDS the pre-write session base
+/// `max(head, 1)`. Before this, a single atomic batch `[X@committed(5),
+/// A@working(1,1)]` passed — the session-band arm compared `A`'s band against the
+/// PRE-write head (1), then the batch's own `X@committed(5)` advanced head past the
+/// mint, stranding an un-promotable working edit reconcile silently sweeps. The
+/// letter of the session-band rule held; its INTENT was violable in one batch.
+/// Working mints and head-advancing committed writes never legitimately share a
+/// Structural batch (a GDD first edit closes the committed row it edits at its OWN
+/// band `== head`, never opens a higher committed row), so this is a LOUD
+/// [`LibsqlError::CasDrift`], zero writes. A committed row AT or BELOW the session
+/// base (the edited row's own close, band `<= head`) is fine — only a band strictly
+/// above the base is a self-advance.
+///
+/// # Errors
+/// - [`LibsqlError::CasDrift`] naming the first off-band working node, or (ceiling)
+///   the first committed row whose band exceeds the session base.
+/// - [`LibsqlError::Backend`] if the in-txn head read hits transient lock
+///   contention (the caller retries under the CAS lock budget).
+async fn reject_structural_working_band_authority(
+    tx: &Transaction,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    cs: &ChangeSet,
+) -> Result<(), LibsqlError> {
+    // Committed-only re-ingest carries no working row — nothing to gate, skip the
+    // head read entirely.
+    let has_working = cs.nodes.iter().any(|n| {
+        is_gdd_working_band(n.version.version_start)
+            || n.version.version_end.is_some_and(is_gdd_working_band)
+    });
+    if !has_working {
+        return Ok(());
+    }
+    let head =
+        crate::advance::artifact_head_committed_band(tx, scope_kind, artifact_id, branch).await?;
+    let session_band = head.max(1);
+    for n in &cs.nodes {
+        for snap in [Some(n.version.version_start), n.version.version_end]
+            .into_iter()
+            .flatten()
+        {
+            if is_gdd_working_band(snap) && snap.band() != session_band {
+                return Err(LibsqlError::CasDrift {
+                    id: n.core.id.clone(),
+                    detail: format!(
+                        "Structural CAS mints working-band node {id} at band {band}, but the \
+                         artifact session band is max(head_committed_band {head}, 1) = \
+                         {session_band} — a retired or leapfrogged band strands an un-promotable \
+                         edit (reconcile deletes it)",
+                        id = n.core.id.as_str(),
+                        band = snap.band(),
+                    ),
+                });
+            }
+        }
+    }
+    // SELF-ADVANCE CEILING (W11-5d ruling 2): with a working mint in the batch, a
+    // COMMITTED snapshot (start or end, node OR edge) whose band exceeds
+    // `session_band` would head-advance PAST the mint in the same atomic write —
+    // reject. A committed snapshot is one NOT in a working band; its band is
+    // `snap.band()` (raw sub-`SCALE` rows resolve to band 0, always `<= session`).
+    for n in &cs.nodes {
+        for snap in [Some(n.version.version_start), n.version.version_end]
+            .into_iter()
+            .flatten()
+        {
+            if !is_gdd_working_band(snap) && snap.band() > session_band {
+                return Err(LibsqlError::CasDrift {
+                    id: n.core.id.clone(),
+                    detail: format!(
+                        "Structural CAS batch carries a working mint AND a committed node {id} at \
+                         band {band} above the session base max(head {head}, 1) = {session_band} \
+                         — head-advancing committed writes and working mints never share one \
+                         Structural batch (the mint would strand un-promotable)",
+                        id = n.core.id.as_str(),
+                        band = snap.band(),
+                    ),
+                });
+            }
+        }
+    }
+    for e in &cs.edges {
+        for snap in [Some(e.version.version_start), e.version.version_end]
+            .into_iter()
+            .flatten()
+        {
+            if !is_gdd_working_band(snap) && snap.band() > session_band {
+                return Err(LibsqlError::CasDrift {
+                    id: e.from.clone(),
+                    detail: format!(
+                        "Structural CAS batch carries a working mint AND a committed edge \
+                         {from}->{to} at band {band} above the session base max(head {head}, 1) = \
+                         {session_band} — head-advancing committed writes and working mints never \
+                         share one Structural batch",
+                        from = e.from.as_str(),
+                        to = e.to.as_str(),
+                        band = snap.band(),
+                    ),
+                });
+            }
+        }
     }
     Ok(())
 }
@@ -737,6 +1058,10 @@ async fn evict_paths(
         drop(rows);
 
         for (node_id, open_start) in open {
+            // AF7(h) evict path (DL-70 item b): an eviction (a committed write)
+            // must not close a LIVE working open row into the committed band —
+            // a mid-session GDD edit under an evicted path is advance_working's.
+            reject_working_clobber(&node_id, open_start, "evict")?;
             if readded_open.contains(node_id.as_str()) {
                 continue;
             }
@@ -752,7 +1077,7 @@ async fn evict_paths(
             // pre-closed `[c2,c3)` shape. `close(c2)` on `open(c2)` here would be a
             // false LOUD `NonForwardVersion` reject of the identical shape the
             // no-evict path accepts via `close_open_node_window`'s same-start branch
-            // (apply.rs:1418). Skip the close but STILL mark the identity retired so
+            // (`if open_start == new_start`). Skip the close but STILL mark the identity retired so
             // its OTHER incident edges close (node is absent at HEAD once the
             // restatement lands).
             if close_at.value() == open_start {
@@ -880,7 +1205,7 @@ async fn close_incident_edges(
                 // the row in place, so there is no forward window to close here —
                 // closing would false-reject `NonForwardVersion` (mirror of the node
                 // skip above / the no-evict `close_open_edge_window` same-start
-                // branch, apply.rs:1490).
+                // branch, `if open_start == new_start`).
                 if close_at.value() == open_start {
                     continue;
                 }
@@ -899,6 +1224,9 @@ async fn close_incident_edges(
 
     let mut windows_closed = 0u64;
     for (from_id, to_id, edge_family, relation_kind, open_start, close_at) in targets {
+        // AF7(h) incident-edge evict (DL-70 item b): never close a LIVE working
+        // open incident edge into the committed band; `from_id` names the reject.
+        reject_working_clobber(&from_id, open_start, "evict incident edge")?;
         SnapshotWindow::open(Snapshot::new(open_start)).close(close_at)?;
         tx.execute(
             "UPDATE edges SET version_end = ?1
@@ -1029,6 +1357,14 @@ async fn cas_gate(
             expected_region_hash,
         } => {
             let row = open_cas_row(tx, scope_kind, artifact_id, branch, &expect.node_id).await?;
+            // AF7(h) TOCTOU (DL-70 item b): a concurrent advance_working may have
+            // moved this identity into a working band AFTER the caller's read but
+            // BEFORE this gate. The `version_start` equality below matches by
+            // value, so an `expected_version_start` that happened to equal the
+            // working open row's start would PASS and the structural write would
+            // close a LIVE working row into the committed band. Reject the working
+            // open row LOUD first — a structural CAS targets a committed row.
+            reject_working_clobber(expect.node_id.as_str(), row.version_start, "structural CAS")?;
             if row.version_start != expect.expected_version_start.value() {
                 return Err(LibsqlError::CasDrift {
                     id: expect.node_id.clone(),
@@ -1450,6 +1786,11 @@ async fn close_open_node_window(
     };
     let open_start: i64 = row.get(0)?;
 
+    // AF7(h): a committed apply must not close a LIVE working open row into the
+    // committed band (DL-70 item b) — that is a mid-session GDD edit only
+    // advance_working/promote_working may move.
+    reject_working_clobber(node_id, open_start, "committed node apply")?;
+
     if open_start == new_start {
         // A re-apply of the SAME version is idempotent in-place via the
         // caller's `ON CONFLICT` upsert, not a window close.
@@ -1521,6 +1862,10 @@ async fn close_open_edge_window(
         return Ok(0);
     };
     let open_start: i64 = row.get(0)?;
+
+    // AF7(h) edge counterpart (DL-70 item b): a committed apply must not close a
+    // LIVE working open EDGE row into the committed band. `from_id` names it.
+    reject_working_clobber(from_id, open_start, "committed edge apply")?;
 
     if open_start == new_start {
         return Ok(0);
@@ -2292,6 +2637,414 @@ mod tests {
             .await
             .expect_err("no open row is drift");
         assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+    }
+
+    // --- W11-5c ruling 1: CAS-door session-band + artifact-scope authority -----
+
+    /// A `Structural` CAS expectation on `seg` anchored at `open_start` /
+    /// `REGION_A` — the pre-edit open row the gate must still find.
+    fn seg_expectation(seg: &str, open_start: i64) -> CasExpectation {
+        CasExpectation {
+            node_id: NodeIdBuilder::new(&artifact()).segment(seg).build(),
+            expected_version_start: Snapshot::new(open_start),
+            intent: CasIntent::Structural {
+                expected_region_hash: hylla_model::HashHex::parse(REGION_A).unwrap(),
+            },
+        }
+    }
+
+    /// W11-5c ruling 1 (session-band arm, P3 RETIRED band): after HEAD advanced to
+    /// band 2 (`A@committed(1)` + `B@committed(2)`), a Structural CAS minting `A`'s
+    /// working row at the RETIRED band 1 is un-promotable — its `committed(2)`
+    /// mapping already exists — so the CAS door MUST reject it LOUD, zero writes,
+    /// exactly as the `advance_working_set` open gate does. Deleting the in-txn
+    /// session-band check ships this green (the mint would land at band 1).
+    #[tokio::test]
+    async fn structural_cas_rejects_a_retired_working_band() {
+        let storage = store().await;
+        storage
+            .apply(changeset_with(vec![located_node_seg(
+                "a",
+                Snapshot::committed(1).unwrap().value(),
+                REGION_A,
+            )]))
+            .await
+            .expect("seed A@committed(1)");
+        storage
+            .apply(changeset_with(vec![located_node_seg(
+                "b",
+                Snapshot::committed(2).unwrap().value(),
+                REGION_A,
+            )]))
+            .await
+            .expect("seed B@committed(2) ⇒ artifact head band 2");
+
+        let committed1 = Snapshot::committed(1).unwrap().value();
+        let retired = Snapshot::working(1, 1).unwrap().value(); // band 1, retired
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![located_node_seg("a", retired, REGION_A)]),
+                seg_expectation("a", committed1),
+            )
+            .await
+            .expect_err("retired-band Structural CAS must be rejected");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        // Zero writes: A's HEAD is still the untouched committed(1) row.
+        let head = storage
+            .get_node(
+                &Scope::Artifact(artifact()),
+                &NodeIdBuilder::new(&artifact()).segment("a").build(),
+            )
+            .await
+            .expect("A present");
+        assert_eq!(head.version.version_start, Snapshot::committed(1).unwrap());
+    }
+
+    /// W11-5c ruling 1 (session-band arm, P7 LEAPFROG band): with HEAD at band 1
+    /// (`A@committed(1)`), a Structural CAS minting `A` at band 100 leapfrogs the
+    /// session band and would commit a phantom future — rejected LOUD. Deleting the
+    /// in-txn session-band check ships this green.
+    #[tokio::test]
+    async fn structural_cas_rejects_a_leapfrog_working_band() {
+        let storage = store().await;
+        let committed1 = Snapshot::committed(1).unwrap().value();
+        storage
+            .apply(changeset_with(vec![located_node_seg(
+                "a", committed1, REGION_A,
+            )]))
+            .await
+            .expect("seed A@committed(1) ⇒ head band 1");
+
+        let leapfrog = Snapshot::working(100, 1).unwrap().value(); // band 100
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![located_node_seg("a", leapfrog, REGION_A)]),
+                seg_expectation("a", committed1),
+            )
+            .await
+            .expect_err("leapfrog-band Structural CAS must be rejected");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+    }
+
+    /// W11-5c ruling 1 (scope arm): a Structural CAS minting a GDD working-band
+    /// NODE at CORPUS scope is illegal regardless of band — corpus has no session,
+    /// so the write would strand reconcile residue no promote can reach. Seeded so
+    /// the gate + the session-band arm BOTH pass (`C@committed(1)` corpus ⇒ head
+    /// band 1, mint at the matching band 1): only the pre-txn scope reject stands
+    /// between it and a successful write, so deleting that reject ships this green.
+    #[tokio::test]
+    async fn structural_cas_rejects_a_corpus_scope_working_band() {
+        let storage = store().await;
+        let committed1 = Snapshot::committed(1).unwrap().value();
+        let mut seed = located_node_seg("c", committed1, REGION_A);
+        seed.core.scope = Scope::Corpus;
+        let seed_cs = ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: vec![seed],
+            edges: Vec::new(),
+        };
+        storage
+            .apply(seed_cs)
+            .await
+            .expect("seed C@committed(1) corpus");
+
+        let mut mint = located_node_seg("c", Snapshot::working(1, 1).unwrap().value(), REGION_A);
+        mint.core.scope = Scope::Corpus;
+        let mint_cs = ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: vec![mint],
+            edges: Vec::new(),
+        };
+        let err = storage
+            .apply_cas(mint_cs, seg_expectation("c", committed1))
+            .await
+            .expect_err("corpus-scope working-band Structural CAS must be rejected");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+    }
+
+    /// W11-5d ruling 2 (executed PROBE-X): a SELF-ADVANCING Structural batch —
+    /// `[X@committed(5), A@working(1,1)]` in ONE atomic CAS anchored on `A` — must
+    /// be rejected LOUD, zero writes. The session-band arm compares `A`'s band
+    /// against the PRE-write head (band 1, so `A@working(1,1)` passes), but the
+    /// batch's OWN `X@committed(5)` would advance head to band 5 in the same write,
+    /// stranding `A` at a now-retired band reconcile silently sweeps. Head-advancing
+    /// committed writes and working mints never share one Structural batch.
+    /// Pre-fix the letter of the session-band rule held and the batch landed.
+    #[tokio::test]
+    async fn structural_cas_rejects_a_self_advancing_committed_row() {
+        let storage = store().await;
+        let committed1 = Snapshot::committed(1).unwrap().value();
+        storage
+            .apply(changeset_with(vec![located_node_seg(
+                "a", committed1, REGION_A,
+            )]))
+            .await
+            .expect("seed A@committed(1) ⇒ head band 1");
+
+        let x_committed5 = Snapshot::committed(5).unwrap().value();
+        let a_working = Snapshot::working(1, 1).unwrap().value(); // band 1 == pre-write head
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![
+                    located_node_seg("x", x_committed5, REGION_A),
+                    located_node_seg("a", a_working, REGION_A),
+                ]),
+                seg_expectation("a", committed1),
+            )
+            .await
+            .expect_err("a self-advancing Structural batch must be rejected");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        // Zero writes: X absent, A's HEAD still the untouched committed(1) row.
+        let scope = Scope::Artifact(artifact());
+        let x_absent = storage
+            .get_node(
+                &scope,
+                &NodeIdBuilder::new(&artifact()).segment("x").build(),
+            )
+            .await;
+        assert!(
+            matches!(x_absent, Err(LibsqlError::NodeNotFound { .. })),
+            "X never written: {x_absent:?}"
+        );
+        let a_head = storage
+            .get_node(
+                &scope,
+                &NodeIdBuilder::new(&artifact()).segment("a").build(),
+            )
+            .await
+            .expect("A present");
+        assert_eq!(
+            a_head.version.version_start,
+            Snapshot::committed(1).unwrap()
+        );
+
+        // FOLLOW-UP (DL-76 ruling 2): the SAME work split into two calls behaves
+        // correctly. First the committed apply advances head to band 5; then the
+        // session-band authority ENFORCES that the working mint land at band 5 — a
+        // band-1 mint is now retired (rejected), a band-5 mint lands.
+        storage
+            .apply(changeset_with(vec![located_node_seg(
+                "x",
+                x_committed5,
+                REGION_A,
+            )]))
+            .await
+            .expect("committed X advances head to band 5");
+        let retired = storage
+            .apply_cas(
+                changeset_with(vec![located_node_seg("a", a_working, REGION_A)]),
+                seg_expectation("a", committed1),
+            )
+            .await
+            .expect_err("band-1 mint is retired once head is band 5");
+        assert!(
+            matches!(retired, LibsqlError::CasDrift { .. }),
+            "{retired:?}"
+        );
+        let a_at_band5 = Snapshot::working(5, 1).unwrap().value();
+        storage
+            .apply_cas(
+                changeset_with(vec![located_node_seg("a", a_at_band5, REGION_A)]),
+                seg_expectation("a", committed1),
+            )
+            .await
+            .expect("the working mint at the session band 5 lands");
+        let a_head = storage
+            .get_node(
+                &scope,
+                &NodeIdBuilder::new(&artifact()).segment("a").build(),
+            )
+            .await
+            .expect("A present at working band 5");
+        assert_eq!(
+            a_head.version.version_start,
+            Snapshot::working(5, 1).unwrap()
+        );
+    }
+
+    /// W11-5e (DL-77) MAJOR **sol_b — EVICTION LOSS via a working-END-only
+    /// carrier**. A `Structural` CAS whose anchored node opens committed but
+    /// CLOSES into the working band keeps `batch_version` (the MAX over
+    /// version_STARTS only) COMMITTED, so the batch's `evict_file_paths` closes an
+    /// UNRELATED committed node at a `% SCALE == 0` end no reconcile/abandon reopen
+    /// arm can restore — permanent silent loss (a legit working edit closes evict
+    /// targets at a working end the sweep CAN reopen; the committed start subverts
+    /// that). The pre-closed-working-end door reject kills it: LOUD `CasDrift`,
+    /// ZERO writes, the victim stays live at HEAD. Deleting
+    /// `reject_structural_pre_closed_working_end` ships the loss (the victim is
+    /// evicted at a committed end, unrecoverable).
+    #[tokio::test]
+    async fn structural_cas_rejects_a_working_end_carrier_that_would_evict_committed_content() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+
+        // Unrelated committed content on a DISTINCT file path (so the evict below
+        // targets only it, never the edited node).
+        let mut victim =
+            located_node_seg("victim", Snapshot::committed(1).unwrap().value(), REGION_B);
+        victim.core.locator.as_mut().unwrap().file_path = "src/victim.rs".into();
+        storage
+            .apply(changeset_with(vec![victim]))
+            .await
+            .expect("seed victim@committed(1) live on src/victim.rs");
+
+        // The edited node holds the artifact head at band 2 (the session band).
+        let committed2 = Snapshot::committed(2).unwrap().value();
+        storage
+            .apply(changeset_with(vec![located_node_seg(
+                "located", committed2, REGION_A,
+            )]))
+            .await
+            .expect("seed located@committed(2) ⇒ head band 2");
+
+        // The carrier: located opens committed(2) (== stored head, in-place) and
+        // CLOSES into the working band at band 2, PLUS an unrelated eviction. Its
+        // committed START keeps batch_version committed(2), so the evict would
+        // close the victim at committed(2) — invisible to every reopen arm.
+        let working2 = Snapshot::working(2, 1).unwrap().value();
+        let mut carrier = located_node_seg("located", committed2, REGION_A);
+        carrier.version = SnapshotWindow::open(Snapshot::new(committed2))
+            .close(Snapshot::new(working2))
+            .expect("close located into the working band");
+        let mut cs = changeset_with(vec![carrier]);
+        cs.evict_file_paths.push("src/victim.rs".into());
+
+        let err = storage
+            .apply_cas(cs, expectation(committed2, REGION_A))
+            .await
+            .expect_err("a working-END-only carrier must be rejected at the door");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+
+        // ZERO writes: the victim is STILL live at HEAD (pre-fix it was evicted at
+        // a committed end no reconcile could reopen — permanent loss).
+        let victim_id = NodeIdBuilder::new(&artifact()).segment("victim").build();
+        let victim_head = storage
+            .get_node(&scope, &victim_id)
+            .await
+            .expect("victim still live at HEAD — the whole CAS was rejected");
+        assert_eq!(
+            victim_head.version.version_start,
+            Snapshot::committed(1).unwrap()
+        );
+        assert_eq!(
+            victim_head.version.version_end, None,
+            "victim window still OPEN"
+        );
+
+        // The edited node is untouched too (still open at committed(2)).
+        let located_head = storage
+            .get_node(&scope, &located_id())
+            .await
+            .expect("located present");
+        assert_eq!(
+            located_head.version.version_start,
+            Snapshot::committed(2).unwrap()
+        );
+        assert_eq!(located_head.version.version_end, None);
+
+        // A reconcile pass finds nothing to reopen — the loss never happened.
+        let rc = storage
+            .reconcile_working_band(&artifact(), 2)
+            .await
+            .expect("reconcile");
+        assert_eq!(rc.committed_rows_reopened, 0);
+    }
+
+    /// W11-5e (DL-77) MAJOR **sol_d — RESURRECTION via same-PK upsert**. A
+    /// `Structural` CAS batch pairs a legit working OPEN (the anchored edit) with
+    /// a SIBLING row at a CLOSED committed deletion's `version_start` carrying a
+    /// working-band `version_end`: the `ON CONFLICT (…, version_start) DO UPDATE
+    /// SET version_end` upsert REWRITES the deletion evidence (a committed close)
+    /// into the working band, so the next reconcile RESURRECTS the
+    /// committed-deleted identity (the guard defeated by evidence destruction, not
+    /// predicate bypass). The door reject kills it: LOUD `CasDrift`, ZERO writes,
+    /// the deletion evidence intact, reconcile reopens nothing. Deleting the guard
+    /// ships the resurrection.
+    #[tokio::test]
+    async fn structural_cas_rejects_a_working_end_that_would_rewrite_a_committed_deletion() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+
+        // The edited node holds the artifact head at band 1 (the session band).
+        let committed1 = Snapshot::committed(1).unwrap().value();
+        storage
+            .apply(changeset_with(vec![located_node_seg(
+                "located", committed1, REGION_A,
+            )]))
+            .await
+            .expect("seed located@committed(1) ⇒ head band 1");
+
+        // A committed-DELETED sibling: a pre-closed committed window
+        // [committed(1), committed(2)) with NO open row — the deletion evidence
+        // sol_d attacks.
+        let committed2 = Snapshot::committed(2).unwrap().value();
+        let mut deleted = located_node_seg("gone", committed1, REGION_B);
+        deleted.version = SnapshotWindow::open(Snapshot::new(committed1))
+            .close(Snapshot::new(committed2))
+            .expect("pre-closed committed deletion");
+        deleted.core.locator.as_mut().unwrap().file_path = "src/gone.rs".into();
+        storage
+            .apply(changeset_with(vec![deleted]))
+            .await
+            .expect("seed the committed deletion [committed(1), committed(2))");
+
+        // The malicious batch: located working OPEN at band 1 (the legit-looking
+        // anchored edit) + the sibling `gone` at version_start committed(1) closed
+        // INTO the working band. The same-PK upsert rewrites `gone`'s committed(2)
+        // deletion end into working(1,1) — evidence destroyed.
+        let working1 = Snapshot::working(1, 1).unwrap().value();
+        let edit = located_node_seg("located", working1, REGION_A);
+        let mut sibling = located_node_seg("gone", committed1, REGION_B);
+        sibling.version = SnapshotWindow::open(Snapshot::new(committed1))
+            .close(Snapshot::new(working1))
+            .expect("close gone into the working band");
+        sibling.core.locator.as_mut().unwrap().file_path = "src/gone.rs".into();
+        let cs = changeset_with(vec![edit, sibling]);
+
+        let err = storage
+            .apply_cas(cs, expectation(committed1, REGION_A))
+            .await
+            .expect_err("a working-END sibling rewriting a committed deletion must be rejected");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+
+        // ZERO writes: the deletion evidence is INTACT — `gone`'s closed row still
+        // ends at committed(2), NOT the working band (pre-fix it was rewritten).
+        let gone_id = NodeIdBuilder::new(&artifact()).segment("gone").build();
+        let gone_end: i64 = {
+            let mut rows = storage
+                .conn
+                .query(
+                    "SELECT version_end FROM nodes WHERE node_id = ?1 AND version_start = ?2",
+                    (gone_id.as_str(), committed1),
+                )
+                .await
+                .expect("query gone row");
+            rows.next().await.unwrap().unwrap().get(0).unwrap()
+        };
+        assert_eq!(
+            gone_end, committed2,
+            "the committed deletion end is unrewritten"
+        );
+
+        // The edited node never moved into the working band either.
+        let located_head = storage
+            .get_node(&scope, &located_id())
+            .await
+            .expect("located present");
+        assert_eq!(
+            located_head.version.version_start,
+            Snapshot::committed(1).unwrap()
+        );
+
+        // And reconcile resurrects NOTHING — the deletion evidence survived, so the
+        // committed-deleted identity stays deleted.
+        let rc = storage
+            .reconcile_working_band(&artifact(), 1)
+            .await
+            .expect("reconcile");
+        assert_eq!(rc.committed_rows_reopened, 0, "no resurrection");
     }
 
     /// G5 regression (§1.1.24 enrichment-in-place × §6.7.6.2): a concurrent

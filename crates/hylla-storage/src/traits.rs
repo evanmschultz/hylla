@@ -19,8 +19,9 @@ use std::num::NonZeroU32;
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use hylla_model::{
-    ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, HashHex, Node,
-    NodeId, NodeQuery, Page, ReleaseStamp, Scope, SearchHit, SearchQuery, Snapshot,
+    ApplyReport, ArtifactRef, ChangeSet, ConfidenceTier, Cursor, DriftFinding, Edge, EdgeFamily,
+    EdgeQuery, HashHex, Node, NodeId, NodeQuery, Page, ReleaseStamp, Scope, SearchHit, SearchQuery,
+    Snapshot,
 };
 use serde::{Deserialize, Serialize};
 
@@ -338,9 +339,14 @@ pub struct WorkingAdvance {
     /// pass: `committed(N)` on a session's FIRST edit, `working(N, seq)` on
     /// every subsequent in-place advance.
     pub expected_snapshot: Snapshot,
-    /// The `region_hash` the open row's locator MUST still anchor — the
-    /// per-node content OCC gate (§6.7.6.1); a concurrent edit to this node
-    /// changes it.
+    /// The content anchor the open row's CAS gates on (§6.7.6.1); a concurrent
+    /// edit changes it. DUAL-ROLE (DL-66 1b): for a LOCATED node it is the
+    /// `region_hash` the open row's locator must still anchor; for a LOCATOR-LESS
+    /// node (a paper root / metadata node with no byte span) it is the
+    /// [`hylla_model::content_fingerprint`] the open row's content must still hash
+    /// to — the adapter picks the compare by the open row's locator presence, so
+    /// a locator-less node advances via a content-hash CAS rather than being
+    /// un-advanceable.
     pub expected_region_hash: HashHex,
 }
 
@@ -365,8 +371,11 @@ pub struct WorkingClose {
     /// when closing an already-working row (DL-11 close-of-committed and
     /// close-of-working both legal).
     pub expected_snapshot: Snapshot,
-    /// The `region_hash` the open row's locator MUST still anchor — the
-    /// per-node content OCC gate (§6.7.6.1); a concurrent edit changes it.
+    /// The content anchor the open row's CAS gates on (§6.7.6.1); a concurrent
+    /// edit changes it. DUAL-ROLE (DL-66 1b), exactly as
+    /// [`WorkingAdvance::expected_region_hash`]: the `region_hash` for a LOCATED
+    /// node, the [`hylla_model::content_fingerprint`] for a LOCATOR-LESS one — the
+    /// adapter selects the compare by the open row's locator presence.
     pub expected_region_hash: HashHex,
 }
 
@@ -389,14 +398,223 @@ pub struct WorkingClose {
 /// (V2b-F1) and is already range-validated by [`Snapshot::working`]. It is a
 /// working-band snapshot by that construction (a create is an uncommitted
 /// mid-session mint; a committed mint is `apply`/`promote_working`'s job).
+///
+/// WORKING-BAND-ONLY + FORWARD + SESSION-BAND, ENFORCED (F-D3s-1a-2 rulings 1–3,
+/// DL-73 ruling 2): the adapter does NOT trust the caller's derivation — it
+/// typed-rejects an open whose `version_start` is not a working band
+/// (committed/negative ⇒
+/// [`crate::error::WorkingAdvanceConflict::NonWorkingOpenSnapshot`], killing the
+/// probe-P2 committed-mint bypass), a `version_end: Some(_)` (a closed window ⇒
+/// `ClosedOpenWindow`, no silent open-coercion), a snapshot at/behind the
+/// identity's latest existing window boundary (`BackwardOpen`, killing the probe-S1
+/// overlap), OR a working-band value whose BAND is not the artifact's session band
+/// `max(head_committed_band, 1)` (a RETIRED band ⇒ probe P3 / a FUTURE-leapfrog
+/// band ⇒ probe P7, both ⇒
+/// [`crate::error::WorkingAdvanceConflict::SessionBandMismatch`] — mint band must
+/// EQUAL the in-txn head band). Zero writes on any reject.
 // `Eq` not derived: embeds `Node` (see `WorkingAdvance`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkingOpen {
     /// The NEW node to insert. Its identity (`core.id` + `core.scope`) selects
     /// the must-be-ABSENT open row; its `core` fields become the new row's
     /// content; its `version.version_start` is the working snapshot it opens at
-    /// (honored verbatim, `version_end` MUST be `None` — an open row).
+    /// (honored verbatim, `version_end` MUST be `None` — enforced, an open row).
     pub node: Node,
+}
+
+/// Deterministic content fingerprint of an EDGE row's drift-bearing fields —
+/// the GDD working-band CAS anchor for edges (D3s-1a). Edges carry NO locator/
+/// `region_hash` (the node OCC anchor), so their compare-and-set gates on this
+/// hash instead: the `content_hash` idiom (DL-44/DL-67), computed over the
+/// mutable content an in-place rewrite would change.
+///
+/// Covered: `edge_family` + `relation_kind` (the relation identity), plus the
+/// drift-bearing `algo_provenance` / `confidence` / `confidence_tier`. DELIBERATELY
+/// excludes `veracity` (a grafted external-fact weight carried forward, exactly
+/// as [`hylla_model::content_fingerprint`] excludes a node's veracity) and the
+/// `from`/`to` endpoints (the row KEY, matched by the CAS `WHERE` clause — never
+/// content). `confidence` is folded by its raw `to_bits()` so float formatting can
+/// never desync the two backends' hashes; a signed zero is FIRST canonicalized
+/// (`-0.0 → +0.0`) so a `-0.0` caller hash matches the `+0.0` SQLite REAL
+/// canonicalizes on store (executed false-drift dead, F-D3s-1a-2 ruling 3).
+///
+/// INJECTIVE PER-PART FRAMING (F-D3s-1a-2 ruling 3): each part is netstring-framed
+/// (`{byte_len}\u{1f}{payload}`) before concatenation, reusing the node
+/// primitive's length-prefix idiom (adapted to a UTF-8 `str`): the decoder
+/// consumes EXACTLY `len` bytes after the separator, so a `\u{1f}` INSIDE a
+/// payload can never be mistaken for a frame delimiter. The old bare-`\u{1f}`-join
+/// collided (`("a\u{1f}b", Some("r"))` hashed identically to `("b",
+/// Some("r\u{1f}a"))` — executed). `relation_kind` is presence-tagged (`0`/`1`)
+/// so `None` never aliases `Some("")`. The framed blob maps onto
+/// [`hylla_model::content_fingerprint`]'s single `content` slot with a fixed
+/// `edge` `kind` sentinel keeping the edge hash domain disjoint from any node's,
+/// so both backends compute byte-identical anchors from ONE primitive.
+///
+/// Takes the raw parts (never an [`Edge`]) so BOTH a caller holding an `Edge`
+/// AND the adapter reading back stored `edges` columns feed the SAME inputs — a
+/// single computation, no reconstruct-an-`Edge` round trip on the read leg.
+#[must_use]
+pub fn edge_content_fingerprint(
+    edge_family: EdgeFamily,
+    relation_kind: Option<&str>,
+    algo_provenance: &str,
+    confidence: f32,
+    confidence_tier: ConfidenceTier,
+) -> HashHex {
+    let tier = match confidence_tier {
+        ConfidenceTier::Extracted => "EXTRACTED",
+        ConfidenceTier::Inferred => "INFERRED",
+        ConfidenceTier::Ambiguous => "AMBIGUOUS",
+    };
+    // Netstring frame: byte-length (decimal) + US separator + payload. The reader
+    // consumes exactly `len` bytes, so a US byte inside a payload is never a
+    // delimiter — the length-prefix idiom of `content_fingerprint`, on a `str`.
+    fn frame(out: &mut String, part: &str) {
+        out.push_str(&part.len().to_string());
+        out.push('\u{1f}');
+        out.push_str(part);
+    }
+    // Canonicalize a signed zero BEFORE folding its bits: `-0.0 == 0.0` in Rust,
+    // and SQLite REAL stores `-0.0` back as `+0.0`, so hashing the raw `-0.0`
+    // bits (0x80000000) would drift against the stored `+0.0` re-hash.
+    let canonical = if confidence == 0.0 {
+        0.0_f32
+    } else {
+        confidence
+    };
+    let bits = format!("{:08x}", canonical.to_bits());
+    let mut content = String::new();
+    frame(&mut content, edge_family.as_str());
+    // Presence tag keeps `None` distinct from `Some("")` (a family switch or a
+    // relation appearing/disappearing must drift the hash).
+    match relation_kind {
+        Some(rk) => {
+            content.push('1');
+            frame(&mut content, rk);
+        }
+        None => content.push('0'),
+    }
+    frame(&mut content, algo_provenance);
+    frame(&mut content, &bits);
+    frame(&mut content, tier);
+    hylla_model::content_fingerprint("edge", "", Some(&content), None)
+}
+
+/// An OPEN leg of a GDD working-band fold for an EDGE identity (D3s-1a, DL-9
+/// mid-session relationship CREATE / `move`-dest re-link) — inserts the FIRST
+/// working row for an edge `(from, to, edge_family, relation_kind)` that has NO
+/// open row, at the caller-derived `working(N, seq)`.
+///
+/// The edge counterpart of [`WorkingOpen`]. Like it, an open ASSERTS the absence
+/// of a prior open row: an existing open row for the identity is a typed
+/// [`crate::error::WorkingEdgeConflict::AlreadyOpen`] reject, never a silent
+/// second-open. It carries no snapshot/`content_hash` CAS — there is no prior row
+/// to anchor against; open-row ABSENCE IS the anti-clobber gate.
+///
+/// The opened snapshot is TAKEN VERBATIM from `edge.version.version_start` (a
+/// working-band snapshot by construction — a mid-session mint; a committed mint is
+/// `apply`'s job).
+///
+/// WORKING-BAND-ONLY + FORWARD + SESSION-BAND, ENFORCED (F-D3s-1a-2 rulings 1–3,
+/// DL-73 ruling 2): the adapter typed-rejects an edge open whose `version_start`
+/// is not a working band (committed/negative ⇒
+/// [`crate::error::WorkingEdgeConflict::NonWorkingOpenSnapshot`], killing the
+/// executed probe-P2 `committed(3)` edge-mint bypass), a `version_end: Some(_)`
+/// (`ClosedOpenWindow`), a snapshot at/behind the edge identity's latest existing
+/// window boundary (`BackwardOpen`, killing probe S1), OR a working-band value
+/// whose BAND is not the artifact's session band `max(head_committed_band, 1)`
+/// (retired ⇒ P3 / future-leapfrog ⇒ P7 ⇒
+/// [`crate::error::WorkingEdgeConflict::SessionBandMismatch`]). Zero writes on any
+/// reject.
+///
+/// MINT-ONLY LIFECYCLE (D3s-1a): this inserts the working edge row; the
+/// promote/reconcile/abandon legs that retire or commit it land in D3s-2. Until
+/// then a working edge row can only be OPENED and CLOSED (below), never promoted
+/// to committed — no false lifecycle is claimed here.
+// `Eq` not derived: embeds `Edge` (its `veracity: Option<f32>` is `PartialEq`
+// only), mirroring [`WorkingOpen`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkingEdgeOpen {
+    /// The NEW edge to insert. Its identity (`from`/`to`/`edge_family`/
+    /// `relation_kind` + `scope`) selects the must-be-ABSENT open row; its
+    /// content fields become the row; its `version.version_start` is the working
+    /// snapshot it opens at (honored verbatim, `version_end` MUST be `None`).
+    pub edge: Edge,
+}
+
+/// A window-CLOSE leg of a GDD working-band fold for an EDGE identity (D3s-1a,
+/// DL-11 mid-session relationship DELETE / `move`-source unlink) — closes the
+/// edge's single OPEN working row at `working(N, next seq)` with NO successor
+/// row, so the relationship is invisible at HEAD yet still resolvable at a prior
+/// committed `as_of`.
+///
+/// The edge counterpart of [`WorkingClose`]. Carries only the identity + CAS
+/// expectation (no new `Edge`): a delete writes no content.
+///
+/// CAS (node idiom, adapted for the locator-less edge): the close proceeds ONLY
+/// if the open row still carries `expected_snapshot` (the seq/ABA guard) AND its
+/// content still hashes to `expected_content_hash` (the drift guard — edges have
+/// no `region_hash`, so [`edge_content_fingerprint`] is the anchor). A stale
+/// snapshot ⇒ [`crate::error::WorkingEdgeConflict::StaleSeq`]; a drifted hash ⇒
+/// [`crate::error::WorkingEdgeConflict::ContentHash`]; an absent open row ⇒
+/// [`crate::error::WorkingEdgeConflict::NoOpenRow`] — all LOUD, zero writes.
+///
+/// MINT-ONLY LIFECYCLE, ENFORCED (D3s-1a, F-D3s-1a-2 ruling 1): a close targets
+/// ONLY a WORKING edge row this fold (or a prior fold) opened. Matching a
+/// COMMITTED open edge row is a LOUD
+/// [`crate::error::WorkingEdgeConflict::CommittedClose`] zero-write reject
+/// (killed probe P1) — committed closes are `apply`/`promote`'s job, which makes
+/// this mint-only claim TRUE rather than merely documented. The committed-history
+/// retire/commit of working edge rows is D3s-2 (promote/reconcile/abandon).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkingEdgeClose {
+    /// The scope selecting the open row to close.
+    pub scope: Scope,
+    /// Source endpoint of the edge identity.
+    pub from: NodeId,
+    /// Target endpoint of the edge identity.
+    pub to: NodeId,
+    /// Structural family of the edge identity.
+    pub edge_family: EdgeFamily,
+    /// Dependency verb refining the identity (`Some` iff
+    /// `edge_family == DependsOn`); the empty-string storage sentinel encodes
+    /// `None` on the other families.
+    pub relation_kind: Option<String>,
+    /// The working snapshot the open row MUST still carry for the CAS to pass —
+    /// the seq/ABA guard (mirrors [`WorkingClose::expected_snapshot`]).
+    pub expected_snapshot: Snapshot,
+    /// The [`edge_content_fingerprint`] the open row's content MUST still hash to
+    /// — the locator-less drift guard replacing a node's `region_hash`.
+    pub expected_content_hash: HashHex,
+}
+
+/// The typed identity of a [`WorkingSetOp`] target (D3s-1a accessor rework).
+///
+/// Node ops carry a single [`NodeId`]; edge ops carry the
+/// `(from, to, edge_family, relation_kind)` edge identity — the SAME tuple the
+/// dup-identity reject keys on. A typed enum, NEVER an `Option<&NodeId>` that
+/// would smuggle a null-ish node id out of an edge op (the two identity SHAPES
+/// are distinct and each op exposes exactly its own). `Copy` (all fields are
+/// references / `Copy` scalars) so a caller cheaply destructures it for a dedup
+/// key (`EdgeFamily` has no `Hash`, so the fold keys on the tuple's string
+/// columns rather than hashing this enum directly).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkingSetOpIdentity<'a> {
+    /// A node op's identity — its [`NodeId`] (scope carried separately by
+    /// [`WorkingSetOp::scope`]).
+    Node(&'a NodeId),
+    /// An edge op's identity — the `(from, to, edge_family, relation_kind)`
+    /// tuple (scope carried separately by [`WorkingSetOp::scope`]).
+    Edge {
+        /// Source endpoint.
+        from: &'a NodeId,
+        /// Target endpoint.
+        to: &'a NodeId,
+        /// Structural family.
+        edge_family: EdgeFamily,
+        /// Dependency verb (`None` off `DependsOn`).
+        relation_kind: Option<&'a str>,
+    },
 }
 
 /// One entry in an [`Storage::advance_working_set`] fold — the op discriminant
@@ -406,12 +624,14 @@ pub struct WorkingOpen {
 /// ([`WorkingAdvance`]/[`WorkingOpen`] a full node, [`WorkingClose`] only an
 /// identity + CAS) and a mixed fold is expressed by construction.
 ///
-/// `large_enum_variant` is allowed deliberately: `Advance`/`Open` (a full
-/// `Node`) are the HOT fold entries; boxing them to shrink `Close`'s padding
-/// would add a heap allocation per edit on the common path to save bytes only on
-/// the rarer delete — the wrong trade for an edit-loop primitive.
+/// `large_enum_variant` is allowed deliberately: `Advance`/`Open`/`EdgeOpen` (a
+/// full `Node`/`Edge`) are the HOT fold entries; boxing them to shrink the
+/// smaller variants' padding would add a heap allocation per edit on the common
+/// path to save bytes only on the rarer delete — the wrong trade for an
+/// edit-loop primitive.
 #[allow(clippy::large_enum_variant)]
-// `Eq` not derived: `Advance`/`Open` embed `Node` (see `WorkingAdvance`).
+// `Eq` not derived: `Advance`/`Open`/`EdgeOpen` embed `Node`/`Edge` (see
+// `WorkingAdvance`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum WorkingSetOp {
     /// Advance the node's working state in place / open its first working row
@@ -424,49 +644,104 @@ pub enum WorkingSetOp {
     /// Open the FIRST working row for a node identity that has NO open row (a
     /// mid-session create / move destination, DL-9) — see [`WorkingOpen`].
     Open(WorkingOpen),
+    /// Open the FIRST working row for an EDGE identity that has NO open row (a
+    /// mid-session relationship create / move-dest re-link, D3s-1a) — see
+    /// [`WorkingEdgeOpen`]. MINT-ONLY until D3s-2 wires promote/reconcile.
+    EdgeOpen(WorkingEdgeOpen),
+    /// Close an EDGE identity's open working window at `working(N, next seq)`
+    /// with NO successor row (a mid-session relationship delete, D3s-1a) — see
+    /// [`WorkingEdgeClose`].
+    EdgeClose(WorkingEdgeClose),
 }
 
 impl WorkingSetOp {
-    /// The scope selecting this op's target open row — shared by all legs so
-    /// the fold's dedup/CAS key is uniform across advances, closes, and opens.
+    /// The scope selecting this op's target open row — shared by ALL legs (node
+    /// AND edge) so the fold's dedup/CAS key is uniform across advances, closes,
+    /// opens, and their edge counterparts.
     #[must_use]
     pub fn scope(&self) -> &Scope {
         match self {
             Self::Advance(a) => &a.node.core.scope,
             Self::Close(c) => &c.scope,
             Self::Open(o) => &o.node.core.scope,
+            Self::EdgeOpen(o) => &o.edge.scope,
+            Self::EdgeClose(c) => &c.scope,
         }
     }
 
-    /// Identity of this op's target node.
+    /// Identity of this op's target NODE — the shape-preserving node accessor
+    /// (D3s-1a keeps node ops' original `&NodeId` return).
+    ///
+    /// # Panics
+    /// Edge legs ([`WorkingSetOp::EdgeOpen`]/[`WorkingSetOp::EdgeClose`]) have
+    /// NO single [`NodeId`] identity — they expose the
+    /// `(from, to, edge_family, relation_kind)` tuple via [`Self::identity`].
+    /// Calling this on an edge leg is a caller bug (fail-loud, NEVER an
+    /// `Option<&NodeId>` smuggling a node id out of an edge op); node-op callers
+    /// only ever hold node ops.
     #[must_use]
     pub fn id(&self) -> &NodeId {
         match self {
             Self::Advance(a) => &a.node.core.id,
             Self::Close(c) => &c.id,
             Self::Open(o) => &o.node.core.id,
+            Self::EdgeOpen(_) | Self::EdgeClose(_) => {
+                unreachable!("id() is node-only; edge legs expose their identity via identity()")
+            }
+        }
+    }
+
+    /// The typed identity of this op's target (D3s-1a): a [`NodeId`] for node
+    /// legs, the `(from, to, edge_family, relation_kind)` tuple for edge legs.
+    /// A typed [`WorkingSetOpIdentity`], never an `Option<&NodeId>` smuggling a
+    /// node id out of an edge op — the fold's dedup + error-naming key.
+    #[must_use]
+    pub fn identity(&self) -> WorkingSetOpIdentity<'_> {
+        match self {
+            Self::Advance(a) => WorkingSetOpIdentity::Node(&a.node.core.id),
+            Self::Close(c) => WorkingSetOpIdentity::Node(&c.id),
+            Self::Open(o) => WorkingSetOpIdentity::Node(&o.node.core.id),
+            Self::EdgeOpen(o) => WorkingSetOpIdentity::Edge {
+                from: &o.edge.from,
+                to: &o.edge.to,
+                edge_family: o.edge.edge_family,
+                relation_kind: o.edge.relation_kind.as_deref(),
+            },
+            Self::EdgeClose(c) => WorkingSetOpIdentity::Edge {
+                from: &c.from,
+                to: &c.to,
+                edge_family: c.edge_family,
+                relation_kind: c.relation_kind.as_deref(),
+            },
         }
     }
 
     /// The snapshot the open row must still carry for this op's CAS to pass.
-    /// For an [`WorkingSetOp::Open`] there is NO prior row to CAS — this returns
-    /// the snapshot the fresh row OPENS at (`node.version.version_start`); the
-    /// open leg's gate is open-row ABSENCE, not this value, and the CAS callers
-    /// (advance/close) never route an open through it.
+    /// For the two OPEN legs there is NO prior row to CAS — this returns the
+    /// snapshot the fresh row OPENS at (`version.version_start`); the open leg's
+    /// gate is open-row ABSENCE, not this value.
     #[must_use]
     pub fn expected_snapshot(&self) -> Snapshot {
         match self {
             Self::Advance(a) => a.expected_snapshot,
             Self::Close(c) => c.expected_snapshot,
             Self::Open(o) => o.node.version.version_start,
+            Self::EdgeOpen(o) => o.edge.version.version_start,
+            Self::EdgeClose(c) => c.expected_snapshot,
         }
     }
 
-    /// The `region_hash` the open row's locator must still anchor. For an
-    /// [`WorkingSetOp::Open`] there is no prior row to anchor — this returns the
-    /// fresh node's OWN locator `region_hash` (whole-file create/move-dest nodes
-    /// are always located); the open leg never runs a region CAS, so this is
-    /// never consulted as a gate for an open.
+    /// The `region_hash` the open row's locator must still anchor — a NODE-only
+    /// anchor. For an [`WorkingSetOp::Open`] there is no prior row to anchor —
+    /// this returns the fresh node's OWN locator `region_hash`.
+    ///
+    /// # Panics
+    /// Edge legs ([`WorkingSetOp::EdgeOpen`]/[`WorkingSetOp::EdgeClose`]) carry
+    /// NO locator — their drift anchor is [`edge_content_fingerprint`], not a
+    /// `region_hash`. Calling this on an edge leg is a caller bug (fail-loud,
+    /// never a fabricated hash smuggled out): edge legs are dispatched through
+    /// the content-hash CAS path and never route here, and the node-CAS callers
+    /// only ever hold node ops.
     #[must_use]
     pub fn expected_region_hash(&self) -> &HashHex {
         match self {
@@ -480,21 +755,28 @@ impl WorkingSetOp {
                     .expect("a WorkingSetOp::Open node is a located whole-file create/move-dest")
                     .region_hash
             }
+            Self::EdgeOpen(_) | Self::EdgeClose(_) => {
+                unreachable!(
+                    "expected_region_hash is node-only; edge legs anchor on edge_content_fingerprint"
+                )
+            }
         }
     }
 
-    /// `true` for a [`WorkingSetOp::Close`] — the write leg mints no successor
-    /// row and the report is flagged `closed`.
+    /// `true` for a window-CLOSE leg ([`WorkingSetOp::Close`] or
+    /// [`WorkingSetOp::EdgeClose`]) — the write leg mints no successor row and
+    /// the report is flagged `closed`.
     #[must_use]
     pub fn is_close(&self) -> bool {
-        matches!(self, Self::Close(_))
+        matches!(self, Self::Close(_) | Self::EdgeClose(_))
     }
 
-    /// `true` for a [`WorkingSetOp::Open`] — the write leg INSERTs a fresh open
-    /// row and asserts open-row absence rather than running a CAS.
+    /// `true` for an OPEN leg ([`WorkingSetOp::Open`] or
+    /// [`WorkingSetOp::EdgeOpen`]) — the write leg INSERTs a fresh open row and
+    /// asserts open-row absence rather than running a CAS.
     #[must_use]
     pub fn is_open(&self) -> bool {
-        matches!(self, Self::Open(_))
+        matches!(self, Self::Open(_) | Self::EdgeOpen(_))
     }
 }
 
@@ -517,11 +799,13 @@ pub struct WorkingAdvanceReport {
     /// committed row) or a close (DL-11), `0` for an in-place advance (the
     /// band-wide "no per-edit history rows" invariant, DL-5(c)).
     pub windows_closed: u64,
-    /// `true` when this op was a [`WorkingSetOp::Close`] — the node's open
-    /// window was closed with NO successor row (mid-session delete, DL-11).
-    /// Distinguishes a close (`first_edit=false, windows_closed=1`) from a
-    /// first-edit advance (`first_edit=true, windows_closed=1`) explicitly,
-    /// never by inference on the other two fields.
+    /// `true` when this op was a window-CLOSE leg — a [`WorkingSetOp::Close`]
+    /// (node, mid-session delete, DL-11) OR a [`WorkingSetOp::EdgeClose`] (edge
+    /// relationship delete, D3s-1a): the target's open window was closed with NO
+    /// successor row. Distinguishes a close (`first_edit=false,
+    /// windows_closed=1`) from a first-edit advance (`first_edit=true,
+    /// windows_closed=1`) explicitly, never by inference on the other two fields.
+    /// An edge close is never a `first_edit` (edges are mint-only in D3s-1a).
     pub closed: bool,
 }
 
@@ -561,7 +845,11 @@ pub struct PromoteWorking {
 }
 
 /// Outcome of a [`Storage::promote_working`] commit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// NOT `Copy`: [`Self::other_working_bands`] owns a `Vec` (the multi-band signal
+/// is unbounded), so the report moves rather than copies — a caller that needs
+/// two owners clones explicitly.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromoteReport {
     /// The committed snapshot the band promoted to (`committed(N+1)`) — the key
     /// the `snapshot_versions` mapping was recorded at.
@@ -572,9 +860,29 @@ pub struct PromoteReport {
     /// Count of CLOSED working residue rows DELETED (mid-session
     /// create-then-delete / edit-then-delete states that never commit — SPEC:
     /// "uncommitted GDD-only states do not persist"). A closed COMMITTED-band
-    /// row (a pre-session committed row closed by a first-edit or a delete)
-    /// is NOT residue and is never counted here — it stays as durable history.
+    /// row (a pre-session committed row closed by a first-edit) is NOT residue
+    /// and is never counted here — instead its working-band `version_end` is
+    /// RE-STAMPED forward to `committed(N+1)` (see [`Storage::promote_working`])
+    /// so the durable history closes at the committed boundary, not mid-band.
     pub residue_deleted: u64,
+    /// Distinct LIVE working bands OTHER than the promoted one found in the
+    /// SAME atomic promote transaction (DL-70 ruling 7): a promote commits ONE
+    /// band, so any additional working band means a concurrent/abandoned GDD
+    /// session's residue is co-resident. Reported (never silently promoted or
+    /// swept) so a multi-band situation is a LOUD signal the caller acts on;
+    /// ascending, deduped. Empty in the steady single-session case.
+    pub other_working_bands: Vec<i64>,
+    /// Count of pre-session CLOSED rows whose working-band `version_end` was
+    /// RE-STAMPED forward to `committed(N+1)` (nodes + edges) — the W11-1
+    /// BLOCKER-fix mutation (DL-70 ruling 1): a committed row a first-edit closed
+    /// INTO the band closes at the committed boundary, not mid-band, so the
+    /// reconcile/abandon reopen predicate can no longer resurrect the pre-edit
+    /// original. Surfaced (DL-71 ruling 3) so that load-bearing re-stamp is
+    /// AUDITABLE, never silent (SPEC §1.1.22 NO SILENT CAPS). `0` for a clean
+    /// session with no first-edits (nothing closed into the band); edges are
+    /// mint-only today (D3s-1a), so this counts node re-stamps until edge
+    /// first-edit closes land.
+    pub restamped_closes: u64,
 }
 
 /// Outcome of a [`Storage::reconcile_working_band`] pre-ingest sweep (V7).
@@ -595,14 +903,31 @@ pub struct ReconcileReport {
     /// Committed rows whose working-band close was UNDONE (`version_end`
     /// re-opened to `NULL`): the first-edit-closed originals restored to
     /// committed HEAD, so the abandoned session leaves no gap where its
-    /// pre-edit node used to be.
+    /// pre-edit row used to be. Folds NODE + EDGE reopens into one int-domain
+    /// count (DL-76 ruling 3 landed the committed-EDGE reopen leg mirroring the
+    /// node leg — the Structural-CAS+evict crash sweep can close a committed
+    /// incident edge into the band; both are reported, never dropped).
     pub committed_rows_reopened: u64,
-    /// Working BANDS found strictly AHEAD of the artifact's recorded committed
-    /// head band — the band-ahead crash residual (an `apply`/`upsert_artifact`
-    /// non-atomicity signature: content wrote a band the artifact head never
-    /// advanced to). Reported DISTINCTLY (never folded into the removal count)
-    /// so this fail-loud signal survives the clean; ascending, deduped.
+    /// Working BANDS found strictly AHEAD of the `max(head_band, 1)` BASELINE —
+    /// the band-ahead crash residual (an `apply`/`upsert_artifact` non-atomicity
+    /// signature: content wrote a band the artifact head never advanced to). The
+    /// baseline clamp (DL-72 ruling 4) exempts a ratified band-0-corpus session
+    /// (working band 1 over committed head 0) from being a FALSE anomaly. Reported
+    /// DISTINCTLY (never folded into the removal count) so this fail-loud signal
+    /// survives the clean; ascending, deduped.
     pub bands_ahead: Vec<i64>,
+    /// Node identities (by `node_id`) AND edge identities (by `from_id`, DL-76
+    /// ruling 3) whose first-edit-closed committed original was NOT reopened
+    /// because CONFLICTING LATER COMMITTED TRUTH exists (DL-73 ruling 3): the
+    /// identity already holds an open committed HEAD, a committed successor,
+    /// or a later committed close (deletion). Blindly reopening the stale mid-band
+    /// close would RESURRECT superseded / committed-deleted state (the executed P8
+    /// shape: a committed deletion at c3 revived by a stranded close), so the
+    /// candidate is LEFT CLOSED and surfaced here — a fail-loud anomaly the caller
+    /// investigates, NEVER a silent repair (SPEC §1.1.22 NO SILENT CAPS). Empty in
+    /// every clean crash/abandon path; deduped.
+    #[serde(default)]
+    pub reopen_anomalies: Vec<String>,
 }
 
 impl ReconcileReport {
@@ -615,13 +940,60 @@ impl ReconcileReport {
     }
 
     /// `true` when the sweep found and cleaned nothing (no working rows, no
-    /// re-opens, no band-ahead residue) — the steady-state expectation for an
-    /// ingest that follows a clean commit/abandon.
+    /// re-opens, no band-ahead residue, NO reopen anomaly) — the steady-state
+    /// expectation for an ingest that follows a clean commit/abandon.
     #[must_use]
     pub fn is_clean(&self) -> bool {
         self.working_rows_removed == 0
             && self.committed_rows_reopened == 0
             && self.bands_ahead.is_empty()
+            && self.reopen_anomalies.is_empty()
+    }
+}
+
+/// Outcome of a [`Storage::abandon_working_band`] explicit GDD session-discard
+/// (D3s-2). Distinct from the crash-recovery [`ReconcileReport`]: an abandon is
+/// a caller-initiated discard of the WHOLE live band a session holds (not a
+/// stranded-residue scan), so it has NO band-ahead field, and it names the node
+/// vs edge deletion counts SEPARATELY (the shared reconcile report is int-domain
+/// and folds them). Promoted to the PORT (DL-70 ruling 3): consumers hold
+/// `Arc<dyn Storage>`, so an inherent-only abandon was unreachable for the
+/// D7/D8 GDD coordinator that wires the file-side `git restore` alongside it.
+///
+/// NOT `Copy` (DL-73 ruling 3): [`Self::reopen_anomalies`] owns a `Vec`, so the
+/// report moves rather than copies — a caller needing two owners clones.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AbandonReport {
+    /// Working-band NODE rows deleted (open edits + closed mid-session residue).
+    pub nodes_removed: u64,
+    /// Working-band EDGE rows deleted (open + closed) — named separately from
+    /// [`Self::nodes_removed`] so a caller sees exactly what each table shed.
+    pub edges_removed: u64,
+    /// Committed rows whose first-edit close INTO the working band was UNDONE
+    /// (`version_end` re-opened to `NULL`), restoring committed HEAD so the
+    /// abandoned session leaves no gap. Folds NODE + EDGE reopens into one
+    /// int-domain count (DL-76 ruling 3 landed the committed-EDGE reopen leg
+    /// mirroring the reconcile sweep, so an abandon no longer erases a committed
+    /// incident edge a Structural-CAS+evict closed into the band).
+    pub committed_rows_reopened: u64,
+    /// Node identities (by `node_id`) AND edge identities (by `from_id`, DL-76
+    /// ruling 3) whose first-edit-closed committed original was NOT reopened
+    /// because CONFLICTING LATER COMMITTED TRUTH exists (DL-73 ruling 3) — same
+    /// fail-loud anomaly as [`ReconcileReport::reopen_anomalies`]: a blind reopen
+    /// would resurrect superseded / committed-deleted state, so the candidate is
+    /// left closed and surfaced here rather than silently repaired.
+    pub reopen_anomalies: Vec<String>,
+}
+
+impl AbandonReport {
+    /// `true` when the discard touched nothing — no live band existed and no
+    /// reopen anomaly surfaced.
+    #[must_use]
+    pub fn is_clean(&self) -> bool {
+        self.nodes_removed == 0
+            && self.edges_removed == 0
+            && self.committed_rows_reopened == 0
+            && self.reopen_anomalies.is_empty()
     }
 }
 
@@ -1013,6 +1385,12 @@ pub trait Storage: Send + Sync {
     ///   the committed row is closed at `working(N,1)` and ONE new working row
     ///   is inserted at `working(N,1)` — the only history row an edit session
     ///   ever creates. Enrichment carries forward from the committed row.
+    ///   `N` is the ARTIFACT SESSION BAND = `max(head, 1)` where `head` is the
+    ///   artifact's committed HEAD band read IN-TXN (DL-72 ruling 2; DL-73 ruling
+    ///   1 authoritative source), NOT the edited row's OWN band — the row band is
+    ///   ONLY the CAS anchor. After a prior commit advanced HEAD to `N+1`, a later
+    ///   session's first edit of a not-yet-touched `committed(N)` row mints at the
+    ///   CURRENT band, never re-minting the retired band into an uncommittable edit.
     /// - open row already WORKING ⇒ IN-PLACE advance: the open working row is
     ///   `UPDATE`d to `working(N, seq+1)` with the new fields; NO new row and
     ///   enrichment untouched (the band-wide "no per-edit history rows"
@@ -1034,7 +1412,8 @@ pub trait Storage: Send + Sync {
     ///
     /// # Errors
     /// - [`StorageError::WorkingAdvance`] on CAS drift (stale seq / region_hash
-    ///   mismatch / no-or-multiple open rows / open row has no locator).
+    ///   mismatch on a located row / content_hash drift on a locator-less row /
+    ///   no-or-multiple open rows).
     /// - [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — an
     ///   adapter that does not back the GDD working band inherits a fail-loud
     ///   reject; the embedded libsql adapter OVERRIDES this method with the
@@ -1049,14 +1428,25 @@ pub trait Storage: Send + Sync {
     }
 
     /// Advances a WHOLE SET of GDD working-band ops — one intersection fold
-    /// (DL-9/DL-11) — in ONE atomic transaction. Each [`WorkingSetOp`] is
-    /// either an ADVANCE (per-node semantics exactly [`Storage::advance_working`]
-    /// — first edit closes committed + inserts one working row; in-place UPDATEs
-    /// the open working row) or a CLOSE (a mid-session deletion: the open row's
-    /// window is closed at `working(N, next seq)` with NO successor row, so the
-    /// node is invisible at HEAD but still resolvable at a prior committed
-    /// `as_of`, DL-11). A mixed fold of advances + closes commits together or
-    /// not at all.
+    /// (DL-9/DL-11 + D3s-1a edges) — in ONE atomic transaction. Each
+    /// [`WorkingSetOp`] is one of:
+    /// - ADVANCE (per-node semantics exactly [`Storage::advance_working`] —
+    ///   first edit closes committed + inserts one working row; in-place UPDATEs
+    ///   the open working row);
+    /// - CLOSE (a mid-session node deletion: the open row's window is closed at
+    ///   `working(N, next seq)` with NO successor row, so the node is invisible
+    ///   at HEAD but still resolvable at a prior committed `as_of`, DL-11);
+    /// - OPEN (a mid-session node create / move-dest, DL-9);
+    /// - EDGEOPEN (a mid-session relationship create / move-dest re-link,
+    ///   D3s-1a — inserts the first working row for an edge identity with no
+    ///   open row; MINT-ONLY, promote/reconcile land in D3s-2);
+    /// - EDGECLOSE (a mid-session relationship delete, D3s-1a — closes an edge
+    ///   identity's open working window with NO successor row).
+    ///
+    /// Edge legs anchor their CAS on [`edge_content_fingerprint`] (the
+    /// locator-less `content_hash` idiom, DL-67) rather than a node's
+    /// `region_hash`. A mixed fold of node + edge legs commits together or not
+    /// at all.
     ///
     /// Order of operations is VALIDATE-ALL-BEFORE-ANY-WRITE: every op's CAS
     /// (expected snapshot + `region_hash` + open-row state) and — for an
@@ -1075,9 +1465,16 @@ pub trait Storage: Send + Sync {
     ///   no-op fold is a caller bug, never a silent success).
     /// - [`StorageError::WorkingAdvance`] with
     ///   [`crate::error::WorkingAdvanceConflict::DuplicateNode`] if one node
-    ///   identity appears twice in `ops` (ambiguous double-op).
-    /// - [`StorageError::WorkingAdvance`]/[`StorageError::Validation`] for any
-    ///   op's CAS drift or invalid fields — zero writes for the whole set.
+    ///   identity appears twice in `ops` (ambiguous double-op), or
+    ///   [`StorageError::WorkingEdgeAdvance`] with
+    ///   [`crate::error::WorkingEdgeConflict::DuplicateEdge`] for a repeated edge
+    ///   identity.
+    /// - [`StorageError::WorkingAdvance`]/[`StorageError::WorkingEdgeAdvance`]/
+    ///   [`StorageError::Validation`] for any op's CAS drift or invalid fields —
+    ///   zero writes for the whole set. An OPEN/EDGEOPEN whose band is not the
+    ///   artifact's session band `max(head_committed_band, 1)` rejects with the
+    ///   `SessionBandMismatch` discriminant (DL-73 ruling 2 — retired band P3 /
+    ///   future-leapfrog band P7).
     /// - [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — the
     ///   embedded libsql adapter OVERRIDES this with the real batch primitive.
     async fn advance_working_set(
@@ -1139,13 +1536,28 @@ pub trait Storage: Send + Sync {
     /// - DELETE the band's CLOSED working residue
     ///   (`version_start` in the band, `version_end IS NOT NULL`) — a
     ///   create-then-delete / edit-then-delete node that never reached commit
-    ///   does NOT persist (SPEC). A CLOSED *committed*-band row
-    ///   (`version_start = committed(N)`, closed by a first-edit or a
-    ///   mid-session delete) is NOT residue and is kept as durable history, so
-    ///   an `as_of committed(N)` read still resolves the pre-session node.
+    ///   does NOT persist (SPEC).
+    /// - RE-STAMP FORWARD every PRE-SESSION close (DL-70 ruling 1; DL-72 ruling 1
+    ///   band-0 extension): a committed row a first-edit closed INTO the band —
+    ///   `version_start` on a committed boundary (`committed(≤N)`) OR a legacy
+    ///   BAND-0 RAW original (`< SCALE`, e.g. `Snapshot::new(7)`), i.e. the
+    ///   COMPLEMENT of a working band; `version_end` a working snapshot in the
+    ///   band — has its `version_end` re-stamped to `committed(N+1)`. It stays
+    ///   durable history (an `as_of committed(N)` read still resolves the
+    ///   pre-session node) but now closes at the committed boundary, NOT mid-band
+    ///   — the HYLLA.md §1 "pre-session rows close at (N+1)*SCALE" mandate,
+    ///   without which reconcile/abandon's reopen predicate would RESURRECT the
+    ///   pre-edit row.
     /// - RECORD the write-once `snapshot_versions` mapping at `committed(N+1)`
     ///   (`version`/`label`/`git_hash`), the same fail-loud key
     ///   [`Storage::record_snapshot_version`] enforces.
+    ///
+    /// [`PromoteReport::other_working_bands`] surfaces any OTHER live working
+    /// band co-resident at commit time (DL-70 ruling 7) — a promote commits ONE
+    /// band, so a second is never silently swept.
+    ///
+    /// The band MUST be a real GDD working band (`N >= 1`); `band < 1` is a typed
+    /// reject (DL-70 ruling 2 — band 0 addresses legacy raw committed content).
     ///
     /// A SECOND promote of the same band is a typed
     /// [`StorageError::SnapshotVersionConflict`] with ZERO writes: after the
@@ -1153,13 +1565,26 @@ pub trait Storage: Send + Sync {
     /// mapping row already exists — the write-once mapping IS the double-commit
     /// guard (never a silent no-op that would re-open the retired band).
     ///
-    /// Only the `nodes` table carries a working band, so only `nodes` rows are
-    /// promoted; edges land committed via [`Storage::apply`] and have no working
-    /// residue.
+    /// EDGE legs (D3s-2, LANDED): edges carry a working band too — the GDD edge
+    /// leg [`Storage::advance_working_set`] mints working edge rows (`EdgeOpen`)
+    /// and closes them (`EdgeClose`), and this promote re-stamps open working
+    /// edges to `committed(N+1)` and deletes closed working-edge residue in the
+    /// SAME transaction. Edges are mint-only, so no committed edge is ever closed
+    /// INTO the band; the pre-session-close re-stamp is a node-only reality (the
+    /// edge leg mirrors it defensively, matching zero rows today).
     ///
     /// # Errors
-    /// - [`StorageError::SnapshotVersionConflict`] if band `N+1`'s mapping was
-    ///   already recorded (double-commit) — zero writes.
+    /// - [`StorageError::PromoteBandInvalid`] if `band < 1` (not a GDD working
+    ///   band — DL-70 ruling 2) — zero writes.
+    /// - [`StorageError::SnapshotVersionConflict`] on EITHER (a) band `N+1`'s
+    ///   mapping already recorded (double-commit), OR (b) the FORWARD-GUARD reject
+    ///   (DL-72 ruling 2): `committed(N+1)` is not STRICTLY forward of the
+    ///   artifact's committed HEAD band (a foreign/earlier ingest or a
+    ///   mis-sequenced promote already occupies `committed(N+1)`), which would
+    ///   RETROACTIVELY REWRITE existing committed truth. Both carry
+    ///   `committed(N+1)` and write ZERO rows. HEAD is read from the SAME
+    ///   authoritative source first-edit derive uses (DL-73 ruling 1), so the
+    ///   session band and the forward definition never diverge.
     /// - [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — an
     ///   adapter that does not back the GDD working band inherits a fail-loud
     ///   reject; the embedded libsql adapter OVERRIDES this with the real
@@ -1197,6 +1622,29 @@ pub trait Storage: Send + Sync {
         _head_band: i64,
     ) -> Result<ReconcileReport, StorageError> {
         Ok(ReconcileReport::empty())
+    }
+
+    /// Explicitly ABANDONS a GDD edit session for `r`: discards ALL working-band
+    /// rows (nodes AND edges) and restores committed HEAD, atomically — the
+    /// caller-initiated counterpart of [`Self::reconcile_working_band`] (the
+    /// crash-recovery pre-ingest sweep). Same row surgery, keyed purely on
+    /// `(artifact, branch)` with NO band-ahead scan (an abandon discards the
+    /// live band a session holds, not stranded residue), reporting node vs edge
+    /// counts SEPARATELY via [`AbandonReport`]. What `hylla_gdd` abort drives.
+    ///
+    /// Three effects, atomic: re-open the first-edit-closed committed originals
+    /// (restore HEAD), delete every working NODE row, delete every working EDGE
+    /// row. Idempotent: a second abandon with no live band is
+    /// [`AbandonReport::is_clean`].
+    ///
+    /// # Errors
+    /// - [`StorageError::WorkingAdvanceUnsupported`] from this DEFAULT — an
+    ///   adapter that does not back the GDD working band inherits a fail-loud
+    ///   reject (mirrors [`Self::promote_working`]); the embedded libsql adapter
+    ///   OVERRIDES this with the real atomic row surgery.
+    /// - [`StorageError::Backend`] on a backend failure — zero writes.
+    async fn abandon_working_band(&self, _r: &ArtifactRef) -> Result<AbandonReport, StorageError> {
+        Err(StorageError::WorkingAdvanceUnsupported)
     }
 
     /// Reads one node by id within `scope`.
@@ -1301,6 +1749,201 @@ mod tests {
     fn _assert_arc_dyn_storage_is_send_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<std::sync::Arc<dyn Storage>>();
+    }
+
+    /// A `depends_on/calls` edge fixture for the edge working-band accessor +
+    /// fingerprint tests.
+    fn edge_fixture() -> Edge {
+        use hylla_model::{NodeIdBuilder, SnapshotWindow};
+        let a = ArtifactRef::new("github.com/hylla-io/edge-fixture", "main").expect("ref");
+        Edge {
+            from: NodeIdBuilder::new(&a).segment("f").build(),
+            to: NodeIdBuilder::new(&a).segment("t").build(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("calls".into()),
+            scope: Scope::Artifact(a.clone()),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 0.9,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(Snapshot::working(2, 1).expect("working(2,1)")),
+        }
+    }
+
+    fn edge_hash(e: &Edge) -> HashHex {
+        edge_content_fingerprint(
+            e.edge_family,
+            e.relation_kind.as_deref(),
+            &e.algo_provenance,
+            e.confidence,
+            e.confidence_tier,
+        )
+    }
+
+    /// [`edge_content_fingerprint`] is deterministic (16 lowercase hex),
+    /// content-sensitive (algo/confidence/tier/family/relation all drift it),
+    /// and veracity-INSENSITIVE (a grafted weight, excluded like the node
+    /// fingerprint excludes it).
+    #[test]
+    fn edge_content_fingerprint_is_deterministic_and_field_sensitive() {
+        let base = edge_fixture();
+        let h = edge_hash(&base);
+        assert_eq!(h, edge_hash(&base), "deterministic");
+        assert_eq!(h.as_str().len(), 16, "xxh64 renders 16 hex chars");
+
+        // veracity is excluded — a durable weight must not read as content drift.
+        let mut vary = base.clone();
+        vary.veracity = Some(0.5);
+        assert_eq!(
+            edge_hash(&vary),
+            h,
+            "veracity excluded from the fingerprint"
+        );
+
+        // Every content/identity field drifts it.
+        let mut algo = base.clone();
+        algo.algo_provenance = "human-curated".into();
+        assert_ne!(edge_hash(&algo), h, "algo_provenance drifts the hash");
+
+        let mut conf = base.clone();
+        conf.confidence = 0.8;
+        assert_ne!(edge_hash(&conf), h, "confidence drifts the hash");
+
+        let mut tier = base.clone();
+        tier.confidence_tier = ConfidenceTier::Inferred;
+        assert_ne!(edge_hash(&tier), h, "confidence_tier drifts the hash");
+
+        let mut fam = base.clone();
+        fam.edge_family = EdgeFamily::Contains;
+        fam.relation_kind = None;
+        assert_ne!(edge_hash(&fam), h, "family drifts the hash");
+
+        let mut rel = base.clone();
+        rel.relation_kind = Some("imports".into());
+        assert_ne!(edge_hash(&rel), h, "relation_kind drifts the hash");
+    }
+
+    /// F-D3s-1a-2 ruling 3 (executed collision dead): the OLD bare-`\u{1f}`-join
+    /// made two distinct field tuples hash identically because a separator byte
+    /// could appear INSIDE a payload. Length-prefixed per-part framing is
+    /// INJECTIVE, so `("a\u{1f}b", Some("r"))` and `("b", Some("r\u{1f}a"))` (the
+    /// runtime counterexample, here as `algo_provenance` × `relation_kind`) now
+    /// hash DIFFERENTLY.
+    #[test]
+    fn edge_content_fingerprint_is_injective_across_separator_shifts() {
+        let case1 = edge_content_fingerprint(
+            EdgeFamily::DependsOn,
+            Some("r"),
+            "a\u{1f}b",
+            0.9,
+            ConfidenceTier::Extracted,
+        );
+        let case2 = edge_content_fingerprint(
+            EdgeFamily::DependsOn,
+            Some("r\u{1f}a"),
+            "b",
+            0.9,
+            ConfidenceTier::Extracted,
+        );
+        assert_ne!(
+            case1, case2,
+            "length-framed parts must not collide by separator shift"
+        );
+
+        // Presence tag keeps None distinct from Some("") — but a DependsOn None is
+        // invalid upstream, so exercise it on a family that permits None vs the
+        // (rejected-upstream) Some("") only as a hash-domain distinctness proof.
+        let none = edge_content_fingerprint(
+            EdgeFamily::Contains,
+            None,
+            "algo",
+            0.9,
+            ConfidenceTier::Extracted,
+        );
+        let empty = edge_content_fingerprint(
+            EdgeFamily::Contains,
+            Some(""),
+            "algo",
+            0.9,
+            ConfidenceTier::Extracted,
+        );
+        assert_ne!(none, empty, "None must not alias Some(\"\") in the hash");
+    }
+
+    /// F-D3s-1a-2 ruling 3 (executed false-drift dead): `-0.0` is canonicalized to
+    /// `+0.0` before its bits are folded, so a `-0.0` caller anchor matches the
+    /// `+0.0` SQLite REAL canonicalizes a stored `-0.0` to — no phantom
+    /// `ContentHash` drift. The raw `to_bits()` of `-0.0` (`0x80000000`) differs
+    /// from `+0.0` (`0x00000000`), so without canonicalization these would drift.
+    #[test]
+    fn edge_content_fingerprint_canonicalizes_signed_zero_confidence() {
+        let pos = edge_content_fingerprint(
+            EdgeFamily::DependsOn,
+            Some("calls"),
+            "algo",
+            0.0_f32,
+            ConfidenceTier::Extracted,
+        );
+        let neg = edge_content_fingerprint(
+            EdgeFamily::DependsOn,
+            Some("calls"),
+            "algo",
+            -0.0_f32,
+            ConfidenceTier::Extracted,
+        );
+        assert_eq!(pos, neg, "-0.0 must hash identically to +0.0");
+        // Sanity: the raw bits genuinely differ (proves the test isn't vacuous).
+        assert_ne!((-0.0_f32).to_bits(), 0.0_f32.to_bits());
+    }
+
+    /// The reworked accessors: node ops keep `id()`/`expected_region_hash()`;
+    /// edge ops expose the typed [`WorkingSetOpIdentity::Edge`] and a real
+    /// `expected_snapshot`, with `is_open`/`is_close` covering the edge legs.
+    #[test]
+    fn working_set_op_accessors_cover_edge_legs() {
+        let e = edge_fixture();
+        let open = WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge: e.clone() });
+        assert!(open.is_open() && !open.is_close());
+        assert_eq!(open.scope(), &e.scope);
+        assert_eq!(open.expected_snapshot(), e.version.version_start);
+        match open.identity() {
+            WorkingSetOpIdentity::Edge {
+                from,
+                to,
+                edge_family,
+                relation_kind,
+            } => {
+                assert_eq!(from, &e.from);
+                assert_eq!(to, &e.to);
+                assert_eq!(edge_family, EdgeFamily::DependsOn);
+                assert_eq!(relation_kind, Some("calls"));
+            }
+            WorkingSetOpIdentity::Node(_) => panic!("edge op must expose an edge identity"),
+        }
+
+        let snap = Snapshot::working(2, 1).expect("working(2,1)");
+        let close = WorkingSetOp::EdgeClose(WorkingEdgeClose {
+            scope: e.scope.clone(),
+            from: e.from.clone(),
+            to: e.to.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("calls".to_string()),
+            expected_snapshot: snap,
+            expected_content_hash: edge_hash(&e),
+        });
+        assert!(close.is_close() && !close.is_open());
+        assert_eq!(close.expected_snapshot(), snap);
+    }
+
+    /// `id()`/`expected_region_hash()` stay node-only and fail LOUD on an edge
+    /// leg — never a fabricated `NodeId`/hash smuggled out (D3s-1a rule).
+    #[test]
+    #[should_panic(expected = "id() is node-only")]
+    fn id_panics_on_edge_leg() {
+        let op = WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            edge: edge_fixture(),
+        });
+        let _ = op.id();
     }
 
     /// A zero-behavior [`Storage`] double that implements ONLY the non-default

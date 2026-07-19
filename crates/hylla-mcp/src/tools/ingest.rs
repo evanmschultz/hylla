@@ -281,6 +281,13 @@ pub struct ReconcileDto {
     /// Working BANDS found strictly ahead of the artifact head — the
     /// non-atomicity fail-loud signal, reported distinctly.
     pub bands_ahead: Vec<i64>,
+    /// Node identities the reopen guard (DL-73 ruling 3) REFUSED to reopen
+    /// because a conflicting later committed truth exists — a blind reopen would
+    /// resurrect a superseded / committed-deleted node. Fail-loud, never silently
+    /// repaired; surfaced here so the anomaly can never be invisible to the MCP
+    /// caller (W11-5c ruling 2 — the From previously DROPPED it, a NO SILENT CAPS
+    /// breach that made this DTO's "mirrors field-for-field" doc false).
+    pub reopen_anomalies: Vec<String>,
 }
 
 impl From<hylla_storage::ReconcileReport> for ReconcileDto {
@@ -289,6 +296,7 @@ impl From<hylla_storage::ReconcileReport> for ReconcileDto {
             working_rows_removed: r.working_rows_removed,
             committed_rows_reopened: r.committed_rows_reopened,
             bands_ahead: r.bands_ahead,
+            reopen_anomalies: r.reopen_anomalies,
         }
     }
 }
@@ -516,6 +524,7 @@ mod tests {
                 working_rows_removed: 2,
                 committed_rows_reopened: 1,
                 bands_ahead: vec![4],
+                reopen_anomalies: vec!["node:conflicting-later-truth".to_string()],
             },
             ..Default::default()
         };
@@ -523,9 +532,19 @@ mod tests {
         assert_eq!(out.reconcile.working_rows_removed, 2);
         assert_eq!(out.reconcile.committed_rows_reopened, 1);
         assert_eq!(out.reconcile.bands_ahead, vec![4]);
-        // And it serializes onto the wire (JsonSchema-backed) with the field.
+        // W11-5c ruling 2: the reopen-guard anomaly MUST survive the DTO From —
+        // a From that drops it (the pre-fix breach) fails this assert.
+        assert_eq!(
+            out.reconcile.reopen_anomalies,
+            vec!["node:conflicting-later-truth".to_string()],
+        );
+        // And it serializes onto the wire (JsonSchema-backed) with the fields.
         let json = serde_json::to_value(&out).expect("serialize");
         assert_eq!(json["reconcile"]["working_rows_removed"], 2);
+        assert_eq!(
+            json["reconcile"]["reopen_anomalies"][0],
+            "node:conflicting-later-truth"
+        );
     }
 
     /// The load-bearing U4.7 acceptance behavior: ingesting a real fixture

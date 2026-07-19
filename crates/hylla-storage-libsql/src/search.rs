@@ -226,10 +226,20 @@ impl LibsqlStorage {
 /// - [`At(v)`](SnapshotPredicate::At) — POINT-IN-TIME (`as_of`): the row whose
 ///   half-open window `[version_start, version_end)` CONTAINS `v`
 ///   (`version_start <= v` AND (`version_end IS NULL` OR `version_end > v`)),
-///   including a closed history row. This is the ONLY comparator that skips the
-///   committed-band guard, so a GDD session's `At(working)` still reads its own
-///   in-flight window back — a committed pin `At(N·SCALE)` still naturally
-///   excludes any working row (whose `version_start > N·SCALE`).
+///   including a closed history row. The window guard splits on `v`'s band,
+///   the `n.`-qualified twin of `crate::reads`'s committed-`At` coherence
+///   (DL-69 ruling 3 + DL-70 item d):
+///   - a COMMITTED query point (`v % SCALE == 0`) is a release-history
+///     question: it EXCLUDES the in-flight working-band overlay by
+///     `version_start` ([`push_exclude_working_band`] — the RETRO ghost: a
+///     `working(1,1)` row with `version_start <= v` must NOT surface as an FTS
+///     hit at a later committed point), AND it honors only COMMITTED
+///     `version_end` stamps — a WORKING `version_end` (a first-edit close not
+///     yet promoted) does NOT hide the committed original from committed
+///     time-travel.
+///   - a WORKING query point (`v % SCALE != 0`) is a working-pinned read: the
+///     plain half-open window resolves the GDD session's own in-flight overlay
+///     row back.
 /// - the four INEQUALITIES compare the row's `version_start` (`<`/`<=`/`>`/`>=`)
 ///   and are ADDITIONALLY restricted to COMMITTED-band rows
 ///   ([`push_committed_only`]): a range/history read is a release-lineage
@@ -253,8 +263,27 @@ fn push_snapshot_predicate(
         Some(SnapshotPredicate::At(v)) => {
             clauses.push("n.version_start <= ?".to_string());
             params.push(Value::Integer(v.value()));
-            clauses.push("(n.version_end IS NULL OR n.version_end > ?)".to_string());
-            params.push(Value::Integer(v.value()));
+            if v.value() % Snapshot::SCALE == 0 {
+                // COMMITTED as_of (DL-69 r3 + DL-70 item d): honor only COMMITTED
+                // `version_end` stamps — a WORKING end-stamp (`>= SCALE`, off a
+                // boundary) is a not-yet-promoted first-edit close and must NOT
+                // hide the committed original from committed FTS time-travel —
+                // then exclude the working-band overlay by `version_start`.
+                clauses.push(
+                    "(n.version_end IS NULL OR n.version_end > ? \
+                       OR (n.version_end >= ? AND n.version_end % ? <> 0))"
+                        .to_string(),
+                );
+                params.push(Value::Integer(v.value()));
+                params.push(Value::Integer(Snapshot::SCALE));
+                params.push(Value::Integer(Snapshot::SCALE));
+                push_exclude_working_band(clauses, params);
+            } else {
+                // WORKING-pinned point-in-time: plain half-open window resolves
+                // the GDD session's own in-flight overlay row.
+                clauses.push("(n.version_end IS NULL OR n.version_end > ?)".to_string());
+                params.push(Value::Integer(v.value()));
+            }
         }
         Some(SnapshotPredicate::Before(v)) => {
             clauses.push("n.version_start < ?".to_string());
@@ -288,6 +317,22 @@ fn push_snapshot_predicate(
 /// `push_committed_only` (reads.rs:457).
 fn push_committed_only(clauses: &mut Vec<String>, params: &mut Vec<Value>) {
     clauses.push("n.version_start % ? = 0".to_string());
+    params.push(Value::Integer(Snapshot::SCALE));
+}
+
+/// Excludes GDD working-band rows from a COMMITTED `At` FTS point-in-time read
+/// by `version_start` (DL-69 ruling 3 — the RETRO ghost). A working-band row is
+/// `version_start >= SCALE AND version_start % SCALE != 0`; the complement
+/// `version_start < SCALE OR version_start % SCALE = 0` KEEPS committed rows AND
+/// legacy band-0 raw-committed content (`1..SCALE`), dropping ONLY the in-flight
+/// overlay. Distinct from [`push_committed_only`] (the stricter inequality-range
+/// guard, which also excludes legacy raw rows): a committed point-in-time read
+/// is answerable from committed OR legacy-raw history and must not silently hide
+/// the latter. `n.`-qualified twin of `crate::reads::push_exclude_working_band`.
+/// Both `SCALE` bounds are `Value::Integer` params (zero string interpolation).
+fn push_exclude_working_band(clauses: &mut Vec<String>, params: &mut Vec<Value>) {
+    clauses.push("(n.version_start < ? OR n.version_start % ? = 0)".to_string());
+    params.push(Value::Integer(Snapshot::SCALE));
     params.push(Value::Integer(Snapshot::SCALE));
 }
 
@@ -845,14 +890,24 @@ mod tests {
         );
     }
 
-    /// Unit G14-B1 temporal-correctness lock: one identity across THREE
-    /// committed snapshots plus ONE in-flight GDD working-band row, all sharing
-    /// the FTS token `snaptok`. Proves the snapshot predicate is honored INSIDE
-    /// the FTS join (never a post-fetch prune):
-    ///   - `None` (HEAD) sees only the latest COMMITTED window; the working row
-    ///     (closed by the later commit) never surfaces.
-    ///   - `At(committed(N))` sees window `N`'s content and NOT `N+1`'s, and
-    ///     naturally excludes the working row (its `version_start > N·SCALE`).
+    /// Unit G14-B1 temporal-correctness lock (MIGRATED off the AF7(h) fixture,
+    /// DL-70 item b): a `target` identity across THREE committed snapshots plus a
+    /// SEPARATE in-flight GDD working-band `wip` identity, all sharing the FTS
+    /// token `snaptok`. The OLD fixture seeded the working row on the SAME
+    /// identity then superseded it with a committed apply — the AF7(h) clobber
+    /// (`apply` closing a live working open row into the committed band) the
+    /// re-landed plain-apply guard now typed-rejects. Rebuilt through LEGAL
+    /// paths: committed lineage via `apply` on `target`, the working overlay via
+    /// `seed_raw` on the non-conflicting `wip` identity (`apply` rejects a
+    /// working-band write, and no committed apply touches `wip`). Proves the
+    /// snapshot predicate is honored INSIDE the FTS join (never a post-fetch
+    /// prune):
+    ///   - `None` (HEAD) sees the latest COMMITTED window AND the live working
+    ///     overlay (the working band IS the HEAD overlay — DL-69 r3).
+    ///   - `At(committed(N))` sees window `N`'s content, NOT `N+1`'s, and
+    ///     EXCLUDES the working overlay even when `wip.version_start <= N·SCALE`
+    ///     ([`push_exclude_working_band`], the RETRO ghost — the discriminating
+    ///     assertion: pre-fix `At(c3)` leaked `gammawip`).
     ///   - `At(working)` reads the GDD session's own in-flight window back.
     ///   - an inequality range excludes the working band entirely.
     #[tokio::test]
@@ -864,44 +919,39 @@ mod tests {
         let c1 = Snapshot::committed(1).unwrap();
         let c2 = Snapshot::committed(2).unwrap();
         let c3 = Snapshot::committed(3).unwrap();
+        // wip.version_start = 2·SCALE+5 — BELOW c3 (3·SCALE) so a committed
+        // `At(c3)` read matches it by `version_start <= v` and only the ruling-3
+        // exclusion drops it (a genuine RETRO-ghost discriminator).
         let wip = Snapshot::working(2, 5).unwrap();
 
-        // Same identity "target"; each apply closes the prior window. The
-        // working row is seeded raw (the public `apply` rejects working-band
-        // writes), then superseded by committed(3) so HEAD is a committed row.
-        let name_for = |snap: Snapshot, label: &str| {
+        let target = |snap: Snapshot, label: &str| {
             let mut n = make_node(&artifact, "target", snap.value());
             n.core.name = format!("snaptok {label}").into();
             n
         };
         storage
-            .apply(make_changeset(
-                scope.clone(),
-                vec![name_for(c1, "alphaone")],
-            ))
+            .apply(make_changeset(scope.clone(), vec![target(c1, "alphaone")]))
             .await
             .expect("apply c1");
         storage
-            .apply(make_changeset(
-                scope.clone(),
-                vec![name_for(c2, "bravotwo")],
-            ))
+            .apply(make_changeset(scope.clone(), vec![target(c2, "bravotwo")]))
             .await
             .expect("apply c2");
         storage
-            .seed_raw(make_changeset(
-                scope.clone(),
-                vec![name_for(wip, "gammawip")],
-            ))
-            .await
-            .expect("seed working row");
-        storage
             .apply(make_changeset(
                 scope.clone(),
-                vec![name_for(c3, "charliethree")],
+                vec![target(c3, "charliethree")],
             ))
             .await
             .expect("apply c3");
+        // The working overlay is a DISTINCT identity — never clobbered by a
+        // committed apply, so it stays open at HEAD as a live GDD edit would.
+        let mut wip_node = make_node(&artifact, "wip", wip.value());
+        wip_node.core.name = "snaptok gammawip".into();
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![wip_node]))
+            .await
+            .expect("seed working overlay on a separate identity");
 
         let names = |pred: Option<SnapshotPredicate>| {
             let storage = &storage;
@@ -924,8 +974,13 @@ mod tests {
 
         assert_eq!(
             names(None).await,
+            vec!["snaptok charliethree", "snaptok gammawip"],
+            "HEAD sees the latest committed window AND the live working overlay (DL-69 r3)"
+        );
+        assert_eq!(
+            names(Some(SnapshotPredicate::At(c3))).await,
             vec!["snaptok charliethree"],
-            "HEAD sees only the latest committed window; the working row never surfaces"
+            "committed At(c3) EXCLUDES the working overlay though wip.start <= c3 (RETRO ghost)"
         );
         assert_eq!(
             names(Some(SnapshotPredicate::At(c2))).await,
@@ -939,8 +994,8 @@ mod tests {
         );
         assert_eq!(
             names(Some(SnapshotPredicate::At(wip))).await,
-            vec!["snaptok gammawip"],
-            "At(working) reads the GDD session's own in-flight window back"
+            vec!["snaptok bravotwo", "snaptok gammawip"],
+            "At(working) reads the GDD overlay back AND the committed window covering that point"
         );
         assert_eq!(
             names(Some(SnapshotPredicate::AtOrAfter(c1))).await,

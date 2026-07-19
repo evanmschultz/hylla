@@ -92,6 +92,18 @@ impl Report {
                             r.ingest.reconcile.bands_ahead
                         ));
                     }
+                    // W11-5c ruling 4: the reopen guard's REFUSED-to-reopen
+                    // anomalies (DL-73 ruling 3 — conflicting later committed truth)
+                    // must be visible on the human line too, not only in --json — a
+                    // silently-not-reopened committed node is a fail-loud signal the
+                    // operator must see (SPEC §1.1.22 NO SILENT CAPS). Same
+                    // conditional-append shape as the bands-ahead precedent above.
+                    if !r.ingest.reconcile.reopen_anomalies.is_empty() {
+                        line.push_str(&format!(
+                            ", reopen anomal(ies) (conflicting later truth) {:?}",
+                            r.ingest.reconcile.reopen_anomalies
+                        ));
+                    }
                 }
                 // Surface a reported-not-fatal `--doi` bind failure on the human
                 // line too (DL-46 / NO SILENT CAPS): the ingest committed, but
@@ -479,6 +491,7 @@ mod tests {
                     working_rows_removed: 3,
                     committed_rows_reopened: 1,
                     bands_ahead: vec![5],
+                    reopen_anomalies: Vec::new(),
                 },
                 ..Default::default()
             },
@@ -492,6 +505,33 @@ mod tests {
         assert!(
             line.contains("band(s) ahead of head [5]"),
             "band-ahead surfaced: {line}"
+        );
+    }
+
+    /// W11-5c ruling 4: the reopen-guard anomaly names (conflicting later
+    /// committed truth, never silently reopened) surface on the human line. A
+    /// dropped append fails this — the operator would never see the fail-loud
+    /// signal outside --json.
+    #[test]
+    fn dirty_ingest_human_line_surfaces_reopen_anomalies() {
+        let report = Report::Ingest(crate::cmd::ingest::IngestRunReport {
+            ingest: hylla_ingest::IngestReport {
+                files_ingested: 1,
+                reconcile: hylla_storage::ReconcileReport {
+                    working_rows_removed: 1,
+                    committed_rows_reopened: 0,
+                    bands_ahead: Vec::new(),
+                    reopen_anomalies: vec!["node:me/foo#thing".to_string()],
+                },
+                ..Default::default()
+            },
+            doi_bind_error: None,
+        });
+        let line = report.human();
+        assert!(
+            line.contains("reopen anomal(ies) (conflicting later truth)")
+                && line.contains("node:me/foo#thing"),
+            "reopen anomalies surfaced on human line: {line}"
         );
     }
 

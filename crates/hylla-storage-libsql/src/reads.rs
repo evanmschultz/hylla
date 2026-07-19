@@ -16,7 +16,10 @@
 //!   actually contains `v` — including a closed history row `apply()` left
 //!   behind when it closed a prior window (see `crate::apply`'s module doc) —
 //!   and the four inequality comparators select COMMITTED history by
-//!   `version_start` — working-band GDD rows are excluded (F2), see
+//!   `version_start`. Working-band GDD rows (the in-flight edit overlay) are
+//!   excluded from every COMMITTED read: the four inequalities (F2) AND an
+//!   `At(committed)` point-in-time read (DL-69 ruling 3 — the RETRO ghost).
+//!   Only HEAD and a working-pinned `At(working)` read keep the overlay; see
 //!   [`push_snapshot_predicate`].
 
 use std::num::NonZeroU32;
@@ -395,7 +398,22 @@ fn edge_predicates(q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
 /// - [`At(v)`](SnapshotPredicate::At) — POINT-IN-TIME: the row whose half-open
 ///   window `[version_start, version_end)` contains `v` (`version_start <= v`
 ///   AND (`version_end IS NULL` OR `version_end > v`)), including a closed
-///   history row. This is the `as_of` read.
+///   history row. This is the `as_of` read. When `v` is itself a COMMITTED
+///   snapshot (`v % SCALE == 0`) it is a release-history question and gains TWO
+///   coherence guards (DL-69 ruling 3 + DL-70 item d):
+///   1. the `version_end` guard honors ONLY committed end-stamps — a WORKING
+///      `version_end` (`>= SCALE`, off a boundary) is a not-yet-promoted
+///      first-edit close, so the committed original stays resolvable at a
+///      committed `as_of` (the P1 vanish: a first-edited identity must still
+///      return its committed truth mid-session; post-promote the close becomes a
+///      committed `(N+1)*SCALE` stamp and hides normally);
+///   2. the working-band overlay is EXCLUDED by `version_start` (see
+///      [`push_exclude_working_band`]) — a fresh `working(1,1)` row's
+///      `[SCALE+1, ∞)` window must NOT surface as a RETRO ghost at a later
+///      committed point.
+///
+///   A WORKING query point (`v % SCALE != 0`) skips BOTH — a working-pinned read
+///   resolves its own in-flight overlay row through the plain half-open window.
 /// - the four INEQUALITIES compare the row's `version_start` (the snapshot it
 ///   became current at), so a single identity can yield MULTIPLE historical
 ///   rows — `<` → `version_start < v`, `<=` → `version_start <= v`, `>` →
@@ -403,9 +421,7 @@ fn edge_predicates(q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
 ///   restricted to COMMITTED-band rows (`version_start % SCALE = 0`, see
 ///   [`push_committed_only`]): a range/history read is a release-lineage
 ///   question, and an in-flight GDD working-band row (F2) must NOT leak into
-///   it — nor across a lagom snapshot-bound authority pin. Only the EXACT
-///   [`At(v)`](SnapshotPredicate::At) skips that guard, so a GDD session still
-///   reads its own working snapshot back.
+///   it — nor across a lagom snapshot-bound authority pin.
 ///
 /// Every bound is a `Value::Integer` param (never string-interpolated) —
 /// injection-safe, matching the rest of this module. An exhaustive `match` so
@@ -421,8 +437,32 @@ fn push_snapshot_predicate(
         Some(SnapshotPredicate::At(v)) => {
             clauses.push("version_start <= ?".to_string());
             params.push(Value::Integer(v.value()));
-            clauses.push("(version_end IS NULL OR version_end > ?)".to_string());
-            params.push(Value::Integer(v.value()));
+            if v.value() % Snapshot::SCALE == 0 {
+                // COMMITTED as_of (DL-69 r3 + DL-70 item d). The version_end
+                // guard honors ONLY committed end-stamps: a WORKING `version_end`
+                // (`>= SCALE`, off a `SCALE` boundary) is a not-yet-promoted
+                // first-edit close, so it must NOT hide the committed original
+                // from committed time-travel (the P1 vanish — a first-edited
+                // identity closed at `working(N,1)` must still resolve its
+                // committed truth at `At(committed(*))` mid-session; post-promote
+                // that close is re-stamped to `(N+1)*SCALE` and hides normally,
+                // coordinated with W11-1's promote re-stamp). Then the RETRO-ghost
+                // guard excludes the in-flight overlay by `version_start`.
+                clauses.push(
+                    "(version_end IS NULL OR version_end > ? \
+                       OR (version_end >= ? AND version_end % ? <> 0))"
+                        .to_string(),
+                );
+                params.push(Value::Integer(v.value()));
+                params.push(Value::Integer(Snapshot::SCALE));
+                params.push(Value::Integer(Snapshot::SCALE));
+                push_exclude_working_band(clauses, params);
+            } else {
+                // WORKING query point — a working-pinned read that DOES resolve
+                // its own in-flight overlay row: plain half-open window.
+                clauses.push("(version_end IS NULL OR version_end > ?)".to_string());
+                params.push(Value::Integer(v.value()));
+            }
         }
         Some(SnapshotPredicate::Before(v)) => {
             clauses.push("version_start < ?".to_string());
@@ -457,6 +497,24 @@ fn push_snapshot_predicate(
 /// this module's zero-string-interpolation posture uniform.
 fn push_committed_only(clauses: &mut Vec<String>, params: &mut Vec<Value>) {
     clauses.push("version_start % ? = 0".to_string());
+    params.push(Value::Integer(Snapshot::SCALE));
+}
+
+/// Excludes GDD working-band rows from a COMMITTED `At` point-in-time read
+/// (DL-69 ruling 3). A working-band row is `version_start >= SCALE AND
+/// version_start % SCALE != 0` (the ratified band-≥1 overlay); the complement
+/// `version_start < SCALE OR version_start % SCALE = 0` KEEPS both committed
+/// rows AND legacy band-0 raw committed content (`version_start ∈ 1..SCALE`),
+/// dropping ONLY the in-flight overlay. Distinct from [`push_committed_only`]
+/// (used by the inequality range comparators), which is stricter: a range read
+/// asks a release-lineage question and also excludes legacy raw rows, whereas a
+/// committed point-in-time read is answerable from committed OR legacy-raw
+/// history and must not silently hide the latter. Both `SCALE` bounds are
+/// `Value::Integer` params, matching this module's zero-string-interpolation
+/// posture.
+fn push_exclude_working_band(clauses: &mut Vec<String>, params: &mut Vec<Value>) {
+    clauses.push("(version_start < ? OR version_start % ? = 0)".to_string());
+    params.push(Value::Integer(Snapshot::SCALE));
     params.push(Value::Integer(Snapshot::SCALE));
 }
 
@@ -565,7 +623,7 @@ fn scope_from_columns(
 /// re-derives that exact same prefix+segment split and replays it through
 /// the real builder, so the reconstructed [`NodeId`] is byte-identical to
 /// the one [`crate::apply`] originally wrote, using only the public API.
-fn parse_node_id(raw: &str) -> Result<NodeId, LibsqlError> {
+pub(crate) fn parse_node_id(raw: &str) -> Result<NodeId, LibsqlError> {
     let at = raw
         .find('@')
         .ok_or_else(|| LibsqlError::CorruptRow(format!("stored node id missing '@': {raw:?}")))?;
@@ -1134,6 +1192,179 @@ mod tests {
             names(Some(SnapshotPredicate::At(committed_snap))).await,
             vec!["committed-v1"],
             "At(committed) sees the closed committed row"
+        );
+    }
+
+    /// DL-69 ruling-3 RETRO discriminator (nodes AND edges): a FRESH identity
+    /// that only ever opened a working-band row (`working(1,1)`, no committed
+    /// history) is a GHOST at a later COMMITTED `as_of` — a committed
+    /// point-in-time read must NOT surface the in-flight overlay, yet HEAD and
+    /// the working-pinned `At(working(1,1))` read still resolve it. Pre-fix,
+    /// `At(committed(2))`'s window `[.. , 2·SCALE]` wrongly contained the
+    /// working row's `[SCALE+1, ∞)` open window and leaked the ghost.
+    #[tokio::test]
+    async fn committed_as_of_excludes_fresh_working_band_ghost_nodes_and_edges() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let w = Snapshot::working(1, 1).unwrap();
+
+        // Fresh working-band node + edge (no committed predecessor). `seed_raw`
+        // (apply minus the working-band guard) places the overlay rows the
+        // public `apply` now rejects, exactly as a live GDD `EdgeOpen`/`Open`
+        // fold would leave them mid-session.
+        let ghost = make_node(&artifact, "ghost", w.value());
+        let mut cs = make_changeset(scope.clone(), vec![ghost]);
+        cs.edges = vec![edge_between(&artifact, "ghost", "other", w.value())];
+        storage.seed_raw(cs).await.expect("seed working overlay");
+
+        // HEAD keeps the overlay (the live GDD Phase-A read).
+        let head_nodes: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .map(|r| r.expect("node"))
+            .collect()
+            .await;
+        assert_eq!(head_nodes.len(), 1, "HEAD keeps the working node");
+        let head_edges: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .map(|r| r.expect("edge"))
+            .collect()
+            .await;
+        assert_eq!(head_edges.len(), 1, "HEAD keeps the working edge");
+
+        // Working-pinned `At(working(1,1))` resolves its own overlay.
+        let pinned_nodes: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(w)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("node"))
+            .collect()
+            .await;
+        assert_eq!(pinned_nodes.len(), 1, "At(working) sees the working node");
+        let pinned_edges: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(w)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("edge"))
+            .collect()
+            .await;
+        assert_eq!(pinned_edges.len(), 1, "At(working) sees the working edge");
+
+        // The discriminator: a COMMITTED `as_of` excludes both — the ghost is
+        // gone (nodes AND edges).
+        let committed_nodes: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(Snapshot::committed(2).unwrap())),
+                ..Default::default()
+            })
+            .map(|r| r.expect("node"))
+            .collect()
+            .await;
+        assert!(
+            committed_nodes.is_empty(),
+            "committed as_of excludes the working node ghost"
+        );
+        let committed_edges: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(scope),
+                snapshot: Some(SnapshotPredicate::At(Snapshot::committed(2).unwrap())),
+                ..Default::default()
+            })
+            .map(|r| r.expect("edge"))
+            .collect()
+            .await;
+        assert!(
+            committed_edges.is_empty(),
+            "committed as_of excludes the working edge ghost"
+        );
+    }
+
+    /// DL-70 item-d P1-vanish discriminator: a committed original FIRST-EDITED
+    /// this session (its committed row closed at a WORKING end-stamp
+    /// `working(1,1)`, an open working successor above it) must STILL resolve its
+    /// committed truth at `At(committed(*))` mid-session — a working end-stamp is
+    /// a not-yet-promoted close and does NOT hide the row from committed
+    /// time-travel. Pre-fix the `version_end > v` guard hid the original at
+    /// `At(committed(2))` (`working(1,1) < 2·SCALE`), so the identity vanished
+    /// from committed truth. HEAD sees the working successor; a working-pinned
+    /// read sees it too; committed points see the committed original.
+    #[tokio::test]
+    async fn committed_at_honors_committed_end_stamps_only_p1_no_vanish() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).unwrap();
+        let w1 = Snapshot::working(1, 1).unwrap();
+
+        // The committed original, CLOSED at the working first-edit stamp (the
+        // exact shape `advance_working`'s first edit leaves): [committed(1),
+        // working(1,1)).
+        let mut committed = make_node(&artifact, "orig", c1.value());
+        committed.core.name = "committed-truth".into();
+        committed.version.version_end = Some(w1);
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![committed]))
+            .await
+            .expect("seed closed committed original");
+        // The open working successor at working(1,1).
+        let mut working = make_node(&artifact, "orig", w1.value());
+        working.core.name = "working-edit".into();
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![working]))
+            .await
+            .expect("seed open working successor");
+
+        let names_at = |pred: Option<SnapshotPredicate>| {
+            let storage = &storage;
+            let scope = scope.clone();
+            async move {
+                let mut got: Vec<String> = storage
+                    .nodes(NodeQuery {
+                        scope: Some(scope),
+                        snapshot: pred,
+                        ..Default::default()
+                    })
+                    .map(|r| r.expect("node").core.name.to_string())
+                    .collect::<Vec<_>>()
+                    .await;
+                got.sort();
+                got
+            }
+        };
+
+        // THE discriminator: committed truth resolves at BOTH committed points,
+        // even At(committed(2)) whose value exceeds the working end-stamp.
+        assert_eq!(
+            names_at(Some(SnapshotPredicate::At(c1))).await,
+            vec!["committed-truth"],
+            "committed original resolves at At(committed(1))"
+        );
+        assert_eq!(
+            names_at(Some(SnapshotPredicate::At(Snapshot::committed(2).unwrap()))).await,
+            vec!["committed-truth"],
+            "committed original still resolves at At(committed(2)) — no P1 vanish"
+        );
+        // HEAD + working-pinned reads see the live working successor.
+        assert_eq!(
+            names_at(None).await,
+            vec!["working-edit"],
+            "HEAD sees the open working successor"
+        );
+        assert_eq!(
+            names_at(Some(SnapshotPredicate::At(w1))).await,
+            vec!["working-edit"],
+            "working-pinned At(working(1,1)) resolves the in-flight successor"
         );
     }
 

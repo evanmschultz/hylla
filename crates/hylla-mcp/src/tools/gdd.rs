@@ -708,6 +708,18 @@ impl HyllaServer {
     /// source (`1` when none is). Strictly forward of every touched row yet
     /// BELOW committed band `band+1` — a mid-session WORKING mutation, never a
     /// committed mint (DL-9/DL-11); `hylla_gdd_commit` promotes the band later.
+    ///
+    /// The band is CLAMPED to `>= 1` (DL-70 ruling 6 + DL-69 ruling 1): working
+    /// bands start at N=1, so a fresh / band-0 corpus (`artifact_head_band == 0`,
+    /// no committed ingest yet) mints `working(1, seq)`, never `working(0, seq)`
+    /// — a `working(0, seq)` value (1..SCALE-1) is now LEGACY-COMMITTED content
+    /// the single-source `is_gdd_working_band` predicate treats as committed, so
+    /// the storage Open leg would typed-reject it (`NonWorkingOpenSnapshot`). An
+    /// already-ingested artifact (head band `N >= 1`) is unaffected: `max(N, 1)
+    /// == N`, so create/move/edit-after-ingest keep minting `working(N, seq)` in
+    /// the committed head band (NOT `N+1` — a working edit lives WITHIN the
+    /// current committed band; `promote_working` re-stamps it to `(N+1)*SCALE`
+    /// at commit).
     /// Seq exhaustion (`seq >= SCALE`) fails LOUD through [`Snapshot::working`]'s
     /// range guard, never wraps.
     ///
@@ -740,7 +752,9 @@ impl HyllaServer {
         nodes: &[Node],
         fresh_ids: &[NodeId],
     ) -> Result<Snapshot, GddToolError> {
-        let band = self.artifact_head_band(artifact).await?;
+        // Clamp to band >= 1 (DL-70 r6): a fresh/band-0 corpus mints working(1,
+        // seq); an ingested artifact's head band N (>= 1) is unchanged.
+        let band = self.artifact_head_band(artifact).await?.max(1);
         let mut max_seq = 0;
         for n in nodes {
             let s = n.version.version_start;
@@ -1059,6 +1073,9 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        // Seeded committed (band-0, `Snapshot::new(1)`); `apply` rejects a true
+        // working row, so the row starts committed and the FIRST edit close+mints
+        // its working successor (DL-71 first-edit leg).
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
         let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
 
@@ -1088,11 +1105,12 @@ mod tests {
             out.new_region_hash,
             "the graph's own locator reflects the landed edit"
         );
-        // The node opened mid-session at working(0, 1); the edit advances it IN
-        // PLACE to working(0, 2) — a working-band advance, never a committed mint.
+        // The committed row (band 0) takes the FIRST-EDIT leg: it closes at the
+        // working band and mints its working successor working(1, 1) — never an
+        // in-place mutation of committed content, never a committed mint.
         assert_eq!(
             updated.version.version_start,
-            Snapshot::working(0, 2).unwrap()
+            Snapshot::working(1, 1).unwrap()
         );
         assert!(updated.version.version_start.is_working());
     }
@@ -1120,6 +1138,9 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        // Seeded committed (band 0); the winning edit close+mints the working
+        // successor working(1, 1) via the DL-71 first-edit leg (`apply` rejects a
+        // true working seed).
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
         let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
 
@@ -1172,9 +1193,13 @@ mod tests {
             live.contains("func a() { return 1 }") ^ live.contains("func a() { return 2 }");
         assert!(landed_one, "file holds exactly one winner's bytes: {live}");
 
-        // The graph advanced exactly one version — a single winning commit.
+        // The graph advanced exactly one version — a single winning commit
+        // close+minted the committed row's working successor working(1, 1).
         let updated = server.storage().get_node(&scope, &id).await.unwrap();
-        assert_eq!(updated.version.version_start, Snapshot::new(2));
+        assert_eq!(
+            updated.version.version_start,
+            Snapshot::working(1, 1).unwrap()
+        );
     }
 
     /// SPEC §1.1.16: a write targeting a `kind` outside the caller's scope
@@ -1300,12 +1325,13 @@ mod tests {
             path_str,
             "the minted file node points at the created file"
         );
-        // No artifact row exists → head_band 0 → the create opens at the
-        // mid-session WORKING band, NOT a committed mint (DL-9/DL-11).
+        // No artifact row exists → head_band 0, CLAMPED to band 1 (DL-70 r6) →
+        // the create opens at the mid-session WORKING band `working(1, 1)`, NOT
+        // a committed mint (DL-9/DL-11) and NOT band-0 legacy-committed content.
         assert_eq!(
             minted.version.version_start,
-            Snapshot::working(0, 1).unwrap(),
-            "create opens at working(head_band=0, 1)"
+            Snapshot::working(1, 1).unwrap(),
+            "fresh-corpus create opens at working(1, 1)"
         );
         assert!(
             minted.version.version_start.is_working(),
@@ -2049,8 +2075,8 @@ mod tests {
     /// graph in the same call: the source node's window CLOSES at a WORKING
     /// snapshot and a fresh whole-file node OPENS at the destination at that
     /// SAME working snapshot (DL-9) — a mid-session relocate, never a committed
-    /// mint. Source created at `working(0, 1)`, so the move lands at
-    /// `working(0, 2)`.
+    /// mint. Source created at `working(1, 1)`, so the move lands at
+    /// `working(1, 2)`.
     #[tokio::test]
     async fn tools_gdd_move_file_relocates_bytes_and_reflects_in_graph() {
         use futures::StreamExt as _;
@@ -2118,11 +2144,11 @@ mod tests {
             .expect("destination node opened");
         assert_eq!(dest.core.locator.unwrap().file_path.as_str(), to_str);
         // Old id CLOSED working, new id OPEN working — one shared working
-        // snapshot working(0, 2) (source created at working(0, 1)), never a
+        // snapshot working(1, 2) (source created at working(1, 1)), never a
         // committed mint (DL-9).
         assert_eq!(
             dest.version.version_start,
-            Snapshot::working(0, 2).unwrap(),
+            Snapshot::working(1, 2).unwrap(),
             "destination opens at the shared working snapshot"
         );
         assert!(
@@ -2135,7 +2161,7 @@ mod tests {
             .storage()
             .nodes(NodeQuery {
                 scope: Some(scope.clone()),
-                snapshot: Some(SnapshotPredicate::at(Snapshot::working(0, 1).unwrap())),
+                snapshot: Some(SnapshotPredicate::at(Snapshot::working(1, 1).unwrap())),
                 ..Default::default()
             })
             .map(|r| r.expect("row"))
@@ -2147,19 +2173,21 @@ mod tests {
             .expect("source visible at its working as_of");
         assert_eq!(
             closed_src.version.version_end,
-            Some(Snapshot::working(0, 2).unwrap()),
+            Some(Snapshot::working(1, 2).unwrap()),
             "source closed at the shared working snapshot"
         );
     }
 
-    /// Working-band invariant (V2b-2, supersedes the G3-R3 "past the artifact
-    /// HEAD" mint): `edit_region` no longer consults the committed ARTIFACT HEAD
-    /// axis at all. A working-band node advances IN PLACE within its OWN band —
-    /// the node open at `working(0, 10)` advances to `working(0, 11)`, band-local
-    /// — regardless of the committed HEAD sitting at `committed(11)` on the other
-    /// axis. The old forward-only-past-HEAD mint is dead: working seqs live BELOW
-    /// committed band+1 by construction, so a later ingest run can never have its
-    /// `as_of` snapshot leaked into.
+    /// Committed-HEAD-axis invariant (V2b-2, supersedes the G3-R3 "past the
+    /// artifact HEAD" mint): `edit_region` never consults the committed ARTIFACT
+    /// HEAD. The new working snapshot's band comes from the EDITED ROW's own band
+    /// (clamped `>= 1`, DL-71 `derive_new_snapshot`), NOT the artifact head — so a
+    /// committed row seeded at `working(0, 10)` (a legacy band-0 committed value,
+    /// seq irrelevant) first-edits to `working(1, 1)`, band 1, regardless of the
+    /// committed HEAD sitting at `committed(11)` on the orthogonal band axis. The
+    /// old forward-only-past-HEAD mint is dead: working seqs live BELOW committed
+    /// band+1 by construction, so a later ingest run's `as_of` is never leaked
+    /// into.
     #[tokio::test]
     async fn tools_gdd_edit_region_advances_working_band_ignoring_committed_head() {
         use hylla_storage::ArtifactMeta;
@@ -2172,8 +2200,10 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
-        // Node open mid-session at working(0, 10); a later committed HEAD sits at
-        // committed(11) on the ORTHOGONAL band axis — it must NOT be consulted.
+        // Committed row seeded at working(0, 10) (legacy band-0 committed value 10
+        // — `apply` accepts it; the single-source predicate reads it as committed).
+        // A later committed HEAD sits at committed(11) on the ORTHOGONAL band axis
+        // — it must NOT be consulted for the working successor's band.
         let mut n = node(id.clone(), scope.clone(), &path_str, "code.Function");
         n.version = SnapshotWindow::open(Snapshot::working(0, 10).unwrap());
         let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
@@ -2204,8 +2234,8 @@ mod tests {
         let updated = server.storage().get_node(&scope, &id).await.unwrap();
         assert_eq!(
             updated.version.version_start,
-            Snapshot::working(0, 11).unwrap(),
-            "in-place working advance in the node's OWN band, committed HEAD ignored"
+            Snapshot::working(1, 1).unwrap(),
+            "first-edit successor in the row's OWN band (0 -> clamp 1), committed HEAD ignored"
         );
     }
 
@@ -2334,11 +2364,12 @@ mod tests {
     }
 
     /// DL-5(c) at the tool level: THREE sequential `edit_region` calls on the
-    /// SAME region advance the node's open working row IN PLACE. The open-row
-    /// count stays 1 and the seq strictly advances working(0,1)→(0,2)→(0,3)→
-    /// (0,4); NO history row is minted per edit — an `as_of` read at each
-    /// intermediate working seq finds the node ABSENT, proving the in-place
-    /// UPDATE never closed+inserted.
+    /// SAME region. The seeded committed row (band 0) close+mints its working
+    /// successor working(1,1) on the FIRST edit (DL-71 first-edit leg), then the
+    /// two later edits advance that OPEN working row IN PLACE working(1,1)→(1,2)→
+    /// (1,3). The open-row count stays 1 throughout; the later edits mint NO
+    /// history — an `as_of` read at each in-place-passed working seq ((1,1),(1,2))
+    /// finds the node ABSENT, proving those advances never closed+inserted.
     #[tokio::test]
     async fn tools_gdd_three_sequential_edits_advance_in_place_row_count_one() {
         use futures::StreamExt as _;
@@ -2351,7 +2382,9 @@ mod tests {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
-        // Opens mid-session at working(0, 1) (Snapshot::new(1) == working(0, 1)).
+        // Seeded committed (band-0 `Snapshot::new(1)`); `apply` rejects a true
+        // working seed, so the row starts committed and the first edit close+mints
+        // its working successor working(1, 1) (DL-71 first-edit leg).
         let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
         let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
 
@@ -2375,10 +2408,12 @@ mod tests {
                 .expect("edit lands");
 
             let updated = server.storage().get_node(&scope, &id).await.unwrap();
+            // Edit 0 (i=0) first-edits committed -> working(1,1); edits 1,2 advance
+            // that working row in place -> working(1,2), working(1,3).
             assert_eq!(
                 updated.version.version_start,
-                Snapshot::working(0, i as i64 + 2).unwrap(),
-                "seq advances in place per edit"
+                Snapshot::working(1, i as i64 + 1).unwrap(),
+                "first edit close+mints working(1,1); later edits advance in place"
             );
             // Exactly ONE open row for the file — no per-edit history growth.
             let open: Vec<Node> = server
@@ -2394,14 +2429,15 @@ mod tests {
             assert_eq!(open.len(), 1, "row count stays 1 across edits");
         }
 
-        // Each intermediate working seq left NO persisted row: had any edit done
-        // a close+insert, an `as_of` at that seq would resolve the node.
-        for seq in 1..=3 {
+        // Each working seq the OPEN row passed THROUGH in place ((1,1),(1,2) — it
+        // now sits at (1,3)) left NO persisted row: had an in-place edit instead
+        // done a close+insert, an `as_of` at that seq would resolve the node.
+        for seq in 1..=2 {
             let at: Vec<Node> = server
                 .storage()
                 .nodes(NodeQuery {
                     scope: Some(scope.clone()),
-                    snapshot: Some(SnapshotPredicate::at(Snapshot::working(0, seq).unwrap())),
+                    snapshot: Some(SnapshotPredicate::at(Snapshot::working(1, seq).unwrap())),
                     ..Default::default()
                 })
                 .map(|r| r.expect("row"))
@@ -2409,16 +2445,18 @@ mod tests {
                 .await;
             assert!(
                 at.iter().all(|node| node.core.id != id),
-                "no history row persisted at working(0, {seq}) — in-place UPDATE"
+                "no history row persisted at working(1, {seq}) — in-place UPDATE"
             );
         }
     }
 
-    /// A file of FIVE sibling decls edited 3× keeps each sibling at ONE open row
-    /// — the "no per-edit history" invariant is band-wide, not just the edited
-    /// node (DL-5(c)). Editing `a` shifts `b`..`e` each time; all five advance
-    /// IN PLACE, so after three edits every node sits at a single open working
-    /// row at working(0, 4), five open rows total, none minting history.
+    /// A file of FIVE committed sibling decls edited 3× keeps each sibling at ONE
+    /// open row — the "one open row per identity" invariant is band-wide, not just
+    /// the edited node (DL-5(c)). Editing `a` shifts `b`..`e` each time; on the
+    /// FIRST edit every sibling first-edits its committed row to working(1,1)
+    /// (DL-71), then the two later edits advance each in place, so after three
+    /// edits every node sits at a single open working row at working(1, 3), five
+    /// open rows total.
     #[tokio::test]
     async fn tools_gdd_editing_one_of_five_siblings_thrice_keeps_each_at_one_row() {
         use futures::StreamExt as _;
@@ -2469,6 +2507,8 @@ mod tests {
                     content: None,
                     veracity: None,
                 },
+                // Committed seed (band-0 legacy value 1 == `Snapshot::new(1)`);
+                // `apply` accepts it, and the first edit close+mints working(1,1).
                 version: SnapshotWindow::open(Snapshot::working(0, 1).unwrap()),
                 enrichment: None,
             })
@@ -2498,8 +2538,8 @@ mod tests {
                 .expect("edit lands");
         }
 
-        // Every sibling ends at a SINGLE open working row at working(0, 4)
-        // (three in-place advances from working(0, 1)); five open rows total.
+        // Every sibling ends at a SINGLE open working row at working(1, 3) (a
+        // first-edit to working(1,1) + two in-place advances); five open rows total.
         let open: Vec<Node> = server
             .storage()
             .nodes(NodeQuery {
@@ -2519,8 +2559,8 @@ mod tests {
             let n = server.storage().get_node(&scope, id).await.unwrap();
             assert_eq!(
                 n.version.version_start,
-                Snapshot::working(0, 4).unwrap(),
-                "sibling {id} advanced in place to working(0, 4)"
+                Snapshot::working(1, 3).unwrap(),
+                "sibling {id} first-edited then advanced in place to working(1, 3)"
             );
         }
     }
@@ -2569,6 +2609,9 @@ mod tests {
                 content: None,
                 veracity: None,
             },
+            // Committed seed (band-0 legacy value 1 == `Snapshot::new(1)`); `apply`
+            // accepts it. The fold first-edits the impl to working(1,1) and closes
+            // the deleted child at that same working snapshot.
             version: SnapshotWindow::open(Snapshot::working(0, 1).unwrap()),
             enrichment: None,
         };
@@ -2597,12 +2640,12 @@ mod tests {
             .await
             .expect("edit+delete fold lands");
 
-        // The enclosing impl advanced IN PLACE (open, working(0, 2)).
+        // The enclosing impl first-edited its committed row (open, working(1, 1)).
         let impl_after = server.storage().get_node(&scope, &impl_id).await.unwrap();
         assert_eq!(
             impl_after.version.version_start,
-            Snapshot::working(0, 2).unwrap(),
-            "impl advanced in place"
+            Snapshot::working(1, 1).unwrap(),
+            "impl first-edited to the working band"
         );
 
         // The contained method is CLOSED — invisible at HEAD (no open row).
@@ -2632,7 +2675,7 @@ mod tests {
             .expect("deleted child visible at prior working as_of");
         assert_eq!(
             closed_m.version.version_end,
-            Some(Snapshot::working(0, 2).unwrap()),
+            Some(Snapshot::working(1, 1).unwrap()),
             "child window closed at the working band, no successor row (DL-11)"
         );
     }
@@ -2688,7 +2731,7 @@ mod tests {
             .build();
         let server = empty_server(ScopeBinding::unrestricted()).await;
 
-        create(&server, &artifact, &path_str, SRC).await; // opens working(0, 1)
+        create(&server, &artifact, &path_str, SRC).await; // opens working(1, 1)
         server
             .run_graph_edit(params(
                 &artifact,
@@ -2698,14 +2741,14 @@ mod tests {
                 },
             ))
             .await
-            .expect("edit leg"); // advances IN PLACE to working(0, 2)
+            .expect("edit leg"); // advances IN PLACE to working(1, 2)
 
         // The delete drift gate needs the CURRENT live raw hash — read it off
         // the node's own locator, which the edit rewrote to the new file hash.
         let after_edit = server.storage().get_node(&scope, &id).await.unwrap();
         assert_eq!(
             after_edit.version.version_start,
-            Snapshot::working(0, 2).unwrap(),
+            Snapshot::working(1, 2).unwrap(),
             "edit advanced the working seq in place"
         );
         let raw = after_edit
@@ -2726,15 +2769,15 @@ mod tests {
                 },
             ))
             .await
-            .expect("delete leg"); // closes working(0,2) at working(0, 3)
+            .expect("delete leg"); // closes working(1,2) at working(1, 3)
 
         create(&server, &artifact, &path_str, SRC).await; // reopens above closed
 
         let reopened = server.storage().get_node(&scope, &id).await.unwrap();
         assert_eq!(
             reopened.version.version_start,
-            Snapshot::working(0, 4).unwrap(),
-            "recreate opens strictly above the closed delete row (working(0,3))"
+            Snapshot::working(1, 4).unwrap(),
+            "recreate opens strictly above the closed delete row (working(1,3))"
         );
         assert_no_overlap_for(&server, &scope, &id, &path_str, 5).await;
     }
@@ -2743,8 +2786,8 @@ mod tests {
     /// NOT flip the closed delete row back open through the
     /// `ON CONFLICT(...,version_start) DO UPDATE` upsert. Consulting the closed
     /// row's consumed seq, the recreate lands at a DISTINCT, higher
-    /// version_start (working(0,3)); the delete row stays closed at [w1,w2).
-    /// BEFORE the fix the recreate reused version_start working(0,1), the exact
+    /// version_start (working(1,3)); the delete row stays closed at [w1,w2).
+    /// BEFORE the fix the recreate reused version_start working(1,1), the exact
     /// key the closed row occupies, and the upsert cleared its `version_end`.
     #[tokio::test]
     async fn tools_gdd_create_delete_recreate_does_not_resurrect_the_closed_row() {
@@ -2758,7 +2801,7 @@ mod tests {
             .build();
         let server = empty_server(ScopeBinding::unrestricted()).await;
 
-        create(&server, &artifact, &path_str, SRC).await; // opens working(0, 1)
+        create(&server, &artifact, &path_str, SRC).await; // opens working(1, 1)
         server
             .run_graph_edit(params(
                 &artifact,
@@ -2768,13 +2811,13 @@ mod tests {
                 },
             ))
             .await
-            .expect("delete leg"); // closes working(0,1) at working(0, 2)
-        create(&server, &artifact, &path_str, SRC).await; // reopens working(0, 3)
+            .expect("delete leg"); // closes working(1,1) at working(1, 2)
+        create(&server, &artifact, &path_str, SRC).await; // reopens working(1, 3)
 
         let reopened = server.storage().get_node(&scope, &id).await.unwrap();
         assert_eq!(
             reopened.version.version_start,
-            Snapshot::working(0, 3).unwrap(),
+            Snapshot::working(1, 3).unwrap(),
             "recreate lands at a fresh version_start, never reusing the closed key"
         );
 
@@ -2785,7 +2828,7 @@ mod tests {
             .nodes(NodeQuery {
                 scope: Some(scope.clone()),
                 file_path: Some(Utf8PathBuf::from(path_str.clone())),
-                snapshot: Some(SnapshotPredicate::at(Snapshot::working(0, 1).unwrap())),
+                snapshot: Some(SnapshotPredicate::at(Snapshot::working(1, 1).unwrap())),
                 ..Default::default()
             })
             .map(|r| r.expect("row"))
@@ -2794,14 +2837,14 @@ mod tests {
         let closed = at1
             .iter()
             .find(|n| n.core.id == id)
-            .expect("closed delete row still resolvable at working(0,1)");
+            .expect("closed delete row still resolvable at working(1,1)");
         assert_eq!(
             closed.version.version_start,
-            Snapshot::working(0, 1).unwrap()
+            Snapshot::working(1, 1).unwrap()
         );
         assert_eq!(
             closed.version.version_end,
-            Some(Snapshot::working(0, 2).unwrap()),
+            Some(Snapshot::working(1, 2).unwrap()),
             "delete row stays closed — the ON CONFLICT upsert never reopened it"
         );
         assert_no_overlap_for(&server, &scope, &id, &path_str, 3).await;
@@ -2809,9 +2852,9 @@ mod tests {
 
     /// V2b-F1 move-dest case: moving a file INTO a previously-deleted path opens
     /// the destination node ABOVE its OWN closed history. The dest path lives
-    /// (create working(0,1)) then dies (delete closes at working(0,2)); a later
+    /// (create working(1,1)) then dies (delete closes at working(1,2)); a later
     /// move onto it must clear that closed [w1,w2) row, opening the dest at
-    /// working(0,3) — never a fixed seq that would overlap the closed row.
+    /// working(1,3) — never a fixed seq that would overlap the closed row.
     #[tokio::test]
     async fn tools_gdd_move_into_previously_deleted_path_opens_above_closed_history() {
         let dir = tempfile::tempdir().unwrap();
@@ -2827,7 +2870,7 @@ mod tests {
         let server = empty_server(ScopeBinding::unrestricted()).await;
 
         // Dst path lives then dies — leaves a CLOSED row at dst_id.
-        create(&server, &artifact, &dst_str, SRC).await; // dst working(0, 1)
+        create(&server, &artifact, &dst_str, SRC).await; // dst working(1, 1)
         server
             .run_graph_edit(params(
                 &artifact,
@@ -2840,7 +2883,7 @@ mod tests {
             .expect("delete dst"); // dst closed [w1, w2)
 
         // A fresh source, then move it ONTO the dead dst path.
-        create(&server, &artifact, &src_str, SRC).await; // src working(0, 1)
+        create(&server, &artifact, &src_str, SRC).await; // src working(1, 1)
         server
             .run_graph_edit(params(
                 &artifact,
@@ -2856,8 +2899,8 @@ mod tests {
         let reopened = server.storage().get_node(&scope, &dst_id).await.unwrap();
         assert_eq!(
             reopened.version.version_start,
-            Snapshot::working(0, 3).unwrap(),
-            "dest opens above its own closed delete row (working(0,2)), not at seq 1"
+            Snapshot::working(1, 3).unwrap(),
+            "dest opens above its own closed delete row (working(1,2)), not at seq 1"
         );
         assert_no_overlap_for(&server, &scope, &dst_id, &dst_str, 4).await;
     }

@@ -12,7 +12,7 @@
 //! [`StorageError::Backend`] rather than each adapter inventing its own
 //! error type that this crate would then have to know about.
 
-use hylla_model::{ArtifactRef, NodeId, Scope};
+use hylla_model::{ArtifactRef, EdgeFamily, NodeId, Scope};
 use thiserror::Error;
 
 /// Errors returned by any [`crate::traits::Storage`] or
@@ -134,6 +134,35 @@ pub enum StorageError {
         conflict: WorkingAdvanceConflict,
     },
 
+    /// [`crate::traits::Storage::advance_working_set`]'s EDGE working-band CAS
+    /// did not hold (D3s-1a): the `(from, to, edge_family, relation_kind)` edge
+    /// identity an `EdgeOpen`/`EdgeClose` leg targeted drifted its working
+    /// snapshot or its [`crate::traits::edge_content_fingerprint`], was missing/
+    /// duplicated, or already had an open row an `EdgeOpen` refuses to clobber.
+    /// A LOUD, zero-write reject carrying a typed [`WorkingEdgeConflict`]
+    /// discriminant — the edge counterpart of [`StorageError::WorkingAdvance`]
+    /// (edges anchor on `content_hash`, never a `region_hash`). Callers branch
+    /// on the discriminant, NEVER on `Display` text.
+    #[error(
+        "working-edge conflict on edge {from} -> {to} ({edge_family}{}): {conflict}",
+        relation_kind.as_deref().map(|k| format!("/{k}")).unwrap_or_default()
+    )]
+    WorkingEdgeAdvance {
+        /// Source endpoint of the edge identity that failed the CAS.
+        from: NodeId,
+        /// Target endpoint of the edge identity that failed the CAS.
+        to: NodeId,
+        /// Structural family of the edge identity.
+        edge_family: EdgeFamily,
+        /// Dependency verb of the edge identity (`None` off `DependsOn`).
+        relation_kind: Option<String>,
+        /// Which invariant the open edge row violated (typed, branchable).
+        /// `Box`ed to keep [`StorageError`] under clippy's `result_large_err`
+        /// size budget (the two-`String` `ContentHash` payload is off the hot
+        /// path — every non-erroring storage call would otherwise pay for it).
+        conflict: Box<WorkingEdgeConflict>,
+    },
+
     /// [`crate::traits::Storage::advance_working`]/[`advance_working_set`]'s
     /// DEFAULT reject: an adapter that does not back the GDD working band (any
     /// storage double that is not the embedded libsql adapter) inherits a
@@ -225,6 +254,22 @@ pub enum StorageError {
     #[error("atomic advance_artifact_latest_version is not supported by this storage adapter")]
     ArtifactAdvanceUnsupported,
 
+    /// [`crate::traits::Storage::promote_working`] was handed a band that is not
+    /// a real GDD working band (DL-70 ruling 2). A promote commits working band
+    /// `N` (`>= 1`) to `committed(N+1)`; `band < 1` (band 0 addresses the legacy
+    /// RAW committed content in `1..SCALE`, band `< 0` is nonsense) would make
+    /// the re-stamp interval `(N*SCALE, (N+1)*SCALE)` select COMMITTED rows and
+    /// re-stamp them as if they were working edits (executed band-0/band=-1
+    /// probes). Rejected LOUD, zero writes, reusing the DL-69 single-source
+    /// working-band predicate. Callers branch on the VARIANT, never `Display`.
+    #[error(
+        "promote_working rejected: band {band} is not a GDD working band (working bands start at N >= 1)"
+    )]
+    PromoteBandInvalid {
+        /// The offending band the caller asked to promote.
+        band: i64,
+    },
+
     /// An adapter-internal failure (transport, driver, serialization) that
     /// callers cannot branch on by variant — wrapped opaquely so this crate
     /// never needs to depend on `libsql`/driver crates to express it.
@@ -254,12 +299,26 @@ pub enum WorkingAdvanceConflict {
     },
     /// The open row's locator anchors a different `region_hash` than the
     /// caller resolved against — a concurrent edit changed this node's content
-    /// (§6.7.6.1).
+    /// (§6.7.6.1). Raised for a LOCATED node (one with a byte span).
     #[error("region_hash drift: open row anchors {actual}, caller expected {expected}")]
     RegionHash {
         /// The `region_hash` the caller's expectation carried.
         expected: String,
         /// The `region_hash` the open row's locator actually anchors.
+        actual: String,
+    },
+    /// The open row is LOCATOR-LESS (a paper root / metadata node with no byte
+    /// span, hence no `region_hash`) and its
+    /// [`hylla_model::content_fingerprint`] no longer matches the caller's
+    /// expectation — the content-hash drift guard the metadata-advance path uses
+    /// INSTEAD of a `region_hash` compare (DL-66 1b, the locator-less anchor idiom
+    /// of the VeracityWrite path, DL-44). Replaces the old `NoLocator` hard-reject:
+    /// a locator-less node is no longer un-advanceable, it CAS-es on content.
+    #[error("content_hash drift: open row hashes {actual}, caller expected {expected}")]
+    ContentHash {
+        /// The `content_fingerprint` the caller's expectation carried.
+        expected: String,
+        /// The `content_fingerprint` the locator-less open row actually hashes to.
         actual: String,
     },
     /// No open row exists for the node identity — it was evicted or never
@@ -282,16 +341,217 @@ pub enum WorkingAdvanceConflict {
     /// surfaced loudly rather than advancing an arbitrary one.
     #[error("multiple open rows for the node identity (corrupt version lineage)")]
     MultipleOpenRows,
-    /// The open row carries no locator, so there is no `region_hash` to anchor
-    /// the content CAS against.
-    #[error("open row has no locator to anchor a region_hash compare-and-set against")]
-    NoLocator,
     /// One [`crate::traits::Storage::advance_working_set`] batch named the same
     /// node identity twice — a double-advance in ONE atomic fold is ambiguous
     /// (which edit wins, at what seq), so it is a typed zero-write reject
     /// rather than silently applying one and dropping the other.
     #[error("node identity appears more than once in one advance_working_set batch")]
     DuplicateNode,
+    /// A [`crate::WorkingSetOp::Open`] carried a `version.version_start` that is
+    /// NOT a GDD working band (F-D3s-1a-2 ruling 1): a committed `SCALE`-boundary
+    /// snapshot, or a `<= 0` / negative packed value. An `advance_working_set`
+    /// open MINTS a working-band row only — committed content is `apply`/
+    /// `promote_working`'s job — so minting committed/negative content THROUGH the
+    /// working-band leg (bypassing `apply`'s forward-only/dup guards) is a LOUD
+    /// zero-write reject (killed probe P2's committed-mint bypass on the node leg).
+    #[error("open snapshot {snapshot} is not a GDD working band (committed/negative)")]
+    NonWorkingOpenSnapshot {
+        /// The offending packed `version_start` the open carried.
+        snapshot: i64,
+    },
+    /// A [`crate::WorkingSetOp::Open`]'s node carried a CLOSED window
+    /// (`version.version_end` is `Some`) (F-D3s-1a-2 ruling 3): an open INSERTs a
+    /// fresh HEAD row, so a caller-supplied `version_end` would be SILENTLY
+    /// coerced to `NULL` (open-coercion). Rejected LOUD, zero writes, so the
+    /// intent-vs-effect mismatch can never slip through.
+    #[error("open leg was handed a closed window (version_end is set); an open mints a HEAD row")]
+    ClosedOpenWindow,
+    /// A [`crate::WorkingSetOp::Open`] tried to land AT or BEHIND the node
+    /// identity's latest existing window boundary (F-D3s-1a-2 ruling 2, forward
+    /// guard): the open row (if any) or the max `version_end` of closed history.
+    /// A backward re-open reintroduces the DL-63-dead overlap (TWO rows resolvable
+    /// at one `as_of` — runtime-proven probe S1), so it is a LOUD zero-write
+    /// reject. The open must land STRICTLY forward of all prior lineage.
+    #[error(
+        "backward open: attempted {attempted} at/behind the identity's latest boundary {latest}"
+    )]
+    BackwardOpen {
+        /// The packed `version_start` the open attempted to land at.
+        attempted: i64,
+        /// The identity's latest existing boundary the open failed to clear.
+        latest: i64,
+    },
+    /// A [`crate::WorkingSetOp::Open`]'s INSERT collided with an existing row's
+    /// primary key (`version_start` reused) (F-D3s-1a-2 ruling 3): the raw libsql
+    /// `SQLITE_CONSTRAINT_PRIMARYKEY` (1555) / `UNIQUE` (2067) surfaced as an
+    /// opaque `Backend` error on this path is mapped to this typed conflict so a
+    /// GDD caller branches on it. The forward guard normally makes this
+    /// unreachable; it stays as a fail-loud belt-and-suspenders for a racing
+    /// re-open at a reused seq.
+    #[error(
+        "open snapshot {snapshot} reuses an existing row's version_start (primary-key/unique conflict)"
+    )]
+    SeqReused {
+        /// The packed `version_start` that collided with an existing row.
+        snapshot: i64,
+    },
+    /// A [`crate::WorkingSetOp::Open`] carried a `version_start` whose BAND is
+    /// not the artifact's current SESSION band (DL-73 ruling 2, W11-5b). A
+    /// working-band mint MUST open at `max(artifact_head_committed_band, 1)` —
+    /// the ONE authoritative in-txn head source (DL-73 ruling 1). A RETIRED band
+    /// (below head — the executed P3 shape: a second session opening
+    /// `working(1,1)` AFTER promote #1 advanced head to 2, which mints an
+    /// un-promotable edit reconcile then silently deletes) OR a FUTURE/leapfrog
+    /// band (above head — the executed P7 shape: opening `working(100,1)` over
+    /// head 1, which commits into a band with no committed lineage) is a LOUD
+    /// zero-write reject. `gdd next_working` predicts this band caller-side;
+    /// storage ENFORCES it here so a mis-predicted band can never strand working
+    /// state. Distinct from [`Self::NonWorkingOpenSnapshot`] (which rejects a
+    /// non-working-band VALUE); this rejects a working-band value in the WRONG band.
+    #[error(
+        "session-band mismatch: open lands in band {got_band} but the artifact session band is \
+         {expected_band} (mint band must equal max(head_committed_band, 1))"
+    )]
+    SessionBandMismatch {
+        /// The artifact's current session band `max(head_committed_band, 1)`.
+        expected_band: i64,
+        /// The band the open's `version_start` actually landed in.
+        got_band: i64,
+    },
+}
+
+/// The typed discriminant of a [`StorageError::WorkingEdgeAdvance`] — the
+/// specific invariant an EDGE identity's open working row violated during an
+/// `EdgeOpen`/`EdgeClose` leg of [`crate::traits::Storage::advance_working_set`]
+/// (D3s-1a). A separate enum from [`WorkingAdvanceConflict`] because edges carry
+/// NO locator: their drift anchor is
+/// [`crate::traits::edge_content_fingerprint`] ([`WorkingEdgeConflict::ContentHash`]),
+/// never a node's `region_hash` (a located node's
+/// [`WorkingAdvanceConflict::RegionHash`]). Exhaustively branchable (never a
+/// free-text string) so a GDD caller reacts per case.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum WorkingEdgeConflict {
+    /// The open edge row's stored working snapshot is not the one the caller
+    /// expected — a concurrent close/re-open moved the seq (or a stale handle).
+    /// The seq/ABA guard mirroring [`WorkingAdvanceConflict::StaleSeq`].
+    #[error(
+        "stale working seq: open edge row carries snapshot {actual}, caller expected {expected}"
+    )]
+    StaleSeq {
+        /// The packed working snapshot the caller's expectation carried.
+        expected: i64,
+        /// The packed working snapshot the open edge row actually carries.
+        actual: i64,
+    },
+    /// The open edge row's content hashes to a different
+    /// [`crate::traits::edge_content_fingerprint`] than the caller resolved
+    /// against — a concurrent edit changed this edge's content. The locator-less
+    /// drift guard replacing a node's `region_hash` compare.
+    #[error("content_hash drift: open edge row hashes {actual}, caller expected {expected}")]
+    ContentHash {
+        /// The `content_hash` the caller's expectation carried.
+        expected: String,
+        /// The `content_hash` the open edge row actually hashes to.
+        actual: String,
+    },
+    /// No open row exists for the edge identity — it was closed or never
+    /// opened, so an `EdgeClose` has nothing to close.
+    #[error("no open row for the edge identity (closed or never opened)")]
+    NoOpenRow,
+    /// An `EdgeOpen` (mid-session relationship CREATE / move-dest re-link)
+    /// targeted an edge identity that ALREADY has an open row — the anti-clobber
+    /// gate an open asserts (there is no prior row to advance, so finding one is
+    /// a live-path/divergence collision, not a silent overwrite).
+    #[error(
+        "an open row already exists for the edge identity (cannot open a fresh working edge row over it)"
+    )]
+    AlreadyOpen,
+    /// More than one open row shares the edge identity — corrupt version lineage
+    /// (the crate's "at most one open row per identity" invariant is broken);
+    /// surfaced loudly rather than closing an arbitrary one.
+    #[error("multiple open rows for the edge identity (corrupt version lineage)")]
+    MultipleOpenRows,
+    /// One [`crate::traits::Storage::advance_working_set`] batch named the same
+    /// edge identity twice — a double-op on one identity in ONE atomic fold is
+    /// ambiguous, so it is a typed zero-write reject.
+    #[error("edge identity appears more than once in one advance_working_set batch")]
+    DuplicateEdge,
+    /// A [`crate::WorkingSetOp::EdgeOpen`] carried a `version.version_start` that
+    /// is NOT a GDD working band (F-D3s-1a-2 ruling 1): a committed `SCALE`-
+    /// boundary snapshot, or a `<= 0` / negative packed value. An edge open is
+    /// MINT-ONLY (D3s-1a) — it opens a working-band row only — so minting a
+    /// committed/negative edge row THROUGH the working-band leg (bypassing
+    /// `apply`'s guards) is a LOUD zero-write reject (killed probe P2's executed
+    /// `committed(3)` edge-mint bypass).
+    #[error("edge open snapshot {snapshot} is not a GDD working band (committed/negative)")]
+    NonWorkingOpenSnapshot {
+        /// The offending packed `version_start` the edge open carried.
+        snapshot: i64,
+    },
+    /// A [`crate::WorkingSetOp::EdgeClose`] matched a COMMITTED open edge row
+    /// (F-D3s-1a-2 ruling 1): D3s-1a edges are MINT-ONLY, so an edge close targets
+    /// only a WORKING open row this (or a prior) fold opened. Closing a committed
+    /// edge row is `apply`/`promote`'s job — doing it through the working-band leg
+    /// (killed probe P1) is a LOUD zero-write reject, making the mint-only doc TRUE.
+    #[error(
+        "edge close matched a committed open row at {snapshot}; committed closes are apply/promote's job"
+    )]
+    CommittedClose {
+        /// The committed packed `version_start` the matched open row carried.
+        snapshot: i64,
+    },
+    /// A [`crate::WorkingSetOp::EdgeOpen`]'s edge carried a CLOSED window
+    /// (`version.version_end` is `Some`) (F-D3s-1a-2 ruling 3): the open would
+    /// SILENTLY coerce it to an open HEAD row. Rejected LOUD, zero writes.
+    #[error(
+        "edge open leg was handed a closed window (version_end is set); an open mints a HEAD row"
+    )]
+    ClosedOpenWindow,
+    /// A [`crate::WorkingSetOp::EdgeOpen`] tried to land AT or BEHIND the edge
+    /// identity's latest existing window boundary (F-D3s-1a-2 ruling 2, forward
+    /// guard): a backward re-open reintroduces the DL-63-dead overlap (probe S1),
+    /// so it is a LOUD zero-write reject. The open must land STRICTLY forward.
+    #[error(
+        "backward edge open: attempted {attempted} at/behind the identity's latest boundary {latest}"
+    )]
+    BackwardOpen {
+        /// The packed `version_start` the edge open attempted to land at.
+        attempted: i64,
+        /// The identity's latest existing boundary the open failed to clear.
+        latest: i64,
+    },
+    /// A [`crate::WorkingSetOp::EdgeOpen`]'s INSERT collided with an existing
+    /// row's primary key (`version_start` reused) (F-D3s-1a-2 ruling 3): the raw
+    /// libsql `SQLITE_CONSTRAINT_PRIMARYKEY` (1555) / `UNIQUE` (2067) is mapped to
+    /// this typed conflict so a caller branches on it (the forward guard normally
+    /// makes it unreachable; kept as a fail-loud belt-and-suspenders).
+    #[error(
+        "edge open snapshot {snapshot} reuses an existing row's version_start (primary-key/unique conflict)"
+    )]
+    SeqReused {
+        /// The packed `version_start` that collided with an existing row.
+        snapshot: i64,
+    },
+    /// A [`crate::WorkingSetOp::EdgeOpen`] carried a `version_start` whose BAND
+    /// is not the artifact's current SESSION band (DL-73 ruling 2, W11-5b) — the
+    /// edge counterpart of [`WorkingAdvanceConflict::SessionBandMismatch`]. An
+    /// edge mint MUST open at `max(artifact_head_committed_band, 1)` (the DL-73
+    /// ruling-1 in-txn head source); a RETIRED band (below head, P3) or a
+    /// FUTURE/leapfrog band (above head, P7) is a LOUD zero-write reject so a
+    /// mis-predicted `gdd next_working` band can never strand a working edge in a
+    /// band with no committed lineage / an un-promotable retired band. Distinct
+    /// from [`Self::NonWorkingOpenSnapshot`] (non-working VALUE); this rejects a
+    /// working-band value in the WRONG band.
+    #[error(
+        "session-band mismatch: edge open lands in band {got_band} but the artifact session band \
+         is {expected_band} (mint band must equal max(head_committed_band, 1))"
+    )]
+    SessionBandMismatch {
+        /// The artifact's current session band `max(head_committed_band, 1)`.
+        expected_band: i64,
+        /// The band the edge open's `version_start` actually landed in.
+        got_band: i64,
+    },
 }
 
 #[cfg(test)]

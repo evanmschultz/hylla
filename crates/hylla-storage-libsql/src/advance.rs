@@ -44,13 +44,93 @@
 
 use std::collections::HashSet;
 
-use hylla_model::{ChangeSetError, Locator, NodeId, Snapshot, SnapshotWindow, Validate};
+use hylla_model::{
+    ChangeSetError, ConfidenceTier, EdgeError, EdgeFamily, Locator, NodeId, Snapshot,
+    SnapshotWindow, Validate,
+};
+use hylla_storage::error::WorkingEdgeConflict;
+use hylla_storage::traits::{
+    WorkingEdgeClose, WorkingEdgeOpen, WorkingSetOpIdentity, edge_content_fingerprint,
+};
 use hylla_storage::{
     WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingOpen, WorkingSetOp,
 };
 use libsql::{Transaction, TransactionBehavior};
 
+use crate::apply::is_gdd_working_band;
 use crate::{LibsqlError, LibsqlStorage, scope_columns};
+
+/// Storage token for an edge's `confidence_tier` — a local mirror of
+/// `crate::apply::confidence_tier_str` (apply.rs, out of this unit's scope) so
+/// the working-edge INSERT writes the SAME token the committed `apply_edge`
+/// path does; the two must agree byte-for-byte or a later read/promote diverges.
+fn edge_tier_token(tier: ConfidenceTier) -> &'static str {
+    match tier {
+        ConfidenceTier::Extracted => "EXTRACTED",
+        ConfidenceTier::Inferred => "INFERRED",
+        ConfidenceTier::Ambiguous => "AMBIGUOUS",
+    }
+}
+
+/// Parses a stored `confidence_tier` token back into a [`ConfidenceTier`] — the
+/// inverse of [`edge_tier_token`] (mirrors `crate::reads::confidence_tier_from_str`,
+/// out of scope). An unknown token is a corrupt row surfaced LOUD, never coerced.
+fn edge_tier_from_token(raw: &str) -> Result<ConfidenceTier, LibsqlError> {
+    match raw {
+        "EXTRACTED" => Ok(ConfidenceTier::Extracted),
+        "INFERRED" => Ok(ConfidenceTier::Inferred),
+        "AMBIGUOUS" => Ok(ConfidenceTier::Ambiguous),
+        other => Err(LibsqlError::CorruptRow(format!(
+            "unknown edge confidence_tier token: {other:?}"
+        ))),
+    }
+}
+
+/// Builds a [`LibsqlError::WorkingEdgeAdvance`] naming the offending edge
+/// identity with the typed `conflict` — the one place edge CAS rejects are
+/// minted so the identity is never forgotten (edge counterpart of
+/// [`advance_conflict`]).
+fn edge_conflict(
+    scope: &hylla_model::Scope,
+    from: &NodeId,
+    to: &NodeId,
+    edge_family: EdgeFamily,
+    relation_kind: Option<&str>,
+    conflict: WorkingEdgeConflict,
+) -> LibsqlError {
+    let _ = scope; // identity is fully named by (from,to,family,relation_kind); scope selects the row.
+    LibsqlError::WorkingEdgeAdvance {
+        from: from.clone(),
+        to: to.clone(),
+        edge_family,
+        relation_kind: relation_kind.map(str::to_string),
+        conflict: Box::new(conflict),
+    }
+}
+
+/// Rejects a working-band MINT (`Open`/`EdgeOpen`) whose scope is not
+/// [`hylla_model::Scope::Artifact`] (DL-70 ruling 5). The GDD working band is
+/// keyed per-(artifact,branch) — `promote_working`/`reconcile_working_band`
+/// resolve it against an artifact head band — so a `Scope::Corpus` open row is
+/// structurally un-promotable, a typed zero-write reject. Corpus-scope mode-2
+/// metadata is expected to ride the corpus-SENTINEL `ArtifactRef` (an artifact
+/// scope) at the MCP layer (U2 idiom, D3), so a genuine corpus scope reaching
+/// here is a caller bug. Surfaced as a [`LibsqlError::CasDrift`] carrying `id`
+/// with an explicit reason — the existing typed-variant space (DL-70 lane-2
+/// note: reuse rather than add a `StorageError` variant to the sibling lane's
+/// `error.rs`), the same LOUD reject the advance CAS legs already mint.
+fn require_artifact_scope(scope: &hylla_model::Scope, id: &NodeId) -> Result<(), LibsqlError> {
+    if scope.is_corpus() {
+        return Err(LibsqlError::CasDrift {
+            id: id.clone(),
+            detail: "working-band mint requires an artifact-keyed scope, got Scope::Corpus \
+                     (corpus-scope metadata rides the corpus-sentinel ArtifactRef at the MCP \
+                     layer — DL-70 ruling 5)"
+                .to_string(),
+        });
+    }
+    Ok(())
+}
 
 /// Builds a [`LibsqlError::WorkingAdvance`] for `id`'s identity with the typed
 /// `conflict` discriminant — the one place the CAS rejects are minted so the
@@ -63,22 +143,168 @@ fn advance_conflict(id: &NodeId, conflict: WorkingAdvanceConflict) -> LibsqlErro
     }
 }
 
+/// Canonicalizes a signed-zero confidence (`-0.0 → +0.0`) before it is STORED, so
+/// the persisted `edges.confidence` REAL matches the `+0.0` SQLite canonicalizes
+/// a `-0.0` to on write and a later CAS re-hash never drifts (F-D3s-1a-2 ruling
+/// 3). Mirrors [`hylla_storage::traits::edge_content_fingerprint`]'s own
+/// canonicalization so the stored value and the anchor hash always agree.
+fn canonical_confidence(confidence: f32) -> f32 {
+    if confidence == 0.0 { 0.0 } else { confidence }
+}
+
+/// `true` for a libsql primary-key / unique constraint failure (SQLite EXTENDED
+/// codes `SQLITE_CONSTRAINT_PRIMARYKEY` 1555 / `SQLITE_CONSTRAINT_UNIQUE` 2067 —
+/// libsql surfaces the extended code, `local/statement.rs`). An OPEN INSERT that
+/// hits one means the caller reused an existing row's `version_start`; the
+/// forward guard normally prevents it, but a raced re-open must map to a
+/// branchable `SeqReused` conflict rather than an opaque `Backend` (ruling 3).
+fn is_pk_unique_violation(err: &LibsqlError) -> bool {
+    matches!(
+        err,
+        LibsqlError::Backend(libsql::Error::SqliteFailure(code, _)) if *code == 1555 || *code == 2067
+    )
+}
+
+/// Family-conditional validation of an EDGE identity `(edge_family,
+/// relation_kind)` for a [`WorkingSetOp::EdgeClose`] leg (F-D3s-1a-2 ruling 3) —
+/// the close carries raw identity fields (no [`hylla_model::Edge`] to `.validate()`),
+/// so this applies the SAME `Some(non-empty) IFF DependsOn` rule
+/// [`hylla_model::Edge::validate`] enforces. `Some("")` on ANY family is a typed
+/// reject (it ALIASES the empty-string `None` storage sentinel — a close that
+/// means `None` must pass `None`, never the sentinel), so a `''`-carrying close
+/// can never false-match a `None` open row's identity.
+fn validate_edge_identity(
+    edge_family: EdgeFamily,
+    relation_kind: Option<&str>,
+) -> Result<(), EdgeError> {
+    match (edge_family.carries_relation_kind(), relation_kind) {
+        (true, None) => Err(EdgeError::RelationKindRequired),
+        (true, Some("")) => Err(EdgeError::EmptyRelationKind),
+        (true, Some(_)) => Ok(()),
+        (false, Some(_)) => Err(EdgeError::RelationKindForbidden {
+            family: edge_family,
+        }),
+        (false, None) => Ok(()),
+    }
+}
+
 /// Derives the NEW working snapshot (+`first_edit`) an op moves to — for an
 /// advance the row's new `version_start`, for a close the `working(N, next
 /// seq)` its window is closed AT. Seq exhaustion (`seq == SCALE-1`) fails LOUD
-/// via `Snapshot::working`'s range guard, never a silent wrap into band N+1. A
-/// committed expectation opens seq 1 (`first_edit`); a working expectation
-/// bumps the seq by one in the same band. PURE: no DB access — but invoked
-/// inside [`validate_and_plan`] under the fold's IMMEDIATE write lock, so its
-/// reject (like every CAS reject) still lands BEFORE any [`execute_plan`] write
-/// across the whole fold (validate-all-before-any-write).
-fn derive_new_snapshot(expected: Snapshot) -> Result<(Snapshot, bool), LibsqlError> {
-    if expected.is_working() {
+/// via `Snapshot::working`'s range guard, never a silent wrap into band N+1.
+///
+/// The branch is the DL-69 SINGLE-SOURCE [`is_gdd_working_band`] predicate, NOT
+/// `Snapshot::is_working()` (DL-71 M1 fix): `is_working` reports `true` for a
+/// legacy band-0 COMMITTED value (`1..SCALE-1`, e.g. `Snapshot::new(7)` — raw
+/// `7 % SCALE != 0`), so branching on it would treat a committed row as a live
+/// working row and take the IN-PLACE UPDATE leg, DESTROYING committed content
+/// with zero history (product-reachable: a GDD edit on a legacy band-0 corpus).
+/// `is_gdd_working_band` excludes those (`v >= SCALE AND v % SCALE != 0`), so a
+/// band-0/committed/negative expectation takes the FIRST-EDIT leg.
+///
+/// First-edit mints `working(max(head_band, 1), 1)` where `head_band` is the
+/// ARTIFACT SESSION BAND (DL-72 ruling 2) — the artifact's committed HEAD band
+/// read IN-TXN by the caller ([`artifact_head_committed_band`]), NOT the edited
+/// row's OWN band (`expected.band()`, which is ONLY the CAS anchor). This is
+/// load-bearing across sessions: after promote #1 advances HEAD to `N+1`, a
+/// SECOND session's first edit of a not-yet-touched `committed(N)` row must mint
+/// its working row at the CURRENT band `N+1`, never re-mint the retired band `N`
+/// whose `committed(N+1)` mapping already exists — a re-mint makes the edit
+/// un-promotable (promote's `committed(N+1)` mapping conflicts) and reconcile
+/// then deletes it (the executed B2 dead-end). The `max(_, 1)` clamp (DL-71
+/// deviation a) guarantees a REAL working row (`band >= 1`), so a
+/// `committed(0)`/band-0 head can never mint a value-1 FAKE-committed row
+/// (`working(0,1) == 1`, itself off the working band). A working expectation
+/// bumps the seq by one in the SAME band (in-place) — `head_band` is ignored
+/// there. PURE: no DB access — invoked inside [`validate_and_plan`] under the
+/// fold's IMMEDIATE write lock (after the `head_band` read), so its reject (like
+/// every CAS reject) still lands BEFORE any [`execute_plan`] write across the
+/// whole fold (validate-all-before-any-write).
+fn derive_new_snapshot(
+    expected: Snapshot,
+    head_band: i64,
+) -> Result<(Snapshot, bool), LibsqlError> {
+    if is_gdd_working_band(expected) {
         let seq = expected.value() % Snapshot::SCALE;
         Ok((Snapshot::working(expected.band(), seq + 1)?, false))
     } else {
-        Ok((Snapshot::working(expected.band(), 1)?, true))
+        Ok((Snapshot::working(head_band.max(1), 1)?, true))
     }
+}
+
+/// Reads the artifact's committed HEAD band IN-TXN — THE ONE AUTHORITATIVE
+/// head-band source (DL-73 ruling 1, W11-5 structural close). Returns `0` when
+/// the artifact has no committed content yet.
+///
+/// The band is the `MAX` over FIVE committed signals, unioned so NO commit path
+/// can advance committed truth without moving this value (the pre-fix
+/// nodes-`version_start`-only scan missed delete-only / edge-only / EMPTY
+/// promotes, whose committed advance rides the mapping or a `version_end`
+/// boundary with no new `version_start` — the executed P5/P6 dead-end where the
+/// next session re-minted the RETIRED band into an uncommittable edit):
+/// - (a) committed NODE `version_start`s (`% SCALE == 0`);
+/// - (b) committed EDGE `version_start`s (edges are mint-only today but
+///   `promote_working` re-stamps them to `committed(N+1)`, so a delete-only /
+///   edge-only commit's head lives HERE);
+/// - (c) committed `version_END` boundaries (`% SCALE == 0`), nodes AND edges —
+///   a delete-only commit re-stamps its pre-session close to `committed(N+1)`
+///   with NO new `version_start`, so the closed boundary IS the head signal (P5);
+/// - (d) the artifact's `snapshot_versions` mapping bands — an EMPTY promote
+///   advances committed truth ONLY through the write-once mapping (no row moves
+///   at all), so the mapping band is the sole head signal there (P6).
+///
+/// THE GDD SESSION-BAND source (DL-72 ruling 2): [`derive_new_snapshot`] mints a
+/// first edit at `max(head, 1)` so a second session (after promote #1 advanced
+/// HEAD to `N+1`) edits at the CURRENT band, never re-mints a retired band.
+/// Legacy band-0 RAW committed values (`< SCALE`, off a boundary — e.g.
+/// `Snapshot::new(7)`) are EXCLUDED by every `% SCALE == 0` boundary filter, so
+/// they contribute `0` (a band-0 corpus's first session correctly clamps to
+/// band 1). Working rows (`% SCALE != 0`) are structurally excluded on every arm.
+/// Shared by [`promote_working`]'s forward guard ([`crate::promote`]) so the
+/// session-band and the promote-forward definition of "head band" never diverge.
+pub(crate) async fn artifact_head_committed_band(
+    tx: &Transaction,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+) -> Result<i64, LibsqlError> {
+    // ONE union-MAX over the five committed signals. Each inner aggregate yields
+    // exactly one (possibly NULL) row; the outer MAX ignores NULLs, so an
+    // artifact with no committed content on any arm resolves to SQL NULL ⇒ head
+    // band 0. `snapshot_versions` has no `scope_kind` column (it is artifact-
+    // keyed), so its arm keys on `(artifact_id, branch)` alone.
+    let mut rows = tx
+        .query(
+            "SELECT MAX(band) FROM (
+                 SELECT MAX(version_start / ?1) AS band FROM nodes
+                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                    AND version_start % ?1 = 0
+                 UNION ALL
+                 SELECT MAX(version_start / ?1) FROM edges
+                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                    AND version_start % ?1 = 0
+                 UNION ALL
+                 SELECT MAX(version_end / ?1) FROM nodes
+                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                    AND version_end IS NOT NULL AND version_end % ?1 = 0
+                 UNION ALL
+                 SELECT MAX(version_end / ?1) FROM edges
+                  WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                    AND version_end IS NOT NULL AND version_end % ?1 = 0
+                 UNION ALL
+                 SELECT MAX(snapshot / ?1) FROM snapshot_versions
+                  WHERE artifact_id = ?3 AND branch = ?4 AND snapshot % ?1 = 0
+             )",
+            (Snapshot::SCALE, scope_kind, artifact_id, branch),
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .expect("aggregate query returns exactly one row");
+    // MAX over an all-empty union is SQL NULL ⇒ no committed content ⇒ head 0.
+    let head: Option<i64> = row.get(0)?;
+    Ok(head.unwrap_or(0))
 }
 
 /// One node's advance, VALIDATED and ready to WRITE — the output of the CAS
@@ -125,18 +351,56 @@ async fn validate_and_plan(
         return validate_and_plan_open(tx, o).await;
     }
 
-    let id = op.id();
+    // Node-only path: the caller routes edge legs to `validate_and_plan_edge`
+    // BEFORE reaching here, so only `Advance`/`Close` remain.
+    let id = match op {
+        WorkingSetOp::Advance(a) => &a.node.core.id,
+        WorkingSetOp::Close(c) => &c.id,
+        _ => unreachable!(
+            "validate_and_plan is node-only; edge legs route to validate_and_plan_edge"
+        ),
+    };
     let (scope_kind, artifact_id, branch) = scope_columns(op.scope());
     let node_id = id.as_str();
     let expected = op.expected_snapshot();
 
-    let (new_snapshot, first_edit) = derive_new_snapshot(expected)?;
+    // Whether this op creates NEW working state off a committed row (a first-edit
+    // Advance mint OR a first-edit Close of a committed row), decided by the
+    // shared band predicate on the CAS anchor. Both need the session band and the
+    // scope guard; an in-place advance/close on an already-working row needs
+    // neither (its row was minted — and scope-checked — on its first edit).
+    let will_first_edit = !is_gdd_working_band(expected);
+
+    // Working-STATE scope guard (DL-72 ruling 3, extends DL-71 M2): a FIRST-EDIT
+    // advance mints a NEW working row AND a FIRST-EDIT Close of a committed row
+    // closes it INTO the working band — BOTH create working state resolved
+    // per-(artifact,branch) by `promote`/`reconcile`/`abandon`, so a corpus-scoped
+    // committed row would leave structurally un-promotable, artifact-unreachable
+    // state (corpus HEAD loss via the CLOSE hole, M1). Rejected HERE in the CAS
+    // read leg that does NO writes, so the reject lands BEFORE any close/mint
+    // (zero mutation). An in-place advance/close mints/closes nothing new.
+    if will_first_edit {
+        require_artifact_scope(op.scope(), id)?;
+    }
+
+    // SESSION BAND (DL-72 ruling 2): a first edit mints at the artifact's
+    // committed HEAD band read IN-TXN, NOT the edited row's own band. Read only
+    // when needed (an in-place advance/close reuses the row's own working band).
+    let head_band = if will_first_edit {
+        artifact_head_committed_band(tx, scope_kind, artifact_id, branch).await?
+    } else {
+        0 // unused: the working branch of `derive_new_snapshot` ignores it.
+    };
+    let (new_snapshot, first_edit) = derive_new_snapshot(expected, head_band)?;
 
     // CAS gate: read the single open row under the transaction's write lock so
-    // the compare-then-write is race-free.
+    // the compare-then-write is race-free. `kind`/`name`/`content` are read for
+    // the LOCATOR-LESS content-hash anchor (DL-66 1b) — a node with no locator has
+    // no `region_hash`, so its drift guard is `content_fingerprint` instead.
     let mut rows = tx
         .query(
-            "SELECT version_start, locator_json, enrichment_json, veracity FROM nodes
+            "SELECT version_start, locator_json, enrichment_json, veracity, kind, name, content
+             FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NULL",
             (scope_kind, artifact_id, branch, node_id),
@@ -150,6 +414,9 @@ async fn validate_and_plan(
     let locator_json: Option<String> = row.get(1)?;
     let carried_enrichment: Option<String> = row.get(2)?;
     let carried_veracity: Option<f64> = row.get(3)?;
+    let open_kind: String = row.get(4)?;
+    let open_name: String = row.get(5)?;
+    let open_content: Option<String> = row.get(6)?;
 
     // Exactly-one-open-row is the crate's identity invariant; a second open row
     // is corrupt lineage, surfaced loudly rather than advancing an arbitrary
@@ -171,18 +438,43 @@ async fn validate_and_plan(
         ));
     }
 
-    let Some(json) = &locator_json else {
-        return Err(advance_conflict(id, WorkingAdvanceConflict::NoLocator));
-    };
-    let open_locator: Locator = serde_json::from_str(json)?;
-    if &open_locator.region_hash != op.expected_region_hash() {
-        return Err(advance_conflict(
-            id,
-            WorkingAdvanceConflict::RegionHash {
-                expected: op.expected_region_hash().as_str().to_string(),
-                actual: open_locator.region_hash.as_str().to_string(),
-            },
-        ));
+    // Content-drift CAS, split by locator presence (DL-66 1b): a LOCATED row keeps
+    // the `region_hash` OCC unchanged; a LOCATOR-LESS row (a paper root / metadata
+    // node with no byte span) has no `region_hash`, so it CAS-es on its
+    // `content_fingerprint` instead — the same locator-less anchor idiom the
+    // VeracityWrite path uses (DL-44). The caller supplies the expected anchor in
+    // `expected_region_hash` for BOTH cases (region hash when located, content
+    // fingerprint when not); the NoLocator hard-reject is retired.
+    match &locator_json {
+        Some(json) => {
+            let open_locator: Locator = serde_json::from_str(json)?;
+            if &open_locator.region_hash != op.expected_region_hash() {
+                return Err(advance_conflict(
+                    id,
+                    WorkingAdvanceConflict::RegionHash {
+                        expected: op.expected_region_hash().as_str().to_string(),
+                        actual: open_locator.region_hash.as_str().to_string(),
+                    },
+                ));
+            }
+        }
+        None => {
+            let open_hash = hylla_model::content_fingerprint(
+                &open_kind,
+                &open_name,
+                open_content.as_deref(),
+                None,
+            );
+            if &open_hash != op.expected_region_hash() {
+                return Err(advance_conflict(
+                    id,
+                    WorkingAdvanceConflict::ContentHash {
+                        expected: op.expected_region_hash().as_str().to_string(),
+                        actual: open_hash.as_str().to_string(),
+                    },
+                ));
+            }
+        }
     }
 
     Ok(AdvancePlan {
@@ -209,25 +501,99 @@ async fn validate_and_plan_open(
     o: &WorkingOpen,
 ) -> Result<AdvancePlan, LibsqlError> {
     let id = &o.node.core.id;
+    let open_at = o.node.version.version_start;
+
+    // An open mints a fresh HEAD row (`version_end` is written NULL): a caller
+    // that supplied a CLOSED window would have it silently coerced open, so a
+    // `Some(_)` end is a LOUD reject (F-D3s-1a-2 ruling 3).
+    if o.node.version.version_end.is_some() {
+        return Err(advance_conflict(
+            id,
+            WorkingAdvanceConflict::ClosedOpenWindow,
+        ));
+    }
+    // Working-band-only: an open mints WORKING-band content — a committed
+    // (`SCALE`-boundary), a legacy band-0 (`1..SCALE-1`), or a negative snapshot
+    // minted here would bypass `apply`'s committed-write guards (F-D3s-1a-2
+    // ruling 1 + DL-69 ruling 1: `Snapshot::working(0,seq)`-shaped band-0 values
+    // are committed content, NEVER working — the shared `is_gdd_working_band`
+    // single-source is the sole arbiter, kills the probe-P2 node-leg mint bypass).
+    if !is_gdd_working_band(open_at) {
+        return Err(advance_conflict(
+            id,
+            WorkingAdvanceConflict::NonWorkingOpenSnapshot {
+                snapshot: open_at.value(),
+            },
+        ));
+    }
+
     let (scope_kind, artifact_id, branch) = scope_columns(&o.node.core.scope);
 
-    // Anti-clobber gate: the identity must have NO open row (an open mints the
-    // FIRST working row for a fresh/previously-closed identity). Read under the
-    // transaction's write lock so the check-then-insert is race-free.
+    // SESSION-BAND AUTHORITY (DL-73 ruling 2, W11-5b): a working-band mint MUST
+    // open at the artifact's CURRENT session band `max(head_committed_band, 1)`,
+    // read IN-TXN from the ONE authoritative head source ([`artifact_head_committed_band`],
+    // DL-73 ruling 1). A RETIRED band (below head — probe P3: a post-promote open
+    // at `working(1,1)` over head 2, an un-promotable edit reconcile then deletes)
+    // OR a FUTURE/leapfrog band (above head — probe P7: `working(100,1)` over head
+    // 1) is a LOUD zero-write reject BEFORE the anti-clobber/forward read below, so
+    // a mis-predicted band never mints stranded working state. `gdd next_working`
+    // predicts the band caller-side; storage ENFORCES it here (strict equality).
+    let session_band = artifact_head_committed_band(tx, scope_kind, artifact_id, branch)
+        .await?
+        .max(1);
+    if open_at.band() != session_band {
+        return Err(advance_conflict(
+            id,
+            WorkingAdvanceConflict::SessionBandMismatch {
+                expected_band: session_band,
+                got_band: open_at.band(),
+            },
+        ));
+    }
+
+    // Anti-clobber gate (open-row ABSENCE) + FORWARD guard in ONE aggregate read
+    // under the write lock (race-free check-then-insert): the identity must have
+    // NO open row, and the fresh open must land STRICTLY forward of every prior
+    // window boundary (max open `version_start` or max closed `version_end`) — a
+    // backward re-open would put TWO rows in scope at one `as_of` (the DL-63-dead
+    // overlap; runtime-proven probe S1). An all-rows aggregate always returns one
+    // row (counts 0 / MAX NULL for a fresh identity).
     let mut rows = tx
         .query(
-            "SELECT 1 FROM nodes
-             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
-               AND version_end IS NULL",
+            "SELECT
+                 COUNT(*) FILTER (WHERE version_end IS NULL),
+                 MAX(version_start),
+                 MAX(version_end)
+             FROM nodes
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4",
             (scope_kind, artifact_id, branch, id.as_str()),
         )
         .await?;
-    if rows.next().await?.is_some() {
+    let row = rows
+        .next()
+        .await?
+        .expect("aggregate query returns exactly one row");
+    let open_count: i64 = row.get(0)?;
+    let max_start: Option<i64> = row.get(1)?;
+    let max_end: Option<i64> = row.get(2)?;
+    if open_count > 0 {
         return Err(advance_conflict(id, WorkingAdvanceConflict::AlreadyOpen));
+    }
+    // Greatest existing boundary across the identity's (all-closed) lineage.
+    if let Some(latest) = max_start.into_iter().chain(max_end).max()
+        && open_at.value() <= latest
+    {
+        return Err(advance_conflict(
+            id,
+            WorkingAdvanceConflict::BackwardOpen {
+                attempted: open_at.value(),
+                latest,
+            },
+        ));
     }
 
     Ok(AdvancePlan {
-        new_snapshot: o.node.version.version_start,
+        new_snapshot: open_at,
         // An open closes no committed row and mints no history close — it is
         // neither a first-edit advance nor an in-place one.
         first_edit: false,
@@ -310,7 +676,23 @@ async fn insert_working_row(
             veracity,
         ),
     )
-    .await?;
+    .await
+    .map_err(|e| {
+        // A PK/unique collision here = the caller reused an existing row's
+        // `version_start` (the forward guard normally rules this out): map to a
+        // branchable `SeqReused` conflict, never an opaque `Backend` (ruling 3).
+        let err = LibsqlError::from(e);
+        if is_pk_unique_violation(&err) {
+            advance_conflict(
+                &node.core.id,
+                WorkingAdvanceConflict::SeqReused {
+                    snapshot: plan.new_snapshot.value(),
+                },
+            )
+        } else {
+            err
+        }
+    })?;
     Ok(())
 }
 
@@ -325,7 +707,13 @@ async fn execute_plan(
     plan: &AdvancePlan,
 ) -> Result<u64, LibsqlError> {
     let (scope_kind, artifact_id, branch) = scope_columns(op.scope());
-    let node_id = op.id().as_str();
+    // Node-only write leg: the caller routes edge legs to `execute_edge_plan`.
+    let node_id = match op {
+        WorkingSetOp::Advance(a) => a.node.core.id.as_str(),
+        WorkingSetOp::Close(c) => c.id.as_str(),
+        WorkingSetOp::Open(o) => o.node.core.id.as_str(),
+        _ => unreachable!("execute_plan is node-only; edge legs route to execute_edge_plan"),
+    };
     let new_snapshot = plan.new_snapshot;
 
     match op {
@@ -434,6 +822,392 @@ async fn execute_plan(
             .await?;
             Ok(0)
         }
+
+        WorkingSetOp::EdgeOpen(_) | WorkingSetOp::EdgeClose(_) => {
+            unreachable!("execute_plan is node-only; edge legs route to execute_edge_plan")
+        }
+    }
+}
+
+/// One EDGE op's VALIDATED plan (D3s-1a) — the edge counterpart of
+/// [`AdvancePlan`]. An `EdgeOpen` plans a fresh INSERT (`open_start` unused,
+/// `windows_closed = 0`); an `EdgeClose` plans a bare window-close
+/// (`open_start` = the open row's `version_start` CAS guard, `windows_closed =
+/// 1`). Produced by the read leg ([`validate_and_plan_edge`]), consumed by the
+/// write leg ([`execute_edge_plan`]) so all CAS runs before any write.
+struct EdgePlan {
+    /// The working snapshot the row opens at (`EdgeOpen`) or is closed AT
+    /// (`EdgeClose`).
+    new_snapshot: Snapshot,
+    /// The open row's current `version_start` — the `EdgeClose` UPDATE CAS
+    /// guard (`0`/ignored for an `EdgeOpen`, which INSERTs a fresh row).
+    open_start: i64,
+}
+
+/// A validated plan for one fold entry — node ([`AdvancePlan`]) or edge
+/// ([`EdgePlan`]). Keeps the node and edge write legs distinct while letting the
+/// fold hold ONE plans vector aligned 1:1 with `ops`.
+enum OpPlan {
+    /// A node op's plan (advance / close / open).
+    Node(AdvancePlan),
+    /// An edge op's plan (edge-open / edge-close).
+    Edge(EdgePlan),
+}
+
+/// CAS read leg for ONE edge op (`EdgeOpen` OR `EdgeClose`) under `tx`'s write
+/// lock — the edge counterpart of [`validate_and_plan`]. Performs NO writes, so
+/// a reject here (before any [`execute_edge_plan`]) guarantees zero writes
+/// across the fold.
+async fn validate_and_plan_edge(
+    tx: &Transaction,
+    op: &WorkingSetOp,
+) -> Result<EdgePlan, LibsqlError> {
+    match op {
+        WorkingSetOp::EdgeOpen(o) => validate_and_plan_edge_open(tx, o).await,
+        WorkingSetOp::EdgeClose(c) => validate_and_plan_edge_close(tx, c).await,
+        _ => unreachable!(
+            "validate_and_plan_edge is edge-only; node legs route to validate_and_plan"
+        ),
+    }
+}
+
+/// CAS-less read leg for ONE [`WorkingSetOp::EdgeOpen`] (D3s-1a relationship
+/// create / move-dest re-link): asserts the edge identity has NO open row under
+/// `tx`'s write lock — the anti-clobber gate an open runs INSTEAD of a
+/// prior-row compare-and-set. An existing open row is a typed
+/// [`WorkingEdgeConflict::AlreadyOpen`] reject naming the edge; otherwise it
+/// plans a fresh INSERT at the edge's own `version.version_start` (honored
+/// verbatim — see [`WorkingEdgeOpen`]).
+async fn validate_and_plan_edge_open(
+    tx: &Transaction,
+    o: &WorkingEdgeOpen,
+) -> Result<EdgePlan, LibsqlError> {
+    let edge = &o.edge;
+    let open_at = edge.version.version_start;
+    // One place to name this edge identity's reject (closure to avoid repeating
+    // the 5-field spread on every early return).
+    let mk_conflict = |conflict: WorkingEdgeConflict| {
+        edge_conflict(
+            &edge.scope,
+            &edge.from,
+            &edge.to,
+            edge.edge_family,
+            edge.relation_kind.as_deref(),
+            conflict,
+        )
+    };
+
+    // Closed-window reject (silent open-coercion, ruling 3) then working-band-only
+    // reject (mint-only, ruling 1 — kills probe P2's executed committed(3) edge
+    // mint), mirroring the node open leg.
+    if edge.version.version_end.is_some() {
+        return Err(mk_conflict(WorkingEdgeConflict::ClosedOpenWindow));
+    }
+    // Working-band-only via the shared `is_gdd_working_band` single-source (DL-69
+    // ruling 1): committed/negative AND legacy band-0 (`1..SCALE-1`) edge mints
+    // are rejected — the edge working-band leg is mint-only.
+    if !is_gdd_working_band(open_at) {
+        return Err(mk_conflict(WorkingEdgeConflict::NonWorkingOpenSnapshot {
+            snapshot: open_at.value(),
+        }));
+    }
+
+    let (scope_kind, artifact_id, branch) = scope_columns(&edge.scope);
+    let relation_kind = edge.relation_kind.as_deref().unwrap_or("");
+
+    // SESSION-BAND AUTHORITY (DL-73 ruling 2, W11-5b) — the edge counterpart of
+    // the node open gate: an edge mint MUST open at `max(head_committed_band, 1)`,
+    // read IN-TXN from the ONE authoritative head source. A retired band (P3) or a
+    // future/leapfrog band (P7) is a LOUD zero-write reject BEFORE the anti-clobber
+    // read below, so a mis-predicted `next_working` band never strands a working
+    // edge in a band with no committed lineage.
+    let session_band = artifact_head_committed_band(tx, scope_kind, artifact_id, branch)
+        .await?
+        .max(1);
+    if open_at.band() != session_band {
+        return Err(mk_conflict(WorkingEdgeConflict::SessionBandMismatch {
+            expected_band: session_band,
+            got_band: open_at.band(),
+        }));
+    }
+
+    // Anti-clobber gate (open-row ABSENCE) + FORWARD guard in ONE aggregate read
+    // under the write lock: NO open row, and the fresh open lands STRICTLY forward
+    // of every prior boundary (ruling 2, kills probe S1's edge overlap).
+    let mut rows = tx
+        .query(
+            "SELECT
+                 COUNT(*) FILTER (WHERE version_end IS NULL),
+                 MAX(version_start),
+                 MAX(version_end)
+             FROM edges
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7",
+            (
+                scope_kind,
+                artifact_id,
+                branch,
+                edge.from.as_str(),
+                edge.to.as_str(),
+                edge.edge_family.as_str(),
+                relation_kind,
+            ),
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .expect("aggregate query returns exactly one row");
+    let open_count: i64 = row.get(0)?;
+    let max_start: Option<i64> = row.get(1)?;
+    let max_end: Option<i64> = row.get(2)?;
+    if open_count > 0 {
+        return Err(mk_conflict(WorkingEdgeConflict::AlreadyOpen));
+    }
+    if let Some(latest) = max_start.into_iter().chain(max_end).max()
+        && open_at.value() <= latest
+    {
+        return Err(mk_conflict(WorkingEdgeConflict::BackwardOpen {
+            attempted: open_at.value(),
+            latest,
+        }));
+    }
+
+    Ok(EdgePlan {
+        new_snapshot: open_at,
+        open_start: 0,
+    })
+}
+
+/// CAS read leg for ONE [`WorkingSetOp::EdgeClose`] (D3s-1a relationship
+/// delete): reads the edge identity's single open row under `tx`'s write lock
+/// and checks BOTH the working snapshot (`StaleSeq`) AND the
+/// [`edge_content_fingerprint`] (`ContentHash`) — the locator-less drift guard
+/// replacing a node's `region_hash`. Missing ⇒ `NoOpenRow`, duplicated ⇒
+/// `MultipleOpenRows`. Plans the window-close at `working(N, next seq)` derived
+/// from the open row's actual `version_start`.
+async fn validate_and_plan_edge_close(
+    tx: &Transaction,
+    c: &WorkingEdgeClose,
+) -> Result<EdgePlan, LibsqlError> {
+    let (scope_kind, artifact_id, branch) = scope_columns(&c.scope);
+    let relation_kind = c.relation_kind.as_deref().unwrap_or("");
+
+    let mut rows = tx
+        .query(
+            "SELECT version_start, algo_provenance, confidence, confidence_tier FROM edges
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+               AND from_id = ?4 AND to_id = ?5 AND edge_family = ?6 AND relation_kind = ?7
+               AND version_end IS NULL",
+            (
+                scope_kind,
+                artifact_id,
+                branch,
+                c.from.as_str(),
+                c.to.as_str(),
+                c.edge_family.as_str(),
+                relation_kind,
+            ),
+        )
+        .await?;
+
+    let Some(row) = rows.next().await? else {
+        return Err(edge_conflict(
+            &c.scope,
+            &c.from,
+            &c.to,
+            c.edge_family,
+            c.relation_kind.as_deref(),
+            WorkingEdgeConflict::NoOpenRow,
+        ));
+    };
+    let open_start: i64 = row.get(0)?;
+    let algo_provenance: String = row.get(1)?;
+    // Stored f64; f32→f64→f32 round-trips exactly so the re-hash matches the
+    // caller's f32-domain fingerprint.
+    let confidence: f64 = row.get(2)?;
+    let tier_token: String = row.get(3)?;
+
+    // Exactly-one-open-row is the crate's identity invariant.
+    if rows.next().await?.is_some() {
+        return Err(edge_conflict(
+            &c.scope,
+            &c.from,
+            &c.to,
+            c.edge_family,
+            c.relation_kind.as_deref(),
+            WorkingEdgeConflict::MultipleOpenRows,
+        ));
+    }
+
+    // Mint-only (F-D3s-1a-2 ruling 1 + DL-69 ruling 1): an edge close targets a
+    // WORKING open row only. A committed matched row — INCLUDING a legacy band-0
+    // (`1..SCALE-1`) value, which the shared `is_gdd_working_band` single-source
+    // treats as committed, NEVER working — is `apply`/`promote`'s job; closing it
+    // through the working-band leg (probe P1 / the B0-CLOSE shape) is a LOUD
+    // zero-write `CommittedClose`, making the mint-only contract TRUE.
+    if !is_gdd_working_band(Snapshot::new(open_start)) {
+        return Err(edge_conflict(
+            &c.scope,
+            &c.from,
+            &c.to,
+            c.edge_family,
+            c.relation_kind.as_deref(),
+            WorkingEdgeConflict::CommittedClose {
+                snapshot: open_start,
+            },
+        ));
+    }
+
+    // Seq/ABA guard (mirrors the node close's StaleSeq).
+    if open_start != c.expected_snapshot.value() {
+        return Err(edge_conflict(
+            &c.scope,
+            &c.from,
+            &c.to,
+            c.edge_family,
+            c.relation_kind.as_deref(),
+            WorkingEdgeConflict::StaleSeq {
+                expected: c.expected_snapshot.value(),
+                actual: open_start,
+            },
+        ));
+    }
+
+    // Content-hash drift guard: re-hash the open row's content (family +
+    // relation come from the identity we matched on; algo/confidence/tier are
+    // the row's live content) and compare to the caller's anchor.
+    let tier = edge_tier_from_token(&tier_token)?;
+    let open_hash = edge_content_fingerprint(
+        c.edge_family,
+        c.relation_kind.as_deref(),
+        &algo_provenance,
+        confidence as f32,
+        tier,
+    );
+    if open_hash != c.expected_content_hash {
+        return Err(edge_conflict(
+            &c.scope,
+            &c.from,
+            &c.to,
+            c.edge_family,
+            c.relation_kind.as_deref(),
+            WorkingEdgeConflict::ContentHash {
+                expected: c.expected_content_hash.as_str().to_string(),
+                actual: open_hash.as_str().to_string(),
+            },
+        ));
+    }
+
+    // Close AT working(band, next seq) derived from the open row's real
+    // snapshot (a working row bumps its seq; the domain guard fails loud on
+    // seq exhaustion, never a silent wrap). Edges are mint-only: `open_start` is
+    // guaranteed a working-band value (the `CommittedClose` guard above), so this
+    // always takes the seq-bump branch — `head_band` is unused (pass `0`).
+    let (new_snapshot, _first_edit) = derive_new_snapshot(Snapshot::new(open_start), 0)?;
+
+    Ok(EdgePlan {
+        new_snapshot,
+        open_start,
+    })
+}
+
+/// Write leg for ONE already-validated edge op — an `EdgeOpen`'s fresh INSERT
+/// (MINT-ONLY, no window closed) or an `EdgeClose`'s bare window-close (no
+/// successor row). Returns the windows this op closed. MUST only run after every
+/// op in the fold has passed its read-plan leg.
+async fn execute_edge_plan(
+    tx: &Transaction,
+    op: &WorkingSetOp,
+    plan: &EdgePlan,
+) -> Result<u64, LibsqlError> {
+    match op {
+        // EDGEOPEN: INSERT the FIRST working row for the identity at its
+        // caller-derived snapshot. A plain INSERT (never an upsert): the
+        // anti-clobber gate proved no open row, so a PK collision here is a real
+        // invariant break the backend surfaces LOUD.
+        WorkingSetOp::EdgeOpen(o) => {
+            let edge = &o.edge;
+            let (scope_kind, artifact_id, branch) = scope_columns(&edge.scope);
+            let relation_kind = edge.relation_kind.as_deref().unwrap_or("");
+            // Durable external-fact weight — `None` on every production edge
+            // until EG1, round-tripped faithfully regardless (mirrors apply_edge).
+            let veracity = edge.veracity.map(f64::from);
+            tx.execute(
+                "INSERT INTO edges
+                    (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
+                     algo_provenance, confidence, confidence_tier, veracity, version_start, version_end)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL)",
+                (
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    edge.from.as_str(),
+                    edge.to.as_str(),
+                    edge.edge_family.as_str(),
+                    relation_kind,
+                    edge.algo_provenance.as_str(),
+                    // Signed-zero canonicalized on store so a `-0.0` caller never
+                    // drifts against the `+0.0` SQLite persists (ruling 3).
+                    f64::from(canonical_confidence(edge.confidence)),
+                    edge_tier_token(edge.confidence_tier),
+                    veracity,
+                    plan.new_snapshot.value(),
+                ),
+            )
+            .await
+            .map_err(|e| {
+                // PK/unique collision ⇒ reused `version_start` on this identity:
+                // branchable `SeqReused`, never opaque `Backend` (ruling 3).
+                let err = LibsqlError::from(e);
+                if is_pk_unique_violation(&err) {
+                    edge_conflict(
+                        &edge.scope,
+                        &edge.from,
+                        &edge.to,
+                        edge.edge_family,
+                        edge.relation_kind.as_deref(),
+                        WorkingEdgeConflict::SeqReused {
+                            snapshot: plan.new_snapshot.value(),
+                        },
+                    )
+                } else {
+                    err
+                }
+            })?;
+            Ok(0)
+        }
+
+        // EDGECLOSE: close the open row's window at working(N, next seq) with NO
+        // successor row. Forward guard through the domain model (never a raw
+        // `<`); the `version_start = open_start` guard makes a 0-row close
+        // impossible (the CAS already proved the open row).
+        WorkingSetOp::EdgeClose(c) => {
+            let (scope_kind, artifact_id, branch) = scope_columns(&c.scope);
+            let relation_kind = c.relation_kind.as_deref().unwrap_or("");
+            SnapshotWindow::open(c.expected_snapshot).close(plan.new_snapshot)?;
+            tx.execute(
+                "UPDATE edges SET version_end = ?1
+                 WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                   AND from_id = ?5 AND to_id = ?6 AND edge_family = ?7 AND relation_kind = ?8
+                   AND version_start = ?9 AND version_end IS NULL",
+                (
+                    plan.new_snapshot.value(),
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    c.from.as_str(),
+                    c.to.as_str(),
+                    c.edge_family.as_str(),
+                    relation_kind,
+                    plan.open_start,
+                ),
+            )
+            .await?;
+            Ok(1)
+        }
+
+        _ => unreachable!("execute_edge_plan is edge-only; node legs route to execute_plan"),
     }
 }
 
@@ -450,7 +1224,8 @@ impl LibsqlStorage {
     /// - [`LibsqlError::Validation`] if `req.node` fails its own validation
     ///   (checked BEFORE any write — a failure guarantees zero writes).
     /// - [`LibsqlError::WorkingAdvance`] on CAS drift (stale seq, `region_hash`
-    ///   mismatch, no-or-multiple open rows, or an open row with no locator).
+    ///   mismatch / content_hash drift on a locator-less row / no-or-multiple
+    ///   open rows).
     /// - [`LibsqlError::Snapshot`] if the derived new working snapshot would
     ///   exceed the band (`seq == SCALE-1` exhaustion) — fail-loud, never a
     ///   silent wrap into the next committed band.
@@ -471,30 +1246,30 @@ impl LibsqlStorage {
     }
 
     /// Advances/closes a WHOLE SET of GDD working-band ops — one intersection
-    /// fold (DL-9/DL-11) — in ONE `IMMEDIATE` transaction, all-or-nothing. Each
-    /// [`WorkingSetOp`] is an ADVANCE (per-node semantics exactly
-    /// [`Self::advance_working`]) or a CLOSE (a mid-session delete: close the
-    /// open row at `working(N, next seq)`, no successor row); advances and
-    /// closes mix freely. See [`hylla_storage::Storage::advance_working_set`]
-    /// for the port contract.
+    /// fold (DL-9/DL-11 + D3s-1a edges) — in ONE `IMMEDIATE` transaction,
+    /// all-or-nothing. Each [`WorkingSetOp`] is a node ADVANCE/CLOSE/OPEN or an
+    /// edge EDGEOPEN/EDGECLOSE; node and edge legs mix freely. See
+    /// [`hylla_storage::Storage::advance_working_set`] for the port contract.
     ///
-    /// Order is VALIDATE-ALL-BEFORE-ANY-WRITE: empty-set / duplicate-identity /
-    /// node-field validation (advances only — a close has no new node) reject
-    /// BEFORE the transaction opens; then every op's CAS
-    /// ([`validate_and_plan`]) runs under the write lock, and only once the
-    /// ENTIRE set validates does any [`execute_plan`] write fire — so a single
-    /// late drift drops the transaction with ZERO writes across the whole fold.
-    /// Reports align 1:1 with `ops` (input order); a close's report carries
-    /// `closed=true`, `first_edit=false`, `windows_closed=1`.
+    /// Order is VALIDATE-ALL-BEFORE-ANY-WRITE: empty-set / duplicate-identity
+    /// (nodes AND edges, keyed independently) / node-and-edge field validation
+    /// reject BEFORE the transaction opens; then every op's CAS
+    /// ([`validate_and_plan`] for nodes, [`validate_and_plan_edge`] for edges)
+    /// runs under the write lock, and only once the ENTIRE set validates does
+    /// any write fire — so a single late drift drops the transaction with ZERO
+    /// writes across the whole fold. Reports align 1:1 with `ops` (input order);
+    /// a close's report carries `closed=true`, `first_edit=false`,
+    /// `windows_closed=1`; an edge-open's carries `closed=false`,
+    /// `first_edit=false`, `windows_closed=0`.
     ///
     /// # Errors
     /// - [`LibsqlError::WorkingAdvanceEmptySet`] on an empty fold.
     /// - [`LibsqlError::WorkingAdvance`] with
-    ///   [`WorkingAdvanceConflict::DuplicateNode`] if one identity appears
-    ///   twice (across advances AND closes), or any per-op CAS drift
-    ///   discriminant.
-    /// - [`LibsqlError::Validation`] on any advance's invalid node fields;
-    ///   [`LibsqlError::Snapshot`] on seq exhaustion;
+    ///   [`WorkingAdvanceConflict::DuplicateNode`] / [`LibsqlError::WorkingEdgeAdvance`]
+    ///   with [`WorkingEdgeConflict::DuplicateEdge`] if one identity appears
+    ///   twice, or any per-op CAS drift discriminant.
+    /// - [`LibsqlError::Validation`] on any advance's/open's invalid node or
+    ///   edge fields; [`LibsqlError::Snapshot`] on seq exhaustion;
     ///   [`LibsqlError::Backend`]/[`LibsqlError::Json`] on a backend failure.
     pub async fn advance_working_set(
         &self,
@@ -505,35 +1280,101 @@ impl LibsqlStorage {
             return Err(LibsqlError::WorkingAdvanceEmptySet);
         }
 
-        // Reject a fold that names one identity twice (advance OR close): a
-        // double-op on one identity in one atomic call is ambiguous. Keyed on
-        // the PHYSICAL identity columns (matching the row uniqueness the SQL
-        // enforces), all BEFORE any write.
-        let mut seen: HashSet<(&str, &str, &str, &str)> = HashSet::with_capacity(ops.len());
+        // Validate every NEW node/edge BEFORE the dedup pass (DL-69 NIT: validation
+        // precedes dedup so the validated identity is the one deduped). Without this
+        // order a `Contains/None` + `Contains/Some("")` fold would collide on the
+        // `relation_kind.unwrap_or("")` dedup key and mint a `DuplicateEdge` for what
+        // is really a `RelationKindForbidden` VALIDATION fault (`Some("")` on a
+        // family that carries no relation aliases the empty-string `None` sentinel).
+        // Field/identity validation first ⇒ the true `Validation` variant wins. A bad
+        // edit/create is a zero-write reject for the whole fold; a close carries no
+        // new content (nothing to validate — it only closes a window), but an
+        // EdgeClose's raw identity fields MUST still obey the family-conditional
+        // relation_kind rule.
         for op in &ops {
-            let (scope_kind, artifact_id, branch) = scope_columns(op.scope());
-            if !seen.insert((scope_kind, artifact_id, branch, op.id().as_str())) {
-                return Err(advance_conflict(
-                    op.id(),
-                    WorkingAdvanceConflict::DuplicateNode,
-                ));
+            match op {
+                WorkingSetOp::Advance(req) => req
+                    .node
+                    .validate()
+                    .map_err(ChangeSetError::from)
+                    .map_err(LibsqlError::Validation)?,
+                WorkingSetOp::Open(o) => {
+                    // A working-band MINT requires an artifact-keyed scope (DL-70
+                    // ruling 5): the working band is per-(artifact,branch), so a
+                    // corpus-scoped open row would be un-promotable/un-reconcilable
+                    // (no artifact head band to advance). Corpus-scope mode-2
+                    // metadata rides the corpus-SENTINEL ArtifactRef at the MCP
+                    // layer (U2 idiom, D3), which IS artifact-scoped — a genuine
+                    // `Scope::Corpus` open is a typed zero-write reject.
+                    require_artifact_scope(&o.node.core.scope, &o.node.core.id)?;
+                    o.node
+                        .validate()
+                        .map_err(ChangeSetError::from)
+                        .map_err(LibsqlError::Validation)?;
+                }
+                WorkingSetOp::EdgeOpen(o) => {
+                    // Edge working-band mint: same artifact-keyed-scope requirement
+                    // as the node open (DL-70 ruling 5); `from` names the reject.
+                    require_artifact_scope(&o.edge.scope, &o.edge.from)?;
+                    o.edge
+                        .validate()
+                        .map_err(ChangeSetError::from)
+                        .map_err(LibsqlError::Validation)?;
+                }
+                // An EdgeClose carries no `Edge` to `.validate()`, but its raw
+                // identity fields MUST still obey the family-conditional
+                // relation_kind rule — `Some("")` aliasing the `None` sentinel is a
+                // typed reject (F-D3s-1a-2 ruling 3), so a `''`-carrying close can
+                // never false-match a `None` open row.
+                WorkingSetOp::EdgeClose(c) => {
+                    validate_edge_identity(c.edge_family, c.relation_kind.as_deref())
+                        .map_err(ChangeSetError::from)
+                        .map_err(LibsqlError::Validation)?;
+                }
+                WorkingSetOp::Close(_) => {}
             }
         }
 
-        // Validate every ADVANCE's / OPEN's NEW node before opening the
-        // transaction: a bad edit/create is a zero-write reject for the whole
-        // fold. A CLOSE carries no new node (nothing to validate — it only
-        // closes an existing window).
+        // Reject a fold naming one identity twice — NODES and EDGES keyed
+        // INDEPENDENTLY (distinct tables/identity shapes) so a node_id can never
+        // false-collide with an edge endpoint. Keyed on the PHYSICAL identity
+        // columns (matching the row uniqueness the SQL enforces) over the ALREADY-
+        // VALIDATED identities, all BEFORE any write.
+        let mut seen_nodes: HashSet<(&str, &str, &str, &str)> = HashSet::new();
+        let mut seen_edges: HashSet<(&str, &str, &str, &str, &str, &str, &str)> = HashSet::new();
         for op in &ops {
-            let new_node = match op {
-                WorkingSetOp::Advance(req) => Some(&req.node),
-                WorkingSetOp::Open(o) => Some(&o.node),
-                WorkingSetOp::Close(_) => None,
-            };
-            if let Some(node) = new_node {
-                node.validate()
-                    .map_err(ChangeSetError::from)
-                    .map_err(LibsqlError::Validation)?;
+            let (scope_kind, artifact_id, branch) = scope_columns(op.scope());
+            match op.identity() {
+                WorkingSetOpIdentity::Node(id) => {
+                    if !seen_nodes.insert((scope_kind, artifact_id, branch, id.as_str())) {
+                        return Err(advance_conflict(id, WorkingAdvanceConflict::DuplicateNode));
+                    }
+                }
+                WorkingSetOpIdentity::Edge {
+                    from,
+                    to,
+                    edge_family,
+                    relation_kind,
+                } => {
+                    if !seen_edges.insert((
+                        scope_kind,
+                        artifact_id,
+                        branch,
+                        from.as_str(),
+                        to.as_str(),
+                        edge_family.as_str(),
+                        relation_kind.unwrap_or(""),
+                    )) {
+                        return Err(edge_conflict(
+                            op.scope(),
+                            from,
+                            to,
+                            edge_family,
+                            relation_kind,
+                            WorkingEdgeConflict::DuplicateEdge,
+                        ));
+                    }
+                }
             }
         }
 
@@ -546,22 +1387,44 @@ impl LibsqlStorage {
         // returns here and drops `tx`, leaving zero writes across the fold.
         let mut plans = Vec::with_capacity(ops.len());
         for op in &ops {
-            plans.push(validate_and_plan(&tx, op).await?);
+            let plan = match op {
+                WorkingSetOp::EdgeOpen(_) | WorkingSetOp::EdgeClose(_) => {
+                    OpPlan::Edge(validate_and_plan_edge(&tx, op).await?)
+                }
+                _ => OpPlan::Node(validate_and_plan(&tx, op).await?),
+            };
+            plans.push(plan);
         }
 
         // Whole set validated → write every op, then commit atomically.
         let mut reports = Vec::with_capacity(ops.len());
         for (op, plan) in ops.iter().zip(&plans) {
-            let windows_closed = execute_plan(&tx, op, plan).await?;
             let closed = op.is_close();
-            reports.push(WorkingAdvanceReport {
-                new_snapshot: plan.new_snapshot,
-                // A close never inserts a row, so it is never a `first_edit`
-                // even when it closes a committed row (plan.first_edit is set).
-                first_edit: !closed && plan.first_edit,
-                windows_closed,
-                closed,
-            });
+            let report = match plan {
+                OpPlan::Node(node_plan) => {
+                    let windows_closed = execute_plan(&tx, op, node_plan).await?;
+                    WorkingAdvanceReport {
+                        new_snapshot: node_plan.new_snapshot,
+                        // A close never inserts a row, so it is never a
+                        // `first_edit` even when it closes a committed row.
+                        first_edit: !closed && node_plan.first_edit,
+                        windows_closed,
+                        closed,
+                    }
+                }
+                OpPlan::Edge(edge_plan) => {
+                    let windows_closed = execute_edge_plan(&tx, op, edge_plan).await?;
+                    WorkingAdvanceReport {
+                        new_snapshot: edge_plan.new_snapshot,
+                        // Edge legs never carry a node first-edit (no committed→
+                        // working promotion in D3s-1a — mint-only).
+                        first_edit: false,
+                        windows_closed,
+                        closed,
+                    }
+                }
+            };
+            reports.push(report);
         }
 
         tx.commit().await?;
@@ -572,9 +1435,12 @@ impl LibsqlStorage {
 #[cfg(test)]
 mod tests {
     use hylla_model::{
-        ArtifactRef, ChangeSet, Enrichment, EnrichmentStatus, HashHex, Locator, Node, NodeCore,
-        NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
+        ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, Enrichment,
+        EnrichmentStatus, HashHex, Locator, Node, NodeCore, NodeIdBuilder, NodeQuery, Scope,
+        Snapshot, SnapshotPredicate, SnapshotWindow,
     };
+    use hylla_storage::error::WorkingEdgeConflict;
+    use hylla_storage::traits::{WorkingEdgeClose, WorkingEdgeOpen, edge_content_fingerprint};
     use hylla_storage::{
         WorkingAdvance, WorkingAdvanceConflict, WorkingClose, WorkingOpen, WorkingSetOp,
     };
@@ -720,6 +1586,29 @@ mod tests {
         (store, artifact())
     }
 
+    /// Seeds a COMMITTED anchor node at `committed(band)` so the artifact's
+    /// in-txn session head lands at `band` (DL-73/DL-74) — the minimal committed
+    /// content a working-band `Open`/`EdgeOpen` at `band` now requires (mint band
+    /// == `max(head, 1)`, W11-5b). A DISTINCT identity ("anchor") so it never
+    /// collides with the node/edge the test drives, nor appears in `edge_rows` /
+    /// per-id `row_counts` assertions. Real `apply` (never `seed_raw`): the anchor
+    /// is genuine committed content, `committed(band)` off the working band.
+    async fn seed_committed_head(store: &LibsqlStorage, a: &ArtifactRef, band: i64) {
+        store
+            .apply(changeset(
+                a,
+                located_node(
+                    a,
+                    "anchor",
+                    Snapshot::committed(band).unwrap().value(),
+                    "anchor",
+                    REGION_A,
+                ),
+            ))
+            .await
+            .expect("seed committed anchor head");
+    }
+
     async fn row_counts(store: &LibsqlStorage, id: &str) -> (i64, i64, i64) {
         // (total rows, open rows, working-band rows) for the identity.
         let mut rows = store
@@ -841,6 +1730,205 @@ mod tests {
             .expect("committed row query");
         let end: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
         assert_eq!(end, Snapshot::working(2, 1).unwrap().value());
+    }
+
+    /// A corpus-scoped located node opened at raw `snapshot`, named `name` — the
+    /// [`located_node`] twin for the [`Scope::Corpus`] mint-scope-reject probe.
+    fn corpus_node(a: &ArtifactRef, segment: &str, snapshot: i64, name: &str) -> Node {
+        let mut node = located_node(a, segment, snapshot, name, REGION_A);
+        node.core.scope = Scope::Corpus;
+        node
+    }
+
+    /// B0-ADV (DL-71 M1): a LEGACY band-0 COMMITTED open row (`Snapshot::new(7)`,
+    /// raw `7 % SCALE != 0` so `is_working()` lies `true`) must take the
+    /// FIRST-EDIT leg, NOT the in-place UPDATE that would DESTROY committed
+    /// content. The committed row closes, a working successor is minted at
+    /// `working(1,1)` (head band 0 clamped to 1), and `At(new(7))` still resolves
+    /// the ORIGINAL — history preserved. Pre-fix (branch on `is_working`) this row
+    /// was updated in place, `At(7)` returning the edit and zero history rows.
+    #[tokio::test]
+    async fn b0_adv_legacy_band0_committed_first_edits_not_in_place() {
+        let (store, a) = fresh().await;
+        // Legacy band-0 committed content: raw value 7, off any SCALE boundary.
+        store
+            .seed_raw(changeset(
+                &a,
+                located_node(&a, "n", 7, "legacy-committed", REGION_A),
+            ))
+            .await
+            .expect("seed legacy band-0 committed row");
+        let id = NodeIdBuilder::new(&a).segment("n").build();
+
+        let report = store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "n", 0, "band0-edit", REGION_A),
+                expected_snapshot: Snapshot::new(7),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("legacy band-0 first edit");
+
+        assert!(report.first_edit, "band-0 committed value ⇒ FIRST edit");
+        assert_eq!(
+            report.windows_closed, 1,
+            "first edit closes the committed row"
+        );
+        assert_eq!(
+            report.new_snapshot,
+            Snapshot::working(1, 1).unwrap(),
+            "head band 0 clamped to a REAL working band 1"
+        );
+
+        // Two physical rows: the original (now closed) + one open working row —
+        // NEVER one in-place-updated row. (The `working` count is the naive
+        // `% SCALE != 0` modulo, which also counts the legacy band-0 original at
+        // raw value 7 — so it is NOT asserted here; the row IDENTITIES are pinned
+        // by the At/HEAD reads below.)
+        let (total, open, _working) = row_counts(&store, id.as_str()).await;
+        assert_eq!(total, 2, "closed original + minted working successor");
+        assert_eq!(open, 1, "exactly one open row");
+
+        // The original row closed at working(1,1), so it is STILL resolvable at
+        // its committed snapshot — history was preserved, not destroyed.
+        let seen: Vec<_> = futures::StreamExt::collect::<Vec<_>>(futures::StreamExt::map(
+            store.nodes(NodeQuery {
+                scope: Some(Scope::Artifact(a.clone())),
+                snapshot: Some(SnapshotPredicate::at(Snapshot::new(7))),
+                ..Default::default()
+            }),
+            |r| r.expect("row"),
+        ))
+        .await;
+        let orig = seen
+            .iter()
+            .find(|n| n.core.id == id)
+            .expect("original still resolves at At(7)");
+        assert_eq!(orig.core.name.as_str(), "legacy-committed");
+        assert_eq!(orig.version.version_start, Snapshot::new(7));
+    }
+
+    /// C0-FE (DL-71 M1 clamp): a `committed(0)` open row (value 0, head band 0)
+    /// first-edits to a REAL working row (`working(1,1)`, `is_gdd_working_band`),
+    /// NEVER a value-1 FAKE-committed row (`working(0,1) == 1`, itself off the
+    /// working band, which reconcile/promote would mis-classify).
+    #[tokio::test]
+    async fn c0_fe_committed_zero_first_edit_mints_real_working_row() {
+        let (store, a) = fresh().await;
+        store
+            .seed_raw(changeset(&a, located_node(&a, "n", 0, "head0", REGION_A)))
+            .await
+            .expect("seed committed(0) head row");
+
+        let report = store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "n", 0, "edit", REGION_A),
+                expected_snapshot: Snapshot::committed(0).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("committed(0) first edit");
+
+        assert!(report.first_edit, "committed(0) ⇒ first edit");
+        assert_eq!(
+            report.new_snapshot,
+            Snapshot::working(1, 1).unwrap(),
+            "band 0 clamped to a REAL working band, not working(0,1)==1"
+        );
+        assert!(
+            is_gdd_working_band(report.new_snapshot),
+            "minted successor is a REAL working-band row, not a value-1 fake-committed"
+        );
+        assert_ne!(
+            report.new_snapshot,
+            Snapshot::new(1),
+            "the clamp precludes the value-1 fake-committed successor"
+        );
+    }
+
+    /// CORPUS-ADV (DL-71 M2): a FIRST-EDIT advance MINTS a working row, so a
+    /// corpus-scoped committed row is a typed [`LibsqlError::CasDrift`] reject
+    /// (structurally un-promotable) BEFORE any close/mint — zero mutation. Closes
+    /// the gap where `require_artifact_scope` covered only `Open`/`EdgeOpen`.
+    #[tokio::test]
+    async fn corpus_adv_first_edit_rejects_and_writes_nothing() {
+        let (store, a) = fresh().await;
+        let committed = Snapshot::committed(2).unwrap().value();
+        store
+            .seed_raw(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![corpus_node(&a, "n", committed, "corpus-committed")],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed corpus committed row");
+        let id = NodeIdBuilder::new(&a).segment("n").build();
+
+        let err = store
+            .advance_working(WorkingAdvance {
+                node: corpus_node(&a, "n", 0, "corpus-edit"),
+                expected_snapshot: Snapshot::committed(2).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect_err("corpus first-edit advance must reject");
+        assert!(
+            matches!(&err, LibsqlError::CasDrift { id: rid, .. } if *rid == id),
+            "expected a CasDrift naming the node, got {err:?}"
+        );
+
+        // Zero mutation: the committed corpus row is untouched (still one open row
+        // at the committed snapshot — no close, no minted working successor).
+        let (total, open, working) = row_counts(&store, id.as_str()).await;
+        assert_eq!(
+            (total, open, working),
+            (1, 1, 0),
+            "rejected advance wrote nothing"
+        );
+    }
+
+    /// CORPUS-CLOSE (DL-72 ruling 3 / M1): a FIRST-EDIT Close of a corpus-scoped
+    /// COMMITTED row is a typed [`LibsqlError::CasDrift`] reject with ZERO writes.
+    /// The working-STATE scope guard now covers first-edit CLOSES (closing a
+    /// committed row INTO the working band), not just mints — pre-fix the guard
+    /// fired on `Open`/`EdgeOpen`/first-edit-Advance only, so a corpus Close
+    /// closed the committed row into an artifact-unreachable working band
+    /// (corpus HEAD loss). Because the state is refused up front, abandon/reconcile
+    /// are never needed.
+    #[tokio::test]
+    async fn corpus_close_of_committed_rejects_and_writes_nothing() {
+        let (store, a) = fresh().await;
+        let committed = Snapshot::committed(2).unwrap().value();
+        store
+            .seed_raw(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![corpus_node(&a, "n", committed, "corpus-committed")],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed corpus committed row");
+        let id = NodeIdBuilder::new(&a).segment("n").build();
+
+        let err = store
+            .advance_working_set(vec![WorkingSetOp::Close(WorkingClose {
+                scope: Scope::Corpus,
+                id: id.clone(),
+                expected_snapshot: Snapshot::committed(2).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })])
+            .await
+            .expect_err("corpus first-edit close must reject");
+        assert!(
+            matches!(&err, LibsqlError::CasDrift { id: rid, .. } if *rid == id),
+            "expected a CasDrift naming the node, got {err:?}"
+        );
+
+        // Zero mutation: the committed corpus row is untouched (one open row, not
+        // closed into the working band).
+        let (total, open, _working) = row_counts(&store, id.as_str()).await;
+        assert_eq!((total, open), (1, 1), "rejected close wrote nothing");
     }
 
     /// A stale expected snapshot is a typed `StaleSeq` reject with zero writes.
@@ -1651,6 +2739,53 @@ mod tests {
         );
     }
 
+    /// DL-70 ruling 5: a working-band MINT (`Open` / `EdgeOpen`) REQUIRES an
+    /// artifact-keyed scope. A `Scope::Corpus` open is a typed zero-write reject
+    /// (the working band is per-(artifact,branch); a corpus-scoped working row is
+    /// structurally un-promotable/un-reconcilable). Corpus-scope metadata rides
+    /// the corpus-SENTINEL `ArtifactRef` (an artifact scope) at the MCP layer, so
+    /// a genuine `Scope::Corpus` reaching the port is a caller bug. Nodes AND
+    /// edges; the reject fires in the pre-txn validation pass, so zero writes.
+    #[tokio::test]
+    async fn working_open_requires_artifact_scope_corpus_is_typed_reject() {
+        let (store, a) = fresh().await;
+
+        // Node open carrying `Scope::Corpus`.
+        let mut node = located_node(
+            &a,
+            "n",
+            Snapshot::working(1, 1).unwrap().value(),
+            "seed",
+            REGION_A,
+        );
+        node.core.scope = Scope::Corpus;
+        let node_id = node.core.id.clone();
+        let err = store
+            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node })])
+            .await
+            .expect_err("a corpus-scoped node open must reject");
+        assert!(
+            matches!(err, LibsqlError::CasDrift { id, .. } if id == node_id),
+            "node open reject must be CasDrift naming the node"
+        );
+
+        // Edge open carrying `Scope::Corpus`.
+        let mut edge = dep_edge(&a, "f", "t", Snapshot::working(1, 1).unwrap().value());
+        edge.scope = Scope::Corpus;
+        let from = edge.from.clone();
+        let err = store
+            .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge })])
+            .await
+            .expect_err("a corpus-scoped edge open must reject");
+        assert!(
+            matches!(err, LibsqlError::CasDrift { id, .. } if id == from),
+            "edge open reject must be CasDrift naming the edge's from"
+        );
+
+        // Pre-txn reject ⇒ zero rows for the identity.
+        assert_eq!(row_counts(&store, node_id.as_str()).await, (0, 0, 0));
+    }
+
     /// A move-shaped fold — CLOSE the source open row + OPEN a fresh destination
     /// — commits in ONE atomic txn: the source goes to zero open rows (closed),
     /// the destination gains one fresh open working row, reports align 1:1.
@@ -1701,6 +2836,1176 @@ mod tests {
             row_counts(&store, dst_id.as_str()).await,
             (1, 1, 1),
             "dest: one fresh open working row"
+        );
+    }
+
+    // ---- D3s-1a: edge working-band substrate ----
+
+    /// A `depends_on/calls` edge between `from_seg`→`to_seg` opened at packed
+    /// `snapshot`. Shared shape for the edge working-band tests.
+    fn dep_edge(a: &ArtifactRef, from_seg: &str, to_seg: &str, snapshot: i64) -> Edge {
+        Edge {
+            from: NodeIdBuilder::new(a).segment(from_seg).build(),
+            to: NodeIdBuilder::new(a).segment(to_seg).build(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("calls".into()),
+            scope: Scope::Artifact(a.clone()),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 0.9,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(Snapshot::new(snapshot)),
+        }
+    }
+
+    /// The caller-side [`edge_content_fingerprint`] of `e` — the anchor an
+    /// `EdgeClose` must carry (byte-identical to what the adapter re-hashes off
+    /// the stored row).
+    fn edge_hash(e: &Edge) -> HashHex {
+        edge_content_fingerprint(
+            e.edge_family,
+            e.relation_kind.as_deref(),
+            &e.algo_provenance,
+            e.confidence,
+            e.confidence_tier,
+        )
+    }
+
+    /// An [`WorkingSetOp::EdgeOpen`] fold entry opening a fresh working edge row.
+    fn edge_open_op(
+        a: &ArtifactRef,
+        from_seg: &str,
+        to_seg: &str,
+        open_at: Snapshot,
+    ) -> WorkingSetOp {
+        WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            edge: dep_edge(a, from_seg, to_seg, open_at.value()),
+        })
+    }
+
+    /// An [`WorkingSetOp::EdgeClose`] fold entry for `from_seg`→`to_seg`.
+    fn edge_close_op(
+        a: &ArtifactRef,
+        from_seg: &str,
+        to_seg: &str,
+        expected: Snapshot,
+        expected_content_hash: HashHex,
+    ) -> WorkingSetOp {
+        WorkingSetOp::EdgeClose(WorkingEdgeClose {
+            scope: Scope::Artifact(a.clone()),
+            from: NodeIdBuilder::new(a).segment(from_seg).build(),
+            to: NodeIdBuilder::new(a).segment(to_seg).build(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("calls".to_string()),
+            expected_snapshot: expected,
+            expected_content_hash,
+        })
+    }
+
+    /// Raw `(version_start, version_end)` rows for an edge identity, ordered by
+    /// `version_start` — the field-level state a zero-write/round-trip assertion
+    /// checks (avoids depending on the reader's dangling/snapshot semantics).
+    async fn edge_rows(
+        store: &LibsqlStorage,
+        from_seg: &str,
+        to_seg: &str,
+    ) -> Vec<(i64, Option<i64>)> {
+        let mut rows = store
+            .conn
+            .query(
+                "SELECT version_start, version_end FROM edges
+                 WHERE from_id LIKE ?1 AND to_id LIKE ?2 ORDER BY version_start ASC",
+                (format!("%{from_seg}"), format!("%{to_seg}")),
+            )
+            .await
+            .expect("edge-row query");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("row") {
+            out.push((
+                row.get(0).expect("version_start"),
+                row.get(1).expect("version_end"),
+            ));
+        }
+        out
+    }
+
+    /// EDGE OPEN round-trip: a fresh working edge row is visible at HEAD (open,
+    /// at its working snapshot) yet invisible at a committed `as_of` — the
+    /// mint-only substrate's core guarantee.
+    #[tokio::test]
+    async fn edge_open_round_trip_visible_at_head_invisible_at_committed() {
+        let (store, a) = fresh().await;
+        // Seed committed endpoint nodes so the edge is not dangling-filtered by
+        // the reader at HEAD.
+        let committed = Snapshot::committed(2).unwrap().value();
+        for seg in ["f", "t"] {
+            store
+                .apply(changeset(
+                    &a,
+                    located_node(&a, seg, committed, seg, REGION_A),
+                ))
+                .await
+                .expect("seed endpoint node");
+        }
+        let working = Snapshot::working(2, 1).unwrap();
+
+        let reports = store
+            .advance_working_set(vec![edge_open_op(&a, "f", "t", working)])
+            .await
+            .expect("edge open commits");
+        assert_eq!(reports.len(), 1);
+        assert!(
+            !reports[0].closed && !reports[0].first_edit && reports[0].windows_closed == 0,
+            "edge open: closed=false, first_edit=false, windows_closed=0"
+        );
+        assert_eq!(
+            reports[0].new_snapshot, working,
+            "opened at its working snapshot"
+        );
+
+        // Raw row state: exactly one OPEN working row at working(2,1).
+        assert_eq!(
+            edge_rows(&store, "f", "t").await,
+            vec![(working.value(), None)],
+            "one open working edge row at working(2,1)"
+        );
+
+        // Reader HEAD sees it.
+        let scope = Scope::Artifact(a.clone());
+        let head: Vec<Edge> = futures::StreamExt::collect::<Vec<_>>(futures::StreamExt::map(
+            store.edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            }),
+            |r| r.expect("edge"),
+        ))
+        .await;
+        assert_eq!(head.len(), 1, "working edge visible at HEAD");
+        assert_eq!(head[0].version.version_start, working);
+
+        // Reader as_of committed(2) does NOT — the working row sits above the band.
+        let as_of: Vec<Edge> = futures::StreamExt::collect::<Vec<_>>(futures::StreamExt::map(
+            store.edges(EdgeQuery {
+                scope: Some(scope),
+                snapshot: Some(SnapshotPredicate::at(Snapshot::committed(2).unwrap())),
+                ..Default::default()
+            }),
+            |r| r.expect("edge"),
+        ))
+        .await;
+        assert!(
+            as_of.is_empty(),
+            "working edge invisible at committed(2) as_of"
+        );
+    }
+
+    /// EDGE CLOSE: closes the open working edge window at `working(N, next seq)`
+    /// with NO successor row, so the relationship is gone at HEAD.
+    #[tokio::test]
+    async fn edge_close_removes_open_window() {
+        let (store, a) = fresh().await;
+        // Seed committed head band 2 so the working(2,x) edge open is session-band
+        // legal (DL-73 r2); the test still discriminates that an EdgeClose retires
+        // the OPEN working window at working(2,2) with no successor row.
+        seed_committed_head(&store, &a, 2).await;
+        let working = Snapshot::working(2, 1).unwrap();
+        let e = dep_edge(&a, "f", "t", working.value());
+        store
+            .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                edge: e.clone(),
+            })])
+            .await
+            .expect("edge open");
+
+        let reports = store
+            .advance_working_set(vec![edge_close_op(&a, "f", "t", working, edge_hash(&e))])
+            .await
+            .expect("edge close commits");
+        assert_eq!(reports.len(), 1);
+        assert!(
+            reports[0].closed && !reports[0].first_edit && reports[0].windows_closed == 1,
+            "edge close: closed=true, first_edit=false, windows_closed=1"
+        );
+        assert_eq!(
+            reports[0].new_snapshot,
+            Snapshot::working(2, 2).unwrap(),
+            "closed AT working(2,2)"
+        );
+
+        // The single row is now CLOSED at working(2,2); zero open rows.
+        assert_eq!(
+            edge_rows(&store, "f", "t").await,
+            vec![(
+                working.value(),
+                Some(Snapshot::working(2, 2).unwrap().value())
+            )],
+            "the working edge row is closed, no successor"
+        );
+    }
+
+    /// EDGE OPEN over an identity that ALREADY has an open row is the typed
+    /// `AlreadyOpen` reject with ZERO writes (anti-clobber gate).
+    #[tokio::test]
+    async fn edge_open_conflict_when_open_row_exists() {
+        let (store, a) = fresh().await;
+        // Seed a COMMITTED open edge row via apply.
+        let committed = Snapshot::committed(2).unwrap().value();
+        store
+            .apply(ChangeSet {
+                scope: Scope::Artifact(a.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: vec![dep_edge(&a, "f", "t", committed)],
+            })
+            .await
+            .expect("seed committed edge");
+
+        let err = store
+            .advance_working_set(vec![edge_open_op(
+                &a,
+                "f",
+                "t",
+                Snapshot::working(2, 1).unwrap(),
+            )])
+            .await
+            .expect_err("open over an existing open row must reject");
+        assert!(matches!(
+            err,
+            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+                if matches!(*conflict, WorkingEdgeConflict::AlreadyOpen)
+        ));
+        // Zero writes: still exactly the committed open row.
+        assert_eq!(
+            edge_rows(&store, "f", "t").await,
+            vec![(committed, None)],
+            "rejected open wrote nothing"
+        );
+    }
+
+    /// EDGE CLOSE of an identity with NO open row is the typed `NoOpenRow`
+    /// reject with zero writes.
+    #[tokio::test]
+    async fn edge_close_absent_is_no_open_row() {
+        let (store, a) = fresh().await;
+        let e = dep_edge(&a, "f", "t", Snapshot::working(2, 1).unwrap().value());
+        let err = store
+            .advance_working_set(vec![edge_close_op(
+                &a,
+                "f",
+                "t",
+                Snapshot::working(2, 1).unwrap(),
+                edge_hash(&e),
+            )])
+            .await
+            .expect_err("close of an absent edge must reject");
+        assert!(matches!(
+            err,
+            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+                if matches!(*conflict, WorkingEdgeConflict::NoOpenRow)
+        ));
+        assert!(
+            edge_rows(&store, "f", "t").await.is_empty(),
+            "no rows created"
+        );
+    }
+
+    /// EDGE CLOSE with a drifted content hash is the typed `ContentHash` reject
+    /// with zero writes (the locator-less drift guard).
+    #[tokio::test]
+    async fn edge_close_hash_mismatch_is_content_hash_conflict() {
+        let (store, a) = fresh().await;
+        // Committed head band 2 ⇒ working(2,1) edge open is session-band legal
+        // (DL-73 r2); the test still discriminates the ContentHash drift reject.
+        seed_committed_head(&store, &a, 2).await;
+        let working = Snapshot::working(2, 1).unwrap();
+        store
+            .advance_working_set(vec![edge_open_op(&a, "f", "t", working)])
+            .await
+            .expect("edge open");
+
+        let err = store
+            .advance_working_set(vec![edge_close_op(
+                &a,
+                "f",
+                "t",
+                working,
+                HashHex::parse("0000000000000000").unwrap(),
+            )])
+            .await
+            .expect_err("a content-hash drift must reject");
+        assert!(matches!(
+            err,
+            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+                if matches!(*conflict, WorkingEdgeConflict::ContentHash { .. })
+        ));
+        // Zero writes: the open working row is byte-intact.
+        assert_eq!(
+            edge_rows(&store, "f", "t").await,
+            vec![(working.value(), None)],
+            "rejected close wrote nothing"
+        );
+    }
+
+    /// EDGE CLOSE with a stale expected snapshot is the typed `StaleSeq` reject.
+    #[tokio::test]
+    async fn edge_close_stale_seq_is_typed_reject() {
+        let (store, a) = fresh().await;
+        // Committed head band 2 ⇒ the working(2,2) edge open is session-band legal
+        // (DL-73 r2); the test still discriminates the StaleSeq reject.
+        seed_committed_head(&store, &a, 2).await;
+        // Open at working(2,2) so an expectation of (2,1) is stale.
+        let open_at = Snapshot::working(2, 2).unwrap();
+        let e = dep_edge(&a, "f", "t", open_at.value());
+        store
+            .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                edge: e.clone(),
+            })])
+            .await
+            .expect("edge open");
+
+        let err = store
+            .advance_working_set(vec![edge_close_op(
+                &a,
+                "f",
+                "t",
+                Snapshot::working(2, 1).unwrap(),
+                edge_hash(&e),
+            )])
+            .await
+            .expect_err("a stale seq must reject");
+        assert!(matches!(
+            err,
+            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+                if matches!(*conflict, WorkingEdgeConflict::StaleSeq { expected, actual }
+                    if expected == Snapshot::working(2, 1).unwrap().value()
+                        && actual == open_at.value())
+        ));
+    }
+
+    /// A fold naming the same EDGE identity twice is a typed `DuplicateEdge`
+    /// reject with zero writes (keyed independently of node identities).
+    #[tokio::test]
+    async fn edge_duplicate_in_fold_is_typed_reject() {
+        let (store, a) = fresh().await;
+        let err = store
+            .advance_working_set(vec![
+                edge_open_op(&a, "f", "t", Snapshot::working(2, 1).unwrap()),
+                edge_open_op(&a, "f", "t", Snapshot::working(2, 1).unwrap()),
+            ])
+            .await
+            .expect_err("a duplicate edge identity must reject");
+        assert!(matches!(
+            err,
+            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+                if matches!(*conflict, WorkingEdgeConflict::DuplicateEdge)
+        ));
+        assert!(
+            edge_rows(&store, "f", "t").await.is_empty(),
+            "duplicate reject wrote nothing"
+        );
+    }
+
+    /// A MIXED node + edge fold commits atomically: a node first-edit advance and
+    /// an edge open land together in ONE transaction, reports input-aligned.
+    #[tokio::test]
+    async fn mixed_node_and_edge_fold_commits_atomically() {
+        let (store, a) = fresh().await;
+        let committed = Snapshot::committed(2).unwrap().value();
+        // Seed a committed node "n" (first-edit target) and endpoint "t".
+        for seg in ["n", "t"] {
+            store
+                .apply(changeset(
+                    &a,
+                    located_node(&a, seg, committed, seg, REGION_A),
+                ))
+                .await
+                .expect("seed committed node");
+        }
+
+        let reports = store
+            .advance_working_set(vec![
+                adv_op(&a, "n", Snapshot::committed(2).unwrap(), REGION_A),
+                edge_open_op(&a, "n", "t", Snapshot::working(2, 1).unwrap()),
+            ])
+            .await
+            .expect("mixed fold commits");
+        assert_eq!(reports.len(), 2, "one report per op, input-aligned");
+        assert!(reports[0].first_edit, "node c: committed ⇒ first edit");
+        assert!(
+            !reports[1].closed && !reports[1].first_edit && reports[1].windows_closed == 0,
+            "edge open leg"
+        );
+        assert_eq!(
+            edge_rows(&store, "n", "t").await,
+            vec![(Snapshot::working(2, 1).unwrap().value(), None)],
+            "the edge opened in the same fold"
+        );
+    }
+
+    // ---- F-D3s-1a-2: working-band-only + forward + framing fixes ----
+
+    /// Ruling 1 (node Open leg, probe P2 shape): a node OPEN at a COMMITTED
+    /// snapshot is a typed `NonWorkingOpenSnapshot` reject with zero writes — an
+    /// open mints WORKING-band content only, never committed content through the
+    /// working-band leg (which would bypass `apply`'s committed-write guards).
+    #[tokio::test]
+    async fn node_open_at_committed_snapshot_is_non_working_reject() {
+        let (store, a) = fresh().await;
+        let committed = Snapshot::committed(3).unwrap();
+        let err = store
+            .advance_working_set(vec![open_op(&a, "n", committed, REGION_A)])
+            .await
+            .expect_err("a committed open snapshot must reject");
+        assert!(matches!(
+            err,
+            LibsqlError::WorkingAdvance {
+                conflict: WorkingAdvanceConflict::NonWorkingOpenSnapshot { snapshot },
+                ..
+            } if snapshot == committed.value()
+        ));
+        let (total, ..) =
+            row_counts(&store, NodeIdBuilder::new(&a).segment("n").build().as_str()).await;
+        assert_eq!(total, 0, "rejected open wrote nothing");
+    }
+
+    /// Ruling 1 (node Open leg): a NEGATIVE snapshot is not a working band either
+    /// — typed `NonWorkingOpenSnapshot`, zero writes.
+    #[tokio::test]
+    async fn node_open_at_negative_snapshot_is_non_working_reject() {
+        let (store, a) = fresh().await;
+        let neg = Snapshot::new(-5);
+        let err = store
+            .advance_working_set(vec![open_op(&a, "n", neg, REGION_A)])
+            .await
+            .expect_err("a negative open snapshot must reject");
+        assert!(matches!(
+            err,
+            LibsqlError::WorkingAdvance {
+                conflict: WorkingAdvanceConflict::NonWorkingOpenSnapshot { snapshot },
+                ..
+            } if snapshot == -5
+        ));
+    }
+
+    /// Ruling 3 (node Open leg): an open carrying a CLOSED window
+    /// (`version_end: Some`) is a typed `ClosedOpenWindow` reject — never a
+    /// silent coercion of the caller's end to an open HEAD row.
+    #[tokio::test]
+    async fn node_open_with_closed_window_is_rejected() {
+        let (store, a) = fresh().await;
+        let mut node = located_node(
+            &a,
+            "n",
+            Snapshot::working(2, 1).unwrap().value(),
+            "new",
+            REGION_A,
+        );
+        node.version.version_end = Some(Snapshot::working(2, 2).unwrap());
+        let err = store
+            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node })])
+            .await
+            .expect_err("a closed-window open must reject");
+        assert!(matches!(
+            err,
+            LibsqlError::WorkingAdvance {
+                conflict: WorkingAdvanceConflict::ClosedOpenWindow,
+                ..
+            }
+        ));
+    }
+
+    /// Ruling 2 (node Open leg, probe S1 shape): open working(2,5) → close (2,6)
+    /// → re-open working(2,4). The backward re-open lands AT/BEHIND the closed
+    /// history's max boundary, so it is a typed `BackwardOpen` reject — never the
+    /// TWO-rows-at-one-`as_of` overlap S1 produced.
+    #[tokio::test]
+    async fn node_backward_reopen_after_close_is_rejected() {
+        let (store, a) = fresh().await;
+        // Committed head band 2 ⇒ the working(2,x) opens are session-band legal
+        // (DL-73 r2); the test still discriminates the BackwardOpen forward-guard
+        // reject (a re-open at/behind the closed history boundary).
+        seed_committed_head(&store, &a, 2).await;
+        let id = NodeIdBuilder::new(&a).segment("n").build();
+        // Open at working(2,5), then close it (→ closed at working(2,6)).
+        store
+            .advance_working_set(vec![open_op(
+                &a,
+                "n",
+                Snapshot::working(2, 5).unwrap(),
+                REGION_A,
+            )])
+            .await
+            .expect("open working(2,5)");
+        store
+            .advance_working_set(vec![close_op(
+                &a,
+                "n",
+                Snapshot::working(2, 5).unwrap(),
+                REGION_A,
+            )])
+            .await
+            .expect("close at working(2,6)");
+        // Re-open BEHIND the closed boundary.
+        let err = store
+            .advance_working_set(vec![open_op(
+                &a,
+                "n",
+                Snapshot::working(2, 4).unwrap(),
+                REGION_A,
+            )])
+            .await
+            .expect_err("a backward re-open must reject");
+        assert!(matches!(
+            err,
+            LibsqlError::WorkingAdvance {
+                conflict: WorkingAdvanceConflict::BackwardOpen { attempted, latest },
+                ..
+            } if attempted == Snapshot::working(2, 4).unwrap().value()
+                && latest == Snapshot::working(2, 6).unwrap().value()
+        ));
+        // Only the original closed row exists — the backward re-open wrote nothing.
+        let (total, open, _) = row_counts(&store, id.as_str()).await;
+        assert_eq!((total, open), (1, 0), "backward re-open wrote nothing");
+    }
+
+    /// Ruling 1 (edge EdgeOpen leg, probe P2 exact shape): an edge OPEN at a
+    /// COMMITTED snapshot is a typed `NonWorkingOpenSnapshot` reject, zero writes
+    /// — the executed `committed(3)` edge-mint-through-advance bypass, now dead.
+    #[tokio::test]
+    async fn edge_open_at_committed_snapshot_is_non_working_reject() {
+        let (store, a) = fresh().await;
+        let committed = Snapshot::committed(3).unwrap();
+        let err = store
+            .advance_working_set(vec![edge_open_op(&a, "f", "t", committed)])
+            .await
+            .expect_err("a committed edge open must reject");
+        assert!(matches!(
+            err,
+            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+                if matches!(*conflict, WorkingEdgeConflict::NonWorkingOpenSnapshot { snapshot } if snapshot == committed.value())
+        ));
+        assert!(
+            edge_rows(&store, "f", "t").await.is_empty(),
+            "rejected edge open wrote nothing"
+        );
+    }
+
+    /// Ruling 3 (edge EdgeOpen leg): a CLOSED-window edge open is a typed
+    /// `ClosedOpenWindow` reject.
+    #[tokio::test]
+    async fn edge_open_with_closed_window_is_rejected() {
+        let (store, a) = fresh().await;
+        let mut edge = dep_edge(&a, "f", "t", Snapshot::working(2, 1).unwrap().value());
+        edge.version.version_end = Some(Snapshot::working(2, 2).unwrap());
+        let err = store
+            .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge })])
+            .await
+            .expect_err("a closed-window edge open must reject");
+        assert!(matches!(
+            err,
+            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+                if matches!(*conflict, WorkingEdgeConflict::ClosedOpenWindow)
+        ));
+    }
+
+    /// Ruling 2 (edge EdgeOpen leg, probe S1): backward edge re-open after a
+    /// close is a typed `BackwardOpen` reject.
+    #[tokio::test]
+    async fn edge_backward_reopen_after_close_is_rejected() {
+        let (store, a) = fresh().await;
+        // Committed head band 2 ⇒ the working(2,x) edge opens are session-band
+        // legal (DL-73 r2); the test still discriminates the edge BackwardOpen.
+        seed_committed_head(&store, &a, 2).await;
+        store
+            .advance_working_set(vec![edge_open_op(
+                &a,
+                "f",
+                "t",
+                Snapshot::working(2, 5).unwrap(),
+            )])
+            .await
+            .expect("open edge working(2,5)");
+        store
+            .advance_working_set(vec![edge_close_op(
+                &a,
+                "f",
+                "t",
+                Snapshot::working(2, 5).unwrap(),
+                edge_hash(&dep_edge(
+                    &a,
+                    "f",
+                    "t",
+                    Snapshot::working(2, 5).unwrap().value(),
+                )),
+            )])
+            .await
+            .expect("close edge at working(2,6)");
+        let err = store
+            .advance_working_set(vec![edge_open_op(
+                &a,
+                "f",
+                "t",
+                Snapshot::working(2, 4).unwrap(),
+            )])
+            .await
+            .expect_err("a backward edge re-open must reject");
+        assert!(matches!(
+            err,
+            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+                if matches!(*conflict, WorkingEdgeConflict::BackwardOpen { attempted, latest }
+                    if attempted == Snapshot::working(2, 4).unwrap().value()
+                        && latest == Snapshot::working(2, 6).unwrap().value())
+        ));
+    }
+
+    /// Ruling 1 (edge EdgeClose leg, probe P1): closing a COMMITTED open edge row
+    /// is a typed `CommittedClose` reject with zero writes — committed closes are
+    /// `apply`/`promote`'s job (D3s-1a edges are mint-only). The committed edge
+    /// (seeded via the real `apply` path) is left untouched.
+    #[tokio::test]
+    async fn edge_close_of_committed_row_is_rejected() {
+        let (store, a) = fresh().await;
+        let committed = Snapshot::committed(2).unwrap();
+        let edge = dep_edge(&a, "f", "t", committed.value());
+        store
+            .apply(ChangeSet {
+                scope: Scope::Artifact(a.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: vec![edge.clone()],
+            })
+            .await
+            .expect("seed committed edge via apply");
+        let err = store
+            .advance_working_set(vec![edge_close_op(
+                &a,
+                "f",
+                "t",
+                committed,
+                edge_hash(&edge),
+            )])
+            .await
+            .expect_err("closing a committed edge row must reject");
+        assert!(matches!(
+            err,
+            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+                if matches!(*conflict, WorkingEdgeConflict::CommittedClose { snapshot } if snapshot == committed.value())
+        ));
+        assert_eq!(
+            edge_rows(&store, "f", "t").await,
+            vec![(committed.value(), None)],
+            "the committed edge row is untouched (zero writes)"
+        );
+    }
+
+    /// Ruling 3 (edge EdgeClose identity): `relation_kind: Some("")` ALIASES the
+    /// empty-string `None` storage sentinel, so it is a typed `Validation` reject
+    /// BEFORE any write — a `''`-carrying close can never false-match a `None`
+    /// open row's identity.
+    #[tokio::test]
+    async fn edge_close_with_empty_relation_kind_is_typed_reject() {
+        let (store, a) = fresh().await;
+        let op = WorkingSetOp::EdgeClose(WorkingEdgeClose {
+            scope: Scope::Artifact(a.clone()),
+            from: NodeIdBuilder::new(&a).segment("f").build(),
+            to: NodeIdBuilder::new(&a).segment("t").build(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some(String::new()),
+            expected_snapshot: Snapshot::working(2, 1).unwrap(),
+            expected_content_hash: HashHex::parse(REGION_A).unwrap(),
+        });
+        let err = store
+            .advance_working_set(vec![op])
+            .await
+            .expect_err("Some(\"\") relation_kind must reject");
+        assert!(matches!(err, LibsqlError::Validation(_)));
+    }
+
+    /// Ruling 3 (edge confidence -0.0): an edge opened with `-0.0` confidence is
+    /// stored as `+0.0` (SQLite REAL canonicalization), yet a close carrying the
+    /// `-0.0`-derived anchor still matches — no phantom `ContentHash` drift,
+    /// because both the store and the fingerprint canonicalize the signed zero.
+    #[tokio::test]
+    async fn edge_negative_zero_confidence_closes_without_content_drift() {
+        let (store, a) = fresh().await;
+        // Committed head band 2 ⇒ working(2,1) edge open is session-band legal
+        // (DL-73 r2); the test still discriminates the -0.0/+0.0 no-phantom-drift.
+        seed_committed_head(&store, &a, 2).await;
+        let working = Snapshot::working(2, 1).unwrap();
+        let mut edge = dep_edge(&a, "f", "t", working.value());
+        edge.confidence = -0.0;
+        let anchor = edge_content_fingerprint(
+            edge.edge_family,
+            edge.relation_kind.as_deref(),
+            &edge.algo_provenance,
+            edge.confidence,
+            edge.confidence_tier,
+        );
+        store
+            .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge })])
+            .await
+            .expect("open edge with -0.0 confidence");
+        let closed = store
+            .advance_working_set(vec![edge_close_op(&a, "f", "t", working, anchor)])
+            .await
+            .expect("close must not read a phantom content drift");
+        assert!(closed[0].closed, "the -0.0 edge closed cleanly");
+    }
+
+    /// Ruling 3 (mixed fold, failing edge leg): a VALID node advance folded with
+    /// a failing EdgeClose (absent edge ⇒ `NoOpenRow`) rejects the WHOLE fold —
+    /// the node leg writes NOTHING (validate-all-before-any-write, both legs).
+    #[tokio::test]
+    async fn mixed_fold_failing_edge_leaves_node_leg_zero_write() {
+        let (store, a) = fresh().await;
+        let committed = Snapshot::committed(2).unwrap().value();
+        store
+            .seed_raw(changeset(
+                &a,
+                located_node(&a, "n", committed, "committed", REGION_A),
+            ))
+            .await
+            .expect("seed committed node");
+        let err = store
+            .advance_working_set(vec![
+                adv_op(&a, "n", Snapshot::committed(2).unwrap(), REGION_A),
+                edge_close_op(
+                    &a,
+                    "f",
+                    "t",
+                    Snapshot::working(2, 1).unwrap(),
+                    HashHex::parse(REGION_A).unwrap(),
+                ),
+            ])
+            .await
+            .expect_err("a failing edge leg rejects the whole fold");
+        assert!(matches!(
+            err,
+            LibsqlError::WorkingEdgeAdvance { conflict, .. }
+                if matches!(*conflict, WorkingEdgeConflict::NoOpenRow)
+        ));
+        let (total, open, working) =
+            row_counts(&store, NodeIdBuilder::new(&a).segment("n").build().as_str()).await;
+        assert_eq!(
+            (total, open, working),
+            (1, 1, 0),
+            "node advance rolled back: only the untouched committed row remains"
+        );
+    }
+
+    /// Ruling 3 (mixed fold, failing node leg): a VALID edge open folded with a
+    /// stale-seq node advance rejects the WHOLE fold — the edge leg writes
+    /// NOTHING.
+    #[tokio::test]
+    async fn mixed_fold_failing_node_leaves_edge_leg_zero_write() {
+        let (store, a) = fresh().await;
+        // Committed head band 2 ⇒ the VALID edge open at working(2,1) is
+        // session-band legal (DL-73 r2), so the discriminated fault stays the NODE
+        // leg's StaleSeq — the whole-fold zero-write is what this test locks.
+        seed_committed_head(&store, &a, 2).await;
+        let seed = Snapshot::working(2, 2).unwrap().value();
+        store
+            .seed_raw(changeset(&a, located_node(&a, "n", seed, "seed", REGION_A)))
+            .await
+            .expect("seed working node at seq 2");
+        let err = store
+            .advance_working_set(vec![
+                edge_open_op(&a, "f", "t", Snapshot::working(2, 1).unwrap()),
+                // Expects seq 1 but the open row carries seq 2 ⇒ StaleSeq.
+                adv_op(&a, "n", Snapshot::working(2, 1).unwrap(), REGION_A),
+            ])
+            .await
+            .expect_err("a failing node leg rejects the whole fold");
+        assert!(matches!(
+            err,
+            LibsqlError::WorkingAdvance {
+                conflict: WorkingAdvanceConflict::StaleSeq { .. },
+                ..
+            }
+        ));
+        assert!(
+            edge_rows(&store, "f", "t").await.is_empty(),
+            "edge open rolled back: no edge row written"
+        );
+    }
+
+    /// Ruling 3 (reuse-seq mapping): the PK/unique-violation predicate maps ONLY
+    /// the SQLite extended constraint codes (1555 primary-key / 2067 unique) to a
+    /// typed `SeqReused`, leaving every other backend error opaque. The forward
+    /// guard makes a real collision unreachable through the public fold (a
+    /// re-open behind closed history is `BackwardOpen` FIRST), so this locks the
+    /// mapping logic the raced-path fallback relies on.
+    #[test]
+    fn pk_unique_violation_predicate_matches_only_constraint_codes() {
+        assert!(is_pk_unique_violation(&LibsqlError::Backend(
+            libsql::Error::SqliteFailure(1555, "PK".into())
+        )));
+        assert!(is_pk_unique_violation(&LibsqlError::Backend(
+            libsql::Error::SqliteFailure(2067, "UNIQUE".into())
+        )));
+        assert!(!is_pk_unique_violation(&LibsqlError::Backend(
+            libsql::Error::SqliteFailure(5, "BUSY".into())
+        )));
+        assert!(!is_pk_unique_violation(
+            &LibsqlError::WorkingAdvanceEmptySet
+        ));
+    }
+
+    // ---- DL-69 ruling 1: single-source band-0 predicate ----
+
+    /// A locator-less node with `doc.Paper` kind/content, opened at `snapshot` —
+    /// the metadata-node shape whose content-hash CAS DL-66 1b enables.
+    fn unlocated_node(a: &ArtifactRef, segment: &str, snapshot: i64, name: &str) -> Node {
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(a).segment(segment).build(),
+                scope: Scope::Artifact(a.clone()),
+                kind: "doc.Paper".into(),
+                name: name.into(),
+                locator: None,
+                content: Some(name.to_string()),
+                veracity: None,
+            },
+            version: SnapshotWindow::open(Snapshot::new(snapshot)),
+            enrichment: None,
+        }
+    }
+
+    /// B0-MINT (node): a `Snapshot::new(7)`-shaped band-0 value (`1..SCALE-1`) is
+    /// legacy COMMITTED content, NEVER a working band — the shared
+    /// `is_gdd_working_band` single-source rejects a node open there
+    /// (`NonWorkingOpenSnapshot`), killing the `Snapshot::working(0,seq)` mint hole.
+    #[tokio::test]
+    async fn b0_mint_node_open_at_band0_rejects_non_working() {
+        let (store, a) = fresh().await;
+        let err = store
+            .advance_working_set(vec![open_op(&a, "n", Snapshot::new(7), REGION_A)])
+            .await
+            .expect_err("band-0 node open must reject");
+        assert!(
+            matches!(
+                err,
+                LibsqlError::WorkingAdvance {
+                    conflict: WorkingAdvanceConflict::NonWorkingOpenSnapshot { snapshot: 7 },
+                    ..
+                }
+            ),
+            "band-0 node open rejects NonWorkingOpenSnapshot(7), got {err:?}"
+        );
+    }
+
+    /// B0-MINT (edge): the same band-0 reject on the edge open leg
+    /// (`NonWorkingOpenSnapshot`) — the single-source predicate governs both.
+    #[tokio::test]
+    async fn b0_mint_edge_open_at_band0_rejects_non_working() {
+        let (store, a) = fresh().await;
+        let err = store
+            .advance_working_set(vec![edge_open_op(&a, "f", "t", Snapshot::new(7))])
+            .await
+            .expect_err("band-0 edge open must reject");
+        assert!(
+            matches!(&err, LibsqlError::WorkingEdgeAdvance { conflict, .. }
+                if matches!(**conflict, WorkingEdgeConflict::NonWorkingOpenSnapshot { snapshot: 7 })),
+            "band-0 edge open rejects NonWorkingOpenSnapshot(7), got {err:?}"
+        );
+    }
+
+    /// B0-CLOSE: an edge whose open row lands at a band-0 `version_start` (7) is
+    /// COMMITTED content under the single-source predicate, so an `EdgeClose`
+    /// targeting it is a mint-only `CommittedClose` reject — a band-0 open row can
+    /// never be closed through the working-band leg (`apply`/`promote`'s job).
+    #[tokio::test]
+    async fn b0_close_edge_at_band0_is_committed_close_reject() {
+        let (store, a) = fresh().await;
+        // Seed a committed band-0 edge (version_start 7): `apply` accepts it — 7 is
+        // NOT a working band under `is_gdd_working_band`, so `reject_working_band`
+        // passes it as legacy committed content.
+        let edge = dep_edge(&a, "f", "t", 7);
+        let cs = ChangeSet {
+            scope: Scope::Artifact(a.clone()),
+            evict_file_paths: Vec::new(),
+            nodes: Vec::new(),
+            edges: vec![edge.clone()],
+        };
+        store.apply(cs).await.expect("seed band-0 committed edge");
+
+        let err = store
+            .advance_working_set(vec![edge_close_op(
+                &a,
+                "f",
+                "t",
+                Snapshot::new(7),
+                edge_hash(&edge),
+            )])
+            .await
+            .expect_err("band-0 edge close must reject");
+        assert!(
+            matches!(&err, LibsqlError::WorkingEdgeAdvance { conflict, .. }
+                if matches!(**conflict, WorkingEdgeConflict::CommittedClose { snapshot: 7 })),
+            "band-0 edge close rejects CommittedClose(7), got {err:?}"
+        );
+        // Zero writes: the open band-0 row is untouched (still open at 7).
+        assert_eq!(
+            edge_rows(&store, "f", "t").await,
+            vec![(7, None)],
+            "band-0 edge row untouched by the rejected close"
+        );
+    }
+
+    // ---- DL-69 NIT: validation precedes dedup ----
+
+    /// A `Contains` `EdgeClose` leg carrying `relation_kind`, keyed on the
+    /// physical `relation_kind.unwrap_or("")` dedup column.
+    fn contains_close_op(a: &ArtifactRef, rel: Option<&str>) -> WorkingSetOp {
+        WorkingSetOp::EdgeClose(WorkingEdgeClose {
+            scope: Scope::Artifact(a.clone()),
+            from: NodeIdBuilder::new(a).segment("f").build(),
+            to: NodeIdBuilder::new(a).segment("t").build(),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: rel.map(str::to_string),
+            expected_snapshot: Snapshot::working(1, 1).unwrap(),
+            expected_content_hash: HashHex::parse(REGION_A).unwrap(),
+        })
+    }
+
+    /// DL-69 NIT: a `Contains/None` + `Contains/Some("")` fold collides on the
+    /// `relation_kind.unwrap_or("")` dedup key, but `Some("")` on a family that
+    /// carries no relation is a VALIDATION fault (`RelationKindForbidden`). With
+    /// validation running BEFORE dedup, the fold yields `Validation`, NOT the
+    /// mis-attributed `DuplicateEdge` the old order produced (reverting to dedup-
+    /// first must fail this).
+    #[tokio::test]
+    async fn contains_none_and_empty_string_fold_yields_validation_not_duplicate() {
+        let (store, a) = fresh().await;
+        let err = store
+            .advance_working_set(vec![
+                contains_close_op(&a, None),
+                contains_close_op(&a, Some("")),
+            ])
+            .await
+            .expect_err("empty-string relation on Contains must reject");
+        assert!(
+            matches!(err, LibsqlError::Validation(_)),
+            "empty-string relation on a Contains fold is a Validation fault, never DuplicateEdge, got {err:?}"
+        );
+    }
+
+    // ---- DL-66 1b: locator-less node content-hash CAS ----
+
+    /// A locator-less committed node advances via a `content_fingerprint` CAS
+    /// (DL-66 1b): the open row has no `region_hash`, so the advance gates on the
+    /// content hash instead — first-edit close+insert succeeds when the caller's
+    /// `expected_region_hash` carries the open row's content fingerprint.
+    #[tokio::test]
+    async fn locator_less_node_advances_via_content_hash_cas() {
+        let (store, a) = fresh().await;
+        let committed = Snapshot::committed(1).unwrap();
+        let seed = unlocated_node(&a, "paper", committed.value(), "paper-v1");
+        store
+            .apply(changeset(&a, seed.clone()))
+            .await
+            .expect("seed committed locator-less node");
+
+        let req = WorkingAdvance {
+            node: unlocated_node(&a, "paper", 0, "paper-v2"),
+            expected_snapshot: committed,
+            // The content anchor doubles as the "region hash" field for a
+            // locator-less node: the open row's content fingerprint.
+            expected_region_hash: seed.core.content_fingerprint(),
+        };
+        let report = store
+            .advance_working(req)
+            .await
+            .expect("locator-less advance succeeds via content-hash CAS");
+        assert!(
+            report.first_edit && report.new_snapshot == Snapshot::working(1, 1).unwrap(),
+            "first edit close+insert at working(1,1), got {report:?}"
+        );
+        let id = NodeIdBuilder::new(&a).segment("paper").build();
+        assert_eq!(
+            row_counts(&store, id.as_str()).await,
+            (2, 1, 1),
+            "one closed committed row + one open working row"
+        );
+    }
+
+    /// The locator-less advance's content-hash CAS DRIFTS: a wrong
+    /// `expected_region_hash` (a different node's content fingerprint) is a typed
+    /// `ContentHash` reject with zero writes — the locator-less analog of the
+    /// located `RegionHash` drift, replacing the retired `NoLocator` hard-reject.
+    #[tokio::test]
+    async fn locator_less_node_advance_content_hash_drift_rejects() {
+        let (store, a) = fresh().await;
+        let committed = Snapshot::committed(1).unwrap();
+        let seed = unlocated_node(&a, "paper", committed.value(), "paper-v1");
+        store
+            .apply(changeset(&a, seed))
+            .await
+            .expect("seed committed locator-less node");
+
+        let wrong = unlocated_node(&a, "paper", committed.value(), "not-the-open-content")
+            .core
+            .content_fingerprint();
+        let req = WorkingAdvance {
+            node: unlocated_node(&a, "paper", 0, "paper-v2"),
+            expected_snapshot: committed,
+            expected_region_hash: wrong,
+        };
+        let err = store
+            .advance_working(req)
+            .await
+            .expect_err("content-hash drift must reject");
+        assert!(
+            matches!(
+                err,
+                LibsqlError::WorkingAdvance {
+                    conflict: WorkingAdvanceConflict::ContentHash { .. },
+                    ..
+                }
+            ),
+            "locator-less drift rejects ContentHash, got {err:?}"
+        );
+        let id = NodeIdBuilder::new(&a).segment("paper").build();
+        assert_eq!(
+            row_counts(&store, id.as_str()).await,
+            (1, 1, 0),
+            "zero writes: only the committed seed row remains open"
+        );
+    }
+
+    // ---- DL-73 ruling 2 / DL-74: session-band authority on Open / EdgeOpen ----
+
+    /// P3 (node, RETIRED band): with committed head band 2, a node OPEN at
+    /// `working(1,1)` (a real working band, but the RETIRED band 1) is a typed
+    /// `SessionBandMismatch` reject with ZERO writes — the executed post-promote
+    /// re-mint shape (a second session opening the retired band, an edit reconcile
+    /// would then silently delete). Discriminates the mint-band authority: the
+    /// value IS a working band (so NOT `NonWorkingOpenSnapshot`), just the WRONG
+    /// one. Pre-fix (caller-trusted mint band) this open silently landed band 1.
+    #[tokio::test]
+    async fn node_open_at_retired_band_is_session_band_mismatch() {
+        let (store, a) = fresh().await;
+        seed_committed_head(&store, &a, 2).await; // in-txn head band 2
+        let err = store
+            .advance_working_set(vec![open_op(
+                &a,
+                "n",
+                Snapshot::working(1, 1).unwrap(),
+                REGION_A,
+            )])
+            .await
+            .expect_err("a retired-band open must reject");
+        assert!(
+            matches!(
+                err,
+                LibsqlError::WorkingAdvance {
+                    conflict: WorkingAdvanceConflict::SessionBandMismatch {
+                        expected_band: 2,
+                        got_band: 1,
+                    },
+                    ..
+                }
+            ),
+            "retired-band open rejects SessionBandMismatch{{expected 2, got 1}}, got {err:?}"
+        );
+        let (total, ..) =
+            row_counts(&store, NodeIdBuilder::new(&a).segment("n").build().as_str()).await;
+        assert_eq!(total, 0, "rejected retired-band open wrote nothing");
+    }
+
+    /// P7 (node, FUTURE/leapfrog band): with committed head band 1, a node OPEN at
+    /// `working(100,1)` (a real working band, far AHEAD of head) is a typed
+    /// `SessionBandMismatch` reject with ZERO writes — the executed leapfrog shape
+    /// (an open that would commit into a band with no committed lineage). Pre-fix
+    /// this leapfrog committed into `committed(101)`.
+    #[tokio::test]
+    async fn node_open_at_future_band_is_session_band_mismatch() {
+        let (store, a) = fresh().await;
+        seed_committed_head(&store, &a, 1).await; // in-txn head band 1
+        let err = store
+            .advance_working_set(vec![open_op(
+                &a,
+                "n",
+                Snapshot::working(100, 1).unwrap(),
+                REGION_A,
+            )])
+            .await
+            .expect_err("a future-band open must reject");
+        assert!(
+            matches!(
+                err,
+                LibsqlError::WorkingAdvance {
+                    conflict: WorkingAdvanceConflict::SessionBandMismatch {
+                        expected_band: 1,
+                        got_band: 100,
+                    },
+                    ..
+                }
+            ),
+            "future-band open rejects SessionBandMismatch{{expected 1, got 100}}, got {err:?}"
+        );
+        let (total, ..) =
+            row_counts(&store, NodeIdBuilder::new(&a).segment("n").build().as_str()).await;
+        assert_eq!(total, 0, "rejected future-band open wrote nothing");
+    }
+
+    /// P3 (edge, RETIRED band): the edge counterpart — committed head band 2, an
+    /// `EdgeOpen` at `working(1,1)` is a typed `SessionBandMismatch` zero-write
+    /// reject. The seeded committed anchor node establishes head 2 WITHOUT a
+    /// committed edge, so the edge identity is genuinely fresh (no `AlreadyOpen`).
+    #[tokio::test]
+    async fn edge_open_at_retired_band_is_session_band_mismatch() {
+        let (store, a) = fresh().await;
+        seed_committed_head(&store, &a, 2).await; // in-txn head band 2
+        let err = store
+            .advance_working_set(vec![edge_open_op(
+                &a,
+                "f",
+                "t",
+                Snapshot::working(1, 1).unwrap(),
+            )])
+            .await
+            .expect_err("a retired-band edge open must reject");
+        assert!(
+            matches!(&err, LibsqlError::WorkingEdgeAdvance { conflict, .. }
+            if matches!(**conflict, WorkingEdgeConflict::SessionBandMismatch {
+                expected_band: 2,
+                got_band: 1,
+            })),
+            "retired-band edge open rejects SessionBandMismatch{{2,1}}, got {err:?}"
+        );
+        assert!(
+            edge_rows(&store, "f", "t").await.is_empty(),
+            "rejected retired-band edge open wrote nothing"
+        );
+    }
+
+    /// P7 (edge, FUTURE/leapfrog band): committed head band 1, an `EdgeOpen` at
+    /// `working(100,1)` is a typed `SessionBandMismatch` zero-write reject.
+    #[tokio::test]
+    async fn edge_open_at_future_band_is_session_band_mismatch() {
+        let (store, a) = fresh().await;
+        seed_committed_head(&store, &a, 1).await; // in-txn head band 1
+        let err = store
+            .advance_working_set(vec![edge_open_op(
+                &a,
+                "f",
+                "t",
+                Snapshot::working(100, 1).unwrap(),
+            )])
+            .await
+            .expect_err("a future-band edge open must reject");
+        assert!(
+            matches!(&err, LibsqlError::WorkingEdgeAdvance { conflict, .. }
+            if matches!(**conflict, WorkingEdgeConflict::SessionBandMismatch {
+                expected_band: 1,
+                got_band: 100,
+            })),
+            "future-band edge open rejects SessionBandMismatch{{1,100}}, got {err:?}"
+        );
+        assert!(
+            edge_rows(&store, "f", "t").await.is_empty(),
+            "rejected future-band edge open wrote nothing"
         );
     }
 }

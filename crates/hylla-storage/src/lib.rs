@@ -17,9 +17,11 @@ pub mod error;
 pub mod traits;
 
 pub use blob::BlobStore;
-pub use error::{StorageError, WorkingAdvanceConflict};
+pub use error::{StorageError, WorkingAdvanceConflict, WorkingEdgeConflict};
 pub use traits::{
-    Activation, ArtifactMeta, CasExpectation, CasIntent, DoiBinding, ExternalFact, GraphHead,
-    PromoteReport, PromoteWorking, ReconcileReport, SnapshotVersion, Storage, VectorIndex,
-    VeracityAnchor, WorkingAdvance, WorkingAdvanceReport, WorkingClose, WorkingOpen, WorkingSetOp,
+    AbandonReport, Activation, ArtifactMeta, CasExpectation, CasIntent, DoiBinding, ExternalFact,
+    GraphHead, PromoteReport, PromoteWorking, ReconcileReport, SnapshotVersion, Storage,
+    VectorIndex, VeracityAnchor, WorkingAdvance, WorkingAdvanceReport, WorkingClose,
+    WorkingEdgeClose, WorkingEdgeOpen, WorkingOpen, WorkingSetOp, WorkingSetOpIdentity,
+    edge_content_fingerprint,
 };

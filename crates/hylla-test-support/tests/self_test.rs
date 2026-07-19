@@ -153,6 +153,26 @@ fn working_band_edge_offender(cs: &ChangeSet) -> Option<i64> {
         .map(|s| s.value())
 }
 
+/// First NODE whose `version_end` is `Some` AND lands in a GDD working band
+/// (W11-5e / DL-77 pre-closed-working-end door). Mirrors the adapter's
+/// `reject_structural_pre_closed_working_end` (apply.rs:604): under the
+/// `Structural` CAS arm — which EXEMPTS working-band node OPENs (the legit
+/// first-edit mint, `version_end` None) — a caller-supplied working-band node
+/// CLOSE is an ILLEGAL input class (working closes are minted only by the
+/// coordinator's generated close legs / `advance_working_set`, never a caller
+/// payload). Left open, it is the `sol_b` eviction-loss + `sol_d` resurrection
+/// door. Returns the offending `NodeId` (CasDrift names it), not a snapshot —
+/// the adapter surfaces `CasDrift`, distinct from the edge arm's
+/// `WorkingBandApply`. A working band is `>= SCALE` and off a committed `SCALE`
+/// boundary.
+fn working_band_node_end_offender(cs: &ChangeSet) -> Option<NodeId> {
+    let is_wb = |s: Snapshot| s.value() >= Snapshot::SCALE && s.value() % Snapshot::SCALE != 0;
+    cs.nodes
+        .iter()
+        .find(|n| n.version.version_end.is_some_and(is_wb))
+        .map(|n| n.core.id.clone())
+}
+
 /// Stages an eviction against the SCRATCH node/edge stores (AF7(a)/(b)/(e), WG1),
 /// mirroring the libsql adapter's `evict_paths` + `close_incident_edges`: closes
 /// the open NODE windows under each evicted `file_path` AND the incident EDGE
@@ -947,14 +967,35 @@ impl Storage for InMemoryStorage {
                 }
             }
         }
-        // AF7(c): the Structural arm exempts working-band NODES (legit GDD edit)
-        // but EDGES have no working residue — a working-band edge would strand
-        // forever (promote/reconcile touch only nodes). Reject LOUD, mirroring the
-        // adapter's `reject_working_band_edges`.
-        if let CasIntent::Structural { .. } = &expect.intent
-            && let Some(bad) = working_band_edge_offender(&cs)
-        {
-            return Err(StorageError::WorkingBandApply { version_start: bad });
+        // AF7(c) + W11-5e (DL-77): the Structural arm exempts working-band node
+        // OPENs (legit GDD first-edit mint) but rejects two illegal input classes,
+        // in the SAME ORDER as the adapter (apply.rs:246-247) so the compound
+        // offender's typed variant matches byte-for-byte:
+        //   1. a caller-supplied working-band node CLOSE (`version_end` in a
+        //      working band) — the sol_b eviction-loss / sol_d resurrection door;
+        //      minted only by the coordinator's close legs, never a caller payload.
+        //      Surfaced as `CasDrift` naming the node (adapter's
+        //      `reject_structural_pre_closed_working_end`).
+        //   2. a working-band EDGE (start OR end) — edges have no working residue,
+        //      so one would strand forever (promote/reconcile touch only nodes).
+        //      Surfaced as `WorkingBandApply` (adapter's `reject_working_band_edges`).
+        // Node arm runs FIRST: a batch carrying BOTH a working-end node AND a
+        // working-band edge yields `CasDrift` (guard order), never `WorkingBandApply`
+        // — both reject zero-write either way (NIT, DL-78).
+        if let CasIntent::Structural { .. } = &expect.intent {
+            if let Some(id) = working_band_node_end_offender(&cs) {
+                return Err(StorageError::CasDrift {
+                    id,
+                    detail: "Structural CAS carries a caller NODE closed into a GDD working band \
+                             — a working-band close is minted only by the coordinator's generated \
+                             close legs or advance_working_set, never a caller payload (the sol_b \
+                             eviction-loss / sol_d resurrection door)"
+                        .to_string(),
+                });
+            }
+            if let Some(bad) = working_band_edge_offender(&cs) {
+                return Err(StorageError::WorkingBandApply { version_start: bad });
+            }
         }
 
         // (c) batch-must-contain-gated-node (both intents).
@@ -1301,7 +1342,11 @@ async fn storage_contract_suite_passes_against_a_real_in_memory_storage() {
 /// is exactly such a minimal double.
 #[tokio::test]
 async fn default_advance_working_impls_are_unsupported() {
-    use hylla_model::{ArtifactRef, HashHex, NodeIdBuilder, Scope, Snapshot, SnapshotWindow};
+    use hylla_model::{
+        ArtifactRef, ConfidenceTier, Edge, EdgeFamily, HashHex, NodeIdBuilder, Scope, Snapshot,
+        SnapshotWindow,
+    };
+    use hylla_storage::traits::{WorkingEdgeClose, WorkingEdgeOpen};
     use hylla_storage::{WorkingAdvance, WorkingSetOp};
 
     let store: &dyn Storage = &InMemoryStorage::new();
@@ -1331,6 +1376,43 @@ async fn default_advance_working_impls_are_unsupported() {
     assert!(matches!(
         store
             .advance_working_set(vec![WorkingSetOp::Advance(req())])
+            .await,
+        Err(StorageError::WorkingAdvanceUnsupported)
+    ));
+
+    // D3s-1a faithful mirror: the working-band-less double rejects the EDGE
+    // legs LOUD too (never a silent success), exactly as it does node legs.
+    let from = NodeIdBuilder::new(&artifact).segment("f").build();
+    let to = NodeIdBuilder::new(&artifact).segment("t").build();
+    let edge = Edge {
+        from: from.clone(),
+        to: to.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("calls".into()),
+        scope: Scope::Artifact(artifact.clone()),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(Snapshot::working(2, 1).expect("working(2,1)")),
+    };
+    assert!(matches!(
+        store
+            .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge })])
+            .await,
+        Err(StorageError::WorkingAdvanceUnsupported)
+    ));
+    assert!(matches!(
+        store
+            .advance_working_set(vec![WorkingSetOp::EdgeClose(WorkingEdgeClose {
+                scope: Scope::Artifact(artifact.clone()),
+                from,
+                to,
+                edge_family: EdgeFamily::DependsOn,
+                relation_kind: Some("calls".to_string()),
+                expected_snapshot: Snapshot::working(2, 1).expect("working(2,1)"),
+                expected_content_hash: HashHex::parse("ef46db3751d8e999").expect("hex"),
+            })])
             .await,
         Err(StorageError::WorkingAdvanceUnsupported)
     ));

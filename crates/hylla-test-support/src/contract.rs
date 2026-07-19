@@ -18,6 +18,8 @@ use hylla_model::{
     ArtifactRef, ConfidenceTier, Cursor, Edge, EdgeFamily, EdgeQuery, HashHex, NodeQuery,
     ReleaseStamp, Scope, SearchQuery, Snapshot, SnapshotPredicate, SnapshotWindow,
 };
+use hylla_storage::error::WorkingEdgeConflict;
+use hylla_storage::traits::{WorkingEdgeClose, WorkingEdgeOpen, edge_content_fingerprint};
 use hylla_storage::{
     CasExpectation, CasIntent, SnapshotVersion, Storage, StorageError, VeracityAnchor,
     WorkingAdvance, WorkingAdvanceConflict, WorkingClose, WorkingSetOp,
@@ -71,6 +73,7 @@ where
     mixed_batch_reject_leaves_state_intact_through_the_port(&mk_fresh_store).await;
     closed_row_reopen_keeps_single_row_through_the_port(&mk_fresh_store).await;
     working_advance_single_and_set_through_trait_object(&mk_fresh_store).await;
+    working_edge_open_close_through_the_port(&mk_fresh_store).await;
     eviction_closes_nodes_and_incident_edges_through_the_port(&mk_fresh_store).await;
     eviction_preclosed_readd_still_closes_incident_edge_through_the_port(&mk_fresh_store).await;
     eviction_reingest_no_overlapping_window_through_the_port(&mk_fresh_store).await;
@@ -87,6 +90,13 @@ where
     advance_latest_version_monotonic_through_the_port(&mk_fresh_store).await;
     advance_latest_version_working_band_and_band_parity_through_the_port(&mk_fresh_store).await;
     veracity_write_rejects_working_open_row_through_the_port(&mk_fresh_store).await;
+    plain_apply_rejects_committed_over_working_node_through_the_port(&mk_fresh_store).await;
+    plain_apply_rejects_committed_over_working_edge_through_the_port(&mk_fresh_store).await;
+    evict_rejects_committed_over_working_node_through_the_port(&mk_fresh_store).await;
+    structural_cas_rejects_working_open_node_through_the_port(&mk_fresh_store).await;
+    structural_cas_rejects_working_band_node_end_through_the_port(&mk_fresh_store).await;
+    structural_cas_compound_working_end_node_and_edge_is_casdrift_through_the_port(&mk_fresh_store)
+        .await;
     search_and_vector_recall_smoke(&mk_fresh_store).await;
 }
 
@@ -963,6 +973,220 @@ where
     assert!(
         matches!(head, Err(StorageError::NodeNotFound { .. })),
         "a closed node (DL-11 delete) must be invisible at HEAD"
+    );
+}
+
+/// Port invariant (D3s-1a — EDGE working-band substrate): an `EdgeOpen` mints a
+/// working edge row visible at HEAD yet invisible at a committed `as_of`; an
+/// `EdgeClose` retires it; `AlreadyOpen`/`NoOpenRow`/`ContentHash` are typed
+/// zero-write rejects. Locked in the PORT suite so any capable adapter honors
+/// the edge legs; an adapter WITHOUT the working band (the self-test double)
+/// rejects the set path LOUD with `WorkingAdvanceUnsupported` (never a silent
+/// success), asserted then returned early.
+async fn working_edge_open_close_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let committed = Snapshot::committed(2).expect("committed(2)");
+    let working = Snapshot::working(2, 1).expect("working(2,1)");
+
+    // Committed endpoint nodes so the reader does not dangling-filter the edge.
+    for seg in ["edge-from", "edge-to"] {
+        store
+            .apply(make_changeset(
+                scope.clone(),
+                vec![make_located_node(
+                    &artifact,
+                    seg,
+                    committed.value(),
+                    REGION_HEX,
+                )],
+            ))
+            .await
+            .expect("seed endpoint node");
+    }
+    let from = make_located_node(&artifact, "edge-from", committed.value(), REGION_HEX)
+        .core
+        .id;
+    let to = make_located_node(&artifact, "edge-to", committed.value(), REGION_HEX)
+        .core
+        .id;
+
+    let mk_edge = |version: SnapshotWindow| Edge {
+        from: from.clone(),
+        to: to.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("calls".into()),
+        scope: scope.clone(),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version,
+    };
+    let open_edge = mk_edge(SnapshotWindow::open(working));
+    let content_hash = edge_content_fingerprint(
+        open_edge.edge_family,
+        open_edge.relation_kind.as_deref(),
+        &open_edge.algo_provenance,
+        open_edge.confidence,
+        open_edge.confidence_tier,
+    );
+
+    let opened = store
+        .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            edge: open_edge.clone(),
+        })])
+        .await;
+
+    let report = match opened {
+        // Capability absent (the double): the set path must reject LOUD too.
+        Err(StorageError::WorkingAdvanceUnsupported) => {
+            let set = store
+                .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                    edge: open_edge.clone(),
+                })])
+                .await;
+            assert!(
+                matches!(set, Err(StorageError::WorkingAdvanceUnsupported)),
+                "an adapter without the working band must reject edge legs loudly"
+            );
+            return;
+        }
+        Ok(mut reports) => reports.pop().expect("one report per one-op fold"),
+        Err(other) => panic!("unexpected edge-open error: {other}"),
+    };
+    assert!(
+        !report.closed && !report.first_edit && report.windows_closed == 0,
+        "edge open: closed=false, first_edit=false, windows_closed=0"
+    );
+    assert_eq!(
+        report.new_snapshot, working,
+        "opened at its working snapshot"
+    );
+
+    // Visible at HEAD, invisible at committed(2) as_of.
+    let head: Vec<Edge> = store
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("edge"))
+        .collect()
+        .await;
+    assert_eq!(head.len(), 1, "working edge visible at HEAD");
+    let as_of: Vec<Edge> = store
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::at(committed)),
+            ..Default::default()
+        })
+        .map(|r| r.expect("edge"))
+        .collect()
+        .await;
+    assert!(
+        as_of.is_empty(),
+        "working edge invisible at committed(2) as_of"
+    );
+
+    // OPEN over the existing open row ⇒ AlreadyOpen, zero writes.
+    let already = store
+        .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            edge: mk_edge(SnapshotWindow::open(
+                Snapshot::working(2, 2).expect("working(2,2)"),
+            )),
+        })])
+        .await;
+    assert!(
+        matches!(
+            already,
+            Err(StorageError::WorkingEdgeAdvance { conflict, .. })
+                if matches!(*conflict, WorkingEdgeConflict::AlreadyOpen)
+        ),
+        "opening over an existing open edge row must reject AlreadyOpen"
+    );
+
+    // CLOSE with a drifted content hash ⇒ ContentHash, zero writes.
+    let drift = store
+        .advance_working_set(vec![WorkingSetOp::EdgeClose(WorkingEdgeClose {
+            scope: scope.clone(),
+            from: from.clone(),
+            to: to.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("calls".to_string()),
+            expected_snapshot: working,
+            expected_content_hash: HashHex::parse("0000000000000000").expect("hex"),
+        })])
+        .await;
+    assert!(
+        matches!(
+            drift,
+            Err(StorageError::WorkingEdgeAdvance { conflict, .. })
+                if matches!(*conflict, WorkingEdgeConflict::ContentHash { .. })
+        ),
+        "a content-hash drift must reject ContentHash"
+    );
+
+    // CLOSE the edge for real ⇒ retired at HEAD.
+    let closed = store
+        .advance_working_set(vec![WorkingSetOp::EdgeClose(WorkingEdgeClose {
+            scope: scope.clone(),
+            from: from.clone(),
+            to: to.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("calls".to_string()),
+            expected_snapshot: working,
+            expected_content_hash: content_hash,
+        })])
+        .await
+        .expect("edge close commits");
+    assert_eq!(closed.len(), 1);
+    assert!(
+        closed[0].closed && closed[0].windows_closed == 1,
+        "edge close: closed=true, windows_closed=1"
+    );
+    let head_after: Vec<Edge> = store
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("edge"))
+        .collect()
+        .await;
+    assert!(head_after.is_empty(), "closed edge invisible at HEAD");
+
+    // CLOSE again (now absent) ⇒ NoOpenRow.
+    let absent = store
+        .advance_working_set(vec![WorkingSetOp::EdgeClose(WorkingEdgeClose {
+            scope: scope.clone(),
+            from,
+            to,
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("calls".to_string()),
+            expected_snapshot: working,
+            expected_content_hash: edge_content_fingerprint(
+                EdgeFamily::DependsOn,
+                Some("calls"),
+                "tree-sitter@0.1.0",
+                0.9,
+                ConfidenceTier::Extracted,
+            ),
+        })])
+        .await;
+    assert!(
+        matches!(
+            absent,
+            Err(StorageError::WorkingEdgeAdvance { conflict, .. })
+                if matches!(*conflict, WorkingEdgeConflict::NoOpenRow)
+        ),
+        "closing an absent edge must reject NoOpenRow"
     );
 }
 
@@ -2836,7 +3060,8 @@ where
 /// in-place upsert owns the row. Pre-fix `evict_paths`/`close_incident_edges`
 /// unconditionally called `close(c2)` on `open(c2)` → false `NonForwardVersion`
 /// reject, while the IDENTICAL batch WITHOUT `evict_file_paths` succeeds via the
-/// same-start in-place branch (apply.rs:1418/1490). Both backends now: apply
+/// same-start in-place branch (`close_open_node_window`/`close_open_edge_window`'s
+/// `if open_start == new_start`). Both backends now: apply
 /// succeeds, victim + edge end EXACTLY at `[c2,c3)`, nothing open at HEAD.
 async fn eviction_samestart_restatement_with_evict_succeeds_through_the_port<S, F, Fut>(mk: &F)
 where
@@ -3445,5 +3670,468 @@ where
     assert_eq!(
         root_head.core.veracity, None,
         "the rejected veracity write set no value"
+    );
+}
+
+/// AF7(h) plain-apply NODE clobber (DL-70 item b): a plain committed `apply`
+/// over an identity whose open row is a LIVE GDD working band must typed-REJECT
+/// (`CasDrift`), never close the in-flight working row into the committed band.
+/// The working row is planted through the port via `advance_working` (capability
+/// probe: an adapter without the working band returns early). Discriminates the
+/// re-landed [`crate::apply`] `close_open_node_window` clobber guard.
+async fn plain_apply_rejects_committed_over_working_node_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let committed = Snapshot::committed(2).expect("c2");
+
+    let seed = make_located_node(&artifact, "pac-node", committed.value(), REGION_HEX);
+    let id = seed.core.id.clone();
+    store
+        .apply(make_changeset(scope.clone(), vec![seed]))
+        .await
+        .expect("seed committed node");
+
+    // Concurrent GDD edit → the identity's open row is now a live working band.
+    match store
+        .advance_working(WorkingAdvance {
+            node: make_located_node(&artifact, "pac-node", 0, REGION_HEX),
+            expected_snapshot: committed,
+            expected_region_hash: HashHex::parse(REGION_HEX).expect("hex"),
+        })
+        .await
+    {
+        Err(StorageError::WorkingAdvanceUnsupported) => return,
+        Ok(r) => assert!(r.new_snapshot.is_working(), "row now at a working snapshot"),
+        Err(other) => panic!("unexpected advance_working error: {other}"),
+    }
+
+    // A plain committed apply over the SAME identity would close the live working
+    // row into the committed band — the AF7(h) clobber. Post-fix: typed reject.
+    let committed3 = make_located_node(
+        &artifact,
+        "pac-node",
+        Snapshot::committed(3).expect("c3").value(),
+        REGION_HEX,
+    );
+    let err = store
+        .apply(make_changeset(scope.clone(), vec![committed3]))
+        .await
+        .expect_err("committed apply over a live working row must reject");
+    assert!(
+        matches!(err, StorageError::CasDrift { id: ref e, .. } if e == &id),
+        "the reject must be CasDrift naming the working node, got {err:?}"
+    );
+    // Zero writes: the working row survives untouched at HEAD.
+    let head = store
+        .get_node(&scope, &id)
+        .await
+        .expect("working row survives the rejected apply");
+    assert!(
+        head.version.version_start.is_working(),
+        "the live working row must not be closed into the committed band"
+    );
+}
+
+/// AF7(h) plain-apply EDGE clobber (DL-70 item b): a plain committed `apply` of
+/// an edge whose open row is a LIVE GDD working band must typed-REJECT
+/// (`CasDrift`), never close the in-flight working edge into the committed band.
+/// The working edge is planted via `advance_working_set`'s `EdgeOpen` (capability
+/// probe early-return). Discriminates the re-landed `close_open_edge_window`
+/// clobber guard.
+async fn plain_apply_rejects_committed_over_working_edge_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let committed = Snapshot::committed(2).expect("c2");
+    let working = Snapshot::working(2, 1).expect("working(2,1)");
+
+    for seg in ["pae-from", "pae-to"] {
+        store
+            .apply(make_changeset(
+                scope.clone(),
+                vec![make_located_node(
+                    &artifact,
+                    seg,
+                    committed.value(),
+                    REGION_HEX,
+                )],
+            ))
+            .await
+            .expect("seed endpoint node");
+    }
+    let from = make_located_node(&artifact, "pae-from", committed.value(), REGION_HEX)
+        .core
+        .id;
+    let to = make_located_node(&artifact, "pae-to", committed.value(), REGION_HEX)
+        .core
+        .id;
+    let mk_edge = |version: SnapshotWindow| Edge {
+        from: from.clone(),
+        to: to.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("calls".into()),
+        scope: scope.clone(),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version,
+    };
+
+    // Plant a LIVE working edge (capability probe: the double cannot).
+    match store
+        .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+            edge: mk_edge(SnapshotWindow::open(working)),
+        })])
+        .await
+    {
+        Err(StorageError::WorkingAdvanceUnsupported) => return,
+        Ok(_) => {}
+        Err(other) => panic!("unexpected edge-open error: {other}"),
+    }
+
+    // A plain committed apply of the SAME edge identity would close the live
+    // working edge into the committed band — the AF7(h) clobber. Post-fix: reject.
+    let committed_edge = mk_edge(SnapshotWindow::open(Snapshot::committed(3).expect("c3")));
+    let mut cs = make_changeset(scope.clone(), vec![]);
+    cs.edges = vec![committed_edge];
+    let err = store
+        .apply(cs)
+        .await
+        .expect_err("committed apply over a live working edge must reject");
+    assert!(
+        matches!(err, StorageError::CasDrift { ref id, .. } if id == &from),
+        "the reject must be CasDrift naming the working edge's from, got {err:?}"
+    );
+}
+
+/// AF7(h) EVICT clobber (DL-70 item b): an eviction (a committed write) whose
+/// evicted path covers a LIVE GDD working open row must typed-REJECT
+/// (`CasDrift`), never close the in-flight working row into the committed band.
+/// Discriminates the re-landed `evict_paths` clobber guard.
+async fn evict_rejects_committed_over_working_node_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let committed = Snapshot::committed(2).expect("c2");
+
+    // `make_located_node` anchors file_path "src/lib.rs" — the evict target.
+    let seed = make_located_node(&artifact, "evc-node", committed.value(), REGION_HEX);
+    let id = seed.core.id.clone();
+    store
+        .apply(make_changeset(scope.clone(), vec![seed]))
+        .await
+        .expect("seed committed node");
+    match store
+        .advance_working(WorkingAdvance {
+            node: make_located_node(&artifact, "evc-node", 0, REGION_HEX),
+            expected_snapshot: committed,
+            expected_region_hash: HashHex::parse(REGION_HEX).expect("hex"),
+        })
+        .await
+    {
+        Err(StorageError::WorkingAdvanceUnsupported) => return,
+        Ok(r) => assert!(r.new_snapshot.is_working()),
+        Err(other) => panic!("unexpected advance_working error: {other}"),
+    }
+
+    // A committed apply that EVICTS "src/lib.rs" (carrying a committed sibling to
+    // establish the batch version) would close the live working row under that
+    // path into the committed band — the AF7(h) evict clobber. Post-fix: reject.
+    let sibling = {
+        let mut n = make_located_node(
+            &artifact,
+            "evc-sibling",
+            Snapshot::committed(3).expect("c3").value(),
+            REGION_HEX,
+        );
+        // Distinct path so the sibling is not itself the evicted row.
+        if let Some(loc) = n.core.locator.as_mut() {
+            loc.file_path = String::from("src/other.rs").into();
+        }
+        n
+    };
+    let mut cs = make_changeset(scope.clone(), vec![sibling]);
+    cs.evict_file_paths = vec!["src/lib.rs".into()];
+    let err = store
+        .apply(cs)
+        .await
+        .expect_err("eviction over a live working row must reject");
+    assert!(
+        matches!(err, StorageError::CasDrift { id: ref e, .. } if e == &id),
+        "the evict reject must be CasDrift naming the working node, got {err:?}"
+    );
+    let head = store
+        .get_node(&scope, &id)
+        .await
+        .expect("working row survives the rejected eviction");
+    assert!(
+        head.version.version_start.is_working(),
+        "the live working row must not be evicted into the committed band"
+    );
+}
+
+/// AF7(h) STRUCTURAL-CAS clobber (DL-70 item b): a structural `apply_cas` whose
+/// `expected_version_start` EQUALS a LIVE working open row's snapshot (the TOCTOU
+/// where the caller already read the working value) must typed-REJECT
+/// (`CasDrift`) on the working-band guard BEFORE the version-equality check —
+/// otherwise the equal snapshots pass and the structural write closes the live
+/// working row into the committed band. Discriminates the re-landed `cas_gate`
+/// `Structural` clobber guard (the pre-existing equality check alone misses the
+/// equal-snapshot TOCTOU).
+async fn structural_cas_rejects_working_open_node_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let committed = Snapshot::committed(2).expect("c2");
+
+    let seed = make_located_node(&artifact, "scw-node", committed.value(), REGION_HEX);
+    let id = seed.core.id.clone();
+    store
+        .apply(make_changeset(scope.clone(), vec![seed]))
+        .await
+        .expect("seed committed node");
+    let working = match store
+        .advance_working(WorkingAdvance {
+            node: make_located_node(&artifact, "scw-node", 0, REGION_HEX),
+            expected_snapshot: committed,
+            expected_region_hash: HashHex::parse(REGION_HEX).expect("hex"),
+        })
+        .await
+    {
+        Err(StorageError::WorkingAdvanceUnsupported) => return,
+        Ok(r) => r.new_snapshot,
+        Err(other) => panic!("unexpected advance_working error: {other}"),
+    };
+
+    // A structural CAS whose expected_version_start EQUALS the live working
+    // snapshot: the version-equality check passes, so ONLY the working-band guard
+    // stops the clobber. Post-fix: CasDrift.
+    let node3 = make_located_node(
+        &artifact,
+        "scw-node",
+        Snapshot::committed(3).expect("c3").value(),
+        REGION_HEX,
+    );
+    let expect = CasExpectation {
+        node_id: id.clone(),
+        expected_version_start: working,
+        intent: CasIntent::Structural {
+            expected_region_hash: HashHex::parse(REGION_HEX).expect("hex"),
+        },
+    };
+    let err = store
+        .apply_cas(make_changeset(scope.clone(), vec![node3]), expect)
+        .await
+        .expect_err("structural CAS over a live working row must reject");
+    assert!(
+        matches!(err, StorageError::CasDrift { id: ref e, .. } if e == &id),
+        "the reject must be CasDrift naming the working node, got {err:?}"
+    );
+    let head = store
+        .get_node(&scope, &id)
+        .await
+        .expect("working row survives the rejected structural CAS");
+    assert!(
+        head.version.version_start.is_working(),
+        "the live working row must not be closed into the committed band"
+    );
+}
+
+/// Port invariant (W11-5e / DL-77/78 — the PRE-CLOSED WORKING-END door): a
+/// `Structural` `apply_cas` carrying a caller-supplied NODE whose `version_end`
+/// lands in a GDD working band typed-REJECTS (`CasDrift`) with ZERO writes on
+/// BOTH backends. The Structural arm EXEMPTS working-band node OPENs (the legit
+/// first-edit mint), which left the caller-supplied working-band node CLOSE as
+/// the door two executed MAJORs walked past the session-band authority (`sol_b`
+/// eviction-loss committed-start/working-end carrier; `sol_d` same-PK upsert
+/// resurrection). A working-band close is minted ONLY by the coordinator's
+/// generated close legs / `advance_working_set`, never a caller payload — this
+/// locks that class as illegal at the port on both the libsql adapter
+/// (`reject_structural_pre_closed_working_end`) and the InMemory double. Minimal
+/// `sol_b/sol_d` shape: committed `version_start`, working `version_end`.
+async fn structural_cas_rejects_working_band_node_end_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let committed = Snapshot::committed(2).expect("c2").value();
+
+    // Seed the located node the Structural CAS gates on.
+    let gated = make_located_node(&artifact, "swbne-gated", committed, REGION_HEX);
+    store
+        .apply(make_changeset(scope.clone(), vec![gated.clone()]))
+        .await
+        .expect("seed gated node");
+
+    // Offender NODE: committed START (c1, on the band boundary — NOT itself an
+    // offender) closed INTO a working-band END (base band 1, seq 1). This is the
+    // sol_b eviction-loss / sol_d resurrection carrier the door must reject.
+    let start = Snapshot::committed(1).expect("c1").value();
+    let working_end = start + 1;
+    let mut offender = make_located_node(&artifact, "swbne-offender", start, REGION_HEX);
+    offender.version = SnapshotWindow::open(Snapshot::new(start))
+        .close(Snapshot::new(working_end))
+        .expect("close forward into the working band");
+    let offender_id = offender.core.id.clone();
+
+    let cs = make_changeset(
+        scope.clone(),
+        vec![
+            make_located_node(&artifact, "swbne-gated", committed, REGION_HEX),
+            offender,
+        ],
+    );
+    let expect = CasExpectation {
+        node_id: gated.core.id.clone(),
+        expected_version_start: Snapshot::new(committed),
+        intent: CasIntent::Structural {
+            expected_region_hash: HashHex::parse(REGION_HEX).expect("hex"),
+        },
+    };
+    let err = store
+        .apply_cas(cs, expect)
+        .await
+        .expect_err("a Structural CAS with a caller node closed into the working band must reject");
+    assert!(
+        matches!(err, StorageError::CasDrift { id: ref e, .. } if e == &offender_id),
+        "pre-closed working-end node reject is typed CasDrift naming the offender, got {err:?}"
+    );
+    // ZERO writes: the offender never landed, and the gated HEAD is unchanged
+    // (still open at its committed seed, not clobbered by the rejected batch).
+    assert!(
+        matches!(
+            store.get_node(&scope, &offender_id).await,
+            Err(StorageError::NodeNotFound { .. })
+        ),
+        "the rejected offender node must not be written"
+    );
+    let head = store
+        .get_node(&scope, &gated.core.id)
+        .await
+        .expect("gated HEAD survives the rejected CAS");
+    assert!(
+        head.version.is_open() && head.version.version_start.value() == committed,
+        "the gated node's committed HEAD is untouched by the rejected batch"
+    );
+}
+
+/// Port invariant (W11-5e NIT, DL-78 — guard ORDER lock): a `Structural`
+/// `apply_cas` carrying BOTH a working-END node AND a working-band EDGE yields
+/// `CasDrift` (the node arm), NEVER `WorkingBandApply` (the edge arm) — the node
+/// pre-closed-working-end guard runs FIRST on both backends (adapter
+/// apply.rs:246-247 order; the double mirrors it). Cosmetic (both classes reject
+/// ZERO-write either way), but locked so a future guard-reorder is caught. This
+/// discriminates the ordering: an implementation that ran the edge guard first
+/// would surface `WorkingBandApply` and fail this assertion.
+async fn structural_cas_compound_working_end_node_and_edge_is_casdrift_through_the_port<S, F, Fut>(
+    mk: &F,
+) where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let committed = Snapshot::committed(2).expect("c2").value();
+
+    let gated = make_located_node(&artifact, "scc-gated", committed, REGION_HEX);
+    store
+        .apply(make_changeset(scope.clone(), vec![gated.clone()]))
+        .await
+        .expect("seed gated node");
+
+    let start = Snapshot::committed(1).expect("c1").value();
+    let working_end = start + 1;
+    // Offending NODE closed into the working band.
+    let mut node_offender = make_located_node(&artifact, "scc-node-offender", start, REGION_HEX);
+    node_offender.version = SnapshotWindow::open(Snapshot::new(start))
+        .close(Snapshot::new(working_end))
+        .expect("close node forward into the working band");
+    let node_offender_id = node_offender.core.id.clone();
+
+    let other = make_node(&artifact, "scc-edge-to", committed).core.id;
+    let mut cs = make_changeset(
+        scope.clone(),
+        vec![
+            make_located_node(&artifact, "scc-gated", committed, REGION_HEX),
+            node_offender,
+        ],
+    );
+    // ALSO an offending working-band EDGE (open in a working band) — either guard
+    // alone rejects; the assertion is WHICH class wins (node arm, CasDrift).
+    cs.edges.push(Edge {
+        from: gated.core.id.clone(),
+        to: other,
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
+        scope: scope.clone(),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(Snapshot::new(working_end)),
+    });
+    let expect = CasExpectation {
+        node_id: gated.core.id.clone(),
+        expected_version_start: Snapshot::new(committed),
+        intent: CasIntent::Structural {
+            expected_region_hash: HashHex::parse(REGION_HEX).expect("hex"),
+        },
+    };
+    let err = store
+        .apply_cas(cs, expect)
+        .await
+        .expect_err("a compound working-end node + working-band edge batch must reject");
+    assert!(
+        matches!(err, StorageError::CasDrift { id: ref e, .. } if e == &node_offender_id),
+        "compound offender resolves to the NODE arm (CasDrift), not the edge arm \
+         (WorkingBandApply) — guard order, got {err:?}"
+    );
+    // ZERO writes either way — the node offender never landed.
+    assert!(
+        matches!(
+            store.get_node(&scope, &node_offender_id).await,
+            Err(StorageError::NodeNotFound { .. })
+        ),
+        "the rejected compound batch writes nothing"
     );
 }

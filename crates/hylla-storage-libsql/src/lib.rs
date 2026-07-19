@@ -47,13 +47,14 @@ use std::path::Path;
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use hylla_model::{
-    ApplyReport, ArtifactRef, ChangeSet, ChangeSetError, Cursor, DriftFinding, Edge, EdgeQuery,
-    ModelError, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery,
+    ApplyReport, ArtifactRef, ChangeSet, ChangeSetError, Cursor, DriftFinding, Edge, EdgeFamily,
+    EdgeQuery, ModelError, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery,
 };
+use hylla_storage::error::WorkingEdgeConflict;
 use hylla_storage::{
-    Activation, ArtifactMeta, CasExpectation, DoiBinding, ExternalFact, GraphHead, PromoteReport,
-    PromoteWorking, ReconcileReport, SnapshotVersion, Storage, StorageError, VectorIndex,
-    WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingSetOp,
+    AbandonReport, Activation, ArtifactMeta, CasExpectation, DoiBinding, ExternalFact, GraphHead,
+    PromoteReport, PromoteWorking, ReconcileReport, SnapshotVersion, Storage, StorageError,
+    VectorIndex, WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingSetOp,
 };
 use libsql::{Builder, Connection};
 use thiserror::Error;
@@ -211,6 +212,32 @@ pub enum LibsqlError {
         conflict: WorkingAdvanceConflict,
     },
 
+    /// [`crate::advance::LibsqlStorage::advance_working_set`]'s EDGE working-band
+    /// CAS did not hold (D3s-1a): an `EdgeOpen`/`EdgeClose` leg's
+    /// `(from, to, edge_family, relation_kind)` identity drifted its working
+    /// snapshot / [`hylla_storage::traits::edge_content_fingerprint`], was
+    /// missing/duplicated, or already had an open row. Loud, zero writes —
+    /// mirrors [`hylla_storage::StorageError::WorkingEdgeAdvance`], carrying the
+    /// same typed [`WorkingEdgeConflict`] discriminant callers branch on.
+    #[error(
+        "working-edge conflict on edge {from} -> {to} ({edge_family}{}): {conflict}",
+        relation_kind.as_deref().map(|k| format!("/{k}")).unwrap_or_default()
+    )]
+    WorkingEdgeAdvance {
+        /// Source endpoint of the edge identity that failed the CAS.
+        from: NodeId,
+        /// Target endpoint of the edge identity that failed the CAS.
+        to: NodeId,
+        /// Structural family of the edge identity.
+        edge_family: EdgeFamily,
+        /// Dependency verb of the edge identity (`None` off `DependsOn`).
+        relation_kind: Option<String>,
+        /// Which invariant the open edge row violated (typed, branchable).
+        /// `Box`ed to match [`hylla_storage::StorageError::WorkingEdgeAdvance`]'s
+        /// size-budget boxing (the mapping moves the `Box` straight through).
+        conflict: Box<WorkingEdgeConflict>,
+    },
+
     /// [`crate::advance::LibsqlStorage::advance_working_set`] was handed an
     /// EMPTY fold. A no-node intersection fold is a caller bug, surfaced LOUD
     /// (never a silent zero-node success) — mirrors
@@ -230,6 +257,21 @@ pub enum LibsqlError {
     ArtifactAdvanceWorkingBand {
         /// The offending packed candidate snapshot value.
         candidate: i64,
+    },
+
+    /// `promote_working` was asked to promote a band that is not a real GDD
+    /// working band (`< 1`): band 0 addresses the legacy RAW committed content
+    /// (`1..SCALE`), band `< 0` is nonsense. Promoting either would re-stamp
+    /// committed rows through the `(N*SCALE, (N+1)*SCALE)` interval as if they
+    /// were working edits (executed band-0/band=-1 probes). LOUD zero-write
+    /// reject, reusing the DL-69 single-source predicate. Mirrors
+    /// [`hylla_storage::StorageError::PromoteBandInvalid`].
+    #[error(
+        "promote_working rejected: band {band} is not a GDD working band (working bands start at N >= 1)"
+    )]
+    PromoteBandInvalid {
+        /// The offending band the caller asked to promote.
+        band: i64,
     },
 
     /// An adapter-internal libsql failure (driver, SQL syntax, IO).
@@ -312,6 +354,19 @@ impl From<LibsqlError> for hylla_storage::StorageError {
             LibsqlError::WorkingAdvance { id, conflict } => {
                 hylla_storage::StorageError::WorkingAdvance { id, conflict }
             }
+            LibsqlError::WorkingEdgeAdvance {
+                from,
+                to,
+                edge_family,
+                relation_kind,
+                conflict,
+            } => hylla_storage::StorageError::WorkingEdgeAdvance {
+                from,
+                to,
+                edge_family,
+                relation_kind,
+                conflict,
+            },
             LibsqlError::WorkingAdvanceEmptySet => {
                 hylla_storage::StorageError::WorkingAdvanceEmptySet
             }
@@ -320,6 +375,9 @@ impl From<LibsqlError> for hylla_storage::StorageError {
             }
             LibsqlError::ArtifactAdvanceWorkingBand { candidate } => {
                 hylla_storage::StorageError::ArtifactAdvanceWorkingBand { candidate }
+            }
+            LibsqlError::PromoteBandInvalid { band } => {
+                hylla_storage::StorageError::PromoteBandInvalid { band }
             }
             other => hylla_storage::StorageError::Backend(Box::new(other)),
         }
@@ -546,6 +604,12 @@ impl Storage for LibsqlStorage {
         head_band: i64,
     ) -> Result<ReconcileReport, StorageError> {
         LibsqlStorage::reconcile_working_band(self, r, head_band)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn abandon_working_band(&self, r: &ArtifactRef) -> Result<AbandonReport, StorageError> {
+        LibsqlStorage::abandon_working_band(self, r)
             .await
             .map_err(StorageError::from)
     }
