@@ -1606,3 +1606,38 @@ row-minting path incl. first-edit Advance (corpus-scope typed reject); CORPUS-AD
 test. (3) W11-1 MINOR folded: PromoteReport gains restamped_closes count (the re-stamp
 mutation becomes auditable; traits.rs + promote.rs + test). On dual-green: COMMIT the whole
 D3s series as one unit, then 5-crate + workspace gates, then wave-12 = D3 ∥ D2.
+
+## DL-72 · W11-3 gate verdicts: session-band BLOCKERs; W11-4 rulings (orch, 2026-07-19)
+W11-3b migration + proof PASS (545/545, all DL-71 items byte-verified); falsification FAIL —
+2 EXECUTED BLOCKERs + 1 MAJOR, all port-level probes, sol independently corroborated all 3
+classes (600s-capped twice, partial stream matched):
+(B1) Band-0 pre-session closes unreachable by ALL THREE predicates (promote re-stamp
+promote.rs:229, reconcile reopen :144-analog, abandon reopen — all assume version_start %
+SCALE == 0): a band-0 first-edit's closed original can never be reopened → abandon/reconcile
+report 0 reopens, committed HEAD LOST; promote reports restamped_closes=0 (audit lie) and
+leaves an immortal dup at At(committed(2)).
+(B2) derive_new_snapshot mints the first-edit band from the ROW's own band, not the artifact
+session band → after promote #1, first-edit of a not-yet-edited row (still committed(N))
+re-mints band N whose committed(N+1) mapping exists → promote typed-rejects, the edit is
+UNCOMMITTABLE, next reconcile deletes it — the core GDD loop dead-ends at commit #2. Plus
+MIXED-BAND: promote(1) against a pre-existing committed(2) ingest RETROACTIVELY REWRITES
+At(committed(2)) truth (double-commit guard protects only promote-created mappings).
+(M1) Corpus-scope hole via CLOSE: guard fires on mints only; Close of a corpus committed row
+creates artifact-unreachable working state → corpus HEAD loss.
+**W11-4 rulings (fix-the-class):**
+1. The three pre-session-close predicates take the COMPLEMENT of is_gdd_working_band on
+   version_start (% SCALE == 0 OR < SCALE) — band-0 originals reopen/re-stamp correctly;
+   version_end >= SCALE guards keep legacy raw closes safe; B0-FE-ABANDON/RECONCILE/PROMOTE
+   shapes = tests; restamped_closes counts them (audit truth).
+2. FIRST-EDIT BAND = ARTIFACT SESSION BAND: derive consults artifact meta IN-TXN —
+   mint band = max(head_committed_band, 1); the row's own band is ONLY the CAS anchor.
+   gdd next_working (max(head,1)) stays the caller-side prediction, storage is authoritative.
+   PLUS promote forward guard: resulting committed(N+1) STRICTLY > artifact head committed
+   band — typed reject (kills MIXED-BAND retroactive rewrite). SECOND-SESSION shape = test
+   (ingest → edit A → promote → edit B mints working(2,seq) → promote(2) → committed(3)).
+3. require_artifact_scope covers EVERY working-STATE-creating op: mints AND first-edit
+   closes (Close/EdgeClose of committed rows) — corpus = typed reject; CORPUS-CLOSE = test.
+4. reconcile bands_ahead baseline = max(head_band,1), not head_band — a ratified band-0-
+   corpus session (working band 1 over head 0) is NOT an anomaly signal.
+W11-4 = single lane (advance.rs, promote.rs, reconcile.rs, tests; traits doc touch-ups);
+proof + fable falsification; the D3s series commit gate MOVES to W11-4 dual-green.
