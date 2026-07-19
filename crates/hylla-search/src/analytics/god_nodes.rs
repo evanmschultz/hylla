@@ -493,13 +493,11 @@ mod tests {
                     blob_pair_b.clone(),
                 ],
                 edges: vec![
-                    // The JSON blob's containment fan-out (5+ edges) would
-                    // outrank the single-edge code decl under raw degree
-                    // alone — the whole point of the kind filter.
+                    // The JSON blob's distinct containment fan-out (3 incident
+                    // edges) out-degrees the single-edge code decl under raw
+                    // degree alone — the whole point of the kind filter.
                     edge(scope.clone(), &blob_object, &blob_pair_a),
                     edge(scope.clone(), &blob_object, &blob_pair_b),
-                    edge(scope.clone(), &blob_object, &decl),
-                    edge(scope.clone(), &blob_object, &decl),
                     edge(scope.clone(), &blob_object, &decl),
                 ],
             })
