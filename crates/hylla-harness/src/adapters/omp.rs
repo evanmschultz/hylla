@@ -14,9 +14,23 @@
 //! session/cache state never touches `~/.omp`.
 //!
 //! The default profile ([`crate::defaults::default_omp`]) carries `-p` in
-//! `headless_cmd`; this adapter appends `--profile <name>`, then user `args`,
-//! then the prompt as the final positional argument (`omp -p "<prompt>"`; the
-//! H3 engine spawns with a null stdin).
+//! `headless_cmd`; this adapter appends `--profile <name> --config <deny.yml>`,
+//! then user `args`, then the prompt as the final positional argument
+//! (`omp -p "<prompt>"`; the H3 engine spawns with a null stdin).
+//!
+//! ## Default-deny profile (SPEC §1.1.29, DL-61)
+//!
+//! A run-tree-rooted `config.yml` (loaded via the documented `--config` overlay
+//! flag) carries a `tools.approval` deny record ([`DEFAULT_DENY_TOOLS`]). omp
+//! has NO structural tool-removal surface (per-tool disable does not exist for
+//! this set), so approval-deny IS the mechanism — the tools stay advertised but
+//! every call fails CLOSED at the approval gate, overriding the default `yolo`
+//! `tools.approvalMode`. `mcp__*` + the read tier stay untouched so the gated
+//! GDD MCP remains the agent's only code surface. INHERITANCE CAVEAT: this
+//! overlay does NOT strip inherited MCP; parent `~/.claude`/`~/.codex` servers
+//! are already excluded by the clean-workspace `.mcp.json` seed above (omp's
+//! cwd dir auto-inherit sees ONLY Hylla's seeded servers) — no new stripping
+//! mechanism is invented here.
 //!
 //! Hard-fails [`AdapterError::OmpUnseeded`] when the profile carries no isolated
 //! config dir — the default ships `config_dir` empty as a caller-fill
@@ -28,6 +42,35 @@ use super::{AdapterError, HarnessAdapter, HarnessKind, PreparedSpawn, SeedFile};
 use crate::profile::HarnessProfile;
 use crate::rundir::SeededRunDir;
 use crate::seed::SpawnCredentials;
+
+/// Default-deny tool set stamped into the generated `config.yml`
+/// `tools.approval` record (SPEC §1.1.29, DL-61). Each entry is set to `deny`.
+///
+/// HONEST LIMIT: omp has NO structural tool-removal surface (verified vs
+/// `omp/16.3.12` — `--no-tools`/`--tools` gate the WHOLE built-in set, there is
+/// no per-tool disable; `tools.<name>.enabled` toggles exist only for a subset).
+/// So approval-deny IS the mechanism: these tools STAY ADVERTISED to the model,
+/// but every call FAILS CLOSED at the approval gate (`tools.approval.<tool> =
+/// deny` overrides the global `tools.approvalMode`, which defaults to `yolo`).
+///
+/// Covers the write / exec / escalation tool surfaces so the agent reaches code
+/// ONLY via the gated GDD MCP. `mcp__*` tools and the read tier (read/grep/glob/
+/// lsp) are DELIBERATELY untouched — the gated MCP + read context are the point.
+/// Order is fixed for a deterministic generated `config.yml` (snapshot stability).
+const DEFAULT_DENY_TOOLS: [&str; 12] = [
+    "bash",
+    "edit",
+    "write",
+    "ast-edit",
+    "memory_edit",
+    "eval",
+    "browser",
+    "task",
+    "generate_image",
+    "github",
+    "debug",
+    "checkpoint",
+];
 
 /// The omp adapter (zero-sized).
 #[derive(Debug, Clone, Copy, Default)]
@@ -73,9 +116,19 @@ impl HarnessAdapter for OmpAdapter {
         // Fresh per-run profile name ⇒ isolated auth/sessions/settings/caches.
         let profile_name = format!("hylla-{}", run.run_id());
 
+        // Default-deny config overlay (SPEC §1.1.29, DL-61): a run-tree-rooted
+        // `config.yml` carrying the `tools.approval` deny record, loaded via the
+        // documented `--config <file>` overlay flag (verified `omp --help`,
+        // omp/16.3.12: "Load an extra config.yml-style overlay for this run").
+        // Explicit `--config` is used instead of auto-discovery so the deny set
+        // is applied deterministically regardless of omp's config-search order.
+        let deny_config_path = run.omp_profile().join("config.yml");
+
         let mut argv = base_argv(profile);
         argv.push("--profile".to_string());
         argv.push(profile_name.clone());
+        argv.push("--config".to_string());
+        argv.push(deny_config_path.as_str().to_string());
         argv.extend(profile.args.iter().cloned());
         // Prompt = final positional argument.
         argv.push(prompt.to_string());
@@ -100,13 +153,36 @@ impl HarnessAdapter for OmpAdapter {
 
         Ok(PreparedSpawn {
             request,
-            seed_files: vec![SeedFile {
-                path: seed_path,
-                contents: serde_json::to_string_pretty(&mcp).expect("seed json serializes"),
-            }],
+            seed_files: vec![
+                SeedFile {
+                    path: seed_path,
+                    contents: serde_json::to_string_pretty(&mcp).expect("seed json serializes"),
+                },
+                SeedFile {
+                    path: deny_config_path,
+                    contents: render_deny_config_yml(),
+                },
+            ],
             sensitive_copies,
         })
     }
+}
+
+/// Render the generated omp `config.yml` = the default-deny overlay
+/// (SPEC §1.1.29, DL-61): a `tools.approval` record mapping each
+/// [`DEFAULT_DENY_TOOLS`] entry to `deny`. Hand-rendered (no YAML dep — mirrors
+/// the codex hand-rendered TOML) as a flat, deterministic 2-level map; the tool
+/// names are fixed ASCII idents needing no YAML quoting. `mcp__*` + the read
+/// tier are absent by construction (untouched). See [`DEFAULT_DENY_TOOLS`] for
+/// the honest-limit (calls fail closed; tools stay advertised).
+fn render_deny_config_yml() -> String {
+    let mut out = String::from("tools:\n  approval:\n");
+    for tool in DEFAULT_DENY_TOOLS {
+        out.push_str("    ");
+        out.push_str(tool);
+        out.push_str(": deny\n");
+    }
+    out
 }
 
 #[cfg(test)]
@@ -170,11 +246,69 @@ mod tests {
                 "-p",
                 "--profile",
                 "hylla-run-omp",
+                "--config",
+                run.omp_profile().join("config.yml").as_str(),
                 "--model",
                 "z-ai/glm-5.2",
                 "run-it",
             ]
         );
+    }
+
+    #[test]
+    fn generated_config_yml_carries_exact_tools_approval_deny_map() {
+        // SPEC §1.1.29 / DL-61 default-deny: the generated config.yml must carry
+        // the EXACT tools.approval deny record — pre-G12a-2 omp emitted only
+        // .mcp.json (no config.yml at all), so this is the previously-FALSE
+        // shape. Assert the full byte content + the --config wiring + that MCP /
+        // read tier stay untouched.
+        let (_tmp, run) = seeded();
+        let prep = OmpAdapter.prepare(&profile(), &run, "x").unwrap();
+        // The config.yml is a distinct seed file, run-tree-rooted in omp-profile.
+        let cfg = prep
+            .seed_files
+            .iter()
+            .find(|f| f.path == run.omp_profile().join("config.yml"))
+            .expect("config.yml seed present");
+        assert_eq!(
+            cfg.contents,
+            "tools:\n  approval:\n    bash: deny\n    edit: deny\n    write: deny\n    \
+             ast-edit: deny\n    memory_edit: deny\n    eval: deny\n    browser: deny\n    \
+             task: deny\n    generate_image: deny\n    github: deny\n    debug: deny\n    \
+             checkpoint: deny\n"
+        );
+        // Read tier + MCP are DELIBERATELY untouched (gated MCP is the point).
+        for keep in [
+            "read: deny",
+            "grep: deny",
+            "glob: deny",
+            "lsp: deny",
+            "mcp__",
+        ] {
+            assert!(
+                !cfg.contents.contains(keep),
+                "deny map must not touch the read tier / MCP: leaked {keep}"
+            );
+        }
+        // argv wires the overlay via the documented --config flag.
+        let argv = &prep.request.argv;
+        let cfg_flag = argv.iter().position(|a| a == "--config").expect("--config");
+        assert_eq!(
+            argv[cfg_flag + 1].as_str(),
+            run.omp_profile().join("config.yml").as_str()
+        );
+    }
+
+    #[test]
+    fn config_yml_snapshot() {
+        let (_tmp, run) = seeded();
+        let prep = OmpAdapter.prepare(&profile(), &run, "x").unwrap();
+        let cfg = prep
+            .seed_files
+            .iter()
+            .find(|f| f.path == run.omp_profile().join("config.yml"))
+            .unwrap();
+        insta::assert_snapshot!("omp_deny_config", cfg.contents);
     }
 
     #[test]
@@ -198,9 +332,13 @@ mod tests {
     fn clean_mcp_seed_written_into_workspace_dot_mcp_json() {
         let (_tmp, run) = seeded();
         let prep = OmpAdapter.prepare(&profile(), &run, "x").unwrap();
-        assert_eq!(prep.seed_files.len(), 1);
-        let f = &prep.seed_files[0];
-        assert_eq!(f.path, run.workspace().join(".mcp.json"));
+        // Two seed files now: the clean .mcp.json + the default-deny config.yml.
+        assert_eq!(prep.seed_files.len(), 2);
+        let f = prep
+            .seed_files
+            .iter()
+            .find(|f| f.path == run.workspace().join(".mcp.json"))
+            .expect(".mcp.json seed present");
         let v: serde_json::Value = serde_json::from_str(&f.contents).unwrap();
         assert_eq!(v["mcpServers"]["hylla"]["command"], json!("lagom"));
         assert!(!f.contents.contains(SECRET), "seed leaked a secret");

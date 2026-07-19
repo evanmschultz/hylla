@@ -1,0 +1,18 @@
+---
+source: crates/hylla-harness/src/adapters/omp.rs
+expression: cfg.contents
+---
+tools:
+  approval:
+    bash: deny
+    edit: deny
+    write: deny
+    ast-edit: deny
+    memory_edit: deny
+    eval: deny
+    browser: deny
+    task: deny
+    generate_image: deny
+    github: deny
+    debug: deny
+    checkpoint: deny

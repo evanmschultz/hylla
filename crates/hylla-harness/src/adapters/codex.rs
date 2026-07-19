@@ -30,6 +30,16 @@
 //!   sandbox). Ref: <https://github.com/openai/codex/issues/24135> (verify vs
 //!   0.144.1 before relaxing).
 //!
+//! ## Default-deny profile (SPEC §1.1.29, DL-61)
+//!
+//! The generated `config.toml` pins `sandbox_mode = "read-only"` (OS sandbox
+//! denies ALL writes + shell-write vectors structurally) plus
+//! `[features] shell_tool=false, unified_exec=false` (drops the exec/shell tool
+//! surfaces) so the agent reaches code ONLY via the gated GDD MCP. MCP server
+//! tables are NEVER stripped. The `allowed_permission_profiles` requirements.toml
+//! pin is deliberately omitted — DISPROVEN as CODEX_HOME-deliverable at
+//! rust-v0.144.6; see [`render_config_toml`] for the source-verified rationale.
+//!
 //! Generated argv (after `prefix ++ cmd ++ headless_cmd`, e.g. `codex exec
 //! --json --skip-git-repo-check`): `++ args ++ <prompt>` (prompt = final
 //! positional; `codex exec` reads its prompt from argv). `CODEX_HOME` is injected
@@ -116,14 +126,43 @@ impl HarnessAdapter for CodexAdapter {
     }
 }
 
-/// Render the generated `$CODEX_HOME/config.toml`: `approval_policy = "never"`
-/// (the #24135 mitigation) plus one `[mcp_servers."<name>"]` table per seeded
-/// server (`command`, optional `args`, optional `env`). Credential-free — the
-/// seed carries only Hylla-generated, secret-free server specs. String values
-/// are emitted as TOML basic strings via JSON escaping (a valid encoding for the
-/// command/arg/env content MCP specs carry).
+/// Render the generated `$CODEX_HOME/config.toml` = the codex default-deny
+/// profile (SPEC §1.1.29, DL-61). Emits, in TOML key-order (scalars → tables):
+///
+/// - `approval_policy = "never"` — #24135 mitigation (unattended MCP; stdin is
+///   closed in `exec`).
+/// - `sandbox_mode = "read-only"` — THE enforcement leg: the OS sandbox denies
+///   ALL writes + shell-write vectors structurally, so no pattern allowlist is
+///   needed (mirrors the claude Bash-whole deny rationale, DL-60 fork 6).
+///   Verified `SandboxMode::ReadOnly` ⇒ `"read-only"` at codex rust-v0.144.6
+///   (protocol/src/config_types.rs:87 `#[serde(rename="read-only")]`).
+/// - `[features] shell_tool=false, unified_exec=false` — belt-and-suspenders:
+///   drops the exec/shell tool surfaces so the agent reaches code ONLY via the
+///   gated GDD MCP. Verified canonical feature toggle keys at rust-v0.144.6
+///   (features/src/lib.rs:807/819; `FeaturesToml` flattens `BTreeMap<String,bool>`).
+/// - one `[mcp_servers."<name>"]` table per seeded server — deny NEVER strips
+///   MCP (the gated GDD MCP must stay usable, §14.1).
+///
+/// Credential-free — the seed carries only Hylla-generated, secret-free specs.
+/// String values are TOML basic strings via JSON escaping (valid for MCP
+/// command/arg/env content).
+///
+/// TODO(G12a-2 / requirements-pin, DL-61): the `allowed_permission_profiles`
+/// pin from the R11 spec is NOT wired — DISPROVEN as CODEX_HOME-deliverable at
+/// codex rust-v0.144.6. `allowed_permission_profiles` is a
+/// `BTreeMap<String,bool>` (config_requirements.rs:859, keyed `":read-only"`),
+/// loaded ONLY from the SYSTEM path `/etc/codex/requirements.toml` or a
+/// test-only `LoaderOverrides.system_requirements_path`
+/// (config/src/loader/mod.rs:171,615,624) — NO `$CODEX_HOME/requirements.toml`
+/// leg, no env override (`CODEX_SYSTEM_REQUIREMENTS` does not exist). Writing it
+/// into CODEX_HOME would be an inert silent no-op (fail-quiet — forbidden), so
+/// it is omitted; `sandbox_mode="read-only"` already delivers real read-only
+/// enforcement. Re-verify vs future codex before adding a system-managed pin.
 fn render_config_toml(servers: &Map<String, Value>) -> String {
-    let mut out = String::from("approval_policy = \"never\"\n");
+    let mut out = String::from(
+        "approval_policy = \"never\"\nsandbox_mode = \"read-only\"\n\n\
+         [features]\nshell_tool = false\nunified_exec = false\n",
+    );
     for (name, spec) in servers {
         out.push_str(&format!("\n[mcp_servers.{}]\n", toml_key(name)));
         if let Some(Value::String(cmd)) = spec.get("command") {
@@ -262,6 +301,50 @@ mod tests {
         let (_tmp, run) = seeded();
         let prep = CodexAdapter.prepare(&profile(), &run, "x").unwrap();
         insta::assert_snapshot!("codex_config", prep.seed_files[0].contents);
+    }
+
+    #[test]
+    fn generated_config_carries_default_deny_hardening_keys() {
+        // SPEC §1.1.29 / DL-61 default-deny: the generated config.toml must pin
+        // read-only sandbox + drop the shell/exec tool surfaces so the agent
+        // reaches code ONLY via the gated GDD MCP. Asserts the exact
+        // hardening lines (pre-G12a-2 config had NONE of these — this is the
+        // previously-FALSE shape) while MCP stays functional.
+        let (_tmp, run) = seeded();
+        let prep = CodexAdapter.prepare(&profile(), &run, "x").unwrap();
+        let toml = &prep.seed_files[0].contents;
+        assert!(
+            toml.contains("approval_policy = \"never\""),
+            "missing approval_policy: {toml}"
+        );
+        assert!(
+            toml.contains("sandbox_mode = \"read-only\""),
+            "missing read-only sandbox_mode: {toml}"
+        );
+        assert!(
+            toml.contains("[features]"),
+            "missing [features] table: {toml}"
+        );
+        assert!(
+            toml.contains("shell_tool = false"),
+            "shell_tool not disabled: {toml}"
+        );
+        assert!(
+            toml.contains("unified_exec = false"),
+            "unified_exec not disabled: {toml}"
+        );
+        // deny NEVER strips MCP — the gated GDD MCP must stay reachable (§14.1).
+        assert!(
+            toml.contains("[mcp_servers.\"hylla\"]"),
+            "deny stripped the MCP server table: {toml}"
+        );
+        // TOML validity: scalars precede the first table.
+        let features_at = toml.find("[features]").unwrap();
+        assert!(
+            toml.find("approval_policy").unwrap() < features_at
+                && toml.find("sandbox_mode").unwrap() < features_at,
+            "top-level scalars must precede the first table: {toml}"
+        );
     }
 
     #[test]

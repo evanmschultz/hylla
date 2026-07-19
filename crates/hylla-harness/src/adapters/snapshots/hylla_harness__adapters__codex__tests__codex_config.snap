@@ -1,9 +1,13 @@
 ---
 source: crates/hylla-harness/src/adapters/codex.rs
-assertion_line: 232
 expression: "prep.seed_files[0].contents"
 ---
 approval_policy = "never"
+sandbox_mode = "read-only"
+
+[features]
+shell_tool = false
+unified_exec = false
 
 [mcp_servers."hylla"]
 command = "lagom"
