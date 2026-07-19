@@ -6,13 +6,18 @@
 > XH2/XB2 round; sol recipe: `git diff -- <scope> | codex exec -m gpt-5.6-sol -c
 > model_reasoning_effort=xhigh -s read-only --skip-git-repo-check -C <repo> '<brief>'`, no
 > trailing `-`; seed isolated CODEX_HOME w/ mcp_servers.graphify → this worktree's graph.json);
-> orchestrator-only git; graphify-first; **workspace nextest before EVERY push**. Decisions =
-> `docs/MVP_DECISIONS_LOG.md` (DL-1..54) · residuals = `docs/DEFERRED.md` (WG*, AF7-AF12, HK7).
+> orchestrator-only git; graphify-first; **workspace nextest before EVERY push** (use
+> `--test-threads=4`, see §1). Decisions = `docs/MVP_DECISIONS_LOG.md` (DL-1..59) · residuals =
+> `docs/DEFERRED.md` (WG1-10, AF7-AF15, HK7, RM*, EG*). K5-class StructuredOutput retry-cap
+> kills orphaned a fixer ~4× this session — ALWAYS recoverable: the work is in the tree, verify
+> the draft + finish, never rebuild blind (§3b).
 
 ## 0. STANDING DIRECTIVES
 
 - Ultracode to MVP feature-complete; stop only for serious architectural questions; log every
-  decision; push per green group (DL-24). Dev consents live for: bage PR flow (PR #37 merged).
+  decision; push per green group (DL-24). Dev consents live for: bage PR flow (PR #37 merged;
+  **PR #38 = v0.8.1-v0.8.4 OPEN, dev merges when ready** — non-blocking, tags resolve). Session
+  ended on explicit user STOP after Group C; Group D was mid-planning.
 - **Tiers (DL-42)**: builders=opus; falsification=fable + sol lens + probe harness on RISKY
   (storage/GDD/MCP contract/concurrency/edge-fabrication surfaces), opus on routine; proof=opus;
   planning=fable. No sonnet/haiku except trivia.
@@ -43,21 +48,14 @@
   S2a/S2b/S2c tier-2 substrate (ca79f13/8d253cf/5da03ac) · S3a checks (a1d0e24) · S3b check-packs
   (1ea4417) · EA1 (58923db) · XH1 resolver (b89a07a) · XH2 cross-file imports (1e43c7a, 6 gates) ·
   XH3 decl references (14ca8f5, 6 gates, chokepoint uniqueness) · S4 dep-nav + surface subsystem
-  production-wired (35e0875) · XD1 SPEC amendment (961c1f2).
-- **Group B (DONE, pushed)**: retraction stack race-free on the veracity CAS — CLI d9d43f2 ·
-  CAS 7932a63 (5 QA rounds, per-node anchors + 7-guard stack) · wire 0efd978 (head-aware bands,
-  verb-aware idempotency, feed-poisoning hardening). 2 BLOCKERs + 9 MAJORs runtime-proven
-  killed pre-commit.
-- **bage v0.8.0 SHIPPED + MERGED** (PR #37, 65 checks green; commit 9ddbc22 on main): tier-2
-  sites (§8b, AST-kind call shapes) · import/export facts (§8c, nested use-tree recursion) ·
-  scope/binding resolution (§8d + §8d.1 terminal audit table, poison backstop, deny-by-default).
-  13 adversarial rounds total. hylla pins tag v0.8.0 (7d2d576).
-- **Group C landed**: Sk1 atomic skill rename (1b3b840 — wire hylla_skill_*, crate hylla-skill,
-  clean break) · X0 fixtures+goldens (d9d35d0) · S2a content (ca79f13) · S2c policy (5da03ac) ·
-  S2b tier-2 emission (8d253cf) · XH1 resolver (b89a07a) · S3a checks (a1d0e24) · EA1 e2e
-  assert (58923db) · XH2 cross-file edges (final commit at close — SIX adversarial rounds,
-  DL-54 carries the full history + fixed-point design).
-- Graphify: post-commit hook rebuilds; verify mtime before dispatching planners.
+  production-wired (35e0875) · XD1 SPEC amendment (961c1f2). Full arc + design in DL-53..59.
+- **IN-FLIGHT at STOP (safe to leave; nothing acts on output without orch)**: two background gh
+  CI confirms (docs-only push 9ddc0b6) + the `group-d-planning` Workflow (two fable planners
+  decomposing the GDD critical path). Planner decks land in the workflow journal/transcript —
+  read them, ratify the G6 fork + AF-cluster placement (log a DL), THEN dispatch the first GDD
+  build wave. Do NOT assume the decks are non-empty; inspect the journal first.
+- Graphify: FRESH at stop (15.6M, rebuilt by post-commit hook, zero crate files newer). Re-verify
+  mtime before the next wave anyway.
 
 ## 2. GROUP STATUS
 
@@ -119,8 +117,9 @@ journal.jsonl + tree state before rebuilding anything).
   INSTALLED 2026-07-18 — closed.
 - HK2 nightly /schedule routine (dev opts in, optional) · HK3 /code-review ultra thresholds
   (confirm at the Group F milestone review) · HK4 Go-era memory prune (dev-run rm, whenever).
-- bage PR-merge consent needed per future bage lane (ImportFact.conditional AF11; Group D
-  persistent-LSP work) — same flow as PR #37 (branch → PR → merge-commit; tag pushes free).
+- **bage PR #38 (v0.8.1-v0.8.4) OPEN on the `occurrence-purity` branch — dev merges when ready**
+  (non-blocking; tags already resolve). Future bage lanes (ImportFact.conditional AF11; Group D
+  persistent-LSP work) = same flow: branch → PR → merge-commit (NOT squash; tag pushes free).
 - Luna e2e capstone needs codex SUBSCRIPTION auth live in the environment at Group F close
   (DL-41; auth.json seeding shipped W9-B).
 
