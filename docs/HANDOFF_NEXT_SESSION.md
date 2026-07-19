@@ -1,4 +1,34 @@
-# HANDOFF — next session (2026-07-18 late · Groups A+B+C DONE+PUSHED · main = 961c1f2 · NEXT = Group D GDD critical path, fresh fable planners)
+# HANDOFF — next session (2026-07-19 · Group D IN FLIGHT · main = f8e08cb+ · resume = §0b)
+
+## 0b. GROUP-D MID-FLIGHT STATE (2026-07-19, supersedes §2/§3 sequencing below)
+
+- **DL-60..70 logged** (fork ratifications, per-wave verdicts, all rulings). Decisions log =
+  the authoritative wave-by-wave record; read DL-60 then forward.
+- **COMMITTED**: SD1 (7198e12) · G12a-claude (586cdd6) · L1+F-L1 (3d694a2) · G12a-2
+  codex/omp (388d1ad) · **D1 storage-hardening** (71e6c27, 5 QA rounds) · D1c fe-api
+  (71b1b02) · **D1b ingest** (f556022) — AF7(i) arc CLOSED end-to-end. **B1 bage LSP pool
+  SHIPPED**: lsp-pool branch 0bd07db pushed, **PR #39 open**, dev merges (merge-commit).
+- **UNCOMMITTED LANE (large, deliberate)**: the whole D3s working-band substrate
+  (D3s-1a + F-D3s-1a-2 + D3s-1b items B/C/E/F + D3s-2) lives uncommitted in the tree;
+  commits as ONE unit after wave-11 dual-green + 5-crate gate (DL-70).
+- **IN FLIGHT: wave 11** (run wf_36279f12-22a): W11-1 promote-re-stamp/(N+1)*SCALE closes +
+  band>=1 + abandon-onto-port + reconcile end-scan + PromoteReport.other_working_bands ∥
+  W11-2 gdd next_working clamp + item-D clobber-guard re-land + search At-arm ruling-3
+  exclusion + committed-At coherence + artifact-scope mint enforcement. Both fable-falsified.
+- **NEXT after wave-11 green**: commit D3s series → D3 (4 mode-2 MCP legs; brief carries:
+  corpus-sentinel ArtifactRef for corpus-scope metadata (DL-70 r5), reingest id()→identity()
+  migration when folds carry edge ops) ∥ D2 (AF8 id↔scope + window sanity incl backward
+  caller windows + committedness on upsert_artifact input) → D4 (G14-C) → D5 (G13
+  hylla_gdd_commit, gix-through-Hylla per DL-60) → D6 (shadow over working band; retires
+  shadow.rs laundering) → D7/D8 → L2 → CR1-3 → G12b/c/d.
+- New DEFERRED rows: AF16 (same-band ingest TOCTOU), AF17 (adapter Clone shared-conn txn).
+- Workspace nextest pre-push gate: first run tripped the KNOWN HK7 serve-probe flake under
+  build load (PASS isolated 0.6s) — re-run `--no-fail-fast --test-threads=4` on a QUIET
+  machine before push; push per green group (DL-24) still standing.
+- QA telemetry this session: falsifiers EXECUTED counterexamples in 9/9 risky rounds
+  (sqlite3 divergence, overlap corruption, dup-identity resurrection, dead-server poisoning,
+  band-0 bypass, promoted-history resurrection); fix-the-class rule held — every class
+  ended by a structural close, never a patch. Zero unverified sol findings accepted.
 
 > THE resume doc. Method: Workflow-tool orchestration; adversarial pairs (proof ∥ falsification);
 > **RISKY units get BOTH the sol/xhigh lens AND an executed probe harness** (path-dep bin crate in
