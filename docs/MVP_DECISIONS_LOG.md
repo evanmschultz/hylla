@@ -1641,3 +1641,31 @@ creates artifact-unreachable working state → corpus HEAD loss.
    corpus session (working band 1 over head 0) is NOT an anomaly signal.
 W11-4 = single lane (advance.rs, promote.rs, reconcile.rs, tests; traits doc touch-ups);
 proof + fable falsification; the D3s series commit gate MOVES to W11-4 dual-green.
+
+## DL-73 · W11-4 verdicts: band-authority unification; W11-5 rulings (orch, 2026-07-19)
+W11-4 proof PASS (all DL-72 rulings byte-verified, 552/552; SECOND-SESSION/MIXED-BAND/
+B0-FE-*/CORPUS-CLOSE all locked); falsification FAIL — 1 BLOCKER + 2 MAJOR + 1 MINOR, all
+EXECUTED, sol 4/4 corroborated: (B) artifact_head_committed_band scans committed NODE
+version_starts only — delete-only/edge-only/EMPTY promotes advance committed truth via the
+snapshot_versions mapping with no new version_start → next session re-mints the retired
+band → uncommittable edit at commit #2 of a legitimate delete flow (P5/P6). (M1) mint band
+caller-trusted on Open/EdgeOpen — retired-band mint silently swept (P3), band-100 leapfrog
+commits committed(101) (P7). (M2) reconcile/abandon reopen ignores later committed truth —
+committed DELETION resurrected at HEAD (P8). (MIN) traits.rs port-doc drift (3 spots).
+**W11-5 rulings (band authority, THE structural close):**
+1. ONE authoritative in-txn head source — artifact_head_committed_band = MAX over
+   (a) committed node version_starts, (b) committed edge version_starts, (c) committed
+   version_END boundaries (v % SCALE == 0), (d) the artifact's snapshot_versions mapping
+   bands. EVERY consumer uses it: first-edit derive, promote forward guard, reconcile
+   bands_ahead baseline. P5 (delete-only commit → next edit mints N+1 and commits) + P6
+   (empty promote → same) = tests.
+2. SESSION-BAND AUTHORITY ON MINTS: Open/EdgeOpen band MUST equal max(head,1) — typed
+   reject for retired AND future bands (kills P3 silent discard + P7 leapfrog). gdd
+   next_working stays the caller-side prediction; storage enforces.
+3. Reopen guard: reconcile/abandon reopen a closed-into-working original ONLY when the
+   identity has NO open row and NO later committed window; conflicting later truth =
+   fail-loud anomaly in the report, never silent repair (kills P8 deletion resurrection).
+4. traits.rs port docs synced (pre-session re-stamp includes band-0 raw originals;
+   promote # Errors lists the forward guard; advance first-edit doc = session band).
+D3s series commit gate = W11-5 dual-green. Convergence: r1/r3/r4 held under attack; the
+whole residual class collapses into the single head-source + mint-authority pair.
