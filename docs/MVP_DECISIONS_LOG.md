@@ -1380,3 +1380,27 @@ PoolShutdown; PoolShutdown docstring stays truthful. (5) NIT: lease decrement de
 (n>0) not saturating_sub. (6) NIT: serial-close reclaim latency note → B2 observability.
 3 sol refutations sustained w/ evidence. Wave-5 = M-D1 (opus, proof-only re-gate) ∥ F-B1-4
 (opus build, fable falsification). D1 commits after M-D1 green; then wave-6 = D3s ∥ D1b ∥ D2.
+
+## DL-65 · D1 COMMITTED (71e6c27); F-B1-4 premise ruling; wave-6 dispatch (orch, 2026-07-19)
+**M-D1 proof PASS** → D1 committed 71e6c27: AF7(a-e,h,i) + WG1 + 4 falsification rounds
+(5 MAJORs L0, 2 fix-introduced MAJORs killed, dup-identity reject on plain apply,
+restated-close-at-own-start, same-start in-place parity, error-variant parity, to_id index,
+band-aware atomic advance, fail-loud trait default, wrapper forwards). ~25 new invariant
+tests both backends; series totals ~5 QA rounds, 3 executed-probe generations. Residual NIT
+(stale comment line-refs apply.rs:754/883, contract.rs:2839) folds into D3s.
+**F-B1-4 verdict**: proof PASS; falsification FAIL on a RULING-PREMISE gap, not the build —
+implementation faithful (both ruled probe shapes S1/S2 dead, mutation-verified). Executed
+PR-A: FIFO barrier proves ARRIVAL order, not CAUSALITY — a spec-legal debounced server
+flushes a pre-barrier-caused clear after answering the barrier → false-clean. Push-model LSP
+has no causality token. **RULING: accept + document** — warm-pool push diagnostics =
+arrival-ordered best-effort, causality limit stated in diagnostics()/module docs; the
+STRUCTURAL close = pull-based textDocument/diagnostic (LSP 3.17) where supported → B2 scope
+(B2 owns request legs). **F-B1-5 micro**: (1) the premise docs; (2) reserved barrier-marker
+capacity (marker never dropped while pool healthy — kills the full-buffer false-timeout
+MINOR); (3) DIAG_BUFFER:41 docstring drift fix (version-matching language removed).
+Inline-publisher false timeout (PR-B) = accepted honest degradation, documented (target set
+publishes async). 3 sol refutations sustained.
+Wave-6 = D3s (working-band substrate per DL-61, + comment-ref NIT) ∥ D1b (ingest adopts
+atomic advance) ∥ F-B1-5 (micro, proof-only). D2 wave-7 (contract.rs/self_test.rs seam with
+D3s). B1 commits + bage PR after F-B1-5 (standing bage-flow consent). Workspace nextest
+running as pre-push gate.
