@@ -348,10 +348,13 @@ impl LockfileWalker {
 }
 
 /// The owned edge-identity key the cross-lockfile dedup fold keys on — the
-/// SAME tuple `Storage::apply` rejects duplicates of: `(from, to, family,
-/// relation_kind)`. `EdgeFamily` is keyed by its `&'static str` token because
-/// it is not `Hash`; `relation_kind` stays `Option<SmolStr>` (empty vs `None`
-/// are distinct edge identities, matching the storage key exactly).
+/// same `(from, to, family, relation_kind)` tuple `Storage::apply` rejects
+/// duplicates of. `EdgeFamily` is keyed by its `&'static str` token because it
+/// is not `Hash`. `relation_kind` stays `Option<SmolStr>`, so this fold is
+/// STRICTER than storage on the `None`-vs-`Some("")` edge (storage collapses
+/// both to `""` via `unwrap_or("")`, apply.rs); harmless — the lockfile
+/// producer always mints `Some("depends_on")`, never `None`/empty, so the two
+/// keyings never diverge on real bytes.
 type EdgeIdentity = (NodeId, NodeId, &'static str, Option<SmolStr>);
 
 /// Where a folded node was FIRST emitted: the lockfile path (for conflict
