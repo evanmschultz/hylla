@@ -1826,3 +1826,20 @@ dual head-band source (gdd.rs artifact_head_band vs storage union; promote skips
 meta) → D5 pre-req; SnapshotWindow end<=start write-path validation → D2 (per DL-78 F1);
 edge-owner column → AF18; lockfile-removal residue → AF19. Sol telemetry: 4 runs ~1.0M tok,
 ~14 P1s, 7 confirmed / 6 refuted-at-HEAD / 1 pre-routed — byte-verify-every-finding held.
+
+## DL-80 · First live self-ingest e2e — dogfood corpus builds (orch, 2026-07-20)
+`hylla ingest repo . --artifact-id hylla` (fresh .hylla/dogfood.db) EXIT 0: 965 files,
+179,128 nodes, 72,896 edges, both Cargo.locks (./Cargo.lock 568 pkgs + app/src-tauri
+898 pkgs) materialized. FIRST real full-repo self-ingest to complete end-to-end.
+BUG the e2e caught (that all unit gates missed — no cross-lockfile fixture existed):
+multi-lockfile repos emit the same deps.Package identity once per lockfile (identity has
+no path discriminator, by design = one pkg-version → one corpus node) → same batch carries
+dup identity → D1 dup-identity reject fired → ingest failed. FIX d3e8c8f (fold-point dedup
+in lockfile.rs walk_surface: identical content folds to one node, all distinct edges kept,
+content-mismatch = typed NodeIdentityConflict/EdgeIdentityConflict naming both paths;
+storage reject untouched). LESSON: unit gates with synthetic fixtures never exercised two
+lockfiles — the live self-ingest is the only thing that surfaced it. Keep a real
+self-ingest in the e2e loop. Also this session: macOS zsh backgrounds nohup jobs at reduced
+QoS (bg_nice) → the "false 90s timeout" class was PARTLY efficiency-core throttling, not
+just CPU oversubscription; run gates foreground or `taskpolicy -B -p <pid>` to unthrottle.
+CI green on dfebf8d (both jobs); main pushed. Group D (D3 ∥ D2 …) unchanged — resume §0b.
