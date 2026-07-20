@@ -693,7 +693,10 @@ mod tests {
         for node in &seen {
             let node = node.as_ref().expect("node row");
             let vs = node.version.version_start.value();
-            assert_eq!(vs % Snapshot::SCALE, 0, "node {vs} on a committed boundary");
+            assert!(
+                Snapshot::new(vs).is_committed(),
+                "node {vs} on a committed boundary"
+            );
             assert_eq!(vs, Snapshot::committed(1).unwrap().value());
         }
 

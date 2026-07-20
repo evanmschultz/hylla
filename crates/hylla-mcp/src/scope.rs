@@ -28,7 +28,10 @@ use crate::error::McpError;
 /// this project's fail-loud rule forbids.
 #[derive(Debug, Clone, Default)]
 pub struct ScopeBinding {
-    /// If `Some`, only these node/edge `kind`s are visible/writable.
+    /// If `Some`, only these NODE `kind`s are visible/writable. Edges are NOT
+    /// gated by an edge-kind here — an edge is authorized transitively via its
+    /// two endpoint NODE kinds (`check_write` on `from`/`to`); relation-kind
+    /// authority is a separate concern (D4/G14-C), not this set.
     pub kinds_allow: Option<HashSet<String>>,
     /// `kind`s excluded even if present in `kinds_allow`.
     pub kinds_deny: HashSet<String>,

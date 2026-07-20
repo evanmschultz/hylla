@@ -618,7 +618,7 @@ mod tests {
         // value a GDD edit / reconcile sweep would destroy (DL-18/DL-25).
         let start = copied.version.version_start;
         assert_eq!(
-            start.value() % Snapshot::SCALE,
+            start.seq(),
             0,
             "copied node must be committed-band, got {start:?}"
         );
@@ -637,7 +637,7 @@ mod tests {
             let edge = edge.expect("edge read");
             let es = edge.version.version_start;
             assert_eq!(
-                es.value() % Snapshot::SCALE,
+                es.seq(),
                 0,
                 "copied edge must be committed-band, got {es:?}"
             );
@@ -863,7 +863,7 @@ mod tests {
             .await
             .expect("child landed live");
         assert_eq!(
-            merged_child.version.version_start.value() % Snapshot::SCALE,
+            merged_child.version.version_start.seq(),
             0,
             "merged node is on a committed boundary, not a working band"
         );

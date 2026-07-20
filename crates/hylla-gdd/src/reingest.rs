@@ -1403,6 +1403,7 @@ mod tests {
     use hylla_model::{
         ArtifactRef, Enrichment, EnrichmentStatus, Locator, NodeCore, NodeIdBuilder, Scope,
     };
+    use hylla_storage::WorkingSetOpIdentity;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -1874,7 +1875,10 @@ mod tests {
                 "CAS anchored on the pre-edit open snapshot, never a committed mint"
             );
         }
-        let a_op = ops.iter().find(|o| o.id() == &a.core.id).unwrap();
+        let a_op = ops
+            .iter()
+            .find(|o| o.identity() == WorkingSetOpIdentity::Node(&a.core.id))
+            .unwrap();
         assert_eq!(a_op.expected_region_hash(), &a_region);
         let WorkingSetOp::Advance(a_adv) = a_op else {
             unreachable!("a survives as an advance")
@@ -1891,7 +1895,10 @@ mod tests {
             edit.new_region_hash,
             "edited node's advance carries the refreshed locator"
         );
-        let b_op = ops.iter().find(|o| o.id() == &b.core.id).unwrap();
+        let b_op = ops
+            .iter()
+            .find(|o| o.identity() == WorkingSetOpIdentity::Node(&b.core.id))
+            .unwrap();
         assert_eq!(b_op.expected_region_hash(), &b_region);
     }
 
@@ -1961,7 +1968,10 @@ mod tests {
         )
         .unwrap();
 
-        let m_op = ops.iter().find(|o| o.id() == &m.core.id).unwrap();
+        let m_op = ops
+            .iter()
+            .find(|o| o.identity() == WorkingSetOpIdentity::Node(&m.core.id))
+            .unwrap();
         assert!(
             matches!(m_op, WorkingSetOp::Close(_)),
             "deleted child ⇒ close (DL-11)"
@@ -1969,7 +1979,10 @@ mod tests {
         assert_eq!(m_op.expected_snapshot(), Snapshot::new(1));
         assert_eq!(m_op.expected_region_hash(), &m_region);
 
-        let imp_op = ops.iter().find(|o| o.id() == &imp.core.id).unwrap();
+        let imp_op = ops
+            .iter()
+            .find(|o| o.identity() == WorkingSetOpIdentity::Node(&imp.core.id))
+            .unwrap();
         assert!(
             matches!(imp_op, WorkingSetOp::Advance(_)),
             "surviving impl ⇒ advance"

@@ -269,41 +269,42 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::WgS,
         planned: false,
     },
-    // The four §1.1.3-LOCKED Mode-2 `hylla.graph_edit.*` metadata legs +
-    // `hylla.shadow.delete` are SPEC-committed surface (§1.1.3, §6.7 shadow
-    // discriminator) with no routed `#[tool]` yet — kept `planned` so they
-    // document the committed surface WITHOUT being callable (§1.1.26).
+    // The four §1.1.3-LOCKED Mode-2 `hylla.graph_edit.*` metadata legs are LIVE
+    // (D3): each routes a `#[tool]` handler over the D3s working-band substrate.
+    // `hylla.shadow.delete` (below) is the only remaining SPEC-committed surface
+    // (§1.1.3, §6.7 shadow discriminator) kept `planned` — documented WITHOUT
+    // being callable (§1.1.26).
     ToolSpec {
         wire_name: "hylla_graph_edit_add_node",
-        summary: "Mode-2 shadow-metadata: stage a new node.",
+        summary: "Mode-2 metadata: mints a working-band node (graph-only, no file leg).",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
-        planned: true,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_graph_edit_add_edge",
-        summary: "Mode-2 shadow-metadata: stage a new edge.",
+        summary: "Mode-2 metadata: mints a working-band edge between two existing nodes in ONE resolved scope (same-scope only; cross-scope shapes mint via concept submit).",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
-        planned: true,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_graph_edit_update_metadata",
-        summary: "Mode-2 shadow-metadata: stage a metadata update.",
+        summary: "Mode-2 metadata: in-place update of a node's name/content.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
-        planned: true,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_graph_edit_remove_edge",
-        summary: "Mode-2 shadow-metadata: stage an edge removal.",
+        summary: "Mode-2 metadata: closes an edge staged this session (working-band).",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
-        planned: true,
+        planned: false,
     },
     ToolSpec {
         wire_name: "hylla_shadow_copy",

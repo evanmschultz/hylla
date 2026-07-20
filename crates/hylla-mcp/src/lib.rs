@@ -683,22 +683,28 @@ mod tests {
             }
         }
 
-        // Sanity: the exact §1.1.3-committed planned surface (4 Mode-2
-        // graph_edit legs + shadow.delete) is present-and-non-callable, and
-        // hylla_graph_edit is present-and-callable — the concrete U5 outcome.
-        for ghost in [
+        // Sanity: `shadow.delete` is the ONLY remaining §1.1.3-committed planned
+        // surface — present-and-non-callable. (The 4 Mode-2 graph_edit legs went
+        // LIVE in D3, asserted below.)
+        // Single ghost today — re-loop over an array when a second planned ghost appears.
+        let ghost = "hylla_shadow_delete";
+        let spec = crate::registry::find(ghost).expect("planned ghost registered");
+        assert!(spec.planned, "{ghost} must stay planned");
+        assert!(!routed.contains(ghost), "{ghost} must not be callable");
+        // The 4 Mode-2 legs + `hylla_graph_edit` are ALL live-and-routed (the
+        // previously-false shape: D3 flipped the 4 legs `planned:false` and wired
+        // their handlers).
+        for live in [
+            "hylla_graph_edit",
             "hylla_graph_edit_add_node",
             "hylla_graph_edit_add_edge",
             "hylla_graph_edit_update_metadata",
             "hylla_graph_edit_remove_edge",
-            "hylla_shadow_delete",
         ] {
-            let spec = crate::registry::find(ghost).expect("planned ghost registered");
-            assert!(spec.planned, "{ghost} must stay planned");
-            assert!(!routed.contains(ghost), "{ghost} must not be callable");
+            let spec = crate::registry::find(live).unwrap_or_else(|| panic!("{live} registered"));
+            assert!(!spec.planned, "{live} must be live (not planned)");
+            assert!(routed.contains(live), "{live} must be callable");
         }
-        let ge = crate::registry::find("hylla_graph_edit").expect("hylla_graph_edit registered");
-        assert!(!ge.planned && routed.contains("hylla_graph_edit"));
     }
 
     /// The other half of SPEC §1.1.7: even a caller that already knows a

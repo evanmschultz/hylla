@@ -31,16 +31,18 @@
 
 use camino::{Utf8Path, Utf8PathBuf};
 use futures::StreamExt as _;
+use hylla_concept::handlers::corpus_concept_namespace;
 use hylla_gdd::reingest::reingest_intersection_working_set;
 use hylla_gdd::resolve::InMemoryLocatorResolver;
 use hylla_gdd::{CoordinatorError, EditResult, Lang, ReingestError};
 use hylla_model::{
-    ArtifactRef, HashHex, Locator, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope,
-    Snapshot, SnapshotWindow,
+    ArtifactRef, ConfidenceTier, Edge, EdgeError, EdgeFamily, EdgeQuery, HashHex, Locator, Node,
+    NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotWindow, Validate,
 };
 use hylla_settings::TrustDecision;
 use hylla_storage::{
-    StorageError, WorkingAdvanceConflict, WorkingClose, WorkingOpen, WorkingSetOp,
+    StorageError, WorkingAdvance, WorkingAdvanceConflict, WorkingClose, WorkingEdgeClose,
+    WorkingEdgeConflict, WorkingEdgeOpen, WorkingOpen, WorkingSetOp, edge_content_fingerprint,
 };
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -149,6 +151,62 @@ pub(crate) enum GddToolError {
         /// The artifact's current committed head band.
         head_band: i64,
     },
+    /// D3 mode-2 EDGE leg: the working-band compare-and-set rejected an
+    /// `EdgeOpen`/`EdgeClose` fold — the edge identity drifted its working
+    /// snapshot / `edge_content_fingerprint`, already had an open row an open
+    /// refuses to clobber, OR (`remove_edge`) matched a COMMITTED open edge row
+    /// (`CommittedClose`) the mint-only lifecycle cannot close this MVP phase.
+    /// Branched from the typed [`WorkingEdgeConflict`] discriminant (never
+    /// string-matched); the edge counterpart of [`Self::WorkingAdvance`]
+    /// (edges anchor on `content_hash`, never a `region_hash`).
+    #[error("graph-leg working-edge conflict on edge {from} -> {to} ({edge_family}): {conflict}")]
+    WorkingEdge {
+        /// Source endpoint of the edge identity that failed the CAS.
+        from: NodeId,
+        /// Target endpoint of the edge identity that failed the CAS.
+        to: NodeId,
+        /// Structural family of the edge identity.
+        edge_family: EdgeFamily,
+        /// Dependency verb of the edge identity (`None` off `DependsOn`).
+        relation_kind: Option<String>,
+        /// The typed, branchable conflict discriminant (`Box`ed to keep this
+        /// error under the `result_large_err` budget, mirroring
+        /// [`StorageError::WorkingEdgeAdvance`]).
+        conflict: Box<WorkingEdgeConflict>,
+    },
+    /// A mode-2 `add_edge`/`remove_edge` named an `edge_family` token no
+    /// [`EdgeFamily::from_token`] recognizes — a typed fail-loud reject rather
+    /// than a silent default family.
+    #[error("unknown edge_family token {token:?} (expected contains|depends_on|defines_value_of)")]
+    UnknownEdgeFamily {
+        /// The unrecognized wire token.
+        token: String,
+    },
+    /// A mode-2 `add_edge` named a `confidence_tier` token no
+    /// [`ConfidenceTier`] recognizes — typed fail-loud, never a silent bucket.
+    #[error("unknown confidence_tier token {token:?} (expected EXTRACTED|INFERRED|AMBIGUOUS)")]
+    UnknownConfidenceTier {
+        /// The unrecognized wire token.
+        token: String,
+    },
+    /// A mode-2 `add_edge` failed the family/relation_kind invariant
+    /// ([`Edge::validate`]) — a `depends_on` with no verb, or a verb on a
+    /// non-`depends_on` family.
+    #[error(transparent)]
+    Edge(#[from] EdgeError),
+    /// A mode-2 `update_metadata` supplied neither `name` nor `content` — a
+    /// no-op update is a caller bug, not a silent success.
+    #[error("update_metadata requires at least one of name/content")]
+    EmptyMetadataUpdate,
+    /// A mode-2 leg passed `corpus: true` AND an `artifact_id`/`branch` — the
+    /// two scope selectors conflict. Fail-loud (no silent precedence) per the
+    /// DL-70 r5 shared resolution.
+    #[error("corpus:true conflicts with an explicit artifact_id/branch")]
+    CorpusScopeConflict,
+    /// A mode-2 leg (`corpus: false`) omitted `artifact_id` or `branch` — an
+    /// artifact-scoped leg requires both.
+    #[error("artifact-scoped leg requires both artifact_id and branch")]
+    MissingArtifactScope,
 }
 
 impl From<CoordinatorError> for GddToolError {
@@ -250,6 +308,172 @@ pub struct GraphEditOutput {
     pub new_region_hash: String,
 }
 
+/// Provenance string every mode-2 agent-minted edge carries: agent-curated, NOT
+/// `human-curated` (which is the confidence-`1.0` ceiling), so a downstream
+/// rerank/filter can tell a graph-edit mint from a structural extraction.
+const MODE2_EDGE_PROVENANCE: &str = "mcp.graph_edit@0";
+
+/// Shared scope selector for the four mode-2 legs (DL-70 r5). `corpus == true`
+/// rides the U2 corpus SENTINEL [`ArtifactRef`] (`artifact_id`/`branch` MUST be
+/// absent — a supplied one is a LOUD [`GddToolError::CorpusScopeConflict`], never
+/// silent precedence); otherwise BOTH `artifact_id` and `branch` are required.
+/// ALWAYS returns [`Scope::Artifact`] — a literal [`Scope::Corpus`] never reaches
+/// the working band (advance.rs `require_artifact_scope`), so corpus metadata is
+/// addressed through the sentinel artifact, single-sourced via
+/// [`corpus_concept_namespace`].
+fn resolve_meta_scope(
+    corpus: bool,
+    artifact_id: Option<&str>,
+    branch: Option<&str>,
+) -> Result<(ArtifactRef, Scope), GddToolError> {
+    let artifact = if corpus {
+        if artifact_id.is_some() || branch.is_some() {
+            return Err(GddToolError::CorpusScopeConflict);
+        }
+        corpus_concept_namespace()
+    } else {
+        let id = artifact_id.ok_or(GddToolError::MissingArtifactScope)?;
+        let br = branch.ok_or(GddToolError::MissingArtifactScope)?;
+        ArtifactRef::new(id, br)?
+    };
+    let scope = Scope::Artifact(artifact.clone());
+    Ok((artifact, scope))
+}
+
+/// Parses a mode-2 `confidence_tier` wire token, defaulting `None` to
+/// [`ConfidenceTier::Inferred`] (an agent-minted edge is a heuristic judgment,
+/// not a tree-sitter extraction). An unknown token fails LOUD.
+fn parse_confidence_tier(token: Option<&str>) -> Result<ConfidenceTier, GddToolError> {
+    match token {
+        None => Ok(ConfidenceTier::Inferred),
+        Some("EXTRACTED") => Ok(ConfidenceTier::Extracted),
+        Some("INFERRED") => Ok(ConfidenceTier::Inferred),
+        Some("AMBIGUOUS") => Ok(ConfidenceTier::Ambiguous),
+        Some(other) => Err(GddToolError::UnknownConfidenceTier {
+            token: other.to_string(),
+        }),
+    }
+}
+
+/// Wire params for `hylla_graph_edit_add_node` (mode-2 graph-only node mint).
+/// `repo_path` is a REQUIRED trust anchor on every mode-2 leg (§0/DL-1): a
+/// path-less mode-2 mint still gates on an explicit trusted repo, keeping the
+/// path-keyed trust store fail-closed and branch-free.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GraphEditAddNodeParams {
+    /// The trusted repo this metadata edit belongs to (trust anchor).
+    pub repo_path: String,
+    /// Ride the corpus sentinel scope instead of an artifact (DL-70 r5).
+    #[serde(default)]
+    pub corpus: bool,
+    /// The target artifact id (required unless `corpus`).
+    pub artifact_id: Option<String>,
+    /// The target branch (required unless `corpus`).
+    pub branch: Option<String>,
+    /// The node-id segment under the resolved artifact.
+    pub segment: String,
+    /// The node's structural kind (scope-gated).
+    pub kind: String,
+    /// The node's display name.
+    pub name: String,
+    /// Optional raw content for the graph-only node.
+    pub content: Option<String>,
+}
+
+/// Wire params for `hylla_graph_edit_add_edge` (mode-2 graph-only edge mint).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GraphEditAddEdgeParams {
+    /// The trusted repo this metadata edit belongs to (trust anchor).
+    pub repo_path: String,
+    /// Ride the corpus sentinel scope instead of an artifact (DL-70 r5).
+    #[serde(default)]
+    pub corpus: bool,
+    /// The target artifact id (required unless `corpus`).
+    pub artifact_id: Option<String>,
+    /// The target branch (required unless `corpus`).
+    pub branch: Option<String>,
+    /// Source endpoint node id (must exist).
+    pub from: String,
+    /// Target endpoint node id (must exist).
+    pub to: String,
+    /// Structural family token (`contains`/`depends_on`/`defines_value_of`).
+    pub edge_family: String,
+    /// Dependency verb — required iff `edge_family == depends_on`.
+    pub relation_kind: Option<String>,
+    /// Confidence in `[0.0, 1.0]`.
+    pub confidence: f32,
+    /// Trust bucket token (`EXTRACTED`/`INFERRED`/`AMBIGUOUS`); default
+    /// `INFERRED`.
+    pub confidence_tier: Option<String>,
+}
+
+/// Wire params for `hylla_graph_edit_remove_edge` (mode-2 working-edge close).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GraphEditRemoveEdgeParams {
+    /// The trusted repo this metadata edit belongs to (trust anchor).
+    pub repo_path: String,
+    /// Ride the corpus sentinel scope instead of an artifact (DL-70 r5).
+    #[serde(default)]
+    pub corpus: bool,
+    /// The target artifact id (required unless `corpus`).
+    pub artifact_id: Option<String>,
+    /// The target branch (required unless `corpus`).
+    pub branch: Option<String>,
+    /// Source endpoint node id.
+    pub from: String,
+    /// Target endpoint node id.
+    pub to: String,
+    /// Structural family token of the edge to close.
+    pub edge_family: String,
+    /// Dependency verb refining the identity (`None` off `depends_on`).
+    pub relation_kind: Option<String>,
+}
+
+/// Wire params for `hylla_graph_edit_update_metadata` (mode-2 in-place advance).
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GraphEditUpdateMetadataParams {
+    /// The trusted repo this metadata edit belongs to (trust anchor).
+    pub repo_path: String,
+    /// Ride the corpus sentinel scope instead of an artifact (DL-70 r5).
+    #[serde(default)]
+    pub corpus: bool,
+    /// The target artifact id (required unless `corpus`).
+    pub artifact_id: Option<String>,
+    /// The target branch (required unless `corpus`).
+    pub branch: Option<String>,
+    /// The node id to update.
+    pub node_id: String,
+    /// New display name (at least one of name/content required).
+    pub name: Option<String>,
+    /// New content (at least one of name/content required).
+    pub content: Option<String>,
+}
+
+/// `hylla_graph_edit_add_node`/`_update_metadata` output — a path-less mode-2
+/// node op (never [`GraphEditOutput`], which is file-centric).
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct GraphEditMetaOutput {
+    /// The minted/updated node id.
+    pub node_id: String,
+    /// The packed working snapshot the op landed at.
+    pub snapshot: i64,
+}
+
+/// `hylla_graph_edit_add_edge`/`_remove_edge` output.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct GraphEditEdgeOutput {
+    /// Source endpoint node id.
+    pub from: String,
+    /// Target endpoint node id.
+    pub to: String,
+    /// Structural family token.
+    pub edge_family: String,
+    /// Dependency verb (`None` off `depends_on`).
+    pub relation_kind: Option<String>,
+    /// The packed working snapshot the op landed/closed at.
+    pub snapshot: i64,
+}
+
 #[tool_router(router = gdd_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
     /// Runs one file-leg GDD edit op (SPEC §6.7.5/§6.7.6).
@@ -263,6 +487,79 @@ impl HyllaServer {
     ) -> Result<Json<GraphEditOutput>, rmcp::ErrorData> {
         self.scope().check_tool("hylla_graph_edit")?;
         self.run_graph_edit(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Mode-2 graph-only node mint: opens a working-band node with NO file leg
+    /// (shadow metadata), so it is VISIBLE at HEAD yet uncommitted until
+    /// `hylla_gdd_commit` (SPEC §1.1.3, DL-9). `locator` is always absent.
+    #[tool(
+        name = "hylla_graph_edit_add_node",
+        description = "Mode-2 metadata: mints a working-band node (graph-only, no file leg). locator is always absent; opens at working(head_band, seq), uncommitted until hylla_gdd_commit."
+    )]
+    async fn hylla_graph_edit_add_node_tool(
+        &self,
+        Parameters(params): Parameters<GraphEditAddNodeParams>,
+    ) -> Result<Json<GraphEditMetaOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_graph_edit_add_node")?;
+        self.run_add_node(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Mode-2 graph-only edge mint: opens a working-band edge between two
+    /// EXISTING nodes (endpoints fail-loud if absent), MINT-ONLY (D3s-1a) —
+    /// uncommitted until `hylla_gdd_commit`.
+    #[tool(
+        name = "hylla_graph_edit_add_edge",
+        description = "Mode-2 metadata: mints a working-band edge between two existing nodes (graph-only). Endpoints must exist. Opens at working(head_band, seq), uncommitted until hylla_gdd_commit."
+    )]
+    async fn hylla_graph_edit_add_edge_tool(
+        &self,
+        Parameters(params): Parameters<GraphEditAddEdgeParams>,
+    ) -> Result<Json<GraphEditEdgeOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_graph_edit_add_edge")?;
+        self.run_add_edge(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Mode-2 graph-only edge removal: closes a working edge row staged THIS
+    /// session. Committed-edge removal is out of scope this MVP phase (mint-only
+    /// lifecycle) — it lands with promote/reconcile and hard-rejects here.
+    #[tool(
+        name = "hylla_graph_edit_remove_edge",
+        description = "Mode-2 metadata: closes an edge staged this session (working-band). Committed-edge removal is not supported this phase (mint-only lifecycle); it lands with promote/reconcile."
+    )]
+    async fn hylla_graph_edit_remove_edge_tool(
+        &self,
+        Parameters(params): Parameters<GraphEditRemoveEdgeParams>,
+    ) -> Result<Json<GraphEditEdgeOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_graph_edit_remove_edge")?;
+        self.run_remove_edge(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Mode-2 graph-only metadata update: in-place working-band advance of an
+    /// existing node's `name`/`content` under a content-hash CAS (no new
+    /// history row, DL-5(c)).
+    #[tool(
+        name = "hylla_graph_edit_update_metadata",
+        description = "Mode-2 metadata: in-place update of a node's name/content (working-band advance, content-hash CAS). At least one of name/content required."
+    )]
+    async fn hylla_graph_edit_update_metadata_tool(
+        &self,
+        Parameters(params): Parameters<GraphEditUpdateMetadataParams>,
+    ) -> Result<Json<GraphEditMetaOutput>, rmcp::ErrorData> {
+        self.scope()
+            .check_tool("hylla_graph_edit_update_metadata")?;
+        self.run_update_metadata(params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -687,6 +984,349 @@ impl HyllaServer {
         Ok(whole_file_output(to_id, &moved.dest))
     }
 
+    /// The `add_node` leg: mints ONE graph-only working-band node (no file leg,
+    /// `locator: None` always — a located node comes from ingest / the file
+    /// legs, never a shadow-metadata mint). Trust-gates `repo_path` (§0), scope-
+    /// gates `kind`, V7-guards a pre-existing identity, then OPENs above any
+    /// closed history the identity holds (V2b-F1, via `next_working`'s fresh-id
+    /// consult) through the atomic working-band leg — NOT `apply` (whose V7
+    /// committed-only guard rejects a working-band open once the artifact has
+    /// committed history).
+    async fn run_add_node(
+        &self,
+        params: GraphEditAddNodeParams,
+    ) -> Result<GraphEditMetaOutput, GddToolError> {
+        self.trust_gate(&params.repo_path).await?;
+        let (artifact, scope) = resolve_meta_scope(
+            params.corpus,
+            params.artifact_id.as_deref(),
+            params.branch.as_deref(),
+        )?;
+        self.scope().check_write(&params.kind)?;
+
+        let node_id = NodeIdBuilder::new(&artifact)
+            .segment(params.segment.as_str())
+            .build();
+        // V7 divergence guard: an identity that already has an open row is a
+        // LOUD `Exists`, never a silent clobber (the atomic Open re-checks under
+        // the write lock).
+        if self.storage().get_node(&scope, &node_id).await.is_ok() {
+            return Err(GddToolError::Exists {
+                path: node_id.to_string(),
+            });
+        }
+
+        // OPEN above any CLOSED history this identity holds (a prior
+        // add→remove), never blindly at seq 1 (V2b-F1).
+        let start = self
+            .next_working(&artifact, &scope, &[], std::slice::from_ref(&node_id))
+            .await?;
+        let node = Node {
+            core: NodeCore {
+                id: node_id.clone(),
+                scope: scope.clone(),
+                kind: params.kind.into(),
+                name: params.name.into(),
+                // Shadow metadata is graph-only: located nodes come from the
+                // file legs / ingest, so a mode-2 mint is deliberately
+                // byte-address-less.
+                locator: None,
+                content: params.content,
+                veracity: None,
+            },
+            version: SnapshotWindow::open(start),
+            enrichment: None,
+        };
+        let reports = self
+            .storage()
+            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node })])
+            .await
+            .map_err(map_working_set_err)?;
+        Ok(GraphEditMetaOutput {
+            node_id: node_id.to_string(),
+            snapshot: reports[0].new_snapshot.value(),
+        })
+    }
+
+    /// The `add_edge` leg: mints ONE graph-only working-band edge between two
+    /// EXISTING endpoints (both `get_node`-grounded and scope-gated — an
+    /// ungrounded edge is a LOUD fail, never a dangling relationship).
+    ///
+    /// SAME-SCOPE ONLY (MVP; per-endpoint scope = DEFERRED AF24): BOTH endpoints
+    /// are grounded under the ONE `resolve_meta_scope` result — this leg mints
+    /// edges WITHIN a single resolved scope. The model (`edge.rs` AF8) permits
+    /// cross-scope endpoint shapes (e.g. an `expresses` edge artifact→corpus),
+    /// but those are NOT minted here: a corpus-scoped `to` (or `from`) is
+    /// ABSENT under the resolved artifact scope, so `get_node` fails loud as
+    /// [`StorageError::NodeNotFound`] whose Display NAMES the searched scope
+    /// (so an "exists elsewhere" endpoint is diagnosable, never silently
+    /// masqueraded as a dangling mint). Cross-scope concept shapes mint via the
+    /// hylla-concept `submit` path, not this GDD leg.
+    ///
+    /// MINT-ONLY
+    /// (D3s-1a): the edge opens at the caller-predicted `working(max(head,1), 1)`;
+    /// a re-add-after-remove IN-BAND (seq 1 lands at/behind the closed window's
+    /// boundary) is a single, bounded, deterministic retry one seq PAST that
+    /// boundary (`BackwardOpen.latest`), matching the "caller re-resolves and
+    /// retries" contract. A second failure propagates typed — never an unbounded
+    /// spin.
+    ///
+    /// KNOWN LIMITATION (add-edge-endpoint-TOCTOU, DEFERRED): endpoint grounding
+    /// (`get_node` on both `from`/`to`, below) runs on a SEPARATE connection
+    /// OUTSIDE the `EdgeOpen` write txn, and the edge-open gate
+    /// (`validate_and_plan_edge_open`) checks the EDGE identity's own history
+    /// only — there is NO endpoint foreign key in the schema. So a concurrent
+    /// `Close(endpoint)` landing BETWEEN this grounding and the `EdgeOpen` commit
+    /// can persist a dangling working edge: the "absent endpoints always fail
+    /// loud" guarantee holds under sequential use but is NOT concurrency-safe.
+    /// Acceptable for MVP GDD (single-session, trusted repo); a real fix needs
+    /// in-txn endpoint existence (endpoint FK or same-txn re-check).
+    async fn run_add_edge(
+        &self,
+        params: GraphEditAddEdgeParams,
+    ) -> Result<GraphEditEdgeOutput, GddToolError> {
+        // MAJOR-3 target-binding gap (DEFERRED/D4): `trust_gate` authorizes on
+        // `repo_path` alone; the `(artifact_id, branch)` `resolve_meta_scope`
+        // yields next is NOT bound to that trust decision. This leg (and its
+        // node-mint siblings above) inherits the gap — a trusted `repo_path` does
+        // not constrain WHICH artifact/branch rows the write lands on. Closed by
+        // D4/G14-C target-binding; lagom fixed-arg pinning mitigates in deploys.
+        self.trust_gate(&params.repo_path).await?;
+        let (artifact, scope) = resolve_meta_scope(
+            params.corpus,
+            params.artifact_id.as_deref(),
+            params.branch.as_deref(),
+        )?;
+        let edge_family = EdgeFamily::from_token(&params.edge_family).ok_or_else(|| {
+            GddToolError::UnknownEdgeFamily {
+                token: params.edge_family.clone(),
+            }
+        })?;
+        let from = super::search::parse_node_id(params.from.as_str());
+        let to = super::search::parse_node_id(params.to.as_str());
+
+        // Endpoint grounding: both must exist, both kinds scope-gated, BEFORE
+        // any write (fail-loud on a dangling endpoint).
+        let from_node = self.storage().get_node(&scope, &from).await?;
+        let to_node = self.storage().get_node(&scope, &to).await?;
+        self.scope().check_write(from_node.core.kind.as_str())?;
+        self.scope().check_write(to_node.core.kind.as_str())?;
+
+        let tier = parse_confidence_tier(params.confidence_tier.as_deref())?;
+        let relation_kind = params.relation_kind.clone();
+
+        // Predict working(max(head,1), 1): no edge-history port to consult, so
+        // the band is derived and the seq starts at 1 (a re-add's `BackwardOpen`
+        // drives the single retry below).
+        let next = self.next_working(&artifact, &scope, &[], &[]).await?;
+        // Borrow-only builder (an `Fn`, so it is callable for BOTH the initial
+        // mint and the single retry — a `move` async closure would be `FnOnce`).
+        let build = |snap: Snapshot| -> Result<Edge, GddToolError> {
+            let edge = Edge {
+                from: from.clone(),
+                to: to.clone(),
+                edge_family,
+                relation_kind: relation_kind.clone().map(Into::into),
+                scope: scope.clone(),
+                algo_provenance: MODE2_EDGE_PROVENANCE.into(),
+                confidence: params.confidence,
+                confidence_tier: tier,
+                veracity: None,
+                version: SnapshotWindow::open(snap),
+            };
+            edge.validate()?;
+            Ok(edge)
+        };
+
+        let reports = match self
+            .storage()
+            .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                edge: build(next)?,
+            })])
+            .await
+        {
+            Ok(reports) => reports,
+            Err(StorageError::WorkingEdgeAdvance { conflict, .. })
+                if matches!(*conflict, WorkingEdgeConflict::BackwardOpen { .. }) =>
+            {
+                // Re-add-after-remove in-band: retry ONCE one seq past the closed
+                // window's boundary (bounded, deterministic).
+                let WorkingEdgeConflict::BackwardOpen { latest, .. } = *conflict else {
+                    unreachable!("guarded by the matches! above")
+                };
+                let retry = Snapshot::working(next.band(), (latest % Snapshot::SCALE) + 1)?;
+                self.storage()
+                    .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                        edge: build(retry)?,
+                    })])
+                    .await
+                    .map_err(map_working_set_err)?
+            }
+            Err(e) => return Err(map_working_set_err(e)),
+        };
+
+        Ok(GraphEditEdgeOutput {
+            from: from.to_string(),
+            to: to.to_string(),
+            edge_family: edge_family.as_str().to_string(),
+            relation_kind: params.relation_kind,
+            snapshot: reports[0].new_snapshot.value(),
+        })
+    }
+
+    /// The `remove_edge` leg: closes a WORKING edge row staged this session
+    /// (MINT-ONLY lifecycle, D3s-1a). Reads back the OPEN edge (HEAD default
+    /// includes open working rows), recomputes its exact
+    /// [`edge_content_fingerprint`] CAS anchor from the stored columns, and
+    /// closes it. A COMMITTED open edge row is a substrate `CommittedClose` LOUD
+    /// reject surfaced as [`GddToolError::WorkingEdge`] — committed removal lands
+    /// with promote/reconcile, never faked here.
+    async fn run_remove_edge(
+        &self,
+        params: GraphEditRemoveEdgeParams,
+    ) -> Result<GraphEditEdgeOutput, GddToolError> {
+        self.trust_gate(&params.repo_path).await?;
+        let (_artifact, scope) = resolve_meta_scope(
+            params.corpus,
+            params.artifact_id.as_deref(),
+            params.branch.as_deref(),
+        )?;
+        let edge_family = EdgeFamily::from_token(&params.edge_family).ok_or_else(|| {
+            GddToolError::UnknownEdgeFamily {
+                token: params.edge_family.clone(),
+            }
+        })?;
+        // Gate the (edge_family, relation_kind) tuple BEFORE any storage read
+        // (mirrors add_edge's `Edge::validate`, single-sourced): an invalid
+        // tuple must fail loud as the typed [`EdgeError`], never be masked as a
+        // downstream `NotFound` when the filter-and-match finds no row.
+        edge_family.validate_relation_kind(params.relation_kind.as_deref())?;
+        let from = super::search::parse_node_id(params.from.as_str());
+        let to = super::search::parse_node_id(params.to.as_str());
+
+        // Read endpoints for kind gating (fail-loud on a missing endpoint).
+        let from_node = self.storage().get_node(&scope, &from).await?;
+        let to_node = self.storage().get_node(&scope, &to).await?;
+        self.scope().check_write(from_node.core.kind.as_str())?;
+        self.scope().check_write(to_node.core.kind.as_str())?;
+
+        // Read back the OPEN edge; filter family + relation_kind in-handler
+        // (EdgeQuery pins endpoints/scope only).
+        let mut stream = self.storage().edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            kinds: Vec::new(),
+            from: Some(from.clone()),
+            to: Some(to.clone()),
+            snapshot: None,
+        });
+        let mut matched: Option<Edge> = None;
+        while let Some(row) = stream.next().await {
+            let edge = row?;
+            if edge.edge_family == edge_family
+                && edge.relation_kind.as_deref() == params.relation_kind.as_deref()
+            {
+                matched = Some(edge);
+                break;
+            }
+        }
+        drop(stream);
+        let edge = matched.ok_or_else(|| GddToolError::NotFound {
+            path: format!("edge {from} -> {to} ({edge_family})"),
+        })?;
+
+        // Exact adapter recompute of the close CAS anchor from the stored edge.
+        let expected_content_hash = edge_content_fingerprint(
+            edge_family,
+            edge.relation_kind.as_deref(),
+            &edge.algo_provenance,
+            edge.confidence,
+            edge.confidence_tier,
+        );
+        let close = WorkingEdgeClose {
+            scope: scope.clone(),
+            from: from.clone(),
+            to: to.clone(),
+            edge_family,
+            relation_kind: params.relation_kind.clone(),
+            expected_snapshot: edge.version.version_start,
+            expected_content_hash,
+        };
+        let reports = self
+            .storage()
+            .advance_working_set(vec![WorkingSetOp::EdgeClose(close)])
+            .await
+            .map_err(map_working_set_err)?;
+
+        Ok(GraphEditEdgeOutput {
+            from: from.to_string(),
+            to: to.to_string(),
+            edge_family: edge_family.as_str().to_string(),
+            relation_kind: params.relation_kind,
+            snapshot: reports[0].new_snapshot.value(),
+        })
+    }
+
+    /// The `update_metadata` leg: an IN-PLACE working-band advance of an
+    /// existing node's `name`/`content` (no new history row, DL-5(c)). The CAS
+    /// anchor is derived from the PRE-READ (TOCTOU-close, same posture as
+    /// edit_region's fold): `region_hash` for a LOCATED node, its
+    /// [`NodeCore::content_fingerprint`] for a locator-less one (the dual-role
+    /// contract). A located node ALSO gates its `locator.file_path`. Both-None
+    /// params are a typed [`GddToolError::EmptyMetadataUpdate`] reject.
+    async fn run_update_metadata(
+        &self,
+        params: GraphEditUpdateMetadataParams,
+    ) -> Result<GraphEditMetaOutput, GddToolError> {
+        self.trust_gate(&params.repo_path).await?;
+        if params.name.is_none() && params.content.is_none() {
+            return Err(GddToolError::EmptyMetadataUpdate);
+        }
+        let (_artifact, scope) = resolve_meta_scope(
+            params.corpus,
+            params.artifact_id.as_deref(),
+            params.branch.as_deref(),
+        )?;
+        let node_id = super::search::parse_node_id(params.node_id.as_str());
+        let node = self.storage().get_node(&scope, &node_id).await?;
+        self.scope().check_write(node.core.kind.as_str())?;
+
+        // A located target ALSO gates its real file path (the :341 idiom).
+        if let Some(loc) = node.core.locator.as_ref() {
+            self.trust_gate(loc.file_path.as_str()).await?;
+        }
+
+        // Pre-read CAS anchor (dual-role): region_hash located, content
+        // fingerprint locator-less.
+        let expected_snapshot = node.version.version_start;
+        let expected_region_hash = match node.core.locator.as_ref() {
+            Some(loc) => loc.region_hash.clone(),
+            None => node.core.content_fingerprint(),
+        };
+
+        // New state = clone with name/content overwritten; kind/locator/veracity
+        // kept; `version` is IGNORED by the adapter (derived).
+        let mut new_node = node.clone();
+        if let Some(name) = params.name {
+            new_node.core.name = name.into();
+        }
+        if let Some(content) = params.content {
+            new_node.core.content = Some(content);
+        }
+        let reports = self
+            .storage()
+            .advance_working_set(vec![WorkingSetOp::Advance(WorkingAdvance {
+                node: new_node,
+                expected_snapshot,
+                expected_region_hash,
+            })])
+            .await
+            .map_err(map_working_set_err)?;
+        Ok(GraphEditMetaOutput {
+            node_id: node_id.to_string(),
+            snapshot: reports[0].new_snapshot.value(),
+        })
+    }
+
     /// The artifact's current COMMITTED band — the version index a whole-file
     /// working leg mints its `working(band, seq)` snapshots WITHIN. Reads the
     /// recorded `latest_version`'s [`Snapshot::band`] (`0` when no artifact row
@@ -766,7 +1406,7 @@ impl HyllaServer {
                 });
             }
             if s.band() == band {
-                max_seq = max_seq.max(s.value() % Snapshot::SCALE);
+                max_seq = max_seq.max(s.seq());
             }
         }
         for id in fresh_ids {
@@ -812,6 +1452,16 @@ impl HyllaServer {
     /// Hylla-spawned agent has no TTY and can never self-grant. An ABSENT gate
     /// (`self.trust() == None`) is treated as `Unknown`: GDD fails CLOSED until
     /// a trust store is wired, never open.
+    ///
+    /// KNOWN LIMITATION (target-binding, DEFERRED/D4): the gate binds trust to
+    /// the filesystem `path` (repo_path) ONLY — the resolved
+    /// `(artifact_id, branch)` a leg actually writes is NOT bound to the trust
+    /// decision here. Nothing in THIS check stops a caller passing a trusted
+    /// `repo_path` while targeting a different artifact/branch's graph rows.
+    /// Target-binding authority (pinning the write's `(artifact_id, branch)` to
+    /// the granted trust) lands in D4/G14-C; in real deploys lagom's fixed-arg
+    /// pinning (branch/snapshot bounds as fixed tool args) mitigates by making
+    /// the target un-substitutable at the MCP boundary.
     async fn trust_gate(&self, path: &str) -> Result<(), GddToolError> {
         let canonical = canonicalize_for_trust(path)?;
         let decision = match self.trust() {
@@ -935,6 +1585,19 @@ fn map_working_set_err(e: StorageError) -> GddToolError {
         StorageError::WorkingAdvance { id, conflict } => {
             GddToolError::WorkingAdvance { id, conflict }
         }
+        StorageError::WorkingEdgeAdvance {
+            from,
+            to,
+            edge_family,
+            relation_kind,
+            conflict,
+        } => GddToolError::WorkingEdge {
+            from,
+            to,
+            edge_family,
+            relation_kind,
+            conflict,
+        },
         other => GddToolError::Storage(other),
     }
 }
@@ -3122,6 +3785,820 @@ mod tests {
             std::fs::read_to_string(real.path().join("new.go")).unwrap(),
             SRC,
             "create landed under the real canonical root"
+        );
+    }
+
+    // ---- D3: mode-2 graph-only `hylla_graph_edit_*` legs ----
+
+    /// A mode-2-ready server (empty graph, trusted temp dir) + a TempDir whose
+    /// path is a trusted mode-2 `repo_path` anchor (temp_trust trusts the
+    /// canonical system temp root, of which this dir is a subtree).
+    async fn mode2_server() -> (HyllaServer, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(temp_trust().await);
+        (server, dir)
+    }
+
+    /// Seeds one COMMITTED (band-0 legacy) locator-less node so an edge leg has a
+    /// grounded endpoint / an update target.
+    async fn seed_committed_node(server: &HyllaServer, scope: &Scope, id: &NodeId, kind: &str) {
+        server
+            .storage()
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![ModelNode {
+                    core: NodeCore {
+                        id: id.clone(),
+                        scope: scope.clone(),
+                        kind: kind.into(),
+                        name: "n".into(),
+                        locator: None,
+                        content: None,
+                        veracity: None,
+                    },
+                    version: SnapshotWindow::open(Snapshot::new(1)),
+                    enrichment: None,
+                }],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed node");
+    }
+
+    fn repo(dir: &tempfile::TempDir) -> String {
+        dir.path().to_str().unwrap().to_string()
+    }
+
+    /// AC2 + F(planned-ghost/apply-bypass): `add_node` mints a LOCATOR-LESS
+    /// working-band row through the Open leg (not a committed `apply` mint), the
+    /// content persists, and it opens at `working(1, 1)` — VISIBLE at HEAD yet
+    /// uncommitted.
+    #[tokio::test]
+    async fn tools_gdd_add_node_mints_locatorless_working_row() {
+        let (server, dir) = mode2_server().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let out = server
+            .run_add_node(GraphEditAddNodeParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                segment: "meta/note".into(),
+                kind: "doc.Note".into(),
+                name: "a note".into(),
+                content: Some("body".into()),
+            })
+            .await
+            .expect("add_node");
+
+        let id = NodeIdBuilder::new(&artifact).segment("meta/note").build();
+        assert_eq!(out.node_id, id.to_string());
+        assert_eq!(out.snapshot, Snapshot::working(1, 1).unwrap().value());
+
+        let node = server.storage().get_node(&scope, &id).await.unwrap();
+        assert!(
+            node.core.locator.is_none(),
+            "graph-only mint is locator-less"
+        );
+        assert_eq!(node.core.content.as_deref(), Some("body"));
+        assert_eq!(node.version.version_start, Snapshot::working(1, 1).unwrap());
+        assert!(node.version.version_start.is_working());
+    }
+
+    /// F(V2b-F1): a re-add after a mid-session close must NOT resurrect / overlap
+    /// the closed delete window — the recreate lands STRICTLY above the closed
+    /// history's consumed seq (via `next_working`'s fresh-id closed-history
+    /// consult), never blindly at seq 1.
+    #[tokio::test]
+    async fn tools_gdd_add_node_recreate_lands_above_closed_history() {
+        let (server, dir) = mode2_server().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mk = || GraphEditAddNodeParams {
+            repo_path: repo(&dir),
+            corpus: false,
+            artifact_id: Some(artifact.artifact_id.to_string()),
+            branch: Some(artifact.branch.to_string()),
+            segment: "meta/x".into(),
+            kind: "doc.Note".into(),
+            name: "x".into(),
+            content: None,
+        };
+
+        server.run_add_node(mk()).await.expect("first add");
+        let id = NodeIdBuilder::new(&artifact).segment("meta/x").build();
+
+        // Close the open row directly (a working-band delete), leaving CLOSED
+        // history at working(1, 2).
+        let node = server.storage().get_node(&scope, &id).await.unwrap();
+        server
+            .storage()
+            .advance_working_set(vec![WorkingSetOp::Close(WorkingClose {
+                scope: scope.clone(),
+                id: id.clone(),
+                expected_snapshot: node.version.version_start,
+                expected_region_hash: node.core.content_fingerprint(),
+            })])
+            .await
+            .expect("close");
+
+        let out = server.run_add_node(mk()).await.expect("re-add");
+        assert!(
+            out.snapshot > Snapshot::working(1, 1).unwrap().value(),
+            "recreate lands above closed history, got {}",
+            out.snapshot
+        );
+        let reopened = server.storage().get_node(&scope, &id).await.unwrap();
+        assert!(reopened.version.version_start.is_working());
+    }
+
+    /// AC3: `add_edge` between two grounded endpoints mints an open working edge
+    /// row at `working(1, 1)`, and an `edges()` read-back returns it.
+    #[tokio::test]
+    async fn tools_gdd_add_edge_mints_open_working_edge() {
+        let (server, dir) = mode2_server().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let from = NodeIdBuilder::new(&artifact).segment("a").build();
+        let to = NodeIdBuilder::new(&artifact).segment("b").build();
+        seed_committed_node(&server, &scope, &from, "code.Function").await;
+        seed_committed_node(&server, &scope, &to, "code.Function").await;
+
+        let out = server
+            .run_add_edge(GraphEditAddEdgeParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                from: from.to_string(),
+                to: to.to_string(),
+                edge_family: "depends_on".into(),
+                relation_kind: Some("calls".into()),
+                confidence: 0.5,
+                confidence_tier: None,
+            })
+            .await
+            .expect("add_edge");
+        assert_eq!(out.snapshot, Snapshot::working(1, 1).unwrap().value());
+
+        let mut stream = server.storage().edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            kinds: Vec::new(),
+            from: Some(from.clone()),
+            to: Some(to.clone()),
+            snapshot: None,
+        });
+        let edge = stream.next().await.expect("edge row").expect("ok");
+        assert_eq!(edge.edge_family, EdgeFamily::DependsOn);
+        assert_eq!(edge.relation_kind.as_deref(), Some("calls"));
+        assert_eq!(edge.version.version_start, Snapshot::working(1, 1).unwrap());
+        assert_eq!(edge.confidence_tier, ConfidenceTier::Inferred);
+    }
+
+    /// F: an ungrounded edge (a nonexistent endpoint) is a LOUD fail before any
+    /// write — never a dangling relationship.
+    #[tokio::test]
+    async fn tools_gdd_add_edge_endpoint_missing_fails_loud() {
+        let (server, dir) = mode2_server().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let from = NodeIdBuilder::new(&artifact).segment("a").build();
+        seed_committed_node(&server, &scope, &from, "code.Function").await;
+        let to = NodeIdBuilder::new(&artifact).segment("ghost").build();
+
+        let err = server
+            .run_add_edge(GraphEditAddEdgeParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                from: from.to_string(),
+                to: to.to_string(),
+                edge_family: "depends_on".into(),
+                relation_kind: Some("calls".into()),
+                confidence: 0.5,
+                confidence_tier: None,
+            })
+            .await
+            .expect_err("ungrounded edge must fail");
+        assert!(
+            matches!(
+                err,
+                GddToolError::Storage(StorageError::NodeNotFound { .. })
+            ),
+            "got {err}"
+        );
+
+        let mut stream = server.storage().edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            kinds: Vec::new(),
+            from: Some(from.clone()),
+            to: Some(to.clone()),
+            snapshot: None,
+        });
+        assert!(stream.next().await.is_none(), "no edge landed");
+    }
+
+    /// AC4 + F(BackwardOpen dead-end): add → remove → re-add. The re-add's
+    /// seq-1 prediction lands behind the closed window's boundary; the single
+    /// bounded retry past `BackwardOpen.latest` lets it succeed instead of
+    /// dead-ending.
+    #[tokio::test]
+    async fn tools_gdd_add_edge_readd_after_remove_retries_past_backward_open() {
+        let (server, dir) = mode2_server().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let from = NodeIdBuilder::new(&artifact).segment("a").build();
+        let to = NodeIdBuilder::new(&artifact).segment("b").build();
+        seed_committed_node(&server, &scope, &from, "code.Function").await;
+        seed_committed_node(&server, &scope, &to, "code.Function").await;
+        let add = || GraphEditAddEdgeParams {
+            repo_path: repo(&dir),
+            corpus: false,
+            artifact_id: Some(artifact.artifact_id.to_string()),
+            branch: Some(artifact.branch.to_string()),
+            from: from.to_string(),
+            to: to.to_string(),
+            edge_family: "depends_on".into(),
+            relation_kind: Some("calls".into()),
+            confidence: 0.5,
+            confidence_tier: None,
+        };
+
+        server.run_add_edge(add()).await.expect("first add");
+        server
+            .run_remove_edge(GraphEditRemoveEdgeParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                from: from.to_string(),
+                to: to.to_string(),
+                edge_family: "depends_on".into(),
+                relation_kind: Some("calls".into()),
+            })
+            .await
+            .expect("remove");
+
+        // Re-add: seq-1 prediction hits BackwardOpen (closed window at
+        // working(1,2)); the retry lands strictly above it.
+        let out = server.run_add_edge(add()).await.expect("re-add retries");
+        assert!(
+            out.snapshot > Snapshot::working(1, 2).unwrap().value(),
+            "re-add landed past the closed window, got {}",
+            out.snapshot
+        );
+    }
+
+    /// AC4: `remove_edge` on a freshly-staged edge closes it (HEAD read-back
+    /// empty; report `snapshot` is the close seq).
+    #[tokio::test]
+    async fn tools_gdd_remove_edge_closes_staged_edge() {
+        let (server, dir) = mode2_server().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let from = NodeIdBuilder::new(&artifact).segment("a").build();
+        let to = NodeIdBuilder::new(&artifact).segment("b").build();
+        seed_committed_node(&server, &scope, &from, "code.Function").await;
+        seed_committed_node(&server, &scope, &to, "code.Function").await;
+        server
+            .run_add_edge(GraphEditAddEdgeParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                from: from.to_string(),
+                to: to.to_string(),
+                edge_family: "contains".into(),
+                relation_kind: None,
+                confidence: 1.0,
+                confidence_tier: Some("EXTRACTED".into()),
+            })
+            .await
+            .expect("add");
+
+        server
+            .run_remove_edge(GraphEditRemoveEdgeParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                from: from.to_string(),
+                to: to.to_string(),
+                edge_family: "contains".into(),
+                relation_kind: None,
+            })
+            .await
+            .expect("remove");
+
+        let mut stream = server.storage().edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            kinds: Vec::new(),
+            from: Some(from.clone()),
+            to: Some(to.clone()),
+            snapshot: None,
+        });
+        assert!(
+            stream.next().await.is_none(),
+            "closed edge is gone from HEAD"
+        );
+    }
+
+    /// H1 (same-scope-only, AF24): an `expresses`-shape attempt whose `to`
+    /// endpoint lives OUTSIDE the resolved artifact scope is a LOUD
+    /// `NodeNotFound` whose `scope` NAMES the searched artifact scope — so an
+    /// "exists elsewhere" (e.g. corpus) endpoint is diagnosable, never silently
+    /// masqueraded as a dangling mint. Cross-scope shapes mint via concept
+    /// submit, not this GDD leg.
+    #[tokio::test]
+    async fn tools_gdd_add_edge_cross_scope_endpoint_names_searched_scope() {
+        let (server, dir) = mode2_server().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let from = NodeIdBuilder::new(&artifact).segment("a").build();
+        seed_committed_node(&server, &scope, &from, "code.Function").await;
+        // A corpus-style target id — absent under the resolved artifact scope
+        // ("exists elsewhere" per the same-scope-only constraint).
+        let to = "concept/cross-domain-slug";
+
+        let err = server
+            .run_add_edge(GraphEditAddEdgeParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                from: from.to_string(),
+                to: to.to_string(),
+                edge_family: "depends_on".into(),
+                relation_kind: Some("expresses".into()),
+                confidence: 0.5,
+                confidence_tier: None,
+            })
+            .await
+            .expect_err("cross-scope endpoint must fail loud");
+        match err {
+            GddToolError::Storage(StorageError::NodeNotFound { scope: named, .. }) => {
+                assert_eq!(named, scope, "NodeNotFound must name the searched scope");
+            }
+            other => panic!("expected NodeNotFound naming scope, got {other}"),
+        }
+    }
+
+    /// H2 (remove path): the `(edge_family, relation_kind)` tuple is gated
+    /// BEFORE the storage read (single-sourced with `Edge::validate`), so an
+    /// invalid tuple fails loud as the typed [`EdgeError`] — never masked as a
+    /// `NotFound`. Endpoints are DELIBERATELY unseeded: were the gate after the
+    /// read, these would surface `NodeNotFound` instead.
+    #[tokio::test]
+    async fn tools_gdd_remove_edge_invalid_tuple_typed_before_read() {
+        let (server, dir) = mode2_server().await;
+        let artifact = artifact();
+        let from = NodeIdBuilder::new(&artifact).segment("a").build();
+        let to = NodeIdBuilder::new(&artifact).segment("b").build();
+        let params = |family: &str, rk: Option<&str>| GraphEditRemoveEdgeParams {
+            repo_path: repo(&dir),
+            corpus: false,
+            artifact_id: Some(artifact.artifact_id.to_string()),
+            branch: Some(artifact.branch.to_string()),
+            from: from.to_string(),
+            to: to.to_string(),
+            edge_family: family.into(),
+            relation_kind: rk.map(str::to_string),
+        };
+
+        // contains + Some("calls") → RelationKindForbidden
+        let err = server
+            .run_remove_edge(params("contains", Some("calls")))
+            .await
+            .expect_err("contains carrying a verb rejects");
+        assert!(
+            matches!(
+                err,
+                GddToolError::Edge(EdgeError::RelationKindForbidden { .. })
+            ),
+            "got {err}"
+        );
+
+        // depends_on + None → RelationKindRequired
+        let err = server
+            .run_remove_edge(params("depends_on", None))
+            .await
+            .expect_err("depends_on without a verb rejects");
+        assert!(
+            matches!(err, GddToolError::Edge(EdgeError::RelationKindRequired)),
+            "got {err}"
+        );
+
+        // depends_on + Some("") → EmptyRelationKind
+        let err = server
+            .run_remove_edge(params("depends_on", Some("")))
+            .await
+            .expect_err("depends_on with an empty verb rejects");
+        assert!(
+            matches!(err, GddToolError::Edge(EdgeError::EmptyRelationKind)),
+            "got {err}"
+        );
+    }
+
+    /// F(probe-P1): a mode-2 `remove_edge` on a COMMITTED (apply-seeded) edge is
+    /// a LOUD typed `WorkingEdge{CommittedClose}` — mint-only lifecycle surfaced,
+    /// never a silent close of committed truth.
+    #[tokio::test]
+    async fn tools_gdd_remove_edge_committed_row_typed_reject() {
+        let (server, dir) = mode2_server().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let from = NodeIdBuilder::new(&artifact).segment("a").build();
+        let to = NodeIdBuilder::new(&artifact).segment("b").build();
+
+        // Seed BOTH endpoints AND a committed edge in one apply (band-0 legacy
+        // committed content — is_gdd_working_band treats it as committed).
+        server
+            .storage()
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![
+                    ModelNode {
+                        core: NodeCore {
+                            id: from.clone(),
+                            scope: scope.clone(),
+                            kind: "code.Function".into(),
+                            name: "a".into(),
+                            locator: None,
+                            content: None,
+                            veracity: None,
+                        },
+                        version: SnapshotWindow::open(Snapshot::new(1)),
+                        enrichment: None,
+                    },
+                    ModelNode {
+                        core: NodeCore {
+                            id: to.clone(),
+                            scope: scope.clone(),
+                            kind: "code.Function".into(),
+                            name: "b".into(),
+                            locator: None,
+                            content: None,
+                            veracity: None,
+                        },
+                        version: SnapshotWindow::open(Snapshot::new(1)),
+                        enrichment: None,
+                    },
+                ],
+                edges: vec![Edge {
+                    from: from.clone(),
+                    to: to.clone(),
+                    edge_family: EdgeFamily::DependsOn,
+                    relation_kind: Some("calls".into()),
+                    scope: scope.clone(),
+                    algo_provenance: "seed@0".into(),
+                    confidence: 0.9,
+                    confidence_tier: ConfidenceTier::Extracted,
+                    veracity: None,
+                    version: SnapshotWindow::open(Snapshot::new(1)),
+                }],
+            })
+            .await
+            .expect("seed committed edge");
+
+        let err = server
+            .run_remove_edge(GraphEditRemoveEdgeParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                from: from.to_string(),
+                to: to.to_string(),
+                edge_family: "depends_on".into(),
+                relation_kind: Some("calls".into()),
+            })
+            .await
+            .expect_err("committed-edge removal must reject");
+        assert!(
+            matches!(
+                err,
+                GddToolError::WorkingEdge { ref conflict, .. }
+                    if matches!(**conflict, WorkingEdgeConflict::CommittedClose { .. })
+            ),
+            "got {err}"
+        );
+    }
+
+    /// AC5 + F: `update_metadata` on a LOCATOR-LESS node advances in place under
+    /// the content-fingerprint CAS (never a region_hash unwrap panic); a SECOND
+    /// update succeeds at the bumped seq (in-place, no new history row).
+    #[tokio::test]
+    async fn tools_gdd_update_metadata_locatorless_uses_content_fingerprint_anchor() {
+        let (server, dir) = mode2_server().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        server
+            .run_add_node(GraphEditAddNodeParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                segment: "meta/n".into(),
+                kind: "doc.Note".into(),
+                name: "old".into(),
+                content: Some("v1".into()),
+            })
+            .await
+            .expect("add");
+        let id = NodeIdBuilder::new(&artifact).segment("meta/n").build();
+        let upd = |name: &str, content: &str| GraphEditUpdateMetadataParams {
+            repo_path: repo(&dir),
+            corpus: false,
+            artifact_id: Some(artifact.artifact_id.to_string()),
+            branch: Some(artifact.branch.to_string()),
+            node_id: id.to_string(),
+            name: Some(name.to_string()),
+            content: Some(content.to_string()),
+        };
+
+        server
+            .run_update_metadata(upd("new", "v2"))
+            .await
+            .expect("first update");
+        let after1 = server.storage().get_node(&scope, &id).await.unwrap();
+        assert_eq!(after1.core.name.as_str(), "new");
+        assert_eq!(after1.core.content.as_deref(), Some("v2"));
+        let seq1 = after1.version.version_start;
+
+        server
+            .run_update_metadata(upd("newer", "v3"))
+            .await
+            .expect("second update succeeds in place");
+        let after2 = server.storage().get_node(&scope, &id).await.unwrap();
+        assert_eq!(after2.core.content.as_deref(), Some("v3"));
+        assert!(
+            after2.version.version_start.value() > seq1.value(),
+            "in-place advance bumps the working seq"
+        );
+    }
+
+    /// AC5: `update_metadata` on a LOCATED node advances under the region_hash
+    /// anchor and persists the new content.
+    #[tokio::test]
+    async fn tools_gdd_update_metadata_located_uses_region_hash_anchor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+        let path_str = path.to_str().unwrap().to_string();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
+        let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
+
+        server
+            .run_update_metadata(GraphEditUpdateMetadataParams {
+                repo_path: dir.path().to_str().unwrap().to_string(),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                node_id: id.to_string(),
+                name: None,
+                content: Some("renamed doc".into()),
+            })
+            .await
+            .expect("located update");
+        let after = server.storage().get_node(&scope, &id).await.unwrap();
+        assert_eq!(after.core.content.as_deref(), Some("renamed doc"));
+        assert!(after.core.locator.is_some(), "locator preserved");
+    }
+
+    /// F: a STALE pre-update anchor (a second writer holding the pre-first-update
+    /// snapshot/hash) is rejected zero-write by the substrate CAS — locking that
+    /// the tool passes FRESH anchors and the substrate rejects drift.
+    #[tokio::test]
+    async fn tools_gdd_update_metadata_stale_anchor_rejected_zero_writes() {
+        let (server, dir) = mode2_server().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        server
+            .run_add_node(GraphEditAddNodeParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                segment: "meta/n".into(),
+                kind: "doc.Note".into(),
+                name: "old".into(),
+                content: Some("v1".into()),
+            })
+            .await
+            .expect("add");
+        let id = NodeIdBuilder::new(&artifact).segment("meta/n").build();
+
+        // Capture a STALE anchor from the pre-update state.
+        let pre = server.storage().get_node(&scope, &id).await.unwrap();
+        let stale_snapshot = pre.version.version_start;
+        let stale_hash = pre.core.content_fingerprint();
+
+        // Tool update advances the row (fresh anchor).
+        server
+            .run_update_metadata(GraphEditUpdateMetadataParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                node_id: id.to_string(),
+                name: None,
+                content: Some("v2".into()),
+            })
+            .await
+            .expect("tool update");
+
+        // A direct advance with the STALE anchor must reject with zero writes.
+        let mut stale_node = pre.clone();
+        stale_node.core.content = Some("v-stale".into());
+        let err = server
+            .storage()
+            .advance_working_set(vec![WorkingSetOp::Advance(WorkingAdvance {
+                node: stale_node,
+                expected_snapshot: stale_snapshot,
+                expected_region_hash: stale_hash,
+            })])
+            .await
+            .expect_err("stale anchor must be rejected");
+        assert!(
+            matches!(
+                err,
+                StorageError::WorkingAdvance {
+                    conflict: WorkingAdvanceConflict::ContentHash { .. }
+                        | WorkingAdvanceConflict::StaleSeq { .. },
+                    ..
+                }
+            ),
+            "got {err}"
+        );
+        // The v2 content stands — the stale write never landed.
+        let now = server.storage().get_node(&scope, &id).await.unwrap();
+        assert_eq!(now.core.content.as_deref(), Some("v2"));
+    }
+
+    /// AC7 + F(DL-1/DL-10): every mode-2 leg REFUSES an untrusted `repo_path`
+    /// before any storage write (headless agent has no TTY to self-grant).
+    #[tokio::test]
+    async fn tools_gdd_every_leg_refuses_untrusted_repo_before_any_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        // EMPTY trust store → every path resolves Unknown → refuse.
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(empty_trust().await);
+        let artifact = artifact();
+        let a = artifact.artifact_id.to_string();
+        let b = artifact.branch.to_string();
+        let rp = repo(&dir);
+
+        let is_untrusted =
+            |e: &GddToolError| matches!(e, GddToolError::Scope(McpError::UntrustedRepo { .. }));
+
+        let e = server
+            .run_add_node(GraphEditAddNodeParams {
+                repo_path: rp.clone(),
+                corpus: false,
+                artifact_id: Some(a.clone()),
+                branch: Some(b.clone()),
+                segment: "x".into(),
+                kind: "doc.Note".into(),
+                name: "x".into(),
+                content: None,
+            })
+            .await
+            .expect_err("add_node refuses");
+        assert!(is_untrusted(&e), "add_node: {e}");
+
+        let e = server
+            .run_add_edge(GraphEditAddEdgeParams {
+                repo_path: rp.clone(),
+                corpus: false,
+                artifact_id: Some(a.clone()),
+                branch: Some(b.clone()),
+                from: "x".into(),
+                to: "y".into(),
+                edge_family: "depends_on".into(),
+                relation_kind: Some("calls".into()),
+                confidence: 0.5,
+                confidence_tier: None,
+            })
+            .await
+            .expect_err("add_edge refuses");
+        assert!(is_untrusted(&e), "add_edge: {e}");
+
+        let e = server
+            .run_remove_edge(GraphEditRemoveEdgeParams {
+                repo_path: rp.clone(),
+                corpus: false,
+                artifact_id: Some(a.clone()),
+                branch: Some(b.clone()),
+                from: "x".into(),
+                to: "y".into(),
+                edge_family: "depends_on".into(),
+                relation_kind: Some("calls".into()),
+            })
+            .await
+            .expect_err("remove_edge refuses");
+        assert!(is_untrusted(&e), "remove_edge: {e}");
+
+        let e = server
+            .run_update_metadata(GraphEditUpdateMetadataParams {
+                repo_path: rp.clone(),
+                corpus: false,
+                artifact_id: Some(a.clone()),
+                branch: Some(b.clone()),
+                node_id: "x".into(),
+                name: Some("x".into()),
+                content: None,
+            })
+            .await
+            .expect_err("update_metadata refuses");
+        assert!(is_untrusted(&e), "update_metadata: {e}");
+    }
+
+    /// AC8 + F(CORPUS-ADV / U2 drift): `corpus:true` rides the U2 sentinel
+    /// artifact (never a literal Scope::Corpus at the working band; never a
+    /// hardcoded segment), and `corpus:true` + an explicit artifact_id is a LOUD
+    /// typed reject.
+    #[tokio::test]
+    async fn tools_gdd_corpus_flag_rides_sentinel_artifact() {
+        let (server, dir) = mode2_server().await;
+
+        let out = server
+            .run_add_node(GraphEditAddNodeParams {
+                repo_path: repo(&dir),
+                corpus: true,
+                artifact_id: None,
+                branch: None,
+                segment: "concept/x".into(),
+                kind: "concept.Concept".into(),
+                name: "x".into(),
+                content: Some("summary".into()),
+            })
+            .await
+            .expect("corpus add_node");
+
+        let sentinel = corpus_concept_namespace();
+        let scope = Scope::Artifact(sentinel.clone());
+        let id = NodeIdBuilder::new(&sentinel).segment("concept/x").build();
+        let node = server.storage().get_node(&scope, &id).await.unwrap();
+        assert_eq!(out.node_id, id.to_string());
+        match &node.core.scope {
+            Scope::Artifact(a) => assert_eq!(a.artifact_id, sentinel.artifact_id),
+            other => panic!("expected sentinel artifact scope, got {other:?}"),
+        }
+
+        // corpus:true + explicit artifact_id ⇒ typed conflict, no silent
+        // precedence.
+        let err = server
+            .run_add_node(GraphEditAddNodeParams {
+                repo_path: repo(&dir),
+                corpus: true,
+                artifact_id: Some("github.com/x/y".into()),
+                branch: Some("main".into()),
+                segment: "concept/z".into(),
+                kind: "concept.Concept".into(),
+                name: "z".into(),
+                content: None,
+            })
+            .await
+            .expect_err("corpus + artifact_id must conflict");
+        assert!(
+            matches!(err, GddToolError::CorpusScopeConflict),
+            "got {err}"
+        );
+    }
+
+    /// F: `update_metadata` with neither name nor content is a typed
+    /// EmptyMetadataUpdate reject, never a silent no-op.
+    #[tokio::test]
+    async fn tools_gdd_update_metadata_empty_is_typed_reject() {
+        let (server, dir) = mode2_server().await;
+        let artifact = artifact();
+        let err = server
+            .run_update_metadata(GraphEditUpdateMetadataParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                node_id: "meta/x".into(),
+                name: None,
+                content: None,
+            })
+            .await
+            .expect_err("empty update must reject");
+        assert!(
+            matches!(err, GddToolError::EmptyMetadataUpdate),
+            "got {err}"
         );
     }
 }

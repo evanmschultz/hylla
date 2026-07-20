@@ -394,7 +394,7 @@ mod tests {
             let edge = edge.expect("edge read");
             let start = edge.version.version_start;
             assert_eq!(
-                start.value() % Snapshot::SCALE,
+                start.seq(),
                 0,
                 "expresses edge must land committed-band, got {start:?}"
             );
