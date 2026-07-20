@@ -19,9 +19,9 @@ use std::num::NonZeroU32;
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use hylla_model::{
-    ApplyReport, ArtifactRef, ChangeSet, ConfidenceTier, Cursor, DriftFinding, Edge, EdgeFamily,
-    EdgeQuery, HashHex, Node, NodeId, NodeQuery, Page, ReleaseStamp, Scope, SearchHit, SearchQuery,
-    Snapshot,
+    ApplyReport, ArtifactRef, ChangeSet, ChangeSetError, ConfidenceTier, Cursor, DriftFinding,
+    Edge, EdgeFamily, EdgeQuery, HashHex, Node, NodeError, NodeId, NodeQuery, Page, ReleaseStamp,
+    Scope, SearchHit, SearchQuery, Snapshot,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1618,11 +1618,22 @@ pub trait Storage: Send + Sync {
     /// working-band WRITE methods return — a read-that-finds-nothing is not a
     /// missing capability). The embedded libsql adapter OVERRIDES this with the
     /// real row surgery.
+    ///
+    /// # Errors
+    /// - [`StorageError::Validation`] (via [`ArtifactRef::validate`], typed
+    ///   `InvalidScope(EmptyArtifactId/EmptyBranch)`) on an empty-field `r` —
+    ///   hoisted HERE (was libsql-local) so the empty-key reject is UNIFORM at
+    ///   the port for EVERY adapter (a phantom ArtifactRef never rides an
+    ///   ingest-entry sweep as a silent no-op). The libsql override repeats it
+    ///   before its `BEGIN IMMEDIATE`; the port double inherits it here.
     async fn reconcile_working_band(
         &self,
-        _r: &ArtifactRef,
+        r: &ArtifactRef,
         _head_band: i64,
     ) -> Result<ReconcileReport, StorageError> {
+        r.validate().map_err(|e| {
+            StorageError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
+        })?;
         Ok(ReconcileReport::empty())
     }
 

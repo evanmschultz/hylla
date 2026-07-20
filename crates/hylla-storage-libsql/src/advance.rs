@@ -45,8 +45,8 @@
 use std::collections::HashSet;
 
 use hylla_model::{
-    ChangeSetError, ConfidenceTier, EdgeError, EdgeFamily, Locator, NodeId, Snapshot,
-    SnapshotWindow, Validate,
+    ChangeSetError, ConfidenceTier, EdgeError, EdgeFamily, Locator, NodeError, NodeId, Scope,
+    Snapshot, SnapshotWindow, Validate,
 };
 use hylla_storage::error::WorkingEdgeConflict;
 use hylla_storage::traits::{
@@ -177,15 +177,10 @@ fn validate_edge_identity(
     edge_family: EdgeFamily,
     relation_kind: Option<&str>,
 ) -> Result<(), EdgeError> {
-    match (edge_family.carries_relation_kind(), relation_kind) {
-        (true, None) => Err(EdgeError::RelationKindRequired),
-        (true, Some("")) => Err(EdgeError::EmptyRelationKind),
-        (true, Some(_)) => Ok(()),
-        (false, Some(_)) => Err(EdgeError::RelationKindForbidden {
-            family: edge_family,
-        }),
-        (false, None) => Ok(()),
-    }
+    // SINGLE-SOURCE: delegate to the model-level family/relation_kind invariant
+    // that `Edge::validate` and the `remove_edge` GDD leg also gate through — no
+    // duplicated arm logic here.
+    edge_family.validate_relation_kind(relation_kind)
 }
 
 /// Derives the NEW working snapshot (+`first_edit`) an op moves to — for an
@@ -225,7 +220,7 @@ fn derive_new_snapshot(
     head_band: i64,
 ) -> Result<(Snapshot, bool), LibsqlError> {
     if is_gdd_working_band(expected) {
-        let seq = expected.value() % Snapshot::SCALE;
+        let seq = expected.seq();
         Ok((Snapshot::working(expected.band(), seq + 1)?, false))
     } else {
         Ok((Snapshot::working(head_band.max(1), 1)?, true))
@@ -878,6 +873,14 @@ async fn validate_and_plan_edge(
 /// [`WorkingEdgeConflict::AlreadyOpen`] reject naming the edge; otherwise it
 /// plans a fresh INSERT at the edge's own `version.version_start` (honored
 /// verbatim — see [`WorkingEdgeOpen`]).
+///
+/// KNOWN LIMITATION (add-edge-endpoint-TOCTOU, DEFERRED): this gate checks the
+/// EDGE identity's history ONLY — it does NOT verify endpoint existence, and the
+/// schema has no endpoint foreign key. The caller (`run_add_edge`) grounds both
+/// endpoints on a SEPARATE connection OUTSIDE this txn, so a concurrent
+/// `Close(endpoint)` between that grounding and this INSERT can persist a
+/// dangling edge. "Absent endpoints always fail loud" is sequential-only, not
+/// concurrency-safe; a real fix needs in-txn endpoint existence here.
 async fn validate_and_plan_edge_open(
     tx: &Transaction,
     o: &WorkingEdgeOpen,
@@ -1331,7 +1334,26 @@ impl LibsqlStorage {
                         .map_err(ChangeSetError::from)
                         .map_err(LibsqlError::Validation)?;
                 }
-                WorkingSetOp::Close(_) => {}
+                WorkingSetOp::Close(c) => {
+                    // FULL symmetry with Open/EdgeOpen: a close targets a working
+                    // band that is keyed per-(artifact,branch), so a `Scope::Corpus`
+                    // close names no artifact head band to advance — a typed
+                    // zero-write reject, exactly as the mint legs (DL-70 ruling 5).
+                    // Route the SAME `require_artifact_scope` gate FIRST, then the
+                    // ArtifactRef field check: an empty-field ref is inert TODAY
+                    // (empty-key SQL matches zero rows → `NoOpenRow`), but that lets
+                    // a phantom scope MASQUERADE as a benign no-op — reject LOUD
+                    // before the read, the same typed `InvalidScope(EmptyArtifactId)`
+                    // `reconcile_working_band` mints on a phantom key.
+                    require_artifact_scope(&c.scope, &c.id)?;
+                    if let Scope::Artifact(a) = &c.scope {
+                        a.validate().map_err(|e| {
+                            LibsqlError::Validation(ChangeSetError::Node(NodeError::InvalidScope(
+                                e,
+                            )))
+                        })?;
+                    }
+                }
             }
         }
 
@@ -1437,7 +1459,7 @@ mod tests {
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, Enrichment,
         EnrichmentStatus, HashHex, Locator, Node, NodeCore, NodeIdBuilder, NodeQuery, Scope,
-        Snapshot, SnapshotPredicate, SnapshotWindow,
+        Snapshot, SnapshotPredicate, SnapshotWindow, corpus_concept_namespace,
     };
     use hylla_storage::error::WorkingEdgeConflict;
     use hylla_storage::traits::{WorkingEdgeClose, WorkingEdgeOpen, edge_content_fingerprint};
@@ -1737,7 +1759,23 @@ mod tests {
     fn corpus_node(a: &ArtifactRef, segment: &str, snapshot: i64, name: &str) -> Node {
         let mut node = located_node(a, segment, snapshot, name, REGION_A);
         node.core.scope = Scope::Corpus;
+        // AF8 (D2): a Corpus-scoped node's id must live under the corpus-concept
+        // namespace (id↔scope coherence), so build the id there — these probes
+        // exercise the advance SCOPE reject (`require_artifact_scope`, scope-keyed,
+        // not id-keyed), NOT a NodeCore field-validation fault. `a` still seeds the
+        // locator base via `located_node`.
+        node.core.id = NodeIdBuilder::new(&corpus_concept_namespace())
+            .segment(segment)
+            .build();
         node
+    }
+
+    /// The corpus-namespace id `corpus_node(_, seg, …)` builds — the seed, the
+    /// advance/close target, and the `row_counts` key must all agree on it.
+    fn corpus_id(segment: &str) -> hylla_model::NodeId {
+        NodeIdBuilder::new(&corpus_concept_namespace())
+            .segment(segment)
+            .build()
     }
 
     /// B0-ADV (DL-71 M1): a LEGACY band-0 COMMITTED open row (`Snapshot::new(7)`,
@@ -1863,7 +1901,7 @@ mod tests {
             })
             .await
             .expect("seed corpus committed row");
-        let id = NodeIdBuilder::new(&a).segment("n").build();
+        let id = corpus_id("n");
 
         let err = store
             .advance_working(WorkingAdvance {
@@ -1909,7 +1947,7 @@ mod tests {
             })
             .await
             .expect("seed corpus committed row");
-        let id = NodeIdBuilder::new(&a).segment("n").build();
+        let id = corpus_id("n");
 
         let err = store
             .advance_working_set(vec![WorkingSetOp::Close(WorkingClose {
@@ -1929,6 +1967,80 @@ mod tests {
         // closed into the working band).
         let (total, open, _working) = row_counts(&store, id.as_str()).await;
         assert_eq!((total, open), (1, 1), "rejected close wrote nothing");
+    }
+
+    /// CORPUS-CLOSE-WORKING (up-front-loop symmetry): a `WorkingSetOp::Close`
+    /// naming a `Scope::Corpus` row at a WORKING-band `expected_snapshot` is a
+    /// LOUD typed [`LibsqlError::CasDrift`] reject via the pre-fold
+    /// `require_artifact_scope` gate — the SAME reject `Open`/`EdgeOpen` mint.
+    /// Pre-fix, the up-front loop's Close arm ran only the ArtifactRef field
+    /// check (a no-op on `Scope::Corpus`), and the downstream working-STATE guard
+    /// SKIPS the working band (`will_first_edit == false`), so the close fell
+    /// through to an inert `NoOpenRow` (a corpus scope masquerading as a benign
+    /// no-op) instead of the loud corpus reject.
+    #[tokio::test]
+    async fn corpus_close_of_working_row_rejects_via_scope_gate() {
+        let (store, _a) = fresh().await;
+        let id = corpus_id("n");
+
+        // No seeded row: an artifact-scoped close here would be a NoOpenRow;
+        // the corpus scope must be rejected FIRST, before that read.
+        let err = store
+            .advance_working_set(vec![WorkingSetOp::Close(WorkingClose {
+                scope: Scope::Corpus,
+                id: id.clone(),
+                // WORKING-band snapshot ⇒ downstream `will_first_edit == false`,
+                // so ONLY the up-front loop can catch the corpus scope.
+                expected_snapshot: Snapshot::working(1, 1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })])
+            .await
+            .expect_err("corpus working-band close must reject via scope gate");
+        assert!(
+            matches!(&err, LibsqlError::CasDrift { id: rid, .. } if *rid == id),
+            "expected a CasDrift naming the node (not NoOpenRow), got {err:?}"
+        );
+
+        // Zero mutation: no row existed and none was minted.
+        let (total, open, working) = row_counts(&store, id.as_str()).await;
+        assert_eq!(
+            (total, open, working),
+            (0, 0, 0),
+            "rejected close wrote nothing"
+        );
+    }
+
+    /// H3 (empty-key close symmetry): a `WorkingSetOp::Close` whose scope
+    /// ArtifactRef carries an empty field is a LOUD typed
+    /// `InvalidScope(EmptyArtifactId)` reject BEFORE the read — never the inert
+    /// `NoOpenRow` an empty-key SQL match would otherwise mint (a phantom scope
+    /// masquerading as a benign no-op). Mirrors the Open/EdgeOpen scope gates.
+    #[tokio::test]
+    async fn empty_field_close_scope_rejects_invalid_scope_not_no_open_row() {
+        let (store, a) = fresh().await;
+        let bad = Scope::Artifact(ArtifactRef {
+            artifact_id: "".into(),
+            branch: "main".into(),
+        });
+        let id = NodeIdBuilder::new(&a).segment("n").build();
+        let err = store
+            .advance_working_set(vec![WorkingSetOp::Close(WorkingClose {
+                scope: bad,
+                id,
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })])
+            .await
+            .expect_err("empty-field close scope must reject before the read");
+        assert!(
+            matches!(
+                err,
+                LibsqlError::Validation(hylla_model::ChangeSetError::Node(
+                    hylla_model::NodeError::InvalidScope(hylla_model::ModelError::EmptyArtifactId)
+                ))
+            ),
+            "expected typed InvalidScope(EmptyArtifactId), got {err:?}"
+        );
     }
 
     /// A stale expected snapshot is a typed `StaleSeq` reject with zero writes.
@@ -3268,8 +3380,15 @@ mod tests {
         assert_eq!(total, 0, "rejected open wrote nothing");
     }
 
-    /// Ruling 1 (node Open leg): a NEGATIVE snapshot is not a working band either
-    /// — typed `NonWorkingOpenSnapshot`, zero writes.
+    /// Ruling 1 (node Open leg): a NEGATIVE open snapshot is rejected with ZERO
+    /// writes. The reject now fires at ITEM-LEVEL — `Node::validate`'s window
+    /// guard (`SnapshotWindow::validate`) rejects a negative `version_start`
+    /// BEFORE the working-band backend gate runs (validate-all-before-any-write,
+    /// item validation precedes backend gates by design). The semantic ("a
+    /// negative snapshot is not a mintable working band, zero writes") is
+    /// preserved; the reachable backend `NonWorkingOpenSnapshot` gate is still
+    /// locked by `node_open_at_committed_snapshot_is_non_working_reject` (a
+    /// positive, item-valid, non-working snapshot).
     #[tokio::test]
     async fn node_open_at_negative_snapshot_is_non_working_reject() {
         let (store, a) = fresh().await;
@@ -3278,13 +3397,17 @@ mod tests {
             .advance_working_set(vec![open_op(&a, "n", neg, REGION_A)])
             .await
             .expect_err("a negative open snapshot must reject");
-        assert!(matches!(
-            err,
-            LibsqlError::WorkingAdvance {
-                conflict: WorkingAdvanceConflict::NonWorkingOpenSnapshot { snapshot },
-                ..
-            } if snapshot == -5
-        ));
+        assert!(
+            matches!(
+                err,
+                LibsqlError::Validation(ChangeSetError::Node(
+                    hylla_model::NodeError::InvalidWindow(
+                        hylla_model::ModelError::NegativeSnapshot { value: -5 }
+                    )
+                ))
+            ),
+            "negative open snapshot rejects at item-level window validation, got {err:?}"
+        );
     }
 
     /// Ruling 3 (node Open leg): an open carrying a CLOSED window

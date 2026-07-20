@@ -40,18 +40,38 @@ impl ArtifactRef {
         artifact_id: impl Into<SmolStr>,
         branch: impl Into<SmolStr>,
     ) -> Result<Self, ModelError> {
-        let artifact_id = artifact_id.into();
-        let branch = branch.into();
-        if artifact_id.is_empty() {
+        let this = Self {
+            artifact_id: artifact_id.into(),
+            branch: branch.into(),
+        };
+        this.validate()?;
+        Ok(this)
+    }
+
+    /// Re-checks both fields non-empty — the WRITE-PATH guard mirroring
+    /// [`Self::new`]'s construction check, for the struct-literal / serde
+    /// bypass class.
+    ///
+    /// WHY it exists separately from `new`: `artifact_id`/`branch` are `pub`
+    /// and the type `#[derive(Deserialize)]`s, so a struct literal or a JSON
+    /// deserialize builds an empty-field `ArtifactRef` WITHOUT going through
+    /// `new`'s guard. The node AF8 id↔scope check only inspects the RENDERED
+    /// prefix (`ArtifactRef{artifact_id:"", branch:"main"}` still renders
+    /// `@main`, and an id `@main/x` sits coherently under it), so an
+    /// empty-field scope ref rode `NodeCore`/`Edge::validate` → `apply`
+    /// undetected. Wiring this into scope validation on both write items closes
+    /// the class at the write boundary — same typed
+    /// [`ModelError::EmptyArtifactId`]/[`ModelError::EmptyBranch`] `new`
+    /// returns, so callers branch on one variant regardless of construction
+    /// path.
+    pub fn validate(&self) -> Result<(), ModelError> {
+        if self.artifact_id.is_empty() {
             return Err(ModelError::EmptyArtifactId);
         }
-        if branch.is_empty() {
+        if self.branch.is_empty() {
             return Err(ModelError::EmptyBranch);
         }
-        Ok(Self {
-            artifact_id,
-            branch,
-        })
+        Ok(())
     }
 }
 
@@ -100,5 +120,42 @@ mod tests {
     fn display_is_id_at_branch() {
         let r = ArtifactRef::new("github.com/me/foo", "main").unwrap();
         assert_eq!(r.to_string(), "github.com/me/foo@main");
+    }
+
+    #[test]
+    fn validate_rejects_struct_literal_empty_artifact_id() {
+        // `pub` fields bypass `new`; `validate` is the write-path guard.
+        let r = ArtifactRef {
+            artifact_id: SmolStr::default(),
+            branch: SmolStr::from("main"),
+        };
+        assert_eq!(r.validate().unwrap_err(), ModelError::EmptyArtifactId);
+    }
+
+    #[test]
+    fn validate_rejects_struct_literal_empty_branch() {
+        let r = ArtifactRef {
+            artifact_id: SmolStr::from("github.com/me/foo"),
+            branch: SmolStr::default(),
+        };
+        assert_eq!(r.validate().unwrap_err(), ModelError::EmptyBranch);
+    }
+
+    #[test]
+    fn validate_rejects_serde_deserialized_empty_field() {
+        // `#[derive(Deserialize)]` is the other `new`-bypass: an empty-field
+        // ref parses fine, then fails loud at `validate`.
+        let r: ArtifactRef =
+            serde_json::from_str(r#"{"artifact_id":"","branch":"main"}"#).expect("parses");
+        assert_eq!(r.validate().unwrap_err(), ModelError::EmptyArtifactId);
+    }
+
+    #[test]
+    fn validate_accepts_both_non_empty() {
+        let r = ArtifactRef {
+            artifact_id: SmolStr::from("a"),
+            branch: SmolStr::from("b"),
+        };
+        assert!(r.validate().is_ok());
     }
 }

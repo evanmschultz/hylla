@@ -21,10 +21,11 @@ use smol_str::SmolStr;
 use thiserror::Error;
 use xxhash_rust::xxh64::xxh64;
 
+use crate::ModelError;
 use crate::enrichment::Enrichment;
 use crate::ids::NodeId;
 use crate::locator::{HashHex, Locator, LocatorError};
-use crate::scope::Scope;
+use crate::scope::{Scope, corpus_concept_namespace};
 use crate::snapshot::SnapshotWindow;
 
 /// Deterministic xxHash64 fingerprint of a node's CONTENT-defining fields — the
@@ -158,6 +159,32 @@ pub enum NodeError {
     /// Propagated from the node's optional [`Locator`], if present.
     #[error("node locator invalid: {0}")]
     InvalidLocator(#[from] LocatorError),
+    /// AF8 (`docs/DEFERRED.md`): a node's `id` is INCOHERENT with its declared
+    /// `scope` — an artifact-scoped node whose id is not built under that
+    /// artifact's `id@branch` prefix, or a corpus-scoped node whose id is not
+    /// built under the [`corpus_concept_namespace`] prefix. The exact
+    /// buggy-writer class: a mint that put a concept under a per-artifact scope
+    /// (or vice versa) would silently write an unreachable row. `expected_prefix`
+    /// names the prefix the id had to match (be equal to, or start with
+    /// `prefix + "/"`). NODES only — edges legitimately cross scopes (an
+    /// `expresses` edge is artifact-scoped with a corpus `to`), so this check
+    /// does NOT exist on [`crate::Edge`].
+    #[error(
+        "node id {id} incoherent with scope: id must be `{expected_prefix}` or under `{expected_prefix}/`"
+    )]
+    IdScopeMismatch {
+        /// The offending node id.
+        id: NodeId,
+        /// The `id@branch` (artifact) or `__corpus__@concepts` (corpus) prefix
+        /// the id was required to be, or sit under.
+        expected_prefix: String,
+    },
+    /// Propagated from the node's [`SnapshotWindow`] — a negative
+    /// `version_start` or a non-forward closed window, caught at the write
+    /// boundary (rides [`crate::ChangeSet::validate`]). See
+    /// [`SnapshotWindow::validate`].
+    #[error("node version window invalid: {0}")]
+    InvalidWindow(#[from] ModelError),
     /// `veracity`, when present, is a durable external-fact weight defined on
     /// `[0.0, 1.0]` (DL-33 OQ1) — mirrors [`crate::edge::EdgeError`]'s
     /// `ConfidenceOutOfRange`. `None` (no external fact) is always valid;
@@ -167,6 +194,16 @@ pub enum NodeError {
         /// The offending out-of-range value.
         value: f32,
     },
+    /// The node's declared [`Scope::Artifact`] ref carries an empty
+    /// `artifact_id` or `branch` — the struct-literal / serde bypass of
+    /// [`crate::ArtifactRef::new`]'s guard. AF8 above checks only the RENDERED
+    /// id prefix (`{artifact_id:"", branch:"main"}` renders `@main`), so an
+    /// empty-field scope ref escaped until this variant carries the
+    /// [`ArtifactRef::validate`](crate::ArtifactRef::validate) [`ModelError`].
+    /// NOT `#[from] ModelError` — that impl is taken by [`Self::InvalidWindow`]
+    /// (a distinct scope-vs-window failure), so this arm maps explicitly.
+    #[error("node scope invalid: {0}")]
+    InvalidScope(ModelError),
 }
 
 /// The pure identity + locator shape shared by every consumer that only
@@ -234,6 +271,15 @@ impl Validate for NodeCore {
         if self.name.is_empty() {
             return Err(NodeError::EmptyName);
         }
+        // Scope-ref non-emptiness PRECEDES the AF8 prefix check below: AF8
+        // renders `expected_prefix` FROM this scope, and an empty-field
+        // `ArtifactRef` (pub fields / serde bypass `ArtifactRef::new`) renders a
+        // degenerate `@branch` prefix an id can still sit coherently under —
+        // masking the bad scope. Validate the ref first so the write path fails
+        // loud on the real fault, not a spurious (or absent) AF8 mismatch.
+        if let Scope::Artifact(a) = &self.scope {
+            a.validate().map_err(NodeError::InvalidScope)?;
+        }
         if let Some(locator) = &self.locator {
             locator.validate()?;
         }
@@ -241,6 +287,32 @@ impl Validate for NodeCore {
             && !(0.0..=1.0).contains(&v)
         {
             return Err(NodeError::VeracityOutOfRange { value: v });
+        }
+        // AF8 id↔scope coherence (NODES only): the id must EQUAL the scope's
+        // prefix or sit strictly UNDER it. The `/` boundary is load-bearing —
+        // `…@main` (prefix) must NOT match id `…@mainline/x`, so a bare
+        // `starts_with(prefix)` is wrong; require the remainder to be empty or
+        // begin with `/`. Artifact scope ⇒ `id@branch` prefix; corpus scope ⇒
+        // the [`corpus_concept_namespace`] prefix (the one concept-id
+        // constructor). NOTE the prefix string is NOT injective across the
+        // (artifact_id, branch) split: the `@` separator is not escaped, so
+        // `("a@b","c")` and `("a","b@c")` BOTH render `a@b@c` — this verifies
+        // declared-scope CONSISTENCY, not global id uniqueness, which is all the
+        // buggy-writer class needs.
+        let expected_prefix = match &self.scope {
+            Scope::Artifact(a) => a.to_string(),
+            Scope::Corpus => corpus_concept_namespace().to_string(),
+        };
+        let coherent = self
+            .id
+            .as_str()
+            .strip_prefix(&expected_prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        if !coherent {
+            return Err(NodeError::IdScopeMismatch {
+                id: self.id.clone(),
+                expected_prefix,
+            });
         }
         Ok(())
     }
@@ -268,7 +340,12 @@ impl Validate for Node {
     type Error = NodeError;
 
     fn validate(&self) -> Result<(), NodeError> {
-        self.core.validate()
+        self.core.validate()?;
+        // Window validity (negative start / non-forward close) rides here so a
+        // struct-literal/serde-built Node cannot land an invalid window through
+        // ChangeSet::validate. ModelError → NodeError::InvalidWindow via `#[from]`.
+        self.version.validate()?;
+        Ok(())
     }
 }
 
@@ -403,6 +480,54 @@ mod tests {
     }
 
     #[test]
+    fn empty_scope_artifact_id_is_rejected_struct_literal() {
+        // The previously-FALSE shape: a `pub`-field `ArtifactRef` with empty
+        // `artifact_id`, whose rendered `@main` prefix an id `@main/lib.rs` still
+        // sits coherently under — AF8-invisible, caught by the scope guard.
+        let mut n = node_core();
+        let bad_ref = ArtifactRef {
+            artifact_id: SmolStr::default(),
+            branch: SmolStr::from("main"),
+        };
+        n.scope = Scope::Artifact(bad_ref.clone());
+        // Id built from the SAME degenerate ref → `@main/lib.rs`, coherent with
+        // the `@main` prefix (`/lib.rs` remainder begins with `/`), so AF8 would
+        // PASS — proving the scope guard, not AF8, is what rejects this shape.
+        n.id = NodeIdBuilder::new(&bad_ref).segment("lib.rs").build();
+        assert_eq!(
+            n.validate().unwrap_err(),
+            NodeError::InvalidScope(ModelError::EmptyArtifactId)
+        );
+    }
+
+    #[test]
+    fn empty_scope_branch_is_rejected_struct_literal() {
+        let mut n = node_core();
+        n.scope = Scope::Artifact(ArtifactRef {
+            artifact_id: SmolStr::from("github.com/me/foo"),
+            branch: SmolStr::default(),
+        });
+        assert_eq!(
+            n.validate().unwrap_err(),
+            NodeError::InvalidScope(ModelError::EmptyBranch)
+        );
+    }
+
+    #[test]
+    fn empty_scope_from_serde_is_rejected() {
+        // The serde-deserialize `new`-bypass: a NodeCore whose scope ref has an
+        // empty branch parses fine, then fails loud at the write-path guard.
+        let core: NodeCore = serde_json::from_str(
+            r#"{"id":"@main/lib.rs","scope":{"Artifact":{"artifact_id":"a","branch":""}},"kind":"code.Function","name":"do_thing","locator":null,"content":null}"#,
+        )
+        .expect("parses");
+        assert_eq!(
+            core.validate().unwrap_err(),
+            NodeError::InvalidScope(ModelError::EmptyBranch)
+        );
+    }
+
+    #[test]
     fn invalid_locator_propagates_as_node_error() {
         let mut n = node_core();
         let mut bad_locator = locator();
@@ -511,5 +636,120 @@ mod tests {
     fn validate_all_passes_when_every_item_is_valid() {
         let items = [node_core(), node_core()];
         assert!(validate_all(items.iter()).is_ok());
+    }
+
+    // --- AF8 id↔scope coherence (D2) ---------------------------------------
+
+    #[test]
+    fn af8_artifact_scope_with_foreign_artifact_id_is_rejected() {
+        // id built for artifact Y, scope declares artifact X — the buggy-writer
+        // class. Previously validated Ok (no id↔scope check existed).
+        let x = ArtifactRef::new("github.com/me/x", "main").unwrap();
+        let y = ArtifactRef::new("github.com/me/y", "main").unwrap();
+        let mut n = node_core();
+        n.id = NodeIdBuilder::new(&y).segment("lib.rs").build();
+        n.scope = Scope::Artifact(x.clone());
+        assert_eq!(
+            n.validate().unwrap_err(),
+            NodeError::IdScopeMismatch {
+                id: n.id.clone(),
+                expected_prefix: x.to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn af8_prefix_boundary_is_load_bearing() {
+        // `…@main` scope must NOT accept an id under `…@mainline/…`: a bare
+        // starts_with(prefix) would wrongly pass; the `/`-boundary guard rejects.
+        let main = ArtifactRef::new("github.com/me/repo", "main").unwrap();
+        let mainline = ArtifactRef::new("github.com/me/repo", "mainline").unwrap();
+        let mut n = node_core();
+        n.id = NodeIdBuilder::new(&mainline).segment("f").build(); // …@mainline/f
+        n.scope = Scope::Artifact(main.clone());
+        assert_eq!(
+            n.validate().unwrap_err(),
+            NodeError::IdScopeMismatch {
+                id: n.id.clone(),
+                expected_prefix: main.to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn af8_artifact_id_equal_to_prefix_is_accepted() {
+        // The artifact-root node (id == `id@branch`, no trailing segment) is
+        // coherent: strip_prefix yields an empty remainder.
+        let a = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let mut n = node_core();
+        n.id = NodeIdBuilder::new(&a).build();
+        n.scope = Scope::Artifact(a);
+        assert!(n.validate().is_ok());
+    }
+
+    #[test]
+    fn af8_corpus_scope_with_artifact_shaped_id_is_rejected() {
+        // A corpus node whose id was built under an artifact prefix is incoherent.
+        let a = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let mut n = node_core();
+        n.id = NodeIdBuilder::new(&a).segment("concept").build();
+        n.scope = Scope::Corpus;
+        assert_eq!(
+            n.validate().unwrap_err(),
+            NodeError::IdScopeMismatch {
+                id: n.id.clone(),
+                expected_prefix: corpus_concept_namespace().to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn af8_corpus_scope_with_corpus_namespace_id_is_accepted() {
+        // The production concept-node shape: id under corpus_concept_namespace(),
+        // scope Corpus.
+        let mut n = node_core();
+        n.id = NodeIdBuilder::new(&corpus_concept_namespace())
+            .segment("binary-search")
+            .build();
+        n.scope = Scope::Corpus;
+        n.locator = None; // concept nodes are locator-less
+        assert!(n.validate().is_ok());
+    }
+
+    // --- Node window validation rides Node::validate (D2) -------------------
+
+    #[test]
+    fn node_validate_rejects_backward_window() {
+        // A struct-literal Node with a backward-closed window: core is fine, the
+        // window is not — Node::validate surfaces it as InvalidWindow. Previously
+        // Node::validate only checked core, so this validated Ok.
+        let node = Node {
+            core: node_core(),
+            version: SnapshotWindow {
+                version_start: crate::snapshot::Snapshot::new(5),
+                version_end: Some(crate::snapshot::Snapshot::new(3)),
+            },
+            enrichment: None,
+        };
+        assert_eq!(
+            node.validate().unwrap_err(),
+            NodeError::InvalidWindow(crate::ModelError::NonForwardVersion { start: 5, end: 3 })
+        );
+    }
+
+    #[test]
+    fn node_validate_rejects_negative_window_start() {
+        let node = Node {
+            core: node_core(),
+            version: SnapshotWindow {
+                version_start: crate::snapshot::Snapshot::new(-1),
+                version_end: None,
+            },
+            enrichment: None,
+        };
+        assert_eq!(
+            node.validate().unwrap_err(),
+            NodeError::InvalidWindow(crate::ModelError::NegativeSnapshot { value: -1 })
+        );
     }
 }

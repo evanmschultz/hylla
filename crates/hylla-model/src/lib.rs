@@ -43,7 +43,7 @@ pub use release::{
     ReleaseStamp, SemverComponent, Version, VersionInfo, VersionScheme, VersionSchemeParseError,
 };
 pub use report::ApplyReport;
-pub use scope::Scope;
+pub use scope::{Scope, corpus_concept_namespace};
 pub use search_types::{SearchHit, SearchQuery};
 pub use slug::{SlugDeduper, derive_slug};
 pub use snapshot::{Snapshot, SnapshotWindow};
@@ -72,6 +72,21 @@ pub enum ModelError {
     /// expressed here so the pure type cannot represent an invalid window.
     #[error("snapshot window must close forward: start={start} end={end}")]
     NonForwardVersion { start: i64, end: i64 },
+
+    /// A [`snapshot::SnapshotWindow`]'s `version_start` was NEGATIVE — caught by
+    /// [`snapshot::SnapshotWindow::validate`], the WRITE-path gate that rides
+    /// [`ChangeSet::validate`] → the storage `apply`/`apply_cas` `validate_batch`
+    /// so a serde-deserialized or struct-literal window can never land a
+    /// below-zero start (`i64::MIN` included — the `end > start >= 0` closure
+    /// transitively bans negative ends too). A snapshot = ingest/edit count,
+    /// monotone from `0`; a negative start cannot be a real point on the lineage
+    /// spine. Single-sources the below-zero-start reject the ingest
+    /// (`hylla-ingest` `pipeline.rs` `NotForward` negative arm) and FE
+    /// (`hylla-fe-api` `api.rs`) paths assert downstream. Distinct from
+    /// [`ModelError::SnapshotBandNegative`] (a `committed`/`working` CONSTRUCTOR
+    /// band argument) — this is a raw WINDOW field caught at the write boundary.
+    #[error("snapshot window version_start {value} must not be negative")]
+    NegativeSnapshot { value: i64 },
 
     /// [`snapshot::Snapshot::working`] was given a working sub-sequence
     /// outside `1..SCALE` — `seq < 1` (incl. NEGATIVE) aliases/underflows the

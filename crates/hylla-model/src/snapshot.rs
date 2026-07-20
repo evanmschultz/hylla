@@ -141,11 +141,39 @@ impl Snapshot {
         Self::committed(next)
     }
 
-    /// True when a working sub-sequence is packed in (value not on a band
-    /// boundary): `value % SCALE != 0`. Meaningful only for scaled values;
-    /// raw [`Snapshot::new`] legacy values report per the same modulo.
+    /// The WORKING sub-sequence packed into this snapshot: `value % SCALE`. `0`
+    /// for a committed band boundary, `1..SCALE` for a scaled working edit. The
+    /// ONE modulo site [`Snapshot::is_committed`]/[`Snapshot::is_working`] derive
+    /// from, so committedness has a single definition. Meaningful only for scaled
+    /// values; a raw [`Snapshot::new`] legacy value reports per the same modulo
+    /// (a truncating remainder — carries the dividend's sign for negatives, see
+    /// [`Snapshot::promote`]'s band-truncation caveat).
+    pub fn seq(self) -> i64 {
+        self.0 % Self::SCALE
+    }
+
+    /// True when this snapshot sits on a COMMITTED band boundary (no working
+    /// sub-sequence packed in): `seq() == 0`. The committedness predicate the
+    /// GDD/reconcile/read paths branch on instead of re-inlining `value % SCALE
+    /// == 0`.
+    ///
+    /// DL-71 caveat: a RAW LEGACY band-0 committed value built via
+    /// [`Snapshot::new`] (e.g. `Snapshot::new(7)`, off any SCALE boundary)
+    /// reports `is_committed() == false` even though it is committed content —
+    /// it carries a non-zero `seq()` by the modulo. Scaled
+    /// [`Snapshot::committed`] values are always exact multiples of SCALE, so
+    /// this only bites legacy/raw rows (advance.rs treats them via the
+    /// first-edit leg regardless; mirrors the module header's scaled-encoding
+    /// contract).
+    pub fn is_committed(self) -> bool {
+        self.seq() == 0
+    }
+
+    /// True when a working sub-sequence is packed in — the negation of
+    /// [`Snapshot::is_committed`] (`seq() != 0`). Meaningful only for scaled
+    /// values; raw [`Snapshot::new`] legacy values report per the same modulo.
     pub fn is_working(self) -> bool {
-        self.0 % Self::SCALE != 0
+        !self.is_committed()
     }
 
     /// The COMMITTED band index of this snapshot (`value / SCALE`), i.e. the
@@ -213,6 +241,45 @@ impl SnapshotWindow {
             version_start: self.version_start,
             version_end: Some(version_end),
         })
+    }
+
+    /// Validates a window at the WRITE boundary: `version_start` must be
+    /// non-negative, and a closed window's `version_end` must be strictly
+    /// forward of its start. The pub-field/struct-literal/serde-deserialize
+    /// construction paths bypass [`SnapshotWindow::open`]/[`SnapshotWindow::close`]
+    /// entirely — this is the single check that rides [`crate::ChangeSet::validate`]
+    /// (via [`crate::Node`]/[`crate::Edge`] `Validate`) into the storage
+    /// `apply`/`apply_cas` `validate_batch` gate, so a deserialized ChangeSet
+    /// carrying `{"version_start":5,"version_end":3}` or a negative start is a
+    /// typed reject BEFORE any write, never a silently-persisted invalid window.
+    ///
+    /// READS deliberately do NOT call this: read-path hydration
+    /// (`hylla-storage-libsql` `reads.rs`) reconstructs windows from persisted
+    /// rows and must tolerate legacy raw/band-0 shapes (DL-71) — fail-loud
+    /// belongs at the write boundary, read tolerance of history is ratified.
+    ///
+    /// `end > start >= 0` transitively bans a negative `version_end`, so no
+    /// separate below-zero-end arm is needed.
+    ///
+    /// # Errors
+    /// [`ModelError::NegativeSnapshot`] if `version_start < 0` (covers
+    /// `i64::MIN`); [`ModelError::NonForwardVersion`] if `version_end` is
+    /// `Some` and not strictly forward of `version_start`.
+    pub fn validate(&self) -> Result<(), ModelError> {
+        if self.version_start.value() < 0 {
+            return Err(ModelError::NegativeSnapshot {
+                value: self.version_start.value(),
+            });
+        }
+        if let Some(end) = self.version_end
+            && !end.is_forward_from(self.version_start)
+        {
+            return Err(ModelError::NonForwardVersion {
+                start: self.version_start.value(),
+                end: end.value(),
+            });
+        }
+        Ok(())
     }
 
     /// Whether `v` falls inside this window: `version_start <= v` and, if
@@ -445,6 +512,100 @@ mod tests {
         let c4 = Snapshot::committed(4).unwrap();
         let w = Snapshot::working(3, 500).unwrap();
         assert!(c3 < w && w < c4);
+    }
+
+    // --- committedness helper (D2) -----------------------------------------
+
+    #[test]
+    fn seq_and_is_committed_agree_on_one_modulo_site() {
+        // Committed band boundary: seq 0, is_committed, not working.
+        let c = Snapshot::committed(3).unwrap();
+        assert_eq!(c.seq(), 0);
+        assert!(c.is_committed());
+        assert!(!c.is_working());
+        // Working edit: seq == packed sub-sequence, not committed, working.
+        let w = Snapshot::working(3, 7).unwrap();
+        assert_eq!(w.seq(), 7);
+        assert!(!w.is_committed());
+        assert!(w.is_working());
+        // is_working is exactly the negation of is_committed.
+        for s in [c, w, Snapshot::new(0), Snapshot::new(7), Snapshot::new(-1)] {
+            assert_eq!(s.is_working(), !s.is_committed());
+        }
+    }
+
+    #[test]
+    fn is_committed_raw_legacy_band0_caveat_locked() {
+        // DL-71: a RAW legacy band-0 committed value (off any SCALE boundary)
+        // reports NOT committed by the modulo — the documented caveat, locked so a
+        // refactor cannot silently "fix" it and change advance.rs first-edit routing.
+        let raw = Snapshot::new(7);
+        assert_eq!(raw.seq(), 7);
+        assert!(!raw.is_committed());
+        assert!(raw.is_working());
+    }
+
+    // --- SnapshotWindow::validate write-path gate (D2) ----------------------
+
+    #[test]
+    fn window_validate_accepts_open_and_forward_closed() {
+        assert!(SnapshotWindow::open(Snapshot::new(0)).validate().is_ok());
+        assert!(SnapshotWindow::open(Snapshot::new(5)).validate().is_ok());
+        let closed = SnapshotWindow::open(Snapshot::new(3))
+            .close(Snapshot::new(6))
+            .unwrap();
+        assert!(closed.validate().is_ok());
+    }
+
+    #[test]
+    fn window_validate_rejects_end_equal_start() {
+        // Struct-literal bypasses close()'s guard; validate() must still reject.
+        let w = SnapshotWindow {
+            version_start: Snapshot::new(5),
+            version_end: Some(Snapshot::new(5)),
+        };
+        assert_eq!(
+            w.validate().unwrap_err(),
+            ModelError::NonForwardVersion { start: 5, end: 5 }
+        );
+    }
+
+    #[test]
+    fn window_validate_rejects_end_before_start() {
+        let w = SnapshotWindow {
+            version_start: Snapshot::new(5),
+            version_end: Some(Snapshot::new(3)),
+        };
+        assert_eq!(
+            w.validate().unwrap_err(),
+            ModelError::NonForwardVersion { start: 5, end: 3 }
+        );
+    }
+
+    #[test]
+    fn window_validate_rejects_negative_start() {
+        let w = SnapshotWindow {
+            version_start: Snapshot::new(-1),
+            version_end: None,
+        };
+        assert_eq!(
+            w.validate().unwrap_err(),
+            ModelError::NegativeSnapshot { value: -1 }
+        );
+    }
+
+    #[test]
+    fn window_validate_rejects_i64_min_start() {
+        // i64::MIN is the extreme negative — the sign guard, not any arithmetic,
+        // catches it (no `-start` that would overflow).
+        let w = SnapshotWindow {
+            version_start: Snapshot::new(i64::MIN),
+            version_end: None,
+        };
+        assert_eq!(
+            w.validate().unwrap_err(),
+            ModelError::NegativeSnapshot { value: i64::MIN }
+        );
     }
 
     #[test]

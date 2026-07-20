@@ -2112,7 +2112,7 @@ async fn close_open_edge_window(
 mod tests {
     use hylla_model::{
         ArtifactRef, EdgeFamily, Enrichment, EnrichmentStatus, HashHex, NodeCore, NodeIdBuilder,
-        Scope, SnapshotWindow,
+        Scope, SnapshotWindow, corpus_concept_namespace,
     };
     use pretty_assertions::assert_eq;
 
@@ -2418,7 +2418,12 @@ mod tests {
     async fn scope_mismatch_between_node_and_changeset_is_rejected() {
         let storage = store().await;
         let other = ArtifactRef::new("github.com/me/other", "main").unwrap();
+        // Build the id UNDER `other` so the node is item-VALID (AF8 coherent with
+        // its own scope): item-level `Node::validate` precedes the backend
+        // `validate_batch` gate, so an AF8-incoherent id would mask the backend
+        // ScopeMismatch this case locks.
         let mut node = node_at(1);
+        node.core.id = NodeIdBuilder::new(&other).segment("thing").build();
         node.core.scope = Scope::Artifact(other);
 
         let err = storage.apply(changeset_with(vec![node])).await.unwrap_err();
@@ -2950,8 +2955,15 @@ mod tests {
     async fn structural_cas_rejects_a_corpus_scope_working_band() {
         let storage = store().await;
         let committed1 = Snapshot::committed(1).unwrap().value();
+        // AF8 (D2): a Corpus-scoped node's id must live under the corpus-concept
+        // namespace — build seed/mint/expectation under it so the probe exercises
+        // the CAS-door SCOPE reject, not a NodeCore field-validation fault.
+        let corpus_c = NodeIdBuilder::new(&corpus_concept_namespace())
+            .segment("c")
+            .build();
         let mut seed = located_node_seg("c", committed1, REGION_A);
         seed.core.scope = Scope::Corpus;
+        seed.core.id = corpus_c.clone();
         let seed_cs = ChangeSet {
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
@@ -2965,14 +2977,22 @@ mod tests {
 
         let mut mint = located_node_seg("c", Snapshot::working(1, 1).unwrap().value(), REGION_A);
         mint.core.scope = Scope::Corpus;
+        mint.core.id = corpus_c.clone();
         let mint_cs = ChangeSet {
             scope: Scope::Corpus,
             evict_file_paths: Vec::new(),
             nodes: vec![mint],
             edges: Vec::new(),
         };
+        let expectation = CasExpectation {
+            node_id: corpus_c.clone(),
+            expected_version_start: Snapshot::new(committed1),
+            intent: CasIntent::Structural {
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            },
+        };
         let err = storage
-            .apply_cas(mint_cs, seg_expectation("c", committed1))
+            .apply_cas(mint_cs, expectation)
             .await
             .expect_err("corpus-scope working-band Structural CAS must be rejected");
         assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");

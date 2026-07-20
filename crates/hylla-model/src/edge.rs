@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 use thiserror::Error;
 
+use crate::ModelError;
 use crate::ids::NodeId;
 use crate::node::Validate;
 use crate::scope::Scope;
@@ -78,6 +79,25 @@ impl EdgeFamily {
             EdgeFamily::Contains | EdgeFamily::DefinesValueOf => false,
         }
     }
+
+    /// SINGLE-SOURCE the family/relation_kind conditional invariant: `Some`
+    /// (non-empty) IFF [`DependsOn`](EdgeFamily::DependsOn) (§4.1:673,
+    /// §2.10:298). Both [`Edge::validate`] (add path) and the `remove_edge` GDD
+    /// leg gate through here so an invalid tuple fails loud with the SAME typed
+    /// [`EdgeError`] BEFORE any storage read — never masked as a downstream
+    /// `NotFound`. Explicit per-family arms (no wildcard): a future 4th family
+    /// fails to compile until its stance is spelled out.
+    pub fn validate_relation_kind(self, relation_kind: Option<&str>) -> Result<(), EdgeError> {
+        match (self, relation_kind) {
+            (EdgeFamily::DependsOn, None) => Err(EdgeError::RelationKindRequired),
+            (EdgeFamily::DependsOn, Some("")) => Err(EdgeError::EmptyRelationKind),
+            (EdgeFamily::DependsOn, Some(_)) => Ok(()),
+            (family @ (EdgeFamily::Contains | EdgeFamily::DefinesValueOf), Some(_)) => {
+                Err(EdgeError::RelationKindForbidden { family })
+            }
+            (EdgeFamily::Contains | EdgeFamily::DefinesValueOf, None) => Ok(()),
+        }
+    }
 }
 
 impl fmt::Display for EdgeFamily {
@@ -133,9 +153,34 @@ pub enum EdgeError {
     /// out-of-band `Some` fails loud.
     #[error("edge veracity must be within [0.0, 1.0], got {value}")]
     VeracityOutOfRange { value: f32 },
+    /// Propagated from the edge's [`SnapshotWindow`] — a negative
+    /// `version_start` or a non-forward closed window, caught at the write
+    /// boundary (rides [`crate::ChangeSet::validate`]). See
+    /// [`SnapshotWindow::validate`].
+    #[error("edge version window invalid: {0}")]
+    InvalidWindow(#[from] ModelError),
+    /// The edge's declared [`Scope::Artifact`] ref carries an empty
+    /// `artifact_id` or `branch` — the struct-literal / serde bypass of
+    /// [`crate::ArtifactRef::new`]'s guard. Distinct from the AF8 EXCLUSION on
+    /// edge ENDPOINTS (see the [`Edge`] type doc): endpoints legitimately cross
+    /// scopes, but the edge's OWN scope ref must still name a real
+    /// `(artifact_id, branch)`. Carries the
+    /// [`ArtifactRef::validate`](crate::ArtifactRef::validate) [`ModelError`];
+    /// NOT `#[from]` — that impl is [`Self::InvalidWindow`]'s.
+    #[error("edge scope invalid: {0}")]
+    InvalidScope(ModelError),
 }
 
 /// A directed, provenance-carrying relationship between two nodes.
+///
+/// AF8 NOTE: edges are DELIBERATELY excluded from the id↔scope coherence check
+/// [`crate::NodeCore::validate`] enforces on nodes. No sound edge-endpoint
+/// invariant exists — an `expresses` edge is artifact-scoped with a CORPUS `to`
+/// (`submit.rs`), cross-artifact `link_corpus` and analogy edges legitimately
+/// span scopes, and shadow copy/merge re-brand endpoint ids. The escaping
+/// mismatched-id class stays AF8-routed at the NODE level; an edge's endpoints
+/// are validated for existence at the storage layer, not for scope-prefix
+/// coherence here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Edge {
     /// Source node.
@@ -187,19 +232,17 @@ impl Validate for Edge {
     type Error = EdgeError;
 
     fn validate(&self) -> Result<(), EdgeError> {
-        // Family-conditional: relation_kind is Some(non-empty) IFF DependsOn
-        // (§4.1:673, §2.10:298) — both directions fail loud.
-        // Explicit per-family arms (no wildcard): a future 4th family fails to
-        // compile until its relation_kind stance is spelled out here.
-        match (self.edge_family, self.relation_kind.as_deref()) {
-            (EdgeFamily::DependsOn, None) => return Err(EdgeError::RelationKindRequired),
-            (EdgeFamily::DependsOn, Some("")) => return Err(EdgeError::EmptyRelationKind),
-            (EdgeFamily::DependsOn, Some(_)) => {}
-            (family @ (EdgeFamily::Contains | EdgeFamily::DefinesValueOf), Some(_)) => {
-                return Err(EdgeError::RelationKindForbidden { family });
-            }
-            (EdgeFamily::Contains | EdgeFamily::DefinesValueOf, None) => {}
+        // Scope-ref non-emptiness: the edge's OWN scope must name a real
+        // `(artifact_id, branch)`. Endpoints stay AF8-EXCLUDED (type doc), but a
+        // `pub`-field / serde-built empty scope ref bypasses `ArtifactRef::new`
+        // and would otherwise ride `apply` — fail loud here.
+        if let Scope::Artifact(a) = &self.scope {
+            a.validate().map_err(EdgeError::InvalidScope)?;
         }
+        // Family-conditional: relation_kind is Some(non-empty) IFF DependsOn
+        // (§4.1:673, §2.10:298) — single-sourced with the remove_edge GDD leg.
+        self.edge_family
+            .validate_relation_kind(self.relation_kind.as_deref())?;
         if self.algo_provenance.is_empty() {
             return Err(EdgeError::EmptyAlgoProvenance);
         }
@@ -213,6 +256,10 @@ impl Validate for Edge {
         {
             return Err(EdgeError::VeracityOutOfRange { value: v });
         }
+        // Window validity (negative start / non-forward close) rides here so a
+        // struct-literal/serde-built Edge cannot land an invalid window through
+        // ChangeSet::validate. ModelError → EdgeError::InvalidWindow via `#[from]`.
+        self.version.validate()?;
         Ok(())
     }
 }
@@ -396,6 +443,74 @@ mod tests {
         assert_eq!(
             e.validate().unwrap_err(),
             EdgeError::VeracityOutOfRange { value: -0.1 }
+        );
+    }
+
+    #[test]
+    fn edge_validate_rejects_backward_window() {
+        // Struct-literal Edge with a backward-closed window: fields fine, window
+        // not — Edge::validate surfaces InvalidWindow. Previously validated Ok.
+        let mut e = edge();
+        e.version = SnapshotWindow {
+            version_start: Snapshot::new(5),
+            version_end: Some(Snapshot::new(3)),
+        };
+        assert_eq!(
+            e.validate().unwrap_err(),
+            EdgeError::InvalidWindow(crate::ModelError::NonForwardVersion { start: 5, end: 3 })
+        );
+    }
+
+    #[test]
+    fn edge_validate_rejects_negative_window_start() {
+        let mut e = edge();
+        e.version = SnapshotWindow {
+            version_start: Snapshot::new(-1),
+            version_end: None,
+        };
+        assert_eq!(
+            e.validate().unwrap_err(),
+            EdgeError::InvalidWindow(crate::ModelError::NegativeSnapshot { value: -1 })
+        );
+    }
+
+    #[test]
+    fn edge_cross_scope_endpoints_are_not_af8_checked() {
+        // The `expresses` shape: artifact scope, corpus-namespace `to` endpoint.
+        // Edges are AF8-EXCLUDED, so this validates Ok — locking that edges never
+        // grow an id↔scope endpoint check.
+        let mut e = edge();
+        e.to = NodeIdBuilder::new(&crate::corpus_concept_namespace())
+            .segment("binary-search")
+            .build();
+        assert!(e.validate().is_ok());
+    }
+
+    #[test]
+    fn edge_empty_scope_artifact_id_is_rejected() {
+        // The edge's OWN scope ref (not its endpoints) must be non-empty; a
+        // `pub`-field bypass of `ArtifactRef::new` fails loud at validate.
+        let mut e = edge();
+        e.scope = Scope::Artifact(ArtifactRef {
+            artifact_id: SmolStr::default(),
+            branch: SmolStr::from("main"),
+        });
+        assert_eq!(
+            e.validate().unwrap_err(),
+            EdgeError::InvalidScope(crate::ModelError::EmptyArtifactId)
+        );
+    }
+
+    #[test]
+    fn edge_empty_scope_branch_from_serde_is_rejected() {
+        // serde `new`-bypass: an empty-branch scope ref parses, then fails loud.
+        let e = edge();
+        let mut value = serde_json::to_value(&e).expect("serialize");
+        value["scope"]["Artifact"]["branch"] = serde_json::Value::String(String::new());
+        let back: Edge = serde_json::from_value(value).expect("parses");
+        assert_eq!(
+            back.validate().unwrap_err(),
+            EdgeError::InvalidScope(crate::ModelError::EmptyBranch)
         );
     }
 

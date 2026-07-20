@@ -1017,7 +1017,10 @@ mod tests {
         while let Some(node) = node_stream.next().await {
             saw_node = true;
             let vs = node.unwrap().version.version_start.value();
-            assert_eq!(vs % Snapshot::SCALE, 0, "node {vs} on a committed boundary");
+            assert!(
+                Snapshot::new(vs).is_committed(),
+                "node {vs} on a committed boundary"
+            );
             assert_eq!(vs, Snapshot::committed(1).unwrap().value());
         }
         assert!(saw_node, "ingest wrote nodes");

@@ -17,8 +17,9 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use futures::stream::{self, BoxStream, StreamExt};
 use hylla_model::{
-    ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeFamily, EdgeQuery, Node,
-    NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot, SnapshotPredicate,
+    ApplyReport, ArtifactRef, ChangeSet, ChangeSetError, Cursor, DriftFinding, Edge, EdgeFamily,
+    EdgeQuery, Node, NodeError, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
+    SnapshotPredicate,
 };
 use hylla_storage::{ArtifactMeta, GraphHead, SnapshotVersion, Storage, StorageError, VectorIndex};
 
@@ -421,7 +422,7 @@ impl InMemoryStorage {
                 // GDD working-band edits never leak into a release-range/history
                 // read. Only the EXACT `At(v)` skips the committed-only guard, so
                 // a GDD session still reads its own working snapshot back.
-                let committed_only = row.node.version.version_start.value() % Snapshot::SCALE == 0;
+                let committed_only = row.node.version.version_start.is_committed();
                 match q.snapshot {
                     None => row.node.version.is_open(),
                     Some(SnapshotPredicate::At(v)) => row.node.version.contains(v),
@@ -474,7 +475,7 @@ impl InMemoryStorage {
                 if !q.kinds.is_empty() && !q.kinds.iter().any(|k| k.as_str() == row.edge.label()) {
                     return false;
                 }
-                let committed_only = row.edge.version.version_start.value() % Snapshot::SCALE == 0;
+                let committed_only = row.edge.version.version_start.is_committed();
                 match q.snapshot {
                     None => row.edge.version.is_open(),
                     Some(SnapshotPredicate::At(v)) => row.edge.version.contains(v),
@@ -762,6 +763,16 @@ fn find_batch_duplicate(cs: &ChangeSet) -> Option<NodeId> {
     None
 }
 
+/// F1 mirror: validate an ArtifactRef-keyed durable-write key. An empty-field
+/// `ArtifactRef` (pub-field / serde bypass of `ArtifactRef::new`) is a phantom
+/// key; reject through the SAME typed validation path the libsql adapter uses
+/// (`StorageError::Validation` carrying the `ModelError` `new` returns) so a
+/// contract case sees ONE typed variant on both backends.
+fn validate_artifact_key(r: &ArtifactRef) -> Result<(), StorageError> {
+    r.validate()
+        .map_err(|e| StorageError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e))))
+}
+
 #[async_trait]
 impl Storage for InMemoryStorage {
     async fn ensure_schema(&self) -> Result<(), StorageError> {
@@ -771,6 +782,10 @@ impl Storage for InMemoryStorage {
     }
 
     async fn upsert_artifact(&self, r: &ArtifactRef, m: &ArtifactMeta) -> Result<(), StorageError> {
+        // F1 mirror (close-the-class): an empty-field `r` is a phantom durable
+        // key — reject FIRST through the same typed validation path the adapter
+        // uses, ZERO writes, so neither backend mints a `("", branch)` row.
+        validate_artifact_key(r)?;
         self.inner
             .lock()
             .expect("self-test mutex is never poisoned")
@@ -790,6 +805,10 @@ impl Storage for InMemoryStorage {
     }
 
     async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), StorageError> {
+        // F1 mirror (close-the-class): an empty-field `r` is a phantom durable key
+        // — reject FIRST through the same typed validation path the adapter uses,
+        // ZERO effect, so neither backend accepts a `("", branch)` delete.
+        validate_artifact_key(r)?;
         self.inner
             .lock()
             .expect("self-test mutex is never poisoned")
@@ -814,6 +833,10 @@ impl Storage for InMemoryStorage {
         r: &ArtifactRef,
         candidate: Snapshot,
     ) -> Result<ArtifactMeta, StorageError> {
+        // F1 mirror (close-the-class): validate the ArtifactRef key BEFORE the
+        // working-band guard, ZERO writes, byte-mirroring the adapter's pre-write
+        // reject order so the two backends can never diverge on a phantom key.
+        validate_artifact_key(r)?;
         // F-D1 M1: a working-band candidate is a caller bug on EVERY impl — a head
         // advance records committed identity only — rejected LOUD with the typed
         // variant, ZERO writes, byte-mirroring the adapter's pre-write reject so
@@ -850,6 +873,10 @@ impl Storage for InMemoryStorage {
         r: &ArtifactRef,
         mapping: &SnapshotVersion,
     ) -> Result<(), StorageError> {
+        // F1 mirror (close-the-class): validate the ArtifactRef key FIRST, ZERO
+        // writes, so an empty-field ref never mints a phantom mapping row on
+        // either backend.
+        validate_artifact_key(r)?;
         // Real write-once semantics (not a stub): a `HashMap::insert` over an
         // existing key would silently overwrite, so occupancy is checked FIRST
         // and a duplicate key fails LOUD with the typed conflict — mirroring

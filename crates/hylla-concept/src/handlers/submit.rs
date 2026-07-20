@@ -44,26 +44,15 @@ use crate::slug::ConceptSlug;
 /// add only a dead, untestable error branch.
 const CONCEPT_VERSION: Snapshot = Snapshot(Snapshot::SCALE);
 
-/// The identity namespace concept-node ids are built under.
-///
-/// `NodeIdBuilder::new` requires an [`ArtifactRef`] prefix; concept nodes
-/// live at [`Scope::Corpus`] (never [`Scope::Artifact`]), so this value is
-/// used ONLY to give every concept id a stable string prefix — it plays no
-/// part in scoping, which is carried entirely by `Scope::Corpus` on the node
-/// itself.
-///
-/// **Single source of truth (unit U2):** this fn body is the ONLY place the
-/// two corpus-concept namespace segments are ever paired directly. Every
-/// other consumer of the corpus-concept id prefix — `hylla-search`'s
-/// `get_community` fixtures, `hylla-mcp`'s analytics fixtures, and any
-/// future one — MUST call [`corpus_concept_namespace`] instead of minting
-/// its own `ArtifactRef`. Two crates independently hardcoded the pair with
-/// the segments SWAPPED (`artifact_id` and `branch` transposed), building an
-/// id that silently diverges from prod's — drift this constructor makes
-/// structurally impossible.
-pub fn corpus_concept_namespace() -> ArtifactRef {
-    ArtifactRef::new("__corpus__", "concepts").expect("static valid ArtifactRef")
-}
+/// The identity namespace concept-node ids are built under — MOVED to
+/// `hylla-model` (`scope.rs`) in D2 so [`hylla_model::NodeCore::validate`]'s AF8
+/// id↔scope coherence check and this constructor share ONE definition (the
+/// validator must agree with the constructor). Re-exported here so every
+/// existing `hylla_concept::handlers::corpus_concept_namespace` call site
+/// (`hylla-search` community fixtures, `hylla-mcp` analytics fixtures) keeps
+/// compiling unchanged. U2 single-source is PRESERVED and strengthened: the
+/// pairing now lives in the leaf crate the whole workspace already depends on.
+pub use hylla_model::corpus_concept_namespace;
 
 /// Builds the deterministic corpus-scope [`NodeId`] for a concept slug — the
 /// same slug always derives the same id, which is what makes

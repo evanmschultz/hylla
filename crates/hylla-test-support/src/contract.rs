@@ -15,8 +15,9 @@ use std::num::NonZeroU32;
 
 use futures::StreamExt;
 use hylla_model::{
-    ArtifactRef, ConfidenceTier, Cursor, Edge, EdgeFamily, EdgeQuery, HashHex, Node, NodeId,
-    NodeQuery, ReleaseStamp, Scope, SearchQuery, Snapshot, SnapshotPredicate, SnapshotWindow,
+    ArtifactRef, ChangeSetError, ConfidenceTier, Cursor, Edge, EdgeError, EdgeFamily, EdgeQuery,
+    HashHex, ModelError, Node, NodeError, NodeId, NodeQuery, ReleaseStamp, Scope, SearchQuery,
+    Snapshot, SnapshotPredicate, SnapshotWindow,
 };
 use hylla_storage::error::WorkingEdgeConflict;
 use hylla_storage::traits::{WorkingEdgeClose, WorkingEdgeOpen, edge_content_fingerprint};
@@ -45,11 +46,21 @@ where
     Fut: Future<Output = S>,
 {
     apply_atomicity(&mk_fresh_store).await;
+    apply_rejects_invalid_window_node_through_the_port(&mk_fresh_store).await;
+    apply_rejects_invalid_window_edge_through_the_port(&mk_fresh_store).await;
+    apply_rejects_af8_id_scope_mismatch_through_the_port(&mk_fresh_store).await;
+    apply_rejects_empty_scope_ref_through_the_port(&mk_fresh_store).await;
     apply_rejects_working_band_through_the_port(&mk_fresh_store).await;
     apply_rejects_working_band_version_end_through_the_port(&mk_fresh_store).await;
     apply_rejects_working_band_edge_version_end_through_the_port(&mk_fresh_store).await;
+    apply_rejects_empty_scope_ref_edge_through_the_port(&mk_fresh_store).await;
     apply_scope_precedes_working_band_through_the_port(&mk_fresh_store).await;
     scope_mismatch_rejected_through_the_port(&mk_fresh_store).await;
+    record_snapshot_version_rejects_empty_scope_ref_through_the_port(&mk_fresh_store).await;
+    upsert_artifact_rejects_empty_scope_ref_through_the_port(&mk_fresh_store).await;
+    delete_artifact_rejects_empty_scope_ref_through_the_port(&mk_fresh_store).await;
+    advance_artifact_latest_version_rejects_empty_scope_ref_through_the_port(&mk_fresh_store).await;
+    reconcile_working_band_rejects_empty_scope_ref_through_the_port(&mk_fresh_store).await;
     get_node_stream_page_parity(&mk_fresh_store).await;
     no_silent_cap_cursor_drain(&mk_fresh_store).await;
     forward_only_version_reject(&mk_fresh_store).await;
@@ -69,6 +80,7 @@ where
     veracity_write_rejects_duplicate_edge_identity_batch_through_the_port(&mk_fresh_store).await;
     veracity_write_rejects_evict_file_paths_through_the_port(&mk_fresh_store).await;
     veracity_write_scope_precedes_cas_reject_through_the_port(&mk_fresh_store).await;
+    veracity_write_backend_scope_precedes_cas_reject_through_the_port(&mk_fresh_store).await;
     edge_forward_only_reject_through_the_port(&mk_fresh_store).await;
     mixed_batch_reject_leaves_state_intact_through_the_port(&mk_fresh_store).await;
     closed_row_reopen_keeps_single_row_through_the_port(&mk_fresh_store).await;
@@ -423,14 +435,19 @@ where
     assert_eq!(head.core.veracity, None, "the rejected CAS set no veracity");
 }
 
-/// Port invariant (K2 — scope-vs-CAS reject ORDER parity): a `VeracityWrite`
-/// batch that is BOTH mixed-scope (a node declaring a foreign `scope`) AND
-/// stale-CAS (a drifted anchor the gate would reject) must reject with the SAME
-/// typed class on BOTH backends — the SCOPE class ([`StorageError::Backend`],
-/// the adapter's `ScopeMismatch` wrapper), NOT the gate's `CasDrift`. The adapter
-/// runs `validate_batch` (scope) BEFORE the CAS gate (apply.rs:153); the double
-/// must hoist the same guard pre-gate (K2) or it would surface `CasDrift` and
-/// diverge. FAILS against a pre-fix double whose scope check ran only at write.
+/// Port invariant (K2 — reject ORDER parity, item-validation precedes the CAS
+/// gate): a `VeracityWrite` batch whose write node declares a FOREIGN `scope`
+/// (id still under the original artifact, so id↔scope INCOHERENT) AND carries a
+/// stale-CAS anchor must reject with the SAME typed class on BOTH backends. With
+/// item-level `Node::validate` now running (via `ChangeSet::validate`) BEFORE
+/// any backend gate, the AF8 id↔scope check fires FIRST — earlier than both the
+/// scope-parity backend gate AND the CAS gate — so the reject is the typed
+/// [`StorageError::Validation`] carrying [`NodeError::IdScopeMismatch`], never
+/// the gate's `CasDrift`. This is a STRONGER precedence than the original
+/// scope-vs-CAS ordering (the fault is caught one layer earlier, identically on
+/// both backends); the pure backend scope-precedence remains locked by
+/// [`apply_scope_precedes_working_band_through_the_port`]. Zero writes: HEAD is
+/// untouched at v1 with no veracity.
 async fn veracity_write_scope_precedes_cas_reject_through_the_port<S, F, Fut>(mk: &F)
 where
     S: Storage,
@@ -450,7 +467,8 @@ where
         .await
         .expect("seed committed paper root v1");
 
-    // Foreign scope on the write node (mixed-scope), advancing to v2.
+    // Foreign scope on the write node (id stays under `artifact` — matching the
+    // CAS target identity — so id↔scope is INCOHERENT: the AF8 item-level fault).
     let foreign = ArtifactRef::new("github.com/other/repo", "main").expect("foreign artifact");
     let mut write = make_node(&artifact, "scope-cas-root", 2);
     write.core.scope = Scope::Artifact(foreign);
@@ -476,11 +494,15 @@ where
             },
         )
         .await
-        .expect_err("mixed-scope + stale-CAS must be rejected through the port");
-    // Scope class wins the race, identically on both backends.
+        .expect_err("incoherent-scope + stale-CAS must be rejected through the port");
+    // Item-level AF8 wins the race (earlier than the CAS gate), identically on
+    // both backends — a stronger precedence than the original scope-vs-CAS order.
     assert!(
-        matches!(err, StorageError::Backend(_)),
-        "scope-vs-CAS reject must be the SCOPE class (Backend), not the gate's CasDrift, got {err:?}"
+        matches!(
+            err,
+            StorageError::Validation(ChangeSetError::Node(NodeError::IdScopeMismatch { .. }))
+        ),
+        "reject must be item-level AF8 (Validation/IdScopeMismatch) preceding the CAS gate, got {err:?}"
     );
     let head = store
         .get_node(&scope, &id)
@@ -490,6 +512,92 @@ where
         head.version.version_start,
         Snapshot::new(1),
         "root untouched"
+    );
+    assert_eq!(head.core.veracity, None, "the rejected CAS set no veracity");
+}
+
+/// Port invariant (K2 — BACKEND scope-gate PRECEDES the CAS gate): the companion
+/// to [`veracity_write_scope_precedes_cas_reject_through_the_port`]. That case
+/// uses an AF8-INCOHERENT node (id under `artifact`, scope foreign), so the
+/// item-level `Node::validate` fires first — SHARED code that cannot catch a port
+/// double which dropped its own pre-CAS-gate scope hoist. This case seeds an
+/// item-VALID foreign shape instead: the CAS write node's id AND scope both live
+/// under `other` (AF8-coherent → item validation PASSES), but its scope differs
+/// from the `apply_cas` `ChangeSet.scope` (`artifact`). The only rejecter left is
+/// the BACKEND scope-parity gate (libsql `validate_batch`, mirrored by the
+/// double's `check_scope_parity`) — and it must fire BEFORE the CAS gate, so the
+/// reject is the scope class ([`StorageError::Backend`] / `ScopeMismatch`) and
+/// NEVER `CasDrift`, on BOTH backends. The anchor map is well-FORMED (contains the
+/// gated id) but STALE (v99 + wrong content): a double whose scope hoist ran AFTER
+/// the CAS gate would surface `CasDrift` here — the exact divergence this locks.
+/// Zero writes: the foreign seed stays at v1 with no veracity.
+async fn veracity_write_backend_scope_precedes_cas_reject_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let other = ArtifactRef::new("github.com/hylla-io/other-cas-scope", "main")
+        .expect("foreign artifact ref");
+    let other_scope = Scope::Artifact(other.clone());
+
+    // Seed an item-VALID foreign paper root under `other` (id + scope both under
+    // `other` → AF8-coherent), committed at v1 through its OWN scope.
+    let seed = make_node(&other, "cas-scope-foreign", 1);
+    let id = seed.core.id.clone();
+    store
+        .apply(make_changeset(other_scope.clone(), vec![seed]))
+        .await
+        .expect("seed foreign root v1 under its own scope");
+
+    // CAS write node: ALSO item-valid foreign (id + scope under `other`), carrying
+    // veracity — passes item-level `Node::validate`. Its scope != the `apply_cas`
+    // ChangeSet scope (`artifact`) → the backend scope-parity gate is the sole
+    // rejecter, and it must PRECEDE the CAS gate.
+    let mut write = make_node(&other, "cas-scope-foreign", 2);
+    write.core.veracity = Some(1.0);
+
+    // Well-FORMED anchor map (contains the gated id) but STALE (v99 + wrong
+    // content): the CAS gate WOULD reject `CasDrift` if it ran before the scope
+    // gate, so `Backend` proves scope wins.
+    let mut anchors = std::collections::BTreeMap::new();
+    anchors.insert(
+        id.clone(),
+        VeracityAnchor {
+            expected_version_start: Snapshot::new(99),
+            expected_content_hash: HashHex::parse("dead0000dead0000").expect("hex"),
+        },
+    );
+    let err = store
+        .apply_cas(
+            make_changeset(scope.clone(), vec![write]),
+            CasExpectation {
+                node_id: id.clone(),
+                expected_version_start: Snapshot::new(99),
+                intent: CasIntent::VeracityWrite { anchors },
+            },
+        )
+        .await
+        .expect_err("item-valid foreign-scope + stale-CAS must be rejected through the port");
+    assert!(
+        matches!(err, StorageError::Backend(_)),
+        "backend scope-parity gate must PRECEDE the CAS gate: expected the Backend (ScopeMismatch) class, NOT CasDrift, got {err:?}"
+    );
+
+    // Zero writes: the foreign seed is untouched at v1 with no veracity.
+    let head = store
+        .get_node(&other_scope, &id)
+        .await
+        .expect("HEAD after reject");
+    assert_eq!(
+        head.version.version_start,
+        Snapshot::new(1),
+        "foreign root untouched"
     );
     assert_eq!(head.core.veracity, None, "the rejected CAS set no veracity");
 }
@@ -1875,11 +1983,14 @@ where
     let scope = Scope::Artifact(artifact.clone());
 
     // A node that is simultaneously foreign-scoped AND minted at a working-band
-    // snapshot — both faults present, scope must win (adapter's pre-guard order).
+    // snapshot — both BACKEND faults present, scope must win (adapter's pre-guard
+    // order). The id is built UNDER `other` so the node is item-VALID (AF8
+    // coherent with its own scope): item-level `Node::validate` now precedes the
+    // backend gates, so an AF8-incoherent id would mask the scope-vs-working-band
+    // precedence this case exists to lock.
     let working = Snapshot::committed(1).expect("committed(1)").value() + 1;
     let other = ArtifactRef::new("github.com/hylla-io/other-scope", "main").expect("valid ref");
-    let mut node = make_node(&artifact, "scope-over-wb", working);
-    node.core.scope = Scope::Artifact(other);
+    let node = make_node(&other, "scope-over-wb", working);
 
     let err = store
         .apply(make_changeset(scope.clone(), vec![node]))
@@ -1926,9 +2037,11 @@ where
     let scope = Scope::Artifact(artifact.clone());
 
     // A node whose OWN scope points at a different artifact than the batch scope.
+    // Id built UNDER `other` so the node is item-VALID (AF8 coherent with its own
+    // foreign scope); the backend scope-parity gate (node scope != batch scope) is
+    // the sole rejecter now that item-level validation precedes the backend gates.
     let other = ArtifactRef::new("github.com/hylla-io/other-scope", "main").expect("valid ref");
-    let mut node = make_node(&artifact, "scope-mismatch", 1);
-    node.core.scope = Scope::Artifact(other);
+    let node = make_node(&other, "scope-mismatch", 1);
     let err = store
         .apply(make_changeset(scope.clone(), vec![node]))
         .await
@@ -1991,6 +2104,612 @@ where
         nodes.is_empty(),
         "all-or-nothing: a rejected apply must leave zero writes, but found {}",
         nodes.len()
+    );
+}
+
+/// Port invariant (D2 — `SnapshotWindow` write-path validation, NODE): the
+/// GENERAL write unit must reject a node whose version window is structurally
+/// invalid — a backward-CLOSED window (`version_end <= version_start`) OR a
+/// NEGATIVE `version_start` (`i64::MIN` included) — with the typed
+/// [`StorageError::Validation`] on BOTH backends, ZERO writes. Rides
+/// `ChangeSet::validate` → `Node::validate` → `SnapshotWindow::validate`. Serde /
+/// struct-literal construction bypasses `SnapshotWindow::open`/`close`, so this
+/// is the boundary that catches a deserialized ChangeSet carrying
+/// `{"version_start":5,"version_end":3}`. FAILS against a pre-D2 model that
+/// validated only node CORE fields (window unchecked).
+async fn apply_rejects_invalid_window_node_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+
+    // (a) backward-closed window: end (3) <= start (5).
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let mut node = make_node(&artifact, "backward-window", 1);
+    node.version = SnapshotWindow {
+        version_start: Snapshot::new(5),
+        version_end: Some(Snapshot::new(3)),
+    };
+    let err = store
+        .apply(make_changeset(scope.clone(), vec![node]))
+        .await
+        .expect_err("a backward-closed node window must be rejected through the port");
+    assert!(
+        matches!(
+            err,
+            StorageError::Validation(ChangeSetError::Node(NodeError::InvalidWindow(
+                ModelError::NonForwardVersion { start: 5, end: 3 }
+            )))
+        ),
+        "backward-window reject must be the typed InvalidWindow(NonForwardVersion), got {err:?}"
+    );
+    let nodes: Vec<_> = store
+        .nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("stream item"))
+        .collect()
+        .await;
+    assert!(
+        nodes.is_empty(),
+        "a rejected backward-window apply must leave zero writes, found {}",
+        nodes.len()
+    );
+
+    // (b) NEGATIVE version_start at the i64::MIN extreme.
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let mut node = make_node(&artifact, "min-window", 1);
+    node.version = SnapshotWindow {
+        version_start: Snapshot::new(i64::MIN),
+        version_end: None,
+    };
+    let err = store
+        .apply(make_changeset(scope.clone(), vec![node]))
+        .await
+        .expect_err("an i64::MIN version_start must be rejected through the port");
+    assert!(
+        matches!(
+            err,
+            StorageError::Validation(ChangeSetError::Node(NodeError::InvalidWindow(
+                ModelError::NegativeSnapshot { value }
+            ))) if value == i64::MIN
+        ),
+        "min-start reject must be the typed InvalidWindow(NegativeSnapshot), got {err:?}"
+    );
+    let nodes: Vec<_> = store
+        .nodes(NodeQuery {
+            scope: Some(scope),
+            ..Default::default()
+        })
+        .map(|r| r.expect("stream item"))
+        .collect()
+        .await;
+    assert!(
+        nodes.is_empty(),
+        "a rejected min-start apply must leave zero writes, found {}",
+        nodes.len()
+    );
+}
+
+/// Port invariant (D2 — `SnapshotWindow` write-path validation, EDGE): the same
+/// window gate rides `Edge::validate`. A batch whose EDGE carries a backward-
+/// closed window is a typed [`StorageError::Validation`] reject on BOTH backends,
+/// ZERO writes — the node arm is covered by the sibling test; this locks the
+/// EDGE leg (`Edge::validate` → `SnapshotWindow::validate`) explicitly.
+async fn apply_rejects_invalid_window_edge_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+
+    let from = make_node(&artifact, "we-from", 1).core.id;
+    let to = make_node(&artifact, "we-to", 1).core.id;
+    let mut cs = make_changeset(scope.clone(), vec![]);
+    cs.edges.push(Edge {
+        from,
+        to,
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
+        scope: scope.clone(),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        // Otherwise well-formed — the ONLY fault is the backward window.
+        version: SnapshotWindow {
+            version_start: Snapshot::new(5),
+            version_end: Some(Snapshot::new(3)),
+        },
+    });
+    let err = store
+        .apply(cs)
+        .await
+        .expect_err("a backward-closed edge window must be rejected through the port");
+    assert!(
+        matches!(
+            err,
+            StorageError::Validation(ChangeSetError::Edge(EdgeError::InvalidWindow(
+                ModelError::NonForwardVersion { start: 5, end: 3 }
+            )))
+        ),
+        "backward-window edge reject must be the typed InvalidWindow(NonForwardVersion), got {err:?}"
+    );
+    let edges: Vec<_> = store
+        .edges(EdgeQuery {
+            scope: Some(scope),
+            ..Default::default()
+        })
+        .map(|r| r.expect("stream item"))
+        .collect()
+        .await;
+    assert!(
+        edges.is_empty(),
+        "a rejected backward-window edge apply must leave zero writes, found {}",
+        edges.len()
+    );
+}
+
+/// Port invariant (D2 — AF8 id↔scope coherence): the GENERAL write unit must
+/// reject a NODE whose id is incoherent with its declared scope — here a
+/// CORPUS-scoped node built under an ARTIFACT prefix — with the typed
+/// [`StorageError::Validation`] carrying [`NodeError::IdScopeMismatch`] on BOTH
+/// backends, ZERO writes. Rides `ChangeSet::validate` → `NodeCore::validate`.
+/// The one production corpus-node shape (id under `corpus_concept_namespace()`)
+/// still applies cleanly; only the incoherent mint is rejected. FAILS against a
+/// pre-D2 model with no id↔scope check.
+async fn apply_rejects_af8_id_scope_mismatch_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    use hylla_model::{NodeCore, NodeIdBuilder, corpus_concept_namespace};
+
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+
+    // Corpus scope, but id built under the ARTIFACT prefix — the AF8 violation.
+    let incoherent = Node {
+        core: NodeCore {
+            id: NodeIdBuilder::new(&artifact).segment("concept").build(),
+            scope: Scope::Corpus,
+            kind: "concept.Concept".into(),
+            name: "concept".into(),
+            locator: None,
+            content: None,
+            veracity: None,
+        },
+        version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
+        enrichment: None,
+    };
+    // Batch scope = Corpus (single-scope batch parity); the node id is the fault.
+    let err = store
+        .apply(make_changeset(Scope::Corpus, vec![incoherent]))
+        .await
+        .expect_err("a corpus node under an artifact prefix must be rejected through the port");
+    assert!(
+        matches!(
+            err,
+            StorageError::Validation(ChangeSetError::Node(NodeError::IdScopeMismatch { .. }))
+        ),
+        "AF8 reject must be the typed IdScopeMismatch, got {err:?}"
+    );
+    let nodes: Vec<_> = store
+        .nodes(NodeQuery {
+            scope: Some(Scope::Corpus),
+            ..Default::default()
+        })
+        .map(|r| r.expect("stream item"))
+        .collect()
+        .await;
+    assert!(
+        nodes.is_empty(),
+        "a rejected AF8 apply must leave zero writes, found {}",
+        nodes.len()
+    );
+
+    // The COHERENT corpus-node shape (id under corpus_concept_namespace()) applies.
+    let coherent = Node {
+        core: NodeCore {
+            id: NodeIdBuilder::new(&corpus_concept_namespace())
+                .segment("binary-search")
+                .build(),
+            scope: Scope::Corpus,
+            kind: "concept.Concept".into(),
+            name: "binary-search".into(),
+            locator: None,
+            content: None,
+            veracity: None,
+        },
+        version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
+        enrichment: None,
+    };
+    store
+        .apply(make_changeset(Scope::Corpus, vec![coherent]))
+        .await
+        .expect("the coherent corpus-namespace concept node must apply cleanly");
+}
+
+/// Port invariant (WF1-C1 — scope-ref non-emptiness): the GENERAL write unit
+/// must reject a NODE whose declared `Scope::Artifact` ref carries an EMPTY
+/// `artifact_id` — the struct-literal / serde bypass of `ArtifactRef::new`'s
+/// guard, previously INVISIBLE to AF8 (an empty `artifact_id` renders a
+/// degenerate `@branch` prefix an id can still sit coherently under). The reject
+/// is the typed [`StorageError::Validation`] carrying
+/// [`NodeError::InvalidScope`] on BOTH backends, ZERO writes. Rides
+/// `ChangeSet::validate` → `NodeCore::validate` → `ArtifactRef::validate`. FAILS
+/// against a pre-fix model whose scope ref was never write-path-validated.
+async fn apply_rejects_empty_scope_ref_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    use hylla_model::{NodeCore, NodeIdBuilder};
+
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+
+    // Empty `artifact_id` scope ref — `pub` fields bypass `ArtifactRef::new`.
+    // Id built from the SAME ref (`@main/x`), coherent with the degenerate
+    // `@main` prefix, so AF8 would PASS: the scope guard is the sole rejecter.
+    let bad_ref = ArtifactRef {
+        artifact_id: "".into(),
+        branch: "main".into(),
+    };
+    let bad_scope = Scope::Artifact(bad_ref.clone());
+    let node = Node {
+        core: NodeCore {
+            id: NodeIdBuilder::new(&bad_ref).segment("x").build(),
+            scope: bad_scope.clone(),
+            kind: "code.Function".into(),
+            name: "x".into(),
+            locator: None,
+            content: None,
+            veracity: None,
+        },
+        version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
+        enrichment: None,
+    };
+    let err = store
+        .apply(make_changeset(bad_scope.clone(), vec![node]))
+        .await
+        .expect_err("an empty-artifact_id scope ref must be rejected through the port");
+    assert!(
+        matches!(
+            err,
+            StorageError::Validation(ChangeSetError::Node(NodeError::InvalidScope(
+                ModelError::EmptyArtifactId
+            )))
+        ),
+        "empty-scope reject must be the typed InvalidScope(EmptyArtifactId), got {err:?}"
+    );
+    let nodes: Vec<_> = store
+        .nodes(NodeQuery {
+            scope: Some(bad_scope),
+            ..Default::default()
+        })
+        .map(|r| r.expect("stream item"))
+        .collect()
+        .await;
+    assert!(
+        nodes.is_empty(),
+        "a rejected empty-scope apply must leave zero writes, found {}",
+        nodes.len()
+    );
+}
+
+/// Port invariant (F2 — edge scope-ref non-emptiness, parity with the node
+/// [`apply_rejects_empty_scope_ref_through_the_port`]): the GENERAL write unit
+/// must reject an EDGE whose declared `Scope::Artifact` ref carries an EMPTY
+/// `artifact_id` (the struct-literal / serde bypass of `ArtifactRef::new`). The
+/// reject is the typed [`StorageError::Validation`] carrying
+/// [`EdgeError::InvalidScope`] on BOTH backends, ZERO writes. Rides
+/// `ChangeSet::validate` → `Edge::validate` → `ArtifactRef::validate`.
+async fn apply_rejects_empty_scope_ref_edge_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+
+    // Empty `artifact_id` scope ref — `pub` fields bypass `ArtifactRef::new`.
+    let bad_ref = ArtifactRef {
+        artifact_id: "".into(),
+        branch: "main".into(),
+    };
+    let bad_scope = Scope::Artifact(bad_ref.clone());
+    // Endpoints under a real artifact (edges are exempt from AF8 id↔scope
+    // coherence — see `Edge::validate`); the ONLY fault is the empty scope ref.
+    let from = make_node(&artifact, "we-from", 1).core.id;
+    let to = make_node(&artifact, "we-to", 1).core.id;
+    let mut cs = make_changeset(bad_scope.clone(), vec![]);
+    cs.edges.push(Edge {
+        from,
+        to,
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
+        scope: bad_scope.clone(),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(Snapshot::committed(1).expect("committed(1)")),
+    });
+    let err = store
+        .apply(cs)
+        .await
+        .expect_err("an empty-artifact_id edge scope ref must be rejected through the port");
+    assert!(
+        matches!(
+            err,
+            StorageError::Validation(ChangeSetError::Edge(EdgeError::InvalidScope(
+                ModelError::EmptyArtifactId
+            )))
+        ),
+        "empty edge-scope reject must be the typed InvalidScope(EmptyArtifactId), got {err:?}"
+    );
+    let edges: Vec<_> = store
+        .edges(EdgeQuery {
+            scope: Some(bad_scope),
+            ..Default::default()
+        })
+        .map(|r| r.expect("stream item"))
+        .collect()
+        .await;
+    assert!(
+        edges.is_empty(),
+        "a rejected empty-edge-scope apply must leave zero writes, found {}",
+        edges.len()
+    );
+}
+
+/// Port invariant (F1 — close-the-class): `record_snapshot_version` is a durable
+/// ArtifactRef-keyed write that does NOT cross `ChangeSet::validate`, so an
+/// empty-field `ArtifactRef` (pub-field / serde bypass of `ArtifactRef::new`)
+/// would mint a phantom mapping row on a `("", branch)` key. Both backends
+/// reject FIRST with the typed [`StorageError::Validation`] carrying
+/// [`NodeError::InvalidScope`], ZERO durable rows.
+async fn record_snapshot_version_rejects_empty_scope_ref_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let bad_ref = ArtifactRef {
+        artifact_id: "".into(),
+        branch: "main".into(),
+    };
+    let mapping = SnapshotVersion {
+        snapshot: Snapshot::committed(1).expect("committed(1)"),
+        version: Some(ReleaseStamp::semver_bitpack(1)),
+        label: None,
+        git_hash: None,
+    };
+    let err = store
+        .record_snapshot_version(&bad_ref, &mapping)
+        .await
+        .expect_err("an empty-artifact_id key must be rejected before any durable write");
+    assert!(
+        matches!(
+            err,
+            StorageError::Validation(ChangeSetError::Node(NodeError::InvalidScope(
+                ModelError::EmptyArtifactId
+            )))
+        ),
+        "empty-key mapping reject must be the typed InvalidScope(EmptyArtifactId), got {err:?}"
+    );
+    assert!(
+        store
+            .snapshot_versions(&bad_ref)
+            .await
+            .expect("read back")
+            .is_empty(),
+        "a rejected empty-key record_snapshot_version must leave zero mapping rows"
+    );
+
+    // G4: cover the OTHER empty-field arm at the port — a non-empty artifact_id
+    // with an empty `branch` (`ArtifactRef::validate` checks artifact_id first,
+    // then branch) must reject with the typed EmptyBranch, ZERO mapping rows.
+    let empty_branch = ArtifactRef {
+        artifact_id: "github.com/hylla-io/branchless".into(),
+        branch: "".into(),
+    };
+    let err = store
+        .record_snapshot_version(&empty_branch, &mapping)
+        .await
+        .expect_err("an empty-branch key must be rejected before any durable write");
+    assert!(
+        matches!(
+            err,
+            StorageError::Validation(ChangeSetError::Node(NodeError::InvalidScope(
+                ModelError::EmptyBranch
+            )))
+        ),
+        "empty-branch mapping reject must be the typed InvalidScope(EmptyBranch), got {err:?}"
+    );
+    assert!(
+        store
+            .snapshot_versions(&empty_branch)
+            .await
+            .expect("read back")
+            .is_empty(),
+        "a rejected empty-branch record_snapshot_version must leave zero mapping rows"
+    );
+}
+
+/// Port invariant (F1 — close-the-class): `upsert_artifact` is a durable
+/// ArtifactRef-keyed write outside any `ChangeSet::validate` path; an empty-field
+/// key would mint a phantom bookkeeping row. Both backends reject with the typed
+/// [`StorageError::Validation`] / [`NodeError::InvalidScope`], ZERO rows.
+async fn upsert_artifact_rejects_empty_scope_ref_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let bad_ref = ArtifactRef {
+        artifact_id: "".into(),
+        branch: "main".into(),
+    };
+    let meta = hylla_storage::ArtifactMeta {
+        display_name: "x".into(),
+        latest_version: Snapshot::committed(1).expect("committed(1)"),
+    };
+    let err = store
+        .upsert_artifact(&bad_ref, &meta)
+        .await
+        .expect_err("an empty-artifact_id key must be rejected before any durable write");
+    assert!(
+        matches!(
+            err,
+            StorageError::Validation(ChangeSetError::Node(NodeError::InvalidScope(
+                ModelError::EmptyArtifactId
+            )))
+        ),
+        "empty-key upsert reject must be the typed InvalidScope(EmptyArtifactId), got {err:?}"
+    );
+    assert!(
+        store.list_artifacts().await.expect("list").is_empty(),
+        "a rejected empty-key upsert_artifact must leave zero bookkeeping rows"
+    );
+}
+
+/// Port invariant (F1 — close-the-class): `delete_artifact` is an ArtifactRef-keyed
+/// durable mutation outside any `ChangeSet::validate` path; an empty-field key must
+/// reject BEFORE the DELETE runs so it can neither be a phantom no-op nor (on an
+/// adapter whose empty key aliased a real row) a mis-targeted delete. Both backends
+/// reject with the typed [`StorageError::Validation`] / [`NodeError::InvalidScope`],
+/// and a co-resident VALID artifact is untouched (zero effect).
+async fn delete_artifact_rejects_empty_scope_ref_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    // Seed one VALID artifact so "zero effect" is observable, not vacuous.
+    let good = test_artifact();
+    let meta = hylla_storage::ArtifactMeta {
+        display_name: "keep".into(),
+        latest_version: Snapshot::committed(1).expect("committed(1)"),
+    };
+    store
+        .upsert_artifact(&good, &meta)
+        .await
+        .expect("seed a valid artifact");
+
+    let bad_ref = ArtifactRef {
+        artifact_id: "".into(),
+        branch: "main".into(),
+    };
+    let err = store
+        .delete_artifact(&bad_ref)
+        .await
+        .expect_err("an empty-artifact_id key must be rejected before any DELETE");
+    assert!(
+        matches!(
+            err,
+            StorageError::Validation(ChangeSetError::Node(NodeError::InvalidScope(
+                ModelError::EmptyArtifactId
+            )))
+        ),
+        "empty-key delete reject must be the typed InvalidScope(EmptyArtifactId), got {err:?}"
+    );
+    let rows = store.list_artifacts().await.expect("list");
+    assert_eq!(
+        rows.len(),
+        1,
+        "a rejected empty-key delete_artifact must leave the co-resident valid artifact intact"
+    );
+}
+
+/// Port invariant (F1 — close-the-class): `advance_artifact_latest_version` is a
+/// durable ArtifactRef-keyed write that SEEDS a bookkeeping row; an empty-field
+/// key would seed a phantom row. Both backends reject with the typed
+/// [`StorageError::Validation`] / [`NodeError::InvalidScope`] BEFORE the
+/// working-band candidate guard, ZERO rows.
+async fn advance_artifact_latest_version_rejects_empty_scope_ref_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let bad_ref = ArtifactRef {
+        artifact_id: "".into(),
+        branch: "main".into(),
+    };
+    let err = store
+        .advance_artifact_latest_version(&bad_ref, Snapshot::committed(1).expect("committed(1)"))
+        .await
+        .expect_err("an empty-artifact_id key must be rejected before any durable seed");
+    assert!(
+        matches!(
+            err,
+            StorageError::Validation(ChangeSetError::Node(NodeError::InvalidScope(
+                ModelError::EmptyArtifactId
+            )))
+        ),
+        "empty-key advance reject must be the typed InvalidScope(EmptyArtifactId), got {err:?}"
+    );
+    assert!(
+        store.list_artifacts().await.expect("list").is_empty(),
+        "a rejected empty-key advance_artifact_latest_version must leave zero bookkeeping rows"
+    );
+}
+
+/// Port invariant (H4 — empty-key uniform at the port): `reconcile_working_band`
+/// is an ingest-entry ArtifactRef-keyed sweep OUTSIDE any `ChangeSet::validate`
+/// path. The empty-field guard is HOISTED into the trait DEFAULT (was
+/// libsql-local), so BOTH the real adapter AND the port double reject a phantom
+/// key with the typed [`StorageError::Validation`] / [`NodeError::InvalidScope`]
+/// BEFORE any row surgery — a phantom ref never rides a sweep as a silent no-op.
+async fn reconcile_working_band_rejects_empty_scope_ref_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let bad_ref = ArtifactRef {
+        artifact_id: "".into(),
+        branch: "main".into(),
+    };
+    let err = store
+        .reconcile_working_band(&bad_ref, 1)
+        .await
+        .expect_err("an empty-artifact_id key must be rejected before any sweep");
+    assert!(
+        matches!(
+            err,
+            StorageError::Validation(ChangeSetError::Node(NodeError::InvalidScope(
+                ModelError::EmptyArtifactId
+            )))
+        ),
+        "empty-key reconcile reject must be the typed InvalidScope(EmptyArtifactId), got {err:?}"
     );
 }
 

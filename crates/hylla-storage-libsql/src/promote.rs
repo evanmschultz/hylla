@@ -48,7 +48,7 @@
 //! count rows across BOTH tables (the port type is scope-shared and int-domain;
 //! a per-table split would need a new field on that shared type).
 
-use hylla_model::Snapshot;
+use hylla_model::{ChangeSetError, NodeError, Snapshot};
 use hylla_storage::{PromoteReport, PromoteWorking};
 use libsql::TransactionBehavior;
 
@@ -85,6 +85,17 @@ impl LibsqlStorage {
     /// - [`LibsqlError::Backend`] on a libsql driver failure — the transaction
     ///   drops uncommitted.
     pub async fn promote_working(&self, req: PromoteWorking) -> Result<PromoteReport, LibsqlError> {
+        // F1 (close-the-class): a durable ArtifactRef-keyed write that NEVER
+        // crosses `ChangeSet::validate`. An empty-field `req.artifact` (pub-field /
+        // serde bypass of `ArtifactRef::new`) would mint a phantom
+        // `snapshot_versions` mapping + re-stamp keyed on `("", branch)`. Validate
+        // the key FIRST through the SAME typed validation path the ChangeSet write
+        // boundary uses (carries the `ModelError` `new` returns), ZERO writes —
+        // never a string-matched reject.
+        req.artifact.validate().map_err(|e| {
+            LibsqlError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
+        })?;
+
         // DL-70 ruling 2: only a real GDD working band (N >= 1) can be promoted.
         // Band 0 addresses the legacy RAW committed content (values `1..SCALE`),
         // band < 0 is nonsense; either would make the `(N*SCALE, (N+1)*SCALE)`
@@ -1538,5 +1549,46 @@ mod tests {
         assert_eq!(report.rows_promoted, 1, "the open working edit re-stamped");
         let (_, _, open_start) = row_state(&store, id_of(&a, "n").as_str()).await;
         assert_eq!(open_start, Some(Snapshot::committed(6).unwrap().value()));
+    }
+
+    /// F1 (close-the-class): `promote_working` is a durable ArtifactRef-keyed
+    /// write outside any `ChangeSet::validate` path. An empty-field
+    /// `req.artifact` (pub-field / serde bypass of `ArtifactRef::new`) is
+    /// rejected FIRST with the typed `Validation(InvalidScope(EmptyArtifactId))`,
+    /// ZERO writes — no phantom `snapshot_versions` mapping recorded.
+    #[tokio::test]
+    async fn promote_rejects_empty_scope_ref() {
+        let (store, _a) = fresh().await;
+        let bad_ref = ArtifactRef {
+            artifact_id: "".into(),
+            branch: "main".into(),
+        };
+        let err = store
+            .promote_working(PromoteWorking {
+                artifact: bad_ref.clone(),
+                band: 1,
+                version: Some(ReleaseStamp::semver_bitpack(1)),
+                label: Some("PHANTOM".into()),
+                git_hash: None,
+            })
+            .await
+            .expect_err("an empty-artifact promote must reject before any durable write");
+        assert!(
+            matches!(
+                err,
+                LibsqlError::Validation(ChangeSetError::Node(NodeError::InvalidScope(
+                    hylla_model::ModelError::EmptyArtifactId
+                )))
+            ),
+            "empty-artifact promote reject must be InvalidScope(EmptyArtifactId), got {err:?}"
+        );
+        assert!(
+            store
+                .snapshot_versions(&bad_ref)
+                .await
+                .expect("mapping read")
+                .is_empty(),
+            "a rejected empty-artifact promote records no phantom mapping"
+        );
     }
 }

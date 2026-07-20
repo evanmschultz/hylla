@@ -48,7 +48,7 @@
 //! `AFTER DELETE` triggers on `nodes` (`crate::search`), the same triggers
 //! `promote_working`'s raw row surgery relies on — no manual FTS bookkeeping.
 
-use hylla_model::{ArtifactRef, Scope, Snapshot};
+use hylla_model::{ArtifactRef, ChangeSetError, NodeError, Scope, Snapshot};
 use hylla_storage::{AbandonReport, ReconcileReport};
 use libsql::TransactionBehavior;
 
@@ -202,13 +202,19 @@ impl LibsqlStorage {
     /// interleaving edit a second call sweeps nothing.
     ///
     /// # Errors
-    /// [`LibsqlError::Backend`] on a libsql driver failure — the transaction
-    /// drops uncommitted (zero writes).
+    /// [`LibsqlError::Validation`] (via [`ArtifactRef::validate`]) on an
+    /// empty-field `r` — F1 close-the-class: an ArtifactRef-keyed durable sweep
+    /// outside any `ChangeSet::validate` path rejects a phantom key BEFORE the
+    /// transaction opens (zero writes), or [`LibsqlError::Backend`] on a libsql
+    /// driver failure — the transaction drops uncommitted (zero writes).
     pub async fn reconcile_working_band(
         &self,
         r: &ArtifactRef,
         head_band: i64,
     ) -> Result<ReconcileReport, LibsqlError> {
+        r.validate().map_err(|e| {
+            LibsqlError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
+        })?;
         let scale = Snapshot::SCALE;
         let scope = Scope::Artifact(r.clone());
         let (scope_kind, artifact_id, branch) = scope_columns(&scope);
@@ -417,12 +423,18 @@ impl LibsqlStorage {
     /// [`AbandonReport::is_clean`].
     ///
     /// # Errors
-    /// [`LibsqlError::Backend`] on a libsql driver failure — the transaction
-    /// drops uncommitted (zero writes).
+    /// [`LibsqlError::Validation`] (via [`ArtifactRef::validate`]) on an
+    /// empty-field `r` — F1 close-the-class: an ArtifactRef-keyed durable abandon
+    /// outside any `ChangeSet::validate` path rejects a phantom key BEFORE the
+    /// transaction opens (zero writes), or [`LibsqlError::Backend`] on a libsql
+    /// driver failure — the transaction drops uncommitted (zero writes).
     pub async fn abandon_working_band(
         &self,
         r: &ArtifactRef,
     ) -> Result<AbandonReport, LibsqlError> {
+        r.validate().map_err(|e| {
+            LibsqlError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
+        })?;
         let scale = Snapshot::SCALE;
         let scope = Scope::Artifact(r.clone());
         let (scope_kind, artifact_id, branch) = scope_columns(&scope);
@@ -1334,6 +1346,62 @@ mod tests {
             edge_counts(&store, &a).await,
             (1, 1),
             "committed edge restored to HEAD (open again)"
+        );
+    }
+
+    /// F1 (close-the-class, libsql-local): `reconcile_working_band` is an
+    /// ArtifactRef-keyed durable sweep outside any `ChangeSet::validate` path — an
+    /// empty-field `r` must reject with the typed `LibsqlError::Validation` BEFORE
+    /// the `BEGIN IMMEDIATE` transaction opens, ZERO writes. The port double
+    /// inherits the trait DEFAULT (empty report, no working band), so this key
+    /// guard is exercised libsql-local, not through the shared contract suite.
+    #[tokio::test]
+    async fn reconcile_working_band_rejects_empty_scope_ref() {
+        let (store, _a) = fresh().await;
+        let bad = ArtifactRef {
+            artifact_id: "".into(),
+            branch: "main".into(),
+        };
+        let err = store
+            .reconcile_working_band(&bad, 1)
+            .await
+            .expect_err("empty-field ref must reject before any transaction opens");
+        assert!(
+            matches!(
+                err,
+                crate::LibsqlError::Validation(hylla_model::ChangeSetError::Node(
+                    hylla_model::NodeError::InvalidScope(hylla_model::ModelError::EmptyArtifactId)
+                ))
+            ),
+            "empty-key reconcile reject must be the typed InvalidScope(EmptyArtifactId), got {err:?}"
+        );
+    }
+
+    /// F1 (close-the-class, libsql-local): `abandon_working_band` is an
+    /// ArtifactRef-keyed durable discard outside any `ChangeSet::validate` path —
+    /// an empty-field `r` must reject with the typed `LibsqlError::Validation`
+    /// BEFORE the `BEGIN IMMEDIATE` transaction opens, ZERO writes. The port double
+    /// inherits the trait DEFAULT (`WorkingAdvanceUnsupported`), so this key guard
+    /// is exercised libsql-local, not through the shared contract suite.
+    #[tokio::test]
+    async fn abandon_working_band_rejects_empty_scope_ref() {
+        let (store, _a) = fresh().await;
+        let bad = ArtifactRef {
+            artifact_id: "".into(),
+            branch: "main".into(),
+        };
+        let err = store
+            .abandon_working_band(&bad)
+            .await
+            .expect_err("empty-field ref must reject before any transaction opens");
+        assert!(
+            matches!(
+                err,
+                crate::LibsqlError::Validation(hylla_model::ChangeSetError::Node(
+                    hylla_model::NodeError::InvalidScope(hylla_model::ModelError::EmptyArtifactId)
+                ))
+            ),
+            "empty-key abandon reject must be the typed InvalidScope(EmptyArtifactId), got {err:?}"
         );
     }
 }

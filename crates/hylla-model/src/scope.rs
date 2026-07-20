@@ -27,6 +27,31 @@ pub enum Scope {
     Corpus,
 }
 
+/// The identity namespace every corpus-scoped ([`Scope::Corpus`]) node's id is
+/// built under: the sentinel `ArtifactRef` `__corpus__@concepts` (renders
+/// `__corpus__@concepts`). Concept nodes — the ONLY production corpus-scoped
+/// NODES — get their ids from `NodeIdBuilder::new(&corpus_concept_namespace())`,
+/// so every corpus node id shares this prefix.
+///
+/// **Single source of truth (unit U2, moved here in D2):** this fn body is the
+/// ONLY place the two corpus-concept namespace segments are paired. Lives in
+/// this leaf crate (not `hylla-concept`) because [`crate::node::NodeCore`]'s
+/// AF8 id↔scope coherence check validates a corpus node's id against exactly
+/// this prefix — the validator and the constructor MUST agree, so they share
+/// one definition. `hylla-concept` re-exports it (`pub use
+/// hylla_model::corpus_concept_namespace`) so its existing
+/// `hylla_concept::handlers::corpus_concept_namespace` call sites and every
+/// downstream fixture keep compiling unchanged. Two crates once hardcoded the
+/// pair with the segments SWAPPED — drift this constructor makes impossible.
+///
+/// The sentinel plays NO part in scoping (that is carried entirely by
+/// [`Scope::Corpus`] on the node); it exists only to give every concept id a
+/// stable, coherence-checkable string prefix.
+#[must_use]
+pub fn corpus_concept_namespace() -> ArtifactRef {
+    ArtifactRef::new("__corpus__", "concepts").expect("static valid ArtifactRef")
+}
+
 impl Scope {
     /// Returns the [`ArtifactRef`] if this is an artifact-scoped value, or
     /// `None` for [`Scope::Corpus`]. Named (not a `TryFrom`) because callers
@@ -63,6 +88,15 @@ mod tests {
         let scope = Scope::Corpus;
         assert_eq!(scope.artifact(), None);
         assert!(scope.is_corpus());
+    }
+
+    #[test]
+    fn corpus_concept_namespace_is_the_fixed_sentinel() {
+        // U2 single-source: segments paired ONE way, never swapped.
+        let ns = corpus_concept_namespace();
+        assert_eq!(ns.artifact_id.as_str(), "__corpus__");
+        assert_eq!(ns.branch.as_str(), "concepts");
+        assert_eq!(ns.to_string(), "__corpus__@concepts");
     }
 
     #[test]

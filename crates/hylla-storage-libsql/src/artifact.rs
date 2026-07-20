@@ -7,7 +7,7 @@
 //! calls out as a repeated bug source (see `hylla_model::artifact` doc
 //! comment).
 
-use hylla_model::{ArtifactRef, Snapshot};
+use hylla_model::{ArtifactRef, ChangeSetError, NodeError, Snapshot};
 use hylla_storage::ArtifactMeta;
 
 use crate::{LibsqlError, LibsqlStorage, apply::is_gdd_working_band};
@@ -20,12 +20,23 @@ impl LibsqlStorage {
     /// lives in the `nodes`/`edges` rows [`crate::apply`] writes).
     ///
     /// # Errors
-    /// Returns [`LibsqlError::Backend`] on a libsql driver failure.
+    /// Returns [`LibsqlError::Validation`] (via [`ArtifactRef::validate`]) on an
+    /// empty-field `r` — F1 close-the-class: an ArtifactRef-keyed durable write
+    /// outside any `ChangeSet::validate` path must reject a phantom key BEFORE any
+    /// statement runs (ZERO effect), or [`LibsqlError::Backend`] on a libsql driver
+    /// failure.
     pub async fn upsert_artifact(
         &self,
         r: &ArtifactRef,
         m: &ArtifactMeta,
     ) -> Result<(), LibsqlError> {
+        // F1 (close-the-class): a durable ArtifactRef-keyed write outside any
+        // `ChangeSet::validate` path — an empty-field `r` would mint a phantom
+        // bookkeeping row. Validate the key FIRST through the same typed path,
+        // ZERO writes.
+        r.validate().map_err(|e| {
+            LibsqlError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
+        })?;
         self.conn
             .execute(
                 "INSERT INTO artifacts (artifact_id, branch, display_name, latest_version)
@@ -72,8 +83,11 @@ impl LibsqlStorage {
     /// backend can create it.
     ///
     /// # Errors
-    /// Returns [`LibsqlError::ArtifactAdvanceWorkingBand`] on a working-band
-    /// candidate, [`LibsqlError::Backend`] on a libsql driver failure, or
+    /// Returns [`LibsqlError::Validation`] (via [`ArtifactRef::validate`]) on an
+    /// empty-field `r` — F1 close-the-class: an ArtifactRef-keyed durable write
+    /// outside any `ChangeSet::validate` path must reject a phantom key BEFORE any
+    /// statement runs (ZERO effect), [`LibsqlError::ArtifactAdvanceWorkingBand`] on a
+    /// working-band candidate, [`LibsqlError::Backend`] on a libsql driver failure, or
     /// [`LibsqlError::ArtifactNotFound`] only if the row vanished between the
     /// upsert and the read-back (a concurrent `delete_artifact`).
     pub async fn advance_artifact_latest_version(
@@ -81,6 +95,13 @@ impl LibsqlStorage {
         r: &ArtifactRef,
         candidate: Snapshot,
     ) -> Result<ArtifactMeta, LibsqlError> {
+        // F1 (close-the-class): a durable ArtifactRef-keyed write outside any
+        // `ChangeSet::validate` path — an empty-field `r` would SEED a phantom
+        // bookkeeping row. Validate the key FIRST (before the working-band guard),
+        // ZERO writes.
+        r.validate().map_err(|e| {
+            LibsqlError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
+        })?;
         if is_gdd_working_band(candidate) {
             return Err(LibsqlError::ArtifactAdvanceWorkingBand {
                 candidate: candidate.value(),
@@ -143,8 +164,15 @@ impl LibsqlStorage {
     /// evicted via `ChangeSet::evict_file_paths` through [`crate::apply`]).
     ///
     /// # Errors
-    /// Returns [`LibsqlError::Backend`] on a libsql driver failure.
+    /// Returns [`LibsqlError::Validation`] (via [`ArtifactRef::validate`]) on an
+    /// empty-field `r` — F1 close-the-class: an ArtifactRef-keyed durable write
+    /// outside any `ChangeSet::validate` path must reject a phantom key BEFORE any
+    /// statement runs (ZERO effect), or [`LibsqlError::Backend`] on a libsql driver
+    /// failure.
     pub async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), LibsqlError> {
+        r.validate().map_err(|e| {
+            LibsqlError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
+        })?;
         self.conn
             .execute(
                 "DELETE FROM artifacts WHERE artifact_id = ?1 AND branch = ?2",

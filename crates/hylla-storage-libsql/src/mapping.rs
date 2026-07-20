@@ -20,7 +20,7 @@
 
 use std::str::FromStr;
 
-use hylla_model::{ArtifactRef, ReleaseStamp, Snapshot, VersionScheme};
+use hylla_model::{ArtifactRef, ChangeSetError, NodeError, ReleaseStamp, Snapshot, VersionScheme};
 use hylla_storage::SnapshotVersion;
 
 use crate::{LibsqlError, LibsqlStorage};
@@ -50,6 +50,14 @@ impl LibsqlStorage {
         r: &ArtifactRef,
         mapping: &SnapshotVersion,
     ) -> Result<(), LibsqlError> {
+        // F1 (close-the-class): a durable ArtifactRef-keyed write outside any
+        // `ChangeSet::validate` path. An empty-field `r` (pub-field / serde bypass
+        // of `ArtifactRef::new`) would mint a phantom mapping row on a `("",
+        // branch)` key. Validate the key FIRST through the SAME typed validation
+        // path the ChangeSet boundary uses, ZERO writes — never string-matched.
+        r.validate().map_err(|e| {
+            LibsqlError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
+        })?;
         // One Option drives both columns: the pairing is unrepresentable-broken.
         let version = mapping.version.as_ref().map(|s| s.value);
         let scheme = mapping.version.as_ref().map(|s| s.scheme.as_str());

@@ -237,7 +237,7 @@ async fn submit_from_two_artifacts_converges_on_one_corpus_node() {
         .version
         .version_start;
     assert_eq!(
-        concept_vstart.value() % Snapshot::SCALE,
+        concept_vstart.seq(),
         0,
         "concept node version_start must be committed-band"
     );
@@ -477,7 +477,7 @@ async fn link_corpus_persists_a_new_analogous_to_edge_with_provenance() {
     // `version_start`, never a raw band-0 working-looking value.
     let edge_vstart = edge.version.version_start;
     assert_eq!(
-        edge_vstart.value() % Snapshot::SCALE,
+        edge_vstart.seq(),
         0,
         "analogy edge version_start must be committed-band"
     );

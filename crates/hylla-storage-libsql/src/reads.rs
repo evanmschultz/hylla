@@ -114,7 +114,7 @@ impl LibsqlStorage {
             let end: Option<i64> = row.get(1)?;
             for v in [Some(start), end].into_iter().flatten() {
                 if Snapshot::new(v).band() == band {
-                    let seq = v % Snapshot::SCALE;
+                    let seq = Snapshot::new(v).seq();
                     max = Some(max.map_or(seq, |m| m.max(seq)));
                 }
             }
@@ -437,7 +437,7 @@ fn push_snapshot_predicate(
         Some(SnapshotPredicate::At(v)) => {
             clauses.push("version_start <= ?".to_string());
             params.push(Value::Integer(v.value()));
-            if v.value() % Snapshot::SCALE == 0 {
+            if v.is_committed() {
                 // COMMITTED as_of (DL-69 r3 + DL-70 item d). The version_end
                 // guard honors ONLY committed end-stamps: a WORKING `version_end`
                 // (`>= SCALE`, off a `SCALE` boundary) is a not-yet-promoted

@@ -263,7 +263,7 @@ fn push_snapshot_predicate(
         Some(SnapshotPredicate::At(v)) => {
             clauses.push("n.version_start <= ?".to_string());
             params.push(Value::Integer(v.value()));
-            if v.value() % Snapshot::SCALE == 0 {
+            if v.is_committed() {
                 // COMMITTED as_of (DL-69 r3 + DL-70 item d): honor only COMMITTED
                 // `version_end` stamps — a WORKING end-stamp (`>= SCALE`, off a
                 // boundary) is a not-yet-promoted first-edit close and must NOT
