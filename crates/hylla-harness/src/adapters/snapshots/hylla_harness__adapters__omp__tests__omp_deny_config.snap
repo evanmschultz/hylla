@@ -7,7 +7,7 @@ tools:
     bash: deny
     edit: deny
     write: deny
-    ast-edit: deny
+    ast_edit: deny
     memory_edit: deny
     eval: deny
     browser: deny

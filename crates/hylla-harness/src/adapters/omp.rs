@@ -61,7 +61,13 @@ const DEFAULT_DENY_TOOLS: [&str; 12] = [
     "bash",
     "edit",
     "write",
-    "ast-edit",
+    // CANONICAL tool id = `ast_edit` (underscore). pi-coding-agent
+    // src/tools/ast-edit.ts:173 sets `readonly name = "ast_edit"`; approval
+    // lookup = exact `Object.hasOwn` on the tool name, NO normalization — so the
+    // former `ast-edit` (hyphen) key was INERT under the default `yolo`
+    // `approvalMode`, leaving AST-edit writes ALLOWED (default-deny hole). Must
+    // match the canonical id byte-for-byte to fail closed.
+    "ast_edit",
     "memory_edit",
     "eval",
     "browser",
@@ -273,7 +279,7 @@ mod tests {
         assert_eq!(
             cfg.contents,
             "tools:\n  approval:\n    bash: deny\n    edit: deny\n    write: deny\n    \
-             ast-edit: deny\n    memory_edit: deny\n    eval: deny\n    browser: deny\n    \
+             ast_edit: deny\n    memory_edit: deny\n    eval: deny\n    browser: deny\n    \
              task: deny\n    generate_image: deny\n    github: deny\n    debug: deny\n    \
              checkpoint: deny\n"
         );
