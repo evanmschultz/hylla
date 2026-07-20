@@ -1,15 +1,35 @@
-# HANDOFF — next session (2026-07-20b · Group D · main = c4f358c · tree DIRTY: WF-1 uncommitted · resume = §0a)
+# HANDOFF — next session (2026-07-20c · Group D · WF-1 COMMITTED d2ab7b3+2ee44db · resume = §0a)
 
-## 0a. WF-1 (D2+D3) SESSION STATE — READ FIRST (supersedes §0b sequencing)
+## 0a. WF-1 CLOSED (2026-07-20c) — READ FIRST (supersedes §0b sequencing)
 
-**HEAD = c4f358c** (docs only). **Tree is DIRTY: WF-1 D2+D3 built but UNCOMMITTED** — 21 files,
-+2126/-78. **DO NOT `git reset`/`checkout`/`stash`** — recover per §3b (work is in the tree).
-`git diff --stat` files: hylla-model/{snapshot,node,edge,lib,scope}.rs · hylla-storage-libsql/
-{advance,apply,reads,search}.rs · hylla-test-support/{src/contract.rs,tests/self_test.rs} ·
-hylla-concept/{src/handlers/submit.rs,tests/handlers_libsql.rs} · hylla-fe-api/src/api.rs ·
-hylla-gdd/src/reingest.rs · hylla-mcp/src/{lib,registry}.rs + tools/{gdd,concepts,ingest,shadow}.rs.
+**WF-1 (D2+D3+fix rounds C1-C4) COMMITTED**: `d2ab7b3` (model/storage: D2 write-path
+validation + ArtifactRef guards) + `2ee44db` (mcp: D3 mode-2 graph_edit legs + reingest
+rider) + docs commit. Final gates ALL GREEN unthrottled: fmt clean · workspace clippy
+--all-targets --all-features -D warnings clean · full workspace nextest --all-features =
+1935/1935 (§6b partitioned foreground). Push + CI watch = next-in-sequence if not yet done
+(check `git status -sb` + `gh run list`). **NEXT = WF-2 (D4→D5, task #2)**; WF-5 codex lane
+may run concurrently; WF-6/7 unblock after WF-2.
 
-**WHAT LANDED (in-tree, not committed):**
+**CLOSEOUT AUDIT TRAIL (2026-07-20b/c sessions, DL-81):**
+- 9-agent byte-audit of prior handoff: all done-claims done-right, all not-done absent;
+  "14 gdd tests"=13; sol MAJOR-1 REFUTED (AF21).
+- WF1-C1 (opus build / opus proof / fable falsify / sol HIGH): MAJOR-4 ArtifactRef::validate
+  wired Node/Edge::validate; fable caught port-entry bypass → C2 covered promote_working/
+  record_snapshot_version/upsert_artifact/advance_artifact_latest_version/delete_artifact/
+  reconcile/abandon (both adapters + contract cases); fable caught K2 CAS-order lock loss →
+  C3 restored veracity_write_backend_scope_precedes_cas case + EmptyBranch arm + ghost-loop
+  clippy fix. C3 builder died on StructuredOutput cap — recovered from tree per §3b, gates
+  re-run by orch.
+- sol r2 (HIGH, 6 findings): S3 CONFIRMED (add_edge same-scope constraint documented,
+  NodeNotFound names searched scope; per-endpoint = AF24) · S6 CONFIRMED (remove_edge tuple
+  validated BEFORE storage read, single-sourced EdgeFamily::validate_relation_kind) · S4/S5
+  hardening (Close arm require_artifact_scope + ArtifactRef::validate; trait-default
+  reconcile validates) · S1 routed D4/G14-C (edge-relation-kind authority; scope.rs doc
+  fixed) · S2 = ratified DL-70 r5 tradeoff (AF23 convergence question). Sol telemetry this
+  wave: r1 4 MAJOR+fmt → 3 confirmed/1 refuted; r2 6 findings → 2 confirmed/3 partial-
+  hardening/1 intentional. Byte-verify-every-sol-finding HELD both rounds.
+
+**WHAT LANDED (committed):**
 - **D2** (hylla-model AF8 + SnapshotWindow write-path + committedness). Fork resolved (b):
   `SnapshotWindow::validate()` wired into `ChangeSet::validate` (rides apply + apply_cas), pub
   fields kept, `close()` guard kept; NEW `ModelError::NegativeSnapshot`. AF8 = NODES-only in
@@ -25,78 +45,29 @@ hylla-gdd/src/reingest.rs · hylla-mcp/src/{lib,registry}.rs + tools/{gdd,concep
   WorkingEdgeClose (mint-only; committed-edge = typed CommittedClose reject), update_metadata→
   content_hash Advance (dual-role CAS). `resolve_meta_scope` rides corpus sentinel (U2, never
   literal). Parity test (lib.rs:651) updated — ghost list = `[hylla_shadow_delete]` only.
-  14 new gdd tests; builder-run `-p hylla-mcp -p hylla-gdd` = 325 passed (1 pre-existing pdfium
+  13 new gdd tests (audit-corrected — handoff said 14, byte-count = 13, all real);
+  builder-run `-p hylla-mcp -p hylla-gdd` = 325 passed (1 pre-existing pdfium
   env-timeout, no D3 surface); hylla-gdd 66/66.
 
-**GATES (this session):**
-- `cargo check --workspace --all-features` = **exit 0** (verified — compile green, no API break).
-- **Authoritative `nextest --all-features` STILL OWED** — THROTTLE-BLOCKED (DL-80 bg-QoS): every
-  foreground cargo run >~540s was moved to background by the tool → bg_nice → cascade of false
-  90s TIMEOUTs (trivial tests like `most_specific_layer_wins` "timing out"). NO real test
-  failures observed; the noise is 100% throttle. **NEXT SESSION: run the full suite unthrottled**
-  (see §6b recipe) BEFORE trusting green.
-- **`cargo fmt --all -- --check` = FAILS (exit 1)** — gdd.rs:31/37 (import order), :159 (error
-  attr), :559 (method call). `cargo fmt --all` is step 1 before any commit.
+**GATES**: all green at commit time (see audit trail above). Fable credits REFILLED — fable
+falsification ran all C2-C4 rounds; sol lens = load-bearing on RISKY units (never skip).
 
-**ADVERSARIAL COVERAGE (this session) — and a LESSON:**
-- proof-QA (opus) PASS both D2+D3 (acceptance byte-verified).
-- **fable OUT OF CREDITS** — both fable falsifiers died ("out of usage credits / Fable 5").
-  Backfilled with **opus falsification** → PASS both (every hypothesis refuted w/ byte evidence).
-- **sol xhigh lens (codex, USER ACCOUNT auth — not api_key) = THE value-add.** It caught what
-  BOTH opus passes MISSED (fmt + MAJOR-1..4 below). **LESSON (load-bearing): the sol lens is
-  NOT optional on RISKY GDD/storage/model units — opus-vs-opus adversarial has a blind spot sol
-  fills. Never skip it.** Dev: fable credits exhausted → `/usage-credits` or keep falsification
-  on opus+sol until refilled.
-
-**SOL FINDINGS (byte-verified — MUST address before commit/push):**
-- **NIT-fmt → FIX**: `cargo fmt --all` (above). Also opus-falsifier doc-NIT: node.rs AF8
-  non-injectivity example STRING imprecise (property real, example wrong) — fix same pass.
-- **MAJOR-4 ArtifactRef bypass → FIX (D2's OWN CLASS)**: artifact.rs:23-29 pub fields + derive
-  Deserialize bypass `ArtifactRef::new`'s EmptyArtifactId/EmptyBranch guard (:45-49); AF8
-  (node.rs:280) checks only the rendered prefix → `ArtifactRef{artifact_id:"",branch:"main"}`
-  with id `@main/x` PASSES `Node::validate` + apply/apply_cas, persisting an empty-artifact-id
-  foundation key. Fix-the-CLASS with the SnapshotWindow fix: add `ArtifactRef::validate()`
-  (non-empty) + wire into the write path (Scope-level, called from NodeCore::validate AND
-  Edge::validate); test empty-field struct-literal + serde REJECTED through apply() (both
-  backends). This is the D2 mandate's blind spot — in-scope, small.
-- **MAJOR-3 trust NOT target-binding → DEFER to D4/G14-C**: gdd.rs run_* (:1000/1065/1159/1246)
-  trust-gate `params.repo_path` ONLY; `artifact_id`/`branch` resolved INDEPENDENTLY (:1001) —
-  trust `/repos/A` + `artifact_id:"untrusted/B"` writes under B. Target-binding authority IS
-  D4/G14-C's job; lagom pins `artifact_id` as a FIXED tool arg for internal agents (mitigates
-  arbitrary-target in real deploy). Add honest doc-comment at the gate sites + a DEFERRED note;
-  D4 must bind trust decision ↔ resolved (artifact,branch), not just repo_path.
-- **MAJOR-1 update_metadata region_hash CAS window → DEFER (AF7(f), doc)**: gdd.rs:1266 located
-  nodes anchor on `region_hash` only (substrate advance.rs:448 same); a concurrent
-  same-`version_start` apply changing name/content/locator while KEEPING region_hash passes the
-  CAS → silent clobber (makes documented AF7(f) window live). Mint-only MVP — add AF row + doc.
-- **MAJOR-2 add_edge endpoint TOCTOU → DEFER (AF, doc)**: gdd.rs:1081 endpoints `get_node`-
-  grounded OUTSIDE the EdgeOpen txn; edge-open gate queries only edge history (advance.rs:937),
-  no endpoint FK (schema.rs:88) — concurrent `Close(B)` between grounding + EdgeOpen → dangling
-  edge returned as success. Add AF row + doc; "absent endpoints always fail loud" is false under
-  concurrency.
-
-**NEXT-SESSION WF-1 CLOSEOUT SEQUENCE (do in order):**
-1. `cargo fmt --all` (+ fix node.rs AF8 example-string doc NIT).
-2. FIX MAJOR-4 (ArtifactRef write-path validate, fix-the-class) + locking test both backends.
-3. Doc-comment MAJOR-1/2/3 as honest known-limitations at the cited sites; add DEFERRED rows
-   AF7(f)-metadata-CAS, add-edge-endpoint-TOCTOU; route MAJOR-3 into the D4 brief.
-4. Re-gate UNTHROTTLED (§6b): `cargo fmt --check` + `clippy --all-targets --all-features -D
-   warnings` + full `nextest --all-features` green.
-5. Commit D2 then D3 (selective-staged, conventional subject-only). Refresh graphify.
-6. Push per green group; watch GitHub CI to green (pin run id vs pushed sha, both jobs).
-7. Then WF-2 (D4 — and D4 ABSORBS MAJOR-3 target-binding).
+**SOL FINDING DISPOSITIONS (r1+r2, all closed/routed)**: MAJOR-4 FIXED (ArtifactRef class,
+C1-C3) · MAJOR-3 → AF22/D4 (trust must bind resolved (artifact,branch), doc-comments landed) ·
+MAJOR-2 → AF20 (endpoint TOCTOU, doc-comments landed) · MAJOR-1 REFUTED → AF21 · r2: S3 fixed
+same-scope-documented (per-endpoint = AF24) · S6 fixed (tuple-validation-first) · S4/S5
+hardened · S1 → D4 (edge-relation-kind authority) · S2 = AF23 (DL-70 r5 intentional).
 
 ## 0a-ROADMAP. FULL WORKFLOW PLAN + STOPPING POINTS (ratified this session)
 
 ~8 workflows. Group D = sequential critical chain (shared gdd.rs/storage bands); Groups E/F
-have parallel lanes. RISKY storage/GDD/MCP-contract/concurrency/edge-fab units = opus build /
-**fable** falsification + **sol xhigh lens** + executed probe harness (fable OOC → opus backfill
-until refilled; sol is MANDATORY). graphify refreshed after EVERY commit; workspace
-`nextest --all-features` (UNTHROTTLED, §6b) before EVERY push; orchestrator-only git.
+have parallel lanes. RISKY units per DL-81: opus build / **fable** falsification + **sol HIGH
+lens** + executed probe harness (sol MANDATORY). graphify refreshed after EVERY commit;
+workspace `nextest --all-features` (UNTHROTTLED, §6b) before EVERY push; orchestrator-only git.
 
 ```toon
 workflows[8]{wf,units,parallelism,tier,stop}:
-  WF-1,"D2 (AF8 window/scope) ∥ D3 (4 graph_edit legs + reingest rider)","D2/D3 disjoint files; build SERIALIZED (concurrent-cargo ban)","RISKY: opus build / opus-falsify(fable OOC) / sol","BUILT-uncommitted; sol fixes owed (§0a); push-per-green after fixes"
+  WF-1,"D2 ∥ D3 + fix rounds C1-C4","DONE 2026-07-20c","RISKY: opus/fable/sol","COMMITTED d2ab7b3+2ee44db; pushed per §0a"
   WF-2,"D4 (G14-C write authority; ABSORBS sol MAJOR-3 target-binding) → D5 (hylla_gdd_commit + head-band unify prereq)","SEQUENTIAL (shared gdd.rs:697 band source)","RISKY: opus/sol/probe","push (GDD commit path live)"
   WF-3,"D6 residual (reads.rs:451 carve-out + AF17 adapter-clone) · L2 LSP/grammar refusal gate · D7/D8 worktree session · CR1-3 session stale-seq resume/abandon (bage WAL recover EXISTS)","D6/L2 serialize on gdd.rs; D7/D8/CR after","RISKY (concurrency): opus/sol/probe","push"
   WF-4,"G12a-d dogfood proof (agent w/ builtin Read/Edit/Write DENIED does read→edit→commit thru GDD MCP alone)","needs D3+D4+D5 + codex routing (WF-5)","milestone","MANDATORY STOP + MAJOR HANDOFF"
@@ -192,9 +163,11 @@ handoff_refresh,"REFRESH THIS DOC after EVERY workflow (max recoverability); man
 - Ultracode to MVP feature-complete; stop only for serious architectural questions; log every
   decision; push per green group (DL-24). Dev consents live for the bage PR flow (PR #38/#39
   OPEN, dev merges — non-blocking, tags resolve).
-- **Tiers (DL-42)**: builders=opus; falsification=fable + sol lens + probe harness on RISKY
-  (storage/GDD/MCP contract/concurrency/edge-fabrication surfaces), opus on routine; proof=opus;
-  planning=fable. No sonnet/haiku except trivia.
+- **Tiers (DL-81, 2026-07-20 — supersedes DL-42; full tables in HYLLA.md §5)**: builders=opus;
+  falsification RISKY = fable + sol HIGH lens + probe harness; routine = opus + sol LOW lens;
+  review/consult = terra HIGH (opus when small); proof=opus; planning=fable. NEVER sonnet/
+  haiku/luna — no exceptions. Internal-agent tiers: summaries=terra|opus LOW; concepts/dedup/
+  ingest/e2e = terra|opus HIGH|XHIGH by size.
 - **QA brief clauses now STANDARD (session-proven)**: anti-fabrication 5-pack · NO placeholder
   findings rows (empty array = none) · Edit/Write tools ONLY, no shell-writes (perl -pi caught) ·
   probes confined to session scratchpad + deleted before final output (stray probe broke bage CI

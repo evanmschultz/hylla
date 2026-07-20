@@ -1843,3 +1843,21 @@ self-ingest in the e2e loop. Also this session: macOS zsh backgrounds nohup jobs
 QoS (bg_nice) → the "false 90s timeout" class was PARTLY efficiency-core throttling, not
 just CPU oversubscription; run gates foreground or `taskpolicy -B -p <pid>` to unthrottle.
 CI green on dfebf8d (both jobs); main pushed. Group D (D3 ∥ D2 …) unchanged — resume §0b.
+
+## DL-81 · Model-tier ruling refresh + WF-1 handoff claim audit (dev + orch, 2026-07-20b)
+Dev-ruled dispatch tiers (supersedes DL-42 haiku/sonnet rows; HYLLA.md §5 tables updated):
+falsification RISKY = fable + sol HIGH lens; routine = opus + sol LOW lens; review/consult
+lens = terra HIGH (opus instead when unit is small); NEVER sonnet/haiku/luna — no
+exceptions. Hylla-internal agent tiers: summaries = terra|opus @ LOW reasoning; concepts/
+dedup/ingest/e2e-testing = terra|opus @ HIGH|XHIGH by size. ALL model/tier rules live in
+HYLLA.md §5 — record every future tier ruling there.
+AUDIT (9-agent byte-verification, graphify-first, of handoff §0a/§0b claims): every
+done-claim CONFIRMED done-right (D2 model 4/4, D2 storage 3/3, D3 legs 3/4, rider 2/2);
+every not-done claim CONFIRMED absent (D4 stub/D5 head-band split/D6 carve-out/L2 refusal
+gap/CR stale-seq/G12); gates reproduced (check --all-features exit 0; fmt fails
+gdd.rs:31/37/159/559). Mismatch-1: "14 new gdd tests" = 13 (adjudicated; all real, count
+off-by-one). Mismatch-2: sol MAJOR-1 REFUTED by verifier + independent falsifier — CAS
+co-anchors version_start+region_hash, StaleSeq check FIRST, TransactionBehavior::Immediate
+single write tx, seq monotonic → concurrent same-version apply = typed StaleSeq, no silent
+clobber. Dev ruled: record refutation + a secondary content-anchor-scope hardening AF row
+(NOT the as-written AF7(f)-live defer). MAJOR-2/3/4 byte-confirmed real; closeout per §0a.

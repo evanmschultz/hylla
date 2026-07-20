@@ -213,3 +213,45 @@ lockfile never enters evict_file_paths: stale open deps.Package nodes AND their 
 edges survive at HEAD after the lockfile is removed between ingests. Distinct from the
 fixed re-added-node retirement class (fd34978). Fix = lockfile paths participate in
 eviction bookkeeping or a deps-surface reconcile pass. Deps-surface lane.
+
+## AF20 · add_edge endpoint TOCTOU — dangling edge under concurrent close (sol MAJOR-2, routed 2026-07-20, DL-81)
+hylla-mcp run_add_edge grounds endpoints via get_node on its OWN conn BEFORE the EdgeOpen
+txn (gdd.rs); the edge-open gate (advance.rs edge-history query) checks edge rows only and
+schema has no endpoint FK → concurrent Close(endpoint) between grounding and EdgeOpen
+persists a dangling edge reported as success. "Absent endpoints always fail loud" is FALSE
+under concurrency. Byte-confirmed by 2 independent verifiers. Fix = endpoint existence
+check inside the Immediate write txn (or endpoint FK). Mint-only MVP accepts; doc-comments
+at both sites. D6/adapter-concurrency adjacency.
+
+## AF21 · update_metadata content-anchor scope hardening (sol MAJOR-1 REFUTED — secondary note only, 2026-07-20, DL-81)
+Sol's silent-clobber claim REFUTED by verifier + independent falsifier: WorkingAdvance CAS
+co-anchors version_start (StaleSeq checked FIRST) + region_hash inside ONE
+TransactionBehavior::Immediate txn; seq monotonic per edit → concurrent same-version apply
+= typed StaleSeq, zero clobber. Retained hardening question (dev-ruled row): region_hash/
+content_fingerprint anchors only the CONTENT region — whether name/locator changes should
+widen the anchor (documented AF7(f) scope) is a design question for the GDD hardening
+lane, not a live defect.
+
+## AF22 · GDD trust gate not target-binding (sol MAJOR-3, routed 2026-07-20, DL-81 → D4/G14-C)
+hylla-mcp gdd.rs run_* legs trust-gate params.repo_path ONLY; resolved (artifact_id,branch)
+independent → trusting /repos/A while passing artifact_id "untrusted/B" writes under B.
+Honest doc-comments at trust_gate + call sites landed (WF1-C1). Fix = D4/G14-C binds the
+trust decision ↔ resolved (artifact,branch), not just repo_path; lagom fixed-arg pinning
+mitigates arbitrary-target in real deploys. OWNED by task WF-2/D4 — this row is the
+routing record, not a new lane.
+
+## AF23 · GDD mode-2 corpus-scope convergence (sol r2 S2, PARTIAL/intentional, 2026-07-20)
+resolve_meta_scope corpus:true mints Scope::Artifact(__corpus__@concepts) rows (DL-70 r5
+ratified: working band rejects Scope::Corpus, sentinel-artifact riding = intended MVP
+addressing); real concept nodes carry Scope::Corpus + sentinel id-PREFIX only. Residual
+design question: no ratified step converges promoted GDD sentinel-artifact metadata into
+the Scope::Corpus concept namespace → mode-2 legs cannot edit enrichment concept nodes;
+promote never lifts scope. Convergence design = GDD mode-2 follow-up lane. Not a defect.
+
+## AF24 · add_edge per-endpoint scope resolution (sol r2 S3, routed 2026-07-20)
+Edge model deliberately permits cross-scope endpoints (edge.rs expresses: artifact-scoped
+edge, CORPUS `to`), but hylla_graph_edit_add_edge resolves ONE scope and grounds BOTH
+endpoints under it. WF-1 fix = typed CrossScopeEdgeUnsupported reject (not misleading
+NodeNotFound) + documented same-scope constraint. Full support = per-endpoint scope params
+(from_/to_ corpus|artifact_id|branch), edge.scope stays the artifact ref. Production
+cross-scope edges mint via hylla-concept submit path, so no MVP consumer blocked.

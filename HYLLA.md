@@ -217,14 +217,18 @@ personas[5]{role,rs,fe}:
   qa-falsification,ta-rs-qa-falsification,ta-fe-qa-falsification
   builder,ta-rs-builder,ta-fe-builder
   closeout,ta-closeout,ta-closeout
-build_tiers[4]{tier,use}:
-  haiku,"mechanical sweeps: fixtures, inventories, lint triage, doc-chunk extraction"
-  sonnet,"small well-specified units (≤~50 LOC, crisp acceptance) + proof-QA gate re-runs"
-  opus,"DEFAULT (persona floor): builders, proof QA, closeout"
-  fable,"ESCALATION: planning/decomposition, falsification on RISKY units (storage/GDD/MCP contract, concurrency, invariants), design forks, cross-unit synthesis, milestone review"
-research_tiers[3]{tier,use}:
-  sonnet,"FLOOR — never haiku: version checks, doc lookups, install confirmation"
-  opus,"DEFAULT: multi-source research, tool evals, comparisons with a rec"
+build_tiers[3]{tier,use}:
+  opus,"DEFAULT (persona floor): builders, proof QA, closeout; falsification on ROUTINE units (+ sol LOW lens)"
+  fable,"planning/decomposition, falsification on RISKY units (storage/GDD/MCP contract, concurrency, invariants) — ALWAYS paired w/ sol HIGH lens; design forks, cross-unit synthesis, milestone review"
+  BANNED,"NEVER sonnet, haiku, or luna — no exceptions (DL-81; supersedes old haiku/sonnet rows)"
+codex_lens[2]{model,use}:
+  sol,"falsification lens (codex exec): reasoning HIGH on RISKY units (MANDATORY — opus-vs-opus blind spot), LOW on routine units"
+  terra,"review/consult lens: reasoning HIGH default; use opus instead when the unit is small"
+hylla_internal_agent_tiers[2]{task,model}:
+  summaries,"terra or opus @ LOW reasoning (enrichment summary passes)"
+  "concepts/dedup/ingest/e2e-testing","terra or opus @ HIGH or XHIGH reasoning by corpus/unit size"
+research_tiers[2]{tier,use}:
+  opus,"DEFAULT + FLOOR (sonnet floor KILLED, DL-81): version checks, doc lookups, multi-source research, comparisons with a rec"
   fable,"CONSEQUENCE-triggered: output lands in docs/DEPENDENCIES.md, SPEC, or a dev ruling"
 ```
 
