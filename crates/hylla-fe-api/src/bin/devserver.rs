@@ -546,7 +546,8 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::UnknownTrustDecision { .. }
                     | SettingsError::TrustPathTooBroad { .. }
                     | SettingsError::InvalidTimeout { .. } => StatusCode::BAD_REQUEST,
-                    SettingsError::PromptNotFound { .. } => StatusCode::NOT_FOUND,
+                    SettingsError::PromptNotFound { .. }
+                    | SettingsError::LspNotRegistered { .. } => StatusCode::NOT_FOUND,
                     SettingsError::UnsupportedSchemaVersion { .. }
                     | SettingsError::CorruptRow(_)
                     | SettingsError::Backend(_)
