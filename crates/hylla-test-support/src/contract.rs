@@ -15,8 +15,8 @@ use std::num::NonZeroU32;
 
 use futures::StreamExt;
 use hylla_model::{
-    ArtifactRef, ConfidenceTier, Cursor, Edge, EdgeFamily, EdgeQuery, HashHex, NodeQuery,
-    ReleaseStamp, Scope, SearchQuery, Snapshot, SnapshotPredicate, SnapshotWindow,
+    ArtifactRef, ConfidenceTier, Cursor, Edge, EdgeFamily, EdgeQuery, HashHex, Node, NodeId,
+    NodeQuery, ReleaseStamp, Scope, SearchQuery, Snapshot, SnapshotPredicate, SnapshotWindow,
 };
 use hylla_storage::error::WorkingEdgeConflict;
 use hylla_storage::traits::{WorkingEdgeClose, WorkingEdgeOpen, edge_content_fingerprint};
@@ -78,6 +78,21 @@ where
     eviction_preclosed_readd_still_closes_incident_edge_through_the_port(&mk_fresh_store).await;
     eviction_reingest_no_overlapping_window_through_the_port(&mk_fresh_store).await;
     eviction_reingest_readded_edge_no_overlapping_window_through_the_port(&mk_fresh_store).await;
+    eviction_reingest_readded_node_drops_outbound_edge_closes_it_through_the_port(&mk_fresh_store)
+        .await;
+    eviction_reingest_locatorless_file_node_drops_imports_edge_closes_it_through_the_port(
+        &mk_fresh_store,
+    )
+    .await;
+    eviction_reingest_readded_node_keeps_cross_surface_outbound_edge_through_the_port(
+        &mk_fresh_store,
+    )
+    .await;
+    eviction_reingest_deps_package_drops_depends_on_edge_closes_it_through_the_port(
+        &mk_fresh_store,
+    )
+    .await;
+    samestart_preclosed_restatement_counts_windows_closed_through_the_port(&mk_fresh_store).await;
     eviction_preclosed_restatement_no_overlap_through_the_port(&mk_fresh_store).await;
     eviction_preclosed_restatement_edge_no_overlap_through_the_port(&mk_fresh_store).await;
     eviction_samestart_restatement_with_evict_succeeds_through_the_port(&mk_fresh_store).await;
@@ -2799,6 +2814,547 @@ where
         at_four.len(),
         1,
         "exactly one window of the re-added edge may contain committed(4) — no overlap"
+    );
+}
+
+/// Port invariant (fixB / sol-d1-1 — edge liveness by RESTATEMENT, not node
+/// eviction): a re-ingest that EVICTS a path, RE-ADDS a node under it (KEPT at
+/// HEAD), and DROPS one of that node's OUTBOUND edges must CLOSE the dropped edge
+/// — both endpoints stay live, so the read-side dangling filter cannot hide it.
+/// Pre-fix the re-added-open node was skipped in `evict_paths`, never seeding
+/// `close_incident_edges`, so the dropped edge stayed OPEN at HEAD forever.
+/// DISCRIMINATOR (also locks the OUTBOUND-only variant): a co-existing INBOUND
+/// edge the re-ingest does NOT restate must SURVIVE — a sibling file still
+/// declares it, so closing it would wrongly retire a live edge. Both backends.
+async fn eviction_reingest_readded_node_drops_outbound_edge_closes_it_through_the_port<S, F, Fut>(
+    mk: &F,
+) where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let v2 = Snapshot::committed(2).expect("c2").value();
+    let v3 = Snapshot::committed(3).expect("c3").value();
+    let v5 = Snapshot::committed(5).expect("c5").value();
+
+    // `kept` lives at src/lib.rs (the re-ingested path); `ext` is locator-less
+    // (survives, and its file still declares the inbound edge).
+    let kept = make_located_node(&artifact, "rrn-kept", v2, REGION_HEX);
+    let ext = make_node(&artifact, "rrn-ext", v2);
+    let outbound = |version: i64| Edge {
+        from: kept.core.id.clone(),
+        to: ext.core.id.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
+        scope: scope.clone(),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(Snapshot::new(version)),
+    };
+    let inbound = Edge {
+        from: ext.core.id.clone(),
+        to: kept.core.id.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
+        scope: scope.clone(),
+        algo_provenance: "tree-sitter@0.1.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(Snapshot::new(v2)),
+    };
+    let mut seed = make_changeset(scope.clone(), vec![kept.clone(), ext.clone()]);
+    seed.edges.push(outbound(v2));
+    seed.edges.push(inbound);
+    store
+        .apply(seed)
+        .await
+        .expect("seed kept+ext+outbound+inbound@v2");
+
+    // Re-ingest src/lib.rs: RE-ADD `kept` open at v3 with a HIGHER node@v5 driving
+    // the batch MAX. DROP the outbound edge (NOT restated); the inbound edge is a
+    // sibling file's and is likewise absent here — it must NOT be closed.
+    let mut reingest = make_changeset(
+        scope.clone(),
+        vec![
+            make_located_node(&artifact, "rrn-kept", v3, REGION_HEX),
+            make_node(&artifact, "rrn-higher", v5),
+        ],
+    );
+    reingest.evict_file_paths.push("src/lib.rs".into());
+    store.apply(reingest).await.expect("re-ingest applies");
+
+    // Both endpoints are PRESENT at HEAD (the node was kept, not retired).
+    store
+        .get_node(&scope, &kept.core.id)
+        .await
+        .expect("kept survives the re-ingest");
+    store
+        .get_node(&scope, &ext.core.id)
+        .await
+        .expect("ext survives");
+
+    // The DROPPED outbound edge is CLOSED; the INBOUND edge SURVIVES — exactly one
+    // open edge remains at HEAD, and it is the inbound one.
+    let open_edges: Vec<_> = store
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("edge stream item"))
+        .collect()
+        .await;
+    assert_eq!(
+        open_edges.len(),
+        1,
+        "dropped outbound edge must close; inbound edge must survive, found {open_edges:?}"
+    );
+    let survivor = &open_edges[0];
+    assert!(
+        survivor.from == ext.core.id && survivor.to == kept.core.id,
+        "the one surviving open edge must be the INBOUND ext->kept, got {survivor:?}"
+    );
+}
+
+/// EXACT production `code.File` shape, replicated from hylla-ingest's builder
+/// (`crates/hylla-ingest/src/builder/code.rs` `file_node`, ~L640-660): kind
+/// `code.File`, **`locator: None`** (file nodes are never byte-addressable — the
+/// adapter stores `file_path` NULL), whole-file `content`, `veracity: None`,
+/// OPEN window. Replicated rather than imported because `hylla-test-support`
+/// cannot depend on `hylla-ingest` (dependency cycle); byte-shape verified
+/// against the builder — the `locator: None` field IS the fixB P1a lock
+/// (path-keyed seeding can never see this node), re-verify vs the builder
+/// before changing any field.
+fn make_file_node(artifact: &ArtifactRef, segment: &str, content: &str, version: i64) -> Node {
+    let mut node = make_node(artifact, segment, version);
+    node.core.kind = "code.File".into();
+    node.core.content = Some(content.to_string());
+    node
+}
+
+/// Port invariant (fixB P1a — the REAL ingest shape; IDENTITY-seeded readded
+/// close): production `code.File` nodes are LOCATOR-LESS ([`make_file_node`]),
+/// so the readded-open outbound close MUST seed by NODE IDENTITY from the
+/// batch, never from the evicted path's open rows — a NULL-`file_path` node can
+/// never match a path query. Shape mirrors a per-file re-ingest exactly:
+/// locator-less file node + LOCATED decl child + builder `contains` (file→decl,
+/// `hylla-ingest.code_builder@0.1.0`) + xfile `imports` (file→file,
+/// `hylla-ingest.xfile_imports@0.2.0`). The re-ingest KEEPS file + decl
+/// (re-stated open), RESTATES `contains`, DROPS `imports` (the `use` line was
+/// deleted) → the dropped `imports` edge must CLOSE; the restated `contains`
+/// edge and the sibling file node survive. Pre-P1a-fix the locator-less file
+/// node never entered the seed set and the dropped `imports` edge stayed OPEN
+/// at HEAD forever — the flagship class the readded close was built for (the
+/// prior test's located from-node was a strawman that hid it). Both backends.
+async fn eviction_reingest_locatorless_file_node_drops_imports_edge_closes_it_through_the_port<
+    S,
+    F,
+    Fut,
+>(
+    mk: &F,
+) where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let v2 = Snapshot::committed(2).expect("c2").value();
+    let v3 = Snapshot::committed(3).expect("c3").value();
+    let v5 = Snapshot::committed(5).expect("c5").value();
+
+    // `file_a` = the re-ingested file (locator-less, builder shape); `file_b` =
+    // the import target file (a sibling path, not evicted); `decl` = file_a's
+    // located child at src/lib.rs (make_located_node's path).
+    let file_a = make_file_node(
+        &artifact,
+        "src-lib-rs",
+        "use crate::other;\npub fn kept() {}\n",
+        v2,
+    );
+    let file_b = make_file_node(&artifact, "src-other-rs", "pub fn thing() {}\n", v2);
+    let decl = make_located_node(&artifact, "src-lib-rs--kept", v2, REGION_HEX);
+    // Builder `contains` shape (code.rs `contains_edge`): Contains family, NO
+    // relation_kind (the family's null verb), code_builder provenance.
+    let contains = |version: i64| Edge {
+        from: file_a.core.id.clone(),
+        to: decl.core.id.clone(),
+        edge_family: EdgeFamily::Contains,
+        relation_kind: None,
+        scope: scope.clone(),
+        algo_provenance: "hylla-ingest.code_builder@0.1.0".into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(Snapshot::new(version)),
+    };
+    // XH2 `imports` shape (code.rs `imports_edge`, Resolved tier).
+    let imports = Edge {
+        from: file_a.core.id.clone(),
+        to: file_b.core.id.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
+        scope: scope.clone(),
+        algo_provenance: "hylla-ingest.xfile_imports@0.2.0".into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(Snapshot::new(v2)),
+    };
+    let mut seed = make_changeset(
+        scope.clone(),
+        vec![file_a.clone(), file_b.clone(), decl.clone()],
+    );
+    seed.edges.push(contains(v2));
+    seed.edges.push(imports);
+    store
+        .apply(seed)
+        .await
+        .expect("seed file_a+file_b+decl+contains+imports@v2");
+
+    // Re-ingest src/lib.rs: re-state file_a + decl OPEN at v3, RESTATE
+    // `contains`, DROP `imports`; a higher node@v5 drives the batch MAX (so the
+    // dropped-edge close runs at MAX, the production heterogeneous shape).
+    let mut reingest = make_changeset(
+        scope.clone(),
+        vec![
+            make_file_node(&artifact, "src-lib-rs", "pub fn kept() {}\n", v3),
+            make_located_node(&artifact, "src-lib-rs--kept", v3, REGION_HEX),
+            make_node(&artifact, "lfn-higher", v5),
+        ],
+    );
+    reingest.edges.push(contains(v3));
+    reingest.evict_file_paths.push("src/lib.rs".into());
+    store.apply(reingest).await.expect("re-ingest applies");
+
+    // Every kept node is PRESENT at HEAD (nothing was retired).
+    for id in [&file_a.core.id, &file_b.core.id, &decl.core.id] {
+        store
+            .get_node(&scope, id)
+            .await
+            .expect("kept nodes survive the re-ingest");
+    }
+
+    // THE P1a DISCRIMINATOR: exactly ONE open edge remains — the restated
+    // `contains`. The dropped `imports` edge is CLOSED; pre-fix it stayed OPEN
+    // (the locator-less file node never seeded the readded close).
+    let open_edges: Vec<_> = store
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("edge stream item"))
+        .collect()
+        .await;
+    assert_eq!(
+        open_edges.len(),
+        1,
+        "dropped imports must close; restated contains survives, found {open_edges:?}"
+    );
+    let survivor = &open_edges[0];
+    assert!(
+        survivor.from == file_a.core.id
+            && survivor.to == decl.core.id
+            && survivor.edge_family == EdgeFamily::Contains,
+        "the one surviving open edge must be the restated contains file_a->decl, got {survivor:?}"
+    );
+}
+
+/// Port invariant (fixB QA-MAJOR — ownership gate: edge liveness by restatement
+/// SCOPED to ingest-owned families). The readded-open outbound close must be
+/// PROVENANCE/KIND-AWARE: a structural re-ingest of a file OWNS + re-emits only
+/// its own outbound edge kinds (`contains`/`imports`/`references`), so a
+/// CROSS-SURFACE outbound edge it never authored — here a hylla-concept
+/// artifact-scope `expresses` edge FROM the re-ingested node — must SURVIVE the
+/// re-ingest. The naive fix closed EVERY outbound edge on a kept node, silently
+/// retiring concept edges on routine re-ingest. This locks selectivity: the
+/// co-existing ingest-owned `imports` edge (also dropped) DOES close, proving the
+/// gate discriminates by kind, not a blanket skip. The from-node is a
+/// LOCATOR-LESS `code.File` (the P1a production shape, [`make_file_node`]) so
+/// the gate is proven on the identity-seeded path, not the located strawman.
+/// Both backends.
+async fn eviction_reingest_readded_node_keeps_cross_surface_outbound_edge_through_the_port<
+    S,
+    F,
+    Fut,
+>(
+    mk: &F,
+) where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let v2 = Snapshot::committed(2).expect("c2").value();
+    let v3 = Snapshot::committed(3).expect("c3").value();
+    let v5 = Snapshot::committed(5).expect("c5").value();
+
+    // `kept` = the re-ingested file's LOCATOR-LESS `code.File` node (P1a real
+    // shape — never findable by a path query); `ext` is the imports target;
+    // `cpt` stands in for a concept node the expresses edge points at.
+    let kept = make_file_node(&artifact, "xkeep", "pub fn kept() {}\n", v2);
+    let ext = make_node(&artifact, "ximp-target", v2);
+    let cpt = make_node(&artifact, "xconcept", v2);
+    // Structural-ingest-OWNED outbound edge (imports) — a DROP on re-ingest.
+    let imports = Edge {
+        from: kept.core.id.clone(),
+        to: ext.core.id.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("imports".into()),
+        scope: scope.clone(),
+        algo_provenance: "hylla-ingest.xfile_imports@0.2.0".into(),
+        confidence: 0.9,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(Snapshot::new(v2)),
+    };
+    // CROSS-SURFACE outbound edge (hylla-concept `expresses`, artifact-scope,
+    // human-curated provenance) — NOT owned by structural ingest, MUST survive.
+    let expresses = Edge {
+        from: kept.core.id.clone(),
+        to: cpt.core.id.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("expresses".into()),
+        scope: scope.clone(),
+        algo_provenance: "human-curated".into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(Snapshot::new(v2)),
+    };
+    let mut seed = make_changeset(scope.clone(), vec![kept.clone(), ext, cpt.clone()]);
+    seed.edges.push(imports);
+    seed.edges.push(expresses);
+    store
+        .apply(seed)
+        .await
+        .expect("seed kept+targets+imports+expresses@v2");
+
+    // Re-ingest src/lib.rs: RE-STATE `kept` open at v3 with a higher node@v5
+    // driving the batch MAX. RESTATE NEITHER edge — both are absent from the
+    // batch. `kept` stays locator-less, so ONLY the identity-seeded readded
+    // close can probe its outbound edges.
+    let mut reingest = make_changeset(
+        scope.clone(),
+        vec![
+            make_file_node(&artifact, "xkeep", "pub fn kept() {}\n", v3),
+            make_node(&artifact, "xhigher", v5),
+        ],
+    );
+    reingest.evict_file_paths.push("src/lib.rs".into());
+    store.apply(reingest).await.expect("re-ingest applies");
+
+    // Exactly one open edge remains: the CROSS-SURFACE `expresses` edge. The
+    // ingest-owned `imports` edge closed; the concept edge survived.
+    let open_edges: Vec<_> = store
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("edge stream item"))
+        .collect()
+        .await;
+    assert_eq!(
+        open_edges.len(),
+        1,
+        "ingest-owned imports must close; cross-surface expresses must survive, found {open_edges:?}"
+    );
+    let survivor = &open_edges[0];
+    assert!(
+        survivor.from == kept.core.id
+            && survivor.to == cpt.core.id
+            && survivor.relation_kind.as_deref() == Some("expresses"),
+        "the one surviving open edge must be the concept expresses kept->cpt, got {survivor:?}"
+    );
+}
+
+/// Port invariant (fixB4 — the `("depends_on","depends_on")` ownership pair): a
+/// within-corpus lockfile dep edge (hylla-deps `nav.rs`, `EdgeFamily::DependsOn` +
+/// `relation_kind = "depends_on"`) is authored FROM a STABLE `deps.Package` node and
+/// folded into the SAME evicting structural-ingest `apply`. A cargo-update re-ingest
+/// RE-STATES package X (stable `dep_package_id` ⇒ `readded_present`) but the lockfile
+/// now DROPS the X→Y-old edge while RE-STATING X→Z. Before fixB4 the pair was absent
+/// from `INGEST_OWNED_OUTBOUND_KINDS`, so the readded-open outbound gate skipped it →
+/// the dropped `depends_on` stayed OPEN at HEAD forever (both endpoints live, so the
+/// read-side dangling filter cannot drop it either). This locks the fix: the DROPPED
+/// dep edge CLOSES, the RE-STATED dep edge SURVIVES, every package node stays present.
+/// The `deps.Package` nodes are LOCATOR-LESS (nav.rs `locator: None`), so only the
+/// identity-seeded readded close can probe them (mirrors fixB P1a). Both backends.
+async fn eviction_reingest_deps_package_drops_depends_on_edge_closes_it_through_the_port<
+    S,
+    F,
+    Fut,
+>(
+    mk: &F,
+) where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let v2 = Snapshot::committed(2).expect("c2").value();
+    let v3 = Snapshot::committed(3).expect("c3").value();
+    let v5 = Snapshot::committed(5).expect("c5").value();
+
+    // `deps.Package.<Eco>` shape from hylla-deps `nav.rs` (`build_dependency_graph`):
+    // locator-less package node (identity = stable `dep_package_id`), so only the
+    // identity-seeded readded close can reach its outbound edges.
+    let dep_package = |segment: &str, version: i64| -> Node {
+        let mut n = make_node(&artifact, segment, version);
+        n.core.kind = "deps.Package.Cargo".into();
+        n
+    };
+    // `depends_on` dep edge shape from nav.rs: DependsOn family, verb "depends_on",
+    // `hylla-deps@<ver>` provenance, Extracted (a lockfile pin is an exact fact).
+    let depends_on = |from: &NodeId, to: &NodeId, version: i64| -> Edge {
+        Edge {
+            from: from.clone(),
+            to: to.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("depends_on".into()),
+            scope: scope.clone(),
+            algo_provenance: "hylla-deps@0.1.0".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(Snapshot::new(version)),
+        }
+    };
+
+    // pkg_x depends on pkg_y (to be DROPPED) and pkg_z (to be RE-STATED).
+    let pkg_x = dep_package("deps-package--Cargo--x--1-0-0", v2);
+    let pkg_y = dep_package("deps-package--Cargo--y--1-0-0", v2);
+    let pkg_z = dep_package("deps-package--Cargo--z--1-0-0", v2);
+    let mut seed = make_changeset(
+        scope.clone(),
+        vec![pkg_x.clone(), pkg_y.clone(), pkg_z.clone()],
+    );
+    seed.edges
+        .push(depends_on(&pkg_x.core.id, &pkg_y.core.id, v2));
+    seed.edges
+        .push(depends_on(&pkg_x.core.id, &pkg_z.core.id, v2));
+    store
+        .apply(seed)
+        .await
+        .expect("seed packages + x->y + x->z @v2");
+
+    // Cargo-update re-ingest: RE-STATE all three packages OPEN at v3, RE-STATE x->z,
+    // DROP x->y (the dep is gone from the new lockfile). A higher node@v5 drives the
+    // batch MAX (the dropped edge closes at MAX — production heterogeneous shape). The
+    // evicting batch is what triggers the identity-seeded readded-open probe.
+    let mut reingest = make_changeset(
+        scope.clone(),
+        vec![
+            dep_package("deps-package--Cargo--x--1-0-0", v3),
+            dep_package("deps-package--Cargo--y--1-0-0", v3),
+            dep_package("deps-package--Cargo--z--1-0-0", v3),
+            make_node(&artifact, "dep-higher", v5),
+        ],
+    );
+    reingest
+        .edges
+        .push(depends_on(&pkg_x.core.id, &pkg_z.core.id, v3));
+    reingest.evict_file_paths.push("Cargo.lock".into());
+    store.apply(reingest).await.expect("re-ingest applies");
+
+    // Every package node is PRESENT at HEAD (packages are kept, not retired).
+    for id in [&pkg_x.core.id, &pkg_y.core.id, &pkg_z.core.id] {
+        store
+            .get_node(&scope, id)
+            .await
+            .expect("kept deps.Package survives the re-ingest");
+    }
+
+    // THE fixB4 DISCRIMINATOR: exactly ONE open dep edge remains — the RE-STATED
+    // x->z. The dropped x->y `depends_on` edge is CLOSED; pre-fix it stayed OPEN.
+    let open_edges: Vec<_> = store
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .map(|r| r.expect("edge stream item"))
+        .collect()
+        .await;
+    assert_eq!(
+        open_edges.len(),
+        1,
+        "dropped x->y depends_on must close; restated x->z survives, found {open_edges:?}"
+    );
+    let survivor = &open_edges[0];
+    assert!(
+        survivor.from == pkg_x.core.id
+            && survivor.to == pkg_z.core.id
+            && survivor.relation_kind.as_deref() == Some("depends_on"),
+        "the one surviving open edge must be the restated depends_on x->z, got {survivor:?}"
+    );
+}
+
+/// Port invariant (fixB / sol-d1-8 — `windows_closed` honest count): a plain
+/// `apply` that RE-STATES a node's currently-OPEN window as PRE-CLOSED at the
+/// SAME `version_start` closes that window via the ON CONFLICT upsert (the open
+/// row's `version_end` NULL → set). `ApplyReport.windows_closed` must COUNT that
+/// real open→closed transition — pre-fix `close_open_node_window` returned 0 on
+/// its same-start branch, silently UNDER-reporting the close. Both backends.
+async fn samestart_preclosed_restatement_counts_windows_closed_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let c2 = Snapshot::committed(2).expect("c2");
+    let c3 = Snapshot::committed(3).expect("c3");
+
+    // Seed the identity OPEN at c2.
+    let x = make_node(&artifact, "wc-x", c2.value());
+    store
+        .apply(make_changeset(scope.clone(), vec![x.clone()]))
+        .await
+        .expect("seed x open@c2");
+
+    // Re-state the SAME start c2 as pre-closed [c2,c3): the upsert closes the open
+    // window in place — one real window close that must be counted.
+    let mut restate = make_node(&artifact, "wc-x", c2.value());
+    restate.version = SnapshotWindow::open(c2).close(c3).expect("close [c2,c3)");
+    let report = store
+        .apply(make_changeset(scope.clone(), vec![restate]))
+        .await
+        .expect("same-start pre-closed restatement applies");
+    assert_eq!(
+        report.windows_closed, 1,
+        "same-start close-via-upsert must count exactly one window_closed, got {}",
+        report.windows_closed
+    );
+
+    // The identity is ABSENT at HEAD (its window is now the closed [c2,c3)).
+    assert!(
+        matches!(
+            store.get_node(&scope, &x.core.id).await,
+            Err(StorageError::NodeNotFound { .. })
+        ),
+        "x must be absent at HEAD once its window is closed"
     );
 }
 

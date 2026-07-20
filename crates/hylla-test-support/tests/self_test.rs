@@ -17,8 +17,8 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use futures::stream::{self, BoxStream, StreamExt};
 use hylla_model::{
-    ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeQuery, Node, NodeId,
-    NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot, SnapshotPredicate,
+    ApplyReport, ArtifactRef, ChangeSet, Cursor, DriftFinding, Edge, EdgeFamily, EdgeQuery, Node,
+    NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot, SnapshotPredicate,
 };
 use hylla_storage::{ArtifactMeta, GraphHead, SnapshotVersion, Storage, StorageError, VectorIndex};
 
@@ -173,6 +173,35 @@ fn working_band_node_end_offender(cs: &ChangeSet) -> Option<NodeId> {
         .map(|n| n.core.id.clone())
 }
 
+/// MIRROR of the adapter's `INGEST_OWNED_OUTBOUND_KINDS` (apply.rs) — the
+/// `(edge_family, relation_kind)` pairs a structural re-ingest re-emits from a
+/// re-stated node, so the double's readded-open incident gate closes the SAME set the
+/// libsql backend does (DL-43 M4: faithful port mirror). `""` = the family's null
+/// verb. Kept as a parallel literal because `hylla-test-support` cannot see the
+/// adapter's private const; the D-group edge-owner column removes both copies (see
+/// open_questions). `(DependsOn,"depends_on")` = within-corpus lockfile dep edges
+/// (hylla-deps `nav.rs`, folded into the SAME evicting apply): a cargo-update
+/// re-ingest re-states `deps.Package` X but drops X→Y-old (fixB4). MUST stay
+/// byte-identical to the adapter const — the apply.rs rustdoc carries the exhaustive
+/// IN/EXCLUDED classification + maintenance invariant.
+const INGEST_OWNED_OUTBOUND_KINDS_MIRROR: &[(EdgeFamily, &str)] = &[
+    (EdgeFamily::Contains, ""),
+    (EdgeFamily::DependsOn, "imports"),
+    (EdgeFamily::DependsOn, "references"),
+    (EdgeFamily::DependsOn, "depends_on"),
+];
+
+/// True when `edge`'s kind is one the structural-ingest surface owns + re-emits —
+/// the double's readded-open outbound ownership gate (fixB QA-MAJOR). A
+/// cross-surface edge (concept `expresses`, retraction, rename alias) returns
+/// `false` and survives a re-ingest of its `from` node.
+fn ingest_owns_outbound_kind(edge: &Edge) -> bool {
+    let rk = edge.relation_kind.as_deref().unwrap_or("");
+    INGEST_OWNED_OUTBOUND_KINDS_MIRROR
+        .iter()
+        .any(|&(fam, kind)| fam == edge.edge_family && kind == rk)
+}
+
 /// Stages an eviction against the SCRATCH node/edge stores (AF7(a)/(b)/(e), WG1),
 /// mirroring the libsql adapter's `evict_paths` + `close_incident_edges`: closes
 /// the open NODE windows under each evicted `file_path` AND the incident EDGE
@@ -182,7 +211,15 @@ fn working_band_node_end_offender(cs: &ChangeSet) -> Option<NodeId> {
 /// owns the window close, so a heterogeneous batch never overlaps). A SAME-START
 /// restatement (open row and restated row share `version_start`) also skips the
 /// evict-close (M-D1 m1) — the in-place upsert owns it and a `close(c2)` on
-/// `open(c2)` would false-reject the shape the no-evict path accepts. Returns the
+/// `open(c2)` would false-reject the shape the no-evict path accepts. A node the
+/// EVICTING batch RE-STATES OPEN (present at HEAD) seeds the incident-edge close
+/// on its OUTBOUND endpoint ONLY — BY NODE IDENTITY, never by locator/file_path
+/// presence (fixB P1a: locator-less `code.File` nodes must seed too) — and ONLY
+/// for edge kinds the structural-ingest surface owns
+/// ([`ingest_owns_outbound_kind`], mirror of the adapter's
+/// `INGEST_OWNED_OUTBOUND_KINDS` — fixB / sol-d1-1 + QA-MAJOR): its
+/// DROPPED ingest-owned outbound edges close, while an inbound edge a sibling file
+/// declares OR a cross-surface edge (concept `expresses`) survives. Returns the
 /// window count closed.
 fn stage_evictions(
     rows: &mut [StoredRow],
@@ -217,6 +254,18 @@ fn stage_evictions(
         }
     }
     let mut evicted: BTreeSet<NodeId> = BTreeSet::new();
+    // Identities the EVICTING batch re-states OPEN (present at HEAD) — seed the
+    // OUTBOUND-only incident close BY NODE IDENTITY, never by locator/file_path
+    // presence (fixB P1a, mirror of the adapter's `evict_paths`): production
+    // `code.File`/anchor/cross-file nodes are locator-less, so path-keyed
+    // seeding never saw them and their dropped ingest-owned outbound edges
+    // stayed open. Gated on the eviction declaration — a non-evicting batch is
+    // an incremental write and must never retire non-restated edges.
+    let readded_present: BTreeSet<NodeId> = if cs.evict_file_paths.is_empty() {
+        BTreeSet::new()
+    } else {
+        readded_open.iter().map(|id| (*id).clone()).collect()
+    };
 
     for path in &cs.evict_file_paths {
         for row in rows.iter_mut() {
@@ -234,6 +283,10 @@ fn stage_evictions(
             }
             let id = row.node.core.id.clone();
             if readded_open.contains(&id) {
+                // `stage_node` owns closing its prior NODE window; its DROPPED
+                // outbound edges close via the identity-seeded `readded_present`
+                // probe (fixB P1a — seeded above from the batch, no path-keyed
+                // insert here).
                 continue;
             }
             let close_at = restated_close.get(&id).copied().unwrap_or(version);
@@ -260,7 +313,7 @@ fn stage_evictions(
         }
     }
 
-    if !evicted.is_empty() {
+    if !evicted.is_empty() || !readded_present.is_empty() {
         for edge_row in edges.iter_mut() {
             // Scope-FILTERED (F-D1 M4): the adapter's `close_incident_edges` scopes
             // its open-edge lookup to the batch scope; the incident set already
@@ -269,9 +322,19 @@ fn stage_evictions(
             if !edge_row.edge.version.is_open() || edge_row.edge.scope != cs.scope {
                 continue;
             }
-            let incident =
+            // RETIRED (absent) node → incident on EITHER endpoint at ANY
+            // provenance (every incident edge dangles); RE-ADDED (present) node →
+            // incident on the OUTBOUND (`from`) endpoint ONLY, AND only for edge
+            // kinds the structural-ingest surface OWNS (fixB QA-MAJOR ownership
+            // gate, mirror of the adapter's `INGEST_OWNED_OUTBOUND_KINDS`): a
+            // cross-surface edge (concept `expresses`) from a kept node is NOT a
+            // drop and must survive; an inbound edge a sibling file declares
+            // likewise survives.
+            let retired_incident =
                 evicted.contains(&edge_row.edge.from) || evicted.contains(&edge_row.edge.to);
-            if !incident {
+            let readded_incident = readded_present.contains(&edge_row.edge.from)
+                && ingest_owns_outbound_kind(&edge_row.edge);
+            if !retired_incident && !readded_incident {
                 continue;
             }
             // OUTCOME-AWARE (F-D1-2 item 2): only an OPEN-window batch edge
@@ -583,6 +646,12 @@ fn stage_node(
             })?;
             rows[idx].node.version = closed_window;
             closed = 1;
+        } else if node.version.version_end.is_some() {
+            // SAME `version_start` carrying a `version_end`: the (2) upsert closes
+            // the open window in place — a real open→closed transition the count
+            // must reflect (NO SILENT CAPS, fixB / sol-d1-8, mirror of the
+            // adapter's `close_open_node_window`).
+            closed = 1;
         }
     }
     // (2) UPSERT by (scope, id, version_start) regardless of open/closed — the
@@ -630,6 +699,11 @@ fn stage_edge(
                 }))
             })?;
             edges[idx].edge.version = closed_window;
+            closed = 1;
+        } else if edge.version.version_end.is_some() {
+            // SAME `version_start` carrying a `version_end`: the in-place upsert
+            // closes the open window — counted (fixB / sol-d1-8, mirror of the
+            // adapter's `close_open_edge_window`).
             closed = 1;
         }
     }

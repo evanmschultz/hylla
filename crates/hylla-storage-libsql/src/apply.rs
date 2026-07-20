@@ -535,11 +535,12 @@ fn reject_working_band(cs: &ChangeSet) -> Result<(), LibsqlError> {
 /// (`EdgeOpen`/`EdgeClose`), never a committed `apply`/`apply_cas` write. A
 /// working-band edge ARRIVING in this batch is therefore a MIS-ROUTED write, not
 /// legitimate working residue: `apply_cas` writes committed content, so it must
-/// refuse a working-band edge and send it back through the working-band leg. The
-/// edge promote/reconcile/abandon legs that re-stamp/sweep working edge rows LAND
-/// IN D3s-2 (until then working edge rows are mint-only — opened/closed, never
-/// committed); [`LibsqlStorage::promote_working`] + [`crate::reconcile`] still
-/// touch only the `nodes` table today.
+/// refuse a working-band edge and send it back through the working-band leg.
+/// [`LibsqlStorage::promote_working`] + [`crate::reconcile`] NOW re-stamp/sweep
+/// working EDGE rows too (D3s-2 landed — promote.rs edge leg + reconcile
+/// reopen-edge sweep). Edges stay mint-only (D3s-1a: no committed edge is closed
+/// INTO a band), so this committed-write reject is the only door that must still
+/// turn a working-band edge away.
 ///
 /// Applied to the `Structural` GDD arm, which EXEMPTS working-band NODES (the
 /// legitimate in-session edit path) via the `reject_working_band` skip but whose
@@ -983,7 +984,9 @@ async fn write_batch(
 /// Closes the version windows an eviction retires (AF7(a)/(b)/(e), WG1): the
 /// still-open NODE windows under each evicted `file_path` AND the incident EDGE
 /// windows anchored to those retired nodes. Runs BEFORE this batch's own upserts
-/// (which is why re-added identities are handled specially). Returns the total
+/// (which is why re-added identities are handled specially). Also seeds the
+/// OUTBOUND incident close for every node the batch re-states open, BY NODE
+/// IDENTITY (fixB P1a — see [`close_incident_edges`]). Returns the total
 /// window count closed.
 ///
 /// PER-ROW, not a blanket `UPDATE ... SET version_end = ?`, with a per-identity
@@ -1037,8 +1040,32 @@ async fn evict_paths(
                 .or_insert(n.version.version_start);
         }
     }
-    // Node ids this eviction actually retired — the incident-edge seed set.
+    // Node ids this eviction actually RETIRED (absent at HEAD) — seeds the
+    // incident-edge close on BOTH endpoints (a retired node dangles either way).
     let mut evicted: BTreeSet<String> = BTreeSet::new();
+    // Node ids the batch RE-STATES OPEN (KEPT at HEAD) in an EVICTING batch —
+    // seeds the incident-edge close on the OUTBOUND endpoint ONLY (fixB /
+    // sol-d1-1). Edge liveness is decided by edge RESTATEMENT, not node
+    // eviction: a re-ingest that KEEPS node A but DROPS edge A→B must close
+    // A→B — both endpoints live, so the read-side dangling filter cannot drop
+    // it. Only outbound (`from_id`) edges are this batch's to retire; an
+    // inbound edge a sibling file still declares must survive.
+    //
+    // SEEDED BY NODE IDENTITY, never by locator/file_path presence (fixB P1a):
+    // production `code.File`/anchor/cross-file nodes are LOCATOR-LESS
+    // (`file_path` NULL — hylla-ingest builder `file_node`), so the old
+    // path-keyed seeding never saw the re-added file node and its dropped
+    // `imports`/`contains` edges stayed OPEN forever — the exact class this
+    // close exists for. A kept node is "present" because the batch re-states
+    // it open, irrespective of locator. Gated on the eviction declaration: a
+    // batch with no `evict_file_paths` is an incremental write (GDD/concept/
+    // enrichment), NOT an authoritative per-file restatement, and must never
+    // retire non-restated edges.
+    let readded_present: BTreeSet<String> = if cs.evict_file_paths.is_empty() {
+        BTreeSet::new()
+    } else {
+        readded_open.iter().map(|id| (*id).to_string()).collect()
+    };
 
     for path in &cs.evict_file_paths {
         // Drain the open rows under the path FIRST (no reentrant statement on
@@ -1063,6 +1090,11 @@ async fn evict_paths(
             // a mid-session GDD edit under an evicted path is advance_working's.
             reject_working_clobber(&node_id, open_start, "evict")?;
             if readded_open.contains(node_id.as_str()) {
+                // apply_node owns closing this identity's prior NODE window at its
+                // OWN new version (closing here at the batch MAX would open the
+                // AF7(a) overlap). Its DROPPED outbound edges close via the
+                // identity-seeded `readded_present` probe (fixB P1a — seeded
+                // above from the batch, no path-keyed insert here).
                 continue;
             }
             // Restated identity closes at its own `version_start`; every other at
@@ -1104,12 +1136,116 @@ async fn evict_paths(
         }
     }
 
-    if !evicted.is_empty() {
-        windows_closed +=
-            close_incident_edges(tx, cs, scope_kind, artifact_id, branch, version, &evicted)
-                .await?;
+    if !evicted.is_empty() || !readded_present.is_empty() {
+        windows_closed += close_incident_edges(
+            tx,
+            IncidentCloseCtx {
+                cs,
+                scope_kind,
+                artifact_id,
+                branch,
+                version,
+                evicted: &evicted,
+                readded_present: &readded_present,
+            },
+        )
+        .await?;
     }
     Ok(windows_closed)
+}
+
+/// Structural-ingest-OWNED OUTBOUND edge kinds — the `(edge_family, relation_kind)`
+/// pairs a structural re-ingest RE-EMITS from nodes it re-states (code/doc/chunk
+/// file+decl nodes AND `deps.Package` nodes), so a non-restated one is a genuine
+/// DROP the readded-open incident close must retire (fixB QA-MAJOR + fixB4). `""`
+/// relation_kind = the family's null verb ([`EdgeFamily::Contains`]).
+///
+/// SINGLE SOURCE for the readded-open ownership gate (no scattered literals);
+/// hylla-test-support's self-test keeps a byte-identical
+/// `INGEST_OWNED_OUTBOUND_KINDS_MIRROR` (DL-43 M4 faithful port double) — the two
+/// MUST move together.
+///
+/// # COMPLETENESS — EXHAUSTIVE classification of EVERY outbound
+/// `(edge_family, relation_kind)` any structural-ingest-folded surface authors FROM
+/// a node a re-ingest re-states. Silent omission of a re-emitted kind = this EXACT
+/// bug class (stale edge left OPEN at HEAD after a re-ingest drops it).
+///
+/// IN (re-emitted each ingest from a re-stated node ⇒ a drop must retire):
+/// - `("contains","")` — code/doc/chunk `Contains` (builder `code.rs`, `doc.rs`,
+///   `chunk.rs`, `docload.rs`), authored FROM the file/parent node.
+/// - `("depends_on","imports")` — cross-file import edges (builder `code.rs`),
+///   authored FROM the file node.
+/// - `("depends_on","references")` — cross-file reference edges (builder `code.rs`),
+///   authored FROM the decl node.
+/// - `("depends_on","depends_on")` — within-corpus lockfile dep edges (hylla-deps
+///   `nav.rs` `DEPENDS_ON_KIND`, folded via `surfaces/lockfile` into the SAME
+///   evicting `apply`), authored FROM the STABLE `deps.Package` node. A cargo-update
+///   re-ingest re-states package X (stable `dep_package_id` ⇒ `readded_present`) but
+///   the lockfile now DROPS X→Y-old; before fixB4 that stale `depends_on` stayed OPEN
+///   at HEAD forever. Falsifier-safe: the lockfile walker re-states ALL current dep
+///   edges each ingest, so the batch-restatement skip protects the live ones.
+///
+/// EXCLUDED (a re-ingest never re-states these ⇒ they MUST survive; true reason each):
+/// - `("depends_on","renamed-to")` — rename alias (builder `code.rs`/`doc.rs`
+///   `rename_edge`), authored FROM the KEPT stable decl id but PERSISTENT-BY-DESIGN
+///   (HYLLA.md §1 "rename alias edges"): the slug registry makes the next stable
+///   re-ingest resolve `Stable` and NOT re-state the alias, so restatement-keyed
+///   retirement would erase rename history one ingest after every rename.
+/// - `("depends_on", "retracts"|"corrects"|"concern"|"reinstates")` — retraction verb
+///   edges (`retraction/apply.rs`), authored FROM an `external.RetractionNotice` node
+///   in the retraction pipeline's OWN `apply`; a structural code/doc re-ingest never
+///   re-states a notice node (never `readded_present` here). Cross-surface, must survive.
+/// - `("depends_on","flags")` — dep-drift / SARIF finding edges (hylla-deps `join.rs`,
+///   hylla-checks), authored FROM a `deps.Finding`/finding node in a separate JOIN
+///   landing pass; never re-stated by a structural re-ingest.
+/// - concept `expresses`/`analogous-to` (hylla-concept) — cross-surface, authored FROM
+///   concept nodes a structural ingest never re-states.
+/// - `defines_value_of` (any verb) — NOT EMITTED by any ingest surface yet; adding an
+///   emitter FROM a re-stated node must revisit this const.
+///
+/// WHY an allowlist and not the `algo_provenance` column: structural ingest spreads
+/// its edges across MANY provenance namespaces (`hylla-ingest.*`, `retraction-ingest@*`,
+/// `structural-ingest@*`, `hylla-deps@*`) with version suffixes, so no single
+/// provenance prefix cleanly separates ingest-owned from cross-surface — the schema
+/// has NO usable single ownership discriminator column. D-GROUP FOLLOW-UP (see
+/// open_questions): a dedicated edge-owner/surface discriminator COLUMN on `edges`
+/// retires both this const and its self-test mirror.
+///
+/// MAINTENANCE INVARIANT: any NEW ingest-folded outbound `(edge_family,
+/// relation_kind)` emitted FROM a re-stated node ⇒ MUST be classified here — added to
+/// the IN list, or documented EXCLUDED above with its true survival reason. Silent
+/// omission = this exact bug class.
+const INGEST_OWNED_OUTBOUND_KINDS: &[(&str, &str)] = &[
+    ("contains", ""),
+    ("depends_on", "imports"),
+    ("depends_on", "references"),
+    ("depends_on", "depends_on"),
+];
+
+/// Immutable scope + seed inputs for [`close_incident_edges`], bundled into ONE
+/// struct so the fn stays under the arg-count lint WITHOUT an `#[allow]` (fixB
+/// QA / sol-d1-c). The two seed sets carry DISTINCT probe semantics documented on
+/// [`close_incident_edges`]: `evicted` = retired (absent-at-HEAD) → both endpoints,
+/// any provenance; `readded_present` = batch-restated-open (identity-seeded,
+/// evicting batches only) → OUTBOUND only, gated to
+/// [`INGEST_OWNED_OUTBOUND_KINDS`].
+struct IncidentCloseCtx<'a> {
+    /// The batch being applied — its `edges` decide which incident edges the batch
+    /// RE-OPENS/RE-STATES (skipped here, [`apply_edge`]'s to close).
+    cs: &'a ChangeSet,
+    /// Scope-triple columns keying the `edges` table probe.
+    scope_kind: &'a str,
+    artifact_id: &'a str,
+    branch: &'a str,
+    /// Batch MAX snapshot — the close version for every incident edge with no
+    /// per-identity restatement row.
+    version: Snapshot,
+    /// Retired (absent-at-HEAD) node ids — probe BOTH endpoints, ANY provenance.
+    evicted: &'a BTreeSet<String>,
+    /// Node ids the evicting batch re-states OPEN (identity-seeded, fixB P1a —
+    /// locator-less `code.File` nodes included) — probe OUTBOUND only, and ONLY
+    /// ingest-owned edge kinds, so cross-surface edges survive.
+    readded_present: &'a BTreeSet<String>,
 }
 
 /// Closes open EDGE windows incident to a node this eviction retired (WG1 /
@@ -1127,15 +1263,43 @@ async fn evict_paths(
 /// (open row also at c2) SKIPS the close (M-D1 m1) — `apply_edge`'s in-place upsert
 /// owns it, and `close(c2)` on `open(c2)` would false-reject; every other incident
 /// edge closes at the batch MAX.
+///
+/// SEEDED BY TWO sets, distinct probe direction (fixB / sol-d1-1): `evicted`
+/// nodes are ABSENT at HEAD, so BOTH endpoints (`from_id` + `to_id`) are probed at
+/// ANY provenance (a retired node dangles every incident edge, WG1/AF7(e));
+/// `readded_present` nodes are KEPT by the evicting batch (re-stated open,
+/// IDENTITY-seeded from the batch itself — locator-less `code.File`/anchor/
+/// cross-file nodes included, fixB P1a), so ONLY `from_id` (OUTBOUND) is probed
+/// AND only edges whose kind the structural-ingest surface OWNS + re-emits
+/// ([`INGEST_OWNED_OUTBOUND_KINDS`]) are closed — the re-ingest is authoritative
+/// over the edges IT authors FROM its nodes, never edges a sibling file
+/// (`imports` INTO them) OR a DIFFERENT surface declares. **Invariant: edge
+/// liveness by RESTATEMENT, scoped to ingest-owned families** — a cross-surface
+/// edge (hylla-concept `expresses`, a retraction notice edge, a rename alias) is
+/// not restated by a structural re-ingest and MUST survive; both its endpoints
+/// stay live, so the read-side dangling filter cannot drop it either. Before the
+/// fix a re-added-open node was skipped entirely (dropped OUTBOUND ingest edge
+/// stayed OPEN forever); the naive fix (close EVERY outbound edge) was
+/// PROVENANCE-BLIND — it retired concept-authored `expresses` edges the ingest
+/// never touched (fixB QA-MAJOR); the path-keyed fix seeded off the open row's
+/// `file_path` — NULL for every production file node — so the flagship dropped
+/// `imports` class stayed unreachable (fixB P1a).
+///
+/// # Panics on unknown kinds? No — the gate is an ALLOWLIST membership test, so an
+/// edge kind ingest does not own simply survives (the safe direction).
 async fn close_incident_edges(
     tx: &Transaction,
-    cs: &ChangeSet,
-    scope_kind: &str,
-    artifact_id: &str,
-    branch: &str,
-    version: Snapshot,
-    evicted: &BTreeSet<String>,
+    ctx: IncidentCloseCtx<'_>,
 ) -> Result<u64, LibsqlError> {
+    let IncidentCloseCtx {
+        cs,
+        scope_kind,
+        artifact_id,
+        branch,
+        version,
+        evicted,
+        readded_present,
+    } = ctx;
     // Per-evicted-node INDEXED lookups (F-D1 MIN-2), replacing the old
     // full-scope open-edge scan: for each retired node id, probe the open edges
     // it anchors on BOTH endpoints (`from_id` rides idx_edges_identity, `to_id`
@@ -1146,15 +1310,27 @@ async fn close_incident_edges(
     let mut seen: BTreeSet<(String, String, String, String, i64)> = BTreeSet::new();
     // Each target carries its per-identity close version (DL-63 ruling 2).
     let mut targets: Vec<(String, String, String, String, i64, Snapshot)> = Vec::new();
-    for node_id in evicted {
-        for column in ["from_id", "to_id"] {
+    // RETIRED (absent) nodes probe BOTH endpoints at ANY provenance; RE-ADDED
+    // (present) nodes probe OUTBOUND (`from_id`) ONLY and gate on ingest ownership
+    // (`ingest_owned_only`) — see the fn doc (fixB / sol-d1-1 + QA-MAJOR). `seen`
+    // dedupes across passes, so a node somehow in both is harmless.
+    let probes = evicted
+        .iter()
+        .map(|id| (id.as_str(), &["from_id", "to_id"][..], false))
+        .chain(
+            readded_present
+                .iter()
+                .map(|id| (id.as_str(), &["from_id"][..], true)),
+        );
+    for (node_id, columns, ingest_owned_only) in probes {
+        for &column in columns {
             let sql = format!(
                 "SELECT from_id, to_id, edge_family, relation_kind, version_start FROM edges
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
                    AND {column} = ?4 AND version_end IS NULL"
             );
             let mut rows = tx
-                .query(&sql, (scope_kind, artifact_id, branch, node_id.as_str()))
+                .query(&sql, (scope_kind, artifact_id, branch, node_id))
                 .await?;
             while let Some(row) = rows.next().await? {
                 let from_id: String = row.get(0)?;
@@ -1162,6 +1338,20 @@ async fn close_incident_edges(
                 let edge_family: String = row.get(2)?;
                 let relation_kind: String = row.get(3)?;
                 let open_start: i64 = row.get(4)?;
+                // Ownership gate (fixB QA-MAJOR): a re-added-OPEN node's outbound
+                // probe retires ONLY edge kinds the structural-ingest surface OWNS
+                // + re-emits. A cross-surface edge (concept `expresses`, retraction,
+                // rename alias) it never authored is not a DROP — its endpoint is
+                // live at HEAD, so it must survive the re-ingest. Retired-node
+                // (evicted) probes skip the gate: those endpoints are ABSENT, so
+                // every incident edge genuinely dangles.
+                if ingest_owned_only
+                    && !INGEST_OWNED_OUTBOUND_KINDS
+                        .iter()
+                        .any(|&(fam, rk)| fam == edge_family && rk == relation_kind)
+                {
+                    continue;
+                }
                 let key = (
                     from_id.clone(),
                     to_id.clone(),
@@ -1595,8 +1785,16 @@ async fn apply_node(
     let node_id = node.core.id.as_str();
     let new_start = node.version.version_start.value();
 
-    let closed =
-        close_open_node_window(tx, scope_kind, artifact_id, branch, node_id, new_start).await?;
+    let closed = close_open_node_window(
+        tx,
+        scope_kind,
+        artifact_id,
+        branch,
+        node_id,
+        new_start,
+        node.version.version_end.map(Snapshot::value),
+    )
+    .await?;
 
     let file_path = node
         .core
@@ -1700,6 +1898,7 @@ async fn apply_edge(
         edge_family,
         relation_kind,
         new_start,
+        edge.version.version_end.map(Snapshot::value),
     )
     .await?;
 
@@ -1743,7 +1942,11 @@ async fn apply_edge(
 }
 
 /// Looks up the single open row (if any) for a node identity and, when the
-/// new write is strictly forward of it, closes it. Returns 0/1 closed rows.
+/// new write is strictly forward of it, closes it. A SAME-`version_start` write
+/// runs no close here, but if it carries a `version_end` (`new_end`) the caller's
+/// ON CONFLICT upsert closes the window in place — counted as 1 so `windows_closed`
+/// never under-reports that real open→closed transition (fixB / sol-d1-8).
+/// Returns 0/1 closed rows.
 ///
 /// This performs the forward-only check EXPLICITLY (via
 /// [`SnapshotWindow::close`], the domain model's own guard) rather than
@@ -1770,6 +1973,7 @@ async fn close_open_node_window(
     branch: &str,
     node_id: &str,
     new_start: i64,
+    new_end: Option<i64>,
 ) -> Result<u64, LibsqlError> {
     let mut rows = tx
         .query(
@@ -1792,9 +1996,13 @@ async fn close_open_node_window(
     reject_working_clobber(node_id, open_start, "committed node apply")?;
 
     if open_start == new_start {
-        // A re-apply of the SAME version is idempotent in-place via the
-        // caller's `ON CONFLICT` upsert, not a window close.
-        return Ok(0);
+        // SAME `version_start`: no separate close runs here — the caller's
+        // `ON CONFLICT` upsert rewrites the row in place. But if the incoming row
+        // carries a `version_end` while the open row had none, that upsert
+        // TRANSITIONS the window open→closed, a real close the count must reflect
+        // (NO SILENT CAPS, fixB / sol-d1-8). A same-start re-OPEN (`new_end` None)
+        // is genuinely idempotent → 0.
+        return Ok(u64::from(new_end.is_some()));
     }
 
     // Enforce forward-only via the domain model's own guard — never a raw
@@ -1823,7 +2031,8 @@ async fn close_open_node_window(
 /// on the edge identity tuple `(from_id, to_id, edge_family, relation_kind)`
 /// instead of a single `node_id`. See that function's doc comment for why the
 /// open row is looked up and validated explicitly rather than relying on a
-/// raw `<` filter.
+/// raw `<` filter, AND for why a same-start row carrying `new_end` counts as a
+/// window close (the upsert transitions open→closed — fixB / sol-d1-8).
 ///
 /// # Errors
 /// [`LibsqlError::Snapshot`] under the same condition as
@@ -1839,6 +2048,7 @@ async fn close_open_edge_window(
     edge_family: &str,
     relation_kind: &str,
     new_start: i64,
+    new_end: Option<i64>,
 ) -> Result<u64, LibsqlError> {
     let mut rows = tx
         .query(
@@ -1868,7 +2078,10 @@ async fn close_open_edge_window(
     reject_working_clobber(from_id, open_start, "committed edge apply")?;
 
     if open_start == new_start {
-        return Ok(0);
+        // Mirror of `close_open_node_window`: a same-start row carrying a
+        // `version_end` is closed in place by the caller's upsert (count it,
+        // fixB / sol-d1-8); a same-start re-open is idempotent (0).
+        return Ok(u64::from(new_end.is_some()));
     }
 
     SnapshotWindow::open(Snapshot::new(open_start)).close(Snapshot::new(new_start))?;
@@ -1898,7 +2111,8 @@ async fn close_open_edge_window(
 #[cfg(test)]
 mod tests {
     use hylla_model::{
-        ArtifactRef, Enrichment, EnrichmentStatus, NodeCore, NodeIdBuilder, Scope, SnapshotWindow,
+        ArtifactRef, EdgeFamily, Enrichment, EnrichmentStatus, HashHex, NodeCore, NodeIdBuilder,
+        Scope, SnapshotWindow,
     };
     use pretty_assertions::assert_eq;
 
@@ -4212,5 +4426,122 @@ mod tests {
         let head = storage.get_node(&scope, &id).await.expect("HEAD");
         assert_eq!(head.version.version_start, Snapshot::new(1));
         assert_eq!(head.core.veracity, None, "the rejected CAS set nothing");
+    }
+
+    /// A locator-less node under `artifact()` named `segment`, opened at
+    /// `version` — a plain edge endpoint for the clobber-reachability test.
+    fn plain_node(segment: &str, version: i64) -> Node {
+        let a = artifact();
+        let mut n = node_at(version);
+        n.core.id = NodeIdBuilder::new(&a).segment(segment).build();
+        n.core.name = segment.into();
+        n
+    }
+
+    /// A byte-addressable node at `src/lib.rs` opened at `snapshot`, named by
+    /// `segment` — the located seed the readded-open incident-edge close evicts +
+    /// re-adds.
+    fn located_lib_node(segment: &str, snapshot: i64) -> Node {
+        let a = artifact();
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&a).segment(segment).build(),
+                scope: Scope::Artifact(a),
+                kind: "code.Function".into(),
+                name: segment.into(),
+                locator: Some(Locator {
+                    file_path: String::from("src/lib.rs").into(),
+                    start_byte: 0,
+                    end_byte: 10,
+                    start_line: 1,
+                    start_col: 0,
+                    end_line: 1,
+                    end_col: 10,
+                    region_hash: HashHex::parse("ef46db3751d8e999").expect("hash"),
+                    file_raw_hash: HashHex::parse("ea797be75ac87c05").expect("hash"),
+                    file_norm_hash: HashHex::parse("eff696b098387009").expect("hash"),
+                }),
+                content: Some(segment.to_string()),
+                veracity: None,
+            },
+            version: SnapshotWindow::open(Snapshot::new(snapshot)),
+            enrichment: None,
+        }
+    }
+
+    /// fixB QA-MAJOR fail-loud (DL-70 item b), newly REACHABLE via the
+    /// readded-open outbound probe: a re-ingest that RE-ADDS a KEPT node whose
+    /// OUTBOUND ingest-owned edge is a LIVE GDD working open row must REJECT the
+    /// whole `apply` through [`reject_working_clobber`] (in
+    /// [`close_incident_edges`]) — a committed apply must never close an in-flight
+    /// working edit into the committed band (advance/promote_working own that
+    /// band). Pre-fix the kept node was skipped in `evict_paths`, so its working
+    /// edge was never probed; the outbound-close fix makes this clobber guard
+    /// reachable, and this locks it as a typed [`LibsqlError::CasDrift`] naming the
+    /// node, ZERO writes (rollback leaves the working edge open).
+    #[tokio::test]
+    async fn reingest_readded_node_with_live_working_outbound_edge_is_rejected() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let committed2 = Snapshot::committed(2).unwrap().value();
+        let committed3 = Snapshot::committed(3).unwrap().value();
+        // A LIVE GDD working open snapshot (band N>=1, off a committed boundary).
+        let working = Snapshot::committed(1).unwrap().value() + 7;
+
+        let kept = located_lib_node("wkeep", committed2);
+        let target = plain_node("wtarget", committed2);
+        // Ingest-OWNED (imports) outbound edge FROM kept, opened in the WORKING
+        // band — seeded raw (the public working-band guard forbids real writers).
+        let working_edge = Edge {
+            from: kept.core.id.clone(),
+            to: target.core.id.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("imports".into()),
+            scope: scope.clone(),
+            algo_provenance: "hylla-ingest.xfile_imports@0.2.0".into(),
+            confidence: 0.9,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(Snapshot::new(working)),
+        };
+        storage
+            .seed_raw(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![kept.clone(), target],
+                edges: vec![working_edge],
+            })
+            .await
+            .expect("seed kept+target+working outbound edge raw");
+
+        // Re-ingest src/lib.rs: RE-ADD kept OPEN at committed(3). The kept node's
+        // live working outbound imports edge is now probed by
+        // `close_incident_edges` and must trip the clobber guard.
+        let reingest = ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: vec!["src/lib.rs".into()],
+            nodes: vec![located_lib_node("wkeep", committed3)],
+            edges: Vec::new(),
+        };
+        let err = storage
+            .apply(reingest)
+            .await
+            .expect_err("re-ingest clobbering a live working outbound edge must be rejected");
+        assert!(
+            matches!(&err, LibsqlError::CasDrift { id, .. } if *id == kept.core.id),
+            "typed CasDrift naming the kept node whose working edge would clobber, got {err:?}"
+        );
+
+        // Fail-loud = ZERO effect: the working edge is still OPEN at its start.
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT COUNT(*) FROM edges WHERE version_start = ?1 AND version_end IS NULL",
+                [working],
+            )
+            .await
+            .expect("count query");
+        let open: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
+        assert_eq!(open, 1, "the live working edge must remain open (rollback)");
     }
 }
