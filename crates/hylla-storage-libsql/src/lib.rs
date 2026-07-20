@@ -274,6 +274,27 @@ pub enum LibsqlError {
         band: i64,
     },
 
+    /// `promote_working` was asked to promote a band AHEAD of the artifact's
+    /// current session band `max(head_committed_band, 1)` (DL-73 ruling 2
+    /// session-band authority, extended to the promote door). A promote commits
+    /// EXACTLY the session band; a band above it (`promote(100)` over head `1`)
+    /// re-stamps ZERO working rows yet records a phantom `committed(N+1)` mapping
+    /// that BRICKS the artifact (all later `max(head,1)+1` promotes fall below
+    /// the phantom head → permanent `SnapshotVersionConflict`). LOUD zero-write
+    /// reject (executed sol-d3s-1 shape). The below-session case stays
+    /// [`LibsqlError::SnapshotVersionConflict`] (occupied truth). Mirrors
+    /// [`hylla_storage::StorageError::PromoteBandLeapfrog`].
+    #[error(
+        "promote_working rejected: band {band} is ahead of the current session band {session_band} \
+         (a promote commits exactly the session band max(head, 1))"
+    )]
+    PromoteBandLeapfrog {
+        /// The offending band the caller asked to promote (`> session_band`).
+        band: i64,
+        /// The artifact's current session band `max(head_committed_band, 1)`.
+        session_band: i64,
+    },
+
     /// An adapter-internal libsql failure (driver, SQL syntax, IO).
     #[error("libsql backend error: {0}")]
     Backend(#[from] libsql::Error),
@@ -378,6 +399,9 @@ impl From<LibsqlError> for hylla_storage::StorageError {
             }
             LibsqlError::PromoteBandInvalid { band } => {
                 hylla_storage::StorageError::PromoteBandInvalid { band }
+            }
+            LibsqlError::PromoteBandLeapfrog { band, session_band } => {
+                hylla_storage::StorageError::PromoteBandLeapfrog { band, session_band }
             }
             other => hylla_storage::StorageError::Backend(Box::new(other)),
         }

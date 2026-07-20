@@ -270,6 +270,31 @@ pub enum StorageError {
         band: i64,
     },
 
+    /// [`crate::traits::Storage::promote_working`] was asked to promote a band
+    /// AHEAD of the artifact's current session band (DL-73 ruling 2 session-band
+    /// authority, extended to the promote door). The promoted working band `N`
+    /// MUST equal the current session band `max(head_committed_band, 1)` — the
+    /// ONLY band `advance`/`apply_cas` will mint working rows into. `band` above
+    /// that session band (e.g. `promote(100)` over head `1`) matches ZERO
+    /// working rows on re-stamp/delete, yet its `snapshot_versions` mapping at
+    /// `committed(N+1)` would advance head to a phantom band — BRICKING the
+    /// artifact (every subsequent `max(head,1)+1` promote then lands below the
+    /// phantom head → permanent `SnapshotVersionConflict`). Loud, zero-write
+    /// reject; the below-session case (`band < session_band`) stays
+    /// [`StorageError::SnapshotVersionConflict`] (target committed truth already
+    /// occupied). Callers branch on the VARIANT, never `Display`.
+    #[error(
+        "promote_working rejected: band {band} is ahead of the current session band {session_band} \
+         (a promote commits exactly the session band max(head, 1))"
+    )]
+    PromoteBandLeapfrog {
+        /// The offending band the caller asked to promote (`> session_band`).
+        band: i64,
+        /// The artifact's current session band `max(head_committed_band, 1)` —
+        /// the only band a promote may commit.
+        session_band: i64,
+    },
+
     /// An adapter-internal failure (transport, driver, serialization) that
     /// callers cannot branch on by variant — wrapped opaquely so this crate
     /// never needs to depend on `libsql`/driver crates to express it.

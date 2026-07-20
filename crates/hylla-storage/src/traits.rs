@@ -646,7 +646,9 @@ pub enum WorkingSetOp {
     Open(WorkingOpen),
     /// Open the FIRST working row for an EDGE identity that has NO open row (a
     /// mid-session relationship create / move-dest re-link, D3s-1a) — see
-    /// [`WorkingEdgeOpen`]. MINT-ONLY until D3s-2 wires promote/reconcile.
+    /// [`WorkingEdgeOpen`]. D3s-2 wired the edge leg through
+    /// [`Storage::promote_working`]/reconcile: an open working edge row
+    /// re-stamps to `committed(N+1)` on promote alongside the node leg.
     EdgeOpen(WorkingEdgeOpen),
     /// Close an EDGE identity's open working window at `working(N, next seq)`
     /// with NO successor row (a mid-session relationship delete, D3s-1a) — see

@@ -74,6 +74,13 @@ impl LibsqlStorage {
     ///   committed(N+1) is not STRICTLY forward of the artifact's committed HEAD
     ///   band (DL-72 ruling 2 forward guard: a non-forward promote would rewrite
     ///   existing committed truth; zero writes, same typed variant).
+    /// - [`LibsqlError::PromoteBandLeapfrog`] if `req.band` is AHEAD of the
+    ///   current session band `max(head_band, 1)` (DL-73 ruling 2, session-band
+    ///   authority on the promote door): a band above the session mints no rows
+    ///   yet would record a phantom `committed(N+1)` mapping that bricks head.
+    ///   Zero writes (rejected before the mapping insert).
+    /// - [`LibsqlError::PromoteBandInvalid`] if `req.band < 1` (not a real GDD
+    ///   working band; DL-70 ruling 2).
     /// - [`LibsqlError::Snapshot`] on `committed(N+1)` band overflow.
     /// - [`LibsqlError::Backend`] on a libsql driver failure — the transaction
     ///   drops uncommitted.
@@ -133,6 +140,33 @@ impl LibsqlStorage {
             return Err(LibsqlError::SnapshotVersionConflict {
                 artifact: req.artifact,
                 snapshot: committed_snapshot.value(),
+            });
+        }
+
+        // LEAPFROG GUARD (DL-73 ruling 2 session-band authority, extended to the
+        // promote door): the promoted working band `req.band` MUST equal the
+        // CURRENT session band `max(head_band, 1)` — the ONLY band advance/
+        // apply_cas mint working rows into (mint-door authority). The backward
+        // guard above rejects `req.band < session_band` (target committed truth
+        // occupied → SnapshotVersionConflict); THIS rejects `req.band >
+        // session_band`: a band AHEAD of the session (e.g. `promote(100)` over
+        // head `1`, or `promote(head+1)` before head advances) whose working
+        // rows can NEVER legally exist. Such a promote re-stamps/deletes ZERO
+        // rows yet its `snapshot_versions` INSERT below would record a phantom
+        // mapping at `committed(N+1)`, advancing head to a band no session ever
+        // filled and permanently BRICKING the artifact — every subsequent
+        // `max(head,1)+1` promote then lands at/below the phantom head and
+        // conflicts forever (executed sol-d3s-1 shape: promote(band=100) over
+        // head 1 committed empty, head becomes 101). Typed zero-write reject
+        // BEFORE the mapping insert; distinct variant (NOT SnapshotVersion
+        // conflict — nothing is occupied here, the band is simply un-mintable).
+        // `band < 1` is already dead at the working-band guard above, so the
+        // legal band is EXACTLY `session_band`.
+        let session_band = head_band.max(1);
+        if req.band > session_band {
+            return Err(LibsqlError::PromoteBandLeapfrog {
+                band: req.band,
+                session_band,
             });
         }
 
@@ -718,7 +752,10 @@ mod tests {
     }
 
     /// Promotion is branch-scoped: a same-band working row on a DIFFERENT branch
-    /// is untouched (the interval predicate is keyed by artifact+branch).
+    /// is untouched (the interval predicate is keyed by artifact+branch). The
+    /// fixture opens at BAND 1 over an empty head (session band `max(0,1) = 1`,
+    /// the ratified band-0-corpus session) — DL-74: a band-2 open over head 0 is
+    /// the illegal leapfrog shape the session-band promote guard now rejects.
     #[tokio::test]
     async fn promote_does_not_touch_other_branch_working_rows() {
         let store = LibsqlStorage::open_in_memory().await.expect("open");
@@ -729,7 +766,7 @@ mod tests {
             &store,
             &main,
             "n",
-            Snapshot::working(2, 1).unwrap().value(),
+            Snapshot::working(1, 1).unwrap().value(),
             "main-w",
         )
         .await;
@@ -737,7 +774,7 @@ mod tests {
             &store,
             &dev,
             "n",
-            Snapshot::working(2, 1).unwrap().value(),
+            Snapshot::working(1, 1).unwrap().value(),
             "dev-w",
         )
         .await;
@@ -745,7 +782,7 @@ mod tests {
         let report = store
             .promote_working(PromoteWorking {
                 artifact: main.clone(),
-                band: 2,
+                band: 1,
                 version: None,
                 label: None,
                 git_hash: None,
@@ -754,7 +791,7 @@ mod tests {
             .expect("promote main");
         assert_eq!(report.rows_promoted, 1);
 
-        // dev's working row is untouched at working(2,1).
+        // dev's working row is untouched at working(1,1).
         let mut rows = store
             .conn
             .query(
@@ -766,7 +803,7 @@ mod tests {
         let vs: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
         assert_eq!(
             vs,
-            Snapshot::working(2, 1).unwrap().value(),
+            Snapshot::working(1, 1).unwrap().value(),
             "dev branch untouched"
         );
     }
@@ -920,12 +957,14 @@ mod tests {
     #[tokio::test]
     async fn promote_with_no_first_edit_reports_zero_restamped() {
         let (store, a) = fresh().await;
-        // A brand-new working create (no committed predecessor to close).
+        // A brand-new working create (no committed predecessor to close). Band 1
+        // over an empty head (session band max(0,1) = 1) — DL-74: a band-2 open
+        // over head 0 is the illegal leapfrog shape the promote guard rejects.
         seed(
             &store,
             &a,
             "new",
-            Snapshot::working(2, 1).unwrap().value(),
+            Snapshot::working(1, 1).unwrap().value(),
             "created",
         )
         .await;
@@ -933,7 +972,7 @@ mod tests {
         let report = store
             .promote_working(PromoteWorking {
                 artifact: a.clone(),
-                band: 2,
+                band: 1,
                 version: None,
                 label: None,
                 git_hash: None,
@@ -1393,5 +1432,111 @@ mod tests {
             .await
             .expect("promote 2");
         assert_eq!(report.committed_snapshot, Snapshot::committed(3).unwrap());
+    }
+
+    /// LEAPFROG (DL-73 ruling 2 session-band authority on the promote door): a
+    /// band AHEAD of the current session band `max(head, 1)` is a typed reject
+    /// with ZERO writes. Over a committed(1) HEAD the session band is `1`, so
+    /// `head+1` (2), `head+2` (3), and the executed sol-d3s-1 `promote(100)`
+    /// shape are ALL leapfrogs. Pre-fix the sole `next_band <= head_band` guard
+    /// only bounded the LOWER side, so `promote(100)` over head 1 passed, empty-
+    /// re-stamped, recorded a phantom `committed(101)` mapping, and BRICKED the
+    /// artifact (head → 101, every later promote conflicts forever).
+    #[tokio::test]
+    async fn promote_rejects_leapfrog_band_zero_write() {
+        let (store, a) = fresh().await;
+        // A single committed(1) row → head band 1, session band max(1,1) = 1.
+        seed(
+            &store,
+            &a,
+            "keep",
+            Snapshot::committed(1).unwrap().value(),
+            "v0",
+        )
+        .await;
+
+        for band in [2_i64, 3, 100] {
+            let err = store
+                .promote_working(PromoteWorking {
+                    artifact: a.clone(),
+                    band,
+                    version: Some(ReleaseStamp::semver_bitpack(band)),
+                    label: Some("PHANTOM".into()),
+                    git_hash: None,
+                })
+                .await
+                .expect_err("band ahead of session must reject");
+            assert!(
+                matches!(
+                    err,
+                    LibsqlError::PromoteBandLeapfrog { band: b, session_band }
+                        if b == band && session_band == 1
+                ),
+                "band {band} over head 1 → PromoteBandLeapfrog{{session_band:1}}, got {err:?}"
+            );
+        }
+
+        // ZERO writes across every rejected leapfrog: the committed(1) row is
+        // byte-intact (still open at committed(1)) and NO phantom mapping exists.
+        let (total, open, open_start) = row_state(&store, id_of(&a, "keep").as_str()).await;
+        assert_eq!(
+            (total, open, open_start),
+            (1, 1, Some(Snapshot::committed(1).unwrap().value())),
+            "committed(1) HEAD untouched"
+        );
+        assert!(
+            store
+                .snapshot_versions(&a)
+                .await
+                .expect("mapping")
+                .is_empty(),
+            "no phantom mapping recorded for a leapfrog band"
+        );
+    }
+
+    /// EXACT session band passes at an arbitrary head (not just band 2): the
+    /// leapfrog guard rejects `> session_band`, never `== session_band`. Over a
+    /// committed(5) HEAD the session band is 5, so a first edit mints
+    /// working(5,1) and `promote(5)` commits committed(6) — proving the guard
+    /// does not over-reject the legal exact band.
+    #[tokio::test]
+    async fn promote_accepts_exact_session_band_at_higher_head() {
+        let (store, a) = fresh().await;
+        seed(
+            &store,
+            &a,
+            "n",
+            Snapshot::committed(5).unwrap().value(),
+            "v0",
+        )
+        .await;
+        let r = store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "n", 0, "v1"),
+                expected_snapshot: Snapshot::committed(5).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("first edit");
+        assert_eq!(
+            r.new_snapshot,
+            Snapshot::working(5, 1).unwrap(),
+            "first edit mints the session band 5 (== head)"
+        );
+
+        let report = store
+            .promote_working(PromoteWorking {
+                artifact: a.clone(),
+                band: 5,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("exact session band promotes");
+        assert_eq!(report.committed_snapshot, Snapshot::committed(6).unwrap());
+        assert_eq!(report.rows_promoted, 1, "the open working edit re-stamped");
+        let (_, _, open_start) = row_state(&store, id_of(&a, "n").as_str()).await;
+        assert_eq!(open_start, Some(Snapshot::committed(6).unwrap().value()));
     }
 }
