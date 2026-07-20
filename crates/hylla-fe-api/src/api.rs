@@ -1366,7 +1366,11 @@ mod tests {
         );
         // The polluted head is UNCHANGED — the reject preceded any apply/advance.
         assert_eq!(
-            storage.get_artifact(&artifact).await.expect("meta").latest_version,
+            storage
+                .get_artifact(&artifact)
+                .await
+                .expect("meta")
+                .latest_version,
             Snapshot::new(-Snapshot::SCALE),
             "reject preceded every write: head untouched"
         );

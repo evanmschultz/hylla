@@ -345,7 +345,9 @@ mod tests {
                 (),
             )
             .await
-            .expect("json_valid('5') is TRUE — the CHECK is only a validity floor, not a shape gate");
+            .expect(
+                "json_valid('5') is TRUE — the CHECK is only a validity floor, not a shape gate",
+            );
 
         let err = db
             .lsp_get("rust")
