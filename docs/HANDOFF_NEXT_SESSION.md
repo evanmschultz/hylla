@@ -1,8 +1,13 @@
-# HANDOFF — next session (2026-07-20 · Group D ~⅔ · main = dfebf8d · CI GREEN · resume = §0b)
+# HANDOFF — next session (2026-07-20 · Group D ~⅔ · main = 03239fe · CI GREEN · resume = §0b)
 
 ## 0b. GROUP-D RESUME STATE (supersedes §2/§3 sequencing below)
 
-- **STATE**: main `dfebf8d`, tree CLEAN, PUSHED, **CI GREEN both jobs**, graphify FRESH.
+- **AUDIT 2026-07-20 (32-claim byte-verification, 8 verifiers, graphify-first)**: ALL done
+  claims CONFIRMED+done-right; ALL not-done claims CONFIRMED absent. 0 mismatch, 0 done-but-
+  wrong. cargo check --all-features = exit 0. File-ref drifts corrected below (D4/D5/L2 crate
+  paths). CR1-3 reclassified PARTIAL. Stale running hylla MCP binary still exposes
+  hylla_debrief_* wire names — SOURCE is clean (no_legacy_debrief_aliases test); rebuild binary.
+- **STATE**: main `03239fe`, tree CLEAN, PUSHED, **CI GREEN both jobs**, graphify FRESH.
   First live full-repo self-ingest PASSES (DL-80): `hylla ingest repo .` → 179,128 nodes /
   72,896 edges, both Cargo.locks folded. Decisions log DL-1..80 = authoritative record.
 - **NEXT = D3 ∥ D2, then serial D4→D8, L2, CR1-3, G12.** Group D is the GDD critical path;
@@ -19,17 +24,26 @@
     negative / i64::MIN ends validated on the WRITE path (currently only close() guards;
     pub fields + Deserialize bypass it — DL-78 F1, DL-79 routed) + model-side committedness
     helper. hylla-model is LEAF — check all consumers compile.
-  - **D4** = G14-C write authority (only a doc-comment stub today, authority.rs:162).
+  - **D4** = G14-C write authority (only a doc-comment stub today, hylla-mcp/src/
+    authority.rs:162 — NOT hylla-gdd; ShadowSessionIdentity consumed nowhere, no write-handler
+    reads AuthorityBinding.identity. The wired scope.rs check_write (G14-B kind-allowlist,
+    gdd.rs:330/435/528/614) is a DIFFERENT gate — not the G14-C session-band authority).
   - **D5** = G13 `hylla_gdd_commit` MCP tool, gix-through-Hylla (DL-60 fork-3). PRE-REQ
     (DL-79 routed): unify the dual head-band source — promote never advances
-    `artifacts.latest_version` but gdd.rs:697 reads it → post-promote SessionBandMismatch
-    brick. Wire before the commit leg.
+    `artifacts.latest_version` but hylla-mcp/src/tools/gdd.rs:697 (artifact_head_band) reads
+    that COLUMN → post-promote SessionBandMismatch brick (derived artifact_head_committed_band
+    advances on promote, the column does NOT). Wire before the commit leg.
   - **D6** = shadow over working band. shadow.rs HEAD-unpinned laundering ALREADY FIXED
     (audit-refuted, committed-band copies) — D6 residual scope = reads.rs:451 blanket
     working-end carve-out (DL-79 routed) + AF17 adapter-clone concurrency.
   - **D7/D8** = worktree session + abandon/crash. **L2** = GDD LSP/grammar refusal gate
-    (trust half SHIPPED in gdd.rs trust_gate; LSP/grammar-missing refusal half UNBUILT).
-    **CR1-3** = crash recovery. **G12a-final/b/c/d** = THE dogfood proof (agent with
+    (trust half SHIPPED, fails-closed, at hylla-mcp/src/tools/gdd.rs:815 trust_gate — NOT
+    hylla-gdd, which has no gdd.rs; called on all leg entrypoints :341/433/524/611. LSP/
+    grammar-missing refusal half UNBUILT — zero missing-grammar refusal path exists).
+    **CR1-3** = crash recovery — PARTIAL: bage two-phase WAL recover() SHIPPED+tested
+    (hylla-gdd coordinator.rs:150/407); GDD-SESSION stale-seq resume/abandon still UNBUILT
+    (only ingest reconcile auto-cleans stranded working rows). **G12a-final/b/c/d** = THE
+    dogfood proof (agent with
     builtin Read/Edit/Write DENIED completes read→edit→commit through GDD MCP alone).
 - **DISCARDED (re-dispatch)**: wave-12 D3 ∥ D2 was mid-build, non-compiling (reingest.rs
   half-migrated), restored to HEAD, never committed. Rulings intact; briefs at
