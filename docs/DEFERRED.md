@@ -184,16 +184,32 @@ rm23[1]{id,what,why_deferred,unblocked_by}:
 ```
 
 ## AF16 · concurrent same-committed-band ingest TOCTOU (routed 2026-07-19, DL-67)
-Forward-read (pipeline.rs:423) → apply (:659) → advance (:672) are non-atomic ACROSS
+Forward-read (pipeline.rs:478) → apply → advance are non-atomic ACROSS
 concurrent ingest runs: two committed(N) ingests can both read head committed(N-1), both
 succeed, the second rewrites the first's rows in place at one snapshot. Pre-existing
 read-check-then-apply class (predates D1b; sol S3, byte-verified). Fix = ingest-level
 per-(artifact,branch) serialization or apply-embedded forward guard. G6/G9 adjacency unit.
 
 ## AF17 · libsql adapter Clone shares ONE connection — IMMEDIATE txn excludes connections, not clones (routed 2026-07-19, DL-69)
-#[derive(Clone)] LibsqlStorage (lib.rs:375) clones share the connection: BEGIN IMMEDIATE in
+#[derive(Clone)] LibsqlStorage (lib.rs:393) clones share the connection: BEGIN IMMEDIATE in
 apply/apply_cas/advance_working_set excludes OTHER connections; concurrent ops on clones of
 the same handle can enter/observe an open fold txn (partial-state reads; rolled back writes).
 Pre-existing adapter-wide posture since F5/DL-5, not caller-reachable in current single-writer
 wiring. Fix = per-op connection pool or a write-serializing mutex on the handle. D6/adapter-
 concurrency lane.
+
+## AF18 · edge-owner/surface discriminator column (routed 2026-07-19, DL-79)
+INGEST_OWNED_OUTBOUND_KINDS (apply.rs) + INGEST_OWNED_OUTBOUND_KINDS_MIRROR (self_test.rs)
+are TWO parallel literal kind-allowlists because edges carry no owner column and layering
+forbids storage-libsql→hylla-ingest deps. Durable fix = edges.owner_surface enum
+{StructuralIngest, Concept, Retraction, Deps, Human} — removes both consts, ends the
+kind-classification maintenance invariant, and makes mirror drift structurally impossible
+(round-4 NIT: contains/references pairs have no drift-detecting contract test today).
+G6/G9 adjacency.
+
+## AF19 · lockfile-removal residue (pre-existing, noted 2026-07-19, DL-79)
+Lockfile paths are routed away from the main walk (pipeline.rs:632-668) so a deleted
+lockfile never enters evict_file_paths: stale open deps.Package nodes AND their depends_on
+edges survive at HEAD after the lockfile is removed between ingests. Distinct from the
+fixed re-added-node retirement class (fd34978). Fix = lockfile paths participate in
+eviction bookkeeping or a deps-surface reconcile pass. Deps-surface lane.

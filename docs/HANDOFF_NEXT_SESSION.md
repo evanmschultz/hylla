@@ -1,16 +1,24 @@
-# HANDOFF — next session (2026-07-19 · Group D ~⅔ · main = 515230a · CLEAN GREEN STOP · resume = §0b)
+# HANDOFF — next session (2026-07-19 · Group D ~⅔ + §0b-audit fix wave · resume = §0b)
 
-## 0b. GROUP-D RESUME STATE (2026-07-19 clean green stop; supersedes §2/§3 sequencing below)
+## 0b. GROUP-D RESUME STATE (2026-07-19; audited + fix-waved same day; supersedes §2/§3 sequencing below)
 
-- **STOPPING POINT = main `515230a`, tree CLEAN, graphify FRESH** (stamped
-  built_at_commit=515230a; D3s substrate `1c87e8a` + god-nodes fixture fix `515230a` +
-  handoff/DEFERRED docs). Decisions log DL-60..78 = authoritative wave-by-wave record.
-- **CI GREEN (verified)**: `cargo nextest --workspace --test-threads=4 --no-fail-fast` =
-  1860 passed / 0 FAILED / 15 skipped. The only non-passes were 13 HK7-class timeouts
-  (hylla-ingest xfile_ingest + hylla-concept handlers_libsql) — ALL confirmed PASS isolated
-  (the 2 xfile tests = 8.2s/0.03s alone), false-timeouts from CPU oversubscription (the
-  post-commit graphify rebuild overlapped the gate). HK7 row BROADENED in DEFERRED. Pre-push
-  gate MUST run on a quiet machine w/ no graphify rebuild in flight, or timeouts recur.
+- **§0b-CLAIMS AUDIT RAN 2026-07-19 (DL-79)**: every done/not-done claim byte-verified
+  (proof ∥ falsification, sol xhigh ×2 + terra lens). All done-claims done-right; all
+  not-done claims absent EXCEPT shadow.rs laundering (already fixed — old D6 line was
+  stale). Audit fix wave landed 6 commits: `35f64c8` devserver E0004 (CI red root cause) ·
+  `2d5dfb5` promote band-leapfrog guard · `fd34978` re-added-node ingest-owned edge
+  retirement (4 adversarial rounds) · `de66ea6` fe-api gate parity · `703a61d` settings
+  NITs · `7d972f7` omp deny key `ast_edit` (DL-62 amended). New DEFERRED: AF18 edge-owner
+  column, AF19 lockfile-removal residue.
+- **PUSH/CI STATE**: prior session's commits WERE pushed; that CI run FAILED both jobs
+  (E0004 devserver — L1 added SettingsError::LspNotRegistered; feature-gated bin only
+  builds under --all-features, which the local gate skipped). **STANDING RULE (DL-79a):
+  local pre-push workspace gates run `--all-features`** — per-crate/default-features green
+  ≠ push-safe. Fix wave committed, push pending quiet-machine gate.
+- Decisions log DL-60..79 = authoritative wave-by-wave record.
+- Prior stop's nextest (default features): 1860 passed / 0 failed / 15 skipped; 13
+  HK7-class false-timeouts under CPU oversubscription, all PASS isolated. Pre-push gate
+  MUST run on a quiet machine w/ no graphify rebuild in flight, or timeouts recur.
 - **REGRESSION CAUGHT AT STOP**: D1's dup-identity reject (DL-63, extended to plain apply)
   fired on a duplicated god-nodes test fixture in hylla-search — a copy of the one F-D1-3
   fixed in hylla-mcp, missed because hylla-search was never in a per-unit 5-crate gate.
@@ -23,14 +31,14 @@
   +7899 LOC, ~40 invariant tests, 9 adversarial rounds, 4 BLOCKERs + 14 executed MAJORs
   closed pre-commit). **B1 bage LSP pool SHIPPED**: lsp-pool 0bd07db pushed, **PR #39 OPEN**
   (dev merges, merge-commit not squash).
-- **NOT pushed yet**: main is ahead of origin by this session's commits — push per green
-  group (DL-24 standing consent) once the workspace gate is confirmed green on a quiet
-  machine (`cargo nextest run --workspace --test-threads=4 --no-fail-fast`; watch the HK7
-  serve-probe flake — PASS isolated 0.6s, only fails under cold-build CPU contention).
+- **PUSH GATE**: push per green group (DL-24 standing consent) once the workspace gate is
+  green on a quiet machine — `cargo nextest run --workspace --all-features --test-threads=4
+  --no-fail-fast` (DL-79a: --all-features MANDATORY; watch HK7 flakes — PASS isolated, fail
+  only under cold-build CPU contention).
 - **DISCARDED (re-run next session)**: wave-12 D3 ∥ D2 was mid-build and non-compiling
-  (reingest.rs id()→identity() half-migrated) — restored to HEAD, NOT committed. Briefs
-  live in the wave-12 workflow script (`.../workflows/scripts/group-d-wave12-*.js`); rulings
-  intact. Just re-dispatch.
+  (reingest.rs id()→identity() half-migrated) — restored to HEAD, NOT committed. Briefs =
+  `~/.claude/projects/-Users-evanschultz-Developer-hylla-hylla-main/eb1f0dca-203e-4d48-bc53-0921d4faa120/workflows/scripts/group-d-wave12-wf_a89edce9-570.js`;
+  rulings intact. Just re-dispatch.
 - **NEXT (D3 ∥ D2, then serial)**: **D3** = 4 mode-2 graph_edit MCP legs over the substrate
   (add_node→Open, add_edge→EdgeOpen, remove_edge→EdgeClose, update_metadata→content_hash
   Advance); trust-gated, registry↔router parity, flip planned:false; corpus-scope metadata
@@ -40,8 +48,11 @@
   coherence + window sanity (backward/negative/i64::MIN ends — DL-78 F1 executed, DL-63/67
   routed) + model-side committedness helper; hylla-model is LEAF, check all consumers
   compile. Then → **D4** (G14-C write authority) → **D5** (G13 hylla_gdd_commit,
-  gix-through-Hylla per DL-60 fork-3) → **D6** (shadow over working band; retires shadow.rs
-  HEAD-unpinned laundering — sol-3 routed) → **D7/D8** (worktree session + abandon/crash) →
+  gix-through-Hylla per DL-60 fork-3; PRE-REQ: unify dual head-band source — promote never
+  advances artifacts.latest_version, gdd.rs:697 reads it → post-promote SessionBandMismatch
+  brick, DL-79 routed) → **D6** (shadow over working band; shadow.rs laundering ALREADY
+  FIXED — audit-refuted; D6 residual scope = reads.rs:451 blanket working-end carve-out
+  (DL-79 routed) + AF17 adapter-clone concurrency) → **D7/D8** (worktree session + abandon/crash) →
   **L2** (GDD LSP refusal gate) → **CR1-3** → **G12a-final/b/c/d** (THE dogfood proof).
 - **DEFERRED rows added this session**: AF16 (concurrent same-committed-band ingest TOCTOU),
   AF17 (libsql adapter Clone shares one connection — IMMEDIATE txn excludes connections not

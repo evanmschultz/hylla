@@ -1787,3 +1787,42 @@ quiet-machine workspace nextest, then wave-12 = D3 ∥ D2.
 D3s series QA telemetry (9 adversarial rounds): 4 BLOCKERs + 14 executed MAJORs found and
 structurally closed pre-commit; final round = zero unrefuted in-class findings. Fix-the-
 class held every round.
+
+## DL-79 · Handoff §0b full-claims audit + fix wave (orch, 2026-07-19)
+AUDIT (3 verifiers: proof×2 opus + falsification fable w/ sol xhigh ×2 + terra lens; every
+claim byte-verified): ALL done-claims CONFIRMED done-right (D3s = 78 added tests, exceeds
+~40 claim); ALL not-done claims CONFIRMED absent EXCEPT D6 shadow.rs laundering — REFUTED,
+already FIXED (committed-band copies, BC1/DL-18/DL-25); handoff "NOT pushed" STALE (was
+pushed) and that push's CI run FAILED both jobs.
+RULINGS:
+(a) CI red root cause = E0004 devserver.rs:544 non-exhaustive SettingsError match after L1
+    added LspNotRegistered — feature-gated bin never rebuilt locally (local gate = default
+    features, CI = --all-features). FIX 35f64c8 (LspNotRegistered → 404, class-checked sole
+    exhaustive matcher). **STANDING RULE: local pre-push workspace gates run --all-features.**
+(b) promote band leapfrog (sol-d3s-1 MAJOR): promote.rs sole guard was `<= head_band`;
+    promote(band≫head) minted phantom committed mapping → head leapfrog, artifact bricked.
+    FIX 2d5dfb5: promoted band MUST EQUAL session band max(head_band,1) (NOT head+1 — band-0
+    fresh case); typed PromoteBandLeapfrog, zero-write reject, leapfrog+exact-band tests.
+(c) re-added-node incident-edge retirement (sol-d1-1 MAJOR): kept nodes skipped eviction
+    seeding → re-ingest dropping edge A→B (A kept) left the edge open at HEAD forever.
+    FIX fd34978 (4 adversarial rounds, 2 in-round BLOCKER/MAJOR classes killed): edge
+    liveness = RESTATEMENT, identity-seeded readded_present (locator/file_path seeding
+    unreachable for locator-less code.File — executed repro), ownership-gated by
+    single-sourced INGEST_OWNED_OUTBOUND_KINDS {contains·"", depends_on·imports/references/
+    depends_on} + byte-true EXCLUDED table (renamed-to persistent-alias, retraction verbs,
+    flags, expresses/analogous-to, defines_value_of unemitted) + maintenance invariant in
+    rustdoc; windows_closed same-start close now counted (NO SILENT CAPS); working-clobber
+    reachability + cross-surface-survival + deps-drop contract tests, both backends.
+(d) fe-api gate parity (terra MAJOR): api.rs accepted negative exact-band + ran forward
+    check on unvalidated meta. FIX de66ea6: mirrors pipeline.rs NonCommittedSnapshot/Meta.
+(e) omp default-deny hole (terra MAJOR → research-confirmed): canonical omp tool id =
+    `ast_edit` (pi-coding-agent ast-edit.ts:173; exact Object.hasOwn approval lookup, no
+    normalization) — DL-61/62's `ast-edit` deny key was INERT under default yolo → AST-edit
+    writes allowed. **DL-62 AMENDED: deny key = `ast_edit`.** FIX 7d972f7.
+(f) settings NITs (terra): lsp args typed-read validation honesty + list capacity clamp,
+    703a61d.
+ROUTED: reads.rs:451 blanket working-end carve-out (P8-residue reachability) → D6 scope;
+dual head-band source (gdd.rs artifact_head_band vs storage union; promote skips artifacts
+meta) → D5 pre-req; SnapshotWindow end<=start write-path validation → D2 (per DL-78 F1);
+edge-owner column → AF18; lockfile-removal residue → AF19. Sol telemetry: 4 runs ~1.0M tok,
+~14 P1s, 7 confirmed / 6 refuted-at-HEAD / 1 pre-routed — byte-verify-every-finding held.
