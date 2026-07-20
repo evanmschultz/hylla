@@ -1,10 +1,22 @@
-# HANDOFF — next session (2026-07-19 · Group D ~⅔ · main = 1c87e8a · CLEAN STOP · resume = §0b)
+# HANDOFF — next session (2026-07-19 · Group D ~⅔ · main = 515230a · CLEAN GREEN STOP · resume = §0b)
 
-## 0b. GROUP-D RESUME STATE (2026-07-19 clean stop; supersedes §2/§3 sequencing below)
+## 0b. GROUP-D RESUME STATE (2026-07-19 clean green stop; supersedes §2/§3 sequencing below)
 
-- **STOPPING POINT = main `1c87e8a` (D3s committed), tree CLEAN, graphify FRESH** (stamped
-  built_at_commit=1c87e8a, 13368n/31530e, zero src newer). Decisions log DL-60..78 =
-  authoritative wave-by-wave record; read DL-60 forward.
+- **STOPPING POINT = main `515230a`, tree CLEAN, graphify FRESH** (stamped
+  built_at_commit=515230a; D3s substrate `1c87e8a` + god-nodes fixture fix `515230a` +
+  handoff/DEFERRED docs). Decisions log DL-60..78 = authoritative wave-by-wave record.
+- **CI GREEN (verified)**: `cargo nextest --workspace --test-threads=4 --no-fail-fast` =
+  1860 passed / 0 FAILED / 15 skipped. The only non-passes were 13 HK7-class timeouts
+  (hylla-ingest xfile_ingest + hylla-concept handlers_libsql) — ALL confirmed PASS isolated
+  (the 2 xfile tests = 8.2s/0.03s alone), false-timeouts from CPU oversubscription (the
+  post-commit graphify rebuild overlapped the gate). HK7 row BROADENED in DEFERRED. Pre-push
+  gate MUST run on a quiet machine w/ no graphify rebuild in flight, or timeouts recur.
+- **REGRESSION CAUGHT AT STOP**: D1's dup-identity reject (DL-63, extended to plain apply)
+  fired on a duplicated god-nodes test fixture in hylla-search — a copy of the one F-D1-3
+  fixed in hylla-mcp, missed because hylla-search was never in a per-unit 5-crate gate.
+  Fixed (`515230a`, test-only dedup). PROCESS LESSON: when a ruling changes cross-cutting
+  behavior (dup-identity reject), grep ALL crates for the affected fixture pattern, not just
+  the unit's gate crates.
 - **COMMITTED THIS SESSION**: SD1 (7198e12) · G12a-claude (586cdd6) · L1+F-L1 (3d694a2) ·
   G12a-2 codex/omp (388d1ad) · **D1 storage-hardening** (71e6c27) · D1c fe-api (71b1b02) ·
   **D1b ingest** (f556022) — AF7(i) arc CLOSED · **D3s working-band substrate** (1c87e8a,
