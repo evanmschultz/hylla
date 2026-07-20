@@ -9,15 +9,19 @@
 //! [`super::gh_actions::SurfaceWalker`] for why this is a separate flat
 //! walker rather than routing through [`crate::builder::code::CodeBuilder`].
 
+use std::collections::HashMap;
+
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_deps::{
     CargoManifestParser, DepGraphReport, ManifestError, ManifestParser, NpmManifestParser,
     build_dependency_graph,
 };
 use hylla_model::{
-    ArtifactRef, LocatorError, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
+    ArtifactRef, Edge, LocatorError, Node, NodeCore, NodeId, NodeIdBuilder, Scope, Snapshot,
+    SnapshotWindow,
 };
 use ignore::WalkBuilder;
+use smol_str::SmolStr;
 use thiserror::Error;
 
 use crate::builder::BuildOutput;
@@ -93,6 +97,30 @@ pub enum LockfileError {
         path: Utf8PathBuf,
         #[source]
         source: ManifestError,
+    },
+    /// Two lockfiles in ONE ingest pinned the SAME `(ecosystem, package,
+    /// version)` — hence the SAME `deps.Package` node identity (ids carry no
+    /// lockfile-path discriminator: one package-version = one corpus node) —
+    /// but the produced node CONTENT differs. A same-identity/same-content
+    /// occurrence folds away silently (first writer wins); a same-identity/
+    /// DIFFERENT-content one is a genuine producer conflict, surfaced typed
+    /// naming BOTH lockfiles rather than silently keeping one (NO SILENT CAPS).
+    #[error("node identity {id} conflicts across lockfiles {first} and {second}")]
+    NodeIdentityConflict {
+        id: NodeId,
+        first: Utf8PathBuf,
+        second: Utf8PathBuf,
+    },
+    /// Same class as [`LockfileError::NodeIdentityConflict`] for a `depends_on`
+    /// edge: two lockfiles produced the SAME edge identity
+    /// (`from`,`to`,`family`,`relation_kind`) with DIFFERENT content. Identical
+    /// duplicates fold away; a real content conflict fails loud naming both.
+    #[error("edge identity {from}->{to} conflicts across lockfiles {first} and {second}")]
+    EdgeIdentityConflict {
+        from: NodeId,
+        to: NodeId,
+        first: Utf8PathBuf,
+        second: Utf8PathBuf,
     },
 }
 
@@ -245,11 +273,28 @@ impl LockfileWalker {
         version: Snapshot,
     ) -> Result<LockfileSurface, LockfileError> {
         let mut surface = LockfileSurface::default();
+        // Cross-lockfile dedup accumulators, single-sourced HERE at the fold
+        // point (never scattered): repos with more than one lockfile — this
+        // very repo carries `./Cargo.lock` + `./app/src-tauri/Cargo.lock` —
+        // routinely pin the SAME package version, so each emits the SAME
+        // `deps.Package.<Eco>` node identity (and, for shared sub-deps, the
+        // SAME `depends_on` edge identity). Left unfolded that carries
+        // duplicate identities in ONE ingest batch → storage's
+        // `DuplicateBatchIdentity` reject (correct: it forbids ambiguous
+        // last-wins), breaking `hylla ingest repo` on any multi-lockfile repo.
+        // First occurrence wins + is recorded with its origin lockfile; a later
+        // IDENTICAL occurrence folds away; a same-identity/DIFFERENT-content one
+        // is a real producer conflict → fail loud naming both lockfiles.
+        let mut node_origin: HashMap<NodeId, NodeOrigin> = HashMap::new();
+        let mut edge_origin: HashMap<EdgeIdentity, EdgeOrigin> = HashMap::new();
         for lockfile in self.discover(root)? {
-            surface
-                .output
-                .nodes
-                .push(self.lockfile_node(artifact, version, &lockfile)?);
+            let lockfile_node = self.lockfile_node(artifact, version, &lockfile)?;
+            fold_node(
+                &mut surface.output.nodes,
+                &mut node_origin,
+                &lockfile.path,
+                lockfile_node,
+            )?;
 
             let Some(parser) = dependency_parser(lockfile.ecosystem) else {
                 continue;
@@ -273,15 +318,134 @@ impl LockfileWalker {
                     })?;
             let graph =
                 build_dependency_graph(artifact, version, parser.ecosystem(), &packages, &edges);
-            surface.output.nodes.extend(graph.nodes);
-            surface.output.edges.extend(graph.edges);
+            // `report` is Copy — take it before draining nodes/edges into the
+            // dedup fold so the per-lockfile counts still surface truthfully.
+            let report = graph.report;
+            for node in graph.nodes {
+                fold_node(
+                    &mut surface.output.nodes,
+                    &mut node_origin,
+                    &lockfile.path,
+                    node,
+                )?;
+            }
+            for edge in graph.edges {
+                fold_edge(
+                    &mut surface.output.edges,
+                    &mut edge_origin,
+                    &lockfile.path,
+                    edge,
+                )?;
+            }
             surface.dependency_reports.push(LockfileDependencyReport {
                 path: lockfile.path,
                 ecosystem: parser.ecosystem().to_string(),
-                graph: graph.report,
+                graph: report,
             });
         }
         Ok(surface)
+    }
+}
+
+/// The owned edge-identity key the cross-lockfile dedup fold keys on — the
+/// SAME tuple `Storage::apply` rejects duplicates of: `(from, to, family,
+/// relation_kind)`. `EdgeFamily` is keyed by its `&'static str` token because
+/// it is not `Hash`; `relation_kind` stays `Option<SmolStr>` (empty vs `None`
+/// are distinct edge identities, matching the storage key exactly).
+type EdgeIdentity = (NodeId, NodeId, &'static str, Option<SmolStr>);
+
+/// Where a folded node was FIRST emitted: the lockfile path (for conflict
+/// messaging) + its index in the accumulating `nodes` vec (for the O(1)
+/// content-equality check on a later collision, no rescan).
+struct NodeOrigin {
+    path: Utf8PathBuf,
+    index: usize,
+}
+
+/// Same as [`NodeOrigin`] for a folded `depends_on` edge.
+struct EdgeOrigin {
+    path: Utf8PathBuf,
+    index: usize,
+}
+
+/// Folds one node into `nodes`, deduping by [`NodeId`]: first identity wins and
+/// is recorded in `origin`; a later occurrence of the same identity with
+/// byte-identical content folds away (returns `Ok`, nothing pushed); a later
+/// occurrence whose content DIFFERS is a real cross-lockfile conflict →
+/// [`LockfileError::NodeIdentityConflict`] naming both lockfiles. This is the
+/// single place duplicate `deps.Package` identities are collapsed before the
+/// batch reaches `Storage::apply`.
+fn fold_node(
+    nodes: &mut Vec<Node>,
+    origin: &mut HashMap<NodeId, NodeOrigin>,
+    path: &Utf8Path,
+    node: Node,
+) -> Result<(), LockfileError> {
+    match origin.get(&node.core.id) {
+        Some(prev) => {
+            if nodes[prev.index] != node {
+                return Err(LockfileError::NodeIdentityConflict {
+                    id: node.core.id.clone(),
+                    first: prev.path.clone(),
+                    second: path.to_owned(),
+                });
+            }
+            Ok(())
+        }
+        None => {
+            origin.insert(
+                node.core.id.clone(),
+                NodeOrigin {
+                    path: path.to_owned(),
+                    index: nodes.len(),
+                },
+            );
+            nodes.push(node);
+            Ok(())
+        }
+    }
+}
+
+/// Folds one `depends_on` edge into `edges`, deduping by edge identity
+/// ([`EdgeIdentity`], the storage ON-CONFLICT key). Distinct edges from either
+/// lockfile are all KEPT; an identical duplicate folds away; a same-identity/
+/// DIFFERENT-content one is [`LockfileError::EdgeIdentityConflict`] naming both
+/// lockfiles — the same fail-loud class as [`fold_node`].
+fn fold_edge(
+    edges: &mut Vec<Edge>,
+    origin: &mut HashMap<EdgeIdentity, EdgeOrigin>,
+    path: &Utf8Path,
+    edge: Edge,
+) -> Result<(), LockfileError> {
+    let key: EdgeIdentity = (
+        edge.from.clone(),
+        edge.to.clone(),
+        edge.edge_family.as_str(),
+        edge.relation_kind.clone(),
+    );
+    match origin.get(&key) {
+        Some(prev) => {
+            if edges[prev.index] != edge {
+                return Err(LockfileError::EdgeIdentityConflict {
+                    from: edge.from,
+                    to: edge.to,
+                    first: prev.path.clone(),
+                    second: path.to_owned(),
+                });
+            }
+            Ok(())
+        }
+        None => {
+            origin.insert(
+                key,
+                EdgeOrigin {
+                    path: path.to_owned(),
+                    index: edges.len(),
+                },
+            );
+            edges.push(edge);
+            Ok(())
+        }
     }
 }
 
@@ -497,5 +661,258 @@ version = "2.0.0"
             .collect()
             .await;
         assert_eq!(edges.len(), 2, "root->a and a->b depends_on edges landed");
+    }
+
+    /// Regression for the live e2e break (D1 dup-identity reject on real
+    /// self-ingest): a repo with TWO lockfiles that both pin the SAME package
+    /// version — mirroring this repo's `./Cargo.lock` + `./app/src-tauri/
+    /// Cargo.lock` both locking `adler2 2.0.1` — must fold that shared
+    /// `deps.Package` identity to ONE node, KEEP the distinct `depends_on`
+    /// edges from BOTH roots, and apply CLEAN through real libsql (no
+    /// `DuplicateBatchIdentity`).
+    #[tokio::test]
+    async fn two_lockfiles_sharing_a_package_fold_to_one_node_keeping_both_roots() {
+        let dir = TempDir::new().unwrap();
+        // Root lockfile: root_a -> adler2 2.0.1.
+        std::fs::write(
+            dir.path().join("Cargo.lock"),
+            r#"
+[[package]]
+name = "root_a"
+version = "1.0.0"
+dependencies = ["adler2"]
+
+[[package]]
+name = "adler2"
+version = "2.0.1"
+"#,
+        )
+        .unwrap();
+        // Nested lockfile (the `app/src-tauri/Cargo.lock` shape): root_b ->
+        // adler2 2.0.1 — SAME adler2 identity as the root lockfile pins.
+        std::fs::create_dir_all(dir.path().join("app/src-tauri")).unwrap();
+        std::fs::write(
+            dir.path().join("app/src-tauri/Cargo.lock"),
+            r#"
+[[package]]
+name = "root_b"
+version = "1.0.0"
+dependencies = ["adler2"]
+
+[[package]]
+name = "adler2"
+version = "2.0.1"
+"#,
+        )
+        .unwrap();
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let art = artifact();
+
+        let surface = LockfileWalker
+            .walk_surface(&root, &art, Snapshot::new(1))
+            .expect("walk_surface folds the shared identity, no error");
+
+        // Two per-lockfile reports, each with its own 1 package-edge; the fold
+        // is invisible to the truthful per-file counts.
+        assert_eq!(surface.dependency_reports.len(), 2);
+        for r in &surface.dependency_reports {
+            assert_eq!(r.graph.packages_written, 2);
+            assert_eq!(r.graph.edges_written, 1);
+            assert_eq!(r.graph.edges_unresolved, 0);
+        }
+
+        // Shared adler2 folded to ONE deps.Package node; root_a + root_b stay.
+        let pkg_names: Vec<&str> = surface
+            .output
+            .nodes
+            .iter()
+            .filter(|n| n.core.kind.as_str() == "deps.Package.cargo")
+            .map(|n| n.core.name.as_str())
+            .collect();
+        assert_eq!(
+            pkg_names.iter().filter(|n| **n == "adler2 2.0.1").count(),
+            1,
+            "shared adler2 2.0.1 folded to ONE node, got {pkg_names:?}"
+        );
+        assert_eq!(
+            pkg_names.len(),
+            3,
+            "root_a, root_b, and one adler2 = 3 package nodes, got {pkg_names:?}"
+        );
+
+        // Both roots' distinct edges are KEPT (nothing over-deduped).
+        assert_eq!(
+            surface.output.edges.len(),
+            2,
+            "root_a->adler2 + root_b->adler2"
+        );
+
+        // The whole batch applies CLEAN through real libsql — the reject that
+        // broke self-ingest never fires.
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(art.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: surface.output.nodes,
+                edges: surface.output.edges,
+            })
+            .await
+            .expect("multi-lockfile batch applies clean, no DuplicateBatchIdentity");
+
+        let nodes: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(Scope::Artifact(art.clone())),
+                ..Default::default()
+            })
+            .map(|r| r.expect("node"))
+            .collect()
+            .await;
+        assert_eq!(
+            nodes
+                .iter()
+                .filter(|n| n.core.name.as_str() == "adler2 2.0.1")
+                .count(),
+            1,
+            "exactly one adler2 2.0.1 node at HEAD"
+        );
+
+        let edges: Vec<_> = storage
+            .edges(EdgeQuery {
+                scope: Some(Scope::Artifact(art.clone())),
+                kinds: vec!["depends_on".into()],
+                ..Default::default()
+            })
+            .map(|r| r.expect("edge"))
+            .collect()
+            .await;
+        assert_eq!(edges.len(), 2, "both roots' depends_on edges landed");
+    }
+
+    /// A deps.Package node with `id`, `kind`, `name` — the shape the fold
+    /// helpers key + compare on (real `Node` value, no mock).
+    fn dep_node(art: &ArtifactRef, pkg: &str, ver: &str, name: &str) -> Node {
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(art)
+                    .segment("deps-package")
+                    .segment("cargo")
+                    .segment(pkg)
+                    .segment(ver)
+                    .build(),
+                scope: Scope::Artifact(art.clone()),
+                kind: "deps.Package.cargo".into(),
+                name: name.into(),
+                locator: None,
+                content: None,
+                veracity: None,
+            },
+            version: SnapshotWindow::open(Snapshot::new(1)),
+            enrichment: None,
+        }
+    }
+
+    /// The conflict arm: two lockfiles produce the SAME node identity but
+    /// DIFFERENT content — never silently pick one; fail loud naming BOTH
+    /// lockfile paths (NO SILENT CAPS). Same-identity/same-content instead
+    /// folds away, and a fresh identity is pushed.
+    #[test]
+    fn fold_node_conflicts_loud_naming_both_lockfiles_on_content_mismatch() {
+        let art = artifact();
+        let mut nodes = Vec::new();
+        let mut origin = HashMap::new();
+
+        // First occurrence from ./Cargo.lock is recorded + pushed.
+        fold_node(
+            &mut nodes,
+            &mut origin,
+            Utf8Path::new("Cargo.lock"),
+            dep_node(&art, "adler2", "2.0.1", "adler2 2.0.1"),
+        )
+        .expect("first identity pushes");
+        assert_eq!(nodes.len(), 1);
+
+        // Identical re-occurrence from the nested lockfile folds away silently.
+        fold_node(
+            &mut nodes,
+            &mut origin,
+            Utf8Path::new("app/src-tauri/Cargo.lock"),
+            dep_node(&art, "adler2", "2.0.1", "adler2 2.0.1"),
+        )
+        .expect("identical duplicate folds away");
+        assert_eq!(nodes.len(), 1, "no second row for the same identity");
+
+        // Same identity, DIFFERENT content (name) = real producer conflict.
+        let err = fold_node(
+            &mut nodes,
+            &mut origin,
+            Utf8Path::new("app/src-tauri/Cargo.lock"),
+            dep_node(&art, "adler2", "2.0.1", "adler2 9.9.9-tampered"),
+        )
+        .expect_err("content mismatch on one identity must fail loud");
+        match err {
+            LockfileError::NodeIdentityConflict { first, second, .. } => {
+                assert_eq!(first, "Cargo.lock");
+                assert_eq!(second, "app/src-tauri/Cargo.lock");
+            }
+            other => panic!("expected NodeIdentityConflict, got {other:?}"),
+        }
+    }
+
+    /// Edge fold is the SAME class: identical `depends_on` edges from two
+    /// lockfiles fold to one; a same-identity/different-content edge fails loud
+    /// naming both lockfiles.
+    #[test]
+    fn fold_edge_dedups_identical_and_conflicts_loud_on_content_mismatch() {
+        use hylla_model::{ConfidenceTier, EdgeFamily};
+
+        let art = artifact();
+        let scope = Scope::Artifact(art.clone());
+        let mk = |confidence: f32| Edge {
+            from: dep_node(&art, "root_a", "1.0.0", "root_a 1.0.0").core.id,
+            to: dep_node(&art, "adler2", "2.0.1", "adler2 2.0.1").core.id,
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("depends_on".into()),
+            scope: scope.clone(),
+            algo_provenance: "test@0".into(),
+            confidence,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(Snapshot::new(1)),
+        };
+        let mut edges = Vec::new();
+        let mut origin = HashMap::new();
+
+        fold_edge(
+            &mut edges,
+            &mut origin,
+            Utf8Path::new("Cargo.lock"),
+            mk(1.0),
+        )
+        .expect("first edge pushes");
+        fold_edge(
+            &mut edges,
+            &mut origin,
+            Utf8Path::new("app/src-tauri/Cargo.lock"),
+            mk(1.0),
+        )
+        .expect("identical edge folds away");
+        assert_eq!(edges.len(), 1, "identical depends_on edge deduped");
+
+        let err = fold_edge(
+            &mut edges,
+            &mut origin,
+            Utf8Path::new("app/src-tauri/Cargo.lock"),
+            mk(0.5),
+        )
+        .expect_err("same edge identity, different confidence must fail loud");
+        match err {
+            LockfileError::EdgeIdentityConflict { first, second, .. } => {
+                assert_eq!(first, "Cargo.lock");
+                assert_eq!(second, "app/src-tauri/Cargo.lock");
+            }
+            other => panic!("expected EdgeIdentityConflict, got {other:?}"),
+        }
     }
 }
