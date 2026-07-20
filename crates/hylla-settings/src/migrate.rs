@@ -129,10 +129,23 @@ CREATE INDEX IF NOT EXISTS idx_workflow_events_run ON workflow_events (run_id, i
 ///
 /// BYO-ONLY by contract: ZERO rows ship pre-seeded — an absent language is a
 /// typed [`crate::SettingsError::LspNotRegistered`] miss the L2 gate branches
-/// on, NEVER a silent built-in fallback. The `CHECK(json_valid)` guards mirror
-/// the typed repo as defense-in-depth: a raw insert that bypasses [`crate::lsp`]
-/// still cannot store a malformed `args`/`root_markers` JSON blob. FROZEN once
-/// shipped.
+/// on, NEVER a silent built-in fallback.
+///
+/// COLUMN-SHAPE LAYERING (two guards, distinct strength — NOT one):
+///   1. The DB `CHECK(json_valid)` is a JSON-VALIDITY FLOOR only: it rejects a
+///      raw insert of non-JSON bytes (`'not-json'`) but ADMITS any valid JSON
+///      of the WRONG shape — `json_valid('5')` / `json_valid('{}')` are TRUE,
+///      so a raw `args = '5'` insert bypassing [`crate::lsp`] IS storable. The
+///      CHECK does not (and a `json_valid` CHECK cannot) enforce array-of-string
+///      shape.
+///   2. Array-of-string SHAPE is enforced by the TYPED Rust boundary, not the
+///      CHECK: [`crate::lsp::SettingsDb::lsp_set`] takes `Vec<String>` and
+///      serializes it, so the write path STRUCTURALLY cannot emit a non-array;
+///      and the read path [`crate::lsp`]'s `row_to_lsp` reconstructs via
+///      `Vec<String>`, so a raw-inserted valid-but-non-array blob surfaces as a
+///      typed [`crate::SettingsError::Json`] at read — never a silent bad value.
+///
+/// FROZEN once shipped.
 const DDL_V4: &str = r#"
 CREATE TABLE IF NOT EXISTS lsp_servers (
     language     TEXT PRIMARY KEY NOT NULL,

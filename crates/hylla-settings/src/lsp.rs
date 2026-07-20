@@ -42,9 +42,18 @@ impl SettingsDb {
     /// Registers (upsert on `language`) the launch config for a language,
     /// stamping `updated_at = now()`.
     ///
+    /// ARRAY-SHAPE INVARIANT: the `Vec<String>` typed boundary IS the
+    /// parse-boundary validation — `serde_json::to_string(&Vec<String>)`
+    /// STRUCTURALLY emits a JSON array, so this write path can never store a
+    /// non-array `args`/`root_markers`. The DB `CHECK(json_valid)` is only a
+    /// weaker JSON-validity floor for raw inserts (it ADMITS `'5'`/`'{}'`); a
+    /// raw-inserted non-array blob is caught at READ (`row_to_lsp`'s
+    /// `Vec<String>` reconstruction → typed [`SettingsError::Json`]). See the
+    /// `DDL_V4` doc for the full column-shape layering.
+    ///
     /// # Errors
     /// JSON-serialization of `args`/`root_markers`, timestamp, or driver
-    /// failures (incl. a `CHECK(json_valid)` violation on a corrupt blob).
+    /// failures (incl. a `CHECK(json_valid)` violation on a non-JSON blob).
     pub async fn lsp_set(&self, server: &LspServer) -> Result<(), SettingsError> {
         let args_json = serde_json::to_string(&server.args)?;
         // `None` root_markers persist as SQL NULL (distinct from `[]`); the L2
@@ -316,6 +325,61 @@ mod tests {
                 .await
                 .is_err(),
             "CHECK(root_markers IS NULL OR json_valid(root_markers)) must reject a non-JSON blob"
+        );
+    }
+
+    /// NIT LOCK: the DB `CHECK(json_valid(args))` does NOT enforce array shape —
+    /// a raw insert of VALID-but-NON-ARRAY JSON (`args = '5'`) is ACCEPTED at the
+    /// DB layer (falsifying the pre-fix docstring's "cannot store a malformed
+    /// args blob" claim). The typed Rust READ boundary is what catches it: a
+    /// subsequent `lsp_get` reconstructs `args` via `Vec<String>` and surfaces a
+    /// typed [`SettingsError::Json`], never a silent bad value.
+    #[tokio::test]
+    async fn json_valid_admits_non_array_args_caught_at_typed_read() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        // `'5'` is valid JSON but not an array — the CHECK admits it.
+        db.conn()
+            .execute(
+                "INSERT INTO lsp_servers (language, command, args, root_markers, updated_at)
+                 VALUES ('rust', 'rust-analyzer', '5', NULL, 'now')",
+                (),
+            )
+            .await
+            .expect("json_valid('5') is TRUE — the CHECK is only a validity floor, not a shape gate");
+
+        let err = db
+            .lsp_get("rust")
+            .await
+            .expect_err("a non-array args blob must fail the typed Vec<String> read");
+        assert!(
+            matches!(err, SettingsError::Json(_)),
+            "non-array stored args surfaces as typed SettingsError::Json, got {err:?}"
+        );
+    }
+
+    /// NIT LOCK (util PREALLOC_CAP): an explicit `limit` of `usize::MAX` must not
+    /// abort the process via a giant `Vec::with_capacity` — the preallocation
+    /// hint is clamped, while the LIMIT and result set are unaffected. Pre-fix
+    /// `Vec::with_capacity(usize::MAX)` aborted; here the read returns every row,
+    /// untruncated.
+    #[tokio::test]
+    async fn huge_limit_does_not_abort_and_returns_all_rows() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        for i in 0..3 {
+            db.lsp_set(&LspServer {
+                language: format!("lang{i}"),
+                command: "srv".into(),
+                args: vec![],
+                root_markers: None,
+            })
+            .await
+            .expect("set");
+        }
+        let listing = db.lsp_list(Some(usize::MAX)).await.expect("huge limit");
+        assert_eq!(listing.items.len(), 3, "all rows returned, none truncated");
+        assert!(
+            !listing.truncated,
+            "usize::MAX limit exceeds row count — not truncated"
         );
     }
 }

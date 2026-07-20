@@ -19,6 +19,15 @@ pub(crate) fn parse_rfc3339(raw: &str) -> Result<OffsetDateTime, SettingsError> 
     OffsetDateTime::parse(raw, &Rfc3339).map_err(SettingsError::time_parse)
 }
 
+/// Upper bound on the [`list_drained`] PREALLOCATION hint (NOT a result cap):
+/// caps how many elements `Vec::with_capacity` reserves up front for an
+/// explicit-`limit` read so a pathological `limit` (e.g. `usize::MAX`) cannot
+/// request a giant allocation that aborts the process. The Vec still grows on
+/// demand past this hint, so no row is dropped — this only bounds the initial
+/// reserve. `settings.db` list tables are small (LSP servers, harness profiles,
+/// prompt templates), so a real page is far under this.
+const PREALLOC_CAP: usize = 1024;
+
 /// The result of a list read: the rows plus whether an explicit `limit`
 /// truncated the full set.
 ///
@@ -60,7 +69,13 @@ where
             let probe = n.saturating_add(1);
             let sql = format!("{base_sql} LIMIT ?1");
             let mut rows = conn.query(&sql, [Value::Integer(probe as i64)]).await?;
-            let mut items = Vec::with_capacity(n);
+            // Clamp only the PREALLOCATION hint (never the LIMIT / result count):
+            // a caller-supplied `limit` of `usize::MAX` would make
+            // `Vec::with_capacity(n)` request a `usize::MAX`-elem allocation and
+            // ABORT the process. The `LIMIT ?1` above still honors the full `n`,
+            // and the push loop still collects every real row up to `n`, so the
+            // Vec grows on demand past this hint — no result is truncated.
+            let mut items = Vec::with_capacity(n.min(PREALLOC_CAP));
             let mut count = 0usize;
             while let Some(row) = rows.next().await? {
                 count += 1;
