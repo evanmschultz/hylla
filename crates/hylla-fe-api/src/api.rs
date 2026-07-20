@@ -178,40 +178,66 @@ async fn next_committed_snapshot(
 /// lost-update race (two concurrent structural writers read the same head, the
 /// LOWER band landing last silently regressed it) AND a `display_name` clobber
 /// (every re-ingest reset a real display name back to the raw `artifact_id`).
-/// A working-band `version` is rejected UP-FRONT (before any read/write) so
-/// the raw `is_forward_from` guard stays coherent with the advance's
-/// band-compare (DL-66, AF7(i)).
+/// A NON-COMMITTED `version` (working sub-sequence OR negative multiple of
+/// SCALE) is rejected UP-FRONT (before any read/write) so the raw
+/// `is_forward_from` guard stays coherent with the advance's band-compare
+/// (DL-66, AF7(i)). The persisted head is likewise committedness-checked before
+/// the forward compare — a polluted non-committed head would let the raw `>`
+/// admit a same-band rewrite (M-D1b ruling 3). Both mirror the sibling
+/// `hylla_ingest::pipeline` gates.
 async fn run_code_ingest(
     storage: &dyn Storage,
     repo: &Utf8Path,
     artifact: ArtifactRef,
     version: Snapshot,
 ) -> Result<IngestSummary, FeError> {
-    // Up-front committedness gate (DL-66 F-D1b-2 mirror): the ingest snapshot
-    // MUST sit on a committed band boundary (`% SCALE == 0`). A working-band
-    // value makes the raw `is_forward_from` guard below incoherent with the
-    // band-aware atomic advance (which compares BANDS); rejecting it here,
-    // before any read or write, keeps the two coherent (on committed values
-    // raw-compare ≡ band-compare) and matches the ratified ingest-count
-    // semantics. The public `ingest_start` path auto-derives a committed
-    // snapshot, so this only trips a mis-constructed direct caller.
-    if version.is_working() {
+    // Up-front committedness gate (DL-66 / M-D1b mirror of the sibling
+    // `hylla_ingest::pipeline` gate): the ingest snapshot MUST be COMMITTED — a
+    // NON-NEGATIVE integer multiple of SCALE. Two non-committed shapes are
+    // rejected here, before any read or write, so a rejected ingest is a pure
+    // no-op AND the raw `is_forward_from` guard below stays coherent with the
+    // band-aware atomic advance (on committed values raw-compare ≡ band-compare):
+    //   - `is_working()` (working sub-sequence, `% SCALE != 0`): would make the
+    //     raw compare incoherent with the advance's band-compare.
+    //   - `value() < 0` (negative multiple of SCALE, e.g. `Snapshot::new(-SCALE)`
+    //     — `is_working()` is FALSE for it): `apply`'s working-band reject gives
+    //     it NO protection, so admitted it would write rows then band-truncate at
+    //     the advance leg and silently fail to move the head, leaving a
+    //     same-snapshot re-ingest free to rewrite in place.
+    // The public `ingest_start` path auto-derives a committed snapshot, so this
+    // only trips a mis-constructed direct caller.
+    if version.is_working() || version.value() < 0 {
         return Err(FeError::NonCommittedSnapshot {
-            value: version.value(),
+            attempted: version.value(),
+            scale: Snapshot::SCALE,
         });
     }
 
     match storage.get_artifact(&artifact).await {
-        Ok(meta) if !version.is_forward_from(meta.latest_version) => {
-            return Err(FeError::Storage(StorageError::Backend(Box::new(
-                std::io::Error::other(format!(
-                    "re-ingest rejected: version {} is not forward of current {} (forward-only ingest)",
-                    version.value(),
-                    meta.latest_version.value()
-                )),
-            ))));
+        Ok(meta) => {
+            let head = meta.latest_version;
+            // M-D1b ruling 3 parity: the persisted head MUST itself be committed
+            // for the raw-value forward compare to be coherent. A polluted/legacy
+            // non-committed `latest_version` (working sub-seq or negative multiple
+            // — only reachable via a raw out-of-band `upsert_artifact`) would let
+            // the `>` compare admit a same-band committed re-ingest that then
+            // REWRITES rows in place. Fail-loud, never silently trust it.
+            if head.is_working() || head.value() < 0 {
+                return Err(FeError::NonCommittedMeta {
+                    current: head.value(),
+                    scale: Snapshot::SCALE,
+                });
+            }
+            if !version.is_forward_from(head) {
+                return Err(FeError::Storage(StorageError::Backend(Box::new(
+                    std::io::Error::other(format!(
+                        "re-ingest rejected: version {} is not forward of current {} (forward-only ingest)",
+                        version.value(),
+                        head.value()
+                    )),
+                ))));
+            }
         }
-        Ok(_) => {}
         Err(StorageError::ArtifactNotFound(_)) => {}
         Err(other) => return Err(other.into()),
     }
@@ -1252,7 +1278,7 @@ mod tests {
             .await
             .expect_err("a working-band snapshot must be rejected up front");
         assert!(
-            matches!(err, FeError::NonCommittedSnapshot { value } if value == working.value()),
+            matches!(err, FeError::NonCommittedSnapshot { attempted, .. } if attempted == working.value()),
             "typed NonCommittedSnapshot reject, got {err:?}"
         );
         assert!(
@@ -1261,6 +1287,88 @@ mod tests {
                 Err(StorageError::ArtifactNotFound(_))
             ),
             "reject preceded every write: no artifact row"
+        );
+    }
+
+    /// PARITY FALSIFIER (was previously ADMITTED): a NEGATIVE exact-band
+    /// snapshot (`Snapshot::new(-SCALE)` — `is_working()` FALSE, so the old
+    /// `if version.is_working()` gate let it through and `apply` applied it as
+    /// head) is a LOUD typed reject BEFORE any write. Mirrors the sibling
+    /// `hylla_ingest::pipeline` `value() < 0` arm.
+    #[tokio::test]
+    async fn run_code_ingest_rejects_a_negative_band_snapshot() {
+        let storage = store().await;
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/negative-band-fixture", "main").unwrap();
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        // `-SCALE` = a negative multiple of SCALE: `% SCALE == 0` (so `is_working`
+        // is FALSE) yet not a committed band — the exact shape the old gate missed.
+        let negative = Snapshot::new(-Snapshot::SCALE);
+        assert!(!negative.is_working(), "negative band is NOT is_working");
+        let err = run_code_ingest(storage.as_ref(), &repo, artifact.clone(), negative)
+            .await
+            .expect_err("a negative-band snapshot must be rejected up front");
+        assert!(
+            matches!(err, FeError::NonCommittedSnapshot { attempted, .. } if attempted == negative.value()),
+            "typed NonCommittedSnapshot reject, got {err:?}"
+        );
+        assert!(
+            matches!(
+                storage.get_artifact(&artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "reject preceded every write: no artifact row"
+        );
+    }
+
+    /// PARITY FALSIFIER (was previously ABSENT): a persisted head that is itself
+    /// NON-COMMITTED (a negative multiple of SCALE, only reachable via a raw
+    /// out-of-band `upsert_artifact`) is a LOUD `NonCommittedMeta` reject — NOT
+    /// a silent same-band rewrite. Pre-fix, `run_code_ingest` ran
+    /// `is_forward_from` on the UNVALIDATED head: a committed `version` compares
+    /// `>` a negative head, so the ingest would have been ADMITTED and rewritten
+    /// rows. Mirrors the sibling `hylla_ingest::pipeline` `NonCommittedMeta` arm.
+    #[tokio::test]
+    async fn run_code_ingest_rejects_a_non_committed_persisted_head() {
+        let storage = store().await;
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/polluted-head-fixture", "main").unwrap();
+        // Seed a POLLUTED non-committed head (`-SCALE`) via the raw upsert — the
+        // only path that can persist a non-committed `latest_version`.
+        storage
+            .upsert_artifact(
+                &artifact,
+                &ArtifactMeta {
+                    display_name: "fixture".to_string(),
+                    latest_version: Snapshot::new(-Snapshot::SCALE),
+                },
+            )
+            .await
+            .expect("seed polluted non-committed head");
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        // A COMMITTED, forward-looking candidate: it compares `>` the negative
+        // head, so WITHOUT the meta guard it would be admitted and rewrite rows.
+        let candidate = Snapshot::committed(1).unwrap();
+        let err = run_code_ingest(storage.as_ref(), &repo, artifact.clone(), candidate)
+            .await
+            .expect_err("a non-committed persisted head must be rejected");
+        assert!(
+            matches!(err, FeError::NonCommittedMeta { current, .. } if current == -Snapshot::SCALE),
+            "typed NonCommittedMeta reject, got {err:?}"
+        );
+        // The polluted head is UNCHANGED — the reject preceded any apply/advance.
+        assert_eq!(
+            storage.get_artifact(&artifact).await.expect("meta").latest_version,
+            Snapshot::new(-Snapshot::SCALE),
+            "reject preceded every write: head untouched"
         );
     }
 }

@@ -43,18 +43,45 @@ pub enum FeError {
     /// well-formed one records byte-identically (one encoding per column).
     #[error(transparent)]
     ReleaseVersion(#[from] hylla_model::release::SemverParseError),
-    /// The ingest SNAPSHOT is not on a committed band boundary
-    /// (`value % SCALE != 0` — a GDD working-band value, exactly the residue
-    /// `reconcile_working_band` sweeps). Rejected UP-FRONT, before any
-    /// `apply`/advance write, so the raw forward guard (`is_forward_from`)
-    /// stays coherent with the band-aware atomic
-    /// `advance_artifact_latest_version` (on committed values raw-compare ≡
-    /// band-compare). Mirrors F-D1b-2's pipeline committedness gate (DL-66) and
-    /// the ratified ingest-count semantics (committed = integer×SCALE).
-    #[error("ingest snapshot {value} is not a committed band boundary (value % SCALE != 0)")]
+    /// The ingest SNAPSHOT is not COMMITTED — not a NON-NEGATIVE integer
+    /// multiple of [`hylla_model::Snapshot::SCALE`]. Covers BOTH non-committed
+    /// shapes, parity with `hylla_ingest::pipeline`'s gate (DL-66 / M-D1b):
+    /// a WORKING sub-sequence (`value % SCALE != 0` — the residue
+    /// `reconcile_working_band` sweeps) AND a NEGATIVE multiple of SCALE
+    /// (e.g. `Snapshot::new(-SCALE)` — `is_working()` is FALSE for it, yet it is
+    /// not a committed band; `apply`'s working-band reject gives it NO
+    /// protection, so it would land rows then silently fail to advance the
+    /// band-truncated head). Rejected UP-FRONT, before any `apply`/advance
+    /// write, so the raw forward guard (`is_forward_from`) stays coherent with
+    /// the band-aware atomic `advance_artifact_latest_version` (on committed
+    /// values raw-compare ≡ band-compare). Ingest-count semantics: committed =
+    /// non-negative integer × SCALE.
+    #[error(
+        "ingest snapshot {attempted} is not committed (not a non-negative integer multiple of {scale})"
+    )]
     NonCommittedSnapshot {
-        /// The rejected packed snapshot value.
-        value: i64,
+        /// The rejected non-committed snapshot value.
+        attempted: i64,
+        /// The scale factor: a committed snapshot is a non-negative multiple.
+        scale: i64,
+    },
+    /// The artifact's PERSISTED `latest_version` read at the forward guard is
+    /// itself NOT COMMITTED — a working sub-sequence or a negative multiple of
+    /// [`hylla_model::Snapshot::SCALE`]. A polluted/legacy head, only reachable
+    /// via a raw out-of-band `upsert_artifact` (the atomic advance refuses
+    /// working bands). Admitting it breaks the raw-value forward guard: a stale
+    /// non-committed head lets the `>` compare pass a same-band committed
+    /// re-ingest that then REWRITES rows in place. Fail-loud rather than trust a
+    /// corrupt head. MIRRORS `hylla_ingest::pipeline`'s `NonCommittedMeta` gate
+    /// (M-D1b ruling 3).
+    #[error(
+        "artifact's recorded latest_version {current} is not committed (not a non-negative integer multiple of {scale})"
+    )]
+    NonCommittedMeta {
+        /// The non-committed `latest_version` value read from the artifact row.
+        current: i64,
+        /// The scale factor: a committed snapshot is a non-negative multiple.
+        scale: i64,
     },
     /// A FE-supplied identifier did not resolve to a known entity.
     ///
