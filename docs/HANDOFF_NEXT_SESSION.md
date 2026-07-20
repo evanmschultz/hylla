@@ -1,6 +1,122 @@
-# HANDOFF — next session (2026-07-20 · Group D ~⅔ · main = 03239fe · CI GREEN · resume = §0b)
+# HANDOFF — next session (2026-07-20b · Group D · main = c4f358c · tree DIRTY: WF-1 uncommitted · resume = §0a)
 
-## 0b. GROUP-D RESUME STATE (supersedes §2/§3 sequencing below)
+## 0a. WF-1 (D2+D3) SESSION STATE — READ FIRST (supersedes §0b sequencing)
+
+**HEAD = c4f358c** (docs only). **Tree is DIRTY: WF-1 D2+D3 built but UNCOMMITTED** — 21 files,
++2126/-78. **DO NOT `git reset`/`checkout`/`stash`** — recover per §3b (work is in the tree).
+`git diff --stat` files: hylla-model/{snapshot,node,edge,lib,scope}.rs · hylla-storage-libsql/
+{advance,apply,reads,search}.rs · hylla-test-support/{src/contract.rs,tests/self_test.rs} ·
+hylla-concept/{src/handlers/submit.rs,tests/handlers_libsql.rs} · hylla-fe-api/src/api.rs ·
+hylla-gdd/src/reingest.rs · hylla-mcp/src/{lib,registry}.rs + tools/{gdd,concepts,ingest,shadow}.rs.
+
+**WHAT LANDED (in-tree, not committed):**
+- **D2** (hylla-model AF8 + SnapshotWindow write-path + committedness). Fork resolved (b):
+  `SnapshotWindow::validate()` wired into `ChangeSet::validate` (rides apply + apply_cas), pub
+  fields kept, `close()` guard kept; NEW `ModelError::NegativeSnapshot`. AF8 = NODES-only in
+  `NodeCore::validate` (`/`-boundary prefix vs scope; edges excluded by design, documented);
+  `corpus_concept_namespace()` MOVED hylla-concept→hylla-model/src/scope.rs + `pub use`
+  re-export (U2 preserved). Committedness single-sourced: `Snapshot::seq()`/`is_committed()`
+  (one modulo), swept ~15 inline sites; `is_gdd_working_band` (apply.rs) LEFT (legacy-band-0).
+  New port contract cases assert zero-write on both real-libsql + InMemory double.
+- **D3** (4 mode-2 `hylla_graph_edit_*` legs + reingest rider). Rider DONE: reingest.rs 4 test
+  sites `op.id()`→`op.identity()==WorkingSetOpIdentity::Node(..)` (import test-scoped).
+  Legs routed (planned:true→false, registry.rs) + real `#[tool]` handlers in tools/gdd.rs
+  (+1331): add_node→WorkingOpen (locator:None), add_edge→WorkingEdgeOpen, remove_edge→
+  WorkingEdgeClose (mint-only; committed-edge = typed CommittedClose reject), update_metadata→
+  content_hash Advance (dual-role CAS). `resolve_meta_scope` rides corpus sentinel (U2, never
+  literal). Parity test (lib.rs:651) updated — ghost list = `[hylla_shadow_delete]` only.
+  14 new gdd tests; builder-run `-p hylla-mcp -p hylla-gdd` = 325 passed (1 pre-existing pdfium
+  env-timeout, no D3 surface); hylla-gdd 66/66.
+
+**GATES (this session):**
+- `cargo check --workspace --all-features` = **exit 0** (verified — compile green, no API break).
+- **Authoritative `nextest --all-features` STILL OWED** — THROTTLE-BLOCKED (DL-80 bg-QoS): every
+  foreground cargo run >~540s was moved to background by the tool → bg_nice → cascade of false
+  90s TIMEOUTs (trivial tests like `most_specific_layer_wins` "timing out"). NO real test
+  failures observed; the noise is 100% throttle. **NEXT SESSION: run the full suite unthrottled**
+  (see §6b recipe) BEFORE trusting green.
+- **`cargo fmt --all -- --check` = FAILS (exit 1)** — gdd.rs:31/37 (import order), :159 (error
+  attr), :559 (method call). `cargo fmt --all` is step 1 before any commit.
+
+**ADVERSARIAL COVERAGE (this session) — and a LESSON:**
+- proof-QA (opus) PASS both D2+D3 (acceptance byte-verified).
+- **fable OUT OF CREDITS** — both fable falsifiers died ("out of usage credits / Fable 5").
+  Backfilled with **opus falsification** → PASS both (every hypothesis refuted w/ byte evidence).
+- **sol xhigh lens (codex, USER ACCOUNT auth — not api_key) = THE value-add.** It caught what
+  BOTH opus passes MISSED (fmt + MAJOR-1..4 below). **LESSON (load-bearing): the sol lens is
+  NOT optional on RISKY GDD/storage/model units — opus-vs-opus adversarial has a blind spot sol
+  fills. Never skip it.** Dev: fable credits exhausted → `/usage-credits` or keep falsification
+  on opus+sol until refilled.
+
+**SOL FINDINGS (byte-verified — MUST address before commit/push):**
+- **NIT-fmt → FIX**: `cargo fmt --all` (above). Also opus-falsifier doc-NIT: node.rs AF8
+  non-injectivity example STRING imprecise (property real, example wrong) — fix same pass.
+- **MAJOR-4 ArtifactRef bypass → FIX (D2's OWN CLASS)**: artifact.rs:23-29 pub fields + derive
+  Deserialize bypass `ArtifactRef::new`'s EmptyArtifactId/EmptyBranch guard (:45-49); AF8
+  (node.rs:280) checks only the rendered prefix → `ArtifactRef{artifact_id:"",branch:"main"}`
+  with id `@main/x` PASSES `Node::validate` + apply/apply_cas, persisting an empty-artifact-id
+  foundation key. Fix-the-CLASS with the SnapshotWindow fix: add `ArtifactRef::validate()`
+  (non-empty) + wire into the write path (Scope-level, called from NodeCore::validate AND
+  Edge::validate); test empty-field struct-literal + serde REJECTED through apply() (both
+  backends). This is the D2 mandate's blind spot — in-scope, small.
+- **MAJOR-3 trust NOT target-binding → DEFER to D4/G14-C**: gdd.rs run_* (:1000/1065/1159/1246)
+  trust-gate `params.repo_path` ONLY; `artifact_id`/`branch` resolved INDEPENDENTLY (:1001) —
+  trust `/repos/A` + `artifact_id:"untrusted/B"` writes under B. Target-binding authority IS
+  D4/G14-C's job; lagom pins `artifact_id` as a FIXED tool arg for internal agents (mitigates
+  arbitrary-target in real deploy). Add honest doc-comment at the gate sites + a DEFERRED note;
+  D4 must bind trust decision ↔ resolved (artifact,branch), not just repo_path.
+- **MAJOR-1 update_metadata region_hash CAS window → DEFER (AF7(f), doc)**: gdd.rs:1266 located
+  nodes anchor on `region_hash` only (substrate advance.rs:448 same); a concurrent
+  same-`version_start` apply changing name/content/locator while KEEPING region_hash passes the
+  CAS → silent clobber (makes documented AF7(f) window live). Mint-only MVP — add AF row + doc.
+- **MAJOR-2 add_edge endpoint TOCTOU → DEFER (AF, doc)**: gdd.rs:1081 endpoints `get_node`-
+  grounded OUTSIDE the EdgeOpen txn; edge-open gate queries only edge history (advance.rs:937),
+  no endpoint FK (schema.rs:88) — concurrent `Close(B)` between grounding + EdgeOpen → dangling
+  edge returned as success. Add AF row + doc; "absent endpoints always fail loud" is false under
+  concurrency.
+
+**NEXT-SESSION WF-1 CLOSEOUT SEQUENCE (do in order):**
+1. `cargo fmt --all` (+ fix node.rs AF8 example-string doc NIT).
+2. FIX MAJOR-4 (ArtifactRef write-path validate, fix-the-class) + locking test both backends.
+3. Doc-comment MAJOR-1/2/3 as honest known-limitations at the cited sites; add DEFERRED rows
+   AF7(f)-metadata-CAS, add-edge-endpoint-TOCTOU; route MAJOR-3 into the D4 brief.
+4. Re-gate UNTHROTTLED (§6b): `cargo fmt --check` + `clippy --all-targets --all-features -D
+   warnings` + full `nextest --all-features` green.
+5. Commit D2 then D3 (selective-staged, conventional subject-only). Refresh graphify.
+6. Push per green group; watch GitHub CI to green (pin run id vs pushed sha, both jobs).
+7. Then WF-2 (D4 — and D4 ABSORBS MAJOR-3 target-binding).
+
+## 0a-ROADMAP. FULL WORKFLOW PLAN + STOPPING POINTS (ratified this session)
+
+~8 workflows. Group D = sequential critical chain (shared gdd.rs/storage bands); Groups E/F
+have parallel lanes. RISKY storage/GDD/MCP-contract/concurrency/edge-fab units = opus build /
+**fable** falsification + **sol xhigh lens** + executed probe harness (fable OOC → opus backfill
+until refilled; sol is MANDATORY). graphify refreshed after EVERY commit; workspace
+`nextest --all-features` (UNTHROTTLED, §6b) before EVERY push; orchestrator-only git.
+
+```toon
+workflows[8]{wf,units,parallelism,tier,stop}:
+  WF-1,"D2 (AF8 window/scope) ∥ D3 (4 graph_edit legs + reingest rider)","D2/D3 disjoint files; build SERIALIZED (concurrent-cargo ban)","RISKY: opus build / opus-falsify(fable OOC) / sol","BUILT-uncommitted; sol fixes owed (§0a); push-per-green after fixes"
+  WF-2,"D4 (G14-C write authority; ABSORBS sol MAJOR-3 target-binding) → D5 (hylla_gdd_commit + head-band unify prereq)","SEQUENTIAL (shared gdd.rs:697 band source)","RISKY: opus/sol/probe","push (GDD commit path live)"
+  WF-3,"D6 residual (reads.rs:451 carve-out + AF17 adapter-clone) · L2 LSP/grammar refusal gate · D7/D8 worktree session · CR1-3 session stale-seq resume/abandon (bage WAL recover EXISTS)","D6/L2 serialize on gdd.rs; D7/D8/CR after","RISKY (concurrency): opus/sol/probe","push"
+  WF-4,"G12a-d dogfood proof (agent w/ builtin Read/Edit/Write DENIED does read→edit→commit thru GDD MCP alone)","needs D3+D4+D5 + codex routing (WF-5)","milestone","MANDATORY STOP + MAJOR HANDOFF"
+  WF-5,"Group E codex Option A (live #24135 on codex 0.144.6)","CONCURRENT w/ WF-1/2/3; feeds G12 codex routing","opus + sol consult","push"
+  WF-6,"Group F embeddings lane: Em1→E4 (fixes 0-embeddings+WG6)→Em2-5 · Hs1-2 usage skills","parallel w/ WF-7 once D-core (WF-1/2) green","opus","push"
+  WF-7,"Group F: E6-E8 concepts ∥ FE Playwright@scale ∥ AF1 fuzz ∥ Q3 size gate(≤36MiB) ∥ Q4","4-5 parallel lanes","mixed","push"
+  WF-8,"DL-41 Luna e2e capstone (fresh hylla-dev.db, scored rubric, corpus manifest)","needs codex SUBSCRIPTION auth live","fable/opus review","FINAL HANDOFF (MVP feature-complete)"
+sequencing:
+  critical_chain,"WF-1 → WF-2 → WF-3 → WF-4 (Group D)"
+  concurrent,"WF-5 (codex) runs alongside WF-1/2/3; consumed at WF-4"
+  after_Dcore,"WF-6 + WF-7 (Group F) start once WF-1/2 green; do NOT touch GDD leg"
+  last,"WF-8 capstone"
+stopping_points[3]{when,why}:
+  after_Dcore_WF1_WF2,"D3/D2 + GDD commit path green — natural checkpoint"
+  after_G12_WF4,"THE full-dogfood milestone — mandatory stop + major handoff"
+  MVP_complete_WF8,"feature-complete — final handoff"
+handoff_refresh,"REFRESH THIS DOC after EVERY workflow (max recoverability); mandatory stops above"
+```
+
+## 0b. GROUP-D UNIT DETAIL (file-anchored specs; sequencing = §0a-ROADMAP)
 
 - **AUDIT 2026-07-20 (32-claim byte-verification, 8 verifiers, graphify-first)**: ALL done
   claims CONFIRMED+done-right; ALL not-done claims CONFIRMED absent. 0 mismatch, 0 done-but-
@@ -164,6 +280,30 @@ PATH="$HOME/.cargo/bin:$PATH" cargo run -p hylla-fe-api --features devserver --b
   --db .hylla/dogfood.db --settings-db /tmp/wf-settings.db  # binds 127.0.0.1:4952
 cd app && pnpm dev   # graph.html · kanban.html · terax shell /
 ```
+
+## 6b. UNTHROTTLED NEXTEST RECIPE (DL-80 — proven-painful 2026-07-20b)
+
+The harness foreground Bash cap (~600s) MOVES any longer cargo run to background → macOS
+`bg_nice` reduced-QoS → cascade of FALSE 90s TIMEOUTs (trivial tests "time out"). `taskpolicy -B
+-p <pid>` AFTER backgrounding does NOT rescue already-niced test-binary children. To get a REAL
+green:
+
+1. **Decouple compile from exec** (compile can't false-timeout): `PATH="$HOME/.cargo/bin:$PATH"
+   cargo nextest run --workspace --all-features --no-run` — let it finish (background OK, it only
+   gets slow, never false-fails).
+2. **Execution-only in partitions that FIT under the foreground cap**, EACH run FOREGROUND:
+   `cargo nextest run --workspace --all-features --partition count:N/4 --test-threads=8
+   --no-fail-fast` for N=1..4. `--no-fail-fast` is REQUIRED (else one throttle-timeout aborts the
+   whole partition, skipping the rest — seen this session: "447 not run due to test failure").
+3. Alternative: run FULLY foreground on an unloaded machine, or `taskpolicy -B cargo …` from the
+   START (before any test binary spawns), never after.
+4. NEVER background the EXEC phase; NEVER run concurrent cargo (two nextest = mutual throttle).
+
+Genuinely-slow real-infra tests (NOT throttle — expect real seconds): harness
+workflow_spawn_live (spawns real agents), gdd coordinator (real bage), enrich real_ingest,
+ingest xfile (real corpora parse), checks tier2_pairing_fast, hylla-concept analogy (LLM seam,
+env-gated). The 90s SIGTERM kills come from `.config/nextest.toml` slow-timeout terminate-after —
+raise it via a scratch `--config-file` if a legit test needs >90s unthrottled.
 
 ## 7. Gotchas that stay true (additions marked NEW)
 
