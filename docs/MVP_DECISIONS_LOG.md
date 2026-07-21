@@ -1909,3 +1909,42 @@ column advance (last write before tx.commit); relabeled honestly, by-constructio
 documented; fault-injection seam = deferred. S5 CONFIRMED: hand-list inventory replaced by
 enum-exhaustive no-wildcard tags (GraphEditLegTag/GraphMetaLegTag/GddWriteLeg::all) — new
 leg = compile-loud. Fable re-falsify PASS (3 NITs fixed in final micro-round).
+
+## DL-85 · D5c hashless graph-only promote ratified (orch, 2026-07-21)
+Final-verify falsifier proved mode-2-only sessions UNPROMOTABLE (NothingToCommit on empty
+file set) contradicting DL-73 (edge-only/EMPTY promotes ratified). RULING: hashless promote
+per DL-73 — no git commit minted; promote_working git_hash:None (storage already supports);
+GddCommitOutput.commit: String → Option<String> (None = graph-only; empty-string sentinel
+BANNED); mapping rows w/ git_hash=None inert to resolve_git_hash; identity/trust/authority/
+band-lock/drift gates held UNIFORM on the hashless path (simpler contract, one gate order).
+NoOpSession kept for pure-revert (graph-delta discriminator splits: real graph delta →
+hashless promote; no delta → NoOpSession; hash→ordinal injectivity preserved).
+
+## DL-86 · F2 TOFU refcount design ratified: DB-backed, no auto-reap (orch, 2026-07-21)
+Sol r2 BLOCKER: reservations had no owner/refcount — same-artifact concurrent legs lost the
+binding after a durable write (release keyed (path,artifact) only); recheck admitted
+pin-less writes. Fork (a) in-process registry REJECTED — fails the multi-process serve model
+(settings.db = shared trust store). RATIFIED (b): settings.db v6 — reserve_refs (in-flight
+count) + bound_durable (permanent-TOFU marker, set on durable settle; manual trust_bind ⇒ 1;
+v5 non-null bindings migrate durable=1 in-txn). Acquire = bind-or-bump one statement-atomic
+guarded UPDATE + bounded retry (16) absorbing transient CAS windows; release = decrement,
+unbind ONLY at refs=0 AND durable=0; double-release typed TrustReleaseNotHeld. Auto-reap on
+open REMOVED (kills live cross-process refs) → explicit `hylla trust repair` CLI op; crash
+residue = conservative-safe (refs>0 blocks unbind, rivals locked out, visible via trust
+list). Residuals (AF'd): shared-connection changes() release race (refs leak upward only);
+rmcp-cancellation drop-window ref leak → WF-3 design unit (settle-intent journal vs
+landed-flag drop guard); lease-based auto-repair = roadmap.
+
+## DL-87 · WF-2 sol convergence record + closure (orch, 2026-07-21)
+Sol HIGH rounds on the WF-2 diff: r1 12 findings (9 CONFIRMED/3 PARTIAL/0 refuted — incl 4
+BLOCKER: mapping injectivity at every write door, first-orphan burial, TOFU release-after-
+commit, trust-revocation TOCTOU) → r2 6 (5C/1P: Reservable target recheck, owner refcount,
+landed-mutation settle discriminator, single-HEAD-capture, index rollback, NoOpSession index
+destruction) → r3 6 (6C: reap-vs-live-refs, five legs never settling on SUCCESS, deeper
+effective root, settle_durable swallow, v5 durable migration, pre-call index fidelity) → r4
+3 narrow (all fixed, proof PASS 0 findings) → CLOSED. Every finding byte-verified before
+fixing; every closure re-traced by the next round. Fable falsify + executed probes caught
+complementary classes each round (drift laundering, band race, edge-only gap, vacuous
+tests). Lens telemetry confirms DL-81: sol HIGH + fable BOTH mandatory on RISKY units.
+Ratified residual classes listed in DEFERRED.md AF entries; devserver non-exhaustive match
+caught by --all-features gate (DL-79a class, again).
