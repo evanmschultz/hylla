@@ -22,8 +22,8 @@ use hylla_model::{
 use hylla_storage::error::WorkingEdgeConflict;
 use hylla_storage::traits::{WorkingEdgeClose, WorkingEdgeOpen, edge_content_fingerprint};
 use hylla_storage::{
-    CasExpectation, CasIntent, SnapshotVersion, Storage, StorageError, VeracityAnchor,
-    WorkingAdvance, WorkingAdvanceConflict, WorkingClose, WorkingSetOp,
+    CasExpectation, CasIntent, PromoteWorking, SnapshotVersion, Storage, StorageError,
+    VeracityAnchor, WorkingAdvance, WorkingAdvanceConflict, WorkingClose, WorkingSetOp,
 };
 
 use crate::fixtures::{
@@ -116,6 +116,8 @@ where
     structural_cas_rejects_working_band_edge_version_end_through_the_port(&mk_fresh_store).await;
     advance_latest_version_monotonic_through_the_port(&mk_fresh_store).await;
     advance_latest_version_working_band_and_band_parity_through_the_port(&mk_fresh_store).await;
+    promote_advances_latest_version_column_through_the_port(&mk_fresh_store).await;
+    leapfrog_reject_precedes_latest_version_column_write_through_the_port(&mk_fresh_store).await;
     veracity_write_rejects_working_open_row_through_the_port(&mk_fresh_store).await;
     plain_apply_rejects_committed_over_working_node_through_the_port(&mk_fresh_store).await;
     plain_apply_rejects_committed_over_working_edge_through_the_port(&mk_fresh_store).await;
@@ -1780,6 +1782,249 @@ where
         at_two.len(),
         1,
         "At(2) must resolve exactly one row — a duplicate closed+open PK would give two"
+    );
+}
+
+/// Port invariant (DL-79 head-band unify, fork A): a clean `promote(N)` advances
+/// the artifact's `latest_version` bookkeeping (via `get_artifact`) to
+/// `committed(N+1)` — the caller-side band-PREDICTION source — in the SAME atomic
+/// step it moves the derived committed head (the ENFORCEMENT source), so the two
+/// never diverge. The divergence is proven DESIGNED OUT through the port: a NEW
+/// first-edit of a still-`committed(1)` sibling after the promote mints
+/// `working(2, 1)` — the ENFORCED session band (derived head) equals the column's
+/// band 2. Pre-fix promote left the column UNWRITTEN (`get_artifact` →
+/// `ArtifactNotFound`), so this FAILS against the pre-fix adapter.
+///
+/// CAPABILITY-STYLE: setup runs through `advance_working`; the double (no working
+/// band) returns [`StorageError::WorkingAdvanceUnsupported`], the check asserts
+/// `promote_working` is loudly unsupported too, then returns — never silent.
+async fn promote_advances_latest_version_column_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let committed1 = Snapshot::committed(1).expect("committed(1)");
+
+    // Two committed(1) located rows: `a` gets edited+committed, `b` is the
+    // second-session sibling that proves the enforced session band post-promote.
+    for seg in ["col-a", "col-b"] {
+        let seed = make_located_node(&artifact, seg, committed1.value(), REGION_HEX);
+        store
+            .apply(make_changeset(scope.clone(), vec![seed]))
+            .await
+            .expect("seed committed located node");
+    }
+
+    // First edit of `a` → working(1, 1). Capability probe.
+    let first = store
+        .advance_working(WorkingAdvance {
+            node: make_located_node(&artifact, "col-a", 0, REGION_HEX),
+            expected_snapshot: committed1,
+            expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
+        })
+        .await;
+    match first {
+        Err(StorageError::WorkingAdvanceUnsupported) => {
+            let p = store
+                .promote_working(PromoteWorking {
+                    artifact: artifact.clone(),
+                    band: 1,
+                    version: None,
+                    label: None,
+                    git_hash: None,
+                })
+                .await;
+            assert!(
+                matches!(p, Err(StorageError::WorkingAdvanceUnsupported)),
+                "an adapter without the working band must reject promote_working loudly"
+            );
+            return;
+        }
+        Ok(r) => assert_eq!(
+            r.new_snapshot,
+            Snapshot::working(1, 1).expect("working(1,1)"),
+            "first edit mints the session band 1"
+        ),
+        Err(other) => panic!("unexpected advance_working error: {other}"),
+    }
+
+    // Promote band 1 → committed(2).
+    let report = store
+        .promote_working(PromoteWorking {
+            artifact: artifact.clone(),
+            band: 1,
+            version: None,
+            label: None,
+            git_hash: None,
+        })
+        .await
+        .expect("promote band 1");
+    assert_eq!(
+        report.committed_snapshot,
+        Snapshot::committed(2).expect("committed(2)")
+    );
+
+    // The COLUMN advanced to committed(2) (pre-fix: ArtifactNotFound).
+    let meta = store
+        .get_artifact(&artifact)
+        .await
+        .expect("promote seeded the artifact bookkeeping row");
+    assert_eq!(
+        meta.latest_version,
+        Snapshot::committed(2).expect("committed(2)"),
+        "promote advances latest_version to committed(N+1)"
+    );
+
+    // Divergence designed out: a NEW first-edit of the still-committed(1) `b`
+    // mints working(2, 1) — the ENFORCED session band (derived head) equals the
+    // column band 2.
+    let second = store
+        .advance_working(WorkingAdvance {
+            node: make_located_node(&artifact, "col-b", 0, REGION_HEX),
+            expected_snapshot: committed1,
+            expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
+        })
+        .await
+        .expect("second-session first edit");
+    assert_eq!(
+        second.new_snapshot,
+        Snapshot::working(2, 1).expect("working(2,1)"),
+        "post-promote first edit mints the CURRENT band 2, never the retired band 1"
+    );
+    assert_eq!(
+        second.new_snapshot.band(),
+        meta.latest_version.band(),
+        "column band == enforced session band (no divergence)"
+    );
+}
+
+/// Port invariant (DL-79 head-band unify, fork A; S4 honesty fix): the leapfrog
+/// guard fires UPSTREAM of the `latest_version` column write, so a rejected
+/// promote never touches the column.
+///
+/// SCOPE — what this ACTUALLY proves (NOT a partial-write rollback test): in
+/// `promote.rs` the single `tx.commit()` is preceded by the column advance as the
+/// LAST write, and EVERY reject (validate/band/forward/leapfrog/mapping-conflict)
+/// fires BEFORE the FIRST write (the mapping INSERT). So no reject exercises a
+/// multi-write partial-txn rollback — that path is structurally unreachable at the
+/// port seam (the opaque `promote_working` offers no fault-injection point between
+/// the restamps and the commit). What this test DISCRIMINATES is a leaked /
+/// unconditional / OUT-OF-TXN column advance: the failing promote is a leapfrog
+/// `band=3` whose target is committed(4), while the column sits at committed(2)
+/// (after a clean first promote). committed(4) != committed(2), so an advance
+/// placed OUTSIDE/AHEAD of the guarded transaction would push the column to
+/// committed(4); asserting it stays committed(2) proves the guard precedes the
+/// column write. A genuine partial-write rollback witness is DEFERRED (needs an
+/// adapter fault-injection seam — see docs/DEFERRED.md AF-PROMOTE-ROLLBACK).
+///
+/// CAPABILITY-STYLE (S3 loud-skip): an adapter WITHOUT the working band (the
+/// InMemoryStorage double) cannot stage a promote; it must reject the setup edit
+/// AND `promote_working` LOUD with [`StorageError::WorkingAdvanceUnsupported`],
+/// asserted here before the capability-skip — never a bare silent `return`.
+async fn leapfrog_reject_precedes_latest_version_column_write_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let committed1 = Snapshot::committed(1).expect("committed(1)");
+
+    let seed = make_located_node(&artifact, "fail-a", committed1.value(), REGION_HEX);
+    store
+        .apply(make_changeset(scope.clone(), vec![seed]))
+        .await
+        .expect("seed committed located node");
+
+    let first = store
+        .advance_working(WorkingAdvance {
+            node: make_located_node(&artifact, "fail-a", 0, REGION_HEX),
+            expected_snapshot: committed1,
+            expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
+        })
+        .await;
+    if matches!(first, Err(StorageError::WorkingAdvanceUnsupported)) {
+        // Double: no working band. Assert the capability-absence is LOUD on the
+        // promote path too (not merely the edit path) before the skip — a loud
+        // WorkingAdvanceUnsupported, never a silent false PASS (S3).
+        let promote = store
+            .promote_working(PromoteWorking {
+                artifact: artifact.clone(),
+                band: 1,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await;
+        assert!(
+            matches!(promote, Err(StorageError::WorkingAdvanceUnsupported)),
+            "a band-less adapter must reject promote_working LOUD, got {promote:?}"
+        );
+        return;
+    }
+    first.expect("first edit");
+
+    // First promote → committed(2), column advances.
+    store
+        .promote_working(PromoteWorking {
+            artifact: artifact.clone(),
+            band: 1,
+            version: None,
+            label: None,
+            git_hash: None,
+        })
+        .await
+        .expect("first promote");
+    assert_eq!(
+        store
+            .get_artifact(&artifact)
+            .await
+            .expect("row")
+            .latest_version,
+        Snapshot::committed(2).expect("committed(2)")
+    );
+
+    // FAILING promote whose target band WOULD advance the column: the session
+    // band is now max(head=2, 1) = 2, so a `band=3` promote is a leapfrog
+    // (3 > 2) targeting committed(4) — committed(4) != the current column
+    // committed(2), so the column-advance is a genuine forward move, not a no-op.
+    // The leapfrog guard rejects it BEFORE the mapping insert / column write.
+    let err = store
+        .promote_working(PromoteWorking {
+            artifact: artifact.clone(),
+            band: 3,
+            version: None,
+            label: None,
+            git_hash: None,
+        })
+        .await
+        .expect_err("leapfrog promote must reject");
+    assert!(
+        matches!(err, StorageError::PromoteBandLeapfrog { .. }),
+        "leapfrog reject must be the typed PromoteBandLeapfrog, got {err:?}"
+    );
+
+    // Column UNTOUCHED — still committed(2), NOT the committed(4) an out-of-txn /
+    // unconditional advance would have pushed it to. This proves the leapfrog guard
+    // fires UPSTREAM of the column write (NOT a partial-txn rollback — see the doc).
+    assert_eq!(
+        store
+            .get_artifact(&artifact)
+            .await
+            .expect("row")
+            .latest_version,
+        Snapshot::committed(2).expect("committed(2)"),
+        "the leapfrog reject fires before the latest_version column write"
     );
 }
 

@@ -833,6 +833,15 @@ impl Storage for InMemoryStorage {
         r: &ArtifactRef,
         candidate: Snapshot,
     ) -> Result<ArtifactMeta, StorageError> {
+        // DL-79 head-band unify (fork A) MIRROR NOTE: the libsql adapter's
+        // `promote_working` advances `latest_version` to `committed(N+1)` IN-TXN
+        // using EXACTLY this monotone band-`CASE` (band compare, not raw MAX).
+        // The double needs no `promote_working` override to stay faithful (DL-43
+        // M4): it does not back the GDD working band, so it inherits the fail-loud
+        // `WorkingAdvanceUnsupported` default and the port-contract promote cases
+        // capability-skip it — the column-advance monotone semantics that DO run
+        // (here) already match the adapter, so no divergence is introduced.
+        //
         // F1 mirror (close-the-class): validate the ArtifactRef key BEFORE the
         // working-band guard, ZERO writes, byte-mirroring the adapter's pre-write
         // reject order so the two backends can never diverge on a phantom key.

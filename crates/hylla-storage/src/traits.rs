@@ -1553,6 +1553,16 @@ pub trait Storage: Send + Sync {
     /// - RECORD the write-once `snapshot_versions` mapping at `committed(N+1)`
     ///   (`version`/`label`/`git_hash`), the same fail-loud key
     ///   [`Storage::record_snapshot_version`] enforces.
+    /// - ADVANCE the artifact's `latest_version` bookkeeping (via
+    ///   [`Storage::get_artifact`]) to `committed(N+1)` in the SAME atomic step
+    ///   (DL-79 head-band unify): that column is the caller-side band-PREDICTION
+    ///   source (e.g. MCP `next_working`), while the derived committed head this
+    ///   promote already moves is storage's band-ENFORCEMENT source. Advancing
+    ///   the column here keeps the two from DIVERGING — otherwise the next
+    ///   session predicts the RETIRED band `N` while `advance_working` enforces
+    ///   `N+1` (a session-band mismatch). Band-monotone (a concurrent structural
+    ///   ingest that already raised the column to a higher committed band is
+    ///   never regressed); a rolled-back promote leaves it UNADVANCED.
     ///
     /// [`PromoteReport::other_working_bands`] surfaces any OTHER live working
     /// band co-resident at commit time (DL-70 ruling 7) — a promote commits ONE

@@ -394,6 +394,55 @@ impl LibsqlStorage {
             )
             .await?;
 
+        // HEAD-BAND UNIFY (DL-79, ratified fork A = column-advance-in-promote-txn):
+        // advance the `artifacts.latest_version` bookkeeping column to
+        // `committed(N+1)` INSIDE this SAME promote transaction. There are TWO
+        // head-band signals and pre-fix a promote moved only ONE of them:
+        // - `latest_version` (this column) = MCP `next_working`'s band-PREDICTION
+        //   source (`gdd.rs::artifact_head_band` → `latest_version.band()`);
+        // - the DERIVED `artifact_head_committed_band` (nodes/edges/mapping arms,
+        //   [`crate::advance`]) = storage's band-ENFORCEMENT source (the
+        //   `advance_working` session-band guard, advance.rs).
+        // Promote already moves the DERIVED head (mapping arm + open re-stamps)
+        // but NEVER touched this column, so post-promote the two DIVERGED: the
+        // next session's `next_working` predicted the RETIRED band `N` while
+        // `advance_working` enforced `N+1` → `SessionBandMismatch` brick. Advancing
+        // the column here re-unifies them by construction — no post-promote read
+        // can see a stale band.
+        //
+        // Monotone-safe as a SECOND writer (mirrors
+        // [`LibsqlStorage::advance_artifact_latest_version`]'s band-`CASE`,
+        // artifact.rs): the `ON CONFLICT` takes `committed(N+1)` ONLY when its
+        // committed BAND strictly exceeds the stored head's band (division by
+        // `SCALE`, not a raw-value `MAX`), so a concurrent structural ingest that
+        // already raised the column to a HIGHER committed band is NEVER regressed.
+        // `committed(N+1)` is strictly forward of `head_band` (the forward guard
+        // above), so this is always a real advance for the promote's own head; and
+        // it is a committed `SCALE` boundary, so it can never seed a phantom
+        // working-band column value (the residue `reconcile_working_band` sweeps).
+        // The `INSERT` seeds the row (`display_name = artifact_id`) when the promote
+        // is the FIRST write to the `artifacts` table (a GDD-only corpus with no
+        // prior ingest upsert). Same-txn: a rolled-back promote (double-commit /
+        // non-forward reject, both BEFORE this line) leaves the column UNADVANCED.
+        tx.execute(
+            "INSERT INTO artifacts (artifact_id, branch, display_name, latest_version)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(artifact_id, branch) DO UPDATE SET
+                 latest_version = CASE
+                     WHEN excluded.latest_version / ?5 > latest_version / ?5
+                     THEN excluded.latest_version
+                     ELSE latest_version
+                 END",
+            (
+                artifact_id,
+                branch,
+                artifact_id,
+                next_scale,
+                Snapshot::SCALE,
+            ),
+        )
+        .await?;
+
         tx.commit().await?;
         Ok(PromoteReport {
             committed_snapshot,
@@ -1589,6 +1638,145 @@ mod tests {
                 .expect("mapping read")
                 .is_empty(),
             "a rejected empty-artifact promote records no phantom mapping"
+        );
+    }
+
+    /// DL-79 head-band unify (fork A): a clean `promote(N)` advances the
+    /// `artifacts.latest_version` COLUMN to `committed(N+1)` IN-TXN, and that
+    /// column band EQUALS the derived committed head (`artifact_head_committed_band`)
+    /// — divergence designed out. Pre-fix promote moved only the derived head and
+    /// the column was never written (here: `get_artifact` would be `ArtifactNotFound`
+    /// since neither the seed nor the promote touched the bookkeeping row).
+    #[tokio::test]
+    async fn promote_advances_latest_version_column_to_committed_head() {
+        let (store, a) = fresh().await;
+        seed(
+            &store,
+            &a,
+            "edit",
+            Snapshot::committed(1).unwrap().value(),
+            "v0",
+        )
+        .await;
+        store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "edit", 0, "v1"),
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("first edit");
+
+        let report = store
+            .promote_working(PromoteWorking {
+                artifact: a.clone(),
+                band: 1,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("promote 1");
+        assert_eq!(report.committed_snapshot, Snapshot::committed(2).unwrap());
+
+        // The COLUMN advanced to committed(2) (was never written pre-fix).
+        let meta = store.get_artifact(&a).await.expect("artifact row seeded");
+        assert_eq!(
+            meta.latest_version,
+            Snapshot::committed(2).unwrap(),
+            "promote advances the latest_version column to committed(N+1)"
+        );
+
+        // The column band EQUALS the DERIVED committed head: a same-band tx read
+        // of `artifact_head_committed_band` resolves committed(2)'s band.
+        let derived_scope = hylla_model::Scope::Artifact(a.clone());
+        let (scope_kind, artifact_id, branch) = crate::scope_columns(&derived_scope);
+        let tx = store
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await
+            .expect("tx");
+        let derived =
+            crate::advance::artifact_head_committed_band(&tx, scope_kind, artifact_id, branch)
+                .await
+                .expect("derived head");
+        tx.commit().await.expect("commit");
+        assert_eq!(
+            derived,
+            meta.latest_version.band(),
+            "column band == derived committed head band (no divergence)"
+        );
+    }
+
+    /// DL-79 head-band unify (fork A): a FAILED promote leaves the column
+    /// UNADVANCED — the in-txn column advance is the LAST write before commit, so
+    /// any earlier reject drops the whole transaction with ZERO writes.
+    ///
+    /// DISCRIMINATOR (F4): the failing promote's target band must DIFFER from the
+    /// current column, else the assertion is vacuous — a monotone no-op column
+    /// write (target == column) can't be told apart from a real rollback. Here the
+    /// column sits at committed(2) (after a clean first promote) and the FAILING
+    /// promote is a leapfrog `band=3` targeting committed(4): a leaked/out-of-txn
+    /// advance would push the column to committed(4), so asserting it stays
+    /// committed(2) is a REAL rollback witness (pre-fix the second promote reused
+    /// `band=1`, whose committed(2) target equalled the column — undetectable).
+    #[tokio::test]
+    async fn failed_promote_leaves_latest_version_column_unadvanced() {
+        let (store, a) = fresh().await;
+        seed(
+            &store,
+            &a,
+            "edit",
+            Snapshot::committed(1).unwrap().value(),
+            "v0",
+        )
+        .await;
+        store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "edit", 0, "v1"),
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("first edit");
+        store
+            .promote_working(PromoteWorking {
+                artifact: a.clone(),
+                band: 1,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("first promote");
+        // Column now at committed(2) from the first promote; session band = 2.
+        assert_eq!(
+            store.get_artifact(&a).await.unwrap().latest_version,
+            Snapshot::committed(2).unwrap()
+        );
+
+        // FAILING promote whose target band WOULD advance the column: `band=3` is
+        // a leapfrog over the session band 2, targeting committed(4) — committed(4)
+        // != the current column committed(2). The leapfrog guard rejects it BEFORE
+        // the mapping insert / column write.
+        let err = store
+            .promote_working(PromoteWorking {
+                artifact: a.clone(),
+                band: 3,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect_err("leapfrog promote must reject");
+        assert!(matches!(err, LibsqlError::PromoteBandLeapfrog { .. }));
+
+        // Column UNADVANCED (rollback, zero writes) — still committed(2), NOT the
+        // committed(4) the failing promote's target would have advanced it to.
+        assert_eq!(
+            store.get_artifact(&a).await.unwrap().latest_version,
+            Snapshot::committed(2).unwrap(),
+            "a failed promote never advances the latest_version column"
         );
     }
 }
