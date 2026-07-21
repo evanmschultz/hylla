@@ -255,3 +255,30 @@ endpoints under it. WF-1 fix = typed CrossScopeEdgeUnsupported reject (not misle
 NodeNotFound) + documented same-scope constraint. Full support = per-endpoint scope params
 (from_/to_ corpus|artifact_id|branch), edge.scope stays the artifact ref. Production
 cross-scope edges mint via hylla-concept submit path, so no MVP consumer blocked.
+
+## AF25 · edge-relation-kind write authority (sol r2 S1, routed 2026-07-20, DL-82 → §2.10)
+ScopeBinding gates node kinds; edges gated transitively via endpoint kinds (documented,
+scope.rs). Relation-kind allow/deny (e.g. permit code.Function nodes, deny `calls` edges)
+waits on the §2.10 edge_family/relation_kind typed model unit — gating today's stringly
+Edge.kind would be rework. D4 doc-references this row.
+
+## AF-INMEM-WORKINGBAND · InMemoryStorage port double omits the working band (WF-2 S3, 2026-07-20)
+The hylla-test-support InMemoryStorage double has NO working band by design: advance_working /
+promote_working reject with the typed StorageError::WorkingAdvanceUnsupported. Contract cases
+that need a working row therefore CAPABILITY-SKIP via a LOUD WorkingAdvanceUnsupported assertion
+(never a silent return) — e.g. leapfrog_reject_precedes_latest_version_column_write asserts the
+double rejects promote_working loud before skipping. Real promote/working-band coverage rides the
+LibsqlStorage port() run (libsql-storage-libsql/tests/contract.rs), which supports the band and
+executes every promote/column assertion. Building the full working-band model into the double
+(seq/region_hash/promote) is deliberately NOT done (large, and the real adapter is fully asserted)
+— NOT a drift hole.
+
+## AF-PROMOTE-ROLLBACK · no partial-write txn-drop rollback witness at the port seam (WF-2 S4, 2026-07-20)
+promote.rs runs a single tx.commit() with the latest_version column advance as the LAST write, and
+EVERY reject (validate/band/forward/leapfrog/mapping-conflict) fires BEFORE the first write (the
+mapping INSERT) — so no reject exercises a MULTI-write partial-txn rollback; that path is
+structurally unreachable. leapfrog_reject_precedes_latest_version_column_write proves the guard
+precedes the column write (discriminates an out-of-txn/unconditional advance), NOT a rollback. A
+genuine partial-write rollback witness needs an adapter FAULT-INJECTION seam between the restamps
+and tx.commit(); the opaque promote_working port offers none, so it is DEFERRED. Build only if such
+a seam is added.

@@ -1861,3 +1861,51 @@ co-anchors version_start+region_hash, StaleSeq check FIRST, TransactionBehavior:
 single write tx, seq monotonic → concurrent same-version apply = typed StaleSeq, no silent
 clobber. Dev ruled: record refutation + a secondary content-anchor-scope hardening AF row
 (NOT the as-written AF7(f)-live defer). MAJOR-2/3/4 byte-confirmed real; closeout per §0a.
+
+## DL-82 · WF-2 plan ratified — 6 forks (orch, 2026-07-20c)
+Fable planner deck (6 units: D4a authority-gate → D4b wire-8-legs → D4c trust-target-binding
+→ D5b hylla_gdd_commit → D-INT lifecycle lock; D5a head-band-unify parallel-safe). Forks
+ratified per recommendation: (1) head-band single source = promote_working advances
+artifacts.latest_version in the SAME IMMEDIATE txn, MCP column read unchanged, both-backends
+contract test locks column==derived; (2) trust↔target binding = TOFU (first successful GDD
+write binds root↔artifact_id) + explicit bind op; branch stays OUT of trust key (branch
+authority = AuthorityBinding); (3) commit ordering = gix-commit-first then promote (hash
+dependency forces it); orphan-commit residue = typed error + retry, journal = CR2 lane;
+(4) staging = session-touched paths only + typed dirty reject + allow_dirty escape (anti-
+laundering, mirrors ingest idiom); (5) identity = MVP presence-gate (WriteIdentityRequired),
+full equality lands with D7 session registry; (6) S1 edge-relation-kind authority = DEFERRED
+AF25 pending §2.10 edge_family/relation_kind model unit. Risks logged in plan; gdd.rs strict
+serialization D4b→D4c→D5b→D-INT; gix 0.85.0 commit-capability verify BEFORE D5b (orch);
+orch-only Cargo.toml add.
+
+## DL-83 · codex #24135 FIXED on 0.144.6 — Option A unblocked (WF-5 live check, 2026-07-20c)
+Live repro (isolated CODEX_HOME, graphify MCP declared, subscription auth seeded): MCP-active
+AND control runs both EXIT=0 with valid schema-conforming --json + --output-schema output;
+forced tool run proved server handshake + mcp_tool_call dispatch (input_tokens 12.7k→49.5k
+via lazy tool_search). #24135 does not reproduce = FIXED. Option A (hylla-harness codex
+adapter) UNBLOCKED. Adapter MUST handle: (1) MCP tool EXECUTION approval — -s read-only +
+approval=never auto-cancels tool calls ("user cancelled MCP tool call"); adapter needs a
+policy that auto-permits the lagom-gated tools; (2) codex 0.144.6 lazy-loads MCP tools via
+tool_search — prompt agents to tool_search, tools NOT auto-injected; (3) slow-cold-start MCP
+(uv) can exceed codex init window → pre-warm or startup_timeout_sec (hylla native binary =
+low risk); (4) auth.json seeding = spawn-time-only secret, reap on RunDir GC (§14.1). Parse
+stdout as JSONL event stream. Blocker-to-test posture (memory rule) SATISFIED — tested live.
+
+## DL-84 · WF-2 sol-round rulings — TOFU reserve, shadow namespace, test honesty (orch, 2026-07-21)
+Sol HIGH on WF-2 diff: 1 BLOCKER + 4 MAJOR; byte-verified (1 verifier died K5, its finding
+re-routed): S1 CONFIRMED — post-write TOFU CAS let a racing loser's mutation stay committed;
+AMENDS DL-82(2): bind = reserve-CAS BEFORE first durable write (gate returns TofuPlan;
+reserve after validation, before write; CAS-loser typed-rejected PRE-mutation; write failure
+→ clobber-safe conditional release `SET artifact_id=NULL WHERE artifact_id=?ours`; residue =
+crash-window stale pin, recoverable via explicit trust_bind). S2 (verifier lost, ruled from
+bytes): dest gate had bricked bound copies (dest must == pin.branch but default dest =
+shadow/<uuid>) → RULING: bound dest allowed iff pin.branch OR shadow/* namespace (contained:
+live promotion rides run_shadow_merge's gated target); cross-shadow-session clobber = D7
+residual. S3 PARTIAL: :1948 bare capability-skip made loud (assert WorkingAdvanceUnsupported
+then return) + sibling sweep; double working-band support = deliberate non-goal (DEFERRED);
+real-adapter coverage was never at risk (libsql runs full suite). S4 CONFIRMED: "rollback
+witness" was a guard-precedes-write test mislabeled — no induceable failure exists after the
+column advance (last write before tx.commit); relabeled honestly, by-construction atomicity
+documented; fault-injection seam = deferred. S5 CONFIRMED: hand-list inventory replaced by
+enum-exhaustive no-wildcard tags (GraphEditLegTag/GraphMetaLegTag/GddWriteLeg::all) — new
+leg = compile-loud. Fable re-falsify PASS (3 NITs fixed in final micro-round).

@@ -137,3 +137,16 @@
   construction):** `set_memory_limit(usize)` · `set_max_stack_size(usize)` ·
   `set_interrupt_handler(...)` (return true = halt; ops budget lives here) ·
   `set_gc_threshold(usize)`.
+
+## gix 0.85.0 commit-leg capability (verified 2026-07-20, registry-source read for D5b)
+Pinned 0.85.0 (Cargo.lock; hylla-ingest features revision/status/sha1). D5b hylla_gdd_commit
+verified CAPABLE: `commit_as` (repository/object.rs:362) = headless commit — explicit
+committer/author SignatureRef, NO gitconfig read (do NOT use `commit()`, object.rs:462 —
+that one reads config), writes commit + atomic HEAD ref edit w/ MustExistAndMatch(parent)
++ reflog. `write_blob`/`write_object` ungated; tree-from-file-list = `edit_tree` +
+Editor::upsert (feature "tree-editor"); post-commit clean index = `index_from_tree` +
+File::write (feature "index"). `Options::isolated()` governs env/config trust ONLY — does
+not block ODB writes or ref transactions (same open as hylla-ingest git.rs:186 works for
+write). hylla-mcp dep add (ORCH-only): gix default-features=false features = revision,
+status, sha1, tree-editor, index. API sketch recorded in DL-82/D5b brief (workflow
+gix-commit-capability-check wf_84e072c8-f09).
