@@ -387,6 +387,139 @@ async fn codex_isolated_home_sees_only_generated_config_and_smoke_runs() {
 }
 
 // ---------------------------------------------------------------------------
+// (f) codex MCP-exec CONFIG-WIRING + isolation (DL-83 gate 1 + 3 + 4): a
+//     lagom-gated codex spawn seeds the per-server
+//     `default_tools_approval_mode="auto"` + `startup_timeout_sec` keys into the
+//     REAL config.toml, reaches a terminal disposition on the real spawn-engine
+//     path with NO #24135 auto-cancel regression, and its subscription auth.json
+//     is REAPED with the run tree. NOTE: this smoke attempts no MCP tool call
+//     (upstream = `sh -c exit 0`; codex lazy-loads tools via un-prompted
+//     `tool_search`, DL-83 gate 2) — the auto-permit key's behavioral EFFECT is
+//     proven by the out-of-band DL-83 manual repro, not by this test.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[ignore = "spawns real `codex`+`lagom`; set HYLLA_TEST_HARNESS=1 (+ ~/.codex/auth.json) to run"]
+async fn codex_lagom_gated_wires_mcp_exec_config_and_reaps_auth() {
+    require_harness_opt_in();
+
+    let (_home_tmp, home) = fake_polluted_home();
+    let (_tmp, run) = seeded_run("h9-codex-mcp").await;
+
+    // Subscription material required — else UNKNOWN loudly (never a masked pass).
+    let auth_source = host_codex_subscription_source();
+    let Some((_auth_guard, src)) = &auth_source else {
+        panic!(
+            "codex subscription auth material absent (~/.codex/auth.json not found) — this \
+             live MCP-exec case cannot authenticate; record UNKNOWN (do NOT treat as pass/fail)"
+        );
+    };
+    let credentials = SpawnCredentials::Subscription {
+        auth_source: src.clone(),
+    };
+
+    // A REAL lagom gate. The upstream is a `sh -c` stand-in — this exercises the
+    // gate seam + auto-permit CONFIG wiring end-to-end through the real spawn
+    // engine, not a live upstream tool corpus (a full forced-tool_search dispatch
+    // needs a real `hylla serve` upstream + tool_search prompting, a caller/skill
+    // concern per DL-83 gate 2, out of this adapter's scope).
+    let base: Policy = serde_json::from_value(serde_json::json!({
+        "default_presence": "keep"
+    }))
+    .unwrap();
+    let upstream = UpstreamCommand {
+        command: "sh".into(),
+        args: vec!["-c".into(), "exit 0".into()],
+        env: vec![],
+    };
+    let gate = mint_and_seed(&run, "h9-codex-mcp", &base, None, upstream, "hylla")
+        .await
+        .expect("mint + seed gate");
+
+    let env = base_env(&home);
+    let profile = HarnessProfile {
+        env,
+        config_seed: hylla_harness::profile::ConfigSeed {
+            config_dir: run.codex_home(),
+            mcp_seed: gate.mcp_seed.clone(),
+        },
+        ..hylla_harness::default_codex()
+    };
+    profile.validate().expect("profile validates");
+
+    let prep = CodexAdapter
+        .prepare_with_credentials(&profile, &run, SMOKE_PROMPT, &credentials)
+        .expect("prepare codex gated");
+    write_seed_files(&prep);
+
+    // DL-83 gate 1+3 wiring reaches the REAL seeded config.toml (deterministic).
+    let generated = fs::read_to_string(run.codex_home().join("config.toml").as_std_path())
+        .expect("generated codex config.toml present");
+    assert!(
+        generated.contains("default_tools_approval_mode = \"auto\""),
+        "gated codex config missing MCP tool-exec auto-permit (DL-83 gate 1):\n{generated}"
+    );
+    assert!(
+        generated.contains("startup_timeout_sec = 30"),
+        "gated codex config missing MCP cold-start budget (DL-83 gate 3):\n{generated}"
+    );
+
+    let isolated_auth = run.codex_home().join("auth.json");
+    assert!(
+        isolated_auth.as_std_path().exists(),
+        "subscription auth.json must be copied into the isolated CODEX_HOME"
+    );
+
+    let outcome = SpawnEngine::new(1)
+        .run(
+            prep.request,
+            parser_for_mode(OutputMode::CodexJsonl),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("spawn codex gated");
+    let transcript = read_transcript(&run);
+
+    // Isolation: launched under the isolated CODEX_HOME (session opened).
+    assert!(
+        transcript.contains("thread.started"),
+        "codex never opened a session under the isolated CODEX_HOME; transcript:\n{transcript}"
+    );
+    // DL-83 gate 1 NON-REGRESSION guard (NOT a behavioral falsifier — see below).
+    // This smoke's upstream is `sh -c exit 0` and codex 0.144.6 lazy-loads MCP
+    // tools via `tool_search` WITHOUT being prompted (DL-83 gate 2, a caller/skill
+    // concern), so NO MCP tool call is attempted here — the auto-cancel signature
+    // cannot appear regardless of the key, i.e. this assertion cannot fail for the
+    // reason the message states and does NOT prove the auto-permit key's EFFECT.
+    // The behavioral proof that `default_tools_approval_mode="auto"` unblocks
+    // MCP execution under `exec` lives in the OUT-OF-BAND DL-83 manual repro
+    // (2026-07-20), exercised by no test in this suite. What IS locked here: the
+    // config-wiring (asserted above against the real seeded config.toml) plus the
+    // absence of any auto-cancel regression along the real spawn-engine path.
+    assert!(
+        !transcript.contains("user cancelled MCP tool call"),
+        "codex emitted the #24135 auto-cancel signature on the spawn-engine path; \
+         transcript:\n{transcript}"
+    );
+    assert!(
+        !transcript.contains(SENTINEL),
+        "sentinel appeared in the codex transcript ⇒ parent ~/.codex leaked"
+    );
+    eprintln!(
+        "H9 codex MCP-exec: status={:?} — auto-permit wired, no #24135 auto-cancel",
+        outcome.status
+    );
+
+    // DL-83 gate 4: explicit GC reaps the isolated subscription auth.json with the
+    // whole run tree — the spawn-time secret never outlives the run.
+    run.gc().await.expect("gc run tree");
+    assert!(
+        !isolated_auth.as_std_path().exists(),
+        "isolated subscription auth.json survived RunDir GC (DL-83 gate 4 reap failed)"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // (b) + (d) omp: a FRESH isolated profile's first run inherits ZERO parent
 //           ~/.claude + ~/.codex MCP servers (UB3 regression); smoke → RunOutcome.
 // ---------------------------------------------------------------------------

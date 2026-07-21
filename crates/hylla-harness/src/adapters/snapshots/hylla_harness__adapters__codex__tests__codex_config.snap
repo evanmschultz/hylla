@@ -12,6 +12,8 @@ unified_exec = false
 [mcp_servers."hylla"]
 command = "lagom"
 args = ["serve", "--stdio"]
+default_tools_approval_mode = "auto"
+startup_timeout_sec = 30
 
 [mcp_servers."hylla".env]
 "HYLLA_MODE" = "gate"
