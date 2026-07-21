@@ -142,6 +142,15 @@ pub enum McpError {
         /// The identity the authority binding pins.
         pinned: String,
     },
+
+    /// A bound `WgS`-class write (`hylla_graph_edit.*`) reached the authority-write
+    /// gate ([`crate::authority_gate::enforce_write_authority`], D4a) with NO fixed
+    /// session/shadow identity — a working-band write MUST land in a pinned band
+    /// (§6.7.6.2), so a bound spawn missing its identity is refused LOUD rather
+    /// than defaulting to a live-graph write. Carries no field: the refusal IS the
+    /// message — the gate never guesses which band the write meant.
+    #[error("write-identity-required: bound write requires a fixed session/shadow identity")]
+    WriteIdentityRequired,
 }
 
 impl From<McpError> for rmcp::ErrorData {
@@ -172,7 +181,8 @@ impl From<McpError> for rmcp::ErrorData {
             | McpError::SnapshotBoundExceeded { .. }
             | McpError::RangeInvalidForWrite { .. }
             | McpError::WorkingBandMismatch { .. }
-            | McpError::ShadowSessionMismatch { .. } => {
+            | McpError::ShadowSessionMismatch { .. }
+            | McpError::WriteIdentityRequired => {
                 rmcp::ErrorData::invalid_params(err.to_string(), data)
             }
         }
@@ -194,6 +204,7 @@ fn variant_tag(err: &McpError) -> &'static str {
         McpError::RangeInvalidForWrite { .. } => "range-invalid-for-write",
         McpError::WorkingBandMismatch { .. } => "working-band-mismatch",
         McpError::ShadowSessionMismatch { .. } => "shadow-session-mismatch",
+        McpError::WriteIdentityRequired => "write-identity-required",
     }
 }
 
@@ -259,7 +270,7 @@ mod tests {
     /// Locks the wire contract G14-B/C enforcing handlers + bound clients key on.
     #[test]
     fn authority_variants_carry_their_stable_tags_and_invalid_params() {
-        let cases: [(McpError, &str); 7] = [
+        let cases: [(McpError, &str); 8] = [
             (
                 McpError::AuthorityMissing { detail: "x".into() },
                 "authority-missing",
@@ -304,6 +315,7 @@ mod tests {
                 },
                 "shadow-session-mismatch",
             ),
+            (McpError::WriteIdentityRequired, "write-identity-required"),
         ];
         for (err, tag) in cases {
             assert_eq!(variant_tag(&err), tag, "variant_tag mismatch for {tag}");

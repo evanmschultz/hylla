@@ -35,6 +35,49 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::HyllaServer;
+use crate::authority::AuthorityBinding;
+use crate::authority_gate::enforce_write_authority;
+use crate::error::McpError;
+
+/// The tool's OWN scratch-branch namespace. Shadow copies default their dest to
+/// `shadow/<uuid>` and live promotion rides [`HyllaServer::run_shadow_merge`]'s
+/// gated target, so a `shadow/`-prefixed dest is always in-band for a bound
+/// spawn (contained; cross-shadow-session clobber = D7 session-registry
+/// residual, roadmap). Single-sourced so the default-dest mint and the dest
+/// authority check never disagree on what "the shadow band" is.
+const SHADOW_BRANCH_PREFIX: &str = "shadow/";
+
+/// D7 dest-branch authority for a bound shadow COPY. The SOURCE gate
+/// ([`enforce_write_authority`]) already vetted artifact+branch+identity; a
+/// copy's DEST legitimately differs in BRANCH (its whole purpose is landing
+/// rows under a fresh `shadow/<uuid>` — gating the dest with the plain
+/// [`enforce_write_authority`] BRICKS every meaningful bound copy, sol MAJOR).
+/// So a bound dest is allowed iff its branch EQUALS the pinned live branch OR
+/// sits in the tool's own [`SHADOW_BRANCH_PREFIX`] scratch namespace; ANY other
+/// branch = the D4b cross-branch write hole (`(A,main)` spawn writing
+/// `(A,"victim")`) → typed [`McpError::BranchMismatch`] BEFORE any read/`apply`.
+/// Artifact is still gated identically (a bound spawn never writes another
+/// artifact's subtree). Unbound serve (`None`) → no pinned authority, pass.
+fn enforce_shadow_dest_authority(
+    dest: &ArtifactRef,
+    binding: Option<&AuthorityBinding>,
+) -> Result<(), McpError> {
+    let Some(b) = binding else {
+        return Ok(());
+    };
+    if dest.artifact_id != b.artifact.artifact_id {
+        return Err(McpError::ArtifactOutOfScope {
+            artifact_id: dest.artifact_id.to_string(),
+        });
+    }
+    if dest.branch != b.artifact.branch && !dest.branch.starts_with(SHADOW_BRANCH_PREFIX) {
+        return Err(McpError::BranchMismatch {
+            requested: dest.branch.to_string(),
+            pinned: b.artifact.branch.to_string(),
+        });
+    }
+    Ok(())
+}
 
 /// Every `hylla_shadow_*` failure mode.
 #[derive(Debug, thiserror::Error)]
@@ -54,11 +97,31 @@ pub(crate) enum ShadowToolError {
     /// uses the const-literal `Snapshot(Snapshot::SCALE)`, no fallible arm.)
     #[error(transparent)]
     SnapshotDerive(hylla_model::ModelError),
+    /// F2 (D4b MAJOR — ungated shadow writes): the per-lagom AUTHORITY gate
+    /// ([`enforce_write_authority`]) refused this shadow MUTATION — a bound spawn
+    /// straying from its pinned `(artifact, branch)` ([`McpError::ArtifactOutOfScope`]
+    /// / [`McpError::BranchMismatch`]) or carrying no fixed shadow identity
+    /// ([`McpError::WriteIdentityRequired`]). `hylla_shadow_copy`/`hylla_shadow_merge`
+    /// are WgS-class mutating tools; they MUST route the same gate every GDD write
+    /// leg does, or a bound agent could copy/merge outside its authority. Refusal
+    /// fires BEFORE any `apply`, so zero rows are staged. Copy gates BOTH the read
+    /// `source` AND the write `dest` (D7 — `shadow_branch` is agent-controlled, so
+    /// the dest branch is the real write target); merge gates its promote target
+    /// (the pinned live branch), the shadow being a read source.
+    #[error(transparent)]
+    Authority(#[from] McpError),
 }
 
 impl From<ShadowToolError> for rmcp::ErrorData {
     fn from(err: ShadowToolError) -> Self {
-        rmcp::ErrorData::internal_error(err.to_string(), None)
+        match err {
+            // Authority rejects are caller-fault refusal-class (`invalid_params`)
+            // — route through `McpError`'s own typed wire mapping so a bound
+            // client branches on the stable `hylla_error` tag, never a generic
+            // internal error.
+            ShadowToolError::Authority(e) => e.into(),
+            other => rmcp::ErrorData::internal_error(other.to_string(), None),
+        }
     }
 }
 
@@ -212,10 +275,28 @@ impl HyllaServer {
         params: ShadowCopyParams,
     ) -> Result<ShadowCopyOutput, ShadowToolError> {
         let source = ArtifactRef::new(&params.artifact_id, &params.branch)?;
+        // F2: AUTHORITY gate FIRST — a bound spawn copying outside its pinned
+        // artifact/branch (or with no fixed shadow identity) is refused before
+        // ANY read or `apply`, exactly like the GDD write legs. WgS-class writes
+        // never bypass the gate.
+        enforce_write_authority(&source, self.scope().authority.as_ref())?;
         let shadow_branch = params
             .shadow_branch
-            .unwrap_or_else(|| format!("shadow/{}", uuid::Uuid::new_v4()));
+            .unwrap_or_else(|| format!("{SHADOW_BRANCH_PREFIX}{}", uuid::Uuid::new_v4()));
         let dest = ArtifactRef::new(&params.artifact_id, &shadow_branch)?;
+        // D7: gate the WRITE DEST too. `shadow_branch` is agent-controlled, so a
+        // bound spawn pinned to `(artifact, branch)` whose source gate PASSES on
+        // its pinned live branch could still name a dest that lands rows in an
+        // UNGATED sibling branch — the source check never sees the dest ref (D4b
+        // hole: `(A,main)` spawn writing `(A,"victim")`). But the plain write
+        // gate is TOO strict for a copy: its dest branch is MEANT to differ
+        // (default `shadow/<uuid>`), so `enforce_write_authority(&dest, ..)`
+        // would BranchMismatch every bound copy (sol MAJOR — bricked). The copy
+        // dest gate ([`enforce_shadow_dest_authority`]) instead allows a bound
+        // dest iff its branch == the pinned live branch OR is in the tool's own
+        // `shadow/` scratch namespace, refusing any OTHER branch (the victim
+        // case) BEFORE any read/`apply`. Unbound/orch context unaffected.
+        enforce_shadow_dest_authority(&dest, self.scope().authority.as_ref())?;
         let source_scope = Scope::Artifact(source);
         let dest_scope = Scope::Artifact(dest);
 
@@ -383,6 +464,10 @@ impl HyllaServer {
         params: ShadowMergeParams,
     ) -> Result<ShadowMergeOutput, ShadowToolError> {
         let live_artifact = ArtifactRef::new(&params.artifact_id, &params.branch)?;
+        // F2: AUTHORITY gate FIRST — the merge PROMOTES onto the pinned live
+        // branch, so a bound spawn straying from its pinned artifact/branch (or
+        // with no fixed identity) is refused before any read or `apply`.
+        enforce_write_authority(&live_artifact, self.scope().authority.as_ref())?;
         let shadow_scope = Scope::Artifact(ArtifactRef::new(
             &params.artifact_id,
             &params.shadow_branch,
@@ -679,6 +764,262 @@ mod tests {
 
         assert_eq!(out.nodes_copied, 0);
         assert_eq!(out.nodes_skipped_out_of_scope, 1);
+    }
+
+    // ---- F2 (D4b MAJOR): shadow writes route the authority gate ----
+
+    /// A server AUTHORITY-BOUND to `pinned` (with a fixed shadow identity) over a
+    /// live graph seeded under `seed_scope`. Mirrors the GDD `bound_server` — the
+    /// pin the WgS gate enforces on the shadow write legs.
+    async fn bound_shadow_server(
+        pinned: &ArtifactRef,
+        seed_scope: Scope,
+        nodes: Vec<Node>,
+        edges: Vec<Edge>,
+    ) -> HyllaServer {
+        use crate::authority::{AuthorityBinding, ShadowSessionIdentity, VersionPin};
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope: seed_scope,
+                evict_file_paths: Vec::new(),
+                nodes,
+                edges,
+            })
+            .await
+            .expect("apply");
+        let binding = ScopeBinding::unrestricted().with_authority(Some(AuthorityBinding {
+            artifact: pinned.clone(),
+            version_pin: VersionPin::Latest,
+            version_range: None,
+            identity: Some(ShadowSessionIdentity {
+                session_id: Some("sess-1".into()),
+                shadow_id: None,
+            }),
+        }));
+        HyllaServer::new(binding, Arc::new(storage))
+    }
+
+    /// True iff `scope` holds NO nodes — the refusal-before-mutation witness.
+    async fn scope_empty(server: &HyllaServer, scope: &Scope) -> bool {
+        let mut rows = server.storage().nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            kinds: Vec::new(),
+            file_path: None,
+            snapshot: None,
+        });
+        rows.next().await.is_none()
+    }
+
+    /// `hylla_shadow_copy` bound to a DIFFERENT artifact is refused
+    /// [`McpError::ArtifactOutOfScope`] and stages ZERO shadow rows — the WgS gate
+    /// fires before any read/`apply` (D4b MAJOR: copy was ungated).
+    #[tokio::test]
+    async fn shadow_copy_bound_to_other_artifact_refuses_and_writes_nothing() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let other = ArtifactRef::new("github.com/evil/other", "main").unwrap();
+        let server = bound_shadow_server(
+            &other,
+            scope,
+            vec![node(&artifact, "n", "code.Function")],
+            vec![],
+        )
+        .await;
+
+        let err = server
+            .run_shadow_copy(ShadowCopyParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                shadow_branch: Some("shadow/x".into()),
+            })
+            .await
+            .expect_err("bound-to-other copy must be refused");
+        assert!(
+            matches!(
+                err,
+                ShadowToolError::Authority(McpError::ArtifactOutOfScope { .. })
+            ),
+            "expected ArtifactOutOfScope, got {err}"
+        );
+        let shadow_scope =
+            Scope::Artifact(ArtifactRef::new(artifact.artifact_id.as_str(), "shadow/x").unwrap());
+        assert!(
+            scope_empty(&server, &shadow_scope).await,
+            "an authority-refused copy must stage no shadow rows"
+        );
+    }
+
+    /// D7: `hylla_shadow_copy` bound to `(A, main)` that names a `shadow_branch`
+    /// OTHER than its pinned branch is refused [`McpError::BranchMismatch`] on the
+    /// WRITE DEST — a bound `(A,main)` spawn cannot land rows in `(A,"victim")`
+    /// even though its source read is in-scope. Zero-mutation witness: no rows in
+    /// the victim scope (gate fires before any `apply`).
+    #[tokio::test]
+    async fn shadow_copy_bound_dest_branch_mismatch_refuses_and_writes_nothing() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        // Pinned to the SAME artifact+branch the copy reads from, with a fixed
+        // identity — the source gate passes; only the dest branch strays.
+        let server = bound_shadow_server(
+            &artifact,
+            scope,
+            vec![node(&artifact, "n", "code.Function")],
+            vec![],
+        )
+        .await;
+
+        let err = server
+            .run_shadow_copy(ShadowCopyParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                shadow_branch: Some("victim".into()),
+            })
+            .await
+            .expect_err("bound copy to an off-pin dest branch must be refused");
+        assert!(
+            matches!(
+                err,
+                ShadowToolError::Authority(McpError::BranchMismatch {
+                    ref requested,
+                    ref pinned,
+                }) if requested == "victim" && pinned == "main"
+            ),
+            "expected BranchMismatch{{victim,main}}, got {err}"
+        );
+        let victim_scope =
+            Scope::Artifact(ArtifactRef::new(artifact.artifact_id.as_str(), "victim").unwrap());
+        assert!(
+            scope_empty(&server, &victim_scope).await,
+            "a dest-refused copy must stage no rows in the target branch"
+        );
+    }
+
+    /// D7 (sol MAJOR fix): a bound copy landing in the DEFAULT `shadow/<uuid>`
+    /// dest SUCCEEDS — the pre-fix dest gate (`enforce_write_authority`) bricked
+    /// it (dest branch `shadow/<uuid>` != pinned `main` → BranchMismatch). The
+    /// copy dest gate allows the tool's own `shadow/` scratch namespace, so a
+    /// bound spawn can do the one thing a shadow copy is FOR.
+    #[tokio::test]
+    async fn shadow_copy_bound_to_default_shadow_dest_succeeds() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let server = bound_shadow_server(
+            &artifact,
+            scope,
+            vec![node(&artifact, "n", "code.Function")],
+            vec![],
+        )
+        .await;
+
+        let out = server
+            .run_shadow_copy(ShadowCopyParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                // None → default `shadow/<uuid>` — the previously-bricked shape.
+                shadow_branch: None,
+            })
+            .await
+            .expect("bound copy to the default shadow/<uuid> dest must succeed");
+        assert!(
+            out.shadow_branch.starts_with("shadow/"),
+            "default dest lands in the shadow/ namespace, got {}",
+            out.shadow_branch
+        );
+        assert_eq!(out.nodes_copied, 1);
+        let shadow_scope = Scope::Artifact(
+            ArtifactRef::new(artifact.artifact_id.as_str(), &out.shadow_branch).unwrap(),
+        );
+        assert!(
+            !scope_empty(&server, &shadow_scope).await,
+            "the bound copy must actually stage rows in its shadow branch"
+        );
+    }
+
+    /// D7: an EXPLICIT `shadow/…` dest is likewise in-band for a bound spawn
+    /// (the namespace check keys on the prefix, not the uuid mint) — proving the
+    /// victim refusal above bites only NON-shadow off-pin branches.
+    #[tokio::test]
+    async fn shadow_copy_bound_to_explicit_shadow_dest_succeeds() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let server = bound_shadow_server(
+            &artifact,
+            scope,
+            vec![node(&artifact, "n", "code.Function")],
+            vec![],
+        )
+        .await;
+
+        let out = server
+            .run_shadow_copy(ShadowCopyParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                shadow_branch: Some("shadow/explicit".into()),
+            })
+            .await
+            .expect("bound copy to an explicit shadow/ dest must succeed");
+        assert_eq!(out.shadow_branch, "shadow/explicit");
+        assert_eq!(out.nodes_copied, 1);
+    }
+
+    /// Regression: the SAME off-branch copy on an UNBOUND serve succeeds — the
+    /// dest gate only bites a bound spawn, never manual/orch use.
+    #[tokio::test]
+    async fn shadow_copy_unbound_copies_to_any_branch() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let server = live_server(vec![node(&artifact, "n", "code.Function")], vec![], scope).await;
+
+        let out = server
+            .run_shadow_copy(ShadowCopyParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                shadow_branch: Some("victim".into()),
+            })
+            .await
+            .expect("unbound copy to any branch succeeds");
+        assert_eq!(out.shadow_branch, "victim");
+        assert_eq!(out.nodes_copied, 1);
+    }
+
+    /// `hylla_shadow_merge` bound to a DIFFERENT branch is refused
+    /// [`McpError::BranchMismatch`] and never promotes onto the live branch (D4b
+    /// MAJOR: merge was ungated).
+    #[tokio::test]
+    async fn shadow_merge_bound_to_other_branch_refuses_and_writes_nothing() {
+        let artifact = artifact();
+        let shadow = ArtifactRef::new(artifact.artifact_id.as_str(), "shadow/m").unwrap();
+        let other_branch = ArtifactRef::new(artifact.artifact_id.as_str(), "feature").unwrap();
+        // Seed one shadow node so a mutation, if it fired, would be observable.
+        let server = bound_shadow_server(
+            &other_branch,
+            Scope::Artifact(shadow.clone()),
+            vec![node(&shadow, "s", "code.Function")],
+            vec![],
+        )
+        .await;
+
+        let err = server
+            .run_shadow_merge(ShadowMergeParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                shadow_branch: "shadow/m".into(),
+            })
+            .await
+            .expect_err("bound-to-other-branch merge must be refused");
+        assert!(
+            matches!(
+                err,
+                ShadowToolError::Authority(McpError::BranchMismatch { .. })
+            ),
+            "expected BranchMismatch, got {err}"
+        );
+        assert!(
+            scope_empty(&server, &Scope::Artifact(artifact.clone())).await,
+            "an authority-refused merge must promote nothing onto the live branch"
+        );
     }
 
     #[tokio::test]

@@ -263,7 +263,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_graph_edit",
-        summary: "File-first two-phase GDD edit leg (edit_region live; create/delete/move-file legs staged).",
+        summary: "File-first two-phase GDD edit leg (edit_region/create/delete/move-file all live, authority-gated).",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
@@ -407,6 +407,41 @@ mod tests {
         let names: Vec<_> = wire_names().collect();
         let unique: HashSet<_> = names.iter().copied().collect();
         assert_eq!(names.len(), unique.len(), "duplicate wire name in REGISTRY");
+    }
+
+    /// F2 (D4b MAJOR) INVENTORY LOCK, structural: the set of WgS-class MUTATING,
+    /// CALLABLE (unplanned) tools IS the authority-write surface — every entry
+    /// MUST route [`crate::authority_gate::enforce_write_authority`] before any
+    /// disk/graph mutation. Derived FROM the registry class (not a hand-list of
+    /// gated call sites), then pinned against the expected set: a NEW WgS write
+    /// tool added without wiring the gate fails this LOUD (name/count mismatch),
+    /// closing the silent-authority-bypass class the shadow legs slipped through.
+    /// `hylla_shadow_diff` is WgS but NON-mutating (a read riding the shadow
+    /// identity), `hylla_shadow_delete` is `planned` (not callable) — both
+    /// correctly OUT of the gated write surface.
+    #[test]
+    fn wgs_mutating_write_surface_is_exactly_the_authority_gated_set() {
+        let gated: std::collections::BTreeSet<&str> = REGISTRY
+            .iter()
+            .filter(|t| t.authority == AuthorityClass::WgS && t.mutating && !t.planned)
+            .map(|t| t.wire_name)
+            .collect();
+        let expected: std::collections::BTreeSet<&str> = [
+            "hylla_graph_edit",
+            "hylla_graph_edit_add_node",
+            "hylla_graph_edit_add_edge",
+            "hylla_graph_edit_update_metadata",
+            "hylla_graph_edit_remove_edge",
+            "hylla_shadow_copy",
+            "hylla_shadow_merge",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            gated, expected,
+            "WgS mutating write surface drifted — every entry MUST call \
+             enforce_write_authority (F2 gate-bypass lock)"
+        );
     }
 
     #[test]

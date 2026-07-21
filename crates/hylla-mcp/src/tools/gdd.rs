@@ -39,7 +39,7 @@ use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeError, EdgeFamily, EdgeQuery, HashHex, Locator, Node,
     NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotWindow, Validate,
 };
-use hylla_settings::TrustDecision;
+use hylla_settings::{TrustBinding, TrustDecision};
 use hylla_storage::{
     StorageError, WorkingAdvance, WorkingAdvanceConflict, WorkingClose, WorkingEdgeClose,
     WorkingEdgeConflict, WorkingEdgeOpen, WorkingOpen, WorkingSetOp, edge_content_fingerprint,
@@ -50,7 +50,172 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::HyllaServer;
+use crate::authority::ShadowSessionIdentity;
+use crate::authority_gate::enforce_write_authority;
 use crate::error::McpError;
+
+// S5 — the gated-write INVENTORY LOCK is now DERIVED from exhaustive no-wildcard
+// enums, NOT a hand-maintained string array: every GDD WRITE leg MUST route
+// through [`HyllaServer::enforce_write_binding`] BEFORE any trust/scope/disk/graph
+// gate (D4b), and a leg added WITHOUT wiring the gate would let a lagom-BOUND
+// spawn write OUTSIDE its pinned `(artifact, branch)` (the silent-authority-bypass
+// class). The old `[&str; 8]` could be side-stepped by adding a 9th leg and
+// simply not appending its string, leaving the matrix green. The two tag enums
+// below + their no-wildcard bridges make that a COMPILE error instead.
+//
+// - FILE legs: [`GraphEditLeg::tag`] maps each data-bearing variant to a
+//   [`GraphEditLegTag`] via a NO-WILDCARD match — a new [`GraphEditLeg`] variant
+//   fails to compile until tagged, and the tag then rides
+//   [`GraphEditLegTag::ALL`] through the matrix.
+// - MODE-2 graph-only legs are separate `#[tool]` fns (no shared data enum), so
+//   [`GraphMetaLegTag`] enumerates them as the single source the matrix iterates
+//   and `drive_leg` dispatches over with a no-wildcard match — a new mode-2 tool
+//   without a tag variant fails `drive_leg` to compile.
+// These are a TEST-facing contract (consumed only by the matrix), hence
+// `#[cfg(test)]` — no contrived prod reference forced.
+
+/// Fieldless mirror of [`GraphEditLeg`]'s FILE-leg variants — the exhaustive
+/// source the gated-write matrix derives the file half of its leg set from (S5).
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) enum GraphEditLegTag {
+    /// `edit_region`.
+    EditRegion,
+    /// `create_file`.
+    CreateFile,
+    /// `delete_file`.
+    DeleteFile,
+    /// `move_file`.
+    MoveFile,
+}
+
+#[cfg(test)]
+impl GraphEditLegTag {
+    /// Every file-leg tag — the matrix iterates this (a new variant lands here).
+    pub(crate) const ALL: [Self; 4] = [
+        Self::EditRegion,
+        Self::CreateFile,
+        Self::DeleteFile,
+        Self::MoveFile,
+    ];
+
+    /// The wire `leg` discriminant string.
+    pub(crate) const fn wire_tag(self) -> &'static str {
+        match self {
+            Self::EditRegion => "edit_region",
+            Self::CreateFile => "create_file",
+            Self::DeleteFile => "delete_file",
+            Self::MoveFile => "move_file",
+        }
+    }
+}
+
+/// The 4 MODE-2 graph-only write legs (`add_node`/`add_edge`/`remove_edge`/
+/// `update_metadata`) — separate `#[tool]` fns with no shared data enum, so
+/// enumerated HERE as the single exhaustive source the matrix drives and
+/// `drive_leg` dispatches over with a no-wildcard match (S5, mode-2 half).
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) enum GraphMetaLegTag {
+    /// `add_node`.
+    AddNode,
+    /// `add_edge`.
+    AddEdge,
+    /// `remove_edge`.
+    RemoveEdge,
+    /// `update_metadata`.
+    UpdateMetadata,
+}
+
+#[cfg(test)]
+impl GraphMetaLegTag {
+    /// Every mode-2 tag — the matrix iterates this (a new variant lands here).
+    pub(crate) const ALL: [Self; 4] = [
+        Self::AddNode,
+        Self::AddEdge,
+        Self::RemoveEdge,
+        Self::UpdateMetadata,
+    ];
+
+    /// The wire `leg` discriminant string.
+    pub(crate) const fn wire_tag(self) -> &'static str {
+        match self {
+            Self::AddNode => "add_node",
+            Self::AddEdge => "add_edge",
+            Self::RemoveEdge => "remove_edge",
+            Self::UpdateMetadata => "update_metadata",
+        }
+    }
+}
+
+/// One gated GDD write leg — the union the matrix iterates and `drive_leg`
+/// dispatches over. A no-wildcard match on either tag enum compile-forces a new
+/// leg into the authority-gate matrix (S5).
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) enum GddWriteLeg {
+    /// A file-lifecycle leg (`GraphEditLeg` variant).
+    File(GraphEditLegTag),
+    /// A mode-2 graph-only leg.
+    Meta(GraphMetaLegTag),
+}
+
+#[cfg(test)]
+impl GddWriteLeg {
+    /// Every gated write leg — file legs then mode-2 legs, both enum-derived.
+    pub(crate) fn all() -> impl Iterator<Item = GddWriteLeg> {
+        GraphEditLegTag::ALL
+            .into_iter()
+            .map(GddWriteLeg::File)
+            .chain(GraphMetaLegTag::ALL.into_iter().map(GddWriteLeg::Meta))
+    }
+
+    /// The wire `leg` discriminant string (for assertion messages).
+    pub(crate) const fn wire_tag(self) -> &'static str {
+        match self {
+            Self::File(f) => f.wire_tag(),
+            Self::Meta(m) => m.wire_tag(),
+        }
+    }
+}
+
+/// The DECISION [`HyllaServer::trust_gate`] returns (S1): the trust check +
+/// binding-match run EARLY (before a leg's reads/validation, so a `Denied`/
+/// `Unknown`/mismatched-artifact leg is rejected up front), but the first-write
+/// CAS is DEFERRED to [`HyllaServer::reserve`], called immediately BEFORE the
+/// leg's first write. Deferring the CAS to just-before-write is load-bearing: a
+/// leg that fails on a READ/validation between the gate and the write (an absent
+/// endpoint, a drift-gate reject, a scope deny) never took a reserve, so it never
+/// leaves a stale pin — only a genuine WRITE failure holds one (released).
+#[derive(Debug)]
+pub(crate) enum TofuPlan {
+    /// Nothing to reserve — already bound to this artifact, or the exempt corpus
+    /// sentinel. [`HyllaServer::reserve`] is a no-op.
+    NoBind,
+    /// A TRUSTED-but-UNBOUND root: [`HyllaServer::reserve`] CAS-binds it
+    /// first-write-wins just before the write.
+    Reservable(Utf8PathBuf),
+}
+
+/// The outcome of a first-write TOFU RESERVE (F3/DL-82 + S1 reserve-before-write):
+/// [`HyllaServer::reserve`] CAS-binds the trusted ROOT to the leg's artifact
+/// immediately BEFORE its first disk/graph write, so a LOSING artifact is rejected
+/// pre-mutation (the S1 committed-loser-mutation fix — never bind post-write).
+/// Threaded to the leg's write path:
+/// - [`TofuReservation::Held`] = THIS call won the fresh CAS reserve; on a FAILED
+///   write the leg conditionally RELEASES it ([`HyllaServer::release_reservation`])
+///   so no stale self-pin lingers (residue bounded to a crash between reserve and
+///   release);
+/// - [`TofuReservation::Nothing`] = no reserve to undo (already bound to this
+///   artifact, the exempt corpus sentinel, or a lost race the winner idempotently
+///   pinned to us).
+#[derive(Debug)]
+pub(crate) enum TofuReservation {
+    /// No reserve was taken — nothing to release.
+    Nothing,
+    /// A fresh first-write CAS reserve was won on this root; release on failure.
+    Held(Utf8PathBuf),
+}
 
 /// Every `hylla_graph_edit` failure mode.
 #[derive(Debug, thiserror::Error)]
@@ -207,6 +372,26 @@ pub(crate) enum GddToolError {
     /// artifact-scoped leg requires both.
     #[error("artifact-scoped leg requires both artifact_id and branch")]
     MissingArtifactScope,
+    /// D4c (AF22/sol MAJOR-3 fix): a GDD write named an `artifact_id` that does
+    /// NOT match the artifact the (canonical, trusted) target root is BOUND to
+    /// (TOFU or explicit `trust_bind`). Refused BEFORE any disk/graph mutation —
+    /// a trusted `repo_path` no longer grants writing ANY artifact's rows, only
+    /// the one that root is pinned to. Branch is deliberately OUT of the binding
+    /// key (DL-82): the mismatch is on `artifact_id` alone. Names BOTH the bound
+    /// and the requested artifact so the caller sees exactly which pin it
+    /// violated. A trusted-but-UNBOUND root instead TOFU-records the requested
+    /// artifact and proceeds (first-write-wins), never reaching this variant.
+    #[error(
+        "trust-binding-mismatch: trusted root {root:?} is bound to artifact {bound_artifact:?}, not the requested {requested_artifact:?}"
+    )]
+    TrustBindingMismatch {
+        /// The canonical trusted root whose binding was violated.
+        root: String,
+        /// The `artifact_id` that root is pinned to.
+        bound_artifact: String,
+        /// The `artifact_id` the refused write named.
+        requested_artifact: String,
+    },
 }
 
 impl From<CoordinatorError> for GddToolError {
@@ -233,6 +418,14 @@ impl From<GddToolError> for rmcp::ErrorData {
             // keeps its canonical JSON-RPC shape/tag everywhere in this
             // crate, not just here.
             GddToolError::Scope(e) => e.into(),
+            // D4c: a caller-fault authority violation (wrong artifact for a
+            // trusted root) → `invalid_params` with a stable machine tag, NOT
+            // `internal_error` — mirrors the `trust_required` contract so a
+            // bound client branches on the tag, never the message.
+            e @ GddToolError::TrustBindingMismatch { .. } => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({ "hylla_error": "trust_binding_mismatch" })),
+            ),
             other => rmcp::ErrorData::internal_error(other.to_string(), None),
         }
     }
@@ -279,6 +472,22 @@ pub enum GraphEditLeg {
         /// The raw_hash the live source bytes must still match.
         expected_raw_hash: String,
     },
+}
+
+#[cfg(test)]
+impl GraphEditLeg {
+    /// The fieldless [`GraphEditLegTag`] of this leg — a NO-WILDCARD bridge (S5):
+    /// a new [`GraphEditLeg`] variant fails to compile until it is tagged here, so
+    /// it cannot be added without landing in [`GraphEditLegTag::ALL`] the
+    /// authority-gate matrix drives.
+    pub(crate) fn tag(&self) -> GraphEditLegTag {
+        match self {
+            GraphEditLeg::EditRegion { .. } => GraphEditLegTag::EditRegion,
+            GraphEditLeg::CreateFile { .. } => GraphEditLegTag::CreateFile,
+            GraphEditLeg::DeleteFile { .. } => GraphEditLegTag::DeleteFile,
+            GraphEditLeg::MoveFile { .. } => GraphEditLegTag::MoveFile,
+        }
+    }
 }
 
 /// Wire params for `hylla_graph_edit`.
@@ -567,6 +776,28 @@ impl HyllaServer {
 }
 
 impl HyllaServer {
+    /// D4b: enforces this spawn's per-lagom AUTHORITY binding on a GDD write
+    /// leg BEFORE its trust/scope/CAS gates and BEFORE any disk or graph
+    /// mutation. UNBOUND serve → `Ok(None)` (nothing pinned to enforce). A
+    /// BOUND serve REFUSES a write whose resolved `call` artifact/branch strays
+    /// from the pinned identity ([`McpError::ArtifactOutOfScope`] /
+    /// [`McpError::BranchMismatch`]) or that carries no fixed shadow identity to
+    /// land in ([`McpError::WriteIdentityRequired`], DL-82 presence-gate) —
+    /// LOUD, so a stray write never touches state. `Some(identity)` = the fixed
+    /// [`ShadowSessionIdentity`] the leg MAY thread into a future fold/audit
+    /// slot; today no output shape carries it (DL-82 presence-gate ONLY), so the
+    /// callers discard it after the gate passes. Every gated GDD write leg (the
+    /// file + mode-2 legs the S5 matrix iterates) calls this first.
+    fn enforce_write_binding(
+        &self,
+        call: &ArtifactRef,
+    ) -> Result<Option<ShadowSessionIdentity>, GddToolError> {
+        Ok(enforce_write_authority(
+            call,
+            self.scope().authority.as_ref(),
+        )?)
+    }
+
     async fn run_graph_edit(
         &self,
         params: GraphEditParams,
@@ -618,6 +849,15 @@ impl HyllaServer {
         node_id_raw: String,
         new_text: String,
     ) -> Result<GraphEditOutput, GddToolError> {
+        // D4b: authority-bind gate FIRST — a bound spawn writing outside its
+        // pinned artifact/branch is refused before ANY read/disk/graph op.
+        // Identity presence-gated only (DL-82): no output slot threads it yet.
+        let artifact = scope
+            .artifact()
+            .cloned()
+            .ok_or(GddToolError::MissingArtifactScope)?;
+        self.enforce_write_binding(&artifact)?;
+
         let node_id = super::search::parse_node_id(node_id_raw);
         let node = self.storage().get_node(&scope, &node_id).await?;
 
@@ -632,76 +872,95 @@ impl HyllaServer {
             .clone()
             .ok_or_else(|| GddToolError::NotByteAddressable(node_id.to_string()))?;
 
-        // DL-1/DL-10/DL-12: refuse an untrusted repo BEFORE the coordinator
+        // DL-1/DL-10/DL-12 + D4c: refuse an untrusted repo BEFORE the coordinator
         // touches disk. Canonicalizes the node's real file path first, so a
-        // symlinked path cannot escape the trusted subtree.
-        self.trust_gate(locator.file_path.as_str()).await?;
+        // symlinked path cannot escape the trusted subtree. S1: the trust DECISION
+        // runs here; the first-write CAS is deferred to `reserve` just before the
+        // disk write below (so a mid-flight read failure never leaves a pin).
+        let plan = self
+            .trust_gate(locator.file_path.as_str(), &artifact)
+            .await?;
 
         let mut resolver = InMemoryLocatorResolver::new();
         resolver.insert(node_id.clone(), locator);
 
-        // Drive the edit through the server's ONE long-lived GDD coordinator
-        // (G2). Its shared `bage::session::Session` holds the per-file lock
-        // map that serializes a concurrent same-file edit behind this one —
-        // the second either waits and re-resolves under the lock or, if this
-        // one already rewrote the region, hard-rejects `RegionConflict`,
-        // never a silent interleave (SPEC §6.7.6.1). The resolver is
-        // request-scoped (this call already knows the exact node it edits);
-        // the WAL-backed session is not, so it lives on `HyllaServer`.
-        let applied = self.gdd().apply_edit(&resolver, &node_id, new_text)?;
-        let edit_result = applied.result;
+        // S1: RESERVE the trusted-root bind immediately before the write — a rival
+        // artifact loses the CAS and is rejected here, pre-mutation.
+        let reservation = self.reserve(plan, &artifact).await?;
 
-        // Intersection re-ingest (SPEC §6.7.5:1621-1623): one edit shifts the
-        // byte offsets of every node AFTER it, changes the CONTENT of every
-        // enclosing ancestor and contained child, and invalidates the
-        // denormalized file_raw/norm_hash of EVERY node in the file. Pull the
-        // whole file's open nodes (indexed `file_path` read) and re-ingest
-        // them together against the verified post-edit bytes, so every node's
-        // next edit resolves `Exact`, not `Shifted`/`Conflict` off stale data.
-        let file_path = node
-            .core
-            .locator
-            .as_ref()
-            .ok_or_else(|| GddToolError::NotByteAddressable(node_id.to_string()))?
-            .file_path
-            .clone();
-        let mut file_nodes = Vec::new();
-        let mut stream = self.storage().nodes(NodeQuery {
-            scope: Some(scope.clone()),
-            file_path: Some(file_path),
-            ..Default::default()
-        });
-        while let Some(row) = stream.next().await {
-            file_nodes.push(row?);
+        // S1: the whole post-reserve body runs inside one `async {…}` whose
+        // `Result` routes through `settle_reservations`, so EVERY failure path —
+        // the disk edit, the re-ingest node drain (`row?`), the locator
+        // `ok_or_else`, the working-set fold — releases the held reserve, not
+        // just the write arms (sol release-policy NIT).
+        let outcome: Result<GraphEditOutput, GddToolError> = async {
+            // Drive the edit through the server's ONE long-lived GDD coordinator
+            // (G2). Its shared `bage::session::Session` holds the per-file lock
+            // map that serializes a concurrent same-file edit behind this one —
+            // the second either waits and re-resolves under the lock or, if this
+            // one already rewrote the region, hard-rejects `RegionConflict`,
+            // never a silent interleave (SPEC §6.7.6.1). The resolver is
+            // request-scoped (this call already knows the exact node it edits);
+            // the WAL-backed session is not, so it lives on `HyllaServer`.
+            let applied = self.gdd().apply_edit(&resolver, &node_id, new_text)?;
+            let edit_result = applied.result;
+
+            // Intersection re-ingest (SPEC §6.7.5:1621-1623): one edit shifts the
+            // byte offsets of every node AFTER it, changes the CONTENT of every
+            // enclosing ancestor and contained child, and invalidates the
+            // denormalized file_raw/norm_hash of EVERY node in the file. Pull the
+            // whole file's open nodes (indexed `file_path` read) and re-ingest
+            // them together against the verified post-edit bytes, so every node's
+            // next edit resolves `Exact`, not `Shifted`/`Conflict` off stale data.
+            let file_path = node
+                .core
+                .locator
+                .as_ref()
+                .ok_or_else(|| GddToolError::NotByteAddressable(node_id.to_string()))?
+                .file_path
+                .clone();
+            let mut file_nodes = Vec::new();
+            let mut stream = self.storage().nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                file_path: Some(file_path),
+                ..Default::default()
+            });
+            while let Some(row) = stream.next().await {
+                file_nodes.push(row?);
+            }
+            drop(stream);
+
+            // Fold the edit into a WORKING-BAND op set (DL-5/DL-9/DL-11) instead
+            // of a committed `apply_cas` mint: each surviving node advances IN
+            // PLACE (first-edit-vs-in-place inferred by the adapter from the open
+            // row's band), each deleted contained child closes at
+            // `working(N, next seq)`, all in ONE atomic `advance_working_set`.
+            // Every op carries its own pre-edit CAS (working snapshot +
+            // `region_hash`), so a drifted row rejects LOUD rather than silently
+            // orphaning the landed file edit.
+            let ops = reingest_intersection_working_set(
+                scope,
+                &node_id,
+                &file_nodes,
+                &edit_result,
+                &applied.post_bytes,
+            )?;
+            self.storage()
+                .advance_working_set(ops)
+                .await
+                .map_err(map_working_set_err)?;
+
+            Ok(GraphEditOutput {
+                node_id: node_id.to_string(),
+                path: edit_result.path,
+                changed_start: edit_result.changed_start as u64,
+                changed_end: edit_result.changed_end as u64,
+                new_region_hash: edit_result.new_region_hash,
+            })
         }
-        drop(stream);
-
-        // Fold the edit into a WORKING-BAND op set (DL-5/DL-9/DL-11) instead of
-        // a committed `apply_cas` mint: each surviving node advances IN PLACE
-        // (first-edit-vs-in-place inferred by the adapter from the open row's
-        // band), each deleted contained child closes at `working(N, next seq)`,
-        // all in ONE atomic `advance_working_set`. Every op carries its own
-        // pre-edit CAS (working snapshot + `region_hash`), so a drifted row
-        // rejects LOUD rather than silently orphaning the landed file edit.
-        let ops = reingest_intersection_working_set(
-            scope,
-            &node_id,
-            &file_nodes,
-            &edit_result,
-            &applied.post_bytes,
-        )?;
-        self.storage()
-            .advance_working_set(ops)
+        .await;
+        self.settle_reservations(&[&reservation], &artifact, outcome)
             .await
-            .map_err(map_working_set_err)?;
-
-        Ok(GraphEditOutput {
-            node_id: node_id.to_string(),
-            path: edit_result.path,
-            changed_start: edit_result.changed_start as u64,
-            changed_end: edit_result.changed_end as u64,
-            new_region_hash: edit_result.new_region_hash,
-        })
     }
 
     /// The `create_file` leg: lands a new file through the Coordinator, then
@@ -726,8 +985,15 @@ impl HyllaServer {
         path: String,
         content: String,
     ) -> Result<GraphEditOutput, GddToolError> {
-        // DL-1/DL-10/DL-12: refuse an untrusted repo BEFORE bage writes bytes.
-        self.trust_gate(&path).await?;
+        // D4b: authority-bind gate BEFORE trust/scope and BEFORE bage writes
+        // bytes — a bound spawn creating outside its pinned artifact/branch is
+        // refused with nothing touched. Identity presence-gated only (DL-82).
+        self.enforce_write_binding(&artifact)?;
+        // DL-1/DL-10/DL-12 + D4c: refuse an untrusted repo BEFORE bage writes
+        // bytes. S1: the trust DECISION runs here; the first-write CAS is deferred
+        // to `reserve` just before the disk write (so the scope/Exists rejects
+        // below never leave a pin).
+        let plan = self.trust_gate(&path, &artifact).await?;
         let kind = file_node_kind(&path);
         self.scope().check_write(kind)?;
 
@@ -745,44 +1011,58 @@ impl HyllaServer {
             return Err(GddToolError::Exists { path });
         }
 
-        // Whole-file legs run through the same server-owned coordinator (G2):
-        // one durable WAL home + one per-file lock map for every leg. Runs AFTER
-        // the pre-check so the common reject never leaves created bytes behind.
-        let edit = self.gdd().create_file(&path, &content)?;
+        // S1: RESERVE the trusted-root bind immediately before the disk write — a
+        // rival artifact loses the CAS and is rejected here, pre-mutation.
+        let reservation = self.reserve(plan, &artifact).await?;
 
-        // Open ABOVE any CLOSED history this identity already holds in the band
-        // (a prior create→delete on the same path), not blindly at seq 1: a
-        // fixed seq-1 open would overlap / resurrect a closed delete row (V2b-F1).
-        let start = self
-            .next_working(&artifact, &scope, &[], std::slice::from_ref(&node_id))
-            .await?;
-        let locator = whole_file_locator_from(&edit)?;
-        let node = Node {
-            core: NodeCore {
-                id: node_id.clone(),
-                scope: scope.clone(),
-                kind: kind.into(),
-                name: file_node_name(&path).into(),
-                locator: Some(locator),
-                content: None,
-                veracity: None,
-            },
-            version: SnapshotWindow::open(start),
-            enrichment: None,
-        };
+        // S1: post-reserve body in one `async {…}` → `settle_reservations`, so a
+        // failed create, the `next_working` read, the locator build, OR the graph
+        // open all release the held reserve identically (sol release-policy NIT).
+        let outcome: Result<GraphEditOutput, GddToolError> = async {
+            // Whole-file legs run through the same server-owned coordinator (G2):
+            // one durable WAL home + one per-file lock map for every leg. Runs
+            // AFTER the pre-check so the common reject never leaves created bytes
+            // behind.
+            let edit = self.gdd().create_file(&path, &content)?;
 
-        // Graph leg: OPEN a fresh working-band row via `advance_working_set`, NOT
-        // `apply`. `apply`'s V7 committed-only guard TYPED-REJECTS a working-band
-        // `version_start` once the artifact has committed history (head band
-        // >= 1) — the common post-ingest path — so a create-after-ingest went
-        // through `apply` would fail structurally. The `Open` op writes the
-        // working row directly (DL-9).
-        self.storage()
-            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node })])
+            // Open ABOVE any CLOSED history this identity already holds in the
+            // band (a prior create→delete on the same path), not blindly at seq
+            // 1: a fixed seq-1 open would overlap / resurrect a closed delete row
+            // (V2b-F1).
+            let start = self
+                .next_working(&artifact, &scope, &[], std::slice::from_ref(&node_id))
+                .await?;
+            let locator = whole_file_locator_from(&edit)?;
+            let node = Node {
+                core: NodeCore {
+                    id: node_id.clone(),
+                    scope: scope.clone(),
+                    kind: kind.into(),
+                    name: file_node_name(&path).into(),
+                    locator: Some(locator),
+                    content: None,
+                    veracity: None,
+                },
+                version: SnapshotWindow::open(start),
+                enrichment: None,
+            };
+
+            // Graph leg: OPEN a fresh working-band row via `advance_working_set`,
+            // NOT `apply`. `apply`'s V7 committed-only guard TYPED-REJECTS a
+            // working-band `version_start` once the artifact has committed
+            // history (head band >= 1) — the common post-ingest path — so a
+            // create-after-ingest went through `apply` would fail structurally.
+            // The `Open` op writes the working row directly (DL-9).
+            self.storage()
+                .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node })])
+                .await
+                .map_err(map_working_set_err)?;
+
+            Ok(whole_file_output(node_id, &edit))
+        }
+        .await;
+        self.settle_reservations(&[&reservation], &artifact, outcome)
             .await
-            .map_err(map_working_set_err)?;
-
-        Ok(whole_file_output(node_id, &edit))
     }
 
     /// The `delete_file` leg: closes the version window of every open node under
@@ -816,9 +1096,19 @@ impl HyllaServer {
         path: String,
         expected_raw_hash: String,
     ) -> Result<GraphEditOutput, GddToolError> {
-        // DL-1/DL-10/DL-12: refuse an untrusted repo BEFORE the drift gate /
-        // graph close / disk unlink — no state is read or mutated first.
-        self.trust_gate(&path).await?;
+        // D4b: authority-bind gate FIRST — a bound spawn deleting outside its
+        // pinned artifact/branch is refused before the drift gate / graph close
+        // / disk unlink. Identity presence-gated only (DL-82).
+        let artifact = scope
+            .artifact()
+            .cloned()
+            .ok_or(GddToolError::MissingArtifactScope)?;
+        self.enforce_write_binding(&artifact)?;
+        // DL-1/DL-10/DL-12 + D4c: refuse an untrusted repo BEFORE the drift gate
+        // / graph close / disk unlink — no state is read or mutated first. S1: the
+        // trust DECISION runs here; the first-write CAS is deferred to `reserve`
+        // just before the graph close (so the scope/drift rejects never leave a pin).
+        let plan = self.trust_gate(&path, &artifact).await?;
         let nodes = self.open_nodes_at(&scope, &path).await?;
         // Scope-gate every kind before ANY mutation (SPEC §1.1.16).
         for n in &nodes {
@@ -851,22 +1141,38 @@ impl HyllaServer {
         // drift), so the close below never fires on a drifted delete.
         self.gdd().verify_raw_hash(&path, &expected_raw_hash)?;
 
+        // S1: RESERVE the trusted-root bind immediately before the first mutation
+        // (the graph close) — a rival artifact loses the CAS, rejected pre-mutation.
+        let reservation = self.reserve(plan, &artifact).await?;
+
         // Graph close BEFORE the disk unlink: a rejected working-band fold leaves
         // the file present AND the node open — never a stranded unlink. Empty when
         // no graph node exists under the path (a bare on-disk file); then only the
         // unlink runs and no graph reject is possible.
-        if !ops.is_empty() {
-            self.storage()
+        if !ops.is_empty()
+            && let Err(e) = self
+                .storage()
                 .advance_working_set(ops)
                 .await
-                .map_err(map_working_set_err)?;
+                .map_err(map_working_set_err)
+        {
+            // S1: release the pre-write reserve on the failed graph close.
+            self.release_reservation(&reservation, &artifact).await;
+            return Err(e);
         }
 
         // Disk unlink LAST — only after the graph close committed. bage re-checks
         // the drift gate under its per-file lock; an external writer racing the
         // tiny window since `verify_raw_hash` is the file-first residual every leg
         // tolerates (V7 reconcile backstop), never a single-writer divergence.
-        let deleted = self.gdd().delete_file(&path, &expected_raw_hash)?;
+        let deleted = match self.gdd().delete_file(&path, &expected_raw_hash) {
+            Ok(d) => d,
+            Err(e) => {
+                // S1: release the pre-write reserve on the failed unlink.
+                self.release_reservation(&reservation, &artifact).await;
+                return Err(e.into());
+            }
+        };
 
         Ok(GraphEditOutput {
             node_id: String::new(),
@@ -902,11 +1208,17 @@ impl HyllaServer {
         to: String,
         expected_raw_hash: String,
     ) -> Result<GraphEditOutput, GddToolError> {
-        // DL-1/DL-10/DL-12: BOTH endpoints must be trusted — a relocate reads
-        // the source AND writes bytes at the destination — checked BEFORE any
-        // coordinator/disk op.
-        self.trust_gate(&from).await?;
-        self.trust_gate(&to).await?;
+        // D4b: authority-bind gate FIRST — a bound spawn moving outside its
+        // pinned artifact/branch is refused before any trust/coordinator/disk
+        // op. Identity presence-gated only (DL-82).
+        self.enforce_write_binding(&artifact)?;
+        // DL-1/DL-10/DL-12 + D4c: BOTH endpoints must be trusted — a relocate
+        // reads the source AND writes bytes at the destination — checked BEFORE
+        // any coordinator/disk op. S1: the trust DECISIONS run here; the first-write
+        // CAS for each endpoint is deferred to `reserve` just before the disk move
+        // (so the scope/Exists rejects below never leave a pin).
+        let plan_from = self.trust_gate(&from, &artifact).await?;
+        let plan_to = self.trust_gate(&to, &artifact).await?;
         let to_kind = file_node_kind(&to);
         self.scope().check_write(to_kind)?;
         let from_nodes = self.open_nodes_at(&scope, &from).await?;
@@ -923,65 +1235,88 @@ impl HyllaServer {
             return Err(GddToolError::Exists { path: to });
         }
 
-        // V7: the disk relocate precedes the uncommitted graph fold below; a
-        // source-row drift between the `open_nodes_at` read and the atomic fold
-        // is refused LOUD (`WorkingAdvance`) after the relocate landed — the same
-        // file-first residual `edit_region` accepts. Full two-phase rollback is
-        // routed to V7 (F2), out of scope here.
-        let moved = self.gdd().move_file(&from, &to, &expected_raw_hash)?;
-
-        // The destination identity may hold CLOSED history (a move INTO a
-        // previously-deleted path): `to_id` rides as a `fresh_ids` consult so its
-        // open lands ABOVE that closed window AND above the source seqs (V2b-F1).
-        let next = self
-            .next_working(&artifact, &scope, &from_nodes, std::slice::from_ref(&to_id))
-            .await?;
-        let locator = whole_file_locator_from(&moved.dest)?;
-        let dest = Node {
-            core: NodeCore {
-                id: to_id.clone(),
-                scope: scope.clone(),
-                kind: to_kind.into(),
-                name: file_node_name(&to).into(),
-                locator: Some(locator),
-                content: None,
-                veracity: None,
-            },
-            version: SnapshotWindow::open(next),
-            enrichment: None,
+        // S1: RESERVE both endpoints' binds immediately before the disk move — a
+        // rival loses the CAS, rejected pre-mutation. A failed SECOND reserve
+        // releases the first (never leaks a partial reserve pair).
+        let reservation_from = self.reserve(plan_from, &artifact).await?;
+        let reservation_to = match self.reserve(plan_to, &artifact).await {
+            Ok(r) => r,
+            Err(e) => {
+                self.release_reservation(&reservation_from, &artifact).await;
+                return Err(e);
+            }
         };
 
-        // ONE atomic working-band fold (DL-9/DL-11): CLOSE each source open row +
-        // OPEN the destination, all-or-nothing. Routed through
-        // `advance_working_set`, NOT `apply` — a source CREATED-then-moved carries
-        // a working `version_start` `apply`'s V7 guard rejects, and the
-        // destination is a working-band OPEN `apply` rejects once the artifact has
-        // committed history. Each source Close CAS-anchors its own open row's
-        // snapshot + `region_hash` (whole-file/contained source nodes are always
-        // located); a lone unlocated source is a typed fail-loud.
-        let mut ops = Vec::with_capacity(from_nodes.len() + 1);
-        for n in &from_nodes {
-            let region_hash = n
-                .core
-                .locator
-                .as_ref()
-                .ok_or_else(|| GddToolError::NotByteAddressable(n.core.id.to_string()))?
-                .region_hash
-                .clone();
-            ops.push(WorkingSetOp::Close(WorkingClose {
-                scope: scope.clone(),
-                id: n.core.id.clone(),
-                expected_snapshot: n.version.version_start,
-                expected_region_hash: region_hash,
-            }));
-        }
-        ops.push(WorkingSetOp::Open(WorkingOpen { node: dest }));
-        self.storage()
-            .advance_working_set(ops)
-            .await
-            .map_err(map_working_set_err)?;
+        // S1: post-reserve body (BOTH reserves won) in one `async {…}` →
+        // `settle_reservations`, so the relocate, the `next_working` read, the
+        // locator builds, the source `ok_or_else`, AND the fold each release BOTH
+        // held reserves identically (sol release-policy NIT).
+        let outcome: Result<GraphEditOutput, GddToolError> = async {
+            // V7: the disk relocate precedes the uncommitted graph fold below; a
+            // source-row drift between the `open_nodes_at` read and the atomic
+            // fold is refused LOUD (`WorkingAdvance`) after the relocate landed —
+            // the same file-first residual `edit_region` accepts. Full two-phase
+            // rollback is routed to V7 (F2), out of scope here.
+            let moved = self.gdd().move_file(&from, &to, &expected_raw_hash)?;
 
-        Ok(whole_file_output(to_id, &moved.dest))
+            // The destination identity may hold CLOSED history (a move INTO a
+            // previously-deleted path): `to_id` rides as a `fresh_ids` consult so
+            // its open lands ABOVE that closed window AND above the source seqs
+            // (V2b-F1).
+            let next = self
+                .next_working(&artifact, &scope, &from_nodes, std::slice::from_ref(&to_id))
+                .await?;
+            let locator = whole_file_locator_from(&moved.dest)?;
+            let dest = Node {
+                core: NodeCore {
+                    id: to_id.clone(),
+                    scope: scope.clone(),
+                    kind: to_kind.into(),
+                    name: file_node_name(&to).into(),
+                    locator: Some(locator),
+                    content: None,
+                    veracity: None,
+                },
+                version: SnapshotWindow::open(next),
+                enrichment: None,
+            };
+
+            // ONE atomic working-band fold (DL-9/DL-11): CLOSE each source open
+            // row + OPEN the destination, all-or-nothing. Routed through
+            // `advance_working_set`, NOT `apply` — a source CREATED-then-moved
+            // carries a working `version_start` `apply`'s V7 guard rejects, and
+            // the destination is a working-band OPEN `apply` rejects once the
+            // artifact has committed history. Each source Close CAS-anchors its
+            // own open row's snapshot + `region_hash` (whole-file/contained
+            // source nodes are always located); a lone unlocated source is a
+            // typed fail-loud.
+            let mut ops = Vec::with_capacity(from_nodes.len() + 1);
+            for n in &from_nodes {
+                let region_hash = n
+                    .core
+                    .locator
+                    .as_ref()
+                    .ok_or_else(|| GddToolError::NotByteAddressable(n.core.id.to_string()))?
+                    .region_hash
+                    .clone();
+                ops.push(WorkingSetOp::Close(WorkingClose {
+                    scope: scope.clone(),
+                    id: n.core.id.clone(),
+                    expected_snapshot: n.version.version_start,
+                    expected_region_hash: region_hash,
+                }));
+            }
+            ops.push(WorkingSetOp::Open(WorkingOpen { node: dest }));
+            self.storage()
+                .advance_working_set(ops)
+                .await
+                .map_err(map_working_set_err)?;
+
+            Ok(whole_file_output(to_id, &moved.dest))
+        }
+        .await;
+        self.settle_reservations(&[&reservation_from, &reservation_to], &artifact, outcome)
+            .await
     }
 
     /// The `add_node` leg: mints ONE graph-only working-band node (no file leg,
@@ -996,12 +1331,20 @@ impl HyllaServer {
         &self,
         params: GraphEditAddNodeParams,
     ) -> Result<GraphEditMetaOutput, GddToolError> {
-        self.trust_gate(&params.repo_path).await?;
+        // D4b: resolve the pinned-scope target FIRST (pure validation, no IO),
+        // then the authority-bind gate BEFORE trust/scope/graph — a bound spawn
+        // minting outside its pinned artifact/branch is refused with nothing
+        // touched. Identity presence-gated only (DL-82).
         let (artifact, scope) = resolve_meta_scope(
             params.corpus,
             params.artifact_id.as_deref(),
             params.branch.as_deref(),
         )?;
+        self.enforce_write_binding(&artifact)?;
+        // S1: the trust DECISION runs here; the first-write CAS is deferred to
+        // `reserve` just before the advance (so the scope/Exists rejects below
+        // never leave a pin).
+        let plan = self.trust_gate(&params.repo_path, &artifact).await?;
         self.scope().check_write(&params.kind)?;
 
         let node_id = NodeIdBuilder::new(&artifact)
@@ -1021,6 +1364,9 @@ impl HyllaServer {
         let start = self
             .next_working(&artifact, &scope, &[], std::slice::from_ref(&node_id))
             .await?;
+        // S1: RESERVE the trusted-root bind immediately before the advance — a
+        // rival artifact loses the CAS and is rejected here, pre-mutation.
+        let reservation = self.reserve(plan, &artifact).await?;
         let node = Node {
             core: NodeCore {
                 id: node_id.clone(),
@@ -1037,11 +1383,19 @@ impl HyllaServer {
             version: SnapshotWindow::open(start),
             enrichment: None,
         };
-        let reports = self
+        let reports = match self
             .storage()
             .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node })])
             .await
-            .map_err(map_working_set_err)?;
+            .map_err(map_working_set_err)
+        {
+            Ok(r) => r,
+            Err(e) => {
+                // S1: release the pre-write reserve on the failed mint.
+                self.release_reservation(&reservation, &artifact).await;
+                return Err(e);
+            }
+        };
         Ok(GraphEditMetaOutput {
             node_id: node_id.to_string(),
             snapshot: reports[0].new_snapshot.value(),
@@ -1085,18 +1439,23 @@ impl HyllaServer {
         &self,
         params: GraphEditAddEdgeParams,
     ) -> Result<GraphEditEdgeOutput, GddToolError> {
-        // MAJOR-3 target-binding gap (DEFERRED/D4): `trust_gate` authorizes on
-        // `repo_path` alone; the `(artifact_id, branch)` `resolve_meta_scope`
-        // yields next is NOT bound to that trust decision. This leg (and its
-        // node-mint siblings above) inherits the gap — a trusted `repo_path` does
-        // not constrain WHICH artifact/branch rows the write lands on. Closed by
-        // D4/G14-C target-binding; lagom fixed-arg pinning mitigates in deploys.
-        self.trust_gate(&params.repo_path).await?;
+        // D4b (closes the former MAJOR-3 target-binding gap): resolve the
+        // pinned-scope target FIRST, then the authority-bind gate BEFORE
+        // trust/scope/graph — a bound spawn's `(artifact_id, branch)` is now
+        // constrained to its pinned identity, not just the `repo_path` trust
+        // decision. A stray-artifact edge mint is refused with nothing touched.
+        // Identity presence-gated only (DL-82).
         let (artifact, scope) = resolve_meta_scope(
             params.corpus,
             params.artifact_id.as_deref(),
             params.branch.as_deref(),
         )?;
+        self.enforce_write_binding(&artifact)?;
+        // S1: the trust DECISION runs here; the first-write CAS is deferred to
+        // `reserve` just before the advance (so the endpoint-grounding/validate
+        // failures below never leave a pin — the F3 `failed_write_does_not_pin`
+        // guarantee).
+        let plan = self.trust_gate(&params.repo_path, &artifact).await?;
         let edge_family = EdgeFamily::from_token(&params.edge_family).ok_or_else(|| {
             GddToolError::UnknownEdgeFamily {
                 token: params.edge_family.clone(),
@@ -1138,14 +1497,23 @@ impl HyllaServer {
             Ok(edge)
         };
 
-        let reports = match self
+        // Build (and validate) the initial edge BEFORE the reserve, so a validate
+        // failure never leaves a pin (S1 `failed_write_does_not_pin`).
+        let first_edge = build(next)?;
+        // S1: RESERVE the trusted-root bind immediately before the advance — a
+        // rival artifact loses the CAS and is rejected here, pre-mutation.
+        let reservation = self.reserve(plan, &artifact).await?;
+
+        // Compute the mint outcome (with the single in-band re-add retry), then
+        // release the pre-write reserve on ANY failure path (S1) before propagating.
+        let outcome: Result<Vec<_>, GddToolError> = match self
             .storage()
             .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
-                edge: build(next)?,
+                edge: first_edge,
             })])
             .await
         {
-            Ok(reports) => reports,
+            Ok(reports) => Ok(reports),
             Err(StorageError::WorkingEdgeAdvance { conflict, .. })
                 if matches!(*conflict, WorkingEdgeConflict::BackwardOpen { .. }) =>
             {
@@ -1154,15 +1522,27 @@ impl HyllaServer {
                 let WorkingEdgeConflict::BackwardOpen { latest, .. } = *conflict else {
                     unreachable!("guarded by the matches! above")
                 };
-                let retry = Snapshot::working(next.band(), (latest % Snapshot::SCALE) + 1)?;
-                self.storage()
-                    .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
-                        edge: build(retry)?,
-                    })])
-                    .await
-                    .map_err(map_working_set_err)?
+                match Snapshot::working(next.band(), (latest % Snapshot::SCALE) + 1)
+                    .map_err(GddToolError::from)
+                    .and_then(build)
+                {
+                    Ok(edge) => self
+                        .storage()
+                        .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge })])
+                        .await
+                        .map_err(map_working_set_err),
+                    Err(e) => Err(e),
+                }
             }
-            Err(e) => return Err(map_working_set_err(e)),
+            Err(e) => Err(map_working_set_err(e)),
+        };
+        let reports = match outcome {
+            Ok(r) => r,
+            Err(e) => {
+                // S1: release the pre-write reserve on the failed edge mint.
+                self.release_reservation(&reservation, &artifact).await;
+                return Err(e);
+            }
         };
 
         Ok(GraphEditEdgeOutput {
@@ -1185,12 +1565,20 @@ impl HyllaServer {
         &self,
         params: GraphEditRemoveEdgeParams,
     ) -> Result<GraphEditEdgeOutput, GddToolError> {
-        self.trust_gate(&params.repo_path).await?;
-        let (_artifact, scope) = resolve_meta_scope(
+        // D4b: resolve the pinned-scope target FIRST, then the authority-bind
+        // gate BEFORE trust/scope/graph — a bound spawn closing an edge outside
+        // its pinned artifact/branch is refused with nothing touched. Identity
+        // presence-gated only (DL-82).
+        let (artifact, scope) = resolve_meta_scope(
             params.corpus,
             params.artifact_id.as_deref(),
             params.branch.as_deref(),
         )?;
+        self.enforce_write_binding(&artifact)?;
+        // S1: the trust DECISION runs here; the first-write CAS is deferred to
+        // `reserve` just before the advance (so the endpoint/NotFound reads below
+        // never leave a pin).
+        let plan = self.trust_gate(&params.repo_path, &artifact).await?;
         let edge_family = EdgeFamily::from_token(&params.edge_family).ok_or_else(|| {
             GddToolError::UnknownEdgeFamily {
                 token: params.edge_family.clone(),
@@ -1251,11 +1639,22 @@ impl HyllaServer {
             expected_snapshot: edge.version.version_start,
             expected_content_hash,
         };
-        let reports = self
+        // S1: RESERVE the trusted-root bind immediately before the advance — a
+        // rival artifact loses the CAS and is rejected here, pre-mutation.
+        let reservation = self.reserve(plan, &artifact).await?;
+        let reports = match self
             .storage()
             .advance_working_set(vec![WorkingSetOp::EdgeClose(close)])
             .await
-            .map_err(map_working_set_err)?;
+            .map_err(map_working_set_err)
+        {
+            Ok(r) => r,
+            Err(e) => {
+                // S1: release the pre-write reserve on the failed edge close.
+                self.release_reservation(&reservation, &artifact).await;
+                return Err(e);
+            }
+        };
 
         Ok(GraphEditEdgeOutput {
             from: from.to_string(),
@@ -1277,23 +1676,35 @@ impl HyllaServer {
         &self,
         params: GraphEditUpdateMetadataParams,
     ) -> Result<GraphEditMetaOutput, GddToolError> {
-        self.trust_gate(&params.repo_path).await?;
-        if params.name.is_none() && params.content.is_none() {
-            return Err(GddToolError::EmptyMetadataUpdate);
-        }
-        let (_artifact, scope) = resolve_meta_scope(
+        // D4b: resolve the pinned-scope target FIRST, then the authority-bind
+        // gate BEFORE trust/scope/graph — a bound spawn advancing metadata
+        // outside its pinned artifact/branch is refused with nothing touched.
+        // Identity presence-gated only (DL-82).
+        let (artifact, scope) = resolve_meta_scope(
             params.corpus,
             params.artifact_id.as_deref(),
             params.branch.as_deref(),
         )?;
+        self.enforce_write_binding(&artifact)?;
+        // Pure param validation BEFORE the reserve, so an empty update never takes
+        // (and leaks) a pre-write CAS reserve.
+        if params.name.is_none() && params.content.is_none() {
+            return Err(GddToolError::EmptyMetadataUpdate);
+        }
+        // S1: the trust DECISION for `repo_path` runs here; both endpoints' CAS
+        // reserves fire in `reserve` just before the advance (so the get_node/scope
+        // reads below never leave a pin).
+        let plan = self.trust_gate(&params.repo_path, &artifact).await?;
         let node_id = super::search::parse_node_id(params.node_id.as_str());
         let node = self.storage().get_node(&scope, &node_id).await?;
         self.scope().check_write(node.core.kind.as_str())?;
 
-        // A located target ALSO gates its real file path (the :341 idiom).
-        if let Some(loc) = node.core.locator.as_ref() {
-            self.trust_gate(loc.file_path.as_str()).await?;
-        }
+        // A located target ALSO gates its real file path (the :341 idiom); its
+        // trust DECISION runs here alongside `repo_path`'s.
+        let plan_loc = match node.core.locator.as_ref() {
+            Some(loc) => self.trust_gate(loc.file_path.as_str(), &artifact).await?,
+            None => TofuPlan::NoBind,
+        };
 
         // Pre-read CAS anchor (dual-role): region_hash located, content
         // fingerprint locator-less.
@@ -1312,7 +1723,17 @@ impl HyllaServer {
         if let Some(content) = params.content {
             new_node.core.content = Some(content);
         }
-        let reports = self
+        // S1: RESERVE both binds immediately before the advance — a rival loses the
+        // CAS, rejected pre-mutation. A failed SECOND reserve releases the first.
+        let reservation = self.reserve(plan, &artifact).await?;
+        let reservation_loc = match self.reserve(plan_loc, &artifact).await {
+            Ok(r) => r,
+            Err(e) => {
+                self.release_reservation(&reservation, &artifact).await;
+                return Err(e);
+            }
+        };
+        let reports = match self
             .storage()
             .advance_working_set(vec![WorkingSetOp::Advance(WorkingAdvance {
                 node: new_node,
@@ -1320,7 +1741,16 @@ impl HyllaServer {
                 expected_region_hash,
             })])
             .await
-            .map_err(map_working_set_err)?;
+            .map_err(map_working_set_err)
+        {
+            Ok(r) => r,
+            Err(e) => {
+                // S1: release BOTH pre-write reserves on the failed advance.
+                self.release_reservation(&reservation, &artifact).await;
+                self.release_reservation(&reservation_loc, &artifact).await;
+                return Err(e);
+            }
+        };
         Ok(GraphEditMetaOutput {
             node_id: node_id.to_string(),
             snapshot: reports[0].new_snapshot.value(),
@@ -1453,28 +1883,161 @@ impl HyllaServer {
     /// (`self.trust() == None`) is treated as `Unknown`: GDD fails CLOSED until
     /// a trust store is wired, never open.
     ///
-    /// KNOWN LIMITATION (target-binding, DEFERRED/D4): the gate binds trust to
-    /// the filesystem `path` (repo_path) ONLY — the resolved
-    /// `(artifact_id, branch)` a leg actually writes is NOT bound to the trust
-    /// decision here. Nothing in THIS check stops a caller passing a trusted
-    /// `repo_path` while targeting a different artifact/branch's graph rows.
-    /// Target-binding authority (pinning the write's `(artifact_id, branch)` to
-    /// the granted trust) lands in D4/G14-C; in real deploys lagom's fixed-arg
-    /// pinning (branch/snapshot bounds as fixed tool args) mitigates by making
-    /// the target un-substitutable at the MCP boundary.
-    async fn trust_gate(&self, path: &str) -> Result<(), GddToolError> {
+    /// TARGET-BINDING (D4c, AF22/sol MAJOR-3 fix; S1 reserve-before-write): a
+    /// `Trusted` decision is NOT sufficient on its own — the trusted ROOT is bound
+    /// to a single `artifact_id` (branch OUT of the key, DL-82), and `artifact`
+    /// (the leg's resolved target) MUST match it. Trusted sub-cases:
+    /// - bound to `artifact.artifact_id` → `Ok(NoBind)` (nothing to reserve);
+    /// - bound to a DIFFERENT artifact → refuse with
+    ///   [`GddToolError::TrustBindingMismatch`] naming BOTH (a trusted
+    ///   `repo_path` can no longer write another artifact's rows);
+    /// - UNBOUND → `Ok(Reservable(root))`: the DECISION passes, and the first-write
+    ///   CAS is DEFERRED to [`HyllaServer::reserve`] just before the write (S1).
+    ///   The gate itself takes NO reserve, so a leg failing on a read/validation
+    ///   between here and the write never leaves a pin.
+    /// - CORPUS SENTINEL (`__corpus__@concepts`, F3(c)): EXEMPT from binding — a
+    ///   `corpus:true` leg trust-gates the `repo_path` (decision enforced) but
+    ///   neither BINDS nor MATCHES the per-artifact binding, else corpus +
+    ///   real-artifact edits under ONE root would be mutually exclusive. Any
+    ///   `Trusted` decision passes with `Ok(NoBind)`.
+    async fn trust_gate(
+        &self,
+        path: &str,
+        artifact: &ArtifactRef,
+    ) -> Result<TofuPlan, GddToolError> {
         let canonical = canonicalize_for_trust(path)?;
-        let decision = match self.trust() {
-            Some(gate) => gate.decision(&canonical).await?,
-            None => TrustDecision::Unknown,
-        };
-        match decision {
-            TrustDecision::Trusted => Ok(()),
-            denied_or_unknown => Err(GddToolError::Scope(McpError::UntrustedRepo {
+        let requested = artifact.artifact_id.as_str();
+        // ABSENT gate = fail-closed (`Unknown`); a wired gate answers the binding.
+        let Some(gate) = self.trust() else {
+            return Err(GddToolError::Scope(McpError::UntrustedRepo {
                 path: canonical.into_string(),
-                decision: denied_or_unknown,
+                decision: TrustDecision::Unknown,
+            }));
+        };
+        // F3(c): corpus sentinel is binding-exempt (single-sourced vs the U2 ns).
+        let is_corpus = artifact == &corpus_concept_namespace();
+        match gate.binding(&canonical).await? {
+            // Corpus: any Trusted decision passes, bound or not, never binds.
+            TrustBinding::Trusted { .. } if is_corpus => Ok(TofuPlan::NoBind),
+            TrustBinding::Trusted {
+                bound_artifact: Some(bound),
+                ..
+            } if bound == requested => Ok(TofuPlan::NoBind),
+            TrustBinding::Trusted {
+                root,
+                bound_artifact: Some(bound),
+            } => Err(GddToolError::TrustBindingMismatch {
+                root: root.into_string(),
+                bound_artifact: bound,
+                requested_artifact: requested.to_string(),
+            }),
+            // Trusted but UNBOUND → plan a reserve; the CAS fires in `reserve`
+            // just before the write (S1), never here.
+            TrustBinding::Trusted {
+                root,
+                bound_artifact: None,
+            } => Ok(TofuPlan::Reservable(root)),
+            TrustBinding::Denied => Err(GddToolError::Scope(McpError::UntrustedRepo {
+                path: canonical.into_string(),
+                decision: TrustDecision::Denied,
+            })),
+            TrustBinding::Unknown => Err(GddToolError::Scope(McpError::UntrustedRepo {
+                path: canonical.into_string(),
+                decision: TrustDecision::Unknown,
             })),
         }
+    }
+
+    /// S1 — executes a planned first-write TOFU RESERVE immediately BEFORE a leg's
+    /// write. A [`TofuPlan::Reservable`] root is CAS-bound first-write-wins
+    /// ([`TrustGate::bind_first_write`]): winning yields [`TofuReservation::Held`]
+    /// (release on a failed write); LOSING the CAS re-reads and, if the winner
+    /// pinned a DIFFERENT artifact, rejects LOUD PRE-mutation
+    /// ([`GddToolError::TrustBindingMismatch`]) — the S1 committed-loser-mutation
+    /// fix, a rival is refused before touching disk/graph. A same-artifact winner
+    /// is idempotently fine. [`TofuPlan::NoBind`] → [`TofuReservation::Nothing`].
+    async fn reserve(
+        &self,
+        plan: TofuPlan,
+        artifact: &ArtifactRef,
+    ) -> Result<TofuReservation, GddToolError> {
+        let TofuPlan::Reservable(root) = plan else {
+            return Ok(TofuReservation::Nothing);
+        };
+        // `Reservable` is returned only when trust_gate saw a wired gate.
+        let Some(gate) = self.trust() else {
+            return Ok(TofuReservation::Nothing);
+        };
+        let requested = artifact.artifact_id.as_str();
+        if gate.bind_first_write(&root, requested).await? {
+            return Ok(TofuReservation::Held(root)); // won the pre-write CAS
+        }
+        // Lost the CAS: the winner already pinned this root. A SAME-artifact winner
+        // is idempotently fine; a DIFFERENT one is rejected LOUD HERE — before any
+        // disk/graph mutation (the S1 counterexample fix).
+        match gate.binding(&root).await? {
+            TrustBinding::Trusted {
+                bound_artifact: Some(bound),
+                ..
+            } if bound == requested => Ok(TofuReservation::Nothing),
+            TrustBinding::Trusted {
+                root,
+                bound_artifact: Some(bound),
+            } => Err(GddToolError::TrustBindingMismatch {
+                root: root.into_string(),
+                bound_artifact: bound,
+                requested_artifact: requested.to_string(),
+            }),
+            // Root concurrently vanished/denied — nothing to enforce.
+            _ => Ok(TofuReservation::Nothing),
+        }
+    }
+
+    /// S1 — releases a HELD first-write reserve after a FAILED leg (best-effort):
+    /// a clobber-safe conditional unbind ([`TrustGate::release_first_write`]) keyed
+    /// on OUR artifact, so it clears the pre-write CAS pin ONLY if still ours,
+    /// never clobbering a concurrent manual re-bind. Called on a leg's terminal
+    /// write-failure path so the reserve does not linger; a
+    /// [`TofuReservation::Nothing`] is a no-op. Best-effort by design: any driver
+    /// error is DELIBERATELY swallowed — the leg's own error already propagates,
+    /// and the un-released pin is to our OWN artifact (benign, reconcilable via
+    /// explicit `trust_bind`), so surfacing a release error would only mask the
+    /// real failure.
+    async fn release_reservation(&self, reservation: &TofuReservation, artifact: &ArtifactRef) {
+        let TofuReservation::Held(root) = reservation else {
+            return;
+        };
+        let Some(gate) = self.trust() else {
+            return;
+        };
+        // Swallow: best-effort residue cleanup on an already-failing path (see doc).
+        let _ = gate
+            .release_first_write(root, artifact.artifact_id.as_str())
+            .await;
+    }
+
+    /// S1 — the UNIFIED post-reserve settle: on ANY failure of a leg's
+    /// post-reserve body, best-effort releases EVERY held reserve then returns
+    /// the outcome unchanged. Closes the release-policy asymmetry (sol NIT): the
+    /// per-write explicit-match releases covered only the disk/graph-write arms,
+    /// so a `?`-propagated READ failure (re-ingest `nodes` drain, `next_working`,
+    /// a locator `ok_or_else`) between the reserve and success STRANDED the pin.
+    /// Wrapping a leg's body in one `async {…}` and routing its `Result` through
+    /// here makes every failure path — read or write — release identically.
+    /// Best-effort by construction ([`Self::release_reservation`] swallows driver
+    /// errors so a settle never masks the leg's own error).
+    async fn settle_reservations<T>(
+        &self,
+        reservations: &[&TofuReservation],
+        artifact: &ArtifactRef,
+        outcome: Result<T, GddToolError>,
+    ) -> Result<T, GddToolError> {
+        if outcome.is_err() {
+            for reservation in reservations {
+                self.release_reservation(reservation, artifact).await;
+            }
+        }
+        outcome
     }
 }
 
@@ -1776,6 +2339,90 @@ mod tests {
             Snapshot::working(1, 1).unwrap()
         );
         assert!(updated.version.version_start.is_working());
+    }
+
+    /// DL-79 head-band unify (fork A) at the MCP LAYER: after `promote_working`
+    /// advances committed HEAD to `committed(N+1)`, the NEXT GDD leg's
+    /// `next_working` band PREDICTION (reads `artifacts.latest_version`) and
+    /// storage's `advance_working` session-band ENFORCEMENT (reads the derived
+    /// `artifact_head_committed_band`) MUST agree. Pre-fix promote moved only the
+    /// derived head, leaving the column at band `N`, so the post-promote create
+    /// below predicted `working(N, 1)` while storage enforced `N+1` →
+    /// `SessionBandMismatch` BRICK. Storage-only green is insufficient — the brick
+    /// surfaces through `next_working`, so this locks the fix at the MCP boundary.
+    #[tokio::test]
+    async fn tools_gdd_next_working_after_promote_mints_next_band_no_session_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+        let path_str = path.to_str().unwrap().to_string();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        // Committed (band-0) seed; the first edit closes+mints working(1, 1).
+        let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
+        let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
+
+        // Session 1: first edit → working(1, 1).
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return }".into(),
+                },
+            ))
+            .await
+            .expect("first edit");
+
+        // Commit band 1 → committed(2). DL-79: promote advances the artifacts
+        // `latest_version` column (MCP next_working's band source) to committed(2)
+        // IN-TXN, unifying it with the derived head promote already moves.
+        let report = server
+            .storage()
+            .promote_working(hylla_storage::PromoteWorking {
+                artifact: artifact.clone(),
+                band: 1,
+                version: None,
+                label: None,
+                git_hash: None,
+            })
+            .await
+            .expect("promote band 1");
+        assert_eq!(report.committed_snapshot, Snapshot::committed(2).unwrap());
+
+        // Session 2: create a NEW file. next_working reads the column (now band 2)
+        // and predicts working(2, 1); storage enforces the derived head band 2 —
+        // they MATCH, so the create lands with NO SessionBandMismatch (pre-fix:
+        // column band 1 → predicted working(1, 1) → typed SessionBandMismatch).
+        let new_path = dir.path().join("new.go");
+        let new_path_str = new_path.to_str().unwrap().to_string();
+        let out = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: new_path_str.clone(),
+                    content: SRC.to_string(),
+                },
+            ))
+            .await
+            .expect("post-promote create must not brick on SessionBandMismatch");
+
+        let new_id = NodeIdBuilder::new(&artifact)
+            .segment(new_path_str.as_str())
+            .build();
+        assert_eq!(out.node_id, new_id.to_string());
+        let minted = server
+            .storage()
+            .get_node(&scope, &new_id)
+            .await
+            .expect("minted node");
+        assert_eq!(
+            minted.version.version_start,
+            Snapshot::working(2, 1).unwrap(),
+            "post-promote create mints the CURRENT band working(2, 1), never the retired band 1"
+        );
     }
 
     /// G2 same-file cross-call serialization (SPEC §6.7.6.1): two edit_region
@@ -3788,6 +4435,369 @@ mod tests {
         );
     }
 
+    // ---- D4c: trust TARGET-BINDING (AF22/sol MAJOR-3) ----
+
+    /// Builds a server whose trust table trusts `root` (canonicalized) and,
+    /// optionally, pre-binds it to `bound` — the D4c fixture. Storage is a fresh
+    /// in-memory graph.
+    async fn server_trusting(root: &std::path::Path, bound: Option<&str>) -> HyllaServer {
+        let db = SettingsDb::open_in_memory().await.unwrap();
+        let canon = Utf8PathBuf::from_path_buf(std::fs::canonicalize(root).unwrap()).unwrap();
+        db.trust_set(&canon, TrustKind::Dir, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        if let Some(art) = bound {
+            assert!(db.trust_bind(&canon, art).await.unwrap(), "pre-bind");
+        }
+        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(TrustGate::new(db))
+    }
+
+    /// THE sol MAJOR-3 counterexample: a repo whose canonical root is TRUSTED and
+    /// bound to artifact "A"; a create leg claiming a DIFFERENT `artifact_id`
+    /// ("untrusted/B") is refused with the typed `TrustBindingMismatch` naming
+    /// BOTH artifacts, and writes NOTHING to disk. A trusted `repo_path` no
+    /// longer grants writing another artifact's rows.
+    #[tokio::test]
+    async fn tools_gdd_trusted_root_bound_to_a_refuses_artifact_b_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.go");
+        let path_str = path.to_str().unwrap().to_string();
+        let server = server_trusting(dir.path(), Some("github.com/me/A")).await;
+
+        let artifact_b = ArtifactRef::new("untrusted/B", "main").unwrap();
+        let err = server
+            .run_graph_edit(params(
+                &artifact_b,
+                GraphEditLeg::CreateFile {
+                    path: path_str,
+                    content: SRC.into(),
+                },
+            ))
+            .await
+            .expect_err("write for artifact B under a root bound to A must refuse");
+        match err {
+            GddToolError::TrustBindingMismatch {
+                ref bound_artifact,
+                ref requested_artifact,
+                ..
+            } => {
+                assert_eq!(bound_artifact, "github.com/me/A");
+                assert_eq!(requested_artifact, "untrusted/B");
+            }
+            other => panic!("expected TrustBindingMismatch, got {other}"),
+        }
+        assert!(!path.exists(), "mismatched-artifact write created nothing");
+    }
+
+    /// TOFU: a trusted-but-UNBOUND root records the FIRST artifact that writes
+    /// under it (first-write-wins) and passes; a LATER write claiming a
+    /// different artifact then mismatches — the binding persisted from the first
+    /// write, without any explicit `trust_bind`.
+    #[tokio::test]
+    async fn tools_gdd_tofu_binds_first_writer_then_rejects_second_artifact() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("a.go");
+        let second = dir.path().join("b.go");
+        // UNBOUND trusted root.
+        let server = server_trusting(dir.path(), None).await;
+
+        let art_a = ArtifactRef::new("github.com/me/A", "main").unwrap();
+        // First write TOFU-binds the root to A.
+        server
+            .run_graph_edit(params(
+                &art_a,
+                GraphEditLeg::CreateFile {
+                    path: first.to_str().unwrap().to_string(),
+                    content: SRC.into(),
+                },
+            ))
+            .await
+            .expect("first write TOFU-binds and lands");
+        assert!(first.exists(), "first write landed");
+
+        // Second write, DIFFERENT artifact, same trusted root → mismatch.
+        let art_c = ArtifactRef::new("github.com/me/C", "main").unwrap();
+        let err = server
+            .run_graph_edit(params(
+                &art_c,
+                GraphEditLeg::CreateFile {
+                    path: second.to_str().unwrap().to_string(),
+                    content: SRC.into(),
+                },
+            ))
+            .await
+            .expect_err("second artifact under a TOFU-bound root must refuse");
+        assert!(
+            matches!(err, GddToolError::TrustBindingMismatch { .. }),
+            "{err}"
+        );
+        assert!(!second.exists(), "mismatched second write created nothing");
+
+        // The SAME (bound) artifact still writes fine.
+        server
+            .run_graph_edit(params(
+                &art_a,
+                GraphEditLeg::CreateFile {
+                    path: second.to_str().unwrap().to_string(),
+                    content: SRC.into(),
+                },
+            ))
+            .await
+            .expect("matching artifact still writes");
+        assert!(second.exists(), "matching-artifact write landed");
+    }
+
+    /// F3(a)/DL-82: a call that PASSES the trust gate but FAILS afterward must
+    /// NOT pin the root — the TOFU bind is a POST-WRITE receipt, never the
+    /// pre-validation intent. An `add_edge` for artifact A with ABSENT endpoints
+    /// fails after the gate; the root stays UNBOUND, so a later SUCCESSFUL write
+    /// for a DIFFERENT artifact B binds it (would MISMATCH had the failed A call
+    /// pinned the root pre-disk, the old behaviour).
+    #[tokio::test]
+    async fn tools_gdd_failed_write_does_not_pin_the_root() {
+        let (server, dir) = mode2_server().await;
+        let rp = repo(&dir);
+
+        let err = server
+            .run_add_edge(GraphEditAddEdgeParams {
+                repo_path: rp.clone(),
+                corpus: false,
+                artifact_id: Some("github.com/me/A".into()),
+                branch: Some("main".into()),
+                from: "absent-a".into(),
+                to: "absent-b".into(),
+                edge_family: "depends_on".into(),
+                relation_kind: Some("calls".into()),
+                confidence: 0.5,
+                confidence_tier: None,
+            })
+            .await
+            .expect_err("absent endpoints fail AFTER the trust gate");
+        assert!(
+            matches!(err, GddToolError::Storage(_)),
+            "expected a post-gate endpoint failure, got {err}"
+        );
+
+        // Root left UNBOUND by the failed A call → a create for a DIFFERENT
+        // artifact B now binds it and lands.
+        let art_b = ArtifactRef::new("github.com/me/B", "main").unwrap();
+        let path = dir.path().join("b.go").to_str().unwrap().to_string();
+        server
+            .run_create_file(
+                Scope::Artifact(art_b.clone()),
+                art_b,
+                path.clone(),
+                SRC.into(),
+            )
+            .await
+            .expect("failed A write left the root unbound, so B binds and lands");
+        assert!(
+            std::path::Path::new(&path).exists(),
+            "B create landed under the (now B-bound) root"
+        );
+    }
+
+    /// S1 (sol MAJOR): the first-write TOFU CAS is RESERVED just BEFORE the write,
+    /// so two artifacts racing ONE trusted-unbound root can no longer BOTH commit a
+    /// mutation — the loser is rejected PRE-mutation, and a failed winner RELEASES
+    /// the reserve so the root is reusable. Deterministic model of the race: both
+    /// legs pass the DECISION (`trust_gate` → `Reservable`) while the root is still
+    /// unbound; A `reserve`s first and WINS the CAS; B `reserve`s and LOSES →
+    /// `TrustBindingMismatch` before it ever writes (the counterexample fix); A then
+    /// `release`s (its write failed) and B binds cleanly.
+    #[tokio::test]
+    async fn tools_gdd_reserve_rejects_racing_rival_pre_mutation_then_release_frees_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server_trusting(dir.path(), None).await; // trusted, UNBOUND
+        let art_a = ArtifactRef::new("github.com/me/A", "main").unwrap();
+        let art_b = ArtifactRef::new("github.com/me/B", "main").unwrap();
+        let path = dir.path().join("x.go").to_str().unwrap().to_string();
+
+        // Both legs see the root UNBOUND at DECISION time (the race window): each
+        // gets a `Reservable` plan, NO bind taken yet.
+        let plan_a = server.trust_gate(&path, &art_a).await.unwrap();
+        let plan_b = server.trust_gate(&path, &art_b).await.unwrap();
+        assert!(
+            matches!(plan_a, TofuPlan::Reservable(_)),
+            "A plan reservable"
+        );
+        assert!(
+            matches!(plan_b, TofuPlan::Reservable(_)),
+            "B plan reservable"
+        );
+
+        // A reserves FIRST — wins the pre-write CAS, root pinned to A.
+        let res_a = server.reserve(plan_a, &art_a).await.unwrap();
+        assert!(
+            matches!(res_a, TofuReservation::Held(_)),
+            "A won the reserve"
+        );
+
+        // B reserves and LOSES the CAS → rejected PRE-mutation (no disk/graph touch),
+        // the S1 committed-loser-mutation fix.
+        let err = server.reserve(plan_b, &art_b).await.unwrap_err();
+        assert!(
+            matches!(err, GddToolError::TrustBindingMismatch { .. }),
+            "racing rival rejected pre-mutation, got {err}"
+        );
+
+        // A's write failed → RELEASE the reserve; the root is unbound again, so a
+        // DIFFERENT artifact now binds cleanly (best-effort residue cleanup).
+        server.release_reservation(&res_a, &art_a).await;
+        let plan_b2 = server.trust_gate(&path, &art_b).await.unwrap();
+        let res_b = server.reserve(plan_b2, &art_b).await.unwrap();
+        assert!(
+            matches!(res_b, TofuReservation::Held(_)),
+            "B binds after A released its failed reserve"
+        );
+    }
+
+    /// F3(c)/DL-82: the corpus SENTINEL is binding-EXEMPT. A `corpus:true` edit
+    /// under a trusted root neither BINDS nor MATCHES the artifact binding, so a
+    /// real-artifact edit under the SAME root still binds normally — corpus + a
+    /// real artifact COEXIST under one root (not mutually exclusive). The binding
+    /// is the REAL artifact: a different artifact then mismatches, and a further
+    /// corpus edit still passes.
+    #[tokio::test]
+    async fn tools_gdd_corpus_edit_is_binding_exempt_real_artifact_binds() {
+        let (server, dir) = mode2_server().await;
+        let rp = repo(&dir);
+
+        // (1) corpus edit — trusted, exempt from binding (no pin).
+        server
+            .run_add_node(GraphEditAddNodeParams {
+                repo_path: rp.clone(),
+                corpus: true,
+                artifact_id: None,
+                branch: None,
+                segment: "concept/x".into(),
+                kind: "concept.Concept".into(),
+                name: "x".into(),
+                content: None,
+            })
+            .await
+            .expect("corpus edit under a trusted root is binding-exempt");
+
+        // (2) a real artifact A edit under the SAME root binds A — corpus did NOT
+        // pre-empt the binding.
+        server
+            .run_add_node(GraphEditAddNodeParams {
+                repo_path: rp.clone(),
+                corpus: false,
+                artifact_id: Some("github.com/me/A".into()),
+                branch: Some("main".into()),
+                segment: "meta/a".into(),
+                kind: "doc.Note".into(),
+                name: "n".into(),
+                content: None,
+            })
+            .await
+            .expect("artifact A edit binds the root (corpus did not)");
+
+        // (3) the binding IS A: a DIFFERENT artifact B under the same root
+        // mismatches (proving the corpus edit never claimed the binding).
+        let err = server
+            .run_add_node(GraphEditAddNodeParams {
+                repo_path: rp.clone(),
+                corpus: false,
+                artifact_id: Some("github.com/me/B".into()),
+                branch: Some("main".into()),
+                segment: "meta/b".into(),
+                kind: "doc.Note".into(),
+                name: "n".into(),
+                content: None,
+            })
+            .await
+            .expect_err("root bound to A, B must mismatch");
+        assert!(
+            matches!(err, GddToolError::TrustBindingMismatch { .. }),
+            "expected TrustBindingMismatch, got {err}"
+        );
+
+        // (4) a corpus edit STILL passes alongside the now-bound artifact.
+        server
+            .run_add_node(GraphEditAddNodeParams {
+                repo_path: rp,
+                corpus: true,
+                artifact_id: None,
+                branch: None,
+                segment: "concept/y".into(),
+                kind: "concept.Concept".into(),
+                name: "y".into(),
+                content: None,
+            })
+            .await
+            .expect("corpus edit coexists with a bound artifact under one root");
+    }
+
+    /// D4c wire contract: `TrustBindingMismatch` converts to rmcp
+    /// `invalid_params` carrying the machine tag `trust_binding_mismatch` — a
+    /// caller-fault authority violation, never an opaque `internal_error`.
+    #[test]
+    fn trust_binding_mismatch_carries_the_machine_tag() {
+        let err = GddToolError::TrustBindingMismatch {
+            root: "/repos/A".into(),
+            bound_artifact: "A".into(),
+            requested_artifact: "B".into(),
+        };
+        let data = rmcp::ErrorData::from(err);
+        let payload = data.data.expect("data payload");
+        assert_eq!(payload["hylla_error"], "trust_binding_mismatch");
+    }
+
+    /// D4c regression re-run of the DL-12 symlink escape UNDER binding: the
+    /// gate still canonicalizes the symlinked path to the real trusted root
+    /// BEFORE the binding check, so a create via a symlink whose real target is
+    /// the trusted (unbound) root TOFU-binds and lands — the symlink cannot dodge
+    /// the binding by presenting an un-canonical path.
+    #[tokio::test]
+    async fn tools_gdd_binding_check_runs_on_canonicalized_symlink_path() {
+        let real = tempfile::tempdir().unwrap();
+        let link_parent = tempfile::tempdir().unwrap();
+        let link = link_parent.path().join("link");
+        std::os::unix::fs::symlink(real.path(), &link).unwrap();
+        // Trust ONLY the real root, UNBOUND.
+        let server = server_trusting(real.path(), None).await;
+
+        let artifact = artifact();
+        let via_link = link.join("new.go");
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: via_link.to_str().unwrap().to_string(),
+                    content: SRC.into(),
+                },
+            ))
+            .await
+            .expect("symlinked path canonicalizes to the trusted root and TOFU-binds");
+        assert_eq!(
+            std::fs::read_to_string(real.path().join("new.go")).unwrap(),
+            SRC
+        );
+        // A different artifact via the symlink now mismatches the TOFU binding
+        // recorded against the REAL root (proving the bind keyed on the canonical
+        // root, not the symlink string).
+        let other = ArtifactRef::new("github.com/me/other", "main").unwrap();
+        let err = server
+            .run_graph_edit(params(
+                &other,
+                GraphEditLeg::CreateFile {
+                    path: link.join("z.go").to_str().unwrap().to_string(),
+                    content: SRC.into(),
+                },
+            ))
+            .await
+            .expect_err("different artifact via symlink must hit the canonical-root binding");
+        assert!(
+            matches!(err, GddToolError::TrustBindingMismatch { .. }),
+            "{err}"
+        );
+    }
+
     // ---- D3: mode-2 graph-only `hylla_graph_edit_*` legs ----
 
     /// A mode-2-ready server (empty graph, trusted temp dir) + a TempDir whose
@@ -4599,6 +5609,340 @@ mod tests {
         assert!(
             matches!(err, GddToolError::EmptyMetadataUpdate),
             "got {err}"
+        );
+    }
+
+    // ---- D4b: authority-bind WRITE gate across all 8 GDD write legs ----
+
+    use crate::authority::{AuthorityBinding, VersionPin};
+
+    /// A fixed shadow/session identity a bound WgS spawn pins — the presence of
+    /// which the gate REQUIRES (DL-82) but whose value threads to no output slot
+    /// yet.
+    fn shadow() -> ShadowSessionIdentity {
+        ShadowSessionIdentity {
+            session_id: Some("sess-1".into()),
+            shadow_id: None,
+        }
+    }
+
+    /// A server whose `ScopeBinding` is AUTHORITY-BOUND to `pinned`
+    /// (artifact+branch) with optional shadow `identity`, over a fresh in-memory
+    /// libsql + the trusted-temp gate. Mirrors `mode2_server` but adds the D4b
+    /// authority pin the gate enforces.
+    async fn bound_server(
+        pinned: &ArtifactRef,
+        identity: Option<ShadowSessionIdentity>,
+    ) -> (HyllaServer, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let binding = ScopeBinding::unrestricted().with_authority(Some(AuthorityBinding {
+            artifact: pinned.clone(),
+            version_pin: VersionPin::Latest,
+            version_range: None,
+            identity,
+        }));
+        let server = HyllaServer::new(binding, Arc::new(storage)).with_trust(temp_trust().await);
+        (server, dir)
+    }
+
+    /// Drives GDD write leg `leg` against `target` on `server`, discarding the
+    /// typed output — so every leg is exercised through ONE call site. Reject
+    /// scenarios fire at the D4b gate (leg entry) BEFORE any endpoint/node
+    /// grounding, so no on-disk file or seeded row is required. S5: `leg` is an
+    /// enum-derived [`GddWriteLeg`] dispatched via a NO-WILDCARD match — a new leg
+    /// variant fails THIS match to compile, forcing the author to wire the leg
+    /// (and its `enforce_write_binding` gate) into the matrix before shipping.
+    async fn drive_leg(
+        server: &HyllaServer,
+        target: &ArtifactRef,
+        dir: &tempfile::TempDir,
+        leg: GddWriteLeg,
+    ) -> Result<(), GddToolError> {
+        let scope = Scope::Artifact(target.clone());
+        let repo_path = repo(dir);
+        let file = dir.path().join("f.go").to_str().unwrap().to_string();
+        let aid = || Some(target.artifact_id.to_string());
+        let br = || Some(target.branch.to_string());
+        match leg {
+            GddWriteLeg::File(GraphEditLegTag::EditRegion) => server
+                .run_edit_region(scope, "seg".into(), "x".into())
+                .await
+                .map(|_| ()),
+            GddWriteLeg::File(GraphEditLegTag::CreateFile) => server
+                .run_create_file(scope, target.clone(), file, "body".into())
+                .await
+                .map(|_| ()),
+            GddWriteLeg::File(GraphEditLegTag::DeleteFile) => server
+                .run_delete_file(scope, file, RAW_HASH.into())
+                .await
+                .map(|_| ()),
+            GddWriteLeg::File(GraphEditLegTag::MoveFile) => server
+                .run_move_file(
+                    scope,
+                    target.clone(),
+                    file.clone(),
+                    format!("{file}.moved"),
+                    RAW_HASH.into(),
+                )
+                .await
+                .map(|_| ()),
+            GddWriteLeg::Meta(GraphMetaLegTag::AddNode) => server
+                .run_add_node(GraphEditAddNodeParams {
+                    repo_path,
+                    corpus: false,
+                    artifact_id: aid(),
+                    branch: br(),
+                    segment: "meta/n".into(),
+                    kind: "doc.Note".into(),
+                    name: "n".into(),
+                    content: None,
+                })
+                .await
+                .map(|_| ()),
+            GddWriteLeg::Meta(GraphMetaLegTag::AddEdge) => server
+                .run_add_edge(GraphEditAddEdgeParams {
+                    repo_path,
+                    corpus: false,
+                    artifact_id: aid(),
+                    branch: br(),
+                    from: "a".into(),
+                    to: "b".into(),
+                    edge_family: "depends_on".into(),
+                    relation_kind: Some("calls".into()),
+                    confidence: 0.5,
+                    confidence_tier: None,
+                })
+                .await
+                .map(|_| ()),
+            GddWriteLeg::Meta(GraphMetaLegTag::RemoveEdge) => server
+                .run_remove_edge(GraphEditRemoveEdgeParams {
+                    repo_path,
+                    corpus: false,
+                    artifact_id: aid(),
+                    branch: br(),
+                    from: "a".into(),
+                    to: "b".into(),
+                    edge_family: "depends_on".into(),
+                    relation_kind: Some("calls".into()),
+                })
+                .await
+                .map(|_| ()),
+            GddWriteLeg::Meta(GraphMetaLegTag::UpdateMetadata) => server
+                .run_update_metadata(GraphEditUpdateMetadataParams {
+                    repo_path,
+                    corpus: false,
+                    artifact_id: aid(),
+                    branch: br(),
+                    node_id: "meta/n".into(),
+                    name: Some("x".into()),
+                    content: None,
+                })
+                .await
+                .map(|_| ()),
+        }
+    }
+
+    /// True iff `scope` holds NO open node rows — the refusal-before-mutation
+    /// witness (a gate reject must not have staged a graph row).
+    async fn scope_is_empty(server: &HyllaServer, scope: &Scope) -> bool {
+        let mut rows = server.storage().nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        rows.next().await.is_none()
+    }
+
+    /// MATRIX: a BOUND spawn writing to a DIFFERENT `artifact_id` is refused
+    /// [`McpError::ArtifactOutOfScope`], and to the SAME artifact on a DIFFERENT
+    /// `branch` is refused [`McpError::BranchMismatch`], on EVERY one of the 8
+    /// write legs — and the reject fires BEFORE any mutation (no file on disk,
+    /// no graph row).
+    #[tokio::test]
+    async fn tools_gdd_gated_write_leg_matrix_rejects_out_of_artifact_and_branch() {
+        let target = artifact();
+        let scope = Scope::Artifact(target.clone());
+        let other_id = ArtifactRef::new("github.com/evil/other", "main").unwrap();
+        let other_branch = ArtifactRef::new(target.artifact_id.as_str(), "feature").unwrap();
+
+        for leg in GddWriteLeg::all() {
+            let tag = leg.wire_tag();
+            // (1) bound to another artifact_id → ArtifactOutOfScope.
+            let (server, dir) = bound_server(&other_id, Some(shadow())).await;
+            let err = drive_leg(&server, &target, &dir, leg).await.unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    GddToolError::Scope(McpError::ArtifactOutOfScope { .. })
+                ),
+                "leg {tag}: expected ArtifactOutOfScope, got {err}"
+            );
+            // Refusal BEFORE any mutation: no file landed, no graph row staged.
+            assert!(
+                !dir.path().join("f.go").exists(),
+                "leg {tag}: no file may be written on an authority reject"
+            );
+            assert!(
+                scope_is_empty(&server, &scope).await,
+                "leg {tag}: no graph row may be staged on an authority reject"
+            );
+
+            // (2) same artifact_id, different branch → BranchMismatch.
+            let (server2, dir2) = bound_server(&other_branch, Some(shadow())).await;
+            let err2 = drive_leg(&server2, &target, &dir2, leg).await.unwrap_err();
+            assert!(
+                matches!(err2, GddToolError::Scope(McpError::BranchMismatch { .. })),
+                "leg {tag}: expected BranchMismatch, got {err2}"
+            );
+            assert!(
+                scope_is_empty(&server2, &scope).await,
+                "leg {tag}: branch reject must stage no row"
+            );
+        }
+    }
+
+    /// S5 gate-lock parity: the enum-DERIVED gated-write set matches the wire
+    /// `leg` discriminants exactly (all 8, no dupes), and [`GraphEditLeg::tag`]
+    /// maps each FILE variant to the SAME wire tag serde emits — so a `wire_tag`
+    /// typo or a mis-tagged bridge fails HERE, not silently. The compile-time half
+    /// (a new leg forcing a `drive_leg`/`tag` arm) is enforced by the no-wildcard
+    /// matches; this locks the string values those arms carry.
+    #[test]
+    fn tools_gdd_gated_write_leg_set_matches_wire_tags() {
+        let tags: Vec<&str> = GddWriteLeg::all().map(|l| l.wire_tag()).collect();
+        assert_eq!(
+            tags,
+            [
+                "edit_region",
+                "create_file",
+                "delete_file",
+                "move_file",
+                "add_node",
+                "add_edge",
+                "remove_edge",
+                "update_metadata",
+            ],
+            "enum-derived gated-write set drifted from the wire leg discriminants"
+        );
+
+        // Bridge parity: each GraphEditLeg variant's tag() emits the SAME string
+        // serde tags it with (`#[serde(tag = \"leg\")]`).
+        for (leg, want) in [
+            (
+                GraphEditLeg::EditRegion {
+                    node_id: String::new(),
+                    new_text: String::new(),
+                },
+                "edit_region",
+            ),
+            (
+                GraphEditLeg::CreateFile {
+                    path: String::new(),
+                    content: String::new(),
+                },
+                "create_file",
+            ),
+            (
+                GraphEditLeg::DeleteFile {
+                    path: String::new(),
+                    expected_raw_hash: String::new(),
+                },
+                "delete_file",
+            ),
+            (
+                GraphEditLeg::MoveFile {
+                    from: String::new(),
+                    to: String::new(),
+                    expected_raw_hash: String::new(),
+                },
+                "move_file",
+            ),
+        ] {
+            assert_eq!(leg.tag().wire_tag(), want, "GraphEditLeg::tag drifted");
+        }
+    }
+
+    /// MATRIX: a BOUND spawn matching artifact+branch but carrying NO fixed
+    /// shadow identity is refused [`McpError::WriteIdentityRequired`] (DL-82
+    /// presence-gate) on EVERY one of the 8 write legs — a bound write has
+    /// nowhere legitimate to land without its pinned identity.
+    #[tokio::test]
+    async fn tools_gdd_gated_write_leg_matrix_requires_identity_when_bound() {
+        let target = artifact();
+        let scope = Scope::Artifact(target.clone());
+        for leg in GddWriteLeg::all() {
+            let tag = leg.wire_tag();
+            let (server, dir) = bound_server(&target, None).await;
+            let err = drive_leg(&server, &target, &dir, leg).await.unwrap_err();
+            assert!(
+                matches!(err, GddToolError::Scope(McpError::WriteIdentityRequired)),
+                "leg {tag}: expected WriteIdentityRequired, got {err}"
+            );
+            // Zero-mutation witness (F2): the identity-required reject fires at the
+            // gate BEFORE any disk/graph write, so no file lands and no row stages.
+            assert!(
+                !dir.path().join("f.go").exists(),
+                "leg {tag}: identity reject must write no file"
+            );
+            assert!(
+                scope_is_empty(&server, &scope).await,
+                "leg {tag}: identity reject must stage no graph row"
+            );
+        }
+    }
+
+    /// A BOUND spawn writing to its OWN pinned target WITH a fixed identity
+    /// SUCCEEDS: the graph-only `add_node` leg lands a working-band row, proving
+    /// the gate passes the legitimate pinned write through (not a blanket deny).
+    #[tokio::test]
+    async fn tools_gdd_bound_own_target_add_node_succeeds_into_working_band() {
+        let target = artifact();
+        let scope = Scope::Artifact(target.clone());
+        let (server, dir) = bound_server(&target, Some(shadow())).await;
+
+        let out = server
+            .run_add_node(GraphEditAddNodeParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(target.artifact_id.to_string()),
+                branch: Some(target.branch.to_string()),
+                segment: "meta/ok".into(),
+                kind: "doc.Note".into(),
+                name: "n".into(),
+                content: Some("body".into()),
+            })
+            .await
+            .expect("bound own-target add_node must succeed");
+        assert_eq!(out.snapshot, Snapshot::working(1, 1).unwrap().value());
+
+        let id = NodeIdBuilder::new(&target).segment("meta/ok").build();
+        let node = server.storage().get_node(&scope, &id).await.unwrap();
+        assert!(
+            node.version.version_start.is_working(),
+            "bound own-target write lands in the working band"
+        );
+    }
+
+    /// A BOUND spawn writing to its OWN pinned target WITH a fixed identity
+    /// SUCCEEDS on a FILE leg too: `create_file` lands bytes on disk and mints
+    /// the whole-file node — the authority gate is transparent to a legitimate
+    /// pinned write.
+    #[tokio::test]
+    async fn tools_gdd_bound_own_target_create_file_succeeds() {
+        let target = artifact();
+        let scope = Scope::Artifact(target.clone());
+        let (server, dir) = bound_server(&target, Some(shadow())).await;
+        let path = dir.path().join("new.go").to_str().unwrap().to_string();
+
+        server
+            .run_create_file(scope, target.clone(), path.clone(), SRC.into())
+            .await
+            .expect("bound own-target create_file must succeed");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            SRC,
+            "bound own-target create landed bytes on disk"
         );
     }
 }

@@ -7,18 +7,19 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! Four versions today (v1 base tables, v2 `trusted_paths`, v3
-//! `workflow_events`, v4 `lsp_servers`). Each future change appends a
-//! `DDL_V{n}` step keyed on the pre-step version in [`migrate`] and bumps
-//! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
-//! later reshapes are new steps, never edits to an old block.
+//! Five versions today (v1 base tables, v2 `trusted_paths`, v3
+//! `workflow_events`, v4 `lsp_servers`, v5 `trusted_paths.artifact_id`
+//! target-binding). Each future change appends a `DDL_V{n}` step keyed on the
+//! pre-step version in [`migrate`] and bumps [`SCHEMA_VERSION`]; every shipped
+//! `DDL_V*` block is FROZEN once released — later reshapes are new steps, never
+//! edits to an old block.
 
 use libsql::Connection;
 
 use crate::SettingsError;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch`. The `user_version` stamp is a SEPARATE `execute_batch`
@@ -156,6 +157,45 @@ CREATE TABLE IF NOT EXISTS lsp_servers (
 );
 "#;
 
+/// The v5 DDL: adds the nullable `artifact_id` binding column to
+/// `trusted_paths` (D4c target-binding, AF22/MAJOR-3 fix). A trusted ROOT binds
+/// (TOFU on first GDD write, or explicit `trust_bind`) to the `artifact_id` a
+/// leg writes; a later write claiming a DIFFERENT artifact under that root is
+/// refused (the [`crate::trust`] gate). NULL = unbound (every pre-v5 row, and
+/// every `denied` row). Branch is deliberately NOT part of the key (DL-82).
+///
+/// UNLIKE the CREATE-IF-NOT-EXISTS steps, `ALTER TABLE ADD COLUMN` is NOT
+/// self-idempotent (a re-run raises "duplicate column"), so [`migrate`] guards
+/// it with a `PRAGMA table_info` presence check ([`column_exists`]) — a crash
+/// between this ALTER and its `user_version` stamp re-runs the step cleanly,
+/// preserving the module's crash-recovery contract without string-matching the
+/// duplicate-column driver error. FROZEN once shipped.
+const DDL_V5: &str = r#"
+ALTER TABLE trusted_paths ADD COLUMN artifact_id TEXT;
+"#;
+
+/// True iff `table` already has a column named `column`, via `PRAGMA
+/// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
+/// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
+/// input), so the interpolated PRAGMA is injection-free.
+async fn column_exists(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+) -> Result<bool, SettingsError> {
+    let mut rows = conn
+        .query(&format!("PRAGMA table_info({table})"), ())
+        .await?;
+    while let Some(row) = rows.next().await? {
+        // table_info columns: (cid, name, type, notnull, dflt_value, pk).
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Reads the current `PRAGMA user_version` (0 on a fresh file).
 async fn user_version(conn: &Connection) -> Result<i64, SettingsError> {
     let mut rows = conn.query("PRAGMA user_version", ()).await?;
@@ -202,7 +242,15 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
             3 => {
                 conn.execute_batch(DDL_V4).await?;
             }
-            // Unreachable while SCHEMA_VERSION == 4: every gap has a step above.
+            4 => {
+                // Guarded: `ALTER ADD COLUMN` is not self-idempotent, so skip it
+                // when a crash-replay already added the column (crash-recovery
+                // contract). Fail-loud on any driver error, never a swallow.
+                if !column_exists(conn, "trusted_paths", "artifact_id").await? {
+                    conn.execute_batch(DDL_V5).await?;
+                }
+            }
+            // Unreachable while SCHEMA_VERSION == 5: every gap has a step above.
             other => {
                 return Err(SettingsError::CorruptRow(format!(
                     "no migration step from schema version {other}"
@@ -216,4 +264,65 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
             .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use libsql::Builder;
+
+    use super::*;
+
+    /// D4c upgrade path: a real v4-shaped db (base + trust + events + lsp,
+    /// `user_version = 4`) carrying a pre-v5 `trusted_paths` row migrates UP to
+    /// v5 on `migrate` — the `artifact_id` column materializes, the legacy row
+    /// SURVIVES with `artifact_id` NULL (a valid unbound root), and a second
+    /// `migrate` is an idempotent no-op (the guarded ALTER never double-fires).
+    #[tokio::test]
+    async fn v4_file_migrates_to_v5_row_survives_binding_null() {
+        let db = Builder::new_local(":memory:").build().await.expect("build");
+        let conn = db.connect().expect("connect");
+
+        // Build a v4-shaped db directly (frozen DDL v1..v4 + stamp 4), then seed
+        // a pre-v5 trusted_paths row WITHOUT an artifact_id column value.
+        conn.execute_batch(DDL_V1).await.expect("v1");
+        conn.execute_batch(DDL_V2).await.expect("v2");
+        conn.execute_batch(DDL_V3).await.expect("v3");
+        conn.execute_batch(DDL_V4).await.expect("v4");
+        conn.execute_batch("PRAGMA user_version = 4")
+            .await
+            .expect("stamp 4");
+        conn.execute(
+            "INSERT INTO trusted_paths (path, kind, decision, decided_at)
+             VALUES ('/legacy/repo', 'repo', 'trusted', '2020-01-01T00:00:00Z')",
+            (),
+        )
+        .await
+        .expect("seed legacy row");
+
+        migrate(&conn).await.expect("migrate 4 -> 5");
+        assert_eq!(user_version(&conn).await.expect("uv"), 5);
+        assert!(
+            column_exists(&conn, "trusted_paths", "artifact_id")
+                .await
+                .expect("col"),
+            "v5 added the artifact_id column"
+        );
+
+        // Legacy row preserved, binding NULL.
+        let mut rows = conn
+            .query(
+                "SELECT artifact_id FROM trusted_paths WHERE path = '/legacy/repo'",
+                (),
+            )
+            .await
+            .expect("query");
+        let row = rows.next().await.expect("next").expect("row exists");
+        let bound: Option<String> = row.get(0).expect("artifact_id");
+        assert_eq!(bound, None, "legacy trusted root is unbound after upgrade");
+
+        // Idempotent re-run: the guarded ALTER must NOT re-fire (would raise
+        // "duplicate column"), so a second migrate is a clean no-op.
+        migrate(&conn).await.expect("re-migrate is idempotent");
+        assert_eq!(user_version(&conn).await.expect("uv2"), 5);
+    }
 }

@@ -34,7 +34,7 @@
 use hylla_model::{ArtifactRef, Scope, Snapshot, SnapshotPredicate, VersionScheme};
 use hylla_storage::{SnapshotVersion, Storage, StorageError};
 
-use crate::authority::{AuthorityBinding, VersionPin, VersionRange};
+use crate::authority::{AuthorityBinding, ShadowSessionIdentity, VersionPin, VersionRange};
 use crate::error::McpError;
 use crate::tools::resolve::{
     ReleaseBound, ResolveError, SnapshotBounds, resolve_git_hash_range, resolve_version_range,
@@ -357,6 +357,70 @@ fn map_resolve_err(e: ResolveError) -> McpError {
 fn map_storage_err(e: StorageError) -> McpError {
     McpError::AuthorityMissing {
         detail: format!("storage error resolving authority pin: {e}"),
+    }
+}
+
+/// Authority-WRITE gate (G14-C, D4a) — the ONE shared helper every GDD
+/// working-band write leg ([`AuthorityClass::WgS`](crate::registry::AuthorityClass::WgS))
+/// calls to enforce its per-spawn [`AuthorityBinding`] BEFORE touching the edit
+/// coordinator. The write analog of [`resolve_bounded_read`]: same single-helper
+/// invariant — per-leg re-implementation is the hole (one leg's identity check
+/// drifting from another's opens a cross-session/cross-artifact write path), so
+/// the artifact+branch equality + write-identity presence gate lives here ONCE.
+///
+/// PURE by construction: takes only the call's [`ArtifactRef`] and the server
+/// binding, does ZERO storage/network work — a write leg resolves its snapshot
+/// band separately; this fixes only WHO may write WHERE. (The snapshot-ceiling
+/// half is [`resolve_bounded_read`]'s job on the read side; a WgS leg pairs the
+/// two.)
+///
+/// Semantics:
+/// - `binding == None` → unbound (manual) serve, no authority to enforce →
+///   `Ok(None)` pass-through (the leg proceeds with no pinned identity);
+/// - bound, `call.artifact_id != binding.artifact_id` →
+///   [`McpError::ArtifactOutOfScope`] (never leak another artifact's subtree);
+/// - bound, `call.branch != binding.branch` → [`McpError::BranchMismatch`]
+///   (branch is part of the identity key, never a wildcard);
+/// - bound with a HOLLOW-or-absent `identity` → [`McpError::WriteIdentityRequired`]:
+///   a WgS write MUST land in a fixed session/shadow band, so a bound spawn whose
+///   pinned identity is `None` OR a hollow `Some(all-None)` shape (pins nothing —
+///   [`ShadowSessionIdentity::is_hollow`]) is refused LOUD rather than writing to
+///   the live graph;
+/// - bound with a NON-HOLLOW `identity == Some(id)` → `Ok(Some(id.clone()))` — the
+///   fixed identity the leg threads into its working-band write (the agent cannot
+///   forge another; §6.7.6.2).
+///
+/// # Errors
+/// [`McpError::ArtifactOutOfScope`] / [`McpError::BranchMismatch`] /
+/// [`McpError::WriteIdentityRequired`] per the matrix above; all refusal-class
+/// (`invalid_params`) so a bound client branches on the typed condition.
+pub(crate) fn enforce_write_authority(
+    call: &ArtifactRef,
+    binding: Option<&AuthorityBinding>,
+) -> Result<Option<ShadowSessionIdentity>, McpError> {
+    let Some(b) = binding else {
+        // Unbound serve: no pinned authority → nothing to enforce, no identity.
+        return Ok(None);
+    };
+    if call.artifact_id != b.artifact.artifact_id {
+        return Err(McpError::ArtifactOutOfScope {
+            artifact_id: call.artifact_id.to_string(),
+        });
+    }
+    if call.branch != b.artifact.branch {
+        return Err(McpError::BranchMismatch {
+            requested: call.branch.to_string(),
+            pinned: b.artifact.branch.to_string(),
+        });
+    }
+    // A bound WgS write with no pinned identity — OR a HOLLOW `Some(all-None)`
+    // one that pins nothing (D4a MAJOR fix) — has nowhere legitimate to land:
+    // refuse rather than fall back to a live-graph write. `is_hollow` is the
+    // single-sourced non-hollow predicate (authority.rs), so the presence gate
+    // and the identity type never disagree on what "pinned" means.
+    match &b.identity {
+        Some(id) if !id.is_hollow() => Ok(Some(id.clone())),
+        _ => Err(McpError::WriteIdentityRequired),
     }
 }
 
@@ -820,5 +884,140 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, McpError::SnapshotBoundExceeded { .. }));
+    }
+
+    // --- D4a authority-WRITE gate (`enforce_write_authority`): PURE, no storage.
+
+    fn identity(session: &str) -> ShadowSessionIdentity {
+        ShadowSessionIdentity {
+            session_id: Some(session.to_owned()),
+            shadow_id: None,
+        }
+    }
+
+    fn bound_write(identity: Option<ShadowSessionIdentity>) -> AuthorityBinding {
+        AuthorityBinding {
+            artifact: artifact(),
+            version_pin: VersionPin::Latest,
+            version_range: None,
+            identity,
+        }
+    }
+
+    /// Unbound serve → no authority to enforce, no pinned identity.
+    #[test]
+    fn write_gate_unbound_passes_through_none() {
+        assert_eq!(enforce_write_authority(&artifact(), None), Ok(None));
+    }
+
+    /// Bound + matching artifact/branch + pinned identity → the fixed identity is
+    /// returned (cloned) for the leg to thread into its working-band write.
+    #[test]
+    fn write_gate_bound_with_identity_returns_it() {
+        let binding = bound_write(Some(identity("sess-1")));
+        assert_eq!(
+            enforce_write_authority(&artifact(), Some(&binding)),
+            Ok(Some(identity("sess-1")))
+        );
+    }
+
+    /// Bound but NO pinned identity → refused loud (never a live-graph fallback).
+    #[test]
+    fn write_gate_bound_without_identity_is_write_identity_required() {
+        let binding = bound_write(None);
+        assert_eq!(
+            enforce_write_authority(&artifact(), Some(&binding)),
+            Err(McpError::WriteIdentityRequired)
+        );
+    }
+
+    /// D4a MAJOR fix: a bound `Some(ShadowSessionIdentity)` whose fields are ALL
+    /// `None` is HOLLOW — it pins nothing, so it MUST NOT satisfy the presence
+    /// gate. Refused identically to an absent identity (the pre-fix gate accepted
+    /// it, writing to the live graph with no forge-proof band).
+    #[test]
+    fn write_gate_bound_with_hollow_identity_is_write_identity_required() {
+        let hollow = ShadowSessionIdentity {
+            session_id: None,
+            shadow_id: None,
+        };
+        assert!(hollow.is_hollow(), "all-None identity is hollow");
+        let binding = bound_write(Some(hollow));
+        assert_eq!(
+            enforce_write_authority(&artifact(), Some(&binding)),
+            Err(McpError::WriteIdentityRequired)
+        );
+    }
+
+    /// A `shadow_id`-only identity is NON-hollow (a shadow-lifecycle leg rides it):
+    /// the gate accepts it and returns it, proving `is_hollow` keys on EITHER id,
+    /// not `session_id` alone.
+    #[test]
+    fn write_gate_shadow_id_only_identity_is_accepted() {
+        let id = ShadowSessionIdentity {
+            session_id: None,
+            shadow_id: Some("shadow-1".into()),
+        };
+        assert!(!id.is_hollow());
+        let binding = bound_write(Some(id.clone()));
+        assert_eq!(
+            enforce_write_authority(&artifact(), Some(&binding)),
+            Ok(Some(id))
+        );
+    }
+
+    /// Bound, call artifact ≠ pinned → artifact-out-of-scope, checked BEFORE the
+    /// identity gate (identity presence irrelevant to a wrong-artifact call).
+    #[test]
+    fn write_gate_artifact_mismatch_is_out_of_scope() {
+        let binding = bound_write(Some(identity("sess-1")));
+        let other = ArtifactRef::new("github.com/me/other", "main").unwrap();
+        assert_eq!(
+            enforce_write_authority(&other, Some(&binding)),
+            Err(McpError::ArtifactOutOfScope {
+                artifact_id: "github.com/me/other".into(),
+            })
+        );
+    }
+
+    /// Bound, same artifact but different branch → branch-mismatch (branch is part
+    /// of the identity key, never a wildcard).
+    #[test]
+    fn write_gate_branch_mismatch_is_reported() {
+        let binding = bound_write(Some(identity("sess-1")));
+        let other_branch = ArtifactRef::new("github.com/me/foo", "dev").unwrap();
+        assert_eq!(
+            enforce_write_authority(&other_branch, Some(&binding)),
+            Err(McpError::BranchMismatch {
+                requested: "dev".into(),
+                pinned: "main".into(),
+            })
+        );
+    }
+
+    /// The write gate's refusals all carry their stable wire tag and classify as
+    /// caller-fault `invalid_params` (bound clients branch on the typed tag).
+    #[test]
+    fn write_gate_refusals_carry_wire_tags_and_are_refusal_classified() {
+        for (err, tag) in [
+            (McpError::WriteIdentityRequired, "write-identity-required"),
+            (
+                McpError::ArtifactOutOfScope {
+                    artifact_id: "a".into(),
+                },
+                "artifact-out-of-scope",
+            ),
+            (
+                McpError::BranchMismatch {
+                    requested: "dev".into(),
+                    pinned: "main".into(),
+                },
+                "branch-mismatch",
+            ),
+        ] {
+            let data: rmcp::ErrorData = err.into();
+            assert_eq!(data.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            assert_eq!(data.data.expect("carries tag")["hylla_error"], tag);
+        }
     }
 }

@@ -94,15 +94,53 @@ impl TrustGate {
         Self { db }
     }
 
-    /// The persisted decision for an ALREADY-CANONICALIZED absolute path — the
-    /// caller MUST have resolved symlinks + `..` first (DL-12). Delegates to
-    /// [`hylla_settings::SettingsDb::trust_check`] (deepest-ancestor-wins, NFC +
-    /// case-fold; `Unknown` when no ancestor is recorded, never coerced).
-    pub(crate) async fn decision(
+    /// The persisted TRUST BINDING for an ALREADY-CANONICALIZED absolute path
+    /// (D4c) — the caller MUST have resolved symlinks + `..` first (DL-12).
+    /// Delegates to [`hylla_settings::SettingsDb::trust_binding`]: the plain
+    /// deepest-ancestor decision PLUS, when `Trusted`, the matched root and the
+    /// artifact it is bound to. The GDD gate enforces the artifact binding on
+    /// top of trusted/denied so a trusted root pinned to artifact A refuses a
+    /// write claiming artifact B (the AF22/MAJOR-3 counterexample).
+    pub(crate) async fn binding(
         &self,
         canonical: &camino::Utf8Path,
-    ) -> Result<hylla_settings::TrustDecision, hylla_settings::SettingsError> {
-        self.db.trust_check(canonical).await
+    ) -> Result<hylla_settings::TrustBinding, hylla_settings::SettingsError> {
+        self.db.trust_binding(canonical).await
+    }
+
+    /// RACE-SAFE first-write-wins TOFU bind (D4c/DL-82, F3): records
+    /// `artifact_id` on the trusted `root` ONLY if still UNBOUND. `root` must be a
+    /// canonical trusted-row path the gate just resolved `Trusted`. Returns `true`
+    /// iff THIS caller won the CAS (bound the previously-null row); `false` = a
+    /// concurrent writer already bound it (the caller then re-reads via
+    /// [`Self::binding`] to detect a mismatch). Delegates to
+    /// [`hylla_settings::SettingsDb::trust_bind_first_write`] — NEVER overwrites.
+    /// S1 reserve-before-write: [`crate::HyllaServer`]'s `reserve` calls this
+    /// BEFORE the leg's disk/graph mutation (the CAS is the pre-write reserve,
+    /// not a post-write commit), and undoes it via [`Self::release_first_write`]
+    /// on any FAILED leg so a failed write leaves the root effectively un-pinned
+    /// (DL-82). The `IS NULL` guard makes the pre-write reserve first-write-wins.
+    pub(crate) async fn bind_first_write(
+        &self,
+        root: &camino::Utf8Path,
+        artifact_id: &str,
+    ) -> Result<bool, hylla_settings::SettingsError> {
+        self.db.trust_bind_first_write(root, artifact_id).await
+    }
+
+    /// RELEASES a first-write reserve (S1 reserve-before-write): clobber-safe
+    /// conditional unbind that nulls the `root` binding ONLY if still pinned to
+    /// `artifact_id`. Called on a GDD leg's FAILED write path to undo the CAS
+    /// reserve `bind_first_write` won pre-write, so a stale self-pin does not
+    /// linger. Delegates to
+    /// [`hylla_settings::SettingsDb::trust_release_first_write`]; `true` = our
+    /// reserve was released, `false` = nothing ours to release.
+    pub(crate) async fn release_first_write(
+        &self,
+        root: &camino::Utf8Path,
+        artifact_id: &str,
+    ) -> Result<bool, hylla_settings::SettingsError> {
+        self.db.trust_release_first_write(root, artifact_id).await
     }
 }
 

@@ -159,13 +159,30 @@ impl std::str::FromStr for VersionRange {
 /// session): the working-band identity a [`AuthorityClass::WgS`](crate::registry::AuthorityClass::WgS)
 /// spawn is pinned to. The agent cannot forge another id — writes land only in
 /// this session's/shadow's band. Both fields optional at the CONTRACT level;
-/// the enforcing GDD handler (G14-C) decides which it requires per leg.
+/// the enforcing authority-write gate
+/// ([`crate::authority_gate::enforce_write_authority`], G14-C/D4a) requires this
+/// identity be PRESENT on a bound WgS write (absent → [`McpError::WriteIdentityRequired`]);
+/// which of the two ids a given leg consumes is the leg's concern.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShadowSessionIdentity {
     /// The GDD edit-session id (working-band writes), if pinned.
     pub session_id: Option<String>,
     /// The shadow-workspace id (§6.7 discriminator), if pinned.
     pub shadow_id: Option<String>,
+}
+
+impl ShadowSessionIdentity {
+    /// HOLLOW = carries NO discriminating id (both `session_id` and `shadow_id`
+    /// `None`). A hollow identity pins nothing — structurally indistinguishable
+    /// from an unpinned write — so the authority-write gate
+    /// ([`crate::authority_gate::enforce_write_authority`], D4a) treats it as
+    /// ABSENT and refuses ([`crate::error::McpError::WriteIdentityRequired`]).
+    /// Non-hollow = at least one id pins a concrete session/shadow band the agent
+    /// cannot forge. Single-sourced HERE so the gate never re-derives the
+    /// predicate (a `Some(all-None)` shape must never satisfy the presence gate).
+    pub fn is_hollow(&self) -> bool {
+        self.session_id.is_none() && self.shadow_id.is_none()
+    }
 }
 
 /// The joined AUTHORITY binding a lagom policy pins onto a spawn: ONE allowed

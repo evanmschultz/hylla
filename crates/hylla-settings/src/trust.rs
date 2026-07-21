@@ -155,8 +155,37 @@ pub struct TrustedPath {
     pub kind: TrustKind,
     /// The stored decision — always `Trusted` or `Denied`, never `Unknown`.
     pub decision: TrustDecision,
+    /// The artifact this trusted ROOT is bound to (D4c target-binding, v5 schema).
+    /// `None` = not yet bound (a TOFU-eligible root, or any `denied` row — a
+    /// deny is never bound). A `Some` value is set by [`SettingsDb::trust_bind`]
+    /// (explicit or first-write TOFU) and is compared `artifact_id`-only —
+    /// branch is deliberately OUT of the binding key (DL-82).
+    pub artifact_id: Option<String>,
     /// When the decision was recorded (UTC).
     pub decided_at: OffsetDateTime,
+}
+
+/// The trust+binding answer for a write path (D4c): trusted-and-what-it's-bound-to,
+/// denied, or unknown. The GDD trust gate branches on this to enforce the
+/// TOFU/explicit artifact binding on top of the plain trusted/denied decision —
+/// a trusted root bound to artifact A must REFUSE a write claiming artifact B
+/// (the AF22/MAJOR-3 counterexample), while a trusted-but-unbound root records
+/// the first requested artifact (first-write-wins) and proceeds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrustBinding {
+    /// The path resolves `Trusted` via `root` (the deepest matching trusted
+    /// ancestor); `bound_artifact` is the artifact that root is pinned to, or
+    /// `None` when it has never been bound (TOFU-eligible).
+    Trusted {
+        /// The canonical stored trusted root that matched (the TOFU bind target).
+        root: Utf8PathBuf,
+        /// The pinned `artifact_id`, or `None` when unbound.
+        bound_artifact: Option<String>,
+    },
+    /// The path resolves `Denied` (deepest ancestor is a deny) — never bound.
+    Denied,
+    /// No stored ancestor covers the path — refuse upstream / ask a human.
+    Unknown,
 }
 
 impl SettingsDb {
@@ -229,11 +258,141 @@ impl SettingsDb {
     ) -> Result<Listing<TrustedPath>, SettingsError> {
         util::list_drained(
             self.conn(),
-            "SELECT path, kind, decision, decided_at FROM trusted_paths ORDER BY path",
+            "SELECT path, kind, decision, artifact_id, decided_at FROM trusted_paths ORDER BY path",
             limit,
             row_to_trusted,
         )
         .await
+    }
+
+    /// EXPLICIT (manual) bind of `artifact_id` to the TRUSTED root stored at
+    /// `path` (D4c target-binding). UNCONDITIONAL UPDATE keyed on the canonical
+    /// path AND `decision = 'trusted'`: a `denied` row is never bound, and a
+    /// missing/denied path is a `false` return (no row updated), never an error.
+    /// Branch is deliberately absent: the binding key is `artifact_id` alone
+    /// (DL-82).
+    ///
+    /// This is the MANUAL surface (an operator/FE re-pointing a root): it MAY
+    /// OVERWRITE an existing binding — re-running it is exactly how a root is
+    /// re-bound (unbind = re-run `trust_bind`). TOFU does NOT use this: automatic
+    /// first-write binding goes through [`SettingsDb::trust_bind_first_write`],
+    /// which never overwrites an already-bound root.
+    ///
+    /// # Errors
+    /// [`SettingsError::RelativeTrustPath`]/[`SettingsError::TrustPathTooBroad`]
+    /// on a bad `path`; driver failures otherwise.
+    pub async fn trust_bind(
+        &self,
+        path: impl AsRef<Utf8Path>,
+        artifact_id: &str,
+    ) -> Result<bool, SettingsError> {
+        let canon = normalize_abs_gated(path.as_ref())?;
+        let affected = self
+            .conn()
+            .execute(
+                "UPDATE trusted_paths SET artifact_id = ?2
+                 WHERE path = ?1 AND decision = 'trusted'",
+                [
+                    Value::Text(canon.to_string()),
+                    Value::Text(artifact_id.to_string()),
+                ],
+            )
+            .await?;
+        Ok(affected > 0)
+    }
+
+    /// RACE-SAFE first-write-wins TOFU bind (D4c/DL-82, F3): binds `artifact_id`
+    /// to the trusted root at `path` ONLY if it is still UNBOUND
+    /// (`artifact_id IS NULL`). Conditional single-statement CAS — the
+    /// `WHERE ... AND artifact_id IS NULL` clause is the atomic guard, so when two
+    /// artifacts race the FIRST successful GDD write under one root, EXACTLY ONE
+    /// UPDATE affects a row (`Ok(true)` = this caller won); every other returns
+    /// `Ok(false)` (already bound — the loser re-reads and, if the winner pinned a
+    /// DIFFERENT artifact, is rejected by the gate). A `denied`/missing path also
+    /// returns `false` (no trusted unbound row to CAS). Never overwrites an
+    /// existing binding — that is the manual [`SettingsDb::trust_bind`]'s job.
+    ///
+    /// # Errors
+    /// [`SettingsError::RelativeTrustPath`]/[`SettingsError::TrustPathTooBroad`]
+    /// on a bad `path`; driver failures otherwise.
+    pub async fn trust_bind_first_write(
+        &self,
+        path: impl AsRef<Utf8Path>,
+        artifact_id: &str,
+    ) -> Result<bool, SettingsError> {
+        let canon = normalize_abs_gated(path.as_ref())?;
+        let affected = self
+            .conn()
+            .execute(
+                "UPDATE trusted_paths SET artifact_id = ?2
+                 WHERE path = ?1 AND decision = 'trusted' AND artifact_id IS NULL",
+                [
+                    Value::Text(canon.to_string()),
+                    Value::Text(artifact_id.to_string()),
+                ],
+            )
+            .await?;
+        Ok(affected > 0)
+    }
+
+    /// RELEASES a first-write TOFU reserve after a FAILED GDD leg (S1
+    /// reserve-before-write): CLOBBER-SAFE conditional unbind that nulls the
+    /// binding ONLY if the trusted row is STILL pinned to `artifact_id`
+    /// (`artifact_id = ?2`). The `AND artifact_id = ?2` guard makes it idempotent
+    /// and race-safe — a concurrent manual [`SettingsDb::trust_bind`] (or another
+    /// artifact's reserve, impossible while we hold the pin) is NEVER overwritten,
+    /// so releasing our own aborted reserve cannot strand or clobber a live
+    /// binding. A `denied`/missing/differently-bound row returns `false` (nothing
+    /// released). Pairs with [`SettingsDb::trust_bind_first_write`]: reserve wins
+    /// the CAS pre-write, release undoes it on a failed write; the ONLY residue is
+    /// a crash between the two (a transient self-pin, recoverable via explicit
+    /// `trust_bind`).
+    ///
+    /// # Errors
+    /// [`SettingsError::RelativeTrustPath`]/[`SettingsError::TrustPathTooBroad`]
+    /// on a bad `path`; driver failures otherwise.
+    pub async fn trust_release_first_write(
+        &self,
+        path: impl AsRef<Utf8Path>,
+        artifact_id: &str,
+    ) -> Result<bool, SettingsError> {
+        let canon = normalize_abs_gated(path.as_ref())?;
+        let affected = self
+            .conn()
+            .execute(
+                "UPDATE trusted_paths SET artifact_id = NULL
+                 WHERE path = ?1 AND decision = 'trusted' AND artifact_id = ?2",
+                [
+                    Value::Text(canon.to_string()),
+                    Value::Text(artifact_id.to_string()),
+                ],
+            )
+            .await?;
+        Ok(affected > 0)
+    }
+
+    /// Resolves the effective [`TrustBinding`] for `path` (D4c): the plain
+    /// [`SettingsDb::trust_check`] decision PLUS, when `Trusted`, the matched
+    /// root and the artifact it is bound to. The GDD trust gate uses this to
+    /// enforce the artifact binding on top of the trusted/denied decision.
+    ///
+    /// # Errors
+    /// Same as [`SettingsDb::trust_check`].
+    pub async fn trust_binding(
+        &self,
+        path: impl AsRef<Utf8Path>,
+    ) -> Result<TrustBinding, SettingsError> {
+        Ok(match self.resolve_winner(path.as_ref()).await? {
+            None => TrustBinding::Unknown,
+            Some(tp) => match tp.decision {
+                TrustDecision::Trusted => TrustBinding::Trusted {
+                    root: tp.path,
+                    bound_artifact: tp.artifact_id,
+                },
+                // `Denied` never bound; `Unknown` is never stored (defensive).
+                TrustDecision::Denied | TrustDecision::Unknown => TrustBinding::Denied,
+            },
+        })
     }
 
     /// Resolves the effective [`TrustDecision`] for `path`: the decision of the
@@ -252,15 +411,34 @@ impl SettingsDb {
         &self,
         path: impl AsRef<Utf8Path>,
     ) -> Result<TrustDecision, SettingsError> {
-        let query = normalize_abs_gated(path.as_ref())?;
+        Ok(self
+            .resolve_winner(path.as_ref())
+            .await?
+            .map(|tp| tp.decision)
+            .unwrap_or(TrustDecision::Unknown))
+    }
+
+    /// The shared deepest-ancestor resolver behind [`SettingsDb::trust_check`]
+    /// and [`SettingsDb::trust_binding`]: returns the FULL winning
+    /// [`TrustedPath`] row (so binding callers see its `path` + `artifact_id`),
+    /// or `None` when no ancestor covers `path`.
+    ///
+    /// Drains the full table (trust sets are inherently small; no silent cap)
+    /// and picks the longest matching prefix in-process. Deepest ancestor-or-equal
+    /// wins; depth = component count. Matching is case-ASYMMETRIC (A3) +
+    /// NFC-normalized (DL-14): `denied` matches under Unicode full case-fold (a
+    /// case/normalization variant still denies — false-deny safe), `trusted`
+    /// matches BYTE-EXACT post-NFC (a case variant grants NOTHING — false-trust =
+    /// authority hole). On an equal-depth tie, `denied` wins (also false-deny safe).
+    ///
+    /// # Errors
+    /// [`SettingsError::RelativeTrustPath`] if `path` is relative;
+    /// [`SettingsError::TrustPathTooBroad`] if `path` normalizes to root;
+    /// reconstruction/driver failures otherwise.
+    async fn resolve_winner(&self, path: &Utf8Path) -> Result<Option<TrustedPath>, SettingsError> {
+        let query = normalize_abs_gated(path)?;
         let rows = self.trust_list(None).await?;
-        // Deepest ancestor-or-equal wins; depth = component count. Matching is
-        // case-ASYMMETRIC (A3) + NFC-normalized (DL-14): `denied` matches under
-        // Unicode full case-fold (a case/normalization variant still denies —
-        // false-deny safe), `trusted` matches BYTE-EXACT post-NFC (a case
-        // variant grants NOTHING — false-trust = authority hole). On an
-        // equal-depth tie, `denied` wins (also false-deny safe).
-        let mut best: Option<(usize, TrustDecision)> = None;
+        let mut best: Option<TrustedPath> = None;
         for tp in rows.items {
             let matched = match tp.decision {
                 TrustDecision::Denied => is_ancestor_ci(&tp.path, &query),
@@ -272,20 +450,21 @@ impl SettingsDb {
                 continue;
             }
             let depth = tp.path.components().count();
-            let wins = match best {
+            let wins = match &best {
                 None => true,
-                Some((d, cur)) => {
+                Some(cur) => {
+                    let d = cur.path.components().count();
                     depth > d
                         || (depth == d
                             && tp.decision == TrustDecision::Denied
-                            && cur == TrustDecision::Trusted)
+                            && cur.decision == TrustDecision::Trusted)
                 }
             };
             if wins {
-                best = Some((depth, tp.decision));
+                best = Some(tp);
             }
         }
-        Ok(best.map(|(_, d)| d).unwrap_or(TrustDecision::Unknown))
+        Ok(best)
     }
 }
 
@@ -383,17 +562,20 @@ fn normalize_abs_gated(path: &Utf8Path) -> Result<Utf8PathBuf, SettingsError> {
     Ok(canon)
 }
 
-/// Reconstructs a [`TrustedPath`] from a `(path, kind, decision, decided_at)`
-/// row.
+/// Reconstructs a [`TrustedPath`] from a
+/// `(path, kind, decision, artifact_id, decided_at)` row. `artifact_id`
+/// (v5 nullable column) is `None` on any pre-v5 / unbound / denied row.
 fn row_to_trusted(row: &Row) -> Result<TrustedPath, SettingsError> {
     let path: String = row.get(0)?;
     let kind: String = row.get(1)?;
     let decision: String = row.get(2)?;
-    let decided_at: String = row.get(3)?;
+    let artifact_id: Option<String> = row.get(3)?;
+    let decided_at: String = row.get(4)?;
     Ok(TrustedPath {
         path: Utf8PathBuf::from(path),
         kind: TrustKind::from_stored(&kind)?,
         decision: TrustDecision::from_stored(&decision)?,
+        artifact_id,
         decided_at: util::parse_rfc3339(&decided_at)?,
     })
 }
@@ -840,6 +1022,188 @@ mod tests {
         assert_eq!(
             db.trust_check("/t/CAF\u{00c9}/x").await.expect("c"),
             TrustDecision::Unknown
+        );
+    }
+
+    /// D4c — a fresh trusted root is UNBOUND; `trust_bind` pins an artifact and
+    /// `trust_binding` then surfaces the matched root + bound artifact for any
+    /// descendant query. Branch is out of the key: only the `artifact_id` is
+    /// stored/compared.
+    #[tokio::test]
+    async fn trust_binding_records_and_reports_artifact() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.trust_set("/repos/A", TrustKind::Repo, TrustDecision::Trusted)
+            .await
+            .expect("set");
+
+        // Unbound: trusted, no artifact yet.
+        assert_eq!(
+            db.trust_binding("/repos/A/src/lib.rs").await.expect("bind"),
+            TrustBinding::Trusted {
+                root: Utf8PathBuf::from("/repos/A"),
+                bound_artifact: None,
+            }
+        );
+
+        // Bind, then the same descendant reports the bound artifact.
+        assert!(
+            db.trust_bind("/repos/A", "github.com/me/A")
+                .await
+                .expect("bind"),
+            "an existing trusted root binds"
+        );
+        assert_eq!(
+            db.trust_binding("/repos/A/src/lib.rs").await.expect("bind"),
+            TrustBinding::Trusted {
+                root: Utf8PathBuf::from("/repos/A"),
+                bound_artifact: Some("github.com/me/A".into()),
+            }
+        );
+    }
+
+    /// D4c — `trust_bind` refuses a non-trusted target: an absent path and a
+    /// `denied` row both return `false` (no row updated), never binding a deny.
+    #[tokio::test]
+    async fn trust_bind_only_binds_trusted_rows() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        assert!(
+            !db.trust_bind("/repos/absent", "x").await.expect("bind"),
+            "no row => false"
+        );
+        db.trust_set("/repos/D", TrustKind::Dir, TrustDecision::Denied)
+            .await
+            .expect("set");
+        assert!(
+            !db.trust_bind("/repos/D", "x").await.expect("bind"),
+            "a denied row is never bound"
+        );
+        assert_eq!(
+            db.trust_binding("/repos/D/f").await.expect("bind"),
+            TrustBinding::Denied
+        );
+    }
+
+    /// F3(b)/DL-82 — race-safe first-write-wins: two artifacts CONCURRENTLY TOFU
+    /// their first write under ONE trusted root; the conditional
+    /// `artifact_id IS NULL` CAS lets EXACTLY ONE win (`true`), the other sees the
+    /// already-bound row (`false`), and the persisted binding is the winner's —
+    /// never a silent overwrite. A later first-writer for a third artifact also
+    /// loses (already bound). Both `trust_bind_first_write` calls run on cloned
+    /// handles over the same connection, serialized by libsql — the atomic single
+    /// statement is what makes the outcome deterministic regardless of order.
+    #[tokio::test]
+    async fn trust_bind_first_write_is_exactly_once_under_a_race() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.trust_set("/repos/one", TrustKind::Dir, TrustDecision::Trusted)
+            .await
+            .expect("set");
+
+        let (a, b) = (db.clone(), db.clone());
+        let (won_a, won_b) = tokio::join!(
+            async move {
+                a.trust_bind_first_write("/repos/one", "art-A")
+                    .await
+                    .expect("A")
+            },
+            async move {
+                b.trust_bind_first_write("/repos/one", "art-B")
+                    .await
+                    .expect("B")
+            },
+        );
+        assert!(
+            won_a ^ won_b,
+            "exactly ONE first-writer wins the CAS (got A={won_a} B={won_b})"
+        );
+        let winner = if won_a { "art-A" } else { "art-B" };
+
+        // The persisted binding is the winner's — the loser never overwrote it.
+        match db.trust_binding("/repos/one/f").await.expect("binding") {
+            TrustBinding::Trusted {
+                bound_artifact: Some(bound),
+                ..
+            } => assert_eq!(bound, winner, "binding is the CAS winner"),
+            other => panic!("expected bound-to-winner, got {other:?}"),
+        }
+
+        // A late first-writer for a THIRD artifact loses (root already bound) and
+        // still never overwrites.
+        assert!(
+            !db.trust_bind_first_write("/repos/one", "art-C")
+                .await
+                .expect("C"),
+            "a first-write on an already-bound root is a no-op false"
+        );
+        match db.trust_binding("/repos/one/f").await.expect("binding") {
+            TrustBinding::Trusted {
+                bound_artifact: Some(bound),
+                ..
+            } => assert_eq!(bound, winner, "binding unchanged by the loser"),
+            other => panic!("expected bound-to-winner, got {other:?}"),
+        }
+    }
+
+    /// F3 — the EXPLICIT manual `trust_bind` MAY overwrite an existing binding
+    /// (unbind = re-run it), whereas `trust_bind_first_write` never does. Locks
+    /// the DL-82 asymmetry: manual = operator override, TOFU = first-write-only.
+    #[tokio::test]
+    async fn manual_trust_bind_overwrites_but_first_write_does_not() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.trust_set("/repos/two", TrustKind::Dir, TrustDecision::Trusted)
+            .await
+            .expect("set");
+        assert!(
+            db.trust_bind_first_write("/repos/two", "art-A")
+                .await
+                .expect("tofu")
+        );
+        // TOFU no-op on an already-bound root.
+        assert!(
+            !db.trust_bind_first_write("/repos/two", "art-B")
+                .await
+                .expect("tofu2")
+        );
+        // Manual re-bind OVERWRITES to B.
+        assert!(db.trust_bind("/repos/two", "art-B").await.expect("manual"));
+        match db.trust_binding("/repos/two/f").await.expect("binding") {
+            TrustBinding::Trusted {
+                bound_artifact: Some(bound),
+                ..
+            } => assert_eq!(bound, "art-B", "manual bind overwrote to B"),
+            other => panic!("expected bound-to-B, got {other:?}"),
+        }
+    }
+
+    /// D4c — `trust_set` upsert (re-affirming a decision) does NOT clobber an
+    /// existing binding to `None`: the artifact stays pinned across a re-trust.
+    #[tokio::test]
+    async fn trust_set_upsert_preserves_binding() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.trust_set("/repos/A", TrustKind::Dir, TrustDecision::Trusted)
+            .await
+            .expect("set");
+        db.trust_bind("/repos/A", "art").await.expect("bind");
+        // Re-affirm the trust decision (kind changes); binding must survive.
+        db.trust_set("/repos/A", TrustKind::Repo, TrustDecision::Trusted)
+            .await
+            .expect("re-set");
+        assert_eq!(
+            db.trust_binding("/repos/A/x").await.expect("bind"),
+            TrustBinding::Trusted {
+                root: Utf8PathBuf::from("/repos/A"),
+                bound_artifact: Some("art".into()),
+            }
+        );
+    }
+
+    /// D4c — an unbound query with no ancestor is `Unknown` (parity with
+    /// `trust_check`).
+    #[tokio::test]
+    async fn trust_binding_no_ancestor_is_unknown() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        assert_eq!(
+            db.trust_binding("/nowhere/x").await.expect("bind"),
+            TrustBinding::Unknown
         );
     }
 }
