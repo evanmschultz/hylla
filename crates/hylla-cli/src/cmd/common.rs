@@ -22,8 +22,10 @@ use anyhow::Context;
 use camino::Utf8Path;
 use hylla_config::{
     Cascade, DataDirs, Layer, PathProvenance, ResolvedPath, WEIGHTS_DEFAULTS_TOML, WeightsConfig,
-    resolve_data_dirs, resolve_weights_config,
+    resolve_data_dirs, resolve_git_identity, resolve_weights_config,
 };
+use hylla_mcp::{CommitIdentity, TrustGate};
+use hylla_settings::SettingsDb;
 use hylla_storage::Storage;
 use hylla_storage_libsql::LibsqlStorage;
 
@@ -92,6 +94,51 @@ pub fn resolve_gdd_wal_dir(config_path: Option<&Utf8Path>) -> anyhow::Result<Str
         .resolve("gdd.wal_dir")
         .context("resolve gdd.wal_dir")?;
     Ok(wal_dir.value)
+}
+
+/// Resolves the OPTIONAL git commit identity (`gdd.commit_name` /
+/// `gdd.commit_email`) from the shared cascade, mapping it to the
+/// [`CommitIdentity`] `hylla_gdd_commit` stamps promoted commits with. `None` =
+/// neither key set: `hylla serve` skips `with_commit_identity`, so the boot
+/// never blocks non-GDD usage and the commit leg alone fail-loud rejects
+/// (`CommitIdentityUnset`) at call time — never an ambient-gitconfig read
+/// (HYLLA.md §14.1). A partial/empty identity is a typed `ConfigError` raised
+/// HERE, before serving a byte.
+pub fn resolve_commit_identity(
+    config_path: Option<&Utf8Path>,
+) -> anyhow::Result<Option<CommitIdentity>> {
+    let cascade = build_cascade(config_path)?;
+    let identity = resolve_git_identity(&cascade).context("resolve git commit identity")?;
+    Ok(identity.map(|id| CommitIdentity {
+        name: id.name.value,
+        email: id.email.value,
+    }))
+}
+
+/// Opens the persisted-trust store — the real settings.db `trusted_paths`
+/// table (DL-1/DL-10/DL-12) — as a [`TrustGate`], resolving its location
+/// through the ONE data-dir authority (`settings.db` under the resolved root,
+/// NEVER moved by a `storage.db_path` override). Creates the parent directory
+/// if absent (fresh install) so a first `hylla serve` on a clean machine still
+/// wires a real, writable trust store rather than failing to open it.
+///
+/// This is the ONLY production trust source: there is exactly one trust store,
+/// so `hylla serve` wires it unconditionally (a read-only client simply never
+/// hits a GDD leg). GDD/edit legs then consult it before touching disk; an
+/// untrusted path is refused, never silently allowed.
+pub async fn open_trust_gate(config_path: Option<&Utf8Path>) -> anyhow::Result<TrustGate> {
+    let dirs = resolve_dirs(config_path)?;
+    let path = &dirs.settings_db.path;
+    if let Some(parent) = path.parent()
+        && !parent.as_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create parent directory for settings db {path}"))?;
+    }
+    let db = SettingsDb::open(path)
+        .await
+        .with_context(|| format!("open settings db at {path}"))?;
+    Ok(TrustGate::new(db))
 }
 
 /// Resolves the full [`DataDirs`] set (corpus db, settings db, blob root)
@@ -234,5 +281,74 @@ mod tests {
             matches!(cfg, hylla_config::ConfigError::WeightOutOfDomain { .. }),
             "an out-of-domain weight must be a typed WeightOutOfDomain, got {cfg:?}"
         );
+    }
+
+    /// A `[gdd]` commit identity in `--config` resolves to a mapped
+    /// [`CommitIdentity`] — exactly what `hylla serve` injects into
+    /// `HyllaServer::with_commit_identity`.
+    #[test]
+    fn resolve_commit_identity_maps_configured_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
+        std::fs::write(
+            &path,
+            "[gdd]\ncommit_name = \"Hylla Bot\"\ncommit_email = \"bot@hylla.io\"\n",
+        )
+        .unwrap();
+
+        let id = resolve_commit_identity(Some(&path))
+            .expect("resolves")
+            .expect("identity is configured");
+        assert_eq!(id.name, "Hylla Bot");
+        assert_eq!(id.email, "bot@hylla.io");
+    }
+
+    /// No identity keys resolve to `None` — serve skips `with_commit_identity`,
+    /// boot never blocks, the commit leg alone rejects at call time.
+    #[test]
+    fn resolve_commit_identity_is_none_when_unset() {
+        let id = resolve_commit_identity(None).expect("resolves with no config");
+        assert!(id.is_none(), "unset identity must be None, got {id:?}");
+    }
+
+    /// A partial identity (name only) fails LOUD as a typed
+    /// [`hylla_config::ConfigError::PartialGitIdentity`], never a half-signature.
+    #[test]
+    fn resolve_commit_identity_partial_fails_loud() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
+        std::fs::write(&path, "[gdd]\ncommit_name = \"Only Name\"\n").unwrap();
+
+        let err = resolve_commit_identity(Some(&path)).expect_err("partial identity rejected");
+        let cfg = err
+            .downcast_ref::<hylla_config::ConfigError>()
+            .expect("typed ConfigError survives anyhow context");
+        assert!(
+            matches!(cfg, hylla_config::ConfigError::PartialGitIdentity { .. }),
+            "partial identity must be a typed PartialGitIdentity, got {cfg:?}"
+        );
+    }
+
+    /// [`open_trust_gate`] opens the REAL settings.db `trusted_paths` store at
+    /// the data-dir-resolved location, creating its parent dir on a fresh
+    /// install — proving `hylla serve` wires the one production trust source,
+    /// not a fabricated parallel store.
+    #[tokio::test]
+    async fn open_trust_gate_opens_real_settings_db_creating_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("nested").join("state");
+        let config = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
+        std::fs::write(
+            &config,
+            format!("data_dir = {:?}\n", root.to_str().unwrap()),
+        )
+        .unwrap();
+
+        // Constructing the gate is the load-bearing proof: it opened + migrated
+        // a real settings.db under the resolved root (parent created for us).
+        open_trust_gate(Some(&config))
+            .await
+            .expect("open real settings.db trust store");
+        assert!(root.join("settings.db").is_file());
     }
 }

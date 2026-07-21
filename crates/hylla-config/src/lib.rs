@@ -18,6 +18,7 @@
 
 pub mod cascade;
 pub mod data_dir;
+pub mod git_identity;
 pub mod layers;
 pub mod pdf_gate;
 pub mod provenance;
@@ -26,6 +27,7 @@ pub mod weights;
 
 pub use cascade::Cascade;
 pub use data_dir::{DataDirs, HYLLA_APP_ID, PathProvenance, ResolvedPath, resolve_data_dirs};
+pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
 pub use layers::Layer;
 pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML, PdfGateCaps, resolve_pdf_gate_caps};
 pub use provenance::{Provenance, Resolved};
@@ -134,4 +136,25 @@ pub enum ConfigError {
         value: f64,
         domain: &'static str,
     },
+
+    /// The git commit identity was PARTIALLY configured — exactly one of
+    /// `gdd.commit_name` / `gdd.commit_email` was set. The GDD-commit signature
+    /// needs BOTH halves; a lone half would leave `commit_as` to guess the
+    /// other, which is exactly the ambient-gitconfig read the isolation model
+    /// forbids (HYLLA.md §14.1). Fail loud: set both or neither.
+    #[error(
+        "git commit identity is partially configured: `{present}` is set but `{missing}` is not \
+         (both name and email are required together; no silent default)"
+    )]
+    PartialGitIdentity { present: String, missing: String },
+
+    /// A git commit identity key was present but resolved to an empty/
+    /// whitespace-only value. An empty name/email produces a garbage commit, so
+    /// this is a loud typed error naming the offending key rather than a silent
+    /// blank signature — unset BOTH keys to serve without a commit identity.
+    #[error(
+        "git commit identity key `{key}` resolved to an empty/whitespace-only value \
+         (no silent default; unset both identity keys to serve without one)"
+    )]
+    EmptyIdentityValue { key: String },
 }

@@ -53,6 +53,26 @@ pub struct ServeArgs {
 /// the binding is unrestricted (manual full-surface serving); per-kind/language/
 /// tool narrowing remains a later `.mcp.json`/lagom concern.
 pub async fn run(config_path: Option<&Utf8Path>, args: &ServeArgs) -> anyhow::Result<()> {
+    let server = build_server(config_path, args).await?;
+    tracing::info!("hylla: serving MCP over stdio");
+    hylla_mcp::serve_stdio(server)
+        .await
+        .context("serve MCP over stdio")?;
+    tracing::info!("hylla: stdio client disconnected, server stopped");
+    Ok(())
+}
+
+/// Builds the fully-wired, crash-recovered [`HyllaServer`] `run` serves — the
+/// testable seam (`run` adds only the blocking stdio transport on top, which a
+/// unit test cannot exercise without a live client). EVERY fallible resolution
+/// runs HERE, before a byte is served: the authority tuple, storage, WAL home,
+/// weights, the real settings.db trust store, and the git commit identity — so
+/// any misconfiguration (partial authority, out-of-domain weight, partial/empty
+/// identity, unrecoverable WAL) fails LOUD at construction, never mid-serve.
+async fn build_server(
+    config_path: Option<&Utf8Path>,
+    args: &ServeArgs,
+) -> anyhow::Result<HyllaServer> {
     let authority = AuthorityBinding::from_optional_parts(
         args.artifact_id.clone(),
         args.branch.clone(),
@@ -74,20 +94,33 @@ pub async fn run(config_path: Option<&Utf8Path>, args: &ServeArgs) -> anyhow::Re
     // `[weights]` config is dead. Fail-loud here (before serving a byte) on any
     // out-of-domain/missing/non-numeric value per weights.rs validation.
     let weights = common::resolve_weights(config_path)?;
-    let server = HyllaServer::with_gdd_wal(scope, Arc::new(storage), wal_dir).with_weights(weights);
+    // The real settings.db-backed trust store (DL-1/DL-10/DL-12) every GDD/edit
+    // leg consults before touching disk. Wired UNCONDITIONALLY — this is the ONE
+    // production trust source, so a `serve`-launched surface can actually serve
+    // GDD; absent it, GDD legs fail CLOSED (refuse as `Unknown`). A read-only
+    // client simply never reaches a GDD leg.
+    let trust = common::open_trust_gate(config_path).await?;
+    // The config-resolved git commit identity (`gdd.commit_name`/`_email`).
+    // `None` = unset: skip injection so boot never blocks non-GDD usage — the
+    // GDD-commit leg ALONE then fail-loud rejects (`CommitIdentityUnset`) at call
+    // time rather than reading the ambient gitconfig (HYLLA.md §14.1). A
+    // partial/empty identity already failed LOUD inside `resolve_commit_identity`
+    // (before serving a byte), never a silent half-signature.
+    let commit_identity = common::resolve_commit_identity(config_path)?;
+    let server = HyllaServer::with_gdd_wal(scope, Arc::new(storage), wal_dir)
+        .with_weights(weights)
+        .with_trust(trust);
+    let server = match commit_identity {
+        Some(identity) => server.with_commit_identity(identity),
+        None => server,
+    };
     // Startup crash-recovery: converge any edit-session intent a prior
     // process left dangling BEFORE serving (SPEC §6.7.6 step 5). Fail loud —
     // a WAL that cannot be recovered must not be silently served over.
     server
         .recover_gdd()
         .context("recover GDD edit-session WAL on startup")?;
-
-    tracing::info!("hylla: serving MCP over stdio");
-    hylla_mcp::serve_stdio(server)
-        .await
-        .context("serve MCP over stdio")?;
-    tracing::info!("hylla: stdio client disconnected, server stopped");
-    Ok(())
+    Ok(server)
 }
 
 #[cfg(test)]
@@ -122,5 +155,88 @@ mod tests {
     fn version_pin_arg_rejects_unknown_scheme() {
         let err = "bogus".parse::<VersionPin>().unwrap_err();
         assert!(err.to_string().contains("invalid version_pin"));
+    }
+
+    /// Writes a serve config under a fresh tmp `data_dir` (so `settings.db` and
+    /// the WAL land in the sandbox, never the cwd), with an in-memory corpus.
+    /// Optional `[gdd] commit_*` lines are appended verbatim.
+    fn write_serve_config(dir: &std::path::Path, identity_lines: &str) -> camino::Utf8PathBuf {
+        let root = dir.join("state");
+        let wal = dir.join("gdd-wal");
+        let path = camino::Utf8PathBuf::from_path_buf(dir.join("hylla.toml")).unwrap();
+        let body = format!(
+            "data_dir = {root:?}\n\n[storage]\ndb_path = \":memory:\"\n\n[gdd]\nwal_dir = {wal:?}\n{identity_lines}",
+            root = root.to_str().unwrap(),
+            wal = wal.to_str().unwrap(),
+        );
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    fn unrestricted_args() -> ServeArgs {
+        ServeArgs {
+            artifact_id: None,
+            branch: None,
+            version_pin: None,
+            version_range: None,
+        }
+    }
+
+    /// End-to-end serve construction: a full config (real tmp `data_dir` +
+    /// in-memory corpus + `[gdd]` commit identity) resolves the identity, opens
+    /// the REAL settings.db trust store, wires both into a [`HyllaServer`], and
+    /// runs crash-recovery — all without serving a byte. Proves the identity +
+    /// trust seams `run` depends on are reachable through `hylla serve` wiring,
+    /// and that a first serve on a fresh machine creates its settings.db.
+    #[tokio::test]
+    async fn full_identity_config_builds_a_wired_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = write_serve_config(
+            dir.path(),
+            "commit_name = \"Hylla Bot\"\ncommit_email = \"bot@hylla.io\"\n",
+        );
+
+        let server = build_server(Some(&config), &unrestricted_args())
+            .await
+            .expect("full config builds a wired server");
+        // Unrestricted manual-serve surface: every committed tool is visible
+        // (proves the built server is live, not a stub).
+        assert!(server.scope().allows_tool("hylla_gdd_commit"));
+        // The trust store the build wired is the REAL on-disk settings.db.
+        assert!(dir.path().join("state").join("settings.db").is_file());
+    }
+
+    /// A serve config with an in-memory corpus + no commit identity still
+    /// builds: boot never blocks non-GDD usage (the commit leg alone rejects at
+    /// call time). The real trust store is wired regardless.
+    #[tokio::test]
+    async fn config_without_identity_still_builds() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = write_serve_config(dir.path(), "");
+        build_server(Some(&config), &unrestricted_args())
+            .await
+            .expect("no-identity config still builds");
+        assert!(dir.path().join("state").join("settings.db").is_file());
+    }
+
+    /// A PARTIAL commit identity (`commit_name` without `commit_email`) fails
+    /// LOUD at serve construction with the typed
+    /// [`hylla_config::ConfigError::PartialGitIdentity`] — never a silent
+    /// half-signature, never a byte served.
+    #[tokio::test]
+    async fn partial_identity_config_fails_loud_before_serving() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = write_serve_config(dir.path(), "commit_name = \"Only Name\"\n");
+
+        let err = build_server(Some(&config), &unrestricted_args())
+            .await
+            .expect_err("partial identity rejected");
+        let cfg = err
+            .downcast_ref::<hylla_config::ConfigError>()
+            .expect("typed ConfigError survives anyhow context");
+        assert!(
+            matches!(cfg, hylla_config::ConfigError::PartialGitIdentity { .. }),
+            "partial identity must be a typed PartialGitIdentity, got {cfg:?}"
+        );
     }
 }

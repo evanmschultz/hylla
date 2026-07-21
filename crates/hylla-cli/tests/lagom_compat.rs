@@ -61,7 +61,18 @@ fn tool_names(response: &Value) -> HashSet<String> {
 fn hylla_serve_tolerates_lagoms_double_initialize_probe() {
     let config_dir = tempfile::tempdir().expect("tempdir");
     let config_path = config_dir.path().join("hylla.toml");
-    std::fs::write(&config_path, "[storage]\ndb_path = \":memory:\"\n").expect("write config");
+    // Root the settings.db trust store serve wires under a tmp `data_dir` so it
+    // never contends on the shared platform settings.db with a sibling serve
+    // test process (`database is locked`); the corpus stays in-memory.
+    let data_dir = config_dir.path().join("state");
+    std::fs::write(
+        &config_path,
+        format!(
+            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n",
+            data_dir.to_str().expect("utf8 tempdir")
+        ),
+    )
+    .expect("write config");
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
         .args(["--config", config_path.to_str().unwrap(), "serve"])

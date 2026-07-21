@@ -10,8 +10,11 @@ use std::process::{Command, Stdio};
 
 use serde_json::json;
 
-/// Runs `hylla serve` against an in-memory (`:memory:`) config so the test
-/// touches no real filesystem state, drives a minimal real
+/// Runs `hylla serve` against an in-memory (`:memory:`) corpus rooted at a
+/// tmp `data_dir` (so the one on-disk file serve now needs — the settings.db
+/// trust store it wires unconditionally — lands in the sandbox, never the
+/// shared platform dir where concurrent test processes would lock it), drives
+/// a minimal real
 /// `initialize`/`notifications/initialized` MCP handshake (rmcp's
 /// `ServiceExt::serve` only considers the connection established once
 /// `initialize` completes — an EOF on stdin BEFORE that point is reported as
@@ -25,7 +28,15 @@ use serde_json::json;
 fn serve_writes_only_json_rpc_to_stdout_and_logs_go_to_stderr() {
     let config_dir = tempfile::tempdir().expect("tempdir");
     let config_path = config_dir.path().join("hylla.toml");
-    std::fs::write(&config_path, "[storage]\ndb_path = \":memory:\"\n").expect("write config");
+    let data_dir = config_dir.path().join("state");
+    std::fs::write(
+        &config_path,
+        format!(
+            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n",
+            data_dir.to_str().expect("utf8 tempdir")
+        ),
+    )
+    .expect("write config");
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
         .args(["--config", config_path.to_str().unwrap(), "serve"])
