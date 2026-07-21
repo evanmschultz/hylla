@@ -836,7 +836,7 @@ These examples are illustrative. Specific algorithm defaults (model versions, th
 - Multiple algorithms coexist via `algo_provenance`; consumers filter which they trust via `trust.algo_provenance_allowlist`.
 
 **`analogous-to` between concepts:**
-- Default: `llm-pairwise-analogy@v0.x.y` — the LLM judges, pairwise, whether two concepts across DISPARATE domains (e.g. biology ↔ knot-theory) are analogous (per the §1.1.21 killer feature — analogy judgment, NOT slug-match). Runs against the §6.3 enrichment LLM seam (Ollama locally; Haiku opt-in via `mage integration`), in the standing cross-artifact concept phase (§4.11.1 phase 3) — embeddings PREFILTER + LLM pairwise VERDICT, per-model thresholds. `algo_provenance=llm-pairwise-analogy`.
+- Default: `llm-pairwise-analogy@v0.x.y` — the LLM judges, pairwise, whether two concepts across DISPARATE domains (e.g. biology ↔ knot-theory) are analogous (per the §1.1.21 killer feature — analogy judgment, NOT slug-match). Runs against the §6.3 enrichment LLM seam (a user-configured openai-compat model — no implicit default, fail-loud if unset per §7.7; DL-41/Em5), in the standing cross-artifact concept phase (§4.11.1 phase 3) — embeddings PREFILTER + LLM pairwise VERDICT, per-model thresholds. `algo_provenance=llm-pairwise-analogy`.
 - Alternative: `human-curated-analogy-table@v0.x.y` — consumer-maintained analogy registry; `algo_provenance=human-curated`.
 - Post-MVP (deferred): `cross-domain-analogy-via-embedding-distance@v0.x.y` — embedding distance in a cross-domain embedding space; deferred until the embedding seam is in place (see §12).
 
@@ -1331,7 +1331,7 @@ The bottom-up cascade is **ENFORCED**, not advisory: a tier-1 parent's summary i
 - **`hylla_enrichment_context`** — given a parent node id, returns its CONTAINMENT children plus their summaries as the grounding context the enriching agent must summarize over.
 - **`hylla_submit_summary`** — accepts the parent summary; the gate validates child-completeness over the node's CONTAINMENT edges and REJECTS a submission whose containment children are not all summarized.
 
-The enrichment LLM seam is **Ollama** locally (default) with **Haiku** opt-in via `mage integration` — never a fake model (see §8.1). This grounds the §1.1.21 killer feature: enforced bottom-up summaries are the substrate on which cross-domain concept groups (§4.10, §4.3.2 `llm-pairwise-analogy`) are built.
+The enrichment LLM seam is a user-configured **openai-compat** model — never a fake model (see §8.1). There is **no implicit default** (Ollama is one supported openai-compat option, not a default): an unset seam is **fail-loud** per §7.7 (`models.<algo_id>` resolution has no fallback; contributors/users BYO even in dev). Go-era "Ollama default" wording is SUPERSEDED (DL-41, 2026-07-14; see §7.7 / plan unit Em5). This grounds the §1.1.21 killer feature: enforced bottom-up summaries are the substrate on which cross-domain concept groups (§4.10, §4.3.2 `llm-pairwise-analogy`) are built.
 
 #### Enrichment hooks language-agnostic
 
@@ -1349,7 +1349,7 @@ Hylla owns its LLM seam via **two tiny ports** rather than a vendored multi-meth
 **Two adapters behind the ports:**
 
 - **MCP-sampling adapter** (implements `ports.ChatModel`) — token-free, the **production default**: it runs generation through the CONSUMER's own model via MCP sampling, so Hylla spends no tokens of its own (consistent with the §1.1.20 deterministic-primitive-provider stance). Because MCP sampling carries **image content blocks**, this adapter is the multimodal path — a `doc.Page` page image (§6.6.6) is handed to a multimodal consumer model token-free.
-- **OpenAI-compatible client** (implements `ports.ChatModel` + `ports.Embedder`) — a minimal stdlib client against ANY `/v1` endpoint (Ollama, OpenAI, vLLM, LM Studio), configured by `base-URL` + `key` + `model`. This is the local/self-hosted path (Ollama default per §6.3; Haiku opt-in via `mage integration`).
+- **OpenAI-compatible client** (implements `ports.ChatModel` + `ports.Embedder`) — a minimal stdlib client against ANY `/v1` endpoint (Ollama, OpenAI, vLLM, LM Studio), configured by `base-URL` + `key` + `model`. This is the local/self-hosted path; Ollama is one **supported openai-compat option, never an implicit default** — an unset seam is fail-loud per §7.7 (DL-41 supersession, plan unit Em5).
 
 **Multimodal enrichment seam (no future interface break).** `NodeContext` gains an optional **`PageImages`** field — `nil` today. When multimodal enrichment lands, page-image blob refs (§6.6.6) flow through `PageImages` to a multimodal model with **no change to `ports.ChatModel`** — the seam is reserved now so the multimodal upgrade is additive.
 

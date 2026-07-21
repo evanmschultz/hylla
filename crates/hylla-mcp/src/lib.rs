@@ -23,6 +23,7 @@ pub mod error;
 pub mod filter;
 pub mod registry;
 pub mod scope;
+pub mod skills_content;
 pub mod view;
 
 /// The `hylla_*` tool implementations (U4.5 "mcp-read-tools" and later

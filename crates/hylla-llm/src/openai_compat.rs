@@ -1,11 +1,13 @@
 //! An OpenAI-compatible `reqwest` adapter implementing `Embedder` and
 //! `ChatModel` against `/v1/embeddings` and `/v1/chat/completions`.
 //!
-//! This is the default embed/chat backend for Hylla (SPEC-delta CHANGE:
-//! agent-driven enrichment is the default write path; MCP sampling is an
-//! optional fast path, NOT the assumed backend). Ollama serves this exact
-//! wire shape at `http://localhost:11434/v1` when run with `ollama serve`, so
-//! one adapter covers Ollama/OpenAI/vLLM without provider-specific branches.
+//! The openai-compat wire adapter — a SUPPORTED backend, NOT an implicit
+//! default (DL-41 / SPEC §7.7: no bundled default, fail-loud when the endpoint
+//! is unconfigured; the operator picks OpenAI/vLLM/Ollama). One wire shape
+//! covers OpenAI/vLLM (bearer-authed) AND Ollama's `http://localhost:11434/v1`
+//! (no auth) without provider-specific branches; auth is per-instance
+//! ([`OpenAiCompat::with_api_key`]) so an authless local endpoint and an
+//! authed hosted one share this code.
 
 use serde::{Deserialize, Serialize};
 
@@ -23,16 +25,48 @@ pub struct OpenAiCompat {
     /// are joined with an explicit `/`.
     base_url: String,
     model: String,
+    /// Bearer token sent as `Authorization: Bearer <token>` on every request,
+    /// or `None` for an authless endpoint (e.g. a local Ollama). Held as the
+    /// resolved SECRET VALUE, never serialized (SPEC §14.1: values are
+    /// spawn-time-only); the caller resolves it from its key env var.
+    api_key: Option<String>,
 }
 
 impl OpenAiCompat {
-    /// Builds an adapter for `base_url` (e.g. Ollama's `http://host:11434/v1`)
-    /// using `model` for every request this instance makes.
+    /// Builds an AUTHLESS adapter for `base_url` (e.g. Ollama's
+    /// `http://host:11434/v1`) using `model` for every request. Use
+    /// [`OpenAiCompat::with_api_key`] for bearer-authed endpoints (OpenAI/vLLM).
     pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
         Self {
             client: reqwest::Client::new(),
             base_url: base_url.into(),
             model: model.into(),
+            api_key: None,
+        }
+    }
+
+    /// Builds a bearer-authed adapter — required for hosted providers (OpenAI:
+    /// `https://api.openai.com/v1`). `api_key` is the resolved secret value;
+    /// pass it spawn-time from the caller's key env var, never persist it.
+    pub fn with_api_key(
+        base_url: impl Into<String>,
+        model: impl Into<String>,
+        api_key: impl Into<String>,
+    ) -> Self {
+        Self {
+            client: reqwest::Client::new(),
+            base_url: base_url.into(),
+            model: model.into(),
+            api_key: Some(api_key.into()),
+        }
+    }
+
+    /// Applies bearer auth iff this instance was built with a key — keeps the
+    /// two request sites (`embed`/`generate`) from duplicating the branch.
+    fn authed(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.api_key {
+            Some(key) => req.bearer_auth(key),
+            None => req,
         }
     }
 }
@@ -101,9 +135,7 @@ impl Embedder for OpenAiCompat {
         };
 
         let resp = self
-            .client
-            .post(&url)
-            .json(&body)
+            .authed(self.client.post(&url).json(&body))
             .send()
             .await
             .map_err(|e| LlmError::Transport(e.to_string()))?;
@@ -154,9 +186,7 @@ impl ChatModel for OpenAiCompat {
         };
 
         let resp = self
-            .client
-            .post(&url)
-            .json(&body)
+            .authed(self.client.post(&url).json(&body))
             .send()
             .await
             .map_err(|e| LlmError::Transport(e.to_string()))?;

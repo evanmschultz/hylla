@@ -1,0 +1,492 @@
+//! Embedding input-cap guard (Em1) — enforces the NO SILENT CAPS invariant
+//! (SPEC §1.1.22, §6.3.2; DL-41) for the embeddings seam.
+//!
+//! Why: an over-length input must NEVER be silently truncated nor sink the whole
+//! batch. [`guard_embed`] embeds every input it can and reports each over-cap
+//! input as a TYPED, index-preserving [`EmbedOutcome::TooLong`] slot — siblings
+//! still embed. `result[i]` always corresponds to `inputs[i]`.
+//!
+//! Two enforcement layers, deliberately independent:
+//!   1. PRE-FLIGHT (cheap, best-effort): an INJECTED `count_tokens` estimates
+//!      each input against [`GuardConfig::effective_cap`]; over-cap inputs are
+//!      never sent. The counter is injected (NOT a bundled tokenizer dep) so the
+//!      per-model tokenizer wires in via config (Em3) — this crate takes no
+//!      tokenizer dependency and no `hylla-config` dependency.
+//!   2. PROVIDER-AUTHORITATIVE (exact): the provider is ground truth. On a
+//!      length-class rejection the guard bisects the sub-batch and retries
+//!      halves, isolating the offender to a singleton slot. This backstops
+//!      tokenizer MISMATCH and STALE CAP without needing an accurate local
+//!      count — pre-flight is the optimization, the bisect is the guarantee.
+//!
+//! Scope boundary: downstream fallback ACTIONS (resummarize via `ChatModel`,
+//! node-split Em2, terminal reject flag / run-report event) are the CONSUMER's
+//! job (hylla-enrich / Em2 / storage E4). This primitive supplies the typed
+//! tokens/cap/outcome the consumer's phase matrix branches on; it does not
+//! itself resummarize, split, or persist.
+
+use std::future::Future;
+use std::pin::Pin;
+
+use crate::traits::{Embedder, LlmError};
+
+/// Per-model cap the guard enforces before embedding (SPEC §1.1.25 — thresholds
+/// are per-model, never a universal constant). Constructed by the caller from
+/// config (Em3); this struct carries no `hylla-config` dependency.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuardConfig {
+    /// The model's hard input-token limit.
+    pub max_input_tokens: usize,
+    /// Safety margin subtracted from the hard limit — absorbs counter drift so
+    /// pre-flight rejects a hair early rather than round-tripping a doomed call.
+    pub margin: usize,
+}
+
+impl GuardConfig {
+    /// Effective cap = `max_input_tokens − margin`, saturating at 0. A margin
+    /// ≥ the limit yields cap 0 (every input reported `TooLong` — loud, never
+    /// silent); that is a config defect the Em3 layer fails loud on, not a
+    /// panic here.
+    #[must_use]
+    pub fn effective_cap(&self) -> usize {
+        self.max_input_tokens.saturating_sub(self.margin)
+    }
+}
+
+/// Per-input embedding outcome — the typed, index-preserving slot that makes the
+/// cap non-silent. Either a vector or an explicit over-cap report; never a
+/// truncated vector and never a dropped slot.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EmbedOutcome {
+    /// The provider embedded this input.
+    Embedded(Vec<f32>),
+    /// This input exceeded the cap. The SLOT itself is the authoritative
+    /// over-cap signal; `tokens` is only a diagnostic count:
+    ///   - `Some(n)` — pre-flight rejection: `n` is the local counter estimate
+    ///     that WAS the rejection basis (`n > cap`).
+    ///   - `None` — provider-isolated rejection: the provider is ground truth
+    ///     and no authoritative local count exists (a stale/mismatched local
+    ///     counter must NOT feed a fabricated number into the §6.3.2 run-report
+    ///     event; absence is reported honestly instead of a bogus estimate).
+    TooLong {
+        /// Local counter estimate iff pre-flight rejected; `None` when the
+        /// provider isolated the offender (count not locally authoritative).
+        tokens: Option<usize>,
+        /// [`GuardConfig::effective_cap`] in force for this call.
+        cap: usize,
+    },
+}
+
+/// Embeds `inputs` under `config`, returning one [`EmbedOutcome`] per input in
+/// order. Over-cap inputs (pre-flight OR provider-isolated) become `TooLong`
+/// slots; every other input is embedded. Returns `Err` only for batch-fatal,
+/// non-length faults (transport, non-length status, decode, count mismatch) —
+/// an over-length input is a per-item outcome, not a call failure.
+pub async fn guard_embed<F>(
+    embedder: &dyn Embedder,
+    inputs: &[&str],
+    config: &GuardConfig,
+    count_tokens: F,
+) -> Result<Vec<EmbedOutcome>, LlmError>
+where
+    F: Fn(&str) -> usize,
+{
+    let cap = config.effective_cap();
+    let mut out: Vec<Option<EmbedOutcome>> = vec![None; inputs.len()];
+
+    // Pre-flight partition: over-cap inputs never leave the machine.
+    let mut sendable: Vec<(usize, &str)> = Vec::with_capacity(inputs.len());
+    for (i, &text) in inputs.iter().enumerate() {
+        let tokens = count_tokens(text);
+        if tokens > cap {
+            // Pre-flight basis is a real local estimate → carry it.
+            out[i] = Some(EmbedOutcome::TooLong {
+                tokens: Some(tokens),
+                cap,
+            });
+        } else {
+            sendable.push((i, text));
+        }
+    }
+
+    embed_bisect(embedder, sendable, cap, &mut out).await?;
+
+    // Every index is filled: pre-flight set the over-cap slots, `embed_bisect`
+    // set the rest (embedded or provider-isolated `TooLong`).
+    Ok(out
+        .into_iter()
+        .map(|slot| slot.expect("every index filled by pre-flight or bisect"))
+        .collect())
+}
+
+/// Embeds `batch` (original-index-tagged) in one request; on a length-class
+/// provider rejection, bisects and retries halves until the offender is a
+/// singleton slot. Non-length faults propagate. Boxed future = async recursion.
+///
+/// A provider-isolated singleton records `TooLong { tokens: None, .. }` — the
+/// provider, not the local counter, made the call, so no local estimate is
+/// asserted (finding Em2-5#5: no bogus count into the run-report event).
+fn embed_bisect<'a>(
+    embedder: &'a dyn Embedder,
+    mut batch: Vec<(usize, &'a str)>,
+    cap: usize,
+    out: &'a mut Vec<Option<EmbedOutcome>>,
+) -> Pin<Box<dyn Future<Output = Result<(), LlmError>> + 'a>> {
+    Box::pin(async move {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let texts: Vec<&str> = batch.iter().map(|(_, t)| *t).collect();
+        match embedder.embed(&texts).await {
+            Ok(vecs) => {
+                if vecs.len() != batch.len() {
+                    // Count mismatch = provider bug; surface loud, never zip/truncate.
+                    return Err(LlmError::EmptyResult(format!(
+                        "expected {} embedding vectors, got {}",
+                        batch.len(),
+                        vecs.len()
+                    )));
+                }
+                for ((orig, _), v) in batch.iter().zip(vecs) {
+                    out[*orig] = Some(EmbedOutcome::Embedded(v));
+                }
+                Ok(())
+            }
+            Err(e) if is_length_error(&e) => {
+                if batch.len() == 1 {
+                    let (orig, _text) = batch[0];
+                    out[orig] = Some(EmbedOutcome::TooLong { tokens: None, cap });
+                    return Ok(());
+                }
+                let mid = batch.len() / 2;
+                let right = batch.split_off(mid);
+                let left = batch;
+                embed_bisect(embedder, left, cap, out).await?;
+                embed_bisect(embedder, right, cap, out).await
+            }
+            // Non-length fault (transport, other status, decode) is batch-fatal.
+            Err(e) => Err(e),
+        }
+    })
+}
+
+/// OpenAI-compatible error envelope (`{"error":{"code":..,"message":..}}`),
+/// parsed so classification keys off the STRUCTURED `code` first (HYLLA §8:
+/// prefer a typed discriminant over loose string-matching) and only falls back
+/// to message markers for providers that omit a code.
+#[derive(serde::Deserialize)]
+struct ProviderError {
+    error: ProviderErrorBody,
+}
+
+/// Inner error object; both fields optional — providers vary.
+#[derive(serde::Deserialize)]
+struct ProviderErrorBody {
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+/// Structured `error.code` values that authoritatively mean INPUT length
+/// (not output/`max_tokens`). Extend as providers are verified against real
+/// captured bodies — never guess.
+const LENGTH_CODES: [&str; 1] = ["context_length_exceeded"];
+
+/// True iff `text` carries an INPUT-length marker. Deliberately input-specific:
+/// bare `"too long"` / `"reduce the length"` are EXCLUDED because they also
+/// match output/`max_tokens` rejections (e.g. `"output too long; reduce the
+/// length of max_tokens"`), which would misclassify a config fault as a
+/// per-item `TooLong` and swallow the real error (finding Em2-5#2).
+fn marks_input_length(text: &str) -> bool {
+    let t = text.to_ascii_lowercase();
+    const MARKERS: [&str; 5] = [
+        "maximum context length",
+        "context_length_exceeded",
+        "maximum input length",
+        "input is too large",
+        "reduce the length of your input",
+    ];
+    MARKERS.iter().any(|m| t.contains(m))
+}
+
+/// True iff `err` is a provider rejection attributable to INPUT length — a
+/// 400/413 whose structured `error.code` is a known length code OR (absent a
+/// code) whose message carries an input-length marker. Matched against real
+/// OpenAI `invalid_request_error` bodies (see `tests/fixtures`); the env-gated
+/// live test asserts the real provider path end-to-end.
+fn is_length_error(err: &LlmError) -> bool {
+    let LlmError::Status { status, body } = err else {
+        return false;
+    };
+    if *status != 400 && *status != 413 {
+        return false;
+    }
+    // Structured envelope: trust the typed code; else classify on its message.
+    if let Ok(pe) = serde_json::from_str::<ProviderError>(body) {
+        if let Some(code) = pe.error.code.as_deref()
+            && LENGTH_CODES.contains(&code)
+        {
+            return true;
+        }
+        if let Some(msg) = pe.error.message.as_deref() {
+            return marks_input_length(msg);
+        }
+    }
+    // Non-JSON / non-enveloped body (some gateways): last-resort marker scan.
+    marks_input_length(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    use super::*;
+    use crate::openai_compat::OpenAiCompat;
+
+    /// One-shot loopback server replaying `status`/`body` verbatim (real
+    /// captured bytes, no request-content branching) — mirrors the adapter's
+    /// own fixture harness so the guard runs against real provider bytes.
+    fn spawn_fixture_server(status: u16, body: Vec<u8>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("addr");
+        std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut content_length = 0usize;
+            loop {
+                let mut line = String::new();
+                let n = reader.read_line(&mut line).unwrap_or(0);
+                if n == 0 || line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    content_length = rest.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut discard = vec![0u8; content_length];
+            let _ = reader.read_exact(&mut discard);
+            let mut stream = stream;
+            let header = format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+                len = body.len(),
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&body);
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn effective_cap_saturates_at_zero_when_margin_exceeds_limit() {
+        assert_eq!(
+            GuardConfig {
+                max_input_tokens: 100,
+                margin: 10
+            }
+            .effective_cap(),
+            90
+        );
+        assert_eq!(
+            GuardConfig {
+                max_input_tokens: 8,
+                margin: 20
+            }
+            .effective_cap(),
+            0
+        );
+    }
+
+    #[test]
+    fn is_length_error_matches_real_openai_length_body_only() {
+        let body = include_str!("../tests/fixtures/openai_input_too_long_400.json")
+            .as_bytes()
+            .to_vec();
+        let length_err = LlmError::Status {
+            status: 400,
+            body: String::from_utf8(body).unwrap(),
+        };
+        assert!(
+            is_length_error(&length_err),
+            "real length body must classify"
+        );
+
+        // A 400 that is NOT a length problem must not misclassify.
+        let other_400 = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"invalid model","type":"invalid_request_error"}}"#
+                .to_string(),
+        };
+        assert!(!is_length_error(&other_400));
+
+        // Regression (finding Em2-5#2): an OUTPUT/max_tokens 400 whose message
+        // contains bare "too long" / "reduce the length" must NOT be
+        // misclassified as an input-length error (which would swallow the real
+        // config fault by isolating a spurious `TooLong` slot).
+        let output_400 = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"output too long; reduce the length of max_tokens","type":"invalid_request_error"}}"#
+                .to_string(),
+        };
+        assert!(
+            !is_length_error(&output_400),
+            "output/max_tokens 400 must not classify as input-length"
+        );
+
+        // A structured length CODE classifies even if the message is terse.
+        let coded = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"too many tokens","code":"context_length_exceeded"}}"#
+                .to_string(),
+        };
+        assert!(
+            is_length_error(&coded),
+            "structured length code must classify"
+        );
+
+        // A 500 is never a length classification.
+        let five_hundred = LlmError::Status {
+            status: 500,
+            body: "maximum context length".to_string(),
+        };
+        assert!(!is_length_error(&five_hundred));
+
+        // Transport faults are never length.
+        assert!(!is_length_error(&LlmError::Transport("refused".into())));
+    }
+
+    #[tokio::test]
+    async fn preflight_rejects_over_cap_and_preserves_index_of_siblings() {
+        // Fixture returns exactly 2 vectors; craft 3 inputs where input[1] is
+        // over-cap so exactly 2 (indices 0,2) are sent → count matches fixture.
+        let fixture = include_str!("../tests/fixtures/embeddings_response.json");
+        let base_url = spawn_fixture_server(200, fixture.as_bytes().to_vec());
+        let adapter = OpenAiCompat::new(base_url, "qwen3-embedding:8b");
+        let cfg = GuardConfig {
+            max_input_tokens: 10,
+            margin: 0,
+        };
+        // Counter: char count. input[1] (len 40) > cap 10 → TooLong pre-flight.
+        let long = "x".repeat(40);
+        let refs: Vec<&str> = vec!["short", long.as_str(), "tiny"];
+
+        let out = guard_embed(&adapter, &refs, &cfg, |s| s.chars().count())
+            .await
+            .expect("guard_embed");
+
+        assert_eq!(out.len(), 3);
+        assert!(matches!(out[0], EmbedOutcome::Embedded(_)));
+        assert_eq!(
+            out[1],
+            EmbedOutcome::TooLong {
+                tokens: Some(40),
+                cap: 10
+            }
+        );
+        assert!(matches!(out[2], EmbedOutcome::Embedded(_)));
+    }
+
+    #[tokio::test]
+    async fn all_over_cap_reports_every_slot_without_touching_provider() {
+        // effective_cap 0 → every input TooLong; sendable is empty so the
+        // adapter (pointed at a dead port) is never called. Proves no silent
+        // pass-through and no spurious network round-trip.
+        let adapter = OpenAiCompat::new("http://127.0.0.1:0", "qwen3-embedding:8b");
+        let cfg = GuardConfig {
+            max_input_tokens: 5,
+            margin: 5,
+        };
+        let refs = ["a", "bb", "ccc"];
+        let out = guard_embed(&adapter, &refs, &cfg, |s| s.chars().count())
+            .await
+            .expect("no call, all rejected");
+        assert_eq!(
+            out,
+            vec![
+                EmbedOutcome::TooLong {
+                    tokens: Some(1),
+                    cap: 0
+                },
+                EmbedOutcome::TooLong {
+                    tokens: Some(2),
+                    cap: 0
+                },
+                EmbedOutcome::TooLong {
+                    tokens: Some(3),
+                    cap: 0
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_inputs_yield_empty_outcomes() {
+        let adapter = OpenAiCompat::new("http://127.0.0.1:0", "m");
+        let cfg = GuardConfig {
+            max_input_tokens: 100,
+            margin: 0,
+        };
+        let out = guard_embed(&adapter, &[], &cfg, |s| s.len())
+            .await
+            .expect("empty");
+        assert!(out.is_empty());
+    }
+
+    #[tokio::test]
+    async fn non_length_status_error_propagates_as_err() {
+        // A 500 (non-length) must fail the call, not become a TooLong slot.
+        let base_url = spawn_fixture_server(500, b"internal error".to_vec());
+        let adapter = OpenAiCompat::new(base_url, "m");
+        let cfg = GuardConfig {
+            max_input_tokens: 100,
+            margin: 0,
+        };
+        let err = guard_embed(&adapter, &["ok"], &cfg, |s| s.len())
+            .await
+            .expect_err("500 must propagate");
+        assert!(matches!(err, LlmError::Status { status: 500, .. }));
+    }
+
+    /// Env-gated live bisect against the REAL OpenAI embeddings API (DL-41: OUR
+    /// embeddings tests hit the OpenAI API, NEVER Ollama). Gated on
+    /// `OPENAI_API_KEY` → SKIP-loud when unset, never a false PASS. Bearer auth
+    /// is now wired ([`OpenAiCompat::with_api_key`]), so this exercises the
+    /// authed hosted path end-to-end: a genuinely over-length input isolated to
+    /// a provider-decided `TooLong { tokens: None, .. }` slot while short
+    /// siblings embed. `HYLLA_EMBED_GUARD_LIVE_URL`/`_MODEL` override the
+    /// endpoint/model for a compatible authed gateway; defaults = OpenAI.
+    #[tokio::test]
+    async fn live_bisect_isolates_over_length_offender() {
+        let Ok(api_key) = std::env::var("OPENAI_API_KEY") else {
+            eprintln!(
+                "SKIP live_bisect_isolates_over_length_offender: set OPENAI_API_KEY (DL-41: OUR embeddings tests hit the OpenAI API, never Ollama)"
+            );
+            return;
+        };
+        let url = std::env::var("HYLLA_EMBED_GUARD_LIVE_URL")
+            .unwrap_or_else(|_| "https://api.openai.com/v1".to_string());
+        let model = std::env::var("HYLLA_EMBED_GUARD_MODEL")
+            .unwrap_or_else(|_| "text-embedding-3-small".to_string());
+        let adapter = OpenAiCompat::with_api_key(url, model, api_key);
+        // Cap 0 disables pre-flight rejection (nothing is ≤0 unless empty), so
+        // the provider itself must reject the long input via the bisect path.
+        let cfg = GuardConfig {
+            max_input_tokens: 1,
+            margin: 1,
+        };
+        let long = "word ".repeat(200_000);
+        let inputs = ["hello", long.as_str(), "world"];
+        // Pre-flight would reject all at cap 0; use a counter that returns 0 so
+        // everything is "sendable" and the provider is the sole arbiter.
+        let out = guard_embed(&adapter, &inputs, &cfg, |_| 0)
+            .await
+            .expect("live embed");
+        assert_eq!(out.len(), 3);
+        assert!(matches!(out[0], EmbedOutcome::Embedded(_)));
+        // Provider-isolated → no authoritative local count (finding Em2-5#5).
+        assert!(matches!(out[1], EmbedOutcome::TooLong { tokens: None, .. }));
+        assert!(matches!(out[2], EmbedOutcome::Embedded(_)));
+    }
+}
