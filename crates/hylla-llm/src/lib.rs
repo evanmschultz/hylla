@@ -13,6 +13,7 @@ pub mod fence;
 pub mod guard;
 pub mod openai_compat;
 pub mod prompts;
+pub mod token_counter;
 pub mod traits;
 
 pub use fence::{HYLLA_DATA_CLOSE, HYLLA_DATA_OPEN, fence_untrusted};
@@ -21,4 +22,5 @@ pub use openai_compat::OpenAiCompat;
 pub use prompts::{
     CodeBlockKind, ConceptPhase, PaperLevel, PromptError, PromptKind, Template, lookup,
 };
+pub use token_counter::{CL100K_BASE, TokenCounter};
 pub use traits::{AnalogyJudge, ChatModel, ConceptCard, Embedder, LlmError, Verdict};

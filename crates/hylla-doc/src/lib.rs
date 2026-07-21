@@ -9,6 +9,7 @@
 pub mod gate;
 pub mod loader;
 pub mod render;
+pub mod split;
 pub mod text;
 
 pub use gate::{GateReport, PdfGateCaps, PdfGateError, PdfGateWarning, gate};
@@ -18,4 +19,5 @@ pub use loader::{
 pub use render::{
     RENDER_MAXIMUM_HEIGHT_PX, RENDER_TARGET_WIDTH_PX, render_config, render_page_to_png,
 };
+pub use split::{ProseSplit, split_prose};
 pub use text::extract_page_text;

@@ -279,6 +279,86 @@ mod tests {
         format!("http://{addr}")
     }
 
+    /// Multi-request sibling of [`spawn_fixture_server`]: loops `accept`, replaying
+    /// the SAME `status`/`body` bytes to EVERY connection with NO request-content
+    /// branching. Byte-replay only (a faithful real-data provider, not a
+    /// behavioral fake of provider length semantics — HYLLA no-behavioral-mocks
+    /// rule), so it can back the bisect recursion, which issues one request per
+    /// sub-batch (batch → halves → singletons).
+    fn spawn_repeating_fixture_server(status: u16, body: Vec<u8>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("addr");
+        std::thread::spawn(move || {
+            // Serve until the client hangs up / test ends; each connection gets
+            // the identical bytes regardless of what was posted.
+            while let Ok((stream, _)) = listener.accept() {
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    let n = reader.read_line(&mut line).unwrap_or(0);
+                    if n == 0 || line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        content_length = rest.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut discard = vec![0u8; content_length];
+                let _ = reader.read_exact(&mut discard);
+                let mut stream = stream;
+                let header = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+                    len = body.len(),
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn bisect_isolates_every_offender_deterministically_without_api_key() {
+        // Em1w acceptance (stale-cap / aggregate-limit / tokenizer-mismatch,
+        // provider-authoritative leg) as an ALWAYS-ON test — no OPENAI_API_KEY,
+        // so it never SKIPs and never false-PASSes the way the live test's
+        // early-return does. The provider replays a REAL captured 400
+        // context-length body to every sub-batch, so `embed_bisect` must recurse
+        // batch → halves → singletons and isolate each input to its own slot.
+        //
+        // The pre-flight counter deliberately UNDER-counts (`|_| 0`, i.e. a
+        // stale/mismatched local tokenizer that wrongly says "fits"): every input
+        // is sendable, yet the provider backstops via the bisect — proving the
+        // guarantee layer does not depend on an accurate local count.
+        let body = include_bytes!("../tests/fixtures/openai_input_too_long_400.json").to_vec();
+        let base_url = spawn_repeating_fixture_server(400, body);
+        let adapter = OpenAiCompat::new(base_url, "text-embedding-3-small");
+        // Cap huge + counter 0 → nothing rejected pre-flight; the provider is the
+        // sole arbiter and rejects the whole batch on length.
+        let cfg = GuardConfig {
+            max_input_tokens: 1_000_000,
+            margin: 0,
+        };
+        let inputs = ["alpha", "beta", "gamma"];
+        let out = guard_embed(&adapter, &inputs, &cfg, |_| 0)
+            .await
+            .expect("length rejections are per-item outcomes, never a call failure");
+
+        // Index-preserving: one slot per input, every one provider-isolated with
+        // NO fabricated local count (finding Em2-5#5), the effective cap echoed.
+        assert_eq!(out.len(), 3);
+        for slot in &out {
+            assert_eq!(
+                *slot,
+                EmbedOutcome::TooLong {
+                    tokens: None,
+                    cap: 1_000_000
+                },
+            );
+        }
+    }
+
     #[test]
     fn effective_cap_saturates_at_zero_when_margin_exceeds_limit() {
         assert_eq!(
@@ -418,6 +498,50 @@ mod tests {
                     cap: 0
                 },
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn real_cl100k_counter_drives_preflight_rejection() {
+        // Em1w acceptance (tokenizer-mismatch class, pre-flight leg): the guard
+        // is wired to the REAL cl100k counter (not the char-count stand-in the
+        // other tests use). An input whose REAL token count exceeds the cap is
+        // rejected pre-flight with that exact token count carried into the slot,
+        // while a short sibling embeds — proving `TokenCounter` is the authority
+        // for the local estimate, and the count is BPE tokens, not chars.
+        let counter =
+            crate::token_counter::TokenCounter::resolve(crate::token_counter::CL100K_BASE)
+                .expect("cl100k wired");
+        // One vector returned → exactly one input must be sendable (the short one).
+        let base_url = spawn_fixture_server(
+            200,
+            br#"{"object":"list","data":[{"embedding":[1.0,0.0]}]}"#.to_vec(),
+        );
+        let adapter = OpenAiCompat::new(base_url, "text-embedding-3-small");
+        let long = "tokenization ".repeat(20); // many BPE tokens, > cap 5
+        let refs: Vec<&str> = vec!["hi", long.as_str()];
+        let cfg = GuardConfig {
+            max_input_tokens: 5,
+            margin: 0,
+        };
+        let expected_tokens = counter.count(long.as_str());
+        assert!(
+            expected_tokens > 5,
+            "fixture assumes long input exceeds cap"
+        );
+
+        let out = guard_embed(&adapter, &refs, &cfg, |s| counter.count(s))
+            .await
+            .expect("guard_embed");
+
+        assert_eq!(out.len(), 2);
+        assert!(matches!(out[0], EmbedOutcome::Embedded(_)));
+        assert_eq!(
+            out[1],
+            EmbedOutcome::TooLong {
+                tokens: Some(expected_tokens),
+                cap: 5,
+            }
         );
     }
 

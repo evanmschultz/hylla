@@ -20,6 +20,7 @@ pub mod cascade;
 pub mod data_dir;
 pub mod git_identity;
 pub mod layers;
+pub mod models;
 pub mod pdf_gate;
 pub mod provenance;
 pub mod thresholds;
@@ -29,6 +30,7 @@ pub use cascade::Cascade;
 pub use data_dir::{DataDirs, HYLLA_APP_ID, PathProvenance, ResolvedPath, resolve_data_dirs};
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
 pub use layers::Layer;
+pub use models::{FallbackPolicy, ModelEntry, ReasoningEffort, resolve_algo_model};
 pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML, PdfGateCaps, resolve_pdf_gate_caps};
 pub use provenance::{Provenance, Resolved};
 pub use thresholds::{ModelThresholds, ThresholdTable};
@@ -157,4 +159,83 @@ pub enum ConfigError {
          (no silent default; unset both identity keys to serve without one)"
     )]
     EmptyIdentityValue { key: String },
+
+    /// A `models.<algo_id>` entry is a BARE SCALAR — the pre-DL-41 shape. The
+    /// value is now a TABLE (`.model`/`.reasoning_effort`/…, SPEC §7.7). A bare
+    /// scalar is REJECTED rather than silently reinterpreted as `.model` so a
+    /// stale config surfaces as a loud migrate-to-table error (§1.1.22 no silent
+    /// coercion), naming the exact algorithm and keypath to fix.
+    #[error(
+        "config key `{keypath}` for algorithm `{algo_id}` is a bare scalar; the \
+         `models.<algo_id>` value is now a table (set `{keypath}.model` etc.); no silent coercion"
+    )]
+    BareScalarModel { algo_id: String, keypath: String },
+
+    /// A `models.<algo_id>.model` key was present but resolved to an empty/
+    /// whitespace-only identifier. There is NO bundled algorithm-model default
+    /// (§7.7), so a blank model is a loud typed error naming the algorithm, never
+    /// a silently-guessed model.
+    #[error(
+        "model identifier `{keypath}` for algorithm `{algo_id}` resolved to an \
+         empty/whitespace-only value (no bundled default; no silent coercion)"
+    )]
+    EmptyModelId { algo_id: String, keypath: String },
+
+    /// A `models.<algo_id>.reasoning_effort` value is outside the normalized
+    /// domain `low|medium|high|xhigh` (SPEC §7.7). Fail loud with the offending
+    /// value rather than coercing to a default tier — the domain is closed and
+    /// per-algo. Provider-CAPABILITY mismatch is a separate adapter-time check.
+    #[error(
+        "reasoning effort `{value}` for algorithm `{algo_id}` is not one of \
+         low|medium|high|xhigh (no silent default)"
+    )]
+    UnsupportedEffort { algo_id: String, value: String },
+
+    /// A `models.<algo_id>.max_input_tokens` cap resolved to a non-positive
+    /// integer. Embedding caps are ALWAYS ON (§1.1.22): there is no
+    /// `0 = unlimited`, so a zero/negative value is a loud typed error naming
+    /// the algorithm and value.
+    #[error(
+        "embedding cap `models.{algo_id}.max_input_tokens` must be a positive integer \
+         (caps are always on; got {value}, there is no `0 = unlimited`)"
+    )]
+    InvalidModelCap { algo_id: String, value: i64 },
+
+    /// A `models.<algo_id>.margin` safety buffer resolved to a NEGATIVE integer.
+    /// The margin is subtracted from `max_input_tokens` to form the effective
+    /// pre-flight cap (SPEC §6.3.2; plan Em1 "effective_cap = cap − configurable
+    /// margin"); it is optional (absent = 0, no buffer) but a present value must
+    /// be ≥ 0. A value ≥ the cap is NOT rejected here — that is a live-config
+    /// choice the guard reports loud at embed time (every input `TooLong`), not
+    /// a parse-time defect.
+    #[error(
+        "embedding margin `models.{algo_id}.margin` must be a non-negative integer \
+         (got {value}; absent = no buffer)"
+    )]
+    InvalidModelMargin { algo_id: String, value: i64 },
+
+    /// A `models.<algo_id>.fallback_policy` value is outside the domain
+    /// `resummarize|split|reject` (SPEC §6.3.2 phase matrix). Fail loud rather
+    /// than coercing; phase-VALIDITY (`resummarize` invalid for content) is the
+    /// consuming phase's separate check.
+    #[error(
+        "fallback policy `{value}` for algorithm `{algo_id}` is not one of \
+         resummarize|split|reject (no silent default)"
+    )]
+    UnsupportedFallbackPolicy { algo_id: String, value: String },
+
+    /// An algorithm that MUST embed (its output is fed to the embedder) has no
+    /// `models.<algo_id>.max_input_tokens` cap configured. The field is
+    /// syntactically optional at the cascade layer (a non-embedding algo has no
+    /// cap), so absence resolves to `None`; but the embedding pre-flight guard
+    /// (SPEC §6.3.2) requires one, and a `None` treated as "no ceiling" is
+    /// exactly the SILENT CAP §1.1.22 forbids. Fail loud HERE via
+    /// [`ModelEntry::require_max_input_tokens`] rather than punting an
+    /// uncapped-embedding footgun downstream.
+    #[error(
+        "embedding algorithm `{algo_id}` has no `models.{algo_id}.max_input_tokens` cap \
+         configured; embedding caps are mandatory (§1.1.22 NO SILENT CAPS; there is no \
+         uncapped-embedding mode)"
+    )]
+    MissingEmbeddingCap { algo_id: String },
 }

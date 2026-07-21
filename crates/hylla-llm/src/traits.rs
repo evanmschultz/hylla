@@ -53,6 +53,20 @@ pub enum LlmError {
     /// re-parsing text (HYLLA.md §8 typed-variants rule).
     #[error("llm prompt template error: {0}")]
     Prompt(#[from] crate::prompts::PromptError),
+
+    /// A tokenizer NAME from Em3 `models.<algo>.tokenizer` did not resolve to a
+    /// wired counter. `cl100k_base` is the ONLY supported encoding today
+    /// (`o200k_base` deferred — DEPENDENCIES.md size note, no consumer yet).
+    /// Fail-loud (§1.1.22): a wrong/guessed tokenizer yields wrong pre-flight
+    /// token counts (the silent-cap class), so an unknown name errors at guard
+    /// setup rather than counting with the wrong BPE.
+    #[error(
+        "unknown embedding tokenizer '{name}' (only 'cl100k_base' is wired; o200k_base deferred)"
+    )]
+    UnknownTokenizer {
+        /// The unresolved tokenizer name as configured.
+        name: String,
+    },
 }
 
 /// Turns text into dense vectors for the concept-analogy embeddings prefilter
