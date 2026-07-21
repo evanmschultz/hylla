@@ -108,40 +108,76 @@ impl TrustGate {
         self.db.trust_binding(canonical).await
     }
 
-    /// RACE-SAFE first-write-wins TOFU bind (D4c/DL-82, F3): records
-    /// `artifact_id` on the trusted `root` ONLY if still UNBOUND. `root` must be a
-    /// canonical trusted-row path the gate just resolved `Trusted`. Returns `true`
-    /// iff THIS caller won the CAS (bound the previously-null row); `false` = a
-    /// concurrent writer already bound it (the caller then re-reads via
-    /// [`Self::binding`] to detect a mismatch). Delegates to
-    /// [`hylla_settings::SettingsDb::trust_bind_first_write`] — NEVER overwrites.
-    /// S1 reserve-before-write: [`crate::HyllaServer`]'s `reserve` calls this
-    /// BEFORE the leg's disk/graph mutation (the CAS is the pre-write reserve,
-    /// not a post-write commit), and undoes it via [`Self::release_first_write`]
-    /// on any FAILED leg so a failed write leaves the root effectively un-pinned
-    /// (DL-82). The `IS NULL` guard makes the pre-write reserve first-write-wins.
-    pub(crate) async fn bind_first_write(
+    /// REFCOUNTED first-write reserve (F2, sol r2 finding-2): claims an in-flight
+    /// hold on the trusted `root` for `artifact_id`. `root` must be a canonical
+    /// trusted-row path the gate just resolved `Trusted`. Returns
+    /// [`hylla_settings::Acquired`] (`first: true` = TOFU-bound a previously-null
+    /// root; `first: false` = a concurrent SAME-artifact co-holder bumped the
+    /// refcount — the sol counterexample fix: the CAS "loser" now HOLDS a ref
+    /// instead of proceeding pin-less) or a fail-loud
+    /// [`hylla_settings::SettingsError::TrustReserveLost`] on a rival/revoked
+    /// root. Delegates to
+    /// [`hylla_settings::SettingsDb::trust_acquire_first_write`]. S1
+    /// reserve-before-write: [`crate::HyllaServer`]'s `reserve` calls this BEFORE
+    /// the leg's disk/graph mutation and settles it via [`Self::release_write`]
+    /// (failed leg) or [`Self::settle_durable`] (durable/successful leg).
+    pub(crate) async fn acquire_first_write(
         &self,
         root: &camino::Utf8Path,
         artifact_id: &str,
-    ) -> Result<bool, hylla_settings::SettingsError> {
-        self.db.trust_bind_first_write(root, artifact_id).await
+    ) -> Result<hylla_settings::Acquired, hylla_settings::SettingsError> {
+        self.db.trust_acquire_first_write(root, artifact_id).await
     }
 
-    /// RELEASES a first-write reserve (S1 reserve-before-write): clobber-safe
-    /// conditional unbind that nulls the `root` binding ONLY if still pinned to
-    /// `artifact_id`. Called on a GDD leg's FAILED write path to undo the CAS
-    /// reserve `bind_first_write` won pre-write, so a stale self-pin does not
-    /// linger. Delegates to
-    /// [`hylla_settings::SettingsDb::trust_release_first_write`]; `true` = our
-    /// reserve was released, `false` = nothing ours to release.
-    pub(crate) async fn release_first_write(
+    /// RELEASES an in-flight reserve after a PRE-durable-mutation failure (F2):
+    /// decrements `root`'s refcount for `artifact_id`, unbinding ONLY when the
+    /// count hits 0 on a non-durable root — a co-holder keeps the binding alive.
+    /// Delegates to [`hylla_settings::SettingsDb::trust_release_write`]; a
+    /// non-held release is a fail-loud
+    /// [`hylla_settings::SettingsError::TrustReleaseNotHeld`] (caller's
+    /// best-effort settle path swallows it).
+    pub(crate) async fn release_write(
         &self,
         root: &camino::Utf8Path,
         artifact_id: &str,
-    ) -> Result<bool, hylla_settings::SettingsError> {
-        self.db.trust_release_first_write(root, artifact_id).await
+    ) -> Result<(), hylla_settings::SettingsError> {
+        self.db.trust_release_write(root, artifact_id).await
     }
+
+    /// PROMOTES a held reserve to the PERMANENT TOFU pin after a leg DURABLY
+    /// mutated (or succeeded) under `root` (F2 retain-on-durable-mutation): marks
+    /// `bound_durable` so no later release can unbind, and consumes this leg's
+    /// in-flight ref so the refcount returns cleanly to 0. Delegates to
+    /// [`hylla_settings::SettingsDb::trust_settle_durable`]; a non-held settle is
+    /// a fail-loud [`hylla_settings::SettingsError::TrustReleaseNotHeld`].
+    pub(crate) async fn settle_durable(
+        &self,
+        root: &camino::Utf8Path,
+        artifact_id: &str,
+    ) -> Result<(), hylla_settings::SettingsError> {
+        self.db.trust_settle_durable(root, artifact_id).await
+    }
+}
+
+/// The git author/committer identity `hylla_gdd_commit` stamps every promoted
+/// commit with, injected via [`HyllaServer::with_commit_identity`] (mirrors
+/// [`HyllaServer::with_trust`]). Load-bearing: `commit_as` takes an EXPLICIT
+/// signature (NEVER `gix::Repository::commit`, which reads user gitconfig), so
+/// an UNSET identity is a fail-loud reject at the commit leg, NEVER a git
+/// default. Owned strings keep the per-connection `Clone` cheap.
+///
+/// WIRED at `hylla serve`: the CLI resolves the ONE config cascade's
+/// `gdd.commit_name`/`gdd.commit_email` keys (hylla-config `resolve_git_identity`)
+/// and calls [`HyllaServer::with_commit_identity`] when both are set. When they
+/// are UNSET the server leaves the identity `None` (boot never blocks non-GDD
+/// usage) and the commit leg alone fail-loud rejects (`CommitIdentityUnset`) at
+/// call time — never a gitconfig read. Tests / embedders inject directly.
+#[derive(Debug, Clone)]
+pub struct CommitIdentity {
+    /// Author/committer display name (git `user.name`).
+    pub name: String,
+    /// Author/committer email (git `user.email`).
+    pub email: String,
 }
 
 /// The Hylla MCP server: one [`ScopeBinding`] bound for the lifetime of the
@@ -187,6 +223,43 @@ pub struct HyllaServer {
     /// [`HyllaServer::with_weights`]. Cheap to clone (five `Resolved<f64>`), so
     /// it rides the per-connection `Clone`.
     weights: hylla_config::WeightsConfig,
+    /// The git author/committer identity `hylla_gdd_commit` stamps promoted
+    /// commits with ([`CommitIdentity`]). `None` = unset: the GDD-commit leg
+    /// fails LOUD (`CommitIdentityUnset`), never a gitconfig default. Wired via
+    /// [`HyllaServer::with_commit_identity`] — `hylla serve` calls it from the
+    /// config-resolved `gdd.commit_*` keys when set; read-only / non-committing
+    /// servers (and a serve with the keys unset) leave it `None`.
+    commit_identity: Option<CommitIdentity>,
+    /// Per-`(artifact_id, branch)` GDD edit-vs-commit gate. Every mutating GDD
+    /// leg (`run_graph_edit`, `run_add_node`/`_edge`/`_remove_edge`/
+    /// `_update_metadata`) takes the SHARED (read) side; `run_gdd_commit`'s
+    /// scan->git->promote critical section takes the EXCLUSIVE (write) side. WHY
+    /// a RwLock, not a plain Mutex: `promote_working` re-stamps ALL open band-N
+    /// rows in one txn, but the commit scans the staged path set + builds the git
+    /// tree BEFORE that txn — a concurrent edit landing an open working row in
+    /// band N inside that window would be promoted under a git tree lacking its
+    /// bytes (graph<->git desync, sol band-race MAJOR). The exclusive commit side
+    /// drains + excludes edits, closing the window; the SHARED edit side keeps
+    /// concurrent edits racing each other so their region_hash/working-band CAS
+    /// still surfaces same-region conflicts (a plain Mutex would serialize edits
+    /// too, silently turning a would-be conflict-reject into last-writer-wins).
+    /// Keyed so distinct artifacts stay parallel; `Arc` so every per-connection
+    /// `Clone` shares ONE lock map. INVARIANT (SCOPE: this `HyllaServer` process
+    /// and its per-connection clones — the ratified deployment is ONE stdio
+    /// `hylla serve` per spawned agent, §14.1): no edit for one (artifact, branch)
+    /// executes during that pair's commit critical section. This is an IN-PROCESS
+    /// guard only — it does NOT serialize a SEPARATE `hylla serve` process editing
+    /// the same (artifact, branch), whose disjoint lock map could land an open
+    /// working row between this process's scan and `promote_working` (which
+    /// re-stamps every open band row unconditionally — no session-ownership
+    /// predicate at the storage layer). Cross-process concurrency on one
+    /// (artifact, branch) is OUT of the MVP model; the V7 ingest/reconcile pass is
+    /// the backstop that detects the resulting stranded/desynced working rows.
+    gdd_write_locks: std::sync::Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<String, std::sync::Arc<tokio::sync::RwLock<()>>>,
+        >,
+    >,
 }
 
 /// The built-in default [`hylla_config::WeightsConfig`], resolved from the
@@ -257,6 +330,10 @@ impl HyllaServer {
             trust: None,
             audit: None,
             weights: default_weights(),
+            commit_identity: None,
+            gdd_write_locks: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
         }
     }
 
@@ -288,6 +365,26 @@ impl HyllaServer {
     pub fn with_trust(mut self, gate: TrustGate) -> Self {
         self.trust = Some(gate);
         self
+    }
+
+    /// Wires the git author/committer identity `hylla_gdd_commit` stamps every
+    /// promoted commit with ([`CommitIdentity`]). Builder-style so every
+    /// non-committing server keeps the existing signatures untouched. `hylla
+    /// serve` calls this from the config-resolved `gdd.commit_name`/
+    /// `gdd.commit_email` cascade keys when both are set (tests / embedders
+    /// inject directly). Absent, the GDD-commit leg fails LOUD
+    /// (`CommitIdentityUnset`) — `commit_as` demands an EXPLICIT signature, never
+    /// a gitconfig read.
+    #[must_use]
+    pub fn with_commit_identity(mut self, identity: CommitIdentity) -> Self {
+        self.commit_identity = Some(identity);
+        self
+    }
+
+    /// The wired git commit identity, or `None` when unset (the GDD-commit leg
+    /// then fail-loud rejects rather than stamping a gitconfig default).
+    pub(crate) fn commit_identity(&self) -> Option<&CommitIdentity> {
+        self.commit_identity.as_ref()
     }
 
     /// Wires the `audit.db` read handle the `hylla_audit_query_*` tools query

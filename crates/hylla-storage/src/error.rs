@@ -101,6 +101,28 @@ pub enum StorageError {
         snapshot: i64,
     },
 
+    /// A `git_hash` already recorded at a committed snapshot was re-offered for
+    /// a DIFFERENT snapshot — the hash->ordinal mapping is INJECTIVE (write-once
+    /// per hash, DL-82(3)). The trigger class: a net-no-op GDD session
+    /// (edit-then-revert) whose git leg REUSED HEAD's already-mapped hash;
+    /// promoting it would map ONE git commit to TWO committed ordinals, silently
+    /// masking git-hash temporal resolution (`as_of git_hash` first-match). LOUD,
+    /// zero-write reject BEFORE the mapping INSERT — the storage boundary owns
+    /// this invariant for EVERY caller, distinct from the orphan-RETRY path whose
+    /// reused hash is NOT yet mapped. Callers branch on the VARIANT, never text.
+    #[error(
+        "git hash {git_hash} already maps to committed snapshot {existing_snapshot} for {artifact} \
+         (hash->ordinal mapping is injective / write-once)"
+    )]
+    DuplicateGitHash {
+        /// The artifact key whose mapping already carries this hash.
+        artifact: ArtifactRef,
+        /// The commit hash that is already recorded.
+        git_hash: String,
+        /// The committed snapshot (packed `i64`) that hash already maps to.
+        existing_snapshot: i64,
+    },
+
     /// `snapshot_versions` carried a row with a NON-NULL `version` but a NULL
     /// `scheme` (DL-25 F8): a STALE row written before the scheme discriminator
     /// existed, whose release encoding is now unknowable. Hydration fails LOUD

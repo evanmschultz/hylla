@@ -181,6 +181,35 @@ impl LibsqlStorage {
             });
         }
 
+        // INJECTIVE hash->ordinal INVARIANT (structural, DL-82(3) write-once): a
+        // git commit hash maps to AT MOST ONE committed snapshot per (artifact,
+        // branch). The trigger class this guards: a net-no-op GDD session
+        // (edit-then-revert) whose git leg REUSED HEAD's already-mapped hash —
+        // the `(artifact, branch, snapshot)` ON CONFLICT below would NOT catch it
+        // (its target band N+1 is fresh), so ONE commit would silently map to TWO
+        // ordinals, masking `as_of git_hash` first-match resolution. Reject LOUD
+        // BEFORE the INSERT (the first write in this txn ⇒ zero writes); the
+        // storage boundary owns this for EVERY caller, distinct from the orphan-
+        // RETRY path whose reused hash is NOT yet mapped. Never string-matches a
+        // driver constraint — an explicit typed pre-read.
+        if let Some(hash) = req.git_hash.as_deref() {
+            let mut existing = tx
+                .query(
+                    "SELECT snapshot FROM snapshot_versions
+                      WHERE artifact_id = ?1 AND branch = ?2 AND git_hash = ?3 LIMIT 1",
+                    (artifact_id, branch, hash),
+                )
+                .await?;
+            if let Some(row) = existing.next().await? {
+                let existing_snapshot: i64 = row.get(0)?;
+                return Err(LibsqlError::DuplicateGitHash {
+                    artifact: req.artifact,
+                    git_hash: hash.to_string(),
+                    existing_snapshot,
+                });
+            }
+        }
+
         // Write-once mapping FIRST (fail-fast on double-commit): an
         // `ON CONFLICT DO NOTHING` insert affecting zero rows means band N+1
         // was already committed ⇒ typed conflict, and returning here drops the
@@ -678,6 +707,97 @@ mod tests {
             .find(|n| n.core.id == id_of(&a, "edit"))
             .expect("committed(2) history resolvable");
         assert_eq!(pre.core.name.as_str(), "v0");
+    }
+
+    /// INJECTIVE hash->ordinal invariant (DL-82(3) write-once): a `git_hash`
+    /// already recorded at a committed snapshot cannot be re-recorded at a
+    /// DIFFERENT one — the net-no-op GDD-session class. The second promote (legal
+    /// band-wise) is a LOUD `DuplicateGitHash` reject with ZERO writes: the
+    /// band-3 working row stays open and the mapping still carries the hash
+    /// exactly once (no phantom committed(4)). The storage boundary owns this for
+    /// EVERY caller, independent of the MCP `NoOpSession` pre-check.
+    #[tokio::test]
+    async fn promote_rejects_duplicate_git_hash_zero_writes() {
+        let (store, a) = fresh().await;
+        // Session A: committed(2) row edited to working(2,1), promoted band 2 with
+        // hash H → committed(3).
+        seed(
+            &store,
+            &a,
+            "n1",
+            Snapshot::committed(2).unwrap().value(),
+            "v0",
+        )
+        .await;
+        store
+            .advance_working(WorkingAdvance {
+                node: located_node(&a, "n1", 0, "v1"),
+                expected_snapshot: Snapshot::committed(2).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("edit n1");
+        store
+            .promote_working(PromoteWorking {
+                artifact: a.clone(),
+                band: 2,
+                version: None,
+                label: None,
+                git_hash: Some("cafef00d".into()),
+            })
+            .await
+            .expect("promote band 2");
+
+        // Session B: a band-3 working row; promote band 3 REUSING hash H.
+        seed(
+            &store,
+            &a,
+            "n2",
+            Snapshot::working(3, 1).unwrap().value(),
+            "n2",
+        )
+        .await;
+        let err = store
+            .promote_working(PromoteWorking {
+                artifact: a.clone(),
+                band: 3,
+                version: None,
+                label: None,
+                git_hash: Some("cafef00d".into()),
+            })
+            .await
+            .unwrap_err();
+        match err {
+            LibsqlError::DuplicateGitHash {
+                git_hash,
+                existing_snapshot,
+                ..
+            } => {
+                assert_eq!(git_hash, "cafef00d");
+                assert_eq!(existing_snapshot, Snapshot::committed(3).unwrap().value());
+            }
+            other => panic!("expected DuplicateGitHash, got {other:?}"),
+        }
+
+        // ZERO writes: the band-3 working row is still OPEN at working(3,1)...
+        let (_total, open, open_start) = row_state(&store, id_of(&a, "n2").as_str()).await;
+        assert_eq!(open, 1);
+        assert_eq!(open_start, Some(Snapshot::working(3, 1).unwrap().value()));
+        // ...and the mapping still carries the hash exactly once (no committed(4)).
+        let rows = store.snapshot_versions(&a).await.expect("mapping read");
+        assert_eq!(
+            rows.iter()
+                .filter(|m| m.git_hash.as_deref() == Some("cafef00d"))
+                .count(),
+            1,
+            "the hash maps to exactly ONE committed ordinal"
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|m| m.snapshot == Snapshot::committed(4).unwrap()),
+            "no phantom committed(4) mapping on the reject"
+        );
     }
 
     /// A mid-session delete of a COMMITTED node: its closed committed-band row

@@ -548,6 +548,14 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::InvalidTimeout { .. } => StatusCode::BAD_REQUEST,
                     SettingsError::PromptNotFound { .. }
                     | SettingsError::LspNotRegistered { .. } => StatusCode::NOT_FOUND,
+                    // Refcounted trust-reserve CAS races (F2): a rival artifact
+                    // already pinned the root, the trusted row vanished in the
+                    // gate->reserve window, or a double-release/settle hit a
+                    // reservation the caller never held. All are concurrent-state
+                    // conflicts on a well-formed request → 409, distinct from a
+                    // malformed 400 or an absent-row 404.
+                    SettingsError::TrustReserveLost { .. }
+                    | SettingsError::TrustReleaseNotHeld { .. } => StatusCode::CONFLICT,
                     SettingsError::UnsupportedSchemaVersion { .. }
                     | SettingsError::CorruptRow(_)
                     | SettingsError::Backend(_)

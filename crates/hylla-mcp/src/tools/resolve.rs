@@ -459,12 +459,28 @@ fn scheme_present(mappings: &[SnapshotVersion], scheme: VersionScheme) -> bool {
 
 /// The recorded snapshot of the mapping whose `git_hash` equals `git_hash`.
 ///
+/// First-match is UNIQUE-match by construction: the hash->ordinal mapping is
+/// INJECTIVE (write-once per hash, DL-82(3)), enforced at every write door
+/// ([`hylla_storage::StorageError::DuplicateGitHash`] +
+/// [`GddToolError::NoOpSession`] on the GDD-commit path), so no two rows can
+/// share a hash. A `debug_assert` locks that invariant here — a second match
+/// would mean a corrupt/non-injective mapping that first-match would silently
+/// mask, so it panics loud in test/dev rather than resolving ambiguously.
+///
 /// # Errors
 /// [`ResolveError::GitHashNotFound`] when no row carries that hash.
 fn resolve_git_hash(
     mappings: &[SnapshotVersion],
     git_hash: &str,
 ) -> Result<Snapshot, ResolveError> {
+    debug_assert!(
+        mappings
+            .iter()
+            .filter(|m| m.git_hash.as_deref() == Some(git_hash))
+            .count()
+            <= 1,
+        "non-injective git_hash->snapshot mapping for {git_hash} — write-once invariant violated"
+    );
     mappings
         .iter()
         .find(|m| m.git_hash.as_deref() == Some(git_hash))
@@ -803,6 +819,55 @@ mod tests {
         // snapshot (hash→snapshot, per resolve_git_hash_range, unbroken).
         let by_hash = resolve_git_hash_range(&mixed, Some("git2"), None).unwrap();
         assert_eq!(by_hash.lower, Some(Snapshot::committed(2).unwrap()));
+    }
+
+    /// D5c: a GRAPH-ONLY promote records a `git_hash: None` mapping row (a
+    /// mode-2-only session mints no commit). Such a row is INERT to git-hash
+    /// resolution: a real hash still resolves to its own row, and NO hash query
+    /// (including one that does not exist) can ever match the hashless row —
+    /// `as_of git_hash` is unaffected by graph-only version boundaries.
+    #[test]
+    fn git_hash_resolution_ignores_hashless_graph_only_rows() {
+        // committed(2) is a D5c graph-only boundary (version + git_hash both
+        // None), sandwiched between two file-backed hashed commits.
+        let mixed = vec![
+            SnapshotVersion {
+                snapshot: Snapshot::committed(1).unwrap(),
+                version: None,
+                label: None,
+                git_hash: Some("filehash1".to_string()),
+            },
+            SnapshotVersion {
+                snapshot: Snapshot::committed(2).unwrap(),
+                version: None,
+                label: None,
+                git_hash: None,
+            },
+            SnapshotVersion {
+                snapshot: Snapshot::committed(3).unwrap(),
+                version: None,
+                label: None,
+                git_hash: Some("filehash3".to_string()),
+            },
+        ];
+        // The hashed rows resolve to their own snapshots — the interleaved
+        // hashless row neither shadows nor mis-orders them.
+        assert_eq!(
+            resolve_git_hash(&mixed, "filehash1").unwrap(),
+            Snapshot::committed(1).unwrap()
+        );
+        assert_eq!(
+            resolve_git_hash(&mixed, "filehash3").unwrap(),
+            Snapshot::committed(3).unwrap()
+        );
+        // A hash that matches nothing is GitHashNotFound — the None row is never
+        // a spurious match (`git_hash.as_deref() == Some(q)` can't equal a None).
+        assert_eq!(
+            resolve_git_hash(&mixed, "missing").unwrap_err(),
+            ResolveError::GitHashNotFound {
+                git_hash: "missing".to_string()
+            }
+        );
     }
 
     #[test]

@@ -34,10 +34,11 @@ use futures::StreamExt as _;
 use hylla_concept::handlers::corpus_concept_namespace;
 use hylla_gdd::reingest::reingest_intersection_working_set;
 use hylla_gdd::resolve::InMemoryLocatorResolver;
-use hylla_gdd::{CoordinatorError, EditResult, Lang, ReingestError};
+use hylla_gdd::{AppliedEdit, CoordinatorError, EditResult, Lang, ReingestError};
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeError, EdgeFamily, EdgeQuery, HashHex, Locator, Node,
-    NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotWindow, Validate,
+    NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
+    Validate,
 };
 use hylla_settings::{TrustBinding, TrustDecision};
 use hylla_storage::{
@@ -158,16 +159,22 @@ pub(crate) enum GddWriteLeg {
     File(GraphEditLegTag),
     /// A mode-2 graph-only leg.
     Meta(GraphMetaLegTag),
+    /// The D5b `hylla_gdd_commit` session-commit leg — its own `#[tool]`, no
+    /// shared data enum, so a single unit variant carries it into the matrix
+    /// (a new stand-alone gated write tool lands here, compile-loud).
+    Commit,
 }
 
 #[cfg(test)]
 impl GddWriteLeg {
-    /// Every gated write leg — file legs then mode-2 legs, both enum-derived.
+    /// Every gated write leg — file legs, then mode-2 legs, then the standalone
+    /// commit leg; all enum-derived so a new leg is compile-forced in.
     pub(crate) fn all() -> impl Iterator<Item = GddWriteLeg> {
         GraphEditLegTag::ALL
             .into_iter()
             .map(GddWriteLeg::File)
             .chain(GraphMetaLegTag::ALL.into_iter().map(GddWriteLeg::Meta))
+            .chain(std::iter::once(GddWriteLeg::Commit))
     }
 
     /// The wire `leg` discriminant string (for assertion messages).
@@ -175,6 +182,7 @@ impl GddWriteLeg {
         match self {
             Self::File(f) => f.wire_tag(),
             Self::Meta(m) => m.wire_tag(),
+            Self::Commit => "gdd_commit",
         }
     }
 }
@@ -189,12 +197,36 @@ impl GddWriteLeg {
 /// leaves a stale pin — only a genuine WRITE failure holds one (released).
 #[derive(Debug)]
 pub(crate) enum TofuPlan {
-    /// Nothing to reserve — already bound to this artifact, or the exempt corpus
-    /// sentinel. [`HyllaServer::reserve`] is a no-op.
+    /// A locator-LESS target with no filesystem path to reserve or re-check (a
+    /// pure no-op, e.g. a metadata update on a node that has no file locator).
+    /// A trusted repo target — bound or unbound — is a [`TofuPlan::Reservable`]
+    /// instead, so its write-time authority re-check (F4) still runs.
     NoBind,
-    /// A TRUSTED-but-UNBOUND root: [`HyllaServer::reserve`] CAS-binds it
-    /// first-write-wins just before the write.
-    Reservable(Utf8PathBuf),
+    /// A TRUSTED root the leg must reserve — either UNBOUND (the acquire TOFU-binds
+    /// it) or already bound to THIS artifact (the acquire bumps the refcount so a
+    /// concurrent same-artifact co-holder keeps the binding alive, F2).
+    /// [`HyllaServer::reserve`] acquires just before the write. Carries BOTH the
+    /// matched ancestor `root` (the granularity the refcount pins) AND the
+    /// canonical write `target` (F1, sol): the acquire holds the root, but the
+    /// write-time authority re-check is owed for the TARGET — a subtree deny
+    /// landing deeper than `root` yet still an ancestor of `target` in the
+    /// gate->reserve window must reject, which rechecking only the ancestor `root`
+    /// (its own decision unchanged) would silently miss.
+    Reservable {
+        /// The matched trusted ANCESTOR the first-write CAS binds.
+        root: Utf8PathBuf,
+        /// The canonical write TARGET whose EFFECTIVE decision `reserve` rechecks.
+        target: Utf8PathBuf,
+    },
+    /// The binding-EXEMPT corpus sentinel on a trusted root: NO first-write CAS
+    /// and NO artifact-binding match (a root bound to a real artifact still accepts
+    /// a corpus write), yet the trust DECISION MUST be re-checked at write time
+    /// (F4) — a revoke/deny landing in the gate->write window rejects. Carries the
+    /// canonical write TARGET for that DECISION-ONLY recheck (binding ignored).
+    /// Rechecking the deepest-ancestor decision of the TARGET (not merely the
+    /// matched root) catches a subtree-deny landing between gate and write, so
+    /// this is SAFER than a root-only recheck.
+    CorpusRecheck(Utf8PathBuf),
 }
 
 /// The outcome of a first-write TOFU RESERVE (F3/DL-82 + S1 reserve-before-write):
@@ -202,13 +234,14 @@ pub(crate) enum TofuPlan {
 /// immediately BEFORE its first disk/graph write, so a LOSING artifact is rejected
 /// pre-mutation (the S1 committed-loser-mutation fix — never bind post-write).
 /// Threaded to the leg's write path:
-/// - [`TofuReservation::Held`] = THIS call won the fresh CAS reserve; on a FAILED
-///   write the leg conditionally RELEASES it ([`HyllaServer::release_reservation`])
-///   so no stale self-pin lingers (residue bounded to a crash between reserve and
-///   release);
-/// - [`TofuReservation::Nothing`] = no reserve to undo (already bound to this
-///   artifact, the exempt corpus sentinel, or a lost race the winner idempotently
-///   pinned to us).
+/// - [`TofuReservation::Held`] = THIS call HOLDS a refcounted reserve on the root
+///   (a fresh TOFU bind OR a same-artifact refcount bump, F2); the leg settles it
+///   on completion — [`HyllaServer::release_reservation`] on a PRE-mutation
+///   failure (decrement, maybe-unbind) or
+///   [`HyllaServer::settle_durable_reservation`] on a durable/successful leg
+///   (permanent pin);
+/// - [`TofuReservation::Nothing`] = no reserve to settle (the exempt corpus
+///   sentinel, or a locator-less no-op target).
 #[derive(Debug)]
 pub(crate) enum TofuReservation {
     /// No reserve was taken — nothing to release.
@@ -392,6 +425,186 @@ pub(crate) enum GddToolError {
         /// The `artifact_id` the refused write named.
         requested_artifact: String,
     },
+    /// D5b `hylla_gdd_commit`: the target `repo_path` is not a git worktree
+    /// (gix `open` failed, or the repo is bare). A commit must stage from a
+    /// worktree, so an absent one fails LOUD before any promotion.
+    #[error("not a git worktree: {path:?}")]
+    NotAGitRepo {
+        /// The repo path that failed to open as a worktree.
+        path: String,
+    },
+    /// D5b `hylla_gdd_commit`: a gix object-db / ref / tree / index / status op
+    /// failed. gix surfaces a dozen distinct error types across the commit
+    /// pipeline; they collapse to ONE variant carrying the `stage` + rendered
+    /// message (message = provenance only — the caller branches on the VARIANT,
+    /// never string-matches the text), mirroring [`Self::Session`]'s
+    /// bage-collapse idiom.
+    #[error("git {stage} failed: {detail}")]
+    Git {
+        /// Which pipeline stage produced the failure (`status`/`commit`/…).
+        stage: &'static str,
+        /// The rendered gix error (provenance; never matched on). Named `detail`
+        /// (not `source`) so thiserror does not treat this `String` as a nested
+        /// `std::error::Error` source.
+        detail: String,
+    },
+    /// D5b `hylla_gdd_commit`: the worktree carries dirty paths OUTSIDE the
+    /// session's touched set — committing them would launder unreviewed changes
+    /// into the promoted snapshot. Fail LOUD listing them; the caller cleans
+    /// them or re-invokes with `allow_dirty:true` (which STILL stages only the
+    /// session paths, never the laundered ones). Mirrors the ingest
+    /// dirty-tree-reject idiom (DL-82 ruling 4).
+    #[error("dirty tree: {} path(s) outside the session working set: {paths:?}", paths.len())]
+    DirtyTree {
+        /// The repo-relative dirty paths not attributable to this session.
+        paths: Vec<String>,
+    },
+    /// D5b/D5c `hylla_gdd_commit`: NO open working-band row of ANY kind exists
+    /// for the session — no file node AND (D5c) no locator-less graph node/edge.
+    /// Promoting an empty band would mint a phantom committed version, so it
+    /// fails LOUD rather than advancing head silently. Also the guard that makes
+    /// a DOUBLE commit a no-op reject (after a success the band's rows are
+    /// committed, so the second call finds no working rows) — distinct from the
+    /// orphan RETRY path, whose working rows are still open (promote rolled back).
+    #[error("nothing to commit: no open working-band rows for artifact {artifact:?}")]
+    NothingToCommit {
+        /// The artifact whose working band held no committable rows.
+        artifact: String,
+    },
+    /// D5b `hylla_gdd_commit`: no git author/committer identity is wired
+    /// ([`crate::HyllaServer::with_commit_identity`], from hylla-config).
+    /// `commit_as` stamps an EXPLICIT signature (never a gitconfig read), so an
+    /// unset identity is a fail-loud reject, NEVER a silent default.
+    #[error("commit identity unset: hylla-config git identity (name/email) required")]
+    CommitIdentityUnset,
+    /// D5b `hylla_gdd_commit`: the commit message was empty / whitespace-only. A
+    /// blank message is a caller bug (a promoted version must carry a provenance
+    /// message), not a silent empty-message commit.
+    #[error("empty commit message: hylla_gdd_commit requires a non-blank message")]
+    EmptyCommitMessage,
+    /// D5b `hylla_gdd_commit`: the git commit LANDED but the storage
+    /// [`hylla_storage::Storage::promote_working`] promotion that records its
+    /// hash->ordinal mapping FAILED — an orphan commit now exists on the branch.
+    /// Carries the commit hash so a RETRY is idempotent: re-invoking finds the
+    /// worktree clean (target tree == HEAD tree), REUSES this hash without
+    /// recommitting, and the write-once mapping records on the retry's promote.
+    #[error(
+        "promote after commit {commit} failed (orphan commit — retry with the same call is idempotent): {source}"
+    )]
+    PromoteAfterCommit {
+        /// The landed git commit hash (retry reuses it, never recommits).
+        commit: String,
+        /// The underlying promote failure.
+        #[source]
+        source: hylla_storage::StorageError,
+    },
+    /// D5b `hylla_gdd_commit`: the git worktree's checked-out branch does NOT
+    /// match the `branch` the commit targets (or HEAD is DETACHED). The commit
+    /// lands on git's currently-checked-out ref, but the hash->ordinal mapping
+    /// is recorded under the artifact's `(artifact_id, branch)` key — a mismatch
+    /// would silently desync the graph branch from git (the promoted snapshot's
+    /// commit would live on a DIFFERENT git branch, or an orphaned detached
+    /// commit lost on the next checkout). Fail LOUD BEFORE staging: the operator
+    /// checks out the target branch, or names the branch actually checked out.
+    /// `actual` is `None` for a detached HEAD (no branch ref to land on).
+    #[error(
+        "git branch mismatch: worktree HEAD is on {actual:?} but the commit targets branch {expected:?}"
+    )]
+    GitBranchMismatch {
+        /// The `branch` the commit (and its hash->ordinal mapping) targets.
+        expected: String,
+        /// The git worktree's checked-out branch short-name, or `None` if HEAD
+        /// is detached.
+        actual: Option<String>,
+    },
+    /// D5b `hylla_gdd_commit`: the session's net disk bytes equal the committed
+    /// tree (an edit-then-revert) AND the working rows carry NO graph delta, so the
+    /// git leg REUSED HEAD's hash — and that hash is ALREADY recorded in the
+    /// write-once `snapshot_versions` mapping. Promoting now would map ONE git
+    /// commit to TWO committed ordinals (a non-injective hash->ordinal mapping that
+    /// silently masks `as_of git_hash` first-match temporal resolution) for ZERO
+    /// gain. Fail LOUD with ZERO promote. DISTINCT from (a) the orphan-RETRY path,
+    /// whose reused hash is NOT yet mapped (its promote never succeeded) — that
+    /// path proceeds and records the mapping; and (b) a byte-unchanged session that
+    /// DOES carry a graph delta (`update_metadata` on a located node, add/remove
+    /// edge) — that promotes HASHLESS instead (see `session_has_graph_delta`),
+    /// never rejected here.
+    #[error(
+        "no-op session: net bytes unchanged; commit {commit} already maps to committed snapshot \
+         {snapshot} — nothing new to promote"
+    )]
+    NoOpSession {
+        /// The reused (already-recorded) HEAD commit hash.
+        commit: String,
+        /// The committed snapshot (packed `i64`) that hash already maps to.
+        snapshot: i64,
+    },
+    /// D5b `hylla_gdd_commit`: minting a NEW commit onto a git HEAD whose hash is
+    /// NOT in the artifact's `snapshot_versions` mapping WHILE the artifact
+    /// already HAS mapped history — HEAD is an ORPHAN (a prior commit whose
+    /// promote failed, then further edits changed the tree so the idempotent
+    /// tree==base retry can no longer reuse it — sol MINOR) or an EXTERNAL commit
+    /// (reconcile territory, HYLLA.md). Building the new version on it would bury
+    /// the unmapped commit permanently (`as_of git_hash:<orphan>` resolves
+    /// `GitHashNotFound` forever). Fail LOUD: reconcile/abandon the orphan first,
+    /// never silently forfeit its hash->ordinal mapping. (The FIRST-ever commit
+    /// on a repo with NO hylla mapping history is exempt — a legitimate initial
+    /// or on-external-base commit — so this fires only once mapped history
+    /// exists.)
+    #[error(
+        "git HEAD {head} is not in the artifact's snapshot_versions mapping (orphan/external \
+         commit) — reconcile it before committing a new version onto it"
+    )]
+    UnmappedGitHead {
+        /// The unmapped HEAD commit hash the new commit would be parented on.
+        head: String,
+    },
+    /// F2 (sol r3 finding 4): a write leg SUCCEEDED (its mutation LANDED durably),
+    /// but promoting the in-flight reserve to the permanent durable TOFU pin
+    /// ([`TrustGate::settle_durable`]) failed with a driver error. Durability
+    /// establishment is a CORRECTNESS step, never best-effort — so this surfaces
+    /// LOUD instead of being swallowed behind a reported success. The mutation is
+    /// NOT rolled back (it is durable), and the binding is RETAINED (the leg's
+    /// `reserve_refs` stays `> 0`, which blocks the unbind guard; there is no boot
+    /// auto-reap) — so rivals are LOCKED OUT and there is NO authority hole while
+    /// the row sits `reserve_refs > 0, bound_durable = 0`.
+    ///
+    /// Recovery (sol r3 re-QA finding 7): do NOT run `hylla trust repair` for this
+    /// root — repair NULLs the `artifact_id` of every `bound_durable = 0` row (it
+    /// cannot tell a crashed pre-write lease from this durably-WRITTEN-but-unsettled
+    /// one), which would hand a root this artifact wrote under to a rival. The pin
+    /// is conservative-safe as-is; a dedicated re-settle surface (mark the pending
+    /// root durable WITHOUT re-driving the mutation) is a roadmap gap
+    /// (docs/DEFERRED.md) — until then the retained `reserve_refs > 0` protects the
+    /// binding.
+    #[error(
+        "durable trust settle failed for root {root} AFTER the mutation landed \
+         (mutation is durable; binding retained via reserve_refs > 0 — do NOT run \
+         `hylla trust repair`, it would unbind this written root): {source}"
+    )]
+    DurableSettleFailed {
+        /// The trusted root whose durable-pin promotion failed.
+        root: String,
+        /// The underlying settle driver failure.
+        #[source]
+        source: hylla_settings::SettingsError,
+    },
+}
+
+impl GddToolError {
+    /// TRUE iff this failure occurred AFTER a git commit already LANDED (HEAD
+    /// advanced, repo mutated) — i.e. the git write is durable and only a
+    /// following storage step failed. The TOFU reservation-settle
+    /// (`settle_reservations`) consults this to KEEP the trusted-root
+    /// binding on such failures (F3): the artifact demonstrably wrote to the root,
+    /// so unbinding it would let a rival claim the root and build on our orphan
+    /// commit. Currently the sole post-git-write variant is
+    /// [`GddToolError::PromoteAfterCommit`]; the graph-only / net-no-op / reused-HEAD
+    /// promote faults propagate as plain `Session`/`Storage`-wrapped errors BEFORE
+    /// any git commit (never this variant), so they correctly still release.
+    fn landed_git_write(&self) -> bool {
+        matches!(self, GddToolError::PromoteAfterCommit { .. })
+    }
 }
 
 impl From<CoordinatorError> for GddToolError {
@@ -411,6 +624,23 @@ impl From<CoordinatorError> for GddToolError {
     }
 }
 
+/// F3 (sol r2): TRUE iff a bage `apply_edit` outcome represents a DURABLE on-disk
+/// mutation — either it SUCCEEDED (`Ok`: bytes written + read-back verified) or it
+/// failed AFTER the commit already wrote the file
+/// ([`CoordinatorError::PostEditRead`]/[`CoordinatorError::PostEditDrift`] both
+/// read-back/verify the POST-write bytes). A prepare/commit reject (region
+/// conflict, drift, WAL fault) rolls the plan back with NO disk change → FALSE. The
+/// reserve-settle consults this to RETAIN the trusted-root pin on ANY post-mutation
+/// edit failure (never release a root the artifact demonstrably wrote under to a
+/// rival), where the generic `Session`-wrapped error type alone cannot tell a
+/// pre-write reject from a post-write fault.
+fn applied_landed_disk(applied: &Result<AppliedEdit, CoordinatorError>) -> bool {
+    matches!(
+        applied,
+        Ok(_) | Err(CoordinatorError::PostEditRead { .. } | CoordinatorError::PostEditDrift { .. })
+    )
+}
+
 impl From<GddToolError> for rmcp::ErrorData {
     fn from(err: GddToolError) -> Self {
         match err {
@@ -426,6 +656,69 @@ impl From<GddToolError> for rmcp::ErrorData {
                 e.to_string(),
                 Some(serde_json::json!({ "hylla_error": "trust_binding_mismatch" })),
             ),
+            // D5b caller-fault rejects → `invalid_params` with stable machine
+            // tags so a bound client branches on the tag, never the message.
+            e @ GddToolError::DirtyTree { .. } => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({ "hylla_error": "dirty_tree" })),
+            ),
+            e @ GddToolError::NothingToCommit { .. } => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({ "hylla_error": "nothing_to_commit" })),
+            ),
+            e @ GddToolError::CommitIdentityUnset => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({ "hylla_error": "commit_identity_unset" })),
+            ),
+            e @ GddToolError::EmptyCommitMessage => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({ "hylla_error": "empty_commit_message" })),
+            ),
+            e @ GddToolError::GitBranchMismatch { .. } => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({ "hylla_error": "git_branch_mismatch" })),
+            ),
+            e @ GddToolError::NoOpSession { .. } => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({ "hylla_error": "no_op_session" })),
+            ),
+            e @ GddToolError::UnmappedGitHead { .. } => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({ "hylla_error": "unmapped_git_head" })),
+            ),
+            // F11 (sol MAJOR): the git commit LANDED but its promote failed — an
+            // orphan commit now exists whose recovery is an IDEMPOTENT retry with
+            // the SAME hash. That recovery is machine-driven, so the wire error
+            // MUST carry a stable `hylla_error` tag AND the structured `commit`
+            // hash — never force a client to string-parse the human message off a
+            // bare `internal_error`. Stays `internal_error` (a genuine server-side
+            // fault, not caller-fault `invalid_params`), but now with a recovery
+            // payload. The Display string still names the hash for logs.
+            ref e @ GddToolError::PromoteAfterCommit { ref commit, .. } => {
+                rmcp::ErrorData::internal_error(
+                    e.to_string(),
+                    Some(serde_json::json!({
+                        "hylla_error": "promote_after_commit",
+                        "commit": commit,
+                    })),
+                )
+            }
+            // sol r3 finding 4: the mutation LANDED but the durable-pin promotion
+            // failed. Machine-flagged `mutation_landed` so a client never re-drives
+            // the write believing it was rejected — the pin is retained
+            // (`reserve_refs > 0`, rivals locked out). Recovery is a roadmap
+            // re-settle surface, NOT `hylla trust repair` (finding 7: repair would
+            // unbind this durably-written root); see `DurableSettleFailed` doc.
+            ref e @ GddToolError::DurableSettleFailed { ref root, .. } => {
+                rmcp::ErrorData::internal_error(
+                    e.to_string(),
+                    Some(serde_json::json!({
+                        "hylla_error": "durable_settle_failed",
+                        "mutation_landed": true,
+                        "root": root,
+                    })),
+                )
+            }
             other => rmcp::ErrorData::internal_error(other.to_string(), None),
         }
     }
@@ -683,6 +976,72 @@ pub struct GraphEditEdgeOutput {
     pub snapshot: i64,
 }
 
+/// Wire params for `hylla_gdd_commit` (D5b): the GDD-session commit + promote.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GddCommitParams {
+    /// The trusted git worktree the session edited (trust anchor + commit root).
+    pub repo_path: String,
+    /// The artifact whose working band is being committed.
+    pub artifact_id: String,
+    /// The artifact's branch.
+    pub branch: String,
+    /// The commit message stamped on the promoted commit.
+    pub message: String,
+    /// Allow committing while OTHER (non-session) paths are dirty in the tree.
+    /// Even when set, ONLY the session-touched paths are staged (anti-laundering
+    /// — the dirty non-session paths are never committed), DL-82 ruling 4.
+    #[serde(default)]
+    pub allow_dirty: bool,
+}
+
+/// `hylla_gdd_commit` output — the git commit hash + the storage
+/// [`hylla_storage::PromoteReport`] surfaced VERBATIM (NO SILENT CAPS,
+/// SPEC §1.1.22): every promote count the caller may need is passed through.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct GddCommitOutput {
+    /// The landed (or, on an idempotent retry, reused) git commit hash, or
+    /// `None` for a D5c GRAPH-ONLY promote: a mode-2-only session (add_node /
+    /// add_edge / remove_edge / update_metadata — no file legs) has nothing
+    /// file-backed to commit, so no git hash is minted and the `snapshot_versions`
+    /// row records `git_hash = None`. Fail-loud CLEAN — `None` is the explicit
+    /// graph-only signal, NEVER an empty-string sentinel.
+    pub commit: Option<String>,
+    /// The committed band `N+1` the working band promoted to — the version
+    /// ORDINAL the hash maps to in the write-once `snapshot_versions` table.
+    pub ordinal: i64,
+    /// The packed committed snapshot value (`committed(N+1)` i64) the mapping
+    /// was recorded at.
+    pub committed_snapshot: i64,
+    /// OPEN working rows re-stamped to committed (from `PromoteReport`).
+    pub rows_promoted: u64,
+    /// CLOSED working residue deleted (from `PromoteReport`).
+    pub residue_deleted: u64,
+    /// Pre-session closes re-stamped forward to the committed boundary (from
+    /// `PromoteReport`) — auditable, never silent (DL-71 ruling 3).
+    pub restamped_closes: u64,
+    /// OTHER live working bands co-resident at commit time (from
+    /// `PromoteReport`) — a loud multi-session signal, never silently swept.
+    pub other_working_bands: Vec<i64>,
+}
+
+impl GddCommitOutput {
+    /// Builds the tool output from a promote report + the optional commit hash
+    /// (`Some` = file-backed commit, `None` = D5c graph-only promote). ONE
+    /// construction site so the two promote paths stay field-identical — a new
+    /// `PromoteReport` passthrough field can never be wired on one path only.
+    fn from_report(commit: Option<String>, report: &hylla_storage::PromoteReport) -> Self {
+        Self {
+            commit,
+            ordinal: report.committed_snapshot.band(),
+            committed_snapshot: report.committed_snapshot.value(),
+            rows_promoted: report.rows_promoted,
+            residue_deleted: report.residue_deleted,
+            restamped_closes: report.restamped_closes,
+            other_working_bands: report.other_working_bands.clone(),
+        }
+    }
+}
+
 #[tool_router(router = gdd_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
     /// Runs one file-leg GDD edit op (SPEC §6.7.5/§6.7.6).
@@ -773,6 +1132,26 @@ impl HyllaServer {
             .map(Json)
             .map_err(rmcp::ErrorData::from)
     }
+
+    /// D5b: commits the GDD session's working band as one durable snapshot —
+    /// gix-commits the session-touched paths (explicit signature, no gitconfig)
+    /// THEN atomically promotes the working band, recording the commit
+    /// hash->ordinal mapping. The MVP sole commit surface (HYLLA.md §1: git
+    /// commits run THROUGH Hylla).
+    #[tool(
+        name = "hylla_gdd_commit",
+        description = "Commits the GDD session's working band: gix-commits the session-touched paths with an explicit signature (never gitconfig) then atomically promotes the working band to a committed snapshot, recording the commit hash->ordinal mapping. A mode-2-only session (add_node/add_edge/remove_edge/update_metadata, no file legs) promotes graph-only: no git commit is minted and `commit` is null. Rejects a tree dirty outside the session set unless allow_dirty (which still stages only session paths)."
+    )]
+    async fn hylla_gdd_commit_tool(
+        &self,
+        Parameters(params): Parameters<GddCommitParams>,
+    ) -> Result<Json<GddCommitOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_gdd_commit")?;
+        self.run_gdd_commit(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
 }
 
 impl HyllaServer {
@@ -804,6 +1183,10 @@ impl HyllaServer {
     ) -> Result<GraphEditOutput, GddToolError> {
         let artifact = ArtifactRef::new(&params.artifact_id, &params.branch)?;
         let scope = Scope::Artifact(artifact.clone());
+
+        // SHARED edit guard: excluded during a commit's scan->promote window
+        // (band-race close), but concurrent edits still race each other's CAS.
+        let _edit_guard = self.gdd_edit_guard(&artifact).await;
 
         match params.leg {
             GraphEditLeg::EditRegion { node_id, new_text } => {
@@ -888,21 +1271,30 @@ impl HyllaServer {
         // artifact loses the CAS and is rejected here, pre-mutation.
         let reservation = self.reserve(plan, &artifact).await?;
 
+        // Drive the edit through the server's ONE long-lived GDD coordinator (G2).
+        // Its shared `bage::session::Session` holds the per-file lock map that
+        // serializes a concurrent same-file edit behind this one — the second
+        // either waits and re-resolves under the lock or, if this one already
+        // rewrote the region, hard-rejects `RegionConflict`, never a silent
+        // interleave (SPEC §6.7.6.1). The resolver is request-scoped; the
+        // WAL-backed session lives on `HyllaServer`.
+        //
+        // F3 (sol r2): drive it OUT of the settle body so the settle learns whether
+        // bytes LANDED. `apply_edit`'s post-write variants
+        // (`PostEditRead`/`PostEditDrift`) mean the file was ALREADY rewritten — a
+        // subsequent re-ingest failure must RETAIN the trusted-root pin (never
+        // release it to a rival); a prepare/commit reject rolls back with NO disk
+        // change (`applied_landed_disk` = false → released).
+        let applied = self.gdd().apply_edit(&resolver, &node_id, new_text);
+        let mutated = applied_landed_disk(&applied);
+
         // S1: the whole post-reserve body runs inside one `async {…}` whose
         // `Result` routes through `settle_reservations`, so EVERY failure path —
         // the disk edit, the re-ingest node drain (`row?`), the locator
-        // `ok_or_else`, the working-set fold — releases the held reserve, not
-        // just the write arms (sol release-policy NIT).
+        // `ok_or_else`, the working-set fold — settles the held reserve (RELEASE on
+        // a pre-mutation failure, RETAIN once bytes landed).
         let outcome: Result<GraphEditOutput, GddToolError> = async {
-            // Drive the edit through the server's ONE long-lived GDD coordinator
-            // (G2). Its shared `bage::session::Session` holds the per-file lock
-            // map that serializes a concurrent same-file edit behind this one —
-            // the second either waits and re-resolves under the lock or, if this
-            // one already rewrote the region, hard-rejects `RegionConflict`,
-            // never a silent interleave (SPEC §6.7.6.1). The resolver is
-            // request-scoped (this call already knows the exact node it edits);
-            // the WAL-backed session is not, so it lives on `HyllaServer`.
-            let applied = self.gdd().apply_edit(&resolver, &node_id, new_text)?;
+            let applied = applied?;
             let edit_result = applied.result;
 
             // Intersection re-ingest (SPEC §6.7.5:1621-1623): one edit shifts the
@@ -959,7 +1351,7 @@ impl HyllaServer {
             })
         }
         .await;
-        self.settle_reservations(&[&reservation], &artifact, outcome)
+        self.settle_reservations(&[&reservation], &artifact, mutated, outcome)
             .await
     }
 
@@ -1015,15 +1407,24 @@ impl HyllaServer {
         // rival artifact loses the CAS and is rejected here, pre-mutation.
         let reservation = self.reserve(plan, &artifact).await?;
 
+        // Whole-file create through the same server-owned coordinator (G2): one
+        // durable WAL home + one per-file lock map for every leg. Runs AFTER the
+        // pre-check so the common reject never leaves created bytes behind.
+        //
+        // F3 (sol r2): driven OUT of the settle body so the settle learns whether
+        // bytes LANDED. `create_file` `Ok` = the new file is ON DISK; a subsequent
+        // `next_working`/locator/open failure must RETAIN the trusted-root pin
+        // (never release it to a rival). An `Exists`/format/parse reject writes
+        // NOTHING (`Ok` = false → released).
+        let created = self.gdd().create_file(&path, &content);
+        let mutated = created.is_ok();
+
         // S1: post-reserve body in one `async {…}` → `settle_reservations`, so a
         // failed create, the `next_working` read, the locator build, OR the graph
-        // open all release the held reserve identically (sol release-policy NIT).
+        // open all settle the held reserve (RELEASE pre-mutation, RETAIN once the
+        // file landed).
         let outcome: Result<GraphEditOutput, GddToolError> = async {
-            // Whole-file legs run through the same server-owned coordinator (G2):
-            // one durable WAL home + one per-file lock map for every leg. Runs
-            // AFTER the pre-check so the common reject never leaves created bytes
-            // behind.
-            let edit = self.gdd().create_file(&path, &content)?;
+            let edit = created?;
 
             // Open ABOVE any CLOSED history this identity already holds in the
             // band (a prior create→delete on the same path), not blindly at seq
@@ -1061,7 +1462,7 @@ impl HyllaServer {
             Ok(whole_file_output(node_id, &edit))
         }
         .await;
-        self.settle_reservations(&[&reservation], &artifact, outcome)
+        self.settle_reservations(&[&reservation], &artifact, mutated, outcome)
             .await
     }
 
@@ -1145,42 +1546,45 @@ impl HyllaServer {
         // (the graph close) — a rival artifact loses the CAS, rejected pre-mutation.
         let reservation = self.reserve(plan, &artifact).await?;
 
-        // Graph close BEFORE the disk unlink: a rejected working-band fold leaves
-        // the file present AND the node open — never a stranded unlink. Empty when
-        // no graph node exists under the path (a bare on-disk file); then only the
-        // unlink runs and no graph reject is possible.
-        if !ops.is_empty()
-            && let Err(e) = self
-                .storage()
-                .advance_working_set(ops)
-                .await
-                .map_err(map_working_set_err)
-        {
-            // S1: release the pre-write reserve on the failed graph close.
-            self.release_reservation(&reservation, &artifact).await;
-            return Err(e);
-        }
-
-        // Disk unlink LAST — only after the graph close committed. bage re-checks
-        // the drift gate under its per-file lock; an external writer racing the
-        // tiny window since `verify_raw_hash` is the file-first residual every leg
-        // tolerates (V7 reconcile backstop), never a single-writer divergence.
-        let deleted = match self.gdd().delete_file(&path, &expected_raw_hash) {
-            Ok(d) => d,
-            Err(e) => {
-                // S1: release the pre-write reserve on the failed unlink.
-                self.release_reservation(&reservation, &artifact).await;
-                return Err(e.into());
+        // The graph close is the DURABLE mutation (sol r3 finding 2): once it lands,
+        // a following disk-unlink failure must RETAIN the pin (the graph already
+        // advanced), never release it to a rival. Track it so `settle_reservations`
+        // discriminates a post-close unlink failure (RETAIN) from a graph-close
+        // failure (RELEASE — nothing durable).
+        let mut graph_closed = false;
+        let outcome: Result<GraphEditOutput, GddToolError> = async {
+            // Graph close BEFORE the disk unlink: a rejected working-band fold
+            // leaves the file present AND the node open — never a stranded unlink.
+            // Empty when no graph node exists under the path (a bare on-disk file);
+            // then only the unlink runs and no graph reject is possible.
+            if !ops.is_empty() {
+                self.storage()
+                    .advance_working_set(ops)
+                    .await
+                    .map_err(map_working_set_err)?;
+                graph_closed = true;
             }
-        };
 
-        Ok(GraphEditOutput {
-            node_id: String::new(),
-            path: deleted.path,
-            changed_start: 0,
-            changed_end: 0,
-            new_region_hash: String::new(),
-        })
+            // Disk unlink LAST — only after the graph close committed. bage
+            // re-checks the drift gate under its per-file lock; an external writer
+            // racing the tiny window since `verify_raw_hash` is the file-first
+            // residual every leg tolerates (V7 reconcile backstop), never a
+            // single-writer divergence.
+            let deleted = self.gdd().delete_file(&path, &expected_raw_hash)?;
+
+            Ok(GraphEditOutput {
+                node_id: String::new(),
+                path: deleted.path,
+                changed_start: 0,
+                changed_end: 0,
+                new_region_hash: String::new(),
+            })
+        }
+        .await;
+        // RETAIN when the graph close landed (durable) — a post-close unlink
+        // failure keeps the pin; a pre-close failure releases it.
+        self.settle_reservations(&[&reservation], &artifact, graph_closed, outcome)
+            .await
     }
 
     /// The `move_file` leg: drift-gated relocate through the Coordinator, then a
@@ -1247,17 +1651,26 @@ impl HyllaServer {
             }
         };
 
+        // V7: the disk relocate precedes the uncommitted graph fold below; a
+        // source-row drift between the `open_nodes_at` read and the atomic fold is
+        // refused LOUD (`WorkingAdvance`) after the relocate landed — the same
+        // file-first residual `edit_region` accepts. Full two-phase rollback is
+        // routed to V7 (F2), out of scope here.
+        //
+        // F3 (sol r2): driven OUT of the settle body so the settle learns whether
+        // bytes LANDED. `move_file` `Ok` = the relocate is ON DISK; a subsequent
+        // `next_working`/locator/fold failure must RETAIN BOTH trusted-root pins
+        // (never release to a rival). A drift/Exists/NotFound reject moves NOTHING
+        // (`Ok` = false → released).
+        let moved = self.gdd().move_file(&from, &to, &expected_raw_hash);
+        let mutated = moved.is_ok();
+
         // S1: post-reserve body (BOTH reserves won) in one `async {…}` →
         // `settle_reservations`, so the relocate, the `next_working` read, the
-        // locator builds, the source `ok_or_else`, AND the fold each release BOTH
-        // held reserves identically (sol release-policy NIT).
+        // locator builds, the source `ok_or_else`, AND the fold each settle BOTH
+        // held reserves (RELEASE pre-mutation, RETAIN once the relocate landed).
         let outcome: Result<GraphEditOutput, GddToolError> = async {
-            // V7: the disk relocate precedes the uncommitted graph fold below; a
-            // source-row drift between the `open_nodes_at` read and the atomic
-            // fold is refused LOUD (`WorkingAdvance`) after the relocate landed —
-            // the same file-first residual `edit_region` accepts. Full two-phase
-            // rollback is routed to V7 (F2), out of scope here.
-            let moved = self.gdd().move_file(&from, &to, &expected_raw_hash)?;
+            let moved = moved?;
 
             // The destination identity may hold CLOSED history (a move INTO a
             // previously-deleted path): `to_id` rides as a `fresh_ids` consult so
@@ -1315,8 +1728,13 @@ impl HyllaServer {
             Ok(whole_file_output(to_id, &moved.dest))
         }
         .await;
-        self.settle_reservations(&[&reservation_from, &reservation_to], &artifact, outcome)
-            .await
+        self.settle_reservations(
+            &[&reservation_from, &reservation_to],
+            &artifact,
+            mutated,
+            outcome,
+        )
+        .await
     }
 
     /// The `add_node` leg: mints ONE graph-only working-band node (no file leg,
@@ -1341,6 +1759,9 @@ impl HyllaServer {
             params.branch.as_deref(),
         )?;
         self.enforce_write_binding(&artifact)?;
+        // SHARED edit guard: excluded during a commit's scan->promote window
+        // (band-race close), but concurrent edits still race each other's CAS.
+        let _edit_guard = self.gdd_edit_guard(&artifact).await;
         // S1: the trust DECISION runs here; the first-write CAS is deferred to
         // `reserve` just before the advance (so the scope/Exists rejects below
         // never leave a pin).
@@ -1383,23 +1804,26 @@ impl HyllaServer {
             version: SnapshotWindow::open(start),
             enrichment: None,
         };
-        let reports = match self
-            .storage()
-            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node })])
+        // S1: route the atomic mint through `settle_reservations` — Ok RETAINS the
+        // pin as the durable TOFU claim (sol r3 finding 2: the success path MUST
+        // settle, else the next open reaps the never-settled ref), a rejected
+        // (atomic) advance RELEASES it (nothing landed). No `durable_mutation`
+        // flag: the single advance is all-or-nothing, so Ok-vs-Err is the whole
+        // discriminator.
+        let outcome: Result<GraphEditMetaOutput, GddToolError> = async {
+            let reports = self
+                .storage()
+                .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node })])
+                .await
+                .map_err(map_working_set_err)?;
+            Ok(GraphEditMetaOutput {
+                node_id: node_id.to_string(),
+                snapshot: reports[0].new_snapshot.value(),
+            })
+        }
+        .await;
+        self.settle_reservations(&[&reservation], &artifact, false, outcome)
             .await
-            .map_err(map_working_set_err)
-        {
-            Ok(r) => r,
-            Err(e) => {
-                // S1: release the pre-write reserve on the failed mint.
-                self.release_reservation(&reservation, &artifact).await;
-                return Err(e);
-            }
-        };
-        Ok(GraphEditMetaOutput {
-            node_id: node_id.to_string(),
-            snapshot: reports[0].new_snapshot.value(),
-        })
     }
 
     /// The `add_edge` leg: mints ONE graph-only working-band edge between two
@@ -1451,6 +1875,9 @@ impl HyllaServer {
             params.branch.as_deref(),
         )?;
         self.enforce_write_binding(&artifact)?;
+        // SHARED edit guard: excluded during a commit's scan->promote window
+        // (band-race close), but concurrent edits still race each other's CAS.
+        let _edit_guard = self.gdd_edit_guard(&artifact).await;
         // S1: the trust DECISION runs here; the first-write CAS is deferred to
         // `reserve` just before the advance (so the endpoint-grounding/validate
         // failures below never leave a pin — the F3 `failed_write_does_not_pin`
@@ -1504,54 +1931,49 @@ impl HyllaServer {
         // rival artifact loses the CAS and is rejected here, pre-mutation.
         let reservation = self.reserve(plan, &artifact).await?;
 
-        // Compute the mint outcome (with the single in-band re-add retry), then
-        // release the pre-write reserve on ANY failure path (S1) before propagating.
-        let outcome: Result<Vec<_>, GddToolError> = match self
-            .storage()
-            .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
-                edge: first_edge,
-            })])
-            .await
-        {
-            Ok(reports) => Ok(reports),
-            Err(StorageError::WorkingEdgeAdvance { conflict, .. })
-                if matches!(*conflict, WorkingEdgeConflict::BackwardOpen { .. }) =>
+        // S1: the mint (with the single in-band re-add retry) + output build run
+        // inside one `async {…}` routed through `settle_reservations` — Ok RETAINS
+        // the pin as the durable TOFU claim (the success path MUST settle, sol r3
+        // finding 2: an unsettled ref is reaped on the next open), any reject
+        // RELEASES it (each advance is atomic — nothing landed).
+        let outcome: Result<GraphEditEdgeOutput, GddToolError> = async {
+            let reports = match self
+                .storage()
+                .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
+                    edge: first_edge,
+                })])
+                .await
             {
-                // Re-add-after-remove in-band: retry ONCE one seq past the closed
-                // window's boundary (bounded, deterministic).
-                let WorkingEdgeConflict::BackwardOpen { latest, .. } = *conflict else {
-                    unreachable!("guarded by the matches! above")
-                };
-                match Snapshot::working(next.band(), (latest % Snapshot::SCALE) + 1)
-                    .map_err(GddToolError::from)
-                    .and_then(build)
+                Ok(reports) => reports,
+                Err(StorageError::WorkingEdgeAdvance { conflict, .. })
+                    if matches!(*conflict, WorkingEdgeConflict::BackwardOpen { .. }) =>
                 {
-                    Ok(edge) => self
-                        .storage()
+                    // Re-add-after-remove in-band: retry ONCE one seq past the
+                    // closed window's boundary (bounded, deterministic).
+                    let WorkingEdgeConflict::BackwardOpen { latest, .. } = *conflict else {
+                        unreachable!("guarded by the matches! above")
+                    };
+                    let edge = Snapshot::working(next.band(), Snapshot::new(latest).seq() + 1)
+                        .map_err(GddToolError::from)
+                        .and_then(build)?;
+                    self.storage()
                         .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge })])
                         .await
-                        .map_err(map_working_set_err),
-                    Err(e) => Err(e),
+                        .map_err(map_working_set_err)?
                 }
-            }
-            Err(e) => Err(map_working_set_err(e)),
-        };
-        let reports = match outcome {
-            Ok(r) => r,
-            Err(e) => {
-                // S1: release the pre-write reserve on the failed edge mint.
-                self.release_reservation(&reservation, &artifact).await;
-                return Err(e);
-            }
-        };
-
-        Ok(GraphEditEdgeOutput {
-            from: from.to_string(),
-            to: to.to_string(),
-            edge_family: edge_family.as_str().to_string(),
-            relation_kind: params.relation_kind,
-            snapshot: reports[0].new_snapshot.value(),
-        })
+                Err(e) => return Err(map_working_set_err(e)),
+            };
+            Ok(GraphEditEdgeOutput {
+                from: from.to_string(),
+                to: to.to_string(),
+                edge_family: edge_family.as_str().to_string(),
+                relation_kind: params.relation_kind,
+                snapshot: reports[0].new_snapshot.value(),
+            })
+        }
+        .await;
+        self.settle_reservations(&[&reservation], &artifact, false, outcome)
+            .await
     }
 
     /// The `remove_edge` leg: closes a WORKING edge row staged this session
@@ -1575,6 +1997,9 @@ impl HyllaServer {
             params.branch.as_deref(),
         )?;
         self.enforce_write_binding(&artifact)?;
+        // SHARED edit guard: excluded during a commit's scan->promote window
+        // (band-race close), but concurrent edits still race each other's CAS.
+        let _edit_guard = self.gdd_edit_guard(&artifact).await;
         // S1: the trust DECISION runs here; the first-write CAS is deferred to
         // `reserve` just before the advance (so the endpoint/NotFound reads below
         // never leave a pin).
@@ -1642,27 +2067,26 @@ impl HyllaServer {
         // S1: RESERVE the trusted-root bind immediately before the advance — a
         // rival artifact loses the CAS and is rejected here, pre-mutation.
         let reservation = self.reserve(plan, &artifact).await?;
-        let reports = match self
-            .storage()
-            .advance_working_set(vec![WorkingSetOp::EdgeClose(close)])
+        // S1: route the atomic close through `settle_reservations` — Ok RETAINS the
+        // pin (durable TOFU claim; the success path MUST settle, sol r3 finding 2),
+        // a rejected (atomic) close RELEASES it (nothing landed).
+        let outcome: Result<GraphEditEdgeOutput, GddToolError> = async {
+            let reports = self
+                .storage()
+                .advance_working_set(vec![WorkingSetOp::EdgeClose(close)])
+                .await
+                .map_err(map_working_set_err)?;
+            Ok(GraphEditEdgeOutput {
+                from: from.to_string(),
+                to: to.to_string(),
+                edge_family: edge_family.as_str().to_string(),
+                relation_kind: params.relation_kind,
+                snapshot: reports[0].new_snapshot.value(),
+            })
+        }
+        .await;
+        self.settle_reservations(&[&reservation], &artifact, false, outcome)
             .await
-            .map_err(map_working_set_err)
-        {
-            Ok(r) => r,
-            Err(e) => {
-                // S1: release the pre-write reserve on the failed edge close.
-                self.release_reservation(&reservation, &artifact).await;
-                return Err(e);
-            }
-        };
-
-        Ok(GraphEditEdgeOutput {
-            from: from.to_string(),
-            to: to.to_string(),
-            edge_family: edge_family.as_str().to_string(),
-            relation_kind: params.relation_kind,
-            snapshot: reports[0].new_snapshot.value(),
-        })
     }
 
     /// The `update_metadata` leg: an IN-PLACE working-band advance of an
@@ -1686,6 +2110,9 @@ impl HyllaServer {
             params.branch.as_deref(),
         )?;
         self.enforce_write_binding(&artifact)?;
+        // SHARED edit guard: excluded during a commit's scan->promote window
+        // (band-race close), but concurrent edits still race each other's CAS.
+        let _edit_guard = self.gdd_edit_guard(&artifact).await;
         // Pure param validation BEFORE the reserve, so an empty update never takes
         // (and leaks) a pre-write CAS reserve.
         if params.name.is_none() && params.content.is_none() {
@@ -1733,28 +2160,28 @@ impl HyllaServer {
                 return Err(e);
             }
         };
-        let reports = match self
-            .storage()
-            .advance_working_set(vec![WorkingSetOp::Advance(WorkingAdvance {
-                node: new_node,
-                expected_snapshot,
-                expected_region_hash,
-            })])
+        // S1: route the atomic advance through `settle_reservations` for BOTH held
+        // reserves — Ok RETAINS them (durable TOFU claim; the success path MUST
+        // settle, sol r3 finding 2), a rejected (atomic) advance RELEASES both
+        // (nothing landed).
+        let outcome: Result<GraphEditMetaOutput, GddToolError> = async {
+            let reports = self
+                .storage()
+                .advance_working_set(vec![WorkingSetOp::Advance(WorkingAdvance {
+                    node: new_node,
+                    expected_snapshot,
+                    expected_region_hash,
+                })])
+                .await
+                .map_err(map_working_set_err)?;
+            Ok(GraphEditMetaOutput {
+                node_id: node_id.to_string(),
+                snapshot: reports[0].new_snapshot.value(),
+            })
+        }
+        .await;
+        self.settle_reservations(&[&reservation, &reservation_loc], &artifact, false, outcome)
             .await
-            .map_err(map_working_set_err)
-        {
-            Ok(r) => r,
-            Err(e) => {
-                // S1: release BOTH pre-write reserves on the failed advance.
-                self.release_reservation(&reservation, &artifact).await;
-                self.release_reservation(&reservation_loc, &artifact).await;
-                return Err(e);
-            }
-        };
-        Ok(GraphEditMetaOutput {
-            node_id: node_id.to_string(),
-            snapshot: reports[0].new_snapshot.value(),
-        })
     }
 
     /// The artifact's current COMMITTED band — the version index a whole-file
@@ -1887,19 +2314,24 @@ impl HyllaServer {
     /// `Trusted` decision is NOT sufficient on its own — the trusted ROOT is bound
     /// to a single `artifact_id` (branch OUT of the key, DL-82), and `artifact`
     /// (the leg's resolved target) MUST match it. Trusted sub-cases:
-    /// - bound to `artifact.artifact_id` → `Ok(NoBind)` (nothing to reserve);
     /// - bound to a DIFFERENT artifact → refuse with
     ///   [`GddToolError::TrustBindingMismatch`] naming BOTH (a trusted
     ///   `repo_path` can no longer write another artifact's rows);
-    /// - UNBOUND → `Ok(Reservable(root))`: the DECISION passes, and the first-write
-    ///   CAS is DEFERRED to [`HyllaServer::reserve`] just before the write (S1).
-    ///   The gate itself takes NO reserve, so a leg failing on a read/validation
+    /// - UNBOUND or bound to `artifact.artifact_id` → `Ok(Reservable{root,target})`:
+    ///   the DECISION passes, and the F2 refcounted acquire (bind-if-null OR
+    ///   same-artifact refcount bump) is DEFERRED to [`HyllaServer::reserve`] just
+    ///   before the write (S1). Routing the already-bound-to-me case through
+    ///   `reserve` too is load-bearing: a concurrent same-artifact leg must HOLD a
+    ///   ref so a co-holder's release cannot strand it (sol r2 finding-2). The
+    ///   gate itself takes NO reserve, so a leg failing on a read/validation
     ///   between here and the write never leaves a pin.
     /// - CORPUS SENTINEL (`__corpus__@concepts`, F3(c)): EXEMPT from binding — a
     ///   `corpus:true` leg trust-gates the `repo_path` (decision enforced) but
     ///   neither BINDS nor MATCHES the per-artifact binding, else corpus +
     ///   real-artifact edits under ONE root would be mutually exclusive. Any
-    ///   `Trusted` decision passes with `Ok(NoBind)`.
+    ///   `Trusted` decision passes with `Ok(CorpusRecheck)` (a write-time
+    ///   DECISION-only recheck, binding ignored — so a gate->write-window revoke
+    ///   still rejects).
     async fn trust_gate(
         &self,
         path: &str,
@@ -1917,26 +2349,31 @@ impl HyllaServer {
         // F3(c): corpus sentinel is binding-exempt (single-sourced vs the U2 ns).
         let is_corpus = artifact == &corpus_concept_namespace();
         match gate.binding(&canonical).await? {
-            // Corpus: any Trusted decision passes, bound or not, never binds.
-            TrustBinding::Trusted { .. } if is_corpus => Ok(TofuPlan::NoBind),
-            TrustBinding::Trusted {
-                bound_artifact: Some(bound),
-                ..
-            } if bound == requested => Ok(TofuPlan::NoBind),
+            // Corpus: any Trusted decision passes, bound or NOT, never binds — it is
+            // binding-EXEMPT, so `reserve` must NOT re-check its artifact binding
+            // (a root bound to a real artifact still accepts a corpus write). But it
+            // STILL owes an F4 DECISION-only recheck at write time (a revoke in the
+            // gate->write window must reject) — `CorpusRecheck` carries the root so
+            // `reserve` re-reads the decision while IGNORING the binding.
+            TrustBinding::Trusted { .. } if is_corpus => Ok(TofuPlan::CorpusRecheck(canonical)),
+            // Bound to a DIFFERENT artifact → rival lockout, refuse up front.
             TrustBinding::Trusted {
                 root,
                 bound_artifact: Some(bound),
-            } => Err(GddToolError::TrustBindingMismatch {
+            } if bound != requested => Err(GddToolError::TrustBindingMismatch {
                 root: root.into_string(),
                 bound_artifact: bound,
                 requested_artifact: requested.to_string(),
             }),
-            // Trusted but UNBOUND → plan a reserve; the CAS fires in `reserve`
-            // just before the write (S1), never here.
-            TrustBinding::Trusted {
+            // Trusted AND (unbound OR bound to THIS artifact) → plan a refcounted
+            // acquire; the F2 acquire (bind-if-null / bump-if-same) fires in
+            // `reserve` just before the write (S1). Routing the already-bound-to-me
+            // case through `reserve` too is load-bearing: a concurrent same-artifact
+            // leg must HOLD a ref so a co-holder's release cannot strand it.
+            TrustBinding::Trusted { root, .. } => Ok(TofuPlan::Reservable {
                 root,
-                bound_artifact: None,
-            } => Ok(TofuPlan::Reservable(root)),
+                target: canonical,
+            }),
             TrustBinding::Denied => Err(GddToolError::Scope(McpError::UntrustedRepo {
                 path: canonical.into_string(),
                 decision: TrustDecision::Denied,
@@ -1948,38 +2385,157 @@ impl HyllaServer {
         }
     }
 
-    /// S1 — executes a planned first-write TOFU RESERVE immediately BEFORE a leg's
-    /// write. A [`TofuPlan::Reservable`] root is CAS-bound first-write-wins
-    /// ([`TrustGate::bind_first_write`]): winning yields [`TofuReservation::Held`]
-    /// (release on a failed write); LOSING the CAS re-reads and, if the winner
-    /// pinned a DIFFERENT artifact, rejects LOUD PRE-mutation
-    /// ([`GddToolError::TrustBindingMismatch`]) — the S1 committed-loser-mutation
-    /// fix, a rival is refused before touching disk/graph. A same-artifact winner
-    /// is idempotently fine. [`TofuPlan::NoBind`] → [`TofuReservation::Nothing`].
+    /// S1/F2 — executes a planned first-write RESERVE immediately BEFORE a leg's
+    /// write. A [`TofuPlan::Reservable`] root is CAS-acquired
+    /// ([`TrustGate::acquire_first_write`]): binding a still-unbound root OR
+    /// bumping the refcount for a same-artifact co-holder both yield
+    /// [`TofuReservation::Held`] (settled on the leg's completion). A RIVAL
+    /// lockout (root pinned to a different artifact) rejects LOUD PRE-mutation
+    /// ([`GddToolError::TrustBindingMismatch`]); a revoked/denied root rejects
+    /// [`McpError::UntrustedRepo`] — both the S1 committed-loser-mutation fix.
+    /// After acquiring, the TARGET's effective decision is re-checked (F1/F4: a
+    /// subtree deny / revoke / deeper unbound row landing in the gate->reserve
+    /// window); a reject RELEASES the just-won pin first (zero residue — `reserve`
+    /// returning `Err` bypasses `settle_reservations`). [`TofuPlan::NoBind`]
+    /// (locator-less) is a no-op; [`TofuPlan::CorpusRecheck`] takes no ref but
+    /// still re-checks the write-time DECISION (F4).
     async fn reserve(
         &self,
         plan: TofuPlan,
         artifact: &ArtifactRef,
     ) -> Result<TofuReservation, GddToolError> {
-        let TofuPlan::Reservable(root) = plan else {
-            return Ok(TofuReservation::Nothing);
-        };
-        // `Reservable` is returned only when trust_gate saw a wired gate.
-        let Some(gate) = self.trust() else {
-            return Ok(TofuReservation::Nothing);
-        };
         let requested = artifact.artifact_id.as_str();
-        if gate.bind_first_write(&root, requested).await? {
-            return Ok(TofuReservation::Held(root)); // won the pre-write CAS
+        match plan {
+            // Locator-less no-op target: nothing to reserve.
+            TofuPlan::NoBind => Ok(TofuReservation::Nothing),
+            // Corpus sentinel: DECISION-only recheck (binding IGNORED — the root may
+            // be bound to a real artifact yet still accept a corpus write), so a
+            // gate->write-window revoke/deny still rejects (F4) without breaking the
+            // binding exemption. No refcount is taken.
+            TofuPlan::CorpusRecheck(target) => {
+                let Some(gate) = self.trust() else {
+                    return Ok(TofuReservation::Nothing);
+                };
+                self.recheck_corpus_decision(gate, &target).await
+            }
+            // `Reservable` is returned only when trust_gate saw a wired gate.
+            TofuPlan::Reservable { root, target } => {
+                let Some(gate) = self.trust() else {
+                    return Ok(TofuReservation::Nothing);
+                };
+                match gate.acquire_first_write(&root, requested).await {
+                    Ok(_acquired) => {
+                        // We HOLD a ref on `root` (F2: bind-if-null or same-artifact
+                        // bump — a co-holder now keeps the binding alive). F1/F4:
+                        // authority is owed for the actual write TARGET, so recheck
+                        // its EFFECTIVE decision (deepest-ancestor resolve). On any
+                        // reject, RELEASE the just-won pin FIRST then surface LOUD.
+                        match self.recheck_write_decision(gate, &target, requested).await {
+                            // A deeper trusted-unbound row became the target's
+                            // effective root in the window; the recheck acquired IT.
+                            // The shallower `root` pin is redundant for the target's
+                            // authority — release it, hold the deeper one.
+                            Ok(TofuReservation::Held(deeper)) => {
+                                self.release_reservation(&TofuReservation::Held(root), artifact)
+                                    .await;
+                                Ok(TofuReservation::Held(deeper))
+                            }
+                            Ok(_) => Ok(TofuReservation::Held(root)),
+                            Err(e) => {
+                                self.release_reservation(&TofuReservation::Held(root), artifact)
+                                    .await;
+                                Err(e)
+                            }
+                        }
+                    }
+                    // Lost the acquire CAS. `bound: Some(other)` = a rival pinned the
+                    // root → mismatch. `bound: None` = the root is no longer trusted
+                    // for us (revoked/denied in the window) → read the effective
+                    // TARGET decision to report Denied vs Unknown. Either way, refuse
+                    // PRE-mutation (no pin held — nothing to release).
+                    Err(hylla_settings::SettingsError::TrustReserveLost {
+                        root: lost_root,
+                        bound,
+                        ..
+                    }) => match bound {
+                        // A GENUINE rival: a DIFFERENT artifact holds the pin.
+                        Some(other) if other != requested => {
+                            Err(GddToolError::TrustBindingMismatch {
+                                root: lost_root,
+                                bound_artifact: other,
+                                requested_artifact: requested.to_string(),
+                            })
+                        }
+                        // `None`, OR a self-rival `Some(requested)` — the latter is a
+                        // transient-churn artifact the settings-layer retry now
+                        // absorbs (never a real mismatch of A against A). Neither is a
+                        // rival: re-read the effective TARGET decision to report
+                        // Denied vs Unknown.
+                        _ => {
+                            let decision = match gate.binding(&target).await? {
+                                TrustBinding::Denied => TrustDecision::Denied,
+                                _ => TrustDecision::Unknown,
+                            };
+                            Err(GddToolError::Scope(McpError::UntrustedRepo {
+                                path: target.into_string(),
+                                decision,
+                            }))
+                        }
+                    },
+                    Err(e) => Err(e.into()),
+                }
+            }
         }
-        // Lost the CAS: the winner already pinned this root. A SAME-artifact winner
-        // is idempotently fine; a DIFFERENT one is rejected LOUD HERE — before any
-        // disk/graph mutation (the S1 counterexample fix).
-        match gate.binding(&root).await? {
+    }
+
+    /// F4/F1 write-time trust-DECISION re-check on the canonical write TARGET,
+    /// run AFTER a [`Self::reserve`] acquire pinned the ancestor `root`: re-reads
+    /// the TARGET's EFFECTIVE binding (deepest-ancestor resolve, so a subtree deny
+    /// beats the matched root) and maps it to a [`TofuReservation`] or a LOUD
+    /// reject, so a concurrent revoke/deny/rebind/subtree-deny in the
+    /// gate->write window is refused:
+    /// - claimable by us (UNBOUND, or already bound to THIS artifact) → RE-ACQUIRE
+    ///   the EFFECTIVE root and return [`TofuReservation::Held`] for it — the pin
+    ///   the caller took (the ancestor `root` from the plan) may be SHALLOWER than
+    ///   the target's effective root when a subtree row landed in the window (sol
+    ///   r3 finding 3): a same-artifact co-holder of that deeper row could release
+    ///   it, letting a rival bind it while the caller mutates the target under the
+    ///   rival's binding. Re-acquiring the effective root (bind-if-null OR
+    ///   same-artifact bump) holds a ref on the ACTUAL authority; `reserve` then
+    ///   releases the shadowed ancestor pin. A rival/revoke on the re-acquire
+    ///   rejects LOUD;
+    /// - bound to a DIFFERENT artifact → [`GddToolError::TrustBindingMismatch`];
+    /// - `Denied`/`Unknown` → [`McpError::UntrustedRepo`] (the revoke/subtree-deny
+    ///   landed — never silently proceed onto a now-untrusted target).
+    async fn recheck_write_decision(
+        &self,
+        gate: &crate::TrustGate,
+        path: &Utf8Path,
+        requested: &str,
+    ) -> Result<TofuReservation, GddToolError> {
+        match gate.binding(path).await? {
+            // Effective root is UNBOUND, or already bound to THIS artifact. Hold a
+            // ref on THAT root regardless of whether it equals the ancestor the
+            // caller already pinned — a DEEPER same-artifact-bound row could be
+            // released by its co-holder, so the caller must not proceed holding
+            // only the shadowed ancestor (finding 3, generalizing F2 point-5 from
+            // the unbound case to the same-artifact-bound case). `reserve` releases
+            // the ancestor pin when the effective root differs. (Two unguarded
+            // arms, not one guarded arm, so the match stays exhaustive.)
             TrustBinding::Trusted {
+                root,
+                bound_artifact: None,
+            } => {
+                self.reacquire_effective_root(gate, root, path, requested)
+                    .await
+            }
+            TrustBinding::Trusted {
+                root,
                 bound_artifact: Some(bound),
-                ..
-            } if bound == requested => Ok(TofuReservation::Nothing),
+            } if bound == requested => {
+                self.reacquire_effective_root(gate, root, path, requested)
+                    .await
+            }
             TrustBinding::Trusted {
                 root,
                 bound_artifact: Some(bound),
@@ -1988,21 +2544,89 @@ impl HyllaServer {
                 bound_artifact: bound,
                 requested_artifact: requested.to_string(),
             }),
-            // Root concurrently vanished/denied — nothing to enforce.
-            _ => Ok(TofuReservation::Nothing),
+            TrustBinding::Denied => Err(GddToolError::Scope(McpError::UntrustedRepo {
+                path: path.to_string(),
+                decision: TrustDecision::Denied,
+            })),
+            TrustBinding::Unknown => Err(GddToolError::Scope(McpError::UntrustedRepo {
+                path: path.to_string(),
+                decision: TrustDecision::Unknown,
+            })),
         }
     }
 
-    /// S1 — releases a HELD first-write reserve after a FAILED leg (best-effort):
-    /// a clobber-safe conditional unbind ([`TrustGate::release_first_write`]) keyed
-    /// on OUR artifact, so it clears the pre-write CAS pin ONLY if still ours,
-    /// never clobbering a concurrent manual re-bind. Called on a leg's terminal
-    /// write-failure path so the reserve does not linger; a
+    /// Re-acquires the target's EFFECTIVE trusted `root` during a write-time
+    /// recheck (sol r3 finding 3): binds-if-null OR same-artifact-bumps the
+    /// refcount, returning [`TofuReservation::Held`] for that root so the caller
+    /// pins the ACTUAL authority (not merely a shadowed ancestor). A GENUINE rival
+    /// (a DIFFERENT artifact won the row) is a [`GddToolError::TrustBindingMismatch`];
+    /// a self-rival `Some(requested)` or a lost-trust `None` maps to the Unknown
+    /// [`McpError::UntrustedRepo`] (the settings retry absorbs transient churn,
+    /// never a real A-vs-A mismatch). Shared by the unbound and same-artifact-bound
+    /// recheck arms so both hold a ref on the effective root identically.
+    async fn reacquire_effective_root(
+        &self,
+        gate: &crate::TrustGate,
+        root: Utf8PathBuf,
+        path: &Utf8Path,
+        requested: &str,
+    ) -> Result<TofuReservation, GddToolError> {
+        match gate.acquire_first_write(&root, requested).await {
+            Ok(_) => Ok(TofuReservation::Held(root)),
+            Err(hylla_settings::SettingsError::TrustReserveLost {
+                root: lost_root,
+                bound: Some(other),
+                ..
+            }) if other != requested => Err(GddToolError::TrustBindingMismatch {
+                root: lost_root,
+                bound_artifact: other,
+                requested_artifact: requested.to_string(),
+            }),
+            Err(hylla_settings::SettingsError::TrustReserveLost { .. }) => {
+                Err(GddToolError::Scope(McpError::UntrustedRepo {
+                    path: path.to_string(),
+                    decision: TrustDecision::Unknown,
+                }))
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// F4 corpus DECISION-only re-check: the corpus sentinel is binding-EXEMPT, so
+    /// a write-time recheck honours a revoke/deny landing in the gate->write window
+    /// WITHOUT consulting the per-artifact binding (which may point at a real
+    /// artifact under the same trusted root — that must still accept a corpus
+    /// write). Any `Trusted` decision — bound to anyone or not — passes with
+    /// [`TofuReservation::Nothing`] (corpus never takes a reserve); `Denied`/`Unknown`
+    /// (the revoke landed) rejects LOUD, never silently proceeding onto a now-
+    /// untrusted root.
+    async fn recheck_corpus_decision(
+        &self,
+        gate: &crate::TrustGate,
+        target: &Utf8Path,
+    ) -> Result<TofuReservation, GddToolError> {
+        match gate.binding(target).await? {
+            TrustBinding::Trusted { .. } => Ok(TofuReservation::Nothing),
+            TrustBinding::Denied => Err(GddToolError::Scope(McpError::UntrustedRepo {
+                path: target.as_str().to_string(),
+                decision: TrustDecision::Denied,
+            })),
+            TrustBinding::Unknown => Err(GddToolError::Scope(McpError::UntrustedRepo {
+                path: target.as_str().to_string(),
+                decision: TrustDecision::Unknown,
+            })),
+        }
+    }
+
+    /// F2 — RELEASES a HELD in-flight reserve after a PRE-durable-mutation failure
+    /// (best-effort): decrements the root's refcount for OUR artifact
+    /// ([`TrustGate::release_write`]), unbinding ONLY when the count hits 0 on a
+    /// non-durable root — a co-holder keeps the binding alive. A
     /// [`TofuReservation::Nothing`] is a no-op. Best-effort by design: any driver
-    /// error is DELIBERATELY swallowed — the leg's own error already propagates,
-    /// and the un-released pin is to our OWN artifact (benign, reconcilable via
-    /// explicit `trust_bind`), so surfacing a release error would only mask the
-    /// real failure.
+    /// error (incl. a fail-loud `TrustReleaseNotHeld` on a double-release) is
+    /// DELIBERATELY swallowed — the leg's own error already propagates and the
+    /// residue (a self-pin / stale ref) is benign + reconcilable via explicit
+    /// `trust_bind`, so surfacing it would only mask the real failure.
     async fn release_reservation(&self, reservation: &TofuReservation, artifact: &ArtifactRef) {
         let TofuReservation::Held(root) = reservation else {
             return;
@@ -2012,32 +2636,691 @@ impl HyllaServer {
         };
         // Swallow: best-effort residue cleanup on an already-failing path (see doc).
         let _ = gate
-            .release_first_write(root, artifact.artifact_id.as_str())
+            .release_write(root, artifact.artifact_id.as_str())
             .await;
     }
 
-    /// S1 — the UNIFIED post-reserve settle: on ANY failure of a leg's
-    /// post-reserve body, best-effort releases EVERY held reserve then returns
-    /// the outcome unchanged. Closes the release-policy asymmetry (sol NIT): the
-    /// per-write explicit-match releases covered only the disk/graph-write arms,
-    /// so a `?`-propagated READ failure (re-ingest `nodes` drain, `next_working`,
-    /// a locator `ok_or_else`) between the reserve and success STRANDED the pin.
-    /// Wrapping a leg's body in one `async {…}` and routing its `Result` through
-    /// here makes every failure path — read or write — release identically.
-    /// Best-effort by construction ([`Self::release_reservation`] swallows driver
-    /// errors so a settle never masks the leg's own error).
+    /// F2 — PROMOTES a HELD reserve to the PERMANENT TOFU pin after a leg
+    /// DURABLY mutated (or SUCCEEDED) under the root: marks the binding durable +
+    /// consumes this leg's in-flight ref ([`TrustGate::settle_durable`]), so the
+    /// refcount returns cleanly to 0 while the binding stays permanent. A
+    /// [`TofuReservation::Nothing`] (or a wired-gate-less server) is a no-op `Ok`.
+    ///
+    /// NOT best-effort (sol r3 finding 4 — reversed the old swallow): establishing
+    /// durability is a correctness step. A driver error is RETURNED so
+    /// [`Self::settle_reservations`] can surface it LOUD on a success path (where
+    /// it is the only signal the pin never became durable). The mutation itself is
+    /// already durable and the binding is retained regardless (`reserve_refs > 0`
+    /// blocks the unbind guard; no boot auto-reap).
+    ///
+    /// # Errors
+    /// The [`TrustGate::settle_durable`] driver failure (incl. a fail-loud
+    /// `TrustReleaseNotHeld` on a double-settle).
+    async fn settle_durable_reservation(
+        &self,
+        reservation: &TofuReservation,
+        artifact: &ArtifactRef,
+    ) -> Result<(), hylla_settings::SettingsError> {
+        let TofuReservation::Held(root) = reservation else {
+            return Ok(());
+        };
+        let Some(gate) = self.trust() else {
+            return Ok(());
+        };
+        gate.settle_durable(root, artifact.artifact_id.as_str())
+            .await
+    }
+
+    /// F2/S1 — the UNIFIED post-reserve settle: routes EVERY held reserve to its
+    /// terminal state based on the leg's outcome, then returns it unchanged.
+    /// - RETAIN (→ [`Self::settle_durable_reservation`], permanent TOFU pin) when
+    ///   the leg SUCCEEDED, OR failed AFTER a durable mutation landed under the
+    ///   root — either discriminator says the artifact demonstrably wrote:
+    ///   - `landed_git_write` ([`GddToolError::PromoteAfterCommit`]): the git
+    ///     commit ALREADY landed (HEAD advanced); releasing would let a RIVAL
+    ///     build on our orphan commit;
+    ///   - `durable_mutation` (positional, sol r2 F3): bage ALREADY wrote file
+    ///     bytes then a POST-write step failed — the error type is a generic
+    ///     `Session`/`Storage`, NOT `PromoteAfterCommit`, so it is reported
+    ///     POSITIONALLY.
+    /// - RELEASE (→ [`Self::release_reservation`], decrement / maybe-unbind) ONLY
+    ///   on a genuinely PRE-mutation failure (read drain, drift gate, reserve
+    ///   loss, apply_edit prepare/commit reject — nothing hit disk or git yet).
+    ///
+    /// RELEASE stays best-effort (the leg is already failing; the decrement is
+    /// residue cleanup). RETAIN's durable settle is NOT (sol r3 finding 4): on a
+    /// SUCCESS path a settle failure is the ONLY signal durability was not marked,
+    /// so it is surfaced as [`GddToolError::DurableSettleFailed`] (the mutation is
+    /// durable; the binding is retained because `reserve_refs > 0` blocks unbind).
+    /// On an already-FAILING leg the settle error is secondary — the leg's own
+    /// error propagates and the `> 0` ref still protects the binding, but the settle
+    /// failure is NOT swallowed: it is emitted as a structured `tracing::error`
+    /// (sol r4 finding 1) so a stuck `reserve_refs > 0, bound_durable = 0` root is
+    /// diagnosable. Wrapping a leg's whole body in one `async {…}` and routing its
+    /// `Result` here makes every path — read OR write — settle identically.
     async fn settle_reservations<T>(
         &self,
         reservations: &[&TofuReservation],
         artifact: &ArtifactRef,
+        durable_mutation: bool,
         outcome: Result<T, GddToolError>,
     ) -> Result<T, GddToolError> {
-        if outcome.is_err() {
-            for reservation in reservations {
+        let retain = match &outcome {
+            Ok(_) => true,
+            Err(err) => durable_mutation || err.landed_git_write(),
+        };
+        // sol r3 re-QA (finding 6): a multi-reservation leg (`move_file` from+to,
+        // `update_metadata` repo+locator) must ATTEMPT EVERY reservation's durable
+        // settle — an early return on the FIRST failure left the SECOND root
+        // `reserve_refs > 0, bound_durable = 0` though the mutation landed under it
+        // too, and a later `trust repair` would unbind it and hand it to a rival.
+        // So the loop settles ALL, keeping only the FIRST settle failure to surface
+        // LOUD after the whole set is processed.
+        let mut settle_err: Option<GddToolError> = None;
+        for reservation in reservations {
+            if retain {
+                // Success path (`outcome.is_ok()`): the mutation landed but
+                // durability was NOT marked — surface LOUD (never a
+                // silently-non-durable pin a later release could unbind); `T` is
+                // discarded, the typed error carries `mutation_landed`.
+                //
+                // sol r4 finding 1: on an already-FAILING leg the settle error is
+                // SECONDARY (the leg's own error stays primary — it is the actionable
+                // fault, and the retained `reserve_refs > 0` still protects the binding
+                // from a rival unbind), but it must NOT VANISH. The old `&& outcome.is_ok()`
+                // guard dropped it with zero trace, leaving a root `reserve_refs > 0,
+                // bound_durable = 0` with no operator signal. So EVERY settle failure is
+                // now observable: promoted to the primary typed error on a success leg,
+                // else emitted as a structured `tracing::error` (root + artifact + source)
+                // BEFORE the leg's own error propagates.
+                if let Err(e) = self.settle_durable_reservation(reservation, artifact).await {
+                    let root = match reservation {
+                        TofuReservation::Held(r) => r.to_string(),
+                        TofuReservation::Nothing => String::new(),
+                    };
+                    if outcome.is_ok() && settle_err.is_none() {
+                        settle_err = Some(GddToolError::DurableSettleFailed { root, source: e });
+                    } else {
+                        tracing::error!(
+                            root = %root,
+                            artifact_id = %artifact.artifact_id,
+                            branch = %artifact.branch,
+                            source = %e,
+                            "durable trust settle failed AFTER the mutation landed on an \
+                             already-failing leg (mutation is durable; binding retained via \
+                             reserve_refs > 0 — do NOT run `hylla trust repair`); the leg's \
+                             own error stays primary"
+                        );
+                    }
+                }
+            } else {
                 self.release_reservation(reservation, artifact).await;
             }
         }
+        if let Some(e) = settle_err {
+            return Err(e);
+        }
         outcome
+    }
+
+    /// The per-`(artifact_id, branch)` edit-vs-commit RwLock
+    /// ([`crate::HyllaServer::gdd_write_locks`]), lazily created. The outer map
+    /// lock is a tiny sync section (entry lookup only); a poisoned map recovers
+    /// its inner value (map ops never panic, so poison carries no broken
+    /// invariant).
+    fn gdd_write_lock(&self, artifact: &ArtifactRef) -> std::sync::Arc<tokio::sync::RwLock<()>> {
+        let key = format!("{}\u{0}{}", artifact.artifact_id, artifact.branch);
+        let mut map = self
+            .gdd_write_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.entry(key).or_default().clone()
+    }
+
+    /// SHARED edit guard: a mutating GDD leg holds this for its whole body.
+    /// Concurrent edits share it (still racing each other's region_hash/
+    /// working-band CAS), but a commit's EXCLUSIVE guard drains + excludes them.
+    async fn gdd_edit_guard(
+        &self,
+        artifact: &ArtifactRef,
+    ) -> tokio::sync::OwnedRwLockReadGuard<()> {
+        self.gdd_write_lock(artifact).read_owned().await
+    }
+
+    /// EXCLUSIVE commit guard: `run_gdd_commit` holds this across its
+    /// scan->git->promote critical section, so no edit lands an open working row
+    /// in the band between the path scan and `promote_working` (band-race close).
+    async fn gdd_commit_guard(
+        &self,
+        artifact: &ArtifactRef,
+    ) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+        self.gdd_write_lock(artifact).write_owned().await
+    }
+
+    /// D5b: commits the GDD session's working band. Order (DL-82 ruling 3,
+    /// forced by the hash dependency): gix-commit FIRST — the hash the promote
+    /// records — THEN [`hylla_storage::Storage::promote_working`], which
+    /// re-stamps the band to `committed(N+1)` and records the write-once
+    /// hash->ordinal mapping in ONE atomic txn.
+    ///
+    /// Gate order mirrors every write leg: [`Self::enforce_write_binding`]
+    /// (authority) FIRST, then the fail-loud commit-identity check (no gitconfig
+    /// default), then [`Self::trust_gate`] (trusted target + TOFU binding), then
+    /// [`Self::reserve`] just before the git write. The whole post-reserve body
+    /// routes through [`Self::settle_reservations`] so any failure releases the
+    /// held pin.
+    ///
+    /// D5c GRAPH-ONLY (hashless) path: a mode-2-only session leaves open
+    /// working-band graph rows but NO file paths, so there is nothing
+    /// file-backed to git-commit. It promotes with `git_hash: None` (the storage
+    /// seam already supports a hashless mapping row) and returns `commit: None`.
+    /// The identity gate is KEPT even though no git signature is minted (DL-73
+    /// ruling: uniform gate order, one contract — every promote demands a wired
+    /// author, hashless or not); trust / authority / band-lock / drift all apply
+    /// identically (the drift loop is a no-op over the empty file set).
+    ///
+    /// Empty session — no open working rows of ANY kind (no file rows AND no
+    /// graph-only nodes/edges) — is a LOUD [`GddToolError::NothingToCommit`],
+    /// never a phantom empty commit/version; it also makes a DOUBLE full-commit a
+    /// no-op reject (the first success commits the rows), while the orphan RETRY
+    /// path still has open rows (its promote rolled back) so it proceeds and
+    /// reuses the existing commit hash.
+    async fn run_gdd_commit(
+        &self,
+        params: GddCommitParams,
+    ) -> Result<GddCommitOutput, GddToolError> {
+        let artifact = ArtifactRef::new(&params.artifact_id, &params.branch)?;
+        let scope = Scope::Artifact(artifact.clone());
+
+        // D4b authority gate FIRST — a bound spawn committing outside its pinned
+        // artifact/branch is refused before anything is read or written.
+        self.enforce_write_binding(&artifact)?;
+
+        // Band-race close (sol MAJOR): hold the EXCLUSIVE commit guard for the
+        // WHOLE scan->git->promote critical section, so no concurrent edit can
+        // land an open working row in this band between the path scan and
+        // `promote_working` (which re-stamps ALL open band rows). Mutating edit
+        // legs take the SHARED side, so they drain out and stay excluded here.
+        let _commit_guard = self.gdd_commit_guard(&artifact).await;
+
+        // Fail-loud: an EXPLICIT signature is mandatory (commit_as, never
+        // commit()), so an unset identity rejects rather than stamping a default.
+        // An EMPTY / whitespace-only name or email is treated as unset too — a
+        // present-but-blank config value must not stamp a degenerate signature.
+        let identity = self
+            .commit_identity()
+            .cloned()
+            .ok_or(GddToolError::CommitIdentityUnset)?;
+        if identity.name.trim().is_empty() || identity.email.trim().is_empty() {
+            return Err(GddToolError::CommitIdentityUnset);
+        }
+        // A promoted version must carry a provenance message — a blank one is a
+        // caller bug, never a silent empty-message commit.
+        if params.message.trim().is_empty() {
+            return Err(GddToolError::EmptyCommitMessage);
+        }
+
+        // Trust DECISION on the repo root; the first-write CAS is deferred to
+        // `reserve` just before the git write (so the session-scan / empty-band
+        // reject below never leaves a pin).
+        let plan = self.trust_gate(&params.repo_path, &artifact).await?;
+
+        // The session's OPEN working-band file paths — the set to stage.
+        let (band, session_paths) = self
+            .session_working_paths(&artifact, &scope, &params.repo_path)
+            .await?;
+        // D5c: NO file paths does NOT mean nothing to commit — a mode-2-only
+        // session leaves open working-band GRAPH rows (locator-less nodes /
+        // edges) with no file leg. That promotes HASHLESS (below). Only a TRULY
+        // empty session (zero working rows of ANY kind) fails LOUD — never a
+        // phantom version.
+        let graph_only = session_paths.is_empty();
+        if graph_only && !self.session_has_working_graph_rows(&scope, band).await? {
+            return Err(GddToolError::NothingToCommit {
+                artifact: artifact.artifact_id.to_string(),
+            });
+        }
+
+        // ANTI-LAUNDERING DRIFT GATE (sol MAJOR): re-verify each UPSERT path's
+        // LIVE bytes still hash to the working row's recorded `file_raw_hash`
+        // BEFORE staging. An external / harness overwrite of a session file
+        // between the GDD edit and this commit would otherwise be silently
+        // laundered into the hylla-signed commit AND the promoted snapshot
+        // (permanent graph<->git desync — the delete/move legs already gate this
+        // via `expected_raw_hash`; the commit leg did not). Mirrors the delete
+        // leg's decoupled `verify_raw_hash` pre-gate; a mismatch is a LOUD
+        // `Drift` reject with ZERO commit/promote. The tiny verify->stage window
+        // is the file-first residual every leg tolerates (V7 reconcile backstop).
+        for sp in &session_paths {
+            if let SessionPath::Upsert {
+                rel,
+                expected_raw_hash,
+            } = sp
+            {
+                let abs = Utf8Path::new(&params.repo_path).join(rel);
+                self.gdd()
+                    .verify_raw_hash(abs.as_str(), expected_raw_hash.as_str())?;
+            }
+        }
+
+        // Reserve the trusted-root bind immediately before the first write. Held
+        // for BOTH paths: the graph-only promote still mutates state under the
+        // trusted root, so the TOFU first-write CAS binds uniformly (settle
+        // releases it on any failure).
+        let reservation = self.reserve(plan, &artifact).await?;
+        let outcome: Result<GddCommitOutput, GddToolError> = async {
+            if graph_only {
+                // D5c HASHLESS promote: no file-backed content, so NO git commit
+                // is minted and the mapping row records `git_hash: None`. A
+                // promote failure here carries NO orphan commit (nothing was
+                // written to git), so it propagates as a plain `Storage` fault —
+                // NOT the orphan-carrying `PromoteAfterCommit`. All prior gates
+                // (authority, band lock, identity KEEP, trust, reserve) already
+                // ran identically to the file path.
+                let report = self
+                    .storage()
+                    .promote_working(hylla_storage::PromoteWorking {
+                        artifact: artifact.clone(),
+                        band,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                    })
+                    .await?;
+                return Ok(GddCommitOutput::from_report(None, &report));
+            }
+
+            // The artifact's CURRENT hash->ordinal mapping, read ONCE before the
+            // git write: (a) the NET-NO-OP guard's reuse-hash lookup, and (b) the
+            // git leg's orphan/external-HEAD guard (sol MINOR) both consult it.
+            // Read before the commit so a driver error here is a plain `Storage`
+            // fault (nothing is committed yet — never an orphan
+            // `PromoteAfterCommit`). Graph-only skipped it above (no git write).
+            let recorded = self.storage().snapshot_versions(&artifact).await?;
+            let recorded_hashes: std::collections::BTreeSet<String> =
+                recorded.iter().filter_map(|m| m.git_hash.clone()).collect();
+
+            // gix-commit FIRST (idempotent: an unchanged tree reuses HEAD's hash).
+            // `params.branch` guards git's checked-out branch == the mapping's
+            // branch key (fail-loud on mismatch/detached — no silent desync).
+            let GitCommitOutcome {
+                hash: commit,
+                reused_head,
+            } = git_commit_session(
+                &params.repo_path,
+                &params.branch,
+                &session_paths,
+                params.allow_dirty,
+                &identity,
+                &params.message,
+                HeadMappingCtx {
+                    recorded_hashes: &recorded_hashes,
+                },
+            )?;
+            // NET-UNCHANGED FILE BYTES (injective hash->ordinal invariant): the
+            // git leg REUSES HEAD's hash when the session's net disk bytes equal
+            // the committed tree (tree == base). When that hash is ALREADY
+            // recorded, re-recording it under a fresh ordinal would map ONE commit
+            // to TWO ordinals (masking `as_of git_hash` first-match). DISTINCT from
+            // orphan-retry, whose reused hash is NOT yet mapped; a FRESH commit's
+            // hash is content-unique so it can never pre-exist here. `recorded` was
+            // read just above (no promote has run since, so the set is current).
+            //
+            // TWO shapes hide behind the reused hash and MUST split (sol MAJOR —
+            // judging on git bytes ALONE stranded real graph deltas): (a) a PURE
+            // edit-then-revert whose working rows reverted to committed content —
+            // no graph delta, a LOUD `NoOpSession` (promoting it would be the
+            // non-injective double-map above, for zero gain); (b) a GENUINE graph
+            // delta whose disk bytes never moved (`update_metadata` on a located
+            // node, add/remove edge) — that MUST still advance the graph, so it
+            // promotes HASHLESS (git_hash: None → no duplicate hash, injective
+            // preserved), never stranded behind an abandon-only escape. No git
+            // commit was minted on this path, so a promote failure is a plain
+            // `Storage` fault (never an orphan-carrying `PromoteAfterCommit`).
+            if let Some(m) = recorded
+                .iter()
+                .find(|m| m.git_hash.as_deref() == Some(commit.as_str()))
+            {
+                let committed_head = match self.storage().get_artifact(&artifact).await {
+                    Ok(a) => Some(a.latest_version),
+                    Err(StorageError::ArtifactNotFound(_)) => None,
+                    Err(e) => return Err(e.into()),
+                };
+                if !self
+                    .session_has_graph_delta(&scope, band, committed_head)
+                    .await?
+                {
+                    return Err(GddToolError::NoOpSession {
+                        commit,
+                        snapshot: m.snapshot.value(),
+                    });
+                }
+                let report = self
+                    .storage()
+                    .promote_working(hylla_storage::PromoteWorking {
+                        artifact: artifact.clone(),
+                        band,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                    })
+                    .await?;
+                return Ok(GddCommitOutput::from_report(None, &report));
+            }
+            // F5 (sol MAJOR): a REUSED but UNRECORDED HEAD (`reused_head` &&
+            // `recorded.find` above missed). The orphan-RETRY recovery legitimately
+            // reuses+records such a hash — it carries a genuine working-band graph
+            // delta (its edits await promotion). But a PURE edit->revert / metadata
+            // no-op that reverted to a PRE-EXISTING (already-committed or external)
+            // HEAD must NOT mint a PHANTOM ordinal for a commit Hylla did not create
+            // this call. Split on the graph delta (mirrors the recorded branch): NO
+            // delta ⇒ LOUD reject (never a phantom version); a delta ⇒ fall through
+            // to record (orphan-retry, proven by the orphan-retry test whose fresh
+            // artifact has `committed_head: None` ⇒ delta ⇒ records).
+            //
+            // RESIDUAL (reconcile roadmap, HYLLA.md; DEFERRED AF): a metadata-only
+            // change onto a truly EXTERNAL unmapped HEAD carries a delta, so it still
+            // records `Some(H)` below — disambiguating that from an orphan-retry
+            // needs durable orphan provenance, out of this batch's scope.
+            if reused_head {
+                let committed_head = match self.storage().get_artifact(&artifact).await {
+                    Ok(a) => Some(a.latest_version),
+                    Err(StorageError::ArtifactNotFound(_)) => None,
+                    Err(e) => return Err(e.into()),
+                };
+                if !self
+                    .session_has_graph_delta(&scope, band, committed_head)
+                    .await?
+                {
+                    return match committed_head {
+                        Some(head) => Err(GddToolError::NoOpSession {
+                            commit,
+                            snapshot: head.value(),
+                        }),
+                        None => Err(GddToolError::NothingToCommit {
+                            artifact: artifact.artifact_id.to_string(),
+                        }),
+                    };
+                }
+            }
+            // THEN promote the band, recording the hash->ordinal mapping. A
+            // promote failure AFTER the commit landed is a LOUD orphan-carrying
+            // error (retry is idempotent via the reused hash + write-once map).
+            let report = self
+                .storage()
+                .promote_working(hylla_storage::PromoteWorking {
+                    artifact: artifact.clone(),
+                    band,
+                    version: None,
+                    label: None,
+                    git_hash: Some(commit.clone()),
+                })
+                .await
+                .map_err(|source| GddToolError::PromoteAfterCommit {
+                    commit: commit.clone(),
+                    source,
+                })?;
+            Ok(GddCommitOutput::from_report(Some(commit), &report))
+        }
+        .await;
+        // The commit leg's durable-mutation signal is the git commit itself,
+        // carried by `landed_git_write`/[`GddToolError::PromoteAfterCommit`] — a
+        // pre-commit reject (`NoOpSession`, `UnmappedGitHead`, dirty tree, identity)
+        // mints/lands nothing, so `durable_mutation: false` here correctly releases.
+        self.settle_reservations(&[&reservation], &artifact, false, outcome)
+            .await
+    }
+
+    /// D5c — TRUE iff the session left OPEN working-band GRAPH rows with no file
+    /// leg: a locator-less NODE, or ANY edge, opened at a working snapshot in
+    /// `band`. [`Self::session_working_paths`] already yields every FILE-backed
+    /// row as a path, so this is consulted ONLY when that set is empty — to tell
+    /// a promotable mode-2-only session (add_node / add_edge / remove_edge /
+    /// update_metadata) apart from a TRULY empty one ([`GddToolError::NothingToCommit`]).
+    /// Both streams are cursor-drained but short-circuit on the FIRST match (the
+    /// promote re-stamps the whole band regardless of the count). A locator-BEARING
+    /// working node cannot reach here: it would have produced a `SessionPath`, so
+    /// `session_working_paths` would not have been empty.
+    async fn session_has_working_graph_rows(
+        &self,
+        scope: &Scope,
+        band: i64,
+    ) -> Result<bool, GddToolError> {
+        let mut nodes = self.storage().nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(row) = nodes.next().await {
+            let node = row?;
+            let start = node.version.version_start;
+            if node.core.locator.is_none() && start.band() == band && start.is_working() {
+                return Ok(true);
+            }
+        }
+        drop(nodes);
+        let mut edges = self.storage().edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(row) = edges.next().await {
+            let start = row?.version.version_start;
+            if start.band() == band && start.is_working() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// TRUE iff the session's OPEN working-band graph rows carry a GENUINE delta
+    /// vs the committed HEAD — promoting them advances graph state rather than
+    /// minting a phantom no-op snapshot. Consulted ONLY on the net-unchanged-FILE-
+    /// bytes path (`run_gdd_commit`'s git leg reused HEAD's already-recorded hash,
+    /// tree == base): it SPLITS a graph change whose disk bytes never moved
+    /// (`update_metadata` on a located node; add/remove edge in a byte-reverted
+    /// session) — which MUST promote HASHLESS, never strand behind an abandon-only
+    /// escape (the D5c data-loss trap: a real graph delta was permanently
+    /// uncommittable) — from a PURE edit-then-revert whose working rows reverted to
+    /// the committed content (a true [`GddToolError::NoOpSession`], no delta to
+    /// promote, re-recording the reused hash would be non-injective).
+    ///
+    /// Delta signals (any ONE short-circuits): a locator-LESS working node or ANY
+    /// working-band edge (an add/remove mint with no committed counterpart), OR a
+    /// located working node whose `content_fingerprint` differs from its committed
+    /// counterpart at `committed_head` (a content/metadata change with unmoved
+    /// bytes). A located node whose fingerprint MATCHES committed is a reverted
+    /// edit — NOT a delta. A `None` `committed_head` (no committed baseline) treats
+    /// every located working node as a delta (promote rather than strand).
+    async fn session_has_graph_delta(
+        &self,
+        scope: &Scope,
+        band: i64,
+        committed_head: Option<Snapshot>,
+    ) -> Result<bool, GddToolError> {
+        // Committed-HEAD content fingerprints keyed by node id (read ONCE as-of the
+        // committed head; empty when there is no baseline → every located working
+        // node reads as a delta below).
+        let mut committed_fp: std::collections::BTreeMap<NodeId, HashHex> =
+            std::collections::BTreeMap::new();
+        if let Some(head) = committed_head {
+            let mut cstream = self.storage().nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::at(head)),
+                ..Default::default()
+            });
+            while let Some(row) = cstream.next().await {
+                let n = row?;
+                committed_fp.insert(n.core.id.clone(), n.core.content_fingerprint());
+            }
+        }
+        // Working-band NODES: a locator-less mint OR a content-changed located node
+        // is a delta; a located node matching its committed fingerprint is a revert.
+        let mut nodes = self.storage().nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(row) = nodes.next().await {
+            let node = row?;
+            let start = node.version.version_start;
+            if start.band() != band || !start.is_working() {
+                continue;
+            }
+            if node.core.locator.is_none() {
+                return Ok(true);
+            }
+            match committed_fp.get(&node.core.id) {
+                Some(fp) if *fp == node.core.content_fingerprint() => {}
+                _ => return Ok(true),
+            }
+        }
+        drop(nodes);
+        // Working-band EDGES: any add/remove is a graph delta with no file leg.
+        let mut edges = self.storage().edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(row) = edges.next().await {
+            let start = row?.version.version_start;
+            if start.band() == band && start.is_working() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Collects the session's touched FILE paths (repo-relative) — the exact set
+    /// `hylla_gdd_commit` stages — as `(band, session_paths)` where each entry is
+    /// a [`SessionPath`] tagged `Upsert` (live bytes + expected `file_raw_hash`
+    /// for the commit drift gate) or `Remove`, and `band` is the working band the
+    /// promote targets (`max(committed head band, 1)`, single-sourced with
+    /// [`Self::next_working`]).
+    ///
+    /// TWO leg shapes contribute, because a whole-file session leaves TWO row
+    /// kinds behind (a HEAD-open read alone would miss the second, the delete/
+    /// move-source BLOCKER this fixes):
+    ///
+    /// - **UPSERTS** — OPEN rows whose `version_start` is a WORKING snapshot in
+    ///   `band` (create / edit / move-DESTINATION). Their live disk bytes go into
+    ///   the tree. A legacy band-0 raw-committed row (`Snapshot::new(1)`,
+    ///   `band()==0`) is NOT working-in-band, so it is excluded (an untouched
+    ///   committed file is never re-staged — that also keeps its tree mode
+    ///   untouched).
+    /// - **REMOVALS** — paths present at the COMMITTED HEAD but NO LONGER open at
+    ///   HEAD (`delete_file`, and a `move_file` SOURCE). A delete/move CLOSES the
+    ///   node's window at a working `version_end`, so the row vanishes from the
+    ///   HEAD-open read entirely; it is recovered as the set-difference
+    ///   `{committed-head file paths} \ {currently-open file paths}`. The
+    ///   committed-head state is read AS-OF the artifact's recorded
+    ///   `latest_version` (a fresh, never-committed artifact has NONE → no path
+    ///   can pre-exist → empty removal set). `git_commit_session` then reads each
+    ///   removal from disk, gets `NotFound`, and REMOVES it from the tree — so a
+    ///   committed delete/move-source lands in the promoted commit instead of
+    ///   being silently stranded (graph<->git desync).
+    ///
+    /// A create-then-delete WITHIN one session is in NEITHER set (not committed-
+    /// head, not open) and correctly never enters the tree. Locator-less mode-2
+    /// rows contribute no path; a session of ONLY such rows yields an EMPTY set →
+    /// the caller's `NothingToCommit` gate.
+    async fn session_working_paths(
+        &self,
+        artifact: &ArtifactRef,
+        scope: &Scope,
+        repo_path: &str,
+    ) -> Result<(i64, Vec<SessionPath>), GddToolError> {
+        let band = self.artifact_head_band(artifact).await?.max(1);
+        let workdir = canonicalize_for_trust(repo_path)?;
+
+        // Pass 1 — HEAD (open rows): the UPSERT set (open working-band paths) plus
+        // `open_paths` = EVERY currently-open file path (the minuend's subtrahend
+        // for the removal set-difference below).
+        let mut upsert_seen = std::collections::BTreeSet::new();
+        let mut paths = Vec::new();
+        let mut open_paths = std::collections::BTreeSet::new();
+        let mut stream = self.storage().nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(row) = stream.next().await {
+            let node = row?;
+            let Some(locator) = node.core.locator.as_ref() else {
+                continue;
+            };
+            let rel = relativize_to_workdir(workdir.as_std_path(), &locator.file_path)?;
+            open_paths.insert(rel.clone());
+            let start = node.version.version_start;
+            if start.band() == band && start.is_working() && upsert_seen.insert(rel.clone()) {
+                paths.push(SessionPath::Upsert {
+                    rel,
+                    expected_raw_hash: locator.file_raw_hash.clone(),
+                });
+            }
+        }
+
+        // Pass 2 — REMOVALS: committed-head file paths no longer open at HEAD
+        // (delete / move-source). Read AS-OF the recorded committed head; a fresh
+        // artifact (no committed history) has none, so nothing can be removed.
+        let committed_head = match self.storage().get_artifact(artifact).await {
+            Ok(m) => Some(m.latest_version),
+            Err(StorageError::ArtifactNotFound(_)) => None,
+            Err(e) => return Err(e.into()),
+        };
+        if let Some(head) = committed_head {
+            let mut removed_seen = std::collections::BTreeSet::new();
+            let mut hstream = self.storage().nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::at(head)),
+                ..Default::default()
+            });
+            while let Some(row) = hstream.next().await {
+                let node = row?;
+                let Some(locator) = node.core.locator.as_ref() else {
+                    continue;
+                };
+                let rel = relativize_to_workdir(workdir.as_std_path(), &locator.file_path)?;
+                if !open_paths.contains(&rel) && removed_seen.insert(rel.clone()) {
+                    paths.push(SessionPath::Remove { rel });
+                }
+            }
+        }
+        Ok((band, paths))
+    }
+}
+
+/// One repo-relative path `hylla_gdd_commit` stages, TAGGED by how the session
+/// changed it — so the commit leg (a) drift-gates each UPSERT's live bytes and
+/// (b) drops each REMOVAL from the tree UNCONDITIONALLY (never re-stages a
+/// resurrected file), instead of inferring the op from disk presence (the old
+/// laundering vector: a tampered/resurrected file read `Ok` was silently
+/// upserted).
+///
+/// - `Upsert` — a create/edit/move-destination OPEN working row. Carries the
+///   `file_raw_hash` the session last wrote (the commit-time drift gate's
+///   expected value); its LIVE bytes go into the tree.
+/// - `Remove` — a delete / move-SOURCE closed this session. No live bytes: it
+///   is removed from the tree regardless of what is (now) on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SessionPath {
+    /// A path whose live disk bytes are staged; `expected_raw_hash` is the
+    /// working row's `file_raw_hash` the commit re-verifies against (drift gate).
+    Upsert {
+        /// Repo-relative path.
+        rel: Utf8PathBuf,
+        /// The `file_raw_hash` the GDD session last wrote — commit fails LOUD
+        /// (`Drift`) if the live bytes no longer hash to this.
+        expected_raw_hash: HashHex,
+    },
+    /// A path removed this session; dropped from the tree unconditionally.
+    Remove {
+        /// Repo-relative path.
+        rel: Utf8PathBuf,
+    },
+}
+
+impl SessionPath {
+    /// The repo-relative path, regardless of op (the DirtyTree session-set key).
+    fn rel(&self) -> &Utf8PathBuf {
+        match self {
+            SessionPath::Upsert { rel, .. } | SessionPath::Remove { rel } => rel,
+        }
     }
 }
 
@@ -2088,6 +3371,507 @@ fn canonicalize_for_trust(path: &str) -> Result<Utf8PathBuf, GddToolError> {
             "canonical path is not valid UTF-8",
         ),
     })
+}
+
+/// Re-writes an absolute node-locator `file_path` to its repo-RELATIVE form for
+/// git tree staging: canonicalizes both `file_path` and `workdir_canon` (already
+/// canonical) so the strip is symlink-stable (macOS `/var`→`/private/var`), then
+/// strips the prefix. A DELETED / moved-away session file cannot canonicalize
+/// itself — it falls back to canonicalizing the still-present PARENT dir and
+/// re-attaching the leaf (the SAME symlink-resolution the trust gate uses), so a
+/// removal's rel-path still matches git's own relative `status` location (a raw
+/// `/var/...` strip against a `/private/var/...` workdir would leak the absolute
+/// path and false-trip the DirtyTree scan). A path genuinely outside the worktree
+/// is left absolute (git staging then LOUD-fails on it, never silently
+/// mis-locates). A non-UTF-8 result is a LOUD [`GddToolError`].
+fn relativize_to_workdir(
+    workdir_canon: &std::path::Path,
+    file_path: &Utf8Path,
+) -> Result<Utf8PathBuf, GddToolError> {
+    let abs = match std::fs::canonicalize(file_path.as_std_path()) {
+        Ok(p) => p,
+        // Absent leaf (deleted / moved source): canonicalize the existing parent
+        // and re-attach the filename so the prefix strip stays symlink-stable.
+        Err(_) => match (file_path.parent(), file_path.file_name()) {
+            (Some(parent), Some(name)) => std::fs::canonicalize(parent.as_std_path())
+                .map(|c| c.join(name))
+                .unwrap_or_else(|_| file_path.as_std_path().to_path_buf()),
+            _ => file_path.as_std_path().to_path_buf(),
+        },
+    };
+    let rel = abs.strip_prefix(workdir_canon).unwrap_or(abs.as_path());
+    Utf8PathBuf::from_path_buf(rel.to_path_buf()).map_err(|bad| GddToolError::TrustPath {
+        path: bad.to_string_lossy().into_owned(),
+        source: std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "repo-relative path is not valid UTF-8",
+        ),
+    })
+}
+
+/// The committed hash->ordinal mapping context [`git_commit_session`]'s
+/// orphan/external-HEAD guard consults: the git hashes ALREADY recorded in the
+/// artifact's `snapshot_versions`. An EMPTY set means NOTHING is mapped by hash
+/// yet — unborn / first commit, OR a HASHLESS-only history (a graph-only D5c
+/// promote or an MCP semver ingest, every row `git_hash: None`) — so there is no
+/// recorded hash to bury and the guard is EXEMPT; a NON-empty set arms it. Keyed
+/// on recorded-hash EMPTINESS, not mere mapping-row presence, so a first FILE
+/// commit onto a pre-existing external base is never spuriously rejected. Read
+/// once by the caller before the git write; bundled so the leg's signature stays
+/// small.
+struct HeadMappingCtx<'a> {
+    /// The git hashes present in the artifact's `snapshot_versions` mapping.
+    /// EMPTY ⇒ guard OFF (no recorded hash can be buried).
+    recorded_hashes: &'a std::collections::BTreeSet<String>,
+}
+
+/// The outcome of [`git_commit_session`]: the resulting commit `hash` plus whether
+/// it was REUSED from a pre-existing HEAD (`tree == base`, no new commit minted)
+/// rather than freshly MINTED. `reused_head` is load-bearing for the F5 promote
+/// discrimination: a reused hash whose provenance is NOT proven by the mapping
+/// must never mint a phantom ordinal for a pure revert (a minted hash is always
+/// content-unique, so it can never collide with a pre-existing HEAD).
+#[derive(Debug)]
+struct GitCommitOutcome {
+    /// The commit hash the promote records (or reuses).
+    hash: String,
+    /// TRUE iff `hash` is a REUSED pre-existing HEAD (`tree == base`), FALSE iff
+    /// freshly minted by `commit_as`.
+    reused_head: bool,
+}
+
+/// D5b commit leg: gix-commits the session-touched paths and returns the commit
+/// hash. Product code NEVER shells out to git — the whole pipeline is in-process
+/// gix with [`gix::open::Options::isolated`] (drops env-borne config /
+/// `GIT_*` injection), so it never runs repo-config filter drivers.
+///
+/// Steps: (0) BRANCH guard — the git worktree's checked-out branch MUST equal
+/// `expected_branch` (the mapping's branch key); a mismatch or detached HEAD is
+/// a LOUD [`GddToolError::GitBranchMismatch`] BEFORE any staging, so the promoted
+/// snapshot can never land on a git branch different from the one it is recorded
+/// under (graph<->git branch desync); (1) DirtyTree guard — unless `allow_dirty`,
+/// any worktree/index/tree change OUTSIDE the session set is a LOUD reject
+/// (anti-laundering); (2) build the target tree = HEAD tree with each
+/// [`SessionPath::Upsert`]'s CURRENT disk bytes staged and each
+/// [`SessionPath::Remove`] dropped UNCONDITIONALLY (never re-read — a resurrected
+/// removed path is not laundered back in); (3) if the target tree equals HEAD's
+/// tree, the session was already committed — REUSE HEAD's hash (the idempotent
+/// orphan-retry path, never an empty commit); (4a) on the MINT path, if HEAD is
+/// unmapped while RECORDED git hashes exist (orphan/external commit), fail LOUD
+/// rather than burying it — hoisted BEFORE the index refresh so a reject leaves
+/// the index unmutated; (4) otherwise `commit_as` with the EXPLICIT
+/// [`CommitIdentity`] signature (NEVER `commit()`, which reads user gitconfig)
+/// onto HEAD; (5) refresh the worktree index to the new tree so `git status`
+/// reads clean.
+///
+/// `mapping` = the artifact's current `snapshot_versions` git-hash set (read once
+/// by the caller before this write), consulted only by the (4a) orphan guard; an
+/// EMPTY set exempts it (nothing recorded to bury).
+///
+/// # Errors
+/// [`GddToolError::NotAGitRepo`] on a non-worktree root;
+/// [`GddToolError::GitBranchMismatch`] on a checked-out branch != `expected_branch`
+/// (or detached HEAD); [`GddToolError::UnmappedGitHead`] on a mint onto an
+/// orphan/external HEAD; [`GddToolError::Git`] on any gix object-db/ref/tree/
+/// index/status failure; [`GddToolError::DirtyTree`] on non-session dirt without
+/// `allow_dirty`.
+fn git_commit_session(
+    repo_path: &str,
+    expected_branch: &str,
+    session_paths: &[SessionPath],
+    allow_dirty: bool,
+    identity: &crate::CommitIdentity,
+    message: &str,
+    mapping: HeadMappingCtx<'_>,
+) -> Result<GitCommitOutcome, GddToolError> {
+    // Only a genuine "not a repository" maps to the typed NotAGitRepo; every
+    // other open failure (permission-denied / corrupt-config / IO) keeps its
+    // source rendered under `Git{stage:"open"}` rather than being misdiagnosed
+    // as an absent worktree (wrap-with-context, never discard the cause).
+    let repo = gix::open_opts(
+        std::path::Path::new(repo_path),
+        gix::open::Options::isolated(),
+    )
+    .map_err(|e| match e {
+        gix::open::Error::NotARepository { .. } => GddToolError::NotAGitRepo {
+            path: repo_path.to_string(),
+        },
+        other => GddToolError::Git {
+            stage: "open",
+            detail: other.to_string(),
+        },
+    })?;
+    let workdir = repo
+        .workdir()
+        .ok_or_else(|| GddToolError::NotAGitRepo {
+            path: repo_path.to_string(),
+        })?
+        .to_path_buf();
+
+    // (0) BRANCH guard: the commit lands on git's checked-out ref, but the
+    // hash->ordinal mapping is recorded under `expected_branch` — commit them on
+    // DIFFERENT branches and the graph silently desyncs from git. `head_name`
+    // returns the symbolic-ref name (works for an UNBORN branch too — the target
+    // ref need not exist yet), or `None` for a DETACHED HEAD (whose commit would
+    // be orphaned on the next checkout). Either divergence fails LOUD here,
+    // before any tree is staged. `shorten` maps `refs/heads/main` -> `main`.
+    let head_ref = repo.head_name().map_err(|e| GddToolError::Git {
+        stage: "head_name",
+        detail: e.to_string(),
+    })?;
+    let actual_branch = head_ref.as_ref().map(|full| full.shorten().to_string());
+    if actual_branch.as_deref() != Some(expected_branch) {
+        return Err(GddToolError::GitBranchMismatch {
+            expected: expected_branch.to_string(),
+            actual: actual_branch,
+        });
+    }
+    // F6 (sol PARTIAL): commit onto the CAPTURED full ref
+    // (`refs/heads/<expected>`), NOT the literal dynamic `"HEAD"`. If HEAD is
+    // switched/detached externally between this guard and the commit_as below,
+    // targeting the captured ref keeps the promoted snapshot on the branch it is
+    // MAPPED under — closing the ref-vs-mapping desync deterministically for the
+    // in-process window (a cross-process HEAD move remains the documented reconcile
+    // residual, HYLLA.md). The guard just proved HEAD is on `expected_branch`, so
+    // `head_ref` is `Some`; a `None` here is an unreachable logic fault (typed).
+    let commit_ref = head_ref
+        .as_ref()
+        .map(std::string::ToString::to_string)
+        .ok_or_else(|| GddToolError::Git {
+            stage: "head_name",
+            detail: "HEAD detached after the branch guard".to_string(),
+        })?;
+
+    let session: std::collections::BTreeSet<&Utf8PathBuf> =
+        session_paths.iter().map(SessionPath::rel).collect();
+
+    // (1) DirtyTree guard. `status` (per-file untracked) yields every
+    // tree<->index<->worktree change; any location NOT in the session set is a
+    // launder-risk reject unless the caller explicitly opted in.
+    if !allow_dirty {
+        let git_err = |stage: &'static str, e: &dyn std::fmt::Display| GddToolError::Git {
+            stage,
+            detail: e.to_string(),
+        };
+        let iter = repo
+            .status(gix::progress::Discard)
+            .map_err(|e| git_err("status", &e))?
+            .untracked_files(gix::status::UntrackedFiles::Files)
+            .into_iter(None::<gix::bstr::BString>)
+            .map_err(|e| git_err("status", &e))?;
+        let mut violations = Vec::new();
+        for item in iter {
+            let item = item.map_err(|e| git_err("status", &e))?;
+            let rel = Utf8PathBuf::from(item.location().to_string());
+            if !session.contains(&rel) {
+                violations.push(rel.into_string());
+            }
+        }
+        if !violations.is_empty() {
+            violations.sort();
+            violations.dedup();
+            return Err(GddToolError::DirtyTree { paths: violations });
+        }
+    }
+
+    let git_err = |stage: &'static str, e: &dyn std::fmt::Display| GddToolError::Git {
+        stage,
+        detail: e.to_string(),
+    };
+
+    // (2) Target tree = HEAD tree + session paths' current disk bytes.
+    //
+    // F4 (sol r2): resolve HEAD ONCE and derive BOTH the base tree AND the commit
+    // parent from that single `repo.head()` — closing the split-ref-read class. A
+    // prior design read `head_tree_id_or_empty()` for the base and a SEPARATE
+    // `repo.head()` for the parent; an external HEAD move between the two could
+    // pair an H1-derived tree with an H2 parent, silently REVERTING H2's committed
+    // content on commit. Deriving the base from the SAME commit the parent binds
+    // makes the (tree, parent) pair coherent by construction. `repo.head()`
+    // erroring is a corrupt/transient ref → fail LOUD (never a silent parentless
+    // commit that detaches history); `Head::id() == None` is the legitimate UNBORN
+    // case (a parentless first commit onto the empty tree).
+    let head = repo.head().map_err(|e| git_err("head", &e))?;
+    let parent = head.id().map(gix::Id::detach);
+    let base = match parent {
+        Some(id) => repo
+            .find_commit(id)
+            .map_err(|e| git_err("head_commit", &e))?
+            .tree_id()
+            .map_err(|e| git_err("head_tree", &e))?
+            .detach(),
+        None => repo
+            .head_tree_id_or_empty()
+            .map_err(|e| git_err("head_tree", &e))?
+            .detach(),
+    };
+    let mut editor = repo.edit_tree(base).map_err(|e| git_err("edit_tree", &e))?;
+    for sp in session_paths {
+        match sp {
+            // UPSERT: stage the live bytes. A read failure — INCLUDING NotFound —
+            // is a LOUD `read` error, NEVER a silent tree removal: the drift gate
+            // already confirmed this path exists + matches its `file_raw_hash`, so
+            // an absence here is a raced external delete in the verify->stage
+            // window, surfaced (V7 reconcile) rather than laundered into a phantom
+            // deletion of a file the session actually wrote.
+            SessionPath::Upsert { rel, .. } => {
+                let abs = workdir.join(rel.as_std_path());
+                let bytes = std::fs::read(&abs).map_err(|e| git_err("read", &e))?;
+                // Preserve the on-disk executable bit (git-add semantics): a
+                // tracked 100755 file MUST stay executable in the tree, never be
+                // silently down-graded to 100644 (a mode mutation of the trusted
+                // repo — and a tree!=base flip that would break orphan-retry
+                // idempotence for an otherwise-unchanged executable).
+                let meta = std::fs::metadata(&abs).map_err(|e| git_err("metadata", &e))?;
+                let blob = repo
+                    .write_blob(&bytes)
+                    .map_err(|e| git_err("write_blob", &e))?;
+                editor
+                    .upsert(rel.as_str(), disk_entry_kind(&meta), blob.detach())
+                    .map_err(|e| git_err("upsert", &e))?;
+            }
+            // REMOVE (delete / move-source): drop from the tree UNCONDITIONALLY —
+            // never re-`read` disk. A resurrected file at this path (external
+            // recreate) must NOT be laundered back into the committed tree as an
+            // upsert; the session's intent was removal.
+            SessionPath::Remove { rel } => {
+                editor
+                    .remove(rel.as_str())
+                    .map_err(|e| git_err("remove", &e))?;
+            }
+        }
+    }
+    let tree = editor
+        .write()
+        .map_err(|e| git_err("write_tree", &e))?
+        .detach();
+
+    // REUSE vs MINT is decided from the target tree BEFORE any git/index write, so
+    // every pre-commit gate below runs with ZERO repository mutation. `reused_head`
+    // rides out to the F5 promote discrimination (a reused hash's provenance is
+    // unproven; a minted hash is content-unique).
+    let reuse = parent.is_some() && tree == base;
+
+    // (4a) ORPHAN/EXTERNAL-HEAD guard (sol MINOR), hoisted ABOVE the index refresh
+    // (index-residue fix): minting a NEW commit onto a HEAD whose hash is NOT in the
+    // artifact's `snapshot_versions` mapping — while RECORDED hashes exist — means
+    // HEAD is an orphan (a prior commit whose promote failed, then further edits
+    // moved the tree so the reuse retry can no longer catch it) or an external
+    // commit; building on it would bury the unmapped commit forever (`as_of
+    // git_hash:<orphan>` → GitHashNotFound). Fail LOUD; reconcile first.
+    //
+    // Keyed on `recorded_hashes` EMPTINESS, NOT mere mapping history (MAJOR
+    // false-reject fix): a HASHLESS-only history (a graph-only D5c promote or an MCP
+    // semver ingest, every row `git_hash: None`) has NO recorded hash to bury, so a
+    // legitimate FIRST FILE commit onto a pre-existing external base must NOT be
+    // rejected. Only a non-empty recorded-hash set arms the guard; the unborn /
+    // parentless first commit is additionally exempt via the `parent` bind.
+    //
+    // Runs BEFORE `index_from_tree` so a REFUSED commit leaves the worktree index
+    // UNMUTATED — no never-committed target tree left staged for a later manual
+    // `git commit` to land outside Hylla.
+    if !reuse
+        && !mapping.recorded_hashes.is_empty()
+        && let Some(parent_id) = parent
+    {
+        let ph = parent_id.to_string();
+        if !mapping.recorded_hashes.contains(&ph) {
+            return Err(GddToolError::UnmappedGitHead { head: ph });
+        }
+    }
+
+    // (4-clock) Pre-commit CLOCK gate on the mint path, ALSO before the index
+    // refresh so a pre-epoch clock rejects with ZERO index mutation. git time =
+    // "<unix_secs> +0000"; a pre-epoch clock is a LOUD reject, never a
+    // silently-coerced epoch-0 stamp.
+    let mint_time = if reuse {
+        None
+    } else {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| git_err("clock", &e))?
+            .as_secs();
+        Some(format!("{secs} +0000"))
+    };
+
+    // (5) Refresh the worktree index to the target tree BEFORE the commit (F10, sol
+    // MAJOR): an index write that failed AFTER `commit_as` would leave an ORPHAN
+    // commit (HEAD advanced) reported as a generic `index_write` error carrying NO
+    // hash — `settle_reservations` then wrongly treats it as a pre-write failure and
+    // RELEASES the TOFU reservation though git was mutated. Refreshing FIRST makes
+    // any index failure strictly PRE-commit (HEAD unchanged ⇒ a clean pre-write
+    // failure). All pre-commit gates above ALSO precede it, so a guard/clock reject
+    // never mutates the index either. The refresh is NOT unconditional: it is gated
+    // to the clean MINT path (`!allow_dirty && !reuse`, below) — F9 skips it under
+    // `allow_dirty` (preserving unrelated staged content) and F6 skips it on the
+    // REUSE path (no newly-minted commit to reflect; a blind `index_from_tree(base)`
+    // there would DESTROY session-path staged content). A reuse/orphan-retry
+    // crash-stale index is therefore left un-repaired here — a benign cosmetic trade
+    // (git status reads dirty until the next clean op, see the F6 note below), NOT an
+    // idempotent repair on every retry.
+    //
+    // F9 (sol MAJOR): under `allow_dirty`, a wholesale `index_from_tree` reset would
+    // DISCARD an unrelated path's index-only (staged) content + flags — mutating
+    // OUTSIDE the session set and breaking staging isolation. So the reset is taken
+    // ONLY on the clean path, where the DirtyTree guard already proved no unrelated
+    // staged content exists; under `allow_dirty` the index is left UNTOUCHED,
+    // preserving any unrelated staged-only work. The session's own paths may then
+    // read as staged until the next clean op — an accepted, benign trade under the
+    // explicit dirty escape hatch, never a silent destruction of unrelated work.
+    //
+    // F6 (sol r2): the reset is ALSO gated on the MINT path (`!reuse`). On the
+    // REUSE path (tree == base) NO commit is minted, so there is nothing newly
+    // committed to reflect into the index — and a blind `index_from_tree(base)`
+    // there would DESTROY a user's session-path staged content (e.g. an
+    // edit-then-revert that returned the disk to committed bytes while the index
+    // still holds a staged v2) BEFORE `run_gdd_commit` even decides the call is a
+    // `NoOpSession` reject. The reuse/orphan-retry path leaving a crash-stale index
+    // un-repaired is the same benign cosmetic trade (git status reads dirty until
+    // the next clean op), never a silent destruction of staged work.
+    // The FULL pre-call index state, captured BEFORE the target-tree refresh
+    // overwrites it (sol r3 finding 6): a session-path edit may have STAGED content
+    // the dirty guard exempts (e.g. HEAD `v1`, index-staged `v2`, disk `v3`). On a
+    // `commit_as` failure the rollback must restore THIS exact state — not
+    // HEAD `base`, which would DESTROY the user's staged `v2`. Captured only on the
+    // clean MINT path (the sole path that refreshes the index).
+    let mut pre_index = PreIndex::Absent;
+    if !allow_dirty && !reuse {
+        // sol r3 re-QA (finding 5): DISTINGUISH an absent index file from a DECODE/IO
+        // fault (corrupt index, alloc-limit, bad checksum, unsupported content).
+        // `open_index().ok()` collapsed BOTH to `None`, so a PRESENT-but-undecodable
+        // index carrying staged `v2` silently became `None`; the `commit_as`-failure
+        // rollback then ran `index_from_tree(base)` and DESTROYED the staged `v2`.
+        //
+        // sol r4 finding 3: an ABSENT index file must ALSO be distinguished from a
+        // present one. The old `None` fallback minted a fresh index from `base` on
+        // rollback — but a BORN repo with no `.git/index` (nothing ever staged) had
+        // NO index pre-call, so minting one on rollback RESTORES PRESENCE where
+        // ABSENCE was the truth (git status flips clean→"changes staged"). So the
+        // absent case is captured as [`PreIndex::Absent`], and the rollback restores
+        // absence by DELETING `.git/index`. This capture precedes ALL repo mutation,
+        // so failing LOUD here aborts before any index/commit write.
+        pre_index = match repo.open_index() {
+            Ok(index) => PreIndex::Present(Box::new(index)),
+            // Absent index file: restore-by-deletion on rollback (see `PreIndex`).
+            Err(gix::worktree::open_index::Error::IndexFile(
+                gix::index::file::init::Error::Io(io),
+            )) if io.kind() == std::io::ErrorKind::NotFound => PreIndex::Absent,
+            // Any decode/IO fault: refuse LOUD (pre-mutation), never proceed to a
+            // base-tree rollback that would clobber undecodable staged content.
+            Err(e) => return Err(git_err("open_index", &e)),
+        };
+        let mut index = repo
+            .index_from_tree(&tree)
+            .map_err(|e| git_err("index_from_tree", &e))?;
+        index
+            .write(gix::index::write::Options::default())
+            .map_err(|e| git_err("index_write", &e))?;
+    }
+
+    // (3) Idempotent orphan-retry (`reuse`): the session is already committed if the
+    // tree is unchanged — reuse HEAD's hash, never mint an empty commit.
+    let (commit_hash, reused_head) = if reuse {
+        (parent.expect("reuse ⇒ parent is Some").to_string(), true)
+    } else {
+        // (4) commit_as with the EXPLICIT signature (never commit() → gitconfig).
+        let time = mint_time.expect("mint path computed a commit time");
+        let sig = gix::actor::SignatureRef {
+            name: identity.name.as_str().into(),
+            email: identity.email.as_str().into(),
+            time: &time,
+        };
+        let parents: Vec<gix::ObjectId> = parent.into_iter().collect();
+        // F6: commit onto the CAPTURED full ref, never the dynamic literal "HEAD".
+        let minted = repo
+            .commit_as(sig, sig, commit_ref.as_str(), message, tree, parents)
+            .map_err(|e| {
+                // F5 (sol r2) + sol r3 finding 6: `commit_as` failed AFTER the index
+                // was refreshed to the target `tree` (the F10 ordering keeps an
+                // index failure strictly pre-commit). Restore the EXACT pre-call
+                // index snapshot — preserving any staged session-path content the
+                // dirty guard exempted — NOT HEAD `base` (which would destroy a
+                // staged `v2`). Only the clean path refreshed the index
+                // (`!allow_dirty`), so only it rolls back; under `allow_dirty` we
+                // never touched the index.
+                if !allow_dirty {
+                    restore_index_best_effort(&repo, pre_index);
+                }
+                git_err("commit", &e)
+            })?
+            .detach()
+            .to_string();
+        (minted, false)
+    };
+
+    Ok(GitCommitOutcome {
+        hash: commit_hash,
+        reused_head,
+    })
+}
+
+/// Pre-`commit_as` index state captured on the clean-mint path, so a failed
+/// commit restores the EXACT prior state (sol r3 finding 6 + sol r4 finding 3).
+///
+/// - [`PreIndex::Present`] — an index file existed: written back VERBATIM,
+///   restoring dirty-guard-exempt session-path staged content (a staged `v2`).
+/// - [`PreIndex::Absent`] — NO `.git/index` existed pre-call (unborn repo, or a
+///   born repo that never staged): restored by DELETING any minted index so
+///   ABSENCE (git status clean) is preserved, never a fresh base-tree index that
+///   flips the worktree to "changes staged".
+enum PreIndex {
+    /// The decoded pre-call index snapshot (boxed — `gix::index::File` is large,
+    /// and the `Absent` variant carries nothing).
+    Present(Box<gix::index::File>),
+    /// No index file existed before the refresh.
+    Absent,
+}
+
+/// F5 (sol r2) + sol r3 finding 6 + sol r4 finding 3 best-effort index restore
+/// after a FAILED `commit_as`, undoing the pre-commit `index_from_tree(target)`
+/// refresh so no never-committed session tree stays staged for a later manual
+/// `git commit` outside Hylla.
+///
+/// [`PreIndex::Present`] writes the snapshot back VERBATIM — restoring the EXACT
+/// staged state, including session-path content the dirty guard exempted (a
+/// staged `v2`), which a `base`-tree restore would DESTROY. [`PreIndex::Absent`]
+/// DELETES `.git/index` — the refresh minted an index where none existed, and
+/// restoring absence (not a base-tree index) keeps git status clean. Any gix/IO
+/// fault is DELIBERATELY swallowed: the caller's `commit_as` error is the real
+/// failure to surface; a secondary index-restore fault has nothing to add and
+/// masking the commit error behind it would only obscure the root cause. A
+/// missing file on the delete is itself the desired end-state (absence).
+fn restore_index_best_effort(repo: &gix::Repository, pre_index: PreIndex) {
+    match pre_index {
+        PreIndex::Present(mut index) => {
+            let _ = index.write(gix::index::write::Options::default());
+        }
+        PreIndex::Absent => {
+            // Restore absence: remove the index the refresh minted. NotFound is the
+            // goal state, so any error (incl. already-absent) is swallowed.
+            let _ = std::fs::remove_file(repo.index_path());
+        }
+    }
+}
+
+/// The tree [`gix::object::tree::EntryKind`] for a regular file staged from
+/// `meta`: `BlobExecutable` when any unix execute bit is set (git-add
+/// semantics), else `Blob`. Non-unix hosts have no mode bits → always `Blob`.
+/// GDD sessions edit regular files (bage never targets symlinks), so `Link` is
+/// deliberately out of scope here.
+#[cfg(unix)]
+fn disk_entry_kind(meta: &std::fs::Metadata) -> gix::object::tree::EntryKind {
+    use std::os::unix::fs::PermissionsExt;
+    if meta.permissions().mode() & 0o111 != 0 {
+        gix::object::tree::EntryKind::BlobExecutable
+    } else {
+        gix::object::tree::EntryKind::Blob
+    }
+}
+
+/// Non-unix fallback: no mode bits, so every staged file is a plain `Blob`.
+#[cfg(not(unix))]
+fn disk_entry_kind(_meta: &std::fs::Metadata) -> gix::object::tree::EntryKind {
+    gix::object::tree::EntryKind::Blob
 }
 
 /// Classifies a path to the graph file-node `kind` a whole-file leg mints:
@@ -2422,6 +4206,1908 @@ mod tests {
             minted.version.version_start,
             Snapshot::working(2, 1).unwrap(),
             "post-promote create mints the CURRENT band working(2, 1), never the retired band 1"
+        );
+    }
+
+    // ---- D5b `hylla_gdd_commit` ------------------------------------------
+
+    /// The explicit git signature `hylla_gdd_commit` stamps every commit with —
+    /// NEVER a gitconfig read.
+    fn commit_identity() -> crate::CommitIdentity {
+        crate::CommitIdentity {
+            name: "Hylla Test".into(),
+            email: "test@hylla.io".into(),
+        }
+    }
+
+    fn commit_params(artifact: &ArtifactRef, repo_path: &str) -> GddCommitParams {
+        GddCommitParams {
+            repo_path: repo_path.to_string(),
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            message: "gdd commit".into(),
+            allow_dirty: false,
+        }
+    }
+
+    /// Inits a real git worktree with HEAD DETERMINISTICALLY on `refs/heads/main`
+    /// — independent of the host's `init.defaultBranch` git config (which
+    /// `gix::init` honours), so the D5b branch guard's happy path never depends on
+    /// dev-machine config. Writing the HEAD symref directly is the exact on-disk
+    /// format git itself uses for an unborn branch.
+    fn init_git_repo_on_main(path: &std::path::Path) {
+        gix::init(path).expect("git init");
+        std::fs::write(path.join(".git/HEAD"), "ref: refs/heads/main\n")
+            .expect("pin unborn HEAD to refs/heads/main");
+    }
+
+    /// Seeds a real git worktree (unborn HEAD on `main`) with `main.go` on
+    /// disk + a committed (band-0) graph node, plus a first `edit_region` so ONE
+    /// open working-band row exists — the standard D5b commit fixture. Returns
+    /// the server (trust + commit identity wired), tempdir, artifact, node id.
+    async fn commit_fixture() -> (HyllaServer, tempfile::TempDir, ArtifactRef, NodeId) {
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(dir.path());
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+        let path_str = path.to_str().unwrap().to_string();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
+        let server = server_with(n, scope, ScopeBinding::unrestricted())
+            .await
+            .with_commit_identity(commit_identity());
+
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return }".into(),
+                },
+            ))
+            .await
+            .expect("session-1 edit → working(1, 1)");
+        (server, dir, artifact, id)
+    }
+
+    /// HAPPY PATH: edit → commit records the hash → the band promotes to
+    /// committed(2), the write-once mapping carries the commit hash, the git
+    /// commit is stamped with OUR explicit signature (never gitconfig), and a
+    /// second session commit advances head to committed(3) (N+2 across two
+    /// commits). Also locks the [`hylla_storage::PromoteReport`] passthrough.
+    #[tokio::test]
+    async fn tools_gdd_commit_records_hash_promotes_band_and_second_session_advances() {
+        let (server, dir, artifact, id) = commit_fixture().await;
+        let scope = Scope::Artifact(artifact.clone());
+
+        let out = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("session-1 commit");
+        // PromoteReport passthrough (verbatim, NO SILENT CAPS).
+        assert_eq!(
+            out.ordinal, 2,
+            "working band 1 promotes to committed band 2"
+        );
+        assert_eq!(
+            out.committed_snapshot,
+            Snapshot::committed(2).unwrap().value()
+        );
+        assert!(out.rows_promoted >= 1, "the edited node re-stamped forward");
+        assert!(out.other_working_bands.is_empty(), "single-session promote");
+        assert!(
+            out.commit.as_deref().is_some_and(|h| !h.is_empty()),
+            "a real commit hash"
+        );
+
+        // hash recorded in the write-once snapshot_versions mapping at committed(2).
+        let maps = server.storage().snapshot_versions(&artifact).await.unwrap();
+        let m = maps
+            .iter()
+            .find(|m| m.snapshot == Snapshot::committed(2).unwrap())
+            .expect("mapping recorded at committed(2)");
+        assert_eq!(
+            m.git_hash.as_deref(),
+            out.commit.as_deref(),
+            "the promote recorded the git commit hash"
+        );
+
+        // git HEAD carries OUR explicit signature — proof commit_as, not commit().
+        let grepo = gix::open(dir.path()).unwrap();
+        let head = grepo.head_commit().unwrap();
+        assert_eq!(Some(head.id().to_string()), out.commit);
+        let author = head.author().unwrap();
+        assert_eq!(author.name.to_string(), "Hylla Test");
+        assert_eq!(author.email.to_string(), "test@hylla.io");
+
+        // Session 2: edit again → working(2, 1); commit → committed(3).
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return 42 }".into(),
+                },
+            ))
+            .await
+            .expect("session-2 edit");
+        let out2 = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("session-2 commit");
+        assert_eq!(
+            out2.ordinal, 3,
+            "second session advances head to committed(3)"
+        );
+        assert_ne!(
+            out2.commit, out.commit,
+            "a fresh commit (parent = commit-1)"
+        );
+
+        // A third session's edit mints in band 3 — head advanced N+2 over 2 commits.
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return 7 }".into(),
+                },
+            ))
+            .await
+            .expect("session-3 edit");
+        let node3 = server.storage().get_node(&scope, &id).await.unwrap();
+        assert_eq!(
+            node3.version.version_start.band(),
+            3,
+            "post-2-commits edit mints in the current committed band 3"
+        );
+    }
+
+    /// DIRTY TREE: a path dirty OUTSIDE the session set is a LOUD reject listing
+    /// it, promoting NOTHING (zero-mutation witness) — and `allow_dirty:true`
+    /// commits anyway, staging ONLY the session path (the stray file is never
+    /// laundered into the commit tree).
+    #[tokio::test]
+    async fn tools_gdd_commit_rejects_dirty_tree_outside_session_then_allow_dirty_stages_session_only()
+     {
+        let (server, dir, artifact, _id) = commit_fixture().await;
+        std::fs::write(dir.path().join("stray.txt"), "unreviewed").unwrap();
+
+        let err = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .unwrap_err();
+        match &err {
+            GddToolError::DirtyTree { paths } => {
+                assert_eq!(
+                    paths,
+                    &["stray.txt".to_string()],
+                    "lists exactly the stray path"
+                )
+            }
+            other => panic!("expected DirtyTree, got {other}"),
+        }
+        // Zero-mutation: promote never ran (no mapping recorded, no artifact head).
+        assert!(
+            server
+                .storage()
+                .snapshot_versions(&artifact)
+                .await
+                .unwrap()
+                .is_empty(),
+            "a dirty reject promotes nothing"
+        );
+
+        // allow_dirty commits, staging only the session path.
+        let out = server
+            .run_gdd_commit(GddCommitParams {
+                allow_dirty: true,
+                ..commit_params(&artifact, &repo(&dir))
+            })
+            .await
+            .expect("allow_dirty commit");
+        assert_eq!(out.ordinal, 2);
+        let grepo = gix::open(dir.path()).unwrap();
+        let tree = grepo.head_commit().unwrap().tree().unwrap();
+        assert!(
+            tree.find_entry("main.go").is_some(),
+            "session path committed"
+        );
+        assert!(
+            tree.find_entry("stray.txt").is_none(),
+            "the stray dirty path is NEVER laundered into the commit"
+        );
+    }
+
+    /// UNSET IDENTITY: with no wired [`crate::CommitIdentity`], the commit leg
+    /// fails LOUD (`CommitIdentityUnset`) BEFORE any git or promote write — never
+    /// a gitconfig default. Zero-mutation witness.
+    #[tokio::test]
+    async fn tools_gdd_commit_unset_identity_fails_loud_zero_mutation() {
+        // commit_fixture wires an identity; rebuild the same fixture WITHOUT one.
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(dir.path());
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+        let path_str = path.to_str().unwrap().to_string();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
+        // NOTE: no `.with_commit_identity(...)`.
+        let server = server_with(n, scope, ScopeBinding::unrestricted()).await;
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return }".into(),
+                },
+            ))
+            .await
+            .expect("edit");
+
+        let err = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, GddToolError::CommitIdentityUnset),
+            "unset identity fails loud, got {err}"
+        );
+        // Zero-mutation: no promote, and no git commit (HEAD still unborn).
+        assert!(
+            server
+                .storage()
+                .snapshot_versions(&artifact)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            gix::open(dir.path()).unwrap().head_commit().is_err(),
+            "no commit was created"
+        );
+    }
+
+    /// ORPHAN + RETRY IDEMPOTENCE: a git commit that landed BEFORE its promote
+    /// (the orphan window) is idempotently recoverable — a retry finds the tree
+    /// unchanged, REUSES the orphaned hash (never recommits), and the write-once
+    /// mapping records on the retry's promote. Simulated by driving the git leg
+    /// directly (promote skipped), then invoking the full tool.
+    #[tokio::test]
+    async fn tools_gdd_commit_orphan_retry_reuses_hash_and_promotes_idempotently() {
+        let (server, dir, artifact, _id) = commit_fixture().await;
+
+        // Orphan: the git commit lands, the promote does NOT run. No mapping
+        // history yet (`false`), so the orphan-HEAD guard is exempt (this IS the
+        // first commit) — the very shape a legitimate orphan-retry recovers from.
+        let session = vec![SessionPath::Upsert {
+            rel: Utf8PathBuf::from("main.go"),
+            expected_raw_hash: HashHex::parse(RAW_HASH).unwrap(),
+        }];
+        let hash = git_commit_session(
+            &repo(&dir),
+            artifact.branch.as_str(),
+            &session,
+            false,
+            &commit_identity(),
+            "orphan",
+            HeadMappingCtx {
+                recorded_hashes: &std::collections::BTreeSet::new(),
+            },
+        )
+        .expect("orphan git commit")
+        .hash;
+        assert!(
+            server
+                .storage()
+                .snapshot_versions(&artifact)
+                .await
+                .unwrap()
+                .is_empty(),
+            "promote has not run yet (orphan window)"
+        );
+
+        // Retry: the git leg sees the tree unchanged → reuses `hash`, promote runs.
+        let out = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("retry commit");
+        assert_eq!(
+            out.commit.as_deref(),
+            Some(hash.as_str()),
+            "retry REUSES the orphaned commit, never mints a duplicate"
+        );
+        assert_eq!(out.ordinal, 2, "the band promotes on the retry");
+
+        // Idempotent: exactly ONE commit exists (the orphan), now promoted.
+        let grepo = gix::open(dir.path()).unwrap();
+        let head = grepo.head_commit().unwrap();
+        assert_eq!(head.id().to_string(), hash);
+        assert!(
+            head.parent_ids().next().is_none(),
+            "a single root commit — no duplicate was minted"
+        );
+    }
+
+    /// F6 (sol r2): on the REUSE path (edit-then-revert → target tree == base
+    /// tree), `git_commit_session` must NOT rewrite the worktree index. Before the
+    /// fix, the unconditional `index_from_tree(base)` reset DESTROYED a user's
+    /// session-path staged content — a staged `v2` while the disk reverted to `v1`
+    /// — the moment the commit leg ran, BEFORE `run_gdd_commit` even returned the
+    /// `NoOpSession` reject. Driven at the git leg directly for determinism.
+    #[tokio::test]
+    async fn tools_gdd_commit_reuse_path_preserves_staged_index_content() {
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(dir.path());
+        let f = dir.path().join("main.go");
+        std::fs::write(&f, SRC).unwrap(); // v1 (hash == RAW_HASH)
+
+        // Mint the initial commit of main.go=v1 (unborn parent → parentless first
+        // commit); the MINT path (`!reuse`) stages v1 into the index.
+        let session_v1 = vec![SessionPath::Upsert {
+            rel: Utf8PathBuf::from("main.go"),
+            expected_raw_hash: HashHex::parse(RAW_HASH).unwrap(),
+        }];
+        let out1 = git_commit_session(
+            &repo(&dir),
+            "main",
+            &session_v1,
+            false,
+            &commit_identity(),
+            "v1",
+            HeadMappingCtx {
+                recorded_hashes: &std::collections::BTreeSet::new(),
+            },
+        )
+        .expect("mint v1 commit");
+        assert!(!out1.reused_head, "first commit is a MINT");
+
+        // User STAGES a v2 of main.go into the index WITHOUT committing (disk stays
+        // v1): build a v2 tree and refresh the index to it.
+        let grepo = gix::open(dir.path()).unwrap();
+        let base = grepo.head_commit().unwrap().tree_id().unwrap().detach();
+        let blob_v2 = grepo
+            .write_blob(b"package main\n\nfunc a() { return 2 }\n")
+            .unwrap()
+            .detach();
+        let mut editor = grepo.edit_tree(base).unwrap();
+        editor
+            .upsert("main.go", gix::object::tree::EntryKind::Blob, blob_v2)
+            .unwrap();
+        let tree_v2 = editor.write().unwrap().detach();
+        grepo
+            .index_from_tree(&tree_v2)
+            .unwrap()
+            .write(gix::index::write::Options::default())
+            .unwrap();
+
+        // Precondition: the index stages v2 (blob_v2) while disk is still v1.
+        let staged_before = {
+            let idx = grepo.open_index().unwrap();
+            idx.entries()
+                .iter()
+                .find(|e| e.path(&idx) == "main.go")
+                .expect("main.go staged")
+                .id
+        };
+        assert_eq!(
+            staged_before, blob_v2,
+            "v2 is staged before the reuse commit"
+        );
+
+        // REUSE commit: disk == v1 == base tree → tree == base → reuse. With F6 the
+        // index is left UNTOUCHED, so the staged v2 SURVIVES.
+        let mut recorded = std::collections::BTreeSet::new();
+        recorded.insert(out1.hash.clone());
+        let out2 = git_commit_session(
+            &repo(&dir),
+            "main",
+            &session_v1,
+            false,
+            &commit_identity(),
+            "revert-noop",
+            HeadMappingCtx {
+                recorded_hashes: &recorded,
+            },
+        )
+        .expect("reuse commit");
+        assert!(out2.reused_head, "unchanged tree REUSES HEAD (no mint)");
+
+        let staged_after = {
+            let idx = grepo.open_index().unwrap();
+            idx.entries()
+                .iter()
+                .find(|e| e.path(&idx) == "main.go")
+                .expect("main.go still staged")
+                .id
+        };
+        assert_eq!(
+            staged_after, blob_v2,
+            "the reuse-path commit PRESERVED the user's staged v2 (F6: no index reset)"
+        );
+    }
+
+    /// F5 (sol r2), EXECUTED remediation coverage: a `commit_as` that fails AFTER
+    /// the pre-commit `index_from_tree(target)` refresh MUST roll the worktree index
+    /// back to HEAD's committed `base` tree — so the never-committed session tree is
+    /// NOT left staged for a later manual `git commit` to land OUTSIDE Hylla. The
+    /// failure is REAL, not mocked: pre-creating the `refs/heads/main.lock` ref lock
+    /// makes gix's ref-edit transaction fail AFTER the commit object + index write.
+    /// Asserts (1) the typed `Git{stage:"commit"}` with HEAD unmoved, and (2) the
+    /// index main.go entry rolled back to the committed v1 blob — NOT the v2 the
+    /// mint-path refresh staged (the exact residue [`restore_index_best_effort`]
+    /// undoes; before the fix this stayed v2).
+    #[tokio::test]
+    async fn tools_gdd_commit_index_rolls_back_when_commit_as_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(dir.path());
+        let f = dir.path().join("main.go");
+        std::fs::write(&f, SRC).unwrap(); // v1 (hash == RAW_HASH)
+
+        // Mint the base commit main.go=v1 (parentless first commit); HEAD = H1.
+        let session = vec![SessionPath::Upsert {
+            rel: Utf8PathBuf::from("main.go"),
+            expected_raw_hash: HashHex::parse(RAW_HASH).unwrap(),
+        }];
+        let out1 = git_commit_session(
+            &repo(&dir),
+            "main",
+            &session,
+            false,
+            &commit_identity(),
+            "v1",
+            HeadMappingCtx {
+                recorded_hashes: &std::collections::BTreeSet::new(),
+            },
+        )
+        .expect("mint v1 base commit");
+        let v1_blob = gix::open(dir.path())
+            .unwrap()
+            .write_blob(SRC.as_bytes())
+            .unwrap()
+            .detach();
+
+        // A tree-CHANGING edit (v2 on disk) → the MINT path refreshes the index to
+        // the v2 target tree BEFORE commit_as.
+        std::fs::write(&f, "package main\n\nfunc a() { return 2 }\n").unwrap();
+
+        // Force commit_as to fail AFTER the index refresh: pre-create the branch ref
+        // lock so gix's ref-edit transaction cannot acquire it (the commit object +
+        // index are already written by then, so the failure is strictly post-refresh).
+        std::fs::write(dir.path().join(".git/refs/heads/main.lock"), b"").unwrap();
+
+        // Record H1 so the unmapped-head guard is satisfied and we reach the index
+        // refresh + commit_as (the guard would otherwise reject before either).
+        let mut recorded = std::collections::BTreeSet::new();
+        recorded.insert(out1.hash.clone());
+        let err = git_commit_session(
+            &repo(&dir),
+            "main",
+            &session,
+            false,
+            &commit_identity(),
+            "v2",
+            HeadMappingCtx {
+                recorded_hashes: &recorded,
+            },
+        )
+        .expect_err("a pre-created ref lock makes commit_as fail post-index-refresh");
+        assert!(
+            matches!(
+                err,
+                GddToolError::Git {
+                    stage: "commit",
+                    ..
+                }
+            ),
+            "post-refresh commit_as failure surfaces as Git{{stage:commit}}, got {err}"
+        );
+
+        // (1) HEAD did NOT advance — the commit never landed on the branch.
+        assert_eq!(
+            gix::open(dir.path())
+                .unwrap()
+                .head_commit()
+                .unwrap()
+                .id()
+                .to_string(),
+            out1.hash,
+            "HEAD stays at the v1 base commit"
+        );
+
+        // (2) The index rolled BACK to base: main.go stages the committed v1 blob,
+        // NOT the never-committed v2 the mint-path refresh wrote. Without the F5
+        // restore this reads v2 — staged for a manual commit OUTSIDE Hylla.
+        let staged = {
+            let g = gix::open(dir.path()).unwrap();
+            let idx = g.open_index().unwrap();
+            idx.entries()
+                .iter()
+                .find(|e| e.path(&idx) == "main.go")
+                .expect("main.go staged")
+                .id
+        };
+        assert_eq!(
+            staged, v1_blob,
+            "F5: the failed commit rolled the index back to base (v1), never left v2 staged"
+        );
+    }
+
+    /// sol r4 finding 3, EXECUTED: a BORN repo with NO `.git/index` (nothing ever
+    /// staged) must have that ABSENCE restored on a `commit_as` failure — the
+    /// mint-path refresh writes an index, so the rollback must DELETE it, never
+    /// mint a fresh base-tree index that flips git status clean→"changes staged".
+    /// Before the fix the `None` pre-index fell back to `index_from_tree(base)`,
+    /// leaving a spurious index on a repo that had none.
+    #[tokio::test]
+    async fn tools_gdd_commit_rollback_restores_absent_index_on_born_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(dir.path());
+        let f = dir.path().join("main.go");
+        std::fs::write(&f, SRC).unwrap(); // v1 (hash == RAW_HASH)
+
+        // Mint the base commit main.go=v1 — the repo is now BORN (HEAD exists).
+        let session = vec![SessionPath::Upsert {
+            rel: Utf8PathBuf::from("main.go"),
+            expected_raw_hash: HashHex::parse(RAW_HASH).unwrap(),
+        }];
+        let out1 = git_commit_session(
+            &repo(&dir),
+            "main",
+            &session,
+            false,
+            &commit_identity(),
+            "v1",
+            HeadMappingCtx {
+                recorded_hashes: &std::collections::BTreeSet::new(),
+            },
+        )
+        .expect("mint v1 base commit");
+
+        // Simulate a born repo that never staged: remove the index the mint wrote.
+        let index_path = dir.path().join(".git/index");
+        std::fs::remove_file(&index_path).unwrap();
+        assert!(
+            !index_path.exists(),
+            "precondition: born repo, index ABSENT"
+        );
+
+        // A tree-changing edit → the mint path refreshes (WRITES) the index, then
+        // the pre-created ref lock forces commit_as to fail post-refresh.
+        std::fs::write(&f, "package main\n\nfunc a() { return 2 }\n").unwrap();
+        std::fs::write(dir.path().join(".git/refs/heads/main.lock"), b"").unwrap();
+
+        let mut recorded = std::collections::BTreeSet::new();
+        recorded.insert(out1.hash.clone());
+        let err = git_commit_session(
+            &repo(&dir),
+            "main",
+            &session,
+            false,
+            &commit_identity(),
+            "v2",
+            HeadMappingCtx {
+                recorded_hashes: &recorded,
+            },
+        )
+        .expect_err("ref lock makes commit_as fail post-index-refresh");
+        assert!(
+            matches!(
+                err,
+                GddToolError::Git {
+                    stage: "commit",
+                    ..
+                }
+            ),
+            "post-refresh commit_as failure surfaces as Git{{stage:commit}}, got {err}"
+        );
+
+        // finding 3: ABSENCE restored — the rollback deleted the minted index, never
+        // left a spurious base-tree index on a repo that had none.
+        assert!(
+            !index_path.exists(),
+            "born-repo absent index restored to ABSENT after rollback (not a minted base index)"
+        );
+    }
+
+    /// sol r3 finding 6, EXECUTED: a `commit_as` failure must restore the EXACT
+    /// PRE-CALL index — including staged session-path content the dirty guard
+    /// exempts — NOT HEAD `base`. Scenario: HEAD `v1`, the user STAGED `v2` on a
+    /// session path (index-only, disk untouched), then a GDD edit wrote `v3` to
+    /// disk. The mint path builds the target tree from disk (`v3`) and refreshes
+    /// the index to it; a ref-lock-induced `commit_as` failure then rolls back.
+    /// The rollback must land the index on the staged `v2` — the prior fix rolled
+    /// to `base` (`v1`), silently DESTROYING the user's staged `v2` (the earlier
+    /// test could not distinguish the two because it started index==base).
+    #[tokio::test]
+    async fn tools_gdd_commit_rollback_restores_staged_precall_index_not_base() {
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(dir.path());
+        let f = dir.path().join("main.go");
+        std::fs::write(&f, SRC).unwrap(); // v1 (hash == RAW_HASH)
+
+        // Mint the base commit main.go=v1 (parentless first commit); HEAD = v1.
+        let session = vec![SessionPath::Upsert {
+            rel: Utf8PathBuf::from("main.go"),
+            expected_raw_hash: HashHex::parse(RAW_HASH).unwrap(),
+        }];
+        let out1 = git_commit_session(
+            &repo(&dir),
+            "main",
+            &session,
+            false,
+            &commit_identity(),
+            "v1",
+            HeadMappingCtx {
+                recorded_hashes: &std::collections::BTreeSet::new(),
+            },
+        )
+        .expect("mint v1 base commit");
+
+        // User STAGES a DISTINCT v2 into the index (disk NOT touched — index-only).
+        let grepo = gix::open(dir.path()).unwrap();
+        let base_tree = grepo.head_commit().unwrap().tree_id().unwrap().detach();
+        let v1_blob = grepo.write_blob(SRC.as_bytes()).unwrap().detach();
+        let v2_bytes = b"package main\n\nfunc a() { return 2 }\n";
+        let v2_blob = grepo.write_blob(v2_bytes).unwrap().detach();
+        let mut editor = grepo.edit_tree(base_tree).unwrap();
+        editor
+            .upsert("main.go", gix::object::tree::EntryKind::Blob, v2_blob)
+            .unwrap();
+        let tree_v2 = editor.write().unwrap().detach();
+        grepo
+            .index_from_tree(&tree_v2)
+            .unwrap()
+            .write(gix::index::write::Options::default())
+            .unwrap();
+
+        // A GDD edit writes v3 to DISK (a tree-changing edit → the MINT path).
+        let v3_bytes = "package main\n\nfunc a() { return 3 }\n";
+        std::fs::write(&f, v3_bytes).unwrap();
+        let v3_blob = grepo.write_blob(v3_bytes.as_bytes()).unwrap().detach();
+        // Precondition: index stages v2 (distinct from both v1 base and v3 disk).
+        assert_ne!(v2_blob, v1_blob);
+        assert_ne!(v2_blob, v3_blob);
+
+        // Force commit_as to fail AFTER the index refresh (pre-created ref lock).
+        std::fs::write(dir.path().join(".git/refs/heads/main.lock"), b"").unwrap();
+
+        let mut recorded = std::collections::BTreeSet::new();
+        recorded.insert(out1.hash.clone());
+        let err = git_commit_session(
+            &repo(&dir),
+            "main",
+            &session,
+            false,
+            &commit_identity(),
+            "v3",
+            HeadMappingCtx {
+                recorded_hashes: &recorded,
+            },
+        )
+        .expect_err("ref lock makes commit_as fail post-index-refresh");
+        assert!(
+            matches!(
+                err,
+                GddToolError::Git {
+                    stage: "commit",
+                    ..
+                }
+            ),
+            "post-refresh commit_as failure surfaces as Git{{stage:commit}}, got {err}"
+        );
+
+        // HEAD unmoved.
+        assert_eq!(
+            gix::open(dir.path())
+                .unwrap()
+                .head_commit()
+                .unwrap()
+                .id()
+                .to_string(),
+            out1.hash,
+            "HEAD stays at v1"
+        );
+
+        // The index rolled back to the PRE-CALL staged v2 — NOT base v1, NOT disk
+        // v3 (finding 6: base-restore would have destroyed the staged v2).
+        let staged = {
+            let g = gix::open(dir.path()).unwrap();
+            let idx = g.open_index().unwrap();
+            idx.entries()
+                .iter()
+                .find(|e| e.path(&idx) == "main.go")
+                .expect("main.go staged")
+                .id
+        };
+        assert_eq!(
+            staged, v2_blob,
+            "rollback restored the exact pre-call staged v2, never base v1 or disk v3"
+        );
+    }
+
+    /// ANTI-LAUNDERING DRIFT GATE (sol MAJOR, executed probe): an external /
+    /// harness overwrite of a session file BETWEEN the GDD edit and the commit is
+    /// NOT laundered into the hylla-signed commit OR the promoted snapshot. The
+    /// commit re-verifies each upsert path's LIVE bytes against the working row's
+    /// recorded `file_raw_hash` and fails LOUD `Drift` with ZERO mutation — the
+    /// probe that showed tampered bytes reaching `git HEAD` + a promoted
+    /// committed snapshot now hard-rejects.
+    #[tokio::test]
+    async fn tools_gdd_commit_external_tamper_of_session_file_fails_drift_zero_mutation() {
+        let (server, dir, artifact, _id) = commit_fixture().await;
+        let path = dir.path().join("main.go");
+
+        // External writer clobbers the session file AFTER the edit, BEFORE commit.
+        std::fs::write(
+            &path,
+            "EXTERNAL TAMPER -- bytes the GDD session never wrote\n",
+        )
+        .unwrap();
+
+        let err = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, GddToolError::Drift { .. }),
+            "external tamper of a session upsert path fails loud Drift, got {err}"
+        );
+
+        // ZERO mutation: no promote (mapping empty), and no git commit (HEAD
+        // still unborn) — the tampered bytes never entered a tree or the graph.
+        assert!(
+            server
+                .storage()
+                .snapshot_versions(&artifact)
+                .await
+                .unwrap()
+                .is_empty(),
+            "drift reject promotes nothing"
+        );
+        assert!(
+            gix::open(dir.path()).unwrap().head_commit().is_err(),
+            "drift reject creates no commit — tampered bytes never entered git history"
+        );
+    }
+
+    /// ORPHAN / EXTERNAL-HEAD GUARD (sol MINOR): minting a NEW commit onto a HEAD
+    /// whose hash is ABSENT from the artifact's `snapshot_versions` mapping —
+    /// while a RECORDED-HASH history EXISTS — fails LOUD `UnmappedGitHead` rather
+    /// than parenting a fresh version on an unmapped orphan/external commit (which
+    /// would strand it from `as_of git_hash` forever). Drives the git leg directly
+    /// to isolate the guard; an EMPTY recorded-hash set stays exempt (proven by the
+    /// orphan-retry + hashless-history tests, which pass an empty `recorded_hashes`).
+    #[tokio::test]
+    async fn tools_gdd_commit_mint_onto_unmapped_head_fails_loud_zero_mutation() {
+        let (server, dir, artifact, _id) = commit_fixture().await;
+
+        // Session 1 → committed(2); HEAD = H1, recorded in the mapping.
+        let out1 = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("session-1 commit");
+        let h1 = out1
+            .commit
+            .clone()
+            .expect("file-backed session-1 commit hash");
+        assert_eq!(
+            gix::open(dir.path())
+                .unwrap()
+                .head_commit()
+                .unwrap()
+                .id()
+                .to_string(),
+            h1
+        );
+
+        // A tree-changing mint onto HEAD=H1, but the passed mapping set does NOT
+        // contain H1 (models an orphan/external HEAD) while history EXISTS → the
+        // mint guard must fire, naming the unmapped HEAD.
+        std::fs::write(
+            dir.path().join("main.go"),
+            "package main\n\nfunc a() { return 7 }\n",
+        )
+        .unwrap();
+        let err = git_commit_session(
+            &repo(&dir),
+            artifact.branch.as_str(),
+            &[SessionPath::Upsert {
+                rel: Utf8PathBuf::from("main.go"),
+                expected_raw_hash: HashHex::parse(RAW_HASH).unwrap(),
+            }],
+            false,
+            &commit_identity(),
+            "onto orphan",
+            HeadMappingCtx {
+                // A DIFFERENT hash IS recorded but H1 is NOT → HEAD looks unmapped
+                // while a recorded-hash history exists → guard fires. (An EMPTY set
+                // would EXEMPT — the hashless-history first-commit case, covered by
+                // `..._mint_onto_external_base_with_hashless_history_succeeds`.)
+                recorded_hashes: &std::collections::BTreeSet::from([
+                    "0000000000000000000000000000000000000000".to_string(),
+                ]),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, GddToolError::UnmappedGitHead { ref head } if *head == h1),
+            "mint onto an unmapped HEAD fails loud naming it, got {err}"
+        );
+
+        // ZERO mutation: HEAD unchanged — no commit was parented on the orphan.
+        let grepo = gix::open(dir.path()).unwrap();
+        assert_eq!(
+            grepo.head_commit().unwrap().id().to_string(),
+            h1,
+            "no new commit was parented on the unmapped HEAD"
+        );
+
+        // INDEX-RESIDUE (MINOR): the (4a) guard runs BEFORE `index_from_tree`, so a
+        // REFUSED commit leaves the never-committed target tree OUT of the worktree
+        // index — a later manual `git commit` cannot land the session tree outside
+        // Hylla. Witness: the index's `main.go` blob is NOT the rejected new bytes.
+        let new_blob = grepo
+            .write_blob("package main\n\nfunc a() { return 7 }\n")
+            .unwrap()
+            .detach();
+        let idx = grepo.open_index().unwrap();
+        let entry = idx
+            .entries()
+            .iter()
+            .find(|e| e.path(&idx) == "main.go")
+            .expect("main.go tracked in the index");
+        assert_ne!(
+            entry.id, new_blob,
+            "a refused UnmappedGitHead never staged the target tree into the index"
+        );
+    }
+
+    /// MAJOR (re-QA false-reject): a HASHLESS-only mapping history — every row
+    /// `git_hash: None` (a graph-only D5c promote / an MCP semver ingest) — must
+    /// NOT arm the orphan-HEAD guard. A FIRST FILE commit onto a pre-existing
+    /// EXTERNAL base (HEAD exists, NO hash recorded) MINTS onto it rather than
+    /// spuriously failing `UnmappedGitHead`, which previously BRICKED the
+    /// graph-only-commit-then-file-commit + MCP-semver-ingest-then-edit flows with
+    /// no in-tool recovery. Drives the git leg directly with an EMPTY recorded-hash
+    /// set (the shape a hashless-only history produces); the mint parents on H0.
+    #[tokio::test]
+    async fn tools_gdd_commit_mint_onto_external_base_with_hashless_history_succeeds() {
+        let (server, dir, artifact, _id) = commit_fixture().await;
+
+        // External base H0 (a real commit HEAD points at).
+        let out0 = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("base commit");
+        let h0 = out0.commit.clone().expect("base commit hash");
+
+        // A tree-changing edit; the EMPTY recorded-hash set models a hashless-only
+        // history (nothing mapped by hash) — the guard MUST stay exempt.
+        std::fs::write(
+            dir.path().join("main.go"),
+            "package main\n\nfunc hashless() {}\n",
+        )
+        .unwrap();
+        let out = git_commit_session(
+            &repo(&dir),
+            artifact.branch.as_str(),
+            &[SessionPath::Upsert {
+                rel: Utf8PathBuf::from("main.go"),
+                expected_raw_hash: HashHex::parse(RAW_HASH).unwrap(),
+            }],
+            false,
+            &commit_identity(),
+            "onto external base, hashless history",
+            HeadMappingCtx {
+                recorded_hashes: &std::collections::BTreeSet::new(),
+            },
+        )
+        .expect("empty recorded-hash set exempts the guard — mint succeeds");
+
+        assert!(
+            !out.reused_head,
+            "tree changed → a fresh commit was minted, not reused"
+        );
+        assert_ne!(out.hash, h0, "minted a NEW commit, never reused/buried H0");
+        let grepo = gix::open(dir.path()).unwrap();
+        let head = grepo.head_commit().unwrap();
+        assert_eq!(head.id().to_string(), out.hash);
+        assert_eq!(
+            head.parent_ids().next().unwrap().to_string(),
+            h0,
+            "the mint parents ONTO the external base H0, extending its history"
+        );
+    }
+
+    /// F9 REGRESSION (sol MAJOR, data-destruction): under `allow_dirty` the git leg
+    /// must NOT wholesale-reset the worktree index, which would DISCARD an unrelated
+    /// path's INDEX-ONLY (staged) content while its worktree copy is reverted —
+    /// mutating OUTSIDE the session set. Stage `unrelated.txt`=v2 into the index
+    /// (worktree stays v1), commit a `main.go`-only session with `allow_dirty:true`,
+    /// then assert the index still carries v2 (survived), never HEAD's v1.
+    #[tokio::test]
+    async fn tools_gdd_commit_allow_dirty_preserves_unrelated_staged_only_index() {
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(dir.path());
+        std::fs::write(dir.path().join("main.go"), SRC).unwrap();
+        std::fs::write(dir.path().join("unrelated.txt"), "v1\n").unwrap();
+
+        // Initial commit H0 = {main.go, unrelated.txt=v1} via the SAME explicit-sig
+        // gix path production uses (never a gitconfig `commit()`).
+        let grepo = gix::open(dir.path()).unwrap();
+        // Unborn HEAD → `head_tree_id_or_empty` yields the empty tree to build onto.
+        let empty = grepo.head_tree_id_or_empty().unwrap().detach();
+        let mut ed = grepo.edit_tree(empty).unwrap();
+        ed.upsert(
+            "main.go",
+            gix::object::tree::EntryKind::Blob,
+            grepo.write_blob(SRC).unwrap().detach(),
+        )
+        .unwrap();
+        ed.upsert(
+            "unrelated.txt",
+            gix::object::tree::EntryKind::Blob,
+            grepo.write_blob("v1\n").unwrap().detach(),
+        )
+        .unwrap();
+        let base_tree = ed.write().unwrap().detach();
+        let sig = gix::actor::SignatureRef {
+            name: "Hylla Test".into(),
+            email: "test@hylla.io".into(),
+            time: "0 +0000",
+        };
+        grepo
+            .commit_as(
+                sig,
+                sig,
+                "refs/heads/main",
+                "base",
+                base_tree,
+                Vec::<gix::ObjectId>::new(),
+            )
+            .unwrap();
+
+        // Stage unrelated.txt=v2 ONLY into the index (worktree left at v1).
+        let v2_blob = grepo.write_blob("v2\n").unwrap().detach();
+        let mut staged = grepo.edit_tree(base_tree).unwrap();
+        staged
+            .upsert("unrelated.txt", gix::object::tree::EntryKind::Blob, v2_blob)
+            .unwrap();
+        let staged_tree = staged.write().unwrap().detach();
+        grepo
+            .index_from_tree(&staged_tree)
+            .unwrap()
+            .write(gix::index::write::Options::default())
+            .unwrap();
+
+        // Session edits ONLY main.go; commit with allow_dirty (unrelated.txt drift
+        // outside the session set is the explicit escape hatch).
+        std::fs::write(dir.path().join("main.go"), "package main\n\nfunc z() {}\n").unwrap();
+        // `artifact().branch` is `main` — matches the checked-out branch guard.
+        let branch = artifact();
+        git_commit_session(
+            dir.path().to_str().unwrap(),
+            branch.branch.as_str(),
+            &[SessionPath::Upsert {
+                rel: Utf8PathBuf::from("main.go"),
+                expected_raw_hash: HashHex::parse(RAW_HASH).unwrap(),
+            }],
+            true,
+            &commit_identity(),
+            "session main.go only",
+            HeadMappingCtx {
+                recorded_hashes: &std::collections::BTreeSet::new(),
+            },
+        )
+        .expect("allow_dirty session commit");
+
+        // F9: the unrelated staged-only v2 SURVIVED — the index was left untouched.
+        let idx = grepo.open_index().unwrap();
+        let entry = idx
+            .entries()
+            .iter()
+            .find(|e| e.path(&idx) == "unrelated.txt")
+            .expect("unrelated.txt tracked in the index");
+        assert_eq!(
+            entry.id, v2_blob,
+            "allow_dirty preserved the unrelated staged-only content — no index reset destroyed it"
+        );
+    }
+
+    /// D5c MAJOR (sol): a byte-UNCHANGED session that carries a REAL graph delta —
+    /// `update_metadata` on a LOCATED node (the locator, hence disk bytes, never
+    /// moves) — MUST promote, never strand. The git leg reuses HEAD's already-
+    /// recorded hash (tree == base); the OLD net-no-op guard rejected this
+    /// `NoOpSession` FOREVER (abandon-only escape = data loss). It now HASHLESS-
+    /// promotes the genuine metadata delta: `commit` is None (no new git commit),
+    /// the band advances to committed(3), and the node's new metadata is committed.
+    #[tokio::test]
+    async fn tools_gdd_commit_metadata_only_located_node_promotes_hashless() {
+        let (server, dir, artifact, id) = commit_fixture().await;
+        let scope = Scope::Artifact(artifact.clone());
+
+        // Session 1: commit the fixture edit → committed(2), hash H recorded.
+        let out1 = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("session-1 commit");
+        assert_eq!(out1.ordinal, 2);
+        let disk_before = std::fs::read(dir.path().join("main.go")).unwrap();
+
+        // Session 2: update_metadata on the LOCATED node (new name + content). The
+        // locator — and thus the on-disk bytes — never move.
+        server
+            .run_update_metadata(GraphEditUpdateMetadataParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                node_id: id.to_string(),
+                name: Some("renamed a".into()),
+                content: Some("grounded summary of a".into()),
+            })
+            .await
+            .expect("metadata advance on the located node");
+        assert_eq!(
+            std::fs::read(dir.path().join("main.go")).unwrap(),
+            disk_before,
+            "update_metadata never touches disk (git tree stays == base)"
+        );
+
+        // Commit: git reuses H (tree == base), but the metadata delta MUST promote.
+        let out = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("metadata delta promotes (never the old NoOpSession strand)");
+        assert_eq!(out.commit, None, "no new git commit — bytes unchanged");
+        assert_eq!(out.ordinal, 3, "the metadata delta advanced the band");
+        assert!(
+            out.rows_promoted >= 1,
+            "the metadata row re-stamped forward"
+        );
+
+        // The located node is COMMITTED at band 3 carrying the new metadata.
+        let node = server.storage().get_node(&scope, &id).await.unwrap();
+        assert!(
+            !node.version.version_start.is_working(),
+            "the byte-unchanged metadata delta promoted to committed"
+        );
+        assert_eq!(node.core.name.as_str(), "renamed a");
+        assert_eq!(node.core.content.as_deref(), Some("grounded summary of a"));
+
+        // committed(3) mapping is HASHLESS — no new git commit was minted.
+        let maps = server.storage().snapshot_versions(&artifact).await.unwrap();
+        assert_eq!(
+            maps.iter()
+                .find(|m| m.snapshot == Snapshot::committed(3).unwrap())
+                .expect("mapping at committed(3)")
+                .git_hash,
+            None,
+            "byte-unchanged metadata promote records no git hash"
+        );
+    }
+
+    /// NIT (sol): the trust gate fires on the GRAPH-ONLY (hashless) commit path
+    /// too, not only file/edit-region sessions. A mode-2-only session (add_node — a
+    /// locator-less working row, zero file legs) committed through an UNTRUSTED
+    /// server is refused (`Unknown`) with ZERO promote — the gate sits BEFORE the
+    /// `graph_only` branch, so it applies uniformly to both commit shapes.
+    #[tokio::test]
+    async fn tools_gdd_commit_graph_only_untrusted_target_refused() {
+        let (trusted, dir) = mode2_server().await;
+        init_git_repo_on_main(dir.path());
+        let trusted = trusted.with_commit_identity(commit_identity());
+        let artifact = artifact();
+
+        // TRUSTED server mints a locator-less working node (a graph-only session).
+        trusted
+            .run_add_node(GraphEditAddNodeParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                segment: "meta/note".into(),
+                kind: "doc.Note".into(),
+                name: "a note".into(),
+                content: Some("body".into()),
+            })
+            .await
+            .expect("graph-only add_node");
+
+        // UNTRUSTED server over the SAME storage (empty trust → every path Unknown)
+        // commits the graph-only session → refused before the graph_only branch.
+        let untrusted = HyllaServer::new(ScopeBinding::unrestricted(), trusted.storage_arc())
+            .with_trust(empty_trust().await)
+            .with_commit_identity(commit_identity());
+        let err = untrusted
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GddToolError::Scope(McpError::UntrustedRepo {
+                    decision: TrustDecision::Unknown,
+                    ..
+                })
+            ),
+            "graph-only untrusted target refused, got {err}"
+        );
+        assert!(
+            untrusted
+                .storage()
+                .snapshot_versions(&artifact)
+                .await
+                .unwrap()
+                .is_empty(),
+            "a trust reject promotes nothing on the graph-only path"
+        );
+    }
+
+    /// NET-NO-OP INJECTIVE GUARD: a session that EDITS then REVERTS to the
+    /// byte-identical committed tree leaves the git leg reusing HEAD's
+    /// ALREADY-recorded hash. Promoting it would map ONE commit to TWO committed
+    /// ordinals (a non-injective hash->ordinal mapping that masks `as_of
+    /// git_hash` first-match resolution). It is a LOUD `NoOpSession` reject with
+    /// ZERO promote — DISTINCT from orphan-retry, whose reused hash is NOT yet
+    /// mapped. Locks the write-once invariant: exactly ONE mapping row still
+    /// carries the hash, and no phantom committed(3) is minted.
+    #[tokio::test]
+    async fn tools_gdd_commit_net_no_op_rejects_and_keeps_hash_injective() {
+        let (server, dir, artifact, id) = commit_fixture().await;
+
+        // Session 1: commit the fixture edit → committed(2), hash H recorded.
+        let out1 = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("session-1 commit");
+        let hash = out1
+            .commit
+            .clone()
+            .expect("file-backed session-1 commit hash");
+        assert_eq!(out1.ordinal, 2);
+
+        // Session 2: edit the node, then edit it BACK to the committed bytes so
+        // the net disk == committed tree. Working rows are OPEN (band 2), but the
+        // git leg finds tree == HEAD and reuses H.
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return 1 }".into(),
+                },
+            ))
+            .await
+            .expect("session-2 edit");
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return }".into(),
+                },
+            ))
+            .await
+            .expect("session-2 revert to the committed bytes");
+
+        let err = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .unwrap_err();
+        match &err {
+            GddToolError::NoOpSession { commit, snapshot } => {
+                assert_eq!(commit, &hash, "reused the already-mapped HEAD hash");
+                assert_eq!(*snapshot, Snapshot::committed(2).unwrap().value());
+            }
+            other => panic!("expected NoOpSession, got {other}"),
+        }
+
+        // INJECTIVE: exactly ONE mapping still carries H; no phantom committed(3).
+        let maps = server.storage().snapshot_versions(&artifact).await.unwrap();
+        assert_eq!(
+            maps.iter()
+                .filter(|m| m.git_hash.as_deref() == Some(hash.as_str()))
+                .count(),
+            1,
+            "the hash maps to exactly ONE committed ordinal (write-once)"
+        );
+        assert!(
+            !maps
+                .iter()
+                .any(|m| m.snapshot == Snapshot::committed(3).unwrap()),
+            "no phantom committed(3) minted by the no-op session"
+        );
+        // git HEAD unchanged — no second commit was minted.
+        let grepo = gix::open(dir.path()).unwrap();
+        assert_eq!(grepo.head_commit().unwrap().id().to_string(), hash);
+    }
+
+    /// BRANCH MISMATCH: the commit targets `branch` but the git worktree is
+    /// checked out on a DIFFERENT branch — a LOUD `GitBranchMismatch` BEFORE any
+    /// staging, so the promoted snapshot can never land on a git branch different
+    /// from the one its hash->ordinal mapping is recorded under (graph<->git
+    /// branch desync). Zero mutation: no git commit, no promote. An UNBORN target
+    /// ref is fine (the guard reads the symref name, not the resolved commit).
+    #[tokio::test]
+    async fn tools_gdd_commit_rejects_branch_mismatch_zero_mutation() {
+        let (server, dir, artifact, _id) = commit_fixture().await;
+        // Flip the worktree onto an unborn `feature` branch while the commit
+        // still targets the artifact's `main` — the desync the guard forbids.
+        std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/feature\n").unwrap();
+
+        let err = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .unwrap_err();
+        match &err {
+            GddToolError::GitBranchMismatch { expected, actual } => {
+                assert_eq!(expected, "main", "the commit targets the artifact branch");
+                assert_eq!(actual.as_deref(), Some("feature"), "worktree is on feature");
+            }
+            other => panic!("expected GitBranchMismatch, got {other}"),
+        }
+        // Zero mutation: no commit landed, nothing promoted.
+        assert!(
+            gix::open(dir.path()).unwrap().head_commit().is_err(),
+            "no commit on a branch-mismatch reject"
+        );
+        assert!(
+            server
+                .storage()
+                .snapshot_versions(&artifact)
+                .await
+                .unwrap()
+                .is_empty(),
+            "branch-mismatch reject promotes nothing"
+        );
+    }
+
+    /// DETACHED HEAD: a commit onto a detached HEAD would orphan the promoted
+    /// snapshot's commit on the next checkout — a LOUD `GitBranchMismatch` with
+    /// `actual: None`, before any staging. The prior (main) commit's mapping
+    /// stays; the detached band records NOTHING and git HEAD does not advance.
+    #[tokio::test]
+    async fn tools_gdd_commit_rejects_detached_head_zero_mutation() {
+        let (server, dir, artifact, id) = commit_fixture().await;
+        // Session 1 commits on main → a real commit exists at committed(2).
+        let out1 = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("session-1 commit");
+        // Detach HEAD onto that commit id (a bare object id is git's detached
+        // HEAD on-disk format; head_name() then reports None).
+        std::fs::write(
+            dir.path().join(".git/HEAD"),
+            format!(
+                "{}\n",
+                out1.commit
+                    .as_deref()
+                    .expect("file-backed session-1 commit hash")
+            ),
+        )
+        .unwrap();
+        // Session 2 opens a fresh working row on the (graph-only) main branch.
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return 1 }".into(),
+                },
+            ))
+            .await
+            .expect("session-2 edit");
+
+        let err = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .unwrap_err();
+        match &err {
+            GddToolError::GitBranchMismatch { expected, actual } => {
+                assert_eq!(expected, "main");
+                assert_eq!(*actual, None, "a detached HEAD has no branch to land on");
+            }
+            other => panic!("expected GitBranchMismatch (detached), got {other}"),
+        }
+        // git HEAD still points at commit-1 (no new commit), and only the
+        // session-1 committed(2) mapping exists — the detached band records none.
+        let grepo = gix::open(dir.path()).unwrap();
+        assert_eq!(
+            Some(grepo.head_commit().unwrap().id().to_string()),
+            out1.commit,
+            "no new commit on a detached reject"
+        );
+        let maps = server.storage().snapshot_versions(&artifact).await.unwrap();
+        assert!(
+            maps.iter()
+                .any(|m| m.snapshot == Snapshot::committed(2).unwrap()),
+            "session-1 mapping stays"
+        );
+        assert!(
+            !maps
+                .iter()
+                .any(|m| m.snapshot == Snapshot::committed(3).unwrap()),
+            "the detached-HEAD band-3 records nothing"
+        );
+    }
+
+    /// NOTHING TO COMMIT: a session with no open working file rows (only a
+    /// committed seed) is a LOUD reject — never a phantom empty commit/version.
+    /// This is also the guard that makes a DOUBLE full commit a no-op reject.
+    #[tokio::test]
+    async fn tools_gdd_commit_nothing_to_commit_when_no_working_file_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+        let path_str = path.to_str().unwrap().to_string();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(id, scope, "main.go", "code.Function");
+        let _ = path_str;
+        let server = server_with(
+            n,
+            Scope::Artifact(artifact.clone()),
+            ScopeBinding::unrestricted(),
+        )
+        .await
+        .with_commit_identity(commit_identity());
+
+        // No edit → no open working row.
+        let err = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, GddToolError::NothingToCommit { .. }),
+            "empty working band fails loud, got {err}"
+        );
+    }
+
+    /// D5c: an EDGE-ONLY session (add_edge, no file legs) promotes HASHLESS —
+    /// `commit: None` (no git commit minted), the working edge re-stamps to
+    /// committed(2), the mapping row carries `git_hash = None`, and a SECOND
+    /// graph-only session advances head to committed(3) (N+2). No git repo is
+    /// required on this path — nothing file-backed is committed.
+    #[tokio::test]
+    async fn tools_gdd_commit_edge_only_session_promotes_hashless() {
+        let (server, dir) = mode2_server().await;
+        let server = server.with_commit_identity(commit_identity());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let from = NodeIdBuilder::new(&artifact).segment("a").build();
+        let to = NodeIdBuilder::new(&artifact).segment("b").build();
+        seed_committed_node(&server, &scope, &from, "code.Function").await;
+        seed_committed_node(&server, &scope, &to, "code.Function").await;
+
+        let mk_edge = |kind: &str| GraphEditAddEdgeParams {
+            repo_path: repo(&dir),
+            corpus: false,
+            artifact_id: Some(artifact.artifact_id.to_string()),
+            branch: Some(artifact.branch.to_string()),
+            from: from.to_string(),
+            to: to.to_string(),
+            edge_family: "depends_on".into(),
+            relation_kind: Some(kind.to_string()),
+            confidence: 0.5,
+            confidence_tier: None,
+        };
+        server
+            .run_add_edge(mk_edge("calls"))
+            .await
+            .expect("add_edge");
+
+        let out = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("graph-only commit");
+        assert_eq!(out.commit, None, "hashless promote mints NO git commit");
+        assert_eq!(out.ordinal, 2, "working band 1 promotes to committed(2)");
+        assert!(
+            out.rows_promoted >= 1,
+            "the working edge re-stamped forward"
+        );
+
+        // The mapping row carries git_hash = None (graph-only version boundary).
+        let maps = server.storage().snapshot_versions(&artifact).await.unwrap();
+        let m = maps
+            .iter()
+            .find(|m| m.snapshot == Snapshot::committed(2).unwrap())
+            .expect("mapping recorded at committed(2)");
+        assert_eq!(m.git_hash, None, "graph-only promote records no git hash");
+
+        // A SECOND graph-only session (a DISTINCT edge identity) advances to
+        // committed(3) — N+2 across two hashless promotes.
+        server
+            .run_add_edge(mk_edge("references"))
+            .await
+            .expect("second edge");
+        let out2 = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("second graph-only commit");
+        assert_eq!(out2.commit, None);
+        assert_eq!(
+            out2.ordinal, 3,
+            "second graph-only session advances head to committed(3)"
+        );
+    }
+
+    /// D5c: a NODE-ONLY session (add_node — a locator-less graph mint) promotes
+    /// HASHLESS. Locks that a locator-less working NODE (not just an edge) is
+    /// detected as a committable graph row and re-stamped to committed by the
+    /// hashless promote.
+    #[tokio::test]
+    async fn tools_gdd_commit_node_only_session_promotes_hashless() {
+        let (server, dir) = mode2_server().await;
+        let server = server.with_commit_identity(commit_identity());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        server
+            .run_add_node(GraphEditAddNodeParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                segment: "meta/note".into(),
+                kind: "doc.Note".into(),
+                name: "a note".into(),
+                content: Some("body".into()),
+            })
+            .await
+            .expect("add_node");
+
+        let out = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("graph-only commit");
+        assert_eq!(out.commit, None, "hashless promote mints NO git commit");
+        assert_eq!(out.ordinal, 2);
+        assert!(
+            out.rows_promoted >= 1,
+            "the working node re-stamped forward"
+        );
+
+        // The minted node is now COMMITTED at band 2 (no open working row left).
+        let id = NodeIdBuilder::new(&artifact).segment("meta/note").build();
+        let node = server.storage().get_node(&scope, &id).await.unwrap();
+        assert!(
+            !node.version.version_start.is_working(),
+            "graph-only node promoted to committed"
+        );
+        let maps = server.storage().snapshot_versions(&artifact).await.unwrap();
+        assert_eq!(
+            maps.iter()
+                .find(|m| m.snapshot == Snapshot::committed(2).unwrap())
+                .expect("mapping at committed(2)")
+                .git_hash,
+            None,
+            "graph-only promote records no git hash"
+        );
+    }
+
+    /// D5c: a session with ZERO working rows of ANY kind (empty graph, no mint)
+    /// is STILL a LOUD `NothingToCommit` — the graph-row detection must never
+    /// false-promote an empty band into a phantom version.
+    #[tokio::test]
+    async fn tools_gdd_commit_mode2_truly_empty_is_nothing_to_commit() {
+        let (server, dir) = mode2_server().await;
+        let server = server.with_commit_identity(commit_identity());
+        let artifact = artifact();
+        let err = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, GddToolError::NothingToCommit { .. }),
+            "empty session fails loud, got {err}"
+        );
+    }
+
+    /// D5c contract 4: a MIXED session (a file edit + a graph-only add_node)
+    /// rides ONE file commit — `commit` is `Some(hash)` (the files ARE committed)
+    /// AND the promote re-stamps BOTH the file-backed row and the locator-less
+    /// graph row to committed(2). Locks that graph rows ride a file commit's
+    /// promote (never stranded working when files carry the commit).
+    #[tokio::test]
+    async fn tools_gdd_commit_mixed_session_graph_rows_ride_file_commit() {
+        let (server, dir, artifact, _id) = commit_fixture().await;
+        let scope = Scope::Artifact(artifact.clone());
+
+        // A graph-only add_node in the SAME session as the fixture's file edit.
+        server
+            .run_add_node(GraphEditAddNodeParams {
+                repo_path: repo(&dir),
+                corpus: false,
+                artifact_id: Some(artifact.artifact_id.to_string()),
+                branch: Some(artifact.branch.to_string()),
+                segment: "meta/note".into(),
+                kind: "doc.Note".into(),
+                name: "note".into(),
+                content: Some("body".into()),
+            })
+            .await
+            .expect("graph-only add_node in the file session");
+
+        let out = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("mixed commit");
+        assert!(
+            out.commit.is_some(),
+            "a file-backed session mints a real git commit"
+        );
+        assert_eq!(out.ordinal, 2);
+        assert!(
+            out.rows_promoted >= 2,
+            "BOTH the file row and the graph row promoted, got {}",
+            out.rows_promoted
+        );
+
+        // The graph-only node rode the file commit's promote to committed(2).
+        let note = NodeIdBuilder::new(&artifact).segment("meta/note").build();
+        let node = server.storage().get_node(&scope, &note).await.unwrap();
+        assert!(
+            !node.version.version_start.is_working(),
+            "the graph row rode the file commit's promote"
+        );
+        // The mapping row carries the git hash (a file commit, NOT hashless).
+        let maps = server.storage().snapshot_versions(&artifact).await.unwrap();
+        assert_eq!(
+            maps.iter()
+                .find(|m| m.snapshot == Snapshot::committed(2).unwrap())
+                .expect("mapping at committed(2)")
+                .git_hash
+                .as_deref(),
+            out.commit.as_deref(),
+            "the mixed commit's mapping carries the file commit hash"
+        );
+    }
+
+    /// UNTRUSTED TARGET: the commit leg rides the same trust gate as every write
+    /// leg — an unknown/untrusted repo is refused (`trust_required`) with zero
+    /// mutation, mirroring the D4c contract.
+    #[tokio::test]
+    async fn tools_gdd_commit_untrusted_target_refused_zero_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(dir.path());
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+        let path_str = path.to_str().unwrap().to_string();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
+
+        // Seed + working row through a TRUSTED server so a working band exists...
+        let trusted = server_with(n, scope.clone(), ScopeBinding::unrestricted())
+            .await
+            .with_commit_identity(commit_identity());
+        trusted
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return }".into(),
+                },
+            ))
+            .await
+            .expect("edit");
+
+        // ...then attempt the commit through a server whose trust table is EMPTY
+        // (every path Unknown), sharing the SAME storage so the working row is live.
+        let untrusted = HyllaServer::new(ScopeBinding::unrestricted(), trusted.storage_arc())
+            .with_trust(empty_trust().await)
+            .with_commit_identity(commit_identity());
+        let err = untrusted
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GddToolError::Scope(McpError::UntrustedRepo {
+                    decision: TrustDecision::Unknown,
+                    ..
+                })
+            ),
+            "untrusted target refused, got {err}"
+        );
+        assert!(
+            untrusted
+                .storage()
+                .snapshot_versions(&artifact)
+                .await
+                .unwrap()
+                .is_empty(),
+            "a trust reject promotes nothing"
+        );
+    }
+
+    /// A commit-capable server over a FRESH real git worktree with a committed
+    /// seed graph node that has NO worktree file: it anchors the artifact row +
+    /// trust binding but never enters a commit session's path set (committed +
+    /// present in BOTH the committed-head and HEAD-open reads → cancels out of the
+    /// removal set-difference), so it needs no disk presence and never dirties the
+    /// tree. Whole-file legs drive the actual file lifecycle on top.
+    async fn commit_repo_server() -> (HyllaServer, tempfile::TempDir, ArtifactRef) {
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(dir.path());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("seed.go/a").build();
+        let seed_path = dir.path().join("seed.go");
+        let n = node(
+            id,
+            scope.clone(),
+            seed_path.to_str().unwrap(),
+            "code.Function",
+        );
+        let server = server_with(n, scope, ScopeBinding::unrestricted())
+            .await
+            .with_commit_identity(commit_identity());
+        (server, dir, artifact)
+    }
+
+    /// BLOCKER (delete staging): a session whose ONLY change is a `delete_file` of
+    /// a COMMITTED file MUST commit the removal. A delete closes the node at a
+    /// WORKING `version_end`, invisible to a HEAD-open read — so the pre-fix path
+    /// saw an empty session and fail-loud `NothingToCommit` while the working
+    /// close stranded forever (and, via `allow_dirty`, a graph<->git desync where
+    /// the mapped commit still carried the "deleted" file). `session_working_paths`
+    /// now recovers the removal as `{committed-head paths} \ {open paths}`; the
+    /// commit REMOVES del.go from the tree and the promote re-stamps the close.
+    #[tokio::test]
+    async fn tools_gdd_commit_delete_of_committed_file_stages_the_removal() {
+        let (server, dir, artifact) = commit_repo_server().await;
+        let scope = Scope::Artifact(artifact.clone());
+        let del_path = dir.path().join("del.go").to_str().unwrap().to_string();
+
+        // Session 1: create del.go + commit → committed, present in the git tree.
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: del_path.clone(),
+                    content: "package main\n".into(),
+                },
+            ))
+            .await
+            .expect("create del.go");
+        let out1 = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("commit the create");
+        let grepo = gix::open(dir.path()).unwrap();
+        assert!(
+            grepo
+                .head_commit()
+                .unwrap()
+                .tree()
+                .unwrap()
+                .find_entry("del.go")
+                .is_some(),
+            "del.go committed into the tree"
+        );
+
+        // Session 2: delete del.go (drift-gated on its REAL raw hash), then commit.
+        let del_id = NodeIdBuilder::new(&artifact)
+            .segment(del_path.as_str())
+            .build();
+        let raw = server
+            .storage()
+            .get_node(&scope, &del_id)
+            .await
+            .unwrap()
+            .core
+            .locator
+            .unwrap()
+            .file_raw_hash
+            .as_str()
+            .to_string();
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::DeleteFile {
+                    path: del_path.clone(),
+                    expected_raw_hash: raw,
+                },
+            ))
+            .await
+            .expect("delete del.go");
+
+        // The BLOCKER witness: a delete-only session COMMITS (never NothingToCommit)
+        // and the removal lands in the tree.
+        let out2 = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("commit the delete");
+        assert!(out2.ordinal > out1.ordinal, "head advanced past the create");
+        assert!(
+            out2.restamped_closes >= 1 || out2.rows_promoted >= 1,
+            "the working delete-close was promoted (not stranded)"
+        );
+        let grepo2 = gix::open(dir.path()).unwrap();
+        assert!(
+            grepo2
+                .head_commit()
+                .unwrap()
+                .tree()
+                .unwrap()
+                .find_entry("del.go")
+                .is_none(),
+            "delete committed — del.go removed from the tree (no graph<->git desync)"
+        );
+    }
+
+    /// BLOCKER (move-source staging): a `move_file` closes the SOURCE at a working
+    /// `version_end` (HEAD-open-invisible) and opens the DEST. The commit must BOTH
+    /// remove the source and add the destination — the source-close recovered via
+    /// the same set-difference, the dest via the open working-band upsert.
+    #[tokio::test]
+    async fn tools_gdd_commit_move_stages_source_removal_and_dest_add() {
+        let (server, dir, artifact) = commit_repo_server().await;
+        let scope = Scope::Artifact(artifact.clone());
+        let from_path = dir.path().join("a.go").to_str().unwrap().to_string();
+        let to_path = dir.path().join("b.go").to_str().unwrap().to_string();
+
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: from_path.clone(),
+                    content: "package main\n".into(),
+                },
+            ))
+            .await
+            .expect("create a.go");
+        server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("commit the create");
+
+        let from_id = NodeIdBuilder::new(&artifact)
+            .segment(from_path.as_str())
+            .build();
+        let raw = server
+            .storage()
+            .get_node(&scope, &from_id)
+            .await
+            .unwrap()
+            .core
+            .locator
+            .unwrap()
+            .file_raw_hash
+            .as_str()
+            .to_string();
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::MoveFile {
+                    from: from_path.clone(),
+                    to: to_path.clone(),
+                    expected_raw_hash: raw,
+                },
+            ))
+            .await
+            .expect("move a.go -> b.go");
+        server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("commit the move");
+
+        let grepo = gix::open(dir.path()).unwrap();
+        let tree = grepo.head_commit().unwrap().tree().unwrap();
+        assert!(tree.find_entry("b.go").is_some(), "move destination added");
+        assert!(
+            tree.find_entry("a.go").is_none(),
+            "move source removed (not stranded in the tree)"
+        );
+    }
+
+    /// MAJOR (executable bit): a tracked 100755 file touched by a session must be
+    /// committed 100755, NOT silently down-graded to 100644 (a mode mutation of
+    /// the trusted repo — and a tree!=base flip that would break orphan-retry
+    /// idempotence for an unchanged executable). Unix-only (mode bits).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tools_gdd_commit_preserves_executable_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let (server, dir, artifact) = commit_repo_server().await;
+        let sh = dir.path().join("run.sh");
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: sh.to_str().unwrap().to_string(),
+                    content: "#!/bin/sh\necho hi\n".into(),
+                },
+            ))
+            .await
+            .expect("create run.sh");
+        // Executable on disk BEFORE the commit stages it.
+        std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("commit");
+        let grepo = gix::open(dir.path()).unwrap();
+        let tree = grepo.head_commit().unwrap().tree().unwrap();
+        let entry = tree.find_entry("run.sh").expect("run.sh in tree");
+        assert!(
+            entry.mode().is_executable(),
+            "the 100755 mode is preserved, never down-graded to 100644"
+        );
+    }
+
+    /// NIT (fail-loud hygiene): a blank commit message is a LOUD
+    /// `EmptyCommitMessage`, and a present-but-blank identity is a LOUD
+    /// `CommitIdentityUnset` — both BEFORE any git/promote write (zero-mutation),
+    /// never a silent empty-message / degenerate-signature commit.
+    #[tokio::test]
+    async fn tools_gdd_commit_blank_message_or_identity_fails_loud_zero_mutation() {
+        let (server, dir, artifact) = commit_repo_server().await;
+        // A real working row so the reject is the message/identity gate, not
+        // NothingToCommit.
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: dir.path().join("f.go").to_str().unwrap().to_string(),
+                    content: "package main\n".into(),
+                },
+            ))
+            .await
+            .expect("create f.go");
+
+        let err = server
+            .run_gdd_commit(GddCommitParams {
+                message: "   ".into(),
+                ..commit_params(&artifact, &repo(&dir))
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, GddToolError::EmptyCommitMessage),
+            "blank message fails loud, got {err}"
+        );
+        assert!(
+            gix::open(dir.path()).unwrap().head_commit().is_err(),
+            "no commit created on a blank-message reject"
+        );
+        assert!(
+            server
+                .storage()
+                .snapshot_versions(&artifact)
+                .await
+                .unwrap()
+                .is_empty(),
+            "blank-message reject promotes nothing"
+        );
+
+        // Present-but-blank identity → treated as unset.
+        let blank = HyllaServer::new(ScopeBinding::unrestricted(), server.storage_arc())
+            .with_trust(temp_trust().await)
+            .with_commit_identity(crate::CommitIdentity {
+                name: "  ".into(),
+                email: String::new(),
+            });
+        let err2 = blank
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err2, GddToolError::CommitIdentityUnset),
+            "blank identity fails loud, got {err2}"
         );
     }
 
@@ -4600,14 +8286,79 @@ mod tests {
         );
     }
 
-    /// S1 (sol MAJOR): the first-write TOFU CAS is RESERVED just BEFORE the write,
-    /// so two artifacts racing ONE trusted-unbound root can no longer BOTH commit a
-    /// mutation — the loser is rejected PRE-mutation, and a failed winner RELEASES
-    /// the reserve so the root is reusable. Deterministic model of the race: both
-    /// legs pass the DECISION (`trust_gate` → `Reservable`) while the root is still
-    /// unbound; A `reserve`s first and WINS the CAS; B `reserve`s and LOSES →
-    /// `TrustBindingMismatch` before it ever writes (the counterexample fix); A then
-    /// `release`s (its write failed) and B binds cleanly.
+    /// F2 (sol r2 finding-2) at the reserve/settle SEAM: the counterexample race
+    /// where two SAME-artifact legs reserve ONE trusted-unbound root. A binds
+    /// (Held, refs=1); B (same artifact) ALSO reserves — under the refcount model
+    /// it HOLDS a ref (refs=2), it does NOT proceed pin-less. A then FAILS
+    /// pre-write and settles-as-release → refs drops to 1 but the binding SURVIVES
+    /// for the co-holder B (the exact regression: the old single-CAS release
+    /// nulled the whole binding out from under B). B then settles durably → the
+    /// pin is permanent, and a RIVAL C is locked out.
+    #[tokio::test]
+    async fn tools_gdd_reserve_same_artifact_coholder_survives_peer_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server_trusting(dir.path(), None).await; // trusted, UNBOUND
+        let art = ArtifactRef::new("github.com/me/A", "main").unwrap();
+        let canon = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        let path = dir.path().join("x.go").to_str().unwrap().to_string();
+
+        // Both legs (SAME artifact) see the root unbound at decision time.
+        let plan_a = server.trust_gate(&path, &art).await.unwrap();
+        let plan_b = server.trust_gate(&path, &art).await.unwrap();
+
+        // A reserves (binds, refs=1); B reserves and HOLDS a ref (refs=2) — the fix:
+        // a same-artifact co-holder is `Held`, never a pin-less `Nothing`.
+        let res_a = server.reserve(plan_a, &art).await.unwrap();
+        assert!(matches!(res_a, TofuReservation::Held(_)), "A holds a ref");
+        let res_b = server.reserve(plan_b, &art).await.unwrap();
+        assert!(
+            matches!(res_b, TofuReservation::Held(_)),
+            "same-artifact co-holder HOLDS a ref (not pin-less), got {res_b:?}"
+        );
+
+        // A's write FAILS pre-mutation → settle-as-release. Binding SURVIVES for B.
+        let _ = server
+            .settle_reservations(
+                &[&res_a],
+                &art,
+                false,
+                Err::<(), _>(GddToolError::CommitIdentityUnset),
+            )
+            .await;
+        assert!(
+            matches!(
+                server.trust().unwrap().binding(&canon).await.unwrap(),
+                TrustBinding::Trusted { bound_artifact: Some(ref a), .. } if a == art.artifact_id.as_str()
+            ),
+            "co-holder B keeps the binding alive after A's release"
+        );
+
+        // B succeeds durably → permanent pin; a rival C is then locked out.
+        let _ = server
+            .settle_reservations(&[&res_b], &art, false, Ok::<(), GddToolError>(()))
+            .await;
+        let art_c = ArtifactRef::new("github.com/me/C", "main").unwrap();
+        let err = server
+            .run_create_file(
+                Scope::Artifact(art_c.clone()),
+                art_c,
+                dir.path().join("c.go").to_str().unwrap().to_string(),
+                SRC.into(),
+            )
+            .await
+            .expect_err("root durably bound to A locks out rival C");
+        assert!(
+            matches!(err, GddToolError::TrustBindingMismatch { .. }),
+            "{err}"
+        );
+    }
+
+    /// S1 (sol MAJOR): a RIVAL (different-artifact) racer is rejected PRE-mutation,
+    /// and a failed winner RELEASES the reserve so the root is reusable.
+    /// Deterministic model of the race: both legs pass the DECISION (`trust_gate` →
+    /// `Reservable`) while the root is still unbound; A `reserve`s first and WINS;
+    /// B `reserve`s and LOSES → `TrustBindingMismatch` before it ever writes (the
+    /// counterexample fix); A then `release`s (its write failed) and B binds cleanly.
     #[tokio::test]
     async fn tools_gdd_reserve_rejects_racing_rival_pre_mutation_then_release_frees_root() {
         let dir = tempfile::tempdir().unwrap();
@@ -4621,11 +8372,11 @@ mod tests {
         let plan_a = server.trust_gate(&path, &art_a).await.unwrap();
         let plan_b = server.trust_gate(&path, &art_b).await.unwrap();
         assert!(
-            matches!(plan_a, TofuPlan::Reservable(_)),
+            matches!(plan_a, TofuPlan::Reservable { .. }),
             "A plan reservable"
         );
         assert!(
-            matches!(plan_b, TofuPlan::Reservable(_)),
+            matches!(plan_b, TofuPlan::Reservable { .. }),
             "B plan reservable"
         );
 
@@ -4653,6 +8404,426 @@ mod tests {
             matches!(res_b, TofuReservation::Held(_)),
             "B binds after A released its failed reserve"
         );
+    }
+
+    /// F3 (sol r2), EXECUTED retain-arm coverage: `settle_reservations` KEEPS a held
+    /// first-write pin when the leg reports a DURABLE mutation already landed
+    /// (`durable_mutation: true`) even though the outcome is `Err` whose error is NOT
+    /// a git-write receipt (`landed_git_write() == false`). A POST-disk failure (bage
+    /// wrote bytes, then a re-ingest/drift/fold step failed) is NOT a pre-write abort,
+    /// so releasing would let a rival claim a root the artifact demonstrably wrote
+    /// under. Contrast: the SAME error with `durable_mutation: false` (a genuine
+    /// pre-mutation abort) RELEASES. Driven at the `settle_reservations` seam directly
+    /// for determinism (`CommitIdentityUnset` = a non-landed error, proven by the
+    /// `landed_git_write` predicate test).
+    #[tokio::test]
+    async fn tools_gdd_settle_retains_pin_on_durable_mutation_failure() {
+        // RETAIN arm: durable_mutation:true + Err → pin SURVIVES.
+        let dir = tempfile::tempdir().unwrap();
+        let server = server_trusting(dir.path(), None).await; // trusted, UNBOUND
+        let art = ArtifactRef::new("github.com/me/A", "main").unwrap();
+        let path = dir.path().join("x.go").to_str().unwrap().to_string();
+        let plan = server.trust_gate(&path, &art).await.unwrap();
+        let res = server.reserve(plan, &art).await.unwrap();
+        assert!(matches!(res, TofuReservation::Held(_)), "A pinned the root");
+
+        let settled = server
+            .settle_reservations(
+                &[&res],
+                &art,
+                true,
+                Err::<(), _>(GddToolError::CommitIdentityUnset),
+            )
+            .await;
+        assert!(
+            matches!(settled, Err(GddToolError::CommitIdentityUnset)),
+            "settle returns the leg's own error unchanged"
+        );
+        let canon = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        let binding = server.trust().unwrap().binding(&canon).await.unwrap();
+        assert!(
+            matches!(
+                binding,
+                TrustBinding::Trusted { bound_artifact: Some(ref a), .. } if a == art.artifact_id.as_str()
+            ),
+            "durable-mutation failure RETAINED the pin (rival cannot claim it), got {binding:?}"
+        );
+
+        // CONTRAST arm: durable_mutation:false + the SAME error → pin RELEASED.
+        let dir2 = tempfile::tempdir().unwrap();
+        let server2 = server_trusting(dir2.path(), None).await;
+        let path2 = dir2.path().join("y.go").to_str().unwrap().to_string();
+        let plan2 = server2.trust_gate(&path2, &art).await.unwrap();
+        let res2 = server2.reserve(plan2, &art).await.unwrap();
+        assert!(matches!(res2, TofuReservation::Held(_)));
+        let _ = server2
+            .settle_reservations(
+                &[&res2],
+                &art,
+                false,
+                Err::<(), _>(GddToolError::CommitIdentityUnset),
+            )
+            .await;
+        let canon2 =
+            Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir2.path()).unwrap()).unwrap();
+        let binding2 = server2.trust().unwrap().binding(&canon2).await.unwrap();
+        assert!(
+            matches!(
+                binding2,
+                TrustBinding::Trusted {
+                    bound_artifact: None,
+                    ..
+                }
+            ),
+            "pre-mutation failure RELEASED the pin, got {binding2:?}"
+        );
+    }
+
+    /// F2 (sol r3 finding 2), EXECUTED success-path settle: a SUCCESSFUL graph
+    /// leg MUST promote its in-flight reserve to the durable TOFU pin — before the
+    /// fix `add_node` (and the other 4 mutate legs) returned `Ok` WITHOUT settling,
+    /// leaving `reserve_refs > 0, bound_durable = 0` on a leg that DID write, which
+    /// the next open would then reap and unbind (handing the root to a rival).
+    /// After the fix the success path routes through `settle_reservations`, so the
+    /// root is left `reserve_refs = 0, bound_durable = 1` (a permanent claim).
+    #[tokio::test]
+    async fn tools_gdd_successful_leg_settles_reserve_durable() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SettingsDb::open_in_memory().await.unwrap();
+        let root = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        // Trusted + UNBOUND: the successful leg is the first-writer that TOFU-binds.
+        db.trust_set(&root, TrustKind::Dir, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(TrustGate::new(db.clone()));
+
+        server
+            .run_add_node(GraphEditAddNodeParams {
+                repo_path: dir.path().to_str().unwrap().to_string(),
+                corpus: false,
+                artifact_id: Some("github.com/me/A".into()),
+                branch: Some("main".into()),
+                segment: "meta/a".into(),
+                kind: "doc.Note".into(),
+                name: "n".into(),
+                content: None,
+            })
+            .await
+            .expect("add_node lands and settles its reserve");
+
+        // The success path SETTLED durably: refs back to 0, pin permanent.
+        let row = db
+            .trust_list(None)
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|t| t.path == root)
+            .expect("root row");
+        assert_eq!(
+            row.reserve_refs, 0,
+            "successful leg settled its reserve (finding 2: was left > 0, reaped on next open)"
+        );
+        assert!(
+            row.bound_durable,
+            "successful leg marked the pin durable (finding 2: was left non-durable)"
+        );
+        assert_eq!(
+            row.artifact_id.as_deref(),
+            Some("github.com/me/A"),
+            "the leg's artifact holds the durable pin"
+        );
+    }
+
+    /// sol r4 finding 1: when the leg ALREADY failed post-mutation
+    /// (`durable_mutation: true` ⇒ RETAIN) AND the durable settle ALSO fails, the
+    /// settle failure must NOT vanish. The leg's OWN error stays PRIMARY (it is the
+    /// actionable fault; the retained `reserve_refs > 0` still protects the
+    /// binding), but the settle failure is emitted as a `tracing::error` — before
+    /// the fix the `&& outcome.is_ok()` guard dropped it with zero trace, leaving a
+    /// `reserve_refs > 0, bound_durable = 0` root undiagnosable. Locked on BOTH
+    /// axes: the returned error is the leg's own (not `DurableSettleFailed`), AND a
+    /// thread-local subscriber observes the ERROR event.
+    #[tokio::test]
+    async fn tools_gdd_failing_leg_settle_failure_is_traced_primary_preserved() {
+        /// Minimal thread-local subscriber: flips a flag on any ERROR-level event.
+        struct ErrorFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
+        impl tracing::Subscriber for ErrorFlag {
+            fn enabled(&self, _m: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _s: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _s: &tracing::span::Id, _v: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _s: &tracing::span::Id, _f: &tracing::span::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                if *event.metadata().level() == tracing::Level::ERROR {
+                    self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            fn enter(&self, _s: &tracing::span::Id) {}
+            fn exit(&self, _s: &tracing::span::Id) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = SettingsDb::open_in_memory().await.unwrap();
+        let root = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        db.trust_set(&root, TrustKind::Dir, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(TrustGate::new(db.clone()));
+
+        let art = ArtifactRef::new("github.com/me/A", "main").unwrap();
+        let path = dir.path().join("x.go").to_str().unwrap().to_string();
+        let plan = server.trust_gate(&path, &art).await.unwrap();
+        let res = server.reserve(plan, &art).await.unwrap();
+        assert!(matches!(res, TofuReservation::Held(_)), "A pinned the root");
+
+        // Consume the in-flight ref out from under the settle: a later
+        // `trust_settle_durable` now finds `reserve_refs = 0` ⇒ TrustReleaseNotHeld
+        // (a deterministic settle-driver failure on the already-failing leg).
+        db.trust_settle_durable(&root, art.artifact_id.as_str())
+            .await
+            .expect("pre-consume the reserve");
+
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _guard = tracing::subscriber::set_default(ErrorFlag(flag.clone()));
+        let settled = server
+            .settle_reservations(
+                &[&res],
+                &art,
+                true, // durable_mutation ⇒ RETAIN, so settle is ATTEMPTED
+                Err::<(), _>(GddToolError::CommitIdentityUnset),
+            )
+            .await;
+
+        assert!(
+            matches!(settled, Err(GddToolError::CommitIdentityUnset)),
+            "leg's own error stays PRIMARY (not overwritten by DurableSettleFailed), got {settled:?}"
+        );
+        assert!(
+            flag.load(std::sync::atomic::Ordering::SeqCst),
+            "the secondary settle failure was surfaced via tracing::error (not silently dropped)"
+        );
+    }
+
+    /// F1 (sol r2): a `Reservable` plan carries the canonical write TARGET, not
+    /// just the matched ancestor root, and `reserve` rechecks the TARGET's
+    /// EFFECTIVE decision (deepest-ancestor resolve) on the CAS-winner. A subtree
+    /// DENY landing DEEPER than the bound root yet ANCESTOR of the target in the
+    /// gate->reserve window must REJECT pre-mutation and RELEASE the just-won root
+    /// pin — before this fix the CAS-winner returned `Held` immediately, rechecking
+    /// only the (still-trusted) ancestor root, and the write proceeded into the
+    /// now-denied subtree.
+    #[tokio::test]
+    async fn tools_gdd_reservable_rechecks_target_subtree_deny_rejects_and_releases_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SettingsDb::open_in_memory().await.unwrap();
+        let root = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        db.trust_set(&root, TrustKind::Dir, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(TrustGate::new(db.clone()));
+
+        // Target lives under a /secret subtree (parent must exist for the trust
+        // canonicalization; the file itself need not).
+        let secret_dir = dir.path().join("secret");
+        std::fs::create_dir_all(&secret_dir).unwrap();
+        let target = secret_dir.join("f.go").to_str().unwrap().to_string();
+        let art = ArtifactRef::new("github.com/me/A", "main").unwrap();
+
+        // Gate sees the whole tree trusted+unbound → Reservable{root, target}.
+        let plan = server.trust_gate(&target, &art).await.unwrap();
+        assert!(
+            matches!(plan, TofuPlan::Reservable { .. }),
+            "reservable plan"
+        );
+
+        // A DENY lands on the /secret subtree in the gate->reserve window: deeper
+        // than the matched root, ancestor of the target.
+        let secret_canon =
+            Utf8PathBuf::from_path_buf(std::fs::canonicalize(&secret_dir).unwrap()).unwrap();
+        db.trust_set(&secret_canon, TrustKind::Dir, TrustDecision::Denied)
+            .await
+            .unwrap();
+
+        // reserve wins the root CAS, rechecks the TARGET (now Denied) → REJECT.
+        let err = server
+            .reserve(plan, &art)
+            .await
+            .expect_err("subtree deny on the target must reject the reserve");
+        assert!(
+            matches!(
+                err,
+                GddToolError::Scope(McpError::UntrustedRepo {
+                    decision: TrustDecision::Denied,
+                    ..
+                })
+            ),
+            "target-decision recheck rejects Denied, got {err}"
+        );
+
+        // Zero residue: the CAS-winner released the root pin on reject.
+        let binding = db.trust_binding(&root).await.unwrap();
+        assert!(
+            matches!(
+                binding,
+                TrustBinding::Trusted {
+                    bound_artifact: None,
+                    ..
+                }
+            ),
+            "rejected reserve left the root UNBOUND (pin released), got {binding:?}"
+        );
+    }
+
+    /// sol r3 finding 3 + re-QA finding 4 (EXECUTED deeper!=root coverage): a
+    /// trusted-UNBOUND row lands DEEPER than the plan's matched ancestor in the
+    /// gate->reserve window and becomes the target's EFFECTIVE root. `reserve` must
+    /// re-acquire THAT deeper root (holding a ref on the ACTUAL authority a
+    /// co-holder could otherwise release to a rival) and RELEASE the shadowed
+    /// ancestor pin — NOT return the ancestor. A regression reverting the
+    /// `reacquire_effective_root` step (sol's counterexample) fails HERE: it would
+    /// return `Held(ancestor)` and leave the deeper row unpinned.
+    #[tokio::test]
+    async fn tools_gdd_reserve_reacquires_deeper_unbound_root_releases_ancestor() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SettingsDb::open_in_memory().await.unwrap();
+        let root = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        db.trust_set(&root, TrustKind::Dir, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(TrustGate::new(db.clone()));
+
+        let deeper_dir = dir.path().join("sub");
+        std::fs::create_dir_all(&deeper_dir).unwrap();
+        let target = deeper_dir.join("f.go").to_str().unwrap().to_string();
+        let art = ArtifactRef::new("github.com/me/A", "main").unwrap();
+
+        // Plan matches the ANCESTOR root (`sub` not yet trusted).
+        let plan = server.trust_gate(&target, &art).await.unwrap();
+        assert!(matches!(plan, TofuPlan::Reservable { .. }), "reservable");
+
+        // A deeper trusted+UNBOUND row lands in the gate->reserve window.
+        let deeper_canon =
+            Utf8PathBuf::from_path_buf(std::fs::canonicalize(&deeper_dir).unwrap()).unwrap();
+        db.trust_set(&deeper_canon, TrustKind::Dir, TrustDecision::Trusted)
+            .await
+            .unwrap();
+
+        let res = server.reserve(plan, &art).await.expect("reserve succeeds");
+        assert!(
+            matches!(res, TofuReservation::Held(ref r) if *r == deeper_canon),
+            "reserve returned the DEEPER effective root, got {res:?}"
+        );
+
+        let items = db.trust_list(None).await.unwrap().items;
+        let anc = items.iter().find(|t| t.path == root).expect("ancestor row");
+        assert_eq!(anc.reserve_refs, 0, "ancestor pin RELEASED");
+        assert!(
+            anc.artifact_id.is_none(),
+            "ancestor unbound after release, got {:?}",
+            anc.artifact_id
+        );
+        let deep = items
+            .iter()
+            .find(|t| t.path == deeper_canon)
+            .expect("deeper row");
+        assert_eq!(deep.reserve_refs, 1, "deeper effective root PINNED");
+        assert_eq!(
+            deep.artifact_id.as_deref(),
+            Some("github.com/me/A"),
+            "deeper root bound to the writer"
+        );
+    }
+
+    /// sol r3 re-QA finding 1: the SAME-artifact-bound deeper arm
+    /// (`Some(bound == requested)`) must ALSO re-acquire the deeper effective root
+    /// (bumping a co-holder's ref) and release the ancestor — a deeper row a
+    /// co-holder bound to THIS artifact could still be released by that co-holder,
+    /// so the caller must not proceed on the shadowed ancestor alone.
+    #[tokio::test]
+    async fn tools_gdd_reserve_reacquires_deeper_same_artifact_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SettingsDb::open_in_memory().await.unwrap();
+        let root = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        db.trust_set(&root, TrustKind::Dir, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(TrustGate::new(db.clone()));
+
+        let deeper_dir = dir.path().join("sub");
+        std::fs::create_dir_all(&deeper_dir).unwrap();
+        let target = deeper_dir.join("f.go").to_str().unwrap().to_string();
+        let art = ArtifactRef::new("github.com/me/A", "main").unwrap();
+        let plan = server.trust_gate(&target, &art).await.unwrap();
+
+        // Deeper row lands trusted AND already bound to THIS artifact (a co-holder).
+        let deeper_canon =
+            Utf8PathBuf::from_path_buf(std::fs::canonicalize(&deeper_dir).unwrap()).unwrap();
+        db.trust_set(&deeper_canon, TrustKind::Dir, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        db.trust_bind(&deeper_canon, art.artifact_id.as_str())
+            .await
+            .unwrap();
+
+        let res = server.reserve(plan, &art).await.expect("reserve succeeds");
+        assert!(
+            matches!(res, TofuReservation::Held(ref r) if *r == deeper_canon),
+            "same-artifact deeper arm returned the DEEPER root, got {res:?}"
+        );
+        let items = db.trust_list(None).await.unwrap().items;
+        let anc = items.iter().find(|t| t.path == root).expect("ancestor row");
+        assert_eq!(anc.reserve_refs, 0, "ancestor pin RELEASED");
+        assert!(anc.artifact_id.is_none(), "ancestor unbound after release");
+        let deep = items
+            .iter()
+            .find(|t| t.path == deeper_canon)
+            .expect("deeper row");
+        assert_eq!(deep.reserve_refs, 1, "co-holder bump on the deeper root");
+        assert_eq!(deep.artifact_id.as_deref(), Some("github.com/me/A"));
+    }
+
+    /// sol r3 re-QA finding 7 (+ finding 2) wire contract: `DurableSettleFailed`
+    /// converts to rmcp `internal_error` carrying the stable tag
+    /// `durable_settle_failed`, `mutation_landed: true`, and the `root` — so a
+    /// client never re-drives the write believing it was rejected, and (finding 7)
+    /// the recovery is machine-branchable, never a message string-parse.
+    #[test]
+    fn durable_settle_failed_carries_machine_tag_and_mutation_landed() {
+        let err = GddToolError::DurableSettleFailed {
+            root: "/repo/root".into(),
+            source: hylla_settings::SettingsError::CorruptRow("driver down".into()),
+        };
+        // Not a post-git-write variant: it is a settle fault, not a landed commit.
+        assert!(!err.landed_git_write());
+        let data = rmcp::ErrorData::from(err);
+        assert_eq!(
+            data.code,
+            rmcp::model::ErrorCode::INTERNAL_ERROR,
+            "a server-side settle fault is internal_error, not caller-fault"
+        );
+        let payload = data.data.expect("structured payload");
+        assert_eq!(payload["hylla_error"], "durable_settle_failed");
+        assert_eq!(payload["mutation_landed"], true);
+        assert_eq!(payload["root"], "/repo/root");
     }
 
     /// F3(c)/DL-82: the corpus SENTINEL is binding-EXEMPT. A `corpus:true` edit
@@ -4733,6 +8904,53 @@ mod tests {
             .expect("corpus edit coexists with a bound artifact under one root");
     }
 
+    /// F4 CORPUS RECHECK (re-QA MINOR): the binding-EXEMPT corpus sentinel STILL
+    /// owes a write-time DECISION recheck — a trust REVOKE landing in the
+    /// gate->write window must reject the corpus write, not sail through on the
+    /// stale gate decision. Models the window directly: `trust_gate` yields
+    /// `CorpusRecheck` while trusted; the root is then REVOKED (Denied); `reserve`
+    /// re-reads the DECISION (binding ignored) and rejects LOUD `UntrustedRepo`.
+    #[tokio::test]
+    async fn tools_gdd_corpus_reserve_rechecks_decision_revoke_in_window_rejects() {
+        let dir = tempfile::tempdir().unwrap();
+        let canon = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        let db = SettingsDb::open_in_memory().await.unwrap();
+        db.trust_set(&canon, TrustKind::Dir, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(TrustGate::new(db.clone()));
+
+        // Gate DECISION passes (trusted) → a binding-exempt corpus plan carrying the
+        // root for the write-time recheck.
+        let sentinel = corpus_concept_namespace();
+        let plan = server.trust_gate(canon.as_str(), &sentinel).await.unwrap();
+        assert!(
+            matches!(plan, TofuPlan::CorpusRecheck(_)),
+            "corpus sentinel plans a decision recheck, got {plan:?}"
+        );
+
+        // REVOKE lands in the gate->write window.
+        db.trust_set(&canon, TrustKind::Dir, TrustDecision::Denied)
+            .await
+            .unwrap();
+
+        // `reserve` re-reads the decision (binding IGNORED) → the revoke rejects.
+        let err = server.reserve(plan, &sentinel).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GddToolError::Scope(McpError::UntrustedRepo {
+                    decision: TrustDecision::Denied,
+                    ..
+                })
+            ),
+            "a gate->write-window revoke rejects the corpus write, got {err}"
+        );
+    }
+
     /// D4c wire contract: `TrustBindingMismatch` converts to rmcp
     /// `invalid_params` carrying the machine tag `trust_binding_mismatch` — a
     /// caller-fault authority violation, never an opaque `internal_error`.
@@ -4746,6 +8964,98 @@ mod tests {
         let data = rmcp::ErrorData::from(err);
         let payload = data.data.expect("data payload");
         assert_eq!(payload["hylla_error"], "trust_binding_mismatch");
+    }
+
+    /// F11 (sol MAJOR) wire contract: `PromoteAfterCommit` converts to rmcp
+    /// `internal_error` carrying the stable machine tag `promote_after_commit` AND
+    /// the structured `commit` hash — so an automated orphan-recovery client reads
+    /// the hash off structured data, never string-parses the human message. F3's
+    /// `landed_git_write` predicate is asserted alongside (the same variant is the
+    /// sole post-git-write failure that must RETAIN the TOFU binding on settle).
+    #[test]
+    fn promote_after_commit_carries_machine_tag_commit_and_is_post_git_write() {
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let err = GddToolError::PromoteAfterCommit {
+            commit: "deadbeefcafe".into(),
+            source: hylla_storage::StorageError::DuplicateGitHash {
+                artifact,
+                git_hash: "deadbeefcafe".into(),
+                existing_snapshot: 1,
+            },
+        };
+        // F3: this failure is post-git-write — settle must KEEP the binding.
+        assert!(
+            err.landed_git_write(),
+            "PromoteAfterCommit is a post-git-write failure"
+        );
+        assert!(
+            !GddToolError::CommitIdentityUnset.landed_git_write(),
+            "a pre-write failure is not post-git-write"
+        );
+        let data = rmcp::ErrorData::from(err);
+        assert_eq!(
+            data.code,
+            rmcp::model::ErrorCode::INTERNAL_ERROR,
+            "a server-side orphan is internal_error, not caller-fault invalid_params"
+        );
+        let payload = data.data.expect("structured recovery payload");
+        assert_eq!(payload["hylla_error"], "promote_after_commit");
+        assert_eq!(payload["commit"], "deadbeefcafe");
+    }
+
+    /// F4 (sol BLOCKER): a trust decision REVOKED in the gate->write window must be
+    /// re-checked at write time. An already-bound root yields a `Reservable` plan
+    /// (F2); if the root is DENIED before `reserve` runs, the write-time recheck
+    /// refuses it
+    /// (`UntrustedRepo` / `Denied`) rather than silently proceeding onto a
+    /// now-untrusted target. Locks the already-bound recheck arm the early gate
+    /// decision could not cover.
+    #[tokio::test]
+    async fn tools_gdd_reserve_rechecks_revoked_decision_at_write_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SettingsDb::open_in_memory().await.unwrap();
+        let canon = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        db.trust_set(&canon, TrustKind::Dir, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        let art = ArtifactRef::new("github.com/me/A", "main").unwrap();
+        assert!(
+            db.trust_bind(&canon, art.artifact_id.as_str())
+                .await
+                .unwrap(),
+            "pre-bind the root to A"
+        );
+        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+            .with_trust(TrustGate::new(db.clone()));
+        let path = dir.path().to_str().unwrap().to_string();
+
+        // Gate DECISION: already bound to us → Reservable (F2 routes bound-to-me
+        // through `reserve` so it holds a refcount AND rechecks at write time).
+        let plan = server.trust_gate(&path, &art).await.unwrap();
+        assert!(
+            matches!(plan, TofuPlan::Reservable { .. }),
+            "already-bound plan reserves + rechecks at write time"
+        );
+
+        // Trust REVOKED in the gate->write window.
+        db.trust_set(&canon, TrustKind::Dir, TrustDecision::Denied)
+            .await
+            .unwrap();
+
+        // reserve RE-CHECKS at write time → refuses the now-denied root.
+        let err = server.reserve(plan, &art).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GddToolError::Scope(McpError::UntrustedRepo {
+                    decision: TrustDecision::Denied,
+                    ..
+                })
+            ),
+            "revoked root refused at write time, got {err}"
+        );
     }
 
     /// D4c regression re-run of the DL-12 symlink escape UNDER binding: the
@@ -5741,6 +10051,16 @@ mod tests {
                 })
                 .await
                 .map(|_| ()),
+            GddWriteLeg::Commit => server
+                .run_gdd_commit(GddCommitParams {
+                    repo_path,
+                    artifact_id: target.artifact_id.to_string(),
+                    branch: target.branch.to_string(),
+                    message: "m".into(),
+                    allow_dirty: false,
+                })
+                .await
+                .map(|_| ()),
         }
     }
 
@@ -5822,6 +10142,7 @@ mod tests {
                 "add_edge",
                 "remove_edge",
                 "update_metadata",
+                "gdd_commit",
             ],
             "enum-derived gated-write set drifted from the wire leg discriminants"
         );
@@ -5943,6 +10264,405 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             SRC,
             "bound own-target create landed bytes on disk"
+        );
+    }
+
+    // ---- D-INT: D4 (authority/trust) + D5 (commit/time-travel) session leg ----
+
+    /// Drains a TIME-TRAVEL node read `as_of snap` ([`SnapshotPredicate::At`])
+    /// and returns the row for `id` — the witness that a committed band stays
+    /// resolvable after a LATER commit closed its window. Panics if absent at
+    /// `snap` (an unresolvable historical band = the regression this guards).
+    async fn read_node_at(
+        server: &HyllaServer,
+        scope: &Scope,
+        id: &NodeId,
+        snap: Snapshot,
+    ) -> ModelNode {
+        let mut rows = server.storage().nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(SnapshotPredicate::at(snap)),
+            ..Default::default()
+        });
+        while let Some(row) = rows.next().await {
+            let n = row.expect("node row");
+            if n.core.id == *id {
+                return n;
+            }
+        }
+        panic!("node absent at {snap:?}");
+    }
+
+    /// The region_hash of `id` `as_of snap` — the per-band content fingerprint
+    /// two committed bands must NOT share (distinct edits) yet each preserve.
+    async fn region_at(server: &HyllaServer, scope: &Scope, id: &NodeId, snap: Snapshot) -> String {
+        read_node_at(server, scope, id, snap)
+            .await
+            .core
+            .locator
+            .expect("edited node carries a locator")
+            .region_hash
+            .as_str()
+            .to_string()
+    }
+
+    /// D-INT: ONE session-lifecycle integration crossing D4 (write-AUTHORITY
+    /// binding + TRUSTED-target gate) and D5 (`hylla_gdd_commit` promote +
+    /// hash->ordinal + time-travel). A BOUND spawn — authority-pinned to its
+    /// artifact, carrying a fixed identity, over a trusted real git worktree —
+    /// (1) edits → `working(1, 1)`; (2) MID-SESSION refuses every off-authority
+    /// write as a TYPED zero-mutation reject that never perturbs the live
+    /// working row: a cross-artifact target ([`McpError::ArtifactOutOfScope`]),
+    /// a hollow-identity bound spawn ([`McpError::WriteIdentityRequired`],
+    /// DL-82), and an untrusted repo ([`McpError::UntrustedRepo`]); (3) commits
+    /// → `committed(2)`, the hash records into the write-once mapping and git
+    /// HEAD carries OUR explicit signature; (4) a SECOND session mints
+    /// `working(2, 1)` with NO [`SessionBandMismatch`] (DL-79 head-band unify —
+    /// pre-fix this bricked); (5) commits → `committed(3)`; (6) BOTH committed
+    /// bands stay `as_of`-resolvable with DISTINCT region content. Locks the
+    /// D4+D5 seam as one flow — authority gate, trust gate, promote, band-unify,
+    /// and time-travel never interfere, and zero `SessionBandMismatch` surfaces
+    /// anywhere.
+    #[tokio::test]
+    async fn tools_gdd_dint_bound_session_commit_refuse_and_timetravel() {
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(dir.path());
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+        let path_str = path.to_str().unwrap().to_string();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
+
+        // BOUND spawn: authority-pinned to `artifact` + a fixed shadow identity,
+        // over the trusted-temp gate (`server_with`) + OUR commit signature.
+        let binding = ScopeBinding::unrestricted().with_authority(Some(AuthorityBinding {
+            artifact: artifact.clone(),
+            version_pin: VersionPin::Latest,
+            version_range: None,
+            identity: Some(shadow()),
+        }));
+        let server = server_with(n, scope.clone(), binding)
+            .await
+            .with_commit_identity(commit_identity());
+
+        // (1) Session 1: first edit → working(1, 1).
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return }".into(),
+                },
+            ))
+            .await
+            .expect("session-1 edit");
+        assert_eq!(
+            server
+                .storage()
+                .get_node(&scope, &id)
+                .await
+                .unwrap()
+                .version
+                .version_start,
+            Snapshot::working(1, 1).unwrap(),
+            "first edit opens the session working band"
+        );
+
+        // (2) MID-SESSION REFUSALS — each a typed zero-mutation reject.
+        // (a) cross-artifact write on the bound server → ArtifactOutOfScope.
+        let other = ArtifactRef::new("github.com/evil/other", "main").unwrap();
+        let err = server
+            .run_graph_edit(params(
+                &other,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { hijack }".into(),
+                },
+            ))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GddToolError::Scope(McpError::ArtifactOutOfScope { .. })
+            ),
+            "cross-artifact write refused, got {err}"
+        );
+
+        // (b) hollow identity: a bound spawn with NO fixed identity, sharing the
+        // SAME storage so the live working row is in play → WriteIdentityRequired.
+        let hollow = HyllaServer::new(
+            ScopeBinding::unrestricted().with_authority(Some(AuthorityBinding {
+                artifact: artifact.clone(),
+                version_pin: VersionPin::Latest,
+                version_range: None,
+                identity: None,
+            })),
+            server.storage_arc(),
+        )
+        .with_trust(temp_trust().await)
+        .with_commit_identity(commit_identity());
+        let err = hollow
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { hollow }".into(),
+                },
+            ))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, GddToolError::Scope(McpError::WriteIdentityRequired)),
+            "hollow-identity bound write refused, got {err}"
+        );
+
+        // (c) untrusted target: an EMPTY-trust server (every path Unknown) sharing
+        // storage commits → UntrustedRepo, before any promote.
+        let untrusted = HyllaServer::new(ScopeBinding::unrestricted(), server.storage_arc())
+            .with_trust(empty_trust().await)
+            .with_commit_identity(commit_identity());
+        let err = untrusted
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                GddToolError::Scope(McpError::UntrustedRepo {
+                    decision: TrustDecision::Unknown,
+                    ..
+                })
+            ),
+            "untrusted commit refused, got {err}"
+        );
+
+        // Zero-mutation witness across ALL three refusals: the live row is still
+        // working(1, 1) and nothing was promoted.
+        assert_eq!(
+            server
+                .storage()
+                .get_node(&scope, &id)
+                .await
+                .unwrap()
+                .version
+                .version_start,
+            Snapshot::working(1, 1).unwrap(),
+            "refusals never perturbed the session row"
+        );
+        assert!(
+            server
+                .storage()
+                .snapshot_versions(&artifact)
+                .await
+                .unwrap()
+                .is_empty(),
+            "no refusal promoted"
+        );
+        // GIT-STATE witness: no refusal landed a real commit — HEAD is still
+        // unborn BEFORE commit-1. Graph-row + promote-empty alone are blind to a
+        // `trust_gate` relocated AFTER `git_commit_session`: that would land a
+        // stray commit on the untrusted repo that commit-1's tree==base reuse
+        // then silently adopts (whole suite stays green). Mirrors the unset-
+        // identity reject's `head_commit().is_err()` witness.
+        assert!(
+            gix::open(dir.path()).unwrap().head_commit().is_err(),
+            "no refusal created a git commit (HEAD unborn before commit-1)"
+        );
+
+        // (3) COMMIT 1 → committed(2); hash recorded; git HEAD carries OUR sig.
+        let out1 = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("session-1 commit");
+        assert_eq!(out1.ordinal, 2, "working band 1 promotes to committed(2)");
+        assert_eq!(
+            out1.committed_snapshot,
+            Snapshot::committed(2).unwrap().value()
+        );
+        assert!(
+            out1.commit.as_deref().is_some_and(|h| !h.is_empty()),
+            "a real commit hash"
+        );
+        let maps = server.storage().snapshot_versions(&artifact).await.unwrap();
+        assert_eq!(
+            maps.iter()
+                .find(|m| m.snapshot == Snapshot::committed(2).unwrap())
+                .and_then(|m| m.git_hash.as_deref()),
+            out1.commit.as_deref(),
+            "the promote recorded the git hash at committed(2)"
+        );
+        let head_author = gix::open(dir.path())
+            .unwrap()
+            .head_commit()
+            .unwrap()
+            .author()
+            .unwrap()
+            .name
+            .to_string();
+        assert_eq!(head_author, "Hylla Test", "OUR signature, not gitconfig");
+        let r1 = region_at(&server, &scope, &id, Snapshot::committed(2).unwrap()).await;
+
+        // (4) SECOND session: mints working(2, 1) — NO SessionBandMismatch (DL-79
+        // head-band unify; pre-fix predicted the retired band and bricked).
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return 42 }".into(),
+                },
+            ))
+            .await
+            .expect("session-2 edit must not brick on SessionBandMismatch");
+        assert_eq!(
+            server
+                .storage()
+                .get_node(&scope, &id)
+                .await
+                .unwrap()
+                .version
+                .version_start,
+            Snapshot::working(2, 1).unwrap(),
+            "post-promote edit mints the CURRENT band, never the retired one"
+        );
+
+        // (4b) A BOUND CREATE leg crosses the SAME session into promote (spec §0a
+        // item 3 "graph_edit create+edit→hylla_gdd_commit"): the authority-pinned
+        // server creates helper.go, minting a fresh whole-file working node that
+        // the SAME commit-2 promotes — the bound-create×promote seam, untested
+        // where create+commit only ran UNBOUND.
+        let helper_path = dir.path().join("helper.go").to_str().unwrap().to_string();
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: helper_path.clone(),
+                    content: "package main\n\nfunc helper() {}\n".into(),
+                },
+            ))
+            .await
+            .expect("bound create_file in session 2");
+        let helper_id = NodeIdBuilder::new(&artifact)
+            .segment(helper_path.as_str())
+            .build();
+
+        // (5) COMMIT 2 → committed(3), a fresh child commit.
+        let out2 = server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("session-2 commit");
+        assert_eq!(
+            out2.ordinal, 3,
+            "second session advances head to committed(3)"
+        );
+        assert_ne!(out2.commit, out1.commit, "a fresh child commit");
+        assert!(out2.commit.is_some(), "file-backed session-2 commit hash");
+        // Commit 2's hash records at committed(3) too — the write-once mapping is
+        // asserted for BOTH bands. A `None`/stale-out1-hash regression at
+        // committed(3) would otherwise pass (and corrupt NoOpSession discrimination,
+        // which keys off the recorded-hash lookup).
+        let maps2 = server.storage().snapshot_versions(&artifact).await.unwrap();
+        assert_eq!(
+            maps2
+                .iter()
+                .find(|m| m.snapshot == Snapshot::committed(3).unwrap())
+                .and_then(|m| m.git_hash.as_deref()),
+            out2.commit.as_deref(),
+            "the promote recorded the git hash at committed(3)"
+        );
+        // git HEAD IS commit 2, a real CHILD of commit 1 (first-parent CAS, never
+        // an orphan/parentless drift) — makes the "fresh child commit" claim
+        // self-evidencing instead of resting on hash inequality alone.
+        let grepo2 = gix::open(dir.path()).unwrap();
+        let head2 = grepo2.head_commit().unwrap();
+        assert_eq!(
+            Some(head2.id().to_string()),
+            out2.commit,
+            "HEAD advanced to commit 2"
+        );
+        assert_eq!(
+            Some(
+                head2
+                    .parent_ids()
+                    .next()
+                    .expect("commit 2 has a parent")
+                    .to_string()
+            ),
+            out1.commit,
+            "commit 2 is a child of commit 1"
+        );
+
+        // (6) TIME-TRAVEL: both committed bands stay resolvable + carry DISTINCT
+        // edited regions — committed(2) intact after committed(3) closed it.
+        let r1_again = region_at(&server, &scope, &id, Snapshot::committed(2).unwrap()).await;
+        let r2 = region_at(&server, &scope, &id, Snapshot::committed(3).unwrap()).await;
+        assert_eq!(
+            r1_again, r1,
+            "committed(2) region intact after a later commit closed its window"
+        );
+        assert_ne!(
+            r1, r2,
+            "committed(2) and committed(3) carry distinct edited regions"
+        );
+        assert!(
+            !r1.is_empty() && !r2.is_empty(),
+            "both committed bands carry a real region hash"
+        );
+
+        // (7) BOUND-AUTHORITY time-travel READ through the REAL read-tool body
+        // (`run_node_full` → resolve_authority pin ceiling + pinned read_node_at),
+        // NOT raw `storage().nodes()`: a pinned-read filter regression (wrong band
+        // returned, or the bound ceiling ignored) is INVISIBLE to the raw-storage
+        // witnesses above but caught here. committed(2) still resolves AFTER
+        // committed(3) closed its window; each pin returns ITS OWN band.
+        let bound_read_params = |node: &str, snap: Snapshot| crate::tools::read::NodeFullParams {
+            id: node.to_string(),
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            version_pin: format!("snapshot:{}", snap.value()),
+            version_range: None,
+        };
+        let at2 = server
+            .run_node_full(bound_read_params(
+                &id.to_string(),
+                Snapshot::committed(2).unwrap(),
+            ))
+            .await
+            .expect("bound pinned read at committed(2)");
+        assert_eq!(at2.version_start, Snapshot::committed(2).unwrap().value());
+        assert_eq!(
+            at2.version_end,
+            Some(Snapshot::committed(3).unwrap().value()),
+            "committed(2)'s window closed at committed(3)"
+        );
+        let at3 = server
+            .run_node_full(bound_read_params(
+                &id.to_string(),
+                Snapshot::committed(3).unwrap(),
+            ))
+            .await
+            .expect("bound pinned read at committed(3)");
+        assert_eq!(at3.version_start, Snapshot::committed(3).unwrap().value());
+        assert_eq!(at3.version_end, None, "committed(3) is HEAD-open");
+
+        // The BOUND-CREATED helper node promoted into committed(3) and is readable
+        // through the same authority-pinned surface — the bound-create×promote
+        // seam, witnessed end-to-end.
+        let helper_at3 = server
+            .run_node_full(bound_read_params(
+                &helper_id.to_string(),
+                Snapshot::committed(3).unwrap(),
+            ))
+            .await
+            .expect("bound read of the created node at committed(3)");
+        assert_eq!(
+            helper_at3.version_start,
+            Snapshot::committed(3).unwrap().value(),
+            "the bound-created node promoted into committed(3)"
         );
     }
 }

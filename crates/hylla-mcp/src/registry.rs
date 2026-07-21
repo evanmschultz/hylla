@@ -307,6 +307,14 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     ToolSpec {
+        wire_name: "hylla_gdd_commit",
+        summary: "Promotes the session's GDD working band to a committed snapshot: gix-commits the session-touched paths (explicit signature) then atomically promotes, recording the commit hash->ordinal mapping. A mode-2-only session (no file legs) promotes graph-only with a null commit.",
+        category: ToolCategory::Gdd,
+        mutating: true,
+        authority: AuthorityClass::WgS,
+        planned: false,
+    },
+    ToolSpec {
         wire_name: "hylla_shadow_copy",
         summary: "Creates a shadow workspace from a live snapshot.",
         category: ToolCategory::Gdd,
@@ -432,6 +440,7 @@ mod tests {
             "hylla_graph_edit_add_edge",
             "hylla_graph_edit_update_metadata",
             "hylla_graph_edit_remove_edge",
+            "hylla_gdd_commit",
             "hylla_shadow_copy",
             "hylla_shadow_merge",
         ]
@@ -493,6 +502,7 @@ mod tests {
             ("hylla_graph_edit_add_edge", WgS),
             ("hylla_graph_edit_update_metadata", WgS),
             ("hylla_graph_edit_remove_edge", WgS),
+            ("hylla_gdd_commit", WgS),
             ("hylla_shadow_copy", WgS),
             ("hylla_shadow_delete", WgS),
             ("hylla_shadow_diff", WgS),

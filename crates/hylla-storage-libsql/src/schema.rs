@@ -125,6 +125,21 @@ CREATE TABLE IF NOT EXISTS snapshot_versions (
     PRIMARY KEY (artifact_id, branch, snapshot)
 );
 
+-- INJECTIVE hash->ordinal INVARIANT (structural backstop, DL-82(3); sol
+-- BLOCKER): a git commit hash maps to AT MOST ONE committed snapshot per
+-- (artifact, branch). The `record_snapshot_version` + `promote_working` doors
+-- each pre-read for a duplicate hash and return a typed `DuplicateGitHash`, but
+-- a partial UNIQUE INDEX makes the invariant hold BY CONSTRUCTION — closing the
+-- pre-read->insert race and any FUTURE write door that forgets the pre-read.
+-- Partial (`WHERE git_hash IS NOT NULL`) so the many hashless mode-2 / no-release
+-- mapping rows are unconstrained (multiple NULLs are always distinct here). On a
+-- pre-existing db already carrying duplicate hashes (from before the doors were
+-- guarded), CREATE UNIQUE INDEX fails LOUD in `ensure_schema` — the intended
+-- fail-loud-over-existing-dups migration signal, never a silent accept.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_snapshot_versions_git_hash
+    ON snapshot_versions (artifact_id, branch, git_hash)
+    WHERE git_hash IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS external_facts (
     rowid INTEGER PRIMARY KEY,
     doi TEXT NOT NULL,

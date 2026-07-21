@@ -43,8 +43,10 @@ impl LibsqlStorage {
     ///
     /// # Errors
     /// [`LibsqlError::SnapshotVersionConflict`] if a row already exists for
-    /// `(artifact_id, branch, snapshot)`; [`LibsqlError::Backend`] on a libsql
-    /// driver failure.
+    /// `(artifact_id, branch, snapshot)`; [`LibsqlError::DuplicateGitHash`] if a
+    /// row for `(artifact_id, branch)` already carries this non-NULL `git_hash`
+    /// at a DIFFERENT snapshot (injective hash->ordinal, DL-82(3));
+    /// [`LibsqlError::Backend`] on a libsql driver failure.
     pub async fn record_snapshot_version(
         &self,
         r: &ArtifactRef,
@@ -58,10 +60,49 @@ impl LibsqlStorage {
         r.validate().map_err(|e| {
             LibsqlError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
         })?;
+        // INJECTIVE hash->ordinal INVARIANT at THIS write door (sol BLOCKER):
+        // `promote_working` already pre-reads for a duplicate hash, but this
+        // PUBLIC ingest door (V6 record path, called from CLI + MCP ingest with a
+        // repo's HEAD hash) did NOT — so recording hash H at snapshots 2 AND 3
+        // through here mapped ONE commit to TWO ordinals, which the release build
+        // resolves by SILENT first-match (`resolve_git_hash`) and the debug build
+        // panics on. Close the class at every write door: typed
+        // [`LibsqlError::DuplicateGitHash`] pre-read, ZERO writes, keyed
+        // `(artifact_id, branch, git_hash)` exactly like the promote gate. The
+        // partial UNIQUE INDEX in `schema.rs` is the structural backstop that also
+        // catches the tiny pre-read->insert race (rare — the single-writer apply
+        // discipline serializes this door — and the index guarantees no duplicate
+        // ever PERSISTS). The INSERT below RE-READS on any execute error to
+        // re-surface that index violation as the TYPED `DuplicateGitHash` rather
+        // than a raw driver `Backend`, so the contract stays branchable in the race.
+        if let Some(hash) = mapping.git_hash.as_deref() {
+            let mut existing = self
+                .conn
+                .query(
+                    "SELECT snapshot FROM snapshot_versions
+                      WHERE artifact_id = ?1 AND branch = ?2 AND git_hash = ?3
+                        AND snapshot <> ?4 LIMIT 1",
+                    (
+                        r.artifact_id.as_str(),
+                        r.branch.as_str(),
+                        hash,
+                        mapping.snapshot.value(),
+                    ),
+                )
+                .await?;
+            if let Some(row) = existing.next().await? {
+                let existing_snapshot: i64 = row.get(0)?;
+                return Err(LibsqlError::DuplicateGitHash {
+                    artifact: r.clone(),
+                    git_hash: hash.to_string(),
+                    existing_snapshot,
+                });
+            }
+        }
         // One Option drives both columns: the pairing is unrepresentable-broken.
         let version = mapping.version.as_ref().map(|s| s.value);
         let scheme = mapping.version.as_ref().map(|s| s.scheme.as_str());
-        let affected = self
+        let affected = match self
             .conn
             .execute(
                 "INSERT INTO snapshot_versions
@@ -78,7 +119,45 @@ impl LibsqlStorage {
                     mapping.git_hash.as_deref(),
                 ),
             )
-            .await?;
+            .await
+        {
+            Ok(n) => n,
+            Err(e) => {
+                // The (artifact,branch,snapshot) PK uses ON CONFLICT DO NOTHING, so
+                // a HARD execute error here is NEVER the snapshot PK — a UNIQUE
+                // violation can only be the partial `git_hash` index (the tiny
+                // pre-read->insert race a concurrent writer wins). Re-read to surface
+                // the TYPED [`LibsqlError::DuplicateGitHash`] instead of an opaque
+                // driver `Backend`, keeping the injective-hash contract branchable
+                // in the race window; a non-duplicate cause propagates UNCHANGED
+                // (never string-matched against driver internals).
+                if let Some(hash) = mapping.git_hash.as_deref() {
+                    let mut raced = self
+                        .conn
+                        .query(
+                            "SELECT snapshot FROM snapshot_versions
+                              WHERE artifact_id = ?1 AND branch = ?2 AND git_hash = ?3
+                                AND snapshot <> ?4 LIMIT 1",
+                            (
+                                r.artifact_id.as_str(),
+                                r.branch.as_str(),
+                                hash,
+                                mapping.snapshot.value(),
+                            ),
+                        )
+                        .await?;
+                    if let Some(row) = raced.next().await? {
+                        let existing_snapshot: i64 = row.get(0)?;
+                        return Err(LibsqlError::DuplicateGitHash {
+                            artifact: r.clone(),
+                            git_hash: hash.to_string(),
+                            existing_snapshot,
+                        });
+                    }
+                }
+                return Err(e.into());
+            }
+        };
         if affected == 0 {
             return Err(LibsqlError::SnapshotVersionConflict {
                 artifact: r.clone(),
@@ -257,6 +336,105 @@ mod tests {
         // Fail-loud never overwrote: the original row is byte-intact.
         let rows = storage.snapshot_versions(&r).await.expect("read back");
         assert_eq!(rows, vec![original]);
+    }
+
+    /// F1 injectivity (sol BLOCKER): recording the SAME `git_hash` at a DIFFERENT
+    /// snapshot through this PUBLIC ingest door is a typed
+    /// [`LibsqlError::DuplicateGitHash`] with ZERO second write — the hash->ordinal
+    /// mapping stays injective at every write door, not just `promote_working`.
+    /// Without the pre-read this door mapped one commit to two ordinals, which
+    /// `resolve_git_hash` resolves by silent first-match (release) / panic (debug).
+    #[tokio::test]
+    async fn record_same_git_hash_at_different_snapshot_is_duplicate_git_hash() {
+        let storage = store().await;
+        let r = artifact();
+        let first = SnapshotVersion {
+            snapshot: Snapshot::committed(2).expect("committed(2)"),
+            version: None,
+            label: None,
+            git_hash: Some("deadbeef".into()),
+        };
+        storage
+            .record_snapshot_version(&r, &first)
+            .await
+            .expect("first record");
+        let dup = SnapshotVersion {
+            snapshot: Snapshot::committed(3).expect("committed(3)"),
+            version: None,
+            label: None,
+            git_hash: Some("deadbeef".into()),
+        };
+        let err = storage
+            .record_snapshot_version(&r, &dup)
+            .await
+            .expect_err("same hash at a different snapshot must be a DuplicateGitHash");
+        assert!(matches!(
+            err,
+            LibsqlError::DuplicateGitHash { artifact, git_hash, existing_snapshot }
+                if artifact == r
+                    && git_hash == "deadbeef"
+                    && existing_snapshot == Snapshot::committed(2).unwrap().value()
+        ));
+        // Fail-loud never wrote the second row: only the original hash row exists.
+        let rows = storage.snapshot_versions(&r).await.expect("read back");
+        assert_eq!(rows, vec![first]);
+    }
+
+    /// F1 partial-index scope: multiple HASHLESS (`git_hash: None`) rows at
+    /// distinct snapshots coexist — the injective constraint applies ONLY to
+    /// non-NULL hashes (mode-2 / no-release promotes leave many NULL-hash rows).
+    #[tokio::test]
+    async fn multiple_hashless_rows_are_not_a_duplicate() {
+        let storage = store().await;
+        let r = artifact();
+        for band in 2..=4 {
+            let rec = SnapshotVersion {
+                snapshot: Snapshot::committed(band).expect("committed"),
+                version: None,
+                label: None,
+                git_hash: None,
+            };
+            storage
+                .record_snapshot_version(&r, &rec)
+                .await
+                .expect("hashless rows never collide");
+        }
+        assert_eq!(storage.snapshot_versions(&r).await.unwrap().len(), 3);
+    }
+
+    /// F1 structural backstop: `ensure_schema` FAILS LOUD on a pre-existing db
+    /// that already carries duplicate `git_hash` rows (written before the doors
+    /// were guarded) — the partial UNIQUE INDEX cannot be built, so the migration
+    /// surfaces the corruption rather than silently accepting a non-injective map.
+    #[tokio::test]
+    async fn ensure_schema_fails_loud_over_preexisting_duplicate_git_hash() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .conn
+            .execute_batch(
+                r#"
+                CREATE TABLE snapshot_versions (
+                    artifact_id TEXT NOT NULL,
+                    branch TEXT NOT NULL,
+                    snapshot INTEGER NOT NULL,
+                    version INTEGER,
+                    scheme TEXT,
+                    label TEXT,
+                    git_hash TEXT,
+                    PRIMARY KEY (artifact_id, branch, snapshot)
+                );
+                INSERT INTO snapshot_versions (artifact_id, branch, snapshot, git_hash)
+                    VALUES ('github.com/me/foo', 'main', 2000000, 'deadbeef');
+                INSERT INTO snapshot_versions (artifact_id, branch, snapshot, git_hash)
+                    VALUES ('github.com/me/foo', 'main', 3000000, 'deadbeef');
+                "#,
+            )
+            .await
+            .expect("seed dup-hash pre-existing table");
+        storage
+            .ensure_schema()
+            .await
+            .expect_err("a pre-existing duplicate git_hash must fail the unique-index migration");
     }
 
     #[tokio::test]

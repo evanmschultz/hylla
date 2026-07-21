@@ -104,7 +104,14 @@ impl HyllaServer {
 }
 
 impl HyllaServer {
-    async fn run_node_full(&self, params: NodeFullParams) -> Result<NodeFullOutput, ToolError> {
+    /// `pub(crate)` so cross-module integration tests (D-INT, `tools::gdd`) can
+    /// drive the REAL bound read-tool body — `resolve_authority` pin + pinned
+    /// `read_node_at` + visibility gate — rather than a raw `storage().nodes()`
+    /// read that bypasses the authority ceiling this funnel enforces.
+    pub(crate) async fn run_node_full(
+        &self,
+        params: NodeFullParams,
+    ) -> Result<NodeFullOutput, ToolError> {
         // Authority mandatory: the node + its window are read AS OF the resolved
         // pin (`bounded.at`) within the bound artifact scope — a HEAD `get_node`
         // would ignore the pin and leak a later-band or working-band row.

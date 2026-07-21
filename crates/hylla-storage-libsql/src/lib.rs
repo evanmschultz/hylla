@@ -295,6 +295,26 @@ pub enum LibsqlError {
         session_band: i64,
     },
 
+    /// A `git_hash` already recorded at a committed snapshot was re-offered for a
+    /// DIFFERENT snapshot — the hash->ordinal mapping is INJECTIVE (write-once per
+    /// hash, DL-82(3)). Triggered by a net-no-op GDD session whose git leg reused
+    /// HEAD's already-mapped hash; recording it would map ONE commit to TWO
+    /// ordinals (non-injective, masks `as_of git_hash` first-match resolution).
+    /// LOUD zero-write reject before the mapping INSERT. Mirrors
+    /// [`hylla_storage::StorageError::DuplicateGitHash`].
+    #[error(
+        "git hash {git_hash} already maps to committed snapshot {existing_snapshot} for {artifact} \
+         (hash->ordinal mapping is injective / write-once)"
+    )]
+    DuplicateGitHash {
+        /// The artifact whose mapping already carries this hash.
+        artifact: ArtifactRef,
+        /// The commit hash already recorded.
+        git_hash: String,
+        /// The committed snapshot (packed `i64`) that hash already maps to.
+        existing_snapshot: i64,
+    },
+
     /// An adapter-internal libsql failure (driver, SQL syntax, IO).
     #[error("libsql backend error: {0}")]
     Backend(#[from] libsql::Error),
@@ -403,6 +423,15 @@ impl From<LibsqlError> for hylla_storage::StorageError {
             LibsqlError::PromoteBandLeapfrog { band, session_band } => {
                 hylla_storage::StorageError::PromoteBandLeapfrog { band, session_band }
             }
+            LibsqlError::DuplicateGitHash {
+                artifact,
+                git_hash,
+                existing_snapshot,
+            } => hylla_storage::StorageError::DuplicateGitHash {
+                artifact,
+                git_hash,
+                existing_snapshot,
+            },
             other => hylla_storage::StorageError::Backend(Box::new(other)),
         }
     }
