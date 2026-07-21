@@ -150,3 +150,14 @@ not block ODB writes or ref transactions (same open as hylla-ingest git.rs:186 w
 write). hylla-mcp dep add (ORCH-only): gix default-features=false features = revision,
 status, sha1, tree-editor, index. API sketch recorded in DL-82/D5b brief (workflow
 gix-commit-capability-check wf_84e072c8-f09).
+
+## tiktoken-rs — OpenAI BPE token pre-counting for Em1 embedding input-cap guard (verified 2026-07-21)
+
+- **Crate:** `tiktoken-rs = "0.12.0"` (latest stable, released 2026-06-02, not yanked; >72h policy clear)
+- **Source:** https://crates.io/crates/tiktoken-rs · https://github.com/zurawiki/tiktoken-rs · https://docs.rs/tiktoken-rs/0.12.0
+- **License:** MIT · **MSRV 1.85 / edition 2024** · deps: anyhow/base64/bstr/fancy-regex/lazy_static/regex/rustc-hash (optional async-openai + dhat stay OFF)
+- **Advisory status (verified 2026-07-21):** ZERO — rustsec.org/packages/tiktoken-rs.html 404, OSV crates.io query empty.
+- **Correctness:** vendored upstream tiktoken vocab assets in-crate (`assets/*.tiktoken`) — fully offline at build AND runtime; `cl100k_base` (text-embedding-3-*, the Em1 encoding) + `o200k_base` (GPT-5/o-series, future) singletons.
+- **Size (budget §3):** no per-encoding features, but unreferenced encodings are linker-stripped. Reference ONLY `cl100k_base` in Em1 ≈ +1.7MiB (cl100k_base.tiktoken 1,681,126 B); adding o200k ≈ +3.6MiB more — DEFER until a consumer exists; measure at integration vs 36MiB cap.
+- **Runner-up:** `bpe-openai 0.3.0` (github/rust-gems, MIT, ~4x faster, tiktoken-exact, limit-aware counting) — rejected as primary: crate release 2025-05-07 (14 mo stale), 34.8k downloads, no features to drop bundled voyage3 dict, embedded-size delta unmeasured. Revisit if fancy-regex or vocab size bites.
+- **Rejected:** HF `tokenizers` — no vendored OpenAI vocabs (external model files) → fails offline/no-network build requirement.
