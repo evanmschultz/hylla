@@ -27,7 +27,7 @@ camino = { workspace = true }
 smol_str = { workspace = true }
 xxhash-rust = { workspace = true }
 tracing = { workspace = true }
-gix = { version = "0.85.0", default-features = false, features = ["revision", "status", "sha1"] }
+gix = { workspace = true, features = ["revision", "status", "sha1"] }
 csv = "1.4.0"
 reqwest = { workspace = true }
 

@@ -56,6 +56,9 @@ serde-sarif = "0.8"
 axum = "0.8"
 # fs walk (gitignore-aware)
 ignore = "0.4.27"
+# pure-Rust git (isolated, no subprocess): ingest reader + GDD commit leg
+# (DEPENDENCIES.md tail: commit_as headless, write_blob/edit_tree/index_from_tree verified)
+gix = { version = "0.85.0", default-features = false }
 # mcp
 rmcp = { version = "2.1", features = ["server", "transport-io"] }
 # http (embeddings / OpenAI-compat)

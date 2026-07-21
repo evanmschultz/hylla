@@ -28,6 +28,8 @@ hylla-config = { path = "../hylla-config" }
 hylla-settings = { path = "../hylla-settings" }
 # audit.db read surface: hylla_audit_query_* MCP tools (§14.5)
 hylla-audit = { path = "../hylla-audit" }
+# GDD commit leg (D5b hylla_gdd_commit): commit_as w/ explicit SignatureRef — never commit()
+gix = { workspace = true, features = ["revision", "status", "sha1", "tree-editor", "index"] }
 rmcp = { workspace = true }
 schemars = { workspace = true }
 uuid = { workspace = true }

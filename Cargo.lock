@@ -2584,6 +2584,7 @@ dependencies = [
  "async-trait",
  "camino",
  "futures",
+ "gix",
  "hylla-audit",
  "hylla-blob-fs",
  "hylla-checks",
