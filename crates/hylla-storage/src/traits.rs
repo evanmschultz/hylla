@@ -999,6 +999,38 @@ impl AbandonReport {
     }
 }
 
+/// A snapshot of an artifact's LIVE GDD working band — what a freshly-booted
+/// server reads to tell a crashed session's stranded band apart from a genuinely
+/// fresh one ([`Storage::working_band_state`]). The crash-recovery SESSION half
+/// (HYLLA.md universal crash-recovery): the WAL/`recover_gdd` converges edit
+/// INTENT, but the working GRAPH rows survive a crash untouched, and nothing at
+/// the graph layer inspects them at boot — a restarted process would otherwise
+/// SILENTLY continue the dead session's band. The MCP first-write gate reads this
+/// to refuse (resume|abandon) instead.
+///
+/// A READ-ONLY projection, never a write unit: it reports the band a session is
+/// mid-edit in, the highest working sub-sequence any row of it CONSUMED (so a
+/// resume mints the next edit strictly above it — the same `max_seq + 1` the
+/// StaleSeq CAS enforces), and the working row count (NO SILENT CAPS — the exact
+/// stranded-row volume, never a bare boolean).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkingBandState {
+    /// The committed band index `N` the session's working rows scale within
+    /// (`version_start / SCALE` of the highest working row). A session edits ONE
+    /// band; a band-ahead crash residual reports the highest observed band (the
+    /// [`Storage::reconcile_working_band`] sweep is the fail-loud backstop for
+    /// that anomaly).
+    pub band: i64,
+    /// The greatest working sub-sequence CONSUMED in the band across BOTH
+    /// endpoints of BOTH tables (`value % SCALE` of the max working `version_start`
+    /// OR `version_end`) — a mid-session delete closes a row at a working seq too,
+    /// so it counts. A resume's next edit lands at `max_seq + 1`.
+    pub max_seq: i64,
+    /// Working rows (nodes + edges, open edits + closed mid-session residue) the
+    /// band holds — the stranded-state volume, reported verbatim.
+    pub row_count: u64,
+}
+
 /// Cheap O(1) live-head marker for one scope — the poll target of the FE
 /// live-growth seam (F1).
 ///
@@ -1668,6 +1700,32 @@ pub trait Storage: Send + Sync {
     /// - [`StorageError::Backend`] on a backend failure — zero writes.
     async fn abandon_working_band(&self, _r: &ArtifactRef) -> Result<AbandonReport, StorageError> {
         Err(StorageError::WorkingAdvanceUnsupported)
+    }
+
+    /// Reads `r`'s LIVE GDD working-band state ([`WorkingBandState`]) — the cheap
+    /// SELECT the MCP first-write gate consults to distinguish a crashed session's
+    /// STRANDED band from a genuinely fresh one (the crash-recovery SESSION half,
+    /// HYLLA.md universal crash-recovery). `Ok(None)` = no working rows exist for
+    /// `(artifact, branch)` (a fresh band, or a cleanly committed/abandoned one).
+    ///
+    /// A pure READ, so — like [`Self::reconcile_working_band`] — the DEFAULT is
+    /// `Ok(None)` (a working-band-less adapter has no working rows, so "none" is
+    /// the truthful answer, NOT the fail-loud `Unsupported` the working-band WRITE
+    /// methods return). The embedded libsql adapter OVERRIDES this with the real
+    /// aggregate read.
+    ///
+    /// # Errors
+    /// - [`StorageError::Validation`] (via [`ArtifactRef::validate`]) on an
+    ///   empty-field `r` — the same phantom-key reject the sibling ArtifactRef-keyed
+    ///   band methods hoist to the port.
+    async fn working_band_state(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Option<WorkingBandState>, StorageError> {
+        r.validate().map_err(|e| {
+            StorageError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
+        })?;
+        Ok(None)
     }
 
     /// Reads one node by id within `scope`.

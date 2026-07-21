@@ -32,7 +32,7 @@ use hylla_model::{
 };
 use libsql::{Connection, Row, Value};
 
-use hylla_storage::GraphHead;
+use hylla_storage::{GraphHead, WorkingBandState};
 
 use crate::cursor::ResumeKey;
 use crate::page::build_page;
@@ -120,6 +120,123 @@ impl LibsqlStorage {
             }
         }
         Ok(max)
+    }
+
+    /// Backs [`hylla_storage::Storage::working_band_state`]: the cheap aggregate
+    /// read the MCP first-write gate consults to tell a crashed session's STRANDED
+    /// working band from a fresh one (crash-recovery SESSION half). `None` when no
+    /// working row exists for `(artifact, branch)`.
+    ///
+    /// A working row is one OFF a committed `SCALE` boundary (`% SCALE != 0`) AND
+    /// at/above band 1 (`>= SCALE`) — the SAME [`is_gdd_working_band`] predicate
+    /// [`LibsqlStorage::reconcile_working_band`] deletes on, so legacy raw
+    /// sub-`SCALE` committed content (`Snapshot::new(1..)`) is never mistaken for
+    /// GDD residue. `max_working` folds the MAX over BOTH endpoints of BOTH tables
+    /// (a mid-session delete CLOSES a row at a working `version_end`, consuming that
+    /// seq even though no row starts there — a resume must mint strictly above it),
+    /// and `row_count` counts the working START rows (open edits + closed residue)
+    /// across nodes + edges. `band`/`max_seq` derive from the packed `max_working`
+    /// through the domain [`Snapshot`] accessors, keeping the scaled-encoding
+    /// contract single-sourced in `hylla-model`.
+    ///
+    /// [`is_gdd_working_band`]: crate::apply::is_gdd_working_band
+    ///
+    /// # Errors
+    /// [`LibsqlError::Validation`] (via [`ArtifactRef::validate`]) on an empty-field
+    /// `r` — the phantom-key reject the sibling band methods share — or
+    /// [`LibsqlError::Backend`] on a driver/transport failure.
+    pub async fn working_band_state(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Option<WorkingBandState>, LibsqlError> {
+        r.validate().map_err(|e| {
+            LibsqlError::Validation(hylla_model::ChangeSetError::Node(
+                hylla_model::NodeError::InvalidScope(e),
+            ))
+        })?;
+        let scale = Snapshot::SCALE;
+        let scope = Scope::Artifact(r.clone());
+        let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+
+        // ONE aggregate: `row_count` = stranded working rows (nodes + edges), and
+        // `max_working` = greatest working packed value across BOTH endpoints of
+        // BOTH tables. A NULL `max_working` (empty band) pairs with a `0` count →
+        // `None`. `?1` (SCALE) is reused across every arm (SQLite numbered params).
+        //
+        // `row_count` counts a row that carries a working stamp on EITHER endpoint:
+        // a working `version_start` (an open working edit) OR a working
+        // `version_end` (a mid-session delete/edge-remove CLOSE, whose
+        // `version_start` stays COMMITTED — `% SCALE = 0` — and has NO successor
+        // row). Counting only working starts would classify a delete-only /
+        // edge-remove-only crashed session as FRESH (`row_count = 0` while
+        // `max_working` is populated), silently continuing a dead session's band.
+        // The `OR` dedupes per row (a row opened AND closed in-session counts once).
+        let mut rows = self
+            .conn
+            .query(
+                "SELECT
+                     (SELECT COUNT(*) FROM nodes
+                       WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                         AND ((version_start >= ?1 AND version_start % ?1 != 0)
+                              OR (version_end IS NOT NULL
+                                   AND version_end >= ?1 AND version_end % ?1 != 0)))
+                   + (SELECT COUNT(*) FROM edges
+                       WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                         AND ((version_start >= ?1 AND version_start % ?1 != 0)
+                              OR (version_end IS NOT NULL
+                                   AND version_end >= ?1 AND version_end % ?1 != 0))) AS row_count,
+                     (SELECT MAX(v) FROM (
+                          SELECT version_start AS v FROM nodes
+                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                             AND version_start >= ?1 AND version_start % ?1 != 0
+                          UNION ALL
+                          SELECT version_end AS v FROM nodes
+                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                             AND version_end IS NOT NULL
+                             AND version_end >= ?1 AND version_end % ?1 != 0
+                          UNION ALL
+                          SELECT version_start AS v FROM edges
+                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                             AND version_start >= ?1 AND version_start % ?1 != 0
+                          UNION ALL
+                          SELECT version_end AS v FROM edges
+                           WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+                             AND version_end IS NOT NULL
+                             AND version_end >= ?1 AND version_end % ?1 != 0
+                     )) AS max_working",
+                (scale, scope_kind, artifact_id, branch),
+            )
+            .await?;
+
+        // The aggregate always yields exactly one row; a missing row is a
+        // driver-level failure, surfaced loud rather than defaulted to `None`.
+        let row = rows.next().await?.ok_or_else(|| {
+            LibsqlError::CorruptRow("working_band_state aggregate returned no row".into())
+        })?;
+        let row_count: i64 = row.get(0)?;
+        let max_working: Option<i64> = row.get(1)?;
+        match (row_count, max_working) {
+            // Empty band: no stranded working rows → a genuinely fresh band.
+            (0, _) => Ok(None),
+            // `row_count` counts rows carrying a working stamp on either endpoint,
+            // and `max_working` unions those SAME stamps — so `n > 0` with a NULL
+            // `max_working` is impossible under a coherent band. Fail LOUD rather
+            // than coerce a stranded band to fresh.
+            (_, None) => Err(LibsqlError::CorruptRow(
+                "working_band_state: stranded row_count > 0 but no working stamp".into(),
+            )),
+            (n, Some(v)) => {
+                let s = Snapshot::new(v);
+                // COUNT(*) is always >= 0; cast to the u64 the report field carries.
+                #[allow(clippy::cast_sign_loss)]
+                let row_count = n as u64;
+                Ok(Some(WorkingBandState {
+                    band: s.band(),
+                    max_seq: s.seq(),
+                    row_count,
+                }))
+            }
+        }
     }
 
     /// Backs [`hylla_storage::Storage::graph_head`]: the cheap O(1) live-head
@@ -342,7 +459,7 @@ fn node_predicates(q: &NodeQuery) -> (Vec<String>, Vec<Value>) {
         params.push(Value::Text(file_path.as_str().to_string()));
     }
 
-    push_snapshot_predicate(&mut clauses, &mut params, q.snapshot);
+    push_snapshot_predicate(&mut clauses, &mut params, q.snapshot, NODE_IDENTITY);
 
     (clauses, params)
 }
@@ -386,9 +503,92 @@ fn edge_predicates(q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
         params.push(Value::Text(to.as_str().to_string()));
     }
 
-    push_snapshot_predicate(&mut clauses, &mut params, q.snapshot);
+    push_snapshot_predicate(&mut clauses, &mut params, q.snapshot, EDGE_IDENTITY);
 
     (clauses, params)
+}
+
+/// Outer table + temporal-identity columns a D6 committed-successor subquery
+/// correlates on. `table` = the UNALIASED outer table these predicates filter
+/// (`node_predicates`/`edge_predicates` always emit `FROM nodes`/`FROM edges`
+/// with no alias), so a correlated `succ.<col> = <table>.<col>` reference
+/// resolves to the outer row. `identity_cols` = the columns forming a row's
+/// temporal identity — the SAME set as `idx_{nodes,edges}_identity` (which the
+/// planner rides to locate the outer row). The correlated `succ` successor probe
+/// is index-covered by the PK autoindex over identity + `version_start`
+/// (`EXPLAIN QUERY PLAN`: `SEARCH succ USING COVERING INDEX
+/// sqlite_autoindex_{table}_1` on `node_id=? AND version_start` range) — no
+/// full-scope scan either way.
+#[derive(Clone, Copy)]
+struct SnapshotIdentity {
+    table: &'static str,
+    identity_cols: &'static [&'static str],
+}
+
+/// Node temporal identity (scope triple + `node_id`) = `idx_nodes_identity`.
+const NODE_IDENTITY: SnapshotIdentity = SnapshotIdentity {
+    table: "nodes",
+    identity_cols: &["scope_kind", "artifact_id", "branch", "node_id"],
+};
+
+/// Edge temporal identity (scope triple + edge quad) = `idx_edges_identity`.
+const EDGE_IDENTITY: SnapshotIdentity = SnapshotIdentity {
+    table: "edges",
+    identity_cols: &[
+        "scope_kind",
+        "artifact_id",
+        "branch",
+        "from_id",
+        "to_id",
+        "edge_family",
+        "relation_kind",
+    ],
+};
+
+/// D6 committed-successor `EXISTS` probe for the working-end-stamp honor
+/// disjunct of a COMMITTED `At(v)` read. A committed original closed at a
+/// not-yet-promoted WORKING end-stamp is honored ONLY while NO COMMITTED
+/// successor of the SAME identity has already superseded it at-or-before `v`:
+///
+/// - P1 (open working successor, `version_start % SCALE != 0`) is NOT committed
+///   → probe is empty → guard passes → the committed original stays resolvable
+///   mid-session (the locked P1-no-vanish contract).
+/// - P8 (stranded band-(N-k) first-edit-close residue sitting below a LATER
+///   committed truth: a committed row with `version_start % SCALE = 0` AND
+///   `> this.version_start` AND `<= v`) → probe non-empty → guard fails → the
+///   stale residue stops double-resolving, leaving EXACTLY the later truth.
+///
+/// The discriminator compares `succ.version_start > this.version_START` (NOT
+/// `> this.version_end`): the residue's `version_end` is itself a WORKING close
+/// stamp that can sit ABOVE the later committed truth's `version_start` (a
+/// same-band boundary — residue `[committed(1), working(N,1))` vs truth
+/// `[committed(N), ∞)`, where `working(N,1) = N*SCALE+1 > N*SCALE`), so an
+/// end-anchored probe would miss that successor and double-resolve. The
+/// committed successor is defined by starting strictly ABOVE the residue's own
+/// start, not above its working close — the truth's committed `version_start` is
+/// the correct lower bound. A same-identity open working successor (P1,
+/// `% SCALE != 0`) is excluded by the committed `% SCALE = 0` filter, so P1's
+/// mid-session no-vanish is preserved.
+///
+/// Correlates on the full temporal identity via the unaliased outer table (the
+/// outer row rides `idx_{table}_identity`; the correlated `succ` probe rides the
+/// PK autoindex over identity + `version_start`). Emits two `?` placeholders — `SCALE` then
+/// `v` — the caller must bind in that order; zero string interpolation of any
+/// runtime value (`table`/`identity_cols` are compile-time literals).
+fn committed_successor_exists_sql(id: SnapshotIdentity) -> String {
+    let correlate = id
+        .identity_cols
+        .iter()
+        .map(|c| format!("succ.{c} = {}.{c}", id.table))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    format!(
+        "EXISTS (SELECT 1 FROM {table} succ WHERE {correlate} \
+           AND succ.version_start % ? = 0 \
+           AND succ.version_start > {table}.version_start \
+           AND succ.version_start <= ?)",
+        table = id.table
+    )
 }
 
 /// Shared HEAD-vs-typed-[`SnapshotPredicate`] filter (SPEC §3.1.2 typed
@@ -406,7 +606,13 @@ fn edge_predicates(q: &EdgeQuery) -> (Vec<String>, Vec<Value>) {
 ///      first-edit close, so the committed original stays resolvable at a
 ///      committed `as_of` (the P1 vanish: a first-edited identity must still
 ///      return its committed truth mid-session; post-promote the close becomes a
-///      committed `(N+1)*SCALE` stamp and hides normally);
+///      committed `(N+1)*SCALE` stamp and hides normally). D6: that
+///      working-end-stamp honor is itself narrowed by a correlated
+///      [`committed_successor_exists_sql`] `NOT EXISTS` — honored ONLY while no
+///      COMMITTED successor of the same identity already supersedes the row
+///      at-or-before `v`, so a STRANDED band-(N-k) first-edit-close residue
+///      below a LATER committed truth (P8) stops double-resolving while P1's
+///      open (non-committed) working successor keeps it resolvable;
 ///   2. the working-band overlay is EXCLUDED by `version_start` (see
 ///      [`push_exclude_working_band`]) — a fresh `working(1,1)` row's
 ///      `[SCALE+1, ∞)` window must NOT surface as a RETRO ghost at a later
@@ -431,6 +637,7 @@ fn push_snapshot_predicate(
     clauses: &mut Vec<String>,
     params: &mut Vec<Value>,
     pred: Option<SnapshotPredicate>,
+    id: SnapshotIdentity,
 ) {
     match pred {
         None => clauses.push("version_end IS NULL".to_string()),
@@ -438,7 +645,7 @@ fn push_snapshot_predicate(
             clauses.push("version_start <= ?".to_string());
             params.push(Value::Integer(v.value()));
             if v.is_committed() {
-                // COMMITTED as_of (DL-69 r3 + DL-70 item d). The version_end
+                // COMMITTED as_of (DL-69 r3 + DL-70 item d + D6). The version_end
                 // guard honors ONLY committed end-stamps: a WORKING `version_end`
                 // (`>= SCALE`, off a `SCALE` boundary) is a not-yet-promoted
                 // first-edit close, so it must NOT hide the committed original
@@ -446,16 +653,33 @@ fn push_snapshot_predicate(
                 // identity closed at `working(N,1)` must still resolve its
                 // committed truth at `At(committed(*))` mid-session; post-promote
                 // that close is re-stamped to `(N+1)*SCALE` and hides normally,
-                // coordinated with W11-1's promote re-stamp). Then the RETRO-ghost
+                // coordinated with W11-1's promote re-stamp). D6 narrows that
+                // honor: a working end-stamp is honored ONLY while no COMMITTED
+                // successor of the SAME identity already supersedes it at-or-before
+                // `v` (correlated `NOT EXISTS`) — P1's open working successor is
+                // NOT committed so the original stays resolvable, but a STRANDED
+                // band-(N-k) first-edit-close residue sitting below a LATER
+                // committed truth (P8) stops double-resolving. Then the RETRO-ghost
                 // guard excludes the in-flight overlay by `version_start`.
-                clauses.push(
-                    "(version_end IS NULL OR version_end > ? \
-                       OR (version_end >= ? AND version_end % ? <> 0))"
-                        .to_string(),
-                );
-                params.push(Value::Integer(v.value()));
-                params.push(Value::Integer(Snapshot::SCALE));
-                params.push(Value::Integer(Snapshot::SCALE));
+                // The ordinary `version_end > v` arm honors ONLY COMMITTED
+                // end-stamps (`% SCALE = 0`); ALL working end-stamps route through
+                // the successor-guarded disjunct below. Without the `% SCALE = 0`
+                // restriction a working close stamp `version_end = N*SCALE+1 > v`
+                // would resolve here unconditionally (short-circuiting the guard),
+                // double-resolving a stranded residue alongside its committed
+                // successor at a same-band boundary `At(committed(N))`.
+                let successor_exists = committed_successor_exists_sql(id);
+                clauses.push(format!(
+                    "(version_end IS NULL OR (version_end > ? AND version_end % ? = 0) \
+                       OR (version_end >= ? AND version_end % ? <> 0 \
+                            AND NOT {successor_exists}))"
+                ));
+                params.push(Value::Integer(v.value())); // version_end > ?
+                params.push(Value::Integer(Snapshot::SCALE)); // version_end % ? = 0
+                params.push(Value::Integer(Snapshot::SCALE)); // version_end >= ?
+                params.push(Value::Integer(Snapshot::SCALE)); // version_end % ? <> 0
+                params.push(Value::Integer(Snapshot::SCALE)); // succ.version_start % ?
+                params.push(Value::Integer(v.value())); // succ.version_start <= ?
                 push_exclude_working_band(clauses, params);
             } else {
                 // WORKING query point — a working-pinned read that DOES resolve
@@ -1365,6 +1589,193 @@ mod tests {
             names_at(Some(SnapshotPredicate::At(w1))).await,
             vec!["working-edit"],
             "working-pinned At(working(1,1)) resolves the in-flight successor"
+        );
+    }
+
+    /// D6 P8 discriminator: a STRANDED band-1 first-edit-close residue (a
+    /// committed original closed at a WORKING end-stamp that was never promoted)
+    /// must STOP resolving once a LATER committed truth supersedes the identity —
+    /// otherwise `At(committed(3))` double-resolves BOTH the stale residue and the
+    /// later truth. Shape: `orig` = `[committed(1), working(1,1))` stranded residue
+    /// + `[committed(3), None)` later committed truth. Pre-fix the working-end-stamp
+    /// honor disjunct (`version_end % SCALE <> 0`) resurfaced the residue at
+    /// `At(committed(3))`; D6's correlated committed-successor `NOT EXISTS` withdraws
+    /// the honor because `committed(3)` (`% SCALE = 0`, `> working(1,1)`, `<= 3·SCALE`)
+    /// supersedes it → EXACTLY the later truth resolves. Edges carve out identically.
+    #[tokio::test]
+    async fn committed_at_drops_stranded_residue_below_later_committed_truth_p8() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).unwrap();
+        let c3 = Snapshot::committed(3).unwrap();
+        let w1 = Snapshot::working(1, 1).unwrap();
+
+        // NODE: stranded band-1 residue [committed(1), working(1,1)) — a first-edit
+        // close that was never promoted (working end-stamp still on the row).
+        let mut stale = make_node(&artifact, "orig", c1.value());
+        stale.core.name = "stale-residue".into();
+        stale.version.version_end = Some(w1);
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![stale]))
+            .await
+            .expect("seed stranded residue");
+        // The LATER committed truth [committed(3), None).
+        let mut truth = make_node(&artifact, "orig", c3.value());
+        truth.core.name = "later-truth".into();
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![truth]))
+            .await
+            .expect("seed later committed truth");
+
+        // EDGE: same shape on the edge stream (both streams carve out).
+        let mut stale_e = edge_between(&artifact, "orig", "dep", c1.value());
+        stale_e.version.version_end = Some(w1);
+        storage
+            .seed_raw({
+                let mut cs = make_changeset(scope.clone(), vec![]);
+                cs.edges = vec![stale_e];
+                cs
+            })
+            .await
+            .expect("seed stranded edge residue");
+        let truth_e = edge_between(&artifact, "orig", "dep", c3.value());
+        storage
+            .seed_raw({
+                let mut cs = make_changeset(scope.clone(), vec![]);
+                cs.edges = vec![truth_e];
+                cs
+            })
+            .await
+            .expect("seed later committed edge truth");
+
+        // THE discriminator: At(committed(3)) returns EXACTLY the later truth —
+        // the stranded residue no longer double-resolves.
+        let node_names: Vec<String> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(c3)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("node").core.name.to_string())
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(
+            node_names,
+            vec!["later-truth"],
+            "At(committed(3)) resolves ONLY the later committed node truth"
+        );
+        let edge_starts: Vec<i64> = storage
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(c3)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("edge").version.version_start.value())
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(
+            edge_starts,
+            vec![c3.value()],
+            "At(committed(3)) resolves ONLY the later committed edge truth"
+        );
+
+        // Sanity: At(committed(1)) still sees the original at its own point (no
+        // committed successor supersedes it at-or-before committed(1)).
+        let at_c1: Vec<String> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope),
+                snapshot: Some(SnapshotPredicate::At(c1)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("node").core.name.to_string())
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(
+            at_c1,
+            vec!["stale-residue"],
+            "At(committed(1)) still resolves the original at its own point"
+        );
+    }
+
+    /// D6 SAME-BAND BOUNDARY (the finding-6 double-resolve): a stranded residue
+    /// `[committed(1), working(3,1))` whose WORKING close stamp
+    /// (`working(3,1) = 3*SCALE+1`) sits ABOVE the later committed truth's
+    /// `version_start` (`committed(3) = 3*SCALE`). The ordinary `version_end > v`
+    /// arm (now committed-end-only) must NOT resolve the working stamp, and the
+    /// successor probe (now anchored on `version_start`, not `version_end`) must
+    /// still detect the band-3 truth as the successor. `At(committed(3))` resolves
+    /// EXACTLY the truth — never both.
+    #[tokio::test]
+    async fn committed_at_drops_stranded_residue_at_same_band_boundary_d6() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).unwrap();
+        let c3 = Snapshot::committed(3).unwrap();
+        let w31 = Snapshot::working(3, 1).unwrap(); // 3*SCALE+1 > committed(3)
+
+        let mut stale = make_node(&artifact, "orig", c1.value());
+        stale.core.name = "stale-residue".into();
+        stale.version.version_end = Some(w31);
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![stale]))
+            .await
+            .expect("seed boundary residue");
+        let mut truth = make_node(&artifact, "orig", c3.value());
+        truth.core.name = "later-truth".into();
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![truth]))
+            .await
+            .expect("seed later truth");
+
+        let mut stale_e = edge_between(&artifact, "orig", "dep", c1.value());
+        stale_e.version.version_end = Some(w31);
+        storage
+            .seed_raw({
+                let mut cs = make_changeset(scope.clone(), vec![]);
+                cs.edges = vec![stale_e];
+                cs
+            })
+            .await
+            .expect("seed boundary edge residue");
+        let truth_e = edge_between(&artifact, "orig", "dep", c3.value());
+        storage
+            .seed_raw({
+                let mut cs = make_changeset(scope.clone(), vec![]);
+                cs.edges = vec![truth_e];
+                cs
+            })
+            .await
+            .expect("seed later edge truth");
+
+        let node_names: Vec<String> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::At(c3)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("node").core.name.to_string())
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(
+            node_names,
+            vec!["later-truth"],
+            "At(committed(3)) resolves ONLY the truth at the same-band boundary"
+        );
+        let edge_starts: Vec<i64> = storage
+            .edges(EdgeQuery {
+                scope: Some(scope),
+                snapshot: Some(SnapshotPredicate::At(c3)),
+                ..Default::default()
+            })
+            .map(|r| r.expect("edge").version.version_start.value())
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(
+            edge_starts,
+            vec![c3.value()],
+            "At(committed(3)) resolves ONLY the edge truth at the same-band boundary"
         );
     }
 

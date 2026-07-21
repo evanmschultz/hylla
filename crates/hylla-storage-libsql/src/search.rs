@@ -236,7 +236,12 @@ impl LibsqlStorage {
 ///     hit at a later committed point), AND it honors only COMMITTED
 ///     `version_end` stamps — a WORKING `version_end` (a first-edit close not
 ///     yet promoted) does NOT hide the committed original from committed
-///     time-travel.
+///     time-travel, that honor being itself narrowed by a correlated
+///     [`committed_successor_exists_sql`] `NOT EXISTS` (D6): honored ONLY while
+///     no COMMITTED successor of the same identity already supersedes the row
+///     at-or-before `v`, so a STRANDED band-(N-k) first-edit-close residue below
+///     a LATER committed truth (P8) stops double-resolving as an FTS hit while
+///     P1's open (non-committed) working successor keeps it resolvable.
 ///   - a WORKING query point (`v % SCALE != 0`) is a working-pinned read: the
 ///     plain half-open window resolves the GDD session's own in-flight overlay
 ///     row back.
@@ -247,7 +252,7 @@ impl LibsqlStorage {
 ///   nor across a lagom snapshot-bound authority pin.
 ///
 /// This is the `n.`-qualified twin of `crate::reads`'s private
-/// `push_snapshot_predicate` (reads.rs:390 — out of this unit's file scope, and
+/// `push_snapshot_predicate` (reads.rs:502 — out of this unit's file scope, and
 /// not `pub(crate)`); like this module's own `parse_node_id`, it carries its own
 /// copy of the tested pattern rather than reaching across the module boundary.
 /// Exhaustive `match` so a new comparator forces a revisit here — no silent HEAD
@@ -264,19 +269,35 @@ fn push_snapshot_predicate(
             clauses.push("n.version_start <= ?".to_string());
             params.push(Value::Integer(v.value()));
             if v.is_committed() {
-                // COMMITTED as_of (DL-69 r3 + DL-70 item d): honor only COMMITTED
-                // `version_end` stamps — a WORKING end-stamp (`>= SCALE`, off a
-                // boundary) is a not-yet-promoted first-edit close and must NOT
-                // hide the committed original from committed FTS time-travel —
-                // then exclude the working-band overlay by `version_start`.
-                clauses.push(
-                    "(n.version_end IS NULL OR n.version_end > ? \
-                       OR (n.version_end >= ? AND n.version_end % ? <> 0))"
-                        .to_string(),
-                );
-                params.push(Value::Integer(v.value()));
-                params.push(Value::Integer(Snapshot::SCALE));
-                params.push(Value::Integer(Snapshot::SCALE));
+                // COMMITTED as_of (DL-69 r3 + DL-70 item d + D6): honor only
+                // COMMITTED `version_end` stamps — a WORKING end-stamp (`>=
+                // SCALE`, off a boundary) is a not-yet-promoted first-edit close
+                // and must NOT hide the committed original from committed FTS
+                // time-travel. D6 narrows that honor: a working end-stamp is
+                // honored ONLY while no COMMITTED successor of the SAME identity
+                // already supersedes it at-or-before `v` (correlated `NOT
+                // EXISTS`) — P1's open working successor is NOT committed so the
+                // original stays FTS-resolvable, but a STRANDED band-(N-k)
+                // first-edit-close residue below a LATER committed truth (P8)
+                // stops double-resolving. Then exclude the working-band overlay
+                // by `version_start`. The `n.`-qualified twin of `crate::reads`'s
+                // committed-`At` carve-out — the two MUST stay in lockstep.
+                // Ordinary `n.version_end > v` arm honors ONLY COMMITTED
+                // end-stamps (`% SCALE = 0`); ALL working end-stamps route through
+                // the successor-guarded disjunct (lockstep with reads.rs — see the
+                // same-band-boundary double-resolve note there).
+                let successor_exists = committed_successor_exists_sql();
+                clauses.push(format!(
+                    "(n.version_end IS NULL OR (n.version_end > ? AND n.version_end % ? = 0) \
+                       OR (n.version_end >= ? AND n.version_end % ? <> 0 \
+                            AND NOT {successor_exists}))"
+                ));
+                params.push(Value::Integer(v.value())); // n.version_end > ?
+                params.push(Value::Integer(Snapshot::SCALE)); // n.version_end % ? = 0
+                params.push(Value::Integer(Snapshot::SCALE)); // n.version_end >= ?
+                params.push(Value::Integer(Snapshot::SCALE)); // n.version_end % ? <> 0
+                params.push(Value::Integer(Snapshot::SCALE)); // succ.version_start % ?
+                params.push(Value::Integer(v.value())); // succ.version_start <= ?
                 push_exclude_working_band(clauses, params);
             } else {
                 // WORKING-pinned point-in-time: plain half-open window resolves
@@ -314,7 +335,7 @@ fn push_snapshot_predicate(
 /// invisible to `Before`/`AtOrBefore`/`After`/`AtOrAfter`. `SCALE` is a
 /// compile-time constant but bound as a `Value::Integer` param to keep this
 /// module's zero-string-interpolation posture. Mirrors `crate::reads`'s
-/// `push_committed_only` (reads.rs:457).
+/// `push_committed_only` (reads.rs:580).
 fn push_committed_only(clauses: &mut Vec<String>, params: &mut Vec<Value>) {
     clauses.push("n.version_start % ? = 0".to_string());
     params.push(Value::Integer(Snapshot::SCALE));
@@ -334,6 +355,41 @@ fn push_exclude_working_band(clauses: &mut Vec<String>, params: &mut Vec<Value>)
     clauses.push("(n.version_start < ? OR n.version_start % ? = 0)".to_string());
     params.push(Value::Integer(Snapshot::SCALE));
     params.push(Value::Integer(Snapshot::SCALE));
+}
+
+/// D6 committed-successor `EXISTS` probe for the FTS working-end-stamp honor
+/// disjunct of a COMMITTED `At(v)` read — the `n.`-qualified twin of
+/// `crate::reads::committed_successor_exists_sql` (specialized to the single
+/// `nodes` identity FTS searches, aliased `n`). A committed original closed at a
+/// not-yet-promoted WORKING end-stamp is honored ONLY while NO COMMITTED
+/// successor of the SAME identity (`scope_kind`/`artifact_id`/`branch`/`node_id`
+/// = `idx_nodes_identity`) already superseded it at-or-before `v`:
+///
+/// - P1 (open working successor, `version_start % SCALE != 0`) is NOT committed
+///   → probe empty → guard passes → the committed original stays FTS-resolvable
+///   mid-session (the locked P1-no-vanish contract).
+/// - P8 (a STRANDED band-(N-k) first-edit-close residue below a LATER committed
+///   truth: a row with `version_start % SCALE = 0` AND `> n.version_start` AND
+///   `<= v`) → probe non-empty → guard fails → the stale residue stops
+///   double-resolving as an FTS hit, leaving EXACTLY the later truth.
+///
+/// The discriminator is `succ.version_start > n.version_START` (NOT
+/// `> n.version_end`): the residue's working close stamp can sit above the
+/// later truth's committed `version_start` at a same-band boundary, so an
+/// end-anchored probe misses that successor. Lockstep with
+/// `crate::reads::committed_successor_exists_sql`.
+///
+/// Correlates `succ.<col> = n.<col>` on the outer FTS `nodes` alias. Emits two
+/// `?` placeholders — `SCALE` then `v` — the caller binds in that order; zero
+/// string interpolation of any runtime value.
+fn committed_successor_exists_sql() -> String {
+    "EXISTS (SELECT 1 FROM nodes succ \
+       WHERE succ.scope_kind = n.scope_kind AND succ.artifact_id = n.artifact_id \
+         AND succ.branch = n.branch AND succ.node_id = n.node_id \
+         AND succ.version_start % ? = 0 \
+         AND succ.version_start > n.version_start \
+         AND succ.version_start <= ?)"
+        .to_string()
 }
 
 /// Wraps free text as a double-quoted FTS5 phrase literal, doubling any
@@ -1005,6 +1061,126 @@ mod tests {
                 "snaptok charliethree"
             ],
             "a >= range returns every committed window but excludes the working band"
+        );
+    }
+
+    /// D6 P8 FTS discriminator: the `n.`-qualified twin of `crate::reads`'s
+    /// `committed_at_drops_stranded_residue_below_later_committed_truth_p8`. A
+    /// STRANDED band-1 first-edit-close residue (`[committed(1), working(1,1))`,
+    /// a working end-stamp never promoted) sharing an FTS token with a LATER
+    /// committed truth (`[committed(3), None)`) on the SAME identity must STOP
+    /// resolving as an FTS hit once the later truth supersedes it — otherwise
+    /// `search(At(committed(3)))` double-resolves BOTH. Pre-fix the FTS
+    /// working-end-stamp honor disjunct (`n.version_end % SCALE <> 0`) resurfaced
+    /// the residue; the D6 correlated committed-successor `NOT EXISTS` withdraws
+    /// the honor because `committed(3)` (`% SCALE = 0`, `> working(1,1)`, `<=
+    /// 3·SCALE`) supersedes it → EXACTLY the later truth.
+    #[tokio::test]
+    async fn search_committed_at_drops_stranded_residue_below_later_truth_p8() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).unwrap();
+        let c3 = Snapshot::committed(3).unwrap();
+        let w1 = Snapshot::working(1, 1).unwrap();
+
+        // Stranded band-1 residue [committed(1), working(1,1)) — a first-edit
+        // close never promoted (working end-stamp still on the row).
+        let mut stale = make_node(&artifact, "orig", c1.value());
+        stale.core.name = "p8tok staleresidue".into();
+        stale.version.version_end = Some(w1);
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![stale]))
+            .await
+            .expect("seed stranded residue");
+        // The LATER committed truth [committed(3), None) on the SAME identity.
+        let mut truth = make_node(&artifact, "orig", c3.value());
+        truth.core.name = "p8tok latertruth".into();
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![truth]))
+            .await
+            .expect("seed later committed truth");
+
+        let names = |pred: Option<SnapshotPredicate>| {
+            let storage = &storage;
+            let scope = scope.clone();
+            async move {
+                let page = storage
+                    .search(SearchQuery {
+                        query: "p8tok".to_string(),
+                        scope: Some(scope),
+                        snapshot: pred,
+                        ..Default::default()
+                    })
+                    .await
+                    .expect("search");
+                let mut got: Vec<String> = page.items.iter().map(|h| h.name.to_string()).collect();
+                got.sort();
+                got
+            }
+        };
+
+        // THE discriminator: At(committed(3)) returns EXACTLY the later truth —
+        // the stranded residue no longer double-resolves as an FTS hit.
+        assert_eq!(
+            names(Some(SnapshotPredicate::At(c3))).await,
+            vec!["p8tok latertruth"],
+            "FTS At(committed(3)) resolves ONLY the later committed truth"
+        );
+        // Sanity: At(committed(1)) still sees the original at its own point (no
+        // committed successor supersedes it at-or-before committed(1)).
+        assert_eq!(
+            names(Some(SnapshotPredicate::At(c1))).await,
+            vec!["p8tok staleresidue"],
+            "FTS At(committed(1)) still resolves the original at its own point"
+        );
+    }
+
+    /// D6 SAME-BAND BOUNDARY FTS twin (finding 6): a stranded residue
+    /// `[committed(1), working(3,1))` whose working close stamp
+    /// (`working(3,1) = 3*SCALE+1`) sits ABOVE `committed(3) = 3*SCALE`. The
+    /// ordinary `n.version_end > v` arm (now committed-end-only) must not honor
+    /// the working stamp, and the successor probe (now anchored on
+    /// `version_start`) must still detect the band-3 truth. `search(At(committed(3)))`
+    /// resolves EXACTLY the truth — never both.
+    #[tokio::test]
+    async fn search_committed_at_drops_stranded_residue_at_same_band_boundary_d6() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).unwrap();
+        let c3 = Snapshot::committed(3).unwrap();
+        let w31 = Snapshot::working(3, 1).unwrap(); // 3*SCALE+1 > committed(3)
+
+        let mut stale = make_node(&artifact, "orig", c1.value());
+        stale.core.name = "d6tok staleresidue".into();
+        stale.version.version_end = Some(w31);
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![stale]))
+            .await
+            .expect("seed boundary residue");
+        let mut truth = make_node(&artifact, "orig", c3.value());
+        truth.core.name = "d6tok latertruth".into();
+        storage
+            .seed_raw(make_changeset(scope.clone(), vec![truth]))
+            .await
+            .expect("seed later truth");
+
+        let page = storage
+            .search(SearchQuery {
+                query: "d6tok".to_string(),
+                scope: Some(scope),
+                snapshot: Some(SnapshotPredicate::At(c3)),
+                ..Default::default()
+            })
+            .await
+            .expect("search");
+        let mut got: Vec<String> = page.items.iter().map(|h| h.name.to_string()).collect();
+        got.sort();
+        assert_eq!(
+            got,
+            vec!["d6tok latertruth"],
+            "FTS At(committed(3)) resolves ONLY the truth at the same-band boundary"
         );
     }
 }

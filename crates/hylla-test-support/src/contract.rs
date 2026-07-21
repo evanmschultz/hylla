@@ -3313,6 +3313,22 @@ where
         vec!["committed-v1"],
         "At(committed) sees the closed committed row"
     );
+    // P1 no-vanish (DL-70 item d + D6), port-locked: a committed `At` BEYOND the
+    // working end-stamp (committed(2) = 2·SCALE > working(1,1) = SCALE+1) still
+    // resolves the committed original — the working end-stamp is a
+    // not-yet-promoted first-edit close and must NOT hide committed truth from
+    // committed time-travel. D6 narrows that honor with a committed-successor
+    // `NOT EXISTS`, but here the ONLY successor is the OPEN working row
+    // (non-committed) so the honor holds: a first-edited identity must not vanish
+    // from committed as_of mid-session, on ANY working-band-capable adapter.
+    assert_eq!(
+        names(Some(SnapshotPredicate::At(
+            Snapshot::committed(2).expect("committed(2)")
+        )))
+        .await,
+        vec!["committed-v1"],
+        "At(committed) beyond the working end-stamp still resolves the committed original (P1 no-vanish)"
+    );
 }
 
 /// Snapshot↔version mapping (SPEC §3.1.2.2, F4 ruling): a recorded

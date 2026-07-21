@@ -21,7 +21,7 @@ pub use error::{StorageError, WorkingAdvanceConflict, WorkingEdgeConflict};
 pub use traits::{
     AbandonReport, Activation, ArtifactMeta, CasExpectation, CasIntent, DoiBinding, ExternalFact,
     GraphHead, PromoteReport, PromoteWorking, ReconcileReport, SnapshotVersion, Storage,
-    VectorIndex, VeracityAnchor, WorkingAdvance, WorkingAdvanceReport, WorkingClose,
-    WorkingEdgeClose, WorkingEdgeOpen, WorkingOpen, WorkingSetOp, WorkingSetOpIdentity,
-    edge_content_fingerprint,
+    VectorIndex, VeracityAnchor, WorkingAdvance, WorkingAdvanceReport, WorkingBandState,
+    WorkingClose, WorkingEdgeClose, WorkingEdgeOpen, WorkingOpen, WorkingSetOp,
+    WorkingSetOpIdentity, edge_content_fingerprint,
 };

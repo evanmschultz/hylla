@@ -4131,4 +4131,122 @@ mod tests {
             "rejected future-band edge open wrote nothing"
         );
     }
+
+    /// `working_band_state` (the crash-recovery first-write gate's read): a
+    /// committed-only artifact reports `None`; a live band reports its index, the
+    /// folded max working seq, and the working START-row count — never mistaking a
+    /// committed row for GDD residue.
+    #[tokio::test]
+    async fn working_band_state_reports_live_band_and_ignores_committed_rows() {
+        let (store, a) = fresh().await;
+
+        // A committed row alone is NOT a working band.
+        store
+            .seed_raw(changeset(
+                &a,
+                located_node(
+                    &a,
+                    "c",
+                    Snapshot::committed(2).unwrap().value(),
+                    "c",
+                    REGION_A,
+                ),
+            ))
+            .await
+            .expect("seed committed row");
+        assert!(
+            store.working_band_state(&a).await.unwrap().is_none(),
+            "committed-only artifact has no working band"
+        );
+
+        // Two OPEN working rows in band 2 at seq 1 and seq 4.
+        store
+            .seed_raw(changeset(
+                &a,
+                located_node(
+                    &a,
+                    "w1",
+                    Snapshot::working(2, 1).unwrap().value(),
+                    "w1",
+                    REGION_A,
+                ),
+            ))
+            .await
+            .expect("seed working row 1");
+        store
+            .seed_raw(changeset(
+                &a,
+                located_node(
+                    &a,
+                    "w2",
+                    Snapshot::working(2, 4).unwrap().value(),
+                    "w2",
+                    REGION_A,
+                ),
+            ))
+            .await
+            .expect("seed working row 2");
+
+        let st = store
+            .working_band_state(&a)
+            .await
+            .unwrap()
+            .expect("a live working band");
+        assert_eq!(st.band, 2, "reports the working band index");
+        assert_eq!(st.max_seq, 4, "folds the highest consumed working seq");
+        assert_eq!(st.row_count, 2, "counts both working start rows");
+    }
+
+    /// A DELETE-only / EDGE-REMOVE-only crashed session leaves NO working start
+    /// row — only a committed row closed at a WORKING end-stamp with no successor.
+    /// Counting working starts alone would report `row_count == 0` and adopt the
+    /// band as FRESH, silently continuing a dead session. `working_band_state`
+    /// must FLAG it (both endpoints of both tables participate in the count).
+    #[tokio::test]
+    async fn working_band_state_flags_delete_only_and_edge_remove_only_crash() {
+        let (store, a) = fresh().await;
+
+        // DELETE-only node residue: committed(1) start closed at working(2,3),
+        // no successor row — a mid-session delete that crashed before promotion.
+        let mut del = located_node(
+            &a,
+            "d",
+            Snapshot::committed(1).unwrap().value(),
+            "d",
+            REGION_A,
+        );
+        del.version.version_end = Some(Snapshot::working(2, 3).unwrap());
+        store
+            .seed_raw(changeset(&a, del))
+            .await
+            .expect("seed delete-only residue");
+
+        // EDGE-REMOVE-only residue: same shape on the edge stream, higher seq.
+        let mut del_e = dep_edge(&a, "f", "t", Snapshot::committed(1).unwrap().value());
+        del_e.version.version_end = Some(Snapshot::working(2, 5).unwrap());
+        store
+            .seed_raw(ChangeSet {
+                scope: Scope::Artifact(a.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: vec![del_e],
+            })
+            .await
+            .expect("seed edge-remove residue");
+
+        let st = store
+            .working_band_state(&a)
+            .await
+            .unwrap()
+            .expect("delete/edge-remove-only crashed band must be flagged, not fresh");
+        assert_eq!(st.band, 2, "band folds from the working end-stamp");
+        assert_eq!(
+            st.max_seq, 5,
+            "max_seq folds the highest working close seq (edge seq 5)"
+        );
+        assert_eq!(
+            st.row_count, 2,
+            "counts the node close residue + the edge close residue"
+        );
+    }
 }

@@ -54,7 +54,8 @@ use hylla_storage::error::WorkingEdgeConflict;
 use hylla_storage::{
     AbandonReport, Activation, ArtifactMeta, CasExpectation, DoiBinding, ExternalFact, GraphHead,
     PromoteReport, PromoteWorking, ReconcileReport, SnapshotVersion, Storage, StorageError,
-    VectorIndex, WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingSetOp,
+    VectorIndex, WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingBandState,
+    WorkingSetOp,
 };
 use libsql::{Builder, Connection};
 use thiserror::Error;
@@ -439,10 +440,20 @@ impl From<LibsqlError> for hylla_storage::StorageError {
 
 /// The embedded libsql-backed storage adapter.
 ///
-/// Wraps a single [`libsql::Connection`], which is itself a cheap `Clone`
-/// over an internal `Arc` (see libsql's own `Connection` doc), so this type
-/// can be freely cloned/shared behind an `Arc<dyn Storage>` once the trait is
-/// wired.
+/// Wraps a single [`libsql::Connection`], a cheap `Clone` over an internal
+/// `Arc` (see libsql's own `Connection` doc). Concurrency contract (AF17,
+/// DEFERRED.md): every clone shares that ONE connection, so a `BEGIN
+/// IMMEDIATE` write txn ([`apply`](Self::apply)/[`apply_cas`](Self::apply_cas)/
+/// [`advance_working_set`](Self::advance_working_set)) excludes only OTHER
+/// connections — it does NOT serialize concurrent writers driving *clones* of
+/// this handle, which would interleave inside one open fold txn (partial-state
+/// reads, observed-then-rolled-back writes). SAFE as wired today: a single
+/// writer per artifact/branch (ingest single-writer apply; GDD CAS one leg at
+/// a time). NOT safe for concurrent multi-writer sharing — a per-op connection
+/// pool or a write-serializing mutex is the ratified-deferred fix (AF17;
+/// blocked on retaining the `db` [`libsql::Database`] handle the `open_*`
+/// constructors currently drop, plus a shared `:memory:` substrate). Cloning
+/// itself is always memory-safe; only concurrent multi-writer is the gap.
 #[derive(Clone)]
 pub struct LibsqlStorage {
     pub(crate) conn: Connection,
@@ -663,6 +674,15 @@ impl Storage for LibsqlStorage {
 
     async fn abandon_working_band(&self, r: &ArtifactRef) -> Result<AbandonReport, StorageError> {
         LibsqlStorage::abandon_working_band(self, r)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn working_band_state(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Option<WorkingBandState>, StorageError> {
+        LibsqlStorage::working_band_state(self, r)
             .await
             .map_err(StorageError::from)
     }
