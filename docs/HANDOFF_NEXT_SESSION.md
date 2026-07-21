@@ -1,49 +1,61 @@
-# HANDOFF — next session (2026-07-21b · WF-2 + WF-5 COMPLETE · resume = §0a)
+# HANDOFF — next session (2026-07-21c · MAJOR · WF-2/3/5 COMPLETE + WF-6 partial · resume = §0a)
 
-## 0a. STATE 2026-07-21b — READ FIRST (supersedes prior §0a pause state)
+## 0a. MAJOR HANDOFF 2026-07-21c — READ FIRST (supersedes prior §0a)
 
-**WF-2 COMPLETE + WF-5 COMPLETE, COMMITTED + PUSHED** (verify `git status -sb` clean +
-`gh run list --json headSha,conclusion` pinned to HEAD sha on resume):
-- `b58938f` WF-5 codex adapter (DL-83 4 gates; auto-permit + startup_timeout; sol LOW 1
-  MINOR fixed — test rename).
-- `97a8e4f` gix 0.85.0 workspace pin → hylla-mcp (revision,status,sha1,tree-editor,index).
-- `f370a2d` serve wiring: hylla-config `gdd.commit_name/email` (both-or-neither fail-loud,
-  git_identity.rs) + serve.rs build_server (with_trust UNCONDITIONAL from settings.db via
-  data-dir authority; with_commit_identity conditional — absent = CommitIdentityUnset at
-  call time, boot never blocks).
-- `3a6272f` settings.db v6 refcounted TOFU reserves (DL-86): reserve_refs + bound_durable,
-  statement-atomic acquire/release + bounded retry, explicit `hylla trust repair` (NO
-  auto-reap), trust list surfaces artifact/refs/durable.
-- `0f6154b` D5b `hylla_gdd_commit` + D5c hashless graph-only promote (DL-85) + D-INT
-  lifecycle lock + 4 sol-round hardenings (DL-87): drift gate (SessionPath raw-hash),
-  per-(artifact,branch) RwLock (edits shared / commit exclusive, IN-PROCESS invariant),
-  captured-full-ref commit_as + single-HEAD capture, exec-bit preservation, delete/move
-  close-row staging, hash-injectivity partial unique index + DuplicateGitHash at every
-  door, orphan PromoteAfterCommit w/ machine tag + landed-mutation settle discriminator,
-  UnmappedGitHead guard (recorded-hashes keyed), pre-call index snapshot rollback
-  (Present/Absent typed), NoOpSession graph-delta discriminator.
-- `f508a26` DEFERRED.md AF entries · then DL-85..87 + this handoff.
+**COMPLETE + PUSHED, CI pinned to HEAD** (verify `git status -sb` clean + `gh run list
+--json headSha,conclusion` on resume): WF-2 (D5b/D5c/D-INT/serve/TOFU-v6, DL-85..87) ·
+WF-5 (codex adapter, DL-83) · **WF-3** (this batch): `c266366` storage (D6
+committed-successor carve-out reads+search twins, ordinary arm = committed end-stamps
+only; working_band_state incl close-only rows) + `d4b1e6b` mcp/settings/cli (DropGuard
+RAII, L2 GrammarClass lsp_gate, hylla_gdd_commit… hylla_gdd_abandon + gdd_sessions v7
+registry generation-token clears, CR StaleWorkingBand resume|abandon, canonical-path
+lsp classification, blank-identity=hollow) + `55c4b70` AF residuals. Full rulings +
+sol record (10→9C/1 artifact) = DL-88.
 
-**GATES at push**: fmt · workspace clippy --all-features -D warnings · full workspace
-nextest --all-features 2039/2039 unthrottled (6 partitions, §6b). Sol HIGH convergence
-r1:12 → r2:6 → r3:6 → r4:3 → proof PASS 0 (DL-87). D3 test count correction: 15 (not 13).
+**WF-6 PARTIAL (committed)**: `4a4743c` Em1 guard primitive + Hs1/Hs2 skill CONTENT
+(spawn-filtered prose, codex tool_search directive) + Em5 SPEC sweep · `8d411f7`
+tiktoken-rs 0.12.0 pin (DEPENDENCIES.md verified entry) · `efdb85f` Em3 models.<algo>
+config family (require_max_input_tokens fail-loud primitive, margin key) + cl100k
+TokenCounter + hylla-doc split_prose primitive (all crate-gated green).
 
-**NEXT SESSION (dispatch order):**
-1. **WF-3** (sequential on gdd.rs first): D6 residual (reads.rs:451 carve-out + AF17
-   adapter-clone) · L2 missing-grammar refusal gate · **NEW UNIT (from DL-86): rmcp-
-   cancellation reservation drop-guard** (design fork: settle-intent journal vs landed-flag
-   Drop guard — fable planning, sol HIGH) · D7/D8 worktree session · CR1-3 stale-seq
-   resume/abandon. RISKY concurrency tier.
-2. **WF-6 + WF-7** (Group F, parallel with WF-3, no GDD touch): Em1→E4→Em2-5 · Hs1-2 usage
-   skills (**Hs1 MUST instruct codex agents to tool_search** — lazy MCP loading, DL-83
-   gate 2) · E6-E8 concepts · FE Playwright@scale · AF1 fuzz · Q3 size gate ≤36MiB · Q4.
-3. **WF-4 G12 dogfood = MANDATORY STOP + MAJOR HANDOFF** (consumes WF-5 codex routing).
+**GATES at this push**: fmt · workspace clippy --all-features -D warnings · workspace
+nextest --all-features **2121/2121** unthrottled (6 partitions §6b). Sol lens ran on
+every batch; every finding byte-verified; convergence loops closed (DL-87, DL-88).
+
+**NEXT SESSION (dispatch order; repeat audit→plan→consensus FIRST):**
+1. **WF-6c re-split deck** (blocked-with-rulings remainder, all rulings ratified DL-88):
+   - Em1w-b consumer wiring: FallbackEvent(node,field,model,tokens,cap,policy,outcome,
+     run_id) + §6.3.2 phase matrix (resummarize≤2→terminal / split|reject) + wire
+     hylla-concept prefilter.rs:158 (sole live embed caller) through guard_embed w/
+     GuardConfig-from-Em3 (ModelEntry.require_max_input_tokens + margin_tokens).
+   - E4a/b/c: kill EMBEDDING_DIM=8 — dim = PARAMETER through Storage port (storage never
+     deps config; caller resolves from Em3); libsql vector/schema; ingest batch-embed at
+     structural-exit through the guard; WG6 version cols. Live test env-gated OpenAI.
+   - Em2-b: atomic branch-pinned split ChangeSet over split_prose (original closes,
+     fragments = siblings, metadata.split_from, split_exhausted ONCE); FE+orch surface
+     only (DL-41 — reserved from gated agent MCP).
+   - HsWire (ruling = data-passing): spawn-orchestration caller renders skills_content +
+     hands opaque seed file to hylla-harness (extra_seed_files seam; harness NEVER deps
+     hylla-mcp); per-harness dest-path convention in adapters; Hs2 install op + store in
+     hylla-settings.
+2. **WF-7** (parallel lanes): E6-E8 concepts · FE Playwright@scale (live backend URL into
+   FE spawns) · AF1 fuzz · Q3 size gate ≤36MiB (measure tiktoken +1.7MiB) · Q4 feature
+   matrix · Em4 FE/orch settings surface.
+3. **WF-4 G12 dogfood = MANDATORY STOP + MAJOR HANDOFF** (agent w/ builtin Read/Edit/Write
+   DENIED does read→edit→commit through GDD MCP alone; consumes WF-5 codex routing; D-core
+   prerequisites ALL landed).
 4. WF-8 Luna capstone = FINAL (needs codex subscription auth live).
 
-**Dev-facing (non-blocking)**: #15451 guard relax = separate ruling (DL-83 hints fixed at
-0.144.6; codex.rs docstring flags it) · stray `scratchpad_contract.diff` at repo root
-(prior-session probe residue, untracked — dev deletes) · scratchpad probe dirs
-(probe-final, probe-f2) undeletable by agents/orch (rm denied) — dev cleans.
+**Method lessons this session (keep)**: builders=plain-text (K5) · byte-verify every sol
+finding (r1 precision was 12/12 non-refuted once artifacts excluded) · `git add -N`
+untracked files BEFORE piping sol diffs (F1 artifact class) · fix-the-class rounds
+converge (WF-2 r1:12→r4:0) · scope allowlists must match unit file-reality or builders
+correctly BLOCK (two re-split rounds cost a session-third) · rulings-inline-in-brief
+unblocks builders without stopping the wave.
+
+**Dev-facing (non-blocking)**: #15451 guard relax = pending ruling · stray
+`scratchpad_contract.diff` at repo root + scratchpad probe dirs (rm denied to orch/agents)
+— dev deletes · HK2/HK3/HK4 standing · bage PR #38/#39 still open, dev merges.
 
 **METHOD NOTES (session-proven, keep):**
 - 3 builders died on the K5 StructuredOutput retry cap — ALWAYS recoverable per §3b (work
@@ -67,7 +79,8 @@ workspace `nextest --all-features` (UNTHROTTLED, §6b) before EVERY push; orches
 workflows[8]{wf,units,parallelism,tier,stop}:
   WF-1,"D2 ∥ D3 + fix rounds C1-C4","DONE 2026-07-20c","RISKY: opus/fable/sol","COMMITTED d2ab7b3+2ee44db; pushed; CI green"
   WF-2,"COMPLETE 2026-07-21b: gix pin · D5b · D5c hashless · D-INT · serve wiring · F2 refcount · sol r1-r4 converged (DL-85..87)","done","RISKY: opus/fable/sol HIGH/probe","COMMITTED 97a8e4f..f508a26; pushed; CI pinned"
-  WF-3,"D6 residual (reads.rs:451 carve-out + AF17 adapter-clone) · L2 LSP/grammar refusal gate · rmcp-cancellation reservation drop-guard (DL-86 fork: journal vs landed-flag) · D7/D8 worktree session · CR1-3 session stale-seq resume/abandon (bage WAL recover EXISTS)","D6/L2/drop-guard serialize on gdd.rs; D7/D8/CR after","RISKY (concurrency): opus/fable/sol HIGH/probe","push"
+  WF-3,"COMPLETE 2026-07-21c: D6 carve-out · L2 lsp_gate · DropGuard · D7/D8 abandon+registry · CR resume/abandon (DL-88; AF17 deferred)","done","RISKY: opus/fable/sol HIGH/probe","COMMITTED c266366..55c4b70; pushed; CI pinned"
+  WF-6,"PARTIAL 2026-07-21c: Em3/Em1-core/Em5/split-primitive/Hs-content shipped (4a4743c,8d411f7,efdb85f); WF-6c re-split deck = §0a item 1","re-split deck sequential-ish; see §0a","mixed","push per green batch"
   WF-4,"G12a-d dogfood proof (agent w/ builtin Read/Edit/Write DENIED does read→edit→commit thru GDD MCP alone)","needs D3+D4+D5 + codex routing (WF-5)","milestone","MANDATORY STOP + MAJOR HANDOFF"
   WF-5,"COMPLETE 2026-07-21b: codex adapter DL-83 4 gates (auto-permit, startup_timeout, auth reap; tool_search prompting → Hs1)","done","opus + sol LOW","COMMITTED b58938f; pushed"
   WF-6,"Group F embeddings lane: Em1→E4 (fixes 0-embeddings+WG6)→Em2-5 · Hs1-2 usage skills","parallel w/ WF-7 once D-core (WF-1/2) green","opus","push"

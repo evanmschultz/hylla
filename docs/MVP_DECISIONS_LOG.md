@@ -1948,3 +1948,23 @@ complementary classes each round (drift laundering, band race, edge-only gap, va
 tests). Lens telemetry confirms DL-81: sol HIGH + fable BOTH mandatory on RISKY units.
 Ratified residual classes listed in DEFERRED.md AF entries; devserver non-exhaustive match
 caught by --all-features gate (DL-79a class, again).
+
+## DL-88 · WF-3 rulings + sol record — GDD concurrency chain closed (orch, 2026-07-21b)
+Units: DropGuard (ReservationGuard RAII, landed-flag marked BEFORE durable awaits) · L2
+(GrammarClass{Doc,Config,Code}: docs+config(Json|Yaml|Toml|Xml|Makefile) EXEMPT per DL-60 #8,
+Code w/o registered LSP = typed LspUnavailable AFTER trust_gate on content-landing legs only;
+grammar-load half DROPPED w/ evidence — bage grammars static+infallible) · D6 (RATIFIED:
+correlated committed-successor NOT EXISTS carve-out, nodes+edges+FTS twin; ordinary arm
+restricted to committed end-stamps — version_end-window design DEAD, regressed P1; AF17
+adapter-clone DEFERRED, not caller-reachable single-writer) · D7/D8 (hylla_gdd_abandon w/
+anti-clobber + abandon_working_band LAST; gdd_sessions registry settings.db v7 band-keyed
+full-equality, generation-token-conditioned clears — key-only delete had ABA) · CR
+(working_band_state counts close-only rows; StaleWorkingBand typed refuse w/ resume|abandon;
+resume under exclusive commit guard; adoption claim band-scoped, revoked on probe error,
+cleared on commit/abandon; blank identities = hollow, validated at bind). Sol HIGH on the
+set: 10 findings → 9 CONFIRMED / 1 refuted-as-artifact (untracked session.rs invisible to
+git diff — LESSON: git add -N untracked before piping sol diffs); fixes + fable re-QA +
+fix2 → clean, 2121/2121 workspace --all-features green. WF-6 partial rulings: E4 dim = param
+through Storage port (storage NEVER deps config) · HsWire = data-passing (caller renders
+skill, harness takes opaque seed file — harness never deps hylla-mcp) · Drop-advice
+landed-conditioned (repair only when !landed).
