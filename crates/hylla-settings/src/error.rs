@@ -85,6 +85,40 @@ pub enum SettingsError {
         path: String,
     },
 
+    /// A `trust_acquire_first_write` CAS could not claim the root for the
+    /// requesting artifact (F2 refcounted reserve). `bound = Some(other)` = the
+    /// root is TRUSTED but already pinned to a DIFFERENT artifact (a genuine
+    /// rival lockout → the MCP gate maps this to a `trust_binding_mismatch`);
+    /// `bound = None` = the root is no longer acquirable at all (revoked/denied
+    /// out from under us, or its trusted row vanished in the gate->reserve
+    /// window) — the caller re-reads the effective decision to report
+    /// `Denied` vs `Unknown`. Either way the reserve is refused fail-loud, never
+    /// coerced into a pin-less write.
+    #[error("trust reserve lost for root {root:?}: requested {requested:?}, bound {bound:?}")]
+    TrustReserveLost {
+        /// The canonical trusted root the CAS targeted.
+        root: String,
+        /// The artifact currently pinned to the root, or `None` when the root is
+        /// no longer trusted+claimable.
+        bound: Option<String>,
+        /// The artifact the caller tried to reserve for.
+        requested: String,
+    },
+
+    /// A `trust_release_write`/`trust_settle_durable` targeted a reservation the
+    /// caller does NOT hold (no in-flight ref: the row is unbound, bound to a
+    /// different artifact, or already at `reserve_refs = 0`). Fail-loud so a
+    /// DOUBLE-settle / double-release surfaces as a bug rather than silently
+    /// corrupting the refcount (F2). Best-effort MCP settle paths swallow it
+    /// (the leg's own error already propagates); direct API callers see it.
+    #[error("trust release for path {path:?} artifact {artifact:?} holds no reservation")]
+    TrustReleaseNotHeld {
+        /// The canonical root the release targeted.
+        path: String,
+        /// The artifact the caller claimed to hold a reservation for.
+        artifact: String,
+    },
+
     /// `lsp_get(language)` found no registered server. BYO-ONLY: Hylla ships
     /// ZERO default LSP configs (UNIT L1, DL-60 fork 7), so an absent language
     /// is a hard, typed miss carrying the exact lookup key — the L2 gate

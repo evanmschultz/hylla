@@ -144,10 +144,29 @@ impl Report {
                 r.blobs_provenance,
             ),
             Report::Trust(r) => match r {
-                TrustReport::List { entries, truncated } => format!(
-                    "{} trust decision(s) (truncated={truncated})",
-                    entries.len()
-                ),
+                TrustReport::List { entries, truncated } => {
+                    // sol r4 finding 2: render the BINDING state per row (artifact,
+                    // reserve_refs, bound_durable) so a stale/mis-bound trust row is
+                    // diagnosable from `hylla trust list` alone (the repair-op
+                    // contract) — not only under `--json`.
+                    let mut out = format!(
+                        "{} trust decision(s) (truncated={truncated})",
+                        entries.len()
+                    );
+                    for e in entries {
+                        let artifact = e.artifact_id.as_deref().unwrap_or("<unbound>");
+                        out.push_str(&format!(
+                            "\n  {} [{}] {} artifact={} reserve_refs={} durable={}",
+                            e.path,
+                            e.path_kind,
+                            e.decision,
+                            artifact,
+                            e.reserve_refs,
+                            e.bound_durable,
+                        ));
+                    }
+                    out
+                }
                 TrustReport::Added {
                     path,
                     path_kind,
@@ -162,6 +181,9 @@ impl Report {
                             "no such decision"
                         }
                     )
+                }
+                TrustReport::Repaired { reaped } => {
+                    format!("repaired {reaped} crash-stale trust reserve(s)")
                 }
             },
             Report::Migrate(r) => format!(

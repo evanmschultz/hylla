@@ -37,7 +37,7 @@ pub use lsp::LspServer;
 pub use migrate::SCHEMA_VERSION;
 pub use prompt::PromptTemplate;
 pub use settings::SettingEntry;
-pub use trust::{TrustBinding, TrustDecision, TrustKind, TrustedPath};
+pub use trust::{Acquired, TrustBinding, TrustDecision, TrustKind, TrustedPath};
 pub use util::Listing;
 pub use workflow::WorkflowDef;
 
@@ -92,7 +92,7 @@ mod tests {
     use super::*;
 
     /// Acceptance (a): a fresh open migrates through every step to
-    /// `user_version = SCHEMA_VERSION` (v5), creating all base + trust +
+    /// `user_version = SCHEMA_VERSION` (v6), creating all base + trust +
     /// event-log + lsp tables, and re-opening the same file is idempotent.
     #[tokio::test]
     async fn fresh_open_creates_tables_at_current_version() {
@@ -104,7 +104,7 @@ mod tests {
 
         let v = pragma_user_version(&db).await;
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(v, 5);
+        assert_eq!(v, 6);
 
         for table in [
             "settings",
@@ -153,7 +153,7 @@ mod tests {
             err,
             SettingsError::UnsupportedSchemaVersion {
                 found: 999,
-                supported: 5
+                supported: 6
             }
         ));
     }
@@ -185,9 +185,9 @@ mod tests {
             .expect("seed v1");
         }
 
-        // Open migrates 1 -> 5 (through the v2 + v3 + v4 + v5 steps).
+        // Open migrates 1 -> 6 (through the v2 + v3 + v4 + v5 + v6 steps).
         let db = SettingsDb::open(&path).await.expect("open v1 file");
-        assert_eq!(pragma_user_version(&db).await, 5);
+        assert_eq!(pragma_user_version(&db).await, 6);
 
         // trusted_paths now exists and the trust API works.
         db.trust_set(
@@ -217,9 +217,9 @@ mod tests {
             server
         );
 
-        // Re-open: idempotent no-op, still v5, data preserved.
+        // Re-open: idempotent no-op, still v6, data preserved.
         let db2 = SettingsDb::open(&path).await.expect("reopen");
-        assert_eq!(pragma_user_version(&db2).await, 5);
+        assert_eq!(pragma_user_version(&db2).await, 6);
         assert_eq!(
             db2.trust_check("/seed/repo/y").await.expect("check2"),
             crate::TrustDecision::Trusted

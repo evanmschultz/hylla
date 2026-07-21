@@ -7,19 +7,20 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! Five versions today (v1 base tables, v2 `trusted_paths`, v3
+//! Six versions today (v1 base tables, v2 `trusted_paths`, v3
 //! `workflow_events`, v4 `lsp_servers`, v5 `trusted_paths.artifact_id`
-//! target-binding). Each future change appends a `DDL_V{n}` step keyed on the
-//! pre-step version in [`migrate`] and bumps [`SCHEMA_VERSION`]; every shipped
-//! `DDL_V*` block is FROZEN once released — later reshapes are new steps, never
-//! edits to an old block.
+//! target-binding, v6 `trusted_paths.reserve_refs` + `.bound_durable`
+//! refcounted first-write reserves). Each future change appends a `DDL_V{n}`
+//! step keyed on the pre-step version in [`migrate`] and bumps
+//! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
+//! later reshapes are new steps, never edits to an old block.
 
 use libsql::Connection;
 
 use crate::SettingsError;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch`. The `user_version` stamp is a SEPARATE `execute_batch`
@@ -174,6 +175,70 @@ const DDL_V5: &str = r#"
 ALTER TABLE trusted_paths ADD COLUMN artifact_id TEXT;
 "#;
 
+/// The v6 DDL: adds the two REFCOUNTED first-write-reserve columns to
+/// `trusted_paths` (F2, sol r2 finding-2 — the DB-backed reservation fix). The
+/// v5 model bound/unbound the whole `artifact_id` with a single CAS, so a
+/// concurrent SAME-artifact leg that lost the bind CAS proceeded PIN-LESS while
+/// a releasing winner nulled the binding out from under it (sol's
+/// counterexample: the write landed on a now-unbound root). Two columns split
+/// the two concepts the single CAS conflated:
+/// - `reserve_refs` = count of IN-FLIGHT first-write reservations pinning the
+///   root. A pre-durable-write FAILURE decrements; the binding is nulled ONLY
+///   when it hits 0 (no holder left), so a co-holder's release can never strand
+///   another in-flight leg. Normally returns to 0 once a leg settles — a `> 0`
+///   row seen after a crash is a STALE in-flight reserve. It is NOT auto-cleared
+///   at open (that would clobber a LIVE cross-process holder's ref, sol r3
+///   finding 1); it is left conservative-safe (`> 0` blocks the unbind guard, so
+///   the binding is retained) and DIAGNOSABLE via [`SettingsDb::trust_list`],
+///   cleared only by the EXPLICIT [`SettingsDb::trust_repair_stale_reserves`]
+///   operator repair.
+/// - `bound_durable` = 1 once ANY leg DURABLY mutated under the root (the
+///   permanent TOFU pin). Once set, a later leg's `reserve_refs`-hits-0 release
+///   NEVER unbinds — a failed subsequent edit cannot un-TOFU a root an artifact
+///   already wrote to.
+///
+/// Both carry domain `CHECK`s (`reserve_refs >= 0`, `bound_durable IN (0,1)`)
+/// as defense-in-depth. Like the v5 step, each `ALTER ADD COLUMN` is NOT
+/// self-idempotent, so [`migrate`] guards EACH with its own `column_exists`
+/// probe (a crash between the two ALTERs re-runs only the missing one). FROZEN
+/// once shipped.
+const DDL_V6_REFS: &str = r#"
+ALTER TABLE trusted_paths ADD COLUMN reserve_refs INTEGER NOT NULL DEFAULT 0
+    CHECK (reserve_refs >= 0);
+"#;
+
+/// The second half of the v6 step (see [`DDL_V6_REFS`]): the durable-pin flag.
+/// Guarded independently so a crash between the two ADD COLUMNs recovers.
+///
+/// Existing BOUND rows (`artifact_id IS NOT NULL`) migrate as `bound_durable = 1`,
+/// NOT the column's `0` default (sol r3 finding 5): a v5 binding came
+/// predominantly from an explicit `trust_bind` or a landed first-write — real,
+/// already-written claims — and defaulting a historical pin to nondurable lets the
+/// next acquire-then-pre-mutation-failure cycle unbind it (the `reserve_refs=0 AND
+/// bound_durable=0` unbind guard fires) and hand the root to a rival. New/unbound
+/// rows keep the `0` default.
+///
+/// NOT literally "durable by construction" (sol r3 re-QA finding 8): v5 CAS-bound
+/// at ACQUIRE time, so a v5 crash-orphan (acquire-bound, crashed BEFORE the write)
+/// — and a denied row that PRESERVED a prior `artifact_id` — also carry a non-null
+/// `artifact_id` and thus migrate to `bound_durable = 1`, becoming a false-pin for
+/// a root never written under. This is the CONSERVATIVE-SAFE direction (a false
+/// pin locks rivals out — no authority hole; the opposite default would OPEN one),
+/// reconcilable only by a manual `trust_bind` re-run — `hylla trust repair` never
+/// clears a `bound_durable = 1` row. Accepted operator-surprise, not a correctness
+/// hole.
+///
+/// The `ALTER` + backfill `UPDATE` run in ONE transaction so a crash between them
+/// cannot leave the column added but the backfill unapplied (which the
+/// `column_exists` guard would then skip forever).
+const DDL_V6_DURABLE: &str = r#"
+BEGIN;
+ALTER TABLE trusted_paths ADD COLUMN bound_durable INTEGER NOT NULL DEFAULT 0
+    CHECK (bound_durable IN (0,1));
+UPDATE trusted_paths SET bound_durable = 1 WHERE artifact_id IS NOT NULL;
+COMMIT;
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -250,7 +315,18 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
                     conn.execute_batch(DDL_V5).await?;
                 }
             }
-            // Unreachable while SCHEMA_VERSION == 5: every gap has a step above.
+            5 => {
+                // Two guarded ADD COLUMNs (F2 refcount). Each probes its OWN
+                // column so a crash between the two ALTERs re-runs only the
+                // missing half — never a "duplicate column" on replay.
+                if !column_exists(conn, "trusted_paths", "reserve_refs").await? {
+                    conn.execute_batch(DDL_V6_REFS).await?;
+                }
+                if !column_exists(conn, "trusted_paths", "bound_durable").await? {
+                    conn.execute_batch(DDL_V6_DURABLE).await?;
+                }
+            }
+            // Unreachable while SCHEMA_VERSION == 6: every gap has a step above.
             other => {
                 return Err(SettingsError::CorruptRow(format!(
                     "no migration step from schema version {other}"
@@ -263,7 +339,42 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
         conn.execute_batch(&format!("PRAGMA user_version = {v}"))
             .await?;
     }
+    // NOTE (sol r3 finding 1): NO auto-reap here. `settings.db` is NOT
+    // single-process — a concurrent `hylla trust list` (or a second serve)
+    // opening the same file must NOT clear a LIVE holder's in-flight ref, which a
+    // boot reap would do (it cannot tell a crash-stale ref from a live one). A
+    // stale `reserve_refs > 0` is left conservative-safe (it blocks the unbind
+    // guard, so the binding is retained, never handed to a rival) and DIAGNOSABLE
+    // via `trust_list`; the operator clears it with the EXPLICIT
+    // [`crate::SettingsDb::trust_repair_stale_reserves`] repair. Lease-based
+    // automatic repair = roadmap (docs/DEFERRED.md).
     Ok(())
+}
+
+/// EXPLICIT operator repair for the F2 first-write reserve refcount (sol r3
+/// finding 1 — replaces the removed boot auto-reap). A `reserve_refs > 0` row
+/// left after a CRASH permanently blocks rivals (the `reserve_refs = 0` unbind
+/// guard in [`crate::SettingsDb::trust_release_write`] is unsatisfiable). This
+/// clears every in-flight ref AND unbinds any root whose pin never became
+/// durable (`bound_durable = 0`, no leg ever wrote under it), while KEEPING a
+/// `bound_durable = 1` root pinned — that pin is a real, already-written claim.
+///
+/// UNLIKE the old boot reap, this is caller-INITIATED (`hylla trust repair`), so
+/// it is the operator's assertion that NO live holder exists — never run
+/// automatically where it could clobber a concurrent process's live ref. Returns
+/// the row count cleared (0 = nothing stale). The columns are present because the
+/// caller opened through [`migrate`] (>= v6).
+pub(crate) async fn repair_stale_reserves(conn: &Connection) -> Result<u64, SettingsError> {
+    let cleared = conn
+        .execute(
+            "UPDATE trusted_paths
+                SET reserve_refs = 0,
+                    artifact_id = CASE WHEN bound_durable = 0 THEN NULL ELSE artifact_id END
+              WHERE reserve_refs > 0",
+            (),
+        )
+        .await?;
+    Ok(cleared)
 }
 
 #[cfg(test)]
@@ -272,13 +383,14 @@ mod tests {
 
     use super::*;
 
-    /// D4c upgrade path: a real v4-shaped db (base + trust + events + lsp,
-    /// `user_version = 4`) carrying a pre-v5 `trusted_paths` row migrates UP to
-    /// v5 on `migrate` — the `artifact_id` column materializes, the legacy row
-    /// SURVIVES with `artifact_id` NULL (a valid unbound root), and a second
-    /// `migrate` is an idempotent no-op (the guarded ALTER never double-fires).
+    /// D4c/F2 upgrade path: a real v4-shaped db (base + trust + events + lsp,
+    /// `user_version = 4`) carrying a pre-v5 `trusted_paths` row migrates UP
+    /// through v5 AND v6 on `migrate` — the `artifact_id` column materializes,
+    /// the legacy row SURVIVES with `artifact_id` NULL (a valid unbound root),
+    /// and a second `migrate` is an idempotent no-op (no guarded ALTER
+    /// double-fires).
     #[tokio::test]
-    async fn v4_file_migrates_to_v5_row_survives_binding_null() {
+    async fn v4_file_migrates_to_v6_row_survives_binding_null() {
         let db = Builder::new_local(":memory:").build().await.expect("build");
         let conn = db.connect().expect("connect");
 
@@ -299,30 +411,98 @@ mod tests {
         .await
         .expect("seed legacy row");
 
-        migrate(&conn).await.expect("migrate 4 -> 5");
-        assert_eq!(user_version(&conn).await.expect("uv"), 5);
-        assert!(
-            column_exists(&conn, "trusted_paths", "artifact_id")
-                .await
-                .expect("col"),
-            "v5 added the artifact_id column"
-        );
+        migrate(&conn).await.expect("migrate 4 -> 6");
+        assert_eq!(user_version(&conn).await.expect("uv"), 6);
+        for col in ["artifact_id", "reserve_refs", "bound_durable"] {
+            assert!(
+                column_exists(&conn, "trusted_paths", col)
+                    .await
+                    .expect("col"),
+                "v5/v6 added the {col} column"
+            );
+        }
 
-        // Legacy row preserved, binding NULL.
+        // Legacy row preserved: binding NULL, refs 0, not durable (the F2
+        // defaults a pre-v6 row upgrades into).
         let mut rows = conn
             .query(
-                "SELECT artifact_id FROM trusted_paths WHERE path = '/legacy/repo'",
+                "SELECT artifact_id, reserve_refs, bound_durable \
+                 FROM trusted_paths WHERE path = '/legacy/repo'",
                 (),
             )
             .await
             .expect("query");
         let row = rows.next().await.expect("next").expect("row exists");
         let bound: Option<String> = row.get(0).expect("artifact_id");
+        let refs: i64 = row.get(1).expect("reserve_refs");
+        let durable: i64 = row.get(2).expect("bound_durable");
         assert_eq!(bound, None, "legacy trusted root is unbound after upgrade");
+        assert_eq!((refs, durable), (0, 0), "F2 columns default to 0");
 
-        // Idempotent re-run: the guarded ALTER must NOT re-fire (would raise
-        // "duplicate column"), so a second migrate is a clean no-op.
+        // Idempotent re-run: no guarded ALTER re-fires (would raise "duplicate
+        // column"), so a second migrate is a clean no-op.
         migrate(&conn).await.expect("re-migrate is idempotent");
-        assert_eq!(user_version(&conn).await.expect("uv2"), 5);
+        assert_eq!(user_version(&conn).await.expect("uv2"), 6);
+    }
+
+    /// F2 point-7 upgrade lock: a real v5-shaped db (`user_version = 5`, base +
+    /// trust incl. `artifact_id`, no refcount columns) carrying a BOUND
+    /// `trusted_paths` row migrates UP to v6 — the existing binding row (path +
+    /// artifact_id) SURVIVES, `reserve_refs` defaults to `0`, and `bound_durable`
+    /// backfills to `1` (a v5 binding was durable BY CONSTRUCTION — sol r3
+    /// finding 5), so a later acquire+failure cycle can never unbind the
+    /// historical pin.
+    #[tokio::test]
+    async fn v5_file_migrates_to_v6_bound_row_survives() {
+        let db = Builder::new_local(":memory:").build().await.expect("build");
+        let conn = db.connect().expect("connect");
+
+        // Build a v5-shaped db directly (frozen DDL v1..v5 + stamp 5) and seed a
+        // BOUND trusted row (artifact_id set) WITHOUT the v6 refcount columns.
+        conn.execute_batch(DDL_V1).await.expect("v1");
+        conn.execute_batch(DDL_V2).await.expect("v2");
+        conn.execute_batch(DDL_V3).await.expect("v3");
+        conn.execute_batch(DDL_V4).await.expect("v4");
+        conn.execute_batch(DDL_V5).await.expect("v5");
+        conn.execute_batch("PRAGMA user_version = 5")
+            .await
+            .expect("stamp 5");
+        conn.execute(
+            "INSERT INTO trusted_paths (path, kind, decision, artifact_id, decided_at)
+             VALUES ('/legacy/bound', 'repo', 'trusted', 'github.com/me/A', '2020-01-01T00:00:00Z')",
+            (),
+        )
+        .await
+        .expect("seed bound v5 row");
+
+        migrate(&conn).await.expect("migrate 5 -> 6");
+        assert_eq!(user_version(&conn).await.expect("uv"), 6);
+
+        // Bound row survives; `reserve_refs` defaults to 0, but `bound_durable`
+        // backfills to 1 — a v5 binding is a real prior claim, so it is durable by
+        // construction (sol r3 finding 5), never left nondurable where a later
+        // acquire+failure could unbind it.
+        let mut rows = conn
+            .query(
+                "SELECT artifact_id, reserve_refs, bound_durable \
+                 FROM trusted_paths WHERE path = '/legacy/bound'",
+                (),
+            )
+            .await
+            .expect("query");
+        let row = rows.next().await.expect("next").expect("row exists");
+        let bound: Option<String> = row.get(0).expect("artifact_id");
+        let refs: i64 = row.get(1).expect("reserve_refs");
+        let durable: i64 = row.get(2).expect("bound_durable");
+        assert_eq!(
+            bound.as_deref(),
+            Some("github.com/me/A"),
+            "binding survives"
+        );
+        assert_eq!(
+            (refs, durable),
+            (0, 1),
+            "reserve_refs defaults 0; bound_durable backfills 1 for the existing binding"
+        );
     }
 }

@@ -64,6 +64,12 @@ pub enum TrustAction {
         /// The path whose decision to remove.
         path: Utf8PathBuf,
     },
+    /// Clears crash-stale first-write reserves (sol r3 finding 1). Run ONLY when
+    /// no GDD/serve process is live: it asserts no live holder exists, so it must
+    /// never race one (the boot auto-reap was removed for exactly that reason).
+    /// Non-durable stale pins unbind (re-TOFU-able); durable pins keep their
+    /// binding.
+    Repair,
 }
 
 /// One listed trust row, flattened to serializable primitives (the settings
@@ -79,6 +85,20 @@ pub struct TrustEntry {
     pub path_kind: &'static str,
     /// `trusted` | `denied`.
     pub decision: &'static str,
+    /// The artifact this root is bound to, or `null` when unbound (sol r4
+    /// finding 2). Surfaced so a stale/mis-bound row is diagnosable via
+    /// `hylla trust list` — the repair-op contract needs the binding visible.
+    pub artifact_id: Option<String>,
+    /// Count of in-flight first-write reservations pinning this root. `0` in
+    /// steady state; `> 0` after a crash = a STALE reserve (`trust repair`
+    /// clears non-durable ones). Exposed so operators can SEE the stale pin
+    /// before repairing (sol r4 finding 2).
+    pub reserve_refs: i64,
+    /// `true` once any leg DURABLY wrote under this root — the permanent pin
+    /// that survives release + repair. Exposed alongside `reserve_refs` so a
+    /// durable pin is distinguishable from a stale in-flight ref (sol r4
+    /// finding 2).
+    pub bound_durable: bool,
     /// When the decision was recorded, as a Unix timestamp (seconds, UTC) —
     /// avoids pulling a date-format dep into the bin edge while staying
     /// machine-stable.
@@ -117,6 +137,12 @@ pub enum TrustReport {
         path: String,
         /// True iff a stored decision was removed.
         removed: bool,
+    },
+    /// `trust repair` — how many crash-stale reserve rows were cleared (`0` =
+    /// nothing stale).
+    Repaired {
+        /// Count of `reserve_refs > 0` rows cleared.
+        reaped: u64,
     },
 }
 
@@ -336,6 +362,9 @@ fn to_entry(tp: TrustedPath) -> TrustEntry {
         path: tp.path.into_string(),
         path_kind: kind_str(tp.kind),
         decision: decision_str(tp.decision),
+        artifact_id: tp.artifact_id,
+        reserve_refs: tp.reserve_refs,
+        bound_durable: tp.bound_durable,
         decided_at_unix: tp.decided_at.unix_timestamp(),
     }
 }
@@ -407,6 +436,13 @@ async fn dispatch(db: &SettingsDb, action: TrustAction) -> anyhow::Result<TrustR
                 path: canonical.into(),
                 removed,
             })
+        }
+        TrustAction::Repair => {
+            let reaped = db
+                .trust_repair_stale_reserves()
+                .await
+                .context("trust_repair_stale_reserves")?;
+            Ok(TrustReport::Repaired { reaped })
         }
     }
 }
@@ -596,6 +632,10 @@ mod tests {
                 assert_eq!(entries[0].path, path.as_str());
                 assert_eq!(entries[0].path_kind, "repo");
                 assert_eq!(entries[0].decision, "trusted");
+                // sol r4 finding 2: a freshly-added row is unbound + no reserves.
+                assert_eq!(entries[0].artifact_id, None);
+                assert_eq!(entries[0].reserve_refs, 0);
+                assert!(!entries[0].bound_durable);
             }
             other => panic!("expected List, got {other:?}"),
         }
@@ -678,6 +718,67 @@ mod tests {
 
         assert!(matches!(report, TrustReport::Added { .. }));
         assert!(missing.exists(), "settings.db data root was created");
+    }
+
+    /// `trust repair` clears a crash-stale reserve through the CLI surface and
+    /// reports the cleared count (sol r3 finding 1: the boot auto-reap was removed
+    /// so this is the ONLY way to clear a stale ref).
+    #[tokio::test]
+    async fn repair_clears_stale_reserve_and_reports_count() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.trust_set("/repo", TrustKind::Repo, TrustDecision::Trusted)
+            .await
+            .expect("set");
+        // Acquire a first-write reserve and NEVER settle/release it — the exact
+        // crash-stale state (`reserve_refs > 0`) the repair clears.
+        db.trust_acquire_first_write("/repo", "art-A")
+            .await
+            .expect("acquire");
+
+        let out = dispatch(&db, TrustAction::Repair).await.expect("repair");
+        assert!(
+            matches!(out, TrustReport::Repaired { reaped: 1 }),
+            "one stale-ref row cleared, got {out:?}"
+        );
+        // A second repair is a clean no-op (nothing stale left).
+        let again = dispatch(&db, TrustAction::Repair).await.expect("repair2");
+        assert!(matches!(again, TrustReport::Repaired { reaped: 0 }));
+    }
+
+    /// sol r4 finding 2: a stale/bound reserve row is DIAGNOSABLE via
+    /// `trust list` — `artifact_id`, `reserve_refs`, `bound_durable` all surface
+    /// (human line + `--json`), so an operator can see WHY a root is pinned before
+    /// running `trust repair`.
+    #[tokio::test]
+    async fn list_surfaces_reserve_binding_for_repair_diagnosis() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.trust_set("/repo", TrustKind::Repo, TrustDecision::Trusted)
+            .await
+            .expect("set");
+        // Crash-stale: acquired, never settled/released → reserve_refs = 1, bound.
+        db.trust_acquire_first_write("/repo", "art-A")
+            .await
+            .expect("acquire");
+
+        let listed = dispatch(&db, TrustAction::List { limit: None })
+            .await
+            .expect("list");
+        let entry = match listed {
+            TrustReport::List { entries, .. } => {
+                assert_eq!(entries.len(), 1);
+                entries.into_iter().next().unwrap()
+            }
+            other => panic!("expected List, got {other:?}"),
+        };
+        assert_eq!(entry.artifact_id.as_deref(), Some("art-A"));
+        assert_eq!(entry.reserve_refs, 1);
+        assert!(!entry.bound_durable, "in-flight reserve, not yet durable");
+
+        // The fields survive serde (`--json`) verbatim.
+        let v = serde_json::to_value(&entry).unwrap();
+        assert_eq!(v["artifact_id"], "art-A");
+        assert_eq!(v["reserve_refs"], 1);
+        assert_eq!(v["bound_durable"], false);
     }
 
     /// `--json` shapes are stable envelopes a scripting harness can rely on.
