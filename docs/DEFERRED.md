@@ -357,3 +357,26 @@ mid-write. MVP replacement = conservative-safe + EXPLICIT: a stale ref is left i
 lease/owner token (PID + boot-id + heartbeat, or an OS advisory file lock on the db) so a genuinely-dead
 holder's ref is reclaimed without operator action AND a live holder is never clobbered. Needs a holder-
 identity column + liveness probe; out of MVP scope.
+
+## AF27 · band-mutating remedy cross-process gate for UNBOUND serves (sol r3 re-QA MINOR, routed 2026-07-21)
+`enforce_write_session` returns `SessionPinGuard::inert()` for an UNBOUND serve (no lagom identity to
+compare) — so `hylla_gdd_resume`/`hylla_gdd_abandon` from an unbound serve still `session_clear`
+(abandon additionally restores+wipes) a band whose pin a rival BOUND serve holds on the SAME
+settings.db/hylla.db. The S2 session registry is a CROSS-PROCESS mechanism (two independently spawned
+serves), so this residual is the same cross-process leg V7 reconcile owns, NOT the in-process gate; the
+run_gdd_resume docstring is now narrowed to the honest BOUND-vs-BOUND scope. MVP single-serve-per-agent
+(HYLLA.md §14.1) never runs a bound + unbound serve on one band concurrently. Fix = an unbound-serve
+refusal on band-mutating remedies when a LIVE pin exists (needs a liveness/owner-token probe on the
+`gdd_sessions` row, adjacent to AF26's holder-identity column). Out of MVP scope.
+
+## AF28 · working_band_state has no storage-contract-suite lock (sol r3 re-QA NIT, routed 2026-07-21)
+The delete-only / edge-remove-only crashed-band classification fix (working rows counted by version_end
+close, not just version_start start) is locked only by a libsql-ADAPTER unit test
+(`working_band_state_flags_delete_only_and_edge_remove_only_crash`, advance.rs). `Storage::working_band_state`
+defaults to `Ok(None)` (traits.rs) and the shared contract suite (hylla-test-support contract.rs) has NO
+case exercising it against a band-capable adapter's delete-only close — so a FUTURE band-capable adapter
+(Nebula seam) could regress the delete-only fix silently. Fix = a contract-suite case that opens then
+DELETE-only-closes a working row and asserts `working_band_state` still reports the band (rides the
+LibsqlStorage port() run; InMemoryStorage capability-skips per AF-INMEM-WORKINGBAND). Deferred: the fix is
+adapter-locked today and the only band-capable adapter is libsql; add when a second band-capable adapter
+lands. Not a live defect.
