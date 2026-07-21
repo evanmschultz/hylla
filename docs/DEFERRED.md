@@ -282,3 +282,78 @@ precedes the column write (discriminates an out-of-txn/unconditional advance), N
 genuine partial-write rollback witness needs an adapter FAULT-INJECTION seam between the restamps
 and tx.commit(); the opaque promote_working port offers none, so it is DEFERRED. Build only if such
 a seam is added.
+
+## AF-ORPHAN-PROVENANCE · hylla-orphan vs external/pre-existing HEAD needs durable provenance (WF-2 sol r1 F2/F5-residual, 2026-07-20)
+`run_gdd_commit` cannot durably distinguish a REUSED unmapped HEAD that Hylla itself minted (a prior
+`PromoteAfterCommit` orphan whose retry must record `Some(H)`) from one that is EXTERNAL / pre-existing
+(must NEVER be hash-recorded as ours). Both present identically (`reused_head`, hash not in `recorded`,
+carrying a graph delta). WF-2 fixes the UNAMBIGUOUS harms: F5 rejects the phantom-ordinal pure-revert
+(reused + no graph delta ⇒ NoOpSession/NothingToCommit, never a minted version), and F1 makes the
+hash->ordinal map injective at every write door. RESIDUAL (this row): (a) a metadata-only change onto a
+truly external unmapped HEAD still records `Some(H)`; (b) finding F2 — a first orphan H1 whose promote
+failed, then a NEW edit changes the tree, mints H2 atop H1 leaving H1 permanently `as_of git_hash`-
+unresolvable. Both need a persisted per-(artifact,branch) orphan-commit marker written on
+`PromoteAfterCommit` so a later commit can carry the orphan forward or refuse loud. This is
+external-commit-detection / reconcile territory (HYLLA.md: "external-commit detection = roadmap, ingest
+= reconcile path") — a design unit, not a bug-fix. The documented recovery is a retry-SAME
+(`tree == base`) which DOES record H1 (orphan-retry test locks it); only edit-more-after-orphan buries H1.
+
+WF-2 re-QA UPDATE (2026-07-20): the (4a) orphan guard now keys on RECORDED-HASH emptiness
+(`!recorded_hashes.is_empty()`), NOT mere mapping-row presence — the re-QA MAJOR false-reject fix: a
+HASHLESS-only history (graph-only D5c promote / MCP semver ingest, every row `git_hash: None`) no longer
+bricks a first FILE commit onto a pre-existing external base (test
+`tools_gdd_commit_mint_onto_external_base_with_hashless_history_succeeds`). This does NOT change the F2
+residual: in the F2 orphan scenario the mapping is FULLY empty (`recorded` empty ⇒ `recorded_hashes`
+empty), so the guard stays exempt either keying — H2 still mints atop the buried H1, pending the durable
+orphan-provenance marker above.
+
+## AF-GDD-EXTERNAL-WRITER-TOCTOU · commit-leg drift/mode gates are same-process-only (WF-2 sol r1 F7/F8, 2026-07-20)
+The commit leg's anti-laundering drift gate (`verify_raw_hash`, coordinator.rs) reads the session file
+ONCE, then `git_commit_session` reads it AGAIN to stage — a tiny verify->stage window an EXTERNAL writer
+(not this MCP server, whose edits are RwLock-serialized) could exploit to sign raced bytes (F7). The
+gate authenticates CONTENT only; the committed file MODE comes from live metadata, so an external
+`chmod +x/-x` in the same window signs a mode change the session never made (F8). Both are the
+file-first residual EVERY leg tolerates (already documented in-code at coordinator.rs `verify_raw_hash`
++ gdd.rs commit drift-gate comment), backstopped by V7 reconcile. Per the trust boundary (HYLLA.md):
+GDD targets TRUSTED repos only, and external-writer races are harness-drift / reconcile-roadmap — NOT an
+untrusted-exec surface. Cheap full closure (single-read stage; record+verify expected mode in the working
+row) is possible but out of this batch's scope; accepted as reconcile-path residual for MVP.
+
+WF-2 re-QA UPDATE (2026-07-20): re-QA argued F7 closes in "~3 lines" by hashing the staged `bytes` at
+the `git_commit_session` upsert read (where `expected_raw_hash` is currently `..`-discarded). Refuted as
+NOT ~3 lines: (a) hylla-mcp has NO `bage` dependency (verified `Cargo.toml`), so no in-crate `raw_hash`
+hasher — closure needs a new cross-crate public hashing surface on hylla-gdd/bage; (b) re-hashing at
+staging reorders Drift-vs-guard so it fires DURING tree-build, ahead of the (4a)/branch guards, breaking
+the direct-leg guard/branch tests (which drive `git_commit_session` with arbitrary bytes + `RAW_HASH`).
+The clean closure is single-READ staging (verify + stage share one read, plumbed from `run_gdd_commit`),
+a coordinator refactor tracked here, NOT a 3-line patch. Remains reconcile-path residual on trusted
+repos; F8 (mode) likewise pending a working-row expected-mode field.
+
+## AF-UNMAPPEDHEAD-OBJECT-RESIDUE · UnmappedGitHead reject leaks unreachable git objects (WF-2 sol r1 F12, 2026-07-20)
+`git_commit_session` writes session blobs + the target tree into the object DB BEFORE the (4a)
+UnmappedGitHead guard can fire (the guard needs the built tree to know mint-vs-reuse). A rejected mint
+therefore leaves unreachable loose objects — git-gc-collectible, HEAD unchanged (the zero-EFFECT witness
+holds). Full zero-MUTATION would require hoisting the guard before object writes, which CONFLICTS with
+the idempotent orphan-retry contract (a legitimate retry REUSES an unmapped HEAD's tree and must not be
+rejected). MINOR + collectible; deferred pending the AF-ORPHAN-PROVENANCE design that would let the guard
+distinguish reuse-retry from mint-onto-orphan cheaply.
+
+WF-2 re-QA UPDATE (2026-07-20): the INDEX-residue half is now CLOSED — the (4a) guard AND the clock gate
+are hoisted ABOVE `index_from_tree` (gdd.rs), so a REFUSED commit leaves the worktree index UNMUTATED
+(no never-committed target tree left staged for a later manual `git commit` to land outside Hylla). Test
+`tools_gdd_commit_mint_onto_unmapped_head_fails_loud_zero_mutation` now witnesses the index blob too.
+Only the loose-OBJECT residue (blobs/tree written to the odb during tree-build, before mint-vs-reuse is
+known) remains deferred — git-gc-collectible, unreachable, no effect.
+
+## AF26 · lease-based automatic stale-reserve repair (sol r3 finding 1, routed 2026-07-21)
+The F2 first-write reserve boot auto-reap (old `migrate::reap_stale_reserves`, run on every
+`SettingsDb::open`) was REMOVED: `settings.db` is NOT single-process (a concurrent `hylla trust list`
+or a second serve opening the same file), and the reap cannot tell a crash-stale `reserve_refs > 0` from
+a LIVE cross-process holder — so it could clear a live in-flight ref and hand a bound root to a rival
+mid-write. MVP replacement = conservative-safe + EXPLICIT: a stale ref is left in place (it blocks the
+`reserve_refs = 0` unbind guard, so the binding is retained, never handed away) and is DIAGNOSABLE via
+`trust_list`; the operator clears it with the caller-initiated `hylla trust repair`
+(`SettingsDb::trust_repair_stale_reserves`). DEFERRED: automatic repair keyed on a per-holder
+lease/owner token (PID + boot-id + heartbeat, or an OS advisory file lock on the db) so a genuinely-dead
+holder's ref is reclaimed without operator action AND a live holder is never clobbered. Needs a holder-
+identity column + liveness probe; out of MVP scope.
