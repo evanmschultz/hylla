@@ -49,6 +49,7 @@ use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::HyllaServer;
 use crate::authority::ShadowSessionIdentity;
@@ -229,6 +230,26 @@ pub(crate) enum TofuPlan {
     CorpusRecheck(Utf8PathBuf),
 }
 
+impl TofuPlan {
+    /// The canonical write TARGET the trust gate resolved (symlinks already
+    /// FOLLOWED by [`canonicalize_for_trust`]) — `None` for the locator-less
+    /// [`TofuPlan::NoBind`]. Threaded into [`HyllaServer::lsp_gate`] so grammar
+    /// classification keys the REAL target, never the caller's raw alias: a
+    /// `module.txt -> module.py` locator is trust-checked as the Python file but
+    /// would classify `Text` (exempt) off its raw extension, editing an
+    /// unregistered code target with NO LSP gate (finding 8). Classifying the
+    /// canonical target closes that alias bypass (extensionless / case-variant
+    /// symlinks fall in the same class).
+    fn target_path(&self) -> Option<&str> {
+        match self {
+            TofuPlan::NoBind => None,
+            TofuPlan::Reservable { target, .. } | TofuPlan::CorpusRecheck(target) => {
+                Some(target.as_str())
+            }
+        }
+    }
+}
+
 /// The outcome of a first-write TOFU RESERVE (F3/DL-82 + S1 reserve-before-write):
 /// [`HyllaServer::reserve`] CAS-binds the trusted ROOT to the leg's artifact
 /// immediately BEFORE its first disk/graph write, so a LOSING artifact is rejected
@@ -248,6 +269,360 @@ pub(crate) enum TofuReservation {
     Nothing,
     /// A fresh first-write CAS reserve was won on this root; release on failure.
     Held(Utf8PathBuf),
+}
+
+/// DL-86 U3 — RAII cancellation safety-net. An rmcp tool future ABORTED between
+/// guard construction (just AFTER [`HyllaServer::reserve`] returns a held pin)
+/// and [`HyllaServer::settle_reservations`] drops the leg stack WITHOUT running
+/// the settle await, stranding a bumped pin — `reserve_refs > 0` forever (rivals
+/// locked out until `hylla trust repair`), a post-durable abort also leaving
+/// `bound_durable = 0`. The guard's [`Drop`] mirrors the settle's terminal step.
+///
+/// Contract: the leg wraps its held reserves the instant `reserve` returns,
+/// calls [`Self::mark_landed`] BEFORE its first durable await (so an abort AT
+/// that await PROMOTES, never RELEASES — the release-after-commit blocker), and
+/// `settle_reservations` [`Self::disarm`]s it at entry. On Drop WITHOUT a disarm
+/// — the abort path — `landed` ? settle-durable each pin : release each, spawned
+/// onto the current runtime (best-effort; no runtime ⇒ a LOUD `tracing::error`).
+/// Every unclean residue is conservative-safe: `reserve_refs > 0` keeps rivals
+/// out, `hylla trust repair` reclaims.
+///
+/// COVERAGE (honest): guard-construction→settle. NOT covered (residual, AF
+/// DropGuard-4/6, dedicated RISKY unit): a future abort parked INSIDE `reserve`
+/// (between the `acquire_first_write` ref-bump and `reserve`'s return — the
+/// recheck awaits + the multi-reserve second-acquire await), or INSIDE `settle`'s
+/// own per-reserve awaits AFTER its entry-disarm. Both are UNREACHABLE on the
+/// local sync-in-poll adapter (those awaits never park) and crash-equivalent
+/// under a parking adapter (Nebula seam). Closing them needs the guard BORN
+/// inside `reserve` holding the pin across its awaits — a restructure of the
+/// S1/F2/F3 reserve/recheck logic, out of this pass's scope.
+///
+/// Design (b) of the DL-86 fork (zero schema cost): process-death is ALREADY
+/// conservative-safe (refcount design, no boot auto-reap), so this closes ONLY
+/// the in-process future-abort class — no reintroduced auto-repair machinery.
+struct ReservationGuard {
+    /// The wired trust gate (cloned `Arc`-backed handle), or `None` when no trust
+    /// store is wired — then every reservation is [`TofuReservation::Nothing`]
+    /// and Drop is a no-op.
+    gate: Option<crate::TrustGate>,
+    /// The `(artifact_id, branch)` whose refcount every held reserve pins.
+    artifact: ArtifactRef,
+    /// The reserves this leg holds (one for single legs, two for `move_file` /
+    /// `update_metadata`). Moved in; `settle_reservations` reads them back so the
+    /// guard stays the single owner.
+    reservations: Vec<TofuReservation>,
+    /// Set at the leg's FIRST durable mutation (disk bytes / graph fold / git
+    /// commit): an abort Drop then PROMOTES (settle-durable) instead of releasing,
+    /// so a landed edit's pin is never handed to a rival.
+    landed: AtomicBool,
+    /// Set by `settle_reservations` at entry: a disarmed guard's Drop is a no-op
+    /// (the normal settle already ran, or is running, the terminal decision).
+    settled: AtomicBool,
+}
+
+impl ReservationGuard {
+    /// Wraps a leg's held reserves for cancellation safety (armed until
+    /// [`Self::disarm`]). `gate` is the server's [`HyllaServer::trust`] clone
+    /// (`None` = no trust wired ⇒ Drop no-op).
+    fn new(
+        gate: Option<crate::TrustGate>,
+        artifact: ArtifactRef,
+        reservations: Vec<TofuReservation>,
+    ) -> Self {
+        Self {
+            gate,
+            artifact,
+            reservations,
+            landed: AtomicBool::new(false),
+            settled: AtomicBool::new(false),
+        }
+    }
+
+    /// Records that a DURABLE mutation landed — a subsequent abort Drop must now
+    /// PROMOTE (settle-durable) each held pin, never release it to a rival.
+    fn mark_landed(&self) {
+        self.landed.store(true, Ordering::SeqCst);
+    }
+
+    /// Disarms the Drop safety-net: the normal settle owns the terminal decision
+    /// from here, so the guard's Drop becomes a no-op. Called at
+    /// `settle_reservations` entry BEFORE any await.
+    fn disarm(&self) {
+        self.settled.store(true, Ordering::SeqCst);
+    }
+
+    /// The held reserves (`settle_reservations` iterates these).
+    fn reservations(&self) -> &[TofuReservation] {
+        &self.reservations
+    }
+
+    /// The pinned artifact (`settle_reservations` settles against it).
+    fn artifact(&self) -> &ArtifactRef {
+        &self.artifact
+    }
+}
+
+impl Drop for ReservationGuard {
+    fn drop(&mut self) {
+        // Disarmed (the normal settle ran / is running the terminal decision), or
+        // no trust wired (every reservation is `Nothing`): nothing to clean up.
+        if self.settled.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(gate) = self.gate.take() else {
+            return;
+        };
+        let landed = self.landed.load(Ordering::SeqCst);
+        // Remediation is landed-conditioned (finding 9): after the bytes/graph
+        // LANDED, the swallowed reserve sits at `reserve_refs > 0, bound_durable
+        // = 0` — exactly the shape `hylla trust repair` NULLs (migrate.rs
+        // `repair_stale_reserves`), which would hand a durably-mutated root to a
+        // rival. A landed swallow must be recovered by PROMOTING to durable, never
+        // by `repair`. Only a pre-mutation (`!landed`) reserve is repair-safe.
+        let remediation = if landed {
+            "recover by promoting this reserve to DURABLE (it carries LANDED mutation: \
+             reserve_refs > 0, bound_durable = 0) — do NOT run `hylla trust repair`, which \
+             nulls a bound_durable=0 binding and would hand the mutated root to a rival"
+        } else {
+            "conservative-safe reserve_refs > 0 residue; reclaim via `hylla trust repair`"
+        };
+        let artifact = self.artifact.clone();
+        let reservations = std::mem::take(&mut self.reservations);
+        // Drop is SYNC; the release/settle are async driver calls — spawn them
+        // onto the current runtime. rmcp aborts a tool future FROM a runtime
+        // worker, so `try_current` succeeds on the real cancellation path.
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                // Cleanup is DEFERRED to a spawned task (Drop is sync, the settle
+                // is async). Signal the intent up front: a spawn accepted during
+                // runtime SHUTDOWN may never be polled, so the JoinHandle is
+                // deliberately not tracked (a Drop cannot await it) — this warn is
+                // the only operator signal on that swallow path. The residue is
+                // still conservative-safe (`reserve_refs > 0` keeps rivals out;
+                // `hylla trust repair` reclaims), same as the no-runtime branch.
+                tracing::warn!(
+                    artifact_id = %self.artifact.artifact_id,
+                    branch = %self.artifact.branch,
+                    landed,
+                    remediation,
+                    "reservation guard aborted; spawning best-effort trust-reserve \
+                     cleanup (untracked — a runtime-shutdown swallow leaves a reserve \
+                     residue; remediation is landed-conditioned, see field)"
+                );
+                handle.spawn(cleanup_orphaned_reserves(
+                    gate,
+                    artifact,
+                    reservations,
+                    landed,
+                ));
+            }
+            // No runtime (guard dropped outside async, e.g. a sync test teardown):
+            // cannot spawn. The residue is crash-equivalent + conservative-safe.
+            Err(_) => {
+                tracing::error!(
+                    artifact_id = %self.artifact.artifact_id,
+                    branch = %self.artifact.branch,
+                    landed,
+                    remediation,
+                    "reservation guard dropped after a future abort with NO tokio runtime to \
+                     spawn cleanup; held trust reserve refs leak (reserve_refs > 0 keeps rivals \
+                     out — remediation is landed-conditioned, see field)"
+                );
+            }
+        }
+    }
+}
+
+/// Drop-time cleanup for an aborted [`ReservationGuard`]: mirrors
+/// [`HyllaServer::settle_reservations`]'s per-reserve terminal step — a LANDED
+/// leg PROMOTES each held pin to durable ([`crate::TrustGate::settle_durable`]),
+/// an un-landed (pre-mutation) abort RELEASES each
+/// ([`crate::TrustGate::release_write`]). Best-effort: a driver error (incl. a
+/// fail-loud `TrustReleaseNotHeld` on a racing double-settle) is emitted as a
+/// `tracing::error` and swallowed — the abort already unwound the leg with no
+/// caller to propagate to, and `reserve_refs > 0` still protects the binding.
+async fn cleanup_orphaned_reserves(
+    gate: crate::TrustGate,
+    artifact: ArtifactRef,
+    reservations: Vec<TofuReservation>,
+    landed: bool,
+) {
+    let id = artifact.artifact_id.as_str();
+    for reservation in &reservations {
+        let TofuReservation::Held(root) = reservation else {
+            continue;
+        };
+        let result = if landed {
+            gate.settle_durable(root, id).await
+        } else {
+            gate.release_write(root, id).await
+        };
+        if let Err(e) = result {
+            // Remediation is landed-conditioned (finding 9): a FAILED settle_durable
+            // on a LANDED leg leaves `reserve_refs > 0, bound_durable = 0` over a
+            // DURABLY-mutated root — the exact shape `hylla trust repair` NULLs
+            // (migrate.rs `repair_stale_reserves`), which would hand the mutated root
+            // to a rival. Recover a landed failure by PROMOTING to durable; only a
+            // pre-mutation (`!landed`) release failure is repair-safe. Must match the
+            // Drop-path remediation strings (`ReservationGuard::drop`) — the two
+            // signals cannot contradict on the same abort.
+            let remediation = if landed {
+                "recover by promoting this reserve to DURABLE (it carries LANDED mutation: \
+                 reserve_refs > 0, bound_durable = 0) — do NOT run `hylla trust repair`, which \
+                 nulls a bound_durable=0 binding and would hand the mutated root to a rival"
+            } else {
+                "conservative-safe reserve_refs > 0 residue; reclaim via `hylla trust repair`"
+            };
+            tracing::error!(
+                root = %root,
+                artifact_id = %id,
+                branch = %artifact.branch,
+                landed,
+                source = %e,
+                remediation,
+                "orphaned-reserve cleanup after a future abort failed (best-effort; \
+                 reserve_refs may remain > 0 — remediation is landed-conditioned, see field)"
+            );
+        }
+    }
+}
+
+/// D7/D8 release-on-failure symmetry for the S2 session-identity band pin
+/// (`gdd_sessions`), mirroring [`ReservationGuard`]'s trust-reserve lifecycle.
+///
+/// [`HyllaServer::enforce_write_session`] binds a working band to its FIRST
+/// writing identity BEFORE the write lands (the bind MUST precede the write to
+/// detect the DL-84 S2 clobber). Without a release, a REFUSED first write
+/// (untrusted repo, unknown node, missing LSP, scope, drift, rival CAS) left a
+/// DURABLE pin on a band with NO open rows — permanently rejecting the next
+/// legitimate rival session on that band (band poisoning). This guard clears the
+/// pin unless the write LANDED, closing the asymmetry.
+///
+/// INERT (`pin: None`) when this call did NOT newly bind — a `Matched`
+/// continuation (the original binder owns clearing, and its landed rows still
+/// need the pin), an UNBOUND serve, or NO trust store. Only a `Bound` first
+/// write arms it: a rival that hits [`SessionBind::Conflict`] never constructs an
+/// armed guard, so it can NEVER clear the victim's pin.
+struct SessionPinGuard {
+    /// `Some((gate, artifact, band, generation))` ONLY when THIS call newly BOUND
+    /// the band — the sole state whose failure must clear the pin. `None` = inert.
+    /// The `generation` is the owner token this bind claimed; the release clears
+    /// GENERATION-CONDITIONED (finding 3) so a stale async drop-clear can never
+    /// erase a same-identity successor's live pin (which re-stamped a fresh
+    /// generation via [`SettingsDb::gdd_session_bind_or_check`]'s atomic claim).
+    pin: Option<(crate::TrustGate, ArtifactRef, i64, i64)>,
+}
+
+impl SessionPinGuard {
+    /// A no-op guard: this call did not newly bind (continuation / unbound / no
+    /// trust), so there is no first-write pin to release. A `Matched` continuation
+    /// is INERT here: its atomic generation re-stamp already superseded any earlier
+    /// binder's captured generation (that is the protective action), and its own
+    /// failure must NOT clear a pin whose ORIGINAL binder may hold landed rows.
+    fn inert() -> Self {
+        Self { pin: None }
+    }
+
+    /// Arms the guard: THIS call bound `(artifact, band)`'s session pin at
+    /// `generation`, so a non-landing failure must clear it (conditioned on that
+    /// generation).
+    fn bound(gate: crate::TrustGate, artifact: ArtifactRef, band: i64, generation: i64) -> Self {
+        Self {
+            pin: Some((gate, artifact, band, generation)),
+        }
+    }
+
+    /// Terminal settle (DETERMINISTIC, mirrors [`HyllaServer::settle_reservations`]'s
+    /// per-reserve step): `retain` = the write landed (Ok or durable) ⇒ KEEP the
+    /// pin for the session's open rows; `!retain` ⇒ CLEAR it so a refused/failed
+    /// first write never poisons the band. Consumes the guard (Drop then no-op).
+    /// A driver clear-failure is a best-effort `tracing::warn` (the leg's own
+    /// error stays primary; a stale pin is reclaimable, never silent).
+    async fn settle(mut self, retain: bool) {
+        let Some((gate, artifact, band, generation)) = self.pin.take() else {
+            return;
+        };
+        if retain {
+            return;
+        }
+        if let Err(e) = gate
+            .session_clear_generation(&artifact, band, generation)
+            .await
+        {
+            tracing::warn!(
+                artifact_id = %artifact.artifact_id,
+                branch = %artifact.branch,
+                band,
+                generation,
+                source = %e,
+                "gdd session pin clear after a refused/failed first write failed \
+                 (stale pin retained; the next rival on this band is spuriously \
+                 blocked until `hylla trust repair`-adjacent cleanup)"
+            );
+        }
+    }
+}
+
+impl Drop for SessionPinGuard {
+    fn drop(&mut self) {
+        // Fires with the guard still ARMED (a newly-`Bound` first write) whenever
+        // `settle` was NOT reached: (a) a CANCELLATION abort (the future dropped
+        // mid-leg), OR (b) an early-`?` REFUSAL between `enforce_write_session` and
+        // the leg's `settle_write` (stale-band / trust / lsp / unknown-node /
+        // reserve-loss) — for these the ARMED guard must ALSO clear the pin (a
+        // refused first write must not poison the band). Both are fail-CLOSED: the
+        // clear is best-effort + idempotent + GENERATION-CONDITIONED (finding 3),
+        // so a DELAYED spawn cannot erase a same-identity successor's live pin — a
+        // successor's continuation re-stamped a fresh generation, so this stale
+        // `generation`-scoped delete no-ops. A leaked pin only spuriously BLOCKS the
+        // next rival (never a silent clobber). The Ok/durable path always `settle`s
+        // first, which `take`s the pin so this is a no-op there.
+        let Some((gate, artifact, band, generation)) = self.pin.take() else {
+            return;
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                tracing::warn!(
+                    artifact_id = %artifact.artifact_id,
+                    branch = %artifact.branch,
+                    band,
+                    generation,
+                    "session-pin guard dropped ARMED before settle (leg refused via \
+                     early `?` OR future abort); spawning best-effort generation- \
+                     conditioned first-write pin clear (untracked — a runtime-shutdown \
+                     swallow leaves a reclaimable stale pin that only blocks the next \
+                     rival)"
+                );
+                handle.spawn(async move {
+                    if let Err(e) = gate
+                        .session_clear_generation(&artifact, band, generation)
+                        .await
+                    {
+                        tracing::error!(
+                            artifact_id = %artifact.artifact_id,
+                            branch = %artifact.branch,
+                            band,
+                            generation,
+                            source = %e,
+                            "orphaned session-pin clear after a future abort failed \
+                             (best-effort; stale pin reclaimable)"
+                        );
+                    }
+                });
+            }
+            Err(_) => {
+                tracing::error!(
+                    artifact_id = %artifact.artifact_id,
+                    branch = %artifact.branch,
+                    band,
+                    generation,
+                    "session-pin guard dropped after a future abort with NO tokio \
+                     runtime to spawn the pin clear; a stale first-write pin leaks \
+                     (reclaimable — spuriously blocks the next rival on this band)"
+                );
+            }
+        }
+    }
 }
 
 /// Every `hylla_graph_edit` failure mode.
@@ -589,6 +964,109 @@ pub(crate) enum GddToolError {
         #[source]
         source: hylla_settings::SettingsError,
     },
+    /// D7/D8 (DL-82(5) full equality): a bound GDD write presented a shadow/session
+    /// identity that does NOT match the one already pinned to the target working
+    /// band's registry row — a rival session clobbering another's band (the DL-84
+    /// S2 cross-shadow-session clobber). Refused BEFORE any disk/graph mutation.
+    /// Names BOTH the pinned and the presenting identity so the caller sees which
+    /// session owns the band. A band's FIRST write binds its identity and proceeds;
+    /// only a later divergent-identity write reaches this variant.
+    #[error(
+        "gdd-session-identity mismatch on {a:?}@{b} band {band}: bound to \
+         session={bs:?}/shadow={bsh:?}, presented session={ps:?}/shadow={psh:?}",
+        a = .0.artifact, b = .0.branch, band = .0.band,
+        bs = .0.bound_session, bsh = .0.bound_shadow,
+        ps = .0.presented_session, psh = .0.presented_shadow
+    )]
+    SessionIdentityMismatch(Box<SessionIdentityMismatch>),
+    /// CRASH-RECOVERY SESSION gate (HYLLA.md universal crash-recovery): the FIRST
+    /// mutating edit this freshly-booted process issued against `artifact`@`branch`
+    /// found a PRE-EXISTING working band it never opened THIS lifetime — the
+    /// stranded band a crashed prior session left, which a restart must NOT
+    /// silently continue. Refused BEFORE any disk/graph mutation, carrying the
+    /// band + stranded-row volume + the highest consumed seq, and BOTH remedies:
+    /// `hylla_gdd_resume` (adopt the band; the next edit lands at `max_seq + 1`) or
+    /// `hylla_gdd_abandon` (discard it, restoring committed HEAD). Never a silent
+    /// adoption.
+    #[error(
+        "stale GDD working band on {artifact}@{branch}: band {band} holds {rows} \
+         stranded working row(s) (max seq {max_seq}) from a prior session this \
+         process did not open — resume (hylla_gdd_resume) or abandon \
+         (hylla_gdd_abandon) it before editing"
+    )]
+    StaleWorkingBand {
+        /// The artifact whose stranded working band blocked the edit.
+        artifact: String,
+        /// The branch half of the band-scope key.
+        branch: String,
+        /// The stranded working band index `N`.
+        band: i64,
+        /// Working rows the band holds (nodes + edges, open + closed residue).
+        rows: u64,
+        /// The highest working sub-sequence consumed — a resume mints at `+1`.
+        max_seq: i64,
+    },
+    /// `hylla_gdd_resume` found NO working band to resume for `artifact`@`branch` —
+    /// a fail-loud reject (nothing to adopt), never a silent no-op that would leave
+    /// the caller believing a crashed session was recovered. A fresh session simply
+    /// edits directly; resume is only for a stranded band.
+    #[error("no GDD working band to resume on {artifact}@{branch}")]
+    NoWorkingBand {
+        /// The artifact the resume targeted.
+        artifact: String,
+        /// The branch half of the band-scope key.
+        branch: String,
+    },
+    /// `hylla_gdd_resume` found a stranded working band `band` that sits BEHIND
+    /// the artifact's committed head band `head_band` (a commit/re-ingest already
+    /// promoted the artifact past it — e.g. a mode-2-only crash whose clean git
+    /// tree passed the dirty gate). Resume CANNOT coherently continue it: the next
+    /// edit mints `working(head_band, seq)` (NOT `band` — a working seq anchors on
+    /// the CURRENT committed band), so adopting `band` would misreport `next_seq`,
+    /// self-refuse on the second edit (the guard then probes `head_band`), AND
+    /// orphan the band-`band` rows below the head. Fail LOUD to `hylla_gdd_abandon`
+    /// (discard the orphan, restoring committed head) — never a silent misreport.
+    /// V7 reconcile is the machine backstop; this is the interim caller-facing gate.
+    #[error(
+        "stranded GDD working band {band} on {artifact}@{branch} sits BEHIND committed \
+         head band {head_band} ({rows} orphaned row(s)) — resume cannot continue a band \
+         the artifact has committed past; abandon (hylla_gdd_abandon) it"
+    )]
+    StrandedBandBehindHead {
+        /// The artifact whose stranded band is behind head.
+        artifact: String,
+        /// The branch half of the band-scope key.
+        branch: String,
+        /// The stranded working band index `N`, below head.
+        band: i64,
+        /// The artifact's current committed head band (`> band`).
+        head_band: i64,
+        /// Orphaned working rows the stranded band holds.
+        rows: u64,
+    },
+}
+
+/// Payload for [`GddToolError::SessionIdentityMismatch`] — `Box`ed in the variant
+/// to keep [`GddToolError`] under the `result_large_err` budget (mirroring
+/// [`WorkingEdgeConflict`]'s boxing). Names BOTH the identity pinned to the
+/// contested band and the one the refused write presented, so the caller sees
+/// exactly which session owns the band it collided with.
+#[derive(Debug)]
+pub(crate) struct SessionIdentityMismatch {
+    /// The artifact whose working band is contested.
+    pub artifact: String,
+    /// The branch half of the band-scope key.
+    pub branch: String,
+    /// The working band the rival write targeted.
+    pub band: i64,
+    /// The `session_id` currently pinned to the band.
+    pub bound_session: Option<String>,
+    /// The `shadow_id` currently pinned to the band.
+    pub bound_shadow: Option<String>,
+    /// The `session_id` the refused write presented.
+    pub presented_session: Option<String>,
+    /// The `shadow_id` the refused write presented.
+    pub presented_shadow: Option<String>,
 }
 
 impl GddToolError {
@@ -685,6 +1163,54 @@ impl From<GddToolError> for rmcp::ErrorData {
             e @ GddToolError::UnmappedGitHead { .. } => rmcp::ErrorData::invalid_params(
                 e.to_string(),
                 Some(serde_json::json!({ "hylla_error": "unmapped_git_head" })),
+            ),
+            // D7/D8 caller-fault (a rival session's write) → `invalid_params` with a
+            // stable machine tag, mirroring the trust-binding-mismatch contract.
+            e @ GddToolError::SessionIdentityMismatch(_) => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({ "hylla_error": "gdd_session_identity_mismatch" })),
+            ),
+            // Crash-recovery caller-fault → `invalid_params` with a stable machine
+            // tag AND the structured band/rows/max_seq + remedies, so a bound
+            // client drives resume|abandon off the payload, never a string-parse.
+            ref e @ GddToolError::StaleWorkingBand {
+                band,
+                rows,
+                max_seq,
+                ..
+            } => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({
+                    "hylla_error": "stale_working_band",
+                    "band": band,
+                    "rows": rows,
+                    "max_seq": max_seq,
+                    "remedies": ["hylla_gdd_resume", "hylla_gdd_abandon"],
+                })),
+            ),
+            e @ GddToolError::NoWorkingBand { .. } => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({ "hylla_error": "no_working_band" })),
+            ),
+            // Stranded-band-behind-head caller-fault → `invalid_params` with a
+            // stable tag + the structured bands/rows + the single coherent remedy
+            // (abandon), so a bound client drives recovery off the payload rather
+            // than a string-parse. Resume is NOT a valid remedy here (the band is
+            // orphaned below head), so only `hylla_gdd_abandon` is offered.
+            ref e @ GddToolError::StrandedBandBehindHead {
+                band,
+                head_band,
+                rows,
+                ..
+            } => rmcp::ErrorData::invalid_params(
+                e.to_string(),
+                Some(serde_json::json!({
+                    "hylla_error": "stranded_band_behind_head",
+                    "band": band,
+                    "head_band": head_band,
+                    "rows": rows,
+                    "remedies": ["hylla_gdd_abandon"],
+                })),
             ),
             // F11 (sol MAJOR): the git commit LANDED but its promote failed — an
             // orphan commit now exists whose recovery is an IDEMPOTENT retry with
@@ -994,6 +1520,104 @@ pub struct GddCommitParams {
     pub allow_dirty: bool,
 }
 
+/// Wire params for `hylla_gdd_resume`: adopt a crashed session's stranded working
+/// band. NO repo/trust-path arg — resume touches no disk, only session state.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GddResumeParams {
+    /// The artifact whose stranded working band is being resumed.
+    pub artifact_id: String,
+    /// The artifact's branch.
+    pub branch: String,
+}
+
+/// `hylla_gdd_resume` output — the adopted band's state (NO SILENT CAPS: the exact
+/// stranded volume + where the next edit lands), so the caller resumes editing
+/// with full knowledge of what it inherited.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct GddResumeOutput {
+    /// The adopted working band index `N`.
+    pub band: i64,
+    /// Highest working sub-sequence the stranded band already consumed.
+    pub max_seq: i64,
+    /// Where a SAME-IDENTITY continuation edit lands (`max_seq + 1`,
+    /// StaleSeq-CAS-enforced). NOT a band-wide reservation: a resumed session that
+    /// opens a NEW identity (create / move destination) mints that identity's own
+    /// `working(band, 1)` instead — this reports the max-seq identity's next seq,
+    /// the shape a client continuing the pre-crash node drives off (sol F9).
+    pub next_seq: i64,
+    /// Working rows inherited (nodes + edges, open edits + closed residue).
+    pub rows: u64,
+    /// TRUE iff the crashed session's persistent identity pin was found and
+    /// cleared (so the next edit re-binds fresh) — `false` on an UNBOUND serve
+    /// (no trust store / nothing pinned), where only the in-process adopt applies.
+    pub registry_cleared: bool,
+}
+
+/// Wire params for `hylla_gdd_abandon` (D7/D8): the explicit GDD-session discard.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GddAbandonParams {
+    /// The trusted git worktree the session edited (trust anchor + restore root).
+    pub repo_path: String,
+    /// The artifact whose working band is being discarded.
+    pub artifact_id: String,
+    /// The artifact's branch.
+    pub branch: String,
+    /// Restore session-touched paths EVEN IF a path's live bytes drifted from the
+    /// working-band hash (an external/harness edit after the GDD edit). Default
+    /// `false` fails LOUD on drift ([`GddToolError::Drift`]) — no silent discard of
+    /// an external edit; `true` is the explicit "I know, restore to HEAD anyway".
+    #[serde(default)]
+    pub force: bool,
+}
+
+/// `hylla_gdd_abandon` output — the storage [`hylla_storage::AbandonReport`]
+/// counts surfaced VERBATIM (NO SILENT CAPS, SPEC §1.1.22) PLUS the file-side
+/// restore result. The restore ran BEFORE the graph abandon (ordering: a restore
+/// failure must not strand a wiped band — a restored-files-but-band-alive state is
+/// resumable, the inverse is not), so a populated `restored_paths` with these
+/// counts means BOTH legs completed.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct GddAbandonOutput {
+    /// Repo-relative session paths restored to their committed-HEAD bytes (or
+    /// DELETED, for a session-CREATED file absent from HEAD) — the file-side undo,
+    /// reported explicitly, never a silent count.
+    pub restored_paths: Vec<String>,
+    /// Working-band NODE rows deleted (from [`hylla_storage::AbandonReport`]).
+    pub nodes_removed: u64,
+    /// Working-band EDGE rows deleted (from [`hylla_storage::AbandonReport`]).
+    pub edges_removed: u64,
+    /// First-edit-closed committed originals RE-OPENED to restore HEAD (from
+    /// [`hylla_storage::AbandonReport`]) — auditable, never silent.
+    pub committed_rows_reopened: u64,
+    /// Identities left CLOSED because conflicting later committed truth exists
+    /// (from [`hylla_storage::AbandonReport::reopen_anomalies`]) — a fail-loud
+    /// surface, never a silent skip.
+    pub reopen_anomalies: Vec<String>,
+    /// TRUE iff a session-registry pin (D7/D8) existed for the discarded band and
+    /// was cleared, freeing it for the next session to rebind.
+    pub registry_cleared: bool,
+}
+
+impl GddAbandonOutput {
+    /// Builds the tool output from the storage abandon report + the file-side
+    /// restore set + the registry-clear result. ONE construction site so the
+    /// passthrough stays field-complete.
+    fn from_report(
+        restored_paths: Vec<String>,
+        report: &hylla_storage::AbandonReport,
+        registry_cleared: bool,
+    ) -> Self {
+        Self {
+            restored_paths,
+            nodes_removed: report.nodes_removed,
+            edges_removed: report.edges_removed,
+            committed_rows_reopened: report.committed_rows_reopened,
+            reopen_anomalies: report.reopen_anomalies.clone(),
+            registry_cleared,
+        }
+    }
+}
+
 /// `hylla_gdd_commit` output — the git commit hash + the storage
 /// [`hylla_storage::PromoteReport`] surfaced VERBATIM (NO SILENT CAPS,
 /// SPEC §1.1.22): every promote count the caller may need is passed through.
@@ -1047,7 +1671,7 @@ impl HyllaServer {
     /// Runs one file-leg GDD edit op (SPEC §6.7.5/§6.7.6).
     #[tool(
         name = "hylla_graph_edit",
-        description = "File-first GDD edit leg: edit_region lands a region-anchored edit; create_file/delete_file/move_file drive bage's whole-file lifecycle ops. Every leg reflects its change in the graph in the same call."
+        description = "File-first GDD edit leg: edit_region lands a region-anchored edit; create_file/delete_file/move_file drive bage's whole-file lifecycle ops. Every leg reflects its change in the graph in the same call. After the trust gate, edit_region and create_file/move_file DESTINATION refuse (lsp-unavailable) on CODE-language targets with no configured LSP; doc-class files (.txt/LICENSE/.env/Dockerfile/Cargo.lock/.md) proceed in bage whole-file/markdown mode, and delete_file/move_file SOURCE are unaffected."
     )]
     async fn hylla_graph_edit_tool(
         &self,
@@ -1152,6 +1776,42 @@ impl HyllaServer {
             .map(Json)
             .map_err(rmcp::ErrorData::from)
     }
+
+    /// Explicitly ABANDONS a GDD session (D7/D8): restores every session-touched
+    /// worktree path to committed HEAD then discards the working band — the
+    /// caller-initiated counterpart of `hylla_gdd_commit`.
+    #[tool(
+        name = "hylla_gdd_abandon",
+        description = "Discards a GDD edit session: restores session-touched worktree paths to committed HEAD (session-created files deleted) then deletes the working-band rows, atomically per leg. Refuses (drift) if a touched path's live bytes diverged from the session hash unless force:true; graph abandon runs LAST so a restore failure never strands a wiped band."
+    )]
+    async fn hylla_gdd_abandon_tool(
+        &self,
+        Parameters(params): Parameters<GddAbandonParams>,
+    ) -> Result<Json<GddAbandonOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_gdd_abandon")?;
+        self.run_gdd_abandon(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Resumes a crashed GDD session's stranded working band (crash-recovery
+    /// resume|abandon) — adopts the band so editing continues at `max_seq + 1`,
+    /// promoting the whole band (pre-crash + resumed) at the next commit.
+    #[tool(
+        name = "hylla_gdd_resume",
+        description = "Resumes a crashed GDD edit session: adopts the artifact's stranded working band (from a prior process that died mid-session) so editing continues where it left off — the next edit lands at max_seq+1 and hylla_gdd_commit later promotes the whole band. The RESUME remedy for a stale_working_band refusal (the other is hylla_gdd_abandon). Fails loud (no_working_band) if there is nothing to resume."
+    )]
+    async fn hylla_gdd_resume_tool(
+        &self,
+        Parameters(params): Parameters<GddResumeParams>,
+    ) -> Result<Json<GddResumeOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_gdd_resume")?;
+        self.run_gdd_resume(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
 }
 
 impl HyllaServer {
@@ -1175,6 +1835,301 @@ impl HyllaServer {
             call,
             self.scope().authority.as_ref(),
         )?)
+    }
+
+    /// D7/D8: the AUTHORITY gate ([`Self::enforce_write_binding`]) PLUS the
+    /// per-band session-identity registry (DL-82(5) full equality). Every mutating
+    /// GDD leg calls this FIRST — the presence-gate alone (pre-D7) let a SECOND
+    /// bound identity land rows in a band another session already opened (DL-84 S2
+    /// clobber). Here the FIRST write for a band binds its identity; a later write
+    /// by a DIFFERENT identity is a fail-loud
+    /// [`GddToolError::SessionIdentityMismatch`], never a silent adoption.
+    ///
+    /// Skipped (registry no-op, authority still enforced) when: the serve is
+    /// UNBOUND (`identity == None` — manual/dev single-process serving pins no
+    /// session), the bound identity is HOLLOW (already refused upstream by
+    /// `enforce_write_authority` before reaching here), or NO trust store is wired
+    /// (`self.trust() == None` — GDD legs already fail CLOSED at `trust_gate`, so
+    /// the registry has no handle and nothing structurally proceeds anyway). The
+    /// band is derived from the artifact's committed head (single-sourced with
+    /// [`Self::artifact_head_band`], `max(_, 1)` — the same band a session's
+    /// working writes target).
+    async fn enforce_write_session(
+        &self,
+        artifact: &ArtifactRef,
+    ) -> Result<SessionPinGuard, GddToolError> {
+        let Some(identity) = self.enforce_write_binding(artifact)? else {
+            return Ok(SessionPinGuard::inert());
+        };
+        let Some(gate) = self.trust() else {
+            return Ok(SessionPinGuard::inert());
+        };
+        let band = self.artifact_head_band(artifact).await?.max(1);
+        match gate
+            .session_bind_or_check(artifact, band, &identity)
+            .await?
+        {
+            // FIRST write for this band: arm the release-on-failure guard at the
+            // freshly-claimed generation so a subsequent refuse/fail clears the pin
+            // GENERATION-CONDITIONED (band-poisoning close, finding 3 ABA-safe).
+            hylla_settings::SessionBind::Bound { generation } => Ok(SessionPinGuard::bound(
+                gate.clone(),
+                artifact.clone(),
+                band,
+                generation,
+            )),
+            // Continuation: the atomic generation re-stamp already invalidated any
+            // earlier binder's stale clear (the protective action); the original
+            // binder owns the pin (its landed rows still need it), so this call
+            // clears NOTHING on failure — inert.
+            hylla_settings::SessionBind::Matched { .. } => Ok(SessionPinGuard::inert()),
+            hylla_settings::SessionBind::Conflict {
+                session_id,
+                shadow_id,
+            } => Err(GddToolError::SessionIdentityMismatch(Box::new(
+                SessionIdentityMismatch {
+                    artifact: artifact.artifact_id.to_string(),
+                    branch: artifact.branch.to_string(),
+                    band,
+                    bound_session: session_id,
+                    bound_shadow: shadow_id,
+                    presented_session: identity.session_id.clone(),
+                    presented_shadow: identity.shadow_id.clone(),
+                },
+            ))),
+        }
+    }
+
+    /// The in-process adopted-band key for `(artifact_id, branch, band)` (finding
+    /// 4). BAND-SCOPED — NOT artifact-only: an artifact-only claim leaks ACROSS
+    /// bands, so after a commit promotes band `N`→`N+1` a NEWLY stranded band
+    /// `N+1` would inherit the band-`N` session's claim and take the `!newly`
+    /// fast-path, SILENTLY continuing the stranded band without a probe. Scoping to
+    /// the band makes each band's crash-recovery decision independent. Shares the
+    /// `"{id}\0{branch}"` prefix shape of [`Self::gdd_write_lock`]'s key.
+    fn adopted_band_key(artifact: &ArtifactRef, band: i64) -> String {
+        format!(
+            "{}\u{0}{}\u{0}{}",
+            artifact.artifact_id, artifact.branch, band
+        )
+    }
+
+    /// CRASH-RECOVERY SESSION gate: refuses the FIRST mutating edit this process
+    /// issues against a working band it did NOT open this lifetime — the stranded
+    /// band a restarted server would otherwise SILENTLY continue (HYLLA.md
+    /// universal crash-recovery; the WAL `recover_gdd` converges edit INTENT, but
+    /// the working GRAPH rows survive a crash and nothing else inspects them at
+    /// boot). Complements — never replaces — the persistent identity registry
+    /// ([`Self::enforce_write_session`]): that guards BOUND serves by lagom
+    /// identity; THIS covers EVERY serve (incl. UNBOUND) by process lifetime.
+    ///
+    /// PROBES the working band FIRST, then claims the BAND-SCOPED adoption key
+    /// (finding 4) so the crash-recovery decision is per-band, never leaked across
+    /// a promoted band:
+    /// - probe `None` → a genuinely fresh band at the committed head (`>= 1`): CLAIM
+    ///   `(artifact, band)` so the session's own later edits — which WILL see
+    ///   working rows — are not self-refused → `Ok`;
+    /// - probe `Some(state)` AND `(artifact, state.band)` ALREADY claimed this boot
+    ///   (a fresh open or an explicit `hylla_gdd_resume`) → this process's own
+    ///   continuation → `Ok`;
+    /// - probe `Some(state)` AND that band NOT yet claimed → a stranded band this
+    ///   process never opened: REVOKE the speculative claim (so the resume|abandon
+    ///   remedy re-evaluates cleanly) and fail-loud [`GddToolError::StaleWorkingBand`]
+    ///   carrying `{band, rows, max_seq}` + both remedies. NEVER a silent adoption.
+    /// - a probe DRIVER failure propagates untouched (nothing was claimed yet).
+    ///
+    /// Called by every mutating EDIT leg (AFTER [`Self::enforce_write_session`],
+    /// under the SHARED edit guard); NOT by commit/abandon/resume — the
+    /// band-RESOLVING ops, which are exactly the remedies a stale band needs (they
+    /// CLEAR the band's claim so a later re-stranding of the same band re-probes).
+    ///
+    /// LIMITATION (documented, not silent): the check→claim pair is not atomic
+    /// across two CONCURRENT first edits on the SAME already-stranded band — the one
+    /// that claims first revokes-and-refuses while the sibling reads its in-flight
+    /// claim and proceeds. That is OUT of the ratified single-writer-per-serve model
+    /// (HYLLA.md §14.1: ONE stdio serve per agent, requests SEQUENTIAL; cross-process
+    /// concurrency on one band is the V7 reconcile sweep's job, not this in-process
+    /// gate). Under that model (sequential first edits) the gate is exact: each
+    /// refuses until a resume|abandon lands.
+    ///
+    /// [`gdd_adopted_bands`]: crate::HyllaServer::gdd_adopted_bands
+    async fn guard_fresh_or_adopted_band(
+        &self,
+        artifact: &ArtifactRef,
+    ) -> Result<(), GddToolError> {
+        // Probe FIRST: the band the working rows occupy (or the committed head band
+        // a fresh session targets, `>= 1`) is the key's band scope. A driver failure
+        // propagates with nothing claimed.
+        let probe = self.storage().working_band_state(artifact).await?;
+        let band = match &probe {
+            Some(state) => state.band,
+            None => self.artifact_head_band(artifact).await?.max(1),
+        };
+        let key = Self::adopted_band_key(artifact, band);
+        let newly = {
+            let mut adopted = self
+                .gdd_adopted_bands
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            adopted.insert(key.clone())
+        };
+        if !newly {
+            // This process already opened/adopted THIS band (fresh open or resume) →
+            // its own continuation, never a stranded foreign band.
+            return Ok(());
+        }
+        match probe {
+            None => Ok(()), // genuinely fresh band — our claim stands.
+            Some(state) => {
+                // A stranded band this process never opened: REVOKE the speculative
+                // claim so the resume|abandon remedy re-evaluates cleanly.
+                self.gdd_adopted_bands
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&key);
+                Err(GddToolError::StaleWorkingBand {
+                    artifact: artifact.artifact_id.to_string(),
+                    branch: artifact.branch.to_string(),
+                    band: state.band,
+                    rows: state.row_count,
+                    max_seq: state.max_seq,
+                })
+            }
+        }
+    }
+
+    /// `hylla_gdd_resume`: ADOPTS a crashed session's stranded working band so
+    /// editing can continue where it left off — the RESUME remedy for
+    /// [`GddToolError::StaleWorkingBand`] (HYLLA.md universal crash-recovery,
+    /// resume|abandon). Reads the band state (fail-loud
+    /// [`GddToolError::NoWorkingBand`] if none — nothing to resume), then:
+    /// - CLEARS the persistent session-identity pin (if a trust store is wired) so
+    ///   this process's next edit RE-BINDS the band fresh via
+    ///   [`Self::enforce_write_session`] instead of hitting the crashed session's
+    ///   stale identity (`SessionIdentityMismatch`) — the BOUND-serve half;
+    /// - ADOPTS the band in-process (the [`gdd_adopted_bands`] set) so
+    ///   [`Self::guard_fresh_or_adopted_band`] lets the next edit through — the
+    ///   UNBOUND + bound half.
+    ///
+    /// The next edit lands at `max_seq + 1` FOR THE SAME identity's continuation
+    /// (the StaleSeq CAS enforces it; never a re-mint from seq 1). A resumed
+    /// session that instead opens a NEW identity (create / move destination) mints
+    /// that identity's own `working(band, 1)` — `next_seq` reports the max-seq
+    /// identity's next landing, not a band-wide reservation. `hylla_gdd_commit`
+    /// later promotes the WHOLE band (pre-crash rows + resumed edits) as one
+    /// snapshot.
+    ///
+    /// Doubly gated (sol F4, DL-84 S2): authority scope
+    /// ([`Self::enforce_write_binding`], pre-read) so a bound spawn resumes ONLY
+    /// its pinned artifact/branch, THEN the per-band session-identity registry
+    /// ([`Self::enforce_write_session`]) so a RIVAL BOUND identity cannot
+    /// clear/hijack a LIVE bound session's pin under the guise of crash recovery — a
+    /// divergent live identity is a fail-loud `SessionIdentityMismatch`, mirroring
+    /// [`Self::run_gdd_abandon`]. SCOPE (finding, honest): this second gate protects
+    /// only BOUND-vs-BOUND — an UNBOUND serve ([`Self::enforce_write_session`]
+    /// returns [`SessionPinGuard::inert`], no identity to compare) still clears a
+    /// pin a rival BOUND serve holds. That is the cross-process leg (two
+    /// independently spawned serves on one settings.db), which is V7 reconcile's job,
+    /// not this in-process gate; a MVP single-serve-per-agent deployment (HYLLA.md
+    /// §14.1) never runs a bound and unbound serve on one band concurrently.
+    /// Tracked: DEFERRED.md band-mutating-remedy cross-process gate. Takes NO
+    /// file/trust-path arg — resume touches no disk, only session state.
+    ///
+    /// [`gdd_adopted_bands`]: crate::HyllaServer::gdd_adopted_bands
+    async fn run_gdd_resume(
+        &self,
+        params: GddResumeParams,
+    ) -> Result<GddResumeOutput, GddToolError> {
+        let artifact = ArtifactRef::new(&params.artifact_id, &params.branch)?;
+        // Authority scope gate FIRST: a bound spawn may resume only its pinned
+        // artifact/branch, before ANY read.
+        self.enforce_write_binding(&artifact)?;
+
+        // F5: resume is a BAND-MUTATING remedy (it clears the session pin + adopts
+        // the band), so it MUST hold the EXCLUSIVE write guard for its whole body —
+        // exactly as `run_gdd_commit`/`run_gdd_abandon` do. Without it, a concurrent
+        // commit/abandon could change the band BETWEEN the `working_band_state` read
+        // and the `session_clear` below, clearing a pin that no longer protects the
+        // band the read saw (leaving a live band registry-unprotected for a rival
+        // rebind). The exclusive guard drains + excludes concurrent edits too.
+        let _commit_guard = self.gdd_commit_guard(&artifact).await;
+
+        let state = self
+            .storage()
+            .working_band_state(&artifact)
+            .await?
+            .ok_or_else(|| GddToolError::NoWorkingBand {
+                artifact: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+            })?;
+
+        // Band-behind-head gate (MINOR band-ahead residual): the next edit mints
+        // `working(head_band, seq)` (see `next_working_snapshot` — a working seq
+        // anchors on the CURRENT committed band), so if the committed head advanced
+        // PAST the stranded band (`head_band > state.band` — a mode-2-only crash
+        // whose clean git tree passed the dirty gate, then a re-ingest promoted the
+        // artifact), adopting `state.band` would misreport `next_seq`, self-refuse on
+        // the SECOND edit (the guard then probes `head_band`), AND orphan the
+        // band-`state.band` rows below head. Fail LOUD to abandon (the single
+        // coherent remedy) rather than silently misreport — NO SILENT CAPS. Computed
+        // ONCE here and reused for `session_clear` below (`head_band.max(1)`).
+        let head_band = self.artifact_head_band(&artifact).await?;
+        if head_band > state.band {
+            return Err(GddToolError::StrandedBandBehindHead {
+                artifact: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                band: state.band,
+                head_band,
+                rows: state.row_count,
+            });
+        }
+
+        // sol F4 (DL-84 S2): resume is a BAND-MUTATING remedy, so it must pass the
+        // SAME session-identity gate the edit + abandon legs do — otherwise a RIVAL
+        // whose write was already refused by `SessionIdentityMismatch` could call
+        // resume to CLEAR the live session's pin and hijack its band (or abandon it
+        // out from under it). `Matched` = a crashed same-identity restart (the real
+        // recovery shape — the lagom policy re-mints the SAME pinned identity), the
+        // legitimate resume; `Bound` = the band was unpinned (this call transiently
+        // binds it, cleared immediately below); a DIFFERENT LIVE identity is a
+        // fail-loud `SessionIdentityMismatch`, never a silent clobber. The guard is
+        // deterministically settled(false) at the end (the clear IS the remedy).
+        let session_pin = self.enforce_write_session(&artifact).await?;
+
+        // Clear the crashed session's persistent identity pin so the next edit
+        // re-binds fresh (BOUND-serve half). The band is the session's edit band
+        // (`head_band.max(1)`, single-sourced with `enforce_write_session`) — NOT
+        // `state.band`, which reports the highest working band; the band-behind-head
+        // gate above already rejected the divergent case, so here `head_band <=
+        // state.band` and this clears the band the next edit will actually mint into.
+        // A cleared pin is reported.
+        let registry_cleared = match self.trust() {
+            Some(gate) => gate.session_clear(&artifact, head_band.max(1)).await?,
+            None => false,
+        };
+
+        // Adopt in-process so `guard_fresh_or_adopted_band` passes the next edit.
+        // BAND-SCOPED on `state.band` (finding 4) — the SAME band the guard's probe
+        // reports for the surviving working rows (`Some(state).band`), so the next
+        // edit reads the claim as its own continuation rather than re-refusing.
+        self.gdd_adopted_bands
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(Self::adopted_band_key(&artifact, state.band));
+
+        let out = GddResumeOutput {
+            band: state.band,
+            max_seq: state.max_seq,
+            next_seq: state.max_seq + 1,
+            rows: state.row_count,
+            registry_cleared,
+        };
+        // Deterministically CLEAR the (transiently-`Bound`) session pin: resume's
+        // whole job is to release the crashed session's pin so the next edit
+        // re-binds fresh — settling(false) here avoids leaving the just-bound row
+        // for the guard's Drop to spawn-clear (idempotent with `session_clear`).
+        session_pin.settle(false).await;
+        Ok(out)
     }
 
     async fn run_graph_edit(
@@ -1239,7 +2194,14 @@ impl HyllaServer {
             .artifact()
             .cloned()
             .ok_or(GddToolError::MissingArtifactScope)?;
-        self.enforce_write_binding(&artifact)?;
+        // D7/D8: S2 session-identity band pin. The returned guard clears the pin
+        // if this (first) write is REFUSED/FAILS below (band-poisoning close),
+        // and `settle_write` KEEPS it once the write lands.
+        let session_pin = self.enforce_write_session(&artifact).await?;
+        // Crash-recovery SESSION gate: refuse the first edit against a stranded
+        // working band this process never opened (resume|abandon) — after the
+        // authority/identity gate, before any read or mutation.
+        self.guard_fresh_or_adopted_band(&artifact).await?;
 
         let node_id = super::search::parse_node_id(node_id_raw);
         let node = self.storage().get_node(&scope, &node_id).await?;
@@ -1264,12 +2226,23 @@ impl HyllaServer {
             .trust_gate(locator.file_path.as_str(), &artifact)
             .await?;
 
+        // L2 (DL-40 · DL-60 fork 8): AFTER trust, refuse a CODE-language edit whose
+        // language has no configured LSP; doc + config grammars (Text/Markdown +
+        // Json/Yaml/Toml/Xml/Makefile) are exempt. Runs before `reserve` so a
+        // refusal leaves nothing pinned. Classifies the CANONICAL target the trust
+        // gate resolved (finding 8), never the raw locator alias.
+        self.lsp_gate(plan.target_path().unwrap_or(locator.file_path.as_str()))
+            .await?;
+
         let mut resolver = InMemoryLocatorResolver::new();
         resolver.insert(node_id.clone(), locator);
 
         // S1: RESERVE the trusted-root bind immediately before the write — a rival
         // artifact loses the CAS and is rejected here, pre-mutation.
         let reservation = self.reserve(plan, &artifact).await?;
+        // DL-86: arm the cancellation guard the instant the pin is held.
+        let guard =
+            ReservationGuard::new(self.trust().cloned(), artifact.clone(), vec![reservation]);
 
         // Drive the edit through the server's ONE long-lived GDD coordinator (G2).
         // Its shared `bage::session::Session` holds the per-file lock map that
@@ -1287,6 +2260,10 @@ impl HyllaServer {
         // change (`applied_landed_disk` = false → released).
         let applied = self.gdd().apply_edit(&resolver, &node_id, new_text);
         let mutated = applied_landed_disk(&applied);
+        // DL-86: disk bytes landed → an abort now PROMOTES the pin, never releases.
+        if mutated {
+            guard.mark_landed();
+        }
 
         // S1: the whole post-reserve body runs inside one `async {…}` whose
         // `Result` routes through `settle_reservations`, so EVERY failure path —
@@ -1351,7 +2328,7 @@ impl HyllaServer {
             })
         }
         .await;
-        self.settle_reservations(&[&reservation], &artifact, mutated, outcome)
+        self.settle_write(guard, session_pin, mutated, outcome)
             .await
     }
 
@@ -1380,12 +2357,22 @@ impl HyllaServer {
         // D4b: authority-bind gate BEFORE trust/scope and BEFORE bage writes
         // bytes — a bound spawn creating outside its pinned artifact/branch is
         // refused with nothing touched. Identity presence-gated only (DL-82).
-        self.enforce_write_binding(&artifact)?;
+        // D7/D8: S2 band pin; guard clears it on a refused/failed first write.
+        let session_pin = self.enforce_write_session(&artifact).await?;
+        // Crash-recovery SESSION gate: refuse the first edit against a stranded
+        // working band this process never opened (resume|abandon).
+        self.guard_fresh_or_adopted_band(&artifact).await?;
         // DL-1/DL-10/DL-12 + D4c: refuse an untrusted repo BEFORE bage writes
         // bytes. S1: the trust DECISION runs here; the first-write CAS is deferred
         // to `reserve` just before the disk write (so the scope/Exists rejects
         // below never leave a pin).
         let plan = self.trust_gate(&path, &artifact).await?;
+        // L2 (DL-40 · DL-60 fork 8): AFTER trust, refuse a CODE-language create
+        // whose language has no configured LSP; doc + config grammars (`.txt`,
+        // `LICENSE`, `Cargo.toml`, `*.yml`, `Makefile`, …) are exempt and proceed
+        // in bage's whole-file/structural mode. Nothing pinned yet. Classifies the
+        // CANONICAL target the trust gate resolved (finding 8), not the raw alias.
+        self.lsp_gate(plan.target_path().unwrap_or(&path)).await?;
         let kind = file_node_kind(&path);
         self.scope().check_write(kind)?;
 
@@ -1406,6 +2393,9 @@ impl HyllaServer {
         // S1: RESERVE the trusted-root bind immediately before the disk write — a
         // rival artifact loses the CAS and is rejected here, pre-mutation.
         let reservation = self.reserve(plan, &artifact).await?;
+        // DL-86: arm the cancellation guard the instant the pin is held.
+        let guard =
+            ReservationGuard::new(self.trust().cloned(), artifact.clone(), vec![reservation]);
 
         // Whole-file create through the same server-owned coordinator (G2): one
         // durable WAL home + one per-file lock map for every leg. Runs AFTER the
@@ -1418,6 +2408,10 @@ impl HyllaServer {
         // NOTHING (`Ok` = false → released).
         let created = self.gdd().create_file(&path, &content);
         let mutated = created.is_ok();
+        // DL-86: file bytes landed → an abort now PROMOTES the pin, never releases.
+        if mutated {
+            guard.mark_landed();
+        }
 
         // S1: post-reserve body in one `async {…}` → `settle_reservations`, so a
         // failed create, the `next_working` read, the locator build, OR the graph
@@ -1462,7 +2456,7 @@ impl HyllaServer {
             Ok(whole_file_output(node_id, &edit))
         }
         .await;
-        self.settle_reservations(&[&reservation], &artifact, mutated, outcome)
+        self.settle_write(guard, session_pin, mutated, outcome)
             .await
     }
 
@@ -1504,7 +2498,11 @@ impl HyllaServer {
             .artifact()
             .cloned()
             .ok_or(GddToolError::MissingArtifactScope)?;
-        self.enforce_write_binding(&artifact)?;
+        // D7/D8: S2 band pin; guard clears it on a refused/failed first write.
+        let session_pin = self.enforce_write_session(&artifact).await?;
+        // Crash-recovery SESSION gate: refuse the first edit against a stranded
+        // working band this process never opened (resume|abandon).
+        self.guard_fresh_or_adopted_band(&artifact).await?;
         // DL-1/DL-10/DL-12 + D4c: refuse an untrusted repo BEFORE the drift gate
         // / graph close / disk unlink — no state is read or mutated first. S1: the
         // trust DECISION runs here; the first-write CAS is deferred to `reserve`
@@ -1551,6 +2549,9 @@ impl HyllaServer {
         // advanced), never release it to a rival. Track it so `settle_reservations`
         // discriminates a post-close unlink failure (RETAIN) from a graph-close
         // failure (RELEASE — nothing durable).
+        // DL-86: arm the cancellation guard the instant the pin is held.
+        let guard =
+            ReservationGuard::new(self.trust().cloned(), artifact.clone(), vec![reservation]);
         let mut graph_closed = false;
         let outcome: Result<GraphEditOutput, GddToolError> = async {
             // Graph close BEFORE the disk unlink: a rejected working-band fold
@@ -1558,6 +2559,15 @@ impl HyllaServer {
             // Empty when no graph node exists under the path (a bare on-disk file);
             // then only the unlink runs and no graph reject is possible.
             if !ops.is_empty() {
+                // DL-86 (finding 5): mark BEFORE the durable await — an abort
+                // parked at the advance await AFTER its txn commits must PROMOTE
+                // the pin, never RELEASE it to a rival (the release-after-commit
+                // blocker; run_gdd_commit already marks pre-await). A spurious mark
+                // on a not-yet-committed abort is conservative-safe (a
+                // same-artifact durable self-pin, reconcilable). The normal Err
+                // path still RELEASES: `graph_closed` (below, only on success)
+                // drives settle's retain, not this abort-only flag.
+                guard.mark_landed();
                 self.storage()
                     .advance_working_set(ops)
                     .await
@@ -1583,7 +2593,7 @@ impl HyllaServer {
         .await;
         // RETAIN when the graph close landed (durable) — a post-close unlink
         // failure keeps the pin; a pre-close failure releases it.
-        self.settle_reservations(&[&reservation], &artifact, graph_closed, outcome)
+        self.settle_write(guard, session_pin, graph_closed, outcome)
             .await
     }
 
@@ -1615,7 +2625,11 @@ impl HyllaServer {
         // D4b: authority-bind gate FIRST — a bound spawn moving outside its
         // pinned artifact/branch is refused before any trust/coordinator/disk
         // op. Identity presence-gated only (DL-82).
-        self.enforce_write_binding(&artifact)?;
+        // D7/D8: S2 band pin; guard clears it on a refused/failed first write.
+        let session_pin = self.enforce_write_session(&artifact).await?;
+        // Crash-recovery SESSION gate: refuse the first edit against a stranded
+        // working band this process never opened (resume|abandon).
+        self.guard_fresh_or_adopted_band(&artifact).await?;
         // DL-1/DL-10/DL-12 + D4c: BOTH endpoints must be trusted — a relocate
         // reads the source AND writes bytes at the destination — checked BEFORE
         // any coordinator/disk op. S1: the trust DECISIONS run here; the first-write
@@ -1623,6 +2637,12 @@ impl HyllaServer {
         // (so the scope/Exists rejects below never leave a pin).
         let plan_from = self.trust_gate(&from, &artifact).await?;
         let plan_to = self.trust_gate(&to, &artifact).await?;
+        // L2 (DL-40 · DL-60 fork 8): AFTER trust, LSP-gate ONLY the DESTINATION (it
+        // mints a code-kind node, like `create`); the SOURCE is a hash-gated
+        // whole-file relocate with no structural claim — a REMOVAL leg, never
+        // gated. Doc + config dest grammars are exempt. Classifies the CANONICAL
+        // destination the trust gate resolved (finding 8), not the raw alias.
+        self.lsp_gate(plan_to.target_path().unwrap_or(&to)).await?;
         let to_kind = file_node_kind(&to);
         self.scope().check_write(to_kind)?;
         let from_nodes = self.open_nodes_at(&scope, &from).await?;
@@ -1650,6 +2670,14 @@ impl HyllaServer {
                 return Err(e);
             }
         };
+        // DL-86: arm the cancellation guard over BOTH held pins (built AFTER both
+        // reserves won, so the second-reserve-failure path above still releases
+        // the first synchronously).
+        let guard = ReservationGuard::new(
+            self.trust().cloned(),
+            artifact.clone(),
+            vec![reservation_from, reservation_to],
+        );
 
         // V7: the disk relocate precedes the uncommitted graph fold below; a
         // source-row drift between the `open_nodes_at` read and the atomic fold is
@@ -1664,6 +2692,10 @@ impl HyllaServer {
         // (`Ok` = false → released).
         let moved = self.gdd().move_file(&from, &to, &expected_raw_hash);
         let mutated = moved.is_ok();
+        // DL-86: disk relocate landed → an abort now PROMOTES both pins.
+        if mutated {
+            guard.mark_landed();
+        }
 
         // S1: post-reserve body (BOTH reserves won) in one `async {…}` →
         // `settle_reservations`, so the relocate, the `next_working` read, the
@@ -1728,13 +2760,8 @@ impl HyllaServer {
             Ok(whole_file_output(to_id, &moved.dest))
         }
         .await;
-        self.settle_reservations(
-            &[&reservation_from, &reservation_to],
-            &artifact,
-            mutated,
-            outcome,
-        )
-        .await
+        self.settle_write(guard, session_pin, mutated, outcome)
+            .await
     }
 
     /// The `add_node` leg: mints ONE graph-only working-band node (no file leg,
@@ -1758,10 +2785,18 @@ impl HyllaServer {
             params.artifact_id.as_deref(),
             params.branch.as_deref(),
         )?;
-        self.enforce_write_binding(&artifact)?;
-        // SHARED edit guard: excluded during a commit's scan->promote window
+        // U4 finding 6: hold the SHARED edit guard BEFORE `enforce_write_session`
+        // derives the band — a racing commit must not promote N->N+1 between the
+        // band read and this write (mirrors `run_graph_edit`, which takes the guard
+        // before dispatch). Excluded during a commit's scan->promote window
         // (band-race close), but concurrent edits still race each other's CAS.
         let _edit_guard = self.gdd_edit_guard(&artifact).await;
+        // D7/D8: S2 band pin (derived UNDER the guard); the returned guard clears
+        // it if this first write is refused/fails below (band-poisoning close).
+        let session_pin = self.enforce_write_session(&artifact).await?;
+        // Crash-recovery SESSION gate: refuse the first edit against a stranded
+        // working band this process never opened (resume|abandon).
+        self.guard_fresh_or_adopted_band(&artifact).await?;
         // S1: the trust DECISION runs here; the first-write CAS is deferred to
         // `reserve` just before the advance (so the scope/Exists rejects below
         // never leave a pin).
@@ -1788,6 +2823,9 @@ impl HyllaServer {
         // S1: RESERVE the trusted-root bind immediately before the advance — a
         // rival artifact loses the CAS and is rejected here, pre-mutation.
         let reservation = self.reserve(plan, &artifact).await?;
+        // DL-86: arm the cancellation guard the instant the pin is held.
+        let guard =
+            ReservationGuard::new(self.trust().cloned(), artifact.clone(), vec![reservation]);
         let node = Node {
             core: NodeCore {
                 id: node_id.clone(),
@@ -1811,6 +2849,12 @@ impl HyllaServer {
         // flag: the single advance is all-or-nothing, so Ok-vs-Err is the whole
         // discriminator.
         let outcome: Result<GraphEditMetaOutput, GddToolError> = async {
+            // DL-86 (finding 5): mark BEFORE the durable await — an abort at the
+            // advance await AFTER its txn commits must PROMOTE, never RELEASE (the
+            // release-after-commit blocker). The normal Err path still releases:
+            // settle uses `durable_mutation: false` + the Err outcome, NOT this
+            // abort-only flag.
+            guard.mark_landed();
             let reports = self
                 .storage()
                 .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node })])
@@ -1822,8 +2866,7 @@ impl HyllaServer {
             })
         }
         .await;
-        self.settle_reservations(&[&reservation], &artifact, false, outcome)
-            .await
+        self.settle_write(guard, session_pin, false, outcome).await
     }
 
     /// The `add_edge` leg: mints ONE graph-only working-band edge between two
@@ -1874,10 +2917,18 @@ impl HyllaServer {
             params.artifact_id.as_deref(),
             params.branch.as_deref(),
         )?;
-        self.enforce_write_binding(&artifact)?;
-        // SHARED edit guard: excluded during a commit's scan->promote window
+        // U4 finding 6: hold the SHARED edit guard BEFORE `enforce_write_session`
+        // derives the band — a racing commit must not promote N->N+1 between the
+        // band read and this write (mirrors `run_graph_edit`, which takes the guard
+        // before dispatch). Excluded during a commit's scan->promote window
         // (band-race close), but concurrent edits still race each other's CAS.
         let _edit_guard = self.gdd_edit_guard(&artifact).await;
+        // D7/D8: S2 band pin (derived UNDER the guard); the returned guard clears
+        // it if this first write is refused/fails below (band-poisoning close).
+        let session_pin = self.enforce_write_session(&artifact).await?;
+        // Crash-recovery SESSION gate: refuse the first edit against a stranded
+        // working band this process never opened (resume|abandon).
+        self.guard_fresh_or_adopted_band(&artifact).await?;
         // S1: the trust DECISION runs here; the first-write CAS is deferred to
         // `reserve` just before the advance (so the endpoint-grounding/validate
         // failures below never leave a pin — the F3 `failed_write_does_not_pin`
@@ -1930,6 +2981,9 @@ impl HyllaServer {
         // S1: RESERVE the trusted-root bind immediately before the advance — a
         // rival artifact loses the CAS and is rejected here, pre-mutation.
         let reservation = self.reserve(plan, &artifact).await?;
+        // DL-86: arm the cancellation guard the instant the pin is held.
+        let guard =
+            ReservationGuard::new(self.trust().cloned(), artifact.clone(), vec![reservation]);
 
         // S1: the mint (with the single in-band re-add retry) + output build run
         // inside one `async {…}` routed through `settle_reservations` — Ok RETAINS
@@ -1937,6 +2991,12 @@ impl HyllaServer {
         // finding 2: an unsettled ref is reaped on the next open), any reject
         // RELEASES it (each advance is atomic — nothing landed).
         let outcome: Result<GraphEditEdgeOutput, GddToolError> = async {
+            // DL-86 (finding 5): mark BEFORE the durable await(s) — covers BOTH the
+            // initial mint and the single in-band re-add retry below, so an abort
+            // parked at either advance await AFTER its txn commits PROMOTES the pin,
+            // never RELEASES it (the release-after-commit blocker). The normal Err
+            // path still releases (settle uses `durable_mutation: false` + Err).
+            guard.mark_landed();
             let reports = match self
                 .storage()
                 .advance_working_set(vec![WorkingSetOp::EdgeOpen(WorkingEdgeOpen {
@@ -1972,8 +3032,7 @@ impl HyllaServer {
             })
         }
         .await;
-        self.settle_reservations(&[&reservation], &artifact, false, outcome)
-            .await
+        self.settle_write(guard, session_pin, false, outcome).await
     }
 
     /// The `remove_edge` leg: closes a WORKING edge row staged this session
@@ -1996,10 +3055,18 @@ impl HyllaServer {
             params.artifact_id.as_deref(),
             params.branch.as_deref(),
         )?;
-        self.enforce_write_binding(&artifact)?;
-        // SHARED edit guard: excluded during a commit's scan->promote window
+        // U4 finding 6: hold the SHARED edit guard BEFORE `enforce_write_session`
+        // derives the band — a racing commit must not promote N->N+1 between the
+        // band read and this write (mirrors `run_graph_edit`, which takes the guard
+        // before dispatch). Excluded during a commit's scan->promote window
         // (band-race close), but concurrent edits still race each other's CAS.
         let _edit_guard = self.gdd_edit_guard(&artifact).await;
+        // D7/D8: S2 band pin (derived UNDER the guard); the returned guard clears
+        // it if this first write is refused/fails below (band-poisoning close).
+        let session_pin = self.enforce_write_session(&artifact).await?;
+        // Crash-recovery SESSION gate: refuse the first edit against a stranded
+        // working band this process never opened (resume|abandon).
+        self.guard_fresh_or_adopted_band(&artifact).await?;
         // S1: the trust DECISION runs here; the first-write CAS is deferred to
         // `reserve` just before the advance (so the endpoint/NotFound reads below
         // never leave a pin).
@@ -2067,10 +3134,18 @@ impl HyllaServer {
         // S1: RESERVE the trusted-root bind immediately before the advance — a
         // rival artifact loses the CAS and is rejected here, pre-mutation.
         let reservation = self.reserve(plan, &artifact).await?;
+        // DL-86: arm the cancellation guard the instant the pin is held.
+        let guard =
+            ReservationGuard::new(self.trust().cloned(), artifact.clone(), vec![reservation]);
         // S1: route the atomic close through `settle_reservations` — Ok RETAINS the
         // pin (durable TOFU claim; the success path MUST settle, sol r3 finding 2),
         // a rejected (atomic) close RELEASES it (nothing landed).
         let outcome: Result<GraphEditEdgeOutput, GddToolError> = async {
+            // DL-86 (finding 5): mark BEFORE the durable await — an abort at the
+            // close await AFTER its txn commits must PROMOTE, never RELEASE (the
+            // release-after-commit blocker). Normal Err still releases (settle uses
+            // `durable_mutation: false` + Err, not this abort-only flag).
+            guard.mark_landed();
             let reports = self
                 .storage()
                 .advance_working_set(vec![WorkingSetOp::EdgeClose(close)])
@@ -2085,8 +3160,7 @@ impl HyllaServer {
             })
         }
         .await;
-        self.settle_reservations(&[&reservation], &artifact, false, outcome)
-            .await
+        self.settle_write(guard, session_pin, false, outcome).await
     }
 
     /// The `update_metadata` leg: an IN-PLACE working-band advance of an
@@ -2109,10 +3183,18 @@ impl HyllaServer {
             params.artifact_id.as_deref(),
             params.branch.as_deref(),
         )?;
-        self.enforce_write_binding(&artifact)?;
-        // SHARED edit guard: excluded during a commit's scan->promote window
+        // U4 finding 6: hold the SHARED edit guard BEFORE `enforce_write_session`
+        // derives the band — a racing commit must not promote N->N+1 between the
+        // band read and this write (mirrors `run_graph_edit`, which takes the guard
+        // before dispatch). Excluded during a commit's scan->promote window
         // (band-race close), but concurrent edits still race each other's CAS.
         let _edit_guard = self.gdd_edit_guard(&artifact).await;
+        // D7/D8: S2 band pin (derived UNDER the guard); the returned guard clears
+        // it if this first write is refused/fails below (band-poisoning close).
+        let session_pin = self.enforce_write_session(&artifact).await?;
+        // Crash-recovery SESSION gate: refuse the first edit against a stranded
+        // working band this process never opened (resume|abandon).
+        self.guard_fresh_or_adopted_band(&artifact).await?;
         // Pure param validation BEFORE the reserve, so an empty update never takes
         // (and leaks) a pre-write CAS reserve.
         if params.name.is_none() && params.content.is_none() {
@@ -2160,11 +3242,24 @@ impl HyllaServer {
                 return Err(e);
             }
         };
+        // DL-86: arm the cancellation guard over BOTH held pins (built AFTER both
+        // reserves won, so the second-reserve-failure path above still releases
+        // the first synchronously).
+        let guard = ReservationGuard::new(
+            self.trust().cloned(),
+            artifact.clone(),
+            vec![reservation, reservation_loc],
+        );
         // S1: route the atomic advance through `settle_reservations` for BOTH held
         // reserves — Ok RETAINS them (durable TOFU claim; the success path MUST
         // settle, sol r3 finding 2), a rejected (atomic) advance RELEASES both
         // (nothing landed).
         let outcome: Result<GraphEditMetaOutput, GddToolError> = async {
+            // DL-86 (finding 5): mark BEFORE the durable await — an abort at the
+            // advance await AFTER its txn commits must PROMOTE both pins, never
+            // RELEASE them (the release-after-commit blocker). Normal Err still
+            // releases (settle uses `durable_mutation: false` + Err).
+            guard.mark_landed();
             let reports = self
                 .storage()
                 .advance_working_set(vec![WorkingSetOp::Advance(WorkingAdvance {
@@ -2180,8 +3275,7 @@ impl HyllaServer {
             })
         }
         .await;
-        self.settle_reservations(&[&reservation, &reservation_loc], &artifact, false, outcome)
-            .await
+        self.settle_write(guard, session_pin, false, outcome).await
     }
 
     /// The artifact's current COMMITTED band — the version index a whole-file
@@ -2382,6 +3476,72 @@ impl HyllaServer {
                 path: canonical.into_string(),
                 decision: TrustDecision::Unknown,
             })),
+        }
+    }
+
+    /// L2 (DL-40 · DL-60 fork 8) LSP gate over the THREE-way refusal matrix:
+    /// `docs` = **exempt** · `config` grammars = grammar-**only** (exempt) ·
+    /// `code` grammars = grammar **+ LSP** (gated). Refuses a CODE-language GDD
+    /// write leg whose language has NO server in the BYO L1 registry — placed
+    /// AFTER [`Self::trust_gate`] (GROUP_D_PLAN.md:51) and BEFORE any reserve/
+    /// disk/graph mutation, so a refusal leaves nothing pinned (the trust gate
+    /// itself takes no reserve).
+    ///
+    /// DOC + CONFIG TARGETS ARE EXEMPT ([`grammar_class`] ≠ [`GrammarClass::Code`]):
+    /// prose whole-file (`Markdown`/`Text` — `.txt`, `LICENSE`, `.env`,
+    /// `Dockerfile`, `Cargo.lock`, unregistered extensions) AND data/build-manifest
+    /// grammars (`Json`/`Yaml`/`Toml`/`Xml`/`Makefile`) parse+edit through bage with
+    /// NO language server, so they PASS unconditionally. LSP-gating config grammars
+    /// would refuse every `Cargo.toml`/`*.yml`/`*.json`/`Makefile` write on a
+    /// machine with no registered server (Makefile has no mainstream LSP at all —
+    /// un-editable forever); config edits ride bage's structural parse instead
+    /// (DL-60 fork 8, the BLOCKER this split fixes). G12 dogfood depends on plain +
+    /// config files being writable.
+    ///
+    /// CODE TARGETS (genuine programming/markup languages the GDD-IDE stack serves)
+    /// require a configured server: Hylla ships zero LSP defaults (fail-closed), so
+    /// a code language with no [`hylla_settings::SettingsDb::lsp_get`] row refuses
+    /// LOUD with [`McpError::LspUnavailable`] (wire tag `lsp-unavailable`) rather
+    /// than editing code the stack cannot format/lint/serve. A driver failure on
+    /// the lookup propagates as [`GddToolError::Trust`] — an unverifiable registry
+    /// answer is never coerced to "registered". An ABSENT trust gate cannot be
+    /// reached here (a wired gate is what let `trust_gate` return `Ok`); the
+    /// defensive arm still refuses rather than silently proceed with no registry.
+    ///
+    /// SCOPE (DL-60 fork 8 ratification): the gate fires ONLY on CONTENT-LANDING
+    /// code legs — `edit_region`, `create_file`, and a `move_file` DESTINATION.
+    /// REMOVAL legs (`delete_file`, `move_file` SOURCE) are NOT gated: removing
+    /// bytes / vacating a path makes no structural claim and needs no server, so
+    /// GROUP_D_PLAN.md:51's "every write leg → lsp_gate" reads as "every code-
+    /// EDITING leg" — a delete of code whose LSP is unregistered still succeeds.
+    ///
+    /// The grammar-load-failure half of the ratified gate is DROPPED (no reachable
+    /// trigger against bage's static grammar registry — see the note above
+    /// [`file_node_kind`]).
+    async fn lsp_gate(&self, path: &str) -> Result<(), GddToolError> {
+        // Doc + config grammars need no server → exempt; only CODE grammars gate.
+        if grammar_class(path) != GrammarClass::Code {
+            return Ok(());
+        }
+        let language = Lang::for_path(path).name();
+        let refuse = || {
+            GddToolError::Scope(McpError::LspUnavailable {
+                path: path.to_string(),
+                language: language.to_string(),
+            })
+        };
+        // Defensive: `lsp_gate` runs only after a PASSING `trust_gate`, which
+        // fail-closes when the trust gate is absent — so `self.trust()` is `Some`
+        // on every real path. With no registry to consult we refuse (fail-closed),
+        // never silently proceed.
+        let Some(gate) = self.trust() else {
+            return Err(refuse());
+        };
+        match gate.lsp_registered(language).await {
+            Ok(()) => Ok(()),
+            Err(hylla_settings::SettingsError::LspNotRegistered { .. }) => Err(refuse()),
+            // Any other settings failure is unverifiable → fail LOUD, never coerce.
+            Err(e) => Err(GddToolError::Trust(e)),
         }
     }
 
@@ -2671,6 +3831,32 @@ impl HyllaServer {
             .await
     }
 
+    /// Terminal settle for a WRITE leg: settles BOTH the trust reserve
+    /// ([`Self::settle_reservations`]) AND the S2 session-identity band pin
+    /// ([`SessionPinGuard`]) under the SAME retain decision, so the two pins that
+    /// a write leg holds release/retain in lockstep. `retain` is computed from the
+    /// leg outcome exactly as `settle_reservations` computes its own
+    /// (`Ok` OR durable OR a landed git write) — a refused/failed first write that
+    /// landed nothing CLEARS the session pin (band-poisoning close), a landed one
+    /// KEEPS it for the session's open rows.
+    async fn settle_write<T>(
+        &self,
+        guard: ReservationGuard,
+        session_pin: SessionPinGuard,
+        durable_mutation: bool,
+        outcome: Result<T, GddToolError>,
+    ) -> Result<T, GddToolError> {
+        let retain = match &outcome {
+            Ok(_) => true,
+            Err(err) => durable_mutation || err.landed_git_write(),
+        };
+        let settled = self
+            .settle_reservations(guard, durable_mutation, outcome)
+            .await;
+        session_pin.settle(retain).await;
+        settled
+    }
+
     /// F2/S1 — the UNIFIED post-reserve settle: routes EVERY held reserve to its
     /// terminal state based on the leg's outcome, then returns it unchanged.
     /// - RETAIN (→ [`Self::settle_durable_reservation`], permanent TOFU pin) when
@@ -2698,13 +3884,31 @@ impl HyllaServer {
     /// (sol r4 finding 1) so a stuck `reserve_refs > 0, bound_durable = 0` root is
     /// diagnosable. Wrapping a leg's whole body in one `async {…}` and routing its
     /// `Result` here makes every path — read OR write — settle identically.
+    ///
+    /// DL-86 U3: takes the leg's [`ReservationGuard`] by value and DISARMS it at
+    /// entry (before any await) — the guard's Drop only fires if this settle is
+    /// never reached (an rmcp future abort in the guard-construction->settle
+    /// window). The held reserves are read back from the guard (its single-owner
+    /// invariant), so the guard drops as a no-op at return.
+    ///
+    /// RESIDUAL (finding 6, AF DropGuard-6): disarm-at-entry deliberately trades
+    /// abort-mid-settle coverage for double-settle safety — an abort parked in the
+    /// per-reserve `settle_durable`/`release` awaits BELOW skips the remaining
+    /// terminal steps with the guard already disarmed, so those pins are NOT
+    /// re-cleaned. Re-arming (disarm at exit) would instead risk a
+    /// `TrustReleaseNotHeld` DOUBLE-settle (partial settle await + Drop re-run), so
+    /// disarm-first is the safer default. The residue is crash-equivalent +
+    /// conservative-safe (`reserve_refs > 0` keeps rivals out); closing it belongs
+    /// with the reserve-window redesign (see [`ReservationGuard`] COVERAGE).
     async fn settle_reservations<T>(
         &self,
-        reservations: &[&TofuReservation],
-        artifact: &ArtifactRef,
+        guard: ReservationGuard,
         durable_mutation: bool,
         outcome: Result<T, GddToolError>,
     ) -> Result<T, GddToolError> {
+        guard.disarm();
+        let artifact = guard.artifact();
+        let reservations = guard.reservations();
         let retain = match &outcome {
             Ok(_) => true,
             Err(err) => durable_mutation || err.landed_git_write(),
@@ -2833,8 +4037,10 @@ impl HyllaServer {
         let scope = Scope::Artifact(artifact.clone());
 
         // D4b authority gate FIRST — a bound spawn committing outside its pinned
-        // artifact/branch is refused before anything is read or written.
-        self.enforce_write_binding(&artifact)?;
+        // artifact/branch is refused before anything is read or written. A normal
+        // commit MATCHES the session's existing pin (inert guard); the guard only
+        // arms on a degenerate first-write commit, whose failure it then clears.
+        let session_pin = self.enforce_write_session(&artifact).await?;
 
         // Band-race close (sol MAJOR): hold the EXCLUSIVE commit guard for the
         // WHOLE scan->git->promote critical section, so no concurrent edit can
@@ -2908,6 +4114,9 @@ impl HyllaServer {
         // trusted root, so the TOFU first-write CAS binds uniformly (settle
         // releases it on any failure).
         let reservation = self.reserve(plan, &artifact).await?;
+        // DL-86: arm the cancellation guard the instant the pin is held.
+        let guard =
+            ReservationGuard::new(self.trust().cloned(), artifact.clone(), vec![reservation]);
         let outcome: Result<GddCommitOutput, GddToolError> = async {
             if graph_only {
                 // D5c HASHLESS promote: no file-backed content, so NO git commit
@@ -2917,6 +4126,9 @@ impl HyllaServer {
                 // NOT the orphan-carrying `PromoteAfterCommit`. All prior gates
                 // (authority, band lock, identity KEEP, trust, reserve) already
                 // ran identically to the file path.
+                // DL-86: the hashless graph promote is the durable step — mark it
+                // so an abort at the promote await PROMOTES the pin, not releases.
+                guard.mark_landed();
                 let report = self
                     .storage()
                     .promote_working(hylla_storage::PromoteWorking {
@@ -2995,6 +4207,9 @@ impl HyllaServer {
                         snapshot: m.snapshot.value(),
                     });
                 }
+                // DL-86: the hashless graph promote (reused HEAD + genuine graph
+                // delta) is the durable step — mark before its await.
+                guard.mark_landed();
                 let report = self
                     .storage()
                     .promote_working(hylla_storage::PromoteWorking {
@@ -3046,6 +4261,11 @@ impl HyllaServer {
             // THEN promote the band, recording the hash->ordinal mapping. A
             // promote failure AFTER the commit landed is a LOUD orphan-carrying
             // error (retry is idempotent via the reused hash + write-once map).
+            // DL-86: the git commit ALREADY landed (git_commit_session returned) —
+            // there is NO await between it and this promote on the fresh path, so
+            // marking here PROMOTES the pin on an abort at the promote await, never
+            // releasing it to a rival who could build on our orphan commit.
+            guard.mark_landed();
             let report = self
                 .storage()
                 .promote_working(hylla_storage::PromoteWorking {
@@ -3067,8 +4287,306 @@ impl HyllaServer {
         // carried by `landed_git_write`/[`GddToolError::PromoteAfterCommit`] — a
         // pre-commit reject (`NoOpSession`, `UnmappedGitHead`, dirty tree, identity)
         // mints/lands nothing, so `durable_mutation: false` here correctly releases.
-        self.settle_reservations(&[&reservation], &artifact, false, outcome)
-            .await
+        let settled = self.settle_reservations(guard, false, outcome).await;
+        // D7/D8 release-on-failure symmetry: a degenerate first-write commit that
+        // FAILS clears its just-bound pin (band-poisoning close); the normal
+        // MATCHED case is inert and the explicit best-effort clear below owns it.
+        session_pin.settle(settled.is_ok()).await;
+        // D7/D8: on a successful promote the band is committed and its band index
+        // never becomes head again (promote advances N->N+1), so its session
+        // registry pin is dead. Clear it best-effort so the table does not
+        // accumulate stale pins across the artifact's commit history — a clear
+        // failure is a cosmetic residual (the band is never rebound), never a
+        // reason to fail an already-durable commit, so it is logged, not surfaced.
+        if settled.is_ok()
+            && let Some(gate) = self.trust()
+            && let Err(e) = gate.session_clear(&artifact, band).await
+        {
+            tracing::warn!(
+                artifact_id = %artifact.artifact_id,
+                branch = %artifact.branch,
+                band,
+                source = %e,
+                "gdd session registry clear after commit failed (stale pin retained; harmless — band never rebound)"
+            );
+        }
+        // Finding 4: drop the in-process BAND-SCOPED adoption claim on a successful
+        // promote — the band is committed away, so its claim is dead. Harmless if
+        // absent (an UNBOUND serve never binds the registry pin but still claims
+        // here). Keeps the ephemeral set from accumulating across commits.
+        if settled.is_ok() {
+            self.gdd_adopted_bands
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&Self::adopted_band_key(&artifact, band));
+        }
+        settled
+    }
+
+    /// D7/D8 `hylla_gdd_abandon`: explicitly DISCARDS a GDD session — restores
+    /// every session-touched worktree path to committed HEAD, then deletes the
+    /// working-band rows. The caller-initiated counterpart of
+    /// [`Self::run_gdd_commit`].
+    ///
+    /// Gate order mirrors every write leg: [`Self::enforce_write_session`]
+    /// (authority + session-identity registry — a rival identity cannot discard
+    /// another session's band) FIRST, then the EXCLUSIVE commit guard held over
+    /// the WHOLE restore->abandon window (band-race close: no concurrent edit
+    /// lands an open row between the scan and the band wipe), then
+    /// [`Self::trust_gate`] (decision only — abandon DISCARDS, never TOFU-binds a
+    /// first-write pin, so the plan is dropped without a reserve).
+    ///
+    /// ANTI-CLOBBER + CRASH-RESUME ([`Self::verify_abandon_undisturbed`], skipped
+    /// under `force`): the gate is HEAD-aware, so EVERY session path — Upsert AND
+    /// Remove — is checked against BOTH its expected pre-abandon state and the
+    /// already-restored-to-HEAD state:
+    /// - [`SessionPath::Upsert`]: live bytes still hash to the working-row
+    ///   `file_raw_hash` (normal), OR already equal committed HEAD (a crashed prior
+    ///   abandon restored them — RESUMABLE). Neither ⇒ LOUD [`GddToolError::Drift`]
+    ///   / [`GddToolError::NotFound`] (external overwrite/delete), never discarded.
+    /// - [`SessionPath::Remove`] (session-DELETED, HEAD had it): absent (normal) OR
+    ///   present with HEAD bytes (already restored). Present with NON-HEAD bytes ⇒
+    ///   an external RECREATE that a HEAD restore would silently clobber, so it is a
+    ///   LOUD [`GddToolError::Drift`] — closing U4 finding 4. `force` restores to
+    ///   HEAD regardless.
+    ///
+    /// ORDERING (load-bearing): the file restore runs BEFORE the graph abandon. A
+    /// restore failure must not strand a wiped band — a restored-files-but-band-
+    /// alive state is RESUMABLE (a retry re-abandons: the HEAD-aware gate now
+    /// ACCEPTS the already-restored bytes instead of drift-rejecting them, U4
+    /// finding 3), the inverse (band gone, files un-restored) is NOT. The registry
+    /// pin is cleared LAST so the discarded band frees for the next session.
+    async fn run_gdd_abandon(
+        &self,
+        params: GddAbandonParams,
+    ) -> Result<GddAbandonOutput, GddToolError> {
+        let artifact = ArtifactRef::new(&params.artifact_id, &params.branch)?;
+        let scope = Scope::Artifact(artifact.clone());
+
+        // Authority + session-identity gate FIRST — a bound spawn abandoning
+        // outside its pinned artifact/branch, or a RIVAL identity discarding
+        // another session's band, is refused before anything is read or restored.
+        // A normal abandon MATCHES the session's own pin (inert guard); abandon
+        // clears the pin EXPLICITLY at the end, so the guard is only a backstop
+        // for a degenerate first-write abandon aborted mid-flight.
+        let _session_pin = self.enforce_write_session(&artifact).await?;
+
+        // Hold the EXCLUSIVE commit guard across the whole restore->abandon window
+        // (band-race close, mirroring `run_gdd_commit`): no concurrent edit lands
+        // an open working row in the band between the path scan and the wipe.
+        let _commit_guard = self.gdd_commit_guard(&artifact).await;
+
+        // Trust DECISION on the repo root (fail-closed on untrusted). Abandon takes
+        // NO reserve/TOFU bind — it discards, never establishes a first-write pin —
+        // so the returned plan is dropped (the decision is enforced inside
+        // `trust_gate`, which returns `Err` on an untrusted root).
+        let _plan = self.trust_gate(&params.repo_path, &artifact).await?;
+
+        // The session's OPEN + REMOVED file paths — the exact set to restore,
+        // single-sourced with the commit leg's stager.
+        let (band, session_paths) = self
+            .session_working_paths(&artifact, &scope, &params.repo_path)
+            .await?;
+
+        // ANTI-CLOBBER + CRASH-RESUME GATE (unless `force`): verify EVERY session
+        // path (Upsert AND Remove) is either in its expected pre-abandon state OR
+        // already restored to HEAD (a prior abandon that crashed after the restore
+        // but before the band wipe), refusing a clobber OBSERVED AT THIS INSTANT
+        // with ZERO restore/abandon. HEAD-aware, so the retry after such a crash is
+        // truly RESUMABLE (U4 findings 3+4). REMOVE paths are checked too.
+        //
+        // F7 (residual, AF-note): this is a check-then-use pair — the `_commit_guard`
+        // is PROCESS-LOCAL and cannot bind a NON-Hylla writer, so a foreign write
+        // landing in the verify->restore window is still clobbered despite this
+        // gate. That is the ratified external-writer residual (GDD targets
+        // TRUSTED, dev-owned repos ONLY; external-commit detection is the roadmap
+        // path — HYLLA.md GDD edit leg), NOT a guarantee this gate can make. The
+        // verify's contract is therefore intra-process + point-in-time, never
+        // anti-clobber vs a concurrent external process.
+        if !params.force {
+            self.verify_abandon_undisturbed(&params.repo_path, &session_paths)?;
+        }
+
+        // FILE side FIRST (see ordering above): restore each touched path to HEAD.
+        let restored_paths = git_restore_session(&params.repo_path, &session_paths)?;
+
+        // GRAPH side LAST: delete every working-band row + re-open first-edit-closed
+        // committed originals (restore HEAD), atomically in storage.
+        let report = self.storage().abandon_working_band(&artifact).await?;
+
+        // Free the band's session-registry pin so the next session rebinds it. The
+        // band is discarded, so an uncleared pin would BLOCK a legitimate fresh
+        // session on the same band — clearing is part of the abandon contract, so
+        // it is surfaced (`registry_cleared`), and a driver failure fails LOUD
+        // (unlike the commit leg's best-effort clear, where the band is never
+        // rebound so a stale pin is harmless).
+        //
+        // U4 finding 8 (NO-SILENT-CAPS): the restore + band-wipe legs ALREADY
+        // succeeded here. A pin-clear driver failure must NOT drop that completed
+        // work silently — emit the destructive-action report LOUD (restored paths
+        // + wiped-row counts) BEFORE propagating, so the caller can distinguish
+        // "nothing happened" from "everything happened but the pin clear failed".
+        // The retry heals (rows gone -> `session_working_paths` empty -> a fresh
+        // `abandon_working_band` no-op + the clear retried).
+        let registry_cleared = match self.trust() {
+            Some(gate) => match gate.session_clear(&artifact, band).await {
+                Ok(cleared) => cleared,
+                Err(e) => {
+                    tracing::error!(
+                        artifact_id = %artifact.artifact_id,
+                        branch = %artifact.branch,
+                        band,
+                        restored_paths = ?restored_paths,
+                        nodes_removed = report.nodes_removed,
+                        edges_removed = report.edges_removed,
+                        committed_rows_reopened = report.committed_rows_reopened,
+                        source = %e,
+                        "gdd abandon COMPLETED the restore + band wipe but the \
+                         session-pin clear FAILED; the destructive actions above \
+                         are durable (retry re-runs the idempotent clear over an \
+                         already-empty band)"
+                    );
+                    return Err(e.into());
+                }
+            },
+            None => false,
+        };
+
+        // Finding 4: drop the in-process BAND-SCOPED adoption claim — the band's
+        // working rows are wiped, so a later re-stranding of the same band index
+        // must RE-PROBE (never inherit this settled claim). Harmless if absent.
+        self.gdd_adopted_bands
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&Self::adopted_band_key(&artifact, band));
+
+        Ok(GddAbandonOutput::from_report(
+            restored_paths,
+            &report,
+            registry_cleared,
+        ))
+    }
+
+    /// D7/D8 abandon pre-flight (skipped under `force`): verifies every session
+    /// path is safe to restore-to-HEAD, HEAD-aware so a crashed prior abandon is
+    /// RESUMABLE (U4 finding 3) AND an external recreate of a session-deleted path
+    /// OBSERVED AT VERIFY TIME is not silently clobbered (U4 finding 4). This is a
+    /// POINT-IN-TIME, INTRA-PROCESS check: a foreign writer racing in the
+    /// verify->restore window is the ratified external-writer residual (F7 AF-note;
+    /// external-commit detection = roadmap), which a process-local guard cannot
+    /// cover — the caller must not read anti-clobber-vs-external-writers into it.
+    /// Opens the repo ONCE with
+    /// [`gix::open::Options::isolated`] (no repo-config filter drivers), resolves
+    /// committed HEAD once, then per path:
+    /// - [`SessionPath::Upsert`]: PASS if live bytes hash to the working-row
+    ///   `file_raw_hash` (normal edited state); else PASS only if the live state
+    ///   already EQUALS HEAD (present==HEAD blob, or absent when HEAD is absent —
+    ///   a session-created file a prior abandon already deleted), else surface the
+    ///   original [`GddToolError::Drift`]/[`GddToolError::NotFound`] LOUD.
+    /// - [`SessionPath::Remove`] (session deleted it; HEAD had it): PASS if absent
+    ///   (normal post-delete) OR present with HEAD bytes (already restored); a
+    ///   present NON-HEAD file is an external recreate ⇒ LOUD
+    ///   [`GddToolError::Drift`] (a HEAD restore would clobber it).
+    ///
+    /// Mutation-free: touches NEITHER disk NOR graph — a failure rejects the whole
+    /// abandon before [`git_restore_session`] runs, so no path is half-restored.
+    fn verify_abandon_undisturbed(
+        &self,
+        repo_path: &str,
+        session_paths: &[SessionPath],
+    ) -> Result<(), GddToolError> {
+        let repo = gix::open_opts(
+            std::path::Path::new(repo_path),
+            gix::open::Options::isolated(),
+        )
+        .map_err(|e| match e {
+            gix::open::Error::NotARepository { .. } => GddToolError::NotAGitRepo {
+                path: repo_path.to_string(),
+            },
+            other => GddToolError::Git {
+                stage: "abandon_verify_open",
+                detail: other.to_string(),
+            },
+        })?;
+        let git_err = |stage: &'static str, e: &dyn std::fmt::Display| GddToolError::Git {
+            stage,
+            detail: e.to_string(),
+        };
+        let head_tree_id = repo
+            .head_tree_id_or_empty()
+            .map_err(|e| git_err("abandon_verify_head_tree", &e))?
+            .detach();
+        let head_tree = repo
+            .find_tree(head_tree_id)
+            .map_err(|e| git_err("abandon_verify_find_tree", &e))?;
+
+        // The committed-HEAD blob bytes for a repo-relative path (`None` = absent
+        // from HEAD). A non-blob entry (tree/symlink/submodule) at a session FILE
+        // path is a corrupt/unexpected HEAD — LOUD, mirroring `git_restore_session`.
+        let head_blob = |rel: &Utf8Path| -> Result<Option<Vec<u8>>, GddToolError> {
+            match head_tree
+                .lookup_entry_by_path(rel.as_std_path())
+                .map_err(|e| git_err("abandon_verify_tree_lookup", &e))?
+            {
+                Some(entry) if entry.mode().is_blob() => Ok(Some(
+                    entry
+                        .object()
+                        .map_err(|e| git_err("abandon_verify_tree_object", &e))?
+                        .into_blob()
+                        .take_data(),
+                )),
+                Some(entry) => Err(git_err(
+                    "abandon_verify_kind",
+                    &format!(
+                        "HEAD entry for {rel} is {} (not a regular blob)",
+                        entry.mode().as_str()
+                    ),
+                )),
+                None => Ok(None),
+            }
+        };
+
+        for sp in session_paths {
+            let rel = sp.rel();
+            let abs = Utf8Path::new(repo_path).join(rel);
+            let head = head_blob(rel)?;
+            match sp {
+                SessionPath::Upsert {
+                    expected_raw_hash, ..
+                } => match self
+                    .gdd()
+                    .verify_raw_hash(abs.as_str(), expected_raw_hash.as_str())
+                {
+                    // Normal: live still hashes to the working row's value.
+                    Ok(()) => {}
+                    // Else RESUME-tolerate an already-restored-to-HEAD state; a live
+                    // state matching NEITHER is a genuine external clobber → surface
+                    // the original drift/not-found LOUD.
+                    Err(orig) => {
+                        if !abandon_live_matches_head(abs.as_str(), head.as_deref())? {
+                            return Err(orig.into());
+                        }
+                    }
+                },
+                SessionPath::Remove { .. } => match std::fs::read(abs.as_str()) {
+                    // Absent = the session's post-delete state (nothing to clobber).
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(git_err("abandon_verify_remove_read", &e));
+                    }
+                    // Present with HEAD bytes = already restored (RESUMABLE); present
+                    // with NON-HEAD bytes = external recreate a restore would clobber.
+                    Ok(live) => {
+                        if head.as_deref() != Some(live.as_slice()) {
+                            return Err(GddToolError::Drift {
+                                path: abs.to_string(),
+                            });
+                        }
+                    }
+                },
+            }
+        }
+        Ok(())
     }
 
     /// D5c — TRUE iff the session left OPEN working-band GRAPH rows with no file
@@ -3809,6 +5327,163 @@ fn git_commit_session(
     })
 }
 
+/// D7/D8 abandon leg: restores each session-touched worktree path to its
+/// committed-HEAD state, returning the repo-relative paths acted on. Product
+/// code NEVER shells out to git — the pipeline is in-process gix with
+/// [`gix::open::Options::isolated`] (drops env-borne config / `GIT_*`
+/// injection), so it never runs repo-config filter drivers.
+///
+/// Per path (both [`SessionPath::Upsert`] and [`SessionPath::Remove`] are
+/// restored — a whole-file session leaves BOTH open-and-removed row kinds, and
+/// abandon undoes ALL of them):
+/// - PRESENT in the HEAD tree → overwrite disk with the committed blob's bytes
+///   (creating parent dirs), restoring the executable bit from the tree entry
+///   mode (git-add semantics; a committed `100755` stays executable). A HEAD
+///   entry that is not a regular/executable blob (tree/symlink/submodule at a
+///   session file path) is a corrupt/unexpected state → LOUD, never a silent
+///   skip.
+/// - ABSENT from HEAD (a session-CREATED file) → delete the disk file. A
+///   `NotFound` on the delete is the desired end-state (already gone), swallowed;
+///   any other IO error is LOUD.
+///
+/// HEAD is resolved via [`gix::Repository::head_tree_id_or_empty`], so an UNBORN
+/// branch (no commits) yields the EMPTY tree — every session path is then absent
+/// and restore = delete, exactly the "discard a first-ever session" case.
+///
+/// The git INDEX is deliberately NOT touched: the GDD edit legs write only the
+/// worktree (bage never `git add`s — the commit leg's DirtyTree guard treats
+/// session-created files as UNTRACKED), so the pre-session index already matches
+/// HEAD for these paths; restoring disk bytes to HEAD leaves `git status` clean
+/// WITHOUT a wholesale `index_from_tree` reset that would clobber unrelated
+/// staged work (the same isolation the commit leg's F9 guard preserves).
+///
+/// # Errors
+/// [`GddToolError::NotAGitRepo`] on a non-worktree root; [`GddToolError::Git`] on
+/// any gix open/ref/tree/object failure or a worktree IO fault.
+/// TRUE iff `abs`'s live disk state already EQUALS committed HEAD — the
+/// crash-resume tolerance for [`HyllaServer::verify_abandon_undisturbed`]'s
+/// UPSERT branch. `head` = the committed HEAD blob bytes (`None` = absent from
+/// HEAD, i.e. a session-CREATED file). Matches when: live bytes present AND equal
+/// `head`, OR live absent AND `head` absent (a session-created file a prior
+/// abandon already deleted). A read IO error other than `NotFound` is LOUD (an
+/// unverifiable path is never assumed restored).
+fn abandon_live_matches_head(abs: &str, head: Option<&[u8]>) -> Result<bool, GddToolError> {
+    match std::fs::read(abs) {
+        Ok(live) => Ok(head == Some(live.as_slice())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(head.is_none()),
+        Err(e) => Err(GddToolError::Git {
+            stage: "abandon_verify_live_read",
+            detail: e.to_string(),
+        }),
+    }
+}
+
+fn git_restore_session(
+    repo_path: &str,
+    session_paths: &[SessionPath],
+) -> Result<Vec<String>, GddToolError> {
+    let repo = gix::open_opts(
+        std::path::Path::new(repo_path),
+        gix::open::Options::isolated(),
+    )
+    .map_err(|e| match e {
+        gix::open::Error::NotARepository { .. } => GddToolError::NotAGitRepo {
+            path: repo_path.to_string(),
+        },
+        other => GddToolError::Git {
+            stage: "open",
+            detail: other.to_string(),
+        },
+    })?;
+    let workdir = repo
+        .workdir()
+        .ok_or_else(|| GddToolError::NotAGitRepo {
+            path: repo_path.to_string(),
+        })?
+        .to_path_buf();
+    let git_err = |stage: &'static str, e: &dyn std::fmt::Display| GddToolError::Git {
+        stage,
+        detail: e.to_string(),
+    };
+
+    // Committed-HEAD tree, resolved ONCE. `_or_empty` yields the EMPTY tree on an
+    // unborn branch, so every session path is then absent (restore = delete).
+    let head_tree_id = repo
+        .head_tree_id_or_empty()
+        .map_err(|e| git_err("head_tree", &e))?
+        .detach();
+    let head_tree = repo
+        .find_tree(head_tree_id)
+        .map_err(|e| git_err("find_tree", &e))?;
+
+    let mut restored = Vec::with_capacity(session_paths.len());
+    for sp in session_paths {
+        let rel = sp.rel();
+        let abs = workdir.join(rel.as_std_path());
+        match head_tree
+            .lookup_entry_by_path(rel.as_std_path())
+            .map_err(|e| git_err("tree_lookup", &e))?
+        {
+            Some(entry) => {
+                let mode = entry.mode();
+                if !mode.is_blob() {
+                    // A tree/symlink/submodule at a session FILE path — corrupt or
+                    // externally-mutated HEAD; never silently skipped.
+                    return Err(git_err(
+                        "restore_kind",
+                        &format!(
+                            "HEAD entry for {rel} is {} (not a regular blob)",
+                            mode.as_str()
+                        ),
+                    ));
+                }
+                let bytes = entry
+                    .object()
+                    .map_err(|e| git_err("tree_object", &e))?
+                    .into_blob()
+                    .take_data();
+                if let Some(parent) = abs.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| git_err("restore_mkdir", &e))?;
+                }
+                std::fs::write(&abs, &bytes).map_err(|e| git_err("restore_write", &e))?;
+                restore_exec_bit(&abs, mode.is_executable())
+                    .map_err(|e| git_err("restore_perm", &e))?;
+            }
+            None => match std::fs::remove_file(&abs) {
+                Ok(()) => {}
+                // Already gone = the desired restore-to-HEAD end-state.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(git_err("restore_remove", &e)),
+            },
+        }
+        restored.push(rel.to_string());
+    }
+    Ok(restored)
+}
+
+/// Restores a restored file's executable bit to match the committed HEAD tree
+/// entry (`exec == true` ⇒ any user execute bit). Unix-only: git tracks a single
+/// executable flag, so only the owner-exec bit is meaningfully mirrored; non-unix
+/// hosts have no mode bits, so this is a no-op there.
+#[cfg(unix)]
+fn restore_exec_bit(abs: &std::path::Path, exec: bool) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = std::fs::metadata(abs)?.permissions();
+    let mode = perms.mode();
+    let next = if exec { mode | 0o111 } else { mode & !0o111 };
+    if next != mode {
+        perms.set_mode(next);
+        std::fs::set_permissions(abs, perms)?;
+    }
+    Ok(())
+}
+
+/// Non-unix fallback: no mode bits to restore.
+#[cfg(not(unix))]
+fn restore_exec_bit(_abs: &std::path::Path, _exec: bool) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Pre-`commit_as` index state captured on the clean-mint path, so a failed
 /// commit restores the EXACT prior state (sol r3 finding 6 + sol r4 finding 3).
 ///
@@ -3874,6 +5549,22 @@ fn disk_entry_kind(_meta: &std::fs::Metadata) -> gix::object::tree::EntryKind {
     gix::object::tree::EntryKind::Blob
 }
 
+// L2 (DL-40) grammar-load-failure half — DROPPED, documented per orch ruling.
+//
+// The ratified L2 gate had TWO refusal triggers: (1) a REGISTERED code language
+// whose grammar fails to LOAD at runtime, and (2) a code language with no
+// configured LSP. Half (1) has NO reachable trigger against bage v0.8.4
+// (`b05bc2b`): its default `parser::Adapter::new` (parser.rs:304-328) STATICALLY
+// compiles all 20 non-`Text` grammars from the tree-sitter grammar crates, and
+// `Adapter::language` (parser.rs:335) is a PRIVATE, infallible `HashMap` lookup
+// that returns `Some` for every registered language. The only load-failure
+// surface (`ParseError::UnsupportedLang`/`SetLanguage`, parser.rs:258-261) fires
+// ONLY at PARSE time and never for a registered language under the default
+// adapter; bage exposes NO public pre-flight "is grammar X loadable" probe.
+// A gate half with no reachable trigger is dead code, so it is dropped: the L2
+// gate is the LSP half alone ([`HyllaServer::lsp_gate`]). If bage later adds a
+// fallible grammar-registry surface, re-introduce the load probe here.
+
 /// Classifies a path to the graph file-node `kind` a whole-file leg mints:
 /// Markdown/plain-text → `doc.File`, everything with a code/config grammar →
 /// `code.File`. Uses bage's own total [`Lang::for_path`] so the split matches
@@ -3883,6 +5574,38 @@ fn file_node_kind(path: &str) -> &'static str {
         "doc.File"
     } else {
         "code.File"
+    }
+}
+
+/// The GDD grammar class governing the L2 LSP refusal matrix (DL-60 fork 8):
+/// `code` = grammar **+ LSP** · `config` = grammar-**only** · `docs` = **exempt**.
+/// Distinct from [`file_node_kind`]'s doc/code NODE split: a config grammar mints
+/// a `code.File` structural node yet is LSP-EXEMPT here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GrammarClass {
+    /// Prose whole-file (`Markdown`/`Text`) — no structure, no server: EXEMPT.
+    Doc,
+    /// Data/build-manifest grammar (`Json`/`Yaml`/`Toml`/`Xml`/`Makefile`) —
+    /// structural parse via bage, NO language server required: grammar-only,
+    /// EXEMPT from [`HyllaServer::lsp_gate`].
+    Config,
+    /// Genuine programming/markup language served by the GDD-IDE stack — grammar
+    /// AND a configured LSP required (fail-closed when unregistered).
+    Code,
+}
+
+/// Classifies a path into its [`GrammarClass`] via bage's total
+/// [`Lang::for_path`]. `Config` is enumerated EXPLICITLY (not "everything
+/// non-code") so a NEW bage grammar defaults to `Code` — fail-closed: an
+/// unclassified language errs toward REQUIRING a server, never toward silently
+/// skipping the gate. `Json`/`Yaml`/`Toml`/`Xml` are data-serialization formats
+/// and `Makefile` a build manifest — all parse structurally through bage but have
+/// no de-facto editing language server, so they edit grammar-only (DL-60 fork 8).
+fn grammar_class(path: &str) -> GrammarClass {
+    match Lang::for_path(path) {
+        Lang::Markdown | Lang::Text => GrammarClass::Doc,
+        Lang::Json | Lang::Yaml | Lang::Toml | Lang::Xml | Lang::Makefile => GrammarClass::Config,
+        _ => GrammarClass::Code,
     }
 }
 
@@ -3981,6 +5704,11 @@ mod tests {
     /// gate (the trusted-repo pass-through, DL-1). Canonicalized on the STORED
     /// side too so the macOS `/var`→`/private/var` symlink matches the tool's
     /// own canonicalized query.
+    ///
+    /// L2 (DL-40): ALSO registers L1 LSP rows for the code languages the fixtures
+    /// exercise (`go`, `rust`) so a code-language write leg passes the post-trust
+    /// `lsp_gate`. `python` is deliberately LEFT UNREGISTERED — the refusal tests
+    /// drive a `.py` target to prove the fail-closed miss.
     async fn temp_trust() -> TrustGate {
         let db = SettingsDb::open_in_memory().await.expect("settings db");
         let canon = std::fs::canonicalize(std::env::temp_dir()).expect("canonicalize temp dir");
@@ -3988,7 +5716,27 @@ mod tests {
         db.trust_set(&utf8, TrustKind::Dir, TrustDecision::Trusted)
             .await
             .expect("trust temp dir");
+        seed_fixture_lsps(&db).await;
         TrustGate::new(db)
+    }
+
+    /// L2 (DL-40): registers L1 LSP rows for the code languages the GDD fixtures
+    /// exercise (`go`, `rust`, `bash` for the `run.sh` executable-bit fixture) so a
+    /// trusted code-language write leg passes the post-trust `lsp_gate`. `python` is
+    /// deliberately LEFT UNREGISTERED — the refusal tests drive a `.py` target to
+    /// prove the fail-closed miss. Shared by every test that wires a trust DB
+    /// feeding a code write leg.
+    async fn seed_fixture_lsps(db: &SettingsDb) {
+        for language in ["go", "rust", "bash"] {
+            db.lsp_set(&hylla_settings::LspServer {
+                language: language.into(),
+                command: "srv".into(),
+                args: vec![],
+                root_markers: None,
+            })
+            .await
+            .expect("register fixture lsp");
+        }
     }
 
     /// A [`TrustGate`] over an EMPTY trust table: every path resolves `Unknown`
@@ -4364,6 +6112,1116 @@ mod tests {
             3,
             "post-2-commits edit mints in the current committed band 3"
         );
+    }
+
+    fn abandon_params(artifact: &ArtifactRef, repo_path: &str) -> GddAbandonParams {
+        GddAbandonParams {
+            repo_path: repo_path.to_string(),
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            force: false,
+        }
+    }
+
+    /// A BOUND `ScopeBinding` pinning `artifact` + a fixed GDD `session_id` — the
+    /// lagom-minted authority shape a spawned agent carries (its writes land only
+    /// in this session's band; it cannot forge another identity, §6.7.6.2).
+    fn bound_binding(artifact: &ArtifactRef, session_id: &str) -> ScopeBinding {
+        use crate::authority::{AuthorityBinding, ShadowSessionIdentity, VersionPin};
+        ScopeBinding::unrestricted().with_authority(Some(AuthorityBinding {
+            artifact: artifact.clone(),
+            version_pin: VersionPin::Latest,
+            version_range: None,
+            identity: Some(ShadowSessionIdentity {
+                session_id: Some(session_id.to_string()),
+                shadow_id: None,
+            }),
+        }))
+    }
+
+    /// D7/D8 ACCEPTANCE: a session (file edit + a session-CREATED file) →
+    /// `hylla_gdd_abandon` restores the worktree to committed HEAD (edited file
+    /// reverts, created file deleted), wipes the working band, leaves HEAD
+    /// unmoved, and a SECOND abandon is idempotently clean.
+    #[tokio::test]
+    async fn tools_gdd_abandon_restores_worktree_wipes_band_and_is_idempotent() {
+        let (server, dir, artifact, id) = commit_fixture().await;
+        let scope = Scope::Artifact(artifact.clone());
+
+        // Commit session 1 so HEAD carries main.go — the pre-session committed state.
+        server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("session-1 commit establishes HEAD");
+        let head_before = gix::open(dir.path())
+            .unwrap()
+            .head_commit()
+            .unwrap()
+            .id()
+            .to_string();
+        let main_path = dir.path().join("main.go");
+        let committed_bytes = std::fs::read(&main_path).unwrap();
+
+        // Session 2: edit main.go (disk diverges + a working row opens) AND create
+        // a brand-new file (a session-CREATED, git-untracked path).
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return 999 }".into(),
+                },
+            ))
+            .await
+            .expect("session-2 edit → working(2, 1)");
+        assert_ne!(
+            std::fs::read(&main_path).unwrap(),
+            committed_bytes,
+            "the edit diverged main.go from committed HEAD"
+        );
+        let newf = dir.path().join("newfile.go");
+        create(&server, &artifact, newf.to_str().unwrap(), "package x\n").await;
+        assert!(newf.exists(), "the session created newfile.go on disk");
+
+        // Abandon.
+        let out = server
+            .run_gdd_abandon(abandon_params(&artifact, &repo(&dir)))
+            .await
+            .expect("abandon");
+
+        // FILE side: edited file reverted to committed HEAD bytes, created file gone.
+        assert_eq!(
+            std::fs::read(&main_path).unwrap(),
+            committed_bytes,
+            "main.go restored to committed HEAD bytes"
+        );
+        assert!(
+            !newf.exists(),
+            "session-created newfile.go deleted on abandon"
+        );
+        assert!(
+            out.restored_paths.iter().any(|p| p == "main.go")
+                && out.restored_paths.iter().any(|p| p == "newfile.go"),
+            "both session paths reported restored: {:?}",
+            out.restored_paths
+        );
+
+        // GRAPH side: working band wiped — the node reads at committed HEAD again.
+        assert!(out.nodes_removed >= 1, "working rows were removed");
+        let n = server.storage().get_node(&scope, &id).await.unwrap();
+        assert!(
+            !n.version.version_start.is_working(),
+            "main.go node reopened at committed HEAD (band un-working)"
+        );
+
+        // HEAD never moved (abandon never commits).
+        assert_eq!(
+            head_before,
+            gix::open(dir.path())
+                .unwrap()
+                .head_commit()
+                .unwrap()
+                .id()
+                .to_string(),
+            "abandon leaves committed HEAD identical"
+        );
+
+        // IDEMPOTENT: a second abandon finds no working rows / no session paths.
+        let again = server
+            .run_gdd_abandon(abandon_params(&artifact, &repo(&dir)))
+            .await
+            .expect("second abandon is clean");
+        assert_eq!(again.nodes_removed, 0, "no working rows left to remove");
+        assert!(
+            again.restored_paths.is_empty(),
+            "no session paths remain: {:?}",
+            again.restored_paths
+        );
+    }
+
+    /// D7/D8 ANTI-CLOBBER: a path externally overwritten AFTER the GDD edit is a
+    /// LOUD `Drift` reject that touches NOTHING (band intact) — `force:true` then
+    /// restores it to committed HEAD anyway (the explicit "discard my external
+    /// edit too" escape).
+    #[tokio::test]
+    async fn tools_gdd_abandon_refuses_drifted_path_unless_forced() {
+        let (server, dir, artifact, id) = commit_fixture().await;
+        let scope = Scope::Artifact(artifact.clone());
+        server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("commit establishes HEAD");
+        let main_path = dir.path().join("main.go");
+        let committed_bytes = std::fs::read(&main_path).unwrap();
+
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return 1 }".into(),
+                },
+            ))
+            .await
+            .expect("session-2 edit");
+        // External writer diverges the session file from its working-row hash.
+        std::fs::write(&main_path, "func a() { EXTERNAL }\n").unwrap();
+
+        let err = server
+            .run_gdd_abandon(abandon_params(&artifact, &repo(&dir)))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, GddToolError::Drift { .. }),
+            "external drift is a loud refuse, got {err}"
+        );
+        // Band untouched: the working row is still open (nothing was abandoned).
+        let n = server.storage().get_node(&scope, &id).await.unwrap();
+        assert!(
+            n.version.version_start.is_working(),
+            "drift refuse wiped nothing"
+        );
+
+        // force:true restores to committed HEAD regardless of the external edit.
+        let out = server
+            .run_gdd_abandon(GddAbandonParams {
+                force: true,
+                ..abandon_params(&artifact, &repo(&dir))
+            })
+            .await
+            .expect("forced abandon");
+        assert_eq!(
+            std::fs::read(&main_path).unwrap(),
+            committed_bytes,
+            "force restored committed HEAD bytes over the external edit"
+        );
+        assert!(out.nodes_removed >= 1, "forced abandon wiped the band");
+    }
+
+    /// U4 finding 3 CRASH-RESUME: a prior abandon that crashed AFTER restoring the
+    /// worktree to HEAD but BEFORE wiping the band leaves live bytes == HEAD with
+    /// the working rows still alive. The retry (NO `force`) must RESUME — the
+    /// HEAD-aware gate ACCEPTS the already-restored bytes instead of drift-rejecting
+    /// them (the old byte-hash-only gate saw `live == HEAD != working_hash` → Drift,
+    /// making the docstring's "RESUMABLE" claim false).
+    #[tokio::test]
+    async fn tools_gdd_abandon_resumes_after_a_crash_between_restore_and_band_wipe() {
+        let (server, dir, artifact, id) = commit_fixture().await;
+        let scope = Scope::Artifact(artifact.clone());
+        server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("commit establishes HEAD");
+        let main_path = dir.path().join("main.go");
+        let committed_bytes = std::fs::read(&main_path).unwrap();
+
+        // Session 2: edit main.go (working row) + create a session file.
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return 5 }".into(),
+                },
+            ))
+            .await
+            .expect("session-2 edit diverges main.go");
+        let newf = dir.path().join("newfile.go");
+        create(&server, &artifact, newf.to_str().unwrap(), "package x\n").await;
+
+        // Simulate the crash window: `git_restore_session` ALREADY ran (files back
+        // to HEAD) but `abandon_working_band` did NOT (rows still open).
+        std::fs::write(&main_path, &committed_bytes).unwrap();
+        std::fs::remove_file(&newf).unwrap();
+
+        // The retry (no force) RESUMES rather than drift-rejecting the restored bytes.
+        let out = server
+            .run_gdd_abandon(abandon_params(&artifact, &repo(&dir)))
+            .await
+            .expect("crash-window retry resumes without force (U4 finding 3)");
+        assert!(
+            out.nodes_removed >= 1,
+            "the retry wiped the still-alive band"
+        );
+        let n = server.storage().get_node(&scope, &id).await.unwrap();
+        assert!(
+            !n.version.version_start.is_working(),
+            "band reopened at committed HEAD on the resumed abandon"
+        );
+    }
+
+    /// U4 finding 4 REMOVE ANTI-CLOBBER: a session-DELETED path that an external
+    /// writer RECREATES with non-HEAD bytes must NOT be silently overwritten by the
+    /// HEAD restore — the abandon (no `force`) fail-loud `Drift` refuses it, band
+    /// intact; `force` then restores committed HEAD regardless.
+    #[tokio::test]
+    async fn tools_gdd_abandon_refuses_external_recreate_of_a_session_removed_path() {
+        let (server, dir, artifact) = commit_repo_server().await;
+        let del_path = dir.path().join("del.go").to_str().unwrap().to_string();
+
+        // Commit del.go into HEAD ("package main\n").
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: del_path.clone(),
+                    content: "package main\n".into(),
+                },
+            ))
+            .await
+            .expect("create del.go");
+        server
+            .run_gdd_commit(commit_params(&artifact, &repo(&dir)))
+            .await
+            .expect("commit the create");
+
+        // Session 2: delete del.go through GDD (drift-gated on its real raw hash) —
+        // this yields a `SessionPath::Remove` in the abandon set.
+        let del_id = NodeIdBuilder::new(&artifact)
+            .segment(del_path.as_str())
+            .build();
+        let raw = server
+            .storage()
+            .get_node(&Scope::Artifact(artifact.clone()), &del_id)
+            .await
+            .unwrap()
+            .core
+            .locator
+            .unwrap()
+            .file_raw_hash
+            .as_str()
+            .to_string();
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::DeleteFile {
+                    path: del_path.clone(),
+                    expected_raw_hash: raw,
+                },
+            ))
+            .await
+            .expect("delete del.go");
+
+        // External writer RECREATES the deleted path with DIFFERENT bytes.
+        std::fs::write(&del_path, "package EXTERNAL\n").unwrap();
+
+        // No force → the recreate is a loud Drift refuse (a HEAD restore would
+        // clobber it), touching nothing.
+        let err = server
+            .run_gdd_abandon(abandon_params(&artifact, &repo(&dir)))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, GddToolError::Drift { .. }),
+            "external recreate of a removed path is a loud refuse, got {err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&del_path).unwrap(),
+            "package EXTERNAL\n",
+            "the refuse left the external file untouched (no silent clobber)"
+        );
+
+        // force → restore committed HEAD over the external recreate.
+        server
+            .run_gdd_abandon(GddAbandonParams {
+                force: true,
+                ..abandon_params(&artifact, &repo(&dir))
+            })
+            .await
+            .expect("forced abandon");
+        assert_eq!(
+            std::fs::read_to_string(&del_path).unwrap(),
+            "package main\n",
+            "force restored committed HEAD bytes over the external recreate"
+        );
+    }
+
+    /// U4 finding 5 BAND-POISONING RELEASE ([`SessionPinGuard`]): a FAILED first
+    /// write releases its just-bound S2 pin (`settle(false)`), so the next rival
+    /// binds cleanly — while a LANDED first write RETAINS it (`settle(true)`), so a
+    /// rival still CONFLICTS. Locks the release-on-failure symmetry deterministically.
+    #[tokio::test]
+    async fn session_pin_guard_releases_on_failure_and_retains_on_landed_write() {
+        use crate::authority::ShadowSessionIdentity;
+        let gate = temp_trust().await;
+        let artifact = artifact();
+        let ident = ShadowSessionIdentity {
+            session_id: Some("sess-a".into()),
+            shadow_id: None,
+        };
+        let rival = ShadowSessionIdentity {
+            session_id: Some("sess-b".into()),
+            shadow_id: None,
+        };
+
+        // Band 1: bind then settle as a FAILED first write → pin CLEARED.
+        let hylla_settings::SessionBind::Bound { generation: g1 } = gate
+            .session_bind_or_check(&artifact, 1, &ident)
+            .await
+            .unwrap()
+        else {
+            panic!("first write must BIND");
+        };
+        SessionPinGuard::bound(gate.clone(), artifact.clone(), 1, g1)
+            .settle(false)
+            .await;
+        assert!(
+            matches!(
+                gate.session_bind_or_check(&artifact, 1, &rival)
+                    .await
+                    .unwrap(),
+                hylla_settings::SessionBind::Bound { .. }
+            ),
+            "a refused first write released the pin — the rival binds cleanly (no poisoning)"
+        );
+
+        // Band 2: bind then settle as a LANDED first write → pin RETAINED.
+        let hylla_settings::SessionBind::Bound { generation: g2 } = gate
+            .session_bind_or_check(&artifact, 2, &ident)
+            .await
+            .unwrap()
+        else {
+            panic!("first write must BIND");
+        };
+        SessionPinGuard::bound(gate.clone(), artifact.clone(), 2, g2)
+            .settle(true)
+            .await;
+        assert!(
+            matches!(
+                gate.session_bind_or_check(&artifact, 2, &rival)
+                    .await
+                    .unwrap(),
+                hylla_settings::SessionBind::Conflict { .. }
+            ),
+            "a landed first write retained the pin — the rival is refused"
+        );
+
+        // Inert guard (a Matched continuation) NEVER clears, even on failure.
+        SessionPinGuard::inert().settle(false).await;
+        assert!(
+            matches!(
+                gate.session_bind_or_check(&artifact, 2, &rival)
+                    .await
+                    .unwrap(),
+                hylla_settings::SessionBind::Conflict { .. }
+            ),
+            "an inert guard left the existing pin intact"
+        );
+    }
+
+    /// U4 finding 7 ACCEPTANCE gaps: a BOUND mode-2-only session (add_node, NO file)
+    /// → `hylla_gdd_abandon` wipes the working graph row AND clears the session
+    /// registry pin (`registry_cleared == true`) — the registry path exercised
+    /// THROUGH abandon (prior abandon tests ran UNBOUND, skipping the registry).
+    #[tokio::test]
+    async fn tools_gdd_abandon_mode2_bound_session_wipes_band_and_clears_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(dir.path());
+        let root = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        let db = SettingsDb::open_in_memory().await.unwrap();
+        db.trust_set(&root, TrustKind::Dir, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        seed_fixture_lsps(&db).await;
+        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let artifact = ArtifactRef::new("github.com/me/A", "main").unwrap();
+        let server = HyllaServer::new(bound_binding(&artifact, "sess-a"), Arc::new(storage))
+            .with_trust(TrustGate::new(db.clone()));
+
+        // Mode-2 add_node: binds the band (registry pin) + opens a file-less row.
+        server
+            .run_add_node(GraphEditAddNodeParams {
+                repo_path: dir.path().to_str().unwrap().to_string(),
+                corpus: false,
+                artifact_id: Some("github.com/me/A".into()),
+                branch: Some("main".into()),
+                segment: "meta/a".into(),
+                kind: "doc.Note".into(),
+                name: "n".into(),
+                content: None,
+            })
+            .await
+            .expect("mode-2 add_node binds the band");
+
+        let out = server
+            .run_gdd_abandon(GddAbandonParams {
+                repo_path: dir.path().to_str().unwrap().to_string(),
+                artifact_id: "github.com/me/A".into(),
+                branch: "main".into(),
+                force: false,
+            })
+            .await
+            .expect("mode-2 abandon");
+        assert!(out.nodes_removed >= 1, "the mode-2 working node was wiped");
+        assert!(
+            out.restored_paths.is_empty(),
+            "a file-less session restores no paths"
+        );
+        assert!(
+            out.registry_cleared,
+            "abandon cleared the bound session's band pin (registry path exercised)"
+        );
+    }
+
+    /// Mode-2 `add_node` params for the CR crash-recovery tests — a graph-only
+    /// working-band mint over a trusted repo path (no file leg, no bage fixture).
+    fn cr_add_node(repo_path: &str, artifact_id: &str, segment: &str) -> GraphEditAddNodeParams {
+        GraphEditAddNodeParams {
+            repo_path: repo_path.to_string(),
+            corpus: false,
+            artifact_id: Some(artifact_id.to_string()),
+            branch: Some("main".into()),
+            segment: segment.to_string(),
+            kind: "doc.Note".into(),
+            name: "n".into(),
+            content: None,
+        }
+    }
+
+    /// CR ACCEPTANCE (a)+(b) — the kill-mid-session simulation over TWO sequential
+    /// server instances sharing ONE file-backed corpus db (a crash = dropping
+    /// instance 1; the working GRAPH rows survive in the file, the in-process
+    /// adopted-band set does NOT). Instance 2, booting empty:
+    /// (a) its FIRST edit against the stranded band is a typed `StaleWorkingBand`
+    ///     (never a silent continuation);
+    /// (b) `hylla_gdd_resume` adopts the band, the next same-node edit lands at
+    ///     `max_seq + 1` (StaleSeq CAS, never a re-mint from 1), and
+    ///     `hylla_gdd_commit` promotes the WHOLE band (pre-crash + resumed rows).
+    #[tokio::test]
+    async fn tools_gdd_stale_band_refuses_then_resume_continues_and_commits_whole_band() {
+        let corpus_dir = tempfile::tempdir().unwrap();
+        let corpus_path = corpus_dir.path().join("hylla.db");
+        let repo = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(repo.path());
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let artifact = ArtifactRef::new("github.com/me/A", "main").unwrap();
+        let meta_a = NodeIdBuilder::new(&artifact).segment("meta/a").build();
+
+        // ---- Instance 1: open a fresh working band via a real mode-2 leg. ----
+        let (band, seq_a) = {
+            let storage = LibsqlStorage::open_local(&corpus_path).await.unwrap();
+            storage.ensure_schema().await.unwrap();
+            let s1 = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+                .with_trust(temp_trust().await);
+            let out = s1
+                .run_add_node(cr_add_node(&repo_path, "github.com/me/A", "meta/a"))
+                .await
+                .expect("instance 1 opens a fresh working band");
+            let s = Snapshot::new(out.snapshot);
+            (s.band(), s.seq())
+            // s1 "crashes" here: dropped mid-session, band left in the corpus file.
+        };
+
+        // ---- Instance 2: SAME corpus file, EMPTY adopted-band set. ----
+        let storage2 = LibsqlStorage::open_local(&corpus_path).await.unwrap();
+        let s2 = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage2))
+            .with_trust(temp_trust().await)
+            .with_commit_identity(commit_identity());
+
+        // (a) FIRST edit against the stranded band → typed StaleWorkingBand.
+        let err = s2
+            .run_add_node(cr_add_node(&repo_path, "github.com/me/A", "meta/b"))
+            .await
+            .expect_err("a restarted server must refuse the stranded band");
+        match &err {
+            GddToolError::StaleWorkingBand {
+                band: b,
+                rows,
+                max_seq,
+                ..
+            } => {
+                assert_eq!(*b, band, "reports the stranded band");
+                assert!(*rows >= 1, "reports the stranded row volume");
+                assert_eq!(*max_seq, seq_a, "reports the highest consumed seq");
+            }
+            other => panic!("expected StaleWorkingBand, got {other:?}"),
+        }
+
+        // (b) RESUME adopts the stranded band.
+        let resumed = s2
+            .run_gdd_resume(GddResumeParams {
+                artifact_id: "github.com/me/A".into(),
+                branch: "main".into(),
+            })
+            .await
+            .expect("resume adopts the stranded band");
+        assert_eq!(resumed.band, band);
+        assert_eq!(resumed.max_seq, seq_a);
+        assert_eq!(
+            resumed.next_seq,
+            seq_a + 1,
+            "next edit continues at max_seq+1"
+        );
+
+        // Post-resume, editing the SAME node advances it to max_seq+1 (StaleSeq
+        // CAS enforces the continuation, never a re-mint from seq 1).
+        let advanced = s2
+            .run_update_metadata(GraphEditUpdateMetadataParams {
+                repo_path: repo_path.clone(),
+                corpus: false,
+                artifact_id: Some("github.com/me/A".into()),
+                branch: Some("main".into()),
+                node_id: meta_a.to_string(),
+                name: Some("n2".into()),
+                content: None,
+            })
+            .await
+            .expect("post-resume edit proceeds (no stale refusal)");
+        assert_eq!(
+            Snapshot::new(advanced.snapshot).seq(),
+            seq_a + 1,
+            "the resumed edit lands at max_seq+1, never re-minting from 1"
+        );
+
+        // (b) COMMIT promotes the WHOLE band (graph-only: null git commit).
+        let committed = s2
+            .run_gdd_commit(commit_params(&artifact, &repo_path))
+            .await
+            .expect("commit promotes the resumed band");
+        assert!(
+            committed.commit.is_none(),
+            "a mode-2-only session promotes graph-only (no git commit)"
+        );
+        // The whole band promoted: the pre-crash node is now committed at HEAD and
+        // no working band remains.
+        let scope = Scope::Artifact(artifact.clone());
+        let head = s2
+            .storage()
+            .get_node(&scope, &meta_a)
+            .await
+            .expect("promoted");
+        assert!(
+            !head.version.version_start.is_working(),
+            "the resumed node promoted to a committed snapshot"
+        );
+        assert!(
+            s2.storage()
+                .working_band_state(&artifact)
+                .await
+                .unwrap()
+                .is_none(),
+            "no working band survives the commit"
+        );
+    }
+
+    /// MINOR band-ahead residual (sol r3 re-QA): a stranded working band `N` whose
+    /// committed head has advanced PAST it (`head_band > band` — the mode-2-only
+    /// crash whose clean git tree passed the dirty gate, then a re-ingest promoted
+    /// the artifact) is a NON-continuable resume. `hylla_gdd_resume` must fail LOUD
+    /// with `StrandedBandBehindHead` naming both bands + the single coherent remedy
+    /// (abandon) — NEVER report a `next_seq` for band `N` while the next edit would
+    /// mint at `head_band` and self-refuse on its second edit (NO SILENT CAPS).
+    #[tokio::test]
+    async fn tools_gdd_resume_rejects_a_stranded_band_behind_committed_head() {
+        use hylla_storage::ArtifactMeta;
+        let repo = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(repo.path());
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let artifact = ArtifactRef::new("github.com/me/A", "main").unwrap();
+
+        let storage = LibsqlStorage::open_in_memory().await.unwrap();
+        storage.ensure_schema().await.unwrap();
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage.clone()))
+            .with_trust(temp_trust().await);
+
+        // Strand a mode-2 working band at band 1 (fresh artifact, head 0 → working(1)).
+        let out = server
+            .run_add_node(cr_add_node(&repo_path, "github.com/me/A", "meta/a"))
+            .await
+            .expect("opens a fresh working band");
+        let stranded = Snapshot::new(out.snapshot);
+        assert_eq!(stranded.band(), 1, "stranded band is 1");
+
+        // A re-ingest advances the committed HEAD past the stranded band WITHOUT
+        // promoting its working rows (external-commit / re-ingest path): head → 2.
+        storage
+            .upsert_artifact(
+                &artifact,
+                &ArtifactMeta {
+                    display_name: "A".into(),
+                    latest_version: Snapshot::committed(2).unwrap(),
+                },
+            )
+            .await
+            .expect("committed head advances to band 2, leaving band-1 rows stranded");
+
+        // Resume must fail loud — the stranded band sits behind head, non-continuable.
+        let err = server
+            .run_gdd_resume(GddResumeParams {
+                artifact_id: "github.com/me/A".into(),
+                branch: "main".into(),
+            })
+            .await
+            .expect_err("resume refuses a band behind committed head");
+        match &err {
+            GddToolError::StrandedBandBehindHead {
+                band,
+                head_band,
+                rows,
+                ..
+            } => {
+                assert_eq!(*band, 1, "names the stranded band");
+                assert_eq!(*head_band, 2, "names the advanced committed head band");
+                assert!(*rows >= 1, "names the orphaned row volume");
+            }
+            other => panic!("expected StrandedBandBehindHead, got {other:?}"),
+        }
+    }
+
+    /// CR ACCEPTANCE (c) — the ABANDON remedy: a restarted server refuses the
+    /// stranded band, and `hylla_gdd_abandon` discards it clean (working rows
+    /// wiped), after which a fresh edit opens a new band normally.
+    #[tokio::test]
+    async fn tools_gdd_stale_band_abandon_discards_it_clean() {
+        let corpus_dir = tempfile::tempdir().unwrap();
+        let corpus_path = corpus_dir.path().join("hylla.db");
+        let repo = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(repo.path());
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let artifact = ArtifactRef::new("github.com/me/A", "main").unwrap();
+
+        // Instance 1 opens a band, then "crashes".
+        {
+            let storage = LibsqlStorage::open_local(&corpus_path).await.unwrap();
+            storage.ensure_schema().await.unwrap();
+            let s1 = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+                .with_trust(temp_trust().await);
+            s1.run_add_node(cr_add_node(&repo_path, "github.com/me/A", "meta/a"))
+                .await
+                .expect("instance 1 opens a working band");
+        }
+
+        // Instance 2 refuses the stranded band...
+        let storage2 = LibsqlStorage::open_local(&corpus_path).await.unwrap();
+        let s2 = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage2))
+            .with_trust(temp_trust().await);
+        let err = s2
+            .run_add_node(cr_add_node(&repo_path, "github.com/me/A", "meta/b"))
+            .await
+            .expect_err("stranded band refused");
+        assert!(matches!(err, GddToolError::StaleWorkingBand { .. }));
+
+        // ...then ABANDON discards it clean.
+        let out = s2
+            .run_gdd_abandon(GddAbandonParams {
+                repo_path: repo_path.clone(),
+                artifact_id: "github.com/me/A".into(),
+                branch: "main".into(),
+                force: false,
+            })
+            .await
+            .expect("abandon discards the stranded band");
+        assert!(out.nodes_removed >= 1, "the stranded working row was wiped");
+        assert!(
+            s2.storage()
+                .working_band_state(&artifact)
+                .await
+                .unwrap()
+                .is_none(),
+            "abandon leaves no working band"
+        );
+
+        // Post-abandon, a fresh edit opens a NEW band without a stale refusal.
+        s2.run_add_node(cr_add_node(&repo_path, "github.com/me/A", "meta/c"))
+            .await
+            .expect("a post-abandon edit opens a fresh band");
+    }
+
+    /// CR ACCEPTANCE (d) — a stranded band on ONE artifact never blocks a DIFFERENT
+    /// artifact: the adopted-band set is keyed per `(artifact, branch)`, so instance
+    /// 2 refuses artifact A's stranded band yet edits a fresh artifact B directly.
+    #[tokio::test]
+    async fn tools_gdd_stale_band_leaves_a_fresh_artifact_unaffected() {
+        let corpus_dir = tempfile::tempdir().unwrap();
+        let corpus_path = corpus_dir.path().join("hylla.db");
+        let repo = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(repo.path());
+        let repo_path = repo.path().to_str().unwrap().to_string();
+
+        // Instance 1 strands a band on artifact A, then "crashes".
+        {
+            let storage = LibsqlStorage::open_local(&corpus_path).await.unwrap();
+            storage.ensure_schema().await.unwrap();
+            let s1 = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+                .with_trust(temp_trust().await);
+            s1.run_add_node(cr_add_node(&repo_path, "github.com/me/A", "meta/a"))
+                .await
+                .expect("instance 1 strands a band on A");
+        }
+
+        let storage2 = LibsqlStorage::open_local(&corpus_path).await.unwrap();
+        let s2 = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage2))
+            .with_trust(temp_trust().await);
+
+        // A's stranded band is refused...
+        let err = s2
+            .run_add_node(cr_add_node(&repo_path, "github.com/me/A", "meta/b"))
+            .await
+            .expect_err("A's stranded band refused");
+        assert!(matches!(err, GddToolError::StaleWorkingBand { .. }));
+
+        // ...but a DIFFERENT artifact (never stranded) edits directly (A never
+        // reserved the trusted root, so B's TOFU bind does not collide).
+        s2.run_add_node(cr_add_node(&repo_path, "github.com/me/B", "meta/x"))
+            .await
+            .expect("a fresh artifact is unaffected by A's stranded band");
+    }
+
+    /// U4 finding 7 ACCEPTANCE gaps: a RIVAL identity cannot `hylla_gdd_abandon`
+    /// another session's band (docstring "a rival identity cannot discard another
+    /// session's band"), while the OWNING identity abandons AND clears its own pin.
+    #[tokio::test]
+    async fn tools_gdd_abandon_rejects_a_rival_session_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(dir.path());
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+        let path_str = path.to_str().unwrap().to_string();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
+
+        let concrete = LibsqlStorage::open_in_memory().await.expect("open");
+        concrete.ensure_schema().await.expect("schema");
+        concrete
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![n],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply committed node");
+        let storage: Arc<dyn hylla_storage::Storage> = Arc::new(concrete);
+
+        // ONE shared settings.db so both servers read/write the SAME registry rows.
+        let tdb = SettingsDb::open_in_memory().await.expect("settings db");
+        let canon = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        tdb.trust_set(
+            &Utf8PathBuf::from_path_buf(canon).unwrap(),
+            TrustKind::Dir,
+            TrustDecision::Trusted,
+        )
+        .await
+        .expect("trust temp dir");
+        seed_fixture_lsps(&tdb).await;
+
+        let server_a = HyllaServer::new(bound_binding(&artifact, "sess-a"), storage.clone())
+            .with_trust(TrustGate::new(tdb.clone()))
+            .with_commit_identity(commit_identity());
+        let server_b = HyllaServer::new(bound_binding(&artifact, "sess-b"), storage.clone())
+            .with_trust(TrustGate::new(tdb.clone()))
+            .with_commit_identity(commit_identity());
+
+        // sess-a's edit BINDS the band.
+        server_a
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return }".into(),
+                },
+            ))
+            .await
+            .expect("sess-a binds the band");
+
+        // sess-b (rival) cannot ABANDON sess-a's band — refused BEFORE any restore.
+        let err = server_b
+            .run_gdd_abandon(abandon_params(&artifact, &repo(&dir)))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, GddToolError::SessionIdentityMismatch(_)),
+            "a rival identity's abandon is refused, got {err}"
+        );
+
+        // sess-a abandons its OWN band and clears the pin.
+        let out = server_a
+            .run_gdd_abandon(abandon_params(&artifact, &repo(&dir)))
+            .await
+            .expect("sess-a abandons its own band");
+        assert!(
+            out.registry_cleared,
+            "the owning identity's abandon cleared its session pin"
+        );
+    }
+
+    /// sol F4 (DL-84 S2): `hylla_gdd_resume` is now session-identity gated exactly
+    /// like abandon — a RIVAL identity cannot clear a LIVE session's pin and hijack
+    /// its band under the guise of crash recovery. sess-a binds the band; sess-b's
+    /// resume is a LOUD `SessionIdentityMismatch`; sess-a resumes its OWN band.
+    #[tokio::test]
+    async fn tools_gdd_resume_rejects_a_rival_session_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(dir.path());
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+        let path_str = path.to_str().unwrap().to_string();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
+
+        let concrete = LibsqlStorage::open_in_memory().await.expect("open");
+        concrete.ensure_schema().await.expect("schema");
+        concrete
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![n],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply committed node");
+        let storage: Arc<dyn hylla_storage::Storage> = Arc::new(concrete);
+
+        // ONE shared settings.db so both servers read/write the SAME registry rows.
+        let tdb = SettingsDb::open_in_memory().await.expect("settings db");
+        let canon = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        tdb.trust_set(
+            &Utf8PathBuf::from_path_buf(canon).unwrap(),
+            TrustKind::Dir,
+            TrustDecision::Trusted,
+        )
+        .await
+        .expect("trust temp dir");
+        seed_fixture_lsps(&tdb).await;
+
+        let server_a = HyllaServer::new(bound_binding(&artifact, "sess-a"), storage.clone())
+            .with_trust(TrustGate::new(tdb.clone()))
+            .with_commit_identity(commit_identity());
+        let server_b = HyllaServer::new(bound_binding(&artifact, "sess-b"), storage.clone())
+            .with_trust(TrustGate::new(tdb.clone()))
+            .with_commit_identity(commit_identity());
+
+        // sess-a's edit BINDS the band (opens a working band + pins its identity).
+        server_a
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return }".into(),
+                },
+            ))
+            .await
+            .expect("sess-a binds the band");
+
+        // sess-b (rival) cannot RESUME sess-a's live band — refused, pin untouched.
+        let err = server_b
+            .run_gdd_resume(GddResumeParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, GddToolError::SessionIdentityMismatch(_)),
+            "a rival identity's resume is refused, got {err}"
+        );
+
+        // sess-a resumes its OWN band (same identity → Matched → proceeds).
+        let resumed = server_a
+            .run_gdd_resume(GddResumeParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+            })
+            .await
+            .expect("the owning identity resumes its own band");
+        assert!(resumed.rows >= 1, "resume reports the inherited rows");
+    }
+
+    /// sol F5 (CR ACCEPTANCE (a), PRODUCTION SHAPE): a BOUND serve that crashes
+    /// mid-session leaves its working band AND its session-identity pin in the
+    /// SHARED `settings.db`. A restart under the SAME lagom-pinned identity (the
+    /// real recovery shape — the policy re-mints the same fixed identity) MUST
+    /// surface the typed `StaleWorkingBand` (+ resume|abandon remedies), NOT have
+    /// it masked by `SessionIdentityMismatch`: `enforce_write_session` MATCHES the
+    /// retained pin (inert guard) → `guard_fresh_or_adopted_band` fires. Closes the
+    /// finding that the wire contract was only exercised on UNBOUND fresh-db
+    /// servers, never the bound shape production actually runs.
+    #[tokio::test]
+    async fn tools_gdd_stale_band_surfaces_under_a_bound_same_identity_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(dir.path());
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+        let path_str = path.to_str().unwrap().to_string();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
+
+        let concrete = LibsqlStorage::open_in_memory().await.expect("open");
+        concrete.ensure_schema().await.expect("schema");
+        concrete
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![n],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply committed node");
+        let storage: Arc<dyn hylla_storage::Storage> = Arc::new(concrete);
+
+        // ONE shared settings.db: the crashed session's pin persists the restart.
+        let tdb = SettingsDb::open_in_memory().await.expect("settings db");
+        let canon = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        tdb.trust_set(
+            &Utf8PathBuf::from_path_buf(canon).unwrap(),
+            TrustKind::Dir,
+            TrustDecision::Trusted,
+        )
+        .await
+        .expect("trust temp dir");
+        seed_fixture_lsps(&tdb).await;
+
+        // Instance 1 (bound, sess-a): edit opens a working band + pins, then crashes.
+        {
+            let s1 = HyllaServer::new(bound_binding(&artifact, "sess-a"), storage.clone())
+                .with_trust(TrustGate::new(tdb.clone()))
+                .with_commit_identity(commit_identity());
+            s1.run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return }".into(),
+                },
+            ))
+            .await
+            .expect("sess-a opens a working band");
+            // s1 dropped here: working band + pin survive in the shared dbs.
+        }
+
+        // Instance 2 (bound, SAME sess-a identity — policy re-mint), EMPTY adopted set.
+        let s2 = HyllaServer::new(bound_binding(&artifact, "sess-a"), storage.clone())
+            .with_trust(TrustGate::new(tdb.clone()))
+            .with_commit_identity(commit_identity());
+        let err = s2
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return 0 }".into(),
+                },
+            ))
+            .await
+            .unwrap_err();
+        match &err {
+            GddToolError::StaleWorkingBand { rows, .. } => {
+                assert!(*rows >= 1, "reports the stranded rows + remedies payload");
+            }
+            other => panic!(
+                "a bound same-identity restart must surface StaleWorkingBand \
+                 (never mask it as SessionIdentityMismatch), got {other:?}"
+            ),
+        }
+
+        // The remedy chains too: same-identity resume adopts the stranded band.
+        let resumed = s2
+            .run_gdd_resume(GddResumeParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+            })
+            .await
+            .expect("same-identity resume adopts the band");
+        assert!(resumed.rows >= 1);
+    }
+
+    /// D7/D8 SESSION REGISTRY (DL-82(5) full equality): two BOUND servers sharing
+    /// one storage + one settings.db but PINNED to DIFFERENT session identities —
+    /// the first identity's edit binds the band; the SECOND (rival) identity's
+    /// write to the SAME band is a LOUD `SessionIdentityMismatch` BEFORE any
+    /// mutation (the DL-84 S2 cross-shadow-session clobber), while the FIRST
+    /// identity continues freely.
+    #[tokio::test]
+    async fn tools_gdd_write_rejects_a_rival_session_identity_on_the_same_band() {
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(dir.path());
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+        let path_str = path.to_str().unwrap().to_string();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
+
+        // Shared storage (ensure_schema on the concrete type BEFORE the dyn coerce).
+        let concrete = LibsqlStorage::open_in_memory().await.expect("open");
+        concrete.ensure_schema().await.expect("schema");
+        concrete
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![n],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply committed node");
+        let storage: Arc<dyn hylla_storage::Storage> = Arc::new(concrete);
+
+        // ONE shared settings.db so both servers read/write the SAME registry rows.
+        let tdb = SettingsDb::open_in_memory().await.expect("settings db");
+        let canon = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        tdb.trust_set(
+            &Utf8PathBuf::from_path_buf(canon).unwrap(),
+            TrustKind::Dir,
+            TrustDecision::Trusted,
+        )
+        .await
+        .expect("trust temp dir");
+        seed_fixture_lsps(&tdb).await;
+
+        let server_a = HyllaServer::new(bound_binding(&artifact, "sess-a"), storage.clone())
+            .with_trust(TrustGate::new(tdb.clone()));
+        let server_b = HyllaServer::new(bound_binding(&artifact, "sess-b"), storage.clone())
+            .with_trust(TrustGate::new(tdb.clone()));
+
+        // sess-a's first write BINDS the band to identity sess-a.
+        server_a
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return }".into(),
+                },
+            ))
+            .await
+            .expect("sess-a binds the band");
+
+        // sess-b (a RIVAL identity) writing the SAME band is refused LOUD.
+        let err = server_b
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { rival }".into(),
+                },
+            ))
+            .await
+            .unwrap_err();
+        match err {
+            GddToolError::SessionIdentityMismatch(info) => {
+                assert_eq!(info.bound_session.as_deref(), Some("sess-a"));
+                assert_eq!(info.presented_session.as_deref(), Some("sess-b"));
+            }
+            other => panic!("expected SessionIdentityMismatch, got {other}"),
+        }
+
+        // sess-a CONTINUES (its identity matches the pin — a legitimate re-write).
+        server_a
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return 2 }".into(),
+                },
+            ))
+            .await
+            .expect("sess-a's own continuation is accepted");
     }
 
     /// DIRTY TREE: a path dirty OUTSIDE the session set is a LOUD reject listing
@@ -6278,6 +9136,305 @@ mod tests {
             .expect("create leg");
     }
 
+    // ---- L2 (DL-40) LSP refusal gate — REVERSED matrix ------------------
+    // Doc-class targets (Text fallback + Markdown) are EXEMPT and PROCEED; a
+    // CODE-language write leg with NO configured LSP refuses typed. `temp_trust`
+    // registers `go`/`rust` but NOT `python`, so `.py` is the missing-LSP probe.
+
+    /// L2 classification unit (DL-60 fork 8): the post-trust
+    /// [`HyllaServer::lsp_gate`] EXEMPTS every doc-class target — the Text fallback
+    /// (`.txt`, `LICENSE`, `Dockerfile`, `.xyz`/unregistered) AND Markdown (`.md`) —
+    /// AND every CONFIG grammar (`.toml`/`.yml`/`.yaml`/`.json`/`.xml`/`Makefile`,
+    /// which parse structurally through bage but need no server), PASSES a code
+    /// language with a registered server (`.go`), but REFUSES a code language whose
+    /// L1 row is missing (`.py` → `python`) with a typed [`McpError::LspUnavailable`]
+    /// naming the language. The seeded L1 registry holds ONLY `go`/`rust`/`bash`
+    /// (`seed_fixture_lsps`), so the config-grammar passes PROVE grammar-only
+    /// exemption — toml/yaml/json/xml/makefile have NO registered server.
+    #[tokio::test]
+    async fn tools_gdd_lsp_gate_exempts_doc_and_config_and_refuses_missing_code_lsp() {
+        let server = empty_server(ScopeBinding::unrestricted()).await;
+        // Doc-class + config-grammar + registered-code paths PASS.
+        for ok in [
+            // doc-class (Text fallback + Markdown)
+            "/w/notes.txt",
+            "/w/LICENSE",
+            "/w/Dockerfile",
+            "/w/notes.xyz",
+            "/w/README.md",
+            // config grammars — grammar-only, NO server registered (the BLOCKER fix)
+            "/w/Cargo.toml",
+            "/w/ci.yml",
+            "/w/compose.yaml",
+            "/w/pkg.json",
+            "/w/pom.xml",
+            "/w/Makefile",
+            // code language WITH a registered server
+            "/w/main.go",
+        ] {
+            assert!(server.lsp_gate(ok).await.is_ok(), "{ok} must pass the gate");
+        }
+        // A code language with NO registered server REFUSES, naming it.
+        match server.lsp_gate("/w/main.py").await {
+            Err(GddToolError::Scope(McpError::LspUnavailable { path, language })) => {
+                assert_eq!(path, "/w/main.py");
+                assert_eq!(language, "python");
+            }
+            other => panic!("missing-lsp code path must refuse LspUnavailable, got {other:?}"),
+        }
+    }
+
+    /// L2 acceptance (reversed): a region edit on a CODE path whose language has NO
+    /// configured LSP (`.py` → `python`, unregistered) refuses with the typed
+    /// `LspUnavailable` AFTER the trust gate, touching NEITHER disk (bytes
+    /// unchanged) NOR graph (locator's region_hash and band intact).
+    #[tokio::test]
+    async fn tools_gdd_edit_region_missing_code_lsp_refuses_touching_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mod.py");
+        std::fs::write(&path, SRC).unwrap();
+        let path_str = path.to_str().unwrap().to_string();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("mod.py/a").build();
+        // A byte-addressable code node whose language (`python`) has no L1 row.
+        let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
+        let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
+
+        let err = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "def a(): return".into(),
+                },
+            ))
+            .await
+            .expect_err("code edit with no configured LSP must refuse");
+        assert!(
+            matches!(
+                err,
+                GddToolError::Scope(McpError::LspUnavailable { ref language, .. }) if language == "python"
+            ),
+            "{err:?}"
+        );
+
+        // Nothing touched: disk bytes AND the graph locator are byte-identical.
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            SRC,
+            "disk untouched"
+        );
+        let after = server.storage().get_node(&scope, &id).await.unwrap();
+        assert_eq!(
+            after.core.locator.as_ref().unwrap().region_hash.as_str(),
+            REGION_HASH,
+            "graph locator untouched"
+        );
+        assert_eq!(
+            after.version.version_start,
+            Snapshot::new(1),
+            "band untouched"
+        );
+    }
+
+    /// L2 acceptance (reversed): a `create_file` on a DOC-CLASS Text path
+    /// (`notes.txt`) PROCEEDS in bage whole-file mode — the file lands on disk and
+    /// a `doc.File` whole-file node is minted (G12 dogfood: plain files writable).
+    #[tokio::test]
+    async fn tools_gdd_create_file_on_text_path_proceeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        let path_str = path.to_str().unwrap().to_string();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let server = empty_server(ScopeBinding::unrestricted()).await;
+
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: path_str.clone(),
+                    content: "just some notes\n".to_string(),
+                },
+            ))
+            .await
+            .expect("doc-class text create must proceed");
+
+        assert!(path.exists(), "text file created on disk");
+        let id = NodeIdBuilder::new(&artifact)
+            .segment(path_str.as_str())
+            .build();
+        let minted = server
+            .storage()
+            .get_node(&scope, &id)
+            .await
+            .expect("whole-file node minted");
+        assert_eq!(minted.core.kind.as_str(), "doc.File", "minted as doc.File");
+    }
+
+    /// L2 acceptance (DL-60 fork 8, the BLOCKER): a `create_file` on a CONFIG
+    /// grammar (`Cargo.toml` → `toml`) PROCEEDS with NO registered LSP — the seeded
+    /// registry holds only `go`/`rust`/`bash`, so a code-gate would have refused.
+    /// Config grammars edit grammar-only: the file lands on disk and a `code.File`
+    /// structural whole-file node is minted (Makefile/*.toml/*.yml NOT
+    /// un-editable-forever).
+    #[tokio::test]
+    async fn tools_gdd_create_file_on_config_grammar_proceeds_without_lsp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Cargo.toml");
+        let path_str = path.to_str().unwrap().to_string();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let server = empty_server(ScopeBinding::unrestricted()).await;
+
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: path_str.clone(),
+                    content: "[package]\nname = \"x\"\n".to_string(),
+                },
+            ))
+            .await
+            .expect("config-grammar create must proceed without a registered LSP");
+
+        assert!(path.exists(), "config file created on disk");
+        let id = NodeIdBuilder::new(&artifact)
+            .segment(path_str.as_str())
+            .build();
+        let minted = server
+            .storage()
+            .get_node(&scope, &id)
+            .await
+            .expect("whole-file node minted for the config grammar");
+        assert_eq!(
+            minted.core.kind.as_str(),
+            "code.File",
+            "config grammar mints a code.File structural node (LSP-exempt, not doc)"
+        );
+    }
+
+    /// L2 acceptance (reversed): a `create_file` on a CODE path whose language has
+    /// NO configured LSP (`main.py` → `python`) refuses (`LspUnavailable`) AFTER
+    /// the trust gate and BEFORE bage writes bytes — no file, no node.
+    #[tokio::test]
+    async fn tools_gdd_create_file_missing_code_lsp_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.py");
+        let path_str = path.to_str().unwrap().to_string();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let server = empty_server(ScopeBinding::unrestricted()).await;
+
+        let err = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::CreateFile {
+                    path: path_str.clone(),
+                    content: "def a(): pass\n".to_string(),
+                },
+            ))
+            .await
+            .expect_err("code create with no configured LSP must refuse");
+        assert!(
+            matches!(
+                err,
+                GddToolError::Scope(McpError::LspUnavailable { ref language, .. }) if language == "python"
+            ),
+            "{err:?}"
+        );
+        assert!(!path.exists(), "no file created on disk");
+        let id = NodeIdBuilder::new(&artifact)
+            .segment(path_str.as_str())
+            .build();
+        assert!(
+            server.storage().get_node(&scope, &id).await.is_err(),
+            "no node minted"
+        );
+    }
+
+    /// L2 acceptance (c, unchanged): `delete_file` makes NO structural claim
+    /// (whole-file, hash-gated) and is NOT LSP-gated — deleting a `.txt`
+    /// (Text-fallback) node still works: the file unlinks and the graph row closes.
+    #[tokio::test]
+    async fn tools_gdd_delete_file_on_text_path_is_not_lsp_gated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        // bage's raw_hash is content-addressed (path-independent), so a Text file
+        // holding SRC has the SAME raw hash the .go fixture computed.
+        std::fs::write(&path, SRC).unwrap();
+        let path_str = path.to_str().unwrap().to_string();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment(&path_str).build();
+        // Seed a committed whole-file text node directly.
+        let n = node(id.clone(), scope.clone(), &path_str, "doc.File");
+        let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
+
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::DeleteFile {
+                    path: path_str.clone(),
+                    expected_raw_hash: RAW_HASH.to_string(),
+                },
+            ))
+            .await
+            .expect("delete of a text file is not lsp-gated");
+
+        assert!(!path.exists(), "text file unlinked");
+        assert!(
+            server.storage().get_node(&scope, &id).await.is_err(),
+            "text node closed (absent at HEAD)"
+        );
+    }
+
+    /// L2 (reversed): `move_file` LSP-gates ONLY the DESTINATION (it mints a
+    /// code-kind node, like `create`). A relocate to a CODE dest whose language has
+    /// no configured LSP (`b.py` → `python`) refuses (`LspUnavailable`) AFTER the
+    /// trust gates and BEFORE any coordinator/disk op — SOURCE left in place, dest
+    /// never created.
+    #[tokio::test]
+    async fn tools_gdd_move_file_destination_missing_code_lsp_refuses_source_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("a.go");
+        let to = dir.path().join("b.py");
+        let from_str = from.to_str().unwrap().to_string();
+        let to_str = to.to_str().unwrap().to_string();
+
+        let artifact = artifact();
+        let server = empty_server(ScopeBinding::unrestricted()).await;
+        // A real graphed-and-on-disk source in a REGISTERED language (`go`).
+        create(&server, &artifact, &from_str, SRC).await;
+
+        let err = server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::MoveFile {
+                    from: from_str.clone(),
+                    to: to_str.clone(),
+                    expected_raw_hash: RAW_HASH.to_string(),
+                },
+            ))
+            .await
+            .expect_err("move to a code dest with no configured LSP must refuse");
+        assert!(
+            matches!(
+                err,
+                GddToolError::Scope(McpError::LspUnavailable { ref language, .. }) if language == "python"
+            ),
+            "{err:?}"
+        );
+        assert!(from.exists(), "source not relocated");
+        assert!(!to.exists(), "missing-lsp destination never created");
+    }
+
     /// `create_file` lands the new bytes on disk AND mints a whole-file graph
     /// node (kind classified from the path) in the same call — opened at the
     /// mid-session WORKING band `working(head_band, 1)` (DL-9/DL-11), so it is
@@ -8092,6 +11249,7 @@ mod tests {
         )
         .await
         .unwrap();
+        seed_fixture_lsps(&db).await;
 
         let artifact = artifact();
         let storage = LibsqlStorage::open_in_memory().await.unwrap();
@@ -8135,6 +11293,7 @@ mod tests {
         if let Some(art) = bound {
             assert!(db.trust_bind(&canon, art).await.unwrap(), "pre-bind");
         }
+        seed_fixture_lsps(&db).await;
         let storage = LibsqlStorage::open_in_memory().await.unwrap();
         storage.ensure_schema().await.unwrap();
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
@@ -8317,10 +11476,10 @@ mod tests {
         );
 
         // A's write FAILS pre-mutation → settle-as-release. Binding SURVIVES for B.
+        let guard_a = ReservationGuard::new(server.trust().cloned(), art.clone(), vec![res_a]);
         let _ = server
             .settle_reservations(
-                &[&res_a],
-                &art,
+                guard_a,
                 false,
                 Err::<(), _>(GddToolError::CommitIdentityUnset),
             )
@@ -8334,8 +11493,9 @@ mod tests {
         );
 
         // B succeeds durably → permanent pin; a rival C is then locked out.
+        let guard_b = ReservationGuard::new(server.trust().cloned(), art.clone(), vec![res_b]);
         let _ = server
-            .settle_reservations(&[&res_b], &art, false, Ok::<(), GddToolError>(()))
+            .settle_reservations(guard_b, false, Ok::<(), GddToolError>(()))
             .await;
         let art_c = ArtifactRef::new("github.com/me/C", "main").unwrap();
         let err = server
@@ -8427,13 +11587,9 @@ mod tests {
         let res = server.reserve(plan, &art).await.unwrap();
         assert!(matches!(res, TofuReservation::Held(_)), "A pinned the root");
 
+        let guard = ReservationGuard::new(server.trust().cloned(), art.clone(), vec![res]);
         let settled = server
-            .settle_reservations(
-                &[&res],
-                &art,
-                true,
-                Err::<(), _>(GddToolError::CommitIdentityUnset),
-            )
+            .settle_reservations(guard, true, Err::<(), _>(GddToolError::CommitIdentityUnset))
             .await;
         assert!(
             matches!(settled, Err(GddToolError::CommitIdentityUnset)),
@@ -8456,10 +11612,10 @@ mod tests {
         let plan2 = server2.trust_gate(&path2, &art).await.unwrap();
         let res2 = server2.reserve(plan2, &art).await.unwrap();
         assert!(matches!(res2, TofuReservation::Held(_)));
+        let guard2 = ReservationGuard::new(server2.trust().cloned(), art.clone(), vec![res2]);
         let _ = server2
             .settle_reservations(
-                &[&res2],
-                &art,
+                guard2,
                 false,
                 Err::<(), _>(GddToolError::CommitIdentityUnset),
             )
@@ -8593,12 +11749,13 @@ mod tests {
             .await
             .expect("pre-consume the reserve");
 
+        let reservation_guard =
+            ReservationGuard::new(server.trust().cloned(), art.clone(), vec![res]);
         let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let _guard = tracing::subscriber::set_default(ErrorFlag(flag.clone()));
         let settled = server
             .settle_reservations(
-                &[&res],
-                &art,
+                reservation_guard,
                 true, // durable_mutation ⇒ RETAIN, so settle is ATTEMPTED
                 Err::<(), _>(GddToolError::CommitIdentityUnset),
             )
@@ -10664,5 +13821,201 @@ mod tests {
             Snapshot::committed(3).unwrap().value(),
             "the bound-created node promoted into committed(3)"
         );
+    }
+
+    // ---- DL-86 U3: ReservationGuard cancellation drop-guard ----
+    //
+    // COVERAGE NOTE (findings 2/7): these tests construct + Drop a real
+    // `ReservationGuard` over a REAL settings.db-backed `TrustGate` on a
+    // hand-acquired reserve, exercising the EXACT terminal logic an rmcp future
+    // abort triggers — the guard's `Drop` IS the abort mechanism, so the Drop
+    // paths (pre-mutation release / post-durable settle / disarm no-op /
+    // multi-reserve / no-runtime) are the faithful coverage of the cancellation
+    // class. A full end-to-end `JoinHandle::abort` of a live `run_*` leg is NOT
+    // added: on the local libsql adapter every in-leg await is sync-in-poll (never
+    // parks), so `abort()` cannot deterministically land at a chosen hold-point —
+    // it either drops the future before the pin is taken (no-op) or after the leg
+    // completes (nothing to abort). A deterministic leg-abort test needs a
+    // production hold-point seam (test-only await injection), which would pollute
+    // the leg hot path; it is deferred with the reserve-window redesign (AF
+    // DropGuard-4). The arming/mark_landed placement the leg wiring adds is
+    // covered structurally instead: mark_landed now precedes every durable await
+    // (finding 5), asserted by the compile-time ordering in each leg body.
+
+    /// `(reserve_refs, bound_durable, artifact_id)` for the canonical trusted
+    /// `root`, read from the real settings.db.
+    async fn reserve_state(db: &SettingsDb, root: &Utf8Path) -> (i64, bool, Option<String>) {
+        let listing = db.trust_list(None).await.expect("trust_list");
+        let row = listing
+            .items
+            .iter()
+            .find(|p| p.path == root)
+            .expect("trusted row present");
+        (row.reserve_refs, row.bound_durable, row.artifact_id.clone())
+    }
+
+    /// Polls [`reserve_state`] until `pred(refs, durable)` holds or a bounded
+    /// deadline elapses — the guard's Drop spawns cleanup asynchronously, so the
+    /// db state settles a few runtime polls later (each `sleep` yields to the
+    /// current-thread runtime, letting the spawned task run).
+    async fn await_reserve_state(
+        db: &SettingsDb,
+        root: &Utf8Path,
+        pred: impl Fn(i64, bool) -> bool,
+    ) -> (i64, bool, Option<String>) {
+        for _ in 0..200 {
+            let s = reserve_state(db, root).await;
+            if pred(s.0, s.1) {
+                return s;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        reserve_state(db, root).await
+    }
+
+    /// A real settings.db with a canonical trusted `root` ALREADY acquired
+    /// (`reserve_refs = 1`, TOFU-bound to `art`). Returns a db observer handle
+    /// plus a gate CLONE over the SAME (Arc-backed) connection, the canonical
+    /// root, and the artifact.
+    async fn acquired_root(art: &str) -> (SettingsDb, TrustGate, Utf8PathBuf, ArtifactRef) {
+        let dir = tempfile::tempdir().expect("tmp");
+        let canon = Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        db.trust_set(&canon, TrustKind::Dir, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        db.trust_acquire_first_write(&canon, art).await.unwrap();
+        let gate = TrustGate::new(db.clone());
+        // `dir` may drop: the trust rows live in the in-memory db and the
+        // release/settle paths key on the path STRING (no filesystem access).
+        (db, gate, canon, ArtifactRef::new(art, "main").unwrap())
+    }
+
+    /// Abort BEFORE any durable mutation (`landed` unset): the guard's Drop
+    /// RELEASES the held reserve — `reserve_refs` returns to 0 and the
+    /// non-durable root unbinds, exactly as a pre-mutation settle would. Proves
+    /// an rmcp future abort in the reserve->settle window never leaks a pin.
+    #[tokio::test]
+    async fn reservation_guard_abort_pre_mutation_releases() {
+        let (db, gate, root, artifact) = acquired_root("github.com/me/A").await;
+        assert_eq!(reserve_state(&db, &root).await.0, 1, "acquired refs=1");
+        {
+            let _guard = ReservationGuard::new(
+                Some(gate),
+                artifact,
+                vec![TofuReservation::Held(root.clone())],
+            );
+            // No mark_landed, no disarm — the pure cancellation path.
+        } // Drop spawns the release.
+        let (refs, durable, bound) = await_reserve_state(&db, &root, |r, _| r == 0).await;
+        assert_eq!(refs, 0, "abort released the pin");
+        assert!(!durable, "released, not durable");
+        assert_eq!(bound, None, "non-durable release unbound the root");
+    }
+
+    /// Abort AFTER a durable mutation (`landed` set): the guard's Drop PROMOTES
+    /// the held reserve — `bound_durable` becomes true, `reserve_refs` returns to
+    /// 0, and the binding is RETAINED. A landed edit's pin is never handed to a
+    /// rival.
+    #[tokio::test]
+    async fn reservation_guard_abort_post_durable_settles() {
+        let (db, gate, root, artifact) = acquired_root("github.com/me/A").await;
+        {
+            let guard = ReservationGuard::new(
+                Some(gate),
+                artifact,
+                vec![TofuReservation::Held(root.clone())],
+            );
+            guard.mark_landed();
+        }
+        let (refs, durable, bound) = await_reserve_state(&db, &root, |_, d| d).await;
+        assert!(durable, "landed abort promoted the pin to durable");
+        assert_eq!(refs, 0, "in-flight ref consumed");
+        assert_eq!(
+            bound.as_deref(),
+            Some("github.com/me/A"),
+            "binding retained"
+        );
+    }
+
+    /// A DISARMED guard (the normal settle owns the terminal decision) does
+    /// NOTHING on Drop: the ref is left exactly as the settle left it (here still
+    /// 1, untouched), never a double release/settle.
+    #[tokio::test]
+    async fn reservation_guard_disarm_is_noop() {
+        let (db, gate, root, artifact) = acquired_root("github.com/me/A").await;
+        {
+            let guard = ReservationGuard::new(
+                Some(gate),
+                artifact,
+                vec![TofuReservation::Held(root.clone())],
+            );
+            guard.mark_landed();
+            guard.disarm();
+        }
+        // Let any (erroneously) spawned task run, then assert the ref is untouched.
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        let (refs, durable, _) = reserve_state(&db, &root).await;
+        assert_eq!(refs, 1, "disarmed guard left the ref untouched");
+        assert!(!durable, "disarmed guard performed no settle");
+    }
+
+    /// A MULTI-reservation leg (`move_file` / `update_metadata`) wraps BOTH pins
+    /// in ONE guard: an abort releases EVERY held reserve, not just the first
+    /// (sol r3 finding 6's settle loop, now on the cancellation path too).
+    #[tokio::test]
+    async fn reservation_guard_abort_releases_all_reservations() {
+        let (db, gate, root_a, artifact) = acquired_root("github.com/me/A").await;
+        let dir_b = tempfile::tempdir().unwrap();
+        let root_b =
+            Utf8PathBuf::from_path_buf(std::fs::canonicalize(dir_b.path()).unwrap()).unwrap();
+        db.trust_set(&root_b, TrustKind::Dir, TrustDecision::Trusted)
+            .await
+            .unwrap();
+        db.trust_acquire_first_write(&root_b, "github.com/me/A")
+            .await
+            .unwrap();
+        assert_eq!(
+            reserve_state(&db, &root_b).await.0,
+            1,
+            "second root acquired"
+        );
+        {
+            let _guard = ReservationGuard::new(
+                Some(gate),
+                artifact,
+                vec![
+                    TofuReservation::Held(root_a.clone()),
+                    TofuReservation::Held(root_b.clone()),
+                ],
+            );
+        }
+        let a = await_reserve_state(&db, &root_a, |r, _| r == 0).await;
+        let b = await_reserve_state(&db, &root_b, |r, _| r == 0).await;
+        assert_eq!(a.0, 0, "first pin released on abort");
+        assert_eq!(b.0, 0, "second pin released on abort");
+    }
+
+    /// Dropped with NO tokio runtime to spawn cleanup (a sync teardown): the
+    /// guard does NOT panic — it emits the LOUD `tracing::error` and leaves the
+    /// conservative-safe `reserve_refs > 0` residue (crash-equivalent; trust
+    /// repair reclaims). Locks the graceful no-runtime branch.
+    #[test]
+    fn reservation_guard_no_runtime_does_not_panic() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (db, gate, root, artifact) = rt.block_on(acquired_root("github.com/me/A"));
+        // Build + drop OUTSIDE any runtime context: `Handle::try_current()` = Err.
+        let guard = ReservationGuard::new(
+            Some(gate),
+            artifact,
+            vec![TofuReservation::Held(root.clone())],
+        );
+        drop(guard); // No current runtime → tracing::error, no spawn, no panic.
+        let (refs, durable, _) = rt.block_on(reserve_state(&db, &root));
+        assert_eq!(
+            refs, 1,
+            "no-runtime drop cannot clean up; ref conservatively kept"
+        );
+        assert!(!durable);
     }
 }

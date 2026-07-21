@@ -172,16 +172,21 @@ pub struct ShadowSessionIdentity {
 }
 
 impl ShadowSessionIdentity {
-    /// HOLLOW = carries NO discriminating id (both `session_id` and `shadow_id`
-    /// `None`). A hollow identity pins nothing — structurally indistinguishable
-    /// from an unpinned write — so the authority-write gate
+    /// HOLLOW = carries NO discriminating id: both `session_id` and `shadow_id`
+    /// absent OR blank/whitespace-only. A hollow identity pins nothing —
+    /// structurally indistinguishable from an unpinned write — so the
+    /// authority-write gate
     /// ([`crate::authority_gate::enforce_write_authority`], D4a) treats it as
     /// ABSENT and refuses ([`crate::error::McpError::WriteIdentityRequired`]).
-    /// Non-hollow = at least one id pins a concrete session/shadow band the agent
-    /// cannot forge. Single-sourced HERE so the gate never re-derives the
-    /// predicate (a `Some(all-None)` shape must never satisfy the presence gate).
+    /// Non-hollow = at least one id pins a concrete, NON-BLANK session/shadow band
+    /// the agent cannot forge. A blank/whitespace id (`Some("")`, `Some("  ")`) is
+    /// treated as absent: it cannot discriminate a band, and two blank-id spawns
+    /// would otherwise compare EQUAL and share a band — so it must FAIL the
+    /// presence gate, never silently satisfy it (validate-at-bind reject).
+    /// Single-sourced HERE so the gate never re-derives the predicate.
     pub fn is_hollow(&self) -> bool {
-        self.session_id.is_none() && self.shadow_id.is_none()
+        let blank = |v: &Option<String>| v.as_deref().is_none_or(|s| s.trim().is_empty());
+        blank(&self.session_id) && blank(&self.shadow_id)
     }
 }
 

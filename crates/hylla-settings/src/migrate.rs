@@ -7,10 +7,11 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! Six versions today (v1 base tables, v2 `trusted_paths`, v3
+//! Eight versions today (v1 base tables, v2 `trusted_paths`, v3
 //! `workflow_events`, v4 `lsp_servers`, v5 `trusted_paths.artifact_id`
 //! target-binding, v6 `trusted_paths.reserve_refs` + `.bound_durable`
-//! refcounted first-write reserves). Each future change appends a `DDL_V{n}`
+//! refcounted first-write reserves, v7 `gdd_sessions` identity registry, v8
+//! `gdd_sessions.generation` owner token). Each future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
 //! later reshapes are new steps, never edits to an old block.
@@ -20,7 +21,7 @@ use libsql::Connection;
 use crate::SettingsError;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch`. The `user_version` stamp is a SEPARATE `execute_batch`
@@ -239,6 +240,40 @@ UPDATE trusted_paths SET bound_durable = 1 WHERE artifact_id IS NOT NULL;
 COMMIT;
 "#;
 
+/// The v7 DDL: the `gdd_sessions` table backing the GDD edit-session identity
+/// registry (D7/D8, DL-82(5) — closes the DL-84 S2 cross-shadow-session clobber).
+/// One row per WORKING BAND (`(artifact_id, branch, band)` composite PK), pinning
+/// the FIRST identity (`session_id` / `shadow_id`, either nullable) that writes
+/// it; a later write by a DIFFERENT identity is a fail-loud conflict in
+/// [`crate::session`]. Band-keyed (not identity-keyed) is load-bearing: S2 is the
+/// band→identity direction. FROZEN once shipped.
+const DDL_V7: &str = r#"
+CREATE TABLE IF NOT EXISTS gdd_sessions (
+    artifact_id TEXT NOT NULL,
+    branch      TEXT NOT NULL,
+    band        INTEGER NOT NULL,
+    session_id  TEXT,
+    shadow_id   TEXT,
+    bound_at    TEXT NOT NULL,
+    PRIMARY KEY (artifact_id, branch, band)
+);
+"#;
+
+/// The v8 DDL: adds `gdd_sessions.generation` — the OWNER TOKEN that makes the
+/// session-pin release a GENERATION-CONDITIONED delete (finding 3 ABA close).
+/// A key-only clear could delete a LIVE successor's pin: request A binds a band,
+/// fails early, and queues an ASYNC drop-clear; a same-identity request B then
+/// re-binds/continues the band and lands rows; A's delayed key-only clear would
+/// then erase B's live pin, handing the band to a rival. `bind_or_check` claims a
+/// FRESH generation ATOMICALLY on every bind AND every same-identity continuation
+/// (so B's claim invalidates A's captured generation), and the release clears
+/// ONLY `WHERE generation = <captured>` — A's stale clear no-ops. `DEFAULT 0` back-
+/// fills any v7 row (a pre-upgrade pin the next bind re-stamps). Guarded ADD COLUMN
+/// (crash-replay idempotent). FROZEN once shipped.
+const DDL_V8: &str = r#"
+ALTER TABLE gdd_sessions ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -326,7 +361,18 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
                     conn.execute_batch(DDL_V6_DURABLE).await?;
                 }
             }
-            // Unreachable while SCHEMA_VERSION == 6: every gap has a step above.
+            6 => {
+                conn.execute_batch(DDL_V7).await?;
+            }
+            7 => {
+                // Guarded: `ALTER ADD COLUMN` is not self-idempotent, so skip it
+                // when a crash-replay already added `generation` (crash-recovery
+                // contract). Fail-loud on any driver error, never a swallow.
+                if !column_exists(conn, "gdd_sessions", "generation").await? {
+                    conn.execute_batch(DDL_V8).await?;
+                }
+            }
+            // Unreachable while SCHEMA_VERSION == 8: every gap has a step above.
             other => {
                 return Err(SettingsError::CorruptRow(format!(
                     "no migration step from schema version {other}"
@@ -411,8 +457,8 @@ mod tests {
         .await
         .expect("seed legacy row");
 
-        migrate(&conn).await.expect("migrate 4 -> 6");
-        assert_eq!(user_version(&conn).await.expect("uv"), 6);
+        migrate(&conn).await.expect("migrate 4 -> 8");
+        assert_eq!(user_version(&conn).await.expect("uv"), 8);
         for col in ["artifact_id", "reserve_refs", "bound_durable"] {
             assert!(
                 column_exists(&conn, "trusted_paths", col)
@@ -442,7 +488,7 @@ mod tests {
         // Idempotent re-run: no guarded ALTER re-fires (would raise "duplicate
         // column"), so a second migrate is a clean no-op.
         migrate(&conn).await.expect("re-migrate is idempotent");
-        assert_eq!(user_version(&conn).await.expect("uv2"), 6);
+        assert_eq!(user_version(&conn).await.expect("uv2"), 8);
     }
 
     /// F2 point-7 upgrade lock: a real v5-shaped db (`user_version = 5`, base +
@@ -475,8 +521,8 @@ mod tests {
         .await
         .expect("seed bound v5 row");
 
-        migrate(&conn).await.expect("migrate 5 -> 6");
-        assert_eq!(user_version(&conn).await.expect("uv"), 6);
+        migrate(&conn).await.expect("migrate 5 -> 8");
+        assert_eq!(user_version(&conn).await.expect("uv"), 8);
 
         // Bound row survives; `reserve_refs` defaults to 0, but `bound_durable`
         // backfills to 1 — a v5 binding is a real prior claim, so it is durable by
@@ -504,5 +550,63 @@ mod tests {
             (0, 1),
             "reserve_refs defaults 0; bound_durable backfills 1 for the existing binding"
         );
+    }
+
+    /// Finding 3 upgrade lock: a real v7-shaped db (`user_version = 7`) carrying a
+    /// `gdd_sessions` pin row WITHOUT the `generation` column migrates UP to v8 —
+    /// the column materializes, the legacy pin SURVIVES with `generation` backfilled
+    /// to `0`, and a second `migrate` is an idempotent no-op (the guarded ALTER
+    /// never double-fires).
+    #[tokio::test]
+    async fn v7_file_migrates_to_v8_pin_row_gains_generation() {
+        let db = Builder::new_local(":memory:").build().await.expect("build");
+        let conn = db.connect().expect("connect");
+
+        conn.execute_batch(DDL_V1).await.expect("v1");
+        conn.execute_batch(DDL_V2).await.expect("v2");
+        conn.execute_batch(DDL_V3).await.expect("v3");
+        conn.execute_batch(DDL_V4).await.expect("v4");
+        conn.execute_batch(DDL_V5).await.expect("v5");
+        conn.execute_batch(DDL_V6_REFS).await.expect("v6 refs");
+        conn.execute_batch(DDL_V6_DURABLE)
+            .await
+            .expect("v6 durable");
+        conn.execute_batch(DDL_V7).await.expect("v7");
+        conn.execute_batch("PRAGMA user_version = 7")
+            .await
+            .expect("stamp 7");
+        conn.execute(
+            "INSERT INTO gdd_sessions (artifact_id, branch, band, session_id, shadow_id, bound_at)
+             VALUES ('github.com/me/A', 'main', 1, 'sess-a', NULL, '2020-01-01T00:00:00Z')",
+            (),
+        )
+        .await
+        .expect("seed legacy v7 pin");
+
+        migrate(&conn).await.expect("migrate 7 -> 8");
+        assert_eq!(user_version(&conn).await.expect("uv"), 8);
+        assert!(
+            column_exists(&conn, "gdd_sessions", "generation")
+                .await
+                .expect("col"),
+            "v8 added the generation column"
+        );
+
+        let mut rows = conn
+            .query(
+                "SELECT session_id, generation FROM gdd_sessions \
+                 WHERE artifact_id = 'github.com/me/A' AND branch = 'main' AND band = 1",
+                (),
+            )
+            .await
+            .expect("query");
+        let row = rows.next().await.expect("next").expect("row exists");
+        let session: Option<String> = row.get(0).expect("session_id");
+        let generation: i64 = row.get(1).expect("generation");
+        assert_eq!(session.as_deref(), Some("sess-a"), "legacy pin survives");
+        assert_eq!(generation, 0, "generation backfills to 0 for a pre-v8 pin");
+
+        migrate(&conn).await.expect("re-migrate is idempotent");
+        assert_eq!(user_version(&conn).await.expect("uv2"), 8);
     }
 }

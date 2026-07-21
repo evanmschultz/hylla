@@ -158,6 +158,88 @@ impl TrustGate {
     ) -> Result<(), hylla_settings::SettingsError> {
         self.db.trust_settle_durable(root, artifact_id).await
     }
+
+    /// L2 (DL-40) LSP read seam: reports whether the BYO L1 registry
+    /// ([`hylla_settings::SettingsDb::lsp_get`]) has a language server registered
+    /// for `language`. `Ok(())` = registered; a typed
+    /// [`hylla_settings::SettingsError::LspNotRegistered`] = the fail-closed miss
+    /// the GDD `lsp_gate` converts to [`crate::McpError::LspUnavailable`]. Reuses
+    /// the same `settings.db` handle the trust binding rides — the GDD server holds
+    /// exactly ONE settings handle (this `TrustGate`), so the LSP gate reaches the
+    /// registry through it rather than threading a second connection. Any other
+    /// `SettingsError` (driver failure) propagates LOUD, never coerced to
+    /// registered.
+    pub(crate) async fn lsp_registered(
+        &self,
+        language: &str,
+    ) -> Result<(), hylla_settings::SettingsError> {
+        self.db.lsp_get(language).await.map(|_| ())
+    }
+
+    /// D7/D8 GDD session-identity registry (DL-82(5) full equality): binds a
+    /// working band `(artifact, band)` to the FIRST writing identity, or verifies
+    /// a later write presents the SAME identity — closing the DL-84 S2
+    /// cross-shadow-session clobber. Delegates to
+    /// [`hylla_settings::SettingsDb::gdd_session_bind_or_check`] over the ONE
+    /// settings handle the trust binding rides. Branch rides the `ArtifactRef`
+    /// (part of the band-scope key, UNLIKE the trust `artifact_id`-only binding).
+    pub(crate) async fn session_bind_or_check(
+        &self,
+        artifact: &hylla_model::ArtifactRef,
+        band: i64,
+        identity: &crate::authority::ShadowSessionIdentity,
+    ) -> Result<hylla_settings::SessionBind, hylla_settings::SettingsError> {
+        self.db
+            .gdd_session_bind_or_check(
+                artifact.artifact_id.as_str(),
+                artifact.branch.as_str(),
+                band,
+                identity.session_id.as_deref(),
+                identity.shadow_id.as_deref(),
+            )
+            .await
+    }
+
+    /// Clears the GDD session registry pin for a promoted (commit) or discarded
+    /// (abandon) or handed-off (resume) band so the next session rebinds it —
+    /// UNCONDITIONALLY (a band-RESOLVING op removes the pin regardless of owner
+    /// generation). Delegates to [`hylla_settings::SettingsDb::gdd_session_clear`].
+    pub(crate) async fn session_clear(
+        &self,
+        artifact: &hylla_model::ArtifactRef,
+        band: i64,
+    ) -> Result<bool, hylla_settings::SettingsError> {
+        self.db
+            .gdd_session_clear(
+                artifact.artifact_id.as_str(),
+                artifact.branch.as_str(),
+                band,
+            )
+            .await
+    }
+
+    /// GENERATION-CONDITIONED clear (finding 3): the release-on-FAILURE primitive
+    /// for the first-write session-pin guard. Deletes the pin ONLY while its
+    /// `generation` still equals the owner token the guard captured at bind — so a
+    /// delayed async drop-clear from a refused first write cannot erase a live
+    /// same-identity successor's pin (which has since re-stamped a fresh
+    /// generation). Delegates to
+    /// [`hylla_settings::SettingsDb::gdd_session_clear_generation`].
+    pub(crate) async fn session_clear_generation(
+        &self,
+        artifact: &hylla_model::ArtifactRef,
+        band: i64,
+        generation: i64,
+    ) -> Result<bool, hylla_settings::SettingsError> {
+        self.db
+            .gdd_session_clear_generation(
+                artifact.artifact_id.as_str(),
+                artifact.branch.as_str(),
+                band,
+                generation,
+            )
+            .await
+    }
 }
 
 /// The git author/committer identity `hylla_gdd_commit` stamps every promoted
@@ -261,6 +343,32 @@ pub struct HyllaServer {
             std::collections::HashMap<String, std::sync::Arc<tokio::sync::RwLock<()>>>,
         >,
     >,
+    /// The `(artifact_id, branch)` working bands THIS process has ADOPTED this
+    /// boot — the crash-recovery SESSION gate's in-process truth (HYLLA.md
+    /// universal crash-recovery). A band is adopted when THIS process opened it
+    /// fresh (first edit over no working rows) OR an explicit `hylla_gdd_resume`
+    /// claimed a pre-existing one. [`HyllaServer::guard_fresh_or_adopted_band`]
+    /// refuses the FIRST edit against a working band ABSENT from this set — the
+    /// stranded band a restarted server would otherwise SILENTLY continue (the WAL
+    /// `recover_gdd` converges edit INTENT, but the working GRAPH rows survive a
+    /// crash untouched and nothing else inspects them at boot).
+    ///
+    /// Distinct from the PERSISTENT per-band identity registry
+    /// ([`enforce_write_session`](Self::enforce_write_session), settings.db
+    /// `gdd_sessions`): that keys on the lagom shadow identity and only guards
+    /// BOUND serves; THIS covers EVERY serve (incl. UNBOUND dev/manual), keyed on
+    /// process lifetime, so a restart is detected even with no authority binding.
+    ///
+    /// A plain `std::sync::Mutex` (NOT `tokio`): the guard SPECULATIVELY claims
+    /// adoption with a single non-`await` `insert`, then verifies off-lock — it
+    /// never holds the lock across the [`Storage::working_band_state`] read, so it
+    /// adds NO serialization window that would order two concurrent same-band first
+    /// edits (which must still RACE their region_hash/StaleSeq CAS to one winner —
+    /// the [`gdd_write_locks`] concurrency invariant). The shared `Arc` rides every
+    /// per-connection [`Clone`], so all clones see one set.
+    ///
+    /// [`gdd_write_locks`]: Self::gdd_write_locks
+    gdd_adopted_bands: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 /// The built-in default [`hylla_config::WeightsConfig`], resolved from the
@@ -334,6 +442,9 @@ impl HyllaServer {
             commit_identity: None,
             gdd_write_locks: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::HashMap::new(),
+            )),
+            gdd_adopted_bands: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::HashSet::new(),
             )),
         }
     }

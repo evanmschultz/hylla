@@ -25,6 +25,7 @@ mod harness;
 mod lsp;
 mod migrate;
 mod prompt;
+mod session;
 mod settings;
 mod trust;
 mod util;
@@ -36,6 +37,7 @@ pub use harness::{ApiAuthMode, HarnessProfile, OutputMode};
 pub use lsp::LspServer;
 pub use migrate::SCHEMA_VERSION;
 pub use prompt::PromptTemplate;
+pub use session::SessionBind;
 pub use settings::SettingEntry;
 pub use trust::{Acquired, TrustBinding, TrustDecision, TrustKind, TrustedPath};
 pub use util::Listing;
@@ -104,7 +106,7 @@ mod tests {
 
         let v = pragma_user_version(&db).await;
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(v, 6);
+        assert_eq!(v, 8);
 
         for table in [
             "settings",
@@ -114,6 +116,7 @@ mod tests {
             "trusted_paths",
             "workflow_events",
             "lsp_servers",
+            "gdd_sessions",
         ] {
             let mut rows = db
                 .conn()
@@ -153,7 +156,7 @@ mod tests {
             err,
             SettingsError::UnsupportedSchemaVersion {
                 found: 999,
-                supported: 6
+                supported: 8
             }
         ));
     }
@@ -185,9 +188,9 @@ mod tests {
             .expect("seed v1");
         }
 
-        // Open migrates 1 -> 6 (through the v2 + v3 + v4 + v5 + v6 steps).
+        // Open migrates 1 -> 8 (through the v2..v8 steps).
         let db = SettingsDb::open(&path).await.expect("open v1 file");
-        assert_eq!(pragma_user_version(&db).await, 6);
+        assert_eq!(pragma_user_version(&db).await, 8);
 
         // trusted_paths now exists and the trust API works.
         db.trust_set(
@@ -217,9 +220,9 @@ mod tests {
             server
         );
 
-        // Re-open: idempotent no-op, still v6, data preserved.
+        // Re-open: idempotent no-op, still v8, data preserved.
         let db2 = SettingsDb::open(&path).await.expect("reopen");
-        assert_eq!(pragma_user_version(&db2).await, 6);
+        assert_eq!(pragma_user_version(&db2).await, 8);
         assert_eq!(
             db2.trust_check("/seed/repo/y").await.expect("check2"),
             crate::TrustDecision::Trusted

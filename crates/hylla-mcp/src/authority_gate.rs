@@ -949,6 +949,23 @@ mod tests {
         );
     }
 
+    /// A blank/whitespace-only id is HOLLOW (finding 10): `Some("")` / `Some("  ")`
+    /// pins no discriminable band — two such spawns would compare EQUAL and share a
+    /// band — so it must FAIL the presence gate identically to an absent id.
+    #[test]
+    fn write_gate_bound_with_blank_identity_is_write_identity_required() {
+        let blank = ShadowSessionIdentity {
+            session_id: Some("   ".into()),
+            shadow_id: Some(String::new()),
+        };
+        assert!(blank.is_hollow(), "blank/whitespace ids are hollow");
+        let binding = bound_write(Some(blank));
+        assert_eq!(
+            enforce_write_authority(&artifact(), Some(&binding)),
+            Err(McpError::WriteIdentityRequired)
+        );
+    }
+
     /// A `shadow_id`-only identity is NON-hollow (a shadow-lifecycle leg rides it):
     /// the gate accepts it and returns it, proving `is_hollow` keys on EITHER id,
     /// not `session_id` alone.

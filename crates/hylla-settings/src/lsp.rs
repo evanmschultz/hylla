@@ -24,7 +24,13 @@ use crate::{SettingsDb, SettingsError};
 /// One `lsp_servers` row: how to launch the language server for `language`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspServer {
-    /// Language key (PK, e.g. `"rust"`). Caller-defined; matched byte-exact.
+    /// Language key (PK, e.g. `"rust"`). CANONICALIZED to ASCII-lowercase on write
+    /// AND lookup ([`SettingsDb::lsp_set`]/`lsp_get`/`lsp_remove`) so it always
+    /// matches the L2 gate's query — bage's [`Lang::name`] is canonical lowercase
+    /// (`"rust"`, `"toml"`, …). Without this a `"Python"`/`"Toml"` registration
+    /// would store verbatim and NEVER satisfy the lowercase gate query — a silent
+    /// miss (NIT L2fix). A bage typo (`"rustt"`) still won't match, but that is
+    /// not a real language and cannot be validated here without a bage dep.
     pub language: String,
     /// Server executable (looked up on `PATH` or an absolute path by the L2
     /// gate — this repo stores the string verbatim, never resolves it).
@@ -55,6 +61,9 @@ impl SettingsDb {
     /// JSON-serialization of `args`/`root_markers`, timestamp, or driver
     /// failures (incl. a `CHECK(json_valid)` violation on a non-JSON blob).
     pub async fn lsp_set(&self, server: &LspServer) -> Result<(), SettingsError> {
+        // Canonicalize the PK to lowercase so a `"Python"`/`"Toml"` registration
+        // matches the L2 gate's lowercase `Lang::name()` query (NIT L2fix).
+        let language = server.language.to_ascii_lowercase();
         let args_json = serde_json::to_string(&server.args)?;
         // `None` root_markers persist as SQL NULL (distinct from `[]`); the L2
         // gate reads NULL as "use the default anchor", not "no markers".
@@ -72,7 +81,7 @@ impl SettingsDb {
                     root_markers = excluded.root_markers,
                     updated_at = excluded.updated_at",
                 [
-                    Value::Text(server.language.clone()),
+                    Value::Text(language),
                     Value::Text(server.command.clone()),
                     Value::Text(args_json),
                     root_markers_json,
@@ -89,11 +98,12 @@ impl SettingsDb {
     /// # Errors
     /// Driver failures.
     pub async fn lsp_remove(&self, language: &str) -> Result<bool, SettingsError> {
+        // Canonical lowercase lookup — mirrors `lsp_set`'s PK canonicalization.
         let affected = self
             .conn()
             .execute(
                 "DELETE FROM lsp_servers WHERE language = ?1",
-                [Value::Text(language.to_string())],
+                [Value::Text(language.to_ascii_lowercase())],
             )
             .await?;
         Ok(affected > 0)
@@ -125,19 +135,20 @@ impl SettingsDb {
     /// [`SettingsError::LspNotRegistered`] if unregistered; reconstruction or
     /// driver failures otherwise.
     pub async fn lsp_get(&self, language: &str) -> Result<LspServer, SettingsError> {
+        // Canonical lowercase lookup — mirrors `lsp_set`'s PK canonicalization so a
+        // gate query (`Lang::name()`, lowercase) matches a `"Python"`-cased set.
+        let key = language.to_ascii_lowercase();
         let mut rows = self
             .conn()
             .query(
                 "SELECT language, command, args, root_markers FROM lsp_servers \
                  WHERE language = ?1",
-                [Value::Text(language.to_string())],
+                [Value::Text(key.clone())],
             )
             .await?;
         match rows.next().await? {
             Some(row) => row_to_lsp(&row),
-            None => Err(SettingsError::LspNotRegistered {
-                language: language.to_string(),
-            }),
+            None => Err(SettingsError::LspNotRegistered { language: key }),
         }
     }
 }
@@ -203,6 +214,33 @@ mod tests {
             db.lsp_get("py").await.expect("get").root_markers,
             Some(vec![])
         );
+    }
+
+    /// NIT L2fix: a MIXED-CASE registration key (`"Python"`) canonicalizes to
+    /// lowercase, so the L2 gate's lowercase `Lang::name()` query (`"python"`)
+    /// HITS it — no silent miss. `lsp_remove` is case-insensitive symmetrically.
+    #[tokio::test]
+    async fn language_key_is_case_insensitive() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.lsp_set(&LspServer {
+            language: "Python".into(),
+            command: "pyright-langserver".into(),
+            args: vec!["--stdio".into()],
+            root_markers: None,
+        })
+        .await
+        .expect("set mixed-case");
+        // Gate-style lowercase query hits the canonicalized row.
+        let got = db.lsp_get("python").await.expect("lowercase lookup hits");
+        assert_eq!(got.language, "python", "PK stored canonical lowercase");
+        // Direct mixed-case lookup also hits (query is canonicalized too).
+        assert!(db.lsp_get("PYTHON").await.is_ok(), "upper lookup hits");
+        // Remove is case-insensitive.
+        assert!(db.lsp_remove("Python").await.expect("rm"), "mixed rm hits");
+        assert!(matches!(
+            db.lsp_get("python").await,
+            Err(SettingsError::LspNotRegistered { .. })
+        ));
     }
 
     /// Upsert overwrites the launch config for an existing language.

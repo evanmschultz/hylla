@@ -151,6 +151,33 @@ pub enum McpError {
     /// message — the gate never guesses which band the write meant.
     #[error("write-identity-required: bound write requires a fixed session/shadow identity")]
     WriteIdentityRequired,
+
+    /// L2 (DL-40, reversed matrix): a CODE-language GDD write leg (`edit_region`,
+    /// `create_file`, or a `move_file` DESTINATION) targeted a path whose
+    /// `bage::parser::Lang::for_path` is a real code grammar (NOT the doc-class
+    /// `Text`/`Markdown` fallback) yet the BYO L1 registry has NO language server
+    /// registered for it. Hylla ships zero LSP defaults (fail-closed, DL-40): the
+    /// GDD-IDE stack (format/lint/hover/goto) launches a real server per language,
+    /// so a code write with no configured server refuses LOUD touching NEITHER
+    /// disk NOR graph rather than editing code it cannot serve. Doc-class targets
+    /// (`.txt`, `LICENSE`, `.env`, `Dockerfile`, `Cargo.lock`, `.md` — the
+    /// grammar-free whole-file Text fallback + Markdown) AND config grammars
+    /// (`Json`/`Yaml`/`Toml`/`Xml`/`Makefile`, DL-60 fork 8) need NO server and are
+    /// EXEMPT: they proceed in bage's whole-file/structural mode (G12 dogfood
+    /// depends on it). `language` names the bage-resolved code language the caller
+    /// must register a server for in the settings `lsp_servers` registry
+    /// ([`hylla_settings::SettingsDb::lsp_set`]; FE editor seam = Group F). There
+    /// is no `hylla` CLI subcommand for it yet — the message names the API surface,
+    /// never a command that does not exist.
+    #[error(
+        "lsp-unavailable: no language server registered for `{language}` (target `{path}`); a code-language GDD write leg requires a configured LSP — register a server for `{language}` in the settings lsp_servers registry (SettingsDb::lsp_set) or Hylla fails closed"
+    )]
+    LspUnavailable {
+        /// The target path whose code language has no registered server.
+        path: String,
+        /// The bage-resolved code language name the L1 registry is missing.
+        language: String,
+    },
 }
 
 impl From<McpError> for rmcp::ErrorData {
@@ -182,7 +209,10 @@ impl From<McpError> for rmcp::ErrorData {
             | McpError::RangeInvalidForWrite { .. }
             | McpError::WorkingBandMismatch { .. }
             | McpError::ShadowSessionMismatch { .. }
-            | McpError::WriteIdentityRequired => {
+            | McpError::WriteIdentityRequired
+            // L2: a missing-LSP refusal is a caller-fault environment violation
+            // (no server registered for a code write's language) → `invalid_params`.
+            | McpError::LspUnavailable { .. } => {
                 rmcp::ErrorData::invalid_params(err.to_string(), data)
             }
         }
@@ -205,6 +235,7 @@ fn variant_tag(err: &McpError) -> &'static str {
         McpError::WorkingBandMismatch { .. } => "working-band-mismatch",
         McpError::ShadowSessionMismatch { .. } => "shadow-session-mismatch",
         McpError::WriteIdentityRequired => "write-identity-required",
+        McpError::LspUnavailable { .. } => "lsp-unavailable",
     }
 }
 
@@ -338,5 +369,25 @@ mod tests {
         let data: rmcp::ErrorData = err.into();
         let payload = data.data.expect("error data must carry the variant tag");
         assert_eq!(payload["hylla_error"], "trust_required");
+    }
+
+    /// L2: an `LspUnavailable` refusal converts to rmcp `invalid_params` carrying
+    /// the distinct machine tag `lsp-unavailable` (a client branches on the typed
+    /// condition, never substring-matches the message), and its `Display` names
+    /// BOTH the target path and the unregistered code language.
+    #[test]
+    fn lsp_unavailable_carries_the_tag_and_names_the_language() {
+        let err = McpError::LspUnavailable {
+            path: "/w/main.py".into(),
+            language: "python".into(),
+        };
+        assert!(
+            err.to_string()
+                .starts_with("lsp-unavailable: no language server registered for `python`"),
+            "{err}"
+        );
+        let data: rmcp::ErrorData = err.into();
+        let payload = data.data.expect("error data must carry the variant tag");
+        assert_eq!(payload["hylla_error"], "lsp-unavailable");
     }
 }

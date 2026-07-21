@@ -117,6 +117,13 @@ async fn build_server(
     // Startup crash-recovery: converge any edit-session intent a prior
     // process left dangling BEFORE serving (SPEC §6.7.6 step 5). Fail loud —
     // a WAL that cannot be recovered must not be silently served over.
+    //
+    // `recover_gdd` converges the WAL edit INTENT only; the working GRAPH rows a
+    // crashed session left in the corpus db survive untouched. The SESSION half
+    // of crash-recovery is lazy + first-write-gated, NOT a boot sweep: this fresh
+    // process's `gdd_adopted_bands` starts EMPTY, so the first GDD edit against a
+    // stranded band is refused (`StaleWorkingBand` → resume|abandon) rather than
+    // silently continued (HYLLA.md universal crash-recovery).
     server
         .recover_gdd()
         .context("recover GDD edit-session WAL on startup")?;
