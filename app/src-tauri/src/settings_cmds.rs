@@ -31,8 +31,12 @@
 use std::collections::BTreeMap;
 
 use camino::Utf8PathBuf;
+use hylla_config::AlgoModelSetting;
 use hylla_fe_api::{WorkflowEvent, WorkflowEventPage};
-use hylla_settings::{ApiAuthMode, EventRow, HarnessProfile, OutputMode, SettingsDb};
+use hylla_settings::{
+    model_setting_key, strip_model_setting_prefix, ApiAuthMode, EventRow, HarnessProfile,
+    OutputMode, SettingsDb,
+};
 use tauri::State;
 
 use crate::hylla::HyllaState;
@@ -409,13 +413,110 @@ pub async fn hylla_workflow_events(
     run_id: Option<String>,
     limit: Option<usize>,
 ) -> Result<WorkflowEventPage, String> {
-    workflow_events_impl(
-        state.settings(),
-        after.as_deref(),
-        run_id.as_deref(),
-        limit,
-    )
-    .await
+    workflow_events_impl(state.settings(), after.as_deref(), run_id.as_deref(), limit).await
+}
+
+// --- model settings ---------------------------------------------------------
+
+/// One per-algo model setting on the wire (Em4c): routing `algo_id` + its
+/// validated [`AlgoModelSetting`] payload. `updated_at` (Unix seconds) is
+/// OUTPUT-only (stamped by `setting_set`); an inbound value is ignored. Storage
+/// keying goes through the SHARED [`hylla_settings::model_setting_key`] /
+/// [`strip_model_setting_prefix`] so the Tauri, MCP, and devserver surfaces name
+/// ONE canonical `models.<algo_id>` row (S1 — never the old divergent
+/// `model_settings.` namespace). `deny_unknown_fields`: a typo'd top-level wire
+/// key fails loud instead of silently dropping (§1.1.22, S4).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelSettingWire {
+    /// Canonical algo id (`summary`, `concepts`, …) — the `models.<algo_id>`
+    /// keypath segment (fail-loud on non-canonical via [`AlgoModelSetting::validate`]).
+    pub algo_id: String,
+    /// The validated model-routing payload (model id, effort, caps, …).
+    pub setting: AlgoModelSetting,
+    /// Last-write time (Unix seconds), OUTPUT-only.
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+/// Off-Tauri core of [`hylla_model_settings_list`]: drains the flat settings KV,
+/// keeps only `model_settings.*` rows, strips the prefix back to `algo_id`, and
+/// deserializes each value. A row that fails to deserialize is a LOUD corrupt-row
+/// error (fail-loud, names the key) — never silently skipped.
+async fn model_settings_list_impl(settings: &SettingsDb) -> Result<Vec<ModelSettingWire>, String> {
+    let listing = settings
+        .setting_list(None)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for entry in listing.items {
+        let Some(algo_id) = strip_model_setting_prefix(&entry.key) else {
+            continue;
+        };
+        let setting: AlgoModelSetting = serde_json::from_value(entry.value)
+            .map_err(|e| format!("corrupt model setting {:?}: {e}", entry.key))?;
+        out.push(ModelSettingWire {
+            algo_id: algo_id.to_owned(),
+            setting,
+            updated_at: entry.updated_at.unix_timestamp(),
+        });
+    }
+    Ok(out)
+}
+
+/// Lists every stored per-algo model setting for the FE model-settings screen
+/// (fully drained — settings sets are small, no `limit` so no cap to report).
+#[tauri::command]
+pub async fn hylla_model_settings_list(
+    state: State<'_, HyllaState>,
+) -> Result<Vec<ModelSettingWire>, String> {
+    model_settings_list_impl(state.settings()).await
+}
+
+/// Off-Tauri core of [`hylla_model_settings_upsert`]: validates the payload
+/// against its `algo_id` BEFORE any write (fail-loud — an out-of-domain
+/// `reasoning_effort`/`fallback_policy`, blank model, non-canonical `algo_id`,
+/// or `<= 0` cap / negative margin errors here so NO row lands), then upserts.
+async fn model_settings_upsert_impl(
+    settings: &SettingsDb,
+    wire: ModelSettingWire,
+) -> Result<(), String> {
+    wire.setting
+        .validate(&wire.algo_id)
+        .map_err(|e| e.to_string())?;
+    let value = serde_json::to_value(&wire.setting).map_err(|e| e.to_string())?;
+    settings
+        .setting_set(&model_setting_key(&wire.algo_id), &value)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Upserts a per-algo model setting (upsert on `algo_id`). Validation runs
+/// before the write, so an invalid payload fails loud with nothing persisted.
+#[tauri::command]
+pub async fn hylla_model_settings_upsert(
+    state: State<'_, HyllaState>,
+    setting: ModelSettingWire,
+) -> Result<(), String> {
+    model_settings_upsert_impl(state.settings(), setting).await
+}
+
+/// Off-Tauri core of [`hylla_model_settings_delete`]; `true` iff a row was removed.
+async fn model_settings_delete_impl(settings: &SettingsDb, algo_id: &str) -> Result<bool, String> {
+    settings
+        .setting_delete(&model_setting_key(algo_id))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Deletes the model setting for `algo_id`; returns `true` if one was removed,
+/// `false` if it was already absent.
+#[tauri::command]
+pub async fn hylla_model_settings_delete(
+    state: State<'_, HyllaState>,
+    algo_id: String,
+) -> Result<bool, String> {
+    model_settings_delete_impl(state.settings(), &algo_id).await
 }
 
 #[cfg(test)]
@@ -640,6 +741,121 @@ mod tests {
         );
     }
 
+    /// A minimal valid setting payload (model id only).
+    fn model_setting(model: &str) -> AlgoModelSetting {
+        AlgoModelSetting {
+            model: model.into(),
+            reasoning_effort: None,
+            max_input_tokens: None,
+            embedding_dim: None,
+            tokenizer: None,
+            fallback_policy: None,
+            margin: None,
+        }
+    }
+
+    /// Acceptance (Em4c): model-setting CRUD round-trips through the wire —
+    /// upsert/list/delete; an invalid payload fails loud BEFORE the write so no
+    /// row leaks; the list prefix-strip recovers `algo_id` exactly.
+    #[tokio::test]
+    async fn model_settings_crud_and_validation_no_leak() {
+        let db = db().await;
+
+        let mut s = model_setting("openai/gpt-x");
+        s.reasoning_effort = Some("low".into());
+        model_settings_upsert_impl(
+            &db,
+            ModelSettingWire {
+                algo_id: "summary".into(),
+                setting: s,
+                updated_at: 0,
+            },
+        )
+        .await
+        .expect("upsert");
+
+        let listed = model_settings_list_impl(&db).await.expect("list");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].algo_id, "summary");
+        assert_eq!(listed[0].setting.model, "openai/gpt-x");
+        assert_eq!(listed[0].setting.reasoning_effort.as_deref(), Some("low"));
+        assert!(listed[0].updated_at > 0, "upsert stamped updated_at");
+
+        // Invalid fallback_policy → loud error, nothing persisted.
+        let mut bad = model_setting("m");
+        bad.fallback_policy = Some("nope".into());
+        assert!(
+            model_settings_upsert_impl(
+                &db,
+                ModelSettingWire {
+                    algo_id: "embed".into(),
+                    setting: bad,
+                    updated_at: 0,
+                },
+            )
+            .await
+            .is_err(),
+            "invalid fallback_policy rejected"
+        );
+        assert_eq!(
+            model_settings_list_impl(&db).await.expect("list2").len(),
+            1,
+            "invalid setting never persisted"
+        );
+
+        // Non-canonical algo_id (uppercase) fails loud too.
+        assert!(
+            model_settings_upsert_impl(
+                &db,
+                ModelSettingWire {
+                    algo_id: "Summary".into(),
+                    setting: model_setting("m"),
+                    updated_at: 0,
+                },
+            )
+            .await
+            .is_err(),
+            "non-canonical algo_id rejected"
+        );
+
+        assert!(model_settings_delete_impl(&db, "summary")
+            .await
+            .expect("del"));
+        assert!(
+            !model_settings_delete_impl(&db, "summary")
+                .await
+                .expect("re-del"),
+            "deleting an absent setting reports false"
+        );
+        assert!(model_settings_list_impl(&db)
+            .await
+            .expect("list3")
+            .is_empty());
+    }
+
+    /// S4: a typo'd top-level wire key is a LOUD deserialize error, never
+    /// silently dropped. `deny_unknown_fields` on [`ModelSettingWire`].
+    #[test]
+    fn unknown_wire_field_is_a_loud_deserialize_error() {
+        let err = serde_json::from_value::<ModelSettingWire>(serde_json::json!({
+            "algo_id": "summary",
+            "setting": { "model": "m" },
+            "updatd_at": 5
+        }))
+        .expect_err("typo field must fail loud");
+        assert!(
+            err.to_string().contains("unknown field"),
+            "deny_unknown_fields must reject `updatd_at`: {err}"
+        );
+    }
+
+    /// S1: the shared builder mints the canonical `models.<algo>` key — proving
+    /// the Tauri surface no longer uses the divergent `model_settings.` prefix.
+    #[test]
+    fn model_setting_key_is_canonical_models_prefix() {
+        assert_eq!(model_setting_key("summary"), "models.summary");
+    }
+
     /// Seeds one workflow event row. Mirrors the devserver test's `ev` helper so
     /// the two legs assert over identical fixtures (transport parity).
     fn ev(id: &str, run: &str, name: &str, payload: serde_json::Value) -> EventRow {
@@ -662,15 +878,30 @@ mod tests {
     async fn workflow_events_replay_filter_and_truncation() {
         let db = db().await;
         // 3 rows across 2 runs, appended out of id order to prove ordering is by id.
-        db.event_append(&ev("0190-c", "r2", "step_started", serde_json::json!({"k": 3})))
-            .await
-            .expect("append c");
-        db.event_append(&ev("0190-a", "r1", "step_started", serde_json::json!({"k": 1})))
-            .await
-            .expect("append a");
-        db.event_append(&ev("0190-b", "r1", "step_completed", serde_json::json!({"k": 2})))
-            .await
-            .expect("append b");
+        db.event_append(&ev(
+            "0190-c",
+            "r2",
+            "step_started",
+            serde_json::json!({"k": 3}),
+        ))
+        .await
+        .expect("append c");
+        db.event_append(&ev(
+            "0190-a",
+            "r1",
+            "step_started",
+            serde_json::json!({"k": 1}),
+        ))
+        .await
+        .expect("append a");
+        db.event_append(&ev(
+            "0190-b",
+            "r1",
+            "step_completed",
+            serde_json::json!({"k": 2}),
+        ))
+        .await
+        .expect("append b");
 
         // Full replay ("0"): id-ordered, all three.
         let all = workflow_events_impl(&db, Some("0"), None, None)

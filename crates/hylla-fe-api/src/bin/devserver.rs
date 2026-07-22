@@ -32,7 +32,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use camino::Utf8PathBuf;
-use hylla_config::Cascade;
+use hylla_config::{AlgoModelSetting, Cascade};
 use hylla_fe_api::{
     ArtifactSummary, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestRequest,
     IngestSummary, LiveFeApi, NodeDetail, WorkflowEvent, WorkflowEventPage, parse_node_id,
@@ -41,7 +41,7 @@ use hylla_model::{ArtifactRef, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{
     ApiAuthMode, EventRow, HarnessProfile, OutputMode, SettingsDb, SettingsError, TrustDecision,
-    TrustKind,
+    TrustKind, model_setting_key, strip_model_setting_prefix,
 };
 use hylla_storage::{GraphHead, Storage};
 use hylla_storage_libsql::LibsqlStorage;
@@ -482,6 +482,12 @@ async fn main() -> Result<(), BoxError> {
         .route(
             "/prompt",
             get(prompt_list).post(prompt_upsert).delete(prompt_delete),
+        )
+        .route(
+            "/model_settings",
+            get(model_settings_list)
+                .post(model_settings_upsert)
+                .delete(model_settings_delete),
         )
         .route("/workflow_events", get(workflow_events))
         // Dev CORS wraps the whole router so an `OPTIONS` preflight on ANY path
@@ -949,6 +955,127 @@ async fn prompt_delete(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Em4c — per-algo model-settings HTTP shims (mirrors the Tauri
+// `hylla_model_settings_*` commands so browser-context Playwright hits the same
+// vocabulary). Model settings live in the flat `settings` KV under the SHARED
+// canonical `models.<algo_id>` key ([`hylla_settings::model_setting_key`], S1 —
+// one key across MCP/Tauri/devserver, never the old divergent `model_settings.`
+// namespace); `AlgoModelSetting::validate` gates every upsert BEFORE the write
+// (invalid = loud 400, nothing persisted).
+// ---------------------------------------------------------------------------
+
+/// One per-algo model setting on the wire (Em4c): routing `algo_id` + its
+/// validated [`AlgoModelSetting`] payload; `updated_at` (Unix seconds) is
+/// OUTPUT-only. Byte-identical field shape to the Tauri `ModelSettingWire`.
+/// `deny_unknown_fields`: a typo'd top-level wire key fails loud instead of
+/// silently dropping (§1.1.22, S4).
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelSettingWire {
+    algo_id: String,
+    setting: AlgoModelSetting,
+    #[serde(default)]
+    updated_at: i64,
+}
+
+/// Core of `GET /model_settings`: drains the flat settings KV, keeps only
+/// `model_settings.*` rows, strips the prefix back to `algo_id`, deserializes
+/// each value. A row that fails to deserialize is a LOUD corrupt-row 500 (names
+/// the key) — never silently skipped. Factored out of the handler so the
+/// co-located test exercises it against a real in-memory `SettingsDb`.
+async fn fetch_model_settings(
+    settings: &SettingsDb,
+) -> Result<Vec<ModelSettingWire>, SettingsHttpError> {
+    let listing = settings.setting_list(None).await?;
+    let mut out = Vec::new();
+    for entry in listing.items {
+        let Some(algo_id) = strip_model_setting_prefix(&entry.key) else {
+            continue;
+        };
+        let setting: AlgoModelSetting = serde_json::from_value(entry.value).map_err(|e| {
+            SettingsHttpError::Settings(SettingsError::CorruptRow(format!(
+                "model setting {:?}: {e}",
+                entry.key
+            )))
+        })?;
+        out.push(ModelSettingWire {
+            algo_id: algo_id.to_owned(),
+            setting,
+            updated_at: entry.updated_at.unix_timestamp(),
+        });
+    }
+    Ok(out)
+}
+
+/// Core of `POST /model_settings`: validates the payload against its `algo_id`
+/// BEFORE any write (invalid domain/token/cap/margin or non-canonical `algo_id`
+/// = loud [`SettingsHttpError::Bad`] 400, nothing persisted), then upserts.
+async fn store_model_setting(
+    settings: &SettingsDb,
+    wire: &ModelSettingWire,
+) -> Result<(), SettingsHttpError> {
+    wire.setting
+        .validate(&wire.algo_id)
+        .map_err(|e| SettingsHttpError::Bad(e.to_string()))?;
+    let value = serde_json::to_value(&wire.setting)
+        .map_err(|e| SettingsHttpError::Bad(format!("serialize model setting: {e}")))?;
+    settings
+        .setting_set(&model_setting_key(&wire.algo_id), &value)
+        .await?;
+    Ok(())
+}
+
+/// `GET /model_settings`: all per-algo model settings, fully drained.
+async fn model_settings_list(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<ModelSettingWire>>, SettingsHttpError> {
+    Ok(Json(fetch_model_settings(&state.settings).await?))
+}
+
+/// `POST /model_settings`: upserts one setting (invalid payload = 400, no row).
+async fn model_settings_upsert(
+    State(state): State<AppState>,
+    WireJson(wire): WireJson<ModelSettingWire>,
+) -> Result<StatusCode, SettingsHttpError> {
+    // Validate BEFORE taking the write-lock so a malformed payload 400s without
+    // contending the lock (fail-loud, nothing lands).
+    wire.setting
+        .validate(&wire.algo_id)
+        .map_err(|e| SettingsHttpError::Bad(e.to_string()))?;
+    // ENV-2: serialize settings.db writers.
+    let _write = state.write_lock.lock().await;
+    store_model_setting(&state.settings, &wire).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `?algo_id=<id>` for `DELETE /model_settings`.
+#[derive(Deserialize)]
+struct AlgoIdParam {
+    algo_id: String,
+}
+
+/// `DELETE /model_settings?algo_id=<id>`: 204 if removed, 404 if absent.
+async fn model_settings_delete(
+    State(state): State<AppState>,
+    Query(q): Query<AlgoIdParam>,
+) -> Result<StatusCode, SettingsHttpError> {
+    // ENV-2: serialize settings.db writers.
+    let _write = state.write_lock.lock().await;
+    if state
+        .settings
+        .setting_delete(&model_setting_key(&q.algo_id))
+        .await?
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(SettingsHttpError::NotFound(format!(
+            "no model setting for algo_id {:?}",
+            q.algo_id
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! Wire-mapping regression cover for the D2 shim. Router round-trips need a
@@ -1055,6 +1182,143 @@ mod tests {
             ))),
             StatusCode::INTERNAL_SERVER_ERROR
         );
+    }
+
+    /// A minimal valid model-setting payload (model id only).
+    fn model_setting(model: &str) -> AlgoModelSetting {
+        AlgoModelSetting {
+            model: model.into(),
+            reasoning_effort: None,
+            max_input_tokens: None,
+            embedding_dim: None,
+            tokenizer: None,
+            fallback_policy: None,
+            margin: None,
+        }
+    }
+
+    /// `store_model_setting` + `fetch_model_settings` against a REAL in-memory
+    /// `SettingsDb` (no mocks): valid upsert round-trips; an invalid payload
+    /// 400s BEFORE the write so nothing leaks; the list prefix-strip recovers
+    /// `algo_id` exactly; delete-miss surfaces via `setting_delete` = false.
+    #[tokio::test]
+    async fn model_settings_crud_validation_and_no_leak() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+
+        let mut s = model_setting("openai/gpt-x");
+        s.max_input_tokens = Some(8000);
+        store_model_setting(
+            &db,
+            &ModelSettingWire {
+                algo_id: "summary".into(),
+                setting: s,
+                updated_at: 0,
+            },
+        )
+        .await
+        .expect("upsert");
+
+        let listed = fetch_model_settings(&db).await.expect("list");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].algo_id, "summary");
+        assert_eq!(listed[0].setting.model, "openai/gpt-x");
+        assert_eq!(listed[0].setting.max_input_tokens, Some(8000));
+        assert!(listed[0].updated_at > 0);
+
+        // Invalid fallback_policy → loud `Bad` (400), nothing persisted.
+        let mut bad = model_setting("m");
+        bad.fallback_policy = Some("nope".into());
+        assert!(matches!(
+            store_model_setting(
+                &db,
+                &ModelSettingWire {
+                    algo_id: "embed".into(),
+                    setting: bad,
+                    updated_at: 0,
+                },
+            )
+            .await,
+            Err(SettingsHttpError::Bad(_))
+        ));
+        assert_eq!(
+            fetch_model_settings(&db).await.expect("list2").len(),
+            1,
+            "invalid setting never persisted"
+        );
+
+        // Non-canonical algo_id (uppercase) also 400s.
+        assert!(matches!(
+            store_model_setting(
+                &db,
+                &ModelSettingWire {
+                    algo_id: "Summary".into(),
+                    setting: model_setting("m"),
+                    updated_at: 0,
+                },
+            )
+            .await,
+            Err(SettingsHttpError::Bad(_))
+        ));
+
+        // Delete removes; a re-delete reports false (absent).
+        assert!(
+            db.setting_delete(&model_setting_key("summary"))
+                .await
+                .expect("del")
+        );
+        assert!(
+            !db.setting_delete(&model_setting_key("summary"))
+                .await
+                .expect("re-del")
+        );
+        assert!(fetch_model_settings(&db).await.expect("list3").is_empty());
+    }
+
+    /// S4: a typo'd top-level wire key is a LOUD deserialize error (would surface
+    /// as a 400 via `WireJson`), never silently dropped. `deny_unknown_fields`.
+    #[test]
+    fn unknown_wire_field_is_a_loud_deserialize_error() {
+        // `ModelSettingWire` derives no `Debug`, so match the Result directly
+        // rather than `expect_err` (which would require `T: Debug`).
+        let err = match serde_json::from_value::<ModelSettingWire>(serde_json::json!({
+            "algo_id": "summary",
+            "setting": { "model": "m" },
+            "updatd_at": 5
+        })) {
+            Ok(_) => panic!("typo field must fail loud"),
+            Err(e) => e,
+        };
+        assert!(
+            err.to_string().contains("unknown field"),
+            "deny_unknown_fields must reject `updatd_at`: {err}"
+        );
+    }
+
+    /// S1: a devserver upsert lands under the canonical `models.<algo>` key (the
+    /// shared builder) and is recovered by the shared strip — proving parity with
+    /// the MCP/Tauri surfaces (one row, no divergent `model_settings.` prefix).
+    #[tokio::test]
+    async fn upsert_lands_under_canonical_shared_key() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        store_model_setting(
+            &db,
+            &ModelSettingWire {
+                algo_id: "summary".into(),
+                setting: model_setting("openai/gpt-x"),
+                updated_at: 0,
+            },
+        )
+        .await
+        .expect("upsert");
+        assert!(db.setting_get("models.summary").await.unwrap().is_some());
+        assert!(
+            db.setting_get("model_settings.summary")
+                .await
+                .unwrap()
+                .is_none(),
+            "no row under the old divergent namespace"
+        );
+        assert_eq!(model_setting_key("summary"), "models.summary");
     }
 
     /// Seeds an [`EventRow`] for the `/workflow_events` core test.

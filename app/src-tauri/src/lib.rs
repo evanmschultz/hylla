@@ -294,6 +294,9 @@ pub fn run() {
             settings_cmds::hylla_prompt_upsert,
             settings_cmds::hylla_prompt_get,
             settings_cmds::hylla_prompt_delete,
+            settings_cmds::hylla_model_settings_list,
+            settings_cmds::hylla_model_settings_upsert,
+            settings_cmds::hylla_model_settings_delete,
             settings_cmds::hylla_workflow_events,
         ])
         .build(tauri::generate_context!())
