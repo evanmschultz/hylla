@@ -380,3 +380,32 @@ DELETE-only-closes a working row and asserts `working_band_state` still reports 
 LibsqlStorage port() run; InMemoryStorage capability-skips per AF-INMEM-WORKINGBAND). Deferred: the fix is
 adapter-locked today and the only band-capable adapter is libsql; add when a second band-capable adapter
 lands. Not a live defect.
+
+## AF29 · node_embeddings closed-row accumulation degrades ANN (E4B fals NIT, routed 2026-07-22)
+top_k widens fetch_k to COUNT(*) on every call (deliberate, documented — closed rows occupy ANN slots,
+NO SILENT CAPS) but closed rows accumulate unboundedly per re-embed with no compaction/GC, so ANN
+degrades toward linear scan over corpus life. Fix = closed-row compaction (drop-and-reindex or
+partial-index) once re-embed volume is real; measure first. Not a correctness defect — HEAD filter
+stays exact.
+
+## AF30 · concept extract-done marker is permanent + unguarded (E6 fals MINOR, routed 2026-07-22)
+Marker is not snapshot-keyed: after a later ingest adds new summarizable nodes, `already_marked=true`
+suppresses extract forever; `mark_extract_done` never re-checks frontier-empty; no unmark/re-open
+surface exists → silent-permanent-skip class. Fix lane (E7/E8): marker carries the snapshot it was
+minted at, feed treats marker-older-than-latest-ingest as stale (re-emits), + orch unmark tool.
+Also AF30b: marker-id renders `<artifact>@<branch>` via segment(artifact.to_string()) —
+ArtifactRef("a@b","c") vs ("a","b@c") collide (pre-existing id-scheme ambiguity class, new surface
+minted here); fix = reject '@' in artifact_id/branch at ArtifactRef::validate (fail-loud, no shipped
+rows carry '@'). E6 feed shape = per-artifact bool (R-class authority mandates artifact pin) —
+orch-side ready-artifact ENUMERATION surface deferred to the FE/orch lane, noted not forgotten.
+
+## AF31 · C/P authority classes have no server-side bound-spawn refusal (wave-3 sweep, routed 2026-07-22)
+hylla_link_corpus (C, corpus-wide) and hylla_ingest (P, snapshot-minting) are gated ONLY by the
+lagom tool allowlist (check_tool) — no runtime analog of Sm's enforce_orch_only / Wm's
+resolve_authority funnel. A MIS-MINTED lagom policy granting either to a bound spawn = full corpus
+read/mint or arbitrary-artifact snapshot minting with zero runtime refusal. Structural gate (lagom
+never grants these to gated agents) is the ratified primary control; this is a defense-in-depth gap
+only. Fix lane: C-class corpus-privilege gate rides G14-C (D4); P-class = refuse ingest under ANY
+bound binding (ingest is orch/consumer-harness surface by design). Also recorded: Wm write-band
+ceiling enforcement is a shared FN but per-tool INVOCATION (band only known post-resolve) — the Wm
+name-inventory lock is the tripwire; a call-graph lock is not structurally expressible today.

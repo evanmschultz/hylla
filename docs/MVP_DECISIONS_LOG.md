@@ -2032,3 +2032,29 @@ tests/serve_settings_wired.rs (acceptance-sanctioned stdio path); fset coupled
 InvalidEmbeddingDim message edit (fail-loud honesty). Clippy vector.rs:113 dispute = stale
 artifact, verified clean. E4A falsifier NITs (comment-in-DDL wrong-reason-loud parse,
 configure-after-ensure typed VectorSchemaMissing) recorded — loud paths, not silent.
+
+## DL-92 · Wave-3 landed: E4B/E6/Em4d/FE2c + authority class hardening (orch, 2026-07-22)
+E4B WG6 SHIPPED: node_embeddings version_start(PK)+version_end windows, port
+upsert_node_embedding (Immediate tx, later-snapshot close+open), top_k HEAD-only +
+COUNT(*)-widened fetch_k, pre-WG6 migration create/copy/drop/rename. Fable probe caught
+CRASH-WINDOW SILENT EMBEDDING LOSS (execute_batch autocommits per stmt, libsql 0.9.30) →
+execute_transactional_batch + k=2 de-vacuoused supersede leg. E6 SHIPPED: concept summary
+home = NodeCore.content (R6 closed; legacy empty/whitespace content heals as MISS),
+hylla_concept_extract_ready + mark_done tools, marker = corpus-scope concept.ExtractDone
+node via plain apply() BC1 band. Em4d client seam + FE2c slim consumption LANDED; FE2 OOM
+KILL-GATE PASSED: 65,275/65,275 rendered at 375x667/768x1024/1280x800, no crash, 30s alive
+(fork A vindicated; FE1f/g flip = FE2D + allowCors harness fix routed there). RULING (this
+log): lagom snapshot bounds gate WRITES too — enforce_write_band_ceiling (shared fn) refuses
+bound-spawn writes at band > pin ceiling. Sol HIGH wave-3: 1 BLOCKER (mark_done Wm bypassed
+resolve_authority+check_write) + 4 MAJOR (submit first-wins TOCTOU; migration probe
+partial-shape hole; probe-outside-txn race; port upsert zero id↔scope validation → phantom
+hits) + 3 MINOR — ALL byte-confirmed + class-fixed. Fable recheck then caught the Wm class
+STILL OPEN one function up (run_submit_concepts bare) → repo-wide write-class sweep: sub-
+mit_concepts + submit_summary funneled, Wm inventory-lock test added (WgS/Sm analog), then
+its sweep found shadow_diff/shadow_merge shadow_branch leg ungated (cross-branch read leak +
+foreign-branch promote) → enforce_shadow_dest_authority on all 3 shadow handlers, 4 refusal
+tests. Convergence: 4 fix rounds, each round's falsifier finding narrower. Residuals routed:
+AF29 (closed-row ANN compaction), AF30/AF30b (marker permanence + '@' id collision), AF31
+(C/P class defense-in-depth + per-tool ceiling invocation note + ingest tier nuance),
+cross-shadow-session prefix = D7 roadmap. E4C rider carried: earlier-snapshot upsert
+overwrite → typed forward-only reject. hylla-mcp 410/410.
