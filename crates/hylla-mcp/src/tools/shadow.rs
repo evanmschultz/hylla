@@ -110,6 +110,17 @@ pub(crate) enum ShadowToolError {
     /// (the pinned live branch), the shadow being a read source.
     #[error(transparent)]
     Authority(#[from] McpError),
+    /// §1.1.30 READS-included: the per-lagom READ gate (`resolve_authority`)
+    /// refused `hylla_shadow_diff`'s live artifact/branch/pin tuple — a bound
+    /// spawn straying from its pinned `(artifact, branch)` (`ArtifactOutOfScope`/
+    /// `BranchMismatch`) or an unresolvable pin (`AuthorityMissing`). Shadow DIFF
+    /// is a bounded READ, not a write, so it funnels the SAME read gate every
+    /// enrich/concept read does (binding pins WIN over params) rather than the
+    /// write-identity gate copy/merge use — refused BEFORE any `storage.nodes()`
+    /// drain, so zero data is returned. Carries the shared [`super::search::ToolError`]
+    /// so the typed [`McpError`] tag survives to the wire unflattened.
+    #[error(transparent)]
+    AuthorityRead(#[from] super::search::ToolError),
 }
 
 impl From<ShadowToolError> for rmcp::ErrorData {
@@ -120,6 +131,9 @@ impl From<ShadowToolError> for rmcp::ErrorData {
             // client branches on the stable `hylla_error` tag, never a generic
             // internal error.
             ShadowToolError::Authority(e) => e.into(),
+            // Read-gate refusals carry their own typed `McpError` wire tag through
+            // `ToolError`'s conversion — reuse it verbatim, never flattened.
+            ShadowToolError::AuthorityRead(e) => e.into(),
             other => rmcp::ErrorData::internal_error(other.to_string(), None),
         }
     }
@@ -393,11 +407,35 @@ impl HyllaServer {
         &self,
         params: ShadowDiffParams,
     ) -> Result<ShadowDiffOutput, ShadowToolError> {
-        let live_scope = Scope::Artifact(ArtifactRef::new(&params.artifact_id, &params.branch)?);
-        let shadow_scope = Scope::Artifact(ArtifactRef::new(
-            &params.artifact_id,
-            &params.shadow_branch,
-        )?);
+        // F2 (§1.1.30 READS-included): shadow DIFF is a bounded READ over the pinned
+        // live branch — funnel the SAME `resolve_authority` gate every enrich/concept
+        // read does so a bound spawn diffing outside its pinned `(artifact, branch)`
+        // is a typed refusal BEFORE any `storage.nodes()` drain (binding pins WIN over
+        // params; copy/merge already gate their writes, diff was the one ungated read
+        // leg). `@LATEST` supplies the identity+ceiling gate only — the diff compares
+        // full-branch node sets, not a pinned-snapshot slice, so `bounded.at` is not
+        // threaded into the reads below.
+        let bounded = self
+            .resolve_authority(
+                params.artifact_id.clone(),
+                params.branch.clone(),
+                "@LATEST",
+                None,
+            )
+            .await?;
+        let live_scope = Scope::Artifact(bounded.artifact_ref);
+        // §1.1.30 READS-included: `shadow_branch` is agent-controlled, so a bound
+        // spawn whose LIVE read gate PASSES on its pinned branch could still name a
+        // SIBLING `shadow_branch` (a REAL other branch, e.g. "dev") and drain ALL
+        // its nodes via `collect_by_suffix` — a cross-branch READ leak the live
+        // gate never sees. Route the shadow read target through the SAME dest
+        // predicate copy uses: allowed iff the branch == the pinned live branch OR
+        // sits in the tool's own `shadow/` scratch namespace; any OTHER branch =
+        // typed `BranchMismatch` BEFORE any drain (zero diff data). Unbound serve
+        // (`None` authority) unaffected.
+        let shadow_ref = ArtifactRef::new(&params.artifact_id, &params.shadow_branch)?;
+        enforce_shadow_dest_authority(&shadow_ref, self.scope().authority.as_ref())?;
+        let shadow_scope = Scope::Artifact(shadow_ref);
 
         let live_by_suffix = self
             .collect_by_suffix(live_scope, &params.artifact_id, &params.branch)
@@ -468,10 +506,17 @@ impl HyllaServer {
         // branch, so a bound spawn straying from its pinned artifact/branch (or
         // with no fixed identity) is refused before any read or `apply`.
         enforce_write_authority(&live_artifact, self.scope().authority.as_ref())?;
-        let shadow_scope = Scope::Artifact(ArtifactRef::new(
-            &params.artifact_id,
-            &params.shadow_branch,
-        )?);
+        // §1.1.30 READS+WRITES: `shadow_branch` is agent-controlled, and merge both
+        // READS it AND PROMOTES its content onto the pinned live branch. The live
+        // write gate above never sees the shadow ref, so a bound `(A,main)` spawn
+        // whose live gate PASSES could still name a SIBLING `shadow_branch` ("dev")
+        // and promote ANOTHER branch's content onto main. Route the shadow SOURCE
+        // through the SAME dest predicate: branch == pinned live branch OR
+        // `shadow/`-prefixed, else typed `BranchMismatch` BEFORE any read/`apply`
+        // (zero rows promoted). Unbound serve unaffected.
+        let shadow_ref = ArtifactRef::new(&params.artifact_id, &params.shadow_branch)?;
+        enforce_shadow_dest_authority(&shadow_ref, self.scope().authority.as_ref())?;
+        let shadow_scope = Scope::Artifact(shadow_ref);
         let live_scope = Scope::Artifact(live_artifact);
 
         // Existing live version_starts, so a merged node closes its prior
@@ -1020,6 +1065,224 @@ mod tests {
             scope_empty(&server, &Scope::Artifact(artifact.clone())).await,
             "an authority-refused merge must promote nothing onto the live branch"
         );
+    }
+
+    /// §1.1.30 READS-included (F2): `hylla_shadow_diff` is a bounded READ, so a
+    /// spawn bound to a DIFFERENT artifact is refused [`McpError::ArtifactOutOfScope`]
+    /// BEFORE any `storage.nodes()` drain — it returns ZERO diff data (the read leg
+    /// funnels the same authority gate copy/merge writes do; diff was the one
+    /// ungated read leg). The identity mismatch fires pre-storage in
+    /// `resolve_bounded_read`, so neither branch is seeded.
+    #[tokio::test]
+    async fn shadow_diff_bound_to_other_artifact_refuses_and_reads_nothing() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let other = ArtifactRef::new("github.com/evil/other", "main").unwrap();
+        let server = bound_shadow_server(
+            &other,
+            scope,
+            vec![node(&artifact, "n", "code.Function")],
+            vec![],
+        )
+        .await;
+
+        let err = server
+            .run_shadow_diff(ShadowDiffParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                shadow_branch: "shadow/x".into(),
+            })
+            .await
+            .expect_err("a bound-to-other diff must be refused before any read");
+        assert!(
+            matches!(
+                err,
+                ShadowToolError::AuthorityRead(super::super::search::ToolError::Scope(
+                    McpError::ArtifactOutOfScope { .. }
+                ))
+            ),
+            "expected ArtifactOutOfScope read refusal, got {err}"
+        );
+    }
+
+    /// A main-bound spawn diffing a DIFFERENT live branch is refused
+    /// [`McpError::BranchMismatch`] on the read gate (branch is an identity key),
+    /// parameterizing the divergence axis of the shadow-diff read gate.
+    #[tokio::test]
+    async fn shadow_diff_bound_to_other_branch_refuses() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let other_branch = ArtifactRef::new(artifact.artifact_id.as_str(), "feature").unwrap();
+        let server = bound_shadow_server(
+            &other_branch,
+            scope,
+            vec![node(&artifact, "n", "code.Function")],
+            vec![],
+        )
+        .await;
+
+        let err = server
+            .run_shadow_diff(ShadowDiffParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                shadow_branch: "shadow/x".into(),
+            })
+            .await
+            .expect_err("a feature-bound spawn must not diff the main branch");
+        assert!(
+            matches!(
+                err,
+                ShadowToolError::AuthorityRead(super::super::search::ToolError::Scope(
+                    McpError::BranchMismatch { .. }
+                ))
+            ),
+            "expected BranchMismatch read refusal, got {err}"
+        );
+    }
+
+    /// CLASS FIX (§1.1.30 READS-included): a spawn bound to `(A, main)` whose LIVE
+    /// read gate PASSES can still name a SIBLING `shadow_branch` ("dev", a REAL
+    /// other branch) and drain ALL its nodes — a cross-branch READ leak. The shadow
+    /// read target now routes [`enforce_shadow_dest_authority`]: a non-`shadow/`
+    /// off-pin branch is a typed [`McpError::BranchMismatch`] BEFORE any
+    /// `collect_by_suffix` drain (zero diff data). Seeds `dev` with a node the leak
+    /// would surface; the empty `added`/`changed`/`removed` never even compute.
+    #[tokio::test]
+    async fn shadow_diff_bound_sibling_shadow_branch_refuses_and_reads_nothing() {
+        let artifact = artifact();
+        let dev = ArtifactRef::new(artifact.artifact_id.as_str(), "dev").unwrap();
+        // Pinned to (A, main) — the live read gate PASSES; only the shadow_branch
+        // strays to a real sibling branch.
+        let server = bound_shadow_server(
+            &artifact,
+            Scope::Artifact(dev.clone()),
+            vec![node(&dev, "secret", "code.Function")],
+            vec![],
+        )
+        .await;
+
+        let err = server
+            .run_shadow_diff(ShadowDiffParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                shadow_branch: "dev".into(),
+            })
+            .await
+            .expect_err("a bound spawn must not diff a sibling branch as its shadow");
+        assert!(
+            matches!(
+                err,
+                ShadowToolError::Authority(McpError::BranchMismatch {
+                    ref requested,
+                    ref pinned,
+                }) if requested == "dev" && pinned == "main"
+            ),
+            "expected BranchMismatch{{dev,main}} on the shadow read target, got {err}"
+        );
+    }
+
+    /// The diff class fix bites only NON-shadow off-pin branches: a bound spawn
+    /// diffing its own `shadow/`-prefixed workspace still succeeds (the allowed
+    /// axis of the shadow read gate).
+    #[tokio::test]
+    async fn shadow_diff_bound_to_shadow_prefixed_branch_succeeds() {
+        let artifact = artifact();
+        // Live "main" holds one node; the empty `shadow/` branch → it's "removed".
+        let server = bound_shadow_server(
+            &artifact,
+            Scope::Artifact(artifact.clone()),
+            vec![node(&artifact, "only-live", "code.Function")],
+            vec![],
+        )
+        .await;
+
+        let diff = server
+            .run_shadow_diff(ShadowDiffParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                shadow_branch: "shadow/ok".into(),
+            })
+            .await
+            .expect("a bound diff of the tool's own shadow/ namespace must succeed");
+        assert_eq!(diff.removed, vec!["/only-live".to_string()]);
+        assert_eq!(diff.added, Vec::<String>::new());
+        assert_eq!(diff.changed, Vec::<String>::new());
+    }
+
+    /// CLASS FIX (WORSE leg): a spawn bound to `(A, main)` whose LIVE write gate
+    /// PASSES can still name a SIBLING `shadow_branch` ("dev") and PROMOTE that
+    /// branch's content onto pinned main. The shadow SOURCE now routes
+    /// [`enforce_shadow_dest_authority`]: a non-`shadow/` off-pin branch is a typed
+    /// [`McpError::BranchMismatch`] BEFORE any read/`apply` — zero rows promoted.
+    #[tokio::test]
+    async fn shadow_merge_bound_sibling_shadow_branch_refuses_and_writes_nothing() {
+        let artifact = artifact();
+        let dev = ArtifactRef::new(artifact.artifact_id.as_str(), "dev").unwrap();
+        // Pinned to (A, main) — the live write gate PASSES; seed dev content the
+        // leak would promote onto main.
+        let server = bound_shadow_server(
+            &artifact,
+            Scope::Artifact(dev.clone()),
+            vec![node(&dev, "sibling", "code.Function")],
+            vec![],
+        )
+        .await;
+
+        let err = server
+            .run_shadow_merge(ShadowMergeParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                shadow_branch: "dev".into(),
+            })
+            .await
+            .expect_err("a bound spawn must not promote a sibling branch onto its live pin");
+        assert!(
+            matches!(
+                err,
+                ShadowToolError::Authority(McpError::BranchMismatch {
+                    ref requested,
+                    ref pinned,
+                }) if requested == "dev" && pinned == "main"
+            ),
+            "expected BranchMismatch{{dev,main}} on the shadow source, got {err}"
+        );
+        assert!(
+            scope_empty(&server, &Scope::Artifact(artifact.clone())).await,
+            "a shadow-source-refused merge must promote nothing onto the live branch"
+        );
+    }
+
+    /// The merge class fix bites only NON-shadow off-pin branches: a bound spawn
+    /// promoting its own `shadow/`-prefixed workspace onto its pinned live branch
+    /// still succeeds (the one thing a bound shadow merge is FOR).
+    #[tokio::test]
+    async fn shadow_merge_bound_to_shadow_prefixed_branch_succeeds() {
+        let artifact = artifact();
+        let shadow = ArtifactRef::new(artifact.artifact_id.as_str(), "shadow/ok").unwrap();
+        let server = bound_shadow_server(
+            &artifact,
+            Scope::Artifact(shadow.clone()),
+            vec![node(&shadow, "s", "code.Function")],
+            vec![],
+        )
+        .await;
+
+        let out = server
+            .run_shadow_merge(ShadowMergeParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                shadow_branch: "shadow/ok".into(),
+            })
+            .await
+            .expect("a bound merge of the tool's own shadow/ namespace must succeed");
+        assert_eq!(out.nodes_merged, 1);
+        let live_id = NodeIdBuilder::new(&artifact).segment("s").build();
+        let promoted = server
+            .storage()
+            .get_node(&Scope::Artifact(artifact.clone()), &live_id)
+            .await
+            .expect("the bound merge must promote its shadow node onto live");
+        assert_eq!(promoted.core.name.as_str(), "s");
     }
 
     #[tokio::test]

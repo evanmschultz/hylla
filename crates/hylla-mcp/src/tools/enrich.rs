@@ -404,10 +404,24 @@ impl HyllaServer {
         &self,
         params: SubmitSummaryParams,
     ) -> Result<SubmitSummaryOutput, EnrichToolError> {
-        let scope = Scope::Artifact(hylla_model::ArtifactRef::new(
-            &params.artifact_id,
-            &params.branch,
-        )?);
+        // C1-class (SOL): a `Wm` WRITE MUST funnel the SAME authority gate the
+        // bounded reads do — a bare `ArtifactRef::new` let an artifact-A-bound
+        // spawn pass artifact B and write B's node summaries with ZERO refusal.
+        // `resolve_authority` makes the binding's pinned artifact+branch WIN: a
+        // divergent B is a typed `ArtifactOutOfScope` / `BranchMismatch` refusal
+        // BEFORE any read/write, while an UNBOUND orch call (binding None) is used
+        // as-is. `hylla_submit_summary` has no `version_pin` param (summaries mint
+        // in place on committed nodes), so `@LATEST` supplies the authority ceiling
+        // only. The per-item `check_write(kind)` below stays the symmetric kind
+        // half (SPEC §1.1.16), independent of this identity gate.
+        let bounded = self
+            .resolve_authority(params.artifact_id, params.branch, "@LATEST", None)
+            .await?;
+        // DL-92 (§1.1.30): capture the resolved authority ceiling (Copy) BEFORE the
+        // artifact_ref move, so the per-item write-band gate below can hold every
+        // summary's target band at/under it.
+        let ceiling = bounded.at;
+        let scope = Scope::Artifact(bounded.artifact_ref);
         let adapter = StorageAdapter(self.storage());
         let policy = hylla_enrich::DefaultEligibilityPolicy;
 
@@ -422,6 +436,27 @@ impl HyllaServer {
         for item in params.items {
             let node_id = super::search::parse_node_id(item.node_id.clone());
             let node = self.storage().get_node(&scope, &node_id).await?;
+            // DL-92 (§1.1.30 — lagom bounds gate WRITES too): a summary stamps at
+            // the target node's OWN committed band, and `get_node` reads HEAD, so
+            // route the SHARED write-band ceiling gate here too. Keeps the whole
+            // `Wm` write-band class closed at one funnel: a band past the pin is a
+            // per-item authority refusal (observable alongside the kind gate below),
+            // so a future per-item version arg cannot silently reopen it. Unbound =
+            // unchanged. (Today `resolve_authority`'s `@LATEST` ceiling already
+            // bounds HEAD — thus every committed band — `<=` the pin, so this is the
+            // belt to that suspenders.)
+            if let Err(err) = crate::authority_gate::enforce_write_band_ceiling(
+                node.version.version_start,
+                ceiling,
+                self.scope().authority.as_ref(),
+            ) {
+                out_of_scope.push(SubmitOutcomeDto {
+                    node_id: node_id.to_string(),
+                    accepted: false,
+                    error: Some(err.to_string()),
+                });
+                continue;
+            }
             if let Err(err) = self.scope().check_write(node.core.kind.as_str()) {
                 out_of_scope.push(SubmitOutcomeDto {
                     node_id: node_id.to_string(),
@@ -739,6 +774,126 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .contains("out-of-scope-write")
+        );
+    }
+
+    #[tokio::test]
+    async fn submit_summary_refuses_a_divergent_artifact_under_a_bound_spawn_and_writes_nothing() {
+        use crate::authority::{AuthorityBinding, VersionPin};
+        // C1-class (SOL): an artifact-A-bound spawn passing artifact B MUST be a
+        // typed authority refusal BEFORE any read/write — a bare `ArtifactRef::new`
+        // previously let it write B's node summaries under A's binding. The identity
+        // gate runs pre-storage in `resolve_bounded_read`.
+        let artifact_a = ArtifactRef::new("github.com/hylla-io/bound-enrich-a", "main").unwrap();
+        let artifact_b = artifact();
+        let leaf = node(&artifact_b, "leaf", "code.Function");
+        let leaf_id = leaf.core.id.clone();
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact_b.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![leaf.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+        let binding = AuthorityBinding {
+            artifact: artifact_a.clone(),
+            version_pin: VersionPin::Latest,
+            version_range: None,
+            identity: None,
+        };
+        let server = HyllaServer::new(
+            ScopeBinding::unrestricted().with_authority(Some(binding)),
+            Arc::new(storage),
+        );
+
+        let err = server
+            .run_submit_summary(SubmitSummaryParams {
+                artifact_id: artifact_b.artifact_id.to_string(),
+                branch: artifact_b.branch.to_string(),
+                items: vec![SummarySubmissionParam {
+                    node_id: leaf_id.to_string(),
+                    summary: "a grounded summary of this node".into(),
+                    algo_provenance: "summarize@0.1.0".into(),
+                    algo_version: "v1".into(),
+                }],
+            })
+            .await
+            .expect_err("a bound spawn must not submit summaries for a divergent artifact");
+        assert!(
+            matches!(
+                err,
+                EnrichToolError::Authority(super::super::search::ToolError::Scope(
+                    crate::McpError::ArtifactOutOfScope { .. }
+                ))
+            ),
+            "got {err:?}"
+        );
+
+        // ZERO write: the node must still be unsummarized.
+        let got = server
+            .storage()
+            .get_node(&Scope::Artifact(artifact_b.clone()), &leaf_id)
+            .await
+            .expect("node still present");
+        assert!(
+            got.enrichment.is_none(),
+            "no summary may be written on a refused bound call"
+        );
+    }
+
+    #[tokio::test]
+    async fn submit_summary_bound_spawn_at_ceiling_band_is_accepted() {
+        use crate::authority::{AuthorityBinding, VersionPin};
+        // DL-92 (§1.1.30): the shared write-band ceiling gate is wired into
+        // submit_summary too (Wm-class uniformity), so a future per-item version arg
+        // cannot reopen the write-band class. A spawn bound at Snapshot(1) stamping a
+        // summary on a committed band-1 leaf (== its ceiling) is ACCEPTED — the bound
+        // happy path is preserved; the gate refuses only a band ABOVE the pin.
+        let artifact = artifact();
+        let leaf = node(&artifact, "leaf", "code.Function"); // committed band 1
+        let leaf_id = leaf.core.id.clone();
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![leaf],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed");
+        let binding = AuthorityBinding {
+            artifact: artifact.clone(),
+            version_pin: VersionPin::Snapshot(Snapshot::committed(1).unwrap()),
+            version_range: None,
+            identity: None,
+        };
+        let server = HyllaServer::new(
+            ScopeBinding::unrestricted().with_authority(Some(binding)),
+            Arc::new(storage),
+        );
+
+        let out = server
+            .run_submit_summary(SubmitSummaryParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                items: vec![SummarySubmissionParam {
+                    node_id: leaf_id.to_string(),
+                    summary: "a grounded summary of this node".into(),
+                    algo_provenance: "summarize@0.1.0".into(),
+                    algo_version: "v1".into(),
+                }],
+            })
+            .await
+            .expect("submit_summary call");
+        assert!(
+            out.outcomes[0].accepted,
+            "a bound submit at the pinned ceiling band is accepted"
         );
     }
 

@@ -827,6 +827,8 @@ mod tests {
             "hylla_enrichment_ready",
             "hylla_submit_concepts",
             "hylla_link_corpus",
+            "hylla_concept_extract_ready",
+            "hylla_concept_extract_mark_done",
             "hylla_skill_run",
             "hylla_skill_list",
         ] {

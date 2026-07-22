@@ -292,6 +292,26 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::C,
         planned: false,
     },
+    // E6 concept EXTRACT phase (SPEC §4.11.1 phase 1). `_ready` is a bounded
+    // READ (per-artifact frontier gate, funnels `resolve_authority` like every
+    // R tool). `_mark_done` mints the durable per-artifact extract-done marker —
+    // a corpus metadata write, so `Wm` like its sibling `hylla_submit_concepts`.
+    ToolSpec {
+        wire_name: "hylla_concept_extract_ready",
+        summary: "Reports whether an artifact is ready for the concept extract phase: its summary frontier is empty and it is not already marked done.",
+        category: ToolCategory::Concept,
+        mutating: false,
+        authority: AuthorityClass::R,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_concept_extract_mark_done",
+        summary: "Writes an artifact's durable extract-done marker so the extract-ready feed stops re-emitting it (idempotent).",
+        category: ToolCategory::Concept,
+        mutating: true,
+        authority: AuthorityClass::Wm,
+        planned: false,
+    },
     ToolSpec {
         wire_name: "hylla_skill_run",
         summary: "Runs a named skill: a bounded graph pull plus its composed check-pack findings.",
@@ -546,6 +566,35 @@ mod tests {
         );
     }
 
+    /// Wm INVENTORY LOCK (the WgS/Sm-lock analog for the graph-METADATA write
+    /// class): the set of `AuthorityClass::Wm` MUTATING, CALLABLE (unplanned)
+    /// tools IS exactly the authority-funneled submit set — every entry MUST route
+    /// the shared `resolve_authority` read gate AND (where it mints at a
+    /// caller-chosen band) `enforce_write_band_ceiling` before any `apply()`.
+    /// Derived FROM the registry class then pinned against the expected set: a NEW
+    /// Wm write tool added without wiring the funnel fails this LOUD (name/count
+    /// mismatch), closing the bare-`ArtifactRef::new` bypass class (§1.1.30).
+    #[test]
+    fn wm_family_is_exactly_the_authority_funneled_submit_set() {
+        let wm: std::collections::BTreeSet<&str> = REGISTRY
+            .iter()
+            .filter(|t| t.authority == AuthorityClass::Wm && t.mutating && !t.planned)
+            .map(|t| t.wire_name)
+            .collect();
+        let expected: std::collections::BTreeSet<&str> = [
+            "hylla_submit_summary",
+            "hylla_submit_concepts",
+            "hylla_concept_extract_mark_done",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            wm, expected,
+            "Wm mutating write surface drifted — every entry MUST funnel \
+             resolve_authority (+ enforce_write_band_ceiling on a caller-chosen band)"
+        );
+    }
+
     #[test]
     fn find_locates_a_known_tool_and_misses_an_unknown_one() {
         assert!(find("hylla_search").is_some());
@@ -591,6 +640,8 @@ mod tests {
             ("hylla_enrichment_ready", R),
             ("hylla_submit_concepts", Wm),
             ("hylla_link_corpus", C),
+            ("hylla_concept_extract_ready", R),
+            ("hylla_concept_extract_mark_done", Wm),
             ("hylla_skill_run", R),
             ("hylla_skill_list", O),
             ("hylla_graph_edit", WgS),

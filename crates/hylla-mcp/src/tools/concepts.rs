@@ -40,6 +40,17 @@ pub(crate) enum ConceptToolError {
     /// `hylla_link_corpus`'s handler failed (prefilter, judge, or storage).
     #[error(transparent)]
     Link(#[from] hylla_concept::handlers::LinkCorpusError),
+    /// The E6 extract-phase gate/marker handler failed (a marker read/write or
+    /// a summary-frontier computation error).
+    #[error(transparent)]
+    ExtractReady(#[from] hylla_concept::handlers::ExtractReadyError),
+    /// Authority resolution (`resolve_authority`) rejected
+    /// `hylla_concept_extract_ready`'s artifact/branch/pin tuple — carries the
+    /// shared [`super::search::ToolError`] so the typed [`crate::McpError`] tag
+    /// (`authority-missing`/`artifact-out-of-scope`/`branch-mismatch`/…)
+    /// survives to the wire unflattened.
+    #[error(transparent)]
+    Authority(#[from] super::search::ToolError),
     /// The caller-supplied `thresholds_toml`/`models_toml` failed to resolve,
     /// or the embedding algo has no `max_input_tokens` cap
     /// ([`hylla_config::ConfigError::MissingEmbeddingCap`], fail-loud — never an
@@ -113,7 +124,13 @@ pub(crate) enum ConceptToolError {
 
 impl From<ConceptToolError> for rmcp::ErrorData {
     fn from(err: ConceptToolError) -> Self {
-        rmcp::ErrorData::internal_error(err.to_string(), None)
+        match err {
+            // Reuse `ToolError`'s own conversion so the scope/authority typed
+            // tags reach the client exactly as `McpError` defines them
+            // (`authority-missing`/`artifact-out-of-scope`/…), never flattened.
+            ConceptToolError::Authority(inner) => inner.into(),
+            other => rmcp::ErrorData::internal_error(other.to_string(), None),
+        }
     }
 }
 
@@ -278,6 +295,65 @@ pub struct LinkCorpusOutput {
     pub fallback_events: Vec<FallbackEventDto>,
 }
 
+/// Wire params for `hylla_concept_extract_ready`.
+///
+/// `deny_unknown_fields`: an extra/misspelled param is a loud deserialization
+/// error, never a silently-dropped no-op (SPEC §1.1.22 NO SILENT CAPS). The
+/// artifact/branch/pin triple is schema-mandatory (this is a bounded READ that
+/// funnels the shared `resolve_authority`).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConceptExtractReadyParams {
+    /// The artifact whose extract-readiness to report — MANDATORY authority
+    /// (SPEC §3.1.3/§14.1); the frontier is artifact/branch/snapshot-pinned.
+    pub artifact_id: String,
+    /// The artifact's branch — MANDATORY; branch is an identity key.
+    pub branch: String,
+    /// The snapshot the summary frontier is computed AS OF, in canonical wire
+    /// spelling (`@LATEST` | `snapshot:<i64>` | `release:<x.y.z>` |
+    /// `git_hash:<hash>`).
+    pub version_pin: String,
+    /// Optional fixed diff window (`<lower>..<upper>`); its resolved upper may
+    /// never exceed the pin (AC3).
+    #[serde(default)]
+    pub version_range: Option<String>,
+}
+
+/// `hylla_concept_extract_ready` output.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ConceptExtractReadyOutput {
+    /// `true` iff the artifact is ready to run the concept extract phase NOW
+    /// (summary frontier empty AND not already marked done).
+    pub ready: bool,
+    /// How many dep-leveled ready units the summary frontier still holds
+    /// (`0` = every eligible node summarized) — reported, never a silent bool.
+    pub summary_frontier_remaining: u64,
+    /// `true` iff an extract-done marker already exists for the artifact.
+    pub already_marked: bool,
+}
+
+/// Wire params for `hylla_concept_extract_mark_done` — a corpus metadata WRITE
+/// (`Wm`), so like `hylla_submit_concepts` it takes only the artifact identity
+/// (no `version_pin`): the marker mints at the fixed committed BC1 band.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConceptExtractMarkDoneParams {
+    /// The artifact to mark extract-done.
+    pub artifact_id: String,
+    /// The artifact's branch.
+    pub branch: String,
+}
+
+/// `hylla_concept_extract_mark_done` output.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ConceptExtractMarkDoneOutput {
+    /// The marker node's corpus id.
+    pub marker_id: String,
+    /// `true` if this call minted the marker, `false` if it already existed
+    /// (an idempotent in-place re-mark).
+    pub newly_marked: bool,
+}
+
 #[tool_router(router = concepts_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
     /// Converges/mints the corpus-scope concept node for each candidate and
@@ -314,6 +390,41 @@ impl HyllaServer {
             .map(Json)
             .map_err(rmcp::ErrorData::from)
     }
+
+    /// Reports whether an artifact is ready for the concept EXTRACT phase:
+    /// its summary frontier is empty AND it is not already marked done
+    /// (SPEC §4.11.1 phase 1).
+    #[tool(
+        name = "hylla_concept_extract_ready",
+        description = "Reports whether an artifact is ready for the concept extract phase: its summary frontier is empty and it is not already marked done."
+    )]
+    async fn hylla_concept_extract_ready_tool(
+        &self,
+        Parameters(params): Parameters<ConceptExtractReadyParams>,
+    ) -> Result<Json<ConceptExtractReadyOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_concept_extract_ready")?;
+        self.run_concept_extract_ready(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Writes an artifact's durable extract-done marker so the extract-ready
+    /// feed stops re-emitting it — idempotent (SPEC §4.11.1 phase 1).
+    #[tool(
+        name = "hylla_concept_extract_mark_done",
+        description = "Writes an artifact's durable extract-done marker so the extract-ready feed stops re-emitting it (idempotent)."
+    )]
+    async fn hylla_concept_extract_mark_done_tool(
+        &self,
+        Parameters(params): Parameters<ConceptExtractMarkDoneParams>,
+    ) -> Result<Json<ConceptExtractMarkDoneOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_concept_extract_mark_done")?;
+        self.run_concept_extract_mark_done(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
 }
 
 impl HyllaServer {
@@ -321,7 +432,37 @@ impl HyllaServer {
         &self,
         params: SubmitConceptsParams,
     ) -> Result<SubmitConceptsOutput, ConceptToolError> {
-        let artifact = hylla_model::ArtifactRef::new(&params.artifact_id, &params.branch)?;
+        // C1-class (SOL): a `Wm` corpus-metadata WRITE MUST funnel the SAME
+        // authority gate every bounded read does — a bare `ArtifactRef::new` from
+        // params let an artifact-A-bound spawn pass artifact B here and mint corpus
+        // `concept.Concept` nodes + `Scope::Artifact(B)` `expresses` edges with ZERO
+        // refusal. `resolve_authority` makes the binding's pinned artifact+branch
+        // WIN over the params: a divergent B is a typed `ArtifactOutOfScope` /
+        // `BranchMismatch` refusal BEFORE any write (the identity gate runs
+        // pre-storage in `resolve_bounded_read`), while an UNBOUND orch call
+        // (binding None) is used as-is. No `version_pin` param exists (the
+        // `expresses` edges mint at the caller's committed BC1 `edge_version` band,
+        // NOT at the pin), so `@LATEST` supplies the authority ceiling only — the
+        // resolved snapshot gates the call, it never sets the edges' band.
+        let bounded = self
+            .resolve_authority(params.artifact_id, params.branch, "@LATEST", None)
+            .await?;
+        let artifact = bounded.artifact_ref;
+
+        // Symmetric kind gate (the `Wm` write half, SPEC §1.1.16): the corpus
+        // `concept.Concept` node this submission converges/mints (kind minted as
+        // `"concept.Concept"` in `hylla_concept::handlers::submit_concepts`) must be
+        // in scope, raising `out-of-scope-write` rather than silently minting under
+        // a binding that denies the concept kind. The artifact-scoped `expresses`
+        // edge write is already gated by the resolved artifact pin above (binding
+        // artifact wins), so the two gates together close the whole write surface.
+        self.scope()
+            .check_write("concept.Concept")
+            // Route `OutOfScopeWrite` through `Authority`→`ToolError::Scope` so the
+            // SPEC-named `out-of-scope-write` tag survives to the wire unflattened
+            // (the same path `resolve_authority`/`mark_done` use for typed tags).
+            .map_err(|e| ConceptToolError::Authority(e.into()))?;
+
         let requests: Vec<hylla_concept::handlers::SubmitConceptRequest> = params
             .concepts
             .into_iter()
@@ -344,6 +485,23 @@ impl HyllaServer {
         // a negative or overflowing band, never a coerced snapshot.
         let edge_snapshot = hylla_model::Snapshot::committed(params.edge_version)
             .map_err(ConceptToolError::SnapshotDerive)?;
+
+        // DL-92 (§1.1.30 — lagom bounds gate WRITES too): `edge_version` is a
+        // CALLER-CHOSEN band independent of the authority pin, so a spawn bound at
+        // `Snapshot(N)` could otherwise mint `expresses` edges at `M > N` —
+        // committed graph state PAST its ceiling. Route the SHARED write-band
+        // ceiling gate: bound + band above the resolved ceiling (`bounded.at`, Copy,
+        // still readable after the artifact_ref move) is a typed refusal naming both
+        // numbers; an UNBOUND orch call is unchanged. Routed through
+        // `Authority`→`ToolError::Scope` so the `snapshot-bound-exceeded` tag reaches
+        // the wire unflattened, same path the identity gate uses.
+        crate::authority_gate::enforce_write_band_ceiling(
+            edge_snapshot,
+            bounded.at,
+            self.scope().authority.as_ref(),
+        )
+        .map_err(|e| ConceptToolError::Authority(e.into()))?;
+
         let outcomes = hylla_concept::handlers::submit_concepts(
             self.storage(),
             &artifact,
@@ -447,6 +605,72 @@ impl HyllaServer {
                 .collect(),
         })
     }
+
+    async fn run_concept_extract_ready(
+        &self,
+        params: ConceptExtractReadyParams,
+    ) -> Result<ConceptExtractReadyOutput, ConceptToolError> {
+        // Authority mandatory: the summary frontier is computed over the pinned
+        // committed view of the bound artifact (a later ingest or another
+        // session's working edit never changes a bound spawn's readiness).
+        // Funnels the ONE shared `resolve_authority` every bounded read uses.
+        let bounded = self
+            .resolve_authority(
+                params.artifact_id,
+                params.branch,
+                &params.version_pin,
+                params.version_range.as_deref(),
+            )
+            .await?;
+        let status = hylla_concept::handlers::extract_ready(
+            self.storage(),
+            &bounded.artifact_ref,
+            bounded.at,
+        )
+        .await?;
+        Ok(ConceptExtractReadyOutput {
+            ready: status.ready,
+            summary_frontier_remaining: status.summary_frontier_remaining,
+            already_marked: status.already_marked,
+        })
+    }
+
+    async fn run_concept_extract_mark_done(
+        &self,
+        params: ConceptExtractMarkDoneParams,
+    ) -> Result<ConceptExtractMarkDoneOutput, ConceptToolError> {
+        // C1 (SOL BLOCKER): a `Wm` corpus-metadata WRITE MUST funnel the SAME
+        // authority gate every bounded read does — a bare `ArtifactRef::new` from
+        // params let an artifact-A-bound spawn pass artifact B here and
+        // PERMANENTLY suppress B's concept extraction (couples with the no-unmark
+        // gap). `resolve_authority` makes the binding's pinned artifact+branch WIN
+        // over the params: a divergent B is a typed `ArtifactOutOfScope` /
+        // `BranchMismatch` refusal BEFORE any write (identity gate runs pre-storage
+        // in `resolve_bounded_read`), while an UNBOUND orch call (binding None) is
+        // used as-is. No `version_pin` param exists (the marker mints at the fixed
+        // committed BC1 band, not at the pin, per `ConceptExtractMarkDoneParams`),
+        // so `@LATEST` supplies the authority ceiling only — the resolved snapshot
+        // gates the call, it never sets the marker's band.
+        let bounded = self
+            .resolve_authority(params.artifact_id, params.branch, "@LATEST", None)
+            .await?;
+        // Symmetric kind gate (the `Wm` write half): the extract-done marker's kind
+        // must be in scope, raising `out-of-scope-write` rather than silently
+        // marking done under a binding that denies `concept.ExtractDone`.
+        self.scope()
+            .check_write(hylla_concept::handlers::EXTRACT_DONE_KIND)
+            // Route the `OutOfScopeWrite` tag through `Authority`→`ToolError::Scope`
+            // so the SPEC-named `out-of-scope-write` survives to the wire unflattened
+            // (same path `resolve_authority` uses for its typed tags).
+            .map_err(|e| ConceptToolError::Authority(e.into()))?;
+        let outcome =
+            hylla_concept::handlers::mark_extract_done(self.storage(), &bounded.artifact_ref)
+                .await?;
+        Ok(ConceptExtractMarkDoneOutput {
+            marker_id: outcome.marker_id.to_string(),
+            newly_marked: outcome.newly_marked,
+        })
+    }
 }
 
 /// Resolves the [`hylla_concept::analogy::EmbedGuard`] for the embedding algo
@@ -542,8 +766,10 @@ fn fallback_event_dto(ev: &hylla_llm::FallbackEvent) -> FallbackEventDto {
 mod tests {
     use std::sync::Arc;
 
-    use hylla_model::ArtifactRef;
-    use hylla_model::NodeIdBuilder;
+    use hylla_model::{
+        ArtifactRef, ChangeSet, Enrichment, EnrichmentStatus, Node, NodeCore, NodeIdBuilder, Scope,
+        Snapshot, SnapshotWindow,
+    };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
@@ -558,6 +784,337 @@ mod tests {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+    }
+
+    /// One artifact-scoped node at committed band 1, optionally already enriched.
+    fn seed_node(artifact: &ArtifactRef, segment: &str, enriched: bool) -> Node {
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(artifact).segment(segment).build(),
+                scope: Scope::Artifact(artifact.clone()),
+                kind: "code.Function".into(),
+                name: segment.into(),
+                locator: None,
+                content: None,
+                veracity: None,
+            },
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            enrichment: enriched.then(|| Enrichment {
+                algo_provenance: "summarize@0.1.0".into(),
+                algo_version: "v1".into(),
+                review_due: false,
+                last_reviewed_at: None,
+                review_pass: 1,
+                status: EnrichmentStatus::Enriched,
+                summary: "a grounded summary".to_string(),
+            }),
+        }
+    }
+
+    /// An unrestricted server over a store seeded (in the artifact scope) with
+    /// `nodes`.
+    async fn server_seeded(artifact: &ArtifactRef, nodes: Vec<Node>) -> HyllaServer {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                evict_file_paths: Vec::new(),
+                nodes,
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply fixture");
+        HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage))
+    }
+
+    fn extract_ready_params(artifact: &ArtifactRef, pin: &str) -> ConceptExtractReadyParams {
+        ConceptExtractReadyParams {
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            version_pin: pin.into(),
+            version_range: None,
+        }
+    }
+
+    fn mark_done_params(artifact: &ArtifactRef) -> ConceptExtractMarkDoneParams {
+        ConceptExtractMarkDoneParams {
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn hylla_concept_extract_ready_reports_ready_then_mark_done_flips_it() {
+        let artifact = artifact();
+        let server = server_seeded(&artifact, vec![seed_node(&artifact, "f.rs", true)]).await;
+
+        let before = server
+            .run_concept_extract_ready(extract_ready_params(&artifact, "@LATEST"))
+            .await
+            .expect("extract_ready");
+        assert_eq!(before.summary_frontier_remaining, 0);
+        assert!(!before.already_marked);
+        assert!(
+            before.ready,
+            "a fully-summarized, unmarked artifact is ready"
+        );
+
+        let marked = server
+            .run_concept_extract_mark_done(mark_done_params(&artifact))
+            .await
+            .expect("mark_done");
+        assert!(marked.newly_marked);
+        assert!(
+            marked
+                .marker_id
+                .starts_with("__corpus__@concepts/__extract_done__/")
+        );
+
+        let after = server
+            .run_concept_extract_ready(extract_ready_params(&artifact, "@LATEST"))
+            .await
+            .expect("extract_ready");
+        assert!(after.already_marked);
+        assert!(!after.ready, "a marked artifact is no longer extract-ready");
+        assert_eq!(
+            after.summary_frontier_remaining, 0,
+            "the corpus marker must not pollute the artifact enrichment frontier"
+        );
+
+        let remark = server
+            .run_concept_extract_mark_done(mark_done_params(&artifact))
+            .await
+            .expect("re-mark");
+        assert!(!remark.newly_marked, "a re-mark is idempotent");
+    }
+
+    #[tokio::test]
+    async fn mark_done_refuses_a_divergent_artifact_under_a_bound_spawn_and_writes_nothing() {
+        use hylla_storage::StorageError;
+
+        use crate::authority::{AuthorityBinding, VersionPin};
+        // C1 (SOL BLOCKER): an artifact-A-bound spawn passing artifact B in params
+        // MUST be a typed authority refusal BEFORE any write — otherwise it could
+        // permanently suppress B's concept extraction. The identity gate runs
+        // pre-storage in `resolve_bounded_read`, so no seeding of B is needed.
+        let artifact_a = ArtifactRef::new("github.com/hylla-io/bound-artifact-a", "main").unwrap();
+        let artifact_b = artifact(); // the divergent target
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let binding = AuthorityBinding {
+            artifact: artifact_a.clone(),
+            version_pin: VersionPin::Latest,
+            version_range: None,
+            identity: None,
+        };
+        let server = HyllaServer::new(
+            ScopeBinding::unrestricted().with_authority(Some(binding)),
+            Arc::new(storage),
+        );
+
+        let err = server
+            .run_concept_extract_mark_done(mark_done_params(&artifact_b))
+            .await
+            .expect_err("a bound spawn must not mark a divergent artifact done");
+        assert!(
+            matches!(
+                err,
+                ConceptToolError::Authority(super::super::search::ToolError::Scope(
+                    crate::McpError::ArtifactOutOfScope { .. }
+                ))
+            ),
+            "got {err:?}"
+        );
+
+        // Zero write: B's extract-done marker must not exist.
+        let marker_id = hylla_concept::handlers::extract_done_marker_id(&artifact_b);
+        let got = server.storage().get_node(&Scope::Corpus, &marker_id).await;
+        assert!(
+            matches!(got, Err(StorageError::NodeNotFound { .. })),
+            "no marker may be written on a refused bound call, got {got:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn mark_done_refuses_a_divergent_branch_under_a_bound_spawn_and_writes_nothing() {
+        use hylla_storage::StorageError;
+
+        use crate::authority::{AuthorityBinding, VersionPin};
+        // Parameterizes the divergence axis of the C1 gate: same `artifact_id`,
+        // DIFFERENT branch under a bound spawn is a typed `BranchMismatch` refusal
+        // (branch is an identity key) BEFORE any write.
+        let artifact_main = artifact(); // ...mcp-concepts-fixture @ main
+        let artifact_dev =
+            ArtifactRef::new("github.com/hylla-io/mcp-concepts-fixture", "dev").unwrap();
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let binding = AuthorityBinding {
+            artifact: artifact_main.clone(),
+            version_pin: VersionPin::Latest,
+            version_range: None,
+            identity: None,
+        };
+        let server = HyllaServer::new(
+            ScopeBinding::unrestricted().with_authority(Some(binding)),
+            Arc::new(storage),
+        );
+
+        let err = server
+            .run_concept_extract_mark_done(mark_done_params(&artifact_dev))
+            .await
+            .expect_err("a main-bound spawn must not mark a dev-branch artifact done");
+        assert!(
+            matches!(
+                err,
+                ConceptToolError::Authority(super::super::search::ToolError::Scope(
+                    crate::McpError::BranchMismatch { .. }
+                ))
+            ),
+            "got {err:?}"
+        );
+
+        let marker_id = hylla_concept::handlers::extract_done_marker_id(&artifact_dev);
+        let got = server.storage().get_node(&Scope::Corpus, &marker_id).await;
+        assert!(
+            matches!(got, Err(StorageError::NodeNotFound { .. })),
+            "no marker may be written on a branch-refused bound call, got {got:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn mark_done_refuses_when_the_binding_denies_the_extract_done_kind() {
+        use hylla_storage::StorageError;
+        // The `Wm` write half (symmetric kind gate): a binding that denies
+        // `concept.ExtractDone` raises `out-of-scope-write`, never silently marking
+        // done. Authority is UNBOUND (identity gate passes), isolating the KIND gate
+        // as the sole refusal.
+        let artifact = artifact();
+        let mut binding = ScopeBinding::unrestricted();
+        binding.kinds_deny = std::collections::HashSet::from([String::from(
+            hylla_concept::handlers::EXTRACT_DONE_KIND,
+        )]);
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let server = HyllaServer::new(binding, Arc::new(storage));
+
+        let err = server
+            .run_concept_extract_mark_done(mark_done_params(&artifact))
+            .await
+            .expect_err("a kinds_deny of the marker kind must refuse the write");
+        assert!(
+            matches!(
+                err,
+                ConceptToolError::Authority(super::super::search::ToolError::Scope(
+                    crate::McpError::OutOfScopeWrite { .. }
+                ))
+            ),
+            "got {err:?}"
+        );
+
+        let marker_id = hylla_concept::handlers::extract_done_marker_id(&artifact);
+        let got = server.storage().get_node(&Scope::Corpus, &marker_id).await;
+        assert!(
+            matches!(got, Err(StorageError::NodeNotFound { .. })),
+            "no marker may be written on a kind-refused call, got {got:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn submit_concepts_refuses_a_divergent_artifact_under_a_bound_spawn_and_writes_nothing() {
+        use futures::StreamExt;
+        use hylla_model::NodeQuery;
+
+        use crate::authority::{AuthorityBinding, VersionPin};
+        // C1-class (SOL): an artifact-A-bound spawn passing artifact B in params MUST
+        // be a typed authority refusal BEFORE any write — otherwise it mints corpus
+        // `concept.Concept` nodes + B-scoped `expresses` edges under A's binding. The
+        // identity gate runs pre-storage in `resolve_bounded_read`, so B needs no
+        // seeding.
+        let artifact_a = ArtifactRef::new("github.com/hylla-io/bound-artifact-a", "main").unwrap();
+        let artifact_b = artifact(); // the divergent target
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let binding = AuthorityBinding {
+            artifact: artifact_a.clone(),
+            version_pin: VersionPin::Latest,
+            version_range: None,
+            identity: None,
+        };
+        let server = HyllaServer::new(
+            ScopeBinding::unrestricted().with_authority(Some(binding)),
+            Arc::new(storage),
+        );
+
+        let expressing_node = NodeIdBuilder::new(&artifact_b)
+            .segment("bsearch.rs")
+            .build();
+        let err = server
+            .run_submit_concepts(SubmitConceptsParams {
+                artifact_id: artifact_b.artifact_id.to_string(),
+                branch: artifact_b.branch.to_string(),
+                edge_version: 1,
+                concepts: vec![ConceptRequestParam {
+                    name: "Binary Search".into(),
+                    summary: "A search algorithm over sorted collections.".into(),
+                    domain: "rust-source".into(),
+                    node_ids: vec![expressing_node.to_string()],
+                }],
+            })
+            .await
+            .expect_err("a bound spawn must not submit concepts for a divergent artifact");
+        assert!(
+            matches!(
+                err,
+                ConceptToolError::Authority(super::super::search::ToolError::Scope(
+                    crate::McpError::ArtifactOutOfScope { .. }
+                ))
+            ),
+            "got {err:?}"
+        );
+
+        // ZERO write: no corpus concept node may have been minted.
+        let mut nodes = server.storage().nodes(NodeQuery {
+            scope: Some(Scope::Corpus),
+            ..Default::default()
+        });
+        while let Some(node) = nodes.next().await {
+            let node = node.expect("node read");
+            assert_ne!(
+                node.core.kind.as_str(),
+                "concept.Concept",
+                "no concept node may be minted on a refused bound call"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn hylla_concept_extract_ready_is_false_while_a_node_is_unsummarized() {
+        let artifact = artifact();
+        let server = server_seeded(&artifact, vec![seed_node(&artifact, "f.rs", false)]).await;
+
+        let out = server
+            .run_concept_extract_ready(extract_ready_params(&artifact, "@LATEST"))
+            .await
+            .expect("extract_ready");
+        assert!(out.summary_frontier_remaining > 0);
+        assert!(!out.ready, "an unsummarized artifact is not extract-ready");
+    }
+
+    #[tokio::test]
+    async fn hylla_concept_extract_ready_empty_pin_is_authority_missing_pre_storage() {
+        let artifact = artifact();
+        let server = server_seeded(&artifact, vec![seed_node(&artifact, "f.rs", true)]).await;
+        let err = server
+            .run_concept_extract_ready(extract_ready_params(&artifact, ""))
+            .await
+            .expect_err("empty version_pin is authority-missing");
+        assert!(matches!(
+            err,
+            ConceptToolError::Authority(super::super::search::ToolError::Scope(
+                crate::McpError::AuthorityMissing { .. }
+            ))
+        ));
     }
 
     #[tokio::test]
@@ -660,6 +1217,99 @@ mod tests {
             .await
             .expect_err("negative edge_version must be rejected");
         assert!(matches!(err, ConceptToolError::SnapshotDerive(_)));
+    }
+
+    #[tokio::test]
+    async fn submit_concepts_bound_spawn_gates_the_edge_version_against_its_ceiling() {
+        use crate::authority::{AuthorityBinding, VersionPin};
+        // DL-92 (§1.1.30 — lagom bounds gate WRITES too): `edge_version` is a
+        // caller-chosen band independent of the pin. A spawn bound at `Snapshot(N)`
+        // may mint at band N but NOT N+1 — the shared write-band ceiling gate refuses
+        // a band past the pin, so it cannot stamp committed graph state above its
+        // ceiling. Seed one committed band-1 node so `@LATEST` resolves the authority
+        // ceiling to `committed(1)`, then bind the spawn to that same pin.
+        let artifact = artifact();
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![seed_node(&artifact, "f.rs", false)],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed head");
+        let binding = AuthorityBinding {
+            artifact: artifact.clone(),
+            version_pin: VersionPin::Snapshot(Snapshot::committed(1).unwrap()),
+            version_range: None,
+            identity: None,
+        };
+        let server = HyllaServer::new(
+            ScopeBinding::unrestricted().with_authority(Some(binding)),
+            Arc::new(storage),
+        );
+        let node_id = NodeIdBuilder::new(&artifact).segment("bsearch.rs").build();
+        let req = |edge_version: i64| SubmitConceptsParams {
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            edge_version,
+            concepts: vec![ConceptRequestParam {
+                name: "Binary Search".into(),
+                summary: "A search algorithm over sorted collections.".into(),
+                domain: "rust-source".into(),
+                node_ids: vec![node_id.to_string()],
+            }],
+        };
+
+        // band == ceiling → passes and mints.
+        let ok = server
+            .run_submit_concepts(req(1))
+            .await
+            .expect("a bound submit at the pinned ceiling passes");
+        assert!(ok.outcomes[0].created);
+
+        // band == ceiling + 1 → typed refusal (naming both numbers), no mint.
+        let err = server
+            .run_submit_concepts(req(2))
+            .await
+            .expect_err("a bound submit past the pinned ceiling must be refused");
+        assert!(
+            matches!(
+                err,
+                ConceptToolError::Authority(super::super::search::ToolError::Scope(
+                    crate::McpError::SnapshotBoundExceeded { .. }
+                ))
+            ),
+            "got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn submit_concepts_unbound_serve_allows_any_edge_version_band() {
+        // DL-92 unbound = unchanged: with no binding, an orch call chooses its own
+        // band — a high `edge_version` far above HEAD still mints (the write-band
+        // ceiling gate only bites a lagom-bound spawn).
+        let artifact = artifact();
+        let server = server().await;
+        let node_id = NodeIdBuilder::new(&artifact).segment("bsearch.rs").build();
+
+        let out = server
+            .run_submit_concepts(SubmitConceptsParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                edge_version: 5,
+                concepts: vec![ConceptRequestParam {
+                    name: "Binary Search".into(),
+                    summary: "A search algorithm over sorted collections.".into(),
+                    domain: "rust-source".into(),
+                    node_ids: vec![node_id.to_string()],
+                }],
+            })
+            .await
+            .expect("an unbound serve mints at any band");
+        assert!(out.outcomes[0].created);
     }
 
     #[tokio::test]

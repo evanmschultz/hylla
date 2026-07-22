@@ -424,6 +424,53 @@ pub(crate) fn enforce_write_authority(
     }
 }
 
+/// Authority write-BAND ceiling gate (DL-92, §1.1.30 — lagom bounds gate WRITES
+/// too, not just reads) — the ONE shared helper every `Wm` write handler that
+/// mints at a band NOT fixed by the read pin routes, so the whole class is closed
+/// at a single funnel and a per-tool omission can never reopen it.
+///
+/// The hole it closes: `hylla_submit_concepts` mints its `expresses` edges at a
+/// CALLER-CHOSEN `edge_version` band, independent of the authority `version_pin`.
+/// A spawn bound at `Snapshot(N)` could pass `edge_version = M > N` and stamp
+/// COMMITTED graph state PAST the ceiling the read side is held to — minting
+/// authority beyond the pin. (`hylla_submit_summary` stamps at the target node's
+/// OWN committed band; `resolve_authority`'s `@LATEST` ceiling already bounds HEAD
+/// — hence every committed band — `<=` the pin, so this gate is the belt to that
+/// funnel's suspenders there: it keeps the Wm write-band class uniformly closed so
+/// a future per-item version arg cannot silently reopen it.)
+///
+/// `ceiling` is the resolving read's [`BoundedRead::at`] — always a point-in-time
+/// [`SnapshotPredicate::At`] by `resolve_bounded_read`'s construction; any other
+/// comparator is an internal contract breach, refused LOUD (never a silent pass).
+///
+/// # Errors
+/// - `binding == None` (unbound orch serve) → `Ok(())`: an unbound call chooses
+///   its own band, unchanged.
+/// - bound, `write_band > ceiling` → [`McpError::SnapshotBoundExceeded`] naming
+///   BOTH the requested band and the ceiling (never clamped).
+/// - bound, non-`At` ceiling → [`McpError::AuthorityMissing`] (contract breach).
+pub(crate) fn enforce_write_band_ceiling(
+    write_band: Snapshot,
+    ceiling: SnapshotPredicate,
+    binding: Option<&AuthorityBinding>,
+) -> Result<(), McpError> {
+    if binding.is_none() {
+        return Ok(());
+    }
+    let SnapshotPredicate::At(ceiling) = ceiling else {
+        return Err(McpError::AuthorityMissing {
+            detail: "bounded-read ceiling is not a point-in-time `At` predicate".into(),
+        });
+    };
+    if write_band > ceiling {
+        return Err(McpError::SnapshotBoundExceeded {
+            requested: write_band.value(),
+            ceiling: ceiling.value(),
+        });
+    }
+    Ok(())
+}
+
 /// EM4B orch-only settings-admin refusal (DL-89): a lagom-BOUND spawn — a gated
 /// agent — reached an [`AuthorityClass::Sm`](crate::registry::AuthorityClass::Sm)
 /// settings tool. The model-tiering settings family (`hylla_settings_model_*`) is
@@ -1080,6 +1127,67 @@ mod tests {
             assert_eq!(data.code, rmcp::model::ErrorCode::INVALID_PARAMS);
             assert_eq!(data.data.expect("carries tag")["hylla_error"], tag);
         }
+    }
+
+    // --- DL-92 write-BAND ceiling gate (`enforce_write_band_ceiling`): PURE.
+
+    fn at(band: i64) -> SnapshotPredicate {
+        SnapshotPredicate::At(Snapshot::committed(band).unwrap())
+    }
+
+    /// Unbound serve → any write band passes (the call chooses its own band).
+    #[test]
+    fn write_band_unbound_passes_any_band() {
+        assert_eq!(
+            enforce_write_band_ceiling(Snapshot::committed(9).unwrap(), at(1), None),
+            Ok(())
+        );
+    }
+
+    /// Bound, write band AT the ceiling → passes (`<=`, never `<`).
+    #[test]
+    fn write_band_bound_at_ceiling_passes() {
+        let binding = bound_write(Some(identity("sess-1")));
+        assert_eq!(
+            enforce_write_band_ceiling(Snapshot::committed(2).unwrap(), at(2), Some(&binding)),
+            Ok(())
+        );
+    }
+
+    /// Bound, write band UNDER the ceiling → passes.
+    #[test]
+    fn write_band_bound_under_ceiling_passes() {
+        let binding = bound_write(Some(identity("sess-1")));
+        assert_eq!(
+            enforce_write_band_ceiling(Snapshot::committed(1).unwrap(), at(3), Some(&binding)),
+            Ok(())
+        );
+    }
+
+    /// Bound, write band PAST the ceiling → typed refusal naming BOTH numbers,
+    /// never clamped (DL-92: a bound spawn cannot mint state above its pin).
+    #[test]
+    fn write_band_bound_over_ceiling_is_snapshot_bound_exceeded() {
+        let binding = bound_write(Some(identity("sess-1")));
+        assert_eq!(
+            enforce_write_band_ceiling(Snapshot::committed(2).unwrap(), at(1), Some(&binding)),
+            Err(McpError::SnapshotBoundExceeded {
+                requested: Snapshot::committed(2).unwrap().value(),
+                ceiling: Snapshot::committed(1).unwrap().value(),
+            })
+        );
+    }
+
+    /// A non-`At` ceiling is a contract breach (`resolve_bounded_read` only ever
+    /// yields `At`) → fail LOUD, never a silent pass that would skip the gate.
+    #[test]
+    fn write_band_bound_non_at_ceiling_is_authority_missing() {
+        let binding = bound_write(Some(identity("sess-1")));
+        let bad = SnapshotPredicate::AtOrBefore(Snapshot::committed(1).unwrap());
+        assert!(matches!(
+            enforce_write_band_ceiling(Snapshot::committed(1).unwrap(), bad, Some(&binding)),
+            Err(McpError::AuthorityMissing { .. })
+        ));
     }
 
     // --- EM4B orch-only settings-admin gate (`enforce_orch_only`): PURE.
