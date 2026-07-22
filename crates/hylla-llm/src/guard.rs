@@ -81,6 +81,16 @@ pub enum EmbedOutcome {
 /// slots; every other input is embedded. Returns `Err` only for batch-fatal,
 /// non-length faults (transport, non-length status, decode, count mismatch) —
 /// an over-length input is a per-item outcome, not a call failure.
+///
+/// FAILURE-INDEPENDENT DETECTION REPORTING (findings S2/S3, §6.3.2.4, §1.1.22):
+/// each over-cap detection is emitted as a structured `tracing::warn!` at the
+/// MOMENT it is detected — pre-flight, and again per provider-isolated singleton
+/// — BEFORE any later fault (a transport error on a sibling sub-batch, or a
+/// downstream judge/storage failure in the caller) can discard the returned
+/// slots. So an over-cap input is REPORTED at least once even when the call as a
+/// whole later returns `Err` and the caller never sees the per-item `TooLong`.
+/// Detection is idempotent: a retried call re-counts and RE-EMITS the same
+/// detections, so the log is a superset-across-retries record, never a lost one.
 pub async fn guard_embed<F>(
     embedder: &dyn Embedder,
     inputs: &[&str],
@@ -98,6 +108,17 @@ where
     for (i, &text) in inputs.iter().enumerate() {
         let tokens = count_tokens(text);
         if tokens > cap {
+            // REPORT at detection (S2/S3): loud, failure-independent — this fires
+            // even if a later sibling sub-batch errors and the whole `Vec` is
+            // dropped, or the caller fails downstream before returning the slots.
+            tracing::warn!(
+                index = i,
+                tokens,
+                cap,
+                model = embedder.model_id(),
+                basis = "preflight",
+                "embedding input over cap: reported at detection (§6.3.2.4, §1.1.22 NO SILENT CAPS)"
+            );
             // Pre-flight basis is a real local estimate → carry it.
             out[i] = Some(EmbedOutcome::TooLong {
                 tokens: Some(tokens),
@@ -125,12 +146,17 @@ where
 /// A provider-isolated singleton records `TooLong { tokens: None, .. }` — the
 /// provider, not the local counter, made the call, so no local estimate is
 /// asserted (finding Em2-5#5: no bogus count into the run-report event).
+///
+/// `+ Send` on the boxed future is load-bearing: consumers await `guard_embed`
+/// inside `Send` futures (the async MCP `#[tool]` path via
+/// `hylla_link_corpus`), so a non-`Send` recursion future would poison the
+/// whole call chain. `Embedder: Send + Sync`, so the async block is `Send`.
 fn embed_bisect<'a>(
     embedder: &'a dyn Embedder,
     mut batch: Vec<(usize, &'a str)>,
     cap: usize,
     out: &'a mut Vec<Option<EmbedOutcome>>,
-) -> Pin<Box<dyn Future<Output = Result<(), LlmError>> + 'a>> {
+) -> Pin<Box<dyn Future<Output = Result<(), LlmError>> + Send + 'a>> {
     Box::pin(async move {
         if batch.is_empty() {
             return Ok(());
@@ -154,6 +180,16 @@ fn embed_bisect<'a>(
             Err(e) if is_length_error(&e) => {
                 if batch.len() == 1 {
                     let (orig, _text) = batch[0];
+                    // REPORT at detection (S2/S3): the provider is the arbiter, so
+                    // no local count — but the over-cap FACT is logged here, loud
+                    // and failure-independent, regardless of any downstream fault.
+                    tracing::warn!(
+                        index = orig,
+                        cap,
+                        model = embedder.model_id(),
+                        basis = "provider_isolated",
+                        "embedding input over cap: reported at detection (§6.3.2.4, §1.1.22 NO SILENT CAPS)"
+                    );
                     out[orig] = Some(EmbedOutcome::TooLong { tokens: None, cap });
                     return Ok(());
                 }

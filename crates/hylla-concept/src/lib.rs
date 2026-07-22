@@ -51,7 +51,7 @@ pub mod analogy {
     pub mod verdict;
 
     pub use prefilter::{
-        PrefilterConcept, PrefilterOutcome, RankedPair, embed_and_rank, rank_pairs,
+        EmbedGuard, PrefilterConcept, PrefilterOutcome, RankedPair, embed_and_rank, rank_pairs,
     };
     pub use threshold::thresholds_for;
     pub use verdict::{
@@ -71,6 +71,12 @@ pub mod analogy {
         /// The embedder or judge call itself failed.
         #[error(transparent)]
         Llm(#[from] hylla_llm::LlmError),
+        /// The §6.3.2.3 over-cap fallback phase matrix rejected the
+        /// configured policy for the embedding phase (e.g. `resummarize` on a
+        /// content embedding, or an unknown policy token) — a fail-loud typed
+        /// invalidity, never a silent coercion.
+        #[error(transparent)]
+        Fallback(#[from] hylla_llm::FallbackMatrixError),
         /// `embed_and_rank` was called with zero concepts — a caller bug,
         /// not a valid "no candidates" result.
         #[error("cannot prefilter an empty concept batch")]

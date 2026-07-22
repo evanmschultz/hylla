@@ -9,6 +9,7 @@
 //! fail-loud when unset). Other crates (`hylla-concept`, `hylla-enrich`)
 //! depend on only through the traits, never this module directly.
 
+pub mod fallback;
 pub mod fence;
 pub mod guard;
 pub mod openai_compat;
@@ -16,6 +17,10 @@ pub mod prompts;
 pub mod token_counter;
 pub mod traits;
 
+pub use fallback::{
+    FallbackAction, FallbackEvent, FallbackField, FallbackMatrixError, FallbackPolicy,
+    MAX_RESUMMARIZE_ATTEMPTS, resolve_fallback,
+};
 pub use fence::{HYLLA_DATA_CLOSE, HYLLA_DATA_OPEN, fence_untrusted};
 pub use guard::{EmbedOutcome, GuardConfig, guard_embed};
 pub use openai_compat::OpenAiCompat;

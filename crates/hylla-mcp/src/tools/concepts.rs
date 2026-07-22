@@ -40,9 +40,37 @@ pub(crate) enum ConceptToolError {
     /// `hylla_link_corpus`'s handler failed (prefilter, judge, or storage).
     #[error(transparent)]
     Link(#[from] hylla_concept::handlers::LinkCorpusError),
-    /// The caller-supplied `thresholds_toml` failed to parse.
+    /// The caller-supplied `thresholds_toml`/`models_toml` failed to resolve,
+    /// or the embedding algo has no `max_input_tokens` cap
+    /// ([`hylla_config::ConfigError::MissingEmbeddingCap`], fail-loud — never an
+    /// uncapped embed, §1.1.22).
     #[error(transparent)]
     Config(#[from] hylla_config::ConfigError),
+    /// The embeddings pre-flight token counter could not be built — an unknown
+    /// `models.<algo>.tokenizer` name. Fail-loud: a wrong tokenizer yields wrong
+    /// pre-flight counts (the silent-cap class §1.1.22 forbids).
+    #[error(transparent)]
+    Llm(#[from] hylla_llm::LlmError),
+    /// The embedding algorithm has no `models.<algo>.tokenizer` configured; the
+    /// pre-flight guard needs one to count input tokens (no silent default).
+    #[error(
+        "embedding algorithm `{algo_id}` has no `models.{algo_id}.tokenizer` configured \
+         (the pre-flight guard needs one; no silent default)"
+    )]
+    MissingTokenizer {
+        /// The embedding algorithm id with no tokenizer.
+        algo_id: String,
+    },
+    /// The embedding algorithm has no `models.<algo>.fallback_policy` configured;
+    /// over-cap handling needs one (no silent default).
+    #[error(
+        "embedding algorithm `{algo_id}` has no `models.{algo_id}.fallback_policy` configured \
+         (over-cap handling needs one; no silent default)"
+    )]
+    MissingFallbackPolicy {
+        /// The embedding algorithm id with no fallback policy.
+        algo_id: String,
+    },
     /// `ArtifactRef::new` rejected an empty `artifact_id`/`branch`.
     #[error(transparent)]
     InvalidArtifactRef(#[from] hylla_model::ModelError),
@@ -53,13 +81,33 @@ pub(crate) enum ConceptToolError {
     /// residue). Typed via the domain model, never a silent `i64` wrap.
     #[error(transparent)]
     SnapshotDerive(hylla_model::ModelError),
-    /// A caller-supplied bound (`edge_version`, `budget`) was invalid —
-    /// every such bound in this crate's tools is required and explicit
-    /// (SPEC §1.1.22 NO SILENT CAPS).
+    /// A caller-supplied bound (`edge_version`, `budget`, `resummarize_attempt`)
+    /// was invalid — every such bound in this crate's tools is required and
+    /// explicit (SPEC §1.1.22 NO SILENT CAPS).
     #[error("`{field}` must be greater than zero")]
     ZeroBound {
         /// Which param was zero.
         field: &'static str,
+    },
+    /// `embed_model` (the model the embedder actually calls + the per-model
+    /// threshold key) diverged from the `model` the resolved
+    /// `models.<embed_algo_id>` entry declares (finding S1). The pre-flight guard
+    /// derives its cap/margin/tokenizer from that ENTRY, so a divergent
+    /// `embed_model` would guard model-B's input with model-A's cap and
+    /// tokenizer — a silent cross-model mismatch. Fail loud: the guard, its
+    /// cap/tokenizer, and the embedder must all resolve to ONE `ModelEntry`.
+    #[error(
+        "`embed_model` (`{embed_model}`) diverges from the model declared by \
+         `models.{embed_algo_id}` (`{entry_model}`): the pre-flight guard's cap/tokenizer \
+         are resolved from that entry, so the embedder and the guard must name the same model"
+    )]
+    EmbedModelMismatch {
+        /// The `embed_model` wire param (embedder + threshold key).
+        embed_model: String,
+        /// The `models.<algo>` key resolved for the guard.
+        embed_algo_id: String,
+        /// The `model` the resolved entry declares.
+        entry_model: String,
     },
 }
 
@@ -156,6 +204,58 @@ pub struct LinkCorpusParams {
     /// Max candidate pairs the embeddings prefilter may keep before the
     /// judge stage runs; required, no default (SPEC §1.1.22).
     pub budget: u32,
+    /// A `models.<algo_id>` TOML fragment (same per-call-config, no-server-state
+    /// pattern as `thresholds_toml`) supplying the embedding algo's cap,
+    /// margin, tokenizer, and fallback policy for the Em1 pre-flight guard.
+    pub models_toml: String,
+    /// The embedding algorithm id to resolve in `models_toml` — also the
+    /// [`hylla_config::ConfigError::MissingEmbeddingCap`] subject if it has no
+    /// `max_input_tokens` (fail-loud, never uncapped; §1.1.22).
+    pub embed_algo_id: String,
+    /// Caller-supplied run/pass id correlating every reported fallback event
+    /// (a plain String; no server-side id minting).
+    pub run_id: String,
+    /// 1-based resummarize attempt for this pass (default 1). Threaded into the
+    /// §6.3.2.3 fallback phase matrix so a re-run of an over-cap SUMMARY past
+    /// [`hylla_llm::MAX_RESUMMARIZE_ATTEMPTS`] reports terminal `reject` instead
+    /// of looping (finding S4). Validated ≥ 1 — a `0` is a loud
+    /// [`ConceptToolError::ZeroBound`], never coerced to "try 1" (§1.1.22).
+    #[serde(default = "default_resummarize_attempt")]
+    pub resummarize_attempt: u8,
+}
+
+/// serde default for [`LinkCorpusParams::resummarize_attempt`]: the FIRST pass is
+/// attempt 1 (1-based), so an omitted field means "this is the first try", never
+/// a 0-based counter that would mis-measure the terminal-reject boundary.
+fn default_resummarize_attempt() -> u8 {
+    1
+}
+
+/// One REPORTED over-cap embedding fallback, wire-shaped
+/// ([`hylla_llm::FallbackEvent`] projected for MCP output — §6.3.2, §1.1.22).
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FallbackEventDto {
+    /// Identity of the over-cap node (a concept slug).
+    pub node: String,
+    /// Embedding phase: `"content"` or `"summary"`.
+    pub field: String,
+    /// The embedding model the cap was enforced for.
+    pub model: String,
+    /// Diagnostic local token count; `null` when the provider isolated the
+    /// offender (no fabricated count). `u64` mirrors
+    /// [`hylla_llm::FallbackEvent::tokens`] so the real count projects verbatim,
+    /// never a `u32::MAX` clamp on a pathologically large input (finding S6).
+    pub tokens: Option<u64>,
+    /// The effective cap (`max_input_tokens − margin`) in force.
+    pub cap: u64,
+    /// The canonical fallback-policy token (`resummarize|split|reject`).
+    pub policy: String,
+    /// The §6.3.2.3-resolved action token (`resummarize|split|reject`).
+    pub outcome: String,
+    /// The resummarize attempt number iff `outcome == "resummarize"`.
+    pub resummarize_attempt: Option<u8>,
+    /// The caller's run/pass id this fallback belongs to.
+    pub run_id: String,
 }
 
 /// `hylla_link_corpus` output — counts, never the edges themselves (a caller
@@ -173,6 +273,9 @@ pub struct LinkCorpusOutput {
     pub prefilter_considered: u64,
     /// Whether `budget` cut candidates the embed threshold kept.
     pub prefilter_truncated: bool,
+    /// Every over-cap concept the embeddings pre-flight guard rejected —
+    /// REPORTED, never silent (§6.3.2, §1.1.22 NO SILENT CAPS).
+    pub fallback_events: Vec<FallbackEventDto>,
 }
 
 #[tool_router(router = concepts_tool_router, vis = "pub(crate)")]
@@ -268,6 +371,13 @@ impl HyllaServer {
         if params.budget == 0 {
             return Err(ConceptToolError::ZeroBound { field: "budget" });
         }
+        if params.resummarize_attempt == 0 {
+            // 1-based domain (finding S4/S5): a 0 attempt cannot measure the
+            // terminal-reject boundary; fail loud rather than coerce to "try 1".
+            return Err(ConceptToolError::ZeroBound {
+                field: "resummarize_attempt",
+            });
+        }
         let budget = params.budget as usize;
 
         let concepts: Vec<hylla_concept::Concept> = params
@@ -280,7 +390,35 @@ impl HyllaServer {
             })
             .collect();
 
-        let embedder = OpenAiCompat::new(params.embed_base_url, params.embed_model.clone());
+        // Resolve the Em1 pre-flight guard AND its model from ONE
+        // `models.<embed_algo_id>` entry BEFORE any network call, so a missing
+        // embedding cap fails loud (§1.1.22, never uncapped) up front rather than
+        // after a doomed round trip. `guard_model` = the model that entry's
+        // cap/tokenizer belong to (finding S1).
+        let (guard, guard_model) = build_embed_guard(
+            &params.models_toml,
+            &params.embed_algo_id,
+            &params.run_id,
+            params.resummarize_attempt,
+        )?;
+
+        // Single-resolution-source invariant (finding S1): the embedder must call
+        // the SAME model the guard's cap/tokenizer were resolved for. A divergent
+        // `embed_model` would guard model-B's input with model-A's cap — a silent
+        // cross-model mismatch. Fail loud; never guard one model with another's
+        // ceiling.
+        if params.embed_model != guard_model {
+            return Err(ConceptToolError::EmbedModelMismatch {
+                embed_model: params.embed_model,
+                embed_algo_id: params.embed_algo_id,
+                entry_model: guard_model,
+            });
+        }
+
+        // Build the embedder from the resolved entry model, so the guard, its
+        // cap/tokenizer, the embedder, and the threshold key (= `model_id()`) all
+        // derive from that one entry.
+        let embedder = OpenAiCompat::new(params.embed_base_url, guard_model);
         let chat = OpenAiCompat::new(params.judge_base_url, params.judge_model.clone());
         let judge = hylla_concept::analogy::ChatAnalogyJudge::new(chat, params.judge_model);
         let thresholds = hylla_config::ThresholdTable::from_toml(&params.thresholds_toml)?;
@@ -292,6 +430,7 @@ impl HyllaServer {
             &concepts,
             &thresholds,
             budget,
+            &guard,
         )
         .await?;
 
@@ -301,7 +440,101 @@ impl HyllaServer {
             demoted: outcome.demoted,
             prefilter_considered: outcome.prefilter_considered as u64,
             prefilter_truncated: outcome.prefilter_truncated,
+            fallback_events: outcome
+                .fallback_events
+                .iter()
+                .map(fallback_event_dto)
+                .collect(),
         })
+    }
+}
+
+/// Resolves the [`hylla_concept::analogy::EmbedGuard`] for the embedding algo
+/// from a `models.<algo>` TOML fragment — cap/margin via
+/// [`hylla_config::ModelEntry::require_max_input_tokens`]/`margin_tokens`
+/// (fail-loud [`hylla_config::ConfigError::MissingEmbeddingCap`], never
+/// uncapped), the counter via [`hylla_llm::TokenCounter::resolve`], and the
+/// canonical policy token via [`hylla_config::FallbackPolicy::as_str`] — so the
+/// config authority owns every fail-loud, none deferred to a silent default.
+///
+/// Returns the guard AND the resolved entry's `model` string (finding S1) so the
+/// caller can enforce that the embedder calls the SAME model the guard's
+/// cap/tokenizer belong to — the guard, cap, tokenizer, and embedder model must
+/// all derive from this one entry, never independently chosen.
+///
+/// `resummarize_attempt` is the caller's validated (≥ 1) 1-based attempt for this
+/// pass (finding S4), stamped onto the guard so the §6.3.2.3 terminal-reject
+/// boundary is reachable.
+fn build_embed_guard(
+    models_toml: &str,
+    embed_algo_id: &str,
+    run_id: &str,
+    resummarize_attempt: u8,
+) -> Result<(hylla_concept::analogy::EmbedGuard, String), ConceptToolError> {
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(hylla_config::Layer::defaults(models_toml)?);
+    let entry = hylla_config::resolve_algo_model(&cascade, embed_algo_id)?;
+
+    let cap = entry.require_max_input_tokens(embed_algo_id)?.value;
+    let margin = entry.margin_tokens();
+    let tokenizer = entry
+        .tokenizer
+        .as_ref()
+        .ok_or_else(|| ConceptToolError::MissingTokenizer {
+            algo_id: embed_algo_id.to_owned(),
+        })?;
+    let counter = hylla_llm::TokenCounter::resolve(&tokenizer.value)?;
+    let policy =
+        entry
+            .fallback_policy
+            .as_ref()
+            .ok_or_else(|| ConceptToolError::MissingFallbackPolicy {
+                algo_id: embed_algo_id.to_owned(),
+            })?;
+
+    Ok((
+        hylla_concept::analogy::EmbedGuard {
+            config: hylla_llm::GuardConfig {
+                // u64→usize is lossless on Hylla's 64-bit targets; the cap is a
+                // configured positive integer, never an unbounded value.
+                max_input_tokens: cap as usize,
+                margin: margin as usize,
+            },
+            counter,
+            // Canonical token (`FallbackPolicy::as_str()`), so it round-trips into
+            // the phase matrix and the reported event verbatim.
+            fallback_policy: policy.value.as_str().into(),
+            run_id: run_id.into(),
+            resummarize_attempt,
+        },
+        // The entry's declared model — the single source the embedder must match.
+        entry.model.value.clone(),
+    ))
+}
+
+/// Projects a [`hylla_llm::FallbackEvent`] into its wire DTO — splitting the
+/// typed [`hylla_llm::FallbackAction`] into an `outcome` token + optional
+/// resummarize attempt so the JSON stays flat and schema-stable.
+fn fallback_event_dto(ev: &hylla_llm::FallbackEvent) -> FallbackEventDto {
+    let field = match ev.field {
+        hylla_llm::FallbackField::Content => "content",
+        hylla_llm::FallbackField::Summary => "summary",
+    };
+    let (outcome, resummarize_attempt) = match ev.outcome {
+        hylla_llm::FallbackAction::Resummarize { attempt } => ("resummarize", Some(attempt)),
+        hylla_llm::FallbackAction::Split => ("split", None),
+        hylla_llm::FallbackAction::Reject => ("reject", None),
+    };
+    FallbackEventDto {
+        node: ev.node.clone(),
+        field: field.to_owned(),
+        model: ev.model.clone(),
+        tokens: ev.tokens,
+        cap: ev.cap as u64,
+        policy: ev.policy.clone(),
+        outcome: outcome.to_owned(),
+        resummarize_attempt,
+        run_id: ev.run_id.clone(),
     }
 }
 
@@ -477,12 +710,82 @@ mod tests {
                 judge_model: "judge-model".into(),
                 thresholds_toml: String::new(),
                 budget: 0,
+                models_toml: String::new(),
+                embed_algo_id: "embed-model".into(),
+                run_id: "run-x".into(),
+                resummarize_attempt: 1,
             })
             .await
             .expect_err("budget=0 must be rejected");
         assert!(matches!(
             err,
             ConceptToolError::ZeroBound { field: "budget" }
+        ));
+    }
+
+    /// A well-formed embedding `models.<algo>` fragment with every guard field.
+    fn embed_models_toml() -> String {
+        "[models.embed-model]\nmodel = \"text-embedding-3-small\"\n\
+         max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nfallback_policy = \"reject\"\n"
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn hylla_link_corpus_fails_loud_when_the_embedding_algo_has_no_cap() {
+        // EM1WB acceptance (e): a `models.<algo>` with no `max_input_tokens` is
+        // NEVER read as uncapped — the guard resolution surfaces the config
+        // authority's typed `MissingEmbeddingCap` BEFORE any network call.
+        let server = server().await;
+        let err = server
+            .run_link_corpus(LinkCorpusParams {
+                concepts: Vec::new(),
+                embed_base_url: "http://127.0.0.1:0".into(),
+                embed_model: "embed-model".into(),
+                judge_base_url: "http://127.0.0.1:0".into(),
+                judge_model: "judge-model".into(),
+                thresholds_toml: String::new(),
+                budget: 10,
+                models_toml: "[models.embed-model]\nmodel = \"m\"\ntokenizer = \"cl100k_base\"\n"
+                    .into(),
+                embed_algo_id: "embed-model".into(),
+                run_id: "run-x".into(),
+                resummarize_attempt: 1,
+            })
+            .await
+            .expect_err("a missing embedding cap must fail loud, never uncapped");
+        assert!(matches!(
+            err,
+            ConceptToolError::Config(hylla_config::ConfigError::MissingEmbeddingCap { algo_id })
+                if algo_id == "embed-model"
+        ));
+    }
+
+    #[tokio::test]
+    async fn hylla_link_corpus_fails_loud_when_the_embedding_algo_has_no_tokenizer() {
+        // The pre-flight guard needs a tokenizer to count input tokens; absence
+        // is a loud typed error, never a silent default counter.
+        let server = server().await;
+        let err = server
+            .run_link_corpus(LinkCorpusParams {
+                concepts: Vec::new(),
+                embed_base_url: "http://127.0.0.1:0".into(),
+                embed_model: "embed-model".into(),
+                judge_base_url: "http://127.0.0.1:0".into(),
+                judge_model: "judge-model".into(),
+                thresholds_toml: String::new(),
+                budget: 10,
+                models_toml:
+                    "[models.embed-model]\nmodel = \"m\"\nmax_input_tokens = 8192\nfallback_policy = \"reject\"\n"
+                        .into(),
+                embed_algo_id: "embed-model".into(),
+                run_id: "run-x".into(),
+                resummarize_attempt: 1,
+            })
+            .await
+            .expect_err("a missing tokenizer must fail loud");
+        assert!(matches!(
+            err,
+            ConceptToolError::MissingTokenizer { algo_id } if algo_id == "embed-model"
         ));
     }
 
@@ -504,16 +807,165 @@ mod tests {
                     },
                 ],
                 embed_base_url: "http://127.0.0.1:0".into(),
-                embed_model: "embed-model".into(),
+                // Must match the resolved entry's `model` (S1 single-source
+                // invariant), so the divergence check passes and the MISSING
+                // THRESHOLD is the surfaced fault rather than an EmbedModelMismatch.
+                embed_model: "text-embedding-3-small".into(),
                 judge_base_url: "http://127.0.0.1:0".into(),
                 judge_model: "judge-model".into(),
                 // No threshold entries at all: the embed-model lookup fails
-                // loudly before any network call is attempted.
+                // loudly before any network call is attempted. The guard config
+                // is well-formed so resolution passes and the missing threshold
+                // is the surfaced fault.
                 thresholds_toml: String::new(),
                 budget: 10,
+                models_toml: embed_models_toml(),
+                embed_algo_id: "embed-model".into(),
+                run_id: "run-x".into(),
+                resummarize_attempt: 1,
             })
             .await
             .expect_err("a missing threshold entry must be a typed error");
         assert!(matches!(err, ConceptToolError::Link(_)));
+    }
+
+    #[tokio::test]
+    async fn hylla_link_corpus_fails_loud_when_embed_model_diverges_from_the_guard_entry() {
+        // Finding S1: `embed_model` (the model the embedder + threshold key name)
+        // must equal the `model` the resolved `models.<embed_algo_id>` entry
+        // declares — otherwise the guard would enforce entry-A's cap/tokenizer on
+        // embed_model-B's input. A divergence is a loud typed error BEFORE any
+        // network call, never a silent cross-model cap.
+        let server = server().await;
+        let err = server
+            .run_link_corpus(LinkCorpusParams {
+                concepts: Vec::new(),
+                embed_base_url: "http://127.0.0.1:0".into(),
+                // Entry declares `text-embedding-3-small`; caller names another.
+                embed_model: "some-other-model".into(),
+                judge_base_url: "http://127.0.0.1:0".into(),
+                judge_model: "judge-model".into(),
+                thresholds_toml: String::new(),
+                budget: 10,
+                models_toml: embed_models_toml(),
+                embed_algo_id: "embed-model".into(),
+                run_id: "run-x".into(),
+                resummarize_attempt: 1,
+            })
+            .await
+            .expect_err("a divergent embed_model must fail loud");
+        assert!(
+            matches!(
+                &err,
+                ConceptToolError::EmbedModelMismatch {
+                    embed_model,
+                    embed_algo_id,
+                    entry_model,
+                } if embed_model == "some-other-model"
+                    && embed_algo_id == "embed-model"
+                    && entry_model == "text-embedding-3-small"
+            ),
+            "got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn hylla_link_corpus_rejects_a_zero_resummarize_attempt() {
+        // Finding S4/S5 at the wire seam: a 0 attempt is out of the 1-based
+        // domain and fails loud, never coerced.
+        let server = server().await;
+        let err = server
+            .run_link_corpus(LinkCorpusParams {
+                concepts: Vec::new(),
+                embed_base_url: "http://127.0.0.1:0".into(),
+                embed_model: "text-embedding-3-small".into(),
+                judge_base_url: "http://127.0.0.1:0".into(),
+                judge_model: "judge-model".into(),
+                thresholds_toml: String::new(),
+                budget: 10,
+                models_toml: embed_models_toml(),
+                embed_algo_id: "embed-model".into(),
+                run_id: "run-x".into(),
+                resummarize_attempt: 0,
+            })
+            .await
+            .expect_err("a zero resummarize_attempt must be rejected");
+        assert!(matches!(
+            err,
+            ConceptToolError::ZeroBound {
+                field: "resummarize_attempt"
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn hylla_link_corpus_populates_and_projects_over_cap_fallback_events() {
+        // Finding Q1: the SUCCESS path must carry every over-cap concept into
+        // `LinkCorpusOutput.fallback_events`, projected through `FallbackEventDto`
+        // with the real token count + resolved action. Real in-memory libsql
+        // backs the server; `max_input_tokens=1, margin=1` = effective cap 0, so
+        // EVERY concept is over-cap pre-flight — the embedder (dead port) is never
+        // called, and the judge (no surviving pairs) is never called, yet the run
+        // succeeds and REPORTS all three fallbacks (§6.3.2, §1.1.22).
+        let server = server().await;
+        let out = server
+            .run_link_corpus(LinkCorpusParams {
+                concepts: vec![
+                    ConceptCardParam {
+                        slug: "binary-search".into(),
+                        summary: "a search over sorted collections".into(),
+                        domain: "rust-source".into(),
+                    },
+                    ConceptCardParam {
+                        slug: "bisection".into(),
+                        summary: "a root-finding interval halving".into(),
+                        domain: "paper-pdf".into(),
+                    },
+                ],
+                embed_base_url: "http://127.0.0.1:0".into(),
+                embed_model: "text-embedding-3-small".into(),
+                judge_base_url: "http://127.0.0.1:0".into(),
+                judge_model: "judge-model".into(),
+                // A threshold entry for the embedder model so per-model lookup
+                // succeeds even though ranking sees an empty (all-over-cap) batch.
+                thresholds_toml: "[\"text-embedding-3-small\"]\nembed = 0.5\njudge = 0.5\n\
+                     [\"judge-model\"]\nembed = 0.5\njudge = 0.5\n"
+                    .into(),
+                budget: 10,
+                // cap 1, margin 1 → effective cap 0: every summary is over-cap.
+                models_toml: "[models.embed-model]\nmodel = \"text-embedding-3-small\"\n\
+                     max_input_tokens = 1\nmargin = 1\ntokenizer = \"cl100k_base\"\n\
+                     fallback_policy = \"resummarize\"\n"
+                    .into(),
+                embed_algo_id: "embed-model".into(),
+                run_id: "run-q1".into(),
+                resummarize_attempt: 1,
+            })
+            .await
+            .expect("all-over-cap run succeeds and reports fallbacks");
+
+        // No pairs survived, so nothing accepted/rejected/demoted, but every
+        // over-cap concept is REPORTED and DTO-projected.
+        assert_eq!(out.accepted, 0);
+        assert_eq!(out.rejected, 0);
+        assert_eq!(out.demoted, 0);
+        assert_eq!(out.fallback_events.len(), 2);
+        for ev in &out.fallback_events {
+            assert_eq!(ev.field, "summary");
+            assert_eq!(ev.model, "text-embedding-3-small");
+            assert_eq!(ev.cap, 0);
+            assert_eq!(ev.policy, "resummarize");
+            assert_eq!(ev.outcome, "resummarize");
+            assert_eq!(ev.resummarize_attempt, Some(1));
+            assert_eq!(ev.run_id, "run-q1");
+            // Real pre-flight count carried verbatim (S6 u64), never fabricated.
+            assert!(ev.tokens.is_some_and(|t| t > 0));
+        }
+        let nodes: Vec<&str> = out
+            .fallback_events
+            .iter()
+            .map(|e| e.node.as_str())
+            .collect();
+        assert!(nodes.contains(&"binary-search") && nodes.contains(&"bisection"));
     }
 }

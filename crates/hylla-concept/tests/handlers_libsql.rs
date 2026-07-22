@@ -19,9 +19,12 @@ use std::num::NonZeroU32;
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use hylla_concept::Concept;
+use hylla_concept::analogy::EmbedGuard;
 use hylla_concept::handlers::{SubmitConceptRequest, link_corpus, submit_concepts};
 use hylla_config::ThresholdTable;
-use hylla_llm::{AnalogyJudge, ConceptCard, Embedder, LlmError, Verdict};
+use hylla_llm::{
+    AnalogyJudge, CL100K_BASE, ConceptCard, Embedder, GuardConfig, LlmError, TokenCounter, Verdict,
+};
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Cursor, DriftFinding, Edge, EdgeFamily, EdgeQuery,
     Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot, SnapshotWindow,
@@ -393,6 +396,23 @@ fn link_thresholds() -> ThresholdTable {
     .expect("valid threshold toml")
 }
 
+/// Permissive EM1WB guard for the persistence-semantics tests: cap far above
+/// any fixture summary + real cl100k counter, so nothing is rejected pre-flight
+/// and `link_corpus` exercises its accept/reject/demote paths unchanged. These
+/// tests lock persistence (acceptance g), not the NO-SILENT-CAPS guard itself.
+fn permissive_guard() -> EmbedGuard {
+    EmbedGuard {
+        config: GuardConfig {
+            max_input_tokens: 1_000_000,
+            margin: 0,
+        },
+        counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
+        fallback_policy: "resummarize".into(),
+        run_id: "handlers-libsql-test".into(),
+        resummarize_attempt: 1,
+    }
+}
+
 fn concept(slug: &str, summary: &str, domain: &str) -> Concept {
     Concept {
         slug: hylla_concept::ConceptSlug::derive(slug),
@@ -450,9 +470,17 @@ async fn link_corpus_persists_a_new_analogous_to_edge_with_provenance() {
         prompt_version: "v1-test",
     };
 
-    let outcome = link_corpus(&store, &embedder, &judge, &concepts, &link_thresholds(), 10)
-        .await
-        .expect("link_corpus succeeds against a real store");
+    let outcome = link_corpus(
+        &store,
+        &embedder,
+        &judge,
+        &concepts,
+        &link_thresholds(),
+        10,
+        &permissive_guard(),
+    )
+    .await
+    .expect("link_corpus succeeds against a real store");
 
     assert_eq!(outcome.accepted, 1);
     assert_eq!(outcome.rejected, 0);
@@ -519,9 +547,17 @@ async fn link_corpus_writes_no_edge_when_the_judge_rejects_the_pair() {
         prompt_version: "v1-test",
     };
 
-    let outcome = link_corpus(&store, &embedder, &judge, &concepts, &link_thresholds(), 10)
-        .await
-        .expect("link_corpus succeeds even with zero accepted pairs");
+    let outcome = link_corpus(
+        &store,
+        &embedder,
+        &judge,
+        &concepts,
+        &link_thresholds(),
+        10,
+        &permissive_guard(),
+    )
+    .await
+    .expect("link_corpus succeeds even with zero accepted pairs");
 
     assert_eq!(outcome.accepted, 0);
     assert_eq!(outcome.rejected, 1);
@@ -605,9 +641,17 @@ async fn link_corpus_preserves_a_human_curated_edge_and_demotes_the_losing_candi
         prompt_version: "v1-test",
     };
 
-    let outcome = link_corpus(&store, &embedder, &judge, &concepts, &link_thresholds(), 10)
-        .await
-        .expect("link_corpus succeeds against a real store");
+    let outcome = link_corpus(
+        &store,
+        &embedder,
+        &judge,
+        &concepts,
+        &link_thresholds(),
+        10,
+        &permissive_guard(),
+    )
+    .await
+    .expect("link_corpus succeeds against a real store");
 
     assert_eq!(
         outcome.accepted, 1,

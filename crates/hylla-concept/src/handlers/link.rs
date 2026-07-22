@@ -16,14 +16,16 @@ use std::collections::HashMap;
 
 use futures::StreamExt;
 use hylla_config::ThresholdTable;
-use hylla_llm::{AnalogyJudge, ConceptCard, Embedder, LlmError};
+use hylla_llm::{AnalogyJudge, ConceptCard, Embedder, FallbackEvent, LlmError};
 use hylla_model::{ChangeSet, EdgeQuery, NodeId, Scope};
 use hylla_storage::{Storage, StorageError};
 use smol_str::SmolStr;
 use thiserror::Error;
 
 use crate::Concept;
-use crate::analogy::{AnalogyError, PrefilterConcept, embed_and_rank, judge_pairs, thresholds_for};
+use crate::analogy::{
+    AnalogyError, EmbedGuard, PrefilterConcept, embed_and_rank, judge_pairs, thresholds_for,
+};
 use crate::handlers::submit::concept_node_id;
 use crate::mint::mint_or_resolve;
 use crate::slug::ConceptSlug;
@@ -48,7 +50,11 @@ const ANALOGOUS_TO_CANDIDATE: &str = "analogous-to-candidate";
 const ANALOGY_VERSION: hylla_model::Snapshot = hylla_model::Snapshot(hylla_model::Snapshot::SCALE);
 
 /// Counts describing what [`link_corpus`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+///
+/// Not `Copy`: [`Self::fallback_events`] owns a `Vec`, since every over-cap
+/// concept the embeddings guard rejected must be REPORTED (§1.1.22), never
+/// summarized to a bare count.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LinkCorpusOutcome {
     /// Pairs the judge accepted and this call persisted as canonical
     /// `analogous-to` edges (including converged-to-existing cases).
@@ -65,6 +71,10 @@ pub struct LinkCorpusOutcome {
     pub prefilter_considered: usize,
     /// Whether `budget` actually cut candidates the embed threshold kept.
     pub prefilter_truncated: bool,
+    /// Every over-cap concept the embeddings pre-flight guard rejected, as a
+    /// REPORTED [`FallbackEvent`] (§6.3.2, §1.1.22 NO SILENT CAPS): the summary
+    /// was excluded from prefilter ranking but never silently dropped.
+    pub fallback_events: Vec<FallbackEvent>,
 }
 
 /// Errors from [`link_corpus`].
@@ -99,6 +109,7 @@ pub async fn link_corpus(
     concepts: &[Concept],
     thresholds: &ThresholdTable,
     budget: usize,
+    guard: &EmbedGuard,
 ) -> Result<LinkCorpusOutcome, LinkCorpusError> {
     let embed_threshold = thresholds_for(thresholds, embedder.model_id())?.embed;
     let judge_threshold = thresholds_for(thresholds, judge.model_id())?.judge;
@@ -113,7 +124,14 @@ pub async fn link_corpus(
         })
         .collect();
 
-    let prefilter = embed_and_rank(embedder, &prefilter_concepts, embed_threshold, budget).await?;
+    let prefilter = embed_and_rank(
+        embedder,
+        &prefilter_concepts,
+        embed_threshold,
+        budget,
+        guard,
+    )
+    .await?;
 
     let cards: Vec<(ConceptCard<'_>, ConceptCard<'_>)> = prefilter
         .pairs
@@ -131,6 +149,10 @@ pub async fn link_corpus(
         rejected: verdicts.rejected.len() as u64,
         prefilter_considered: prefilter.considered,
         prefilter_truncated: prefilter.truncated,
+        // Surface every over-cap concept the guard rejected — REPORTED, never
+        // silent (§1.1.22). `prefilter.pairs` is already consumed into `cards`,
+        // so moving this field is sound.
+        fallback_events: prefilter.fallback_events,
         ..Default::default()
     };
 

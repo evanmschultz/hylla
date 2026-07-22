@@ -9,7 +9,10 @@
 
 use smol_str::SmolStr;
 
-use hylla_llm::Embedder;
+use hylla_llm::{
+    EmbedOutcome, Embedder, FallbackEvent, FallbackField, GuardConfig, TokenCounter, guard_embed,
+    resolve_fallback,
+};
 
 use super::AnalogyError;
 
@@ -67,6 +70,43 @@ pub struct PrefilterOutcome {
     /// `true` exactly when `considered > pairs.len()`, i.e. `budget`
     /// actually cut candidates that had cleared the threshold.
     pub truncated: bool,
+    /// Every over-cap concept the embeddings guard rejected (pre-flight OR
+    /// provider-isolated), as a REPORTED [`FallbackEvent`] (§1.1.22 NO SILENT
+    /// CAPS): an over-cap summary is EXCLUDED from ranking (its siblings still
+    /// rank) but never silently dropped. Empty for the pure [`rank_pairs`] path
+    /// (no embedding, no cap enforcement); populated by [`embed_and_rank`].
+    pub fallback_events: Vec<FallbackEvent>,
+}
+
+/// The Em1/EM1WB pre-flight guard wiring [`embed_and_rank`] needs to enforce the
+/// per-model input cap and REPORT every over-cap concept (§6.3.2, §1.1.22).
+///
+/// Resolved by the wiring caller from `hylla_config` (this crate stays the
+/// pipeline; config resolution stays at the seam) — the cap/margin come from
+/// `ModelEntry::require_max_input_tokens`/`margin_tokens`, the counter from
+/// `TokenCounter::resolve` over `models.<algo>.tokenizer`, the policy token from
+/// `hylla_config::FallbackPolicy::as_str()`.
+#[derive(Debug, Clone)]
+pub struct EmbedGuard {
+    /// Per-model cap + safety margin enforced before any input reaches the wire.
+    pub config: GuardConfig,
+    /// Real per-model token counter driving the pre-flight estimate.
+    pub counter: TokenCounter,
+    /// Canonical over-cap fallback policy token, stamped into each event and fed
+    /// to the §6.3.2.3 phase matrix (concept summaries = the SUMMARY phase).
+    pub fallback_policy: SmolStr,
+    /// Correlates every emitted [`FallbackEvent`] back to the caller's run/pass.
+    pub run_id: SmolStr,
+    /// Caller-supplied 1-based resummarize attempt for THIS pass (finding S4).
+    ///
+    /// Threaded from the caller (`LinkCorpusParams.resummarize_attempt`) so the
+    /// §6.3.2.3 terminal-reject boundary is REACHABLE: a re-run after `N` shorter
+    /// regenerations passes `N+1`, and once it exceeds
+    /// [`hylla_llm::MAX_RESUMMARIZE_ATTEMPTS`] the resolved outcome becomes
+    /// terminal `Reject` instead of an unbounded loop of `Resummarize { attempt:
+    /// 1 }`. Must be ≥ 1 (validated at the wire seam); a `0` fails loud via
+    /// [`hylla_llm::FallbackMatrixError::AttemptBelowOne`] rather than coercing.
+    pub resummarize_attempt: u8,
 }
 
 /// Ranks cross-domain candidate pairs by cosine similarity over
@@ -130,35 +170,112 @@ pub fn rank_pairs(
         pairs: scored,
         considered,
         truncated,
+        // Pure ranking runs no embedder and enforces no cap, so it fires no
+        // fallbacks; the guarded `embed_and_rank` fills this.
+        fallback_events: Vec::new(),
     })
 }
 
-/// Embeds every concept's `summary` via `embedder`, then ranks cross-domain
-/// pairs with [`rank_pairs`] using the caller-supplied `embed_threshold`
-/// (from `hylla_config::ModelThresholds::embed`, via
-/// [`crate::analogy::threshold::thresholds_for`]) and `budget`.
+/// Embeds every concept's `summary` through the Em1 input-cap GUARD, then ranks
+/// the successfully-embedded cross-domain pairs with [`rank_pairs`].
+///
+/// The `guard` enforces the per-model cap BEFORE any input reaches the wire
+/// (§1.1.22 NO SILENT CAPS): each over-cap concept — rejected pre-flight OR
+/// isolated by the provider — is EXCLUDED from ranking and surfaced as a
+/// [`FallbackEvent`] in [`PrefilterOutcome::fallback_events`], while its
+/// under-cap siblings still embed and rank. Concept summaries are the SUMMARY
+/// phase (§6.3.2.3), so each event's action is resolved via the phase matrix
+/// with the guard's configured policy.
 ///
 /// # Errors
 /// - [`AnalogyError::EmptyBatch`] if `concepts` is empty.
-/// - [`AnalogyError::Llm`] if the embedder call fails.
-/// - [`AnalogyError::EmbeddingCountMismatch`] if the embedder returns a
-///   different vector count than the number of summaries sent — a
-///   provider bug that must surface loudly rather than be silently
-///   zipped/truncated away.
+/// - [`AnalogyError::Llm`] if a batch-fatal embedder fault occurs (transport,
+///   non-length status, decode, count mismatch) — an over-length input is a
+///   per-item fallback, never a call failure.
+/// - [`AnalogyError::Fallback`] if the configured policy is invalid for the
+///   summary phase (e.g. an unknown policy token).
+/// - [`AnalogyError::EmbeddingCountMismatch`] is propagated from [`rank_pairs`]
+///   for defense-in-depth, though the guarded path builds matched-length
+///   slices by construction.
 pub async fn embed_and_rank(
     embedder: &dyn Embedder,
     concepts: &[PrefilterConcept<'_>],
     embed_threshold: f64,
     budget: usize,
+    guard: &EmbedGuard,
 ) -> Result<PrefilterOutcome, AnalogyError> {
     if concepts.is_empty() {
         return Err(AnalogyError::EmptyBatch);
     }
     let summaries: Vec<&str> = concepts.iter().map(|c| c.summary).collect();
-    let embeddings = embedder.embed(&summaries).await?;
-    // The mismatch check now lives in `rank_pairs` itself (it must guard its
-    // own indexing regardless of caller), so this just propagates it.
-    rank_pairs(concepts, &embeddings, embed_threshold, budget)
+    let counter = guard.counter;
+    let outcomes = guard_embed(embedder, &summaries, &guard.config, |s| counter.count(s)).await?;
+
+    // Partition the index-preserving outcomes: `Embedded` slots feed ranking;
+    // `TooLong` slots become REPORTED fallbacks, excluded from ranking (siblings
+    // still rank). `guard_embed` guarantees one outcome per concept in order.
+    let mut kept_concepts: Vec<PrefilterConcept<'_>> = Vec::new();
+    let mut kept_embeddings: Vec<Vec<f32>> = Vec::new();
+    let mut fallback_events: Vec<FallbackEvent> = Vec::new();
+    for (concept, outcome) in concepts.iter().zip(outcomes) {
+        match outcome {
+            EmbedOutcome::Embedded(vec) => {
+                kept_concepts.push(*concept);
+                kept_embeddings.push(vec);
+            }
+            EmbedOutcome::TooLong { tokens, cap } => {
+                fallback_events.push(over_cap_event(
+                    concept,
+                    tokens,
+                    cap,
+                    embedder.model_id(),
+                    guard,
+                )?);
+            }
+        }
+    }
+
+    // `rank_pairs` tolerates empty slices (every concept over-cap → no pairs),
+    // and guards its own length invariant, so this stays correct even when
+    // ranking sees a shorter batch than the caller supplied.
+    let mut outcome = rank_pairs(&kept_concepts, &kept_embeddings, embed_threshold, budget)?;
+    outcome.fallback_events = fallback_events;
+    Ok(outcome)
+}
+
+/// Builds the REPORTED [`FallbackEvent`] for one over-cap concept summary.
+///
+/// `tokens` is the guard's diagnostic count: `Some` when pre-flight rejected,
+/// `None` when the provider isolated it (no fabricated number — mirrors
+/// `EmbedOutcome::TooLong`). The `usize → u64` widening is lossless on 64-bit
+/// targets, so the REAL count is carried verbatim — never a `u32::MAX` clamp
+/// that would fabricate a bogus number on the very field meant to report the
+/// over-cap honestly (finding S6). The outcome is the SUMMARY-phase action the
+/// §6.3.2.3 matrix resolves for the guard's policy at the caller-supplied
+/// `guard.resummarize_attempt` (finding S4 — a 1-based, boundary-reachable
+/// attempt, not a hardcoded `1` that could never reach terminal reject).
+fn over_cap_event(
+    concept: &PrefilterConcept<'_>,
+    tokens: Option<usize>,
+    cap: usize,
+    model: &str,
+    guard: &EmbedGuard,
+) -> Result<FallbackEvent, AnalogyError> {
+    let outcome = resolve_fallback(
+        FallbackField::Summary,
+        guard.fallback_policy.as_str(),
+        guard.resummarize_attempt,
+    )?;
+    Ok(FallbackEvent {
+        node: concept.slug.to_owned(),
+        field: FallbackField::Summary,
+        model: model.to_owned(),
+        tokens: tokens.map(|t| t as u64),
+        cap,
+        policy: guard.fallback_policy.to_string(),
+        outcome,
+        run_id: guard.run_id.to_string(),
+    })
 }
 
 /// Standard cosine similarity. Returns `0.0` for a zero-length or
@@ -181,9 +298,27 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use hylla_llm::{CL100K_BASE, FallbackAction};
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    /// A permissive guard (huge cap, real cl100k counter) — nothing is rejected
+    /// pre-flight, so it exercises the guarded `embed_and_rank` while preserving
+    /// the pre-guard ranking behavior the count-mismatch / empty-batch tests
+    /// assert on. `resummarize` policy = the SUMMARY-phase default.
+    fn permissive_guard() -> EmbedGuard {
+        EmbedGuard {
+            config: GuardConfig {
+                max_input_tokens: 1_000_000,
+                margin: 0,
+            },
+            counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
+            fallback_policy: SmolStr::from("resummarize"),
+            run_id: SmolStr::from("test-run"),
+            resummarize_attempt: 1,
+        }
+    }
 
     fn concepts() -> Vec<PrefilterConcept<'static>> {
         vec![
@@ -350,7 +485,9 @@ mod tests {
         // "the guard ran first" from "the embedder call itself was skipped
         // by luck", without a hand-rolled behavioral fake of the LLM port.
         let embedder = hylla_llm::OpenAiCompat::new("http://127.0.0.1:0", "any-model");
-        let err = embed_and_rank(&embedder, &[], 0.0, 10).await.unwrap_err();
+        let err = embed_and_rank(&embedder, &[], 0.0, 10, &permissive_guard())
+            .await
+            .unwrap_err();
         assert!(matches!(err, AnalogyError::EmptyBatch));
     }
 
@@ -403,7 +540,7 @@ mod tests {
             spawn_embeddings_fixture(r#"{"object":"list","data":[{"embedding":[1.0,0.0]}]}"#);
         let embedder = hylla_llm::OpenAiCompat::new(base_url, "any-model");
         let two_concepts = &concepts()[..2];
-        let err = embed_and_rank(&embedder, two_concepts, 0.0, 10)
+        let err = embed_and_rank(&embedder, two_concepts, 0.0, 10, &permissive_guard())
             .await
             .unwrap_err();
         // The adapter itself guards short vector batches with
@@ -414,6 +551,178 @@ mod tests {
         assert!(
             matches!(err, AnalogyError::Llm(hylla_llm::LlmError::EmptyResult(_)))
                 || matches!(err, AnalogyError::EmbeddingCountMismatch { .. }),
+            "got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn guard_rejects_an_over_cap_concept_preflight_and_ranks_its_siblings() {
+        // EM1WB acceptance (a)/(b)/(c): the over-cap concept never reaches the
+        // wire (pre-flight), is REPORTED as a single fallback event with all 8
+        // fields, and its two under-cap siblings STILL embed + rank. The fixture
+        // returns exactly 2 vectors — one per sendable sibling — so a leaked
+        // over-cap input would desync the count and fail loudly instead.
+        let counter = TokenCounter::resolve(CL100K_BASE).expect("cl100k wired");
+        let long = "tokenization ".repeat(10); // > cap 5 cl100k tokens
+        let expected_tokens = counter.count(&long);
+        assert!(expected_tokens > 5, "fixture assumes over-cap");
+
+        let concepts = vec![
+            PrefilterConcept {
+                slug: "keep-a",
+                domain: "d1",
+                summary: "a",
+            },
+            PrefilterConcept {
+                slug: "too-long",
+                domain: "d2",
+                summary: long.as_str(),
+            },
+            PrefilterConcept {
+                slug: "keep-b",
+                domain: "d2",
+                summary: "b",
+            },
+        ];
+
+        let base_url = spawn_embeddings_fixture(
+            r#"{"object":"list","data":[{"embedding":[1.0,0.0]},{"embedding":[1.0,0.0]}]}"#,
+        );
+        let embedder = hylla_llm::OpenAiCompat::new(base_url, "text-embedding-3-small");
+        let guard = EmbedGuard {
+            config: GuardConfig {
+                max_input_tokens: 5,
+                margin: 0,
+            },
+            counter,
+            fallback_policy: SmolStr::from("resummarize"),
+            run_id: SmolStr::from("run-42"),
+            resummarize_attempt: 1,
+        };
+
+        let outcome = embed_and_rank(&embedder, &concepts, 0.0, 10, &guard)
+            .await
+            .expect("guarded embed_and_rank");
+
+        // Siblings ranked: the only cross-domain pair among the kept concepts is
+        // (keep-a d1, keep-b d2); the over-cap concept appears in NO pair.
+        assert_eq!(outcome.pairs.len(), 1);
+        assert_eq!(outcome.pairs[0].a, SmolStr::from("keep-a"));
+        assert_eq!(outcome.pairs[0].b, SmolStr::from("keep-b"));
+        assert!(
+            !outcome
+                .pairs
+                .iter()
+                .any(|p| p.a == "too-long" || p.b == "too-long"),
+            "over-cap concept must never be ranked"
+        );
+
+        // Exactly one REPORTED fallback, all 8 fields, pre-flight token count.
+        assert_eq!(outcome.fallback_events.len(), 1);
+        let ev = &outcome.fallback_events[0];
+        assert_eq!(ev.node, "too-long");
+        assert_eq!(ev.field, FallbackField::Summary);
+        assert_eq!(ev.model, "text-embedding-3-small");
+        assert_eq!(ev.tokens, Some(expected_tokens as u64));
+        assert_eq!(ev.cap, 5);
+        assert_eq!(ev.policy, "resummarize");
+        assert_eq!(ev.outcome, FallbackAction::Resummarize { attempt: 1 });
+        assert_eq!(ev.run_id, "run-42");
+    }
+
+    #[tokio::test]
+    async fn every_concept_over_cap_reports_all_fallbacks_and_ranks_nothing() {
+        // Sibling-isolation edge: effective cap 0 → every concept is TooLong, so
+        // ranking sees an empty batch (no pairs, considered 0) yet every over-cap
+        // concept is still surfaced — a fully-capped batch is REPORTED, not a
+        // silent empty result. The dead-port embedder is never called.
+        let concepts = concepts();
+        let embedder = hylla_llm::OpenAiCompat::new("http://127.0.0.1:0", "dead-model");
+        let guard = EmbedGuard {
+            config: GuardConfig {
+                max_input_tokens: 1,
+                margin: 1, // effective cap 0
+            },
+            counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
+            fallback_policy: SmolStr::from("reject"),
+            run_id: SmolStr::from("run-0"),
+            resummarize_attempt: 1,
+        };
+
+        let outcome = embed_and_rank(&embedder, &concepts, -1.0, 10, &guard)
+            .await
+            .expect("all rejected pre-flight, embedder never called");
+        assert!(outcome.pairs.is_empty());
+        assert_eq!(outcome.considered, 0);
+        assert!(!outcome.truncated);
+        assert_eq!(outcome.fallback_events.len(), concepts.len());
+        for ev in &outcome.fallback_events {
+            assert_eq!(ev.cap, 0);
+            assert_eq!(ev.policy, "reject");
+            assert_eq!(ev.outcome, FallbackAction::Reject);
+        }
+    }
+
+    #[tokio::test]
+    async fn threaded_resummarize_attempt_past_the_bound_reports_terminal_reject() {
+        // Finding S4 regression: BEFORE the fix `over_cap_event` hardcoded
+        // attempt 1, so a `resummarize` policy could NEVER report terminal reject
+        // — the §6.3.2.3 bound was unreachable. With the caller-supplied attempt
+        // threaded through `EmbedGuard`, a pass that already exhausted the bound
+        // (attempt = MAX + 1) resolves the SUMMARY-phase `resummarize` policy to
+        // terminal `Reject`, proving the boundary is now reachable end to end.
+        let concepts = concepts();
+        let embedder = hylla_llm::OpenAiCompat::new("http://127.0.0.1:0", "dead-model");
+        let guard = EmbedGuard {
+            config: GuardConfig {
+                max_input_tokens: 1,
+                margin: 1, // effective cap 0 → every concept over-cap pre-flight
+            },
+            counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
+            fallback_policy: SmolStr::from("resummarize"),
+            run_id: SmolStr::from("run-bound"),
+            resummarize_attempt: hylla_llm::MAX_RESUMMARIZE_ATTEMPTS + 1,
+        };
+
+        let outcome = embed_and_rank(&embedder, &concepts, -1.0, 10, &guard)
+            .await
+            .expect("all rejected pre-flight, embedder never called");
+        assert_eq!(outcome.fallback_events.len(), concepts.len());
+        for ev in &outcome.fallback_events {
+            assert_eq!(ev.policy, "resummarize");
+            assert_eq!(
+                ev.outcome,
+                FallbackAction::Reject,
+                "attempt past the bound must resolve to terminal reject"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn zero_resummarize_attempt_fails_loud_not_coerced() {
+        // Finding S5 at the pipeline seam: a guard carrying a 0 attempt (a
+        // mis-initialized 1-based counter) surfaces the typed matrix error rather
+        // than silently resolving as "try 1".
+        let concepts = concepts();
+        let embedder = hylla_llm::OpenAiCompat::new("http://127.0.0.1:0", "dead-model");
+        let guard = EmbedGuard {
+            config: GuardConfig {
+                max_input_tokens: 1,
+                margin: 1,
+            },
+            counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
+            fallback_policy: SmolStr::from("resummarize"),
+            run_id: SmolStr::from("run-zero"),
+            resummarize_attempt: 0,
+        };
+        let err = embed_and_rank(&embedder, &concepts, -1.0, 10, &guard)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                AnalogyError::Fallback(hylla_llm::FallbackMatrixError::AttemptBelowOne)
+            ),
             "got {err:?}"
         );
     }

@@ -10,8 +10,24 @@
 //! HYLLA_TEST_OLLAMA=1 cargo nextest run -p hylla-concept --run-ignored ignored-only analogy
 //! ```
 
-use hylla_concept::analogy::{ChatAnalogyJudge, PrefilterConcept, embed_and_rank};
-use hylla_llm::{AnalogyJudge, ConceptCard, OpenAiCompat};
+use hylla_concept::analogy::{ChatAnalogyJudge, EmbedGuard, PrefilterConcept, embed_and_rank};
+use hylla_llm::{AnalogyJudge, CL100K_BASE, ConceptCard, GuardConfig, OpenAiCompat, TokenCounter};
+
+/// A permissive Em1 guard (huge cap, real cl100k counter) — nothing is rejected
+/// pre-flight, so the live prefilter path behaves as it did before the guard was
+/// wired. `resummarize` = the concept-summary SUMMARY-phase policy.
+fn permissive_guard() -> EmbedGuard {
+    EmbedGuard {
+        config: GuardConfig {
+            max_input_tokens: 1_000_000,
+            margin: 0,
+        },
+        counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
+        fallback_policy: "resummarize".into(),
+        run_id: "analogy-llm-test".into(),
+        resummarize_attempt: 1,
+    }
+}
 
 /// Bails out loudly (not silently) when the live-Ollama tier isn't opted
 /// in, so a bare `cargo nextest run -p hylla-concept` still marks this
@@ -24,6 +40,21 @@ fn require_ollama_opt_in() {
         "HYLLA_TEST_OLLAMA=1 must be set to run the real-Ollama tier (needs `ollama serve` on \
          localhost:11434 with qwen3-embedding:8b and qwen3:30b pulled)"
     );
+}
+
+/// Loud gate for the real-OpenAI embeddings tier (DL-41): a deliberately-run
+/// `--run-ignored` invocation without `OPENAI_API_KEY` FAILS with a clear
+/// reason rather than silently no-op'ing (a missing key must never masquerade
+/// as a PASS). The bare-run SKIP is enforced by `#[ignore]` on the test, not by
+/// an early return here.
+fn require_openai_api_key() -> String {
+    match std::env::var("OPENAI_API_KEY") {
+        Ok(key) if !key.is_empty() => key,
+        _ => panic!(
+            "OPENAI_API_KEY must be set to run the real-OpenAI embeddings tier (DL-41: OUR \
+             embeddings tests hit the OpenAI API, never Ollama)"
+        ),
+    }
 }
 
 /// The embeddings prefilter, over real summaries, against a real embedding
@@ -53,7 +84,7 @@ async fn prefilter_ranks_real_embeddings_from_live_ollama() {
         },
     ];
 
-    let outcome = embed_and_rank(&embedder, &concepts, -1.0, 10)
+    let outcome = embed_and_rank(&embedder, &concepts, -1.0, 10, &permissive_guard())
         .await
         .expect("embed and rank against live ollama");
 
@@ -117,4 +148,68 @@ async fn chat_analogy_judge_round_trips_against_real_ollama() {
         !verdict.rationale.trim().is_empty(),
         "judge must give a non-empty rationale"
     );
+}
+
+/// EM1WB acceptance against the REAL OpenAI embeddings API (DL-41: OUR
+/// embeddings tests hit OpenAI, never Ollama). Gated on `OPENAI_API_KEY` →
+/// SKIP-loud when unset, NEVER a false PASS. Proves the guarded prefilter path
+/// end-to-end: an over-cap concept summary is rejected pre-flight (real cl100k
+/// count > cap) and surfaced as a single REPORTED fallback event, while its
+/// under-cap cross-domain siblings still embed + rank at the real provider.
+#[tokio::test]
+#[ignore = "needs OPENAI_API_KEY (real OpenAI embeddings tier, DL-41); set it to run"]
+async fn guarded_prefilter_reports_over_cap_concept_against_real_openai() {
+    let api_key = require_openai_api_key();
+    let url = std::env::var("HYLLA_EMBED_GUARD_LIVE_URL")
+        .unwrap_or_else(|_| "https://api.openai.com/v1".to_string());
+    let model = std::env::var("HYLLA_EMBED_GUARD_MODEL")
+        .unwrap_or_else(|_| "text-embedding-3-small".to_string());
+    let embedder = OpenAiCompat::with_api_key(url, model.clone(), api_key);
+
+    let long = "word ".repeat(500); // >> 100 cl100k tokens
+    let concepts = vec![
+        PrefilterConcept {
+            slug: "keep-a",
+            domain: "rust-source",
+            summary: "A search algorithm that repeatedly halves a sorted range.",
+        },
+        PrefilterConcept {
+            slug: "too-long",
+            domain: "paper-pdf",
+            summary: long.as_str(),
+        },
+        PrefilterConcept {
+            slug: "keep-b",
+            domain: "paper-pdf",
+            summary: "A root-finding method that repeatedly halves an interval.",
+        },
+    ];
+    let guard = EmbedGuard {
+        config: GuardConfig {
+            max_input_tokens: 100,
+            margin: 0,
+        },
+        counter: TokenCounter::resolve(CL100K_BASE).expect("cl100k wired"),
+        fallback_policy: "resummarize".into(),
+        run_id: "openai-guard-test".into(),
+        resummarize_attempt: 1,
+    };
+
+    let outcome = embed_and_rank(&embedder, &concepts, -1.0, 10, &guard)
+        .await
+        .expect("guarded embed_and_rank against real OpenAI");
+
+    // Exactly one over-cap concept reported; it appears in no ranked pair.
+    assert_eq!(outcome.fallback_events.len(), 1);
+    assert_eq!(outcome.fallback_events[0].node, "too-long");
+    assert_eq!(outcome.fallback_events[0].model, model);
+    assert!(
+        !outcome
+            .pairs
+            .iter()
+            .any(|p| p.a == "too-long" || p.b == "too-long"),
+        "over-cap concept must never rank"
+    );
+    // The two under-cap siblings still embedded and formed their cross-domain pair.
+    assert_eq!(outcome.pairs.len(), 1);
 }
