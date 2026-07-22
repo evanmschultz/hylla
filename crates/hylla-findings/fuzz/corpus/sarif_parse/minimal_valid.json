@@ -1,0 +1,1 @@
+{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"osv-scanner"}},"results":[{"ruleId":"CVE-2022-24713","level":"error","message":{"text":"Package 'regex' is vulnerable to CVE-2022-24713."},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"Cargo.lock"}}}]}]}]}

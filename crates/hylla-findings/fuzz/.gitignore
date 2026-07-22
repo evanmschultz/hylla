@@ -1,0 +1,7 @@
+# Build + run artifacts (cargo-fuzz). `corpus/` is deliberately NOT ignored:
+# committed seeds are the stable `fuzz_smoke.rs` replay input and the record of
+# minimized crash regressions.
+/target
+/artifacts
+/coverage
+Cargo.lock

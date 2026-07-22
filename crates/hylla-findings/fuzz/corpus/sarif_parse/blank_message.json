@@ -1,0 +1,1 @@
+{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"zizmor"}},"results":[{"ruleId":"unpinned-image","message":{"text":"   "},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"Dockerfile"}}}]}]}]}

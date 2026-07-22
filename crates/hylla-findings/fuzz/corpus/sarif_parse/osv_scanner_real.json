@@ -1,0 +1,116 @@
+{
+  "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "addresses": [],
+      "artifacts": [
+        {
+          "length": -1,
+          "location": {
+            "index": -1,
+            "uri": "file:///Users/evanschultz/Developer/hylla/hylla/main/Cargo.lock"
+          },
+          "parentIndex": -1,
+          "roles": []
+        }
+      ],
+      "graphs": [],
+      "invocations": [],
+      "language": "en-US",
+      "logicalLocations": [],
+      "newlineSequences": [
+        "\r\n",
+        "\n"
+      ],
+      "policies": [],
+      "redactionTokens": [],
+      "results": [
+        {
+          "partialFingerprints": {
+            "primaryLocationLineHash": "85b0c7be30ab8e3269f04941468f785e696a52135b0bea22fa4db27ad5d857e8"
+          },
+          "attachments": [],
+          "codeFlows": [],
+          "fixes": [],
+          "graphTraversals": [],
+          "graphs": [],
+          "kind": "fail",
+          "level": "warning",
+          "locations": [
+            {
+              "annotations": [],
+              "id": -1,
+              "logicalLocations": [],
+              "physicalLocation": {
+                "artifactLocation": {
+                  "index": -1,
+                  "uri": "file:///Users/evanschultz/Developer/hylla/hylla/main/Cargo.lock"
+                }
+              },
+              "relationships": []
+            }
+          ],
+          "message": {
+            "arguments": [],
+            "text": "Package 'paste@1.0.15' is vulnerable to 'RUSTSEC-2024-0436'."
+          },
+          "rank": -1,
+          "relatedLocations": [],
+          "ruleId": "RUSTSEC-2024-0436",
+          "ruleIndex": 0,
+          "stacks": [],
+          "taxa": []
+        }
+      ],
+      "runAggregates": [],
+      "taxonomies": [],
+      "threadFlowLocations": [],
+      "tool": {
+        "driver": {
+          "contents": [
+            "localizedData",
+            "nonLocalizedData"
+          ],
+          "informationUri": "https://github.com/google/osv-scanner",
+          "isComprehensive": false,
+          "language": "en-US",
+          "locations": [],
+          "name": "osv-scanner",
+          "notifications": [],
+          "rules": [
+            {
+              "deprecatedIds": [
+                "RUSTSEC-2024-0436"
+              ],
+              "fullDescription": {
+                "markdown": "The creator of the crate `paste` has stated in the [`README.md`](https://github.com/dtolnay/paste/blob/master/README.md) \nthat this project is not longer maintained as well as archived the repository\n\n## Possible Alternative(s)\n\n- [`pastey`]: a fork of paste and is aimed to be a drop-in replacement with additional features for paste crate\n- [`with_builtin_macros`]: crate providing a [superset of `paste`'s functionality including general `macro_rules!` eager expansions](https://docs.rs/with_builtin_macros/0.1.0/with_builtin_macros/macro.with_eager_expansions.html)  and `concat!`/`concat_idents!` macros\n\n[`pastey`]: https://crates.io/crates/pastey\n[`with_builtin_macros`]: https://crates.io/crates/with_builtin_macros",
+                "text": "The creator of the crate `paste` has stated in the [`README.md`](https://github.com/dtolnay/paste/blob/master/README.md) \nthat this project is not longer maintained as well as archived the repository\n\n## Possible Alternative(s)\n\n- [`pastey`]: a fork of paste and is aimed to be a drop-in replacement with additional features for paste crate\n- [`with_builtin_macros`]: crate providing a [superset of `paste`'s functionality including general `macro_rules!` eager expansions](https://docs.rs/with_builtin_macros/0.1.0/with_builtin_macros/macro.with_eager_expansions.html)  and `concat!`/`concat_idents!` macros\n\n[`pastey`]: https://crates.io/crates/pastey\n[`with_builtin_macros`]: https://crates.io/crates/with_builtin_macros"
+              },
+              "help": {
+                "markdown": "**Your dependency is vulnerable to [RUSTSEC-2024-0436](https://osv.dev/RUSTSEC-2024-0436)**.\n\n## [RUSTSEC-2024-0436](https://osv.dev/RUSTSEC-2024-0436)\n\n<details>\n<summary>Details</summary>\n\n> The creator of the crate `paste` has stated in the [`README.md`](https://github.com/dtolnay/paste/blob/master/README.md) \n> that this project is not longer maintained as well as archived the repository\n> \n> ## Possible Alternative(s)\n> \n> - [`pastey`]: a fork of paste and is aimed to be a drop-in replacement with additional features for paste crate\n> - [`with_builtin_macros`]: crate providing a [superset of `paste`'s functionality including general `macro_rules!` eager expansions](https://docs.rs/with_builtin_macros/0.1.0/with_builtin_macros/macro.with_eager_expansions.html)  and `concat!`/`concat_idents!` macros\n> \n> [`pastey`]: https://crates.io/crates/pastey\n> [`with_builtin_macros`]: https://crates.io/crates/with_builtin_macros\n\n</details>\n\n---\n\n### Affected Packages\n\n| Source | Package Name | Package Version |\n| --- | --- | --- |\n| lockfile:/Users/evanschultz/Developer/hylla/hylla/main/Cargo.lock | paste | 1.0.15 |\n\n## Remediation\n\nIf you believe these vulnerabilities do not affect your code and wish to ignore them, add them to the ignore list in an\n`osv-scanner.toml` file located in the same directory as the lockfile containing the vulnerable dependency.\n\nSee the format and more options in our documentation here: https://google.github.io/osv-scanner/configuration/\n\nAdd or append these values to the following config files to ignore this vulnerability:\n\n`/Users/evanschultz/Developer/hylla/hylla/main/osv-scanner.toml`\n\n```\n[[IgnoredVulns]]\nid = \"RUSTSEC-2024-0436\"\nreason = \"Your reason for ignoring this vulnerability\"\n```\n",
+                "text": "**Your dependency is vulnerable to [RUSTSEC-2024-0436](https://osv.dev/RUSTSEC-2024-0436)**.\n\n## [RUSTSEC-2024-0436](https://osv.dev/RUSTSEC-2024-0436)\n\n<details>\n<summary>Details</summary>\n\n> The creator of the crate `paste` has stated in the [`README.md`](https://github.com/dtolnay/paste/blob/master/README.md) \n> that this project is not longer maintained as well as archived the repository\n> \n> ## Possible Alternative(s)\n> \n> - [`pastey`]: a fork of paste and is aimed to be a drop-in replacement with additional features for paste crate\n> - [`with_builtin_macros`]: crate providing a [superset of `paste`'s functionality including general `macro_rules!` eager expansions](https://docs.rs/with_builtin_macros/0.1.0/with_builtin_macros/macro.with_eager_expansions.html)  and `concat!`/`concat_idents!` macros\n> \n> [`pastey`]: https://crates.io/crates/pastey\n> [`with_builtin_macros`]: https://crates.io/crates/with_builtin_macros\n\n</details>\n\n---\n\n### Affected Packages\n\n| Source | Package Name | Package Version |\n| --- | --- | --- |\n| lockfile:/Users/evanschultz/Developer/hylla/hylla/main/Cargo.lock | paste | 1.0.15 |\n\n## Remediation\n\nIf you believe these vulnerabilities do not affect your code and wish to ignore them, add them to the ignore list in an\n`osv-scanner.toml` file located in the same directory as the lockfile containing the vulnerable dependency.\n\nSee the format and more options in our documentation here: https://google.github.io/osv-scanner/configuration/\n\nAdd or append these values to the following config files to ignore this vulnerability:\n\n`/Users/evanschultz/Developer/hylla/hylla/main/osv-scanner.toml`\n\n```\n[[IgnoredVulns]]\nid = \"RUSTSEC-2024-0436\"\nreason = \"Your reason for ignoring this vulnerability\"\n```\n"
+              },
+              "id": "RUSTSEC-2024-0436",
+              "name": "RUSTSEC-2024-0436",
+              "relationships": [],
+              "shortDescription": {
+                "markdown": "RUSTSEC-2024-0436: paste - no longer maintained",
+                "text": "RUSTSEC-2024-0436: paste - no longer maintained"
+              }
+            }
+          ],
+          "supportedTaxonomies": [],
+          "taxa": [],
+          "version": "2.4.0"
+        },
+        "extensions": []
+      },
+      "translations": [],
+      "versionControlProvenance": [],
+      "webRequests": [],
+      "webResponses": []
+    }
+  ],
+  "properties": {}
+}

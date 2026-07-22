@@ -1,0 +1,38 @@
+# Self-excluded fuzz crate for the SARIF parse boundary (AF1).
+#
+# Its own `[workspace]` table (bottom) makes this a workspace ROOT, so the
+# repo-root `crates/*` glob never pulls it in and `libfuzzer-sys` (nightly-only,
+# non-`Send`/panic=abort ABI) never becomes a dependency of any shipped crate.
+# The stable CI lane lives in `../tests/fuzz_smoke.rs` and does NOT touch this
+# crate — it replays the committed corpus with plain `serde_json`, no libfuzzer.
+[package]
+name = "hylla-findings-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# Orch-verified EXACT pin (DEPENDENCIES.md, verified 2026-07-21); fuzz crate ONLY.
+# `=` (not caret): the libfuzzer-sys<->cargo-fuzz ABI is nightly/version-coupled, so a silent
+# minor bump could break the harness under a matched cargo-fuzz — pin exact, bump deliberately.
+libfuzzer-sys = "=0.4.13"
+# Concrete pins mirror the workspace pins (Cargo.lock 1.0.150 / 0.8.0); this
+# separate workspace cannot use `workspace = true`, so they are stated here.
+serde_json = "1.0.150"
+serde-sarif = "0.8"
+
+[dependencies.hylla-findings]
+path = ".."
+
+# Exercises the raw-bytes -> serde -> from_sarif boundary; no arbitrary dep.
+[[bin]]
+name = "sarif_parse"
+path = "fuzz_targets/sarif_parse.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
