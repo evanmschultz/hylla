@@ -2006,3 +2006,29 @@ gated on FE2. Wave-1 sol record: HIGH 3 BLOCKER (model/cap divergence concepts.r
 events-lost-on-error class prefilter.rs:202 + link.rs:146) + 3 MAJOR + 2 MINOR; LOW 1 HIGH
 (contained_dest symlink escape) + 3 MEDIUM + 1 LOW (caret pin) — all byte-verify+fix
 dispatched, fix-the-class briefs.
+
+## DL-91 · Wave-2 landed: E4A/Em4b/Em4c + FE2 fork A ratified + sol record (orch, 2026-07-22)
+E4A dim-as-param SHIPPED per DL-89 capability-activation: EMBEDDING_DIM const dead;
+configure_embedding_dim(NonZeroU32) OnceLock pre-ensure; F32_BLOB(dim) DDL; unconfigured =
+vector()→None honest; VectorIndex::dim() on port; contract suite dim-parameterized +
+CONFIGURED-dim invocation (dead-arm revival). Em4b orch-only hylla_settings_model_set|get|list
++ AuthorityClass::Sm (enforce_orch_only = WgS inverse, lagom-bound spawns denied incl reads) +
+prod serve wiring (.with_settings via common.rs open_settings_db; stdio tools/call round-trip
+test) + ToolCategory::Settings docs heading. Em4c tauri cmds + devserver /model_settings shims.
+FE2 fork A RATIFIED (research deck): slim graph_view wire projection {id,name,kind,
+has_children,enriched} + GraphViewEdge — 97,220,372→28,623,882 bytes measured, totals true,
+truncated:false, NOT a cap (detail = node_detail); FE2a/FE2b landed; FE2c/FE2d next (chain
+strict; devserver rebuild+restart between; FE1g budgets = product signal, never relaxed;
+contingencies index-encoded edges/compression = escalate-not-silent). Sol HIGH wave-2 record:
+2 BLOCKER + 3 MAJOR, ALL byte-confirmed + class-fixed: settings-key namespace unified on
+models.<algo> via shared hylla-settings model_setting_key/strip pair (was models.* MCP vs
+model_settings.* FE — one algo two truths); ensure_vector_schema = check→create→RE-CHECK
+on-disk width (racing-handles test, loser typed VectorDimMismatch); DDL parse scoped to the
+EMBEDDING column at identifier boundaries, present-but-unparseable = typed
+VectorSchemaUnparseable never absent; deny_unknown_fields on ModelSettingDto + both
+ModelSettingWire copies; embedding_dim bound 1..=u32::MAX, ModelEntry carries
+Resolved<NonZeroU32> provably convertible. Ratified: W25A same-crate
+tests/serve_settings_wired.rs (acceptance-sanctioned stdio path); fset coupled
+InvalidEmbeddingDim message edit (fail-loud honesty). Clippy vector.rs:113 dispute = stale
+artifact, verified clean. E4A falsifier NITs (comment-in-DDL wrong-reason-loud parse,
+configure-after-ensure typed VectorSchemaMissing) recorded — loud paths, not silent.
