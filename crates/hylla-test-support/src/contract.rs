@@ -3465,13 +3465,27 @@ where
         "keyword search must recall a real, previously-applied node by name"
     );
 
-    if let Some(vector) = store.vector() {
-        let embedding = vec![0.1_f32; 8];
-        let k = NonZeroU32::new(1).expect("1 is non-zero");
-        vector
-            .top_k(&embedding, k, Some(&scope))
-            .await
-            .expect("vector top_k must not error when the adapter advertises the capability");
+    // Dim is a PARAMETER (dim-as-parameter ruling DL-88/89): the probe vector
+    // is built at the adapter's CONFIGURED width (`vector.dim()`), never a
+    // hardcoded `8`. An adapter that backs no vector index (or one left
+    // unconfigured) probes `None` — a legitimate vector-less answer (Nebula
+    // seam) that this generic port-level suite reports as SKIPPED, not a
+    // failure.
+    match store.vector() {
+        Some(vector) => {
+            let embedding = vec![0.1_f32; vector.dim().get() as usize];
+            let k = NonZeroU32::new(1).expect("1 is non-zero");
+            vector
+                .top_k(&embedding, k, Some(&scope))
+                .await
+                .expect("vector top_k must not error when the adapter advertises the capability");
+        }
+        None => {
+            eprintln!(
+                "storage_contract_suite: SKIP vector recall — adapter backs no vector index \
+                 (vector-less/unconfigured; capability probe returned None)"
+            );
+        }
     }
 }
 

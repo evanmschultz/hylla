@@ -30,6 +30,28 @@ async fn libsql_storage_passes_the_full_storage_contract_suite() {
     .await;
 }
 
+/// The default suite run above opens vector-LESS stores (no width configured),
+/// so `search_and_vector_recall_smoke`'s `Some(vector)` arm SKIPs — the real
+/// adapter's `Storage::vector()` / `dim()` / `top_k` PORT path never executes in
+/// any test. Re-run the FULL suite over CONFIGURED-dim stores (the width latched
+/// BEFORE each per-test `ensure_schema` renders the `F32_BLOB(dim)` DDL) so that
+/// arm exercises a real, configured-dim `top_k` round-trip THROUGH the port —
+/// keeping the vector contract live in-tree, not dead behind a probe-`None`
+/// skip.
+#[tokio::test]
+async fn libsql_storage_passes_the_contract_suite_with_a_configured_vector_dim() {
+    hylla_test_support::storage_contract_suite(|| async {
+        let storage = LibsqlStorage::open_in_memory()
+            .await
+            .expect("open_in_memory for a configured-dim contract-suite store");
+        storage
+            .configure_embedding_dim(NonZeroU32::new(8).expect("8 is non-zero"))
+            .expect("configure a fixed vector width before ensure_schema");
+        storage
+    })
+    .await;
+}
+
 /// Opens a schema-ready adapter behind the `Storage` port — the exact
 /// `&dyn Storage` shape every real consumer holds, proving the external-fact
 /// OVERRIDE fires through the trait, not just the inherent method.

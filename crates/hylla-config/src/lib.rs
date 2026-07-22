@@ -203,6 +203,37 @@ pub enum ConfigError {
     )]
     InvalidModelCap { algo_id: String, value: i64 },
 
+    /// A `models.<algo_id>.embedding_dim` resolved OUTSIDE `1..=u32::MAX`.
+    /// The vector index width is a hard, fixed dimensionality wired straight into
+    /// the storage adapter as a [`NonZeroU32`](core::num::NonZeroU32)
+    /// (`configure_embedding_dim`, `F32_BLOB(n)`), so a value ≤ 0 OR > `u32::MAX`
+    /// is UNREPRESENTABLE downstream — accepting it would validate + persist +
+    /// resolve a width that then panics/fails at `configure_embedding_dim` (S5).
+    /// Rejected LOUD at the config boundary (both `validate` and
+    /// `resolve_algo_model`), naming the algorithm, value, and the exact bound,
+    /// rather than a silently-coerced/truncated default (§1.1.22 NO SILENT CAPS —
+    /// the dim is a fixed parameter, never guessed or wrapped).
+    #[error(
+        "embedding dimension `models.{algo_id}.embedding_dim` must be in `1..=4294967295` \
+         (u32 vector-index width; got {value}, no `0 = unset` and no value above u32::MAX)"
+    )]
+    InvalidEmbeddingDim { algo_id: String, value: i64 },
+
+    /// An algorithm that MUST embed has no `models.<algo_id>.embedding_dim`
+    /// configured. The field is syntactically optional at the cascade layer (a
+    /// non-embedding algo has no vector width), so absence resolves to `None`;
+    /// but wiring the storage vector index (SPEC §6.3.2.5, plan E4a) needs a
+    /// concrete dimension, and a `None` silently read as some default width is
+    /// exactly the guessed-parameter footgun the dim-as-parameter ruling
+    /// (DL-88/89) forbids. Fail loud HERE via
+    /// [`ModelEntry::require_embedding_dim`] rather than punting a
+    /// wrong-width-index footgun downstream.
+    #[error(
+        "embedding algorithm `{algo_id}` has no `models.{algo_id}.embedding_dim` configured; \
+         the vector index width is a required fixed parameter (no silent default width)"
+    )]
+    MissingEmbeddingDim { algo_id: String },
+
     /// A `models.<algo_id>.margin` safety buffer resolved to a NEGATIVE integer.
     /// The margin is subtracted from `max_input_tokens` to form the effective
     /// pre-flight cap (SPEC §6.3.2; plan Em1 "effective_cap = cap − configurable

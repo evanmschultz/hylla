@@ -1801,6 +1801,17 @@ pub trait Storage: Send + Sync {
 /// caller finds out without a runtime "unsupported" error path.
 #[async_trait]
 pub trait VectorIndex: Send + Sync {
+    /// The fixed dimensionality this index was CONFIGURED for — the adapter's
+    /// `F32_BLOB(n)` width, supplied as a parameter (never a hardcoded
+    /// constant; dim-as-parameter ruling DL-88/89). Callers building a probe
+    /// vector read this instead of assuming a width, so an `embedding.len() !=
+    /// dim()` mismatch is caught before it corrupts distance semantics. `dim`
+    /// is `NonZeroU32`: an index of width 0 is nonsensical, so the type forbids
+    /// it rather than a runtime guard. A capability probe only yields a
+    /// `VectorIndex` once a dimension is set, so this always answers a
+    /// concrete, configured width.
+    fn dim(&self) -> NonZeroU32;
+
     /// Returns the `k` nearest hits to `embedding`, optionally restricted to
     /// `scope`. `k` is `NonZeroU32` for the same no-silent-cap reason as
     /// every other bounded read in this crate — there is no default k.

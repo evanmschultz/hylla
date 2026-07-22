@@ -43,17 +43,21 @@ mod tests {
 
     use super::*;
 
+    /// The vector width these tests configure — a PARAMETER, not a contract
+    /// (dim-as-parameter ruling DL-88/89). Storage backs a vector index ONLY
+    /// once a width is configured, so every vector test sets one first.
+    const TEST_DIM: usize = 8;
+
     #[tokio::test]
     async fn vector_search_delegates_to_the_real_adapter_capability() {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
-        storage.ensure_schema().await.expect("ensure_schema");
         storage
-            .ensure_vector_schema()
-            .await
-            .expect("ensure_vector_schema");
+            .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).unwrap())
+            .expect("configure_embedding_dim");
+        storage.ensure_schema().await.expect("ensure_schema");
 
         let dyn_storage: &dyn Storage = &storage;
-        let embedding = vec![0.0f32; 8];
+        let embedding = vec![0.0f32; TEST_DIM];
         let k = NonZeroU32::new(3).expect("3 is non-zero");
         // No embeddings have been written yet (write-side wiring is future
         // work per this module's `vector.rs` sibling in
@@ -67,15 +71,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn vector_search_probes_the_real_capability_as_present() {
+    async fn vector_search_probes_the_real_capability_as_present_once_configured() {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).unwrap())
+            .expect("configure_embedding_dim");
         storage.ensure_schema().await.expect("ensure_schema");
         let dyn_storage: &dyn Storage = &storage;
         assert!(
             dyn_storage.vector().is_some(),
-            "the libsql adapter backs a vector index per Wave 1 U1.9 — \
-             `SearchError::VectorUnavailable` exists for a future adapter \
-             that does not"
+            "the libsql adapter backs a vector index once a width is configured \
+             (capability-activation); `SearchError::VectorUnavailable` exists for \
+             an adapter/store that backs none"
         );
+    }
+
+    /// The other side of capability-activation: an UNCONFIGURED store probes
+    /// vector-less, so `vector_search` fails loud with `VectorUnavailable`
+    /// rather than a guessed-width query.
+    #[tokio::test]
+    async fn vector_search_on_an_unconfigured_store_is_unavailable() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let dyn_storage: &dyn Storage = &storage;
+        let embedding = vec![0.0f32; TEST_DIM];
+        let k = NonZeroU32::new(1).expect("1 is non-zero");
+        let err = vector_search(dyn_storage, &embedding, k, None)
+            .await
+            .expect_err("unconfigured store must be vector-unavailable");
+        assert!(matches!(err, SearchError::VectorUnavailable));
     }
 }

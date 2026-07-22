@@ -43,6 +43,7 @@ pub mod vector;
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
@@ -338,17 +339,107 @@ pub enum LibsqlError {
     },
 
     /// [`crate::vector`]'s `top_k`/`upsert_node_embedding` was given an
-    /// embedding whose length does not match this adapter's fixed
+    /// embedding whose length does not match this adapter's CONFIGURED
     /// `F32_BLOB` vector-index dimension. Rejected loudly rather than
     /// silently padded or truncated, which would corrupt cosine-distance
     /// semantics for every other row already indexed.
     #[error("embedding has {actual} dimensions, vector index expects {expected}")]
     EmbeddingDimensionMismatch {
-        /// The fixed dimension this adapter's vector index was created for.
+        /// The configured dimension this adapter's vector index was created for.
         expected: usize,
         /// The dimension of the embedding actually supplied.
         actual: usize,
     },
+
+    /// A vector operation (`top_k`/`upsert_node_embedding`/`ensure_vector_schema`
+    /// creating the index) was reached on a store whose embedding width was
+    /// never set via
+    /// [`LibsqlStorage::configure_embedding_dim`](crate::LibsqlStorage::configure_embedding_dim).
+    /// The dim is a required PARAMETER (dim-as-parameter ruling DL-88/89); there
+    /// is no default width to silently fall back to, so an unconfigured vector
+    /// write/query is a loud caller bug rather than a guessed dimension. Reads
+    /// through the `Storage::vector` capability probe never hit this (the probe
+    /// returns `None` when unconfigured); it guards the inherent methods.
+    #[error(
+        "vector index is not configured: call configure_embedding_dim(dim) before any vector \
+         operation (the width is a required parameter; there is no default)"
+    )]
+    VectorNotConfigured,
+
+    /// [`LibsqlStorage::configure_embedding_dim`](crate::LibsqlStorage::configure_embedding_dim)
+    /// was called a second time with a DIFFERENT width. The width is fixed once
+    /// set (the `F32_BLOB(n)` index is built for exactly one `n`); honoring a
+    /// second width would create/query rows the existing index cannot match.
+    /// Loud reject rather than a silent last-writer-wins (§6.3.2.5 no mixed
+    /// dimensions).
+    #[error(
+        "vector index already configured at width {existing}, cannot reconfigure to {requested} \
+         (the F32_BLOB width is fixed once set)"
+    )]
+    VectorDimReconfigured {
+        /// The width already latched by a prior `configure_embedding_dim`.
+        existing: u32,
+        /// The conflicting width the second call requested.
+        requested: u32,
+    },
+
+    /// [`crate::vector::LibsqlStorage::ensure_vector_schema`] opened a database
+    /// whose EXISTING `node_embeddings` table was built for a `F32_BLOB(n)`
+    /// width that differs from the width this store is now configured for.
+    /// Silently re-creating the table or writing mixed-width rows into it would
+    /// corrupt the ANN index (SPEC §6.3.2.5 — never a silent re-create / mixed
+    /// index), so this fails LOUD naming both widths; the operator must open at
+    /// the matching width or migrate the corpus deliberately.
+    #[error(
+        "existing node_embeddings vector index has width {existing}, but this store is configured \
+         for {configured} (no silent re-create; open at the matching width or migrate)"
+    )]
+    VectorDimMismatch {
+        /// The `F32_BLOB(n)` width parsed from the on-disk table DDL.
+        existing: usize,
+        /// The width this store was configured for.
+        configured: usize,
+    },
+
+    /// [`crate::vector::LibsqlStorage::ensure_vector_schema`] found a
+    /// `node_embeddings` table that PHYSICALLY EXISTS (a `sqlite_master` row)
+    /// but whose `embedding` COLUMN width could not be parsed from its on-disk
+    /// DDL — no `embedding` column, or a column type this adapter does not
+    /// recognize as `F32_BLOB(n)` / `FLOAT32(n)`. A present-but-unparseable
+    /// table is a DRIFTED / foreign schema; treating it as "absent" would
+    /// silently `CREATE TABLE IF NOT EXISTS`-reuse it and advertise the
+    /// configured width over an UNKNOWN physical layout (the mixed-width / drift
+    /// bypass — an auxiliary vector column ahead of `embedding`, or a mangled
+    /// type). Fails LOUD, naming the DDL, so the operator migrates deliberately;
+    /// NEVER a silent absence, NEVER a first-vector-type-anywhere guess.
+    #[error(
+        "node_embeddings table exists but its embedding column width is unparseable \
+         (drifted/foreign schema); refusing to reuse it under the configured width: {ddl}"
+    )]
+    VectorSchemaUnparseable {
+        /// The on-disk `CREATE TABLE` DDL that carried no parseable `embedding`
+        /// column width, for the operator's migration decision.
+        ddl: String,
+    },
+
+    /// A vector op (`top_k` / `upsert_node_embedding`) ran on a store whose
+    /// width IS configured — so [`crate::LibsqlStorage::vector`] truthfully
+    /// probes `Some` — yet whose `node_embeddings` DDL was NEVER rendered:
+    /// [`configure_embedding_dim`](crate::LibsqlStorage::configure_embedding_dim)
+    /// ran AFTER [`ensure_schema`](crate::LibsqlStorage::ensure_schema), which
+    /// (vector-less at the time) created no table. Detected PROACTIVELY from
+    /// `sqlite_master` (never by string-matching libsql's untyped "no such
+    /// table") so the configure-after-ensure footgun fails LOUD as an
+    /// actionable, downcastable variant guiding a re-`ensure_schema`, instead of
+    /// surfacing an opaque `Backend`-wrapped driver error. Reads through the
+    /// `Storage::vector` capability probe never provoke this on a
+    /// configure-BEFORE-ensure store (the DDL ran); it guards the ordering the
+    /// probe cannot express.
+    #[error(
+        "vector schema missing: configure_embedding_dim ran after ensure_schema (the F32_BLOB \
+         index was never created) — re-run ensure_schema to render the node_embeddings DDL"
+    )]
+    VectorSchemaMissing,
 
     /// [`crate::search::LibsqlStorage::search`] was asked to filter by
     /// [`hylla_model::SearchQuery::language`], but this adapter's `nodes`
@@ -457,6 +548,20 @@ impl From<LibsqlError> for hylla_storage::StorageError {
 #[derive(Clone)]
 pub struct LibsqlStorage {
     pub(crate) conn: Connection,
+    /// The CONFIGURED vector-index dimensionality (`F32_BLOB(n)` width), or
+    /// unset. Dim is a PARAMETER supplied via
+    /// [`configure_embedding_dim`](Self::configure_embedding_dim) BEFORE
+    /// schema creation — never a hardcoded constant (dim-as-parameter ruling
+    /// DL-88/89; the old hardcoded `vector`-module width constant of 8 is
+    /// gone). Unset =
+    /// honestly vector-LESS: [`ensure_vector_schema`](Self::ensure_vector_schema)
+    /// creates no `node_embeddings` table and [`Storage::vector`] probes `None`
+    /// (Nebula seam — a caller tolerating vector-less adapters gets the truthful
+    /// answer, not a silent default width). `Arc<OnceLock>` so the width is
+    /// shared across the cheap `Clone`s that alias the one `Connection` (a
+    /// `configure` on any handle is seen by every clone) and set exactly once
+    /// (a re-configure to a DIFFERENT width fails loud — see the setter).
+    pub(crate) embedding_dim: Arc<OnceLock<NonZeroU32>>,
 }
 
 impl LibsqlStorage {
@@ -464,13 +569,20 @@ impl LibsqlStorage {
     /// (SPEC "embedded libsql should be in-process-testable without Docker").
     /// Nothing survives past the returned value being dropped.
     ///
+    /// The vector-index width is UNSET until
+    /// [`configure_embedding_dim`](Self::configure_embedding_dim); an
+    /// unconfigured store is vector-less by construction.
+    ///
     /// # Errors
     /// Returns [`LibsqlError::Backend`] if libsql fails to open the
     /// in-memory database or establish a connection.
     pub async fn open_in_memory() -> Result<Self, LibsqlError> {
         let db = Builder::new_local(":memory:").build().await?;
         let conn = db.connect()?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            embedding_dim: Arc::new(OnceLock::new()),
+        })
     }
 
     /// Opens (creating if absent) a local on-disk database file.
@@ -481,7 +593,63 @@ impl LibsqlStorage {
     pub async fn open_local(path: impl AsRef<Path>) -> Result<Self, LibsqlError> {
         let db = Builder::new_local(path).build().await?;
         let conn = db.connect()?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            embedding_dim: Arc::new(OnceLock::new()),
+        })
+    }
+
+    /// Activates this adapter's vector capability at a CONFIGURED width `dim`,
+    /// BEFORE [`ensure_vector_schema`](Self::ensure_vector_schema) /
+    /// [`ensure_schema`](Self::ensure_schema) renders the `F32_BLOB(dim)` DDL.
+    /// The caller resolves `dim` from config
+    /// (`ModelEntry::require_embedding_dim`) — storage NEVER depends on
+    /// `hylla-config`; the width crosses the seam as a plain parameter.
+    ///
+    /// Once set, the width is FIXED for the store's lifetime. Re-configuring
+    /// the SAME width is idempotent `Ok`; re-configuring a DIFFERENT width is a
+    /// LOUD [`LibsqlError::VectorDimReconfigured`] (a silently-honored second
+    /// width would create/query rows at a dimension the already-built index
+    /// cannot match — the exact mixed-dimension corruption §6.3.2.5 forbids).
+    ///
+    /// # Errors
+    /// [`LibsqlError::VectorDimReconfigured`] if already configured at a
+    /// different width.
+    pub fn configure_embedding_dim(&self, dim: NonZeroU32) -> Result<(), LibsqlError> {
+        match self.embedding_dim.get() {
+            Some(existing) if *existing == dim => Ok(()),
+            Some(existing) => Err(LibsqlError::VectorDimReconfigured {
+                existing: existing.get(),
+                requested: dim.get(),
+            }),
+            None => {
+                // Race: another clone set it between the `get` and here. Treat a
+                // concurrent SAME-width set as success, a DIFFERENT one as loud.
+                match self.embedding_dim.set(dim) {
+                    Ok(()) => Ok(()),
+                    Err(_) => {
+                        let existing = self
+                            .embedding_dim
+                            .get()
+                            .expect("OnceLock is set after a losing set race");
+                        if *existing == dim {
+                            Ok(())
+                        } else {
+                            Err(LibsqlError::VectorDimReconfigured {
+                                existing: existing.get(),
+                                requested: dim.get(),
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The CONFIGURED vector width, or `None` when unset (vector-less).
+    /// Internal read helper for the `crate::vector` DDL/guard paths.
+    pub(crate) fn embedding_dim(&self) -> Option<NonZeroU32> {
+        self.embedding_dim.get().copied()
     }
 }
 
@@ -746,7 +914,15 @@ impl Storage for LibsqlStorage {
     }
 
     fn vector(&self) -> Option<&dyn VectorIndex> {
-        Some(self)
+        // Capability-ACTIVATION: this adapter backs a vector index ONLY once a
+        // width is configured (dim = parameter). Unconfigured = honestly
+        // vector-less (`None`), never a silent default-width index — a caller
+        // tolerating vector-less adapters (Nebula seam) gets the truthful probe.
+        if self.embedding_dim().is_some() {
+            Some(self)
+        } else {
+            None
+        }
     }
 }
 

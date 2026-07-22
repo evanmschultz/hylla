@@ -11,6 +11,7 @@
 //! model = "openai/gpt-5-mini"      # provider-prefixed identifier (required)
 //! reasoning_effort = "low"          # low|medium|high|xhigh (optional)
 //! max_input_tokens = 8192           # embedding algos only (optional)
+//! embedding_dim = 1536              # embedding algos only (optional; vector index width)
 //! tokenizer = "cl100k_base"         # embedding algos only (optional)
 //! fallback_policy = "resummarize"   # resummarize|split|reject (optional)
 //! margin = 64                       # tokens; effective_cap = cap − margin (optional)
@@ -27,6 +28,13 @@
 //!   typed [`ConfigError::UnsupportedEffort`] / [`ConfigError::UnsupportedFallbackPolicy`].
 //! - `.max_input_tokens` ≤ 0 = [`ConfigError::InvalidModelCap`] (caps are always
 //!   on, no `0 = unlimited`).
+//! - `.embedding_dim` ≤ 0 = [`ConfigError::InvalidEmbeddingDim`] (the vector
+//!   index width is a fixed parameter, no `0 = unset`). Optional at the cascade
+//!   layer (non-embedding algos carry none); an algo KNOWN to embed reads it via
+//!   the fail-loud [`ModelEntry::require_embedding_dim`] so a missing width
+//!   surfaces typed ([`ConfigError::MissingEmbeddingDim`]) rather than a silently
+//!   guessed default — the storage adapter is configured FROM this value (dim =
+//!   parameter, DL-88/89), it never hardcodes one.
 //! - `.margin` &lt; 0 = [`ConfigError::InvalidModelMargin`]; absent = 0 (no buffer,
 //!   effective cap = hard cap — the hard cap still enforces, so absence is not a
 //!   silent cap). Read via [`ModelEntry::margin_tokens`].
@@ -41,6 +49,8 @@
 //! is the adapter/consumer's job at map time — this layer validates only that the
 //! value is in the normalized domain. Settings-change vector invalidation (§6.3.2.5)
 //! rides the E4/Em2 storage units; here it is a documentation note only.
+
+use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
@@ -187,6 +197,14 @@ pub struct ModelEntry {
     pub reasoning_effort: Option<Resolved<ReasoningEffort>>,
     /// Embedding input-token cap (`> 0`), embedding algos only, if configured.
     pub max_input_tokens: Option<Resolved<u64>>,
+    /// Vector-index dimensionality (`1..=u32::MAX`), embedding algos only, if
+    /// configured. Stored as [`NonZeroU32`] — the EXACT type the storage adapter
+    /// `configure_embedding_dim` consumes (`F32_BLOB(n)`, dim = parameter never a
+    /// hardcoded constant) — so a resolved width is PROVABLY convertible with no
+    /// downstream `as u32` truncation or `NonZeroU32::new` unwrap (S5). The
+    /// bound + nonzero-ness are enforced once at [`resolve_algo_model`]; read via
+    /// [`Self::require_embedding_dim`] when the algo is known to embed.
+    pub embedding_dim: Option<Resolved<NonZeroU32>>,
     /// Tokenizer name for the pre-flight guard, embedding algos only.
     pub tokenizer: Option<Resolved<String>>,
     /// Over-cap fallback policy, embedding algos only, if configured.
@@ -214,6 +232,29 @@ impl ModelEntry {
         self.max_input_tokens
             .as_ref()
             .ok_or_else(|| ConfigError::MissingEmbeddingCap {
+                algo_id: algo_id.to_owned(),
+            })
+    }
+
+    /// Fail-loud vector-width accessor for an algorithm KNOWN to embed.
+    ///
+    /// [`Self::embedding_dim`] is `Option` because non-embedding algos carry no
+    /// vector width. But the storage vector index (`F32_BLOB(n)`, plan E4a) has
+    /// NO default width: a `None` silently read as some fixed dimension is the
+    /// exact hardcoded-constant footgun the dim-as-parameter ruling (DL-88/89)
+    /// kills. The consuming wiring unit calls THIS instead of unwrapping the
+    /// field, so a missing width surfaces as a typed
+    /// [`ConfigError::MissingEmbeddingDim`] naming the algo — the fail-loud lives
+    /// in the config authority, never deferred to a downstream default width.
+    /// Returns a [`NonZeroU32`] already provably in `1..=u32::MAX`, feedable
+    /// straight to `configure_embedding_dim` with no re-validation (S5).
+    pub fn require_embedding_dim(
+        &self,
+        algo_id: &str,
+    ) -> Result<&Resolved<NonZeroU32>, ConfigError> {
+        self.embedding_dim
+            .as_ref()
+            .ok_or_else(|| ConfigError::MissingEmbeddingDim {
                 algo_id: algo_id.to_owned(),
             })
     }
@@ -265,6 +306,10 @@ pub struct AlgoModelSetting {
     /// [`ConfigError::InvalidModelCap`] (caps always on, no `0 = unlimited`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_input_tokens: Option<i64>,
+    /// Vector-index dimensionality; `i64` so `<= 0` is a loud
+    /// [`ConfigError::InvalidEmbeddingDim`] (fixed width, no `0 = unset`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_dim: Option<i64>,
     /// Tokenizer name for the pre-flight guard; embedding algos only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokenizer: Option<String>,
@@ -319,6 +364,18 @@ impl AlgoModelSetting {
                 value: cap,
             });
         }
+        // Bound to `1..=u32::MAX`: the width is wired downstream as a
+        // `NonZeroU32` (`configure_embedding_dim`), so a value ≤ 0 OR > u32::MAX
+        // is unrepresentable — reject at the write boundary rather than persist a
+        // width that later panics on `as u32` truncation (S5).
+        if let Some(dim) = self.embedding_dim
+            && !(1..=i64::from(u32::MAX)).contains(&dim)
+        {
+            return Err(ConfigError::InvalidEmbeddingDim {
+                algo_id: algo_id.to_owned(),
+                value: dim,
+            });
+        }
         if let Some(margin) = self.margin
             && margin < 0
         {
@@ -342,8 +399,8 @@ impl AlgoModelSetting {
     /// [`Layer::from_typed_pairs`].
     ///
     /// Emits EXACTLY the leaf keys [`resolve_algo_model`] reads —
-    /// `models.<algo_id>.{model,reasoning_effort,max_input_tokens,tokenizer,`
-    /// `fallback_policy,margin}` — encoded in the
+    /// `models.<algo_id>.{model,reasoning_effort,max_input_tokens,embedding_dim,`
+    /// `tokenizer,fallback_policy,margin}` — encoded in the
     /// `HYLLA_MODELS__<ALGO>__<FIELD>` form (`__` = the dotted-key delimiter the
     /// reader lowercases + splits on). Unset optionals emit NOTHING (genuine
     /// absence, never a guessed leaf) and the BARE `models.<algo_id>` key is
@@ -387,6 +444,9 @@ impl AlgoModelSetting {
                 key("MAX_INPUT_TOKENS"),
                 PinnedLeaf::Inferred(cap.to_string()),
             ));
+        }
+        if let Some(dim) = self.embedding_dim {
+            pairs.push((key("EMBEDDING_DIM"), PinnedLeaf::Inferred(dim.to_string())));
         }
         if let Some(tokenizer) = &self.tokenizer {
             pairs.push((key("TOKENIZER"), PinnedLeaf::Str(tokenizer.clone())));
@@ -462,6 +522,30 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
         })
         .transpose()?;
 
+    let embedding_dim = cascade
+        .resolve_optional::<i64>(&format!("models.{algo_id}.embedding_dim"))?
+        .map(|r| {
+            // Bound to `1..=u32::MAX`: the storage adapter latches the width as a
+            // `NonZeroU32`, so anything ≤ 0 or > u32::MAX is unrepresentable
+            // downstream and must fail LOUD here, not truncate at `as u32` (S5).
+            if !(1..=i64::from(u32::MAX)).contains(&r.value) {
+                return Err(ConfigError::InvalidEmbeddingDim {
+                    algo_id: algo_id.to_owned(),
+                    value: r.value,
+                });
+            }
+            // The range check above proves `1..=u32::MAX`, so both the `as u32`
+            // narrowing and the nonzero-ness are total — a `NonZeroU32` that
+            // `configure_embedding_dim` consumes without re-validation.
+            let dim = NonZeroU32::new(r.value as u32)
+                .expect("range check guarantees 1..=u32::MAX, hence nonzero u32");
+            Ok(Resolved {
+                value: dim,
+                provenance: r.provenance,
+            })
+        })
+        .transpose()?;
+
     let tokenizer = cascade.resolve_optional::<String>(&format!("models.{algo_id}.tokenizer"))?;
 
     // Optional safety buffer; present ⇒ must be ≥ 0 (a value ≥ the cap is a live
@@ -503,6 +587,7 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
         model,
         reasoning_effort,
         max_input_tokens,
+        embedding_dim,
         tokenizer,
         fallback_policy,
         margin,
@@ -529,6 +614,7 @@ mod tests {
             model = "openai/text-embedding-3-small"
             reasoning_effort = "high"
             max_input_tokens = 8192
+            embedding_dim = 1536
             tokenizer = "cl100k_base"
             fallback_policy = "split"
             margin = 64
@@ -537,6 +623,7 @@ mod tests {
         let entry = resolve_algo_model(&c, "embed_content").unwrap();
         assert_eq!(entry.model.value, "openai/text-embedding-3-small");
         assert_eq!(entry.model.provenance, Provenance::Default);
+        assert_eq!(entry.embedding_dim.as_ref().unwrap().value.get(), 1536);
         assert_eq!(
             entry.reasoning_effort.as_ref().unwrap().value,
             ReasoningEffort::High
@@ -558,6 +645,7 @@ mod tests {
         assert_eq!(entry.model.value, "openai/gpt-5-mini");
         assert!(entry.reasoning_effort.is_none());
         assert!(entry.max_input_tokens.is_none());
+        assert!(entry.embedding_dim.is_none());
         assert!(entry.tokenizer.is_none());
         assert!(entry.fallback_policy.is_none());
         assert!(entry.margin.is_none());
@@ -721,6 +809,111 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn embedding_dim_resolves_and_non_positive_is_a_loud_typed_error() {
+        // Present, positive dim resolves with provenance.
+        let c = cascade_of("[models.embed]\nmodel = \"a/b\"\nembedding_dim = 1536\n");
+        let entry = resolve_algo_model(&c, "embed").unwrap();
+        assert_eq!(entry.embedding_dim.as_ref().unwrap().value.get(), 1536);
+        assert_eq!(
+            entry.embedding_dim.as_ref().unwrap().provenance,
+            Provenance::Default
+        );
+
+        // Zero / negative / OVER-u32::MAX dim is a loud typed error, never
+        // coerced or truncated to a default width (S5: `1..=u32::MAX` bound).
+        for bad in [0_i64, -3, i64::from(u32::MAX) + 1, 1 << 40] {
+            let z = cascade_of(&format!(
+                "[models.embed]\nmodel = \"a/b\"\nembedding_dim = {bad}\n"
+            ));
+            let err = resolve_algo_model(&z, "embed").unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    ConfigError::InvalidEmbeddingDim { ref algo_id, value }
+                        if algo_id == "embed" && value == bad
+                ),
+                "embedding_dim {bad} must reject typed at resolve, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn embedding_dim_at_u32_max_resolves_to_provably_convertible_nonzero_u32() {
+        // S5: the exact upper bound resolves to a NonZeroU32 (provably feedable
+        // to `configure_embedding_dim` — no `as u32` truncation, no unwrap).
+        let c = cascade_of(&format!(
+            "[models.embed]\nmodel = \"a/b\"\nembedding_dim = {}\n",
+            u32::MAX
+        ));
+        let entry = resolve_algo_model(&c, "embed").unwrap();
+        assert_eq!(
+            entry.require_embedding_dim("embed").unwrap().value.get(),
+            u32::MAX
+        );
+    }
+
+    #[test]
+    fn setting_embedding_dim_bound_rejects_above_u32_max_accepts_u32_max() {
+        // S5 write-boundary: `validate()` mirrors the resolve bound so a width the
+        // storage adapter cannot latch never persists in the first place.
+        let over = i64::from(u32::MAX) + 1; // 2^32 — a positive i64, yet unrepresentable as u32
+        let s: AlgoModelSetting =
+            serde_json::from_str(&format!(r#"{{"model":"a/b","embedding_dim":{over}}}"#)).unwrap();
+        assert!(
+            matches!(
+                s.validate("embed").unwrap_err(),
+                ConfigError::InvalidEmbeddingDim { algo_id, value }
+                    if algo_id == "embed" && value == over
+            ),
+            "2^32 must reject typed at validate"
+        );
+
+        // The exact upper bound is accepted.
+        let at: AlgoModelSetting = serde_json::from_str(&format!(
+            r#"{{"model":"a/b","embedding_dim":{}}}"#,
+            u32::MAX
+        ))
+        .unwrap();
+        at.validate("embed").expect("u32::MAX is a valid width");
+        // And 1 (the lower bound) is accepted.
+        let one: AlgoModelSetting =
+            serde_json::from_str(r#"{"model":"a/b","embedding_dim":1}"#).unwrap();
+        one.validate("embed").expect("1 is a valid width");
+    }
+
+    #[test]
+    fn require_embedding_dim_returns_configured_and_fails_loud_when_absent() {
+        // Configured: returns the concrete width.
+        let c = cascade_of("[models.embed]\nmodel = \"a/b\"\nembedding_dim = 384\n");
+        let entry = resolve_algo_model(&c, "embed").unwrap();
+        assert_eq!(
+            entry.require_embedding_dim("embed").unwrap().value.get(),
+            384
+        );
+
+        // Absent for an algo KNOWN to embed = loud MissingEmbeddingDim, never a
+        // silently-guessed default width.
+        let bare = cascade_of("[models.embed]\nmodel = \"a/b\"\n");
+        let entry = resolve_algo_model(&bare, "embed").unwrap();
+        assert!(entry.embedding_dim.is_none());
+        let err = entry.require_embedding_dim("embed").unwrap_err();
+        assert!(matches!(
+            err,
+            ConfigError::MissingEmbeddingDim { algo_id } if algo_id == "embed"
+        ));
+    }
+
+    #[test]
+    fn setting_non_positive_embedding_dim_is_a_loud_invalid_dim() {
+        let s: AlgoModelSetting =
+            serde_json::from_str(r#"{"model":"a/b","embedding_dim":0}"#).unwrap();
+        assert!(matches!(
+            s.validate("embed").unwrap_err(),
+            ConfigError::InvalidEmbeddingDim { algo_id, value } if algo_id == "embed" && value == 0
+        ));
+    }
+
     // --- AlgoModelSetting (EM4A): FE/MCP-edited value contract ---------------
 
     #[test]
@@ -746,6 +939,7 @@ mod tests {
         let s: AlgoModelSetting = serde_json::from_str(r#"{"model":"openai/gpt-5-mini"}"#).unwrap();
         assert!(s.reasoning_effort.is_none());
         assert!(s.max_input_tokens.is_none());
+        assert!(s.embedding_dim.is_none());
         assert!(s.tokenizer.is_none());
         assert!(s.fallback_policy.is_none());
         assert!(s.margin.is_none());
@@ -773,6 +967,7 @@ mod tests {
             model: "   ".to_owned(),
             reasoning_effort: None,
             max_input_tokens: None,
+            embedding_dim: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
@@ -833,6 +1028,7 @@ mod tests {
             model: "openai/text-embedding-3-small".to_owned(),
             reasoning_effort: Some("high".to_owned()),
             max_input_tokens: Some(8192),
+            embedding_dim: Some(1536),
             tokenizer: Some("cl100k_base".to_owned()),
             fallback_policy: Some("split".to_owned()),
             margin: Some(64),
@@ -851,6 +1047,7 @@ mod tests {
             ReasoningEffort::from_normalized(s.reasoning_effort.as_ref().unwrap()).unwrap()
         );
         assert_eq!(entry.max_input_tokens.as_ref().unwrap().value, 8192);
+        assert_eq!(entry.embedding_dim.as_ref().unwrap().value.get(), 1536);
         assert_eq!(entry.tokenizer.as_ref().unwrap().value, "cl100k_base");
         assert_eq!(
             entry.fallback_policy.as_ref().unwrap().value,
@@ -867,6 +1064,7 @@ mod tests {
             model: "openai/gpt-5-mini".to_owned(),
             reasoning_effort: None,
             max_input_tokens: None,
+            embedding_dim: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
@@ -893,6 +1091,7 @@ mod tests {
             model: "a/b".to_owned(),
             reasoning_effort: None,
             max_input_tokens: None,
+            embedding_dim: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
@@ -924,6 +1123,7 @@ mod tests {
                 model: lookalike.to_owned(),
                 reasoning_effort: None,
                 max_input_tokens: None,
+                embedding_dim: None,
                 tokenizer: Some(lookalike.to_owned()),
                 fallback_policy: None,
                 margin: None,
@@ -953,6 +1153,7 @@ mod tests {
             model: "openai/text-embedding-3-small".to_owned(),
             reasoning_effort: None,
             max_input_tokens: Some(8192),
+            embedding_dim: Some(1536),
             tokenizer: None,
             fallback_policy: None,
             margin: Some(64),
@@ -966,12 +1167,17 @@ mod tests {
             "HYLLA_MODELS__EMBED__MARGIN".to_owned(),
             PinnedLeaf::Inferred("64".to_owned())
         )));
+        assert!(pairs.contains(&(
+            "HYLLA_MODELS__EMBED__EMBEDDING_DIM".to_owned(),
+            PinnedLeaf::Inferred("1536".to_owned())
+        )));
 
         let mut c = Cascade::new();
         c.push(Layer::from_typed_pairs(pairs.into_iter()));
         let entry = resolve_algo_model(&c, "embed").unwrap();
         assert_eq!(entry.max_input_tokens.as_ref().unwrap().value, 8192);
         assert_eq!(entry.margin.as_ref().unwrap().value, 64);
+        assert_eq!(entry.embedding_dim.as_ref().unwrap().value.get(), 1536);
     }
 
     #[test]
@@ -983,6 +1189,7 @@ mod tests {
             model: "openai/gpt-5-mini".to_owned(),
             reasoning_effort: None,
             max_input_tokens: None,
+            embedding_dim: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
