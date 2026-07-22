@@ -42,9 +42,55 @@
 //! value is in the normalized domain. Settings-change vector invalidation (§6.3.2.5)
 //! rides the E4/Em2 storage units; here it is a documentation note only.
 
+use serde::{Deserialize, Serialize};
+
 use crate::ConfigError;
 use crate::cascade::Cascade;
+use crate::layers::{ENV_PREFIX, PinnedLeaf};
 use crate::provenance::Resolved;
+
+/// Fail-loud gate that `algo_id` is a CANONICAL keypath segment.
+///
+/// The env-layer projection ([`AlgoModelSetting::to_layer_pairs`]) uppercases
+/// the id into `HYLLA_MODELS__<ALGO>__<FIELD>`; the cascade reader
+/// ([`crate::Layer::from_pairs`]) lowercases and splits on `__`. Only a
+/// non-empty lowercase `[a-z0-9_]` id with NO embedded `__` survives that
+/// round-trip to the SAME keypath [`resolve_algo_model`] reads. An UPPERCASE
+/// char case-folds to a different segment (write `models.foo.*`, read
+/// `models.Foo.*`); an embedded `__` collapses to a `.` (write
+/// `models.foo__bar.*`, read `models.foo.bar.*`); a TRAILING `_` abuts the
+/// `__<FIELD>` delimiter into `___`, which the reader's left-to-right
+/// `replace("__", ".")` mis-splits (write `foo_` → key `..FOO___MODEL` folds
+/// to `models.foo._model`, read `models.foo_.model`); any other punctuation
+/// (`.`, `-`, space) is likewise non-canonical. (A LEADING `_` is fold-SAFE:
+/// `_foo` → `MODELS___FOO__` folds to `models._foo.` = the read key, so it is
+/// NOT rejected.) Each unsafe form would SILENTLY misroute the setting, so it
+/// is rejected here (§1.1.22 no silent misroute) rather than written to a
+/// divergent key. Shared by [`AlgoModelSetting::validate`] and
+/// [`AlgoModelSetting::to_layer_pairs`] so the two gates never drift.
+fn validate_algo_id(algo_id: &str) -> Result<(), ConfigError> {
+    let reason = if algo_id.is_empty() {
+        Some("empty")
+    } else if algo_id.contains("__") {
+        Some("contains `__`")
+    } else if algo_id.ends_with('_') {
+        Some("trailing `_`")
+    } else if !algo_id
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        Some("non `[a-z0-9_]` character")
+    } else {
+        None
+    };
+    match reason {
+        Some(reason) => Err(ConfigError::InvalidAlgoId {
+            algo_id: algo_id.to_owned(),
+            reason,
+        }),
+        None => Ok(()),
+    }
+}
 
 /// Normalized reasoning-effort tier (SPEC §7.7 domain `low|medium|high|xhigh`).
 ///
@@ -182,6 +228,176 @@ impl ModelEntry {
     #[must_use]
     pub fn margin_tokens(&self) -> u64 {
         self.margin.as_ref().map_or(0, |r| r.value)
+    }
+}
+
+/// A FE/orch-MCP-EDITABLE `models.<algo_id>` table value, pre-cascade.
+///
+/// This is the WRITE-side DTO (§7.7/§5.4 "tiering keys editable FE + orch MCP"):
+/// the FE/orch send raw JSON, it deserializes HERE, [`Self::validate`] gates it
+/// against the SAME normalized domains [`resolve_algo_model`] enforces on the
+/// READ side, and [`Self::to_layer_pairs`] projects it into the exact env-layer
+/// pairs a future settings.db cascade layer feeds through [`Layer::from_pairs`]
+/// (DL-89: this unit is the value contract + flatten helper ONLY — no
+/// cascade-precedence wiring). Round-tripping a validated setting through the
+/// flatten→cascade→[`resolve_algo_model`] path reproduces it exactly, so the
+/// write DTO and the read [`ModelEntry`] can never drift out of key/domain sync.
+///
+/// Field shape mirrors [`ModelEntry`] but PRE-normalization: `reasoning_effort`
+/// / `fallback_policy` are raw tokens (validated into the closed domains, never
+/// coerced), and the integer fields are `i64` so a `<= 0` cap / negative margin
+/// is a LOUD typed error at [`Self::validate`] rather than a silent `u64` wrap.
+/// `deny_unknown_fields` = a typo'd/stale key from the FE fails loud instead of
+/// being dropped and silently defaulting (§1.1.22).
+///
+/// [`Layer::from_pairs`]: crate::Layer::from_pairs
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AlgoModelSetting {
+    /// Provider-prefixed model identifier (required; blank = loud
+    /// [`ConfigError::EmptyModelId`], there is no bundled default).
+    pub model: String,
+    /// Raw reasoning-effort token (`low|medium|high|xhigh`), validated via
+    /// [`ReasoningEffort::from_normalized`]; `None` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    /// Embedding input-token cap; `i64` so `<= 0` is a loud
+    /// [`ConfigError::InvalidModelCap`] (caps always on, no `0 = unlimited`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_tokens: Option<i64>,
+    /// Tokenizer name for the pre-flight guard; embedding algos only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokenizer: Option<String>,
+    /// Raw over-cap fallback token (`resummarize|split|reject`), validated via
+    /// [`FallbackPolicy::from_normalized`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_policy: Option<String>,
+    /// Safety margin (tokens); `i64` so a negative value is a loud
+    /// [`ConfigError::InvalidModelMargin`] (absent = no buffer, honest not silent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin: Option<i64>,
+}
+
+impl AlgoModelSetting {
+    /// Fail-loud validation REUSING the read-side domain rules (`Em3`).
+    ///
+    /// Every check is the SAME predicate [`resolve_algo_model`] applies after a
+    /// cascade resolve — [`validate_algo_id`] for a canonical keypath segment,
+    /// [`ReasoningEffort::from_normalized`] / [`FallbackPolicy::from_normalized`]
+    /// for the closed token domains, `cap > 0`, `margin >= 0`. Together with the
+    /// non-inferring [`Self::to_layer_pairs`] projection, this establishes the
+    /// invariant `validate()`-accepted ⇒ [`resolve_algo_model`]-resolvable: a
+    /// value this accepts round-trips through flatten→cascade→resolve WITHOUT a
+    /// mis-classed error — no write/read domain OR type skew, no misrouted key.
+    /// Returns the FIRST offending field as its typed [`ConfigError`] variant
+    /// naming `algo_id` + value; never string-matches, never silently coerces an
+    /// out-of-domain token. `algo_id` is threaded in both to name the offender
+    /// and to gate the routing charset — a provider-CAPABILITY mismatch (effort
+    /// unsupported by the provider) is a separate adapter-time check, NOT this
+    /// membership gate.
+    pub fn validate(&self, algo_id: &str) -> Result<(), ConfigError> {
+        validate_algo_id(algo_id)?;
+        if self.model.trim().is_empty() {
+            return Err(ConfigError::EmptyModelId {
+                algo_id: algo_id.to_owned(),
+                keypath: format!("models.{algo_id}.model"),
+            });
+        }
+        if let Some(effort) = &self.reasoning_effort {
+            ReasoningEffort::from_normalized(effort).ok_or_else(|| {
+                ConfigError::UnsupportedEffort {
+                    algo_id: algo_id.to_owned(),
+                    value: effort.clone(),
+                }
+            })?;
+        }
+        if let Some(cap) = self.max_input_tokens
+            && cap <= 0
+        {
+            return Err(ConfigError::InvalidModelCap {
+                algo_id: algo_id.to_owned(),
+                value: cap,
+            });
+        }
+        if let Some(margin) = self.margin
+            && margin < 0
+        {
+            return Err(ConfigError::InvalidModelMargin {
+                algo_id: algo_id.to_owned(),
+                value: margin,
+            });
+        }
+        if let Some(policy) = &self.fallback_policy {
+            FallbackPolicy::from_normalized(policy).ok_or_else(|| {
+                ConfigError::UnsupportedFallbackPolicy {
+                    algo_id: algo_id.to_owned(),
+                    value: policy.clone(),
+                }
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Project into TYPED env-layer `(name, leaf)` pairs for
+    /// [`Layer::from_typed_pairs`].
+    ///
+    /// Emits EXACTLY the leaf keys [`resolve_algo_model`] reads —
+    /// `models.<algo_id>.{model,reasoning_effort,max_input_tokens,tokenizer,`
+    /// `fallback_policy,margin}` — encoded in the
+    /// `HYLLA_MODELS__<ALGO>__<FIELD>` form (`__` = the dotted-key delimiter the
+    /// reader lowercases + splits on). Unset optionals emit NOTHING (genuine
+    /// absence, never a guessed leaf) and the BARE `models.<algo_id>` key is
+    /// NEVER emitted, so a flattened setting can never trip
+    /// [`ConfigError::BareScalarModel`].
+    ///
+    /// Each leaf carries its TYPE via [`PinnedLeaf`]: the free-form STRING leaves
+    /// (`model`, `tokenizer`, and the domain-validated `reasoning_effort` /
+    /// `fallback_policy` tokens) are [`PinnedLeaf::Str`] so a scalar-lookalike
+    /// value (`model = "123"`, `tokenizer = "true"`) survives inference intact;
+    /// the INTEGER leaves (`max_input_tokens`, `margin`) are
+    /// [`PinnedLeaf::Inferred`] so they re-infer to `i64`. Without the pin those
+    /// string leaves would coerce to the wrong TOML type and fail
+    /// `resolve::<String>` — a value `validate()` accepted yet the read side
+    /// could not resolve.
+    ///
+    /// Fails LOUD with [`ConfigError::InvalidAlgoId`] via [`validate_algo_id`]
+    /// when `algo_id` is not a canonical key segment — an uppercase char or an
+    /// embedded `__` would case-fold/`__`-split to a DIFFERENT keypath than
+    /// [`resolve_algo_model`] reads, silently misrouting the setting. Together
+    /// with the type pins this makes the projection round-trip-exact for any
+    /// `validate()`-accepted setting. Single-sources the future settings.db
+    /// cascade layer: the ONLY place that knows how the write DTO becomes
+    /// cascade input (DL-89: helper only, no precedence wiring here).
+    ///
+    /// [`Layer::from_typed_pairs`]: crate::Layer::from_typed_pairs
+    pub fn to_layer_pairs(&self, algo_id: &str) -> Result<Vec<(String, PinnedLeaf)>, ConfigError> {
+        validate_algo_id(algo_id)?;
+        let key = |field: &str| {
+            format!(
+                "{ENV_PREFIX}MODELS__{}__{field}",
+                algo_id.to_ascii_uppercase()
+            )
+        };
+        let mut pairs = vec![(key("MODEL"), PinnedLeaf::Str(self.model.clone()))];
+        if let Some(effort) = &self.reasoning_effort {
+            pairs.push((key("REASONING_EFFORT"), PinnedLeaf::Str(effort.clone())));
+        }
+        if let Some(cap) = self.max_input_tokens {
+            pairs.push((
+                key("MAX_INPUT_TOKENS"),
+                PinnedLeaf::Inferred(cap.to_string()),
+            ));
+        }
+        if let Some(tokenizer) = &self.tokenizer {
+            pairs.push((key("TOKENIZER"), PinnedLeaf::Str(tokenizer.clone())));
+        }
+        if let Some(policy) = &self.fallback_policy {
+            pairs.push((key("FALLBACK_POLICY"), PinnedLeaf::Str(policy.clone())));
+        }
+        if let Some(margin) = self.margin {
+            pairs.push((key("MARGIN"), PinnedLeaf::Inferred(margin.to_string())));
+        }
+        Ok(pairs)
     }
 }
 
@@ -503,6 +719,306 @@ mod tests {
             err,
             ConfigError::MissingEmbeddingCap { algo_id } if algo_id == "embed"
         ));
+    }
+
+    // --- AlgoModelSetting (EM4A): FE/MCP-edited value contract ---------------
+
+    #[test]
+    fn setting_valid_json_round_trips_and_validates_ok() {
+        // (a) valid full table: serde round-trip + validate == Ok.
+        let json = r#"{
+            "model": "openai/text-embedding-3-small",
+            "reasoning_effort": "high",
+            "max_input_tokens": 8192,
+            "tokenizer": "cl100k_base",
+            "fallback_policy": "split",
+            "margin": 64
+        }"#;
+        let s: AlgoModelSetting = serde_json::from_str(json).unwrap();
+        assert!(s.validate("embed_content").is_ok());
+        // serde is lossless (deny_unknown_fields + skip-none) both directions.
+        let reser = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<AlgoModelSetting>(&reser).unwrap(), s);
+    }
+
+    #[test]
+    fn setting_minimal_json_defaults_optionals_to_none() {
+        let s: AlgoModelSetting = serde_json::from_str(r#"{"model":"openai/gpt-5-mini"}"#).unwrap();
+        assert!(s.reasoning_effort.is_none());
+        assert!(s.max_input_tokens.is_none());
+        assert!(s.tokenizer.is_none());
+        assert!(s.fallback_policy.is_none());
+        assert!(s.margin.is_none());
+        assert!(s.validate("summarization").is_ok());
+        // absent optionals serialize away → JSON stays a bare {model}.
+        assert_eq!(
+            serde_json::to_string(&s).unwrap(),
+            r#"{"model":"openai/gpt-5-mini"}"#
+        );
+    }
+
+    #[test]
+    fn setting_unknown_field_is_a_loud_deserialize_error_never_dropped() {
+        // deny_unknown_fields: a stale/typo'd FE key fails loud, not silently lost.
+        let err =
+            serde_json::from_str::<AlgoModelSetting>(r#"{"model":"a/b","reasoing_effort":"low"}"#)
+                .unwrap_err();
+        assert!(err.to_string().contains("unknown field"));
+    }
+
+    #[test]
+    fn setting_empty_model_is_a_loud_empty_model_id() {
+        // (b) negative family — reuse the read-side EmptyModelId rule.
+        let s = AlgoModelSetting {
+            model: "   ".to_owned(),
+            reasoning_effort: None,
+            max_input_tokens: None,
+            tokenizer: None,
+            fallback_policy: None,
+            margin: None,
+        };
+        assert!(matches!(
+            s.validate("summarization").unwrap_err(),
+            ConfigError::EmptyModelId { algo_id, .. } if algo_id == "summarization"
+        ));
+    }
+
+    #[test]
+    fn setting_bad_effort_is_a_loud_unsupported_effort() {
+        let s: AlgoModelSetting =
+            serde_json::from_str(r#"{"model":"a/b","reasoning_effort":"maximum"}"#).unwrap();
+        assert!(matches!(
+            s.validate("summarization").unwrap_err(),
+            ConfigError::UnsupportedEffort { algo_id, value }
+                if algo_id == "summarization" && value == "maximum"
+        ));
+    }
+
+    #[test]
+    fn setting_bad_fallback_policy_is_a_loud_typed_error() {
+        let s: AlgoModelSetting =
+            serde_json::from_str(r#"{"model":"a/b","fallback_policy":"truncate"}"#).unwrap();
+        assert!(matches!(
+            s.validate("embed").unwrap_err(),
+            ConfigError::UnsupportedFallbackPolicy { algo_id, value }
+                if algo_id == "embed" && value == "truncate"
+        ));
+    }
+
+    #[test]
+    fn setting_non_positive_cap_is_a_loud_invalid_cap() {
+        let s: AlgoModelSetting =
+            serde_json::from_str(r#"{"model":"a/b","max_input_tokens":0}"#).unwrap();
+        assert!(matches!(
+            s.validate("embed").unwrap_err(),
+            ConfigError::InvalidModelCap { algo_id, value } if algo_id == "embed" && value == 0
+        ));
+    }
+
+    #[test]
+    fn setting_negative_margin_is_a_loud_invalid_margin_never_coerced() {
+        let s: AlgoModelSetting = serde_json::from_str(r#"{"model":"a/b","margin":-1}"#).unwrap();
+        assert!(matches!(
+            s.validate("embed").unwrap_err(),
+            ConfigError::InvalidModelMargin { algo_id, value }
+                if algo_id == "embed" && value == -1
+        ));
+    }
+
+    #[test]
+    fn setting_flatten_round_trips_through_cascade_to_resolve_algo_model() {
+        // (c) flatten emits EXACTLY the keys resolve_algo_model reads:
+        // setting -> to_layer_pairs -> Layer::from_pairs -> cascade -> resolve.
+        let s = AlgoModelSetting {
+            model: "openai/text-embedding-3-small".to_owned(),
+            reasoning_effort: Some("high".to_owned()),
+            max_input_tokens: Some(8192),
+            tokenizer: Some("cl100k_base".to_owned()),
+            fallback_policy: Some("split".to_owned()),
+            margin: Some(64),
+        };
+        s.validate("embed_content").unwrap();
+
+        let mut c = Cascade::new();
+        c.push(Layer::from_typed_pairs(
+            s.to_layer_pairs("embed_content").unwrap().into_iter(),
+        ));
+        let entry = resolve_algo_model(&c, "embed_content").unwrap();
+
+        assert_eq!(entry.model.value, s.model);
+        assert_eq!(
+            entry.reasoning_effort.as_ref().unwrap().value,
+            ReasoningEffort::from_normalized(s.reasoning_effort.as_ref().unwrap()).unwrap()
+        );
+        assert_eq!(entry.max_input_tokens.as_ref().unwrap().value, 8192);
+        assert_eq!(entry.tokenizer.as_ref().unwrap().value, "cl100k_base");
+        assert_eq!(
+            entry.fallback_policy.as_ref().unwrap().value,
+            FallbackPolicy::from_normalized(s.fallback_policy.as_ref().unwrap()).unwrap()
+        );
+        assert_eq!(entry.margin.as_ref().unwrap().value, 64);
+    }
+
+    #[test]
+    fn setting_flatten_minimal_omits_optional_leaves_and_bare_key() {
+        // Unset optionals emit nothing; bare `models.<algo>` never emitted, so
+        // a flattened minimal setting resolves clean (no BareScalarModel).
+        let s = AlgoModelSetting {
+            model: "openai/gpt-5-mini".to_owned(),
+            reasoning_effort: None,
+            max_input_tokens: None,
+            tokenizer: None,
+            fallback_policy: None,
+            margin: None,
+        };
+        let pairs = s.to_layer_pairs("summarization").unwrap();
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].0, "HYLLA_MODELS__SUMMARIZATION__MODEL");
+        assert_eq!(pairs[0].1, PinnedLeaf::Str("openai/gpt-5-mini".to_owned()));
+
+        let mut c = Cascade::new();
+        c.push(Layer::from_typed_pairs(pairs.into_iter()));
+        let entry = resolve_algo_model(&c, "summarization").unwrap();
+        assert_eq!(entry.model.value, "openai/gpt-5-mini");
+        assert!(entry.reasoning_effort.is_none());
+        assert!(entry.margin.is_none());
+    }
+
+    #[test]
+    fn setting_flatten_never_emits_the_bare_scalar_key() {
+        // (d) BareScalarModel regression stays: the flattened form is the TABLE
+        // shape — the bare `models.<algo>` leaf is absent, so the legacy-shape
+        // guard is not tripped by our own output.
+        let s = AlgoModelSetting {
+            model: "a/b".to_owned(),
+            reasoning_effort: None,
+            max_input_tokens: None,
+            tokenizer: None,
+            fallback_policy: None,
+            margin: None,
+        };
+        let pairs = s.to_layer_pairs("dm_llm").unwrap();
+        assert!(
+            !pairs
+                .iter()
+                .any(|(k, _)| k == "HYLLA_MODELS__DM_LLM" || k == "HYLLA_MODELS")
+        );
+        // and a genuinely bare scalar STILL fails loud (unchanged behavior).
+        let bare = cascade_of("[models]\ndm_llm = \"legacy/model\"\n");
+        assert!(matches!(
+            resolve_algo_model(&bare, "dm_llm").unwrap_err(),
+            ConfigError::BareScalarModel { .. }
+        ));
+    }
+
+    #[test]
+    fn setting_scalar_lookalike_string_leaves_round_trip_without_type_skew() {
+        // S7 regression: a `model`/`tokenizer` string whose value LOOKS scalar
+        // ("123", "true", "1.5", "-9") must survive flatten→cascade→resolve as
+        // the exact string `validate()` accepted. Before the PinnedLeaf::Str
+        // pin, `to_layer_pairs`→`from_pairs` inferred these to Integer/Bool/
+        // Float and `resolve::<String>` failed with a mis-classed Deserialize —
+        // a value validate() accepted yet the read side could not resolve.
+        for lookalike in ["123", "true", "1.5", "-9", "false", "0"] {
+            let s = AlgoModelSetting {
+                model: lookalike.to_owned(),
+                reasoning_effort: None,
+                max_input_tokens: None,
+                tokenizer: Some(lookalike.to_owned()),
+                fallback_policy: None,
+                margin: None,
+            };
+            s.validate("embed")
+                .expect("validate accepts scalar-lookalike string leaves");
+
+            let mut c = Cascade::new();
+            c.push(Layer::from_typed_pairs(
+                s.to_layer_pairs("embed").unwrap().into_iter(),
+            ));
+            // Invariant: validate()-accepted ⇒ resolve_algo_model-resolvable.
+            let entry = resolve_algo_model(&c, "embed").unwrap_or_else(|e| {
+                panic!("validate-accepted `{lookalike}` must resolve (no type skew), got {e}")
+            });
+            assert_eq!(entry.model.value, lookalike);
+            assert_eq!(entry.tokenizer.as_ref().unwrap().value, lookalike);
+        }
+    }
+
+    #[test]
+    fn setting_integer_leaves_still_infer_to_i64_not_over_pinned() {
+        // Guard the OTHER side of the pin: max_input_tokens/margin must remain
+        // PinnedLeaf::Inferred so they re-infer to i64 (a String "8192" would
+        // fail resolve::<i64>). Locks that the S7 fix did not over-pin.
+        let s = AlgoModelSetting {
+            model: "openai/text-embedding-3-small".to_owned(),
+            reasoning_effort: None,
+            max_input_tokens: Some(8192),
+            tokenizer: None,
+            fallback_policy: None,
+            margin: Some(64),
+        };
+        let pairs = s.to_layer_pairs("embed").unwrap();
+        assert!(pairs.contains(&(
+            "HYLLA_MODELS__EMBED__MAX_INPUT_TOKENS".to_owned(),
+            PinnedLeaf::Inferred("8192".to_owned())
+        )));
+        assert!(pairs.contains(&(
+            "HYLLA_MODELS__EMBED__MARGIN".to_owned(),
+            PinnedLeaf::Inferred("64".to_owned())
+        )));
+
+        let mut c = Cascade::new();
+        c.push(Layer::from_typed_pairs(pairs.into_iter()));
+        let entry = resolve_algo_model(&c, "embed").unwrap();
+        assert_eq!(entry.max_input_tokens.as_ref().unwrap().value, 8192);
+        assert_eq!(entry.margin.as_ref().unwrap().value, 64);
+    }
+
+    #[test]
+    fn setting_non_canonical_algo_id_fails_typed_at_both_boundaries() {
+        // S8 regression: an algo id outside the canonical keypath charset would
+        // case-fold/`__`-split to a DIFFERENT keypath than resolve reads,
+        // silently misrouting the setting. Both write boundaries reject it.
+        let s = AlgoModelSetting {
+            model: "openai/gpt-5-mini".to_owned(),
+            reasoning_effort: None,
+            max_input_tokens: None,
+            tokenizer: None,
+            fallback_policy: None,
+            margin: None,
+        };
+        for bad in [
+            "Foo", "foo__bar", "foo_", "foo.bar", "foo-bar", "foo bar", "",
+        ] {
+            assert!(
+                matches!(
+                    s.validate(bad).unwrap_err(),
+                    ConfigError::InvalidAlgoId { ref algo_id, .. } if algo_id == bad
+                ),
+                "validate must reject non-canonical algo id `{bad}`"
+            );
+            assert!(
+                matches!(
+                    s.to_layer_pairs(bad).unwrap_err(),
+                    ConfigError::InvalidAlgoId { ref algo_id, .. } if algo_id == bad
+                ),
+                "to_layer_pairs must reject non-canonical algo id `{bad}`"
+            );
+        }
+        // Canonical ids (single `_`, digits, LEADING `_` = fold-safe) still
+        // succeed at both boundaries. `_foo` folds to `models._foo.model` = the
+        // read key, so it is NOT rejected (only a TRAILING `_` abuts the `__`
+        // delimiter into a mis-split `___`).
+        for good in [
+            "embed_content",
+            "dm_llm",
+            "concept_extraction",
+            "algo7",
+            "_foo",
+        ] {
+            s.validate(good).unwrap();
+            s.to_layer_pairs(good).unwrap();
+        }
     }
 
     #[test]

@@ -98,8 +98,31 @@ impl Layer {
     /// dotted-key/provenance translation deterministically, without
     /// racing on global process env state.
     pub fn from_pairs(pairs: impl Iterator<Item = (String, String)>) -> Self {
+        // Every env pair is an inference target — env vars are OS strings with
+        // no declared type, so a numeric/bool leaf must be inferred. Delegates
+        // to `from_typed_pairs` so the prefix/delimiter translation is
+        // single-sourced.
+        Self::from_typed_pairs(pairs.map(|(name, raw)| (name, PinnedLeaf::Inferred(raw))))
+    }
+
+    /// Like [`Layer::from_pairs`], but each leaf DECLARES whether its raw
+    /// string is a verbatim string leaf or an inference target — closing the
+    /// write/read type SKEW that plain `from_pairs` cannot avoid.
+    ///
+    /// `from_pairs` infers a scalar type from the string (`"123"` → integer,
+    /// `"true"` → bool) so env overrides of numeric keys resolve. But a
+    /// FREE-FORM string leaf whose value merely LOOKS scalar (a model id
+    /// `"123"`, a tokenizer name `"true"`) would then be coerced to the wrong
+    /// TOML type and fail `resolve::<String>` with a mis-classed
+    /// [`ConfigError::Deserialize`] — a value the write-side accepted yet the
+    /// read side cannot resolve. A caller that KNOWS each key's target type
+    /// (e.g. [`crate::models::AlgoModelSetting::to_layer_pairs`]) tags its
+    /// string leaves [`PinnedLeaf::Str`] (inference skipped, exact round-trip)
+    /// and its numeric leaves [`PinnedLeaf::Inferred`] (inferred as before).
+    /// Same `HYLLA_`-prefix + `__`→`.` translation and per-leaf env provenance.
+    pub fn from_typed_pairs(pairs: impl Iterator<Item = (String, PinnedLeaf)>) -> Self {
         let mut entries = BTreeMap::new();
-        for (name, raw) in pairs {
+        for (name, leaf) in pairs {
             let Some(rest) = name.strip_prefix(ENV_PREFIX) else {
                 continue;
             };
@@ -107,16 +130,39 @@ impl Layer {
                 continue;
             }
             let dotted = rest.to_ascii_lowercase().replace("__", ".");
+            let value = match leaf {
+                // Verbatim: NO inference, so a scalar-lookalike string stays a
+                // string and round-trips exactly through `resolve::<String>`.
+                PinnedLeaf::Str(s) => Value::String(s),
+                PinnedLeaf::Inferred(s) => infer_value(&s),
+            };
             entries.insert(
                 dotted,
                 Entry {
-                    value: infer_value(&raw),
+                    value,
                     provenance: Provenance::Env(name),
                 },
             );
         }
         Layer { entries }
     }
+}
+
+/// A pre-typed leaf for [`Layer::from_typed_pairs`]: does this raw string get
+/// pinned as a string or type-inferred?
+///
+/// Exists to let a caller that KNOWS a key's target type suppress the
+/// scalar inference [`Layer::from_pairs`] applies, which would otherwise
+/// silently coerce a free-form string leaf (`model = "123"`) to the wrong
+/// TOML type and break the write→read round-trip (see `from_typed_pairs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinnedLeaf {
+    /// Verbatim string leaf — inference SKIPPED (free-form ids/names such as a
+    /// model id or tokenizer name, which may look scalar yet ARE strings).
+    Str(String),
+    /// Env-string to be type-inferred exactly as [`Layer::from_pairs`] does
+    /// (numeric/bool leaves: caps, margins).
+    Inferred(String),
 }
 
 /// Infer a typed TOML scalar from a raw environment-variable string.

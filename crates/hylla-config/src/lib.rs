@@ -29,8 +29,10 @@ pub mod weights;
 pub use cascade::Cascade;
 pub use data_dir::{DataDirs, HYLLA_APP_ID, PathProvenance, ResolvedPath, resolve_data_dirs};
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
-pub use layers::Layer;
-pub use models::{FallbackPolicy, ModelEntry, ReasoningEffort, resolve_algo_model};
+pub use layers::{Layer, PinnedLeaf};
+pub use models::{
+    AlgoModelSetting, FallbackPolicy, ModelEntry, ReasoningEffort, resolve_algo_model,
+};
 pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML, PdfGateCaps, resolve_pdf_gate_caps};
 pub use provenance::{Provenance, Resolved};
 pub use thresholds::{ModelThresholds, ThresholdTable};
@@ -238,4 +240,24 @@ pub enum ConfigError {
          uncapped-embedding mode)"
     )]
     MissingEmbeddingCap { algo_id: String },
+
+    /// A `models.<algo_id>` write DTO ([`models::AlgoModelSetting`]) carried an
+    /// algorithm id OUTSIDE the canonical keypath charset (lowercase ascii
+    /// `[a-z0-9_]`, no `__`, non-empty). Such an id does NOT survive the
+    /// env-layer projection round-trip: `to_layer_pairs` uppercases the id and
+    /// the cascade reader lowercases + splits on `__`, so an UPPERCASE char or
+    /// an embedded `__` flattens to a DIFFERENT keypath than
+    /// [`models::resolve_algo_model`] reads — silently misrouting the setting
+    /// (written to `models.foo__bar.*`, read from `models.foo.bar.*`; or
+    /// written to `models.foo.*`, read from `models.Foo.*`). Rejected LOUD at
+    /// the write boundary rather than persisted to a divergent key (§1.1.22 no
+    /// silent misroute). `reason` names the specific charset violation.
+    #[error(
+        "algorithm id `{algo_id}` is not a canonical key segment ({reason}); \
+         expected non-empty lowercase [a-z0-9_] with no `__` (no silent misroute)"
+    )]
+    InvalidAlgoId {
+        algo_id: String,
+        reason: &'static str,
+    },
 }
