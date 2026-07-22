@@ -214,11 +214,22 @@ describe.skipIf(!liveUrl)("HTTP transport vs live devserver", () => {
     expect(view.node_total).toBe(view.nodes.length);
     expect(view.edge_total).toBe(view.edges.length);
     expect(view.truncated).toBe(false);
-    // GraphNode flattens Node: `core` + `has_children` sit at the same level.
+    // GraphNode is the SLIM flat projection (FE2A/FE2B): id/name/kind +
+    // has_children + enriched at the top level, NO nested `core`/`node`.
     if (view.nodes.length > 0) {
       const n = view.nodes[0];
-      expect(typeof n.core.id).toBe("string");
+      expect(typeof n.id).toBe("string");
+      expect(typeof n.name).toBe("string");
+      expect(typeof n.kind).toBe("string");
       expect(typeof n.has_children).toBe("boolean");
+      expect(typeof n.enriched).toBe("boolean");
+    }
+    // GraphViewEdge is likewise slim: endpoints + relation identity only.
+    if (view.edges.length > 0) {
+      const e = view.edges[0];
+      expect(typeof e.from).toBe("string");
+      expect(typeof e.to).toBe("string");
+      expect(typeof e.edge_family).toBe("string");
     }
   });
 

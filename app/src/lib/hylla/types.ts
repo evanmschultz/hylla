@@ -114,13 +114,42 @@ export interface Node {
 }
 
 /**
- * A `graph_view` node — `hylla_fe_api::GraphNode`. Rust `#[serde(flatten)]`s
- * `Node`, so its `core`/`version`/`enrichment` fields sit alongside
- * `has_children` in ONE object (NOT nested under `node`).
+ * A `graph_view` node — `hylla_fe_api::GraphNode`, a SLIM flat wire projection
+ * (NOT a `Node` superset; FE2A dropped the `#[serde(flatten)] node: Node`). WHY
+ * flat+slim: `graph_view` returns EVERY node in scope (no cap, SPEC §1.1.22), so
+ * the per-node body carries only what a graph render needs — id/name/kind for the
+ * label, `has_children` for the fold affordance, `enriched` for the summary
+ * badge. The heavy detail (scope/locator/version/content/enrichment prose) is
+ * deferred to the `node_detail` full-detail path ({@link NodeDetail}), fetched
+ * lazily on select — this type is deliberately NOT `extends Node`.
  */
-export interface GraphNode extends Node {
+export interface GraphNode {
+  /** Stable hierarchical node id — the render key + `node_detail` lookup arg. */
+  id: NodeId;
+  /** Display label — `NodeCore.name`. */
+  name: string;
+  /** Structural kind (e.g. `"code.Function"`) — drives icon/color. */
+  kind: string;
   /** True iff a returned `contains` edge originates at this node (fold affordance). */
   has_children: boolean;
+  /** True iff `Node.enrichment` was present — summary-badge marker (prose lives in `node_detail`). */
+  enriched: boolean;
+}
+
+/**
+ * A `graph_view` edge — `hylla_fe_api::GraphViewEdge`, a SLIM flat projection of
+ * `hylla_model::Edge` (NOT the full {@link Edge}; FE2A). WHY slim: like
+ * {@link GraphNode} every scope edge is returned uncapped, so the wire carries
+ * only what layout/routing needs — endpoints + relation identity. Provenance
+ * weight (scope/algo_provenance/confidence/confidence_tier/version) is deferred
+ * to `node_detail`'s full {@link Edge} sets.
+ */
+export interface GraphViewEdge {
+  from: NodeId;
+  to: NodeId;
+  edge_family: EdgeFamily;
+  /** Dependency verb; `Some` iff `edge_family === "depends_on"`, else `null`. */
+  relation_kind: string | null;
 }
 
 /** Directed provenance-carrying relationship — `hylla_model::Edge`. */
@@ -163,7 +192,7 @@ export interface GraphViewQuery {
  */
 export interface GraphView {
   nodes: GraphNode[];
-  edges: Edge[];
+  edges: GraphViewEdge[];
   node_total: number;
   edge_total: number;
   truncated: boolean;
