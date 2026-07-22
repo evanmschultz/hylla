@@ -5,3 +5,7 @@
 /artifacts
 /coverage
 Cargo.lock
+# libFuzzer writes hash-named machine inputs back into the corpus dir on every
+# run; only NAMED .json seeds are the committed corpus (fuzz_smoke replays them).
+corpus/sarif_parse/*
+!corpus/sarif_parse/*.json
