@@ -86,7 +86,7 @@ export function SearchPane(): React.ReactElement {
   // for stable, scannable ordering.
   const kindOptions = useMemo(() => {
     const set = new Set<string>();
-    for (const n of view?.nodes ?? []) set.add(n.core.kind);
+    for (const n of view?.nodes ?? []) set.add(n.kind);
     for (const h of hits) set.add(h.kind);
     return [...set].sort();
   }, [view, hits]);

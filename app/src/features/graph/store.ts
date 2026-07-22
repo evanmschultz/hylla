@@ -85,7 +85,7 @@ export const useGraphStore = create<GraphState>((set) => ({
     set((state) => {
       const stillPresent =
         state.selection !== null &&
-        view.nodes.some((n) => n.core.id === state.selection);
+        view.nodes.some((n) => n.id === state.selection);
       return {
         view,
         // Bump per refetch so the renderer subtree remounts on new data (keyed

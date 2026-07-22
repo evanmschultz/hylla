@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { toGraphology } from "./toGraphology";
-import type { Edge, GraphNode, GraphView, Scope } from "@/lib/hylla";
+import type { GraphNode, GraphView, GraphViewEdge } from "@/lib/hylla";
 import { collectDescendants } from "./useFold";
 
 /**
@@ -9,34 +9,26 @@ import { collectDescendants } from "./useFold";
  * the `contains`-subtree walk the fold hook hides on collapse + restores on
  * expand — over a REAL graphology model built by `toGraphology`, so the counts
  * the fold acceptance asserts (hidden descendants) are pinned at the logic level.
+ *
+ * Fixtures build the SLIM flat wire (FE2A): `GraphNode` = id/name/kind/
+ * has_children/enriched, `GraphViewEdge` = from/to/edge_family/relation_kind —
+ * exactly what `toGraphology` consumes, no `core`/provenance envelope.
  */
 
-const SCOPE: Scope = { Artifact: { artifact_id: "github.com/me/foo", branch: "main" } };
-
 function node(id: string, hasChildren = false): GraphNode {
-  return {
-    core: { id, scope: SCOPE, kind: "code.function_item", name: id, locator: null, content: null },
-    version: { version_start: 1_000_000, version_end: null },
-    enrichment: null,
-    has_children: hasChildren,
-  };
+  return { id, name: id, kind: "code.function_item", has_children: hasChildren, enriched: false };
 }
 
-function edge(from: string, to: string, family: Edge["edge_family"] = "contains"): Edge {
+function edge(from: string, to: string, family: GraphViewEdge["edge_family"] = "contains"): GraphViewEdge {
   return {
     from,
     to,
     edge_family: family,
     relation_kind: family === "depends_on" ? "calls" : null,
-    scope: SCOPE,
-    algo_provenance: "test",
-    confidence: 1,
-    confidence_tier: "EXTRACTED",
-    version: { version_start: 1_000_000, version_end: null },
   };
 }
 
-function view(nodes: GraphNode[], edges: Edge[]): GraphView {
+function view(nodes: GraphNode[], edges: GraphViewEdge[]): GraphView {
   return { nodes, edges, node_total: nodes.length, edge_total: edges.length, truncated: false, communities: [] };
 }
 

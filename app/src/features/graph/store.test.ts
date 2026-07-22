@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import type { GraphNode, GraphView, Scope } from "@/lib/hylla";
+import type { GraphNode, GraphView } from "@/lib/hylla";
 import { useGraphStore } from "./store";
 
 /**
@@ -10,15 +10,9 @@ import { useGraphStore } from "./store";
  * `getState()` assertions — zustand needs no DOM.
  */
 
-const SCOPE: Scope = { Artifact: { artifact_id: "a", branch: "main" } };
-
+/** Minimal slim `GraphNode` fixture (FE2A flat wire). */
 function node(id: string): GraphNode {
-  return {
-    core: { id, scope: SCOPE, kind: "code.function_item", name: id, locator: null, content: null },
-    version: { version_start: 1_000_000, version_end: null },
-    enrichment: null,
-    has_children: false,
-  };
+  return { id, name: id, kind: "code.function_item", has_children: false, enriched: false };
 }
 
 function view(nodes: GraphNode[]): GraphView {

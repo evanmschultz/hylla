@@ -7,8 +7,10 @@
  * WHY a builder (not raw view in the store): sigma consumes a graphology
  * `Graph`; folding/selection/enrichment styling all read NODE ATTRIBUTES, so
  * the wire→attr projection is decided ONCE here (never re-derived per frame in
- * a reducer). `has_children` → the fold/expand affordance attr; `Edge.kind`
- * (now `edge_family` + `relation_kind`) → edge attrs the edge reducer colors by.
+ * a reducer). `has_children` → the fold/expand affordance attr; the slim
+ * `GraphViewEdge` `edge_family` + `relation_kind` → edge attrs the edge reducer
+ * colors by. Consumes the SLIM flat wire (FE2A): `GraphNode` is id/name/kind/
+ * has_children/enriched top-level, NOT a `Node` superset — no `core`/`enrichment`.
  */
 
 import Graph from "graphology";
@@ -21,22 +23,22 @@ import type { EdgeFamily, GraphView } from "@/lib/hylla";
  * (interfaces lack the implicit index signature the generic param needs).
  */
 export type GraphNodeAttributes = {
-  /** Display label — `NodeCore.name`. */
+  /** Display label — `GraphNode.name`. */
   label: string;
   /** Structural kind (`code.function_item`, …) — the styling/legend key. */
   kind: string;
   /** Fold/expand affordance — mirrors `GraphNode.has_children` (a `contains`
    * edge originates here IN THIS VIEW), so the FE folds without a round trip. */
   hasChildren: boolean;
-  /** A grounded summary exists (`Node.enrichment !== null`) — enrichment tint. */
+  /** A grounded summary exists (`GraphNode.enriched`) — enrichment tint. */
   enriched: boolean;
 };
 
 /** Per-edge render attributes — the family + dependency verb the reducer reads. */
 export type GraphEdgeAttributes = {
-  /** Structural family — `Edge.edge_family` (`contains`/`depends_on`/…). */
+  /** Structural family — `GraphViewEdge.edge_family` (`contains`/`depends_on`/…). */
   edgeFamily: EdgeFamily;
-  /** Dependency verb; non-null only for `depends_on` — `Edge.relation_kind`. */
+  /** Dependency verb; non-null only for `depends_on` — `GraphViewEdge.relation_kind`. */
   relationKind: string | null;
 };
 
@@ -78,11 +80,11 @@ export function toGraphology(view: GraphView): HyllaGraph {
   });
 
   for (const gn of view.nodes) {
-    graph.addNode(gn.core.id, {
-      label: gn.core.name,
-      kind: gn.core.kind,
+    graph.addNode(gn.id, {
+      label: gn.name,
+      kind: gn.kind,
       hasChildren: gn.has_children,
-      enriched: gn.enrichment !== null,
+      enriched: gn.enriched,
     });
   }
 

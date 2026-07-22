@@ -1,53 +1,30 @@
 import { describe, expect, it } from "vitest";
 
-import type { Edge, GraphNode, GraphView, Scope } from "@/lib/hylla";
+import type { GraphNode, GraphView, GraphViewEdge } from "@/lib/hylla";
 
 import { toGraphology } from "./toGraphology";
 
-const SCOPE: Scope = { Artifact: { artifact_id: "github.com/me/foo", branch: "main" } };
-
-/** Minimal `GraphNode` fixture — only the fields `toGraphology` reads. */
+/** Minimal slim `GraphNode` fixture (FE2A flat wire) — the fields `toGraphology` reads. */
 function node(id: string, opts: { hasChildren?: boolean; enriched?: boolean; kind?: string } = {}): GraphNode {
   return {
-    core: {
-      id,
-      scope: SCOPE,
-      kind: opts.kind ?? "code.function_item",
-      name: id,
-      locator: null,
-      content: null,
-    },
-    version: { version_start: 1_000_000, version_end: null },
-    enrichment: opts.enriched
-      ? {
-          algo_provenance: "test",
-          algo_version: "0",
-          review_due: false,
-          last_reviewed_at: null,
-          review_pass: 0,
-          status: "enriched",
-          summary: "s",
-        }
-      : null,
+    id,
+    name: id,
+    kind: opts.kind ?? "code.function_item",
     has_children: opts.hasChildren ?? false,
+    enriched: opts.enriched ?? false,
   };
 }
 
-function edge(from: string, to: string, family: Edge["edge_family"] = "contains"): Edge {
+function edge(from: string, to: string, family: GraphViewEdge["edge_family"] = "contains"): GraphViewEdge {
   return {
     from,
     to,
     edge_family: family,
     relation_kind: family === "depends_on" ? "calls" : null,
-    scope: SCOPE,
-    algo_provenance: "tree-sitter@0.1.0",
-    confidence: 1,
-    confidence_tier: "EXTRACTED",
-    version: { version_start: 1_000_000, version_end: null },
   };
 }
 
-function view(nodes: GraphNode[], edges: Edge[]): GraphView {
+function view(nodes: GraphNode[], edges: GraphViewEdge[]): GraphView {
   return { nodes, edges, node_total: nodes.length, edge_total: edges.length, truncated: false, communities: [] };
 }
 
