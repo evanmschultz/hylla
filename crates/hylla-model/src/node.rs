@@ -225,12 +225,16 @@ pub struct NodeCore {
     /// Byte-range/hash locator bundle; `None` for non-byte-addressable
     /// content (PDF/EPUB pages, `Position == nil` per SPEC §6.6).
     pub locator: Option<Locator>,
-    /// Raw extracted text for nodes whose content is not reconstructible
-    /// from a byte-range locator into source (SPEC §6.6.6): PDF/EPUB page
-    /// text today. `None` for `code.*`/`concept.*` nodes, whose text lives
-    /// in the source file at `locator`'s range and would otherwise
-    /// duplicate storage (per the content-duplication invariant, SPEC
-    /// around line 55).
+    /// Raw text a node carries directly because it is NOT reconstructible from
+    /// a byte-range locator into source: PDF/EPUB page text (SPEC §6.6.6), and
+    /// — since E6/DL-89 (R6 closed) — a `concept.*` node's grounded summary,
+    /// whose durable home IS this field (a corpus concept node is locator-less,
+    /// so its containment-grounded summary has nowhere else to live). `None`
+    /// for `code.*` nodes, whose text lives in the source file at `locator`'s
+    /// range and would otherwise duplicate storage (content-duplication
+    /// invariant, SPEC around line 55). [`Validate`] imposes NO presence rule on
+    /// `content` — a concept node with `Some(summary)` and a code node with
+    /// `None` both validate; presence is a per-kind convention, not an invariant.
     pub content: Option<String>,
     /// Durable external-fact weight in `[0.0, 1.0]` (weighted-graph ruling
     /// 2026-07-12; DL-33 OQ1) — `veracity` ≠ `confidence` (provenance trust)
@@ -713,6 +717,21 @@ mod tests {
             .build();
         n.scope = Scope::Corpus;
         n.locator = None; // concept nodes are locator-less
+        assert!(n.validate().is_ok());
+    }
+
+    #[test]
+    fn corpus_concept_node_with_summary_content_validates() {
+        // E6/DL-89: a concept node's grounded summary lives in `content`.
+        // `validate` imposes NO content-presence rule, so the production shape
+        // (corpus scope, corpus-namespace id, locator None, content Some) is Ok.
+        let mut n = node_core();
+        n.id = NodeIdBuilder::new(&corpus_concept_namespace())
+            .segment("binary-search")
+            .build();
+        n.scope = Scope::Corpus;
+        n.locator = None;
+        n.content = Some("A search over sorted collections in O(log n).".to_string());
         assert!(n.validate().is_ok());
     }
 

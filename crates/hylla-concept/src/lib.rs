@@ -25,9 +25,14 @@ pub use slug::ConceptSlug;
 /// [`analogy`] below) rather than via a separate `handlers/mod.rs` so the
 /// crate's whole module tree stays visible from this one file.
 pub mod handlers {
+    pub mod extract_ready;
     pub mod link;
     pub mod submit;
 
+    pub use extract_ready::{
+        EXTRACT_DONE_KIND, ExtractReadyError, ExtractReadyStatus, MarkExtractDoneOutcome,
+        extract_done_marker_id, extract_ready, mark_extract_done,
+    };
     pub use link::{LinkCorpusError, LinkCorpusOutcome, link_corpus};
     pub use submit::{
         SubmitConceptOutcome, SubmitConceptRequest, SubmitConceptsError, corpus_concept_namespace,

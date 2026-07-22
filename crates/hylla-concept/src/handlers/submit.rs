@@ -19,7 +19,7 @@ use thiserror::Error;
 
 use crate::Concept;
 use crate::candidate::ConceptCandidate;
-use crate::mint::{HUMAN_CURATED_PROVENANCE, MintDecision, MintError, upsert};
+use crate::mint::{HUMAN_CURATED_PROVENANCE, MintError, upsert};
 use crate::slug::ConceptSlug;
 
 /// The fixed corpus-scope version every concept node is written at — COMMITTED
@@ -42,7 +42,13 @@ use crate::slug::ConceptSlug;
 /// band is FIXED — `committed()`'s runtime fail-loud arms (negative/overflow) are
 /// structurally unreachable for a constant band, so a fallible call here would
 /// add only a dead, untestable error branch.
-const CONCEPT_VERSION: Snapshot = Snapshot(Snapshot::SCALE);
+///
+/// `pub(crate)` so the E6 extract-done marker
+/// ([`crate::handlers::extract_ready`]) writes its per-artifact marker node at
+/// the SAME committed band — single-sourcing the BC1 band across every plain
+/// corpus-scope node this crate mints, so a marker can never drift onto a
+/// working-looking band a GDD/reconcile sweep would destroy.
+pub(crate) const CONCEPT_VERSION: Snapshot = Snapshot(Snapshot::SCALE);
 
 /// The identity namespace concept-node ids are built under — MOVED to
 /// `hylla-model` (`scope.rs`) in D2 so [`hylla_model::NodeCore::validate`]'s AF8
@@ -133,9 +139,39 @@ pub async fn submit_concepts(
         let slug = candidate.slug();
         let concept_id = concept_node_id(&slug);
 
-        let existing = lookup_existing(store, &slug, &concept_id).await?;
-        let decision = upsert(existing.as_ref(), candidate)?;
-        let created = matches!(decision, MintDecision::Created(_));
+        // Capture the (already gate-checked non-empty) candidate summary BEFORE
+        // `upsert` consumes the candidate — the durable summary home (E6/DL-89,
+        // R6 closed) is `NodeCore.content`.
+        let candidate_summary = candidate.summary.clone();
+        // C2 (SOL MAJOR) — first-grounded-summary-wins under a read/apply RACE.
+        // This read is taken IMMEDIATELY before the write (no `.await` between it
+        // and `apply`, only synchronous node-building), NOT at the top of the loop
+        // body, so a concurrent creator's grounded summary that landed after any
+        // earlier probe is ADOPTED here rather than clobbered. `upsert` still runs
+        // the pure gate (rejects an empty candidate summary) + the one-node-per-slug
+        // slug-match invariant; its Created/Expressed split is advisory — the
+        // AUTHORITATIVE created flag comes from the post-apply truth check below.
+        let before = lookup_existing(store, &slug, &concept_id).await?;
+        upsert(before.as_ref(), candidate)?;
+        let existed_before = before.is_some();
+
+        // FIRST-*grounded*-summary-wins (SPEC §4.11.1 phase-1 search-first): a HIT
+        // with a NON-EMPTY stored summary converges onto the existing global node
+        // and PRESERVES its canonical grounded summary. A MISS (`before` is None) OR
+        // a HIT whose stored summary is EMPTY — a legacy pre-E6 row written with
+        // `content: None` (reconstructs to `SmolStr::default()` in `lookup_existing`)
+        // OR C5 (SOL MINOR): a legacy WHITESPACE-only `content: Some("   ")` — is
+        // treated identically: the gate-checked non-empty candidate summary is
+        // persisted, HEALING the empty/blank durable home. The emptiness test is
+        // TRIM-AWARE because `candidate::gate` trims (a whitespace-only summary is
+        // rejected there); a non-trim `is_empty()` would let a blank stored summary
+        // win forever, never healing (C5). A same-artifact re-submit with a real
+        // prior summary reads back its own stored summary here, so the re-write is
+        // byte-identical in-place (still an idempotent upsert at the fixed
+        // `CONCEPT_VERSION` band).
+        let summary_content = before
+            .and_then(|c| (!c.summary.trim().is_empty()).then_some(c.summary))
+            .unwrap_or(candidate_summary);
 
         let concept_node = Node {
             core: NodeCore {
@@ -144,7 +180,7 @@ pub async fn submit_concepts(
                 kind: SmolStr::from("concept.Concept"),
                 name: SmolStr::from(slug.as_str()),
                 locator: None,
-                content: None,
+                content: Some(summary_content.to_string()),
                 veracity: None,
             },
             version: SnapshotWindow::open(CONCEPT_VERSION),
@@ -158,6 +194,25 @@ pub async fn submit_concepts(
                 edges: Vec::new(),
             })
             .await?;
+
+        // C2 (SOL MAJOR) post-apply truth check: report `created=true` only when
+        // this submission actually minted the surviving canonical node. If a
+        // concurrent creator's DIFFERENT non-empty grounded summary is canonical
+        // after our apply (it raced in the narrow window between our `before` read
+        // and this write), we did NOT create the surviving node — report
+        // `created=false` and NEVER re-clobber the stored first-grounded summary.
+        // NOTE: plain `apply` is a blind last-write upsert, so two blind FIRST
+        // writes that both observe a MISS still leave the later summary canonical
+        // (a fully race-free first-grounded-content guarantee needs a CAS upsert,
+        // out of this unit's scope); this check keeps the REPORTED `created` flag
+        // honest and, combined with the pre-write `before` adopt-existing read,
+        // preserves the first grounded summary for the common serialized interleave.
+        let canonical = lookup_existing(store, &slug, &concept_id).await?;
+        let racer_won = matches!(
+            &canonical,
+            Some(c) if !c.summary.trim().is_empty() && c.summary != summary_content
+        );
+        let created = !existed_before && !racer_won;
 
         let edges: Vec<Edge> = req
             .node_ids
@@ -197,25 +252,32 @@ pub async fn submit_concepts(
     Ok(outcomes)
 }
 
-/// Looks up whether a concept node already exists at `concept_id`.
+/// Looks up whether a concept node already exists at `concept_id`, reconstructing
+/// its REAL grounded summary from the durable home (E6/DL-89, R6 closed:
+/// `NodeCore.content`).
 ///
-/// `hylla_model::Node` has no durable field for a concept's `summary`/
-/// `domain` text yet (a tracked model gap —
-/// `docs/RUST_REWRITE_EVALUATION.md`'s "Concept-summary ownership gap"), so
-/// the reconstructed [`Concept`] carries only a real `slug` (derived from the
-/// same deterministic lookup that produced `concept_id`, so it is always
-/// correct) and placeholder `summary`/`domain` — [`crate::mint::upsert`]
-/// only ever inspects `existing.slug` when deciding `Created` vs.
-/// `Expressed`, so the placeholders are never read.
+/// `slug` is authoritative (it derived `concept_id`, so it is always correct);
+/// `summary` is the stored `content` — the whole point of the durable home is
+/// that a re-read returns the actual grounded prose, never a placeholder. A
+/// legacy pre-E6 concept row (written with `content: None`) reconstructs to an
+/// empty summary, the ONLY non-truthful case; `submit_concepts` treats that
+/// empty reconstruction as a MISS (via a `!stored.is_empty()` filter) and
+/// persists the incoming gate-checked candidate summary, so the empty durable
+/// home is HEALED the next time that slug is submitted with a real summary.
+/// `domain` is NOT persisted on the
+/// node (only `summary` has a durable home per the R6 ruling), so it
+/// reconstructs empty — [`crate::mint::upsert`] inspects only `existing.slug`,
+/// and `submit_concepts` reads back only `existing.summary`, so the empty
+/// `domain` is never consulted.
 async fn lookup_existing(
     store: &dyn Storage,
     slug: &ConceptSlug,
     concept_id: &NodeId,
 ) -> Result<Option<Concept>, StorageError> {
     match store.get_node(&Scope::Corpus, concept_id).await {
-        Ok(_node) => Ok(Some(Concept {
+        Ok(node) => Ok(Some(Concept {
             slug: slug.clone(),
-            summary: SmolStr::default(),
+            summary: node.core.content.map(SmolStr::from).unwrap_or_default(),
             domain: SmolStr::default(),
         })),
         Err(StorageError::NodeNotFound { .. }) => Ok(None),

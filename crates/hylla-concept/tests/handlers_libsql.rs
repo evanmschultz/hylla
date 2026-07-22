@@ -27,7 +27,8 @@ use hylla_llm::{
 };
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Cursor, DriftFinding, Edge, EdgeFamily, EdgeQuery,
-    Node, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot, SnapshotWindow,
+    Node, NodeCore, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
+    SnapshotWindow,
 };
 use hylla_storage::{ArtifactMeta, Storage, StorageError, VectorIndex};
 use hylla_storage_libsql::LibsqlStorage;
@@ -315,6 +316,314 @@ async fn resubmitting_the_same_concept_is_idempotent() {
         edges_to_concept.len(),
         1,
         "re-submitting the same (from,to,kind) edge at the same version is an in-place upsert"
+    );
+}
+
+/// E6/DL-89 durable summary home: a submitted concept persists its grounded
+/// summary into the concept node's `NodeCore.content`, and a re-read returns
+/// that REAL prose (never `SmolStr::default()`). A second, cross-artifact
+/// submission of the same slug with a DIFFERENT summary converges and PRESERVES
+/// the first (canonical) summary — first-summary-wins, one node per slug.
+#[tokio::test]
+async fn submitted_concept_persists_its_summary_and_preserves_it_on_converge() {
+    let store = store().await;
+    let artifact_a = artifact("github.com/me/a");
+    let artifact_b = artifact("github.com/me/b");
+    let a_node = node_id_in(&artifact_a, "search.rs");
+    let b_node = node_id_in(&artifact_b, "bisect.rs");
+    const FIRST_SUMMARY: &str = "A search algorithm over sorted collections in O(log n).";
+
+    submit_concepts(
+        &store,
+        &artifact_a,
+        Snapshot::new(1),
+        vec![request(
+            "Binary Search",
+            FIRST_SUMMARY,
+            "rust-source",
+            vec![a_node],
+        )],
+    )
+    .await
+    .expect("first submission");
+
+    // The concept node carries the real summary in `content`.
+    let concept_nodes: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.nodes(NodeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("concept.Concept")],
+        ..Default::default()
+    }))
+    .await;
+    assert_eq!(concept_nodes.len(), 1);
+    assert_eq!(
+        concept_nodes[0].as_ref().unwrap().core.content.as_deref(),
+        Some(FIRST_SUMMARY),
+        "the submitted summary is the concept node's durable content"
+    );
+
+    // Cross-artifact converge with a DIFFERENT summary preserves the first.
+    let second = submit_concepts(
+        &store,
+        &artifact_b,
+        Snapshot::new(1),
+        vec![request(
+            "binary search",
+            "A different, later grounding that must NOT clobber the canonical one.",
+            "paper-pdf",
+            vec![b_node],
+        )],
+    )
+    .await
+    .expect("second submission");
+    assert!(!second[0].created);
+
+    let after: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.nodes(NodeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("concept.Concept")],
+        ..Default::default()
+    }))
+    .await;
+    assert_eq!(after.len(), 1, "still exactly one physical concept node");
+    assert_eq!(
+        after[0].as_ref().unwrap().core.content.as_deref(),
+        Some(FIRST_SUMMARY),
+        "a converging submission must not clobber the canonical summary"
+    );
+}
+
+/// E6 fix-round MAJOR regression: a legacy pre-E6 concept row (durable home
+/// `content: None`, reconstructs to an EMPTY summary in `lookup_existing`) must
+/// be HEALED — never permanently frozen empty — when the slug is re-submitted
+/// with a real grounded summary. Without the `!stored.is_empty()` MISS-filter,
+/// the empty stored summary wins forever and every re-submit re-writes
+/// `content: Some("")`. Guards acceptance (1) re-read-never-default for any
+/// pre-E6 corpus (dogfood dbs).
+#[tokio::test]
+async fn legacy_empty_content_concept_is_healed_on_resubmit() {
+    let store = store().await;
+    let artifact_a = artifact("github.com/me/a");
+    let a_node = node_id_in(&artifact_a, "search.rs");
+
+    // First submit mints the node; read back its id + committed-band version.
+    submit_concepts(
+        &store,
+        &artifact_a,
+        Snapshot::new(1),
+        vec![request(
+            "Binary Search",
+            "placeholder",
+            "rust-source",
+            vec![a_node.clone()],
+        )],
+    )
+    .await
+    .expect("mint");
+    let minted: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.nodes(NodeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("concept.Concept")],
+        ..Default::default()
+    }))
+    .await;
+    let minted = minted[0].as_ref().unwrap();
+    let concept_id = minted.core.id.clone();
+    let vstart = minted.version.version_start;
+
+    // Simulate a legacy pre-E6 row: same id, committed band, `content: None`.
+    store
+        .apply(ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: vec![Node {
+                core: NodeCore {
+                    id: concept_id.clone(),
+                    scope: Scope::Corpus,
+                    kind: SmolStr::from("concept.Concept"),
+                    name: SmolStr::from("binary-search"),
+                    locator: None,
+                    content: None,
+                    veracity: None,
+                },
+                version: SnapshotWindow::open(vstart),
+                enrichment: None,
+            }],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed legacy content:None row");
+
+    // Re-submit the SAME slug with a REAL grounded summary.
+    const REAL_SUMMARY: &str = "A search algorithm over sorted collections in O(log n).";
+    submit_concepts(
+        &store,
+        &artifact_a,
+        Snapshot::new(2),
+        vec![request(
+            "Binary Search",
+            REAL_SUMMARY,
+            "rust-source",
+            vec![a_node],
+        )],
+    )
+    .await
+    .expect("re-submit heals");
+
+    let healed: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.nodes(NodeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("concept.Concept")],
+        ..Default::default()
+    }))
+    .await;
+    assert_eq!(healed.len(), 1, "still exactly one physical concept node");
+    assert_eq!(
+        healed[0].as_ref().unwrap().core.content.as_deref(),
+        Some(REAL_SUMMARY),
+        "legacy content:None must be healed to the real summary, never frozen Some(\"\")"
+    );
+}
+
+/// C2 (SOL MAJOR): once a concept's grounded summary is canonical, a later
+/// submission of the SAME slug carrying a DIFFERENT summary must CONVERGE
+/// (`created == false`) onto the existing node and PRESERVE the first grounded
+/// summary — never clobber it. This locks the previously-false shape: the
+/// first-submission read/apply race let the later write win while both reported
+/// `created == true`. The pre-write adopt-existing read + post-apply truth check
+/// keep the FIRST grounded summary canonical and the `created` flag honest for
+/// the serialized-apply interleave this test exercises.
+#[tokio::test]
+async fn first_grounded_summary_wins_a_different_second_submit_does_not_clobber() {
+    let store = store().await;
+    let artifact_a = artifact("github.com/me/a");
+    let a_node = node_id_in(&artifact_a, "search.rs");
+    let b_node = node_id_in(&artifact_a, "bisect.rs");
+
+    const FIRST: &str = "A search algorithm over sorted collections in O(log n).";
+    let first = submit_concepts(
+        &store,
+        &artifact_a,
+        Snapshot::new(1),
+        vec![request("Binary Search", FIRST, "rust-source", vec![a_node])],
+    )
+    .await
+    .expect("first submit");
+    assert!(first[0].created, "first submission mints the node");
+
+    let second = submit_concepts(
+        &store,
+        &artifact_a,
+        Snapshot::new(2),
+        vec![request(
+            "binary search",
+            "A LATER, different grounding that must not win.",
+            "paper-pdf",
+            vec![b_node],
+        )],
+    )
+    .await
+    .expect("second submit");
+    assert!(
+        !second[0].created,
+        "a second submit onto an existing grounded node converges, never re-creates"
+    );
+    assert_eq!(second[0].slug, first[0].slug);
+
+    // Canonical content is STILL the FIRST grounded summary — not the divergent
+    // second one.
+    let nodes: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.nodes(NodeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("concept.Concept")],
+        ..Default::default()
+    }))
+    .await;
+    assert_eq!(nodes.len(), 1, "still exactly one physical concept node");
+    assert_eq!(
+        nodes[0].as_ref().unwrap().core.content.as_deref(),
+        Some(FIRST),
+        "the first grounded summary must survive a divergent second submit"
+    );
+}
+
+/// C5 (SOL MINOR): a legacy row whose summary is WHITESPACE-only (`content:
+/// Some("   ")`) is "empty" under the candidate gate's trim rule, so it MUST heal
+/// on re-submit with a real summary. Locks the previously-false shape: a non-trim
+/// `is_empty()` heal filter would preserve the blank summary FOREVER.
+#[tokio::test]
+async fn legacy_whitespace_only_content_concept_is_healed_on_resubmit() {
+    let store = store().await;
+    let artifact_a = artifact("github.com/me/a");
+    let a_node = node_id_in(&artifact_a, "search.rs");
+
+    submit_concepts(
+        &store,
+        &artifact_a,
+        Snapshot::new(1),
+        vec![request(
+            "Binary Search",
+            "placeholder",
+            "rust-source",
+            vec![a_node.clone()],
+        )],
+    )
+    .await
+    .expect("mint");
+    let minted: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.nodes(NodeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("concept.Concept")],
+        ..Default::default()
+    }))
+    .await;
+    let minted = minted[0].as_ref().unwrap();
+    let concept_id = minted.core.id.clone();
+    let vstart = minted.version.version_start;
+
+    // Simulate a legacy WHITESPACE-only summary row: same id, committed band.
+    store
+        .apply(ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: vec![Node {
+                core: NodeCore {
+                    id: concept_id,
+                    scope: Scope::Corpus,
+                    kind: SmolStr::from("concept.Concept"),
+                    name: SmolStr::from("binary-search"),
+                    locator: None,
+                    content: Some("   ".to_string()),
+                    veracity: None,
+                },
+                version: SnapshotWindow::open(vstart),
+                enrichment: None,
+            }],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed legacy whitespace-only content row");
+
+    const REAL_SUMMARY: &str = "A search algorithm over sorted collections in O(log n).";
+    submit_concepts(
+        &store,
+        &artifact_a,
+        Snapshot::new(2),
+        vec![request(
+            "Binary Search",
+            REAL_SUMMARY,
+            "rust-source",
+            vec![a_node],
+        )],
+    )
+    .await
+    .expect("re-submit heals");
+
+    let healed: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.nodes(NodeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("concept.Concept")],
+        ..Default::default()
+    }))
+    .await;
+    assert_eq!(healed.len(), 1, "still exactly one physical concept node");
+    assert_eq!(
+        healed[0].as_ref().unwrap().core.content.as_deref(),
+        Some(REAL_SUMMARY),
+        "a whitespace-only legacy summary must heal to the real summary, never freeze blank"
     );
 }
 
