@@ -7,14 +7,16 @@
 //! project rule that a skipped tier must be visible.
 //!
 //! Subcommands:
-//!   ci         env-guard → fmt --check → clippy -D warnings → test+coverage (floor 70%)
+//!   ci         env-guard → fmt --check → clippy -D warnings → test+coverage (floor 70%) → size
 //!   fmt        cargo fmt --all
 //!   lint       cargo clippy --all-targets --all-features -- -D warnings
 //!   test       cargo nextest run (fallback: cargo test)
 //!   coverage   cargo llvm-cov ... --fail-under-lines 70
+//!   size       release-build hylla-cli, enforce the full-CLI MiB budget (DL-55)
 //!   env-guard  deny std::env::var/vars reads outside hylla-config (SPEC §14.3)
 
 mod env_guard;
+mod size;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -35,10 +37,11 @@ fn main() -> Result<()> {
             Ok(())
         }
         Some("coverage") => coverage(),
+        Some("size") => size::size(&workspace_root()),
         Some("env-guard") => env_guard::check(&workspace_root()),
         other => {
             eprintln!(
-                "unknown xtask '{}'.\nusage: cargo xtask <ci|fmt|lint|test|coverage|env-guard>",
+                "unknown xtask '{}'.\nusage: cargo xtask <ci|fmt|lint|test|coverage|size|env-guard>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);
@@ -67,6 +70,7 @@ fn ci() -> Result<()> {
         )
     })?;
     step("test + coverage", coverage)?;
+    step("size budget", || size::size(&workspace_root()))?;
     println!("\n\x1b[32m✔ cargo xtask ci: all gates green\x1b[0m");
     Ok(())
 }
