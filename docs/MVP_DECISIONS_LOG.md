@@ -1968,3 +1968,41 @@ fix2 → clean, 2121/2121 workspace --all-features green. WF-6 partial rulings: 
 through Storage port (storage NEVER deps config) · HsWire = data-passing (caller renders
 skill, harness takes opaque seed file — harness never deps hylla-mcp) · Drop-advice
 landed-conditioned (repair only when !landed).
+
+## DL-89 · WF-6c/WF-7 deck ratifications + conflict schedule (orch, 2026-07-21c session 2)
+Pre-dispatch audit: 30/31 §0a claims CONFIRMED byte-level (6 verifiers, 0 mismatch; 1 PARTIAL
+= Em1w-b/Em2-b ruling text lives in HANDOFF §0a:27/34 not DL-88 body — cross-ref'd HERE:
+those clauses are ratified rulings). Anchors corrected: prefilter =
+hylla-concept/src/analogy/prefilter.rs:158 (handoff omitted analogy/); gen-token clears =
+schema v8 (v7 = gdd_sessions table), both d4b1e6b. Deck ratifications: E4a dim threading =
+CAPABILITY-ACTIVATION (configure_embedding_dim before ensure_schema; unconfigured →
+vector()=None honest vector-less, Nebula seam) — NOT constructor param (59 open_* sites
+untouched); models.<algo>.embedding_dim new Em3 key + require_embedding_dim fail-loud ·
+FallbackEvent home = hylla-llm (dep direction), policy carried as FallbackPolicy::as_str()
+token — hylla-llm stays config-free · E6 summary home = NodeCore.content (closes R6;
+submit.rs:202 placeholder deleted) · ConceptAlias = node form (SPEC §4.10) · AF1 =
+cargo-fuzz/libfuzzer-sys 0.4.13 (verified DEPENDENCIES.md) + STABLE corpus-replay smoke in
+xtask ci; fuzz crate self-excluded workspace · Em4a = flatten helper ONLY; cascade
+precedence rec defaults<TOML<settings.db<env, wiring deferred to Em5 consumer · Em4b = new
+orch-only AuthorityClass (settings-mutation), never lagom-mintable; gated-agent denial =
+structural test · Em4 vs HsWire file-disjoint PROVEN (Em4 persists via generic setting_set
+KV; HsWire owns DDL_V9 skills table) — parallel OK. Conflict-serialization schedule
+(chokepoints: hylla-config models.rs = E4A∧Em4a; hylla-mcp registry.rs/lib.rs =
+E6/E7/E8/EM2B/Em4b; hylla-cli cmd/ingest.rs = E4C∧Q4∧E8; cmd/{skill,mod}.rs = HSWIRE∧Q4):
+W1 = EM1WB·HSWIRE·AF1·Q3·FE1f·FE1g·Em4a → W2 = E4A·Em4b·Em4c → W3 = E4B·E6·Em4d → W4 =
+E4C·E7·Em4e → W5 = EM2B·Q4·Em4f → W6 = E8 → G12 (WF-4) MANDATORY STOP. Orch pre-adds deps:
+hylla-ingest += hylla-llm (before E4C), hylla-concept += hylla-enrich (before E6).
+
+## DL-90 · Size budget raised 36→38 MiB + FE render-scaling unit added (DEV-RULED, 2026-07-22)
+Q3 gate landed working: measured full CLI 36.59 MiB > 36 (DL-55) — +3.49 vs 33.1 baseline
+(tiktoken ~1.7 + WF-3/wave-1 code). Dev ruled 2026-07-22: MAX_CLI_MIB = 38 (DL-55 precedent
+30→36; headroom for E4 embed stage/E6-E8/Em2-b), gate stays wired in ci, fail-loud at 38.
+Slim sidecar ≤22 re-baselines at Q4 unchanged. ALSO this wave: FE1f/FE1g exposed REAL product
+defect — graph renderer tab hard-crashes (OOM-class ~4s) building 65k-node graph_view on ALL
+viewports incl desktop (graph-canvas.spec.ts RED at dogfood scale; §9 demands corpus-scale
+nav). New unit FE2 (render scaling: research-first per §9 — cap/progressive/LOD fork to be
+ratified from FE planning research) added to WF-7; FE1f/FE1g specs land as honest RED locks
+gated on FE2. Wave-1 sol record: HIGH 3 BLOCKER (model/cap divergence concepts.rs:353;
+events-lost-on-error class prefilter.rs:202 + link.rs:146) + 3 MAJOR + 2 MINOR; LOW 1 HIGH
+(contained_dest symlink escape) + 3 MEDIUM + 1 LOW (caret pin) — all byte-verify+fix
+dispatched, fix-the-class briefs.

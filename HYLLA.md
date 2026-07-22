@@ -172,8 +172,8 @@ Every change is judged against ALL of these, not just "it works":
 - **Size**: small-ish fast binary as a CONSEQUENCE of good YAGNI code — never a gate that
   blocks needed capability (dev-ruled 2026-07-13: functionality/usability/correctness FIRST,
   optimize later). Budget (xtask-enforced when Q3 lands, adjustable when capability needs it):
-  full CLI ≤36 MiB (dev-ruled 2026-07-18, DL-55 — was ≤30; measured 33.1 after the
-  rquickjs/lagom/workflow stack, +headroom for Groups D–F), slim sidecar ≤22 MiB (re-baseline
+  full CLI ≤38 MiB (dev-ruled 2026-07-22, DL-90 — was ≤36 DL-55; measured 36.59 after
+  tiktoken + WF-3/wave-1, +headroom for E4/E6-E8/Em2-b), slim sidecar ≤22 MiB (re-baseline
   at Q4); JS bundle keeps terax size-limit budgets — bumping them for the graph-rendering stack
   is AUTHORIZED. Honest floor ~20 MiB (libsql-ffi + rustls + tree-sitter — deliberate) — no
   vanity chasing.

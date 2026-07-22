@@ -161,3 +161,11 @@ gix-commit-capability-check wf_84e072c8-f09).
 - **Size (budget §3):** no per-encoding features, but unreferenced encodings are linker-stripped. Reference ONLY `cl100k_base` in Em1 ≈ +1.7MiB (cl100k_base.tiktoken 1,681,126 B); adding o200k ≈ +3.6MiB more — DEFER until a consumer exists; measure at integration vs 36MiB cap.
 - **Runner-up:** `bpe-openai 0.3.0` (github/rust-gems, MIT, ~4x faster, tiktoken-exact, limit-aware counting) — rejected as primary: crate release 2025-05-07 (14 mo stale), 34.8k downloads, no features to drop bundled voyage3 dict, embedded-size delta unmeasured. Revisit if fancy-regex or vocab size bites.
 - **Rejected:** HF `tokenizers` — no vendored OpenAI vocabs (external model files) → fails offline/no-network build requirement.
+
+## libfuzzer-sys — AF1 SARIF-parse fuzz harness, fuzz crate only (verified 2026-07-21)
+
+- **Crate:** `libfuzzer-sys = "=0.4.13"` — EXACT pin (latest stable, released 2026-06-04, not yanked; >72h policy clear; prior stable 0.4.12 2026-02-10). `=` not caret: the libfuzzer-sys↔cargo-fuzz ABI is nightly/version-coupled; a silent minor bump could break the harness under a matched cargo-fuzz, so bump deliberately (S13).
+- **Source:** https://crates.io/crates/libfuzzer-sys (crates.io API queried directly)
+- **Advisory status (verified 2026-07-21):** ZERO — OSV crates.io query returns empty `{}`.
+- **Scope:** `crates/hylla-findings/fuzz/` ONLY — self-excluded workspace (own `[workspace]` table), nightly-only deep tier; NEVER a dependency of any shipped crate; stable CI lane = corpus-replay smoke under nextest (no libfuzzer dep).
+- **Tool:** `cargo-fuzz` installed 2026-07-21 via `cargo install cargo-fuzz --locked`.
