@@ -1,0 +1,159 @@
+//! The `usage_skills` repo: Hylla's harness usage-skill store (DL-88, SPEC §6.14 — "Hylla ships
+//! harness usage skills").
+//!
+//! WHY it exists: `hylla skill install` renders the human onboarding skill (and, later, the
+//! per-spawn agent-protocol skill) and persists the canonical editable copy HERE, keyed by
+//! `name` (PK). The FE settings pane and the orch surface edit these rows; a spawned RunDir is
+//! seeded from them (the harness-layer wiring, §14.1). Content is OPAQUE markdown to this crate —
+//! it is stored/round-tripped verbatim, never parsed.
+//!
+//! Keyed by `name` (PK), so [`SettingsDb::skills_set`] is an upsert. Mirrors the [`crate::lsp`]
+//! repo idiom (`set`/`get`/`list`) — a byte-exact round-trip is the contract (acceptance e).
+
+use libsql::{Row, Value};
+
+use crate::util::{self, Listing};
+use crate::{SettingsDb, SettingsError};
+
+/// One `usage_skills` row: a named, rendered usage skill.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageSkill {
+    /// Skill name (PK, e.g. `"onboarding"`). Stored VERBATIM — unlike the LSP language key this
+    /// is a Hylla-internal identifier, not a cross-tool canonical token, so no case-folding.
+    pub name: String,
+    /// The rendered skill content (markdown). OPAQUE to this crate: stored + returned byte-exact,
+    /// never interpreted (the renderer lives in `hylla-mcp`, above this layer).
+    pub content: String,
+}
+
+impl SettingsDb {
+    /// Upserts (on `name`) the rendered `content` for a usage skill, stamping `updated_at =
+    /// now()`. Content is written VERBATIM (byte-exact round-trip, acceptance e).
+    ///
+    /// # Errors
+    /// Timestamp-format or driver failures.
+    pub async fn skills_set(&self, name: &str, content: &str) -> Result<(), SettingsError> {
+        let now = util::now_rfc3339()?;
+        self.conn()
+            .execute(
+                "INSERT INTO usage_skills (name, content, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(name) DO UPDATE SET
+                    content = excluded.content,
+                    updated_at = excluded.updated_at",
+                [
+                    Value::Text(name.to_string()),
+                    Value::Text(content.to_string()),
+                    Value::Text(now),
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Fetches the stored skill for `name`, or `None` when unregistered. `None` (not a typed
+    /// miss) because a caller installing/refreshing a skill legitimately checks presence — there
+    /// is no fail-loud "must exist" contract here (unlike the BYO-only LSP registry).
+    ///
+    /// # Errors
+    /// Reconstruction or driver failures.
+    pub async fn skills_get(&self, name: &str) -> Result<Option<UsageSkill>, SettingsError> {
+        let mut rows = self
+            .conn()
+            .query(
+                "SELECT name, content FROM usage_skills WHERE name = ?1",
+                [Value::Text(name.to_string())],
+            )
+            .await?;
+        match rows.next().await? {
+            Some(row) => Ok(Some(row_to_skill(&row)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Lists stored skills ordered by `name` (drain / reported-truncation per SPEC §1.1.22).
+    ///
+    /// # Errors
+    /// Reconstruction or driver failures.
+    pub async fn skills_list(
+        &self,
+        limit: Option<usize>,
+    ) -> Result<Listing<UsageSkill>, SettingsError> {
+        util::list_drained(
+            self.conn(),
+            "SELECT name, content FROM usage_skills ORDER BY name",
+            limit,
+            row_to_skill,
+        )
+        .await
+    }
+}
+
+/// Reconstructs a [`UsageSkill`] from a `(name, content)` row.
+fn row_to_skill(row: &Row) -> Result<UsageSkill, SettingsError> {
+    Ok(UsageSkill {
+        name: row.get(0)?,
+        content: row.get(1)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Acceptance (e): set then get returns the exact content, byte-for-byte (incl. markdown
+    /// newlines / non-ASCII), proving the store is a faithful verbatim round-trip.
+    #[tokio::test]
+    async fn set_get_round_trip_is_byte_exact() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let content = "# Getting started with Hylla (generated)\n\n1. **Ingest** — …\nⓗ end\n";
+        db.skills_set("onboarding", content).await.expect("set");
+        let got = db
+            .skills_get("onboarding")
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(got.name, "onboarding");
+        assert_eq!(got.content, content, "content round-trips byte-exact");
+    }
+
+    /// Upsert overwrites the content for an existing name (a re-install replaces the row).
+    #[tokio::test]
+    async fn upsert_overwrites_content() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.skills_set("onboarding", "v1").await.expect("s1");
+        db.skills_set("onboarding", "v2-updated").await.expect("s2");
+        let got = db
+            .skills_get("onboarding")
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(got.content, "v2-updated");
+        assert_eq!(db.skills_list(None).await.expect("list").items.len(), 1);
+    }
+
+    /// An unregistered name is `None`, never a fabricated row.
+    #[tokio::test]
+    async fn unregistered_name_is_none() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        assert!(db.skills_get("absent").await.expect("get").is_none());
+        assert!(db.skills_list(None).await.expect("list").items.is_empty());
+    }
+
+    /// List drains fully by default; an explicit limit truncates and reports it (SPEC §1.1.22).
+    #[tokio::test]
+    async fn list_drain_vs_limit_truncation() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        for i in 0..4 {
+            db.skills_set(&format!("skill{i}"), "body")
+                .await
+                .expect("set");
+        }
+        let all = db.skills_list(None).await.expect("all");
+        assert_eq!(all.items.len(), 4);
+        assert!(!all.truncated);
+        let capped = db.skills_list(Some(2)).await.expect("capped");
+        assert_eq!(capped.items.len(), 2);
+        assert!(capped.truncated);
+    }
+}

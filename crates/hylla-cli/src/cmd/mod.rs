@@ -64,8 +64,8 @@ pub enum Commands {
         #[command(subcommand)]
         action: ingest::IngestAction,
     },
-    /// Runs a skill against the graph.
-    Skill(skill::SkillArgs),
+    /// Skill surface: run a skill def against the graph, or install Hylla's usage skill.
+    Skill(skill::SkillCommand),
     /// Configuration inspection.
     Config {
         /// Which configuration action to run.
@@ -88,6 +88,7 @@ pub enum Commands {
 /// and `Ok(Some(report))` for every other subcommand, which `main.rs` then
 /// prints via [`Report::print`].
 pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
+    let json = cli.json;
     let config_path = cli.config.as_deref();
     // Startup probe (SPEC §14.3): one stderr warning iff legacy `.hylla/` data
     // sits unmigrated at the default location; advisory-only + silent otherwise
@@ -106,7 +107,17 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
                 retraction::run(config_path, args).await?,
             ))),
         },
-        Commands::Skill(args) => Ok(Some(Report::Skill(skill::run(config_path, args).await?))),
+        Commands::Skill(cmd) => match cmd.action {
+            skill::SkillAction::Run(args) => {
+                Ok(Some(Report::Skill(skill::run(config_path, args).await?)))
+            }
+            // `install` prints its own typed report (like `serve` returns None) — the shared
+            // `Report` seam's enum is out of this unit's file scope; see `SkillInstallReport`.
+            skill::SkillAction::Install(args) => {
+                skill::install(config_path, args, json).await?;
+                Ok(None)
+            }
+        },
         Commands::Config { action } => Ok(Some(Report::Config(config::run(config_path, action)?))),
         Commands::Data { action } => Ok(Some(Report::Migrate(data::run(config_path, action)?))),
         Commands::Trust(args) => Ok(Some(Report::Trust(trust::run(config_path, args).await?))),

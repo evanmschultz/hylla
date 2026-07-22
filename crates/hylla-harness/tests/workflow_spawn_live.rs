@@ -167,6 +167,7 @@ fn route(profile: hylla_harness::HarnessProfile, base_policy: Policy) -> AgentRo
         pin_tools: authority_upstream(),
         upstream: upstream_cmd(),
         credentials: SpawnCredentials::None,
+        extra_seed_files: Vec::new(),
     }
 }
 

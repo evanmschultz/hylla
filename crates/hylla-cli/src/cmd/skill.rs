@@ -9,11 +9,35 @@ use anyhow::Context;
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::Args;
 use hylla_model::{ArtifactRef, EdgeQuery, NodeId, Scope, SnapshotPredicate};
+use hylla_settings::SettingsDb;
 use hylla_skill::{GraphSource, ScopeRegistry, SkillDef, run_skill};
 use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
 use serde::Serialize;
 
 use crate::cmd::common;
+
+/// The `skill` subcommand tree: `run` a skill def against the graph, or `install` Hylla's
+/// generated usage skill (DL-88, SPEC §6.14).
+#[derive(Debug, Args)]
+pub struct SkillCommand {
+    /// Which skill action to run.
+    #[command(subcommand)]
+    pub action: SkillAction,
+}
+
+/// `hylla skill` actions.
+#[derive(Debug, clap::Subcommand)]
+pub enum SkillAction {
+    /// Run a skill definition TOML against the graph (group + findings + suggested_next +
+    /// unknowns — never a verdict).
+    Run(SkillArgs),
+    /// Render Hylla's onboarding usage skill, persist it to settings.db, and write it to an
+    /// explicit `--dest`.
+    Install(SkillInstallArgs),
+}
+
+/// The settings.db key + report name for the human onboarding usage skill.
+const ONBOARDING_SKILL_NAME: &str = "onboarding";
 
 /// CLI arguments for `hylla skill`.
 #[derive(Debug, Args)]
@@ -211,6 +235,156 @@ pub async fn run(config_path: Option<&Utf8Path>, args: SkillArgs) -> anyhow::Res
     })
 }
 
+/// CLI arguments for `hylla skill install`.
+#[derive(Debug, Args)]
+pub struct SkillInstallArgs {
+    /// Destination path to write the rendered onboarding skill to. REQUIRED — a missing
+    /// `--dest` is a clap error, never a silent default location (NO SILENT CAPS, and no
+    /// surprise write under `cwd`/the data dir).
+    #[arg(long)]
+    pub dest: Utf8PathBuf,
+}
+
+/// `hylla skill install`'s typed result — where the rendered skill was persisted + written,
+/// and its byte length. Serializable for `--json`.
+#[derive(Debug, Serialize)]
+pub struct SkillInstallReport {
+    /// The settings.db skill name (PK) the content was upserted under.
+    pub name: String,
+    /// The `--dest` the rendered skill was written to.
+    pub dest: String,
+    /// Byte length of the rendered content (same bytes at `dest` and in settings.db).
+    pub bytes: usize,
+    /// The settings.db path the canonical editable copy was persisted to.
+    pub settings_db: String,
+}
+
+impl SkillInstallReport {
+    /// Print the typed install result: pretty JSON under `--json`, else a human summary line.
+    ///
+    /// This command prints its OWN report (dispatch returns `Ok(None)`) rather than routing
+    /// through the shared [`crate::report::Report`] seam — that enum lives in `report.rs`,
+    /// outside this unit's file scope; `serve` already establishes the print-then-`None`
+    /// dispatch shape, so the deviation is contained + precedented.
+    pub fn print(&self, json: bool) {
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(self).expect("SkillInstallReport always serializes")
+            );
+        } else {
+            println!(
+                "installed usage skill '{}' ({} bytes) -> {} (persisted to {})",
+                self.name, self.bytes, self.dest, self.settings_db
+            );
+        }
+    }
+}
+
+/// Renders Hylla's onboarding usage skill (REAL generated content, never a stub — SPEC §6.14),
+/// persists the canonical editable copy to settings.db, and writes the same bytes to the
+/// explicit `--dest`. Prints a typed [`SkillInstallReport`] (`--json`-able) itself and returns
+/// `Ok(())` — dispatch maps this to `Ok(None)` (no shared `Report`).
+pub async fn install(
+    config_path: Option<&Utf8Path>,
+    args: SkillInstallArgs,
+    json: bool,
+) -> anyhow::Result<()> {
+    // The generated-content source of truth (hylla-mcp, above this crate — the CLI already deps
+    // it for `serve`; the harness layer may NOT, hence the opaque byte hand-off there).
+    let content = hylla_mcp::skills_content::render_onboarding_skill();
+
+    // Resolve the settings.db path (data-dir authority) but DO NOT persist yet. ORDER is
+    // load-bearing (S11): the user-visible --dest artifact must land DURABLY BEFORE we record
+    // the install in settings.db, so a failed dest write can never leave a settings.db row that
+    // claims an install which never reached disk (failed install ≠ no install).
+    let dirs = common::resolve_dirs(config_path)?;
+    let settings_db = dirs.settings_db.path.clone();
+
+    // (1) Write the rendered skill to --dest ATOMICALLY (temp + fsync + rename + parent fsync,
+    // S12): an interrupt/crash mid-write can never expose a truncated/partial dest — the rename
+    // publishes only the complete bytes, and a failure leaves dest at its prior contents or
+    // absent. Parent created if absent.
+    if let Some(parent) = args.dest.parent()
+        && !parent.as_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create parent directory for --dest {}", args.dest))?;
+    }
+    write_atomic(&args.dest, content.as_bytes())
+        .with_context(|| format!("write onboarding skill to {}", args.dest))?;
+
+    // (2) Only AFTER the dest is durably in place, persist the canonical editable copy to
+    // settings.db (parent created on a fresh install, mirroring `common::open_trust_gate`).
+    if let Some(parent) = settings_db.parent()
+        && !parent.as_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create parent directory for settings db {settings_db}"))?;
+    }
+    let db = SettingsDb::open(&settings_db)
+        .await
+        .with_context(|| format!("open settings db at {settings_db}"))?;
+    db.skills_set(ONBOARDING_SKILL_NAME, &content)
+        .await
+        .context("persist onboarding usage skill to settings.db")?;
+
+    SkillInstallReport {
+        name: ONBOARDING_SKILL_NAME.to_string(),
+        dest: args.dest.to_string(),
+        bytes: content.len(),
+        settings_db: settings_db.to_string(),
+    }
+    .print(json);
+    Ok(())
+}
+
+/// Durably publish `bytes` at `dest` with all-or-nothing visibility (S12): write a sibling temp
+/// file, `fsync` its contents, `rename` it over `dest` (atomic same-dir replace), then `fsync`
+/// the parent directory so the new dirent survives a crash. A failure at any step leaves `dest`
+/// either its prior contents or absent — NEVER a truncated/partial file. Sibling temp (same
+/// dir) keeps the rename atomic rather than a cross-device copy; the temp is cleaned up
+/// best-effort on error (it never becomes visible as `dest`, so no partial dest can leak).
+fn write_atomic(dest: &Utf8Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let parent = dest.parent().filter(|p| !p.as_str().is_empty());
+    let file_name = dest.file_name().unwrap_or("skill");
+    // Unique sibling temp name (pid + nanos) — avoids clobbering a concurrent installer's temp.
+    let tmp_name = format!(
+        ".{file_name}.tmp-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let tmp = match parent {
+        Some(p) => p.join(&tmp_name),
+        None => Utf8PathBuf::from(&tmp_name),
+    };
+
+    // Write + fsync the temp's contents in a closed scope so the handle is flushed before rename.
+    let write_result = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(tmp.as_std_path())?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    })();
+    if let Err(e) = write_result {
+        let _ = std::fs::remove_file(tmp.as_std_path()); // cleanup only; original error wins
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(tmp.as_std_path(), dest.as_std_path()) {
+        let _ = std::fs::remove_file(tmp.as_std_path()); // cleanup only; original error wins
+        return Err(e);
+    }
+    // fsync the parent dir so the rename (new dirent) is durable, not just cached.
+    if let Some(p) = parent {
+        std::fs::File::open(p.as_std_path())?.sync_all()?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use hylla_model::{
@@ -316,6 +490,123 @@ mod tests {
 
         assert_eq!(result.group.nodes, vec![a.core.id, b.core.id]);
         assert!(!result.group.truncated);
+    }
+
+    /// Acceptance (f): `skill install` writes the REAL rendered onboarding skill (non-stub) to
+    /// `--dest` AND persists the byte-exact copy to the settings.db resolved under the data root.
+    #[tokio::test]
+    async fn install_writes_real_render_to_dest_and_persists_to_settings_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let config = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
+        std::fs::write(
+            &config,
+            format!("data_dir = {:?}\n", root.to_str().unwrap()),
+        )
+        .unwrap();
+        let dest =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("out/onboarding.md")).unwrap();
+
+        install(Some(&config), SkillInstallArgs { dest: dest.clone() }, true)
+            .await
+            .expect("install");
+
+        let expected = hylla_mcp::skills_content::render_onboarding_skill();
+        // REAL render, non-stub: dest bytes equal the generated content (parent dir created too).
+        let on_disk = std::fs::read_to_string(dest.as_std_path()).unwrap();
+        assert_eq!(on_disk, expected, "dest holds the real rendered skill");
+        assert!(
+            on_disk.contains("Getting started with Hylla"),
+            "non-stub generated content"
+        );
+
+        // Persisted byte-exact to the settings.db under the resolved data root.
+        let settings_db = camino::Utf8PathBuf::from_path_buf(root.join("settings.db")).unwrap();
+        let db = SettingsDb::open(&settings_db)
+            .await
+            .expect("open settings.db");
+        let stored = db
+            .skills_get("onboarding")
+            .await
+            .expect("get")
+            .expect("persisted row");
+        assert_eq!(stored.content, expected, "settings.db copy is byte-exact");
+    }
+
+    /// S11: dest-first ordering means a FAILED dest write leaves NO settings.db row (failed
+    /// install ≠ recorded install). Inject failure via a read-only parent so the dest subdir
+    /// (and thus the dest) cannot be created; assert install errors and settings.db never
+    /// materializes an onboarding row.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn install_dest_write_failure_leaves_no_settings_db_row() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let config = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
+        std::fs::write(
+            &config,
+            format!("data_dir = {:?}\n", root.to_str().unwrap()),
+        )
+        .unwrap();
+
+        // Read-only parent → create_dir_all of the dest's subdir fails, so the dest write fails
+        // BEFORE any settings.db touch.
+        let ro = dir.path().join("readonly");
+        std::fs::create_dir(&ro).unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let dest = camino::Utf8PathBuf::from_path_buf(ro.join("sub/onboarding.md")).unwrap();
+
+        let err = install(Some(&config), SkillInstallArgs { dest }, true)
+            .await
+            .expect_err("dest write into a read-only dir must fail");
+        assert!(
+            err.chain()
+                .any(|c| c.to_string().contains("onboarding") || c.to_string().contains("--dest")),
+            "expected dest-write context in the error chain, got: {err:#}"
+        );
+
+        // Dest-first ordering proof: settings.db never came into existence (DB step unreached),
+        // so there is categorically no persisted onboarding row.
+        assert!(
+            !root.join("settings.db").exists(),
+            "failed dest write must not persist a settings.db (no DB row)"
+        );
+
+        // Restore perms so tempdir cleanup can remove the read-only dir.
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// S12: a successful install publishes the dest ATOMICALLY and leaves no `.tmp-*` residue —
+    /// the temp file is renamed away, never left beside the dest.
+    #[tokio::test]
+    async fn install_leaves_no_temp_residue_beside_dest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let config = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
+        std::fs::write(
+            &config,
+            format!("data_dir = {:?}\n", root.to_str().unwrap()),
+        )
+        .unwrap();
+        let out = dir.path().join("out");
+        let dest = camino::Utf8PathBuf::from_path_buf(out.join("onboarding.md")).unwrap();
+
+        install(Some(&config), SkillInstallArgs { dest: dest.clone() }, true)
+            .await
+            .expect("install");
+
+        assert!(dest.as_std_path().is_file(), "dest published");
+        let residue: Vec<_> = std::fs::read_dir(&out)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(
+            residue.is_empty(),
+            "no atomic-write temp residue left: {residue:?}"
+        );
     }
 
     #[tokio::test]

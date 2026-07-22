@@ -7,11 +7,12 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! Eight versions today (v1 base tables, v2 `trusted_paths`, v3
+//! Nine versions today (v1 base tables, v2 `trusted_paths`, v3
 //! `workflow_events`, v4 `lsp_servers`, v5 `trusted_paths.artifact_id`
 //! target-binding, v6 `trusted_paths.reserve_refs` + `.bound_durable`
 //! refcounted first-write reserves, v7 `gdd_sessions` identity registry, v8
-//! `gdd_sessions.generation` owner token). Each future change appends a `DDL_V{n}`
+//! `gdd_sessions.generation` owner token, v9 `usage_skills` harness usage-skill
+//! store — DL-88). Each future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
 //! later reshapes are new steps, never edits to an old block.
@@ -21,7 +22,7 @@ use libsql::Connection;
 use crate::SettingsError;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch`. The `user_version` stamp is a SEPARATE `execute_batch`
@@ -274,6 +275,21 @@ const DDL_V8: &str = r#"
 ALTER TABLE gdd_sessions ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;
 "#;
 
+/// The v9 DDL: the `usage_skills` table backing Hylla's harness usage-skill store (DL-88,
+/// SPEC §6.14 — "Hylla ships harness usage skills"). One row per skill `name` (PK), holding the
+/// rendered skill `content` (markdown, opaque to this crate) + `updated_at`. Purely ADDITIVE
+/// (`CREATE TABLE IF NOT EXISTS`, self-idempotent — no guarded ALTER), so a crash between the
+/// DDL and its `user_version` stamp re-runs cleanly. `hylla skill install` upserts the rendered
+/// onboarding skill here (the canonical editable copy) and also writes it to an explicit
+/// `--dest`. FROZEN once shipped.
+const DDL_V9: &str = r#"
+CREATE TABLE IF NOT EXISTS usage_skills (
+    name       TEXT PRIMARY KEY NOT NULL,
+    content    TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -372,7 +388,11 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
                     conn.execute_batch(DDL_V8).await?;
                 }
             }
-            // Unreachable while SCHEMA_VERSION == 8: every gap has a step above.
+            8 => {
+                // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+                conn.execute_batch(DDL_V9).await?;
+            }
+            // Unreachable while SCHEMA_VERSION == 9: every gap has a step above.
             other => {
                 return Err(SettingsError::CorruptRow(format!(
                     "no migration step from schema version {other}"
@@ -457,8 +477,8 @@ mod tests {
         .await
         .expect("seed legacy row");
 
-        migrate(&conn).await.expect("migrate 4 -> 8");
-        assert_eq!(user_version(&conn).await.expect("uv"), 8);
+        migrate(&conn).await.expect("migrate 4 -> 9");
+        assert_eq!(user_version(&conn).await.expect("uv"), 9);
         for col in ["artifact_id", "reserve_refs", "bound_durable"] {
             assert!(
                 column_exists(&conn, "trusted_paths", col)
@@ -488,7 +508,7 @@ mod tests {
         // Idempotent re-run: no guarded ALTER re-fires (would raise "duplicate
         // column"), so a second migrate is a clean no-op.
         migrate(&conn).await.expect("re-migrate is idempotent");
-        assert_eq!(user_version(&conn).await.expect("uv2"), 8);
+        assert_eq!(user_version(&conn).await.expect("uv2"), 9);
     }
 
     /// F2 point-7 upgrade lock: a real v5-shaped db (`user_version = 5`, base +
@@ -521,8 +541,8 @@ mod tests {
         .await
         .expect("seed bound v5 row");
 
-        migrate(&conn).await.expect("migrate 5 -> 8");
-        assert_eq!(user_version(&conn).await.expect("uv"), 8);
+        migrate(&conn).await.expect("migrate 5 -> 9");
+        assert_eq!(user_version(&conn).await.expect("uv"), 9);
 
         // Bound row survives; `reserve_refs` defaults to 0, but `bound_durable`
         // backfills to 1 — a v5 binding is a real prior claim, so it is durable by
@@ -583,8 +603,8 @@ mod tests {
         .await
         .expect("seed legacy v7 pin");
 
-        migrate(&conn).await.expect("migrate 7 -> 8");
-        assert_eq!(user_version(&conn).await.expect("uv"), 8);
+        migrate(&conn).await.expect("migrate 7 -> 9");
+        assert_eq!(user_version(&conn).await.expect("uv"), 9);
         assert!(
             column_exists(&conn, "gdd_sessions", "generation")
                 .await
@@ -607,6 +627,69 @@ mod tests {
         assert_eq!(generation, 0, "generation backfills to 0 for a pre-v8 pin");
 
         migrate(&conn).await.expect("re-migrate is idempotent");
-        assert_eq!(user_version(&conn).await.expect("uv2"), 8);
+        assert_eq!(user_version(&conn).await.expect("uv2"), 9);
+    }
+
+    /// DL-88 upgrade lock (acceptance d): a real v8-shaped db (`user_version = 8`, every table
+    /// through `gdd_sessions.generation`) carrying pre-existing rows migrates UP to v9 —
+    /// `usage_skills` MATERIALIZES additively, the pre-existing data is INTACT, and a second
+    /// `migrate` is an idempotent no-op (the CREATE-IF-NOT-EXISTS never double-fails).
+    #[tokio::test]
+    async fn v8_file_migrates_to_v9_adds_usage_skills_data_intact() {
+        let db = Builder::new_local(":memory:").build().await.expect("build");
+        let conn = db.connect().expect("connect");
+
+        for ddl in [
+            DDL_V1,
+            DDL_V2,
+            DDL_V3,
+            DDL_V4,
+            DDL_V5,
+            DDL_V6_REFS,
+            DDL_V6_DURABLE,
+            DDL_V7,
+            DDL_V8,
+        ] {
+            conn.execute_batch(ddl).await.expect("v1..v8 ddl");
+        }
+        conn.execute_batch("PRAGMA user_version = 8")
+            .await
+            .expect("stamp 8");
+        // Seed a pre-upgrade row in an unrelated table — must survive the additive step.
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) \
+             VALUES ('probe', '\"kept\"', '2020-01-01T00:00:00Z')",
+            (),
+        )
+        .await
+        .expect("seed settings row");
+
+        migrate(&conn).await.expect("migrate 8 -> 9");
+        assert_eq!(user_version(&conn).await.expect("uv"), 9);
+
+        // usage_skills now exists.
+        let mut t = conn
+            .query(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='usage_skills'",
+                (),
+            )
+            .await
+            .expect("query master");
+        assert!(
+            t.next().await.expect("row").is_some(),
+            "usage_skills created"
+        );
+
+        // Pre-existing data intact across the upgrade.
+        let mut r = conn
+            .query("SELECT value FROM settings WHERE key = 'probe'", ())
+            .await
+            .expect("query settings");
+        let row = r.next().await.expect("next").expect("probe row survives");
+        let value: String = row.get(0).expect("value");
+        assert_eq!(value, "\"kept\"", "pre-v9 data preserved");
+
+        migrate(&conn).await.expect("re-migrate is idempotent");
+        assert_eq!(user_version(&conn).await.expect("uv2"), 9);
     }
 }

@@ -8,8 +8,9 @@
 //! a `SpawnSpec` can be built from (type-state: `RunDir` has no such constructor, so spawning
 //! against an unseeded/partially-written tree is a compile error, not a runtime check).
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs::File;
 use std::io::ErrorKind;
 use thiserror::Error;
@@ -277,6 +278,66 @@ impl SeededRunDir {
         self.inner.clone()
     }
 
+    /// Materialize every caller-supplied [`ExtraSeedFile`] DURABLY under the seeded run tree,
+    /// BEFORE any process spawn (DL-88 usage-skills wiring, SPEC §6.14 / §14.1). Each file's
+    /// [`ExtraSeedFile::dest`] is RunDir-relative and CONTAINMENT-checked against the run root —
+    /// an absolute dest or any `..` escape is a typed fail-loud [`ExtraSeedError`], never a write
+    /// outside the isolated tree. Content is OPAQUE bytes (a rendered usage skill, an
+    /// agent-protocol doc) — this crate never interprets it, so `hylla-harness` carries NO
+    /// `hylla-mcp` dependency (the renderer lives ABOVE the harness layer). Parents are created,
+    /// then — BEFORE any write — the resolved parent is canonicalized and fail-loud rejected
+    /// unless it stays inside the run root, and a symlink at the leaf is refused (S9: lexical
+    /// containment cannot see a pre-existing/raced symlink component that would redirect the
+    /// write outside the isolated tree). Bytes are then written and the file PLUS every
+    /// directory created along the way (root..=parent, grandparents included — S10) are fsynced
+    /// so the harness reads a complete, durable file at spawn.
+    pub async fn seed_extra(&self, files: &[ExtraSeedFile]) -> Result<(), ExtraSeedError> {
+        use tokio::io::AsyncWriteExt as _;
+
+        let root = self.inner.root();
+        for f in files {
+            let dest = contained_dest(root, &f.dest)?;
+            let io = |source: std::io::Error| ExtraSeedError::Io {
+                path: dest.clone(),
+                source,
+            };
+            if let Some(parent) = dest.parent() {
+                tokio::fs::create_dir_all(parent.as_std_path())
+                    .await
+                    .map_err(|source| ExtraSeedError::Io {
+                        path: parent.to_path_buf(),
+                        source,
+                    })?;
+                // S9: lexical containment cannot see symlinks. Canonicalize the just-created
+                // parent and fail loud unless it stays inside the run root — a pre-existing or
+                // raced symlink component can never redirect the write outside the tree.
+                ensure_within_root(root, parent)?;
+            }
+            // S9 leaf guard: refuse a symlink at the final component (create+truncate would
+            // write straight THROUGH it to an outside target, past the parent check above).
+            reject_symlink_leaf(&dest, root)?;
+            let mut file = tokio::fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(dest.as_std_path())
+                .await
+                .map_err(io)?;
+            file.write_all(&f.bytes).await.map_err(io)?;
+            file.sync_all().await.map_err(io)?;
+            // fsync the WHOLE created dir chain (root..=parent) so every new dirent — grandparents
+            // included (S10) — is durable before spawn, not just the leaf parent.
+            if let Some(parent) = dest.parent() {
+                fsync_dir_chain(root, parent).map_err(|e| match e {
+                    RunDirError::Fsync { path, source } => ExtraSeedError::Io { path, source },
+                    // fsync_dir only ever yields Fsync; map defensively without a panic.
+                    other => io(std::io::Error::other(other.to_string())),
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     /// Explicit GC: remove the entire run tree now, typed-`Result`. Consumes `self` — no
     /// further use of this run dir is reachable afterward. `Drop` still fires on the way out
     /// (best-effort re-remove); see the `Drop` impl for why that's harmless.
@@ -330,6 +391,172 @@ impl From<&SeededRunDir> for SpawnSpec {
             env: BTreeMap::new(),
         }
     }
+}
+
+/// One extra file the caller seeds into a run tree BEFORE spawn (DL-88 usage-skills wiring,
+/// SPEC §6.14). `dest` is RunDir-RELATIVE (joined under the seeded root, per-harness convention
+/// composed off the layout helpers — e.g. `claude/…`, `workspace/…`); `bytes` are OPAQUE
+/// content the harness never interprets (a rendered onboarding/agent-protocol skill). Opaque by
+/// design so `hylla-harness` NEVER depends on `hylla-mcp` — the content renderer sits above this
+/// layer and hands finished bytes down.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ExtraSeedFile {
+    /// RunDir-relative destination (never absolute, never `..`-escaping — enforced at seed).
+    pub dest: Utf8PathBuf,
+    /// Opaque file bytes written verbatim (not a path, not interpreted here).
+    pub bytes: Vec<u8>,
+}
+
+impl fmt::Debug for ExtraSeedFile {
+    /// Print `dest` + byte length only — the content may be large (a full skill doc); dumping
+    /// it into Debug/logs is noise, and keeping it out is defensive even though it is non-secret.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExtraSeedFile")
+            .field("dest", &self.dest)
+            .field("bytes", &format_args!("<{} bytes>", self.bytes.len()))
+            .finish()
+    }
+}
+
+/// Typed [`SeededRunDir::seed_extra`] failures — one variant per fail-loud reject reason plus a
+/// wrapped I/O error, so callers branch on kind instead of string-matching (HYLLA.md §8).
+#[derive(Debug, Error)]
+pub enum ExtraSeedError {
+    /// The dest was ABSOLUTE — an extra seed dest MUST be RunDir-relative so it can never point
+    /// outside the isolated tree. Fail-loud (§14.1 isolation-by-construction).
+    #[error("extra-seed dest {dest} must be run-dir-relative, got an absolute path")]
+    AbsoluteDest {
+        /// The offending absolute dest as supplied.
+        dest: Utf8PathBuf,
+    },
+    /// The dest, resolved lexically, ESCAPED the run root (a `..` component climbed out). Refused
+    /// rather than written outside the isolated tree.
+    #[error("extra-seed dest {dest} escapes the run root {root}")]
+    EscapesRoot {
+        /// The offending relative dest.
+        dest: Utf8PathBuf,
+        /// The run root it escaped.
+        root: Utf8PathBuf,
+    },
+    /// A path COMPONENT resolved — through a symlink — OUTSIDE the run root, OR the leaf dest
+    /// already exists as a symlink. The lexical [`contained_dest`] check cannot see symlinks, so
+    /// this post-`create_dir_all` canonicalization + leaf guard (S9) is the fail-loud backstop:
+    /// seed bytes never land outside the isolated tree even under a pre-existing or raced symlink.
+    #[error("extra-seed dest {dest} resolves through a symlink outside the run root {root}")]
+    SymlinkEscape {
+        /// The offending path (resolved parent, or the symlinked leaf).
+        dest: Utf8PathBuf,
+        /// The run root it escaped.
+        root: Utf8PathBuf,
+    },
+    /// Creating/writing/fsyncing the contained dest failed.
+    #[error("extra-seed io at {path}: {source}")]
+    Io {
+        /// The path whose fs op failed.
+        path: Utf8PathBuf,
+        /// The underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Resolve a RunDir-relative `dest` under `root`, REJECTING escapes lexically (no filesystem
+/// touch, so a symlink cannot race the check — and a freshly-seeded run tree has none anyway).
+/// An absolute dest (`RootDir`/`Prefix`) is [`ExtraSeedError::AbsoluteDest`]; any `..`
+/// ([`Utf8Component::ParentDir`]) is [`ExtraSeedError::EscapesRoot`]; `.` is skipped; normal
+/// segments are appended. The returned path is always inside `root`.
+fn contained_dest(root: &Utf8Path, dest: &Utf8Path) -> Result<Utf8PathBuf, ExtraSeedError> {
+    let mut out = root.to_path_buf();
+    for comp in dest.components() {
+        match comp {
+            Utf8Component::Normal(seg) => out.push(seg),
+            Utf8Component::CurDir => {}
+            Utf8Component::ParentDir => {
+                return Err(ExtraSeedError::EscapesRoot {
+                    dest: dest.to_path_buf(),
+                    root: root.to_path_buf(),
+                });
+            }
+            Utf8Component::RootDir | Utf8Component::Prefix(_) => {
+                return Err(ExtraSeedError::AbsoluteDest {
+                    dest: dest.to_path_buf(),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Post-`create_dir_all` symlink guard (S9): [`contained_dest`] is lexical-only and cannot see a
+/// pre-existing or race-planted symlink COMPONENT that would redirect the write outside the run
+/// tree. Canonicalize both `root` and `parent` (resolving every symlink + `..`) and fail loud
+/// with [`ExtraSeedError::SymlinkEscape`] unless the resolved parent stays inside the resolved
+/// root — establishing the invariant that seed bytes can never land outside the run tree.
+fn ensure_within_root(root: &Utf8Path, parent: &Utf8Path) -> Result<(), ExtraSeedError> {
+    let canon_root = root
+        .as_std_path()
+        .canonicalize()
+        .map_err(|source| ExtraSeedError::Io {
+            path: root.to_path_buf(),
+            source,
+        })?;
+    let canon_parent =
+        parent
+            .as_std_path()
+            .canonicalize()
+            .map_err(|source| ExtraSeedError::Io {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+    if !canon_parent.starts_with(&canon_root) {
+        return Err(ExtraSeedError::SymlinkEscape {
+            dest: parent.to_path_buf(),
+            root: root.to_path_buf(),
+        });
+    }
+    Ok(())
+}
+
+/// Leaf-component symlink guard (S9): opening `dest` with create+truncate would FOLLOW a symlink
+/// at the final path component, writing straight through it to an outside target — past the
+/// canonicalized-parent check (which only covers directory components). If `dest` already exists
+/// as a symlink, refuse fail-loud rather than follow it. Absent (`NotFound`) = the normal create
+/// path; a real file/dir = safe to open/truncate.
+fn reject_symlink_leaf(dest: &Utf8Path, root: &Utf8Path) -> Result<(), ExtraSeedError> {
+    match std::fs::symlink_metadata(dest.as_std_path()) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(ExtraSeedError::SymlinkEscape {
+            dest: dest.to_path_buf(),
+            root: root.to_path_buf(),
+        }),
+        Ok(_) => Ok(()),
+        Err(source) if source.kind() == ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(ExtraSeedError::Io {
+            path: dest.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// fsync every directory from `root` (inclusive) down to `parent` (inclusive) so ALL dirents
+/// `create_dir_all` may have minted — grandparents included (S10), not just the leaf parent —
+/// are durable before spawn. `parent` is guaranteed inside `root` (containment + the
+/// [`ensure_within_root`] guard ran), so walking `parent`'s ancestors terminates exactly at
+/// `root`. fsyncing an already-durable dir is harmless/idempotent, so the whole chain is walked
+/// rather than tracking which levels were freshly created. root→leaf order = parents-before-children.
+fn fsync_dir_chain(root: &Utf8Path, parent: &Utf8Path) -> Result<(), RunDirError> {
+    let mut chain: Vec<&Utf8Path> = Vec::new();
+    let mut cur = Some(parent);
+    while let Some(p) = cur {
+        chain.push(p);
+        if p == root {
+            break;
+        }
+        cur = p.parent();
+    }
+    for dir in chain.into_iter().rev() {
+        fsync_dir(dir)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -461,6 +688,202 @@ mod tests {
         assert!(!root.exists());
         // No panic/debug_assert trip on the second (Drop-driven) removal attempt above —
         // NotFound is the expected, swallowed case.
+    }
+
+    #[tokio::test]
+    async fn seed_extra_materializes_opaque_bytes_at_relative_dest_durably_before_spawn() {
+        // Acceptance (a): extra seed bytes land at the per-harness RunDir-relative dest, fully
+        // written + fsynced, so a spawn can read a complete file.
+        let (_tmp, base) = base();
+        let seeded = RunDir::new(&base, "run-extra-a")
+            .seed()
+            .await
+            .expect("seed");
+        let content = b"# Getting started with Hylla (generated)\n".to_vec();
+        let files = vec![
+            ExtraSeedFile {
+                dest: Utf8PathBuf::from("claude/skills/onboarding.md"),
+                bytes: content.clone(),
+            },
+            ExtraSeedFile {
+                dest: Utf8PathBuf::from("workspace/AGENTS.md"),
+                bytes: b"protocol".to_vec(),
+            },
+        ];
+        seeded.seed_extra(&files).await.expect("seed_extra");
+
+        let onboarding = seeded.root().join("claude/skills/onboarding.md");
+        assert!(onboarding.is_file(), "extra seed file materialized");
+        assert_eq!(
+            tokio::fs::read(onboarding.as_std_path())
+                .await
+                .expect("read"),
+            content,
+            "opaque bytes are byte-exact"
+        );
+        assert!(seeded.root().join("workspace/AGENTS.md").is_file());
+    }
+
+    #[tokio::test]
+    async fn seed_extra_rejects_parent_dir_escape_fail_loud() {
+        // Acceptance (b): a `..` dest that would climb out of the run root is a typed reject,
+        // and nothing is written outside the tree.
+        let (_tmp, base) = base();
+        let seeded = RunDir::new(&base, "run-extra-b")
+            .seed()
+            .await
+            .expect("seed");
+        let err = seeded
+            .seed_extra(&[ExtraSeedFile {
+                dest: Utf8PathBuf::from("../escapee.txt"),
+                bytes: b"x".to_vec(),
+            }])
+            .await
+            .expect_err("escape must be refused");
+        assert!(
+            matches!(err, ExtraSeedError::EscapesRoot { .. }),
+            "got {err:?}"
+        );
+        // The sibling path the escape targeted was never created.
+        assert!(!seeded.root().join("../escapee.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn seed_extra_rejects_absolute_dest_fail_loud() {
+        // Acceptance (b) sibling: an absolute dest cannot point inside the isolated tree by
+        // construction — refused typed rather than followed.
+        let (_tmp, base) = base();
+        let seeded = RunDir::new(&base, "run-extra-c")
+            .seed()
+            .await
+            .expect("seed");
+        let err = seeded
+            .seed_extra(&[ExtraSeedFile {
+                dest: Utf8PathBuf::from("/etc/evil"),
+                bytes: b"x".to_vec(),
+            }])
+            .await
+            .expect_err("absolute dest must be refused");
+        assert!(
+            matches!(err, ExtraSeedError::AbsoluteDest { .. }),
+            "got {err:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn seed_extra_rejects_symlinked_parent_escape_fail_loud() {
+        // S9: a pre-existing symlink at a PARENT component (claude/skills -> outside) would
+        // redirect the write outside the run tree despite lexical containment. The canonicalized
+        // parent guard rejects it fail-loud and nothing lands in the outside target.
+        let (_tmp, base) = base();
+        let seeded = RunDir::new(&base, "run-extra-symlink-parent")
+            .seed()
+            .await
+            .expect("seed");
+        let outside = tempfile::tempdir().expect("outside tempdir");
+        let link = seeded.root().join("claude").join("skills");
+        std::os::unix::fs::symlink(outside.path(), link.as_std_path()).expect("symlink");
+
+        let err = seeded
+            .seed_extra(&[ExtraSeedFile {
+                dest: Utf8PathBuf::from("claude/skills/onboarding.md"),
+                bytes: b"escape".to_vec(),
+            }])
+            .await
+            .expect_err("symlinked parent escape must be refused");
+        assert!(
+            matches!(err, ExtraSeedError::SymlinkEscape { .. }),
+            "got {err:?}"
+        );
+        assert!(
+            !outside.path().join("onboarding.md").exists(),
+            "no bytes escaped the run tree through the parent symlink"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn seed_extra_rejects_symlinked_leaf_escape_fail_loud() {
+        // S9 leaf: dest itself is a symlink to an outside file; create+truncate must NOT follow
+        // it. The leaf guard refuses fail-loud and the outside target is never written.
+        let (_tmp, base) = base();
+        let seeded = RunDir::new(&base, "run-extra-symlink-leaf")
+            .seed()
+            .await
+            .expect("seed");
+        let outside = tempfile::tempdir().expect("outside tempdir");
+        let target = outside.path().join("victim.md");
+        let link = seeded.root().join("claude").join("evil.md");
+        std::os::unix::fs::symlink(&target, link.as_std_path()).expect("symlink");
+
+        let err = seeded
+            .seed_extra(&[ExtraSeedFile {
+                dest: Utf8PathBuf::from("claude/evil.md"),
+                bytes: b"escape".to_vec(),
+            }])
+            .await
+            .expect_err("symlinked leaf escape must be refused");
+        assert!(
+            matches!(err, ExtraSeedError::SymlinkEscape { .. }),
+            "got {err:?}"
+        );
+        assert!(
+            !target.exists(),
+            "no bytes written through the leaf symlink"
+        );
+    }
+
+    #[tokio::test]
+    async fn seed_extra_deep_nested_dest_fsyncs_whole_created_chain() {
+        // S10: create+fsync must cover grandparent dirents, not just the leaf parent. A deep
+        // dest exercises fsync_dir_chain over every newly-created level (a fsync failure on any
+        // level would surface as a typed Io error here); the file + all intermediates persist.
+        let (_tmp, base) = base();
+        let seeded = RunDir::new(&base, "run-extra-deep")
+            .seed()
+            .await
+            .expect("seed");
+        seeded
+            .seed_extra(&[ExtraSeedFile {
+                dest: Utf8PathBuf::from("workspace/a/b/c/deep.md"),
+                bytes: b"deep".to_vec(),
+            }])
+            .await
+            .expect("seed_extra deep");
+
+        let f = seeded.root().join("workspace/a/b/c/deep.md");
+        assert!(f.is_file(), "deep dest materialized");
+        for d in ["workspace/a", "workspace/a/b", "workspace/a/b/c"] {
+            assert!(
+                seeded.root().join(d).is_dir(),
+                "intermediate dir {d} created"
+            );
+        }
+        assert_eq!(
+            tokio::fs::read(f.as_std_path()).await.expect("read"),
+            b"deep"
+        );
+    }
+
+    /// Acceptance (c): the harness crate MUST NOT depend on `hylla-mcp` (the skill-content
+    /// renderer) nor `hylla-settings` (config store) — extra-seed content is opaque bytes handed
+    /// down, so neither edge exists. A manifest read (not a link probe) locks the boundary.
+    #[test]
+    fn manifest_has_no_mcp_or_settings_dependency() {
+        let manifest = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
+            .expect("read hylla-harness Cargo.toml");
+        // Match the actual path-DEPENDENCY reference (`{ path = "../hylla-mcp" }`), NOT a bare
+        // crate-name substring — the manifest's own doc comment legitimately NAMES both crates
+        // ("no hylla-settings dep …"), so a substring check would false-positive on the comment.
+        assert!(
+            !manifest.contains("../hylla-mcp"),
+            "hylla-harness must not depend on hylla-mcp (opaque-content boundary)"
+        );
+        assert!(
+            !manifest.contains("../hylla-settings"),
+            "hylla-harness must not depend on hylla-settings (H8 typed-serde boundary)"
+        );
     }
 
     // No-env-reads is checked externally: `rg 'std::env' src/rundir.rs` = zero real reads

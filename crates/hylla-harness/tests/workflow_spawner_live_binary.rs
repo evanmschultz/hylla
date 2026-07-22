@@ -176,6 +176,7 @@ fn claude_route(home: &Utf8PathBuf, api_key: String) -> AgentRoute {
             env: vec![],
         },
         credentials: SpawnCredentials::None,
+        extra_seed_files: Vec::new(),
     }
 }
 

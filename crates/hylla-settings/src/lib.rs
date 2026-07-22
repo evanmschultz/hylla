@@ -27,6 +27,7 @@ mod migrate;
 mod prompt;
 mod session;
 mod settings;
+mod skills;
 mod trust;
 mod util;
 mod workflow;
@@ -39,6 +40,7 @@ pub use migrate::SCHEMA_VERSION;
 pub use prompt::PromptTemplate;
 pub use session::SessionBind;
 pub use settings::SettingEntry;
+pub use skills::UsageSkill;
 pub use trust::{Acquired, TrustBinding, TrustDecision, TrustKind, TrustedPath};
 pub use util::Listing;
 pub use workflow::WorkflowDef;
@@ -94,8 +96,8 @@ mod tests {
     use super::*;
 
     /// Acceptance (a): a fresh open migrates through every step to
-    /// `user_version = SCHEMA_VERSION` (v6), creating all base + trust +
-    /// event-log + lsp tables, and re-opening the same file is idempotent.
+    /// `user_version = SCHEMA_VERSION` (v9), creating all base + trust +
+    /// event-log + lsp + usage-skill tables, and re-opening the same file is idempotent.
     #[tokio::test]
     async fn fresh_open_creates_tables_at_current_version() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -106,7 +108,7 @@ mod tests {
 
         let v = pragma_user_version(&db).await;
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(v, 8);
+        assert_eq!(v, 9);
 
         for table in [
             "settings",
@@ -117,6 +119,7 @@ mod tests {
             "workflow_events",
             "lsp_servers",
             "gdd_sessions",
+            "usage_skills",
         ] {
             let mut rows = db
                 .conn()
@@ -156,7 +159,7 @@ mod tests {
             err,
             SettingsError::UnsupportedSchemaVersion {
                 found: 999,
-                supported: 8
+                supported: 9
             }
         ));
     }
@@ -188,9 +191,9 @@ mod tests {
             .expect("seed v1");
         }
 
-        // Open migrates 1 -> 8 (through the v2..v8 steps).
+        // Open migrates 1 -> 9 (through the v2..v9 steps).
         let db = SettingsDb::open(&path).await.expect("open v1 file");
-        assert_eq!(pragma_user_version(&db).await, 8);
+        assert_eq!(pragma_user_version(&db).await, 9);
 
         // trusted_paths now exists and the trust API works.
         db.trust_set(
@@ -220,9 +223,9 @@ mod tests {
             server
         );
 
-        // Re-open: idempotent no-op, still v8, data preserved.
+        // Re-open: idempotent no-op, still v9, data preserved.
         let db2 = SettingsDb::open(&path).await.expect("reopen");
-        assert_eq!(pragma_user_version(&db2).await, 8);
+        assert_eq!(pragma_user_version(&db2).await, 9);
         assert_eq!(
             db2.trust_check("/seed/repo/y").await.expect("check2"),
             crate::TrustDecision::Trusted

@@ -69,7 +69,7 @@ use crate::profile::HarnessProfile;
 use crate::promote::{
     PromoteError, RecoveryReport, promote_on_completion, recover_pending_promotions,
 };
-use crate::rundir::{RunDir, RunDirError, SeededRunDir};
+use crate::rundir::{ExtraSeedError, ExtraSeedFile, RunDir, RunDirError, SeededRunDir};
 use crate::seed::{SensitiveCopyError, SpawnCredentials};
 use crate::spawn::{SpawnEngine, SpawnError};
 
@@ -106,6 +106,12 @@ pub struct AgentRoute {
     pub upstream: UpstreamCommand,
     /// Spawn-time auth (NON-serialized; redacted Debug) reconciled by the adapter.
     pub credentials: SpawnCredentials,
+    /// Extra OPAQUE files seeded into the run tree BEFORE spawn (DL-88 usage-skills wiring,
+    /// SPEC §6.14): rendered onboarding/agent-protocol skills the caller (a wiring crate that
+    /// MAY dep `hylla-mcp`) rendered and handed down as bytes. This crate stays content-agnostic
+    /// (no `hylla-mcp` edge). Empty = no extra seeds. Each dest is RunDir-relative and
+    /// containment-checked at [`SeededRunDir::seed_extra`].
+    pub extra_seed_files: Vec<ExtraSeedFile>,
 }
 
 /// Typed spawner failures across the mint→seed→spawn→promote lifecycle. Each is
@@ -145,6 +151,10 @@ pub enum WorkflowSpawnError {
     /// Materializing a credential copy failed.
     #[error("credential copy: {0}")]
     Credential(#[from] SensitiveCopyError),
+    /// Seeding an extra opaque file (usage skill) into the run tree failed — a containment
+    /// reject (absolute/`..`-escaping dest) or an I/O error, fail-loud BEFORE spawn.
+    #[error("extra seed: {0}")]
+    ExtraSeed(#[from] ExtraSeedError),
     /// The spawn engine failed before a terminal disposition (exec/io/teardown).
     #[error("spawn engine: {0}")]
     Engine(#[from] SpawnError),
@@ -271,6 +281,14 @@ async fn spawn_one(
     let child_run_id = Uuid::now_v7().to_string();
     let seeded = RunDir::new(&base, child_run_id.clone())
         .seed()
+        .await
+        .map_err(as_spawn)?;
+
+    // (2b) Seed the route's extra OPAQUE files (rendered usage skills, DL-88) into the run tree
+    // DURABLY, still in the seed leg BEFORE any process is spawned. A containment reject
+    // (absolute/`..`-escaping dest) returns early ⇒ `seeded` Drop-GCs (no process ever ran).
+    seeded
+        .seed_extra(&route.extra_seed_files)
         .await
         .map_err(as_spawn)?;
 
