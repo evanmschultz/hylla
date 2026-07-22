@@ -22,6 +22,7 @@ import type {
   ArtifactRef,
   ArtifactSummary,
   EnrichmentCoverage,
+  ModelSettingWire,
   HarnessAuthMode,
   HarnessOutputMode,
   HarnessProfile,
@@ -203,6 +204,18 @@ export interface HyllaClient {
   promptUpsert(nodeType: string, action: string, template: string): Promise<void>;
   /** Deletes the template for `(node_type, action)` (idempotent from the FE's view). */
   promptDelete(nodeType: string, action: string): Promise<void>;
+  /** Every stored per-algo model setting, `algo_id`-keyed + fully drained (§7.7/§5.4). */
+  modelSettingsList(): Promise<ModelSettingWire[]>;
+  /**
+   * Upserts a per-algo model setting (upsert on `algo_id`). The backend
+   * `validate(algo_id)` runs BEFORE the write — an out-of-domain effort/fallback
+   * token, `<= 0` cap, or non-canonical `algo_id` fails loud (typed 4xx / IPC
+   * Err) with NOTHING persisted; the detail rides through in the raised
+   * {@link HyllaClientError}'s message, never swallowed.
+   */
+  modelSettingsUpsert(setting: ModelSettingWire): Promise<void>;
+  /** Deletes the setting for `algoId` (idempotent from the FE's view). */
+  modelSettingsDelete(algoId: string): Promise<void>;
   /**
    * Replays durable workflow events with `id > after` (or from the start when
    * `after` is omitted / `"0"`), optionally scoped to one `runId`, `id`-ordered
@@ -402,6 +415,42 @@ class HyllaTransportClient implements HyllaClient {
     await httpRequest<null>(t.baseUrl, "/prompt", {
       method: "DELETE",
       query: { node_type: nodeType, action },
+    });
+  }
+
+  async modelSettingsList(): Promise<ModelSettingWire[]> {
+    const t = this.transport;
+    // Wire shape is fixed; the byte-exact `setting` payload passes straight
+    // through — the backend already validated it on write, so no re-narrow on read.
+    return t.kind === "tauri"
+      ? tauriInvoke<ModelSettingWire[]>("hylla_model_settings_list")
+      : httpRequest<ModelSettingWire[]>(t.baseUrl, "/model_settings");
+  }
+
+  async modelSettingsUpsert(setting: ModelSettingWire): Promise<void> {
+    const t = this.transport;
+    if (t.kind === "tauri") {
+      // Tauri `hylla_model_settings_upsert` takes the wire under a `setting` arg.
+      await tauriInvoke("hylla_model_settings_upsert", { setting });
+      return;
+    }
+    // devserver: `POST /model_settings` with the wire as the body (204 on success;
+    // an invalid payload is a fail-loud 400 → typed http error, never swallowed).
+    await httpRequest<null>(t.baseUrl, "/model_settings", { body: setting });
+  }
+
+  async modelSettingsDelete(algoId: string): Promise<void> {
+    const t = this.transport;
+    if (t.kind === "tauri") {
+      // Returns removed/already-absent bool — discarded (idempotent-delete view).
+      // camelCase `algoId` is snake_cased to `algo_id` by the invoke bridge.
+      await tauriInvoke<boolean>("hylla_model_settings_delete", { algoId });
+      return;
+    }
+    // devserver: `DELETE /model_settings?algo_id=<id>` (204 removed / 404 absent → http err).
+    await httpRequest<null>(t.baseUrl, "/model_settings", {
+      method: "DELETE",
+      query: { algo_id: algoId },
     });
   }
 

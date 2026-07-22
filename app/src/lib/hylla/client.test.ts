@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { createHyllaClient } from "./client";
 import { HyllaClientError } from "./transport";
-import { WORKFLOW_EVENT_NAMES, type GraphViewQuery, type Scope } from "./types";
+import {
+  WORKFLOW_EVENT_NAMES,
+  type GraphViewQuery,
+  type ModelSettingWire,
+  type Scope,
+} from "./types";
 
 // Mock the Tauri IPC bridge so the forced-`tauri` transport arm is exercisable
 // under node (vitest) — the module binds `invoke` at import, so the mock must be
@@ -170,6 +175,158 @@ describe("workflowEvents client seam (offline)", () => {
       limit: 5,
     });
     expect(page.truncated).toBe(false);
+  });
+});
+
+/**
+ * Acceptance (Em4d): the model-settings client seam dispatches BOTH transport
+ * arms to the correct route/command with the frozen wire shape, and a backend
+ * 4xx / IPC `Err` surfaces as a typed {@link HyllaClientError} carrying the
+ * message — never swallowed (HYLLA.md §9 error-surface rule). Offline (fetch +
+ * invoke stubbed at the transport boundary — not a behavioral backend).
+ */
+describe("modelSettings client seam (offline)", () => {
+  const invokeMock = vi.mocked(invoke);
+  afterEach(() => {
+    vi.restoreAllMocks();
+    invokeMock.mockReset();
+  });
+
+  const wire: ModelSettingWire = {
+    algo_id: "summary",
+    setting: { model: "openai/gpt-x", reasoning_effort: "low" },
+    updated_at: 0,
+  };
+
+  // --- http arm --------------------------------------------------------------
+  it("http list targets GET /model_settings and returns the drained rows", async () => {
+    let captured: { url: URL; method: string } | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      captured = { url: new URL(String(input)), method: init?.method ?? "GET" };
+      return new Response(JSON.stringify([wire]), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    const rows = await client.modelSettingsList();
+    expect(captured?.url.pathname).toBe("/model_settings");
+    expect(captured?.method).toBe("GET");
+    expect(rows).toEqual([wire]);
+  });
+
+  it("http upsert POSTs the wire body to /model_settings and resolves on 204", async () => {
+    let captured: { method: string; body: unknown } | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      captured = { method: init?.method ?? "GET", body: JSON.parse(String(init?.body)) };
+      return new Response(null, { status: 204 });
+    });
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    await expect(client.modelSettingsUpsert(wire)).resolves.toBeUndefined();
+    expect(captured?.method).toBe("POST");
+    expect(captured?.body).toEqual(wire);
+  });
+
+  it("http upsert surfaces a backend 400 as a typed http error, detail not swallowed", async () => {
+    // Fresh Response per call: a Response body stream is single-use, so
+    // `mockResolvedValue` would leave the 2nd `.text()` reading empty.
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () => new Response('unsupported fallback_policy "nope"', { status: 400 }),
+    );
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+    const bad: ModelSettingWire = {
+      algo_id: "summary",
+      setting: { model: "m", fallback_policy: "nope" },
+      updated_at: 0,
+    };
+
+    await expect(client.modelSettingsUpsert(bad)).rejects.toMatchObject({
+      name: "HyllaClientError",
+      kind: "http",
+      status: 400,
+    });
+    // Backend detail rides through in the message — surfaced, never swallowed.
+    await expect(client.modelSettingsUpsert(bad)).rejects.toThrow(/nope/);
+  });
+
+  it("http delete sends DELETE /model_settings?algo_id=<id>", async () => {
+    let captured: { url: URL; method: string } | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      captured = { url: new URL(String(input)), method: init?.method ?? "GET" };
+      return new Response(null, { status: 204 });
+    });
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    await client.modelSettingsDelete("summary");
+    expect(captured?.method).toBe("DELETE");
+    expect(captured?.url.pathname).toBe("/model_settings");
+    expect(captured?.url.searchParams.get("algo_id")).toBe("summary");
+  });
+
+  it("http delete surfaces a 404 (absent) as a typed http error, never swallowed", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response('no model setting for algo_id "ghost"', { status: 404 }),
+    );
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    await expect(client.modelSettingsDelete("ghost")).rejects.toMatchObject({
+      name: "HyllaClientError",
+      kind: "http",
+      status: 404,
+    });
+  });
+
+  // --- tauri arm -------------------------------------------------------------
+  it("tauri list invokes hylla_model_settings_list", async () => {
+    invokeMock.mockResolvedValue([wire]);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+    const rows = await client.modelSettingsList();
+    expect(invokeMock).toHaveBeenCalledWith("hylla_model_settings_list", undefined);
+    expect(rows).toEqual([wire]);
+  });
+
+  it("tauri upsert invokes hylla_model_settings_upsert with the wire under `setting`", async () => {
+    invokeMock.mockResolvedValue(undefined);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+    await client.modelSettingsUpsert(wire);
+    expect(invokeMock).toHaveBeenCalledWith("hylla_model_settings_upsert", { setting: wire });
+  });
+
+  it("tauri upsert surfaces a backend IPC Err as a typed tauri error, never swallowed", async () => {
+    invokeMock.mockRejectedValue('unsupported fallback_policy "nope"');
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+    await expect(client.modelSettingsUpsert(wire)).rejects.toMatchObject({
+      name: "HyllaClientError",
+      kind: "tauri",
+    });
+    await expect(client.modelSettingsUpsert(wire)).rejects.toThrow(/nope/);
+  });
+
+  it("tauri delete invokes hylla_model_settings_delete with camelCase algoId (bridge snake_cases)", async () => {
+    invokeMock.mockResolvedValue(true);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+    await client.modelSettingsDelete("summary");
+    // WHY assert `algoId` not `algo_id`: the invoke bridge snake_cases named args;
+    // sending snake_case here would double-underscore and miss the command param.
+    expect(invokeMock).toHaveBeenCalledWith("hylla_model_settings_delete", {
+      algoId: "summary",
+    });
   });
 });
 

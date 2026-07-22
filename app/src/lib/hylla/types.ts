@@ -379,6 +379,51 @@ export interface PromptTemplate {
 }
 
 /**
+ * A per-algo model-routing setting, PRE-normalization — byte-mirror of
+ * `hylla_config::AlgoModelSetting` (models.rs:297), the FE/orch-MCP WRITE-side
+ * DTO (SPEC §7.7/§5.4). `model` is required; every other field is optional. The
+ * backend `validate(algo_id)` gates the closed token domains + `> 0` caps BEFORE
+ * any write, so an out-of-domain value fails loud (typed 4xx / IPC Err) with
+ * nothing persisted — never coerced. Raw tokens (not narrowed unions) on
+ * purpose: the FE forwards them verbatim and lets the backend own the SINGLE
+ * validation domain, so read/write can never drift out of domain sync.
+ */
+export interface AlgoModelSetting {
+  /** Provider-prefixed model id (required; blank = loud backend rejection). */
+  model: string;
+  /** Reasoning-effort token (`low|medium|high|xhigh`); omit when unset. */
+  reasoning_effort?: string;
+  /** Embedding input-token cap; MUST be `> 0` (backend fail-loud, no `0 = unlimited`). */
+  max_input_tokens?: number;
+  /** Vector-index dimensionality; MUST be `1..=u32::MAX` (backend fail-loud, fixed width). */
+  embedding_dim?: number;
+  /** Tokenizer name for the pre-flight guard (embedding algos only). */
+  tokenizer?: string;
+  /** Over-cap fallback token (`resummarize|split|reject`). */
+  fallback_policy?: string;
+  /** Safety margin (tokens); MUST be `>= 0` (backend fail-loud; absent = no buffer). */
+  margin?: number;
+}
+
+/**
+ * One per-algo model setting on the wire — byte-mirror of `ModelSettingWire`
+ * (src-tauri/settings_cmds.rs:431 / devserver.rs:975), keyed by `algo_id` at the
+ * canonical `models.<algo_id>` settings row (S1). Both legs carry the IDENTICAL
+ * shape. `updated_at` (Unix seconds) is OUTPUT-only: the backend stamps it on
+ * upsert, so an inbound value is ignored. The Rust wire is `deny_unknown_fields`
+ * — a typo'd/extra key fails loud on deserialize (§1.1.22), so never widen this
+ * without the matching backend field.
+ */
+export interface ModelSettingWire {
+  /** Canonical algo id (`summary`, `concepts`, …) — the `models.<algo_id>` segment. */
+  algo_id: string;
+  /** The validated model-routing payload. */
+  setting: AlgoModelSetting;
+  /** Last-write time as Unix epoch SECONDS — OUTPUT-only (backend stamps). */
+  updated_at: number;
+}
+
+/**
  * Trust-path classification — mirrors `hylla_settings::TrustKind` on-disk tokens
  * (`Dir`→`"dir"`, `Repo`→`"repo"`). Coverage-identical; the split is UX metadata.
  *
