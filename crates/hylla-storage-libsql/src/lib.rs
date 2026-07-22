@@ -441,6 +441,66 @@ pub enum LibsqlError {
     )]
     VectorSchemaMissing,
 
+    /// [`crate::vector::LibsqlStorage::ensure_vector_schema`] tried to migrate a
+    /// PRE-WG6 `node_embeddings` table (one shaped before the version-window
+    /// columns existed) to the versioned schema, but found DUPLICATE
+    /// `(scope_kind, artifact_id, branch, node_id)` identities that cannot
+    /// collapse onto the single committed backfill snapshot without losing an
+    /// embedding — a DRIFTED / foreign table shape (a well-formed pre-WG6 table's
+    /// PK forbids duplicate identities, so the injective backfill is guaranteed
+    /// there). Fails LOUD naming the collision count (SPEC §1.1.22 NO SILENT
+    /// CAPS), never a silent last-writer-wins backfill that drops a vector.
+    #[error(
+        "cannot migrate node_embeddings to the versioned (WG6) schema: {duplicates} duplicate \
+         node identities would collide on the backfill snapshot (drifted/foreign table); \
+         migrate deliberately"
+    )]
+    VectorMigrationBackfillConflict {
+        /// How many `(scope,artifact,branch,node_id)` identities carry more than
+        /// one row — the impossible-backfill collisions the operator must resolve.
+        duplicates: usize,
+    },
+
+    /// [`crate::vector::LibsqlStorage::ensure_vector_schema`] found a
+    /// `node_embeddings` table carrying SOME but not ALL of the WG6 versioned
+    /// shape (`version_start` NOT NULL IN the PK + nullable `version_end`) — a
+    /// PARTIAL / drifted migration. The completeness probe checks the FULL shape,
+    /// not just `version_start` presence: a table with `version_start` yet no
+    /// `version_end` (or with `version_start` OUTSIDE the PK) is neither a clean
+    /// pre-WG6 table to migrate nor a fully-migrated one to reuse. Accepting it
+    /// (the old `version_start`-only probe) let `top_k` / the superseding upsert
+    /// reference a missing `version_end` and fail at RUNTIME. Fails LOUD naming
+    /// exactly what the full WG6 shape is missing (SPEC §1.1.22 NO SILENT CAPS),
+    /// so the operator migrates deliberately rather than hitting an opaque
+    /// query-time error.
+    #[error(
+        "node_embeddings has a PARTIAL WG6 versioned shape (missing: {missing}); refusing to \
+         accept-then-fail-at-runtime — migrate the table to the full versioned shape deliberately"
+    )]
+    VectorSchemaPartialWg6 {
+        /// Which piece(s) of the full WG6 shape the on-disk table lacks
+        /// (`version_end column`, `version_start in PRIMARY KEY`, …), for the
+        /// operator's migration decision.
+        missing: String,
+    },
+
+    /// [`crate::vector::LibsqlStorage::upsert_node_embedding`] was asked to file
+    /// an embedding under a `(scope, node_id)` identity that has NO row in the
+    /// `nodes` table (any window). An embedding is a DERIVED side-index OF a
+    /// graph node; filing one under an identity the graph does not contain (a
+    /// caller typo swapping ids/scopes) would let a scoped `top_k` surface a
+    /// PHANTOM hit that `get_node(scope, id)` can never resolve (the AF8
+    /// coherence class). Verified INSIDE the upsert's write transaction so a
+    /// concurrent node eviction cannot race the guard. LOUD zero-write reject,
+    /// never a silently-orphaned embedding.
+    #[error("cannot embed unknown node {id} in scope {scope:?}: no such node exists in the graph")]
+    EmbeddingForUnknownNode {
+        /// The scope the missing identity was keyed under.
+        scope: Scope,
+        /// The node id that has no row in `nodes`.
+        id: NodeId,
+    },
+
     /// [`crate::search::LibsqlStorage::search`] was asked to filter by
     /// [`hylla_model::SearchQuery::language`], but this adapter's `nodes`
     /// schema (`crate::schema`) carries no `language` column to filter on

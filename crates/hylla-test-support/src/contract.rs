@@ -3473,12 +3473,62 @@ where
     // failure.
     match store.vector() {
         Some(vector) => {
-            let embedding = vec![0.1_f32; vector.dim().get() as usize];
-            let k = NonZeroU32::new(1).expect("1 is non-zero");
+            let dim = vector.dim().get() as usize;
+            // k >= 2 is LOAD-BEARING for the supersede leg below: with k=1 a
+            // missing HEAD filter is UNDETECTABLE (the closed distance-0 row and
+            // the open row share `node_id`, and LIMIT 1 caps both cases at one
+            // hit that still passes `id == target_id`). k=2 makes a broken HEAD
+            // filter return BOTH rows (len==2) → the `len == 1` assertion fails,
+            // locking AC(e) HEAD-only through the port (top_k has no
+            // GROUP BY/DISTINCT — two open rows would both surface).
+            let k = NonZeroU32::new(2).expect("2 is non-zero");
+
+            // WRITE THROUGH THE PORT (WG6): `upsert_node_embedding` is the ONE
+            // consumer embedding-write path, so exercise it here — a distinctive
+            // first-axis vector for `target_id`, stamped at committed band 1.
+            let mut embedding = vec![0.0_f32; dim];
+            embedding[0] = 1.0;
+            let v1 = Snapshot::committed(1).expect("committed(1)");
             vector
+                .upsert_node_embedding(&scope, &target_id, v1, &embedding)
+                .await
+                .expect("upsert_node_embedding through the port");
+
+            // Recall the just-written HEAD vector through the port.
+            let hits = vector
                 .top_k(&embedding, k, Some(&scope))
                 .await
                 .expect("vector top_k must not error when the adapter advertises the capability");
+            assert!(
+                hits.iter().any(|h| h.id == target_id),
+                "an embedding upserted through the port must be recalled by top_k at HEAD"
+            );
+
+            // WG6 HEAD-only through the port: re-embed at a LATER snapshot with an
+            // ORTHOGONAL vector supersedes the window. A query for the ORIGINAL
+            // vector recalls exactly the HEAD (superseding) row — one hit, never
+            // the closed one — proving the version window + HEAD filter compose
+            // through `Storage::vector()`.
+            let v2 = Snapshot::committed(2).expect("committed(2)");
+            let mut superseding = vec![0.0_f32; dim];
+            superseding[dim - 1] = 1.0;
+            vector
+                .upsert_node_embedding(&scope, &target_id, v2, &superseding)
+                .await
+                .expect("re-embed through the port at a later snapshot");
+            let hits_after = vector
+                .top_k(&embedding, k, Some(&scope))
+                .await
+                .expect("top_k after supersede");
+            assert_eq!(
+                hits_after.len(),
+                1,
+                "after supersede, top_k returns only the HEAD row through the port"
+            );
+            assert!(
+                hits_after.iter().all(|h| h.id == target_id),
+                "the recalled HEAD row is the superseding embedding's identity"
+            );
         }
         None => {
             eprintln!(

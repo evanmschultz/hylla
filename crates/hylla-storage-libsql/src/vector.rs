@@ -25,9 +25,9 @@
 use std::num::NonZeroU32;
 
 use async_trait::async_trait;
-use hylla_model::{Scope, SearchHit};
+use hylla_model::{NodeId, Scope, SearchHit, Snapshot};
 use hylla_storage::{StorageError, VectorIndex};
-use libsql::{Row, Value};
+use libsql::{Row, TransactionBehavior, Value};
 
 use crate::search::parse_node_id;
 use crate::{LibsqlError, LibsqlStorage, scope_columns};
@@ -41,6 +41,17 @@ use crate::{LibsqlError, LibsqlStorage, scope_columns};
 /// DL-88/89), never a hardcoded constant. `dim` is a `NonZeroU32` (`> 0` by
 /// type) rendered directly into the DDL, so no SQL-injection surface exists
 /// (an integer literal, not caller text).
+///
+/// WG6 version window: `version_start` (NOT NULL, in the PK) + nullable
+/// `version_end` mirror the `nodes`-table half-open window semantics
+/// (`crate::schema`, `version_end IS NULL` = open at HEAD). `version_start` is
+/// in the PK so re-embedding at a LATER snapshot can CLOSE the prior row and
+/// OPEN a new one WITHOUT clobbering history (a second embedding for the same
+/// identity leaves BOTH rows physically present) — exactly the `nodes`
+/// composite-PK time-travel idiom. `top_k` then filters `version_end IS NULL`
+/// so a stale-window vector never surfaces at HEAD. Embeddings stamp SNAPSHOT
+/// windows (ingest-count bands); the `version_*` column NAMES keep the Phase A
+/// legacy naming shared with `nodes`/`edges`.
 fn vector_schema_sql(dim: NonZeroU32) -> String {
     format!(
         r#"
@@ -50,7 +61,9 @@ CREATE TABLE IF NOT EXISTS node_embeddings (
     branch TEXT NOT NULL,
     node_id TEXT NOT NULL,
     embedding F32_BLOB({dim}) NOT NULL,
-    PRIMARY KEY (scope_kind, artifact_id, branch, node_id)
+    version_start INTEGER NOT NULL,
+    version_end INTEGER,
+    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
 );
 
 CREATE INDEX IF NOT EXISTS node_embeddings_vec_idx
@@ -135,6 +148,78 @@ fn parse_leading_vector_width(after_col_name: &str) -> Option<usize> {
     None
 }
 
+/// The WG6 version-window shape of an on-disk `node_embeddings` table, as
+/// classified from its `pragma_table_info` columns.
+///
+/// The migration completeness probe MUST distinguish the FULL WG6 shape from a
+/// merely-`version_start`-present one: accepting a partial table (the old probe)
+/// let `top_k` / the superseding upsert reference a missing `version_end` at
+/// RUNTIME. Every non-fresh, non-fully-versioned table is either migratable
+/// (clean pre-WG6) or a fail-loud drift.
+#[derive(Debug, PartialEq, Eq)]
+enum Wg6Shape {
+    /// No `node_embeddings` table (empty `pragma_table_info`).
+    Absent,
+    /// Clean pre-WG6: neither `version_start` nor `version_end` present — a
+    /// well-formed identity-only-PK table the migration rebuilds.
+    PreWg6,
+    /// Full WG6 shape: `version_start` present AND IN the PK, `version_end`
+    /// present — reusable as-is.
+    Versioned,
+    /// SOME but not ALL of the WG6 shape — a drifted/partial migration that
+    /// fails LOUD rather than be accepted-then-fail-at-runtime.
+    Partial {
+        /// Which pieces of the full WG6 shape are missing.
+        missing: String,
+    },
+}
+
+/// Classifies the WG6 shape from `(column_name, pk_position)` rows
+/// (`pragma_table_info`'s `name` + `pk`; `pk > 0` = the column's 1-based
+/// position in the PRIMARY KEY, `0` = not in the PK).
+///
+/// Full WG6 requires `version_start` present AND in the PK (so a re-embed opens
+/// a SECOND row for one identity without a clobber — the composite-PK time-travel
+/// idiom) AND a nullable `version_end`. Any strict subset = `Partial`, naming
+/// exactly what is missing. No WG6 columns at all = `PreWg6` (migratable). No
+/// columns at all = `Absent`.
+fn classify_wg6(columns: &[(String, i64)]) -> Wg6Shape {
+    if columns.is_empty() {
+        return Wg6Shape::Absent;
+    }
+    let mut has_start = false;
+    let mut start_in_pk = false;
+    let mut has_end = false;
+    for (name, pk) in columns {
+        match name.as_str() {
+            "version_start" => {
+                has_start = true;
+                start_in_pk = *pk > 0;
+            }
+            "version_end" => has_end = true,
+            _ => {}
+        }
+    }
+    if !has_start && !has_end {
+        return Wg6Shape::PreWg6;
+    }
+    if has_start && start_in_pk && has_end {
+        return Wg6Shape::Versioned;
+    }
+    let mut missing = Vec::new();
+    if !has_start {
+        missing.push("version_start column");
+    } else if !start_in_pk {
+        missing.push("version_start in PRIMARY KEY");
+    }
+    if !has_end {
+        missing.push("version_end column");
+    }
+    Wg6Shape::Partial {
+        missing: missing.join(", "),
+    }
+}
+
 impl LibsqlStorage {
     /// Idempotently creates the vector table + ANN index AT THE CONFIGURED
     /// WIDTH. Safe to call on an already-initialized database.
@@ -188,6 +273,14 @@ impl LibsqlStorage {
                 configured,
             });
         }
+
+        // WG6 MIGRATION: a table shaped BEFORE the version-window columns existed
+        // is rebuilt to the versioned schema. Runs AFTER the width pre-check (so a
+        // wrong-width table never gets migrated) and BEFORE the create batch (so
+        // the `CREATE TABLE IF NOT EXISTS` no-ops over the already-versioned table
+        // a migration produced). No-op on a fresh store (table absent — the create
+        // batch builds the versioned shape directly) or an already-versioned one.
+        self.migrate_embeddings_version_columns(dim).await?;
 
         self.conn.execute_batch(&vector_schema_sql(dim)).await?;
 
@@ -256,6 +349,197 @@ impl LibsqlStorage {
             }
             None => Ok(None),
         }
+    }
+
+    /// Migrates a PRE-WG6 `node_embeddings` table (one that predates the
+    /// version-window columns) to the versioned schema, backfilling every
+    /// embedding to committed band 1 open at HEAD.
+    ///
+    /// WHY A REBUILD, not `ALTER TABLE`: SQLite cannot add a column to an
+    /// existing PRIMARY KEY, and WG6 needs `version_start` IN the PK (so a
+    /// re-embed can open a second row for one identity without a clobber). The
+    /// only path is the classic create-new / copy / drop / rename dance, wrapped
+    /// in ONE `execute_transactional_batch` — a REAL `BEGIN`/`COMMIT` txn — so it
+    /// is all-or-nothing: a crash (or mid-batch failure) between the `DROP` and
+    /// the `RENAME` rolls back to the pre-WG6 table, never leaving an empty
+    /// migrated table (silent embedding loss) or a stranded `_wg6` scratch table
+    /// (retries failing `table exists`). NOTE: plain `execute_batch` autocommits
+    /// per statement (no atomicity) — never sufficient here. The `DROP TABLE`
+    /// cascades the old ANN index (and its DiskANN shadow tables); the index is
+    /// re-created on the migrated table — a live probe (`vector::tests`)
+    /// confirmed libsql survives this DDL sequence inside a transaction.
+    ///
+    /// BACKFILL SNAPSHOT = `committed(1)` (band 1, open at HEAD): a truthful
+    /// committed band for embeddings that predate snapshot stamping, chosen so
+    /// EVERY pre-existing embedding stays `version_end IS NULL` and thus visible
+    /// to `top_k` — zero loss, never a silent drop.
+    ///
+    /// IDEMPOTENT: a no-op when the table is absent (fresh store) or already
+    /// carries `version_start` (already migrated). FAIL-LOUD on an impossible
+    /// backfill (drifted duplicate identities, see
+    /// [`LibsqlError::VectorMigrationBackfillConflict`]).
+    ///
+    /// # Errors
+    /// - [`LibsqlError::VectorMigrationBackfillConflict`] if duplicate identities
+    ///   would collide on the backfill snapshot (foreign/drifted table).
+    /// - [`LibsqlError::Backend`] if the `committed(1)` derivation overflows
+    ///   (unreachable — band 1) or the underlying query /
+    ///   `execute_transactional_batch` fails (whole txn rolled back).
+    async fn migrate_embeddings_version_columns(&self, dim: NonZeroU32) -> Result<(), LibsqlError> {
+        // Cheap fast-path: a truly-absent table needs no write lock at all. This
+        // is only a HINT — the authoritative shape re-probe runs INSIDE the write
+        // txn below, closing the two-handle race (a handle that observes "absent"
+        // or "pre-WG6" here, yields, and another handle migrates + writes a v2
+        // embedding, must NOT then rebuild the now-versioned table and regress it).
+        if !self.vector_table_present().await? {
+            return Ok(());
+        }
+
+        // IMMEDIATE txn: acquires the write lock at BEGIN, so a second handle
+        // racing this same migration BLOCKS here until we commit, then re-probes
+        // the now-versioned table and no-ops. Probe + rebuild are therefore atomic
+        // w.r.t. other handles — INVARIANT: a migration never destroys or regresses
+        // a row written by an already-completed WG6 migration.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+
+        // Re-probe the FULL WG6 shape INSIDE the txn (V1 completeness + V2 race
+        // close). `pragma_table_info` yields one row per column; `pk > 0` = the
+        // column's position in the PRIMARY KEY.
+        let columns: Vec<(String, i64)> = {
+            let mut rows = tx
+                .query(
+                    "SELECT name, pk FROM pragma_table_info('node_embeddings')",
+                    (),
+                )
+                .await?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next().await? {
+                out.push((row.get(0)?, row.get(1)?));
+            }
+            out
+        };
+        match classify_wg6(&columns) {
+            // Raced away to absent, or another handle already migrated: nothing to
+            // do. Rollback releases the write lock (we wrote nothing).
+            Wg6Shape::Absent | Wg6Shape::Versioned => {
+                tx.rollback().await?;
+                return Ok(());
+            }
+            // Partial/drifted shape: fail LOUD rather than accept-then-fail at
+            // runtime (V1). Rollback first — zero writes.
+            Wg6Shape::Partial { missing } => {
+                tx.rollback().await?;
+                return Err(LibsqlError::VectorSchemaPartialWg6 { missing });
+            }
+            // Clean pre-WG6 table ⇒ migrate below.
+            Wg6Shape::PreWg6 => {}
+        }
+
+        // Fail-loud on an impossible backfill: a well-formed pre-WG6 table's PK
+        // (identity-only) forbids duplicate identities, so the single backfill
+        // snapshot collapses onto them INJECTIVELY. A drifted/foreign table with
+        // duplicate identities cannot backfill without losing an embedding (both
+        // would map to the same new PK) — reject rather than silently drop one.
+        // Counted INSIDE the txn against the same locked snapshot the rebuild reads.
+        let duplicates: i64 = {
+            let mut rows = tx
+                .query(
+                    "SELECT COUNT(*) FROM (
+                         SELECT 1 FROM node_embeddings
+                         GROUP BY scope_kind, artifact_id, branch, node_id
+                         HAVING COUNT(*) > 1
+                     )",
+                    (),
+                )
+                .await?;
+            match rows.next().await? {
+                Some(row) => row.get(0)?,
+                None => 0,
+            }
+        };
+        if duplicates > 0 {
+            tx.rollback().await?;
+            return Err(LibsqlError::VectorMigrationBackfillConflict {
+                duplicates: usize::try_from(duplicates).unwrap_or(usize::MAX),
+            });
+        }
+
+        // `committed(1)` = `1 * SCALE`, provably overflow-free (band 1) — the
+        // `expect` asserts that invariant, never a reachable runtime failure.
+        let backfill = Snapshot::committed(1)
+            .expect("committed band 1 never overflows i64")
+            .value();
+        // Rebuild statement-by-statement on the SAME txn (all-or-nothing at
+        // `commit`). `dim`/`backfill` render as integer literals (both non-caller
+        // values), so no injection surface. A live probe (`vector::tests`) confirms
+        // libsql survives this DROP/RENAME/CREATE-INDEX DDL sequence inside a txn.
+        tx.execute(
+            &format!(
+                r#"CREATE TABLE node_embeddings_wg6 (
+    scope_kind TEXT NOT NULL,
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    embedding F32_BLOB({dim}) NOT NULL,
+    version_start INTEGER NOT NULL,
+    version_end INTEGER,
+    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+)"#
+            ),
+            (),
+        )
+        .await?;
+        tx.execute(
+            &format!(
+                "INSERT INTO node_embeddings_wg6
+                    (scope_kind, artifact_id, branch, node_id, embedding, version_start, version_end)
+                 SELECT scope_kind, artifact_id, branch, node_id, embedding, {backfill}, NULL
+                 FROM node_embeddings"
+            ),
+            (),
+        )
+        .await?;
+        tx.execute("DROP TABLE node_embeddings", ()).await?;
+        tx.execute(
+            "ALTER TABLE node_embeddings_wg6 RENAME TO node_embeddings",
+            (),
+        )
+        .await?;
+        tx.execute(
+            "CREATE INDEX IF NOT EXISTS node_embeddings_vec_idx
+                 ON node_embeddings (libsql_vector_idx(embedding))",
+            (),
+        )
+        .await?;
+        // Commit atomically: a crash before this point rolls back to the pre-WG6
+        // table (zero embedding loss, no stranded `_wg6` scratch table).
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Classifies the on-disk `node_embeddings` table's [`Wg6Shape`] from
+    /// `pragma_table_info`. Backs the migration's completeness decision and the
+    /// race/partial-shape tests.
+    ///
+    /// # Errors
+    /// [`LibsqlError::Backend`] if the `pragma_table_info` query fails.
+    #[cfg(test)]
+    async fn embeddings_wg6_shape(&self) -> Result<Wg6Shape, LibsqlError> {
+        let mut rows = self
+            .conn
+            .query(
+                "SELECT name, pk FROM pragma_table_info('node_embeddings')",
+                (),
+            )
+            .await?;
+        let mut columns = Vec::new();
+        while let Some(row) = rows.next().await? {
+            columns.push((row.get(0)?, row.get(1)?));
+        }
+        Ok(classify_wg6(&columns))
     }
 
     /// The CONFIGURED width, or a loud [`LibsqlError::VectorNotConfigured`].
@@ -349,7 +633,11 @@ impl VectorIndex for LibsqlStorage {
         }
 
         let literal = vector_literal(embedding);
-        let mut clauses = Vec::new();
+
+        // HEAD-only (WG6): `version_end IS NULL` filters out every
+        // stale-window (closed) embedding, so a superseded vector never
+        // surfaces at HEAD — this predicate is ALWAYS applied, scoped or not.
+        let mut clauses = vec!["n.version_end IS NULL".to_string()];
         let mut scope_params: Vec<Value> = Vec::new();
 
         if let Some(scope) = scope {
@@ -362,43 +650,35 @@ impl VectorIndex for LibsqlStorage {
             scope_params.push(Value::Text(branch.to_string()));
         }
 
-        let where_extra = if clauses.is_empty() {
-            String::new()
-        } else {
-            format!(" AND {}", clauses.join(" AND "))
-        };
+        let where_clause = clauses.join(" AND ");
 
-        // `vector_top_k`'s own `k` argument bounds how many of the
-        // GLOBALLY nearest rows the ANN index returns, computed BEFORE the
-        // `WHERE n.scope_kind = ...` clause below ever runs — post-filtering
-        // that already-globally-truncated candidate set can silently
-        // under-return a scoped caller's true in-scope top-k (a candidate
-        // that ranks outside the global top-`k` but IS the true in-scope
-        // top-`k` would never even reach the WHERE clause to be counted).
-        // When a scope filter is present there is no way to push it into
-        // `vector_top_k` itself (the table-valued function has no scope
-        // argument), so the candidate pool asked of it is widened to cover
-        // every row in `node_embeddings` — guaranteeing the WHERE-filtered,
-        // rowid-ordered-by-distance result taking the first `k` rows is the
-        // TRUE scoped top-k, never a silent undercount. Unscoped calls keep
-        // asking for exactly `k` since no post-filtering happens there.
-        let fetch_k: i64 = if scope.is_some() {
-            let mut count_rows = self
-                .conn
-                .query("SELECT COUNT(*) FROM node_embeddings", ())
-                .await
-                .map_err(LibsqlError::from)?;
-            let total: i64 = match count_rows.next().await.map_err(LibsqlError::from)? {
-                Some(row) => row.get(0).map_err(LibsqlError::from)?,
-                None => 0,
-            };
-            if total == 0 {
-                return Ok(Vec::new());
-            }
-            total
-        } else {
-            i64::from(k.get())
+        // `vector_top_k`'s own `k` argument bounds how many of the GLOBALLY
+        // nearest rows the ANN index returns, computed BEFORE the `WHERE`
+        // below (the HEAD filter, plus any scope filter) ever runs —
+        // post-filtering that already-globally-truncated candidate set can
+        // silently under-return the true top-k (a candidate ranking outside
+        // the global top-`k` but IS the true at-HEAD/in-scope top-`k` would
+        // never reach the WHERE to be counted). Neither predicate can be
+        // pushed into `vector_top_k` (the table-valued function takes no
+        // filter args), so the candidate pool is ALWAYS widened to every row
+        // in `node_embeddings` — guaranteeing the WHERE-filtered,
+        // distance-ordered first-`k` is the TRUE result, never a silent
+        // undercount (SPEC §1.1.22). WG6 makes this unconditional even for
+        // UNSCOPED calls: closed-window rows occupy ANN slots that would
+        // otherwise crowd out open rows.
+        let mut count_rows = self
+            .conn
+            .query("SELECT COUNT(*) FROM node_embeddings", ())
+            .await
+            .map_err(LibsqlError::from)?;
+        let total: i64 = match count_rows.next().await.map_err(LibsqlError::from)? {
+            Some(row) => row.get(0).map_err(LibsqlError::from)?,
+            None => 0,
         };
+        if total == 0 {
+            return Ok(Vec::new());
+        }
+        let fetch_k: i64 = total;
 
         let mut params: Vec<Value> = vec![Value::Text(literal), Value::Integer(fetch_k)];
         params.extend(scope_params);
@@ -408,7 +688,7 @@ impl VectorIndex for LibsqlStorage {
             "SELECT n.node_id
              FROM vector_top_k('node_embeddings_vec_idx', vector(?1), ?2) AS v
              JOIN node_embeddings n ON n.rowid = v.rowid
-             WHERE 1 = 1{where_extra}
+             WHERE {where_clause}
              LIMIT ?"
         );
 
@@ -423,14 +703,53 @@ impl VectorIndex for LibsqlStorage {
         }
         Ok(out)
     }
+
+    /// Window-stamped embedding upsert through the PORT (WG6) — the ONLY
+    /// consumer embedding-write path (E4C/EM2B write via `Storage::vector()`),
+    /// so the write side is never an adapter-private method callers can't reach.
+    /// Delegates to the inherent [`LibsqlStorage::upsert_node_embedding`],
+    /// mapping the typed adapter error into the port's [`StorageError`].
+    ///
+    /// # Errors
+    /// See [`LibsqlStorage::upsert_node_embedding`] — every failure surfaces as
+    /// the port's [`StorageError`] (typed cause downcastable through `Backend`).
+    async fn upsert_node_embedding(
+        &self,
+        scope: &Scope,
+        node_id: &NodeId,
+        snapshot: Snapshot,
+        embedding: &[f32],
+    ) -> Result<(), StorageError> {
+        // Fully-qualified so this resolves to the INHERENT method (not itself) —
+        // no recursion despite the shared name.
+        LibsqlStorage::upsert_node_embedding(self, scope, node_id, snapshot, embedding)
+            .await
+            .map_err(StorageError::from)
+    }
 }
 
 impl LibsqlStorage {
-    /// Inserts or overwrites one node's embedding, so tests (and, later,
-    /// the LLM/enrich seam) can populate `node_embeddings` for real
-    /// `top_k` recall — the write side this MVP unit needs to prove the
-    /// full round trip live, even though full production wiring through
-    /// `crate::apply` is later work (see this module's doc comment).
+    /// Inserts or advances one node's embedding at `snapshot`, WINDOW-STAMPED
+    /// (WG6) so a re-embed never clobbers history. Backs the port method
+    /// [`VectorIndex::upsert_node_embedding`] every consumer (E4C/EM2B) writes
+    /// through; still `pub` for the inherent write-side tests that assert the
+    /// typed [`LibsqlError`] variants directly (before the port's `From` maps
+    /// them into `Backend`).
+    ///
+    /// WINDOW SEMANTICS (mirrors the `nodes`-table time-travel idiom):
+    /// - First embedding for the identity ⇒ INSERT one open row at `snapshot`.
+    /// - Re-embed at a LATER `snapshot` than the open row ⇒ CLOSE the prior row
+    ///   (`version_end = snapshot`) and OPEN a fresh one — both rows stay
+    ///   physically present, so a superseded vector is time-travellable, never
+    ///   lost, and `top_k` (HEAD-only) returns just the new one.
+    /// - Re-embed at the SAME-or-EARLIER `snapshot` ⇒ overwrite the open row's
+    ///   embedding IN PLACE (window unchanged). Embeddings are a DERIVED
+    ///   side-index (like activation), so the latest vector wins at HEAD without
+    ///   minting a spurious backward window; the non-advancing case is an
+    ///   idempotent re-embed, not a history event.
+    ///
+    /// Runs the read + close + insert in ONE `Immediate` transaction so a
+    /// concurrent reader never observes the closed-but-not-yet-reopened gap.
     ///
     /// # Errors
     /// Returns [`LibsqlError::VectorNotConfigured`] if no width is set,
@@ -441,7 +760,8 @@ impl LibsqlStorage {
     pub async fn upsert_node_embedding(
         &self,
         scope: &Scope,
-        node_id: &hylla_model::NodeId,
+        node_id: &NodeId,
+        snapshot: Snapshot,
         embedding: &[f32],
     ) -> Result<(), LibsqlError> {
         let dim = self.require_vector_ready().await?;
@@ -453,21 +773,123 @@ impl LibsqlStorage {
         }
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
         let literal = vector_literal(embedding);
-        self.conn
-            .execute(
-                "INSERT INTO node_embeddings (scope_kind, artifact_id, branch, node_id, embedding)
-                 VALUES (?1, ?2, ?3, ?4, vector(?5))
-                 ON CONFLICT (scope_kind, artifact_id, branch, node_id) DO UPDATE SET
-                    embedding = vector(?5)",
-                (
-                    scope_kind,
-                    artifact_id,
-                    branch,
-                    node_id.as_str(),
-                    literal.as_str(),
-                ),
-            )
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
+
+        // AF8 coherence guard: the `(scope, node_id)` identity MUST exist in
+        // `nodes` (ANY window) before an embedding is filed under it. An embedding
+        // is a DERIVED side-index OF a node; a caller typo swapping ids/scopes
+        // would otherwise file B's vector under A's scope, and a scoped `top_k(A)`
+        // would surface a PHANTOM hit `get_node(A, B)` can never resolve. Checked
+        // INSIDE this write txn so a concurrent node eviction cannot race the guard.
+        // On reject the txn is dropped (rolled back) — ZERO writes.
+        let node_exists = {
+            let mut rows = tx
+                .query(
+                    "SELECT 1 FROM nodes
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                     LIMIT 1",
+                    (scope_kind, artifact_id, branch, node_id.as_str()),
+                )
+                .await?;
+            rows.next().await?.is_some()
+        };
+        if !node_exists {
+            tx.rollback().await?;
+            return Err(LibsqlError::EmbeddingForUnknownNode {
+                scope: scope.clone(),
+                id: node_id.clone(),
+            });
+        }
+
+        // The identity's currently-open (HEAD) row's `version_start`, if any.
+        let open_start: Option<i64> = {
+            let mut rows = tx
+                .query(
+                    "SELECT version_start FROM node_embeddings
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                       AND version_end IS NULL",
+                    (scope_kind, artifact_id, branch, node_id.as_str()),
+                )
+                .await?;
+            match rows.next().await? {
+                Some(row) => Some(row.get(0)?),
+                None => None,
+            }
+        };
+
+        match open_start {
+            // Forward re-embed: close the prior open window AT `snapshot`, then
+            // open a fresh row — the prior embedding survives as history.
+            Some(prior) if prior < snapshot.value() => {
+                tx.execute(
+                    "UPDATE node_embeddings SET version_end = ?5
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                       AND version_end IS NULL",
+                    (
+                        scope_kind,
+                        artifact_id,
+                        branch,
+                        node_id.as_str(),
+                        snapshot.value(),
+                    ),
+                )
+                .await?;
+                tx.execute(
+                    "INSERT INTO node_embeddings
+                        (scope_kind, artifact_id, branch, node_id, embedding, version_start, version_end)
+                     VALUES (?1, ?2, ?3, ?4, vector(?5), ?6, NULL)",
+                    (
+                        scope_kind,
+                        artifact_id,
+                        branch,
+                        node_id.as_str(),
+                        literal.as_str(),
+                        snapshot.value(),
+                    ),
+                )
+                .await?;
+            }
+            // Non-advancing re-embed (same/earlier snapshot): overwrite the open
+            // row's vector in place, keeping its window.
+            Some(_) => {
+                tx.execute(
+                    "UPDATE node_embeddings SET embedding = vector(?5)
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                       AND version_end IS NULL",
+                    (
+                        scope_kind,
+                        artifact_id,
+                        branch,
+                        node_id.as_str(),
+                        literal.as_str(),
+                    ),
+                )
+                .await?;
+            }
+            // First embedding for this identity: open a fresh row at `snapshot`.
+            None => {
+                tx.execute(
+                    "INSERT INTO node_embeddings
+                        (scope_kind, artifact_id, branch, node_id, embedding, version_start, version_end)
+                     VALUES (?1, ?2, ?3, ?4, vector(?5), ?6, NULL)",
+                    (
+                        scope_kind,
+                        artifact_id,
+                        branch,
+                        node_id.as_str(),
+                        literal.as_str(),
+                        snapshot.value(),
+                    ),
+                )
+                .await?;
+            }
+        }
+
+        tx.commit().await?;
         Ok(())
     }
 }
@@ -511,6 +933,14 @@ mod tests {
 
     use super::*;
 
+    /// The snapshot the generic vector tests stamp their embeddings at — a
+    /// committed band (open at HEAD). WG6 stamps embeddings at snapshot bands;
+    /// these HEAD-recall tests use ONE band, so the exact value is immaterial as
+    /// long as the row stays `version_end IS NULL`.
+    fn s1() -> Snapshot {
+        Snapshot::committed(1).expect("committed(1)")
+    }
+
     /// The width the generic vector tests parameterize on. Not `8` by any
     /// contract — just a concrete configured value proving the width is a
     /// parameter (the multi-dim tests exercise `3` and `1536` explicitly).
@@ -529,6 +959,32 @@ mod tests {
 
     async fn store() -> LibsqlStorage {
         store_with_dim(TEST_DIM).await
+    }
+
+    /// Seeds a minimal OPEN `nodes` row for `(scope, id)` so the AF8 existence
+    /// guard in [`LibsqlStorage::upsert_node_embedding`] is satisfied — an
+    /// embedding may only be filed under a node the graph actually contains. Raw
+    /// INSERT (a real libsql row) of the smallest shape the guard reads (identity,
+    /// the NOT NULL `kind`/`name`, an open window). Uses insert-or-ignore so
+    /// re-seeding the same identity (re-embed tests) is a no-op.
+    async fn seed_node(storage: &LibsqlStorage, scope: &Scope, id: &NodeId) {
+        let (sk, aid, br) = scope_columns(scope);
+        storage
+            .conn
+            .execute(
+                "INSERT OR IGNORE INTO nodes
+                    (scope_kind, artifact_id, branch, node_id, kind, name, version_start, version_end)
+                 VALUES (?1, ?2, ?3, ?4, 'fn', 'thing', ?5, NULL)",
+                (
+                    sk,
+                    aid,
+                    br,
+                    id.as_str(),
+                    Snapshot::committed(1).expect("committed(1)").value(),
+                ),
+            )
+            .await
+            .expect("seed node row");
     }
 
     /// The acceptance test this unit exists for: PROVE, live against the
@@ -610,10 +1066,11 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact).segment("thing").build();
 
+        seed_node(&storage, &scope, &id).await;
         let mut embedding = [0.0_f32; TEST_DIM];
         embedding[0] = 1.0;
         storage
-            .upsert_node_embedding(&scope, &id, &embedding)
+            .upsert_node_embedding(&scope, &id, s1(), &embedding)
             .await
             .expect("upsert_node_embedding");
 
@@ -636,13 +1093,15 @@ mod tests {
         let id = NodeIdBuilder::new(&artifact).segment("thing").build();
         let other_id = NodeIdBuilder::new(&other).segment("thing").build();
 
+        seed_node(&storage, &scope, &id).await;
+        seed_node(&storage, &other_scope, &other_id).await;
         let embedding = [1.0_f32; TEST_DIM];
         storage
-            .upsert_node_embedding(&scope, &id, &embedding)
+            .upsert_node_embedding(&scope, &id, s1(), &embedding)
             .await
             .unwrap();
         storage
-            .upsert_node_embedding(&other_scope, &other_id, &embedding)
+            .upsert_node_embedding(&other_scope, &other_id, s1(), &embedding)
             .await
             .unwrap();
 
@@ -686,8 +1145,9 @@ mod tests {
                 .build();
             let mut e = [0.5_f32; TEST_DIM];
             e[0] = i as f32 * 0.01;
+            seed_node(&storage, &target_scope, &id).await;
             storage
-                .upsert_node_embedding(&target_scope, &id, &e)
+                .upsert_node_embedding(&target_scope, &id, s1(), &e)
                 .await
                 .expect("upsert target embedding");
             target_ids.push(id);
@@ -702,8 +1162,9 @@ mod tests {
                 .build();
             let mut e = [0.0_f32; TEST_DIM];
             e[0] = i as f32 * 0.0001;
+            seed_node(&storage, &decoy_scope, &id).await;
             storage
-                .upsert_node_embedding(&decoy_scope, &id, &e)
+                .upsert_node_embedding(&decoy_scope, &id, s1(), &e)
                 .await
                 .expect("upsert decoy embedding");
         }
@@ -749,10 +1210,11 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact).segment("thing").build();
 
+        seed_node(&storage, &scope, &id).await;
         let mut embedding = vec![0.0_f32; dim];
         embedding[0] = 1.0;
         storage
-            .upsert_node_embedding(&scope, &id, &embedding)
+            .upsert_node_embedding(&scope, &id, s1(), &embedding)
             .await
             .expect("upsert at configured dim");
 
@@ -1049,7 +1511,7 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact).segment("thing").build();
         let err = storage
-            .upsert_node_embedding(&scope, &id, &[0.0_f32; TEST_DIM])
+            .upsert_node_embedding(&scope, &id, s1(), &[0.0_f32; TEST_DIM])
             .await
             .unwrap_err();
         assert!(
@@ -1099,7 +1561,7 @@ mod tests {
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact).segment("thing").build();
         let err = storage
-            .upsert_node_embedding(&scope, &id, &[0.0_f32; TEST_DIM + 3])
+            .upsert_node_embedding(&scope, &id, s1(), &[0.0_f32; TEST_DIM + 3])
             .await
             .unwrap_err();
         assert!(
@@ -1270,6 +1732,525 @@ mod tests {
                 }
             ),
             "a second ensure at a different width must fail loud, got {err:?}"
+        );
+    }
+
+    /// Reads the raw `(version_start, version_end)` rows for one identity,
+    /// ordered by `version_start` — the WG6 window surface the time-travel test
+    /// asserts on (the port `top_k`/`get_node` only expose HEAD).
+    async fn embedding_windows(
+        storage: &LibsqlStorage,
+        scope: &Scope,
+        id: &NodeId,
+    ) -> Vec<(i64, Option<i64>)> {
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT version_start, version_end FROM node_embeddings
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                 ORDER BY version_start",
+                (scope_kind, artifact_id, branch, id.as_str()),
+            )
+            .await
+            .expect("window query");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("row") {
+            out.push((row.get(0).expect("start"), row.get(1).expect("end")));
+        }
+        out
+    }
+
+    /// Acceptance (a): re-embedding at a LATER snapshot CLOSES the prior open
+    /// window and OPENS a new one — NO clobber. Both rows stay physically
+    /// present (a superseded vector is time-travellable), and the close boundary
+    /// equals the new snapshot (half-open windows abut).
+    #[tokio::test]
+    async fn re_embed_at_later_snapshot_closes_prior_window_and_opens_new() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/vector-timetravel", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("thing").build();
+
+        let v1 = Snapshot::committed(1).expect("committed(1)");
+        let v2 = Snapshot::committed(2).expect("committed(2)");
+        let mut e1 = [0.0_f32; TEST_DIM];
+        e1[0] = 1.0;
+        let mut e2 = [0.0_f32; TEST_DIM];
+        e2[1] = 1.0;
+
+        seed_node(&storage, &scope, &id).await;
+        storage
+            .upsert_node_embedding(&scope, &id, v1, &e1)
+            .await
+            .expect("first embedding at v1");
+        assert_eq!(
+            embedding_windows(&storage, &scope, &id).await,
+            vec![(v1.value(), None)],
+            "first embedding = one open row at v1"
+        );
+
+        storage
+            .upsert_node_embedding(&scope, &id, v2, &e2)
+            .await
+            .expect("re-embed at v2");
+        assert_eq!(
+            embedding_windows(&storage, &scope, &id).await,
+            vec![(v1.value(), Some(v2.value())), (v2.value(), None)],
+            "re-embed at v2 closes [v1,v2) and opens [v2,HEAD) — no clobber"
+        );
+    }
+
+    /// Acceptance (b): `top_k` returns HEAD rows ONLY. Upsert `e1` at v1, then
+    /// supersede with `e2` at v2; a query for `e1` must recall the identity via
+    /// its CURRENT (HEAD) vector — the closed [v1,v2) row never surfaces, even
+    /// though its vector is a closer match to the `e1` query.
+    #[tokio::test]
+    async fn top_k_returns_head_row_only_after_supersede() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/vector-head-only", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("thing").build();
+
+        let v1 = Snapshot::committed(1).expect("committed(1)");
+        let v2 = Snapshot::committed(2).expect("committed(2)");
+        let mut e1 = [0.0_f32; TEST_DIM];
+        e1[0] = 1.0;
+        let mut e2 = [0.0_f32; TEST_DIM];
+        e2[1] = 1.0;
+
+        seed_node(&storage, &scope, &id).await;
+        storage
+            .upsert_node_embedding(&scope, &id, v1, &e1)
+            .await
+            .expect("embed e1 at v1");
+        storage
+            .upsert_node_embedding(&scope, &id, v2, &e2)
+            .await
+            .expect("supersede with e2 at v2");
+
+        // Exactly ONE hit (the HEAD row), never two — the closed row is filtered.
+        let k = NonZeroU32::new(10).unwrap();
+        let hits = storage
+            .top_k(&e1, k, Some(&scope))
+            .await
+            .expect("top_k after supersede");
+        assert_eq!(
+            hits.len(),
+            1,
+            "only the open (HEAD) row is recalled, never the closed [v1,v2) row"
+        );
+        assert_eq!(hits[0].id, id);
+    }
+
+    /// Acceptance (a) edge: a re-embed at the SAME snapshot overwrites the open
+    /// row's vector IN PLACE (no new window, no clobber-into-history) — an
+    /// idempotent re-embed, not a history event.
+    #[tokio::test]
+    async fn re_embed_at_same_snapshot_overwrites_in_place() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/vector-inplace", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("thing").build();
+        let v1 = Snapshot::committed(1).expect("committed(1)");
+
+        let mut e1 = [0.0_f32; TEST_DIM];
+        e1[0] = 1.0;
+        let mut e2 = [0.0_f32; TEST_DIM];
+        e2[2] = 1.0;
+        seed_node(&storage, &scope, &id).await;
+        storage
+            .upsert_node_embedding(&scope, &id, v1, &e1)
+            .await
+            .expect("embed at v1");
+        storage
+            .upsert_node_embedding(&scope, &id, v1, &e2)
+            .await
+            .expect("re-embed at the same v1");
+        assert_eq!(
+            embedding_windows(&storage, &scope, &id).await,
+            vec![(v1.value(), None)],
+            "same-snapshot re-embed keeps ONE open row (in-place overwrite)"
+        );
+    }
+
+    /// Acceptance (c): a PRE-WG6 `node_embeddings` table (identity-only PK, no
+    /// version columns) migrates ADDITIVELY on `ensure_vector_schema` — every
+    /// row backfilled to committed band 1 open at HEAD (zero loss), recallable
+    /// through `top_k`. Idempotent: a second `ensure_vector_schema` is a no-op.
+    #[tokio::test]
+    async fn pre_wg6_table_migrates_additively_and_is_idempotent() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        // Pre-WG6 shape: identity-only PK, NO version columns.
+        storage
+            .conn
+            .execute_batch(
+                "CREATE TABLE node_embeddings (
+                     scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
+                     node_id TEXT NOT NULL, embedding F32_BLOB(8) NOT NULL,
+                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id));
+                 CREATE INDEX node_embeddings_vec_idx
+                     ON node_embeddings (libsql_vector_idx(embedding));",
+            )
+            .await
+            .expect("seed pre-wg6 table");
+        let artifact = ArtifactRef::new("github.com/hylla-io/vector-migrate", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("legacy").build();
+        let (sk, aid, br) = scope_columns(&scope);
+        storage
+            .conn
+            .execute(
+                "INSERT INTO node_embeddings (scope_kind, artifact_id, branch, node_id, embedding)
+                 VALUES (?1, ?2, ?3, ?4, vector('[1,0,0,0,0,0,0,0]'))",
+                (sk, aid, br, id.as_str()),
+            )
+            .await
+            .expect("seed a legacy embedding row");
+
+        // Migrate via ensure_schema at the matching width.
+        storage
+            .configure_embedding_dim(NonZeroU32::new(8).unwrap())
+            .expect("configure width 8");
+        storage
+            .ensure_schema()
+            .await
+            .expect("ensure_schema migrates");
+
+        // The legacy row survived, backfilled to committed(1) open at HEAD.
+        assert_eq!(
+            embedding_windows(&storage, &scope, &id).await,
+            vec![(Snapshot::committed(1).expect("committed(1)").value(), None)],
+            "legacy embedding backfilled to committed(1), open at HEAD (zero loss)"
+        );
+        // Recallable through top_k at HEAD.
+        let mut query = [0.0_f32; TEST_DIM];
+        query[0] = 1.0;
+        let k = NonZeroU32::new(1).unwrap();
+        let hits = storage
+            .top_k(&query, k, Some(&scope))
+            .await
+            .expect("top_k after migration");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, id);
+
+        // Idempotent: a second ensure_schema is a no-op (no re-migrate error).
+        storage
+            .ensure_schema()
+            .await
+            .expect("second ensure_schema is idempotent over the migrated table");
+        assert_eq!(
+            embedding_windows(&storage, &scope, &id).await,
+            vec![(Snapshot::committed(1).expect("committed(1)").value(), None)],
+            "second ensure leaves the migrated row unchanged"
+        );
+    }
+
+    /// Acceptance (c) fail-loud: a DRIFTED pre-WG6 table (no PK, so duplicate
+    /// identities exist) cannot backfill onto a single snapshot without losing a
+    /// vector — the migration REJECTS loudly with
+    /// [`LibsqlError::VectorMigrationBackfillConflict`], never a silent
+    /// last-writer-wins drop.
+    #[tokio::test]
+    async fn migration_fails_loud_on_impossible_backfill_duplicate_identities() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        // Drifted/foreign shape: NO PK, so duplicate identities are possible.
+        storage
+            .conn
+            .execute_batch(
+                "CREATE TABLE node_embeddings (
+                     scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
+                     node_id TEXT NOT NULL, embedding F32_BLOB(8) NOT NULL);
+                 CREATE INDEX node_embeddings_vec_idx
+                     ON node_embeddings (libsql_vector_idx(embedding));",
+            )
+            .await
+            .expect("seed a drifted no-PK table");
+        // Two rows for the SAME identity — the impossible-backfill collision.
+        for lit in ["[1,0,0,0,0,0,0,0]", "[0,1,0,0,0,0,0,0]"] {
+            storage
+                .conn
+                .execute(
+                    &format!(
+                        "INSERT INTO node_embeddings VALUES ('artifact','a','main','n1', vector('{lit}'))"
+                    ),
+                    (),
+                )
+                .await
+                .expect("seed duplicate identity row");
+        }
+        storage
+            .configure_embedding_dim(NonZeroU32::new(8).unwrap())
+            .expect("configure");
+        let err = storage.ensure_vector_schema().await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                LibsqlError::VectorMigrationBackfillConflict { duplicates } if duplicates == 1
+            ),
+            "duplicate-identity migration must fail loud, got {err:?}"
+        );
+    }
+
+    /// V1 unit: `classify_wg6` reads the FULL WG6 shape, not just `version_start`
+    /// presence. A table with `version_start` but no `version_end`, or with
+    /// `version_start` OUTSIDE the PK, is `Partial` (named), never `Versioned`.
+    #[test]
+    fn classify_wg6_flags_partial_shapes_by_full_shape() {
+        assert_eq!(classify_wg6(&[]), Wg6Shape::Absent);
+        // Clean pre-WG6: identity-only PK, no version columns.
+        assert_eq!(
+            classify_wg6(&[("node_id".into(), 4), ("embedding".into(), 0),]),
+            Wg6Shape::PreWg6
+        );
+        // Full WG6: version_start in PK + version_end present.
+        assert_eq!(
+            classify_wg6(&[
+                ("node_id".into(), 4),
+                ("version_start".into(), 5),
+                ("version_end".into(), 0),
+            ]),
+            Wg6Shape::Versioned
+        );
+        // Partial: version_start present but version_end missing.
+        assert_eq!(
+            classify_wg6(&[("version_start".into(), 5)]),
+            Wg6Shape::Partial {
+                missing: "version_end column".into()
+            }
+        );
+        // Partial: both columns present but version_start NOT in the PK.
+        assert_eq!(
+            classify_wg6(&[("version_start".into(), 0), ("version_end".into(), 0),]),
+            Wg6Shape::Partial {
+                missing: "version_start in PRIMARY KEY".into()
+            }
+        );
+    }
+
+    /// V1 end-to-end: a PARTIAL WG6 `node_embeddings` (carries `version_start` but
+    /// NO `version_end`) is REJECTED LOUD on `ensure_vector_schema` — the old
+    /// `version_start`-only completeness probe accepted it, then `top_k` / the
+    /// superseding upsert referenced the absent `version_end` and failed at
+    /// RUNTIME. The full-shape probe fails typed BEFORE any such op, naming the
+    /// missing piece.
+    #[tokio::test]
+    async fn partial_wg6_table_missing_version_end_fails_loud_on_ensure() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        // version_start IN the PK, but NO version_end column — a drifted/partial
+        // migration.
+        storage
+            .conn
+            .execute_batch(
+                "CREATE TABLE node_embeddings (
+                     scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
+                     node_id TEXT NOT NULL, embedding F32_BLOB(8) NOT NULL,
+                     version_start INTEGER NOT NULL,
+                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start));",
+            )
+            .await
+            .expect("seed a partial WG6 table (no version_end)");
+        storage
+            .configure_embedding_dim(NonZeroU32::new(8).unwrap())
+            .expect("configure");
+        let err = storage.ensure_vector_schema().await.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                LibsqlError::VectorSchemaPartialWg6 { missing } if missing.contains("version_end")
+            ),
+            "partial WG6 (missing version_end) must fail loud naming it, got {err:?}"
+        );
+    }
+
+    /// V1 end-to-end: `version_start` present as a plain column but OUTSIDE the
+    /// PK is ALSO partial — a re-embed would clobber history (the PK can't hold a
+    /// second row per identity). Rejected loud, never accepted as versioned.
+    #[tokio::test]
+    async fn version_start_outside_pk_fails_loud_on_ensure() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .conn
+            .execute_batch(
+                "CREATE TABLE node_embeddings (
+                     scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
+                     node_id TEXT NOT NULL, embedding F32_BLOB(8) NOT NULL,
+                     version_start INTEGER NOT NULL, version_end INTEGER,
+                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id));",
+            )
+            .await
+            .expect("seed version_start-outside-PK table");
+        storage
+            .configure_embedding_dim(NonZeroU32::new(8).unwrap())
+            .expect("configure");
+        let err = storage.ensure_vector_schema().await.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                LibsqlError::VectorSchemaPartialWg6 { missing } if missing.contains("PRIMARY KEY")
+            ),
+            "version_start outside the PK must fail loud, got {err:?}"
+        );
+    }
+
+    /// V2 migration-race close (manual ordering): a PRE-WG6 table on a shared file,
+    /// two handles. Handle A migrates and then accepts a v2 embedding; handle B —
+    /// which observed the SAME pre-WG6 shape (asserted below, documenting the race
+    /// window) — must NOT rebuild the now-versioned table and regress A's row. The
+    /// in-txn re-probe makes B a no-op, so A's v2 window SURVIVES (no reset to the
+    /// backfill band, no PK-collision rollback).
+    #[tokio::test]
+    async fn interleaved_migration_race_preserves_winners_v2_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("migrate-race.db");
+        let a = LibsqlStorage::open_local(&path).await.expect("open a");
+        let b = LibsqlStorage::open_local(&path).await.expect("open b");
+        // Full base schema (nodes table needed for the AF8 upsert guard).
+        a.ensure_schema().await.expect("a base schema");
+        // Replace the (vector-less) state with a PRE-WG6 node_embeddings table +
+        // one legacy embedding row.
+        a.conn
+            .execute_batch(
+                "CREATE TABLE node_embeddings (
+                     scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
+                     node_id TEXT NOT NULL, embedding F32_BLOB(8) NOT NULL,
+                     PRIMARY KEY (scope_kind, artifact_id, branch, node_id));
+                 CREATE INDEX node_embeddings_vec_idx
+                     ON node_embeddings (libsql_vector_idx(embedding));",
+            )
+            .await
+            .expect("seed pre-WG6 table on shared file");
+        a.configure_embedding_dim(NonZeroU32::new(8).unwrap())
+            .expect("configure a @ 8");
+        b.configure_embedding_dim(NonZeroU32::new(8).unwrap())
+            .expect("configure b @ 8");
+
+        let artifact = ArtifactRef::new("github.com/hylla-io/migrate-race", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("legacy").build();
+        seed_node(&a, &scope, &id).await;
+        let (sk, aid, br) = scope_columns(&scope);
+        a.conn
+            .execute(
+                "INSERT INTO node_embeddings (scope_kind, artifact_id, branch, node_id, embedding)
+                 VALUES (?1, ?2, ?3, ?4, vector('[1,0,0,0,0,0,0,0]'))",
+                (sk, aid, br, id.as_str()),
+            )
+            .await
+            .expect("seed legacy embedding");
+
+        // B observes the pre-WG6 shape (the race window: it would decide "migrate").
+        assert_eq!(
+            b.embeddings_wg6_shape().await.expect("b shape"),
+            Wg6Shape::PreWg6,
+            "b sees a migratable pre-WG6 table before a migrates"
+        );
+
+        // A migrates (in-txn) and then supersedes the legacy row with a v2 vector.
+        a.ensure_vector_schema().await.expect("a migrates");
+        let v2 = Snapshot::committed(2).expect("committed(2)");
+        let mut e2 = [0.0_f32; TEST_DIM];
+        e2[1] = 1.0;
+        a.upsert_node_embedding(&scope, &id, v2, &e2)
+            .await
+            .expect("a writes v2");
+
+        // B, having observed pre-WG6, now runs its migration. The in-txn re-probe
+        // must see the table is already versioned and NO-OP — never rebuild it.
+        b.ensure_vector_schema()
+            .await
+            .expect("b's migration re-probes and no-ops");
+
+        // A's v2 window SURVIVED: [committed(1), committed(2)) closed + [committed(2), HEAD) open.
+        let v1 = Snapshot::committed(1).expect("committed(1)");
+        assert_eq!(
+            embedding_windows(&a, &scope, &id).await,
+            vec![(v1.value(), Some(v2.value())), (v2.value(), None)],
+            "b's racing migration must not regress or destroy a's committed v2 row"
+        );
+    }
+
+    /// V3: `upsert_node_embedding` REJECTS an embedding for a `(scope, node_id)`
+    /// with no row in `nodes` (AF8 coherence) — a caller typo would otherwise file
+    /// a PHANTOM vector a scoped `top_k` surfaces but `get_node` can never resolve.
+    /// A legit upsert (node seeded) is unaffected, and the reject writes NOTHING
+    /// (top_k stays empty).
+    #[tokio::test]
+    async fn upsert_for_unknown_node_is_rejected_phantom_free() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/vector-phantom", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let ghost = NodeIdBuilder::new(&artifact).segment("ghost").build();
+
+        // No node seeded → the embedding has no host node → loud reject.
+        let err = storage
+            .upsert_node_embedding(&scope, &ghost, s1(), &[1.0_f32; TEST_DIM])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                LibsqlError::EmbeddingForUnknownNode { id, .. } if id == &ghost
+            ),
+            "phantom upsert must fail loud EmbeddingForUnknownNode, got {err:?}"
+        );
+
+        // ZERO writes: a scoped top_k surfaces nothing (no orphaned embedding).
+        let k = NonZeroU32::new(10).unwrap();
+        let hits = storage
+            .top_k(&[1.0_f32; TEST_DIM], k, Some(&scope))
+            .await
+            .expect("top_k after rejected phantom");
+        assert!(
+            hits.is_empty(),
+            "a rejected phantom upsert must leave the index empty, got {hits:?}"
+        );
+
+        // Legit path unaffected: seed the node, upsert succeeds, recall works.
+        let real = NodeIdBuilder::new(&artifact).segment("real").build();
+        seed_node(&storage, &scope, &real).await;
+        let mut e = [0.0_f32; TEST_DIM];
+        e[0] = 1.0;
+        storage
+            .upsert_node_embedding(&scope, &real, s1(), &e)
+            .await
+            .expect("legit upsert unaffected by the guard");
+        let hits = storage
+            .top_k(&e, NonZeroU32::new(1).unwrap(), Some(&scope))
+            .await
+            .expect("top_k recalls the legit embedding");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, real);
+    }
+
+    /// V3 port leg: through the `VectorIndex` trait the reject surfaces as
+    /// [`StorageError::Backend`] wrapping the downcastable
+    /// [`LibsqlError::EmbeddingForUnknownNode`] — callers still branch on the typed
+    /// cause across the port boundary.
+    #[tokio::test]
+    async fn port_upsert_for_unknown_node_downcasts_to_typed_cause() {
+        use hylla_storage::VectorIndex;
+
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/vector-phantom-port", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let ghost = NodeIdBuilder::new(&artifact).segment("ghost").build();
+        let err = VectorIndex::upsert_node_embedding(
+            &storage,
+            &scope,
+            &ghost,
+            s1(),
+            &[1.0_f32; TEST_DIM],
+        )
+        .await
+        .unwrap_err();
+        let src = std::error::Error::source(&err).expect("Backend wraps a typed source");
+        let libsql_err = src
+            .downcast_ref::<LibsqlError>()
+            .expect("Backend source downcasts to LibsqlError");
+        assert!(
+            matches!(libsql_err, LibsqlError::EmbeddingForUnknownNode { .. }),
+            "port upsert reject must carry the typed cause, got {libsql_err:?}"
         );
     }
 }

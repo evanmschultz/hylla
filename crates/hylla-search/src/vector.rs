@@ -10,7 +10,7 @@
 
 use std::num::NonZeroU32;
 
-use hylla_model::{Scope, SearchHit};
+use hylla_model::{NodeId, Scope, SearchHit, Snapshot};
 use hylla_storage::Storage;
 
 use crate::SearchError;
@@ -33,6 +33,35 @@ pub async fn vector_search(
     let index = storage.vector().ok_or(SearchError::VectorUnavailable)?;
     let hits = index.top_k(embedding, k, scope).await?;
     Ok(hits)
+}
+
+/// Writes `node_id`'s `embedding` through `storage`'s vector capability,
+/// WINDOW-STAMPED at `snapshot` (WG6) — the consumer-facing embedding-write
+/// path (E4C/EM2B) that turns the `Storage::vector()` probe-then-call dance into
+/// one call, failing loudly ([`SearchError::VectorUnavailable`]) on a
+/// vector-less adapter rather than silently no-op'ing.
+///
+/// A re-embed at a LATER `snapshot` closes the prior HEAD window and opens a new
+/// one (no clobber); a same-or-earlier one overwrites in place. See
+/// [`hylla_storage::VectorIndex::upsert_node_embedding`] for the full semantics.
+///
+/// # Errors
+/// Returns [`SearchError::VectorUnavailable`] if `storage` backs no vector
+/// index, or [`SearchError::Storage`] if the underlying write fails (dimension
+/// mismatch, missing/unconfigured schema, driver error — the typed cause is
+/// downcastable through the wrapped [`hylla_storage::StorageError`]).
+pub async fn vector_upsert(
+    storage: &dyn Storage,
+    scope: &Scope,
+    node_id: &NodeId,
+    snapshot: Snapshot,
+    embedding: &[f32],
+) -> Result<(), SearchError> {
+    let index = storage.vector().ok_or(SearchError::VectorUnavailable)?;
+    index
+        .upsert_node_embedding(scope, node_id, snapshot, embedding)
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -100,5 +129,60 @@ mod tests {
             .await
             .expect_err("unconfigured store must be vector-unavailable");
         assert!(matches!(err, SearchError::VectorUnavailable));
+    }
+
+    /// `vector_upsert` writes through the real adapter capability and the
+    /// written HEAD vector is recalled by `vector_search`; a later re-embed
+    /// supersedes it (HEAD-only, WG6), so the recall stays a single hit.
+    #[tokio::test]
+    async fn vector_upsert_then_search_round_trips_through_the_capability() {
+        use hylla_model::{ArtifactRef, NodeIdBuilder, Snapshot};
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).unwrap())
+            .expect("configure_embedding_dim");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let dyn_storage: &dyn Storage = &storage;
+
+        let artifact = ArtifactRef::new("github.com/hylla-io/search-upsert", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("thing").build();
+
+        let mut embedding = vec![0.0f32; TEST_DIM];
+        embedding[0] = 1.0;
+        vector_upsert(
+            dyn_storage,
+            &scope,
+            &id,
+            Snapshot::committed(1).expect("committed(1)"),
+            &embedding,
+        )
+        .await
+        .expect("vector_upsert through the capability");
+
+        let k = NonZeroU32::new(5).expect("5 is non-zero");
+        let hits = vector_search(dyn_storage, &embedding, k, Some(&scope))
+            .await
+            .expect("vector_search recalls the upserted HEAD vector");
+        assert!(hits.iter().any(|h| h.id == id));
+
+        // Supersede at a later snapshot; recall stays single-hit (HEAD-only).
+        let mut superseding = vec![0.0f32; TEST_DIM];
+        superseding[TEST_DIM - 1] = 1.0;
+        vector_upsert(
+            dyn_storage,
+            &scope,
+            &id,
+            Snapshot::committed(2).expect("committed(2)"),
+            &superseding,
+        )
+        .await
+        .expect("re-embed through the capability");
+        let hits_after = vector_search(dyn_storage, &embedding, k, Some(&scope))
+            .await
+            .expect("vector_search after supersede");
+        assert_eq!(hits_after.len(), 1, "HEAD-only recall after supersede");
+        assert_eq!(hits_after[0].id, id);
     }
 }

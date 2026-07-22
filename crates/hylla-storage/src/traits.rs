@@ -1815,12 +1815,41 @@ pub trait VectorIndex: Send + Sync {
     /// Returns the `k` nearest hits to `embedding`, optionally restricted to
     /// `scope`. `k` is `NonZeroU32` for the same no-silent-cap reason as
     /// every other bounded read in this crate — there is no default k.
+    ///
+    /// HEAD-only: an adapter that window-stamps embeddings (WG6) returns solely
+    /// the currently-open (HEAD) vector per identity, so a superseded embedding
+    /// never surfaces here — snapshot-predicate vector search stays deferred.
     async fn top_k(
         &self,
         embedding: &[f32],
         k: NonZeroU32,
         scope: Option<&Scope>,
     ) -> Result<Vec<SearchHit>, StorageError>;
+
+    /// Writes `node_id`'s `embedding`, WINDOW-STAMPED at `snapshot` — the ONE
+    /// consumer embedding-write path (E4C/EM2B call this via `Storage::vector()`,
+    /// never an adapter-private method). Promoted onto the port (WG6) so a
+    /// re-embed's history semantics are the adapter's, uniform for any backend.
+    ///
+    /// `snapshot` is the ingest-count band the embedding is stamped at (the same
+    /// snapshot domain as `nodes`/`edges`). A re-embed at a LATER snapshot CLOSES
+    /// the prior open window and OPENS a new one (no clobber — the superseded
+    /// vector stays time-travellable); a same-or-earlier re-embed overwrites the
+    /// open row in place (embeddings are a derived side-index, latest wins at
+    /// HEAD). `embedding.len()` MUST equal [`VectorIndex::dim`] — a mismatch is a
+    /// LOUD error, never a silent pad/truncate that would corrupt distances.
+    ///
+    /// # Errors
+    /// Returns [`StorageError::Backend`] wrapping the adapter's typed cause
+    /// (dimension mismatch, unconfigured/missing vector schema, or a driver
+    /// failure) — downcastable, so a caller can branch on the concrete reason.
+    async fn upsert_node_embedding(
+        &self,
+        scope: &Scope,
+        node_id: &NodeId,
+        snapshot: Snapshot,
+        embedding: &[f32],
+    ) -> Result<(), StorageError>;
 }
 
 #[cfg(test)]
