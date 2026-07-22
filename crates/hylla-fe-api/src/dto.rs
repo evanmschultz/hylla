@@ -13,7 +13,7 @@
 //! node-detail envelope, and the sync ingest request/summary shapes.
 
 use camino::Utf8PathBuf;
-use hylla_model::{ArtifactRef, Edge, ModelError, Node, NodeId, Scope};
+use hylla_model::{ArtifactRef, Edge, EdgeFamily, ModelError, Node, NodeId, Scope};
 use hylla_search::analytics::Community;
 use hylla_storage::{ArtifactMeta, StorageError};
 use serde::{Deserialize, Serialize};
@@ -142,18 +142,58 @@ pub struct GraphViewQuery {
     pub include_communities: bool,
 }
 
-/// One [`GraphView`] node, with the folding affordance the FE graph view
-/// needs (SPEC "graph view fixes ... block folding"): whether this node has
-/// any `contains` children IN THE RETURNED edge set, so the FE can render a
-/// fold/expand affordance without a second round trip.
+/// One [`GraphView`] node — the SLIM wire projection the FE graph render
+/// needs, NOT a full `hylla_model::Node`.
+///
+/// FE2A fork-A projection (NOT a cap): every node in scope is still returned
+/// and `GraphView::node_total` stays the true count — only each node's HEAVY
+/// per-node body (`content`, `locator`, `scope`, `version` window,
+/// `enrichment` payload) is dropped from the graph-view wire, because the
+/// canvas render only needs identity + a kind glyph + fold/enrich affordances.
+/// A caller wanting a node's full body pulls it from
+/// [`crate::api::FeApi::node_detail`] on click — one round trip per opened
+/// node, not the whole heavy corpus on every graph fetch.
 #[derive(Debug, Clone, Serialize)]
 pub struct GraphNode {
-    /// The node itself — every `hylla_model::Node` field, flattened.
-    #[serde(flatten)]
-    pub node: Node,
+    /// Stable node identity (the `node_detail` lookup key).
+    pub id: NodeId,
+    /// Human-readable display name (`hylla_model::NodeCore::name`).
+    pub name: String,
+    /// Structural kind (`hylla_model::NodeCore::kind`, e.g. `code.Function`) —
+    /// drives the render glyph/color.
+    pub kind: String,
     /// True if some returned edge is a `contains` edge originating at this
-    /// node (i.e. it has at least one containment child in this view).
+    /// node (i.e. it has at least one containment child in this view) — the
+    /// fold/expand affordance, computed without a second round trip.
     pub has_children: bool,
+    /// True iff the source node carries `enrichment.is_some()` — a BOOLEAN
+    /// presence flag for the "summarized" badge, never the summary body
+    /// (which rides `node_detail`).
+    pub enriched: bool,
+}
+
+/// One [`GraphView`] edge — the SLIM wire projection, NOT a full
+/// `hylla_model::Edge`.
+///
+/// FE2A fork-A projection (NOT a cap): every edge in scope is still returned
+/// and `GraphView::edge_total` stays true — only the per-edge provenance body
+/// (`scope`, `algo_provenance`, `confidence`, `confidence_tier`, `veracity`,
+/// `version` window) is dropped, since the canvas render only needs the two
+/// endpoints and a relation label. Full edge provenance rides
+/// [`crate::api::FeApi::node_detail`]'s incoming/outgoing sets.
+#[derive(Debug, Clone, Serialize)]
+pub struct GraphViewEdge {
+    /// Source node id.
+    pub from: NodeId,
+    /// Target node id.
+    pub to: NodeId,
+    /// Structural edge-table family (the primary discriminator) — drives the
+    /// render style.
+    pub edge_family: EdgeFamily,
+    /// Dependency verb refining a `depends_on` row (`imports`/`calls`/…);
+    /// `None` on `contains`/`defines_value_of` (`hylla_model::Edge`
+    /// invariant: `Some` iff `edge_family == DependsOn`).
+    pub relation_kind: Option<String>,
 }
 
 /// A [`crate::api::FeApi::graph_view`] result.
@@ -164,12 +204,19 @@ pub struct GraphNode {
 /// `false` unconditionally because this method never bounds its own read,
 /// closing the exact "`GraphForArtifact` silently truncates AND lies about
 /// totals" gap the v1 postmortem calls out (SPEC §1.1.22 NO SILENT CAPS).
+///
+/// `nodes`/`edges` are SLIM projections ([`GraphNode`]/[`GraphViewEdge`], not
+/// `hylla_model::Node`/`Edge`): every node/edge is still present and the
+/// totals stay true (`truncated: false`) — only each row's heavy per-item body
+/// is dropped from the graph wire, since it lives on `node_detail`. This is a
+/// wire shape, NOT a NO-SILENT-CAPS violation: nothing is omitted, only
+/// per-row detail deferred.
 #[derive(Debug, Clone, Serialize)]
 pub struct GraphView {
-    /// Every node passing the kind filter.
+    /// Every node passing the kind filter, slim-projected.
     pub nodes: Vec<GraphNode>,
-    /// Every edge in `scope`.
-    pub edges: Vec<Edge>,
+    /// Every edge in `scope`, slim-projected.
+    pub edges: Vec<GraphViewEdge>,
     /// `nodes.len()` — named explicitly (rather than left implicit) so a
     /// caller has one field to compare against `nodes.len()` as a
     /// self-consistency check.

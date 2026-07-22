@@ -30,8 +30,8 @@ use hylla_search::analytics::GraphStats;
 use hylla_storage::{GraphHead, SnapshotVersion, Storage, StorageError};
 
 use crate::dto::{
-    ArtifactSummary, EnrichmentCoverage, FeError, GraphNode, GraphView, GraphViewQuery,
-    IngestRequest, IngestSummary, NodeDetail, passes_decl_level_filter,
+    ArtifactSummary, EnrichmentCoverage, FeError, GraphNode, GraphView, GraphViewEdge,
+    GraphViewQuery, IngestRequest, IngestSummary, NodeDetail, passes_decl_level_filter,
 };
 
 /// The FE-facing capability surface: everything the axum devserver /
@@ -374,11 +374,30 @@ impl FeApi for LiveFeApi {
 
         let node_total = nodes.len() as u64;
         let edge_total = edges.len() as u64;
+        // SLIM projection (FE2A fork A): drop each node's heavy body — only
+        // identity + kind glyph + fold/enrich flags reach the graph wire; the
+        // full body lives on `node_detail`. `enriched` is a boolean presence
+        // flag, NEVER the summary payload.
         let graph_nodes = nodes
             .into_iter()
-            .map(|node| {
-                let has_children = has_children_from.contains(&node.core.id);
-                GraphNode { node, has_children }
+            .map(|node| GraphNode {
+                has_children: has_children_from.contains(&node.core.id),
+                enriched: node.enrichment.is_some(),
+                id: node.core.id,
+                name: node.core.name.to_string(),
+                kind: node.core.kind.to_string(),
+            })
+            .collect();
+
+        // SLIM projection: drop per-edge provenance; keep endpoints + relation
+        // label. Full provenance rides `node_detail`'s incoming/outgoing sets.
+        let graph_edges = edges
+            .into_iter()
+            .map(|edge| GraphViewEdge {
+                from: edge.from,
+                to: edge.to,
+                edge_family: edge.edge_family,
+                relation_kind: edge.relation_kind.map(|r| r.to_string()),
             })
             .collect();
 
@@ -390,7 +409,7 @@ impl FeApi for LiveFeApi {
 
         Ok(GraphView {
             nodes: graph_nodes,
-            edges,
+            edges: graph_edges,
             node_total,
             edge_total,
             truncated: false,
@@ -780,7 +799,7 @@ mod tests {
 
         assert_eq!(view.node_total, 1, "bookkeeping kind excluded by default");
         assert_eq!(view.nodes.len(), 1);
-        assert_eq!(view.nodes[0].node.core.id, visible.core.id);
+        assert_eq!(view.nodes[0].id, visible.core.id);
         assert!(!view.truncated, "graph_view never silently truncates");
     }
 
@@ -827,15 +846,131 @@ mod tests {
         let parent_view = view
             .nodes
             .iter()
-            .find(|n| n.node.core.id == parent.core.id)
+            .find(|n| n.id == parent.core.id)
             .expect("parent present");
         assert!(parent_view.has_children);
         let child_view = view
             .nodes
             .iter()
-            .find(|n| n.node.core.id == child.core.id)
+            .find(|n| n.id == child.core.id)
             .expect("child present");
         assert!(!child_view.has_children);
+    }
+
+    /// FE2A serde-shape lock: the SLIM graph-view projection drops each node's
+    /// heavy body and each edge's provenance from the wire, and `enriched` is a
+    /// boolean presence flag set IFF the source node carries enrichment. Locks
+    /// the fork-A contract so a future full-`Node`/`Edge` re-flatten regresses
+    /// here, not silently on the FE.
+    #[tokio::test]
+    async fn graph_view_wire_shape_is_slim_and_enriched_tracks_presence() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let plain = node(&artifact, "file.rs", "code.File", "file.rs");
+        let mut enriched = node(&artifact, "file.rs#fn", "code.function_item", "fn");
+        enriched.enrichment = Some(hylla_model::Enrichment {
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: hylla_model::EnrichmentStatus::Enriched,
+            summary: "fn summary".to_string(),
+        });
+        let contains = hylla_model::Edge {
+            from: plain.core.id.clone(),
+            to: enriched.core.id.clone(),
+            edge_family: hylla_model::EdgeFamily::Contains,
+            relation_kind: None,
+            scope: scope.clone(),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 1.0,
+            confidence_tier: hylla_model::ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(Snapshot::new(1)),
+        };
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![plain.clone(), enriched.clone()],
+                edges: vec![contains],
+            })
+            .await
+            .expect("apply");
+
+        let view = api
+            .graph_view(GraphViewQuery {
+                scope,
+                kinds: Vec::new(),
+                include_communities: false,
+            })
+            .await
+            .expect("graph_view");
+
+        let v = serde_json::to_value(&view).expect("serialize");
+
+        // Node wire: exactly the slim key set — NO heavy body keys.
+        let node0 = &v["nodes"][0];
+        for absent in [
+            "content",
+            "scope",
+            "locator",
+            "version",
+            "enrichment",
+            "core",
+            "node",
+        ] {
+            assert!(
+                node0.get(absent).is_none(),
+                "slim node must NOT carry `{absent}` key, got {node0}"
+            );
+        }
+        for present in ["id", "name", "kind", "has_children", "enriched"] {
+            assert!(
+                node0.get(present).is_some(),
+                "slim node must carry `{present}` key, got {node0}"
+            );
+        }
+
+        // Edge wire: endpoints + family + relation_kind only — NO provenance.
+        let edge0 = &v["edges"][0];
+        for absent in [
+            "scope",
+            "algo_provenance",
+            "confidence",
+            "confidence_tier",
+            "veracity",
+            "version",
+        ] {
+            assert!(
+                edge0.get(absent).is_none(),
+                "slim edge must NOT carry `{absent}` key, got {edge0}"
+            );
+        }
+        for present in ["from", "to", "edge_family", "relation_kind"] {
+            assert!(
+                edge0.get(present).is_some(),
+                "slim edge must carry `{present}` key, got {edge0}"
+            );
+        }
+
+        // `enriched` tracks enrichment presence exactly.
+        let enriched_view = view
+            .nodes
+            .iter()
+            .find(|n| n.id == enriched.core.id)
+            .expect("enriched node present");
+        assert!(enriched_view.enriched, "enriched:true iff enrichment set");
+        let plain_view = view
+            .nodes
+            .iter()
+            .find(|n| n.id == plain.core.id)
+            .expect("plain node present");
+        assert!(!plain_view.enriched, "unenriched node ⇒ enriched:false");
     }
 
     #[tokio::test]
