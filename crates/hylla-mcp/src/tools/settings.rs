@@ -1,0 +1,759 @@
+//! `hylla_settings_model_{set,get,list}` — the ORCH-ONLY settings-admin family
+//! for per-algo model tiering (EM4B, DL-89; SPEC §7.7 / §5.4).
+//!
+//! These three tools read/mint the `models.<algo_id>` settings.db rows the
+//! config cascade later layers ([`hylla_config::AlgoModelSetting`] →
+//! `resolve_algo_model`). They form a NEW authority class
+//! ([`crate::registry::AuthorityClass::Sm`]) whose rule is the INVERSE of the
+//! WgS write class: a WgS write REQUIRES a bound session identity, an Sm settings
+//! op FORBIDS a bound spawn entirely. A lagom-gated agent is
+//! config-mutation-free (§7.7/§5.4) AND cannot even enumerate the tiering — so
+//! ALL THREE (set AND the get/list reads) refuse under a bound authority binding
+//! via [`crate::authority_gate::enforce_orch_only`]. Only the orchestrator's own
+//! UNBOUND serve (no [`crate::authority::AuthorityBinding`]) reaches them; there
+//! is no Sm pin a policy could mint, so the class is orch-only by construction.
+//!
+//! `set` validates through [`hylla_config::AlgoModelSetting::validate`] (which
+//! runs `validate_algo_id` + the closed token/positive-cap/non-negative-margin
+//! domain rules) BEFORE any `setting_set`, so an invalid setting is a typed,
+//! ZERO-partial-write refusal. The wire params carry a local
+//! [`ModelSettingDto`] mirror (schema-derived) rather than `AlgoModelSetting`
+//! itself, which is not `JsonSchema` — a field added to the config DTO fails
+//! THIS build (exhaustive destructure) instead of silently dropping off the wire.
+
+use hylla_config::AlgoModelSetting;
+use hylla_settings::{model_setting_key, strip_model_setting_prefix};
+use rmcp::handler::server::wrapper::{Json, Parameters};
+use rmcp::{tool, tool_router};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::HyllaServer;
+use crate::authority_gate::{SettingsAdminForbidden, enforce_orch_only};
+
+/// Every settings-model tool fails with one of these — a local type (not the
+/// shared [`crate::McpError`]) for the same reason [`crate::tools::audit`]'s
+/// error is: each tool module owns its failure surface so a variant added for
+/// one tool never widens another's contract. `error.rs` is untouched.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SettingsModelToolError {
+    /// No `settings.db` handle is wired on this server. Fail LOUD rather than a
+    /// silent no-op: an orch serve that means to admin tiering but forgot to
+    /// wire the store is a config error, distinct from an empty-but-present db.
+    #[error("settings model tool unavailable: no settings.db configured on this server")]
+    SettingsNotConfigured,
+    /// The ORCH-ONLY gate refused a lagom-bound (gated) spawn — the load-bearing
+    /// authority invariant (DL-89). Carries the wire name for the caller.
+    #[error(transparent)]
+    Forbidden(#[from] SettingsAdminForbidden),
+    /// `set`'s [`AlgoModelSetting::validate`] rejected the value (bad `algo_id`,
+    /// empty model, out-of-domain effort/policy, `cap <= 0`, negative margin).
+    /// Raised BEFORE `setting_set`, so the row is never written.
+    #[error(transparent)]
+    Invalid(#[from] hylla_config::ConfigError),
+    /// A `settings.db` driver/reconstruction failure.
+    #[error(transparent)]
+    Settings(#[from] hylla_settings::SettingsError),
+    /// A stored `models.<algo_id>` row deserialized to something that is not a
+    /// valid [`AlgoModelSetting`] (externally corrupted / stale-schema blob) —
+    /// fail loud on read rather than fabricate a default.
+    #[error("stored model setting at `{key}` is not a valid AlgoModelSetting: {source}")]
+    Corrupt {
+        /// The offending settings key.
+        key: String,
+        /// The deserialization failure.
+        source: serde_json::Error,
+    },
+}
+
+impl From<SettingsModelToolError> for rmcp::ErrorData {
+    /// Maps each variant onto its wire shape, carrying a stable `hylla_error`
+    /// tag for the two caller-branchable refusals (orch-only + invalid setting).
+    fn from(err: SettingsModelToolError) -> Self {
+        match &err {
+            SettingsModelToolError::Forbidden(_) => rmcp::ErrorData::invalid_params(
+                err.to_string(),
+                Some(serde_json::json!({ "hylla_error": "settings-admin-forbidden" })),
+            ),
+            SettingsModelToolError::Invalid(_) => rmcp::ErrorData::invalid_params(
+                err.to_string(),
+                Some(serde_json::json!({ "hylla_error": "invalid-model-setting" })),
+            ),
+            SettingsModelToolError::SettingsNotConfigured
+            | SettingsModelToolError::Settings(_)
+            | SettingsModelToolError::Corrupt { .. } => {
+                rmcp::ErrorData::internal_error(err.to_string(), None)
+            }
+        }
+    }
+}
+
+/// Wire mirror of [`AlgoModelSetting`] — field-for-field, PRE-validation. Local
+/// because `AlgoModelSetting` derives no `JsonSchema`; the [`From`] impls
+/// destructure exhaustively so a config-side field addition breaks THIS build
+/// instead of silently vanishing from the wire (the [`crate::tools::audit`]
+/// drift-guard pattern). `deny_unknown_fields` mirrors [`AlgoModelSetting`]'s
+/// own gate: a typo'd/stale wire key (`embeddding_dim`) is a LOUD deserialize
+/// error, never silently dropped into a `stored = true` no-op (§1.1.22, S4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelSettingDto {
+    /// Provider-prefixed model identifier (required; blank = loud on validate).
+    pub model: String,
+    /// Raw reasoning-effort token (`low|medium|high|xhigh`), or absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    /// Embedding input-token cap; `<= 0` is a loud validate error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_tokens: Option<i64>,
+    /// Vector-index dimensionality (embedding algos); `<= 0` is a loud validate
+    /// error (fixed width, no `0 = unset`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_dim: Option<i64>,
+    /// Tokenizer name for the pre-flight guard (embedding algos only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokenizer: Option<String>,
+    /// Raw over-cap fallback token (`resummarize|split|reject`), or absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_policy: Option<String>,
+    /// Safety margin (tokens); negative is a loud validate error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin: Option<i64>,
+}
+
+impl From<ModelSettingDto> for AlgoModelSetting {
+    fn from(d: ModelSettingDto) -> Self {
+        let ModelSettingDto {
+            model,
+            reasoning_effort,
+            max_input_tokens,
+            embedding_dim,
+            tokenizer,
+            fallback_policy,
+            margin,
+        } = d;
+        AlgoModelSetting {
+            model,
+            reasoning_effort,
+            max_input_tokens,
+            embedding_dim,
+            tokenizer,
+            fallback_policy,
+            margin,
+        }
+    }
+}
+
+impl From<AlgoModelSetting> for ModelSettingDto {
+    fn from(s: AlgoModelSetting) -> Self {
+        let AlgoModelSetting {
+            model,
+            reasoning_effort,
+            max_input_tokens,
+            embedding_dim,
+            tokenizer,
+            fallback_policy,
+            margin,
+        } = s;
+        ModelSettingDto {
+            model,
+            reasoning_effort,
+            max_input_tokens,
+            embedding_dim,
+            tokenizer,
+            fallback_policy,
+            margin,
+        }
+    }
+}
+
+/// Wire params for `hylla_settings_model_set`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SettingsModelSetParams {
+    /// Canonical algo id (`[a-z0-9_]`, no `__`/trailing `_`) keying the row.
+    pub algo_id: String,
+    /// The model setting to validate + persist.
+    pub setting: ModelSettingDto,
+}
+
+/// Wire params for `hylla_settings_model_get`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SettingsModelGetParams {
+    /// The algo id whose setting to fetch.
+    pub algo_id: String,
+}
+
+/// Wire params for `hylla_settings_model_list`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SettingsModelListParams {
+    /// Explicit row cap. Omitted = every `models.*` row (cursor-drained).
+    /// Present = the ONLY truncation source; a cut sets `truncated` (§1.1.22).
+    pub limit: Option<u32>,
+}
+
+/// `hylla_settings_model_set` output — the persisted algo id (echoed for the
+/// caller to confirm the canonical key), always `stored = true` on success.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct SettingsModelSetOutput {
+    /// The algo id the row was written under.
+    pub algo_id: String,
+    /// Always `true` — a returned Ok means the row was upserted.
+    pub stored: bool,
+}
+
+/// `hylla_settings_model_get` output — the setting, or a typed absent (`found =
+/// false`), never a fabricated default.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct SettingsModelGetOutput {
+    /// The queried algo id.
+    pub algo_id: String,
+    /// `true` iff a row existed.
+    pub found: bool,
+    /// The stored setting when `found`, else `None`.
+    pub setting: Option<ModelSettingDto>,
+}
+
+/// One `models.<algo_id>` row, wire-shaped.
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct ModelSettingEntry {
+    /// The algo id (key with the `models.` prefix stripped).
+    pub algo_id: String,
+    /// The stored setting.
+    pub setting: ModelSettingDto,
+}
+
+/// `hylla_settings_model_list` output — every `models.*` row plus the explicit
+/// truncation flag (never a silent cap).
+#[derive(Debug, Serialize, JsonSchema, PartialEq)]
+pub struct SettingsModelListOutput {
+    /// The model rows, key-ordered, honoring any `limit`.
+    pub models: Vec<ModelSettingEntry>,
+    /// `true` iff an explicit `limit` cut rows that otherwise exist.
+    pub truncated: bool,
+}
+
+#[tool_router(router = settings_tool_router, vis = "pub(crate)")]
+impl HyllaServer {
+    /// Validates then persists a per-algo model setting (orch-only).
+    #[tool(
+        name = "hylla_settings_model_set",
+        description = "Orch-only: validates and persists a per-algo model-tiering setting to settings.db."
+    )]
+    async fn hylla_settings_model_set_tool(
+        &self,
+        Parameters(params): Parameters<SettingsModelSetParams>,
+    ) -> Result<Json<SettingsModelSetOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_settings_model_set")?;
+        self.run_settings_model_set(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Fetches one algo's model setting (orch-only).
+    #[tool(
+        name = "hylla_settings_model_get",
+        description = "Orch-only: fetches one algo's model-tiering setting from settings.db."
+    )]
+    async fn hylla_settings_model_get_tool(
+        &self,
+        Parameters(params): Parameters<SettingsModelGetParams>,
+    ) -> Result<Json<SettingsModelGetOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_settings_model_get")?;
+        self.run_settings_model_get(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// Lists every persisted per-algo model setting (orch-only).
+    #[tool(
+        name = "hylla_settings_model_list",
+        description = "Orch-only: lists every persisted per-algo model-tiering setting from settings.db."
+    )]
+    async fn hylla_settings_model_list_tool(
+        &self,
+        Parameters(params): Parameters<SettingsModelListParams>,
+    ) -> Result<Json<SettingsModelListOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_settings_model_list")?;
+        self.run_settings_model_list(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+}
+
+impl HyllaServer {
+    /// Orch-only gate → validate (`ZERO` write on reject) → serialize → upsert.
+    async fn run_settings_model_set(
+        &self,
+        params: SettingsModelSetParams,
+    ) -> Result<SettingsModelSetOutput, SettingsModelToolError> {
+        enforce_orch_only("hylla_settings_model_set", self.scope().authority.as_ref())?;
+        let db = self.settings_db()?;
+        let setting: AlgoModelSetting = params.setting.into();
+        // Fail-loud validate BEFORE any write: an invalid setting leaves the
+        // `models.<algo_id>` row absent (AC (d)).
+        setting.validate(&params.algo_id)?;
+        let key = model_setting_key(&params.algo_id);
+        let value = serde_json::to_value(&setting).map_err(|source| {
+            // A validated AlgoModelSetting always serializes; treat a failure as
+            // a corrupt-value path rather than swallowing it.
+            SettingsModelToolError::Corrupt {
+                key: key.clone(),
+                source,
+            }
+        })?;
+        db.setting_set(&key, &value).await?;
+        Ok(SettingsModelSetOutput {
+            algo_id: params.algo_id,
+            stored: true,
+        })
+    }
+
+    /// Orch-only gate → fetch → typed absent-or-present (never a default).
+    async fn run_settings_model_get(
+        &self,
+        params: SettingsModelGetParams,
+    ) -> Result<SettingsModelGetOutput, SettingsModelToolError> {
+        enforce_orch_only("hylla_settings_model_get", self.scope().authority.as_ref())?;
+        let db = self.settings_db()?;
+        let key = model_setting_key(&params.algo_id);
+        match db.setting_get(&key).await? {
+            Some(entry) => {
+                let setting: AlgoModelSetting = serde_json::from_value(entry.value)
+                    .map_err(|source| SettingsModelToolError::Corrupt { key, source })?;
+                Ok(SettingsModelGetOutput {
+                    algo_id: params.algo_id,
+                    found: true,
+                    setting: Some(setting.into()),
+                })
+            }
+            None => Ok(SettingsModelGetOutput {
+                algo_id: params.algo_id,
+                found: false,
+                setting: None,
+            }),
+        }
+    }
+
+    /// Orch-only gate → drain all settings → project `models.*` → apply the
+    /// explicit limit (reporting truncation, never a silent cap).
+    async fn run_settings_model_list(
+        &self,
+        params: SettingsModelListParams,
+    ) -> Result<SettingsModelListOutput, SettingsModelToolError> {
+        enforce_orch_only("hylla_settings_model_list", self.scope().authority.as_ref())?;
+        let db = self.settings_db()?;
+        // Drain ALL settings (limit applied post-projection): the `models.`
+        // subset is small, and a SQL-level cap would count non-model rows.
+        let listing = db.setting_list(None).await?;
+        let mut models = Vec::new();
+        for entry in listing.items {
+            let Some(algo_id) = strip_model_setting_prefix(&entry.key) else {
+                continue;
+            };
+            let setting: AlgoModelSetting =
+                serde_json::from_value(entry.value).map_err(|source| {
+                    SettingsModelToolError::Corrupt {
+                        key: entry.key.clone(),
+                        source,
+                    }
+                })?;
+            models.push(ModelSettingEntry {
+                algo_id: algo_id.to_owned(),
+                setting: setting.into(),
+            });
+        }
+        let truncated = match params.limit {
+            Some(n) if (n as usize) < models.len() => {
+                models.truncate(n as usize);
+                true
+            }
+            _ => false,
+        };
+        Ok(SettingsModelListOutput { models, truncated })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use hylla_settings::SettingsDb;
+    use hylla_storage_libsql::LibsqlStorage;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::ScopeBinding;
+    use crate::authority::{AuthorityBinding, VersionPin};
+
+    fn valid_dto() -> ModelSettingDto {
+        ModelSettingDto {
+            model: "openai/gpt-5-mini".into(),
+            reasoning_effort: Some("high".into()),
+            max_input_tokens: Some(8000),
+            embedding_dim: Some(1536),
+            tokenizer: Some("o200k_base".into()),
+            fallback_policy: Some("reject".into()),
+            margin: Some(128),
+        }
+    }
+
+    /// An UNBOUND (orch) server backed by real in-memory storage + a real
+    /// in-memory settings.db — the orch-equivalent serve every positive test
+    /// drills. Unbound = `ScopeBinding::unrestricted()` (authority `None`).
+    async fn orch_server() -> HyllaServer {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open storage");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let settings = SettingsDb::open_in_memory().await.expect("open settings");
+        HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage)).with_settings(settings)
+    }
+
+    /// A lagom-BOUND (gated-agent) server — same real stores, but the scope
+    /// carries an [`AuthorityBinding`] so `enforce_orch_only` must refuse.
+    async fn gated_server() -> HyllaServer {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open storage");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let settings = SettingsDb::open_in_memory().await.expect("open settings");
+        let binding = AuthorityBinding {
+            artifact: hylla_model::ArtifactRef::new("github.com/me/foo", "main").unwrap(),
+            version_pin: VersionPin::Latest,
+            version_range: None,
+            identity: None,
+        };
+        HyllaServer::new(
+            ScopeBinding::unrestricted().with_authority(Some(binding)),
+            Arc::new(storage),
+        )
+        .with_settings(settings)
+    }
+
+    /// AC (e): set → get → list round-trips a valid setting through a REAL
+    /// settings.db.
+    #[tokio::test]
+    async fn set_get_list_round_trip_real_settings_db() {
+        let server = orch_server().await;
+        let dto = valid_dto();
+
+        let set = server
+            .run_settings_model_set(SettingsModelSetParams {
+                algo_id: "summaries".into(),
+                setting: dto.clone(),
+            })
+            .await
+            .expect("set");
+        assert_eq!(set.algo_id, "summaries");
+        assert!(set.stored);
+
+        let got = server
+            .run_settings_model_get(SettingsModelGetParams {
+                algo_id: "summaries".into(),
+            })
+            .await
+            .expect("get");
+        assert!(got.found);
+        assert_eq!(got.setting, Some(dto.clone()));
+
+        let list = server
+            .run_settings_model_list(SettingsModelListParams { limit: None })
+            .await
+            .expect("list");
+        assert!(!list.truncated);
+        assert_eq!(list.models.len(), 1);
+        assert_eq!(list.models[0].algo_id, "summaries");
+        assert_eq!(list.models[0].setting, dto);
+    }
+
+    /// S1: a set persists under the CANONICAL `models.<algo>` key (the shared
+    /// [`hylla_settings::model_setting_key`]) and NOT the old divergent
+    /// `model_settings.<algo>` — and the shared FE-side reader
+    /// ([`strip_model_setting_prefix`]) recovers the algo_id from that exact key.
+    /// Proves the MCP write path and the FE read path name ONE row.
+    #[tokio::test]
+    async fn set_persists_under_canonical_key_readable_by_shared_strip() {
+        let server = orch_server().await;
+        server
+            .run_settings_model_set(SettingsModelSetParams {
+                algo_id: "summaries".into(),
+                setting: valid_dto(),
+            })
+            .await
+            .expect("set");
+        let db = server.settings.as_ref().unwrap();
+        // Canonical key present; the pre-fix divergent key absent.
+        assert!(db.setting_get("models.summaries").await.unwrap().is_some());
+        assert!(
+            db.setting_get("model_settings.summaries")
+                .await
+                .unwrap()
+                .is_none(),
+            "no row may land under the old divergent namespace"
+        );
+        // The other surface's projection helper recovers the same algo_id.
+        assert_eq!(
+            strip_model_setting_prefix("models.summaries"),
+            Some("summaries")
+        );
+    }
+
+    /// S4: a typo'd/stale field in the DTO is a LOUD deserialize error, never
+    /// silently dropped into a `stored = true` no-op. `deny_unknown_fields`.
+    #[test]
+    fn unknown_dto_field_is_a_loud_deserialize_error_never_dropped() {
+        let err = serde_json::from_value::<ModelSettingDto>(
+            serde_json::json!({ "model": "m", "embeddding_dim": 1536 }),
+        )
+        .expect_err("typo field must fail loud");
+        assert!(
+            err.to_string().contains("unknown field"),
+            "deny_unknown_fields must reject `embeddding_dim`: {err}"
+        );
+    }
+
+    /// AC (e) cont.: get on an unset algo is a typed absent, never a default.
+    #[tokio::test]
+    async fn get_missing_algo_is_typed_absent() {
+        let server = orch_server().await;
+        let got = server
+            .run_settings_model_get(SettingsModelGetParams {
+                algo_id: "nope".into(),
+            })
+            .await
+            .expect("get");
+        assert!(!got.found);
+        assert_eq!(got.setting, None);
+    }
+
+    /// AC (d): an INVALID `fallback_policy` fails typed with ZERO row written.
+    #[tokio::test]
+    async fn invalid_fallback_policy_is_typed_error_and_writes_no_row() {
+        let server = orch_server().await;
+        let mut dto = valid_dto();
+        dto.fallback_policy = Some("obliterate".into());
+        let err = server
+            .run_settings_model_set(SettingsModelSetParams {
+                algo_id: "summaries".into(),
+                setting: dto,
+            })
+            .await
+            .expect_err("invalid policy must fail");
+        assert!(matches!(err, SettingsModelToolError::Invalid(_)));
+        // Row ABSENT — validate ran before setting_set.
+        let got = server
+            .run_settings_model_get(SettingsModelGetParams {
+                algo_id: "summaries".into(),
+            })
+            .await
+            .expect("get");
+        assert!(!got.found, "no row may exist after a rejected set");
+    }
+
+    /// AC (d): a non-positive cap fails typed with ZERO row written.
+    #[tokio::test]
+    async fn non_positive_cap_is_typed_error_and_writes_no_row() {
+        let server = orch_server().await;
+        let mut dto = valid_dto();
+        dto.max_input_tokens = Some(0);
+        let err = server
+            .run_settings_model_set(SettingsModelSetParams {
+                algo_id: "summaries".into(),
+                setting: dto,
+            })
+            .await
+            .expect_err("cap<=0 must fail");
+        assert!(matches!(err, SettingsModelToolError::Invalid(_)));
+        assert!(
+            server
+                .settings
+                .as_ref()
+                .unwrap()
+                .setting_get("models.summaries")
+                .await
+                .unwrap()
+                .is_none(),
+            "cap<=0 must leave the row absent"
+        );
+    }
+
+    /// AC (d): a bad `algo_id` (uppercase) fails typed via `validate_algo_id`
+    /// with ZERO row written.
+    #[tokio::test]
+    async fn bad_algo_id_is_typed_error_and_writes_no_row() {
+        let server = orch_server().await;
+        let err = server
+            .run_settings_model_set(SettingsModelSetParams {
+                algo_id: "Summaries".into(),
+                setting: valid_dto(),
+            })
+            .await
+            .expect_err("uppercase algo_id must fail");
+        assert!(matches!(err, SettingsModelToolError::Invalid(_)));
+        assert!(
+            server
+                .settings
+                .as_ref()
+                .unwrap()
+                .setting_list(None)
+                .await
+                .unwrap()
+                .items
+                .is_empty(),
+            "bad algo_id must write no row"
+        );
+    }
+
+    /// AC (c) — the load-bearing NEGATIVE structural test: a lagom-BOUND (gated)
+    /// spawn is DENIED all three settings tools by the orch-only authority gate,
+    /// and no mutation reaches settings.db (the set case leaves the row absent).
+    #[tokio::test]
+    async fn gated_spawn_is_denied_all_three_settings_tools() {
+        let server = gated_server().await;
+
+        let set = server
+            .run_settings_model_set(SettingsModelSetParams {
+                algo_id: "summaries".into(),
+                setting: valid_dto(),
+            })
+            .await
+            .expect_err("gated set must be forbidden");
+        assert!(matches!(set, SettingsModelToolError::Forbidden(_)));
+
+        let get = server
+            .run_settings_model_get(SettingsModelGetParams {
+                algo_id: "summaries".into(),
+            })
+            .await
+            .expect_err("gated get must be forbidden");
+        assert!(matches!(get, SettingsModelToolError::Forbidden(_)));
+
+        let list = server
+            .run_settings_model_list(SettingsModelListParams { limit: None })
+            .await
+            .expect_err("gated list must be forbidden");
+        assert!(matches!(list, SettingsModelToolError::Forbidden(_)));
+
+        // The refused set never touched the store.
+        assert!(
+            server
+                .settings
+                .as_ref()
+                .unwrap()
+                .setting_get("models.summaries")
+                .await
+                .unwrap()
+                .is_none(),
+            "a forbidden set must write no row"
+        );
+    }
+
+    /// Fail-loud: a server with NO settings.db wired refuses with the typed
+    /// [`SettingsModelToolError::SettingsNotConfigured`] (orch gate passes on an
+    /// unbound serve, then the missing handle is the loud failure).
+    #[tokio::test]
+    async fn no_settings_db_is_typed_fail_loud() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open storage");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        let err = server
+            .run_settings_model_get(SettingsModelGetParams {
+                algo_id: "summaries".into(),
+            })
+            .await
+            .expect_err("no settings.db must fail loud");
+        assert!(matches!(err, SettingsModelToolError::SettingsNotConfigured));
+    }
+
+    /// NO SILENT CAPS (§1.1.22): default `list` drains every model row; an
+    /// explicit `limit` under the row count truncates AND reports it.
+    #[tokio::test]
+    async fn list_default_drains_and_explicit_limit_reports_truncation() {
+        let server = orch_server().await;
+        for algo in ["a", "b", "c"] {
+            server
+                .run_settings_model_set(SettingsModelSetParams {
+                    algo_id: algo.into(),
+                    setting: valid_dto(),
+                })
+                .await
+                .expect("set");
+        }
+        let full = server
+            .run_settings_model_list(SettingsModelListParams { limit: None })
+            .await
+            .expect("full list");
+        assert_eq!(full.models.len(), 3);
+        assert!(!full.truncated);
+
+        let capped = server
+            .run_settings_model_list(SettingsModelListParams { limit: Some(2) })
+            .await
+            .expect("capped list");
+        assert_eq!(capped.models.len(), 2);
+        assert!(capped.truncated, "explicit limit must report truncation");
+    }
+
+    /// AC (f): the three settings tools appear in the GENERATED tool docs
+    /// (SPEC §1.1.26), driven from `registry::REGISTRY`.
+    #[test]
+    fn generated_docs_include_the_settings_family() {
+        let docs = crate::view::generate_docs();
+        for wire in [
+            "hylla_settings_model_set",
+            "hylla_settings_model_get",
+            "hylla_settings_model_list",
+        ] {
+            assert!(docs.contains(&format!("`{wire}`")), "docs missing {wire}");
+        }
+    }
+
+    /// The generated param SCHEMAS (the machine-facing doc surface) expose each
+    /// tool's own params off the live router.
+    #[test]
+    fn generated_tool_schemas_expose_each_settings_tools_params() {
+        let tools = HyllaServer::combined_tool_router().list_all();
+        for (wire, params) in [
+            ("hylla_settings_model_set", &["algo_id", "setting"][..]),
+            ("hylla_settings_model_get", &["algo_id"][..]),
+            ("hylla_settings_model_list", &["limit"][..]),
+        ] {
+            let tool = tools
+                .iter()
+                .find(|t| t.name.as_ref() == wire)
+                .unwrap_or_else(|| panic!("router missing {wire}"));
+            let schema =
+                serde_json::to_string(&*tool.input_schema).expect("input_schema serializes");
+            for param in params {
+                assert!(
+                    schema.contains(&format!("\"{param}\"")),
+                    "{wire} schema missing param {param}: {schema}"
+                );
+            }
+        }
+    }
+
+    /// SPEC §1.1.7 per-tool: a `tools_deny`-ed wire name is rejected at the scope
+    /// gate before the orch/settings path (proven on an UNBOUND server so the
+    /// refusal is the scope gate, not the orch-only gate).
+    #[tokio::test]
+    async fn denied_scope_rejects_settings_set_before_settings_db() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open storage");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let mut scope = ScopeBinding::unrestricted();
+        scope.tools_deny = ["hylla_settings_model_set"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let server = HyllaServer::new(scope, Arc::new(storage));
+        let Err(err) = server
+            .hylla_settings_model_set_tool(Parameters(SettingsModelSetParams {
+                algo_id: "summaries".into(),
+                setting: valid_dto(),
+            }))
+            .await
+        else {
+            panic!("denied set tool must reject");
+        };
+        assert!(err.message.contains("hylla_settings_model_set"));
+    }
+}

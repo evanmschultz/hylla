@@ -115,18 +115,18 @@ pub fn resolve_commit_identity(
     }))
 }
 
-/// Opens the persisted-trust store — the real settings.db `trusted_paths`
-/// table (DL-1/DL-10/DL-12) — as a [`TrustGate`], resolving its location
-/// through the ONE data-dir authority (`settings.db` under the resolved root,
-/// NEVER moved by a `storage.db_path` override). Creates the parent directory
-/// if absent (fresh install) so a first `hylla serve` on a clean machine still
-/// wires a real, writable trust store rather than failing to open it.
+/// Opens the ONE production [`SettingsDb`] — the real `settings.db` under the
+/// data-dir-resolved root (`settings.db`, NEVER moved by a `storage.db_path`
+/// override) — creating its parent directory if absent (fresh install) so a
+/// first `hylla serve` on a clean machine still opens a real, writable store.
 ///
-/// This is the ONLY production trust source: there is exactly one trust store,
-/// so `hylla serve` wires it unconditionally (a read-only client simply never
-/// hits a GDD leg). GDD/edit legs then consult it before touching disk; an
-/// untrusted path is refused, never silently allowed.
-pub async fn open_trust_gate(config_path: Option<&Utf8Path>) -> anyhow::Result<TrustGate> {
+/// Single-sourced so `hylla serve` can open the db ONCE and wire BOTH the
+/// trust store ([`open_trust_gate`] → [`TrustGate`]) and the orch-only
+/// settings-admin family ([`HyllaServer::with_settings`]) off the same handle —
+/// two handles onto two independently-opened connections to the same file would
+/// drift under WAL and waste an fd. Every caller routes through this so the
+/// parent-create + resolved-location logic can never fork.
+pub async fn open_settings_db(config_path: Option<&Utf8Path>) -> anyhow::Result<SettingsDb> {
     let dirs = resolve_dirs(config_path)?;
     let path = &dirs.settings_db.path;
     if let Some(parent) = path.parent()
@@ -135,10 +135,23 @@ pub async fn open_trust_gate(config_path: Option<&Utf8Path>) -> anyhow::Result<T
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create parent directory for settings db {path}"))?;
     }
-    let db = SettingsDb::open(path)
+    SettingsDb::open(path)
         .await
-        .with_context(|| format!("open settings db at {path}"))?;
-    Ok(TrustGate::new(db))
+        .with_context(|| format!("open settings db at {path}"))
+}
+
+/// Opens the persisted-trust store — the real settings.db `trusted_paths`
+/// table (DL-1/DL-10/DL-12) — as a [`TrustGate`] over [`open_settings_db`].
+///
+/// This is the ONLY production trust source: there is exactly one trust store,
+/// so `hylla serve` wires it unconditionally (a read-only client simply never
+/// hits a GDD leg). GDD/edit legs then consult it before touching disk; an
+/// untrusted path is refused, never silently allowed. `hylla serve` itself
+/// opens the db via [`open_settings_db`] and constructs the gate inline so the
+/// SAME handle also feeds `with_settings`; this wrapper stays for callers that
+/// need only the trust surface.
+pub async fn open_trust_gate(config_path: Option<&Utf8Path>) -> anyhow::Result<TrustGate> {
+    Ok(TrustGate::new(open_settings_db(config_path).await?))
 }
 
 /// Resolves the full [`DataDirs`] set (corpus db, settings db, blob root)

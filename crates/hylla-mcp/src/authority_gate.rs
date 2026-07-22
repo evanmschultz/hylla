@@ -424,6 +424,50 @@ pub(crate) fn enforce_write_authority(
     }
 }
 
+/// EM4B orch-only settings-admin refusal (DL-89): a lagom-BOUND spawn — a gated
+/// agent — reached an [`AuthorityClass::Sm`](crate::registry::AuthorityClass::Sm)
+/// settings tool. The model-tiering settings family (`hylla_settings_model_*`) is
+/// orch-only + config-mutation-free (§7.7/§5.4): a bound spawn can never read OR
+/// mint it, so it is refused LOUD before any settings.db touch. Carries the wire
+/// name for the caller to branch on.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "settings-admin-forbidden: tool `{wire_name}` is orch-only; a lagom-bound (gated) spawn cannot read or mutate model settings"
+)]
+pub(crate) struct SettingsAdminForbidden {
+    /// The `hylla_settings_model_*` wire name that was refused.
+    pub wire_name: String,
+}
+
+/// Orch-only gate for the [`AuthorityClass::Sm`](crate::registry::AuthorityClass::Sm)
+/// settings-admin family (EM4B, DL-89) — the authority analog of
+/// [`enforce_write_authority`] for a class whose rule is the INVERSE: a WgS write
+/// REQUIRES a bound session identity, an Sm settings op FORBIDS a bound spawn.
+///
+/// `binding == None` = an UNBOUND (manual) serve — the orchestrator's own
+/// full-authority connection (SPEC §14.1: only the orchestrating consumer harness
+/// runs unbound) → `Ok(())`. `binding == Some(_)` = ANY lagom-pinned spawn (a
+/// gated internal/workflow agent) → refused [`SettingsAdminForbidden`].
+///
+/// Structural, not policy-configurable: there is no Sm pin dimension a lagom
+/// policy could widen to grant this, so the class is orch-only BY CONSTRUCTION —
+/// a gated agent cannot self-grant settings-admin authority no matter how its
+/// policy is minted (§7.7/§5.4).
+///
+/// # Errors
+/// [`SettingsAdminForbidden`] naming `wire_name` when a bound spawn calls the tool.
+pub(crate) fn enforce_orch_only(
+    wire_name: &str,
+    binding: Option<&AuthorityBinding>,
+) -> Result<(), SettingsAdminForbidden> {
+    match binding {
+        None => Ok(()),
+        Some(_) => Err(SettingsAdminForbidden {
+            wire_name: wire_name.to_owned(),
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use hylla_model::{Scope, Version};
@@ -1036,5 +1080,42 @@ mod tests {
             assert_eq!(data.code, rmcp::model::ErrorCode::INVALID_PARAMS);
             assert_eq!(data.data.expect("carries tag")["hylla_error"], tag);
         }
+    }
+
+    // --- EM4B orch-only settings-admin gate (`enforce_orch_only`): PURE.
+
+    /// Unbound serve (orch's own connection) → the Sm settings family passes.
+    #[test]
+    fn orch_only_unbound_serve_passes() {
+        assert_eq!(enforce_orch_only("hylla_settings_model_set", None), Ok(()));
+    }
+
+    /// A lagom-BOUND (gated-agent) spawn → refused, naming the wire it hit —
+    /// the INVERSE of the WgS write gate (bound is the DENY case here).
+    #[test]
+    fn orch_only_bound_spawn_is_settings_admin_forbidden() {
+        let binding = bound_write(Some(identity("sess-1")));
+        assert_eq!(
+            enforce_orch_only("hylla_settings_model_list", Some(&binding)),
+            Err(SettingsAdminForbidden {
+                wire_name: "hylla_settings_model_list".into(),
+            })
+        );
+    }
+
+    /// Even a HOLLOW-identity binding is still a BOUND spawn → refused: the Sm
+    /// gate keys on boundedness (any pinned authority), NOT on identity presence
+    /// (unlike the WgS write gate, which the hollow-identity case fools into
+    /// WriteIdentityRequired). A gated agent is denied regardless.
+    #[test]
+    fn orch_only_bound_with_hollow_identity_still_forbidden() {
+        let binding = bound_write(Some(ShadowSessionIdentity {
+            session_id: None,
+            shadow_id: None,
+        }));
+        assert!(matches!(
+            enforce_orch_only("hylla_settings_model_get", Some(&binding)),
+            Err(SettingsAdminForbidden { .. })
+        ));
     }
 }

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use camino::Utf8Path;
 use clap::Args;
-use hylla_mcp::{AuthorityBinding, HyllaServer, ScopeBinding, VersionPin, VersionRange};
+use hylla_mcp::{AuthorityBinding, HyllaServer, ScopeBinding, TrustGate, VersionPin, VersionRange};
 
 use crate::cmd::common;
 
@@ -66,7 +66,8 @@ pub async fn run(config_path: Option<&Utf8Path>, args: &ServeArgs) -> anyhow::Re
 /// testable seam (`run` adds only the blocking stdio transport on top, which a
 /// unit test cannot exercise without a live client). EVERY fallible resolution
 /// runs HERE, before a byte is served: the authority tuple, storage, WAL home,
-/// weights, the real settings.db trust store, and the git commit identity — so
+/// weights, the real settings.db (wired to BOTH the trust store and the
+/// orch-only settings-admin family), and the git commit identity — so
 /// any misconfiguration (partial authority, out-of-domain weight, partial/empty
 /// identity, unrecoverable WAL) fails LOUD at construction, never mid-serve.
 async fn build_server(
@@ -94,12 +95,14 @@ async fn build_server(
     // `[weights]` config is dead. Fail-loud here (before serving a byte) on any
     // out-of-domain/missing/non-numeric value per weights.rs validation.
     let weights = common::resolve_weights(config_path)?;
-    // The real settings.db-backed trust store (DL-1/DL-10/DL-12) every GDD/edit
-    // leg consults before touching disk. Wired UNCONDITIONALLY — this is the ONE
-    // production trust source, so a `serve`-launched surface can actually serve
-    // GDD; absent it, GDD legs fail CLOSED (refuse as `Unknown`). A read-only
-    // client simply never reaches a GDD leg.
-    let trust = common::open_trust_gate(config_path).await?;
+    // The ONE production settings.db handle, opened ONCE and wired to BOTH
+    // surfaces it feeds (below): the trust store (DL-1/DL-10/DL-12) every
+    // GDD/edit leg consults before touching disk, AND the orch-only
+    // `hylla_settings_model_*` admin family (EM4B/DL-89). Two independently
+    // opened handles onto the same file would drift under WAL and waste an fd,
+    // so `with_trust` gets a `TrustGate` over a CLONE (SettingsDb is Clone —
+    // shared connection) and `with_settings` gets the original.
+    let settings = common::open_settings_db(config_path).await?;
     // The config-resolved git commit identity (`gdd.commit_name`/`_email`).
     // `None` = unset: skip injection so boot never blocks non-GDD usage — the
     // GDD-commit leg ALONE then fail-loud rejects (`CommitIdentityUnset`) at call
@@ -109,7 +112,14 @@ async fn build_server(
     let commit_identity = common::resolve_commit_identity(config_path)?;
     let server = HyllaServer::with_gdd_wal(scope, Arc::new(storage), wal_dir)
         .with_weights(weights)
-        .with_trust(trust);
+        .with_trust(TrustGate::new(settings.clone()))
+        // Wire the orch-only settings-admin family (EM4B/DL-89) so the
+        // `hylla_settings_model_*` tools this surface ADVERTISES actually reach
+        // a real store rather than fail-loud `SettingsNotConfigured`. Only an
+        // UNBOUND (orchestrator) serve passes `enforce_orch_only`; a lagom-bound
+        // spawn is structurally refused regardless, so wiring it unconditionally
+        // is safe.
+        .with_settings(settings);
     let server = match commit_identity {
         Some(identity) => server.with_commit_identity(identity),
         None => server,

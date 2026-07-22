@@ -59,6 +59,9 @@ pub mod tools {
     pub mod resolve;
     /// `hylla_search` — hybrid keyword+vector search.
     pub mod search;
+    /// `hylla_settings_model_{set,get,list}` — the ORCH-ONLY settings-admin
+    /// family for per-algo model tiering (EM4B/DL-89; `AuthorityClass::Sm`).
+    pub mod settings;
     /// `hylla_shadow_copy` / `hylla_shadow_diff` / `hylla_shadow_merge` —
     /// the shadow-workspace lifecycle.
     pub mod shadow;
@@ -298,6 +301,14 @@ pub struct HyllaServer {
     /// stream — absent-audit and no-runs-yet are distinct states. Cheap to
     /// clone (an `Arc` handle), so it rides the per-connection `Clone`.
     audit: Option<hylla_audit::AuditDb>,
+    /// The `settings.db` handle the ORCH-ONLY `hylla_settings_model_*` family
+    /// reads/mints per-algo model tiering through (EM4B/DL-89). `None` = no
+    /// settings store wired: those tools fail LOUD
+    /// (`SettingsModelToolError::SettingsNotConfigured`), never a silent no-op.
+    /// Distinct from the [`TrustGate`]'s settings handle — that one gates GDD
+    /// trust; this one is the model-tiering admin surface. Cheap to clone (a
+    /// pooled libsql handle), so it rides the per-connection `Clone`.
+    settings: Option<hylla_settings::SettingsDb>,
     /// The resolved weighted-graph rerank tuning (SPEC §14.4; §1.1.27; DL-33
     /// OQ7) the `hylla_search` leg blends with. Defaults to the built-in
     /// `WEIGHTS_DEFAULTS_TOML` layer (so every read-only/test server ranks with
@@ -438,6 +449,7 @@ impl HyllaServer {
             gdd: std::sync::Arc::new(hylla_gdd::Coordinator::new(wal_dir.into())),
             trust: None,
             audit: None,
+            settings: None,
             weights: default_weights(),
             commit_identity: None,
             gdd_write_locks: std::sync::Arc::new(std::sync::Mutex::new(
@@ -520,6 +532,29 @@ impl HyllaServer {
             .ok_or(tools::audit::AuditQueryToolError::AuditNotConfigured)
     }
 
+    /// Wires the `settings.db` handle the ORCH-ONLY `hylla_settings_model_*`
+    /// family (EM4B/DL-89) reads/mints per-algo model tiering through.
+    /// Builder-style — read-only / non-admin servers leave it unset, and those
+    /// tools then fail loud (`SettingsNotConfigured`) rather than silently
+    /// no-op'ing.
+    #[must_use]
+    pub fn with_settings(mut self, settings: hylla_settings::SettingsDb) -> Self {
+        self.settings = Some(settings);
+        self
+    }
+
+    /// The wired `settings.db` handle, or
+    /// [`tools::settings::SettingsModelToolError::SettingsNotConfigured`] when
+    /// none is configured — the fail-loud source the `hylla_settings_model_*`
+    /// tools resolve their store through.
+    pub(crate) fn settings_db(
+        &self,
+    ) -> Result<&hylla_settings::SettingsDb, tools::settings::SettingsModelToolError> {
+        self.settings
+            .as_ref()
+            .ok_or(tools::settings::SettingsModelToolError::SettingsNotConfigured)
+    }
+
     /// Replays any GDD edit-session WAL intent a prior process left dangling
     /// (crash between a prepare and its commit), converging every affected
     /// file + the graph and clearing the WAL. A no-op on a clean/empty home,
@@ -583,6 +618,7 @@ impl HyllaServer {
             + Self::shadow_tool_router()
             + Self::ingest_tool_router()
             + Self::audit_tool_router()
+            + Self::settings_tool_router()
     }
 
     /// The live router's full tool set, filtered down to what this server's

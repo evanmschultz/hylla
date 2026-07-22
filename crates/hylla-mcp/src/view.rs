@@ -35,6 +35,7 @@ pub fn generate_docs() -> String {
         ToolCategory::Enrichment,
         ToolCategory::Concept,
         ToolCategory::Skill,
+        ToolCategory::Settings,
         ToolCategory::Gdd,
         ToolCategory::Ingest,
     ] {
@@ -67,6 +68,7 @@ fn category_heading(category: ToolCategory) -> &'static str {
         ToolCategory::Enrichment => "Enrichment gate pair",
         ToolCategory::Concept => "Concepts",
         ToolCategory::Skill => "Skills",
+        ToolCategory::Settings => "Settings",
         ToolCategory::Gdd => "GDD graph-edit + shadow",
         ToolCategory::Ingest => "Ingest",
     }
@@ -139,5 +141,46 @@ mod tests {
         let skill_section_start = docs.find("## Skills").unwrap();
         let after = &docs[skill_section_start..];
         assert!(after.contains("hylla_skill_run"));
+    }
+
+    /// W25A-2: the orch-only `hylla_settings_model_*` family renders under its
+    /// OWN `## Settings` heading, never misfiled under `## Read / search / nav`
+    /// (a config-admin write under a read heading). Asserts BOTH the heading
+    /// exists AND all three family members fall inside its section — not merely
+    /// somewhere in the doc.
+    #[test]
+    fn generated_docs_group_settings_tools_under_their_own_heading() {
+        let docs = generate_docs();
+        let settings_start = docs
+            .find("## Settings")
+            .expect("a `## Settings` heading exists");
+        // Bound the section at the next heading so membership is section-scoped.
+        let rest = &docs[settings_start + "## Settings".len()..];
+        let section_end = rest.find("\n## ").map_or(rest.len(), |i| i);
+        let section = &rest[..section_end];
+        for wire in [
+            "hylla_settings_model_set",
+            "hylla_settings_model_get",
+            "hylla_settings_model_list",
+        ] {
+            assert!(
+                section.contains(wire),
+                "{wire} must render under the ## Settings heading, got section: {section:?}"
+            );
+        }
+        // And the negative: none of the family leaks into the Read heading's
+        // section (the misfiling this fix corrects).
+        let read_start = docs
+            .find("## Read / search / nav")
+            .expect("a Read heading exists");
+        let read_rest = &docs[read_start..];
+        let read_end = read_rest[1..]
+            .find("\n## ")
+            .map_or(read_rest.len(), |i| i + 1);
+        let read_section = &read_rest[..read_end];
+        assert!(
+            !read_section.contains("hylla_settings_model_"),
+            "settings-admin family must NOT appear under the Read heading: {read_section:?}"
+        );
     }
 }

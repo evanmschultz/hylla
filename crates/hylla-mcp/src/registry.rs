@@ -59,6 +59,18 @@ pub enum AuthorityClass {
     /// PRIVILEGED (`hylla_ingest`): mints new snapshots — the full-tier-only
     /// ingest authority, above every scoped read/write class.
     P,
+    /// SETTINGS-ADMIN, ORCH-ONLY (`hylla_settings_model_{set,get,list}`, EM4B/
+    /// DL-89): the per-algo model-tiering config family. UNLIKE every other
+    /// class, its rule is the INVERSE of a lagom pin — there is NO Sm pin a
+    /// policy can mint, so a lagom-BOUND (gated) spawn is STRUCTURALLY refused
+    /// (config-mutation-free, §7.7/§5.4) for the WHOLE family, READS included:
+    /// only the orchestrator's own UNBOUND serve reaches it. The gate is
+    /// [`crate::authority_gate::enforce_orch_only`] (bound = deny). It spans a
+    /// mutating `set` AND the non-mutating `get`/`list` reads because the
+    /// authority is the orch-only DOMAIN, not the read/write axis — a read here
+    /// is as privileged as the write, so it can never be the gated-readable
+    /// [`Self::R`].
+    Sm,
 }
 
 /// Which subsystem a tool belongs to — used only to group the generated
@@ -77,6 +89,11 @@ pub enum ToolCategory {
     Gdd,
     /// Privileged ingest lifecycle.
     Ingest,
+    /// Orch-only settings-admin family (`hylla_settings_model_*`, EM4B/DL-89) —
+    /// its OWN doc heading so the generated surface never misfiles a
+    /// config-admin write under a read heading. Doc-grouping only; the runtime
+    /// authority is [`AuthorityClass::Sm`] (orch-only), independent of this.
+    Settings,
 }
 
 /// One entry in the tool registry: everything needed to both generate a doc
@@ -203,6 +220,36 @@ pub const REGISTRY: &[ToolSpec] = &[
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::O,
+        planned: false,
+    },
+    // Orch-only settings-admin family (EM4B/DL-89): per-algo model tiering.
+    // Grouped under its OWN `Settings` doc heading (doc-grouping only, no gating
+    // semantics — `hylla-mcp/src/view.rs` renders a fixed category set); the
+    // runtime gate is `AuthorityClass::Sm` (orch-only), NOT the category. `set`
+    // is mutating; `get`/`list` are reads — all three share the Sm orch-only
+    // domain and belong together under `Settings`, never misfiled under `Read`.
+    ToolSpec {
+        wire_name: "hylla_settings_model_set",
+        summary: "Orch-only: validates and persists a per-algo model-tiering setting to settings.db.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_model_get",
+        summary: "Orch-only: fetches one algo's model-tiering setting from settings.db.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_settings_model_list",
+        summary: "Orch-only: lists every persisted per-algo model-tiering setting from settings.db.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
         planned: false,
     },
     ToolSpec {
@@ -471,6 +518,34 @@ mod tests {
         );
     }
 
+    /// EM4B INVENTORY LOCK: the set of `AuthorityClass::Sm` (orch-only
+    /// settings-admin) tools IS exactly the `hylla_settings_model_*` family —
+    /// every entry MUST route [`crate::authority_gate::enforce_orch_only`] before
+    /// touching settings.db. Derived FROM the registry class then pinned against
+    /// the expected set: a NEW Sm tool added without wiring the orch-only gate
+    /// (or an existing tool mis-classed Sm) fails this LOUD, closing the
+    /// gated-agent-can-mint-config bypass class (the WgS-lock analog for Sm).
+    #[test]
+    fn sm_family_is_exactly_the_orch_only_settings_admin_set() {
+        let sm: std::collections::BTreeSet<&str> = REGISTRY
+            .iter()
+            .filter(|t| t.authority == AuthorityClass::Sm && !t.planned)
+            .map(|t| t.wire_name)
+            .collect();
+        let expected: std::collections::BTreeSet<&str> = [
+            "hylla_settings_model_set",
+            "hylla_settings_model_get",
+            "hylla_settings_model_list",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            sm, expected,
+            "Sm orch-only surface drifted — every entry MUST call enforce_orch_only \
+             (EM4B gate-bypass lock)"
+        );
+    }
+
     #[test]
     fn find_locates_a_known_tool_and_misses_an_unknown_one() {
         assert!(find("hylla_search").is_some());
@@ -495,7 +570,7 @@ mod tests {
     /// the whole point of classifying BEFORE any enforcing handler lands.
     #[test]
     fn every_entry_has_the_expected_authority_class() {
-        use AuthorityClass::{C, O, P, R, RProjection, WgS, Wm};
+        use AuthorityClass::{C, O, P, R, RProjection, Sm, WgS, Wm};
         let expected: &[(&str, AuthorityClass)] = &[
             ("hylla_search", R),
             ("hylla_node_full", R),
@@ -508,6 +583,9 @@ mod tests {
             ("hylla_audit_query_workflow", O),
             ("hylla_audit_query_agent", O),
             ("hylla_audit_query_run", O),
+            ("hylla_settings_model_set", Sm),
+            ("hylla_settings_model_get", Sm),
+            ("hylla_settings_model_list", Sm),
             ("hylla_enrichment_context", R),
             ("hylla_submit_summary", Wm),
             ("hylla_enrichment_ready", R),
@@ -561,7 +639,14 @@ mod tests {
         for spec in REGISTRY {
             let write_class = matches!(
                 spec.authority,
-                AuthorityClass::Wm | AuthorityClass::C | AuthorityClass::WgS | AuthorityClass::P
+                AuthorityClass::Wm
+                    | AuthorityClass::C
+                    | AuthorityClass::WgS
+                    | AuthorityClass::P
+                    // Sm is a may-mutate domain (`set` writes); its `get`/`list`
+                    // are non-mutating members — allowed (the gate below only
+                    // requires mutating ⇒ write-class, never the converse).
+                    | AuthorityClass::Sm
             );
             if spec.mutating {
                 assert!(

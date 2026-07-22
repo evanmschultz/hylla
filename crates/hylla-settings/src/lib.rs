@@ -45,6 +45,40 @@ pub use trust::{Acquired, TrustBinding, TrustDecision, TrustKind, TrustedPath};
 pub use util::Listing;
 pub use workflow::WorkflowDef;
 
+/// The SINGLE canonical `settings.db` key prefix for a per-algo model-tiering
+/// row (`models.<algo_id>`), shared by EVERY surface that reads/writes model
+/// settings: the orch `hylla_settings_model_*` MCP tools, the Tauri
+/// `hylla_model_settings_*` commands, and the devserver HTTP shim.
+///
+/// WHY here (not per-surface): a divergent prefix (`models.` in MCP vs
+/// `model_settings.` in the FE/devserver) made ONE algorithm TWO truths — FE
+/// writes were invisible to MCP and vice-versa (S1). Owning the prefix + builder
+/// in this crate makes a model setting have EXACTLY ONE storage key, derivable
+/// only from [`model_setting_key`]. Canonical `models.` matches the Em3
+/// config-cascade `models.<algo_id>` grouping (EM4B) so a settings.db row
+/// flattens straight onto the keypath `resolve_algo_model` reads.
+pub const MODEL_SETTING_PREFIX: &str = "models.";
+
+/// Builds the canonical `settings.db` key for `algo_id`'s model setting.
+///
+/// `algo_id` MUST be a canonical `[a-z0-9_]` segment (gated upstream by
+/// `hylla_config::AlgoModelSetting::validate` → `validate_algo_id`), so the key
+/// carries exactly one `.` and [`strip_model_setting_prefix`] inverts it
+/// losslessly. The ONLY sanctioned way any surface names a model row.
+#[must_use]
+pub fn model_setting_key(algo_id: &str) -> String {
+    format!("{MODEL_SETTING_PREFIX}{algo_id}")
+}
+
+/// Recovers `algo_id` from a canonical model-setting key, or `None` for any
+/// other settings row (list projections skip non-model keys). Exact inverse of
+/// [`model_setting_key`] — the shared read-side helper so no surface hand-rolls
+/// a divergent strip.
+#[must_use]
+pub fn strip_model_setting_prefix(key: &str) -> Option<&str> {
+    key.strip_prefix(MODEL_SETTING_PREFIX)
+}
+
 use camino::Utf8Path;
 use libsql::{Builder, Connection};
 
@@ -230,6 +264,40 @@ mod tests {
             db2.trust_check("/seed/repo/y").await.expect("check2"),
             crate::TrustDecision::Trusted
         );
+    }
+
+    /// S1 invariant: a model setting has EXACTLY ONE storage key, derivable only
+    /// from the shared builder — and the shared strip is its exact inverse. A row
+    /// written under [`model_setting_key`] (the key EVERY surface now mints) is
+    /// recovered to the same `algo_id` by [`strip_model_setting_prefix`] (the key
+    /// EVERY surface now reads), against a REAL in-memory `settings.db`. Locks
+    /// out the divergent-namespace regression (`models.` vs `model_settings.`).
+    #[tokio::test]
+    async fn model_setting_key_and_strip_round_trip_through_real_db() {
+        assert_eq!(model_setting_key("summaries"), "models.summaries");
+        assert_eq!(
+            strip_model_setting_prefix("models.summaries"),
+            Some("summaries")
+        );
+        // A non-model row is skipped by the projection (no false positive).
+        assert_eq!(strip_model_setting_prefix("harness.claude"), None);
+
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.setting_set(
+            &model_setting_key("summaries"),
+            &serde_json::json!({"model": "openai/gpt-x"}),
+        )
+        .await
+        .expect("set");
+        // The "other surface" read path (prefix-strip projection) recovers the
+        // exact algo_id the writer minted — one row, one truth.
+        let listing = db.setting_list(None).await.expect("list");
+        let recovered: Vec<&str> = listing
+            .items
+            .iter()
+            .filter_map(|e| strip_model_setting_prefix(&e.key))
+            .collect();
+        assert_eq!(recovered, ["summaries"]);
     }
 
     /// Reads `PRAGMA user_version` as an `i64` (test helper).
