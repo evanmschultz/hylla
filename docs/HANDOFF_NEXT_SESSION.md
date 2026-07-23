@@ -29,12 +29,29 @@ convergence 3-4 fix rounds each; every finding byte-verified.
 - **NodeCore field-growth = Default** (MOD1 landed) + a MECHANICAL 138-literal sweep is still
   needed for E4C-0's new field (Default doesn't erase exhaustive literals; DL-96 caveat).
 
-**NEXT DISPATCH (parallel, disjoint)**: E4C-0 (embedding_rejected field: 5 logic files
-node.rs/traits.rs/schema.rs/apply.rs/reads.rs + mechanical 138-literal sweep; recipe in MOD1
-report + DL-96) ∥ FE3a (toCosmos projection, needs dep). THEN: E4C-1 (ingest embed stage — the
-0-embeddings fix) · E7b→E7c (refine handler+MCP, conform authority + wm-lock update) · FE3b-d
-(cosmos) · EM2B (split op) · Q4 (cli feature matrix) · Em4f (settings playwright lock) · E8
-(cross-artifact). → **WF-4 G12 dogfood = MANDATORY STOP + MAJOR HANDOFF** (all above green).
+**LANDED 2026-07-23 (committed, gate+push pending)**: E4C-0 (embedding_rejected field +
+storage plumbing + graft-carryforward defense + 115-literal sweep — 7d15cc9 logic + a4ac5ad
+sweep; opus-falsifier PROBE caught the graft gap: stale structural apply_cas reverted a
+concurrently-set true, fixed to graft the flag forward like veracity, 294/294) · FE3a cosmos
+projection layer (54f9789 — toCosmos.ts, verified against installed 3.3.0 .d.ts, size-0 fold =
+0 dropped, 7/7 vitest) · @cosmos.gl/graph@3.3.0 dep added (91f4cc8, DEPENDENCIES.md).
+
+**ADVERSARIAL-LENS OUTAGE (2026-07-23 — READ BEFORE RESUMING RISKY UNITS)**: both DL-81-mandated
+RISKY falsifiers went DOWN mid-session — **fable** hit its Fable-5 usage limit; **sol/codex**
+returns 401 (refresh-token-already-used; scratch auth.json re-copy does NOT fix — needs
+`codex login` / fresh ~/.codex/auth.json). Opus falsification also hit the K5 StructuredOutput
+cap (recovered E4C-0's finding manually from the agent transcript). E4C-0 shipped on opus-
+falsifier + EXECUTED PROBE + targeted fix (adequate). BUT the remaining chain is RISKY-heavy —
+E4C-1, E7b/c, and especially FE3b (cosmos camera MEASUREMENT, make-or-break) NEED fable + sol
+HIGH per DL-81. DO NOT push RISKY units through on opus-only — below the ratified bar. Restore
+BOTH lenses (dev re-auths codex; fable credits reset) before resuming the RISKY chain. ROUTINE
+units (FE3a-class) can proceed opus + probe meanwhile.
+
+**NEXT DISPATCH (once lenses restored)**: E4C-1 (ingest embed stage — the 0-embeddings fix,
+consumes E4C-0's field for reject persistence) · E7b→E7c (refine handler+MCP, conform authority
++ wm-lock update) · FE3b-d (cosmos — FE3b MEASURES camera<2s at 65k or FINDING+STOP; deck DL-96)
+· EM2B (split op) · Q4 (cli feature matrix) · Em4f (settings playwright lock) · E8 (cross-
+artifact). → **WF-4 G12 dogfood = MANDATORY STOP + MAJOR HANDOFF** (all above green).
 WF-8 Luna capstone = FINAL.
 
 **METHOD LESSONS (2026-07-23, keep)**: (1) NEVER run the workspace gate concurrent with an
