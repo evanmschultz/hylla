@@ -164,6 +164,7 @@ pub async fn land_drift_findings(
                 locator: None,
                 content: None,
                 veracity: None,
+                embedding_rejected: false,
             },
             version: SnapshotWindow::open(version),
             enrichment: None,

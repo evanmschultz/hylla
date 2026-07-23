@@ -89,6 +89,7 @@ fn mk_node(
             }),
             content: None,
             veracity: None,
+            embedding_rejected: false,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,

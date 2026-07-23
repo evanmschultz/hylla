@@ -149,6 +149,7 @@ impl SurfaceWalker for GhActionsWalker {
                     locator: Some(locator),
                     content: None,
                     veracity: None,
+                    embedding_rejected: false,
                 },
                 version: SnapshotWindow::open(version),
                 enrichment: None,

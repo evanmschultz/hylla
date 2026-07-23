@@ -26,6 +26,7 @@ fn node(artifact: &ArtifactRef, name: &str) -> Node {
             locator: None,
             content: None,
             veracity: None,
+            embedding_rejected: false,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,

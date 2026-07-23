@@ -119,6 +119,7 @@ mod tests {
                 locator: None,
                 content: None,
                 veracity: None,
+                embedding_rejected: false,
             },
             // Committed band: raw `Snapshot::new(1)` reads as WORKING, which the
             // snapshot-bounded ready stream now skips.

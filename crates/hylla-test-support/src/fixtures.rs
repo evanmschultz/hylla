@@ -40,6 +40,7 @@ pub fn make_node(artifact: &ArtifactRef, segment: &str, version: i64) -> Node {
             locator: None,
             content: None,
             veracity: None,
+            embedding_rejected: false,
         },
         version: SnapshotWindow::open(Snapshot::new(version)),
         enrichment: None,

@@ -43,6 +43,7 @@ fn node(artifact: &ArtifactRef, segment: &str, kind: &str, enriched: bool) -> No
             locator: None,
             content: None,
             veracity: None,
+            embedding_rejected: false,
         },
         version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
         enrichment: enriched.then(|| Enrichment {
@@ -218,6 +219,7 @@ async fn wrong_kind_node_squatting_the_marker_id_fails_loud_never_silent_done() 
                     locator: None,
                     content: Some("a real concept, not a marker".to_string()),
                     veracity: None,
+                    embedding_rejected: false,
                 },
                 version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
                 enrichment: None,

@@ -238,6 +238,7 @@ pub async fn mark_extract_done(
             locator: None,
             content: None,
             veracity: None,
+            embedding_rejected: false,
         },
         version: SnapshotWindow::open(CONCEPT_VERSION),
         enrichment: None,

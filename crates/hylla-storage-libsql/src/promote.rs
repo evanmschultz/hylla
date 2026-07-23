@@ -531,6 +531,7 @@ mod tests {
                 }),
                 content: Some(name.to_string()),
                 veracity: None,
+                embedding_rejected: false,
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
             enrichment: None,

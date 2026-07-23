@@ -198,6 +198,7 @@ mod tests {
             locator: None,
             content: None,
             veracity: None,
+            embedding_rejected: false,
         }
     }
 

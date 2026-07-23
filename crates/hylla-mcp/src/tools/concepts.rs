@@ -797,6 +797,7 @@ mod tests {
                 locator: None,
                 content: None,
                 veracity: None,
+                embedding_rejected: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
             enrichment: enriched.then(|| Enrichment {

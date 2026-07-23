@@ -316,6 +316,7 @@ fn chunk_node(id: &NodeId, scope: &Scope, name: &str, content: String, version: 
             locator: None,
             content: Some(content),
             veracity: None,
+            embedding_rejected: false,
         },
         version: SnapshotWindow::open(version),
         enrichment: None,

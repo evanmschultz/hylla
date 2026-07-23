@@ -63,6 +63,7 @@ fn code_node(name: &str, locator: Locator) -> Node {
             locator: Some(locator),
             content: None,
             veracity: None,
+            embedding_rejected: false,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,

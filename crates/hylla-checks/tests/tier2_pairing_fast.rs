@@ -53,6 +53,7 @@ fn node(artifact: &ArtifactRef, seg: &str, kind: &str, loc: Option<Locator>) -> 
             locator: loc,
             content: None,
             veracity: None,
+            embedding_rejected: false,
         },
         version: SnapshotWindow::open(Snapshot::new(1)),
         enrichment: None,

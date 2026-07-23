@@ -208,6 +208,7 @@ pub fn concept_alias_node(alias_slug: &ConceptSlug, canonical_slug: &ConceptSlug
             locator: None,
             content: Some(canonical_slug.as_str().to_owned()),
             veracity: None,
+            embedding_rejected: false,
         },
         version: SnapshotWindow::open(REFINE_VERSION),
         enrichment: None,

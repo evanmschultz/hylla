@@ -128,6 +128,7 @@ pub fn build_dependency_graph(
                 locator: None,
                 content: None,
                 veracity: None,
+                embedding_rejected: false,
             },
             version: SnapshotWindow::open(version),
             enrichment: None,

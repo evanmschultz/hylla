@@ -182,6 +182,7 @@ pub async fn submit_concepts(
                 locator: None,
                 content: Some(summary_content.to_string()),
                 veracity: None,
+                embedding_rejected: false,
             },
             version: SnapshotWindow::open(CONCEPT_VERSION),
             enrichment: None,

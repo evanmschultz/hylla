@@ -1471,6 +1471,7 @@ async fn default_advance_working_impls_are_unsupported() {
                 locator: None,
                 content: None,
                 veracity: None,
+                embedding_rejected: false,
             },
             version: SnapshotWindow::open(Snapshot::committed(2).expect("committed(2)")),
             enrichment: None,

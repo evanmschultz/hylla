@@ -157,6 +157,7 @@ mod tests {
                 locator: None,
                 content: None,
                 veracity: None,
+                embedding_rejected: false,
             },
             version: SnapshotWindow::open(Snapshot::new(version)),
             enrichment: None,
