@@ -1,4 +1,53 @@
-# HANDOFF — next session (2026-07-21c · MAJOR · WF-2/3/5 COMPLETE + WF-6 partial · resume = §0a)
+# HANDOFF — next session (2026-07-23 · Group F waves 1-5 landed · resume = §0-NOW)
+
+## 0-NOW. RESUME 2026-07-23 (supersedes §0a below until pushed-sha reconciled)
+
+**STATE**: main local HEAD ~`991806d`+MOD1 (commit `refactor(model): NodeCore Default…`),
+BATCH `214e43e..HEAD` COMMITTED, **PUSH-PENDING** a clean workspace gate (machine was
+builder-loaded all session; gate ONLY on a quiet tree — proven 3× that concurrent-builder gates
+false-timeout, DL-80 class). Verify on resume: `git status -sb` clean, then run the §6b 4-partition
+`--all-features` gate FOREGROUND on a quiet machine, then `git push`, then `gh run list --json
+headSha,conclusion` pin to the pushed sha. Last CI-green pushed sha = `214e43e` (wave-3).
+
+**LANDED since 214e43e (committed, gate+push pending)**: Em4a-e model-settings surface (config
+DTO→MCP orch-only tools w/ AuthorityClass::Sm→tauri+devserver seam→client→panel) · E4a dim-as-
+parameter (capability-activation, EMBEDDING_DIM killed) · E4b WG6 embedding windows + port
+upsert w/ node-existence guard · E6 concept extract-ready feed + summary home + done marker ·
+E7a refine core (RefineOp compile→pure plan + ConceptAlias + alias-aware resolve) · TOPK-ORD
+(pre-existing top_k ORDER-BY-distance + real-score bug FIXED) · FE2a-c slim graph_view wire
+projection (97MB→28.6MB) · FE2D allowCors repair · FE2e/f async build + FA2-defer/LOD (mount
+24s→8s) · Q3 size gate @38MiB (DL-90) · AF1 SARIF fuzz · HsWire skill seed seam · MOD1 NodeCore
+Default. Authority hardening: Wm/WgS/Sm funnels + enforce_write_band_ceiling + shadow-branch gate
++ inventory locks. Decisions DL-83..96. Residuals AF29-31. Sol HIGH ran every risky batch;
+convergence 3-4 fix rounds each; every finding byte-verified.
+
+**TWO DEV FORKS RULED (DL-95/96)**:
+- **Renderer = cosmos GPU**: sigma.js CANNOT hit §9 2s camera at 65k (measured 2.0-2.3s wheel,
+  reproduced 3×). SWAP to `@cosmos.gl/graph@3.3.0` (MIT; NOT deprecated @cosmograph/cosmos;
+  @cosmograph/react wrapper CC-BY-NC RULED OUT → imperative). Deck FE3a→FE3d (DL-96). Orch adds
+  the dep to app/ before FE3a. FE3b MEASURES camera<2s or FINDING+STOP.
+- **NodeCore field-growth = Default** (MOD1 landed) + a MECHANICAL 138-literal sweep is still
+  needed for E4C-0's new field (Default doesn't erase exhaustive literals; DL-96 caveat).
+
+**NEXT DISPATCH (parallel, disjoint)**: E4C-0 (embedding_rejected field: 5 logic files
+node.rs/traits.rs/schema.rs/apply.rs/reads.rs + mechanical 138-literal sweep; recipe in MOD1
+report + DL-96) ∥ FE3a (toCosmos projection, needs dep). THEN: E4C-1 (ingest embed stage — the
+0-embeddings fix) · E7b→E7c (refine handler+MCP, conform authority + wm-lock update) · FE3b-d
+(cosmos) · EM2B (split op) · Q4 (cli feature matrix) · Em4f (settings playwright lock) · E8
+(cross-artifact). → **WF-4 G12 dogfood = MANDATORY STOP + MAJOR HANDOFF** (all above green).
+WF-8 Luna capstone = FINAL.
+
+**METHOD LESSONS (2026-07-23, keep)**: (1) NEVER run the workspace gate concurrent with an
+active builder wave — false global-timeout every time; gate only on a quiet tree. (2) RISKY
+units with NodeCore-field-adds or >4 files: SPLIT at PLAN time (E4C/E7 over-scoped → 2 lost
+build cycles; planners' own decks flagged the file counts). (3) sol/fable falsifiers keep
+finding the SAME class one function up (Wm bypass, shadow leg, Split self-ref) — force the
+repo-wide sweep + inventory-lock, don't patch the instance. (4) graphify doc-consolidation
+shrink-guard trips on DL-log re-extract → verify delta doc-sourced then force=True.
+
+---
+
+# HANDOFF — next session (2026-07-21c · MAJOR · WF-2/3/5 COMPLETE + WF-6 partial · §0a below = HISTORICAL)
 
 ## 0a. MAJOR HANDOFF 2026-07-21c — READ FIRST (supersedes prior §0a)
 

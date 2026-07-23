@@ -2126,3 +2126,30 @@ FORK 2 = ADD Default/builder to NodeCore + #[serde(default)] on new fields so fi
 being breaking workspace-wide changes. New unit MOD1 (NodeCore Default/builder — leaf refactor,
 check all consumers compile) UNBLOCKS E4C-0 (then lands in its 5 logic files). MOD1 first, E4C-0
 after. Both rulings orch-ratified for immediate dispatch.
+
+## DL-96 · MOD1 landed + FE3 cosmos research GO (verified pins) (orch, 2026-07-23)
+MOD1 SHIPPED (991806d→pending commit): impl Default for NodeCore, node.rs only. Fable falsifier
+caught a fail-loud violation — naive Default gave a VALID shared sentinel id (identity silent-
+coerce past validate); FIXED: default id = af8_incoherent_default_id() (reserved
+__af8_incoherent__@default/__unset__ namespace) so any spread that forgets id fails loud
+IdScopeMismatch. 165/165, workspace compiles. HONEST CAVEAT (planning input): Default alone does
+NOT make E4C-0 a 5-file change — 138 exhaustive NodeCore{..} literals across 64 files still each
+need the new field OR a one-time migration to ..Default::default(). E4C-0 = 5 logic files + a
+MECHANICAL sweep of the 138 literals (add `embedding_rejected: false,` or convert to spread);
+cargo check --workspace catches misses. Mechanical, low-risk, wide-allowlist OK.
+FE3 cosmos research = GO w/ VERIFIED pins (fable, live-sourced): @cosmograph/cosmos DEPRECATED →
+use **@cosmos.gl/graph@3.3.0** (MIT, pub 2026-07-12 >72h, luma.gl WebGL2 engine). LANDMINE
+avoided: official @cosmograph/react wrapper = CC-BY-NC-4.0 non-commercial + peer react≤18 → RULED
+OUT; drive cosmos Graph class IMPERATIVELY from React 19 refs (StrictMode destroy-on-cleanup).
+Architecture: KEEP graphology/toGraphology/useFold/store/useGraphData; ADD toCosmos.ts id↔index
+Float32Array projection; REWRITE GraphCanvas+GraphPage; cosmos owns GPU force layout (Refine =
+sim start/stop, FA2 deleted); GPU per-frame render = directly attacks DL-94 CPU ceiling. COMPAT:
+macOS WKWebView WebGL2 OK; Linux WebKitGTK DMABUF flaky → WEBKIT_DISABLE_DMABUF_RENDERER=1 doc
+note + fail-loud [role=alert] on WebGL2-init-fail. SIZE: ~167KB gz added, ~100-140KB net after
+sigma removal (pre-authorized DL-95/§9). PERF UNPROVEN until FE3b MEASURES camera<2s at 65k on
+real hardware — miss = FINDING+STOP, never relax. Units FE3a (toCosmos projection + verify
+installed 3.3.0 .d.ts, no invented APIs) → FE3b (GraphCanvas rewrite, RISKY, MEASURE camera) →
+FE3c (fold/highlight) → FE3d (e2e seam __hyllaSigma→__hyllaCosmos + size re-derive + delete
+sigma/@react-sigma/forceatlas2). Orch adds @cosmos.gl/graph@3.3.0 to app/ before FE3a; verify
++ record in DEPENDENCIES.md. Risks: R1 perf-unproven (FE3b gate), R2 Linux WebGL2 white-screen,
+R3 v3 engine young (verify .d.ts never invent), R4 stale-index-after-fold (select falsifier).
