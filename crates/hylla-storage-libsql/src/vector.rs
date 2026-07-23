@@ -684,11 +684,26 @@ impl VectorIndex for LibsqlStorage {
         params.extend(scope_params);
         params.push(Value::Integer(i64::from(k.get())));
 
+        // `vector_top_k` ranks its OWN output by ascending distance, but that
+        // order is NOT preserved across the `JOIN` (SQLite is free to reorder
+        // join output) — so we must RE-DERIVE the distance and `ORDER BY` it
+        // explicitly, or `LIMIT ?k` would keep an ARBITRARY k of the candidate
+        // pool, not the nearest k (the pre-fix bug: an exact-match query
+        // returned a non-matching id first). `vector_top_k` exposes only
+        // `rowid`, no distance column, so distance is recomputed from the
+        // joined row's stored `embedding` against the query via libsql's native
+        // `vector_distance_cos` — the metric the `libsql_vector_idx(embedding)`
+        // ANN index is built on (its default is cosine), so this ordering
+        // AGREES with the ANN candidate ranking rather than fighting it. `?1`
+        // (the query vector) is REUSED here, adding no new bound parameter, so
+        // the positional binding below is unchanged.
         let sql = format!(
-            "SELECT n.node_id
+            "SELECT n.node_id,
+                    vector_distance_cos(n.embedding, vector(?1)) AS distance
              FROM vector_top_k('node_embeddings_vec_idx', vector(?1), ?2) AS v
              JOIN node_embeddings n ON n.rowid = v.rowid
              WHERE {where_clause}
+             ORDER BY distance ASC NULLS LAST
              LIMIT ?"
         );
 
@@ -924,27 +939,41 @@ fn vector_literal(embedding: &[f32]) -> String {
     format!("[{}]", parts.join(","))
 }
 
-/// Reconstructs one [`SearchHit`] from a `top_k` result row.
+/// Reconstructs one [`SearchHit`] from a `top_k` result row of
+/// `(node_id, distance)`.
 ///
-/// `kind`/`name` are not stored in `node_embeddings` (this table is
-/// purely a vector index, not a graph projection), so both are left empty
-/// rather than joined back to `nodes` — a caller wanting the full node
-/// looks it up via `Storage::get_node(scope, hit.id)`; `score` is `0.0` for
-/// the same reason (`vector_top_k` ranks by ordinal position, not an
-/// exposed distance column — see this module's doc comment on the
-/// capability-smoke-only scope of this unit).
+/// `kind`/`name`/`veracity` are not stored in `node_embeddings` (this table
+/// is purely a vector index, not a graph projection), so they are left empty
+/// rather than joined back to `nodes` — a caller wanting the full node looks
+/// it up via `Storage::get_node(scope, hit.id)`.
+///
+/// `score` = `1 - cos_distance` (cosine SIMILARITY), a strictly monotone
+/// DECREASING transform of the row's `vector_distance_cos` (col 1): nearest
+/// (distance 0 ⇒ score 1) ranks highest, so `score` order and distance order
+/// AGREE — an exact match scores best. Never hardcoded `0.0` (the pre-fix
+/// value that masked the missing-`ORDER BY` bug).
+///
+/// `vector_distance_cos` is NULL when a vector is zero-MAGNITUDE (cosine is
+/// undefined without a direction — a degenerate query or a stored all-zero
+/// embedding). Such rows carry NO similarity signal, so they sort LAST
+/// (`NULLS LAST` in the query) and score `0.0` (worst) — a value COMPUTED from
+/// the undefined distance, distinct from the pre-fix unconditional hardcode.
 fn embedding_row_to_hit(row: &Row) -> Result<SearchHit, LibsqlError> {
     let node_id: String = row.get(0)?;
     let id = parse_node_id(&node_id)?;
+    let distance: Option<f64> = row.get(1)?;
     Ok(SearchHit {
         id,
         kind: "".into(),
         name: "".into(),
         language: None,
-        score: 0.0,
+        // Cosine similarity: monotone-decreasing in distance so score-order
+        // and distance-order agree. `f32` to match `SearchHit::score`. NULL
+        // (undefined cosine, zero-magnitude vector) ⇒ worst score, ranked last.
+        score: distance.map_or(0.0, |d| (1.0 - d) as f32),
         // `node_embeddings` is a pure vector index, not a graph projection —
-        // like `kind`/`name`/`score`, `veracity` is left unset here; a caller
-        // wanting it looks the node up via `get_node`.
+        // like `kind`/`name`, `veracity` is left unset here; a caller wanting
+        // it looks the node up via `get_node`.
         veracity: None,
     })
 }
@@ -1104,6 +1133,111 @@ mod tests {
             .expect("top_k");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, id);
+    }
+
+    /// Acceptance (a)+(c): an EXACT-match query returns its own id FIRST with
+    /// the best (highest, ~1.0) score, and score is a REAL similarity, never
+    /// the pre-fix hardcoded `0.0`. Plants the query vector itself plus two
+    /// progressively-farther vectors; the identical row must lead.
+    #[tokio::test]
+    async fn top_k_exact_match_ranks_first_with_best_real_score() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/vector-exact", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+
+        // Query == the exact vector filed under `hit`.
+        let mut query = [0.0_f32; TEST_DIM];
+        query[0] = 1.0;
+
+        let exact_id = NodeIdBuilder::new(&artifact).segment("exact").build();
+        seed_node(&storage, &scope, &exact_id).await;
+        storage
+            .upsert_node_embedding(&scope, &exact_id, s1(), &query)
+            .await
+            .expect("upsert exact");
+
+        // A farther decoy (orthogonal, cos distance 1) so `top_k` has a real
+        // choice to get wrong.
+        let mut far = [0.0_f32; TEST_DIM];
+        far[1] = 1.0;
+        let far_id = NodeIdBuilder::new(&artifact).segment("far").build();
+        seed_node(&storage, &scope, &far_id).await;
+        storage
+            .upsert_node_embedding(&scope, &far_id, s1(), &far)
+            .await
+            .expect("upsert far");
+
+        let k = NonZeroU32::new(2).unwrap();
+        let hits = storage.top_k(&query, k, Some(&scope)).await.expect("top_k");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].id, exact_id, "the exact match must rank FIRST");
+        assert!(
+            hits[0].score > 0.99,
+            "exact-match score must be ~1.0 (cosine similarity), got {}",
+            hits[0].score
+        );
+        assert_ne!(
+            hits[0].score, 0.0,
+            "score must be real, never hardcoded 0.0"
+        );
+        assert!(
+            hits[0].score > hits[1].score,
+            "nearer hit must score strictly higher: {} vs {}",
+            hits[0].score,
+            hits[1].score
+        );
+    }
+
+    /// Acceptance (b)+(c): with `k >= 3` planted at KNOWN, strictly-increasing
+    /// cosine distances, results come back in strict distance order (nearest
+    /// first) and scores are strictly monotone-DECREASING — locking the
+    /// missing-`ORDER BY` bug (unordered JOIN output) closed.
+    #[tokio::test]
+    async fn top_k_returns_strictly_distance_ordered_results() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/vector-order", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+
+        // Query = e0. Planted vectors at strictly-increasing cosine distance:
+        //   near  = e0            (cos sim 1.0    → distance 0.0)
+        //   mid   = e0 + e1       (cos sim ~0.707 → distance ~0.293)
+        //   far   = e1            (cos sim 0.0    → distance 1.0)
+        let mut query = [0.0_f32; TEST_DIM];
+        query[0] = 1.0;
+
+        let mut near = [0.0_f32; TEST_DIM];
+        near[0] = 1.0;
+        let mut mid = [0.0_f32; TEST_DIM];
+        mid[0] = 1.0;
+        mid[1] = 1.0;
+        let mut far = [0.0_f32; TEST_DIM];
+        far[1] = 1.0;
+
+        let near_id = NodeIdBuilder::new(&artifact).segment("near").build();
+        let mid_id = NodeIdBuilder::new(&artifact).segment("mid").build();
+        let far_id = NodeIdBuilder::new(&artifact).segment("far").build();
+        for (id, e) in [(&near_id, near), (&mid_id, mid), (&far_id, far)] {
+            seed_node(&storage, &scope, id).await;
+            storage
+                .upsert_node_embedding(&scope, id, s1(), &e)
+                .await
+                .expect("upsert ordered");
+        }
+
+        let k = NonZeroU32::new(3).unwrap();
+        let hits = storage.top_k(&query, k, Some(&scope)).await.expect("top_k");
+        assert_eq!(hits.len(), 3);
+        let order: Vec<_> = hits.iter().map(|h| h.id.clone()).collect();
+        assert_eq!(
+            order,
+            vec![near_id, mid_id, far_id],
+            "hits must be strictly ordered nearest-first by cosine distance"
+        );
+        assert!(
+            hits[0].score > hits[1].score && hits[1].score > hits[2].score,
+            "scores must be strictly monotone-decreasing with distance: {:?}",
+            hits.iter().map(|h| h.score).collect::<Vec<_>>()
+        );
     }
 
     #[tokio::test]
