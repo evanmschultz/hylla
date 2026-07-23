@@ -2058,3 +2058,33 @@ AF29 (closed-row ANN compaction), AF30/AF30b (marker permanence + '@' id collisi
 (C/P class defense-in-depth + per-tool ceiling invocation note + ingest tier nuance),
 cross-shadow-session prefix = D7 roadmap. E4C rider carried: earlier-snapshot upsert
 overwrite → typed forward-only reject. hylla-mcp 410/410.
+
+## DL-93 · Wave-4 re-split (orch planning correction, 2026-07-22)
+Over-scoped E4C + E7 as single RISKY units; both builders correctly hit scope caps (>4 prod
+files / >~150 LOC / >4 symbols) and BLOCKED rather than ship monoliths — planning miss, not
+builder failure. LANDED green from wave 4: DL-92 rider (forward-only embedding reject, storage
+8586e62), Em4e settings panel (210f523), FE2D allowCors repair (28c2eeb — native devserver CORS
+made the double-wrap mangle bodies). RE-SPLIT (all cap-conforming, dependency-ordered):
+- **TOPK-ORD** (RISKY, standalone, PRE-EXISTING bug fals-probe-proven): top_k joins vector_top_k
+  TVF to node_embeddings with NO ORDER BY distance → SQLite doesn't preserve TVF row order →
+  wrong nearest-neighbor order (exact-match query returned a non-matching id first). Score
+  hardcoded 0.0 (vector.rs:944) also masks it. Fix: carry + ORDER BY the TVF distance, real
+  score. hylla-storage-libsql/vector.rs.
+- **E4C-0** (prereq): typed persisted embedding_rejected field on NodeCore (NOT a JSON metadata
+  blob — that predicate ruled out, enrichment.rs:5) + nodes-table column + apply/query path +
+  traits.rs port-doc fix (upsert 'same-or-earlier overwrites' now false — strictly-earlier
+  rejects) + decide typed StorageError variant vs Backend-downcast for EmbeddingSnapshotNotForward.
+  hylla-model/node.rs, hylla-storage/traits.rs, hylla-storage-libsql/{schema.rs,apply.rs}.
+- **E4C-1** (after E4C-0 + TOPK-ORD): ingest embed stage through guard → port upsert + reject
+  persistence + IngestReport FallbackEvents + split_prose pre-apply. hylla-ingest + hylla-cli.
+- **E7a→E7b→E7c**: pure refine ops + ConceptAlias node + alias-aware resolve (hylla-concept
+  refine.rs/mint.rs) → libsql refine_submit handler + tests → MCP pair + authority funnel + wm
+  inventory lock update. Refine-band = committed band strictly forward of CONCEPT_VERSION
+  (Snapshot::SCALE) — E7a design point.
+- **FE2e** (RISKY, scale-critical): async/chunked toGraphology+seedLayout off the main thread +
+  transport.ts poll-during-build decode guard so FE1f/FE1g flip green (65k sync build starves
+  CAM 2s budget + 30s mount → transport 10s body-read abort). app/src/features/graph/
+  {GraphPage.tsx,toGraphology.ts}, app/src/lib/hylla/transport.ts.
+FE2c 'kill-gate green' was load-only; interaction budgets need FE2e. Method note: RISKY unit
+briefs must pre-check builder scope caps (files/LOC/symbols) at PLAN time — the planners flagged
+E4C 6 files / E7 7 files in their own decks; orch should have split then.
