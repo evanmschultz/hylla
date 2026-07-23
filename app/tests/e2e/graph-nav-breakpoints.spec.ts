@@ -8,11 +8,11 @@ import { expect, test, type Page } from "@playwright/test";
  * (http://127.0.0.1:4952), so a touch/small-viewport-only regression can't hide
  * behind a desktop-green suite.
  *
- * Helpers ({@link allowCors}, {@link scanForNode}, SETTLE_MS, SigmaSeam/
- * SigmaWindow, hudCount) are copied VERBATIM from graph-canvas.spec.ts — same
- * live-bytes CORS shim + dev `window.__hyllaSigma` seam + settle budget, so the
- * only axis under test here is viewport size. The desktop project SKIPS with a
- * reason (graph-canvas.spec.ts already owns desktop — no double-run).
+ * Helpers ({@link scanForNode}, SETTLE_MS, SigmaSeam/SigmaWindow, hudCount) are
+ * copied VERBATIM from graph-canvas.spec.ts — same dev `window.__hyllaSigma`
+ * seam + settle budget, so the only axis under test here is viewport size. The
+ * devserver ships NATIVE ACAO now (no CORS shim). The desktop project SKIPS with
+ * a reason (graph-canvas.spec.ts already owns desktop — no double-run).
  *
  * Acceptance (per non-desktop project):
  *  (a) click-select → `graph-selection` non-none + getNodeDisplayData(id).highlighted;
@@ -44,22 +44,6 @@ type SigmaWindow = Window & {
   __hn?: string | null;
   __armed?: boolean;
 };
-
-async function allowCors(page: Page): Promise<void> {
-  await page.route(/127\.0\.0\.1:4952/, async (route) => {
-    const cors = {
-      "access-control-allow-origin": "*",
-      "access-control-allow-methods": "GET,POST,OPTIONS",
-      "access-control-allow-headers": "content-type",
-    };
-    if (route.request().method() === "OPTIONS") {
-      await route.fulfill({ status: 204, headers: cors });
-      return;
-    }
-    const res = await route.fetch();
-    await route.fulfill({ response: res, headers: { ...res.headers(), ...cors } });
-  });
-}
 
 /** Reads a `data-testid` count line ("label: N") as a number. */
 async function hudCount(page: Page, testid: string): Promise<number> {
@@ -127,13 +111,8 @@ test.describe.configure({ mode: "serial" });
 const DESKTOP = "desktop-1280x800";
 
 test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
-  test.afterEach(async ({ page }) => {
-    await page.unrouteAll({ behavior: "ignoreErrors" });
-  });
-
   test("click-selects a node and highlights it", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name === DESKTOP, "desktop owned by graph-canvas.spec.ts");
-    await allowCors(page);
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 30_000 });
     await page.waitForTimeout(SETTLE_MS);
@@ -170,7 +149,6 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
 
   test("zoom + pan operate (camera responds)", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name === DESKTOP, "desktop owned by graph-canvas.spec.ts");
-    await allowCors(page);
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 30_000 });
     await page.waitForTimeout(SETTLE_MS);
@@ -213,7 +191,6 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
 
   test("folds a subtree and expands it back (counts asserted)", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name === DESKTOP, "desktop owned by graph-canvas.spec.ts");
-    await allowCors(page);
     // Console + error surfaces MUST stay clean across load + select + fold
     // re-renders at the small viewport (acceptance d).
     const consoleErrors: string[] = [];

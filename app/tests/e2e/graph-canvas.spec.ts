@@ -5,10 +5,9 @@ import { expect, test, type Page } from "@playwright/test";
  * fixture/binding-less build; HYLLA.md §9). Drives the real Sigma WebGL canvas
  * through `/graph.html` against http://127.0.0.1:4952.
  *
- * CORS: devserver sends no ACAO (product path = Tauri invoke, no CORS); the
- * browser+devserver combo is a dev/test harness, so {@link allowCors} performs
- * the REAL request server-side and only ADDS the ACAO header — bytes stay 100%
- * live (mirrors graph-data.spec.ts / FE1b).
+ * CORS: the slim devserver ships NATIVE ACAO headers (`*`), so the browser
+ * fetches :1420 → :4952 directly — no route shim (the old `allowCors`
+ * route.fetch()+fulfill double-wrap mangled re-served bodies; removed).
  *
  * Node targeting uses the DEV-only `window.__hyllaSigma` seam (GraphCanvas,
  * import.meta.env.DEV-gated) to map a node → viewport coords so clicks land on a
@@ -43,22 +42,6 @@ type SigmaWindow = Window & {
   __hn?: string | null;
   __armed?: boolean;
 };
-
-async function allowCors(page: Page): Promise<void> {
-  await page.route(/127\.0\.0\.1:4952/, async (route) => {
-    const cors = {
-      "access-control-allow-origin": "*",
-      "access-control-allow-methods": "GET,POST,OPTIONS",
-      "access-control-allow-headers": "content-type",
-    };
-    if (route.request().method() === "OPTIONS") {
-      await route.fulfill({ status: 204, headers: cors });
-      return;
-    }
-    const res = await route.fetch();
-    await route.fulfill({ response: res, headers: { ...res.headers(), ...cors } });
-  });
-}
 
 /** Reads a `data-testid` count line ("label: N") as a number. */
 async function hudCount(page: Page, testid: string): Promise<number> {
@@ -122,12 +105,7 @@ async function scanForNode(
 test.describe.configure({ mode: "serial" });
 
 test.describe("graph canvas render + nav (live devserver)", () => {
-  test.afterEach(async ({ page }) => {
-    await page.unrouteAll({ behavior: "ignoreErrors" });
-  });
-
   test("fills the viewport with zero console errors", async ({ page }, testInfo) => {
-    await allowCors(page);
     const consoleErrors: string[] = [];
     page.on("console", (m) => {
       if (m.type() === "error") consoleErrors.push(m.text());
@@ -164,7 +142,6 @@ test.describe("graph canvas render + nav (live devserver)", () => {
 
   test("click-selects a node and highlights it", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-1280x800", "nav is viewport-agnostic — runs once");
-    await allowCors(page);
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 30_000 });
     await page.waitForTimeout(SETTLE_MS);
@@ -211,7 +188,6 @@ test.describe("graph canvas render + nav (live devserver)", () => {
 
   test("zoom + pan operate (camera responds)", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-1280x800", "camera check runs once");
-    await allowCors(page);
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 30_000 });
     await page.waitForTimeout(SETTLE_MS);
@@ -254,7 +230,6 @@ test.describe("graph canvas render + nav (live devserver)", () => {
 
   test("folds a subtree and expands it back (counts asserted)", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-1280x800", "fold check runs once");
-    await allowCors(page);
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 30_000 });
     await page.waitForTimeout(SETTLE_MS);
@@ -300,7 +275,6 @@ test.describe("graph canvas render + nav (live devserver)", () => {
   // the FE1e probe hit.
   test("select then double-click the SAME node folds + expands (canvas stable)", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-1280x800", "select+fold nav runs once (md+ dock path)");
-    await allowCors(page);
     // Console MUST stay clean across load + select + fold re-renders — the FC1
     // `no program for node type "circle"` crash would surface here (acceptance 3).
     const consoleErrors: string[] = [];
@@ -343,7 +317,6 @@ test.describe("graph canvas render + nav (live devserver)", () => {
 
   test("md+ detail overlay scrolls its own content (no below-fold clip)", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-1280x800", "md+ overlay scroll path only");
-    await allowCors(page);
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 30_000 });
     await page.waitForTimeout(SETTLE_MS);

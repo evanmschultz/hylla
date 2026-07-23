@@ -15,9 +15,10 @@ import { expect, test, type APIRequestContext, type Locator, type Page } from "@
  * touched scale — so a below-floor corpus is an explicit SKIP, never a silent
  * green (HYLLA.md §3: env-gated tiers report SKIP, never false PASS).
  *
- * CORS: the devserver sends no ACAO (product path = Tauri invoke, no CORS);
- * {@link allowCors} performs the REAL request server-side and only ADDS the
- * header — bytes stay 100% live (mirrors graph-data.spec.ts / FE1b).
+ * CORS: the slim devserver now ships NATIVE ACAO headers (`*`), so the browser
+ * fetches :1420 → :4952 directly — no route shim. The old `allowCors`
+ * route.fetch()+fulfill double-wrap MANGLED bodies (stale content-length on the
+ * re-served payload → "malformed JSON from /graph_head"), so it was removed.
  *
  * BUDGETS are constants with rationale. They are PRODUCT-SIGNAL thresholds, not
  * spec-tuning knobs: a RED budget at 179k is reported as a FINDING (the FA2
@@ -79,23 +80,6 @@ type SigmaWindow = Window & {
   __hn?: string | null;
   __armed?: boolean;
 };
-
-/** Installs a CORS passthrough for the devserver — real request, +ACAO header. */
-async function allowCors(page: Page): Promise<void> {
-  await page.route(/127\.0\.0\.1:4952/, async (route) => {
-    const cors = {
-      "access-control-allow-origin": "*",
-      "access-control-allow-methods": "GET,POST,OPTIONS",
-      "access-control-allow-headers": "content-type",
-    };
-    if (route.request().method() === "OPTIONS") {
-      await route.fulfill({ status: 204, headers: cors });
-      return;
-    }
-    const res = await route.fetch();
-    await route.fulfill({ response: res, headers: { ...res.headers(), ...cors } });
-  });
-}
 
 /** Live-computed max head.node_count across every tracked artifact — the guard
  * signal (no magic corpus number; if dogfood.db grows/shrinks this tracks it). */
@@ -245,10 +229,6 @@ const TEST_TIMEOUT_MS = LOAD_BUDGET_MS + 60_000;
 test.describe.configure({ mode: "serial", timeout: TEST_TIMEOUT_MS });
 
 test.describe("graph @ dogfood scale (~179k, live devserver)", () => {
-  test.afterEach(async ({ page }) => {
-    await page.unrouteAll({ behavior: "ignoreErrors" });
-  });
-
   test("loads the full corpus + fills the viewport, zero errors", async ({
     page,
     request,
@@ -260,7 +240,6 @@ test.describe("graph @ dogfood scale (~179k, live devserver)", () => {
         `NOT the ~179k dogfood.db (point :4952 at .hylla/dogfood.db). SKIP (never false-PASS).`,
     );
 
-    await allowCors(page);
     const consoleErrors: string[] = [];
     page.on("console", (m) => {
       if (m.type() === "error") consoleErrors.push(m.text());
@@ -314,7 +293,6 @@ test.describe("graph @ dogfood scale (~179k, live devserver)", () => {
       `SCALE GUARD: largest artifact node_count=${max} < ${DOGFOOD_MIN_NODES} — not dogfood.db. SKIP.`,
     );
 
-    await allowCors(page);
     await page.goto(GRAPH_URL);
     await awaitScaleReady(page, page.getByTestId("graph-hud"));
     await page.waitForTimeout(SETTLE_MS);
@@ -361,7 +339,6 @@ test.describe("graph @ dogfood scale (~179k, live devserver)", () => {
       `SCALE GUARD: largest artifact node_count=${max} < ${DOGFOOD_MIN_NODES} — not dogfood.db. SKIP.`,
     );
 
-    await allowCors(page);
     const consoleErrors: string[] = [];
     page.on("console", (m) => {
       if (m.type() === "error") consoleErrors.push(m.text());

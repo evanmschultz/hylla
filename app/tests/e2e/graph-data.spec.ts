@@ -1,17 +1,15 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
 /**
  * FE1b — graph data wiring @ corpus scale, vs the LIVE devserver (never a
  * fixture/binding-less build; HYLLA.md §9). Exercises the store + `useGraphData`
  * poll through the real `/graph.html` window against http://127.0.0.1:4952.
  *
- * CORS NOTE: the devserver sends no `Access-Control-Allow-Origin`, so a plain
- * cross-origin browser fetch (:1420 → :4952) is blocked. The PRODUCT path is
- * Tauri `invoke` (no CORS); the browser+devserver combo is a dev/test harness.
- * {@link allowCors} therefore performs the REAL backend request server-side
- * (`route.fetch`) and only ADDS the ACAO header the browser needs — the bytes
- * are 100% live-devserver, no mock. (Orch: devserver should grow a permissive
- * dev-CORS layer, or vite a `/api` proxy, so this workaround isn't needed.)
+ * CORS NOTE: the slim devserver now ships a NATIVE permissive dev-CORS layer
+ * (ACAO `*`), so the browser fetches :1420 → :4952 directly — no route shim. The
+ * old `allowCors` route.fetch()+fulfill double-wrap re-served the body with a
+ * stale content-length → "malformed JSON", so it was removed. The fault-injection
+ * routes below (abort/fail-then-heal) stay — they inject FAILURES, not CORS.
  *
  * Acceptance:
  *  (1) full-corpus self-consistency: rendered order === node_total (> 0);
@@ -22,23 +20,6 @@ import { expect, test, type Page } from "@playwright/test";
 
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 const GRAPH_URL = "/graph.html";
-
-/** Installs a CORS passthrough for the devserver — real request, +ACAO header. */
-async function allowCors(page: Page): Promise<void> {
-  await page.route(/127\.0\.0\.1:4952/, async (route) => {
-    const cors = {
-      "access-control-allow-origin": "*",
-      "access-control-allow-methods": "GET,POST,OPTIONS",
-      "access-control-allow-headers": "content-type",
-    };
-    if (route.request().method() === "OPTIONS") {
-      await route.fulfill({ status: 204, headers: cors });
-      return;
-    }
-    const res = await route.fetch();
-    await route.fulfill({ response: res, headers: { ...res.headers(), ...cors } });
-  });
-}
 
 /** Parses the leading `nodes: N` and `rendered: R` from the summary text. */
 function parseSummary(text: string): { nodes: number; rendered: number } {
@@ -64,10 +45,10 @@ const GROWTH_ARTIFACT = { artifact_id: "graph-e2e-growth", branch: "main" };
 const XTASK_REPO = "/Users/evanschultz/Developer/hylla/hylla/main/xtask";
 
 test.describe("graph data wiring (live devserver)", () => {
-  // Drain in-flight CORS-passthrough routes before context teardown: the ~2s
-  // poll keeps firing, so a `route.fetch()` can race the page close and surface
-  // as a stray (non-test) route-callback error. `ignoreErrors` is the
-  // Playwright-recommended drain (see allowCors).
+  // Drain in-flight fault-injection routes (abort/heal) before context teardown:
+  // the ~2s poll keeps firing, so a route callback can race the page close and
+  // surface as a stray (non-test) error. `ignoreErrors` is the
+  // Playwright-recommended drain.
   test.afterEach(async ({ page }) => {
     await page.unrouteAll({ behavior: "ignoreErrors" });
   });
@@ -76,7 +57,6 @@ test.describe("graph data wiring (live devserver)", () => {
     page,
     request,
   }, testInfo) => {
-    await allowCors(page);
     const consoleErrors: string[] = [];
     page.on("console", (m) => {
       if (m.type() === "error") consoleErrors.push(m.text());
@@ -136,8 +116,6 @@ test.describe("graph data wiring (live devserver)", () => {
       testInfo.project.name !== "mobile-375x667",
       "live-growth is viewport-agnostic — runs once",
     );
-    await allowCors(page);
-
     /** Ingests xtask into the throwaway artifact; returns nodes_written. */
     async function ingestGrowth(): Promise<number> {
       const res = await request.post(`http://${BACKEND}/ingest`, {
@@ -186,8 +164,6 @@ test.describe("graph data wiring (live devserver)", () => {
       testInfo.project.name !== "tablet-768x1024",
       "poll-cadence check is viewport-agnostic — runs once",
     );
-    await allowCors(page);
-
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-data-summary")).toBeVisible({ timeout: 30_000 });
 
@@ -223,10 +199,9 @@ test.describe("graph data wiring (live devserver)", () => {
       testInfo.project.name !== "desktop-1280x800",
       "error-surface check is viewport-agnostic — runs once",
     );
-    // CORS passthrough for the corpus, THEN a specific abort of the bootstrap
-    // `list_artifacts` fetch (last-registered route wins) → proves OUR handler
-    // surfaces a genuine fetch failure, not merely the CORS gap.
-    await allowCors(page);
+    // Abort the bootstrap `list_artifacts` fetch → proves OUR handler surfaces a
+    // genuine fetch failure (native CORS is present, so this is a real failure,
+    // not a CORS gap).
     await page.route("**/artifacts", (route) => route.abort());
 
     await page.goto(GRAPH_URL);
@@ -251,7 +226,6 @@ test.describe("graph data wiring (live devserver)", () => {
     // masquerade as "ingest first" on a populated corpus — graph_head returns a
     // zero-marker for a missing artifact, so bootstrap MUST validate existence
     // against list_artifacts and surface an error (never-false-empty).
-    await allowCors(page);
     await page.goto(`${GRAPH_URL}?artifact_id=does-not-exist-${Date.now()}&branch=main`);
 
     const alert = page.locator('[role="alert"], [data-tone="error"]');
@@ -267,7 +241,6 @@ test.describe("graph data wiring (live devserver)", () => {
     );
     // A partial pair (artifact_id without branch) is a malformed deep-link:
     // surface it, never silently fall back to the largest-artifact default.
-    await allowCors(page);
     await page.goto(`${GRAPH_URL}?artifact_id=graph-e2e-growth`);
 
     const alert = page.locator('[role="alert"], [data-tone="error"]');
@@ -285,18 +258,15 @@ test.describe("graph data wiring (live devserver)", () => {
     // MUST-FIX regression lock: a load-time backend blip must NOT be a permanent
     // dead page. Fail the bootstrap `graph_head` probe (→ error alert), then heal
     // it — the always-armed poller must retry bootstrap and clear the alert.
-    await allowCors(page);
     let failHead = true;
     await page.route(/\/graph_head/, async (route) => {
       if (failHead) {
         await route.abort();
         return;
       }
-      const res = await route.fetch();
-      await route.fulfill({
-        response: res,
-        headers: { ...res.headers(), "access-control-allow-origin": "*" },
-      });
+      // Heal = pass through untouched; the devserver's native ACAO is intact, so
+      // NO fulfill-merge (that stale-content-length double-wrap mangled the body).
+      await route.continue();
     });
 
     await page.goto(GRAPH_URL);
