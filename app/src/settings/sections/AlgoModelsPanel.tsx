@@ -1,0 +1,391 @@
+/**
+ * EM4E — per-algo model-routing panel (SPEC §7.7/§5.4). Lists / adds / edits /
+ * deletes the `models.<algo_id>` settings rows over the {@link HyllaClient} seam
+ * (devserver HTTP in the browser, Tauri `invoke` in the shell — ONE surface,
+ * Em4d client). Mounted inside {@link ModelsSection}.
+ *
+ * FAIL-LOUD, NO CLIENT COERCION (HYLLA.md §1, §1.1.22): the FE forwards the draft
+ * VERBATIM and lets the backend `AlgoModelSetting::validate(algo_id)` own the
+ * SINGLE validation domain — an out-of-domain effort/fallback token, `<= 0` cap,
+ * negative `margin`, or non-canonical `algo_id` is a typed 4xx / IPC `Err` with
+ * NOTHING persisted; the detail rides through {@link HyllaClientError.message}
+ * onto a `[role="alert"]` / `[data-tone="error"]` surface, never console-only,
+ * never silently clamped. Client-side guard is minimal on purpose (required
+ * `algo_id` + `model`) so read/write can never drift out of domain sync.
+ */
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
+import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
+import { useEffect, useMemo, useState } from "react";
+
+/** Closed effort domain (mirrors `ReasoningEffort::from_normalized`); `""` = unset. */
+const EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+/** Closed over-cap policy domain (mirrors `FallbackPolicy::from_normalized`); `""` = unset. */
+const POLICIES = ["resummarize", "split", "reject"] as const;
+/** Radix `SelectItem` forbids an empty value → sentinel maps to the unset (`""`) state. */
+const UNSET = "__unset__";
+
+/** Editable draft — all raw strings so "unset" (`""`) stays distinct from `0` and forwards verbatim. */
+interface Draft {
+  algo_id: string;
+  model: string;
+  reasoning_effort: string;
+  max_input_tokens: string;
+  embedding_dim: string;
+  tokenizer: string;
+  fallback_policy: string;
+  margin: string;
+}
+
+const BLANK: Draft = {
+  algo_id: "",
+  model: "",
+  reasoning_effort: "",
+  max_input_tokens: "",
+  embedding_dim: "",
+  tokenizer: "",
+  fallback_policy: "",
+  margin: "",
+};
+
+/** Row → draft (numbers back to text; absent stays `""`). */
+function toDraft(w: ModelSettingWire): Draft {
+  const s = w.setting;
+  return {
+    algo_id: w.algo_id,
+    model: s.model,
+    reasoning_effort: s.reasoning_effort ?? "",
+    max_input_tokens: s.max_input_tokens?.toString() ?? "",
+    embedding_dim: s.embedding_dim?.toString() ?? "",
+    tokenizer: s.tokenizer ?? "",
+    fallback_policy: s.fallback_policy ?? "",
+    margin: s.margin?.toString() ?? "",
+  };
+}
+
+/** Build the wire payload — omit `""` fields, forward numbers VERBATIM (backend owns the cap/margin domain). */
+function toWire(d: Draft): ModelSettingWire {
+  const setting: AlgoModelSetting = { model: d.model.trim() };
+  if (d.reasoning_effort) setting.reasoning_effort = d.reasoning_effort;
+  if (d.max_input_tokens.trim()) setting.max_input_tokens = Number(d.max_input_tokens);
+  if (d.embedding_dim.trim()) setting.embedding_dim = Number(d.embedding_dim);
+  if (d.tokenizer.trim()) setting.tokenizer = d.tokenizer.trim();
+  if (d.fallback_policy) setting.fallback_policy = d.fallback_policy;
+  if (d.margin.trim()) setting.margin = Number(d.margin);
+  // `updated_at` is OUTPUT-only (backend stamps; `#[serde(default)]` ignores inbound).
+  return { algo_id: d.algo_id.trim(), setting, updated_at: 0 };
+}
+
+/** Per-algo model-routing list + editor. */
+export function AlgoModelsPanel() {
+  const client = useMemo(() => createHyllaClient(), []);
+  const [rows, setRows] = useState<ModelSettingWire[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [isNew, setIsNew] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function reload(): Promise<void> {
+    try {
+      setRows(await client.modelSettingsList());
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(e instanceof HyllaClientError ? e.message : String(e));
+    }
+  }
+
+  // Idempotent load; `cancelled` guards the React-19 strict-mode double-mount.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const list = await client.modelSettingsList();
+        if (!cancelled) {
+          setRows(list);
+          setLoadError(null);
+        }
+      } catch (e) {
+        if (!cancelled) setLoadError(e instanceof HyllaClientError ? e.message : String(e));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
+
+  function set<K extends keyof Draft>(key: K, value: Draft[K]): void {
+    setDraft((d) => (d ? { ...d, [key]: value } : d));
+  }
+
+  async function save(): Promise<void> {
+    if (!draft) return;
+    // Minimal client guard — backend owns the full domain (§1.1.22).
+    if (!draft.algo_id.trim()) return setFormError("Algo id is required.");
+    if (!draft.model.trim()) return setFormError("Model is required.");
+    // NEW draft colliding with a stored algo_id would silently clobber — refuse loudly.
+    if (isNew && rows?.some((r) => r.algo_id === draft.algo_id.trim())) {
+      return setFormError(`Algo “${draft.algo_id.trim()}” already exists — edit it instead.`);
+    }
+    setBusy(true);
+    try {
+      await client.modelSettingsUpsert(toWire(draft));
+      setDraft(null);
+      setFormError(null);
+      await reload();
+    } catch (e) {
+      setFormError(e instanceof HyllaClientError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(algoId: string): Promise<void> {
+    setBusy(true);
+    try {
+      await client.modelSettingsDelete(algoId);
+      await reload();
+    } catch (e) {
+      setLoadError(e instanceof HyllaClientError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-3" data-testid="algo-models-panel">
+      <div className="flex items-center justify-between">
+        <Label>Per-algo models (§7.7)</Label>
+        <Button
+          variant="outline"
+          size="sm"
+          data-testid="algo-new"
+          onClick={() => {
+            setDraft({ ...BLANK });
+            setIsNew(true);
+            setFormError(null);
+          }}
+        >
+          Add algo
+        </Button>
+      </div>
+
+      {loadError ? (
+        <Alert variant="destructive" data-tone="error" data-testid="algo-load-error">
+          <AlertTitle>Could not load model settings</AlertTitle>
+          <AlertDescription>{loadError}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      <ul className="flex flex-col gap-2" data-testid="algo-list">
+        {rows === null && !loadError ? (
+          <li className="text-xs text-muted-foreground">Loading…</li>
+        ) : null}
+        {rows?.length === 0 ? (
+          <li className="text-xs text-muted-foreground" data-testid="algo-empty">
+            No per-algo overrides — the enrichment/embedding tiers use their defaults.
+          </li>
+        ) : null}
+        {rows?.map((r) => (
+          <li
+            key={r.algo_id}
+            data-testid={`algo-row-${r.algo_id}`}
+            className="flex items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/40 px-4 py-3"
+          >
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-sm font-medium">{r.algo_id}</span>
+              <span className="truncate text-xs text-muted-foreground">
+                {r.setting.model}
+                {r.setting.reasoning_effort ? ` · ${r.setting.reasoning_effort}` : ""}
+                {r.setting.fallback_policy ? ` · ${r.setting.fallback_policy}` : ""}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <Button
+                variant="ghost"
+                size="xs"
+                data-testid={`algo-edit-${r.algo_id}`}
+                onClick={() => {
+                  setDraft(toDraft(r));
+                  setIsNew(false);
+                  setFormError(null);
+                }}
+              >
+                Edit
+              </Button>
+              <Button
+                variant="destructive"
+                size="xs"
+                disabled={busy}
+                data-testid={`algo-delete-${r.algo_id}`}
+                onClick={() => void remove(r.algo_id)}
+              >
+                Delete
+              </Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+
+      {draft ? (
+        <form
+          data-testid="algo-form"
+          className="flex flex-col gap-4 rounded-2xl border border-border/60 bg-card/40 p-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+        >
+          <h3 className="text-sm font-semibold">
+            {isNew ? "New algo setting" : `Edit “${draft.algo_id}”`}
+          </h3>
+
+          {formError ? (
+            <Alert variant="destructive" data-tone="error" data-testid="algo-error">
+              <AlertDescription>{formError}</AlertDescription>
+            </Alert>
+          ) : null}
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label="Algo id" id="algo-field-algo_id">
+              <Input
+                id="algo-field-algo_id"
+                value={draft.algo_id}
+                disabled={!isNew}
+                onChange={(e) => set("algo_id", e.target.value)}
+              />
+            </Field>
+            <Field label="Model" id="algo-field-model">
+              <Input
+                id="algo-field-model"
+                value={draft.model}
+                onChange={(e) => set("model", e.target.value)}
+              />
+            </Field>
+            <Field label="Reasoning effort" id="algo-field-reasoning_effort">
+              <TokenSelect
+                id="algo-field-reasoning_effort"
+                value={draft.reasoning_effort}
+                options={EFFORTS}
+                onChange={(v) => set("reasoning_effort", v)}
+              />
+            </Field>
+            <Field label="Fallback policy" id="algo-field-fallback_policy">
+              <TokenSelect
+                id="algo-field-fallback_policy"
+                value={draft.fallback_policy}
+                options={POLICIES}
+                onChange={(v) => set("fallback_policy", v)}
+              />
+            </Field>
+            <Field label="Max input tokens" id="algo-field-max_input_tokens">
+              <Input
+                id="algo-field-max_input_tokens"
+                type="number"
+                value={draft.max_input_tokens}
+                onChange={(e) => set("max_input_tokens", e.target.value)}
+              />
+            </Field>
+            <Field label="Margin" id="algo-field-margin">
+              <Input
+                id="algo-field-margin"
+                type="number"
+                value={draft.margin}
+                onChange={(e) => set("margin", e.target.value)}
+              />
+            </Field>
+            <Field label="Tokenizer" id="algo-field-tokenizer">
+              <Input
+                id="algo-field-tokenizer"
+                value={draft.tokenizer}
+                onChange={(e) => set("tokenizer", e.target.value)}
+              />
+            </Field>
+            <Field label="Embedding dim" id="algo-field-embedding_dim">
+              <Input
+                id="algo-field-embedding_dim"
+                type="number"
+                value={draft.embedding_dim}
+                onChange={(e) => set("embedding_dim", e.target.value)}
+              />
+            </Field>
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-testid="algo-cancel"
+              onClick={() => {
+                setDraft(null);
+                setFormError(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" size="sm" disabled={busy} data-testid="algo-save">
+              {busy ? "Saving…" : "Save"}
+            </Button>
+          </div>
+        </form>
+      ) : null}
+    </div>
+  );
+}
+
+/** Labelled field wrapper — keeps the grid rows uniform + wires the accessible name. */
+function Field({ label, id, children }: { label: string; id: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor={id} className="text-xs">
+        {label}
+      </Label>
+      {children}
+    </div>
+  );
+}
+
+/**
+ * Closed-domain select with an explicit "Unset" row — a restricted control CANNOT
+ * emit an out-of-domain token, so these two fields fail loud client-side by
+ * construction; numeric fields (which CAN carry a bad value) stay backend-gated.
+ */
+function TokenSelect({
+  id,
+  value,
+  options,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  options: readonly string[];
+  onChange: (v: string) => void;
+}) {
+  return (
+    <Select value={value || UNSET} onValueChange={(v) => onChange(v === UNSET ? "" : v)}>
+      <SelectTrigger id={id}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={UNSET}>Unset</SelectItem>
+        {options.map((o) => (
+          <SelectItem key={o} value={o}>
+            {o}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}

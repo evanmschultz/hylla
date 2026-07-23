@@ -16,6 +16,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { AlgoModelsPanel } from "@/settings/sections/AlgoModelsPanel";
 import { cn } from "@/lib/utils";
 import {
   getBindingTokens,
@@ -439,6 +440,8 @@ export function ModelsSection() {
           </div>
         )}
       </div>
+
+      <AlgoModelsPanel />
     </div>
   );
 }
