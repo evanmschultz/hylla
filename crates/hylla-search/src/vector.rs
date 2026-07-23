@@ -137,6 +137,7 @@ mod tests {
     #[tokio::test]
     async fn vector_upsert_then_search_round_trips_through_the_capability() {
         use hylla_model::{ArtifactRef, NodeIdBuilder, Snapshot};
+        use hylla_test_support::fixtures::{make_changeset, make_node};
 
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage
@@ -148,6 +149,21 @@ mod tests {
         let artifact = ArtifactRef::new("github.com/hylla-io/search-upsert", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
         let id = NodeIdBuilder::new(&artifact).segment("thing").build();
+
+        // V3 existence guard (AF8/`EmbeddingForUnknownNode`): a vector may only
+        // be filed under a node the graph actually contains, so seed the exact
+        // identity through the PUBLIC write path (real ChangeSet via
+        // `Storage::apply`) before upserting its embedding.
+        let node = make_node(&artifact, "thing", 1);
+        assert_eq!(
+            node.core.id.as_str(),
+            id.as_str(),
+            "fixture id == upsert target"
+        );
+        dyn_storage
+            .apply(make_changeset(scope.clone(), vec![node]))
+            .await
+            .expect("seed node through apply");
 
         let mut embedding = vec![0.0f32; TEST_DIM];
         embedding[0] = 1.0;
