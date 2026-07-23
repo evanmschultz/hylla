@@ -70,17 +70,30 @@ export type Transport = { kind: "tauri" } | { kind: "http"; baseUrl: string };
 export const DEFAULT_FE_API_URL = "http://127.0.0.1:4952";
 
 /**
- * Per-request HTTP deadline (ms). WHY a hard timeout (DL-27 F1): `fetch` has NO
- * default timeout — a stalled devserver route (backend wedged / TCP black hole)
- * would leave the promise pending FOREVER, latching the graph poller's
- * `inFlight` guard (`useGraphData.ts`) so no `[role="alert"]` ever fires and the
- * next poll tick can never re-arm. `AbortSignal.timeout` converts the hang into
- * a `kind: "network"` rejection, unlatching the poller and surfacing the error.
- * 10s > the slowest legit read (drained `graph_view` at corpus scale) yet short
- * enough that a wedged backend recovers within one poll cycle. Single named
- * const so the deadline is tuned in ONE place.
+ * CONNECT deadline (ms): the response HEADERS must arrive within this. WHY (DL-27
+ * F1): `fetch` has NO default timeout — a stalled devserver route (backend wedged
+ * / TCP black hole) would pend FOREVER, latching the graph poller's `inFlight`
+ * guard (`useGraphData.ts`) so no `[role="alert"]` ever fires and the next tick
+ * can never re-arm. An abort here converts the hang into a `kind: "network"`
+ * rejection, unlatching the poller. 10s > any legit time-to-first-byte yet short
+ * enough that a wedged backend recovers within one poll cycle. Also the default
+ * deadline for {@link tauriInvoke} (single source of truth for both legs).
  */
 export const HTTP_TIMEOUT_MS = 10_000;
+
+/**
+ * BODY-READ deadline (ms), armed ONLY after headers arrive — a SEPARATE budget
+ * from {@link HTTP_TIMEOUT_MS}. WHY split (FE2e class fix): a large body (drained
+ * `graph_view` at corpus scale) legitimately streams for many seconds, and a
+ * momentarily busy main thread (a concurrent graph build) can defer the consumer
+ * mid-stream. Under the OLD single `AbortSignal.timeout(10s)` that arriving body
+ * got aborted and — because the abort landed inside `res.json()` — was mislabeled
+ * a `decode` "malformed JSON". A slow consumer must NEVER manufacture a decode
+ * error: headers-in restarts the clock with this generous budget, and an abort
+ * during the read is reported as the honest `network` timeout it is. Parsing runs
+ * on the already-buffered string, so JSON.parse only ever fails on REAL syntax.
+ */
+export const HTTP_BODY_TIMEOUT_MS = 30_000;
 
 /**
  * True when running inside the Tauri shell. Detection = presence of the
@@ -117,9 +130,16 @@ export type HttpQuery = Record<string, string | undefined>;
  * fetch throw a `kind: "network"`, and a JSON parse failure a `kind: "decode"` —
  * so no failure ever returns a bogus value or is swallowed.
  *
- * A `204 No Content` body (the harness upsert/delete routes) parses to
- * `null as T` rather than a decode error — an empty body is the success signal,
- * not malformed JSON.
+ * A `204 No Content` (or otherwise empty) body parses to `null as T` rather than
+ * a decode error — an empty body is the success signal, not malformed JSON.
+ *
+ * TWO-PHASE deadline (FE2e): ONE `AbortController` with a CONNECT timer
+ * ({@link HTTP_TIMEOUT_MS}) guarding time-to-headers; once headers arrive the
+ * connect timer is cleared and a BODY timer ({@link HTTP_BODY_TIMEOUT_MS}) is
+ * armed for the read. The body is buffered as text (abort here = honest
+ * `network` timeout) THEN `JSON.parse`d off the buffered string — so a slow/
+ * aborted consumer can never masquerade as a `decode` "malformed JSON"; only a
+ * genuine syntax error is.
  *
  * @typeParam T the decoded response shape (caller-asserted against the Rust DTO)
  */
@@ -136,37 +156,55 @@ export async function httpRequest<T>(
   }
   const hasBody = opts?.body !== undefined;
   const method = opts?.method ?? (hasBody ? "POST" : "GET");
+
+  // ONE controller drives BOTH phases; the timer is retargeted headers-in.
+  const ac = new AbortController();
+  let timer = setTimeout(() => ac.abort(), HTTP_TIMEOUT_MS);
   let res: Response;
   try {
     res = await fetch(url, {
       method,
       headers: hasBody ? { "content-type": "application/json" } : undefined,
       body: hasBody ? JSON.stringify(opts?.body) : undefined,
-      // Hard deadline: a hung route aborts as a `TimeoutError` DOMException,
-      // caught below as `kind: "network"` — never a pending-forever promise.
-      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+      signal: ac.signal,
     });
   } catch (cause) {
-    // `AbortSignal.timeout` rejects with a `TimeoutError` DOMException; report it
-    // distinctly (still `network` kind — no response arrived) so the surfaced
-    // alert names the deadline rather than a generic connect failure.
-    const timedOut = cause instanceof DOMException && cause.name === "TimeoutError";
-    const reason = timedOut ? `timed out after ${HTTP_TIMEOUT_MS}ms` : "failed";
+    clearTimeout(timer);
+    // Aborted ⇒ the connect deadline tripped (no response); else a real fetch
+    // throw (offline / refused). Either way no body arrived → `network` kind.
+    const reason = ac.signal.aborted ? `timed out after ${HTTP_TIMEOUT_MS}ms` : "failed";
     throw new HyllaClientError("network", `request to ${url.pathname} ${reason}`, { cause });
   }
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    throw new HyllaClientError("http", `${res.status} ${url.pathname}: ${detail}`, {
-      status: res.status,
-    });
-  }
-  // A 204 (or otherwise empty body) is a success signal, not JSON — return
-  // `null as T` instead of tripping the decode path on `""` (harness routes).
-  if (res.status === 204) return null as T;
+  // Headers arrived: retire the connect deadline, arm the (generous) body budget.
+  clearTimeout(timer);
+  timer = setTimeout(() => ac.abort(), HTTP_BODY_TIMEOUT_MS);
   try {
-    return (await res.json()) as T;
-  } catch (cause) {
-    throw new HyllaClientError("decode", `malformed JSON from ${url.pathname}`, { cause });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      throw new HyllaClientError("http", `${res.status} ${url.pathname}: ${detail}`, {
+        status: res.status,
+      });
+    }
+    let text: string;
+    try {
+      text = await res.text();
+    } catch (cause) {
+      // The read was aborted (body budget) or the stream broke — a transport
+      // failure, NEVER a decode error (the class fix: a starved body-read must
+      // not surface as "malformed JSON").
+      const reason = ac.signal.aborted ? `timed out after ${HTTP_BODY_TIMEOUT_MS}ms` : "failed";
+      throw new HyllaClientError("network", `body read from ${url.pathname} ${reason}`, { cause });
+    }
+    // Empty body (204 / harness routes) is a success signal, not JSON.
+    if (text === "") return null as T;
+    try {
+      return JSON.parse(text) as T;
+    } catch (cause) {
+      // Buffered string ⇒ this is a REAL syntax error, not a torn stream.
+      throw new HyllaClientError("decode", `malformed JSON from ${url.pathname}`, { cause });
+    }
+  } finally {
+    clearTimeout(timer);
   }
 }
 

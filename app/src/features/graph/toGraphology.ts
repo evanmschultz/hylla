@@ -59,50 +59,117 @@ export type HyllaGraph = Graph<
   GraphMetaAttributes
 >;
 
-/**
- * Builds a directed multigraph from a decl-level {@link GraphView}.
- *
- * Multigraph: parallel edges of different families between the same pair
- * (a `contains` AND a `depends_on`) are both real relationships — collapsing
- * them would lie. Edges whose endpoint node was excluded by the decl-level
- * KIND filter (e.g. a `contains` edge into a filtered `registry.SlotAnchor`)
- * reference a node not in `view.nodes`; those are dropped and COUNTED into the
- * `droppedEdges` graph attribute — never silently swallowed (SPEC §1.1.22).
- */
-export function toGraphology(view: GraphView): HyllaGraph {
-  const graph: HyllaGraph = new Graph<
-    GraphNodeAttributes,
-    GraphEdgeAttributes,
-    GraphMetaAttributes
-  >({
+/** Fresh empty directed multigraph — the ONE construction both builders share
+ * (multigraph so parallel `contains`+`depends_on` between a pair both survive). */
+function emptyGraph(): HyllaGraph {
+  return new Graph<GraphNodeAttributes, GraphEdgeAttributes, GraphMetaAttributes>({
     type: "directed",
     multi: true,
   });
+}
 
-  for (const gn of view.nodes) {
-    graph.addNode(gn.id, {
-      label: gn.name,
-      kind: gn.kind,
-      hasChildren: gn.has_children,
-      enriched: gn.enriched,
-    });
-  }
+/** Project ONE slim wire node → its render attrs. Single-sourced so the sync +
+ * chunked builders can NEVER diverge on the attr shape (one edit, both paths). */
+function putNode(graph: HyllaGraph, gn: GraphView["nodes"][number]): void {
+  graph.addNode(gn.id, {
+    label: gn.name,
+    kind: gn.kind,
+    hasChildren: gn.has_children,
+    enriched: gn.enriched,
+  });
+}
 
+/** Add ONE wire edge, or report a drop. An endpoint may have been kind-filtered
+ * out of `view.nodes`; adding an edge to a missing node throws in graphology, so
+ * guard + COUNT (never silent, SPEC §1.1.22). Returns 1 if dropped, else 0. */
+function putEdge(graph: HyllaGraph, edge: GraphView["edges"][number]): 0 | 1 {
+  if (!graph.hasNode(edge.from) || !graph.hasNode(edge.to)) return 1;
+  graph.addDirectedEdge(edge.from, edge.to, {
+    edgeFamily: edge.edge_family,
+    relationKind: edge.relation_kind,
+  });
+  return 0;
+}
+
+/**
+ * Builds a directed multigraph from a decl-level {@link GraphView} SYNCHRONOUSLY.
+ * Kept for unit tests + the small-view path; at corpus scale use
+ * {@link buildGraphChunked} (this one blocks the main thread for the whole build).
+ *
+ * Multigraph: parallel edges of different families between the same pair
+ * (a `contains` AND a `depends_on`) are both real relationships — collapsing
+ * them would lie. Edges whose endpoint node was excluded by the decl-level KIND
+ * filter reference a node not in `view.nodes`; those are dropped and COUNTED into
+ * the `droppedEdges` graph attribute — never silently swallowed (SPEC §1.1.22).
+ */
+export function toGraphology(view: GraphView): HyllaGraph {
+  const graph = emptyGraph();
+  for (const gn of view.nodes) putNode(graph, gn);
   let droppedEdges = 0;
-  for (const edge of view.edges) {
-    // Endpoint may have been kind-filtered out of `view.nodes`; adding an edge
-    // to a missing node throws in graphology, so guard + count (not silent).
-    if (!graph.hasNode(edge.from) || !graph.hasNode(edge.to)) {
-      droppedEdges += 1;
-      continue;
-    }
-    graph.addDirectedEdge(edge.from, edge.to, {
-      edgeFamily: edge.edge_family,
-      relationKind: edge.relation_kind,
-    });
-  }
-
+  for (const edge of view.edges) droppedEdges += putEdge(graph, edge);
   // Observable, not silent: how many edges dangled past the node kind filter.
+  graph.setAttribute("droppedEdges", droppedEdges);
+  return graph;
+}
+
+/** Nodes/edges processed between cooperative yields — {@link buildGraphChunked}.
+ * Big enough that per-chunk fixed costs stay amortized, small enough that one
+ * chunk's synchronous run stays well under a frame at dogfood-view scale. */
+export const BUILD_CHUNK_SIZE = 8192;
+
+/**
+ * Hands the event loop back to the browser BETWEEN build chunks so a corpus-scale
+ * build never starves the concurrent `graph_head` poll's in-flight body read
+ * (transport.ts) nor the render loop. `scheduler.yield()` when shipped (a
+ * prioritized continuation, Chromium 129+); else a `MessageChannel` macrotask —
+ * NOT `setTimeout(0)`, which HTML clamps to ≥4ms after nesting (would add seconds
+ * of pure clamp overhead across a many-chunk build).
+ */
+function yieldToMain(): Promise<void> {
+  const s = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+  if (typeof s?.yield === "function") return s.yield();
+  return new Promise<void>((resolve) => {
+    const ch = new MessageChannel();
+    ch.port1.onmessage = () => resolve();
+    ch.port2.postMessage(undefined);
+  });
+}
+
+/**
+ * Off-a-single-frame {@link toGraphology}: builds the SAME directed multigraph in
+ * {@link BUILD_CHUNK_SIZE} batches separated by a {@link yieldToMain} macrotask,
+ * so a ~65k-node dogfood view never blocks the main thread past one chunk.
+ *
+ * WHY (FE2e): the synchronous build froze the thread ~20-30s at dogfood scale →
+ * SigmaContainer mount blew the 30s test cap, the first camera move missed its 2s
+ * budget, AND the concurrent 2s `graph_head` poll body-read was starved past the
+ * transport deadline → a false `malformed JSON` decode → error state → canvas
+ * detach. Yielding keeps ALL of those on the happy path while STILL adding EVERY
+ * node/edge — no render/view cap (no silent cap, SPEC §1.1.22 / HYLLA.md §9).
+ *
+ * `signal` cancels a superseded build (a newer view arrived, or a StrictMode
+ * throwaway mount was torn down) so a stale graph is never handed back; an
+ * aborted build rejects with the signal's `reason`.
+ */
+export async function buildGraphChunked(
+  view: GraphView,
+  signal?: AbortSignal,
+): Promise<HyllaGraph> {
+  const graph = emptyGraph();
+  const { nodes, edges } = view;
+  for (let i = 0; i < nodes.length; i += BUILD_CHUNK_SIZE) {
+    if (signal?.aborted) throw signal.reason ?? new Error("graph build aborted");
+    const end = Math.min(i + BUILD_CHUNK_SIZE, nodes.length);
+    for (let j = i; j < end; j += 1) putNode(graph, nodes[j]);
+    if (end < nodes.length) await yieldToMain();
+  }
+  let droppedEdges = 0;
+  for (let i = 0; i < edges.length; i += BUILD_CHUNK_SIZE) {
+    if (signal?.aborted) throw signal.reason ?? new Error("graph build aborted");
+    const end = Math.min(i + BUILD_CHUNK_SIZE, edges.length);
+    for (let j = i; j < end; j += 1) droppedEdges += putEdge(graph, edges[j]);
+    if (end < edges.length) await yieldToMain();
+  }
   graph.setAttribute("droppedEdges", droppedEdges);
   return graph;
 }

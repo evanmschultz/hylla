@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { GraphNode, GraphView, GraphViewEdge } from "@/lib/hylla";
 
-import { toGraphology } from "./toGraphology";
+import { buildGraphChunked, BUILD_CHUNK_SIZE, toGraphology } from "./toGraphology";
 
 /** Minimal slim `GraphNode` fixture (FE2A flat wire) — the fields `toGraphology` reads. */
 function node(id: string, opts: { hasChildren?: boolean; enriched?: boolean; kind?: string } = {}): GraphNode {
@@ -65,5 +65,70 @@ describe("toGraphology fold + render attrs", () => {
     const nodes = [node("a"), node("b"), node("c")];
     const g = toGraphology(view(nodes, []));
     expect(g.order).toBe(nodes.length);
+  });
+});
+
+/**
+ * {@link buildGraphChunked} is the corpus-scale build the FE2e off-thread path
+ * hands to sigma; these lock its two invariants the sync builder cannot be relied
+ * on to prove: (1) chunked output is BYTE-for-BYTE the same model as the sync
+ * builder — same order/size/droppedEdges/attrs — so yielding never changes WHAT is
+ * built, only WHEN; (2) an abort rejects with the signal's `reason` and hands back
+ * NO partial graph, so a superseded/torn-down build never reaches the renderer.
+ * A view LARGER than {@link BUILD_CHUNK_SIZE} is used so ≥2 chunks + a real
+ * {@link yieldToMain} macrotask are exercised (a single-chunk view would skip the
+ * yield the whole class of bug lives in).
+ */
+describe("buildGraphChunked (off-thread corpus build)", () => {
+  /** A multi-chunk view: > BUILD_CHUNK_SIZE nodes so the node loop yields ≥ once,
+   * a chain of contains edges (also > one chunk) so the edge loop yields, and one
+   * dangling edge so droppedEdges is non-zero on BOTH paths. */
+  function bigView(): GraphView {
+    const count = BUILD_CHUNK_SIZE + 100;
+    const nodes: GraphNode[] = [];
+    const edges: GraphViewEdge[] = [];
+    for (let i = 0; i < count; i += 1) {
+      nodes.push(node(`n${i}`, { hasChildren: i % 2 === 0, enriched: i % 3 === 0 }));
+      if (i > 0) edges.push(edge(`n${i - 1}`, `n${i}`));
+    }
+    // Dangling endpoint (kind-filtered out upstream) → a counted drop, both paths.
+    edges.push(edge(`n0`, "ghost"));
+    return view(nodes, edges);
+  }
+
+  it("builds the SAME model as the sync builder (order/size/droppedEdges parity)", async () => {
+    const v = bigView();
+    const sync = toGraphology(v);
+    const chunked = await buildGraphChunked(v);
+    expect(chunked.order).toBe(sync.order);
+    expect(chunked.size).toBe(sync.size);
+    expect(chunked.getAttribute("droppedEdges")).toBe(sync.getAttribute("droppedEdges"));
+    expect(chunked.getAttribute("droppedEdges")).toBe(1);
+    // Every node's attrs survive the chunk boundaries identically.
+    for (const n of chunked.nodes()) {
+      expect(chunked.getNodeAttribute(n, "hasChildren")).toBe(sync.getNodeAttribute(n, "hasChildren"));
+      expect(chunked.getNodeAttribute(n, "enriched")).toBe(sync.getNodeAttribute(n, "enriched"));
+    }
+  });
+
+  it("adds EVERY node (no silent cap) across the yield boundary", async () => {
+    const v = bigView();
+    const g = await buildGraphChunked(v);
+    expect(g.order).toBe(v.nodes.length);
+  });
+
+  it("rejects with the signal reason when aborted before start (no partial graph)", async () => {
+    const ac = new AbortController();
+    const reason = new Error("superseded by newer view");
+    ac.abort(reason);
+    await expect(buildGraphChunked(bigView(), ac.signal)).rejects.toBe(reason);
+  });
+
+  it("rejects mid-build when the signal aborts during a yield", async () => {
+    const ac = new AbortController();
+    const p = buildGraphChunked(bigView(), ac.signal);
+    // Abort on the next macrotask — lands inside a yieldToMain gap between chunks.
+    setTimeout(() => ac.abort(new Error("torn down")), 0);
+    await expect(p).rejects.toThrow("torn down");
   });
 });

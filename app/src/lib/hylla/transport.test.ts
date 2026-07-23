@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { httpRequest, HTTP_TIMEOUT_MS, HyllaClientError, tauriInvoke } from "./transport";
+import {
+  httpRequest,
+  HTTP_BODY_TIMEOUT_MS,
+  HTTP_TIMEOUT_MS,
+  HyllaClientError,
+  tauriInvoke,
+} from "./transport";
 
 // Stub the v2 IPC bridge so the `invoke` leg is drivable under vitest's node env
 // (no Tauri runtime); the timeout race is pure timer logic, no DOM.
@@ -60,6 +66,38 @@ describe("httpRequest transport primitive (offline)", () => {
     expect(sent.method).toBe("POST");
     expect(sent.headers.get("content-type")).toBe("application/json");
     expect(await sent.text()).toBe('{"prefix":"codex"}');
+  });
+
+  it("a torn body-read (headers ok) is a NETWORK error, never a decode 'malformed JSON'", async () => {
+    // FE2e class fix: headers arrived (res.ok), but the body read rejects — a
+    // starved/aborted stream, NOT bad syntax. It MUST surface as `network` with a
+    // "body read" message and MUST NOT be mislabeled `decode`/"malformed JSON".
+    const torn = new Error("The user aborted a request.");
+    const fake = {
+      ok: true,
+      status: 200,
+      text: () => Promise.reject(torn),
+    } as unknown as Response;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(fake);
+    const err = await httpRequest<unknown>(BASE, "/graph_head").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HyllaClientError);
+    expect((err as HyllaClientError).kind).toBe("network");
+    expect((err as HyllaClientError).message).toContain("body read");
+    expect((err as HyllaClientError).message).not.toContain("malformed JSON");
+    expect((err as HyllaClientError).cause).toBe(torn);
+    // The body budget is a SEPARATE, more generous deadline than the connect one —
+    // a legitimately slow corpus-scale body stream is not held to the connect cap.
+    expect(HTTP_BODY_TIMEOUT_MS).toBeGreaterThan(HTTP_TIMEOUT_MS);
+  });
+
+  it("a genuine JSON syntax error (buffered body) is still a decode error", async () => {
+    // Positive control for the class fix: with the body fully buffered, only REAL
+    // malformed JSON reaches the decode branch — the two failure modes stay distinct.
+    stubFetch(new Response("{ not: json", { status: 200 }));
+    const err = await httpRequest<unknown>(BASE, "/graph_head").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(HyllaClientError);
+    expect((err as HyllaClientError).kind).toBe("decode");
+    expect((err as HyllaClientError).message).toContain("malformed JSON");
   });
 
   it("maps a non-2xx DELETE to a typed http error carrying the status", async () => {

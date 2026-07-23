@@ -19,7 +19,7 @@ import { NodeDetailPanel } from "./NodeDetailPanel";
 import { SearchPane } from "./SearchPane";
 import { baseSigmaSettings, SIGMA_CANVAS_STYLE } from "./sigmaSettings";
 import { useGraphStore } from "./store";
-import { toGraphology } from "./toGraphology";
+import { buildGraphChunked, type HyllaGraph } from "./toGraphology";
 import { useGraphData } from "./useGraphData";
 
 /** Trailing path segment → artifact id (basename); trailing slashes stripped. */
@@ -140,16 +140,40 @@ function GraphBody(): React.ReactElement {
   const revision = useGraphStore((s) => s.revision);
   const scope = useGraphStore((s) => s.scope);
 
-  // Build the graphology model from the current view (idempotent; re-runs only
-  // when the view identity changes, i.e. on a head-delta refetch) and seed FA2
-  // start positions ON the fresh instance before it reaches SigmaContainer —
-  // sigma constructs with this exact graph (no lossy re-import). Mutating a
-  // memo-owned fresh object is safe (it is re-created per view).
-  const graph = React.useMemo(() => {
-    if (!view) return null;
-    const g = toGraphology(view);
-    seedLayout(g);
-    return g;
+  // Build the graphology model from the current view OFF a single frame: at
+  // dogfood scale (~65k nodes) a synchronous `toGraphology` froze the main thread
+  // ~20-30s → SigmaContainer mount blew the test cap, the first camera move
+  // missed its 2s budget, and the concurrent 2s `graph_head` poll body-read was
+  // starved past the transport deadline into a false decode error → canvas
+  // detach (FE2e). `buildGraphChunked` yields between batches so none of that
+  // happens; `graph` stays `null` until it resolves, so the lifecycle below shows
+  // the loading Spinner (never a blank canvas, §9) while it builds. Seeding FA2
+  // start positions happens on the fresh instance BEFORE it reaches
+  // SigmaContainer (sigma constructs with this exact graph — no lossy re-import).
+  // The AbortController cancels a superseded build (new view, or StrictMode's
+  // throwaway mount) so a stale graph is never handed to the renderer.
+  const [graph, setGraph] = React.useState<HyllaGraph | null>(null);
+  React.useEffect(() => {
+    if (!view) {
+      setGraph(null);
+      return;
+    }
+    const ac = new AbortController();
+    setGraph(null); // show the loading Spinner while (re)building this view
+    buildGraphChunked(view, ac.signal)
+      .then((g) => {
+        if (ac.signal.aborted) return;
+        seedLayout(g);
+        setGraph(g);
+      })
+      .catch((err) => {
+        // A superseded build (cleanup abort) is EXPECTED — swallow it; anything
+        // else is a real build failure and must surface as an alert, not console.
+        if (ac.signal.aborted) return;
+        const message = err instanceof Error ? err.message : String(err);
+        useGraphStore.getState().setError(`Failed to build graph: ${message}`);
+      });
+    return () => ac.abort();
   }, [view]);
   // Sigma referenced to keep it in the 'graph' chunk (FE1a split); FE1c mounts it.
   const rendererReady = typeof Sigma === "function";
