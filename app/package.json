@@ -29,6 +29,7 @@
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.94",
+    "@cosmos.gl/graph": "3.3.0",
     "@ai-sdk/cerebras": "^2.0.57",
     "@ai-sdk/google": "^3.0.83",
     "@ai-sdk/groq": "^3.0.42",
