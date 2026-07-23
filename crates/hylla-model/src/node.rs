@@ -246,12 +246,21 @@ pub struct NodeCore {
     /// deserializing to `None`.
     #[serde(default)]
     pub veracity: Option<f32>,
+    /// `true` when the structural-exit embed pass REJECTED this node's content
+    /// as over-cap (per-model `max_input_tokens` guard, SPEC §6.3.2) so no
+    /// vector was written — the QUERYABLE half of SPEC §1.1.17's invariant
+    /// (every node has a vector OR a queryable rejected flag). `false` = the
+    /// truthful legacy/default (embedded, or not yet embed-attempted); a
+    /// re-embed that later succeeds flips it back. `#[serde(default)]` keeps
+    /// pre-flag JSON (no field) deserializing to `false`, never a silent `true`.
+    #[serde(default)]
+    pub embedding_rejected: bool,
 }
 
 /// FIELD-GROWTH CONTRACT (how to add a `NodeCore` field cheaply).
 ///
-/// `NodeCore` grows over time (`veracity` landed post-MVP; `embedding_rejected`
-/// is next). Rust has NO defaulted-fields-in-literals, so a naive add breaks
+/// `NodeCore` grows over time (`veracity` then `embedding_rejected` landed
+/// post-MVP). Rust has NO defaulted-fields-in-literals, so a naive add breaks
 /// every exhaustive `NodeCore { .. }` literal in the workspace (~120 across ~58
 /// files). This [`Default`] impl is the escape hatch that keeps growth
 /// non-breaking on the wire + construction paths:
@@ -296,6 +305,7 @@ impl Default for NodeCore {
             locator: None,
             content: None,
             veracity: None,
+            embedding_rejected: false,
         }
     }
 }
@@ -459,6 +469,7 @@ mod tests {
             locator: Some(locator()),
             content: None,
             veracity: None,
+            embedding_rejected: false,
         }
     }
 
@@ -727,6 +738,10 @@ mod tests {
         assert_eq!(d.locator, None, "locator defaults None");
         assert_eq!(d.content, None, "content defaults None");
         assert_eq!(d.veracity, None, "veracity defaults None");
+        assert!(
+            !d.embedding_rejected,
+            "embedding_rejected defaults false (embedded/not-yet-attempted, never a silent reject)"
+        );
         assert_eq!(d.scope, Scope::Corpus, "scope defaults corpus");
         assert_eq!(
             d.id,
@@ -800,6 +815,7 @@ mod tests {
             locator: Some(locator()),
             content: None,
             veracity: None,
+            embedding_rejected: false,
         };
         assert_eq!(spread, full, "spread must equal the exhaustive literal");
         assert!(spread.validate().is_ok(), "the spread-built node is valid");

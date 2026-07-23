@@ -39,7 +39,8 @@ use crate::page::build_page;
 use crate::{LibsqlError, LibsqlStorage, scope_columns};
 
 const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, kind, name, \
-     locator_json, version_start, version_end, enrichment_json, content, veracity";
+     locator_json, version_start, version_end, enrichment_json, content, veracity, \
+     embedding_rejected";
 
 const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, edge_family, \
      relation_kind, algo_provenance, confidence, confidence_tier, version_start, version_end, \
@@ -902,6 +903,10 @@ fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
     // truthful legacy value for pre-veracity rows; `f64`→`f32` narrowing is
     // exact for the `[0.0, 1.0]` weights `apply` validates and writes.
     let veracity: Option<f64> = row.get(11)?;
+    // Over-cap embed-reject flag (E4C-0): INTEGER 0/1 hydrates to `bool` via
+    // `!= 0`, the round-trip counterpart to `apply_node`'s `i64::from(bool)`
+    // write. NOT NULL DEFAULT 0 in the schema, so a legacy row reads `false`.
+    let embedding_rejected: bool = row.get::<i64>(12)? != 0;
 
     let scope = scope_from_columns(&scope_kind, &artifact_id, &branch)?;
     let id = parse_node_id(&node_id)?;
@@ -922,6 +927,7 @@ fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
             content,
             #[allow(clippy::cast_possible_truncation)]
             veracity: veracity.map(|v| v as f32),
+            embedding_rejected,
         },
         version: SnapshotWindow {
             version_start: Snapshot::new(version_start),
@@ -1060,6 +1066,61 @@ mod tests {
         assert_eq!(got, node);
     }
 
+    /// E4C-0 AC(a): `embedding_rejected` round-trips through REAL apply()/read,
+    /// BOTH the `false` default AND a set-`true`. The `true` half is the
+    /// previously-missing `row_to_node` hydration — before it, the column was
+    /// written but reads returned the field's construction default, so a stored
+    /// `true` was invisible (SPEC §1.1.17 queryable-reject flag would silently
+    /// read `false`). Two distinct identities in one store prove the read is
+    /// per-row, not a constant.
+    #[tokio::test]
+    async fn embedding_rejected_round_trips_false_default_and_set_true() {
+        let storage = store().await;
+        let artifact = artifact();
+
+        // Default node: `embedding_rejected` false (make_node leaves it default).
+        let embedded = make_node(&artifact, "embedded", 1);
+        assert!(
+            !embedded.core.embedding_rejected,
+            "fixture default is false (embedded / not-yet-attempted)"
+        );
+
+        // Over-cap-rejected node: flip the flag true.
+        let mut rejected = make_node(&artifact, "rejected", 1);
+        rejected.core.embedding_rejected = true;
+
+        apply(
+            &storage,
+            make_changeset(
+                Scope::Artifact(artifact.clone()),
+                vec![embedded.clone(), rejected.clone()],
+            ),
+        )
+        .await;
+
+        // The false default reads back false.
+        let got_embedded = storage
+            .get_node(&embedded.core.scope, &embedded.core.id)
+            .await
+            .expect("get embedded");
+        assert!(
+            !got_embedded.core.embedding_rejected,
+            "false default hydrates false"
+        );
+        assert_eq!(got_embedded, embedded, "full node round-trips");
+
+        // The set-true reads back TRUE — the reads.rs hydration this unit adds.
+        let got_rejected = storage
+            .get_node(&rejected.core.scope, &rejected.core.id)
+            .await
+            .expect("get rejected");
+        assert!(
+            got_rejected.core.embedding_rejected,
+            "stored true hydrates true (was invisible before row_to_node hydration)"
+        );
+        assert_eq!(got_rejected, rejected, "full node round-trips");
+    }
+
     /// The acceptance test this unit exists for: a fixture well over 100
     /// nodes, drained by the UNLIMITED stream with no `first:100`-shaped cap
     /// anywhere — every row comes back.
@@ -1123,6 +1184,7 @@ mod tests {
                 }),
                 content: None,
                 veracity: None,
+                embedding_rejected: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,

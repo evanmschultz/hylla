@@ -1834,15 +1834,27 @@ pub trait VectorIndex: Send + Sync {
     /// `snapshot` is the ingest-count band the embedding is stamped at (the same
     /// snapshot domain as `nodes`/`edges`). A re-embed at a LATER snapshot CLOSES
     /// the prior open window and OPENS a new one (no clobber — the superseded
-    /// vector stays time-travellable); a same-or-earlier re-embed overwrites the
-    /// open row in place (embeddings are a derived side-index, latest wins at
-    /// HEAD). `embedding.len()` MUST equal [`VectorIndex::dim`] — a mismatch is a
-    /// LOUD error, never a silent pad/truncate that would corrupt distances.
+    /// vector stays time-travellable); a re-embed at the SAME snapshot as the
+    /// open row overwrites it in place (embeddings are a derived side-index,
+    /// latest wins at HEAD, no spurious backward window). A re-embed STRICTLY
+    /// EARLIER than the open row is a forward-only REJECT (DL-92): the open row
+    /// is NEWER, so an in-place overwrite would let a stale/out-of-order writer
+    /// CLOBBER the newer HEAD vector — zero writes, never a silent backward
+    /// clobber. `embedding.len()` MUST equal [`VectorIndex::dim`] — a mismatch is
+    /// a LOUD error, never a silent pad/truncate that would corrupt distances.
     ///
     /// # Errors
-    /// Returns [`StorageError::Backend`] wrapping the adapter's typed cause
-    /// (dimension mismatch, unconfigured/missing vector schema, or a driver
-    /// failure) — downcastable, so a caller can branch on the concrete reason.
+    /// Returns [`StorageError::Backend`] wrapping the adapter's typed cause —
+    /// dimension mismatch, unconfigured/missing vector schema, an unknown-node
+    /// reject, the DL-92 strictly-earlier `EmbeddingSnapshotNotForward`, or a
+    /// driver failure — downcastable, so a caller can branch on the concrete
+    /// reason. DELIBERATELY NOT a dedicated `StorageError` variant (YAGNI): the
+    /// forward-only reject joins EVERY other vector typed cause on the
+    /// `Backend`-downcast path, keeping the port enum free of adapter-specific
+    /// vector arms — no consumer branches on it today (E4C/EM2B treat any
+    /// upsert failure as fatal), and a typed variant would be a speculative seam
+    /// with one impl. If a caller ever needs to branch (retry vs abort), promote
+    /// it to its own variant then, mirroring the `WorkingAdvance` precedent.
     async fn upsert_node_embedding(
         &self,
         scope: &Scope,

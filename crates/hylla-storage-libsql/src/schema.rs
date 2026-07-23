@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     review_pass INTEGER,
     content TEXT,
     veracity REAL,
+    embedding_rejected INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
 );
 
@@ -233,6 +234,7 @@ impl LibsqlStorage {
         self.ensure_enrichment_columns().await?;
         self.ensure_snapshot_version_scheme_column().await?;
         self.ensure_veracity_columns().await?;
+        self.ensure_embedding_rejected_column().await?;
         self.conn.execute_batch(ENRICHMENT_INDEX_SQL).await?;
         self.ensure_search_schema().await?;
         self.ensure_vector_schema().await?;
@@ -325,6 +327,53 @@ impl LibsqlStorage {
                     .execute(&format!("ALTER TABLE {table} ADD COLUMN veracity REAL"), ())
                     .await?;
             }
+        }
+        Ok(())
+    }
+
+    /// Additively grows a pre-existing `nodes` table with the
+    /// `embedding_rejected INTEGER NOT NULL DEFAULT 0` column (E4C-0, SPEC
+    /// §1.1.17 / §6.3.2 — the queryable "over-cap embed rejected" flag). Fresh
+    /// databases already carry it from `CREATE TABLE nodes`; this only fires on
+    /// a database shaped before the column existed.
+    ///
+    /// TOUCHES ZERO ROWS on purpose: `0` (=`false`) IS the truthful legacy
+    /// value — a pre-flag row was never over-cap-rejected (it was embedded or
+    /// not yet embed-attempted), so `NOT NULL DEFAULT 0` backfills every
+    /// existing row to `false` with no `UPDATE`, mirroring `NodeCore::default`.
+    /// A LATER embed pass flips it per node; fabricating `1` here would falsely
+    /// mark legacy nodes rejected. The `DEFAULT 0` is load-bearing: SQLite's
+    /// `ALTER TABLE ... ADD COLUMN` requires a default for a `NOT NULL` column
+    /// (it cannot leave existing rows NULL).
+    ///
+    /// Idempotent: reads `pragma_table_info('nodes')` first and only
+    /// `ALTER TABLE ... ADD COLUMN` when `embedding_rejected` is genuinely
+    /// absent (SQLite has no `ADD COLUMN IF NOT EXISTS`; re-adding is a hard
+    /// error, so the presence check is load-bearing), mirroring
+    /// [`Self::ensure_veracity_columns`].
+    ///
+    /// # Errors
+    /// [`LibsqlError::Backend`] if the `pragma_table_info` query or the
+    /// `ALTER TABLE` fails.
+    async fn ensure_embedding_rejected_column(&self) -> Result<(), LibsqlError> {
+        let mut present = false;
+        let mut rows = self
+            .conn
+            .query("SELECT name FROM pragma_table_info('nodes')", ())
+            .await?;
+        while let Some(row) = rows.next().await? {
+            if row.get::<String>(0)? == "embedding_rejected" {
+                present = true;
+                break;
+            }
+        }
+        if !present {
+            self.conn
+                .execute(
+                    "ALTER TABLE nodes ADD COLUMN embedding_rejected INTEGER NOT NULL DEFAULT 0",
+                    (),
+                )
+                .await?;
         }
         Ok(())
     }
@@ -716,5 +765,115 @@ mod tests {
             .expect("read legacy edge");
         let edge = edge_page.items.first().expect("legacy edge hydrates");
         assert_eq!(edge.veracity, None, "edge hydrates None veracity");
+    }
+
+    /// E4C-0 AC(b) upgrade-path proof: a `nodes` table shaped BEFORE
+    /// `embedding_rejected` existed must open fine after
+    /// [`LibsqlStorage::ensure_schema`] runs [`ensure_embedding_rejected_column`]'s
+    /// additive `ALTER TABLE ... ADD COLUMN` (present=false branch — the branch
+    /// fresh dbs never take, since `CREATE TABLE nodes` already carries the
+    /// column), and its legacy rows must hydrate `embedding_rejected = false`
+    /// THROUGH the real `row_to_node` read path. `false` (=`0`) is the truthful
+    /// legacy value (a pre-flag row was never over-cap embed-rejected), so the
+    /// `NOT NULL DEFAULT 0` backfill touches zero rows — this locks that the
+    /// migration neither errors on a legacy shape nor fabricates a `true`.
+    ///
+    /// Precedent-mirror of
+    /// [`Self::ensure_schema_adds_veracity_column_additively_and_legacy_rows_hydrate_none`]
+    /// (the veracity legacy test): the additive migration path had a dedicated
+    /// legacy-shape test for `veracity` but not for `embedding_rejected` — the
+    /// present=false ALTER branch otherwise executes in no test (fresh dbs make
+    /// the presence-check always true), and `ensure_schema_is_idempotent` only
+    /// hits the present=true no-op.
+    #[tokio::test]
+    async fn ensure_schema_adds_embedding_rejected_column_additively_and_legacy_rows_hydrate_false()
+    {
+        use std::num::NonZeroU32;
+
+        use hylla_model::{ArtifactRef, NodeIdBuilder, NodeQuery, Scope};
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").expect("valid ref");
+        let node_id = NodeIdBuilder::new(&artifact).segment("f").build();
+
+        // Pre-embedding_rejected `nodes` shape: the base columns WITHOUT
+        // embedding_rejected (exactly the DDL a database created before that
+        // column landed carries).
+        storage
+            .conn
+            .execute_batch(
+                r#"
+                CREATE TABLE nodes (
+                    scope_kind TEXT NOT NULL, artifact_id TEXT NOT NULL, branch TEXT NOT NULL,
+                    node_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
+                    file_path TEXT, locator_json TEXT,
+                    version_start INTEGER NOT NULL, version_end INTEGER,
+                    enrichment_json TEXT, content TEXT,
+                    PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)
+                );
+                "#,
+            )
+            .await
+            .expect("seed pre-embedding_rejected nodes table");
+
+        // A legacy row with the adapter's real tokens (lowercase scope_kind).
+        storage
+            .conn
+            .execute(
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name, version_start)
+                 VALUES ('artifact', ?1, 'main', ?2, 'code.Function', 'f', 1)",
+                ("github.com/me/foo", node_id.as_str()),
+            )
+            .await
+            .expect("seed legacy node");
+
+        // The upgrade opens fine and takes the present=false ALTER branch.
+        storage
+            .ensure_schema()
+            .await
+            .expect("ensure_schema upgrade");
+
+        // Column now genuinely exists (proves the ALTER, not a silent skip).
+        let mut cols = storage
+            .conn
+            .query("SELECT name FROM pragma_table_info('nodes')", ())
+            .await
+            .expect("pragma_table_info");
+        let mut has_col = false;
+        while let Some(row) = cols.next().await.expect("col row") {
+            if row.get::<String>(0).expect("col name") == "embedding_rejected" {
+                has_col = true;
+                break;
+            }
+        }
+        assert!(
+            has_col,
+            "embedding_rejected column added additively by ensure_schema"
+        );
+
+        // Legacy row hydrates through `row_to_node` with embedding_rejected
+        // false — the truthful legacy default, never a fabricated backfill.
+        let limit = NonZeroU32::new(16).expect("non-zero");
+        let page = storage
+            .nodes_page(
+                NodeQuery {
+                    scope: Some(Scope::Artifact(artifact)),
+                    ..Default::default()
+                },
+                limit,
+                None,
+            )
+            .await
+            .expect("read legacy node");
+        let node = page
+            .items
+            .iter()
+            .find(|n| n.core.id == node_id)
+            .expect("legacy node hydrates");
+        assert!(
+            !node.core.embedding_rejected,
+            "legacy node hydrates embedding_rejected false (never over-cap rejected)"
+        );
     }
 }

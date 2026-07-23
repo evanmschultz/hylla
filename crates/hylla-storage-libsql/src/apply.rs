@@ -1455,9 +1455,14 @@ async fn close_incident_edges(
 /// id keyed in the intent's `anchors` map (the gated root AND every authoritative
 /// sibling, DL-43 MAJOR-3 / DL-46.1): those callers ARE the veracity authority,
 /// so their supplied values are KEPT — grafting the open row's veracity over them
-/// would revert the very write this call exists to make. Enrichment is ALWAYS
-/// grafted (both intents), and a node with no open row (freshly minted in this
-/// batch) keeps whatever the caller supplied.
+/// would revert the very write this call exists to make. Enrichment AND
+/// `embedding_rejected` are ALWAYS grafted (both intents): the over-cap
+/// embed-reject flag (SPEC §1.1.17/§6.3.2) is set by a separate in-place embed
+/// pass at the SAME `version_start` (invisible to the CAS gate, no
+/// VeracityWrite-style authority carve-out), so a structural batch built from a
+/// stale `embedding_rejected = false` read would silently REVERT a queryable
+/// reject — the same lost-update class the veracity graft defends. A node with
+/// no open row (freshly minted in this batch) keeps whatever the caller supplied.
 ///
 /// # Errors
 /// [`LibsqlError::Backend`]/[`LibsqlError::Json`] on a libsql or
@@ -1484,7 +1489,7 @@ async fn graft_open_carryforward(
 
         let mut rows = tx
             .query(
-                "SELECT enrichment_json, veracity FROM nodes
+                "SELECT enrichment_json, veracity, embedding_rejected FROM nodes
                  WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                    AND version_end IS NULL",
                 (scope_kind, artifact_id, branch, node.core.id.as_str()),
@@ -1498,6 +1503,11 @@ async fn graft_open_carryforward(
             .as_deref()
             .map(serde_json::from_str::<Enrichment>)
             .transpose()?;
+        // Over-cap embed-reject flag grafted forward like enrichment (INTEGER
+        // 0/1 → `bool`, mirroring `row_to_node` hydration), ALWAYS: no
+        // VeracityWrite-style authority carve-out — a concurrent in-place embed
+        // pass owns this flag, and a stale structural batch must not revert it.
+        node.core.embedding_rejected = row.get::<i64>(2)? != 0;
         if !keep_caller_veracity {
             // f64→f32 narrow, mirroring `row_to_node` hydration; a stored value
             // is already range-validated so it round-trips without a re-check.
@@ -1826,13 +1836,19 @@ async fn apply_node(
     // Durable external-fact weight (DL-33 OQ1); `None` stores SQL NULL — the
     // truthful "no fact asserted" legacy value, never a fabricated number.
     let veracity = node.core.veracity.map(f64::from);
+    // Over-cap embed-reject flag (E4C-0, SPEC §1.1.17/§6.3.2). `bool`→`i64`
+    // (0/1) for the INTEGER column; round-trips back through `row_to_node`'s
+    // `!= 0` hydration. Written on EVERY upsert (never left to the column
+    // DEFAULT) so a re-embed that clears it overwrites a prior `1`.
+    let embedding_rejected = i64::from(node.core.embedding_rejected);
 
     tx.execute(
         "INSERT INTO nodes
             (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
              locator_json, version_start, version_end, enrichment_json,
-             enrichment_status, review_due, review_pass, content, veracity)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             enrichment_status, review_due, review_pass, content, veracity,
+             embedding_rejected)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT (scope_kind, artifact_id, branch, node_id, version_start) DO UPDATE SET
             kind = excluded.kind,
             name = excluded.name,
@@ -1844,8 +1860,13 @@ async fn apply_node(
             review_due = excluded.review_due,
             review_pass = excluded.review_pass,
             content = excluded.content,
-            veracity = excluded.veracity",
-        (
+            veracity = excluded.veracity,
+            embedding_rejected = excluded.embedding_rejected",
+        // `libsql::params!` (an arbitrary-arity `[Value; N]`) NOT a tuple: the
+        // nodes INSERT now binds 17 params, one past libsql's `IntoParams`
+        // tuple impls (which stop at 16). The macro's `[Value]` array binds any
+        // arity; the tuple form would not compile with the new column.
+        libsql::params![
             scope_kind,
             artifact_id,
             branch,
@@ -1862,7 +1883,8 @@ async fn apply_node(
             review_pass,
             content,
             veracity,
-        ),
+            embedding_rejected,
+        ],
     )
     .await?;
 
@@ -2139,6 +2161,7 @@ mod tests {
                 locator: None,
                 content: None,
                 veracity: None,
+                embedding_rejected: false,
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
@@ -2537,6 +2560,7 @@ mod tests {
                 locator: None,
                 content: None,
                 veracity: None,
+                embedding_rejected: false,
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: Some(Enrichment {
@@ -2676,6 +2700,7 @@ mod tests {
                 }),
                 content: None,
                 veracity: None,
+                embedding_rejected: false,
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
@@ -3407,6 +3432,63 @@ mod tests {
         }
     }
 
+    /// E4C-0 (lost-update): an `embedding_rejected = true` written IN PLACE by a
+    /// concurrent embed pass at the same `version_start` is invisible to the CAS
+    /// gate exactly like an enrichment/veracity submit. The same-transaction
+    /// graft must carry it into the structural batch (built from a STALE
+    /// `embedding_rejected = false` read) so HEAD never silently REVERTS the
+    /// queryable reject (SPEC §1.1.17/§6.3.2).
+    #[tokio::test]
+    async fn apply_cas_grafts_a_concurrent_in_place_embedding_rejected_write() {
+        let storage = store().await;
+
+        // A (edited) + B (sibling) open at v1 — the state the GDD edit READ,
+        // both with the default `embedding_rejected = false`.
+        let a_v1 = located_node_seg("located", 1, REGION_A);
+        let b_v1 = located_node_seg("sibling", 1, REGION_B);
+        storage
+            .apply(changeset_with(vec![a_v1.clone(), b_v1.clone()]))
+            .await
+            .expect("seed A + B at v1");
+
+        // Concurrent embed pass flags BOTH over-cap IN PLACE at v1 (same
+        // version_start / region_hash) AFTER the edit's read but BEFORE its CAS.
+        let mut a_rej = a_v1.clone();
+        a_rej.core.embedding_rejected = true;
+        let mut b_rej = b_v1.clone();
+        b_rej.core.embedding_rejected = true;
+        storage
+            .apply(changeset_with(vec![a_rej, b_rej]))
+            .await
+            .expect("in-place embedding_rejected writes at v1");
+
+        // Structural batch built from the STALE read: embedding_rejected = false
+        // on both (located_node_seg default). The gate on A still matches.
+        let report = storage
+            .apply_cas(
+                changeset_with(vec![
+                    located_node_seg("located", 2, REGION_B),
+                    located_node_seg("sibling", 2, REGION_B),
+                ]),
+                expectation(1, REGION_A),
+            )
+            .await
+            .expect("CAS gate passes — the in-place embed-reject is invisible to it");
+        assert_eq!(report.windows_closed, 2);
+
+        // HEAD (v2) retains BOTH grafted flags — never a silent revert to false.
+        let scope = Scope::Artifact(artifact());
+        for segment in ["located", "sibling"] {
+            let id = NodeIdBuilder::new(&artifact()).segment(segment).build();
+            let head = storage.get_node(&scope, &id).await.expect("HEAD row");
+            assert_eq!(head.version.version_start, Snapshot::new(2));
+            assert!(
+                head.core.embedding_rejected,
+                "{segment}: the concurrent embed-reject survives the structural CAS batch"
+            );
+        }
+    }
+
     /// A [`CasExpectation`] for the LOCATOR-LESS `node_at` identity ("thing") —
     /// the docload.rs paper-root shape a §14.4 veracity write targets — under a
     /// chosen [`CasIntent`]. `expected_version_start` is consulted only under
@@ -3618,6 +3700,7 @@ mod tests {
                 locator: None,
                 content: None,
                 veracity: None,
+                embedding_rejected: false,
             },
             version: SnapshotWindow::open(Snapshot::new(version_start)),
             enrichment: None,
@@ -4483,6 +4566,7 @@ mod tests {
                 }),
                 content: Some(segment.to_string()),
                 veracity: None,
+                embedding_rejected: false,
             },
             version: SnapshotWindow::open(Snapshot::new(snapshot)),
             enrichment: None,
