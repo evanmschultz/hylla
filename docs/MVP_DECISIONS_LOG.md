@@ -2115,3 +2115,14 @@ hydrate + traits.rs port-doc fix) — only the literal-sweep strategy is open.
 STILL PENDING to G12: E4C-0 (fork 2) → E4C-1 (ingest embed stage) · E7b→E7c (refine handler+MCP)
 · EM2B (split op) · Q4 (cli feature matrix) · Em4f (settings playwright lock) · E8 (cross-artifact)
 → WF-4 G12 dogfood MANDATORY STOP.
+
+## DL-95 · Both wave-4c forks RULED (dev, 2026-07-22)
+FORK 1 = SWAP to cosmos GPU renderer (@cosmograph/cosmos, fork C). Research-first spike (verify
+current pkg version/API/React-19+Tauri-WebView compat, GPU force-graph at 65k-100k, expand-on-
+demand nav, size delta) THEN build the GraphCanvas swap; size-limit bump pre-authorized (§9).
+New unit FE3 (research) → FE3a+ (build). FE1f/FE1g flip green on cosmos. FA2-defer/LOD sigma work
+(ac1fd91) stays until cosmos lands (may be superseded — fine).
+FORK 2 = ADD Default/builder to NodeCore + #[serde(default)] on new fields so field additions stop
+being breaking workspace-wide changes. New unit MOD1 (NodeCore Default/builder — leaf refactor,
+check all consumers compile) UNBLOCKS E4C-0 (then lands in its 5 logic files). MOD1 first, E4C-0
+after. Both rulings orch-ratified for immediate dispatch.
