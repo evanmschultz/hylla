@@ -742,11 +742,16 @@ impl LibsqlStorage {
     ///   (`version_end = snapshot`) and OPEN a fresh one — both rows stay
     ///   physically present, so a superseded vector is time-travellable, never
     ///   lost, and `top_k` (HEAD-only) returns just the new one.
-    /// - Re-embed at the SAME-or-EARLIER `snapshot` ⇒ overwrite the open row's
+    /// - Re-embed at the SAME `snapshot` as the open row ⇒ overwrite its
     ///   embedding IN PLACE (window unchanged). Embeddings are a DERIVED
     ///   side-index (like activation), so the latest vector wins at HEAD without
-    ///   minting a spurious backward window; the non-advancing case is an
+    ///   minting a spurious backward window; the equal-snapshot case is an
     ///   idempotent re-embed, not a history event.
+    /// - Re-embed at a STRICTLY-EARLIER `snapshot` than the open row ⇒ a
+    ///   forward-only REJECT ([`LibsqlError::EmbeddingSnapshotNotForward`], DL-92):
+    ///   the open row is NEWER, so an in-place overwrite would let a stale /
+    ///   out-of-order writer CLOBBER the newer HEAD vector. Zero writes (the txn is
+    ///   rolled back) — never a silent backward clobber.
     ///
     /// Runs the read + close + insert in ONE `Immediate` transaction so a
     /// concurrent reader never observes the closed-but-not-yet-reopened gap.
@@ -756,7 +761,10 @@ impl LibsqlStorage {
     /// [`LibsqlError::VectorSchemaMissing`] if the width is configured but the
     /// index DDL never ran (configure-after-ensure),
     /// [`LibsqlError::EmbeddingDimensionMismatch`] if `embedding.len() !=` the
-    /// configured width, or [`LibsqlError::Backend`] on a libsql failure.
+    /// configured width, [`LibsqlError::EmbeddingSnapshotNotForward`] if
+    /// `snapshot` is strictly earlier than the identity's open embedding row
+    /// (stale-writer clobber, DL-92), or [`LibsqlError::Backend`] on a libsql
+    /// failure.
     pub async fn upsert_node_embedding(
         &self,
         scope: &Scope,
@@ -853,9 +861,10 @@ impl LibsqlStorage {
                 )
                 .await?;
             }
-            // Non-advancing re-embed (same/earlier snapshot): overwrite the open
-            // row's vector in place, keeping its window.
-            Some(_) => {
+            // Idempotent re-embed at the SAME snapshot as the open row: overwrite
+            // its vector in place, keeping its window. The latest vector wins at
+            // HEAD without minting a spurious backward window.
+            Some(prior) if prior == snapshot.value() => {
                 tx.execute(
                     "UPDATE node_embeddings SET embedding = vector(?5)
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
@@ -869,6 +878,20 @@ impl LibsqlStorage {
                     ),
                 )
                 .await?;
+            }
+            // Stale / out-of-order writer (DL-92): the open row is at a STRICTLY
+            // LATER snapshot than this write, so overwriting it in place would
+            // clobber the newer HEAD vector. Forward-only reject — roll the txn
+            // back (zero writes) and surface both bands typed, never a silent
+            // backward clobber. (`prior < snapshot` and `prior == snapshot` are
+            // handled above, so this arm is exactly `prior > snapshot`.)
+            Some(prior) => {
+                tx.rollback().await?;
+                return Err(LibsqlError::EmbeddingSnapshotNotForward {
+                    id: node_id.clone(),
+                    open: prior,
+                    attempted: snapshot.value(),
+                });
             }
             // First embedding for this identity: open a fresh row at `snapshot`.
             None => {
@@ -1872,6 +1895,62 @@ mod tests {
             vec![(v1.value(), None)],
             "same-snapshot re-embed keeps ONE open row (in-place overwrite)"
         );
+    }
+
+    /// RIDER acceptance (i) / DL-92: a re-embed at a STRICTLY-EARLIER snapshot
+    /// than the identity's currently-open (HEAD) row is a TYPED forward-only
+    /// REJECT — never an in-place clobber of the newer HEAD vector. The stale
+    /// write leaves the open [v2,HEAD) row byte-untouched (zero writes; the txn
+    /// rolled back), and the error names BOTH bands (`open` v2 vs `attempted` v1).
+    #[tokio::test]
+    async fn re_embed_at_strictly_earlier_snapshot_is_a_typed_forward_only_reject() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/vector-stale-writer", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("thing").build();
+
+        let v1 = Snapshot::committed(1).expect("committed(1)");
+        let v2 = Snapshot::committed(2).expect("committed(2)");
+        let mut head = [0.0_f32; TEST_DIM];
+        head[0] = 1.0;
+        let mut stale = [0.0_f32; TEST_DIM];
+        stale[1] = 1.0;
+
+        seed_node(&storage, &scope, &id).await;
+        // The HEAD row is opened at the LATER snapshot v2.
+        storage
+            .upsert_node_embedding(&scope, &id, v2, &head)
+            .await
+            .expect("open the HEAD embedding at v2");
+
+        // A stale writer attempts to embed at the EARLIER snapshot v1 → reject.
+        let err = storage
+            .upsert_node_embedding(&scope, &id, v1, &stale)
+            .await
+            .expect_err("a strictly-earlier snapshot must not clobber the newer HEAD row");
+        assert!(
+            matches!(
+                err,
+                LibsqlError::EmbeddingSnapshotNotForward { id: ref eid, open, attempted }
+                    if eid == &id && open == v2.value() && attempted == v1.value()
+            ),
+            "earlier-snapshot embed must fail loud naming both bands, got {err:?}"
+        );
+
+        // Zero writes: the open row is still exactly [v2,HEAD) — never rewound to
+        // v1, never split into a spurious second window, its vector unchanged.
+        assert_eq!(
+            embedding_windows(&storage, &scope, &id).await,
+            vec![(v2.value(), None)],
+            "the stale earlier-snapshot write must leave the HEAD row untouched"
+        );
+        let k = NonZeroU32::new(1).unwrap();
+        let hits = storage
+            .top_k(&head, k, Some(&scope))
+            .await
+            .expect("top_k recalls the untouched HEAD vector");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, id);
     }
 
     /// Acceptance (c): a PRE-WG6 `node_embeddings` table (identity-only PK, no

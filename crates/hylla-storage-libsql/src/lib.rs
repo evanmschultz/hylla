@@ -501,6 +501,31 @@ pub enum LibsqlError {
         id: NodeId,
     },
 
+    /// [`crate::vector::LibsqlStorage::upsert_node_embedding`] was asked to write
+    /// an embedding at a snapshot STRICTLY EARLIER than the identity's currently-
+    /// open (HEAD) embedding row's `version_start` — a stale / out-of-order
+    /// writer (DL-92). The open row is NEWER than the incoming snapshot, so
+    /// overwriting it in place would let a late-arriving earlier-snapshot embed
+    /// CLOBBER the newer HEAD vector. Forward-only: a strictly-earlier snapshot is
+    /// a LOUD zero-write reject (the write txn is rolled back, never an in-place
+    /// clobber); an EQUAL snapshot is a legitimate idempotent re-embed (overwrite
+    /// in place, window unchanged); a strictly-LATER snapshot opens a fresh window
+    /// closing the prior one. Names BOTH bands (`open` HEAD vs `attempted` stale)
+    /// so the caller sees exactly why the order was rejected.
+    #[error(
+        "cannot embed node {id} at snapshot {attempted}: an embedding is already open at the \
+         later snapshot {open} (forward-only embeddings; a strictly-earlier snapshot must not \
+         clobber the newer HEAD vector, DL-92)"
+    )]
+    EmbeddingSnapshotNotForward {
+        /// The node id whose open embedding row is newer than `attempted`.
+        id: NodeId,
+        /// The currently-open (HEAD) embedding row's `version_start` band.
+        open: i64,
+        /// The strictly-earlier snapshot band the stale writer attempted.
+        attempted: i64,
+    },
+
     /// [`crate::search::LibsqlStorage::search`] was asked to filter by
     /// [`hylla_model::SearchQuery::language`], but this adapter's `nodes`
     /// schema (`crate::schema`) carries no `language` column to filter on
