@@ -2,15 +2,23 @@
  * GraphCanvas — the sigma controller that MUST live under `<SigmaContainer>`
  * (its hooks read the container's Sigma via context). Owns the render loop the
  * spike proved (`spike/GraphSpike.tsx` + `spike/useFa2Layout.ts`), product-ized:
- * load the live graphology model, seed positions, run FA2 in a worker to a fixed
- * settle budget, and wire nav — pan/zoom (sigma-native), click-select →
- * {@link useGraphStore} selection + reducer highlight/dim, hover pick, and
- * `contains`-subtree fold/expand ({@link useFold}).
+ * load the live graphology model, render the pre-seeded layout immediately, and
+ * wire nav — pan/zoom (sigma-native), click-select → {@link useGraphStore}
+ * selection + reducer highlight/dim, hover pick, and `contains`-subtree
+ * fold/expand ({@link useFold}).
  *
- * StrictMode (React 19 double-mount, terax-inherited): the FA2 effect builds its
- * OWN supervisor per mount and `kill()`s it on cleanup, so the throwaway first
- * mount leaks no worker — exactly ONE supervisor mutates the graph at steady
- * state (DL-13 worker-kill invariant).
+ * FA2 is DEFERRED off mount (FE2f): `new FA2Layout(graph)` serializes the whole
+ * model to its worker on the MAIN thread (~20s at the ~65k dogfood-decl scale),
+ * so constructing it at mount blew the graph specs' 30s cap and froze the first
+ * camera move past its 2s budget. The seed ring layout ({@link seedLayout}, run
+ * pre-mount) is already a valid navigable layout, so mount paints instantly and
+ * force-directed refinement runs ONLY on the user's "Refine layout" request. NO
+ * SILENT CAP: this defers LAYOUT REFINEMENT, never drops a node — `graph.order`
+ * is untouched (§9).
+ *
+ * StrictMode (React 19 double-mount, terax-inherited): the refine effect builds
+ * its OWN supervisor per run and `kill()`s it on cleanup, so a throwaway mount
+ * leaks no worker — exactly ONE supervisor mutates the graph (DL-13 invariant).
  */
 
 import { useRegisterEvents, useSetSettings, useSigma } from "@react-sigma/core";
@@ -92,20 +100,33 @@ export function GraphCanvas({ graph }: GraphCanvasProps): React.ReactElement {
     return { related: relatedNodes as ReadonlySet<string>, relatedEdges: edges as ReadonlySet<string> };
   }, [graph, selection]);
 
-  // FA2 worker: own supervisor per mount, killed on cleanup (strict-safe). x/y
-  // are pre-seeded (GraphPage memo) so they exist at `start()`.
+  // FA2 refinement is OPT-IN: `refineRun === 0` at mount ⇒ NO worker is built,
+  // so the ~20s main-thread `new FA2Layout` serialization never blocks the paint
+  // or the first camera move (FE2f). A "Refine layout" click bumps `refineRun`,
+  // which (re)builds a supervisor, runs to the settle budget, then stops. Own
+  // supervisor per run, killed on cleanup (strict-safe); x/y are pre-seeded
+  // (seedLayout, pre-mount) so they exist at `start()`. `refineRun` resets to 0
+  // whenever the graph identity changes (GraphPage keys the subtree by revision,
+  // remounting this component) — a refetch never inherits a stale refine.
+  const [refineRun, setRefineRun] = useState(0);
+  const [refining, setRefining] = useState(false);
   useEffect(() => {
+    if (refineRun === 0) return; // deferred: nothing runs until the user asks
     const settings = { ...forceAtlas2.inferSettings(graph), barnesHutOptimize: true };
     const layout = new FA2Layout(graph, { settings });
+    setRefining(true);
     layout.start();
-    const timer = window.setTimeout(() => layout.stop(), SETTLE_BUDGET_MS);
+    const timer = window.setTimeout(() => {
+      layout.stop();
+      setRefining(false);
+    }, SETTLE_BUDGET_MS);
     return () => {
       window.clearTimeout(timer);
       // kill() (not stop()) terminates the worker — strict-mode's throwaway
-      // first mount must leak nothing before the surviving mount's worker runs.
+      // mount must leak nothing before the surviving run's worker runs.
       layout.kill();
     };
-  }, [graph]);
+  }, [graph, refineRun]);
 
   // Reducers close over a REF (not state) so they see live focus/fold without
   // re-installing settings every frame; installed once per sigma instance.
@@ -156,17 +177,34 @@ export function GraphCanvas({ graph }: GraphCanvasProps): React.ReactElement {
 
   const visible = graph.order - fold.hiddenCount;
   return (
-    <div
-      className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/60 px-3 py-2 text-xs text-neutral-200"
-      role="status"
-      aria-label="Graph status"
-      data-testid="graph-hud"
-    >
-      <p data-testid="graph-rendered-count">rendered: {graph.order}</p>
-      <p data-testid="graph-visible-count">visible: {visible}</p>
-      <p data-testid="graph-folded-count">folded: {fold.foldedCount}</p>
-      <p data-testid="graph-hidden-count">hidden: {fold.hiddenCount}</p>
-      <p data-testid="graph-selection">selected: {selection ?? "none"}</p>
+    // Wrapper is `pointer-events-none` so the canvas keeps pan/zoom/click; the
+    // Refine button re-enables pointer events on itself ONLY.
+    <div className="pointer-events-none absolute left-3 top-3 flex flex-col gap-1 text-xs">
+      <div
+        className="rounded-md bg-black/60 px-3 py-2 text-neutral-200"
+        role="status"
+        aria-label="Graph status"
+        data-testid="graph-hud"
+      >
+        <p data-testid="graph-rendered-count">rendered: {graph.order}</p>
+        <p data-testid="graph-visible-count">visible: {visible}</p>
+        <p data-testid="graph-folded-count">folded: {fold.foldedCount}</p>
+        <p data-testid="graph-hidden-count">hidden: {fold.hiddenCount}</p>
+        <p data-testid="graph-selection">selected: {selection ?? "none"}</p>
+      </div>
+      {/* Opt-in force-directed settle (FE2f): defers the ~20s mount-blocking FA2
+          worker build behind a user gesture; disabled + aria-busy while running
+          so a double-run can't spawn a second supervisor. */}
+      <button
+        type="button"
+        onClick={() => setRefineRun((n) => n + 1)}
+        disabled={refining}
+        aria-busy={refining}
+        className="pointer-events-auto self-start rounded-md bg-black/60 px-3 py-1 text-neutral-200 hover:bg-black/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:opacity-60"
+        data-testid="graph-refine-layout"
+      >
+        {refining ? "Refining layout…" : "Refine layout"}
+      </button>
     </div>
   );
 }

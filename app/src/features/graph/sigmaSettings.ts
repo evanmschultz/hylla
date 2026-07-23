@@ -130,6 +130,12 @@ export function reduceEdge(
  * dim). Reducers are NOT set here — GraphCanvas installs the {@link RenderState}-
  * closed reducers via `useSetSettings` so they see live selection/fold state.
  *
+ * LOD (FE2f): `hideEdgesOnMove`/`hideLabelsOnMove` drop edge + label draws WHILE
+ * the camera is moving, so pan/zoom stays responsive at ~65k under the 2s camera
+ * budget (render-phase only — these do NOT touch mount, which FE2f fixes by
+ * deferring FA2). NOT a data cap: the full node/edge set repaints the instant the
+ * camera settles (§9 NO SILENT CAPS).
+ *
  * WHY register `circle` EXPLICITLY (not lean on sigma's default merge): a graph
  * refetch (F1 head-delta) re-creates the Sigma instance AND drives partial
  * `skipIndexation` refreshes from the FA2 worker's attribute-update path; under
@@ -151,6 +157,8 @@ export function baseSigmaSettings(): Partial<Settings> {
     labelColor: { color: "#e5e5e5" },
     labelDensity: 0.07, // sparse — corpus-scale label spam tanks fps
     labelRenderedSizeThreshold: 12,
+    hideEdgesOnMove: true, // LOD: skip edge draws mid pan/zoom (camera budget)
+    hideLabelsOnMove: true, // LOD: skip label draws mid pan/zoom
     defaultNodeColor: "#a9a9a9",
     defaultEdgeColor: DIM_EDGE_COLOR,
     zIndex: true,
