@@ -22,8 +22,9 @@ use thiserror::Error;
 use xxhash_rust::xxh64::xxh64;
 
 use crate::ModelError;
+use crate::artifact::ArtifactRef;
 use crate::enrichment::Enrichment;
-use crate::ids::NodeId;
+use crate::ids::{NodeId, NodeIdBuilder};
 use crate::locator::{HashHex, Locator, LocatorError};
 use crate::scope::{Scope, corpus_concept_namespace};
 use crate::snapshot::SnapshotWindow;
@@ -245,6 +246,76 @@ pub struct NodeCore {
     /// deserializing to `None`.
     #[serde(default)]
     pub veracity: Option<f32>,
+}
+
+/// FIELD-GROWTH CONTRACT (how to add a `NodeCore` field cheaply).
+///
+/// `NodeCore` grows over time (`veracity` landed post-MVP; `embedding_rejected`
+/// is next). Rust has NO defaulted-fields-in-literals, so a naive add breaks
+/// every exhaustive `NodeCore { .. }` literal in the workspace (~120 across ~58
+/// files). This [`Default`] impl is the escape hatch that keeps growth
+/// non-breaking on the wire + construction paths:
+///
+/// 1. Give the new field `#[serde(default)]` on the struct — pre-field JSON then
+///    deserializes with ZERO call-site edits (see `veracity` above, and the
+///    `veracity_none_is_the_default_serde_shape` test).
+/// 2. Extend THIS impl with the new field's zero value (`None`/`false`/`0`) so
+///    `NodeCore { ..Default::default() }` covers it automatically.
+/// 3. Any construction site written as `NodeCore { a, b, ..Default::default() }`
+///    needs NO edit; only EXHAUSTIVE literals (every field named, no spread)
+///    must add `field: <val>,` — a purely mechanical one-line sweep.
+///
+/// So the cost of the NEXT field = (exhaustive literals that don't spread), not
+/// "58 files". Migrating hot literals to the `..Default::default()` idiom (this
+/// crate's own test literals shown below; the rest = follow-up sweep) shrinks
+/// that set further.
+///
+/// **Base is deliberately an INVALID node, on EVERY identity axis (fail-loud >
+/// silent identity coercion).** `kind`/`name` default EMPTY, AND `id` defaults to
+/// the reserved [`af8_incoherent_default_id`] sentinel — coherent with NO real
+/// [`Scope`] (not the default [`Scope::Corpus`], not any artifact scope). So a
+/// spread that forgets identity — e.g. `NodeCore { kind, name, ..Default::default() }`
+/// (the exact `..Default::default()` promotion mistake) — FAILS
+/// [`Validate::validate`] loud ([`NodeError::IdScopeMismatch`], or `EmptyKind`
+/// first for the bare default), NEVER validates with a shared placeholder id that
+/// the identity-triple upsert in `apply()` would then silently overwrite a real
+/// row with. A valid node REQUIRES the caller to supply a real `id` (+ `kind`/
+/// `name`); the default only ever fills the non-identity tail (`locator`/`content`
+/// /`veracity`/future fields).
+impl Default for NodeCore {
+    fn default() -> Self {
+        Self {
+            // Reserved AF8-INCOHERENT placeholder id: a spread caller MUST
+            // overwrite it, else `validate()` rejects loud. `NodeId` has no
+            // public empty ctor from this module, so the one in-crate builder
+            // mints it under the sentinel namespace.
+            id: af8_incoherent_default_id(),
+            scope: Scope::Corpus,
+            kind: SmolStr::default(),
+            name: SmolStr::default(),
+            locator: None,
+            content: None,
+            veracity: None,
+        }
+    }
+}
+
+/// The reserved, non-production placeholder [`NodeId`] the [`Default`] base mints.
+///
+/// WHY it is INCOHERENT by construction: AF8 (see [`Validate::validate`]) requires
+/// a node's id to equal, or sit under, its scope's prefix — `__corpus__@concepts`
+/// for [`Scope::Corpus`], `artifact_id@branch` for an artifact scope. This id sits
+/// under NEITHER (its own `__af8_incoherent__@default` namespace shares no prefix
+/// with the corpus sentinel, and no real ingest ever names an artifact
+/// `__af8_incoherent__`). So `NodeCore::default()`'s id coheres with the default
+/// `Scope::Corpus` FALSE — any node that keeps this id (a spread that forgot to set
+/// a real `id`) fails validation loud instead of inheriting a shared, real-looking
+/// identity. NOT a namespace any production node is minted under.
+fn af8_incoherent_default_id() -> NodeId {
+    // `.expect`: static, non-empty (artifact_id, branch) — infallible.
+    let ns = ArtifactRef::new("__af8_incoherent__", "default")
+        .expect("static non-empty ArtifactRef segments");
+    NodeIdBuilder::new(&ns).segment("__unset__").build()
 }
 
 impl NodeCore {
@@ -640,6 +711,98 @@ mod tests {
     fn validate_all_passes_when_every_item_is_valid() {
         let items = [node_core(), node_core()];
         assert!(validate_all(items.iter()).is_ok());
+    }
+
+    // --- Default / field-growth contract (MOD1) ----------------------------
+
+    #[test]
+    fn default_node_core_has_expected_zero_values() {
+        // Locks the field-growth contract's base: every field at its zero value.
+        // A new field MUST extend the Default impl to keep `..Default::default()`
+        // total — this assertion forces that (add-a-field-without-Default =
+        // compile break here).
+        let d = NodeCore::default();
+        assert!(d.kind.is_empty(), "kind defaults empty");
+        assert!(d.name.is_empty(), "name defaults empty");
+        assert_eq!(d.locator, None, "locator defaults None");
+        assert_eq!(d.content, None, "content defaults None");
+        assert_eq!(d.veracity, None, "veracity defaults None");
+        assert_eq!(d.scope, Scope::Corpus, "scope defaults corpus");
+        assert_eq!(
+            d.id,
+            af8_incoherent_default_id(),
+            "id defaults to the reserved AF8-incoherent sentinel, NOT a real namespace"
+        );
+        // The sentinel must NOT sit under the corpus-concept prefix — that
+        // coherence is exactly what made a forgotten-id spread validate silently.
+        assert!(
+            !d.id
+                .as_str()
+                .starts_with(corpus_concept_namespace().to_string().as_str()),
+            "default id must be incoherent with the default corpus scope"
+        );
+    }
+
+    #[test]
+    fn default_spread_that_forgets_id_fails_loud_not_silent() {
+        // THE class MOD1 closes: `NodeCore { kind, name, ..Default::default() }`
+        // (the `..Default::default()` promotion mistake — id/scope forgotten) must
+        // NOT validate with a shared sentinel identity that `apply()`'s
+        // identity-triple upsert would silently overwrite a real row with. It
+        // fails loud on AF8 id↔scope coherence instead.
+        let half = NodeCore {
+            kind: SmolStr::from("code.Function"),
+            name: SmolStr::from("do_thing"),
+            ..Default::default()
+        };
+        assert_eq!(
+            half.validate().unwrap_err(),
+            NodeError::IdScopeMismatch {
+                id: af8_incoherent_default_id(),
+                expected_prefix: corpus_concept_namespace().to_string(),
+            },
+            "forgotten id must reject loud, never coerce to a shared identity"
+        );
+    }
+
+    #[test]
+    fn default_node_core_fails_validation_loud() {
+        // Deliberate: the Default base is NOT a valid node (empty kind), so a
+        // half-initialized value fails loud rather than silently writing a
+        // placeholder. E4C-0 relies on Default only as a construction base.
+        assert_eq!(
+            NodeCore::default().validate().unwrap_err(),
+            NodeError::EmptyKind
+        );
+    }
+
+    #[test]
+    fn default_spread_construction_matches_full_literal() {
+        // Proves the idiom E4C-0's follow-up sweep migrates literals to: a
+        // partial literal + `..Default::default()` is byte-identical to the full
+        // exhaustive literal when the omitted fields equal their defaults. This
+        // is what makes the NEXT field's add cost ~5 files, not 58.
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let id = NodeIdBuilder::new(&artifact).segment("lib.rs").build();
+        let spread = NodeCore {
+            id: id.clone(),
+            scope: Scope::Artifact(artifact.clone()),
+            kind: SmolStr::from("code.Function"),
+            name: SmolStr::from("do_thing"),
+            locator: Some(locator()),
+            ..Default::default()
+        };
+        let full = NodeCore {
+            id,
+            scope: Scope::Artifact(artifact),
+            kind: SmolStr::from("code.Function"),
+            name: SmolStr::from("do_thing"),
+            locator: Some(locator()),
+            content: None,
+            veracity: None,
+        };
+        assert_eq!(spread, full, "spread must equal the exhaustive literal");
+        assert!(spread.validate().is_ok(), "the spread-built node is valid");
     }
 
     // --- AF8 id↔scope coherence (D2) ---------------------------------------
