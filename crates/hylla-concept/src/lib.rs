@@ -12,10 +12,15 @@
 
 pub mod candidate;
 pub mod mint;
+pub mod refine;
 pub mod slug;
 
 pub use candidate::{CandidateError, ConceptCandidate};
-pub use mint::{HUMAN_CURATED_PROVENANCE, MintDecision, MintedEdges, mint_or_resolve, upsert};
+pub use mint::{
+    HUMAN_CURATED_PROVENANCE, MintDecision, MintedEdges, REFINE_VERSION, alias_of_edge,
+    concept_alias_node, mint_or_resolve, resolve_through_alias, upsert,
+};
+pub use refine::{RefineContext, RefineError, RefineIntent, RefineOp};
 pub use slug::ConceptSlug;
 
 /// Storage-backed submission handlers: the `Storage`-port-consuming half of

@@ -8,7 +8,11 @@
 //! handler's job (a separate unit). Keeping this pure makes the decision
 //! logic itself exhaustively testable without a database.
 
-use hylla_model::{ConfidenceTier, Edge};
+use hylla_model::{
+    ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId, NodeIdBuilder, Scope, Snapshot,
+    SnapshotWindow, corpus_concept_namespace,
+};
+use smol_str::SmolStr;
 use thiserror::Error;
 
 use crate::Concept;
@@ -21,6 +25,32 @@ use crate::slug::ConceptSlug;
 /// human-curated-wins rule (SPEC §7) recognizable without string-matching
 /// scattered across call sites.
 pub const HUMAN_CURATED_PROVENANCE: &str = "human-curated";
+
+/// The committed snapshot band every refine (E7a/§4.11.1(2)) window-close and
+/// refine-opened row lands at — band 2 (`2 * SCALE`), STRICTLY forward of
+/// [`CONCEPT_VERSION`](crate::handlers::submit) (band 1, `SCALE`). The forward
+/// gap is load-bearing: time-travel reads see the pre-refine graph at band 1
+/// and the post-refine (merged/split/repointed/pruned) graph at band 2, and
+/// `SnapshotWindow::close` REQUIRES the close snapshot be strictly forward of a
+/// concept row opened at `CONCEPT_VERSION`.
+///
+/// **BC1 (DL-18/DL-25): committed-band, never working-looking.** `2 * SCALE`
+/// is committed-by-construction (`% SCALE == 0`, `is_working() == false`); a
+/// working-looking band would let a GDD/reconcile residue sweep strand refine
+/// output as abandoned working state — the identical rationale spelled out on
+/// `CONCEPT_VERSION`. A raw literal (not `Snapshot::committed(2)`) because a
+/// `const` needs a compile-time value and the band is FIXED — the fallible
+/// constructor's negative/overflow arms are structurally unreachable here.
+pub const REFINE_VERSION: Snapshot = Snapshot(2 * Snapshot::SCALE);
+
+/// The `depends_on` relation verb an [`alias_of_edge`] carries — the
+/// graph-navigable projection of a `concept.ConceptAlias` redirect.
+const ALIAS_OF: &str = "alias-of";
+
+/// The provenance stamped on refine-minted alias nodes/edges — an `<algo>@<semver>`
+/// token (never `human-curated`, so [`mint_or_resolve`] never treats a refine
+/// alias as a human ceiling).
+const REFINE_PROVENANCE: &str = "concept-refine@v1";
 
 /// Errors minting a concept.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -148,10 +178,86 @@ fn demote_below(mut edge: Edge, ceiling: f32) -> Edge {
     edge
 }
 
+/// The deterministic corpus-scope [`NodeId`] a concept slug maps to — same id
+/// for `concept.Concept` and its superseding `concept.ConceptAlias` row (one
+/// physical identity per slug, §1.1.18). Inlined here (rather than reaching
+/// into the storage-backed `handlers::submit`) so [`mint`](self) stays a pure,
+/// handler-free primitive layer.
+fn concept_node_id(slug: &ConceptSlug) -> NodeId {
+    NodeIdBuilder::new(&corpus_concept_namespace())
+        .segment(slug.as_str())
+        .build()
+}
+
+/// Builds the corpus-scope `concept.ConceptAlias` NODE (SPEC §4.10 node form,
+/// DL-89) that redirects a merged-away `alias_slug` onto its surviving
+/// `canonical_slug`. SAME id as the now-window-closed `concept.Concept` row for
+/// `alias_slug`, re-kinded and opened at [`REFINE_VERSION`]: time-travel shows
+/// the slug as a live Concept before the refine band and an Alias after.
+///
+/// The node is AUTHORITATIVE — its `content` carries the canonical slug so a
+/// reader resolving the alias (via [`resolve_through_alias`]) needs no edge
+/// hop; [`alias_of_edge`] is the graph-navigable projection of the same fact.
+pub fn concept_alias_node(alias_slug: &ConceptSlug, canonical_slug: &ConceptSlug) -> Node {
+    Node {
+        core: NodeCore {
+            id: concept_node_id(alias_slug),
+            scope: Scope::Corpus,
+            kind: SmolStr::from("concept.ConceptAlias"),
+            name: SmolStr::from(alias_slug.as_str()),
+            locator: None,
+            content: Some(canonical_slug.as_str().to_owned()),
+            veracity: None,
+        },
+        version: SnapshotWindow::open(REFINE_VERSION),
+        enrichment: None,
+    }
+}
+
+/// Builds the corpus-scope `alias-of` EDGE (a `depends_on`-family row, verb
+/// [`ALIAS_OF`]) from the alias node to the canonical concept node, opened at
+/// [`REFINE_VERSION`] — the traversable projection of the [`concept_alias_node`]
+/// redirect so concept-mapping/skill graph walks follow it. `Inferred` tier
+/// under a refine `<algo>@<semver>` provenance (never a human ceiling).
+pub fn alias_of_edge(alias_slug: &ConceptSlug, canonical_slug: &ConceptSlug) -> Edge {
+    Edge {
+        from: concept_node_id(alias_slug),
+        to: concept_node_id(canonical_slug),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some(SmolStr::from(ALIAS_OF)),
+        scope: Scope::Corpus,
+        algo_provenance: SmolStr::from(REFINE_PROVENANCE),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Inferred,
+        veracity: None,
+        version: SnapshotWindow::open(REFINE_VERSION),
+    }
+}
+
+/// Redirects a submitted `slug` onto its canonical concept when `slug` is an
+/// alias (SPEC §4.10 node form): `alias_target` is the caller's looked-up
+/// `alias-of` target for `slug` (the canonical slug its `concept.ConceptAlias`
+/// row points at), or `None` when `slug` is itself canonical (no alias row).
+///
+/// Pure — like [`upsert`], it decides over already-looked-up state, never
+/// touches storage. Single-hop by design, and that invariant is ESTABLISHED,
+/// not merely assumed: [`crate::refine::RefineOp::Merge`] re-points every
+/// pre-existing alias of the merged-away slug onto the survivor in the same
+/// plan (`RefineContext::aliases` → `CloseAlias`/`OpenAlias`), so a chain
+/// `a→b` then `b→c` collapses to `a→c` at merge time and no live alias ever
+/// points at another alias — callers never need a transitive walk here.
+pub fn resolve_through_alias(
+    slug: &ConceptSlug,
+    alias_target: Option<&ConceptSlug>,
+) -> ConceptSlug {
+    alias_target.cloned().unwrap_or_else(|| slug.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use hylla_model::{
         ArtifactRef, ConfidenceTier, EdgeFamily, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
+        Validate,
     };
     use pretty_assertions::assert_eq;
     use smol_str::SmolStr;
@@ -312,5 +418,62 @@ mod tests {
         let candidate_edge = edge("llm-pairwise-analogy@v1", 0.3, ConfidenceTier::Inferred);
         let result = mint_or_resolve(Some(human), candidate_edge.clone());
         assert_eq!(result.demoted_candidate, Some(candidate_edge));
+    }
+
+    #[test]
+    fn refine_band_is_strictly_forward_of_concept_version() {
+        // Acceptance #6: refine rows must window-close/open forward of the band
+        // concept nodes/edges were opened at, so time-travel separates the two
+        // and `SnapshotWindow::close` accepts the close.
+        use crate::handlers::submit::CONCEPT_VERSION;
+        assert!(REFINE_VERSION.is_forward_from(CONCEPT_VERSION));
+        assert!(
+            REFINE_VERSION.is_committed(),
+            "refine band must be committed"
+        );
+        assert_eq!(REFINE_VERSION.value(), 2 * Snapshot::SCALE);
+        // A concept row opened at CONCEPT_VERSION closes cleanly at REFINE_VERSION.
+        SnapshotWindow::open(CONCEPT_VERSION)
+            .close(REFINE_VERSION)
+            .expect("refine band closes a concept-band window");
+    }
+
+    #[test]
+    fn resolve_through_alias_redirects_alias_onto_canonical() {
+        // Acceptance #5: after a Merge(a -> b) leaves an alias, submitting `a`
+        // resolves onto `b`; a non-alias slug resolves to itself.
+        let a = ConceptSlug::derive("Binary Search");
+        let b = ConceptSlug::derive("Bisection Method");
+        assert_eq!(resolve_through_alias(&a, Some(&b)), b);
+        assert_eq!(resolve_through_alias(&a, None), a);
+    }
+
+    #[test]
+    fn alias_node_is_same_id_recinded_and_opened_at_refine_band() {
+        let a = ConceptSlug::derive("Binary Search");
+        let b = ConceptSlug::derive("Bisection Method");
+        let node = concept_alias_node(&a, &b);
+        assert_eq!(node.core.id, concept_node_id(&a));
+        assert_eq!(node.core.kind.as_str(), "concept.ConceptAlias");
+        assert_eq!(node.core.scope, Scope::Corpus);
+        assert_eq!(node.core.content.as_deref(), Some(b.as_str()));
+        assert_eq!(node.version.version_start, REFINE_VERSION);
+        assert!(node.version.is_open());
+        node.validate().expect("alias node validates");
+    }
+
+    #[test]
+    fn alias_of_edge_projects_alias_onto_canonical() {
+        let a = ConceptSlug::derive("Binary Search");
+        let b = ConceptSlug::derive("Bisection Method");
+        let edge = alias_of_edge(&a, &b);
+        assert_eq!(edge.from, concept_node_id(&a));
+        assert_eq!(edge.to, concept_node_id(&b));
+        assert_eq!(edge.edge_family, EdgeFamily::DependsOn);
+        assert_eq!(edge.relation_kind.as_deref(), Some("alias-of"));
+        assert_eq!(edge.version.version_start, REFINE_VERSION);
+        // Refine provenance is an <algo>@<semver>, never the human ceiling.
+        assert_ne!(edge.algo_provenance.as_str(), HUMAN_CURATED_PROVENANCE);
+        edge.validate().expect("alias-of edge validates");
     }
 }
