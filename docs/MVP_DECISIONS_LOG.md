@@ -2088,3 +2088,30 @@ made the double-wrap mangle bodies). RE-SPLIT (all cap-conforming, dependency-or
 FE2c 'kill-gate green' was load-only; interaction budgets need FE2e. Method note: RISKY unit
 briefs must pre-check builder scope caps (files/LOC/symbols) at PLAN time — the planners flagged
 E4C 6 files / E7 7 files in their own decks; orch should have split then.
+
+## DL-94 · Wave-4c checkpoint + TWO architectural forks for dev (orch, 2026-07-22)
+LANDED green this batch (committed 8586e62..ac1fd91, push-pending clean gate): TOPK-ORD
+(top_k ORDER BY real cosine distance + real score — fixed a PRE-EXISTING wrong-neighbor-order
+bug, 291/291), FE2e perf (chunked off-thread graph build + split connect/body-read timeout
+killing the decode-error class, vitest 18/18), Em4e settings panel, FE2D allowCors repair,
+DL-92 embedding forward-only reject rider, E7a refine core (Merge/Split/Repoint/Prune → pure
+plan + ConceptAlias node + alias-aware resolve; 3 sol-caught holes closed incl Split
+self-ref silent-delete + Prune dangling-alias, 85/85), FE2f FA2-defer + render-LOD (mount
+24s→8s, honest perf win — does NOT hit interaction budget, see FORK 1).
+FORK 1 — FE GRAPH RENDERER (dev decision): measured, reproduced across 3 QA agents: sigma.js +
+graphology CANNOT meet §9 interaction budgets at the 65,275-node decl view — camera first-move
+2.0-2.3s (wheel) / 18-22s (drag) vs CAM 2s; sigma CPU per-frame render of 65k node points is the
+ceiling (FA2-defer + LOD + EdgeLineProgram all applied, insufficient). Mount now ~8s (was 24s).
+FE1f/FE1g stay RED on camera-c. Path = cosmograph/cosmos GPU renderer (fork C the FE2 planner
+reserved) — dep + size-budget bump + GraphCanvas rewrite. NEEDS DEV RATIFICATION before swap.
+FORK 2 — NodeCore field-add strategy (E4C-0 blocker): adding persisted embedding_rejected to
+NodeCore is structurally a WORKSPACE-WIDE sweep — 120 exhaustive `NodeCore {..}` struct literals
+across ~58 files (no Default, no ..rest). No bounded allowlist can satisfy it. Options: (A) give
+NodeCore a Default impl / builder so future fields aren't breaking (small refactor, unblocks E4C-0
+cleanly + all future model growth), (B) one authorized workspace-wide mechanical-sweep unit
+(120 literals + the 5 logic files), (C) defer E4C-0 + carry the 0-embeddings reject-side gap.
+Recommend A. E4C-0 design is READY (node.rs field + schema column + apply write + reads.rs
+hydrate + traits.rs port-doc fix) — only the literal-sweep strategy is open.
+STILL PENDING to G12: E4C-0 (fork 2) → E4C-1 (ingest embed stage) · E7b→E7c (refine handler+MCP)
+· EM2B (split op) · Q4 (cli feature matrix) · Em4f (settings playwright lock) · E8 (cross-artifact)
+→ WF-4 G12 dogfood MANDATORY STOP.
