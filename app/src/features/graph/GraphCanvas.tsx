@@ -18,6 +18,10 @@ import { useFold } from "./useFold";
 const SETTLE_BUDGET_MS = 4000;
 const FOCUS_DURATION_MS = 500;
 const FOCUS_SCALE = 3;
+/** Keeps a mobile single-click from opening the full-screen detail panel before
+ * a browser-recognized second click can reach the canvas and fold the node. */
+const CLICK_DISCRIMINATION_MS = 500;
+const MOBILE_DETAIL_QUERY = "(max-width: 767px)";
 
 interface CameraState {
   x: number;
@@ -83,6 +87,7 @@ export function GraphCanvas({
   const probeRef = useRef<CameraProbe | null>(null);
   const hoveredRef = useRef<string | null>(null);
   const focusedNodeRef = useRef<string | null>(null);
+  const pendingSelectRef = useRef<{ id: string; timer: number } | null>(null);
   const refineTimerRef = useRef<number | null>(null);
   const readyRaf1Ref = useRef<number | null>(null);
   const readyRaf2Ref = useRef<number | null>(null);
@@ -137,10 +142,41 @@ export function GraphCanvas({
         onPointClick: (index, _position, event) => {
           const id = inputRef.current?.indexToId[index];
           if (id === undefined) return;
-          select(id);
-          if (event.detail === 2) fold.toggle(id);
+          const needsClickArbitration =
+            window.matchMedia(MOBILE_DETAIL_QUERY).matches;
+          if (!needsClickArbitration) {
+            select(id);
+            if (event.detail === 2) fold.toggle(id);
+            return;
+          }
+          const pending = pendingSelectRef.current;
+          if (event.detail === 2 && pending?.id === id) {
+            window.clearTimeout(pending.timer);
+            pendingSelectRef.current = null;
+            // A narrow-layout double-click is the fold gesture, not a delayed
+            // single selection: mounting the full-screen detail panel here
+            // would block the same-node double-click needed to expand again.
+            fold.toggle(id);
+            return;
+          }
+          if (pending !== null) {
+            window.clearTimeout(pending.timer);
+            pendingSelectRef.current = null;
+          }
+          const timer = window.setTimeout(() => {
+            if (pendingSelectRef.current?.timer !== timer) return;
+            pendingSelectRef.current = null;
+            select(id);
+          }, CLICK_DISCRIMINATION_MS);
+          pendingSelectRef.current = { id, timer };
         },
-        onBackgroundClick: () => select(null),
+        onBackgroundClick: () => {
+          if (pendingSelectRef.current !== null) {
+            window.clearTimeout(pendingSelectRef.current.timer);
+            pendingSelectRef.current = null;
+          }
+          select(null);
+        },
         onPointMouseOver: (index) => {
           const id = inputRef.current?.indexToId[index] ?? null;
           hoveredRef.current = id;
@@ -241,6 +277,10 @@ export function GraphCanvas({
       focusedNodeRef.current = null;
       cancelCameraProbeFrames();
       probeRef.current = null;
+      if (pendingSelectRef.current !== null) {
+        window.clearTimeout(pendingSelectRef.current.timer);
+        pendingSelectRef.current = null;
+      }
       host.removeEventListener("dblclick", preventNativeDoubleClick, {
         capture: true,
       });
@@ -292,6 +332,12 @@ export function GraphCanvas({
 
   // Selection is a Cosmos config concern, independent from fold data uploads.
   useEffect(() => {
+    // A search hit, edge-row navigation, or other external selection wins over
+    // any not-yet-committed narrow-layout canvas click.
+    if (pendingSelectRef.current !== null) {
+      window.clearTimeout(pendingSelectRef.current.timer);
+      pendingSelectRef.current = null;
+    }
     focusedNodeRef.current = null;
     const cosmos = cosmosRef.current;
     if (

@@ -161,6 +161,12 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
         { timeout: 8_000 },
       )
       .toBe(pick.id);
+    // A real single click still opens detail after the bounded double-click
+    // discrimination window; on mobile this is the full-screen overlay whose
+    // premature mount previously swallowed a double-click's second half.
+    await expect(page.getByTestId("node-detail-panel")).toBeVisible({
+      timeout: 8_000,
+    });
     await expect(
       page.locator('[role="alert"], [data-tone="error"]'),
     ).toHaveCount(0);
@@ -273,11 +279,19 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(1);
     const hiddenFolded = await hudCount(page, "graph-hidden-count");
     expect(hiddenFolded).toBeGreaterThan(0);
+    if (testInfo.project.name === "mobile-375x667") {
+      await expect(page.getByTestId("node-detail-panel")).toHaveCount(0);
+    } else {
+      await expect(page.getByTestId("node-detail-panel")).toBeVisible();
+    }
 
     // Expand: double-click again restores every hidden node.
     await page.mouse.dblclick(foldable.sx, foldable.sy);
     await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(0);
     await expect.poll(async () => hudCount(page, "graph-hidden-count")).toBe(0);
+    if (testInfo.project.name === "mobile-375x667") {
+      await expect(page.getByTestId("node-detail-panel")).toHaveCount(0);
+    }
 
     // Error surfaces stay empty at the small viewport (acceptance d).
     await expect(

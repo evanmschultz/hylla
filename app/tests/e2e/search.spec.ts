@@ -81,6 +81,10 @@ test.describe("FE2 search pane vs live corpus", () => {
     test.setTimeout(90_000);
     const errors = trackConsoleErrors(page);
     await bootGraph(page);
+    if (testInfo.project.name === "mobile-375x667") {
+      await expect(page.getByTestId("artifact-pane-mobile-toggle")).toBeVisible();
+      await expect(page.getByTestId("artifact-pane")).toBeHidden();
+    }
 
     await typeQuery(page, "Snapshot");
     await expect(page.getByTestId("search-results")).toBeVisible({ timeout: 10_000 });
@@ -217,9 +221,10 @@ test.describe("FE2 search pane vs live corpus", () => {
     });
     const firstCount = await page.getByTestId("search-hit").count();
     expect(firstCount).toBe(20);
-    await expect(page.getByTestId("search-load-more")).toBeVisible();
+    const loadMore = page.getByTestId("search-load-more");
+    await expect(loadMore).toBeVisible();
 
-    await page.getByTestId("search-load-more").click();
+    await loadMore.click();
     await expect
       .poll(() => page.getByTestId("search-hit").count(), { timeout: 10_000 })
       .toBeGreaterThan(firstCount);
@@ -229,9 +234,19 @@ test.describe("FE2 search pane vs live corpus", () => {
       fullPage: true,
     });
 
-    // Drained: a narrow query returns < one page → NO load-more, count says "all".
-    await typeQuery(page, "SnapshotWindow");
-    await expect(page.getByTestId("search-count")).toContainText("(all)", { timeout: 10_000 });
+    // Drained: cursor-walk that exact active query to exhaustion. Corpus growth
+    // may add pages, so cardinality is discovered from the real continuation
+    // contract rather than frozen in this test.
+    while ((await loadMore.count()) > 0) {
+      const before = await page.getByTestId("search-hit").count();
+      await loadMore.click();
+      await expect
+        .poll(() => page.getByTestId("search-hit").count(), {
+          timeout: 10_000,
+        })
+        .toBeGreaterThan(before);
+    }
+    await expect(page.getByTestId("search-count")).toContainText("(all)");
     await expect(page.getByTestId("search-load-more")).toHaveCount(0);
 
     const alerts = await page.locator('[role="alert"],[data-tone="error"]').count();

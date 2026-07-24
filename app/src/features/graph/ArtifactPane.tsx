@@ -35,8 +35,16 @@ import { useArtifacts } from "./useArtifacts";
 import { useGraphStore } from "./store";
 
 /** True iff `ref` is the currently active graph scope's artifact. */
-function isActiveArtifact(scope: ReturnType<typeof useGraphStore.getState>["scope"], ref: ArtifactRef): boolean {
-  return scope !== null && scope !== "Corpus" && scope.Artifact.artifact_id === ref.artifact_id && scope.Artifact.branch === ref.branch;
+function isActiveArtifact(
+  scope: ReturnType<typeof useGraphStore.getState>["scope"],
+  ref: ArtifactRef,
+): boolean {
+  return (
+    scope !== null &&
+    scope !== "Corpus" &&
+    scope.Artifact.artifact_id === ref.artifact_id &&
+    scope.Artifact.branch === ref.branch
+  );
 }
 
 /**
@@ -46,9 +54,11 @@ function isActiveArtifact(scope: ReturnType<typeof useGraphStore.getState>["scop
  * view; the active scope is highlighted via `aria-pressed`.
  */
 export default function ArtifactPane(): React.ReactElement {
-  const { rows, status, error, requestStats, selectArtifact, selectCorpus } = useArtifacts();
+  const { rows, status, error, requestStats, selectArtifact, selectCorpus } =
+    useArtifacts();
   const scope = useGraphStore((s) => s.scope);
   const graphStatus = useGraphStore((s) => s.status);
+  const [mobileOpen, setMobileOpen] = React.useState(false);
   // The main graph view has left its initial bootstrap window (ready/empty/
   // error all count — only `idle`/`loading` gate the picker's own fetches).
   const graphSettled = graphStatus !== "idle" && graphStatus !== "loading";
@@ -97,62 +107,111 @@ export default function ArtifactPane(): React.ReactElement {
   }
 
   return (
-    <section
-      ref={paneRef}
-      className="fixed left-4 top-4 z-40 flex max-h-[calc(100dvh-2rem)] w-64 flex-col gap-2 overflow-y-auto rounded-md border bg-background/95 p-3 shadow-sm backdrop-blur"
-      aria-label="Artifact picker"
-      data-testid="artifact-pane"
-    >
-      <h2 className="text-xs font-semibold uppercase text-muted-foreground">Artifacts</h2>
-
-      {status === "loading" && rows.length === 0 && (
-        <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground" role="status">
-          <Spinner className="size-4" />
-          Loading artifacts…
-        </div>
-      )}
-
-      {status === "error" && (
-        <Alert variant="destructive" data-tone="error" data-testid="artifact-pane-error">
-          <AlertTitle>Artifact list failed</AlertTitle>
-          <AlertDescription>{error ?? "Failed to load artifacts."}</AlertDescription>
-        </Alert>
-      )}
-
-      {status === "ready" && rows.length === 0 && (
-        <p className="py-2 text-xs text-muted-foreground" data-testid="artifact-pane-empty">
-          No artifacts ingested yet.
-        </p>
-      )}
-
-      <Button
+    <>
+      <button
         type="button"
-        variant={scope === "Corpus" ? "default" : "outline"}
-        size="sm"
-        aria-pressed={scope === "Corpus"}
-        onClick={() => void selectCorpus()}
-        data-testid="artifact-scope-corpus"
+        className="fixed left-4 top-4 z-40 rounded-md border bg-background/95 px-3 py-2 text-xs font-semibold uppercase shadow-sm backdrop-blur sm:hidden"
+        aria-controls="artifact-pane"
+        aria-expanded={mobileOpen}
+        onClick={() => setMobileOpen(true)}
+        data-testid="artifact-pane-mobile-toggle"
       >
-        Whole corpus
-      </Button>
+        Artifacts
+      </button>
+      <section
+        ref={paneRef}
+        id="artifact-pane"
+        className={`${mobileOpen ? "flex" : "hidden"} fixed left-4 top-4 z-40 max-h-[calc(100dvh-2rem)] w-64 flex-col gap-2 overflow-y-auto rounded-md border bg-background/95 p-3 shadow-sm backdrop-blur sm:flex`}
+        aria-label="Artifact picker"
+        data-testid="artifact-pane"
+      >
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-semibold uppercase text-muted-foreground">
+            Artifacts
+          </h2>
+          <button
+            type="button"
+            className="rounded px-2 py-1 text-xs hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring sm:hidden"
+            onClick={() => setMobileOpen(false)}
+            data-testid="artifact-pane-mobile-close"
+          >
+            Close
+          </button>
+        </div>
 
-      <ul className="flex flex-col gap-2" data-testid="artifact-pane-list">
-        {rows.map((row) => {
-          const active = isActiveArtifact(scope, row.ref);
-          const coveragePct =
-            row.coverage === null ? null : Math.round(row.coverage.coverage_ratio * 100);
-          return (
-            <li key={`${row.ref.artifact_id}@${row.ref.branch}`} ref={observeRow(row.ref)}>
-              <button
-                type="button"
-                aria-pressed={active}
-                onClick={() => void selectArtifact(row.ref)}
-                data-testid={`artifact-row-${row.ref.artifact_id}`}
-                className="flex w-full flex-col gap-1 rounded-md border px-2 py-1.5 text-left text-xs transition-colors data-[active=true]:border-primary data-[active=true]:bg-accent hover:bg-accent"
-                data-active={active}
+        {status === "loading" && rows.length === 0 && (
+          <div
+            className="flex items-center gap-2 py-2 text-xs text-muted-foreground"
+            role="status"
+          >
+            <Spinner className="size-4" />
+            Loading artifacts…
+          </div>
+        )}
+
+        {status === "error" && (
+          <Alert
+            variant="destructive"
+            data-tone="error"
+            data-testid="artifact-pane-error"
+          >
+            <AlertTitle>Artifact list failed</AlertTitle>
+            <AlertDescription>
+              {error ?? "Failed to load artifacts."}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {status === "ready" && rows.length === 0 && (
+          <p
+            className="py-2 text-xs text-muted-foreground"
+            data-testid="artifact-pane-empty"
+          >
+            No artifacts ingested yet.
+          </p>
+        )}
+
+        <Button
+          type="button"
+          variant={scope === "Corpus" ? "default" : "outline"}
+          size="sm"
+          aria-pressed={scope === "Corpus"}
+          onClick={() => {
+            setMobileOpen(false);
+            void selectCorpus();
+          }}
+          data-testid="artifact-scope-corpus"
+        >
+          Whole corpus
+        </Button>
+
+        <ul className="flex flex-col gap-2" data-testid="artifact-pane-list">
+          {rows.map((row) => {
+            const active = isActiveArtifact(scope, row.ref);
+            const coveragePct =
+              row.coverage === null
+                ? null
+                : Math.round(row.coverage.coverage_ratio * 100);
+            return (
+              <li
+                key={`${row.ref.artifact_id}@${row.ref.branch}`}
+                ref={observeRow(row.ref)}
               >
-                <span className="truncate font-medium">{row.displayName}</span>
-                {/* "raw" prefix (not "nodes:") is deliberate: this is
+                <button
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setMobileOpen(false);
+                    void selectArtifact(row.ref);
+                  }}
+                  data-testid={`artifact-row-${row.ref.artifact_id}`}
+                  className="flex w-full flex-col gap-1 rounded-md border px-2 py-1.5 text-left text-xs transition-colors data-[active=true]:border-primary data-[active=true]:bg-accent hover:bg-accent"
+                  data-active={active}
+                >
+                  <span className="truncate font-medium">
+                    {row.displayName}
+                  </span>
+                  {/* "raw" prefix (not "nodes:") is deliberate: this is
                     `graph_stats.node_count`/`edge_count` — RAW storage counts
                     for the scope, NOT the decl-level `graph_view.node_total`
                     the canvas renders (a reduction; live-confirmed the two
@@ -160,29 +219,33 @@ export default function ArtifactPane(): React.ReactElement {
                     both "nodes" would silently conflate two different metrics
                     (HYLLA.md fail-loud posture) — "raw" flags the row as a
                     storage-scope indicator, not a preview of render totals. */}
-                <span className="text-muted-foreground" data-testid={`artifact-row-${row.ref.artifact_id}-counts`}>
-                  {row.stats === null
-                    ? "raw nodes: — · raw edges: —"
-                    : `raw nodes: ${row.stats.node_count} · raw edges: ${row.stats.edge_count}`}
-                </span>
-                <span className="flex items-center gap-2">
-                  <Progress
-                    value={coveragePct ?? 0}
-                    className="h-1.5"
-                    aria-label={`Enrichment coverage for ${row.displayName}`}
-                  />
                   <span
-                    className="w-9 shrink-0 text-right tabular-nums text-muted-foreground"
-                    data-testid={`artifact-row-${row.ref.artifact_id}-coverage`}
+                    className="text-muted-foreground"
+                    data-testid={`artifact-row-${row.ref.artifact_id}-counts`}
                   >
-                    {coveragePct === null ? "—" : `${coveragePct}%`}
+                    {row.stats === null
+                      ? "raw nodes: — · raw edges: —"
+                      : `raw nodes: ${row.stats.node_count} · raw edges: ${row.stats.edge_count}`}
                   </span>
-                </span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
+                  <span className="flex items-center gap-2">
+                    <Progress
+                      value={coveragePct ?? 0}
+                      className="h-1.5"
+                      aria-label={`Enrichment coverage for ${row.displayName}`}
+                    />
+                    <span
+                      className="w-9 shrink-0 text-right tabular-nums text-muted-foreground"
+                      data-testid={`artifact-row-${row.ref.artifact_id}-coverage`}
+                    >
+                      {coveragePct === null ? "—" : `${coveragePct}%`}
+                    </span>
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+    </>
   );
 }

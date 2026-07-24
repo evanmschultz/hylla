@@ -55,6 +55,23 @@ test.describe("artifact pane (live devserver)", () => {
 
     await page.goto(GRAPH_URL);
 
+    if (testInfo.project.name === "mobile-375x667") {
+      const toggle = page.getByTestId("artifact-pane-mobile-toggle");
+      await expect(toggle).toBeVisible();
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      await expect(page.getByTestId("artifact-pane")).toBeHidden();
+      await toggle.click();
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await expect(page.getByTestId("artifact-pane")).toBeVisible();
+      await page.getByTestId("artifact-pane-mobile-close").click();
+      await expect(page.getByTestId("artifact-pane")).toBeHidden();
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      await toggle.click();
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    } else {
+      await expect(page.getByTestId("artifact-pane-mobile-toggle")).toBeHidden();
+      await expect(page.getByTestId("artifact-pane")).toBeVisible();
+    }
     const list = page.getByTestId("artifact-pane-list");
     await expect(list).toBeVisible({ timeout: 30_000 });
     // Real corpus tracks >= 2 artifacts (dogfood + fixture + graph-e2e-growth
@@ -84,6 +101,13 @@ test.describe("artifact pane (live devserver)", () => {
     const inactiveRow = rows.filter({ has: page.locator('button[data-active="false"]') }).first();
     await expect(inactiveRow).toBeVisible({ timeout: 15_000 });
     await inactiveRow.locator("button").click();
+    if (testInfo.project.name === "mobile-375x667") {
+      await expect(page.getByTestId("artifact-pane")).toBeHidden();
+      await expect(page.getByTestId("artifact-pane-mobile-toggle")).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+    }
 
     await expect
       .poll(async () => parseNodeTotal((await summary.textContent()) ?? ""), { timeout: 15_000 })
