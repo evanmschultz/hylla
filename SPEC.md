@@ -25,9 +25,12 @@
 > camera <2s at the live-devserver exact 65,275-declaration view or FINDING+STOP; the budget is never
 > relaxed. Runtime orchestration is intentionally outside this product contract:
 > `AGENTS.md` governs Codex and `CLAUDE.md` governs Claude Code.
-> FE3b is currently at that stop (DL-103): current devserver startup migrates the ruled exact
-> fixture with E4C-0's `embedding_rejected` column before measurement, changing its SHA;
-> zero camera samples ran and a developer fixture-authority ruling is required before retry.
+> FE3b hit that stop in DL-103 when current devserver startup migrated the legacy fixture.
+> DL-104 now ratifies the audited, versioned post-E4C-0 fixture
+> `fe3b-e4c0-schema30-v1` as measurement authority. Its tracked manifest locks generation,
+> schema/data counts, restart idempotence, size, and SHA. DL-105's exact Vite resolver
+> correction selects `gl-bench`'s shipped ESM entry without changing the verified Cosmos
+> 3.3.0 bytes or this measurement contract. The reattempt is not yet measured.
 >
 > **Gate evidence scope:** the `20ee7e4` docs checkpoint repeated env-guard/fmt/clippy, six
 > foreground partitions (2295 passed), coverage 94.73%, full-CLI size 36.77/38 MiB, and

@@ -262,9 +262,11 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   §9 2s-at-65k camera bar but preserved no raw capture, so FE3b must re-measure against the
   live devserver's exact 65,275-declaration view. Swap in progress: FE3a projection landed;
   FE3b-A→FE3b-B1→FE3b-B2→FE3c→FE3d is serial on
-  GraphCanvas (FE3b MEASURES camera<2s or FINDING+STOP; never relax the budget). FE3b is at
-  FINDING+STOP in DL-103 because current devserver startup migrates the ruled fixture before
-  measurement; zero camera samples ran and retry requires a developer ruling.**
+  GraphCanvas (FE3b MEASURES camera<2s or FINDING+STOP; never relax the budget). DL-103's
+  legacy-fixture migration stop is resolved for reattempt by DL-104's developer-ratified
+  versioned post-E4C-0 fixture. DL-105 also resolves Vite 8 selecting `gl-bench`'s UMD
+  browser entry by explicitly selecting that dependency's shipped ESM entry; the camera
+  result remains unmeasured.**
 - Keep terax's JS size-limit budgets enforced in `app/` CI.
 
 ## 10. Architecture map (per-crate; invariants inline)

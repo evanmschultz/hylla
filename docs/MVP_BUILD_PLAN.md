@@ -19,7 +19,12 @@
 > **FE3b FINDING+STOP (2026-07-24, DL-103):** local renderer/test commit `a66cd3e`
 > is static/adversarial green, but the real devserver migrates the ruled exact DB on startup
 > (adds E4C-0 `embedding_rejected`, schema version 29→30), changing its SHA before any camera
-> sample. No retry or expected-hash substitution is authorized; developer ruling required.
+> sample. **RESOLVED FOR REATTEMPT by DL-104 developer ruling:** the deliberately versioned
+> post-E4C-0 fixture `fe3b-e4c0-schema30-v1` is authoritative. Two independent migrations
+> produced identical bytes; normal restart is byte-idempotent; tracked manifest:
+> `docs/fixtures/FE3B_E4C0_FIXTURE.json`. DL-105 separately resolves Vite 8 choosing
+> `gl-bench`'s non-ESM browser file via an exact alias to its shipped ESM entry, with Cosmos
+> 3.3.0 bytes unchanged. The camera result itself is still unmeasured.
 
 # Orchestrator rulings (2026-07-07, pre-wave-1; historical)
 

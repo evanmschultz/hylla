@@ -1,0 +1,61 @@
+{
+  "fixture_id": "fe3b-e4c0-schema30-v1",
+  "purpose": "Canonical local corpus identity for the FE3b exact-65,275-declaration live camera gate",
+  "local_ignored_path": ".hylla/dogfood-fe3b-e4c0.db",
+  "binary_tracked": false,
+  "authority": {
+    "developer_ruling_date": "2026-07-24",
+    "decision_log": "DL-104",
+    "generator_commit": "adf19336fcfcfbaae8f98ff28af92b0e8d378c04",
+    "renderer_commit": "a66cd3e602d61d857126d8e7913d142cc4a3e771"
+  },
+  "source_fixture": {
+    "path": ".hylla/dogfood.db",
+    "byte_size": 283066368,
+    "sha256": "c2a517a3d05f621bc74a35cbf5fd714a6ade77c560bd22b32335913ee99fc839",
+    "sqlite_schema_version": 29,
+    "sqlite_node_rows": 182801,
+    "sqlite_edge_rows": 74656
+  },
+  "migration": {
+    "command": "HYLLA_FE_API_ADDR=127.0.0.1:<free-port> target/debug/devserver --db .hylla/dogfood-fe3b-e4c0.db --settings-db <isolated-settings.db>",
+    "expected_schema_delta": "ALTER nodes ADD embedding_rejected INTEGER NOT NULL DEFAULT 0",
+    "expected_sqlite_schema_version": 30,
+    "expected_user_version": 0
+  },
+  "canonical_fixture": {
+    "byte_size": 283066368,
+    "sha256": "c452637f571235357050cb167d71722f5a82fd0e9a0de1ffcbff55c1bb2be4c0",
+    "sqlite_schema_version": 30,
+    "sqlite_node_rows": 182801,
+    "sqlite_edge_rows": 74656,
+    "graph_head": {
+      "artifact_id": "hylla",
+      "branch": "main",
+      "node_count": 179128,
+      "edge_count": 72896,
+      "max_snapshot": 1000000
+    },
+    "graph_view": {
+      "artifact_id": "hylla",
+      "branch": "main",
+      "node_total": 65275,
+      "nodes_length": 65275,
+      "edge_total": 72896,
+      "edges_length": 72896
+    }
+  },
+  "audit": {
+    "independent_migration_repeats": 2,
+    "repeat_hashes_identical": true,
+    "second_startup_hash_before": "c452637f571235357050cb167d71722f5a82fd0e9a0de1ffcbff55c1bb2be4c0",
+    "second_startup_hash_while_running": "c452637f571235357050cb167d71722f5a82fd0e9a0de1ffcbff55c1bb2be4c0",
+    "second_startup_hash_after_stop": "c452637f571235357050cb167d71722f5a82fd0e9a0de1ffcbff55c1bb2be4c0",
+    "normal_startup_byte_idempotent": true,
+    "schema_delta_only_expected_column": true,
+    "row_counts_unchanged": true,
+    "live_graph_head_verified": true,
+    "live_graph_view_verified": true,
+    "stock_sqlite_integrity_check": "unavailable because stock sqlite lacks libsql_vector_idx; real LibsqlStorage opened the fixture on two independent migrations plus an idempotence startup and fully drained graph_head/graph_view"
+  }
+}

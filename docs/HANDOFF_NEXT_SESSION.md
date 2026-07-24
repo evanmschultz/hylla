@@ -78,7 +78,8 @@ never continue on Opus alone. Builders return plain text in both runtimes. Histo
 below remain non-executable except where `CLAUDE.md` deliberately restores them under current
 stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
 
-**CURRENT CHECKPOINT (2026-07-24; FINDING+STOP; NOT GREEN/PUSHED)**: FE3b production and test
+**CURRENT CHECKPOINT (2026-07-24; FIXTURE/PREFLIGHT GREEN; REATTEMPT NOT YET RUN/PUSHED)**:
+FE3b production and test
 bytes are committed locally at `a66cd3e` and static/adversarial checks pass, but the mandatory
 live camera measurement did not start because its exact-fixture precondition failed. The work
 was split by file reality into FE3b-A (three production files), FE3b-B1
@@ -87,21 +88,34 @@ graph/search specs; its correction round also added only the narrow data-only po
 seam). The exact measurement command forces a fresh Vite process, one headed desktop worker,
 zero retries, and three repeated pairs; each pair measures wheel and drag on distinct cold
 pages. It rejects dirty source, wrong raw/declaration/HUD/Cosmos counts, a non-identical DB,
-a listener that does not hold the hashed DB device/inode open, DB bytes or sidecars changing
-across either action, mismatched page/request backend, a non-exact installed Cosmos runtime,
-software rendering, missing evidence, a non-moving camera, or any painted-frame duration
-`>=2000ms`. The isolated DB copy began at the ruled 283,066,368-byte SHA-256
+a listener that does not hold the hashed DB device/inode open, DB bytes changing or non-empty
+WAL/journal sidecars across either action, mismatched page/request backend, a non-exact
+installed Cosmos runtime, software rendering, missing evidence, a non-moving camera, or any
+painted-frame duration `>=2000ms`. The isolated DB copy began at the ruled
+283,066,368-byte SHA-256
 `c2a517a3d05f621bc74a35cbf5fd714a6ade77c560bd22b32335913ee99fc839`; starting the real
 devserver migrated `nodes` by adding E4C-0's
 `embedding_rejected INTEGER NOT NULL DEFAULT 0`, advanced `schema_version` 29→30, and changed
 the main-file SHA to `c452637f571235357050cb167d71722f5a82fd0e9a0de1ffcbff55c1bb2be4c0`
-at the same byte size. No browser or camera sample ran. Per the immutable-fixture rule, do not
-retry, copy after startup, or replace the expected hash without a developer ruling. Do not
-call FE3b green until this fixture/migration fork is ruled and all six live samples plus
-affected live Playwright locks pass. DL-103 records the stop.
+at the same byte size. No browser or camera sample ran in that stopped attempt. The developer
+has now ruled the versioned post-E4C-0 fixture `fe3b-e4c0-schema30-v1` authoritative (DL-104).
+Its ignored local binary is `.hylla/dogfood-fe3b-e4c0.db`; its tracked manifest is
+`docs/fixtures/FE3B_E4C0_FIXTURE.json`. Two independent migrations produced the same
+283,066,368-byte SHA-256
+`c452637f571235357050cb167d71722f5a82fd0e9a0de1ffcbff55c1bb2be4c0`;
+a second normal startup was byte-idempotent, and live API audit returned raw head 179,128
+plus declaration view 65,275/65,275. Do not call FE3b green until the reattempt's six live
+samples and affected live Playwright locks pass. A subsequent fresh Vite 8.0.16 preflight
+byte-reproduced another real blocker before measurement: package-field resolution selected
+`gl-bench@1.0.42`'s UMD `browser` file, which has no default ESM export required by Cosmos.
+DL-105's one-file exact alias selects the same package's shipped `gl-bench.module.js`.
+Independent Sol HIGH review passed forced fresh optimization through the real graph module
+chain, TypeScript, and a 7,126-module production build; the verified Cosmos 3.3.0 dist hash
+and all measurement bytes are unchanged.
 
-**BLOCKED NEXT ACTION**: developer must rule the FE3b fixture/migration authority described
-above. Do not dispatch FE3c or another FE3b camera attempt before that ruling.
+**NEXT ACTION**: Graphify-refresh this checkpoint, then run the exact six-sample camera gate
+once against a fresh copy of `fe3b-e4c0-schema30-v1`. Any precondition miss or duration
+`>=2000ms` remains FINDING+STOP; never relax or retry-to-green.
 
 **NEXT DISPATCH AFTER THIS CHECKPOINT IS EVENTUALLY GREEN**: E4C-1 (ingest
 embed stage — the 0-embeddings fix, consumes E4C-0's field for reject persistence; see the
@@ -449,8 +463,8 @@ agent with builtin Read/Edit/Write DENIED completes read→edit→commit through
 - dogfood.db embeddings = 0 rows until E4 (Group F); vector search empty on dev corpus.
 - XH2 py/ts/go golden POSITIVE rows SKIP-reported (module normalization partial — AF10);
   cfg-conditional imports emit Extracted pending bage ImportFact.conditional (AF11).
-- Coverage floor last measured 2026-07-16 (`cargo xtask ci` 94.05%); re-run first thing or
-  trust nightly coverage.yml.
+- Coverage last measured at the pushed `20ee7e4` docs checkpoint was 94.73%; repeat it in
+  the next quiet-tree pre-push gate.
 
 ## 6. RUN IT (works today)
 
@@ -461,7 +475,7 @@ HYLLA_STORAGE__DB_PATH=.hylla/dogfood.db PATH="$HOME/.cargo/bin:$PATH" \
   cargo run -p hylla-cli -- --json ingest repo --artifact-id hylla --branch main .
 PATH="$HOME/.cargo/bin:$PATH" cargo run -p hylla-workflow --example kanban_demo -- /tmp/wf-settings.db
 PATH="$HOME/.cargo/bin:$PATH" cargo run -p hylla-fe-api --features devserver --bin devserver -- \
-  --db .hylla/dogfood.db --settings-db /tmp/wf-settings.db  # binds 127.0.0.1:4952
+  --db .hylla/dogfood-fe3b-e4c0.db --settings-db /tmp/wf-settings.db  # current schema; DL-104
 cd app && pnpm dev   # graph.html · kanban.html · terax shell /
 ```
 

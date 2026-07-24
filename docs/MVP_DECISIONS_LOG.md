@@ -2299,8 +2299,56 @@ SHA changed to
 `c452637f571235357050cb167d71722f5a82fd0e9a0de1ffcbff55c1bb2be4c0`.
 
 This violates the locked exact-DB precondition before the camera can be timed. Zero camera
-samples ran. The devserver was stopped; original tracked fixture bytes remain unchanged.
+samples ran. The devserver was stopped; original ruled local fixture bytes remain unchanged.
 Never retry-to-green by copying after startup, accepting the migrated hash, or weakening
 provenance. A developer ruling must choose fixture authority (for example, a deliberately
 versioned post-E4C-0 canonical fixture and its independently audited identity) before another
 FE3b attempt. FE3c remains blocked; no green/push claim is authorized.
+
+## DL-104 · versioned post-E4C-0 fixture is FE3b authority (dev + orch, 2026-07-24)
+The developer approved DL-103's recommended resolution: FE3b measures the current product
+against a deliberately versioned post-E4C-0 fixture, never a migration-suppressed legacy
+server mode. Canonical identity is `fe3b-e4c0-schema30-v1`; the large local binary remains
+ignored at `.hylla/dogfood-fe3b-e4c0.db`, while the complete tracked authority record lives at
+`docs/fixtures/FE3B_E4C0_FIXTURE.json`.
+
+Generation starts from the legacy 283,066,368-byte
+`c2a517a3d05f621bc74a35cbf5fd714a6ade77c560bd22b32335913ee99fc839`
+fixture and uses normal current devserver startup. Two independent fresh-copy migrations
+produced the identical post-E4C-0 SHA-256
+`c452637f571235357050cb167d71722f5a82fd0e9a0de1ffcbff55c1bb2be4c0`.
+The only `sqlite_master` delta is
+`embedding_rejected INTEGER NOT NULL DEFAULT 0` on `nodes`; schema version is 30, byte size
+stays 283,066,368, and SQLite node/edge rows stay 182,801/74,656. A second normal startup
+preserved the hash before/during/after. The real live API returned graph head
+179,128 nodes / 72,896 edges / snapshot 1,000,000 and a fully drained declaration view of
+65,275 nodes / 72,896 edges.
+
+The manifest—not an observed ad hoc post-startup copy—now owns path, source identity,
+generation commit, expected schema delta, deterministic migration evidence, restart
+idempotence, row counts, live counts, byte size, and SHA. The FE3b harness must read and
+cross-check that manifest plus continue its same-handle hash, open-inode, sidecar, source,
+Cosmos-runtime, hardware, paired-cold-page, and strict `<2000ms` locks. This ruling authorizes
+one reattempt after manifest/harness adversarial green; it does not pre-authorize another
+retry or any budget/provenance relaxation.
+
+## DL-105 · Vite 8 must resolve Cosmos's gl-bench import to ESM (orch + Sol HIGH, 2026-07-24)
+The fixture-authority builder reported a fresh-devserver failure before the authorized camera
+reattempt. Orchestrator byte-verification reproduced it under Vite 8.0.16:
+`@cosmos.gl/graph@3.3.0/dist/index.js` imports a default from bare `gl-bench`, but Vite's
+client `browser`-first package resolution selected `gl-bench@1.0.42/dist/gl-bench.min.js`.
+That file is a UMD global with no ESM export, so dependency optimization stopped with
+`MISSING_EXPORT`. The same package's declared `module` file,
+`dist/gl-bench.module.js`, exports the required default.
+
+The ruled correction is one file in `app/vite.config.ts`: resolve the transitive package
+from the installed Cosmos entry with nested `createRequire`, then alias exact bare
+`gl-bench` to that package's ESM file. Do not globally reorder Vite package fields, patch
+`node_modules`, change dependency pins, or weaken FE3b. Independent Sol HIGH falsification
+confirmed the pnpm package-local resolution and Vite alias semantics. Fresh forced Vite
+optimization traversed `graph.html` → main → GraphPage → GraphCanvas; the generated Cosmos
+chunk contains the ESM file and no `MISSING_EXPORT`. TypeScript passed and the production
+build passed with 7,126 modules. Cosmos remains exactly 3.3.0 and its installed `dist/index.js`
+SHA-256 remains
+`a8c437f67129e758b6fd025a5c64ec9702e7594f977e5d34ada3ac8c4b67cbaf`.
+The camera gate and strict `<2000ms` contract are untouched and still unmeasured.

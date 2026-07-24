@@ -35,9 +35,13 @@ const ARTIFACT_ID = "hylla";
 const BRANCH = "main";
 const EXPECTED_RAW_NODE_COUNT = 179_128;
 const EXACT_NODE_COUNT = 65_275;
+const FIXTURE_ID = "fe3b-e4c0-schema30-v1";
+const FIXTURE_MANIFEST_PATH = "docs/fixtures/FE3B_E4C0_FIXTURE.json";
+const DEFAULT_FIXTURE_PATH = ".hylla/dogfood-fe3b-e4c0.db";
 const EXPECTED_DB_BYTE_SIZE = 283_066_368;
 const EXPECTED_DB_SHA256 =
-  "c2a517a3d05f621bc74a35cbf5fd714a6ade77c560bd22b32335913ee99fc839";
+  "c452637f571235357050cb167d71722f5a82fd0e9a0de1ffcbff55c1bb2be4c0";
+const EXPECTED_SQLITE_SCHEMA_VERSION = 30;
 const EXPECTED_COSMOS_VERSION = "3.3.0";
 const EXPECTED_COSMOS_DIST_SHA256 =
   "a8c437f67129e758b6fd025a5c64ec9702e7594f977e5d34ada3ac8c4b67cbaf";
@@ -207,6 +211,29 @@ interface DatabaseEvidence {
   };
   logicalSidecarsEmpty: boolean;
   hashedHandleStable: boolean;
+  matchesExpected: boolean;
+  error: string | null;
+}
+
+interface FixtureManifestEvidence {
+  relativePath: string;
+  absolutePath: string;
+  fixtureId: string | null;
+  localIgnoredPath: string | null;
+  byteSize: number | null;
+  sha256: string | null;
+  sqliteSchemaVersion: number | null;
+  migrationSqliteSchemaVersion: number | null;
+  expected: {
+    fixtureId: string;
+    localIgnoredPath: string;
+    byteSize: number;
+    sha256: string;
+    sqliteSchemaVersion: number;
+  };
+  workingTreeSha256: string | null;
+  headBlobSha256: string | null;
+  contentMatchesHead: boolean;
   matchesExpected: boolean;
   error: string | null;
 }
@@ -382,7 +409,8 @@ function databasePath(): string {
     ? process.cwd()
     : resolve(process.cwd(), "app");
   const worktree = resolve(appRoot, "..");
-  const configured = process.env.HYLLA_STORAGE__DB_PATH ?? ".hylla/dogfood.db";
+  const configured =
+    process.env.HYLLA_STORAGE__DB_PATH ?? DEFAULT_FIXTURE_PATH;
   return isAbsolute(configured) ? configured : resolve(worktree, configured);
 }
 
@@ -429,9 +457,9 @@ function sourceEvidence(): SourceEvidence {
 async function databaseEvidence(): Promise<DatabaseEvidence> {
   const { worktree } = workspacePaths();
   const requestedPath =
-    process.env.HYLLA_STORAGE__DB_PATH ?? ".hylla/dogfood.db";
+    process.env.HYLLA_STORAGE__DB_PATH ?? DEFAULT_FIXTURE_PATH;
   const absolutePath = databasePath();
-  const expectedAbsolutePath = resolve(worktree, ".hylla/dogfood.db");
+  const expectedAbsolutePath = resolve(worktree, DEFAULT_FIXTURE_PATH);
   let canonicalPath: string | null = null;
   let device: string | null = null;
   let inode: string | null = null;
@@ -554,6 +582,105 @@ async function databaseEvidence(): Promise<DatabaseEvidence> {
       error: error instanceof Error ? error.message : String(error),
     };
   }
+}
+
+/** Binds the ruled fixture identity to the exact manifest bytes committed at HEAD. */
+async function fixtureManifestEvidence(): Promise<FixtureManifestEvidence> {
+  const { worktree } = workspacePaths();
+  const absolutePath = resolve(worktree, FIXTURE_MANIFEST_PATH);
+  const expected = {
+    fixtureId: FIXTURE_ID,
+    localIgnoredPath: DEFAULT_FIXTURE_PATH,
+    byteSize: EXPECTED_DB_BYTE_SIZE,
+    sha256: EXPECTED_DB_SHA256,
+    sqliteSchemaVersion: EXPECTED_SQLITE_SCHEMA_VERSION,
+  };
+  const evidence: FixtureManifestEvidence = {
+    relativePath: FIXTURE_MANIFEST_PATH,
+    absolutePath,
+    fixtureId: null,
+    localIgnoredPath: null,
+    byteSize: null,
+    sha256: null,
+    sqliteSchemaVersion: null,
+    migrationSqliteSchemaVersion: null,
+    expected,
+    workingTreeSha256: null,
+    headBlobSha256: null,
+    contentMatchesHead: false,
+    matchesExpected: false,
+    error: null,
+  };
+  try {
+    const workingBytes = await readFile(absolutePath);
+    const headBytes = execFileSync(
+      "git",
+      ["show", `HEAD:${FIXTURE_MANIFEST_PATH}`],
+      { cwd: worktree },
+    );
+    evidence.workingTreeSha256 = createHash("sha256")
+      .update(workingBytes)
+      .digest("hex");
+    evidence.headBlobSha256 = createHash("sha256")
+      .update(headBytes)
+      .digest("hex");
+    evidence.contentMatchesHead = workingBytes.equals(headBytes);
+
+    const manifest = JSON.parse(workingBytes.toString("utf8")) as {
+      fixture_id?: unknown;
+      local_ignored_path?: unknown;
+      migration?: {
+        expected_sqlite_schema_version?: unknown;
+      };
+      canonical_fixture?: {
+        byte_size?: unknown;
+        sha256?: unknown;
+        sqlite_schema_version?: unknown;
+      };
+    };
+    evidence.fixtureId =
+      typeof manifest.fixture_id === "string" ? manifest.fixture_id : null;
+    evidence.localIgnoredPath =
+      typeof manifest.local_ignored_path === "string"
+        ? manifest.local_ignored_path
+        : null;
+    evidence.byteSize =
+      typeof manifest.canonical_fixture?.byte_size === "number"
+        ? manifest.canonical_fixture.byte_size
+        : null;
+    evidence.sha256 =
+      typeof manifest.canonical_fixture?.sha256 === "string"
+        ? manifest.canonical_fixture.sha256
+        : null;
+    evidence.sqliteSchemaVersion =
+      typeof manifest.canonical_fixture?.sqlite_schema_version === "number"
+        ? manifest.canonical_fixture.sqlite_schema_version
+        : null;
+    evidence.migrationSqliteSchemaVersion =
+      typeof manifest.migration?.expected_sqlite_schema_version === "number"
+        ? manifest.migration.expected_sqlite_schema_version
+        : null;
+    evidence.matchesExpected =
+      evidence.contentMatchesHead &&
+      evidence.fixtureId === expected.fixtureId &&
+      evidence.localIgnoredPath === expected.localIgnoredPath &&
+      evidence.byteSize === expected.byteSize &&
+      evidence.sha256 === expected.sha256 &&
+      evidence.sqliteSchemaVersion === expected.sqliteSchemaVersion &&
+      evidence.migrationSqliteSchemaVersion === expected.sqliteSchemaVersion;
+    if (!evidence.matchesExpected) {
+      throw new Error(
+        `manifest mismatch: fixture=${evidence.fixtureId}, ` +
+          `path=${evidence.localIgnoredPath}, size=${evidence.byteSize}, ` +
+          `sha256=${evidence.sha256}, schema=${evidence.sqliteSchemaVersion}, ` +
+          `migrationSchema=${evidence.migrationSqliteSchemaVersion}, ` +
+          `contentMatchesHead=${evidence.contentMatchesHead}`,
+      );
+    }
+  } catch (error) {
+    evidence.error = error instanceof Error ? error.message : String(error);
+  }
+  return evidence;
 }
 
 /** Extracts the simple path-valued `--db` argument used by the devserver. */
@@ -1137,9 +1264,10 @@ async function initialEvidence(
   const source = sourceEvidence();
   const database = await databaseEvidence();
   const backend = initialBackendEvidence();
-  const [backendProcess, cosmosRuntime] = await Promise.all([
+  const [backendProcess, cosmosRuntime, fixtureManifest] = await Promise.all([
     backendProcessEvidence(backend, database),
     cosmosRuntimeEvidence(),
+    fixtureManifestEvidence(),
   ]);
   return {
     phase: "initializing",
@@ -1174,6 +1302,7 @@ async function initialEvidence(
       userAgent,
     },
     cosmosRuntime,
+    fixtureManifest,
     backendProcess,
     databaseAfter: null,
     backendProcessAfter: null,
@@ -1325,6 +1454,14 @@ async function measureCamera(
     }
 
     evidence.phase = "database-precondition";
+    const fixtureManifest =
+      evidence.fixtureManifest as FixtureManifestEvidence;
+    if (!fixtureManifest.matchesExpected) {
+      throw finding(
+        `fixture manifest mismatch: ${fixtureManifest.error ?? "unknown"}`,
+      );
+    }
+
     const database = evidence.database as DatabaseEvidence;
     if (!database.matchesExpected) {
       throw finding(
