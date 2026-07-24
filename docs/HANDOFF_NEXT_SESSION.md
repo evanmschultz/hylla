@@ -2,17 +2,34 @@
 
 ## 0-NOW. RESUME 2026-07-23 (permanently supersedes the archived remainder)
 
-**STATE**: audited baseline `122d887`, latest code commit `7f93648`; main was CLEAN, PUSHED, and
-equal to origin/main before this docs-only reconciliation. CI GREEN at both code HEAD
-(run 30005867958) and audited baseline (run 30064599096): workspace `--all-features` =
-2295 passed / 17 skipped. Graphify refreshed at `122d887` with graphify 0.9.11; the prior
-14,526 count was stale extractor output, and the checkpoint must refresh again after commit.
-The prior
+**STATE**: audited implementation baseline `7f93648`; prior docs reconciliation
+`32337f4` is CLEAN, PUSHED, equal to origin/main, and CI GREEN (run 30067830812; lint +
+nextest). The earlier audit baseline `122d887` and code HEAD run 30005867958 were also green:
+workspace `--all-features` = 2295 passed / 17 skipped. The `32337f4` quiet-tree local gate
+passed env-guard, fmt, clippy, six foreground partitions totaling 2295 passed, coverage
+94.73%, and full-CLI size 36.77 MiB / 38 MiB. This docs-only runtime-policy/spec
+reconciliation has now repeated the quiet-tree gate: env-guard, fmt, all-target/all-feature
+clippy, clean-target standalone `--no-run`, all six foreground partitions (2295/2295),
+coverage 94.73%, and full-CLI size 36.77 MiB / 38 MiB; the slim sidecar remains an honest
+Q4-pending SKIP. It must still be committed, Graphify-refreshed, pushed, and CI-pinned before
+any implementation dispatch. The prior
 `214e43e..7f93648` batch attribution was false: several listed units landed before `214e43e`;
-use DL-89..98 plus `git log` for exact unit commits. No implementation changes are pending
+use DL-89..100 plus `git log` for exact unit commits. No implementation changes are pending
 in the working tree. Gate discipline (keep): run the §0-GATE **6-partition**
 `--all-features` gate FOREGROUND on a QUIET tree only — concurrent-builder gates false-timeout
 (DL-80 class, seen 3× this session).
+
+**LOCAL GATE FINDING HK8/DL-100 (NOT PAPERED OVER)**: standalone
+`cargo nextest run --workspace --all-features --no-run` compiled successfully, then its
+`target/debug/deps/hylla-* --list --format terse` discovery children did not exit. A live
+one-second macOS sample observed the main thread at `_dyld_start` before Rust/Hylla startup.
+`stat` pinned `target/debug/deps` at `nlink=65535`, `size_bytes=28390560`. A fresh-target A/B
+then ran the exact command with
+`CARGO_TARGET_DIR=/private/tmp/hylla-nextest-norun-dl100`: compile finished in 1m55s,
+discovery completed, exit 0. Classification = old target-directory/cache state, not a code-test
+failure; the standalone sub-gate is GREEN through the clean target. The old target was not
+deleted. Reuse the verified clean target for this docs push; never delete/rotate the old cache
+without approval and never waive terminal `--no-run`.
 
 **LANDED + PUSHED + CI-GREEN (exact commits in DL-89..97 / git log)**: Em4a-e model-settings surface (config
 DTO→MCP orch-only tools w/ AuthorityClass::Sm→tauri+devserver seam→client→panel) · E4a dim-as-
@@ -25,7 +42,7 @@ projection · FE2D allowCors repair · FE2e/f async build + FA2-defer/LOD (the p
 reported material mount improvement but preserved no raw perf capture) · Q3 size gate @38MiB
 (DL-90) · AF1 SARIF fuzz · HsWire skill seed seam · MOD1 NodeCore
 Default. Authority hardening: Wm/WgS/Sm funnels + enforce_write_band_ceiling + shadow-branch gate
-and inventory locks. Decisions DL-83..98. Residuals AF29-32. Before the DL-97 outage, Sol HIGH
+and inventory locks. Decisions DL-83..100. Residuals AF29-32. Before the DL-97 outage, Sol HIGH
 ran every risky batch with byte-verified convergence rounds; E4C-0's documented Opus+probe
 exception is recorded below.
 
@@ -47,16 +64,16 @@ concurrently-set true, fixed to graft the flag forward unconditionally like enri
 projection layer (54f9789 — toCosmos.ts, verified against installed 3.3.0 .d.ts, size-0 fold =
 0 dropped, 7/7 vitest) · @cosmos.gl/graph@3.3.0 dep added (91f4cc8, DEPENDENCIES.md).
 
-**AGENT POLICY RE-RULED (DL-98 — READ BEFORE DISPATCH)**: repository work uses ONLY built-in
-Codex collaboration subagents; headless `codex exec`, Anthropic/Claude/Fable/Opus, OpenRouter,
-and other external model CLIs are forbidden. The prior Fable-credit outage is therefore no
-longer a dispatch gate. Built-in Sol HIGH availability was demonstrated by the independent
-proof and falsification reviewers during this docs checkpoint. RISKY =
-independent built-in Sol proof + falsification agents at HIGH minimum plus an executed probe;
-byte-verify every finding. Vary Sol effort to task complexity. Terra is ONLY for simple,
-bounded, low-risk work and never a RISKY leg. Builders return plain text. Historical model/tool
-recipes below record what prior sessions did; they are NOT executable instructions and DL-98
-with AGENTS.md and HYLLA.md §5 supersedes them prospectively.
+**AGENT POLICY SPLIT (DL-98/99 — READ BEFORE DISPATCH)**: the active runtime file owns
+model/tool coordination. Codex sessions obey `AGENTS.md`: built-in Codex subagents only, Sol
+effort matched to complexity, Terra only for simple bounded low-risk work, and independent Sol
+HIGH proof + falsification plus an executed probe on RISKY units. Claude Code sessions obey
+`CLAUDE.md`: Workflow/persona orchestration, Opus default, Fable + Sol HIGH + executed probe on
+RISKY units, Opus + Sol LOW on routine work, never Sonnet/Haiku/Luna. Before a Claude Code
+RISKY dispatch, confirm both Fable credits and fresh `~/.codex/auth.json` Sol authentication;
+never continue on Opus alone. Builders return plain text in both runtimes. Historical recipes
+below remain non-executable except where `CLAUDE.md` deliberately restores them under current
+stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
 
 **NEXT DISPATCH (after this docs checkpoint is green-pushed and handed back)**: E4C-1 (ingest
 embed stage — the 0-embeddings fix, consumes E4C-0's field for reject persistence) ·
@@ -70,12 +87,13 @@ devserver or FINDING+STOP; never relax the budget; deck DL-96) · EM2B (split op
 **EXECUTION STRUCTURE**: mostly parallel lanes =
 `E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3b→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`.
 Within-lane arrows are strict serial dependencies. E8 waits for E7c and its cross-artifact
-prerequisites. Serialize only integration collisions discovered during file-real planning
+prerequisites, not unrelated lanes; G12 waits for every lane plus E8. Serialize only
+integration collisions discovered during file-real planning
 (known likely fences: E4C-1/Q4 CLI+Cargo; E7c/EM2B MCP registry). Every RISKY unit that adds
 a NodeCore field or touches more than four files splits before builder dispatch.
 Then **WF-4 G12 dogfood = MANDATORY STOP + MAJOR HANDOFF** (all above green).
 Anything after G12, including the historical WF-8/Luna plan, is outside current authorization
-and must be re-ruled under DL-98; do not run Luna or any Anthropic model.
+and must be re-ruled; do not run Luna or any post-G12 unit in either runtime.
 
 **METHOD LESSONS (2026-07-23, keep)**: (1) NEVER run the workspace gate concurrent with an
 active builder wave — false global-timeout every time; gate only on a quiet tree. (2) RISKY
@@ -84,7 +102,9 @@ build cycles; planners' own decks flagged the file counts). (3) adversarial fals
 finding the SAME class one function up (Wm bypass, shadow leg, Split self-ref) — force the
 repo-wide sweep + inventory-lock, don't patch the instance. (4) graphify doc-consolidation
 shrink-guard trips on DL-log re-extract → verify the shrink against bytes, then use
-`graphify update . --force` only when expected.
+`graphify update . --force` only when expected. (5) HK8 isolated a pre-Rust loader stall to
+the old target state via a fresh-target exit-0 A/B; compile/partitions/CI alone were not a
+substitute for terminal local `--no-run`.
 
 ## 0-GATE. CURRENT QUIET-TREE PRE-PUSH GATE
 
@@ -92,7 +112,10 @@ Run only after all builders/reviewers are idle and no other Cargo process is act
 
 1. `cargo xtask env-guard`, `cargo fmt --all -- --check`, and
    `cargo clippy --all-targets --all-features --workspace -- -D warnings`.
-2. `cargo nextest run --workspace --all-features --no-run`
+2. `cargo nextest run --workspace --all-features --no-run`. HK8: the old default target stalls
+   discovery; the verified clean target
+   `CARGO_TARGET_DIR=/private/tmp/hylla-nextest-norun-dl100` exits 0. Use the clean target (or
+   rotate/rebuild the old one only with approval) and require terminal exit 0.
 3. Foreground, serially for N=1..6:
    `cargo nextest run --workspace --all-features --partition count:N/6 --test-threads=8 --no-fail-fast`
 4. `cargo xtask coverage` and `cargo xtask size`; a reported SKIP is not a false pass.
@@ -106,8 +129,9 @@ Run only after all builders/reviewers are idle and no other Cargo process is act
 # ARCHIVE — NON-EXECUTABLE SESSION HISTORY BELOW
 
 > Everything below this marker records earlier sessions. Old START HERE/STANDING DIRECTIVES,
-> model tiers, headless commands, workflow sequencing, and Luna plans MUST NOT be executed.
-> Current authority is AGENTS.md + HYLLA.md + §0-NOW/§0-GATE above + DL-98.
+> model tiers, headless commands, workflow sequencing, and Luna plans MUST NOT be executed
+> directly. Current authority is HYLLA.md + the active runtime file (`AGENTS.md` or
+> `CLAUDE.md`) + §0-NOW/§0-GATE above + DL-98..100.
 
 # HANDOFF — next session (2026-07-21c · MAJOR · WF-2/3/5 COMPLETE + WF-6 partial · §0a below = HISTORICAL)
 

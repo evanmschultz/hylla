@@ -2202,3 +2202,30 @@ foreground partitions by current dev ruling. Substantive correction:
 both blind-write, so DL-92's first-wins/class-fixed statement was false. The converged
 single-node home remains, but first-writer semantics are AF32 and must be resolved or the
 stronger contract removed at the standalone AF32 pre-E7b decision/probe gate.
+
+## DL-99 · Runtime-specific agent policy split (dev, 2026-07-23)
+DL-98 remains authoritative for **Codex sessions only** and is carried by `AGENTS.md`.
+Claude Code restores the pre-DL-98 Workflow/persona and DL-81 tier system in `CLAUDE.md`:
+Opus default; Fable planning/RISKY falsification; Sol HIGH mandatory on every RISKY unit and
+LOW on routine units; executed probe + byte-verification; never Sonnet/Haiku/Luna. Claude
+must preflight both Fable credits and fresh Codex/Sol authentication before any RISKY
+dispatch and cannot fall back to Opus-only. Codex continues to use built-in collaboration
+only, Sol effort proportional to complexity, and Terra only for simple bounded low-risk work.
+`HYLLA.md` now contains only common project/coordination invariants; its architecture,
+quality, safety, sequencing, quiet-tree gate, orchestrator-only Git, and checkpoint stops
+apply to both runtimes. The active runtime file wins only for model/tool/workflow mechanics.
+
+## DL-100 · Docs-checkpoint gate evidence + local nextest loader/cache finding (orch, 2026-07-23)
+Checkpoint `32337f4` local results: env-guard/fmt/clippy PASS; six serial foreground
+`--all-features` partitions = 2295 passed; coverage = 94.73%; full CLI = 36.77 MiB under
+the 38 MiB Q3 gate. GitHub run 30067830812 at exact head `32337f4` completed lint +
+nextest SUCCESS. The initial standalone local
+`cargo nextest run --workspace --all-features --no-run` on the old target was NOT a PASS:
+Cargo finished the test build, then two `target/debug/deps/hylla-* --list` discovery children
+remained live. A one-second macOS sample placed the main thread at `_dyld_start`, before
+Rust/Hylla startup, with 96 KiB physical footprint. `stat` pinned the containing directory
+at `nlink=65535`, `size_bytes=28390560`. Fresh-target A/B:
+`CARGO_TARGET_DIR=/private/tmp/hylla-nextest-norun-dl100` ran the exact command, compiled in
+1m55s, completed discovery, and exited 0. Classification = old target-directory/cache state,
+not a code-test failure. The standalone sub-gate is satisfied through the clean target; the
+old target remains undeleted and may be rotated only with explicit approval.

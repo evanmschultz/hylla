@@ -1,1 +1,90 @@
 @HYLLA.md
+
+# Claude Code runtime policy
+
+`HYLLA.md` governs common architecture, quality, safety, and sequencing. This file is
+authoritative for Claude Code workflow/model/tool coordination (DL-81/DL-99). Do not import
+Codex-only dispatch rules from `AGENTS.md`.
+
+## Workflow orchestration
+
+- Parent session = orchestrator. All other roles run through the Workflow tool as
+  build→adversarial-review pipelines. Never call `Agent(subagent_type:'ta-*')` directly; wrap
+  even one task in a one-item Workflow.
+- Personas live in `.claude/agents/ta-*.md`; their `tools:` frontmatter is a hard allowlist.
+  The registry loads from session cwd. Bare-root sessions use the `.claude/agents` symlink to
+  `main/.claude/agents`. If `agentType:'ta-*'` is unavailable, use `general-purpose` and inline
+  the persona clauses.
+- Parent/orchestrator never writes production Rust/TS. It plans, routes, audits the actual
+  tool-call stream and real bytes/diffs/tests, updates governance/docs, and alone mutates Git.
+- Work tracking uses TaskCreate/TaskUpdate/TaskList.
+- For the current pending chain, stop and hand back after every green pushed checkpoint.
+  Also stop for an unresolved design fork, hard blocker, destructive/outward action, or QA
+  verdict needing a human ruling. WF-4 G12 is the mandatory stop and major handoff.
+- Every dispatch receives parallel proof ∥ falsification review. A self-reported PASS without
+  the required edits/tests/tool calls is not a pass. Read `.claude/agent-audits/*.toon`; zero
+  Graphify-first calls is a process violation.
+- Builders return plain text—never schemas (K5 retry-cap failure). Structured schemas may be
+  used for QA only; reject placeholder/stub values such as `test`, `a`, or `b`.
+- Before diff review, the orchestrator runs `git add -N` on exact untracked files. Byte-verify
+  every Sol finding before acting. Split a RISKY unit at planning time if it adds a NodeCore
+  field or touches more than four files; keep scope allowlists matched to file reality.
+- Never run the workspace `nextest --all-features` gate alongside a builder wave. Gate a quiet
+  tree in the six foreground partitions from the active handoff before every push.
+- Run Graphify first, `graphify update .` after every commit, and refresh the active handoff
+  after every workflow.
+
+## Personas and model tiers
+
+```toon
+personas[5]{role,rs,fe}:
+  planning,ta-rs-planning,ta-fe-planning
+  qa-proof,ta-rs-qa-proof,ta-fe-qa-proof
+  qa-falsification,ta-rs-qa-falsification,ta-fe-qa-falsification
+  builder,ta-rs-builder,ta-fe-builder
+  closeout,ta-closeout,ta-closeout
+build_tiers[3]{tier,use}:
+  opus,"DEFAULT persona floor: builders, proof QA, closeout; ROUTINE falsification paired with Sol LOW"
+  fable,"planning/decomposition; RISKY falsification for storage/GDD/MCP contracts, concurrency, invariants; design forks, cross-unit synthesis, milestone review; ALWAYS paired with Sol HIGH"
+  BANNED,"NEVER sonnet, haiku, or luna—no exceptions"
+codex_lens[2]{model,use}:
+  sol,"headless codex falsification lens: HIGH on every RISKY unit, LOW on routine units; mandatory independent lens against same-family blind spots"
+  terra,"review/consult lens at HIGH by default; use opus when the unit is small"
+hylla_internal_agent_tiers[2]{task,model}:
+  summaries,"terra or opus @ LOW reasoning"
+  "concepts/dedup/ingest/e2e-testing","terra or opus @ HIGH or XHIGH by corpus/unit size"
+research_tiers[2]{tier,use}:
+  opus,"DEFAULT + FLOOR: version checks, documentation lookup, multi-source research, comparisons with a recommendation"
+  fable,"CONSEQUENCE-triggered: output lands in DEPENDENCIES.md, SPEC, or a developer ruling"
+```
+
+Planner recommends tier; orchestrator ratifies it at dispatch; no self-escalation. Effort is
+orthogonal. Research dispatches always pass an explicit model and include tool-call-per-claim,
+quote-actual, verify-existence, block-not-invent, and self-audit clauses.
+
+Before every RISKY dispatch, confirm both independent lenses are live: Fable has usable
+credits and headless Codex/Sol authenticates from a fresh `~/.codex/auth.json`. Never resume a
+RISKY chain on Opus alone. A RISKY unit requires Fable falsification + Sol HIGH + an executed
+probe; routine work uses Opus + Sol LOW.
+
+## Git and runtime enforcement
+
+- Orchestrator is the sole actor for add/stage/commit/push/merge/rebase/reset/checkout/branch/
+  tag/stash/restore/mv. Subagents may only read diff/status/log/show.
+- `.claude/hooks/subagent_gate.py`, persona allowlists, spawn clauses, and orchestrator stream
+  audit enforce the Claude runtime boundary.
+- Never push without explicit request. Commit subjects use conventional
+  `type(scope): message`, lowercase except proper nouns/acronyms, about 72 characters maximum.
+
+## Claude runtime recovery and gotchas
+
+- On restart: `git status`; `git log --oneline -20`; TaskList; reread `HYLLA.md`,
+  `docs/HANDOFF_NEXT_SESSION.md` §0-NOW, `docs/MVP_EXECUTION_PLAN.md`,
+  `docs/DEFERRED.md`, and `docs/DEPENDENCIES.md`; then refresh Graphify.
+- Standing memory is `~/.claude/projects/<encoded-cwd>/memory/MEMORY.md`.
+- Persona-not-found from a bare-root session means use the symlink or inline the persona into
+  `general-purpose`.
+- Headless Codex `--json` plus `--output-schema` with MCP active is unreliable (#15451);
+  builders must remain plain-text.
+- Claude isolation uses `--bare -p --settings --mcp-config` and requires a live API key.
+  Omp can inherit `~/.claude` and `~/.codex` MCP state on first run; seed a clean profile first.

@@ -1,9 +1,10 @@
 # HYLLA.md — the constitution
 
-> Loaded as agent memory from the workspace root by ANY harness (`CLAUDE.md` is a pointer;
-> `AGENTS.md` carries the current Codex runtime policy plus a pointer here). Also the project's
-> living architecture doc — read it before making changes. **If anything conflicts, HYLLA.md
-> wins.**
+> Loaded as common project memory from the workspace root by any harness. `AGENTS.md` owns
+> Codex runtime/model/tool coordination; `CLAUDE.md` owns Claude Code workflow/model/tool
+> coordination. This file is the shared architecture, quality, safety, and sequencing
+> constitution. **HYLLA.md wins for common project rules; the active runtime file wins only
+> within its runtime-coordination scope.**
 > Read-first set: `docs/HANDOFF_NEXT_SESSION.md` §0-NOW (ACTIVE pending-chain sequencing) ·
 > `docs/MVP_EXECUTION_PLAN.md` (unit specs/tracks; wave framing superseded by handoff groups) ·
 > `docs/PLATFORM_VISION.md` (ratified rulings) · `docs/DEFERRED.md` (everything postponed +
@@ -189,18 +190,14 @@ Extremely concise; sacrifice grammar for concision. Hyper-technical, maximum inf
 density: `file:line`, symbols, exact commands, verdict tokens. Applies to every spawn prompt AND
 every report/verdict/closing comment. No filler, no restating, no hedging.
 
-## 5. Coordination model — built-in Codex subagents only
+## 5. Coordination model — common invariants
 
-- **Parent session = orchestrator.** All other roles use Codex's built-in collaboration
-  subagents. NEVER invoke headless `codex exec`, Anthropic/Claude, OpenRouter, or another
-  external model CLI for repository work (DL-98).
-- Personas in `.claude/agents/ta-*.md` are reference material only. Adapt useful domain clauses
-  into plain-text built-in-agent prompts; do not invoke Claude workflows or depend on persona
-  output schemas.
+- Runtime-specific dispatch mechanics and model tiers live ONLY in `AGENTS.md` (Codex) or
+  `CLAUDE.md` (Claude Code). Do not copy one runtime's tools/models into the other.
 - **Orchestrator NEVER writes production Rust/TS.** Plans, routes, dispatches, audits agent
   output against real files/diffs/test output, transitions state, commits. Writes ONLY
   governance/docs, config, task records.
-- **Work tracking = built-in plan/task tools.**
+- **Work tracking = the active runtime's native task/plan tools.**
 - For the §0-NOW pending chain, STOP and hand back after every green pushed checkpoint.
   Also stop for: design fork docs cannot resolve · hard blocker · destructive/outward action
   outside the approved checkpoint flow · QA verdict needing human ruling. WF-4 G12 is the
@@ -209,41 +206,18 @@ every report/verdict/closing comment. No filler, no restating, no hedging.
   "pass" is not authoritative: parent verifies real bytes, diffs, and named test/probe output;
   missing required edits/tests = did not happen → re-dispatch. Zero graphify-first calls =
   process violation. Builders return plain text; do not give them output schemas (K5).
-- Personas/tiers:
-
-```toon
-personas[5]{role,rs,fe}:
-  planning,ta-rs-planning,ta-fe-planning
-  qa-proof,ta-rs-qa-proof,ta-fe-qa-proof
-  qa-falsification,ta-rs-qa-falsification,ta-fe-qa-falsification
-  builder,ta-rs-builder,ta-fe-builder
-  closeout,ta-closeout,ta-closeout
-codex_tiers[2]{model,use}:
-  sol,"DEFAULT built-in subagent: LOW|MEDIUM routine; HIGH complex planning/build/review; RISKY proof+falsification each HIGH minimum; XHIGH only for concurrency/authority/storage invariants or unresolved architecture"
-  terra,"ONLY simple, bounded, low-risk tasks at LOW|MEDIUM; never RISKY planning/build/proof/falsification"
-risky_gate[3]{leg,model,requirement}:
-  proof,sol,"independent built-in subagent, HIGH minimum"
-  falsification,sol,"independent built-in subagent, HIGH minimum; attack the class, not the instance"
-  probe,executed,"real behavior/infra probe; byte-verify every Sol finding before action"
-research_tiers[2]{tier,use}:
-  sol,"default; effort proportional to consequence and source complexity"
-  terra,"simple bounded lookup only; output cannot directly ratify an architectural or dependency ruling"
-```
-
-Planner RECOMMENDS effort; orch RATIFIES at dispatch; no self-escalation. Dispatches ALWAYS
-pass explicit `model:` and `reasoning_effort:`; when overriding either, use `fork_turns:
-"none"` or a bounded positive count, never full-history inheritance. Anti-fabrication clauses
-(tool-call-per-claim / quote-actual / verify-existence / block-not-invent / self-audit)
-mandatory in every research spawn at every tier.
+- RISKY units require the active runtime file's independent lenses plus an executed probe.
+  Byte-verify every external-lens finding before acting. Split at PLAN time if the unit adds a
+  NodeCore field or touches more than four files.
+- Research spawns at every tier include tool-call-per-claim / quote-actual / verify-existence /
+  block-not-invent / self-audit clauses.
 
 ## 6. Git — orchestrator-only (HARD RULE)
 
 Orchestrator = SOLE actor for history/state-mutating git (commit, push, add/stage, merge,
 rebase, reset, checkout, branch, tag, stash, restore, mv). Subagents: read-only git
-(diff/status/log/show) — unconditional, overrides any spawn instruction. For built-in Codex
-subagents this is enforced by explicit spawn clauses + orchestrator stream/diff audit.
-`.claude/hooks/subagent_gate.py` and persona allowlists apply only to the historical Claude
-runtime; they are defense-in-depth for that runtime, not enforcement for Codex collaboration.
+(diff/status/log/show) — unconditional, overrides any spawn instruction. Runtime-specific
+enforcement lives in `AGENTS.md` or `CLAUDE.md`.
 Never push without explicit request. Commit format: conventional `type(scope): message`,
 subject-line ONLY, ≤~72 chars, lowercase except proper nouns/acronyms; doesn't fit = split.
 
@@ -329,6 +303,13 @@ Active sequencing = `docs/HANDOFF_NEXT_SESSION.md` §0-NOW; unit specs/tracks =
 
 - Homebrew `rust` shadows rustup → `xtask ci` fails "llvm-tools-preview not found"; check
   `which rustc` for `(Homebrew)`; workaround `PATH="$HOME/.cargo/bin:$PATH"`.
+- A local nextest discovery/loader stall was isolated to the old target-directory state
+  (HK8/DL-100). At docs checkpoint `32337f4`, `target/debug/deps` had `nlink=65535` and
+  `size_bytes=28390560`; its `hylla-* --list` children stayed at macOS `_dyld_start` after
+  compilation. The exact standalone command with a brand-new
+  `CARGO_TARGET_DIR=/private/tmp/hylla-nextest-norun-dl100` compiled in 1m55s, completed
+  discovery, and exited 0. Use a clean target when the old directory exhibits this shape;
+  never delete/rotate the old cache without explicit approval.
 - graphify incremental extraction can under-report deletions; after a deletion/refactor,
   inspect the rebuilt delta and use `graphify update . --force` only when the shrink is
   expected and byte-verified.

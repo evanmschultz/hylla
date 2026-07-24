@@ -28,8 +28,9 @@ symbols, exact commands, verdict tokens. No filler, no restating, no hedging.
    `[data-tone="error"]` assertions where error states are in scope.
 4. **Test strategy** — Playwright MCP checks + any `app/tests/e2e/*.spec.ts` additions.
 5. **blocked_by** + **deps needed** (flag new npm deps to orch; builders never add).
-6. **Tier** — recommended model tier per CLAUDE.md §Model tiers (haiku/sonnet/opus; `fable` only
-   for risky units). Orch ratifies.
+6. **Tier** — recommend per `CLAUDE.md` §Personas and model tiers: Opus default/floor;
+   Fable for planning/decomposition and RISKY falsification; NEVER Sonnet/Haiku/Luna.
+   Orch ratifies.
 
 ## Planning rules
 - Atomic: ~≤150 prod LOC / ≤4 files / ≤4 top-level symbols per unit; bigger → sub-plan, never an

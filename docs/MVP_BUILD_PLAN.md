@@ -1,6 +1,23 @@
-# Orchestrator rulings (2026-07-07, pre-wave-1)
+# MVP BUILD PLAN — historical rewrite unit design
 
-Rulings on the plan's open forks, made before dispatch — builders build to these:
+> **NON-EXECUTABLE STATUS/WAVE OVERLAY (2026-07-23):** this file preserves original rewrite
+> rulings and unit acceptance designs. Its wave order, dependency pre-steps, test-model tiers,
+> completion language, and model names are historical. Current authority is
+> `docs/HANDOFF_NEXT_SESSION.md` §0-NOW/§0-GATE +
+> `docs/MVP_EXECUTION_PLAN.md` §0-A + `HYLLA.md` + the active runtime file (`AGENTS.md` for
+> Codex, `CLAUDE.md` for Claude Code).
+>
+> Current pending execution:
+> `E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3b→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`. E8 starts
+> after E7c and named prerequisites; G12 waits for all lanes plus E8 and is the mandatory
+> stop + major handoff. FE3b must measure the live
+> 65k camera path <2s or FINDING+STOP; never relax the budget. Do not dispatch from the old
+> waves below.
+
+# Orchestrator rulings (2026-07-07, pre-wave-1; historical)
+
+Rulings on the original plan's open forks, made before dispatch; builders at that checkpoint
+built to these. Current work uses the active overlays above.
 
 1. **LSP reference edges: DEFERRED past MVP.** Wave 2 builds containment + import edges
    structurally (tree-sitter via bage) tagged INFERRED; LSP-resolved cross-file reference
@@ -27,7 +44,9 @@ pre-step complete).
 
 ---
 
-Grounded. The workspace Cargo.toml already resolves the eval doc's crate-naming fork (`hylla-model`, `hylla-storage-libsql` for libsql) and pins every dep. Here is the executable build plan.
+Grounded historical snapshot: the workspace Cargo.toml resolved the eval doc's crate-naming
+fork (`hylla-model`, `hylla-storage-libsql` for libsql) and pinned every dependency. The
+original build plan follows for unit-design provenance; it is not current sequencing.
 
 ---
 

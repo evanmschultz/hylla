@@ -1,9 +1,43 @@
-# MVP EXECUTION PLAN — unit specs + tracks (drafted 2026-07-12; wave-0/1 DONE, 4-lane merge landed 2026-07-13 — wave framing SUPERSEDED by `docs/HANDOFF_NEXT_SESSION.md` §2 Groups A–F, which is the ACTIVE sequencing; this doc stays authoritative for unit specs/tracks S/Sk/Em/Hs/V/Q/G)
+# MVP EXECUTION PLAN — unit specs + tracks
+
+> Drafted 2026-07-12. Historical wave framing is SUPERSEDED by
+> `docs/HANDOFF_NEXT_SESSION.md` §0-NOW; this document remains authoritative for unit
+> specifications/tracks S/Sk/Em/Hs/V/Q/G.
 
 > Integrates `docs/PLATFORM_VISION.md` (items 1–8 = MVP scope; 9–13 roadmap-excluded) with
 > `docs/REMEDIATION_AND_ENRICHMENT_PLAN.md` (tracks A U1–U9, B E1–E8, N N1, C GDD). Method
-> unchanged: Workflow-tool orchestration, adversarial QA pairs, orchestrator-only git,
-> graphify-first, `cargo xtask ci` + graphify refresh + TOON audits every wave.
+> current: runtime-specific orchestration from `AGENTS.md` (Codex) or `CLAUDE.md` (Claude
+> Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
+> Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
+
+## 0-A. Active completion/sequencing overlay (2026-07-23; DL-98..100)
+
+This overlay is the execution authority inside this unit-spec document. Older wave prose below
+is retained as design history and must not be used to infer current completion.
+
+```toon
+active_units[13]{unit,status,dependency_or_gate}:
+  E4C-1,PENDING,"after landed E4C-0; ingest embed stage consumes embedding_rejected"
+  AF32,PENDING,"standalone decision + simultaneous-MISS probe before E7b"
+  E7a,LANDED,"refine core + ConceptAlias + alias-aware resolve"
+  E7b,PENDING,"strictly after AF32"
+  E7c,PENDING,"strictly after E7b; wm inventory lock + authority funnels"
+  FE3a,LANDED,"cosmos projection + verified @cosmos.gl/graph@3.3.0 pin"
+  FE3b,PENDING,"strictly after FE3a; live devserver 65k camera <2s or FINDING+STOP; never relax"
+  FE3c,PENDING,"strictly after FE3b"
+  FE3d,PENDING,"strictly after FE3c"
+  EM2B,PENDING,"atomic branch-pinned split ChangeSet"
+  Q4,PENDING,"CLI feature matrix + slim-sidecar rebaseline"
+  Em4f,PENDING,"settings Playwright lock against live backend"
+  E8,PENDING,"after E7c and cross-artifact prerequisites"
+```
+
+Execution lanes:
+`E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3b→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`;
+E8 starts when E7c and its named cross-artifact prerequisites are green, without waiting for
+unrelated lanes. Known integration fences are E4C-1/Q4 (CLI+Cargo) and E7c/EM2B (MCP registry).
+Every RISKY NodeCore-field unit or unit touching more than four files splits at plan time.
+After all lanes and E8 are green: **WF-4 G12 dogfood = mandatory stop + major handoff**.
 
 ## 0. Rulings ledger
 
@@ -52,7 +86,7 @@ lanes[7]{lane,surface,units,depends_on}:
   lane/gdd-e2e,"gdd/edit crates + tests/ + xtask","GDD leg completion (G-units after G0); Playwright suites vs live backend @ dogfood scale; harness smoke e2e (env-gated); xtask e2e target; NO-builtin-file-tools enforcement test (agents use GDD tools only)",core-remediation(G0)
 ```
 
-### Track S — static-analysis substrate (REQUIRED per SPEC §6.7.8/§6.2, currently UNBUILT; wave-2)
+### Track S — static-analysis substrate (REQUIRED per SPEC §6.7.8/§6.2; unit definitions historical, landed status below)
 
 The declaration-level graph EXISTS today (bage outline → node per declaration block, system-created
 `contains`/import edges — NOT LLM-authored; polyglot via tree-sitter). MISSING = the tier-2
@@ -143,21 +177,22 @@ blocks/allow(dead_code), no unnecessary shared-mutable-state. Findings are surgi
 q_units[6]{id,unit,wave,detail}:
   Q1,"dead deps removal",0,"cargo remove: petgraph(hylla-search) rayon(hylla-ingest) uuid(hylla-model) camino(test-support); async-trait→[dev-dependencies](test-support); verify xtask ci"
   Q2,"[profile.release] tuning",0,"NONE exists today; bin=41.8MiB stock+unstripped(60k syms,~6MiB free). Add strip=symbols lto=thin codegen-units=1 panic=abort(release only); keep opt-level=3 (fast>small)"
-  Q3,"xtask size gate",1,"build release, assert bytes ≤ BUDGET, fail-loud in cargo xtask ci after nextest. BUDGET: full CLI ≤30MiB(target 26) / slim sidecar ≤22MiB / +6.8MiB pdfium dylib external. Terax 7-8M NOT chaseable (libsql-ffi+rustls floor ~20M) — honest budget, no vanity"
+  Q3,"xtask size gate",1,"LANDED (DL-90): build release, assert fail-loud in cargo xtask ci after nextest; full CLI ≤38MiB (docs checkpoint measured 36.77MiB), slim sidecar ≤22MiB re-baselined at Q4, pdfium dylib external; honest libsql-ffi+rustls floor, no vanity"
   Q4,"feature matrix",1,"features llm(reqwest/rustls/aws-lc) doc(image/pdfium-render) serve(rmcp) gdd; default=all; payoff = purpose-built slim Tauri sidecar (storage+fe-api), NOT the CLI; compile-time: reqwest ring provider or llm-gate kills aws-lc-sys cmake hog"
   Q5,"hylla-llm reqwest timeout",1,"openai_compat.rs:33 Client::new() = NO timeout → hung Ollama stalls enrichment/concept forever. builder().timeout+connect_timeout config-driven fail-loud; pair w/ CancellationToken when CLI serve seam lands"
   Q6,"single-impl trait triage",1,"NodeLocatorResolver/EnrichmentStore/ScopeProvider/EligibilityPolicy/GraphCheck all 1-impl-0-doubles; verify vs SPEC seam list; collapse non-seams (prime suspect: EnrichmentStore duplicating Storage); + why-comments mcp/view.rs:45-49 let _ writeln"
 ```
 
-Q1/Q2 DONE wave-0 (4c5ee6a, 5dc4bdf). Q3–Q6 = core-remediation lane
-Wave 1. Fuzzing hostile SARIF/PDF + rust-analyzer pub-item dead-code sweep + cargo-bloat
+Q1/Q2 DONE wave-0 (4c5ee6a, 5dc4bdf). Q3 LANDED (DL-90); Q4 remains PENDING per §0-A.
+The historical Q5/Q6 wave assignment does not override §0-A. Fuzzing hostile SARIF/PDF +
+rust-analyzer pub-item dead-code sweep + cargo-bloat
 snapshot → DEFERRED.md (tracked, scheduled with gdd-e2e lane).
 
 ### Track G — governance adoption (RATIFIED 2026-07-12; terax patterns, verified from bytes)
 
 ```toon
 g_units[3]{id,unit,wave,detail}:
-  GV1,"HYLLA.md full inversion",0,"orch-authored: HYLLA.md = canonical living constitution (one-liner+stack+check-cmds, 5-axis quality bar, conventions, per-crate architecture map w/ invariants+gotchas, known gotchas, orchestration rules in marked section); CLAUDE.md + AGENTS.md → one-line pointer stubs ('HYLLA.md'); bare-root CLAUDE.md repointed"
+  GV1,"HYLLA.md full inversion",0,"LANDED then amended DL-98/99: HYLLA.md = shared architecture/quality/safety constitution; AGENTS.md owns Codex runtime policy; CLAUDE.md owns restored Claude Workflow/persona + DL-81 tiers; active runtime file wins only for runtime mechanics"
   GV2,"community files",0,"CONTRIBUTING.md (alignment>volume, discuss-first, one-PR-one-change, invariant-locking test for core changes, AI-code-must-be-read, branch prefixes, heavy-dep justification) + SECURITY.md (contact-address-TBD placeholder, 3-field report, in/out-scope: workspace+src-tauri+MCP, honest can't-promise: agents-run-with-your-perms + providers-see-data) + CODE_OF_CONDUCT.md (short covenant + ladder). KEEP stricter divergences: 70% coverage floor, dense-docstring mandate"
   GV3,"CI hygiene",1,"cargo-machete advisory job (would've auto-caught Q1); keep terax .size-limit.json JS budget enforced in app/ (fe-terax lane) alongside Q3 rust size gate; win+mac platform matrix w/ nextest retries; dependabot + PR/issue templates + CODEOWNERS; SKIP coderabbit (own review machinery). Blocking-vs-advisory split adopted: correctness/lint/size block, audit/dead-code advise"
 ```
@@ -179,7 +214,8 @@ g_units[3]{id,unit,wave,detail}:
 - **Wave 4 (single lane, main):** full e2e hardening — Playwright @ real corpus scale, harness
   smoke matrix, fusion eval harness, coverage floor, milestone `/code-review ultra`.
 
-Every merge to main: `cargo xtask ci` green + graphify refresh + TOON audit review.
+Every merge to main: active §0-GATE green + Graphify refresh + the active runtime's audit
+artifacts reviewed.
 
 ## 4. E2E / battle-testing strategy
 

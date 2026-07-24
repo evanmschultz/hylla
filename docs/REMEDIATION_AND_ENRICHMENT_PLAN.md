@@ -1,10 +1,18 @@
 # Remediation + Enrichment Implementation Plan (2026-07-12)
 
-> Forward-looking. Built from: Go-era-carryover audit (19-agent wave, adversarially verified,
-> 2026-07-12) + enrichment-parallelism gap analysis (fable, same day) vs
-> `docs/ENRICHMENT_PARALLELISM.md` (canonical dev ruling). **NOT dispatched — dev discussion
-> gate first.** Ratified rulings folded in: U7 = option (b) sync-return; U5 = spec-check ghosts;
-> GDD fully working = pre-MVP requirement.
+> Historical unit-spec source, partially landed. Built from the Go-era-carryover audit +
+> enrichment-parallelism gap analysis. `docs/HANDOFF_NEXT_SESSION.md` §0-NOW and
+> `docs/MVP_EXECUTION_PLAN.md` §0-A supersede every completion, sequencing, wave, and model-tier
+> statement below. Tier columns record the 2026-07-12 process and are not executable runtime
+> policy; use `AGENTS.md` for Codex or `CLAUDE.md` for Claude Code.
+>
+> Active enrichment/concept status: E4a/E4b/E4C-0 and E6 LANDED; E4C-1 PENDING. E7a LANDED;
+> AF32 decision/probe → E7b → E7c PENDING in strict serial order. E8 PENDING after E7c and its
+> cross-artifact prerequisites. Parallel peers and final order are
+> `E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3b→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`. E8 starts
+> when E7c and its named prerequisites are green; G12 waits for every lane plus E8 and is the
+> mandatory stop + major handoff. FE3b is a live-devserver 65k camera <2s
+> FINDING+STOP gate; never relax it.
 
 ## 0. Already DONE this session (no unit needed)
 
@@ -115,11 +123,12 @@ U5 fixes the registry surface; "fully working" needs more than hygiene:
 9. **R9: §7.2 server-driven fast-path worker pool.** Build alongside agent-driven default, or
    defer until MCP-sampling fast path lands (rec: defer; agent-driven path conformant without it).
 
-## Wave order (proposal — discussion gate before dispatch)
+## Historical wave proposal (NON-EXECUTABLE; superseded by active overlay above)
 
 - **Pre-wave**: dev rules R1–R9 (R1 highest-leverage; R5/R8 have safe defaults).
 - **Wave R1**: U1 ∥ U2 ∥ U3(fable-fals) ∥ U5(fable-fals) ∥ E1 ∥ E2 ∥ G0 — all disjoint.
 - **Wave R2**: U7 ∥ U4 ∥ E3 ∥ E5 ∥ U9(post-U2) + G-units from G0.
 - **Wave R3**: U8(post-U7) ∥ E4(post-R1/R2/R3 rulings).
 - **Wave R4**: E6 → E7 → E8 (chain; E6 can co-run with Wave R3 given R6).
-- Every wave: `cargo xtask ci` + graphify refresh + TOON audits + adversarial pairs per CLAUDE.md.
+- Current checkpoints use the active handoff's quiet-tree gate + Graphify refresh + the active
+  runtime file's adversarial-review policy.

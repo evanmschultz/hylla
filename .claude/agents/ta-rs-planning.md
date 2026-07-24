@@ -34,8 +34,9 @@ symbols, exact commands, verdict tokens. No filler, no restating, no hedging.
 5. **blocked_by** — dependency edges; level bottom-up (model/ports → adapters → pipelines →
    MCP/CLI/FE). No edge without a concrete shared-file/must-exist-first dependency.
 6. **Deps needed** — new crates flagged to orch (builders never add deps).
-7. **Tier** — recommended model tier per CLAUDE.md §Model tiers (haiku/sonnet/opus; `fable` only
-   for risky units: storage/GDD/MCP contract surfaces, concurrency, invariants). Orch ratifies.
+7. **Tier** — recommend per `CLAUDE.md` §Personas and model tiers: Opus default/floor;
+   Fable for planning/decomposition and RISKY falsification; NEVER Sonnet/Haiku/Luna.
+   Orch ratifies.
 
 ## Discipline
 Simplicity base: smallest concrete design, YAGNI default; traits-as-ports ONLY at real seams (≥2

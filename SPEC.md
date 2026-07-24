@@ -3,14 +3,35 @@
 **Status**: draft 1, authored 2026-05-09 from the DROP_2 cascade synthesis (SKETCH.md draft 3 + research droplets 2.1 / 2.2 / 2.3 + GDD_IDEA.md + DROP_1 SKETCH §5 + §8 LOCKED + dev sign-off on 4 SPEC-content decisions during build-QA closeout).
 
 > **Rust-rewrite amendments (2026-07):** where this draft conflicts with the rewrite
-> rulings, the rulings win — canonical list in `docs/MVP_BUILD_PLAN.md` (header +
-> appended rulings), grounded in `docs/RUST_REWRITE_LESSONS.md`. Notable: §1.1.13
+> rulings, the rulings win. `docs/MVP_BUILD_PLAN.md` preserves the original rewrite
+> rulings/unit design, grounded in `docs/RUST_REWRITE_LESSONS.md`; current completion,
+> sequencing, gates, and runtime policy come only from the active checkpoint sources below.
+> Notable: §1.1.13
 > "no SQLite" is superseded (the embedded backend IS libsql behind the Storage trait);
 > §6.6.6 doc ingestion is amended by the **paper-hierarchy directive (2026-07-08)** —
 > papers get a code-mirroring section/paragraph containment hierarchy with
 > token-size-limited leaves and deterministic §6.9-style ordinal IDs (…/para-1,
 > /para-2), not page-only nodes; chunk-overlap policy decided from
 > `docs/research/PAPER_PARSING_RESEARCH.md` (open questions tracked there).
+
+> **Active implementation checkpoint (2026-07-23; non-product execution overlay):**
+> `docs/HANDOFF_NEXT_SESSION.md` §0-NOW and `docs/MVP_EXECUTION_PLAN.md` §0-A are the
+> completion/sequencing authorities. Pending lanes are
+> `E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3b→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`; E8 starts
+> after E7c and its named cross-artifact prerequisites without waiting for unrelated lanes.
+> G12 waits for every lane plus E8 and is the mandatory stop + major handoff. FE3b must measure
+> camera <2s at the live-devserver 65k declaration view or FINDING+STOP; the budget is never
+> relaxed. Runtime orchestration is intentionally outside this product contract:
+> `AGENTS.md` governs Codex and `CLAUDE.md` governs Claude Code.
+>
+> **Gate evidence scope:** the `32337f4` docs checkpoint passed env-guard/fmt/clippy, six
+> foreground partitions (2295 passed), coverage 94.73%, full-CLI size 36.77/38 MiB, and
+> fresh-runner CI. Its standalone local nextest `--no-run` compiled but discovery stalled
+> before Rust at macOS `_dyld_start` with `target/debug/deps` at `nlink=65535` and
+> `size_bytes=28390560` (HK8/DL-100). The exact command using a brand-new
+> `/private/tmp/hylla-nextest-norun-dl100` target compiled in 1m55s, completed discovery, and
+> exited 0, isolating the old target state. This is local environment evidence, not product
+> behavior or a gate relaxation; the standalone sub-gate is green through the clean target.
 
 **Hylla is pre-MVP.** This SPEC deliberately avoids successor-framing ("v2", "version 2", "next-gen Hylla", "Hylla 2", "second iteration", "successor", "Hylla successor", "Mark II", "revision 2"). The rebuild is *the design*; functionality parity is for internal continuity only.
 
