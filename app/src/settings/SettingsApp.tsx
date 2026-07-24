@@ -16,16 +16,37 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { type JSX, useEffect, useState } from "react";
+import { type JSX, lazy, Suspense, useEffect, useState } from "react";
 import { AboutSection } from "./sections/AboutSection";
 import { AgentsSection } from "./sections/AgentsSection";
 import { EditorSection } from "./sections/EditorSection";
 import { GeneralSection } from "./sections/GeneralSection";
 import { HarnessSection } from "./sections/HarnessSection";
 import { ModelsSection } from "./sections/ModelsSection";
-import { PromptTemplatesSection } from "./sections/PromptTemplatesSection";
 import { ShortcutsSection } from "./sections/ShortcutsSection";
 import { ThemesSection } from "./sections/ThemesSection";
+
+const LazyPromptTemplatesSection = lazy(() =>
+  import("./sections/PromptTemplatesSection").then(
+    ({ PromptTemplatesSection }) => ({
+      default: PromptTemplatesSection,
+    }),
+  ),
+);
+
+function PromptTemplatesTab(): JSX.Element {
+  return (
+    <Suspense
+      fallback={
+        <div className="text-sm text-muted-foreground" role="status">
+          Loading prompts…
+        </div>
+      }
+    >
+      <LazyPromptTemplatesSection />
+    </Suspense>
+  );
+}
 
 const TABS: {
   id: SettingsTab;
@@ -74,7 +95,7 @@ const TABS: {
     id: "prompts",
     label: "Prompts",
     icon: MessageProgrammingIcon,
-    component: PromptTemplatesSection,
+    component: PromptTemplatesTab,
   },
   {
     id: "about",
