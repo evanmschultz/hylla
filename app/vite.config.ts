@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import path from "path";
 import { defineConfig, type PluginOption, type UserConfig } from "vite";
 import Inspect from "vite-plugin-inspect";
+import { configDefaults } from "vitest/config";
 
 const require = createRequire(import.meta.url);
 const requireFromCosmos = createRequire(require.resolve("@cosmos.gl/graph"));
@@ -23,6 +24,9 @@ const inspectGraph = process.env.INSPECT === "true";
 
 // https://vite.dev/config/
 export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
+  test: {
+    exclude: [...configDefaults.exclude, "**/tests/e2e/**"],
+  },
   plugins: [
     babel({
       presets: [reactCompilerPreset({ target: "19" })],
