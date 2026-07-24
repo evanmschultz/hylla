@@ -9,7 +9,7 @@
 
 | Item | Pin | Notes |
 |---|---|---|
-| rustc (stable) | **1.97.0** | released 2026-07-09 (GitHub release + rust blog, verified 2026-07-10). `rust-toolchain.toml` floats `channel = "stable"` ✓. Local Homebrew rustc is 1.96.1 — `brew upgrade rust` when convenient |
+| rustc (stable) | **1.97.0** | released 2026-07-09 (GitHub release + rust blog, verified 2026-07-10). `rust-toolchain.toml` floats `channel = "stable"` ✓. On 2026-07-24 local Homebrew rustc 1.97.1 shadows rustup stable 1.97.0; coverage must put `/Users/evanschultz/.cargo/bin` first so the installed rustup `llvm-tools-preview` matches rustc |
 | edition | **2024** | stabilized in 1.85.0; `edition = "2024"` |
 
 ## Core + tooling

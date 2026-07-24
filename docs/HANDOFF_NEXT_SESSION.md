@@ -79,7 +79,7 @@ never continue on Opus alone. Builders return plain text in both runtimes. Histo
 below remain non-executable except where `CLAUDE.md` deliberately restores them under current
 stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
 
-**CURRENT CHECKPOINT (2026-07-24; FE3b GREEN LOCALLY; NOT YET PUSHED)**:
+**CURRENT CHECKPOINT (2026-07-24; FE3b GREEN LOCALLY; QUIET GATE GREEN; PUBLICATION PENDING)**:
 The developer approved DL-107's isolated evidence-path recommendation. Commit `b8d73ce`
 routes canonical output to ignored `.hylla/fe3b-evidence` while preserving every runner,
 fixture, renderer, movement, and strict `<2000ms` guard. At clean `b8d73ce`, a fresh copy of
@@ -124,7 +124,21 @@ this is the explicit FE3d Sigma-removal + measured-rebaseline gate, not an FE3b 
 The advisory compiler-health command crashes before source analysis only under local
 Node 26.5.0 (`yargs` CJS/ESM); nested CI pins Node 24 and marks it continue-on-error.
 Advisory knip also reports the pre-existing vendored-app inventory, including the
-FE3d-pending Sigma packages. No Rust quiet-tree gate or push has yet run for this stack.
+FE3d-pending Sigma packages.
+
+The quiet-tree Rust checkpoint gate is now green. Env-guard and fmt passed. The saturated
+default `target/debug/deps` reproduced HK8 before clippy could finish; its sleeping
+`clippy-driver` children were stopped without deleting the cache. The exact all-target,
+all-feature clippy command passed against the already-audited clean target, and standalone
+nextest `--no-run` completed in 2.55s there. All six foreground partitions passed
+411 + 398 + 383 + 375 + 368 + 360 = **2,295**, with the suite's 17 intentional skips.
+Coverage passed at **94.73%** lines. Full CLI size passed at **36.77 MiB / 38 MiB**
+(1.23 MiB headroom); the ≤22 MiB slim-sidecar sub-gate remains an honest Q4-pending SKIP.
+The first coverage invocation did not instrument code because Homebrew Rust 1.97.1 shadows
+the rustup proxy and therefore could not discover rustup's installed `llvm-tools-preview`.
+Putting `/Users/evanschultz/.cargo/bin` first selected the repository toolchain's matched
+rustc/LLVM pair and the exact coverage gate passed. No product or gate relaxation was made.
+Push and fresh-runner CI are still pending at this document's authoring point.
 
 **HISTORICAL DL-103..107 STOP CHAIN (resolved by DL-108; retained for provenance)**:
 FE3b production and test
@@ -301,7 +315,7 @@ Run only after all builders/reviewers are idle and no other Cargo process is act
 > Everything below this marker records earlier sessions. Old START HERE/STANDING DIRECTIVES,
 > model tiers, headless commands, workflow sequencing, and Luna plans MUST NOT be executed
 > directly. Current authority is HYLLA.md + the active runtime file (`AGENTS.md` or
-> `CLAUDE.md`) + §0-NOW/§0-GATE above + DL-98..100.
+> `CLAUDE.md`) + §0-NOW/§0-GATE above + DL-98..109.
 
 # HANDOFF — next session (2026-07-21c · MAJOR · WF-2/3/5 COMPLETE + WF-6 partial · §0a below = HISTORICAL)
 
@@ -554,8 +568,9 @@ agent with builtin Read/Edit/Write DENIED completes read→edit→commit through
 - dogfood.db embeddings = 0 rows until E4 (Group F); vector search empty on dev corpus.
 - XH2 py/ts/go golden POSITIVE rows SKIP-reported (module normalization partial — AF10);
   cfg-conditional imports emit Extracted pending bage ImportFact.conditional (AF11).
-- Coverage last measured at the pushed `20ee7e4` docs checkpoint was 94.73%; repeat it in
-  the next quiet-tree pre-push gate.
+- Coverage at the current FE3b quiet-tree checkpoint is 94.73%; the six foreground
+  partitions are 2,295 passed / 17 intentional skips and full CLI size is
+  36.77 MiB / 38 MiB. Publication and fresh-runner CI are the remaining checkpoint steps.
 
 ## 6. RUN IT (works today)
 

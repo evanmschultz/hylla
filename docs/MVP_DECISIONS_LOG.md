@@ -2474,3 +2474,22 @@ the advisory compiler-health tool inside `yargs` before source analysis; nested 
 Node 24 and marks that step continue-on-error. Advisory knip reports the existing vendored
 inventory including FE3d-pending Sigma packages. No Rust quiet-tree gate, push, or CI-green
 claim is made by this entry.
+
+## DL-109 · FE3b quiet-tree checkpoint gate = GREEN locally (orch, 2026-07-24)
+With no builders active, env-guard and fmt passed. The old default
+`target/debug/deps` reproduced HK8 at its saturated 65,535 link count: all-target/all-feature
+clippy compiled and then left sleeping `clippy-driver` children without completing. They
+were stopped; the cache was not deleted or rotated. Against the previously audited clean
+`CARGO_TARGET_DIR=/private/tmp/hylla-nextest-norun-dl100`, the exact clippy command passed,
+and standalone workspace all-feature nextest `--no-run` completed in 2.55s.
+
+The six required foreground partitions passed 411 + 398 + 383 + 375 + 368 + 360 =
+**2,295 tests**, with 17 intentional skips in the discovered suite. `cargo xtask coverage`
+passed at **94.73% line coverage**. Its first invocation failed before source
+instrumentation because PATH selected Homebrew rustc 1.97.1 while `llvm-tools-preview`
+belonged to rustup stable 1.97.0; both toolchains and the installed component were
+byte-locatable. Putting `/Users/evanschultz/.cargo/bin` first selected the matched rustup
+compiler/LLVM tools, and the unchanged gate passed. `cargo xtask size` passed the full CLI
+at **36.77 MiB / 38 MiB** with 1.23 MiB headroom; the ≤22 MiB slim sidecar remains the
+explicit Q4-pending SKIP. This is environment diagnosis, not a product change or waiver.
+FE3b's local checkpoint is gate-green; push and fresh-runner CI remain pending.

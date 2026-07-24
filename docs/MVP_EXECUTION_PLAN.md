@@ -10,7 +10,7 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-24; DL-98..100; docs checkpoint `20ee7e4`)
+## 0-A. Active completion/sequencing overlay (2026-07-24; DL-98..109; FE3b publication pending)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
@@ -23,7 +23,7 @@ active_units[13]{unit,status,dependency_or_gate}:
   E7b,PENDING,"strictly after AF32"
   E7c,PENDING,"strictly after E7b; wm inventory lock + authority funnels"
   FE3a,LANDED,"cosmos projection + verified @cosmos.gl/graph@3.3.0 pin"
-  FE3b,LANDED_LOCAL,"DL-108: isolated durable output; six exact live samples 28.2–37.4ms at 65,275; 28/28 evidence files independently audited; headed affected locks 37 passed / 23 intentional skips; awaiting checkpoint gate/push"
+  FE3b,LANDED_LOCAL_GATE_GREEN,"DL-108/109: isolated durable output; six exact live samples 28.2–37.4ms at 65,275; 28/28 evidence files independently audited; headed affected locks 37 passed / 23 intentional skips; quiet Rust gate 2,295 + 94.73% + 36.77/38 MiB; awaiting push/CI"
   FE3c,PENDING,"strictly after FE3b"
   FE3d,PENDING,"strictly after FE3c; remove Sigma packages + measured size rebaseline (test seam moved to FE3b-B so FE3b can be green)"
   EM2B,PENDING,"atomic branch-pinned split ChangeSet"

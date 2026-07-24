@@ -35,7 +35,8 @@
 > moved outside Playwright's default clearing path; clean `b8d73ce` measured six exact live
 > samples at 28.2–37.4ms and retained 28/28 independently audited artifacts. The subsequent
 > headed affected suite passed 37 with 23 intentional skips. FE3b is green locally and FE3c
-> is unblocked; the checkpoint still requires the quiet-tree gate and push.
+> is unblocked. Its quiet-tree gate passed 2,295 tests / 17 intentional skips, 94.73%
+> line coverage, and 36.77/38 MiB full-CLI size; push and fresh-runner CI remain.
 >
 > **Gate evidence scope:** the `20ee7e4` docs checkpoint repeated env-guard/fmt/clippy, six
 > foreground partitions (2295 passed), coverage 94.73%, full-CLI size 36.77/38 MiB, and

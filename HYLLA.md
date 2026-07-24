@@ -173,7 +173,7 @@ Every change is judged against ALL of these, not just "it works":
   config (env overrides); see `SECURITY.md`.
 - **Size**: small-ish fast binary as a CONSEQUENCE of good YAGNI code — never a gate that
   blocks needed capability (dev-ruled 2026-07-13: functionality/usability/correctness FIRST,
-  optimize later). Budget (xtask-enforced when Q3 lands, adjustable when capability needs it):
+  optimize later). Budget (xtask-enforced by landed Q3, adjustable when capability needs it):
   full CLI ≤38 MiB (dev-ruled 2026-07-22, DL-90 — was ≤36 DL-55; measured 36.59 after
   tiktoken + WF-3/wave-1, +headroom for E4/E6-E8/Em2-b), slim sidecar ≤22 MiB (re-baseline
   at Q4); JS bundle keeps terax size-limit budgets — bumping them for the graph-rendering stack
@@ -269,7 +269,9 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   resolved by DL-108's isolated durable path: clean `b8d73ce` retained 28/28 audited
   artifacts and measured six exact live camera samples at 28.2–37.4ms, all strictly under
   2s; the headed affected suite then passed 37 with 23 intentional skips. FE3b is green
-  locally; FE3c→FE3d remains serial on GraphCanvas.**
+  locally, and its DL-109 quiet-tree gate passed 2,295 tests / 17 intentional skips,
+  94.73% line coverage, and 36.77/38 MiB full-CLI size. Push/CI remain pending;
+  FE3c→FE3d remains serial on GraphCanvas.**
 - Keep terax's JS size-limit budgets enforced in `app/` CI.
 
 ## 10. Architecture map (per-crate; invariants inline)
@@ -310,7 +312,10 @@ Active sequencing = `docs/HANDOFF_NEXT_SESSION.md` §0-NOW; unit specs/tracks =
 ## 11. Known gotchas
 
 - Homebrew `rust` shadows rustup → `xtask ci` fails "llvm-tools-preview not found"; check
-  `which rustc` for `(Homebrew)`; workaround `PATH="$HOME/.cargo/bin:$PATH"`.
+  `which -a rustc cargo`. On 2026-07-24 Homebrew rustc 1.97.1 preceded rustup stable 1.97.0
+  even though the repository's `llvm-tools-preview` component was installed and intact.
+  Workaround: put `/Users/evanschultz/.cargo/bin` first so rustc, llvm-cov, and
+  llvm-profdata come from one matched rustup toolchain.
 - A local nextest discovery/loader stall was isolated to the old target-directory state
   (HK8/DL-100). At the gate diagnosed before docs checkpoint `32337f4`,
   `target/debug/deps` had `nlink=65535` and

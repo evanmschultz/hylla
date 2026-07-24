@@ -14,7 +14,8 @@
 > the ChangeSet-producing EM2B structural core. E8 starts
 > when E7c and its named prerequisites are green; G12 waits for every lane plus E8 and is the
 > mandatory stop + major handoff. FE3b's immutable live exact-65,275 camera gate is green
-> locally under DL-108 (six samples 28.2–37.4ms; 28/28 durable artifacts); never relax it.
+> locally under DL-108 (six samples 28.2–37.4ms; 28/28 durable artifacts), and its quiet
+> Rust gate is green under DL-109; never relax it. Push/CI remain pending.
 
 ## 0. Already DONE this session (no unit needed)
 

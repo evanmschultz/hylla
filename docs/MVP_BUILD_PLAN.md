@@ -29,7 +29,8 @@
 > affected-suite launch erased the default Playwright output before complete independent
 > trace/screenshot audit. **RESOLVED by DL-108:** isolated canonical output retained 28/28
 > independently audited artifacts; the exact rerun measured 28.2–37.4ms and the headed
-> affected suite passed 37 with 23 intentional skips. FE3b is green locally; gate/push pending.
+> affected suite passed 37 with 23 intentional skips. FE3b is green locally and its quiet
+> Rust gate passed 2,295 tests, 94.73% coverage, and 36.77/38 MiB; push/CI are pending.
 
 # Orchestrator rulings (2026-07-07, pre-wave-1; historical)
 
