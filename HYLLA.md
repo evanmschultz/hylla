@@ -281,7 +281,10 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
 - Graph view = a PROPER navigable knowledge-graph rendering (WebGL-grade, D2): fast layout +
   pan/zoom/select/expand nav at real corpus scale (thousands of nodes), never empty/fixture
   states; research real React/WebGL graph stacks FIRST and pick best — right deps > small
-  bundle (size-limit bump authorized); never port the old Solid renderer.
+  bundle (size-limit bump authorized); never port the old Solid renderer. **Renderer RULED =
+  `@cosmos.gl/graph@3.3.0` GPU (DL-95/96; sigma.js failed the §9 2s-at-65k camera bar — measured,
+  reproduced 3×). Swap in progress: FE3a projection landed; FE3b-d = GraphCanvas rewrite (FE3b
+  MEASURES camera<2s or FINDING+STOP).**
 - Keep terax's JS size-limit budgets enforced in `app/` CI.
 
 ## 10. Architecture map (per-crate; invariants inline)

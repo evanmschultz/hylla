@@ -2153,3 +2153,25 @@ FE3c (fold/highlight) → FE3d (e2e seam __hyllaSigma→__hyllaCosmos + size re-
 sigma/@react-sigma/forceatlas2). Orch adds @cosmos.gl/graph@3.3.0 to app/ before FE3a; verify
 + record in DEPENDENCIES.md. Risks: R1 perf-unproven (FE3b gate), R2 Linux WebGL2 white-screen,
 R3 v3 engine young (verify .d.ts never invent), R4 stale-index-after-fold (select falsifier).
+
+## DL-97 · E4C-0 + FE3a landed, adversarial lenses degraded (orch, 2026-07-23)
+E4C-0 SHIPPED (7d15cc9 logic + a4ac5ad 115-literal sweep): NodeCore.embedding_rejected bool
+(#[serde(default)], node.rs:257) — §1.1.17 'every node has a vector OR a queryable rejected
+flag'; nodes-table column + idempotent additive migration (schema.rs, legacy-shape test);
+apply.rs INSERT/UPDATE; reads.rs:909 hydration (row.get(12)); traits.rs port-doc corrected
+(strictly-earlier upsert = forward-only reject, Backend-downcast not typed variant — YAGNI).
+PROBE-CAUGHT lost-update (opus falsifier, real-libsql): graft_open_carryforward carried
+enrichment+veracity forward on a stale/structural apply_cas but NOT embedding_rejected → a
+stale n=false batch reverted a concurrent in-place embed-reject at the same version_start.
+FIXED apply.rs:1510 — flag ALWAYS grafted forward (like enrichment, no VeracityWrite carve-out);
+non-vacuous graft test (remove the line → test fails). 294/294 libsql, workspace 2295/2295.
+FE3a cosmos projection landed (54f9789, toCosmos.ts verified vs installed 3.3.0 .d.ts, size-0
+fold=0-dropped, 7/7 vitest); @cosmos.gl/graph@3.3.0 dep + DEPENDENCIES.md entry (91f4cc8).
+ADVERSARIAL-LENS OUTAGE (mid-session): fable hit Fable-5 usage limit; sol/codex 401
+(refresh-token-already-used). Opus falsifier also hit K5 cap (E4C-0 finding recovered manually
+from transcript). E4C-0 shipped on opus-falsifier + EXECUTED PROBE + targeted fix = adequate;
+but the REMAINING chain is RISKY-heavy (E4C-1, E7b/c, FE3b measurement) — DL-81 needs fable +
+sol HIGH; DO NOT resume RISKY units until BOTH lenses restored (dev re-auth codex + fable
+credits). Session STOPPED here for handoff at dev's instruction; docs audited byte-vs-code
+(4 verifiers, all LANDED/PENDING claims confirmed, 4 doc drifts fixed: this DL, §0-NOW STATE,
+DEPENDENCIES 38MiB, HYLLA §9 cosmos pointer).

@@ -2,12 +2,13 @@
 
 ## 0-NOW. RESUME 2026-07-23 (supersedes §0a below until pushed-sha reconciled)
 
-**STATE**: main local HEAD ~`991806d`+MOD1 (commit `refactor(model): NodeCore Default…`),
-BATCH `214e43e..HEAD` COMMITTED, **PUSH-PENDING** a clean workspace gate (machine was
-builder-loaded all session; gate ONLY on a quiet tree — proven 3× that concurrent-builder gates
-false-timeout, DL-80 class). Verify on resume: `git status -sb` clean, then run the §6b 4-partition
-`--all-features` gate FOREGROUND on a quiet machine, then `git push`, then `gh run list --json
-headSha,conclusion` pin to the pushed sha. Last CI-green pushed sha = `214e43e` (wave-3).
+**STATE**: main HEAD = `7f93648`, tree CLEAN, **PUSHED** (`git status -sb` = `## main...origin/main`),
+**CI GREEN on the pushed sha** (run 30005867958), workspace `--all-features` last green 2295/2295,
+graphify FRESH (14,526 nodes, doc-audited 2026-07-23). BATCH `214e43e..7f93648` = this session's
+Group-F work (Em4a-e · E4a/b + E4C-0 · E6 · E7a · TOPK-ORD · FE2a-f · Q3 · AF1 · HsWire · MOD1 ·
+FE3a + cosmos dep). Nothing push-pending. Gate discipline (keep): run the §6b 4-partition
+`--all-features` gate FOREGROUND on a QUIET tree only — concurrent-builder gates false-timeout
+(DL-80 class, seen 3× this session).
 
 **LANDED since 214e43e (committed, gate+push pending)**: Em4a-e model-settings surface (config
 DTO→MCP orch-only tools w/ AuthorityClass::Sm→tauri+devserver seam→client→panel) · E4a dim-as-
