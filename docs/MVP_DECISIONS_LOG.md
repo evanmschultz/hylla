@@ -2284,3 +2284,23 @@ Separate finding AF33: seven collected non-graph Playwright suites retain legacy
 rewriting `allowCors` helpers despite global native devserver CORS. This is outside FE3b's
 renderer scope and exceeds one RISKY allowlist; remove it in separately reviewed ≤4-file
 splits rather than hiding it in this checkpoint.
+
+## DL-103 · FE3b exact-fixture startup migration = FINDING+STOP (orch, 2026-07-24)
+FE3b production/test bytes are locally committed at `a66cd3e`; static checks and independent
+Sol HIGH proof/falsification pass. The mandatory live gate then stopped before browser launch.
+An orchestrator-owned copy of `.hylla/dogfood.db` initially matched the ruled identity exactly:
+283,066,368 bytes, SHA-256
+`c2a517a3d05f621bc74a35cbf5fd714a6ade77c560bd22b32335913ee99fc839`.
+Starting the real `hylla-fe-api` devserver against that copy ran the current aggregate schema
+migration. `sqlite_master` byte comparison proves the sole schema change: `nodes` gained
+`embedding_rejected INTEGER NOT NULL DEFAULT 0` (E4C-0); SQLite `schema_version` advanced
+29→30, node/edge counts stayed 182,801/74,656, byte size stayed 283,066,368, and the main-file
+SHA changed to
+`c452637f571235357050cb167d71722f5a82fd0e9a0de1ffcbff55c1bb2be4c0`.
+
+This violates the locked exact-DB precondition before the camera can be timed. Zero camera
+samples ran. The devserver was stopped; original tracked fixture bytes remain unchanged.
+Never retry-to-green by copying after startup, accepting the migrated hash, or weakening
+provenance. A developer ruling must choose fixture authority (for example, a deliberately
+versioned post-E4C-0 canonical fixture and its independently audited identity) before another
+FE3b attempt. FE3c remains blocked; no green/push claim is authorized.

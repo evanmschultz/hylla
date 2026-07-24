@@ -15,6 +15,11 @@
 > stop + major handoff. FE3b must measure the live
 > exact 65,275-declaration camera path <2s or FINDING+STOP; never relax the budget. Do not dispatch from the old
 > waves below.
+>
+> **FE3b FINDING+STOP (2026-07-24, DL-103):** local renderer/test commit `a66cd3e`
+> is static/adversarial green, but the real devserver migrates the ruled exact DB on startup
+> (adds E4C-0 `embedding_rejected`, schema version 29→30), changing its SHA before any camera
+> sample. No retry or expected-hash substitution is authorized; developer ruling required.
 
 # Orchestrator rulings (2026-07-07, pre-wave-1; historical)
 

@@ -23,7 +23,7 @@ active_units[13]{unit,status,dependency_or_gate}:
   E7b,PENDING,"strictly after AF32"
   E7c,PENDING,"strictly after E7b; wm inventory lock + authority funnels"
   FE3a,LANDED,"cosmos projection + verified @cosmos.gl/graph@3.3.0 pin"
-  FE3b,IN_PROGRESS,"A production swap + B1/B2 active test-seam splits static-green; exact live 65,275 painted-camera <2s measurement still mandatory; never relax"
+  FE3b,FINDING_STOP,"local a66cd3e static/adversarial green; exact ruled DB mutates on current devserver startup because E4C-0 schema migration adds embedding_rejected (DL-103); zero camera samples; developer ruling required before retry"
   FE3c,PENDING,"strictly after FE3b"
   FE3d,PENDING,"strictly after FE3c; remove Sigma packages + measured size rebaseline (test seam moved to FE3b-B so FE3b can be green)"
   EM2B,PENDING,"atomic branch-pinned split ChangeSet"

@@ -78,9 +78,10 @@ never continue on Opus alone. Builders return plain text in both runtimes. Histo
 below remain non-executable except where `CLAUDE.md` deliberately restores them under current
 stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
 
-**CURRENT CHECKPOINT (2026-07-24; NOT YET GREEN/PUSHED)**: FE3b production and test
-bytes are implemented and static checks pass, but the mandatory live camera measurement has
-not run. The work was split by file reality into FE3b-A (three production files), FE3b-B1
+**CURRENT CHECKPOINT (2026-07-24; FINDING+STOP; NOT GREEN/PUSHED)**: FE3b production and test
+bytes are committed locally at `a66cd3e` and static/adversarial checks pass, but the mandatory
+live camera measurement did not start because its exact-fixture precondition failed. The work
+was split by file reality into FE3b-A (three production files), FE3b-B1
 (three navigation/scale specs plus the locked package command), and FE3b-B2 (durable
 graph/search specs; its correction round also added only the narrow data-only point-position
 seam). The exact measurement command forces a fresh Vite process, one headed desktop worker,
@@ -89,11 +90,20 @@ pages. It rejects dirty source, wrong raw/declaration/HUD/Cosmos counts, a non-i
 a listener that does not hold the hashed DB device/inode open, DB bytes or sidecars changing
 across either action, mismatched page/request backend, a non-exact installed Cosmos runtime,
 software rendering, missing evidence, a non-moving camera, or any painted-frame duration
-`>=2000ms`. Do not call FE3b green until all six live samples and affected live Playwright
-locks pass. DL-102 records the split, adversarial provenance closure, and still-unmeasured
-state.
+`>=2000ms`. The isolated DB copy began at the ruled 283,066,368-byte SHA-256
+`c2a517a3d05f621bc74a35cbf5fd714a6ade77c560bd22b32335913ee99fc839`; starting the real
+devserver migrated `nodes` by adding E4C-0's
+`embedding_rejected INTEGER NOT NULL DEFAULT 0`, advanced `schema_version` 29→30, and changed
+the main-file SHA to `c452637f571235357050cb167d71722f5a82fd0e9a0de1ffcbff55c1bb2be4c0`
+at the same byte size. No browser or camera sample ran. Per the immutable-fixture rule, do not
+retry, copy after startup, or replace the expected hash without a developer ruling. Do not
+call FE3b green until this fixture/migration fork is ruled and all six live samples plus
+affected live Playwright locks pass. DL-103 records the stop.
 
-**NEXT DISPATCH AFTER THIS CHECKPOINT**: E4C-1 (ingest
+**BLOCKED NEXT ACTION**: developer must rule the FE3b fixture/migration authority described
+above. Do not dispatch FE3c or another FE3b camera attempt before that ruling.
+
+**NEXT DISPATCH AFTER THIS CHECKPOINT IS EVENTUALLY GREEN**: E4C-1 (ingest
 embed stage — the 0-embeddings fix, consumes E4C-0's field for reject persistence; see the
 plan-time blockers immediately below) ·
 **AF32 standalone atomic decision/probe gate** (before E7b: existing first-grounded-summary
