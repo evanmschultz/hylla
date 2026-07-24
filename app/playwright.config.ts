@@ -13,6 +13,9 @@ const isFe3bCanonicalRun = process.env.HYLLA_FE3B_CANONICAL_RUN === "1";
  */
 export default defineConfig({
   testDir: "./tests/e2e",
+  ...(isFe3bCanonicalRun
+    ? { outputDir: "../.hylla/fe3b-evidence" }
+    : {}),
   // Seeds the kanban corpus ONCE before all projects fork — kanban_demo mints
   // deterministic EventIds, so concurrent seeders on one settings.db collide on
   // the append-only PK (see tests/global-setup.ts). No-op unless HYLLA_SETTINGS_DB.
