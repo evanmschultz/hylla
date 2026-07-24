@@ -1,9 +1,16 @@
 import babel from "@rolldown/plugin-babel";
 import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
+import { createRequire } from "node:module";
 import path from "path";
 import { defineConfig, type PluginOption, type UserConfig } from "vite";
 import Inspect from "vite-plugin-inspect";
+
+const require = createRequire(import.meta.url);
+const requireFromCosmos = createRequire(require.resolve("@cosmos.gl/graph"));
+const glBenchEsm = requireFromCosmos.resolve(
+  "gl-bench/dist/gl-bench.module.js",
+);
 
 const host = process.env.TAURI_DEV_HOST;
 
@@ -42,6 +49,9 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
+      // gl-bench's `browser` entry is a UMD global without an ESM default
+      // export; Cosmos imports its documented `module` entry as default.
+      "gl-bench": glBenchEsm,
       // Shim keeps the ~117 kB CJS protocol package out of the bundle.
       "vscode-languageserver-protocol": path.resolve(
         __dirname,
