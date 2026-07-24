@@ -1,210 +1,477 @@
 /**
- * GraphCanvas — the sigma controller that MUST live under `<SigmaContainer>`
- * (its hooks read the container's Sigma via context). Owns the render loop the
- * spike proved (`spike/GraphSpike.tsx` + `spike/useFa2Layout.ts`), product-ized:
- * load the live graphology model, render the pre-seeded layout immediately, and
- * wire nav — pan/zoom (sigma-native), click-select → {@link useGraphStore}
- * selection + reducer highlight/dim, hover pick, and `contains`-subtree
- * fold/expand ({@link useFold}).
+ * Imperative cosmos.gl renderer for the graph window.
  *
- * FA2 is DEFERRED off mount (FE2f): `new FA2Layout(graph)` serializes the whole
- * model to its worker on the MAIN thread (~20s at the ~65k dogfood-decl scale),
- * so constructing it at mount blew the graph specs' 30s cap and froze the first
- * camera move past its 2s budget. The seed ring layout ({@link seedLayout}, run
- * pre-mount) is already a valid navigable layout, so mount paints instantly and
- * force-directed refinement runs ONLY on the user's "Refine layout" request. NO
- * SILENT CAP: this defers LAYOUT REFINEMENT, never drops a node — `graph.order`
- * is untouched (§9).
- *
- * StrictMode (React 19 double-mount, terax-inherited): the refine effect builds
- * its OWN supervisor per run and `kill()`s it on cleanup, so a throwaway mount
- * leaks no worker — exactly ONE supervisor mutates the graph (DL-13 invariant).
+ * The graphology model remains the semantic authority; {@link toCosmos} projects
+ * it into the stable index-keyed typed arrays consumed by cosmos.gl. This
+ * component owns exactly one renderer and destroys it on every cleanup, including
+ * React StrictMode's throwaway mount.
  */
 
-import { useRegisterEvents, useSetSettings, useSigma } from "@react-sigma/core";
-import type Graph from "graphology";
-import forceAtlas2 from "graphology-layout-forceatlas2";
-import FA2Layout from "graphology-layout-forceatlas2/worker";
-import { useEffect, useMemo, useRef, useState } from "react";
-
-import { EMPTY_RENDER_STATE, reduceEdge, reduceNode, type RenderState } from "./sigmaSettings";
+import { Graph } from "@cosmos.gl/graph";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { SearchPane } from "./SearchPane";
 import { useGraphStore } from "./store";
-import type { GraphEdgeAttributes, GraphNodeAttributes, HyllaGraph } from "./toGraphology";
+import { type CosmosInput, toCosmos } from "./toCosmos";
+import type { HyllaGraph } from "./toGraphology";
 import { useFold } from "./useFold";
 
-/** FA2 settle wall-clock budget (ms): FA2 never converges, so run for a fixed
- * budget then `stop()` — a deterministic-ish resting layout at corpus scale. */
 const SETTLE_BUDGET_MS = 4000;
+const FOCUS_DURATION_MS = 500;
+const FOCUS_SCALE = 3;
 
-/**
- * Seed sigma-required render coords onto the SEMANTIC model (x/y for sigma+FA2,
- * size by degree so hubs read bigger). `toGraphology` intentionally omits these
- * (positions are a render concern), so seed here via an untyped view — x/y/size
- * are not in `GraphNodeAttributes` by design. Deterministic ring scatter (no
- * `Math.random`) ⇒ identical seed across strict double-mount + refetch.
- *
- * Called from GraphPage's memo BEFORE the graph is handed to `<SigmaContainer
- * graph={…}>`: sigma constructs with this exact instance (no `loadGraph` import
- * step — that re-imports into sigma's default MIXED graph and drops x/y AND
- * collapses our `multi:true` parallel edges).
- */
-export function seedLayout(graph: HyllaGraph): void {
-  const g = graph as unknown as Graph;
-  const n = Math.max(graph.order, 1);
-  let i = 0;
-  graph.forEachNode((node) => {
-    const angle = (i / n) * Math.PI * 2;
-    const radius = 0.5 + (i % 97) / 97;
-    g.setNodeAttribute(node, "x", Math.cos(angle) * radius);
-    g.setNodeAttribute(node, "y", Math.sin(angle) * radius);
-    g.setNodeAttribute(node, "size", 2 + Math.min(Math.sqrt(graph.degree(node)), 8));
-    i += 1;
-  });
+interface CameraState {
+  x: number;
+  y: number;
+  k: number;
 }
 
-/** Props — the built graphology model GraphPage memoizes from the live view. */
+interface CameraProbe {
+  action: string;
+  armedAt: number;
+  startedAt: number | null;
+  firstMoveAt: number | null;
+  firstPaintAt: number | null;
+  completedAt: number | null;
+  durationMs: number | null;
+  userDriven: boolean;
+}
+
+interface HyllaCosmosSeam {
+  readonly ready: boolean;
+  readonly nodeCount: number;
+  readonly hoveredNodeId: string | null;
+  /** Semantic ID whose index Cosmos most recently accepted as focused. */
+  readonly focusedNodeId: string | null;
+  hasChildren(id: string): boolean;
+  getCamera(): CameraState;
+  getPointScreenPosition(id: string): { x: number; y: number } | null;
+  armCameraProbe(action: string): void;
+  readCameraProbe(): CameraProbe | null;
+}
+
+type CosmosWindow = Window & { __hyllaCosmos?: HyllaCosmosSeam };
+
 export interface GraphCanvasProps {
-  /** The decl-level model to render; identity changes only on a head-delta refetch. */
   graph: HyllaGraph;
+  onReady: () => void;
 }
 
-/**
- * Sigma controller + a lightweight HUD (counts + selection) that doubles as the
- * acceptance surface (fold counts, rendered/visible, selected id). The HUD is
- * `pointer-events-none` so it never steals canvas pan/zoom/click.
- */
-export function GraphCanvas({ graph }: GraphCanvasProps): React.ReactElement {
-  const sigma = useSigma();
-  const registerEvents = useRegisterEvents();
-  const setSettings = useSetSettings();
+function loadProjection(cosmos: Graph, input: CosmosInput): void {
+  cosmos.setPointPositions(input.pointPositions, true);
+  cosmos.setPointColors(input.pointColors);
+  cosmos.setPointSizes(input.pointSizes);
+  cosmos.setLinks(input.links);
+  cosmos.render(undefined, 0);
+}
 
-  const selection = useGraphStore((s) => s.selection);
-  const select = useGraphStore((s) => s.select);
-  const [hovered, setHovered] = useState<string | null>(null);
+/** Fold/style refresh that deliberately preserves Cosmos's live GPU positions. */
+function updateProjection(cosmos: Graph, input: CosmosInput): void {
+  cosmos.setPointColors(input.pointColors);
+  cosmos.setPointSizes(input.pointSizes);
+  cosmos.setLinks(input.links);
+  cosmos.render(undefined, 0);
+}
+
+export function GraphCanvas({
+  graph,
+  onReady,
+}: GraphCanvasProps): React.ReactElement {
+  const hostRef = useRef<HTMLDivElement>(null);
+  const cosmosRef = useRef<Graph | null>(null);
+  const inputRef = useRef<CosmosInput | null>(null);
+  const cameraRef = useRef<CameraState>({ x: 0, y: 0, k: 1 });
+  const probeRef = useRef<CameraProbe | null>(null);
+  const hoveredRef = useRef<string | null>(null);
+  const focusedNodeRef = useRef<string | null>(null);
+  const refineTimerRef = useRef<number | null>(null);
+  const readyRaf1Ref = useRef<number | null>(null);
+  const readyRaf2Ref = useRef<number | null>(null);
+  const probeRaf1Ref = useRef<number | null>(null);
+  const probeRaf2Ref = useRef<number | null>(null);
+  const projectionReadyRef = useRef(false);
+  const initiallyLoadedInputRef = useRef<CosmosInput | null>(null);
+
+  const select = useGraphStore((state) => state.select);
+  const selection = useGraphStore((state) => state.selection);
   const fold = useFold(graph);
+  const input = useMemo(
+    () => toCosmos(graph, fold.hidden),
+    [graph, fold.hidden],
+  );
+  inputRef.current = input;
 
-  // Focus neighborhood: the selection, its neighbors, and its incident edge
-  // KEYS (reducers get no endpoints — membership is by key). Recomputed only
-  // when selection/graph changes, never per frame.
-  const { related, relatedEdges } = useMemo(() => {
-    const relatedNodes = new Set<string>();
-    const edges = new Set<string>();
-    if (selection !== null && graph.hasNode(selection)) {
-      relatedNodes.add(selection);
-      graph.forEachEdge(selection, (edge, _attrs, source, target) => {
-        relatedNodes.add(source);
-        relatedNodes.add(target);
-        edges.add(edge);
-      });
-    }
-    return { related: relatedNodes as ReadonlySet<string>, relatedEdges: edges as ReadonlySet<string> };
-  }, [graph, selection]);
-
-  // FA2 refinement is OPT-IN: `refineRun === 0` at mount ⇒ NO worker is built,
-  // so the ~20s main-thread `new FA2Layout` serialization never blocks the paint
-  // or the first camera move (FE2f). A "Refine layout" click bumps `refineRun`,
-  // which (re)builds a supervisor, runs to the settle budget, then stops. Own
-  // supervisor per run, killed on cleanup (strict-safe); x/y are pre-seeded
-  // (seedLayout, pre-mount) so they exist at `start()`. `refineRun` resets to 0
-  // whenever the graph identity changes (GraphPage keys the subtree by revision,
-  // remounting this component) — a refetch never inherits a stale refine.
-  const [refineRun, setRefineRun] = useState(0);
+  const [readyGeneration, setReadyGeneration] = useState(0);
   const [refining, setRefining] = useState(false);
+
+  const cancelCameraProbeFrames = useCallback(() => {
+    if (probeRaf1Ref.current !== null) {
+      window.cancelAnimationFrame(probeRaf1Ref.current);
+      probeRaf1Ref.current = null;
+    }
+    if (probeRaf2Ref.current !== null) {
+      window.cancelAnimationFrame(probeRaf2Ref.current);
+      probeRaf2Ref.current = null;
+    }
+  }, []);
+
   useEffect(() => {
-    if (refineRun === 0) return; // deferred: nothing runs until the user asks
-    const settings = { ...forceAtlas2.inferSettings(graph), barnesHutOptimize: true };
-    const layout = new FA2Layout(graph, { settings });
-    setRefining(true);
-    layout.start();
-    const timer = window.setTimeout(() => {
-      layout.stop();
-      setRefining(false);
-    }, SETTLE_BUDGET_MS);
-    return () => {
-      window.clearTimeout(timer);
-      // kill() (not stop()) terminates the worker — strict-mode's throwaway
-      // mount must leak nothing before the surviving run's worker runs.
-      layout.kill();
+    const host = hostRef.current;
+    if (!host) return;
+
+    let active = true;
+    projectionReadyRef.current = false;
+    initiallyLoadedInputRef.current = null;
+    focusedNodeRef.current = null;
+    let cosmos: Graph;
+    try {
+      cosmos = new Graph(host, {
+        enableSimulation: false,
+        enableSimulationDuringZoom: false,
+        transitionDuration: 0,
+        fitViewOnInit: true,
+        fitViewDelay: 0,
+        fitViewDuration: 0,
+        enableZoom: true,
+        enableDrag: false,
+        renderHoveredPointRing: true,
+        onPointClick: (index, _position, event) => {
+          const id = inputRef.current?.indexToId[index];
+          if (id === undefined) return;
+          select(id);
+          if (event.detail === 2) fold.toggle(id);
+        },
+        onBackgroundClick: () => select(null),
+        onPointMouseOver: (index) => {
+          const id = inputRef.current?.indexToId[index] ?? null;
+          hoveredRef.current = id;
+        },
+        onPointMouseOut: () => {
+          hoveredRef.current = null;
+        },
+        onZoomStart: (_event, userDriven) => {
+          const probe = probeRef.current;
+          if (!probe || !userDriven) return;
+          if (probe.startedAt === null) probe.startedAt = performance.now();
+          probe.userDriven = true;
+        },
+        onZoom: (event, userDriven) => {
+          cameraRef.current = {
+            x: event.transform.x,
+            y: event.transform.y,
+            k: event.transform.k,
+          };
+          const probe = probeRef.current;
+          if (probe && userDriven) {
+            probe.userDriven = true;
+            if (probe.firstMoveAt === null) {
+              probe.firstMoveAt = performance.now();
+              cancelCameraProbeFrames();
+              probeRaf1Ref.current = window.requestAnimationFrame(() => {
+                probeRaf1Ref.current = null;
+                if (probeRef.current !== probe) return;
+                probeRaf2Ref.current = window.requestAnimationFrame(() => {
+                  probeRaf2Ref.current = null;
+                  if (probeRef.current !== probe) return;
+                  probe.firstPaintAt = performance.now();
+                  probe.durationMs = probe.firstPaintAt - probe.armedAt;
+                });
+              });
+            }
+          }
+        },
+        onZoomEnd: (_event, userDriven) => {
+          const probe = probeRef.current;
+          if (!probe || !userDriven || probe.startedAt === null) return;
+          probe.completedAt = performance.now();
+          probe.userDriven = true;
+        },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      useGraphStore
+        .getState()
+        .setError(`Failed to initialize graph renderer: ${message}`);
+      return;
+    }
+
+    // Cosmos installs D3's native dblclick zoom on its child canvas. A native
+    // host capture listener blocks that separate event before the canvas target
+    // while leaving both click callbacks, pointer pan, and wheel untouched.
+    const preventNativeDoubleClick = (event: MouseEvent): void => {
+      event.preventDefault();
+      event.stopPropagation();
     };
-  }, [graph, refineRun]);
-
-  // Reducers close over a REF (not state) so they see live focus/fold without
-  // re-installing settings every frame; installed once per sigma instance.
-  const stateRef = useRef<RenderState>(EMPTY_RENDER_STATE);
-  useEffect(() => {
-    setSettings({
-      // sigma types `data` as the default `Attributes`; at runtime it IS the
-      // Hylla attr shape the model was built with (re-narrowed, never fabricated).
-      nodeReducer: (key, data) =>
-        reduceNode(key, data as unknown as GraphNodeAttributes, stateRef.current),
-      edgeReducer: (key, data) =>
-        reduceEdge(key, data as unknown as GraphEdgeAttributes, stateRef.current),
+    host.addEventListener("dblclick", preventNativeDoubleClick, {
+      capture: true,
     });
-  }, [setSettings]);
 
-  // Push new focus/fold state into the ref + repaint. skipIndexation: attrs the
-  // reducers read (color/label/hidden) don't affect spatial indexing.
+    cosmosRef.current = cosmos;
+    void (async () => {
+      try {
+        await cosmos.ready;
+        if (!active) return;
+        const currentInput = inputRef.current;
+        if (!currentInput) throw new Error("cosmos projection was unavailable");
+        loadProjection(cosmos, currentInput);
+        initiallyLoadedInputRef.current = currentInput;
+        readyRaf1Ref.current = window.requestAnimationFrame(() => {
+          readyRaf1Ref.current = null;
+          if (!active) return;
+          readyRaf2Ref.current = window.requestAnimationFrame(() => {
+            readyRaf2Ref.current = null;
+            if (!active) return;
+            projectionReadyRef.current = true;
+            setReadyGeneration((generation) => generation + 1);
+            onReady();
+          });
+        });
+      } catch (error) {
+        if (!active) return;
+        const message = error instanceof Error ? error.message : String(error);
+        useGraphStore
+          .getState()
+          .setError(`Failed to initialize graph renderer: ${message}`);
+      }
+    })();
+
+    return () => {
+      active = false;
+      projectionReadyRef.current = false;
+      initiallyLoadedInputRef.current = null;
+      focusedNodeRef.current = null;
+      cancelCameraProbeFrames();
+      probeRef.current = null;
+      host.removeEventListener("dblclick", preventNativeDoubleClick, {
+        capture: true,
+      });
+      if (refineTimerRef.current !== null) {
+        window.clearTimeout(refineTimerRef.current);
+        refineTimerRef.current = null;
+      }
+      if (readyRaf1Ref.current !== null) {
+        window.cancelAnimationFrame(readyRaf1Ref.current);
+        readyRaf1Ref.current = null;
+      }
+      if (readyRaf2Ref.current !== null) {
+        window.cancelAnimationFrame(readyRaf2Ref.current);
+        readyRaf2Ref.current = null;
+      }
+      try {
+        if (cosmos.isReady) {
+          cosmos.setConfigPartial({ enableSimulation: false });
+          cosmos.stop();
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        useGraphStore
+          .getState()
+          .setError(`Failed to stop graph renderer during cleanup: ${message}`);
+      } finally {
+        if (cosmosRef.current === cosmos) cosmosRef.current = null;
+        cosmos.destroy();
+      }
+    };
+  }, [cancelCameraProbeFrames, fold.toggle, onReady, select]);
+
+  // Fold changes preserve point indices and reload only the projected arrays.
   useEffect(() => {
-    stateRef.current = { selection, related, relatedEdges, hovered, hidden: fold.hidden };
-    sigma.refresh({ skipIndexation: true });
-  }, [sigma, selection, related, relatedEdges, hovered, fold.hidden]);
+    const cosmos = cosmosRef.current;
+    if (
+      !cosmos?.isReady ||
+      !projectionReadyRef.current ||
+      readyGeneration === 0
+    )
+      return;
+    if (initiallyLoadedInputRef.current === input) {
+      initiallyLoadedInputRef.current = null;
+      return;
+    }
+    initiallyLoadedInputRef.current = null;
+    updateProjection(cosmos, input);
+  }, [input, readyGeneration]);
 
-  // DEV-only e2e seam (DCE'd from prod — same `import.meta.env.DEV` gate as
-  // main.tsx's forced-error): exposes the Sigma instance so Playwright can map a
-  // node to viewport coords and drive REAL canvas clicks (no prod surface).
+  // Selection is a Cosmos config concern, independent from fold data uploads.
+  useEffect(() => {
+    focusedNodeRef.current = null;
+    const cosmos = cosmosRef.current;
+    if (
+      !cosmos?.isReady ||
+      !projectionReadyRef.current ||
+      readyGeneration === 0
+    )
+      return;
+    const focusedPointIndex =
+      selection === null ? undefined : input.idToIndex.get(selection);
+    cosmos.setConfigPartial({ focusedPointIndex });
+    focusedNodeRef.current = focusedPointIndex === undefined ? null : selection;
+  }, [input, readyGeneration, selection]);
+
+  const focusNode = useCallback((id: string): boolean => {
+    const cosmos = cosmosRef.current;
+    const index = inputRef.current?.idToIndex.get(id);
+    if (!cosmos?.isReady || !projectionReadyRef.current || index === undefined)
+      return false;
+    cosmos.zoomToPointByIndex(
+      index,
+      FOCUS_DURATION_MS,
+      FOCUS_SCALE,
+      true,
+      false,
+    );
+    return true;
+  }, []);
+
+  const refine = useCallback(() => {
+    const cosmos = cosmosRef.current;
+    if (!cosmos?.isReady || !projectionReadyRef.current || refining) return;
+    setRefining(true);
+    try {
+      cosmos.setConfigPartial({ enableSimulation: true });
+      cosmos.start();
+    } catch (error) {
+      setRefining(false);
+      const message = error instanceof Error ? error.message : String(error);
+      try {
+        cosmos.setConfigPartial({ enableSimulation: false });
+      } catch (cleanupError) {
+        const cleanupMessage =
+          cleanupError instanceof Error
+            ? cleanupError.message
+            : String(cleanupError);
+        useGraphStore
+          .getState()
+          .setError(
+            `Failed to start graph refinement: ${message}; cleanup failed: ${cleanupMessage}`,
+          );
+        return;
+      }
+      useGraphStore
+        .getState()
+        .setError(`Failed to start graph refinement: ${message}`);
+      return;
+    }
+    refineTimerRef.current = window.setTimeout(() => {
+      refineTimerRef.current = null;
+      if (cosmosRef.current !== cosmos) return;
+      let failure: unknown = null;
+      try {
+        cosmos.stop();
+      } catch (error) {
+        failure = error;
+      }
+      try {
+        cosmos.setConfigPartial({ enableSimulation: false });
+      } catch (error) {
+        failure ??= error;
+      }
+      setRefining(false);
+      if (failure !== null) {
+        const message =
+          failure instanceof Error ? failure.message : String(failure);
+        useGraphStore
+          .getState()
+          .setError(`Failed to stop graph refinement: ${message}`);
+      }
+    }, SETTLE_BUDGET_MS);
+  }, [refining]);
+
   useEffect(() => {
     if (!import.meta.env.DEV) return;
-    (window as unknown as { __hyllaSigma?: unknown }).__hyllaSigma = sigma;
-    return () => {
-      delete (window as unknown as { __hyllaSigma?: unknown }).__hyllaSigma;
-    };
-  }, [sigma]);
-
-  // Nav: click = select, click empty = clear, dbl-click = fold toggle (suppress
-  // sigma's default zoom), hover = transient pick.
-  useEffect(() => {
-    registerEvents({
-      clickNode: (e) => select(e.node),
-      clickStage: () => select(null),
-      doubleClickNode: (e) => {
-        e.preventSigmaDefault();
-        fold.toggle(e.node);
+    const target = window as CosmosWindow;
+    const seam: HyllaCosmosSeam = {
+      get ready() {
+        return projectionReadyRef.current;
       },
-      enterNode: (e) => setHovered(e.node),
-      leaveNode: () => setHovered(null),
-    });
-  }, [registerEvents, select, fold]);
+      get nodeCount() {
+        return cosmosRef.current?.graph.pointsNumber ?? 0;
+      },
+      get hoveredNodeId() {
+        return hoveredRef.current;
+      },
+      get focusedNodeId() {
+        return focusedNodeRef.current;
+      },
+      hasChildren(id) {
+        return graph.hasNode(id) && graph.getNodeAttribute(id, "hasChildren");
+      },
+      getCamera() {
+        return { ...cameraRef.current };
+      },
+      getPointScreenPosition(id) {
+        const cosmos = cosmosRef.current;
+        const index = inputRef.current?.idToIndex.get(id);
+        if (
+          !cosmos?.isReady ||
+          !projectionReadyRef.current ||
+          index === undefined
+        )
+          return null;
+        const positions = cosmos.getPointPositions();
+        const x = positions[index * 2];
+        const y = positions[index * 2 + 1];
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+        const [screenX, screenY] = cosmos.spaceToScreenPosition([x, y]);
+        if (!Number.isFinite(screenX) || !Number.isFinite(screenY)) return null;
+        return { x: screenX, y: screenY };
+      },
+      armCameraProbe(action) {
+        cancelCameraProbeFrames();
+        probeRef.current = {
+          action,
+          armedAt: performance.now(),
+          startedAt: null,
+          firstMoveAt: null,
+          firstPaintAt: null,
+          completedAt: null,
+          durationMs: null,
+          userDriven: false,
+        };
+      },
+      readCameraProbe() {
+        return probeRef.current ? { ...probeRef.current } : null;
+      },
+    };
+    target.__hyllaCosmos = seam;
+    return () => {
+      cancelCameraProbeFrames();
+      probeRef.current = null;
+      focusedNodeRef.current = null;
+      if (target.__hyllaCosmos === seam) delete target.__hyllaCosmos;
+    };
+  }, [cancelCameraProbeFrames, graph]);
 
-  const visible = graph.order - fold.hiddenCount;
   return (
-    // Wrapper is `pointer-events-none` so the canvas keeps pan/zoom/click; the
-    // Refine button re-enables pointer events on itself ONLY.
-    <div className="pointer-events-none absolute left-3 top-3 flex flex-col gap-1 text-xs">
+    <>
       <div
-        className="rounded-md bg-black/60 px-3 py-2 text-neutral-200"
-        role="status"
-        aria-label="Graph status"
-        data-testid="graph-hud"
-      >
-        <p data-testid="graph-rendered-count">rendered: {graph.order}</p>
-        <p data-testid="graph-visible-count">visible: {visible}</p>
-        <p data-testid="graph-folded-count">folded: {fold.foldedCount}</p>
-        <p data-testid="graph-hidden-count">hidden: {fold.hiddenCount}</p>
-        <p data-testid="graph-selection">selected: {selection ?? "none"}</p>
+        ref={hostRef}
+        className="absolute inset-0"
+        data-testid="cosmos-graph"
+      />
+      <SearchPane focusNode={focusNode} />
+      <div className="pointer-events-none absolute left-3 top-3 z-10 flex flex-col gap-1 text-xs">
+        <div
+          className="rounded-md bg-black/60 px-3 py-2 text-neutral-200"
+          role="status"
+          aria-label="Graph status"
+          data-testid="graph-hud"
+        >
+          <p data-testid="graph-rendered-count">rendered: {input.total}</p>
+          <p data-testid="graph-visible-count">visible: {input.visibleCount}</p>
+          <p data-testid="graph-folded-count">folded: {fold.foldedCount}</p>
+          <p data-testid="graph-hidden-count">hidden: {input.hiddenCount}</p>
+          <p data-testid="graph-selection">selected: {selection ?? "none"}</p>
+        </div>
+        <button
+          type="button"
+          onClick={refine}
+          disabled={refining}
+          aria-busy={refining}
+          className="pointer-events-auto self-start rounded-md bg-black/60 px-3 py-1 text-neutral-200 hover:bg-black/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:opacity-60"
+          data-testid="graph-refine-layout"
+        >
+          {refining ? "Refining layout…" : "Refine layout"}
+        </button>
       </div>
-      {/* Opt-in force-directed settle (FE2f): defers the ~20s mount-blocking FA2
-          worker build behind a user gesture; disabled + aria-busy while running
-          so a double-run can't spawn a second supervisor. */}
-      <button
-        type="button"
-        onClick={() => setRefineRun((n) => n + 1)}
-        disabled={refining}
-        aria-busy={refining}
-        className="pointer-events-auto self-start rounded-md bg-black/60 px-3 py-1 text-neutral-200 hover:bg-black/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:opacity-60"
-        data-testid="graph-refine-layout"
-      >
-        {refining ? "Refining layout…" : "Refine layout"}
-      </button>
-    </div>
+    </>
   );
 }

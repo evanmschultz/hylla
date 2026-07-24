@@ -1,27 +1,25 @@
 import { expect, test, type Page } from "@playwright/test";
 
 /**
- * FE2 — search pane (SEARCH-FIRST, SPEC §1.1.23) vs the LIVE devserver 64k
- * corpus (never a fixture/binding-less build; HYLLA.md §9). Drives the real
- * `/graph.html` Sigma canvas + the mounted {@link SearchPane} against
- * http://127.0.0.1:4952.
+ * FE2 — search pane (SEARCH-FIRST, SPEC §1.1.23) vs the LIVE devserver's exact
+ * 65,275-declaration hylla@main view (never a fixture/binding-less build;
+ * HYLLA.md §9). Drives the real `/graph.html` Cosmos canvas + the mounted
+ * {@link SearchPane} against http://127.0.0.1:4952.
  *
  * Scope is deep-linked to the `hylla-fixture/hylla-model@main` artifact (~3.8k
  * nodes) so the decl-level view + scoped search hit a KNOWN-populated graph
- * deterministically AND light enough to settle fast under 3 parallel viewport
- * projects (the 60k main artifact starves the debounce under parallel load).
- * CORS: the devserver sends no ACAO (product path =
- * Tauri invoke); {@link allowCors} performs the REAL request server-side and only
- * ADDS the header — bytes stay 100% live (mirrors graph-canvas.spec.ts).
+ * deterministically and light enough under three parallel viewport projects.
+ * The devserver's native `dev_cors` layer owns ACAO; no test-side response
+ * re-serving or header injection remains.
  *
- * Node targeting uses the DEV-only `window.__hyllaSigma` seam (GraphCanvas,
- * import.meta.env.DEV-gated) to read which nodes are actually on-canvas + the
- * camera state, so the "click a hit → focus + select" acceptance asserts against
- * the REAL renderer, not a DOM proxy.
+ * Membership is proved from the live `graph_view` product response; the narrow
+ * DEV `window.__hyllaCosmos` seam exposes only readiness, camera data, and a
+ * derived point screen position. Search focus therefore proves the real
+ * capability without leaking renderer methods.
  *
  * Acceptance:
  *  (1) a query returns hits; clicking a hit that is on-canvas selects it (store)
- *      AND flies the camera to it (ratio → FOCUS_RATIO);
+ *      AND flies the camera to it (`k` → GraphCanvas `FOCUS_SCALE`);
  *  (2) a truncated page shows load-more w/ honest counts (grows on click); a
  *      drained page shows none;
  *  (3) a backend error surfaces `[role="alert"]`/`[data-tone="error"]`; an empty
@@ -30,31 +28,22 @@ import { expect, test, type Page } from "@playwright/test";
  */
 
 const GRAPH_URL = "/graph.html?artifact_id=hylla-fixture%2Fhylla-model&branch=main";
-const SETTLE_MS = 4600; // > FA2 SETTLE_BUDGET_MS (4s): node coords frozen before focus.
-const FOCUS_RATIO = 0.35; // must track SearchPane.FOCUS_RATIO.
+const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
+const SEARCH_ARTIFACT = {
+  artifact_id: "hylla-fixture/hylla-model",
+  branch: "main",
+};
+/** Current GraphCanvas product focus target (`FOCUS_SCALE`). */
+const FOCUS_SCALE = 3;
 
-/** The subset of the DEV `__hyllaSigma` seam these probes drive. */
-interface SigmaSeam {
-  getGraph(): { nodes(): string[]; hasNode(id: string): boolean };
-  getCamera(): { ratio: number; x: number; y: number };
+/** Narrow, data-only DEV seam; no renderer instance escapes. */
+interface CosmosSeam {
+  readonly ready: boolean;
+  readonly nodeCount: number;
+  getCamera(): { x: number; y: number; k: number };
+  getPointScreenPosition(id: string): { x: number; y: number } | null;
 }
-type SigmaWindow = Window & { __hyllaSigma?: SigmaSeam };
-
-async function allowCors(page: Page): Promise<void> {
-  await page.route(/127\.0\.0\.1:4952/, async (route) => {
-    const cors = {
-      "access-control-allow-origin": "*",
-      "access-control-allow-methods": "GET,POST,OPTIONS",
-      "access-control-allow-headers": "content-type",
-    };
-    if (route.request().method() === "OPTIONS") {
-      await route.fulfill({ status: 204, headers: cors });
-      return;
-    }
-    const res = await route.fetch();
-    await route.fulfill({ response: res, headers: { ...res.headers(), ...cors } });
-  });
-}
+type CosmosWindow = Window & { __hyllaCosmos?: CosmosSeam };
 
 /** Collects console.error text; asserted 0 at end (errors are a hard fail, §9). */
 function trackConsoleErrors(page: Page): string[] {
@@ -66,13 +55,16 @@ function trackConsoleErrors(page: Page): string[] {
   return errors;
 }
 
-/** Navigate + wait for the canvas HUD, then for FA2 to settle (frozen coords). */
+/** Navigate and wait until the live projection reaches Cosmos. */
 async function bootGraph(page: Page): Promise<void> {
-  await allowCors(page);
   await page.goto(GRAPH_URL);
   await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId("search-pane")).toBeVisible();
-  await page.waitForTimeout(SETTLE_MS);
+  await page.waitForFunction(
+    () => (window as unknown as CosmosWindow).__hyllaCosmos?.ready === true,
+    undefined,
+    { timeout: 20_000 },
+  );
 }
 
 /** Type a query into the search box (fires the debounced search). */
@@ -84,8 +76,9 @@ async function typeQuery(page: Page, q: string): Promise<void> {
 test.describe("FE2 search pane vs live corpus", () => {
   test("query returns hits; clicking an on-canvas hit selects + focuses it", async ({
     page,
+    request,
   }, testInfo) => {
-    test.setTimeout(90_000); // FA2 settle (4.6s) + canvas mount under 3 parallel projects.
+    test.setTimeout(90_000);
     const errors = trackConsoleErrors(page);
     await bootGraph(page);
 
@@ -94,36 +87,113 @@ test.describe("FE2 search pane vs live corpus", () => {
     const hitCount = await page.getByTestId("search-hit").count();
     expect(hitCount).toBeGreaterThan(0);
 
-    // Find a returned hit whose node is actually on-canvas (search spans the
-    // whole scope; the view renders a decl-level subset). Only those can focus.
-    // Membership is resolved IN-PAGE (hasNode per hit) to avoid serializing the
-    // whole decl-level node set across the evaluate boundary.
+    // Search spans the whole scope while the canvas renders a decl-level subset.
+    // Prove membership from the live product graph_view response, never from a
+    // renderer object or a test-only coordinate API.
     const hitIds = await page.getByTestId("search-hit").evaluateAll((els) =>
       els.map((e) => e.getAttribute("data-node-id") ?? ""),
     );
-    const onCanvas = await page.evaluate((ids) => {
-      const g = (window as unknown as SigmaWindow).__hyllaSigma?.getGraph();
-      return g ? (ids.find((id) => g.hasNode(id)) ?? null) : null;
-    }, hitIds);
+    const viewResponse = await request.post(`http://${BACKEND}/graph_view`, {
+      data: {
+        scope: { Artifact: SEARCH_ARTIFACT },
+        kinds: [],
+        include_communities: false,
+      },
+    });
+    expect(
+      viewResponse.ok(),
+      `graph_view failed: ${viewResponse.status()} ${await viewResponse.text()}`,
+    ).toBe(true);
+    const view = (await viewResponse.json()) as {
+      nodes: { id: string }[];
+      node_total: number;
+    };
+    expect(view.nodes).toHaveLength(view.node_total);
+    const viewIds = new Set(view.nodes.map((node) => node.id));
+    const onCanvas = hitIds.find((id) => viewIds.has(id)) ?? null;
     expect(onCanvas, "at least one hit must be on-canvas to prove focus").toBeTruthy();
     const targetId = onCanvas as string;
 
-    const ratioBefore = await page.evaluate(
-      () => (window as unknown as SigmaWindow).__hyllaSigma?.getCamera().ratio ?? -1,
+    const cameraBefore = await page.evaluate(
+      () =>
+        (window as unknown as CosmosWindow).__hyllaCosmos?.getCamera() ?? {
+          x: -1,
+          y: -1,
+          k: -1,
+        },
     );
 
     await page.locator(`[data-testid="search-hit"][data-node-id="${targetId}"]`).click();
 
     // Selection recorded in the store (surfaced in the canvas HUD).
     await expect(page.getByTestId("graph-selection")).toContainText(targetId);
+    await expect(page.getByTestId("search-offcanvas")).toHaveCount(0);
 
-    // Camera flew to the node: ratio animates to FOCUS_RATIO (wait > duration).
-    await page.waitForTimeout(800);
-    const ratioAfter = await page.evaluate(
-      () => (window as unknown as SigmaWindow).__hyllaSigma?.getCamera().ratio ?? -1,
+    // GraphCanvas calls Cosmos `zoomToPointByIndex` with FOCUS_SCALE=3 and a
+    // 500ms duration. Poll the data-only camera transform through completion.
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            () =>
+              (window as unknown as CosmosWindow).__hyllaCosmos?.getCamera().k ??
+              -1,
+          ),
+        { timeout: 3000 },
+      )
+      .toBeCloseTo(FOCUS_SCALE, 1);
+
+    // `spaceToScreenPosition` is canvas-local and top-left-oriented. The target,
+    // not merely the camera scale, must land at the canvas center.
+    const canvasBox = await page
+      .getByTestId("cosmos-graph")
+      .locator("canvas")
+      .boundingBox();
+    expect(canvasBox).not.toBeNull();
+    if (!canvasBox) throw new Error("Cosmos canvas has no bounding box");
+    const center = { x: canvasBox.width / 2, y: canvasBox.height / 2 };
+    await expect
+      .poll(
+        async () => {
+          const point = await page.evaluate(
+            (id) =>
+              (
+                window as unknown as CosmosWindow
+              ).__hyllaCosmos?.getPointScreenPosition(id) ?? null,
+            targetId,
+          );
+          if (!point) return Number.POSITIVE_INFINITY;
+          return Math.max(
+            Math.abs(point.x - center.x),
+            Math.abs(point.y - center.y),
+          );
+        },
+        { timeout: 3000 },
+      )
+      .toBeLessThanOrEqual(2);
+    const targetPosition = await page.evaluate(
+      (id) =>
+        (
+          window as unknown as CosmosWindow
+        ).__hyllaCosmos?.getPointScreenPosition(id) ?? null,
+      targetId,
     );
-    expect(Math.abs(ratioAfter - FOCUS_RATIO)).toBeLessThan(0.05);
-    expect(ratioAfter).not.toBe(ratioBefore);
+    expect(targetPosition).not.toBeNull();
+    if (!targetPosition) throw new Error("focused point position is unavailable");
+    expect(Math.abs(targetPosition.x - center.x)).toBeLessThanOrEqual(2);
+    expect(Math.abs(targetPosition.y - center.y)).toBeLessThanOrEqual(2);
+    await expect(page.getByTestId("graph-selection")).toContainText(targetId);
+    await expect(page.getByTestId("search-offcanvas")).toHaveCount(0);
+
+    const cameraAfter = await page.evaluate(
+      () =>
+        (window as unknown as CosmosWindow).__hyllaCosmos?.getCamera() ?? {
+          x: -1,
+          y: -1,
+          k: -1,
+        },
+    );
+    expect(cameraAfter).not.toEqual(cameraBefore);
 
     await page.screenshot({
       path: `.playwright-mcp/fe2-focus-${testInfo.project.name}.png`,
@@ -186,6 +256,12 @@ test.describe("FE2 search pane vs live corpus", () => {
   });
 
   test("backend search error surfaces a role=alert / data-tone=error node", async ({ page }) => {
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    page.on("pageerror", (error) => pageErrors.push(error.message));
     await bootGraph(page);
     // Force the NEXT /search to fail (still live for every other route). Registered
     // BEFORE typing so the debounced request lands on the 500.
@@ -203,5 +279,15 @@ test.describe("FE2 search pane vs live corpus", () => {
     // The Alert primitive carries BOTH surfaces (§9): role=alert + data-tone=error.
     await expect(alert).toHaveAttribute("data-tone", "error");
     await expect(alert).toHaveAttribute("role", "alert");
+    expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
+    // Chromium may report the intentional 500 as a failed-resource console
+    // error. It is the documented exception; every other console error fails.
+    const unexpectedConsoleErrors = consoleErrors.filter(
+      (message) => !/Failed to load resource:.*500/.test(message),
+    );
+    expect(
+      unexpectedConsoleErrors,
+      unexpectedConsoleErrors.join("\n"),
+    ).toHaveLength(0);
   });
 });

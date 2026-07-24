@@ -1,16 +1,11 @@
 /**
  * SearchPane — the graph window's search-first surface (SPEC §1.1.23). A query
  * box + a kind facet select drive {@link useSearch}; a hit click selects
- * the node in {@link useGraphStore} AND animates the Sigma camera to it, so
+ * the node in {@link useGraphStore} AND asks the renderer to focus it, so
  * search is the primary way to NAVIGATE the corpus (not just list it).
  *
- * MUST mount UNDER `<SigmaContainer>` (GraphPage) — it reads the live Sigma via
- * `useSigma()` to focus the camera, exactly like its sibling {@link GraphCanvas}.
- * CONSEQUENCE (documented trade-off): GraphPage keys the SigmaContainer by the
- * store `revision`, so a head-delta refetch REMOUNTS this pane and resets the
- * query — acceptable because that same refetch already discards the settled FA2
- * layout and re-lays the whole canvas, so search state resetting alongside it is
- * consistent, and a mid-search background ingest is rare.
+ * It has no renderer-context dependency: GraphCanvas supplies a narrow
+ * `focusNode(id): boolean` capability and owns the imperative cosmos instance.
  *
  * NO SILENT CAPS (SPEC §1.1.22): a truncated result page shows an explicit
  * load-more with honest counts; a drained page shows none. Empty results render
@@ -18,23 +13,14 @@
  * as a `[role="alert"]`/`[data-tone="error"]` node, never console-only (§9).
  */
 
-import { useSigma } from "@react-sigma/core";
-import { useEffect, useMemo, useState } from "react";
-
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import type { NodeId } from "@/lib/hylla";
-
+import { useEffect, useMemo, useState } from "react";
 import { useGraphStore } from "./store";
 import { useSearch } from "./useSearch";
-
-/** Camera zoom level a focused hit settles at — tighter than the settled overview
- * so the node reads clearly, loose enough to keep its neighborhood in frame. */
-const FOCUS_RATIO = 0.35;
-/** Camera fly-to animation duration (ms). */
-const FOCUS_DURATION_MS = 500;
 
 /** Sentinel select value for a cleared facet — `<select>` options need a real
  * string, so "any" maps to `null` at the {@link useSearch} seam. */
@@ -52,8 +38,11 @@ const ANY = "__any__";
  * would be a dead/hazardous control, so it is omitted until the adapter grows a
  * language column (the `SearchParams.language` seam stays wired, always `null`).
  */
-export function SearchPane(): React.ReactElement {
-  const sigma = useSigma();
+export interface SearchPaneProps {
+  focusNode: (id: NodeId) => boolean;
+}
+
+export function SearchPane({ focusNode }: SearchPaneProps): React.ReactElement {
   const scope = useGraphStore((s) => s.scope);
   const view = useGraphStore((s) => s.view);
   const select = useGraphStore((s) => s.select);
@@ -65,8 +54,17 @@ export function SearchPane(): React.ReactElement {
    * node is still selected, but there is nothing on-canvas to fly to. */
   const [offCanvas, setOffCanvas] = useState<NodeId | null>(null);
 
-  const { status, loadingMore, hits, nextCursor, truncated, error, query: resultQuery, submit, loadMore } =
-    useSearch();
+  const {
+    status,
+    loadingMore,
+    hits,
+    nextCursor,
+    truncated,
+    error,
+    query: resultQuery,
+    submit,
+    loadMore,
+  } = useSearch();
 
   // Debounced re-search on ANY input/facet/scope change. `submit` is stable, so
   // this fires purely on the actual inputs (never a re-subscribe loop). `language`
@@ -99,15 +97,11 @@ export function SearchPane(): React.ReactElement {
    */
   function focusHit(id: NodeId): void {
     select(id);
-    const graph = sigma.getGraph();
-    if (!graph.hasNode(id)) {
+    if (!focusNode(id)) {
       setOffCanvas(id);
       return;
     }
     setOffCanvas(null);
-    const pos = sigma.getNodeDisplayData(id);
-    if (!pos) return;
-    void sigma.getCamera().animate({ x: pos.x, y: pos.y, ratio: FOCUS_RATIO }, { duration: FOCUS_DURATION_MS });
   }
 
   const showEmpty = status === "loaded" && hits.length === 0;
@@ -146,31 +140,55 @@ export function SearchPane(): React.ReactElement {
       </label>
 
       {status === "error" && (
-        <Alert variant="destructive" data-tone="error" data-testid="search-error">
+        <Alert
+          variant="destructive"
+          data-tone="error"
+          data-testid="search-error"
+        >
           <AlertTitle>Search failed</AlertTitle>
-          <AlertDescription>{error ?? "The search request failed."}</AlertDescription>
+          <AlertDescription>
+            {error ?? "The search request failed."}
+          </AlertDescription>
         </Alert>
       )}
 
       {status === "loading" && (
-        <div className="flex items-center gap-2 px-1 py-2 text-sm text-muted-foreground" role="status">
+        <div
+          className="flex items-center gap-2 px-1 py-2 text-sm text-muted-foreground"
+          role="status"
+        >
           <Spinner className="size-4" /> Searching…
         </div>
       )}
 
       {showEmpty && (
-        <p className="px-1 py-2 text-sm text-muted-foreground" role="status" data-testid="search-empty">
+        <p
+          className="px-1 py-2 text-sm text-muted-foreground"
+          role="status"
+          data-testid="search-empty"
+        >
           No matches for “{resultQuery}”.
         </p>
       )}
 
       {hits.length > 0 && (
         <>
-          <p className="px-1 text-xs text-muted-foreground" data-testid="search-count">
+          <p
+            className="px-1 text-xs text-muted-foreground"
+            data-testid="search-count"
+          >
             {hits.length} result{hits.length === 1 ? "" : "s"}
-            {nextCursor !== null ? " (more available)" : truncated ? " (truncated)" : " (all)"}
+            {nextCursor !== null
+              ? " (more available)"
+              : truncated
+                ? " (truncated)"
+                : " (all)"}
           </p>
-          <ul className="max-h-72 overflow-y-auto" aria-label="Search results" data-testid="search-results">
+          <ul
+            className="max-h-72 overflow-y-auto"
+            aria-label="Search results"
+            data-testid="search-results"
+          >
             {hits.map((hit) => (
               <li key={hit.id}>
                 <button
@@ -181,14 +199,21 @@ export function SearchPane(): React.ReactElement {
                   data-node-id={hit.id}
                 >
                   <span className="font-medium">{hit.name}</span>
-                  <span className="text-xs text-muted-foreground">{hit.kind}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {hit.kind}
+                  </span>
                 </button>
               </li>
             ))}
           </ul>
           {offCanvas !== null && (
-            <p className="px-1 text-xs text-muted-foreground" role="status" data-testid="search-offcanvas">
-              Selected — not in the current view (filtered out); nothing to focus on canvas.
+            <p
+              className="px-1 text-xs text-muted-foreground"
+              role="status"
+              data-testid="search-offcanvas"
+            >
+              Selected — not in the current view (filtered out); nothing to
+              focus on canvas.
             </p>
           )}
           {nextCursor !== null && (

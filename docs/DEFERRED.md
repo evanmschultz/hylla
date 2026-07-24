@@ -119,7 +119,7 @@ env[8]{id,what,why_open,action}:
   HK5,"RESOLVED 2026-07-18: typescript-language-server installed globally by dev","closed","prune row at next ledger sweep"
   HK6,"graph has 2 self-loop edges (doc concept extraction; was 3, incremental 2026-07-13 update)","cosmetic health-check flag","next full graph rebuild — verify gone, then close row"
   HK7,"workspace load-flake class (BROADENED 2026-07-19): hylla-harness timeout_kills_process_and_all_descendants + concurrency_is_bounded_by_the_semaphore, hylla-cli lagom_compat hylla_serve_tolerates_lagoms_double_initialize_probe (10s serve-spawn), PLUS hylla-ingest xfile_ingest real-bage tests (aliased_reexported_member_path_never_binds_unrelated_top_level_fn, attribute_item_never_binds_a_same_named_import) + hylla-concept handlers_libsql link_corpus/submit tests — ALL hit the 45s×2=90s terminate-after under full-workspace parallel load (esp. when a graphify rebuild runs concurrently), PASS isolated (the two xfile tests = 8.2s/0.03s alone; QA-observed 2026-07-17 ×2 + 2026-07-19 ×3). ROOT CAUSE = CPU oversubscription, NOT hangs/slow tests. HARD LESSON: never run concurrent cargo nextest invocations, and expect timeouts if the post-commit graphify rebuild overlaps the gate.","timing-sensitive under CPU contention; nextest hang guard (45s×2) already in place","if recurrence: raise slow-timeout period (45s->90s) for the real-libsql/bage crates, or nextest test-groups w/ bounded concurrency for hylla-ingest/hylla-concept; run the pre-push gate on a quiet machine w/ no graphify rebuild in flight"
-  HK8,"RESOLVED for gate (DL-100): old target/debug/deps (nlink 65535, size_bytes 28390560) stranded hylla test-list children at macOS _dyld_start; exact standalone --no-run with fresh CARGO_TARGET_DIR=/private/tmp/hylla-nextest-norun-dl100 compiled in 1m55s, completed discovery, exit 0","old target-directory/cache state isolated; no code-test failure; old cache remains undeleted","reuse clean target for current push; delete/rotate old cache only with explicit approval"
+  HK8,"RESOLVED for gate (DL-100): old target/debug/deps (nlink 65535, size_bytes 28390560) stranded hylla test-list children at macOS _dyld_start; exact standalone --no-run with fresh CARGO_TARGET_DIR=/private/tmp/hylla-nextest-norun-dl100 compiled in 1m55s, completed discovery, exit 0","old target-directory/cache state isolated; no code-test failure; old cache remains undeleted","reuse clean target for subsequent gates; delete/rotate old cache only with explicit approval"
 ```
 
 ## Wave-0-scheduled (NOT deferred — listed so nothing slips between docs)
@@ -417,8 +417,18 @@ canonical summary-home node, but two concurrent callers can both observe MISS an
 blind writes; the later apply wins. `crates/hylla-concept/src/handlers/submit.rs` documents
 this residual explicitly. DL-92 incorrectly called the stronger
 first-writer-wins TOCTOU class fixed. The E6 product shape still has one queryable home, so
-this is routed rather than silently redefined. A standalone decision/probe gate before E7b
-must choose and prove either
-(a) atomic create-if-absent/CAS semantics that preserve the first grounded summary, or
-(b) removal of the first-writer guarantee with explicitly accepted last-commit-writer semantics.
+this is routed rather than silently redefined. The 2026-07-24 byte audit found no product/spec
+authority accepting last-commit-writer while the live handler/tests retain the first-grounded
+summary contract; therefore the standalone pre-E7b gate selects and must prove atomic
+create-if-absent/CAS semantics that preserve the first grounded summary. Accepting
+last-commit-writer would require a new developer ruling plus explicit contract/test removal.
 Do not close AF32 with another pre-write read; the decision must survive simultaneous MISS.
+
+## AF33 · non-graph Playwright CORS rewriting can mask product regressions (FE3b audit, routed 2026-07-24)
+Seven collected suites (`artifacts`, `kanban`, `settings-harness`, `settings-prompts`,
+`transport-timeout`, `trust-gate`, and `trust`) still use legacy `allowCors` helpers that
+re-serve backend responses through `route.fetch()+fulfill`, despite global native devserver
+CORS. This can turn a broken product CORS response into a false-green test. Remove those
+helpers in separately reviewed units of at most four files, retaining route rewriting only
+where a test intentionally injects a transport fault. FE3b graph, scale, and search paths use
+native CORS and do not depend on this deferred cleanup.

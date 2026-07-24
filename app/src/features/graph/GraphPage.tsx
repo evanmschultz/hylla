@@ -1,23 +1,14 @@
-import "@react-sigma/core/lib/style.css";
-
-import { SigmaContainer } from "@react-sigma/core";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { createHyllaClient, type HyllaClient } from "@/lib/hylla";
 import * as React from "react";
-import Sigma from "sigma";
-
-import type Graph from "graphology";
-
 import { guardTrust } from "../trust/gate";
 import { TrustDialog } from "../trust/TrustDialog";
 import ArtifactPane from "./ArtifactPane";
-import { GraphCanvas, seedLayout } from "./GraphCanvas";
+import { GraphCanvas } from "./GraphCanvas";
 import { NodeDetailPanel } from "./NodeDetailPanel";
-import { SearchPane } from "./SearchPane";
-import { baseSigmaSettings, SIGMA_CANVAS_STYLE } from "./sigmaSettings";
 import { useGraphStore } from "./store";
 import { buildGraphChunked, type HyllaGraph } from "./toGraphology";
 import { useGraphData } from "./useGraphData";
@@ -76,7 +67,8 @@ function IngestLauncher(): React.ReactElement {
             setBusy(false);
           }
         },
-        onDeny: () => setError(`Ingest denied — ${path} is not a trusted location.`),
+        onDeny: () =>
+          setError(`Ingest denied — ${path} is not a trusted location.`),
         onError: (message) => setError(message),
       });
     },
@@ -85,7 +77,11 @@ function IngestLauncher(): React.ReactElement {
 
   return (
     <div className="fixed bottom-4 left-4 z-40 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2">
-      <form onSubmit={submit} className="flex gap-2" aria-label="Ingest a repository">
+      <form
+        onSubmit={submit}
+        className="flex gap-2"
+        aria-label="Ingest a repository"
+      >
         <Input
           value={repo}
           onChange={(e) => setRepo(e.target.value)}
@@ -94,17 +90,29 @@ function IngestLauncher(): React.ReactElement {
           data-testid="ingest-repo-input"
           disabled={busy}
         />
-        <Button type="submit" disabled={busy || repo.trim() === ""} data-testid="ingest-submit">
+        <Button
+          type="submit"
+          disabled={busy || repo.trim() === ""}
+          data-testid="ingest-submit"
+        >
           Ingest
         </Button>
       </form>
       {status && (
-        <p className="rounded-md bg-muted px-2 py-1 text-xs" role="status" data-testid="ingest-status">
+        <p
+          className="rounded-md bg-muted px-2 py-1 text-xs"
+          role="status"
+          data-testid="ingest-status"
+        >
           {status}
         </p>
       )}
       {error && (
-        <Alert variant="destructive" data-tone="error" data-testid="ingest-error">
+        <Alert
+          variant="destructive"
+          data-tone="error"
+          data-testid="ingest-error"
+        >
           <AlertTitle>Ingest blocked</AlertTitle>
           <AlertDescription>{error}</AlertDescription>
         </Alert>
@@ -117,7 +125,7 @@ function IngestLauncher(): React.ReactElement {
 /**
  * Graph window body: wires the live backend into the {@link useGraphStore} via
  * {@link useGraphData}, and renders the lifecycle surface. FE1c mounts the
- * Sigma renderer ({@link GraphCanvas}) in the ready state; FE1b's summary
+ * cosmos.gl renderer ({@link GraphCanvas}) in the ready state; FE1b's summary
  * testids are retained sr-only so the data-layer acceptance stays assertable
  * alongside the live canvas (no second visible HUD — GraphCanvas owns that).
  * FE1d mounts {@link NodeDetailPanel} as a flex sibling of the canvas `<main>`
@@ -139,17 +147,18 @@ function GraphBody(): React.ReactElement {
   const error = useGraphStore((s) => s.error);
   const revision = useGraphStore((s) => s.revision);
   const scope = useGraphStore((s) => s.scope);
+  const [rendererReady, setRendererReady] = React.useState(false);
+  const markRendererReady = React.useCallback(() => setRendererReady(true), []);
 
   // Build the graphology model from the current view OFF a single frame: at
   // dogfood scale (~65k nodes) a synchronous `toGraphology` froze the main thread
-  // ~20-30s → SigmaContainer mount blew the test cap, the first camera move
+  // ~20-30s → renderer mount blew the test cap, the first camera move
   // missed its 2s budget, and the concurrent 2s `graph_head` poll body-read was
   // starved past the transport deadline into a false decode error → canvas
   // detach (FE2e). `buildGraphChunked` yields between batches so none of that
   // happens; `graph` stays `null` until it resolves, so the lifecycle below shows
-  // the loading Spinner (never a blank canvas, §9) while it builds. Seeding FA2
-  // start positions happens on the fresh instance BEFORE it reaches
-  // SigmaContainer (sigma constructs with this exact graph — no lossy re-import).
+  // the loading Spinner (never a blank canvas, §9) while it builds. GraphCanvas
+  // projects the completed semantic model into Cosmos's typed-array inputs.
   // The AbortController cancels a superseded build (new view, or StrictMode's
   // throwaway mount) so a stale graph is never handed to the renderer.
   const [graph, setGraph] = React.useState<HyllaGraph | null>(null);
@@ -159,11 +168,11 @@ function GraphBody(): React.ReactElement {
       return;
     }
     const ac = new AbortController();
+    setRendererReady(false);
     setGraph(null); // show the loading Spinner while (re)building this view
     buildGraphChunked(view, ac.signal)
       .then((g) => {
         if (ac.signal.aborted) return;
-        seedLayout(g);
         setGraph(g);
       })
       .catch((err) => {
@@ -175,8 +184,6 @@ function GraphBody(): React.ReactElement {
       });
     return () => ac.abort();
   }, [view]);
-  // Sigma referenced to keep it in the 'graph' chunk (FE1a split); FE1c mounts it.
-  const rendererReady = typeof Sigma === "function";
   // Rendered edge count can be < wire `edge_total`: edges whose endpoint was
   // kind-filtered out of the view are dropped + COUNTED (never silent, §1.1.22).
   // Surface both so the summary can't overstate what the model actually holds.
@@ -187,7 +194,9 @@ function GraphBody(): React.ReactElement {
       <div className="flex min-h-dvh items-center justify-center p-6">
         <Alert variant="destructive" data-tone="error" className="max-w-md">
           <AlertTitle>Graph unavailable</AlertTitle>
-          <AlertDescription>{error ?? "Failed to load the graph."}</AlertDescription>
+          <AlertDescription>
+            {error ?? "Failed to load the graph."}
+          </AlertDescription>
         </Alert>
       </div>
     );
@@ -213,12 +222,19 @@ function GraphBody(): React.ReactElement {
         >
           {isCorpusScope ? (
             <>
-              <p className="font-medium text-foreground">No nodes in the whole-corpus view</p>
-              <p>This scope's rendered projection is empty — try an individual artifact from the picker.</p>
+              <p className="font-medium text-foreground">
+                No nodes in the whole-corpus view
+              </p>
+              <p>
+                This scope's rendered projection is empty — try an individual
+                artifact from the picker.
+              </p>
             </>
           ) : (
             <>
-              <p className="font-medium text-foreground">Nothing ingested yet</p>
+              <p className="font-medium text-foreground">
+                Nothing ingested yet
+              </p>
               <p>Ingest a repository to populate the graph.</p>
             </>
           )}
@@ -245,30 +261,9 @@ function GraphBody(): React.ReactElement {
         className="relative h-full min-w-0 flex-1 overflow-hidden"
         data-testid="graph-canvas-root"
       >
-        {/* Keyed by the store refetch `revision` so a head-delta refetch (new
-            graphology instance) REMOUNTS this subtree wholesale — a clean
-            unmount(kill)→mount(new Sigma) ordering. WITHOUT the key react-sigma
-            recreates the Sigma in place and GraphCanvas's `sigma.refresh()`
-            effect races the `kill()` that empties `nodePrograms` → `no program
-            for node type "circle"` crash → GraphErrorBoundary (DL-29 FC1/FC3).
-            TRADE-OFF (orch-noted): the full remount discards the settled FA2
-            layout and re-seeds/re-settles from scratch each head-delta refetch.
-            Acceptable now (correctness/crash-avoidance > layout continuity); an
-            incremental-graph-update path that preserves FA2 state across refetch
-            is a later perf unit if refetch cadence bites at corpus scale. */}
-        <SigmaContainer
-          key={revision}
-          graph={graph as unknown as Graph}
-          settings={baseSigmaSettings()}
-          style={SIGMA_CANVAS_STYLE}
-        >
-          <GraphCanvas graph={graph} />
-          {/* Search pane lives INSIDE SigmaContainer so it can `useSigma()` to
-              fly the camera to a clicked hit (same context GraphCanvas reads).
-              Remounts with this keyed subtree on refetch (query resets) — see
-              SearchPane's doc for why that is the consistent behavior. */}
-          <SearchPane />
-        </SigmaContainer>
+        {/* Revision-keyed ownership guarantees destroy(old) before creating the
+            replacement cosmos.gl renderer for a head-delta graph instance. */}
+        <GraphCanvas key={revision} graph={graph} onReady={markRendererReady} />
         {/* FE1b data-layer acceptance testids retained sr-only (screen-reader +
             Playwright assertable) — the visible HUD lives in GraphCanvas. */}
         <div className="sr-only" data-testid="graph-data-panel">
@@ -277,7 +272,8 @@ function GraphBody(): React.ReactElement {
             {graph.order} · renderer: {rendererReady ? "ready" : "missing"}
           </p>
           <p data-testid="graph-edge-summary">
-            rendered edges: {graph.size}/{view.edge_total} (dropped: {droppedEdges})
+            rendered edges: {graph.size}/{view.edge_total} (dropped:{" "}
+            {droppedEdges})
           </p>
           <p data-testid="graph-head-summary">
             head n/e/snap: {head?.node_count ?? 0}/{head?.edge_count ?? 0}/
@@ -287,7 +283,7 @@ function GraphBody(): React.ReactElement {
       </main>
       {/* Panel OVERLAYS the canvas (md+ `absolute right-0`), never a width-
           consuming flex dock. WHY (DL-29 FC2, live-proven): docking `md:w-80`
-          shrinks the `flex-1` canvas 320px → sigma re-fits → the just-selected
+          shrinks the `flex-1` canvas 320px → the renderer re-fits → the just-selected
           node JUMPS ~half the panel width off the click pixel, so the fold
           dblclick's 2nd click (and any select-then-dblclick) misses the node
           → `doubleClickNode` never fires. Overlaying keeps the canvas full-

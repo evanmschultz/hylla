@@ -8,10 +8,12 @@
 > Codex, `CLAUDE.md` for Claude Code).
 >
 > Current pending execution:
-> `E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3b→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`. E8 starts
+> `AF32→E7b→E7c` ∥ `FE3b-A→FE3b-B1→FE3b-B2→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`.
+> E4C-1 reject-capable wiring may proceed under DL-101; its split-policy integration waits for
+> the ChangeSet-producing EM2B structural core. E8 starts
 > after E7c and named prerequisites; G12 waits for all lanes plus E8 and is the mandatory
 > stop + major handoff. FE3b must measure the live
-> 65k camera path <2s or FINDING+STOP; never relax the budget. Do not dispatch from the old
+> exact 65,275-declaration camera path <2s or FINDING+STOP; never relax the budget. Do not dispatch from the old
 > waves below.
 
 # Orchestrator rulings (2026-07-07, pre-wave-1; historical)

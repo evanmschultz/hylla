@@ -29,12 +29,13 @@ export interface GraphState {
    * invariant the store never breaks (it stores the payload verbatim). */
   view: GraphView | null;
   /** Monotonic refetch counter — bumped on EVERY {@link setView}. Keys the
-   * SigmaContainer subtree (GraphPage) so a head-delta refetch REMOUNTS the
-   * renderer cleanly instead of letting react-sigma kill+recreate the Sigma
-   * in place: the in-place path races GraphCanvas's `sigma.refresh()` effect
-   * against `Sigma.kill()` (which empties `nodePrograms`), throwing
-   * `no suitable program for node type "circle"` → GraphErrorBoundary, which
-   * unmounts the poller and freezes head-growth (DL-29 FC3, live-proven). */
+   * Cosmos GraphCanvas subtree (GraphPage), giving each head-delta
+   * view one owner that destroys its old WebGL instance before the replacement
+   * creates its typed-array projection. Historical root cause: the retired
+   * react-sigma in-place refresh/kill path raced `sigma.refresh()` against
+   * `Sigma.kill()` (emptying `nodePrograms`) and threw `no suitable program for
+   * node type "circle"` → GraphErrorBoundary → poller freeze (DL-29 FC3,
+   * live-proven). */
   revision: number;
   /** Current lifecycle phase — see {@link GraphStatus}. */
   status: GraphStatus;
@@ -88,8 +89,8 @@ export const useGraphStore = create<GraphState>((set) => ({
         view.nodes.some((n) => n.id === state.selection);
       return {
         view,
-        // Bump per refetch so the renderer subtree remounts on new data (keyed
-        // in GraphPage) — never an in-place Sigma recreate (crash race, above).
+        // Bump per refetch so GraphPage gives the new data a fresh Cosmos owner;
+        // the old renderer is destroyed during the keyed subtree replacement.
         revision: state.revision + 1,
         status: view.nodes.length === 0 ? "empty" : "ready",
         error: null,

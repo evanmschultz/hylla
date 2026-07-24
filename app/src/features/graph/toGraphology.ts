@@ -1,16 +1,19 @@
 /**
  * Pure {@link GraphView} → graphology `Graph` builder — the data-model seam
- * between the typed Hylla wire (`hylla_fe_api::GraphView`) and the sigma/FA2
- * renderer (FE1c mounts it). Kept pure + side-effect-free so it unit-tests
- * offline and re-runs idempotently on every `graph_view` refetch.
+ * between the typed Hylla wire (`hylla_fe_api::GraphView`) and the cosmos.gl
+ * renderer. Graphology remains the semantic authority; GraphCanvas projects
+ * this model into Cosmos's index-keyed typed arrays. It stays pure and
+ * side-effect-free so it unit-tests offline and re-runs idempotently on every
+ * `graph_view` refetch.
  *
- * WHY a builder (not raw view in the store): sigma consumes a graphology
- * `Graph`; folding/selection/enrichment styling all read NODE ATTRIBUTES, so
- * the wire→attr projection is decided ONCE here (never re-derived per frame in
- * a reducer). `has_children` → the fold/expand affordance attr; the slim
- * `GraphViewEdge` `edge_family` + `relation_kind` → edge attrs the edge reducer
- * colors by. Consumes the SLIM flat wire (FE2A): `GraphNode` is id/name/kind/
- * has_children/enriched top-level, NOT a `Node` superset — no `core`/`enrichment`.
+ * WHY a builder (not raw view in the store): folding/selection/enrichment
+ * semantics all read NODE ATTRIBUTES, so the wire→attr projection is decided
+ * ONCE here (never re-derived per frame in a reducer) before Cosmos receives
+ * its render projection. `has_children` → the fold/expand affordance attr;
+ * the slim `GraphViewEdge` `edge_family` + `relation_kind` → edge attrs the
+ * edge reducer colors by. Consumes the SLIM flat wire (FE2A): `GraphNode` is
+ * id/name/kind/has_children/enriched top-level, NOT a `Node` superset — no
+ * `core`/`enrichment`.
  */
 
 import Graph from "graphology";
@@ -140,12 +143,15 @@ function yieldToMain(): Promise<void> {
  * {@link BUILD_CHUNK_SIZE} batches separated by a {@link yieldToMain} macrotask,
  * so a ~65k-node dogfood view never blocks the main thread past one chunk.
  *
- * WHY (FE2e): the synchronous build froze the thread ~20-30s at dogfood scale →
- * SigmaContainer mount blew the 30s test cap, the first camera move missed its 2s
- * budget, AND the concurrent 2s `graph_head` poll body-read was starved past the
- * transport deadline → a false `malformed JSON` decode → error state → canvas
- * detach. Yielding keeps ALL of those on the happy path while STILL adding EVERY
- * node/edge — no render/view cap (no silent cap, SPEC §1.1.22 / HYLLA.md §9).
+ * WHY (FE2e historical root cause): the synchronous build froze the thread
+ * ~20-30s at dogfood scale → the retired SigmaContainer mount blew the 30s test
+ * cap, the first camera move missed its 2s budget, AND the concurrent 2s
+ * `graph_head` poll body-read was starved past the transport deadline → a false
+ * `malformed JSON` decode → error state → canvas detach. Cosmos still needs the
+ * same cooperative build so its projection, first painted camera frame, and
+ * poll response can proceed. Yielding keeps ALL of those on the happy path
+ * while STILL adding EVERY node/edge — no render/view cap (no silent cap,
+ * SPEC §1.1.22 / HYLLA.md §9).
  *
  * `signal` cancels a superseded build (a newer view arrived, or a StrictMode
  * throwaway mount was torn down) so a stale graph is never handed back; an

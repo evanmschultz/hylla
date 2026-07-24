@@ -9,9 +9,11 @@
 > Active enrichment/concept status: E4a/E4b/E4C-0 and E6 LANDED; E4C-1 PENDING. E7a LANDED;
 > AF32 decision/probe → E7b → E7c PENDING in strict serial order. E8 PENDING after E7c and its
 > cross-artifact prerequisites. Parallel peers and final order are
-> `E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3b→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`. E8 starts
+> `AF32→E7b→E7c` ∥ `FE3b-A→FE3b-B1→FE3b-B2→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`.
+> E4C-1 reject-capable wiring may proceed under DL-101; its split-policy integration waits for
+> the ChangeSet-producing EM2B structural core. E8 starts
 > when E7c and its named prerequisites are green; G12 waits for every lane plus E8 and is the
-> mandatory stop + major handoff. FE3b is a live-devserver 65k camera <2s
+> mandatory stop + major handoff. FE3b is a live-devserver exact 65,275-declaration camera <2s
 > FINDING+STOP gate; never relax it.
 
 ## 0. Already DONE this session (no unit needed)

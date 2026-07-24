@@ -10,22 +10,22 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-23; DL-98..100)
+## 0-A. Active completion/sequencing overlay (2026-07-24; DL-98..100; docs checkpoint `20ee7e4`)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
 
 ```toon
 active_units[13]{unit,status,dependency_or_gate}:
-  E4C-1,PENDING,"after landed E4C-0; ingest embed stage consumes embedding_rejected"
-  AF32,PENDING,"standalone decision + simultaneous-MISS probe before E7b"
+  E4C-1,PENDING,"provider/auth + content eligibility ruled DL-101; reject-capable wiring may land before split integration waits for EM2B structural core"
+  AF32,PENDING,"atomic create-if-absent/CAS + simultaneous-MISS probe before E7b; existing authority does not accept last-commit-writer"
   E7a,LANDED,"refine core + ConceptAlias + alias-aware resolve"
   E7b,PENDING,"strictly after AF32"
   E7c,PENDING,"strictly after E7b; wm inventory lock + authority funnels"
   FE3a,LANDED,"cosmos projection + verified @cosmos.gl/graph@3.3.0 pin"
-  FE3b,PENDING,"strictly after FE3a; live devserver 65k camera <2s or FINDING+STOP; never relax"
+  FE3b,IN_PROGRESS,"A production swap + B1/B2 active test-seam splits static-green; exact live 65,275 painted-camera <2s measurement still mandatory; never relax"
   FE3c,PENDING,"strictly after FE3b"
-  FE3d,PENDING,"strictly after FE3c"
+  FE3d,PENDING,"strictly after FE3c; remove Sigma packages + measured size rebaseline (test seam moved to FE3b-B so FE3b can be green)"
   EM2B,PENDING,"atomic branch-pinned split ChangeSet"
   Q4,PENDING,"CLI feature matrix + slim-sidecar rebaseline"
   Em4f,PENDING,"settings Playwright lock against live backend"
@@ -33,7 +33,9 @@ active_units[13]{unit,status,dependency_or_gate}:
 ```
 
 Execution lanes:
-`E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3b→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`;
+`AF32→E7b→E7c` ∥ `FE3b-A→FE3b-B1→FE3b-B2→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`;
+E4C-1 reject-capable wiring may proceed; its split-policy integration waits for the
+ChangeSet-producing EM2B structural core;
 E8 starts when E7c and its named cross-artifact prerequisites are green, without waiting for
 unrelated lanes. Known integration fences are E4C-1/Q4 (CLI+Cargo) and E7c/EM2B (MCP registry).
 Every RISKY NodeCore-field unit or unit touching more than four files splits at plan time.

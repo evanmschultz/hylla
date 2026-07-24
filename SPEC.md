@@ -14,19 +14,22 @@
 > /para-2), not page-only nodes; chunk-overlap policy decided from
 > `docs/research/PAPER_PARSING_RESEARCH.md` (open questions tracked there).
 
-> **Active implementation checkpoint (2026-07-23; non-product execution overlay):**
+> **Active implementation checkpoint (2026-07-24; non-product execution overlay):**
 > `docs/HANDOFF_NEXT_SESSION.md` §0-NOW and `docs/MVP_EXECUTION_PLAN.md` §0-A are the
 > completion/sequencing authorities. Pending lanes are
-> `E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3b→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`; E8 starts
+> `AF32→E7b→E7c` ∥ `FE3b-A→FE3b-B1→FE3b-B2→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`, with E4C-1
+> staged through reject-capable ingest wiring before its split-policy integration waits on the
+> ChangeSet-producing EM2B split core; E8 starts
 > after E7c and its named cross-artifact prerequisites without waiting for unrelated lanes.
 > G12 waits for every lane plus E8 and is the mandatory stop + major handoff. FE3b must measure
-> camera <2s at the live-devserver 65k declaration view or FINDING+STOP; the budget is never
+> camera <2s at the live-devserver exact 65,275-declaration view or FINDING+STOP; the budget is never
 > relaxed. Runtime orchestration is intentionally outside this product contract:
 > `AGENTS.md` governs Codex and `CLAUDE.md` governs Claude Code.
 >
-> **Gate evidence scope:** the `32337f4` docs checkpoint passed env-guard/fmt/clippy, six
+> **Gate evidence scope:** the `20ee7e4` docs checkpoint repeated env-guard/fmt/clippy, six
 > foreground partitions (2295 passed), coverage 94.73%, full-CLI size 36.77/38 MiB, and
-> fresh-runner CI. Its standalone local nextest `--no-run` compiled but discovery stalled
+> fresh-runner CI (run 30070601647). The old target used during the preceding gate had a
+> standalone local nextest `--no-run` discovery stall
 > before Rust at macOS `_dyld_start` with `target/debug/deps` at `nlink=65535` and
 > `size_bytes=28390560` (HK8/DL-100). The exact command using a brand-new
 > `/private/tmp/hylla-nextest-norun-dl100` target compiled in 1m55s, completed discovery, and
@@ -1370,7 +1373,7 @@ Hylla owns its LLM seam via **two tiny ports** rather than a vendored multi-meth
 **Two adapters behind the ports:**
 
 - **MCP-sampling adapter** (implements `ports.ChatModel`) — token-free, the **production default**: it runs generation through the CONSUMER's own model via MCP sampling, so Hylla spends no tokens of its own (consistent with the §1.1.20 deterministic-primitive-provider stance). Because MCP sampling carries **image content blocks**, this adapter is the multimodal path — a `doc.Page` page image (§6.6.6) is handed to a multimodal consumer model token-free.
-- **OpenAI-compatible client** (implements `ports.ChatModel` + `ports.Embedder`) — a minimal stdlib client against ANY `/v1` endpoint (Ollama, OpenAI, vLLM, LM Studio), configured by `base-URL` + `key` + `model`. This is the local/self-hosted path; Ollama is one **supported openai-compat option, never an implicit default** — an unset seam is fail-loud per §7.7 (DL-41 supersession, plan unit Em5).
+- **OpenAI-compatible client** (implements `ports.ChatModel` + `ports.Embedder`) — a minimal stdlib client against ANY `/v1` endpoint (Ollama, OpenAI, vLLM, LM Studio). Configuration is single-sourced in `hylla-config`: `models.<algo_id>.model = "<provider>/<wire-model>"` selects a typed `[providers.<provider>]` table containing `base_url`, `auth_mode = "none"|"api_key"`, and, for API-key auth, the environment-variable **name** whose value is resolved only at the adapter boundary. Secret values are never persisted, serialized, or debug-printed. This is the local/self-hosted path; Ollama is one **supported openai-compat option, never an implicit default** — an unset seam is fail-loud per §7.7 (DL-41 supersession, DL-101).
 
 **Multimodal enrichment seam (no future interface break).** `NodeContext` gains an optional **`PageImages`** field — `nil` today. When multimodal enrichment lands, page-image blob refs (§6.6.6) flow through `PageImages` to a multimodal model with **no change to `ports.ChatModel`** — the seam is reserved now so the multimodal upgrade is additive.
 
@@ -1378,7 +1381,7 @@ Hylla owns its LLM seam via **two tiny ports** rather than a vendored multi-meth
 
 **Content embeddings run AT NODE CREATION, inside the structural phase — NOT deferred to enrichment (dev ruling 2026-07-12).** The structural phase (parsing, AST extraction, node creation, graph build) is hyper-parallel and LLM-free EXCEPT for the `ports.Embedder` (§6.3.1) call that computes each node's `content` embedding as the node is created. This supersedes the earlier framing that lumped embedding into the dep-ordered enrichment cascade: embedding a node's own `content` has NO dependency on any other node's summary, so it need not wait for the bottom-up cascade and MUST NOT.
 
-**Structural-exit guarantee:** every node exits the structural phase carrying a content embedding. Summary embeddings (over the LLM-produced `summary`) are distinct and remain in the dep-ordered enrichment phase — this guarantee covers `content` embeddings only.
+**Structural-exit guarantee:** every content-bearing node eligible for `embed_content` exits the structural phase carrying a content embedding. Contentless structural/stub nodes are explicitly ineligible and counted in the run report; they receive neither a fabricated name embedding nor `embedding_rejected=true`. Summary embeddings (over the LLM-produced `summary`) are distinct and remain in the dep-ordered enrichment phase — this guarantee covers `content` embeddings only.
 
 **Falsifiable:** any node lacking a `content` embedding at structural-phase exit (embedding deferred into the enrichment cascade for a node whose content was available at creation).
 
@@ -1387,7 +1390,7 @@ Hylla owns its LLM seam via **two tiny ports** rather than a vendored multi-meth
 2. **Per-item isolation.** Over-cap item → typed per-item error (`InputTooLong`-class); sibling items still embed. The `Embedder` port returns an **index-preserving per-item result** (one typed success/error slot per input) — a whole-batch failure for one oversized input is a defect. Provider-side rejections are classified: item-attributable errors map to the offending slot(s); aggregate/batch-limit errors trigger deterministic request chunking + retry of unaffected siblings.
 3. **Phase-specific fallback matrix** (explicit + configurable per cascade §3.1.15, user+orch-decidable; whatever fires is **reported in the run report — never silent**):
    - **Summary embeddings** (enrichment phase): default `resummarize` — regenerate targeting `effective_cap`, bounded attempts (default 2); still over after exhaustion → terminal `reject` (reported). `resummarize` requires a resolvable summary model (join-validated at config load).
-   - **Content embeddings** (structural phase): `resummarize` is INVALID (no summary exists in the structural phase); policy is `split` (per §6.10 extended cascade) or `reject`. The §6.3.2 structural-exit guarantee is amended accordingly: every node exits the structural phase with a content embedding **OR a persisted, queryable `embedding_rejected` flag + reported fallback event** — never a silently missing or truncated vector.
+   - **Content embeddings** (structural phase): `resummarize` is INVALID (no summary exists in the structural phase); policy is `split` (per §6.10 extended cascade) or `reject`. The §6.3.2 structural-exit guarantee is amended accordingly: every eligible content-bearing node exits the structural phase with a content embedding **OR a persisted, queryable `embedding_rejected` flag + reported fallback event** — never a silently missing or truncated vector. Contentless ineligible nodes are reported separately and never masquerade as rejection.
 4. **Fallback event shape.** Every fired fallback persists a typed event (node_id, vector field content|summary, model, measured tokens, cap, policy fired, outcome, run id) in the run report; `reject` leaves the node queryable via the flag and is terminal for that run (re-eligible when content/summary or caps change).
 5. **Settings-change invalidation.** Changing the embedding model, cap, or split policy invalidates affected persisted vectors (dimension/provenance must stay homogeneous per index) and schedules re-embedding — mixed-model vectors in one index = defect.
 

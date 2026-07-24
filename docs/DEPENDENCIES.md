@@ -85,9 +85,11 @@
 | typescript | 6.0.3 | TS 6.0 line — pinned for the Solid FE; re-verify vs app/ terax toolchain before relying on it |
 | @playwright/test | 1.61.1 | drives a browser, NOT the Tauri WebView (see e2e note) |
 | tauri-driver | 2.0.6 | WebDriver proxy for real Tauri e2e |
-| sigma / graphology | 3.0.3 | WebGL graph renderer (candidate) |
-| @cosmograph/cosmos | 1.3.0 | GPU force graph, fastest for 10k+ nodes (candidate) |
-| d3-force | 3.0.0 | CPU force layout, ~1–2k nodes (candidate) |
+| **@cosmos.gl/graph** | **3.3.0** | **Ruled FE3 renderer; installed and exact-pinned. FE3b performance proof is still mandatory.** |
+| sigma | 3.0.3 | Superseded renderer; still installed only until FE3d removes it |
+| graphology | 0.26.0 | Retained semantic graph authority for `toGraphology`/`useFold`; Cosmos consumes its typed-array projection |
+| ~~@cosmograph/cosmos~~ | ~~1.3.0~~ | Deprecated predecessor; ruled out — do not use |
+| d3-force | 3.0.0 | Historical CPU-layout candidate; not a direct installed dependency |
 
 ## Load-bearing rulings from research
 

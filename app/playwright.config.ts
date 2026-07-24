@@ -6,9 +6,8 @@ import { defineConfig, devices } from "@playwright/test";
  * dead backend surfaces as a loud test failure rather than a silent
  * fixture-mode false-PASS (HYLLA.md §9).
  *
- * `reuseExistingServer: true` — the shared dev server is expected to already
- * be running (orch keeps :1420 up across the session); Playwright only
- * spawns its own `pnpm dev` when nothing answers on baseURL.
+ * Existing-server reuse defaults on for the shared suite. Dedicated source
+ * measurements set `HYLLA_E2E_REUSE_SERVER=0` to force a fresh Vite process.
  */
 export default defineConfig({
   testDir: "./tests/e2e",
@@ -27,7 +26,7 @@ export default defineConfig({
   webServer: {
     command: "pnpm dev",
     url: "http://localhost:1420",
-    reuseExistingServer: true,
+    reuseExistingServer: process.env.HYLLA_E2E_REUSE_SERVER !== "0",
     timeout: 30_000,
   },
   projects: [

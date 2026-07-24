@@ -1,21 +1,23 @@
-# HANDOFF — next session (2026-07-23 · Group F waves 1-5 landed · resume = §0-NOW)
+# HANDOFF — next session (2026-07-24 · Group F waves 1-5 landed · resume = §0-NOW)
 
-## 0-NOW. RESUME 2026-07-23 (permanently supersedes the archived remainder)
+## 0-NOW. RESUME 2026-07-24 (permanently supersedes the archived remainder)
 
-**STATE**: audited implementation baseline `7f93648`; prior docs reconciliation
-`32337f4` is CLEAN, PUSHED, equal to origin/main, and CI GREEN (run 30067830812; lint +
-nextest). The earlier audit baseline `122d887` and code HEAD run 30005867958 were also green:
+**STATE**: audited implementation baseline `7f93648`; runtime-policy/spec reconciliation
+`20ee7e4` is CLEAN, PUSHED, equal to origin/main, Graphify-exact, and CI GREEN
+(run 30070601647; lint + nextest). The prior docs reconciliation `32337f4` was also
+CLEAN/PUSHED/CI-green (run 30067830812). The earlier audit baseline `122d887` and code HEAD
+run 30005867958 were also green:
 workspace `--all-features` = 2295 passed / 17 skipped. The `32337f4` quiet-tree local gate
 passed env-guard, fmt, clippy, six foreground partitions totaling 2295 passed, coverage
 94.73%, and full-CLI size 36.77 MiB / 38 MiB. This docs-only runtime-policy/spec
 reconciliation has now repeated the quiet-tree gate: env-guard, fmt, all-target/all-feature
 clippy, clean-target standalone `--no-run`, all six foreground partitions (2295/2295),
 coverage 94.73%, and full-CLI size 36.77 MiB / 38 MiB; the slim sidecar remains an honest
-Q4-pending SKIP. It must still be committed, Graphify-refreshed, pushed, and CI-pinned before
-any implementation dispatch. The prior
+Q4-pending SKIP. The prior
 `214e43e..7f93648` batch attribution was false: several listed units landed before `214e43e`;
-use DL-89..100 plus `git log` for exact unit commits. No implementation changes are pending
-in the working tree. Gate discipline (keep): run the §0-GATE **6-partition**
+use DL-89..100 plus `git log` for exact unit commits. That statement describes the
+`20ee7e4` baseline; the current FE3b worktree state is recorded below. Gate discipline
+(keep): run the §0-GATE **6-partition**
 `--all-features` gate FOREGROUND on a QUIET tree only — concurrent-builder gates false-timeout
 (DL-80 class, seen 3× this session).
 
@@ -28,7 +30,7 @@ then ran the exact command with
 `CARGO_TARGET_DIR=/private/tmp/hylla-nextest-norun-dl100`: compile finished in 1m55s,
 discovery completed, exit 0. Classification = old target-directory/cache state, not a code-test
 failure; the standalone sub-gate is GREEN through the clean target. The old target was not
-deleted. Reuse the verified clean target for this docs push; never delete/rotate the old cache
+deleted. Reuse the verified clean target for subsequent gates; never delete/rotate the old cache
 without approval and never waive terminal `--no-run`.
 
 **LANDED + PUSHED + CI-GREEN (exact commits in DL-89..97 / git log)**: Em4a-e model-settings surface (config
@@ -42,13 +44,14 @@ projection · FE2D allowCors repair · FE2e/f async build + FA2-defer/LOD (the p
 reported material mount improvement but preserved no raw perf capture) · Q3 size gate @38MiB
 (DL-90) · AF1 SARIF fuzz · HsWire skill seed seam · MOD1 NodeCore
 Default. Authority hardening: Wm/WgS/Sm funnels + enforce_write_band_ceiling + shadow-branch gate
-and inventory locks. Decisions DL-83..100. Residuals AF29-32. Before the DL-97 outage, Sol HIGH
+and inventory locks. Decisions DL-83..102. Residuals AF29-33. Before the DL-97 outage, Sol HIGH
 ran every risky batch with byte-verified convergence rounds; E4C-0's documented Opus+probe
 exception is recorded below.
 
 **TWO DEV FORKS RULED (DL-95/96)**:
 - **Renderer = cosmos GPU**: the prior session reported sigma.js missing §9's 2s camera bar at
-  65k, but preserved no raw capture; FE3b must re-measure against the live devserver. SWAP to
+  65k, but preserved no raw capture; FE3b must re-measure against the live devserver's exact
+  65,275-declaration view. SWAP to
   `@cosmos.gl/graph@3.3.0` (MIT; not the deprecated `@cosmograph/cosmos`;
   `@cosmograph/react` wrapper CC-BY-NC RULED OUT → imperative). Deck FE3a→FE3d (DL-96).
   The dependency and FE3a projection are landed. FE3b MEASURES camera<2s or FINDING+STOP.
@@ -75,17 +78,63 @@ never continue on Opus alone. Builders return plain text in both runtimes. Histo
 below remain non-executable except where `CLAUDE.md` deliberately restores them under current
 stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
 
-**NEXT DISPATCH (after this docs checkpoint is green-pushed and handed back)**: E4C-1 (ingest
-embed stage — the 0-embeddings fix, consumes E4C-0's field for reject persistence) ·
-**AF32 standalone decision/probe gate** (before E7b: choose atomic create-if-absent/CAS vs
-explicitly accepted last-commit-writer semantics; do not fold an unbounded race fix into E7b)
+**CURRENT CHECKPOINT (2026-07-24; NOT YET GREEN/PUSHED)**: FE3b production and test
+bytes are implemented and static checks pass, but the mandatory live camera measurement has
+not run. The work was split by file reality into FE3b-A (three production files), FE3b-B1
+(three navigation/scale specs plus the locked package command), and FE3b-B2 (durable
+graph/search specs; its correction round also added only the narrow data-only point-position
+seam). The exact measurement command forces a fresh Vite process, one headed desktop worker,
+zero retries, and three repeated pairs; each pair measures wheel and drag on distinct cold
+pages. It rejects dirty source, wrong raw/declaration/HUD/Cosmos counts, a non-identical DB,
+a listener that does not hold the hashed DB device/inode open, DB bytes or sidecars changing
+across either action, mismatched page/request backend, a non-exact installed Cosmos runtime,
+software rendering, missing evidence, a non-moving camera, or any painted-frame duration
+`>=2000ms`. Do not call FE3b green until all six live samples and affected live Playwright
+locks pass. DL-102 records the split, adversarial provenance closure, and still-unmeasured
+state.
+
+**NEXT DISPATCH AFTER THIS CHECKPOINT**: E4C-1 (ingest
+embed stage — the 0-embeddings fix, consumes E4C-0's field for reject persistence; see the
+plan-time blockers immediately below) ·
+**AF32 standalone atomic decision/probe gate** (before E7b: existing first-grounded-summary
+authority selects atomic create-if-absent/CAS; no product/spec byte accepts last-commit-writer,
+so that alternative would require a new developer ruling and contract removal; never add a
+second pre-read)
 → E7b→E7c (refine handler+MCP, conform authority and wm-lock update) ·
-FE3b→FE3c→FE3d (serial on GraphCanvas; FE3b MEASURES camera<2s at 65k against the live
+FE3b→FE3c→FE3d (serial on GraphCanvas; FE3b MEASURES camera<2s at the exact 65,275
+declaration view against the live
 devserver or FINDING+STOP; never relax the budget; deck DL-96) · EM2B (split op) · Q4
 (cli feature matrix) · Em4f (settings playwright lock) · E8 (cross-artifact).
 
+**PLAN-TIME RULINGS (approved 2026-07-24; DL-101)**:
+- **E4C-1 provider + eligibility.** `hylla-config` owns typed
+  `[providers.<provider>] {base_url, auth_mode, key_env_var}` resolution for
+  `models.<algo_id>.model = "<provider>/<wire-model>"`; secret values resolve only at the
+  adapter boundary and never persist/serialize/debug. Every eligible content-bearing node
+  exits vector-or-over-cap-reject; contentless structural/stub nodes are explicitly
+  ineligible/countable and receive neither fabricated vectors nor false reject flags.
+- **E4C-1 is not independent of all EM2B work.** `split_prose` is the pure boundary primitive
+  for minting ordered sibling graph nodes, not temporary HTTP request chunking; the vector
+  port has no fragment-vector reduction contract. The `split` policy therefore waits for the
+  ChangeSet-producing EM2B structural core. EM2B planning must name that ≤4-file core before
+  either builder starts.
+- **AF32 CAS surface.** Extend the existing `apply_cas` intent set with generic
+  `InitializeContent` covering physical MISS and legacy trim-blank content. Do not add a
+  fourth write primitive or concept-local SQL bypass; simultaneous-MISS + simultaneous-blank
+  probes use independent libsql handles.
+- **FE3b split amendment.** FE3b-A replaces Sigma in `GraphCanvas` and removes Sigma context
+  from `GraphPage`/`SearchPane` (three production files). The first three-file test inventory
+  missed two active collected suites; byte review therefore split the test migration into
+  FE3b-B1 (`graph-canvas`, `graph-nav-breakpoints`, `graph-scale`) and FE3b-B2 (`graph`,
+  `search`) rather than exceeding the RISKY file cap. A hidden
+  Sigma or `__hyllaSigma` compatibility adapter is forbidden because it invalidates the
+  Cosmos proof. FE3d retains dependency removal + measured size re-baselining; it no longer
+  owns a seam migration that FE3b requires to be green.
+
 **EXECUTION STRUCTURE**: mostly parallel lanes =
-`E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3b→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`.
+`AF32→E7b→E7c` ∥ `FE3b-A→FE3b-B1→FE3b-B2→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`;
+E4C-1 may land through reject-capable wiring, while its split-policy integration waits for
+the EM2B structural core.
 Within-lane arrows are strict serial dependencies. E8 waits for E7c and its cross-artifact
 prerequisites, not unrelated lanes; G12 waits for every lane plus E8. Serialize only
 integration collisions discovered during file-real planning
@@ -94,6 +143,12 @@ a NodeCore field or touches more than four files splits before builder dispatch.
 Then **WF-4 G12 dogfood = MANDATORY STOP + MAJOR HANDOFF** (all above green).
 Anything after G12, including the historical WF-8/Luna plan, is outside current authorization
 and must be re-ruled; do not run Luna or any post-G12 unit in either runtime.
+
+**NEW OUT-OF-LANE FINDING (AF33; not folded into FE3b)**: seven collected non-graph
+Playwright suites still re-serve backend responses through legacy `allowCors`
+`route.fetch()+fulfill` helpers even though native devserver CORS is global. That can mask a
+future product CORS regression. Remove them in separately reviewed ≤4-file splits; retain only
+intentional fault injection. FE3b's graph, scale, and search paths themselves use native CORS.
 
 **METHOD LESSONS (2026-07-23, keep)**: (1) NEVER run the workspace gate concurrent with an
 active builder wave — false global-timeout every time; gate only on a quiet tree. (2) RISKY

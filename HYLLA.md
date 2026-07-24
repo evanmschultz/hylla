@@ -260,7 +260,8 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   bundle (size-limit bump authorized); never port the old Solid renderer. **Renderer RULED =
   `@cosmos.gl/graph@3.3.0` GPU (DL-95/96). The prior session reported sigma.js missing the
   §9 2s-at-65k camera bar but preserved no raw capture, so FE3b must re-measure against the
-  live devserver. Swap in progress: FE3a projection landed; FE3b→FE3c→FE3d is serial on
+  live devserver's exact 65,275-declaration view. Swap in progress: FE3a projection landed;
+  FE3b-A→FE3b-B1→FE3b-B2→FE3c→FE3d is serial on
   GraphCanvas (FE3b MEASURES camera<2s or FINDING+STOP; never relax the budget).**
 - Keep terax's JS size-limit budgets enforced in `app/` CI.
 
@@ -304,7 +305,8 @@ Active sequencing = `docs/HANDOFF_NEXT_SESSION.md` §0-NOW; unit specs/tracks =
 - Homebrew `rust` shadows rustup → `xtask ci` fails "llvm-tools-preview not found"; check
   `which rustc` for `(Homebrew)`; workaround `PATH="$HOME/.cargo/bin:$PATH"`.
 - A local nextest discovery/loader stall was isolated to the old target-directory state
-  (HK8/DL-100). At docs checkpoint `32337f4`, `target/debug/deps` had `nlink=65535` and
+  (HK8/DL-100). At the gate diagnosed before docs checkpoint `32337f4`,
+  `target/debug/deps` had `nlink=65535` and
   `size_bytes=28390560`; its `hylla-* --list` children stayed at macOS `_dyld_start` after
   compilation. The exact standalone command with a brand-new
   `CARGO_TARGET_DIR=/private/tmp/hylla-nextest-norun-dl100` compiled in 1m55s, completed

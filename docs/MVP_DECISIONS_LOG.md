@@ -2229,3 +2229,58 @@ at `nlink=65535`, `size_bytes=28390560`. Fresh-target A/B:
 1m55s, completed discovery, and exited 0. Classification = old target-directory/cache state,
 not a code-test failure. The standalone sub-gate is satisfied through the clean target; the
 old target remains undeleted and may be rotated only with explicit approval.
+
+## DL-101 · Audit-first architecture rulings before resumed RISKY chain (dev + orch, 2026-07-24)
+Graphify-first Sol HIGH planning byte-verified three plan defects before any production edit;
+the developer approved all recommended corrections. **E4C provider authority**:
+`hylla-config` gains typed `[providers.<provider>]` resolution for
+`models.<algo_id>.model = "<provider>/<wire-model>"`; provider fields are `base_url`,
+`auth_mode = none|api_key`, and an environment-variable name for API-key auth. Secret values
+resolve only at the adapter boundary and never persist, serialize, or debug-print.
+**Embedding eligibility**: the structural-exit vector-or-reject guarantee applies to
+eligible content-bearing nodes. Contentless structural/stub nodes are explicitly ineligible
+and counted, never assigned fabricated name vectors or false `embedding_rejected`.
+**E4C/EM2B sequencing**: reject-capable E4C wiring may land first; `split_prose` creates graph
+siblings and therefore the split-policy integration waits for EM2B's public atomic structural
+ChangeSet core—never temporary request chunking or a duplicate transform.
+
+**AF32**: existing first-grounded-summary authority selects atomic semantics. Extend the
+existing `apply_cas` intent set with generic `InitializeContent`, covering physical absence
+and legacy trim-blank content under one adapter transaction; do not add a fourth write
+primitive or bypass the Storage port. Prove both simultaneous-MISS and simultaneous-blank
+with two independently opened libsql handles and a post-read barrier; never add another
+pre-read. **FE3b**: split into FE3b-A (`GraphCanvas`/`GraphPage`/`SearchPane`) and FE3b-B
+(Playwright Cosmos seam + live exact-65,275 declaration-view measurement). A hidden Sigma or
+compatibility seam is forbidden. Every wheel and drag sample must be strictly `<2000ms`;
+`>=2000ms`, software rendering, wrong node count, or unavailable honest capture is
+FINDING+STOP. FE3d retains Sigma dependency removal and measured size re-baselining.
+
+## DL-102 · FE3b file-reality split + honest measurement contract (orch, 2026-07-24)
+The approved three-file FE3b-B inventory was incomplete: Graphify/direct-byte review found
+active collected `__hyllaSigma` consumers in `graph-nav-breakpoints.spec.ts`,
+`graph.spec.ts`, and `search.spec.ts` in addition to the two initially named specs. The work
+therefore split without a compatibility seam: B1 owns `graph-canvas`, `graph-nav-breakpoints`,
+and `graph-scale`; B2 owns durable `graph` + `search`. Production remains FE3b-A's
+`GraphCanvas`/`GraphPage`/`SearchPane` scope, with a correction-only narrow data seam for
+camera timing, focused identity, and point screen position. No renderer object escapes.
+
+Adversarial review rejected transform-callback timing as insufficient. The locked metric is
+now input-arm → the second requestAnimationFrame after the first user-driven transform,
+ensuring a paint opportunity lies inside the strict `<2000ms` duration. The dedicated command
+forces a fresh headed Vite process, desktop only, one worker, zero retries, and three repeated
+pairs. Each pair runs wheel and drag on distinct cold pages, so action coverage is structural
+and cannot be narrowed by a test grep. Evidence binds clean source HEAD, actual page + request
+backend origins, raw head 179,128, declaration/HUD/Cosmos counts 65,275, and exact
+`dogfood.db` byte-size/SHA-256 identity (a hash-identical orchestrator-owned copy is allowed).
+The DB hash and device/inode come from one file handle with pre/post size/mtime/ctime stability;
+the listener must hold that exact device/inode open, and the full DB/listener proof brackets
+each camera action. Evidence also binds the exact installed Cosmos 3.3.0 distribution hash,
+hardware WebGL2 identity, input/camera/timestamps, JSON, screenshot, trace, and browser errors.
+Wrong/unavailable evidence, software rendering, no camera movement, or any duration
+`>=2000ms` is FINDING+STOP. At this log entry the live six-sample measurement is explicitly
+NOT RUN and FE3b is not green.
+
+Separate finding AF33: seven collected non-graph Playwright suites retain legacy response-
+rewriting `allowCors` helpers despite global native devserver CORS. This is outside FE3b's
+renderer scope and exceeds one RISKY allowlist; remove it in separately reviewed ≤4-file
+splits rather than hiding it in this checkpoint.

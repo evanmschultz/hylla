@@ -8,42 +8,40 @@ import { expect, test, type Page } from "@playwright/test";
  * (http://127.0.0.1:4952), so a touch/small-viewport-only regression can't hide
  * behind a desktop-green suite.
  *
- * Helpers ({@link scanForNode}, SETTLE_MS, SigmaSeam/SigmaWindow, hudCount) are
- * copied VERBATIM from graph-canvas.spec.ts — same dev `window.__hyllaSigma`
- * seam + settle budget, so the only axis under test here is viewport size. The
- * devserver ships NATIVE ACAO now (no CORS shim). The desktop project SKIPS with
- * a reason (graph-canvas.spec.ts already owns desktop — no double-run).
+ * Helpers mirror graph-canvas.spec.ts's narrow, data-only
+ * `window.__hyllaCosmos` seam. Real mouse scanning drives Cosmos picking; the
+ * only axis under test here is viewport size. The desktop project SKIPS with a
+ * reason because graph-canvas.spec.ts already owns desktop.
  *
  * Acceptance (per non-desktop project):
- *  (a) click-select → `graph-selection` non-none + getNodeDisplayData(id).highlighted;
- *  (b) wheel zoom changes camera ratio, drag pan moves camera x/y (__hyllaSigma);
+ *  (a) click-select → DOM/HUD `graph-selection` non-none;
+ *  (b) wheel zoom changes camera k, drag pan moves camera x/y;
  *  (c) dblclick fold → folded-count=1 + hidden>0, dblclick expand → both 0;
  *  (d) 0 `[role=alert]`/`[data-tone=error]` + 0 console/page errors;
  *  (e) desktop-1280x800 skips-with-reason (delegated to graph-canvas.spec.ts).
  */
 
 const GRAPH_URL = "/graph.html";
-const SETTLE_MS = 4600; // > FA2 SETTLE_BUDGET_MS (4s): wait for the worker to
-// stop so node coords are FROZEN before a click resolves them (serial mode
-// keeps this off the concurrent-load path).
 
-/**
- * The exact subset of Sigma's API the DEV `__hyllaSigma` seam (GraphCanvas.tsx)
- * exposes to these probes — typed narrowly to kill `any` escape hatches in the
- * in-page `evaluate` closures (product source types the seam as `unknown`, so
- * the test owns the shape it drives). `__hn`/`__armed` = probe-local hover latch.
- */
-interface SigmaSeam {
-  on(event: "enterNode", cb: (e: { node: string }) => void): void;
-  getGraph(): { getNodeAttribute(id: string, attr: string): unknown };
-  getNodeDisplayData(id: string): { highlighted?: boolean } | undefined;
-  getCamera(): { ratio: number; x: number; y: number };
+/** Exact DEV data seam; no renderer object escapes to Playwright. */
+interface CosmosSeam {
+  readonly ready: boolean;
+  readonly nodeCount: number;
+  readonly hoveredNodeId: string | null;
+  readonly focusedNodeId: string | null;
+  hasChildren(id: string): boolean;
+  getCamera(): { x: number; y: number; k: number };
 }
-type SigmaWindow = Window & {
-  __hyllaSigma?: SigmaSeam;
-  __hn?: string | null;
-  __armed?: boolean;
-};
+type CosmosWindow = Window & { __hyllaCosmos?: CosmosSeam };
+
+/** Waits until projected arrays have reached the live Cosmos renderer. */
+async function awaitCosmosReady(page: Page): Promise<void> {
+  await page.waitForFunction(
+    () => (window as unknown as CosmosWindow).__hyllaCosmos?.ready === true,
+    undefined,
+    { timeout: 30_000 },
+  );
+}
 
 /** Reads a `data-testid` count line ("label: N") as a number. */
 async function hudCount(page: Page, testid: string): Promise<number> {
@@ -51,48 +49,47 @@ async function hudCount(page: Page, testid: string): Promise<number> {
   return Number(/:\s*(\d+)/.exec(t)?.[1] ?? "NaN");
 }
 
+/** Cosmos hover picking is throttled four frames; five binds id to this point. */
+async function awaitHoverPick(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    for (let frame = 0; frame < 5; frame += 1) {
+      await new Promise<void>((resolveFrame) =>
+        requestAnimationFrame(() => resolveFrame()),
+      );
+    }
+  });
+}
+
 /**
- * Scans the canvas until sigma's REAL mouse captor reports a hovered node
- * (`enterNode`), then returns that node id + the screen coords under the cursor.
- * WHY scan (not compute a node's viewport coord + click it): sigma hit-detects
- * against its spatial index, and at corpus density a single computed point can
- * fall in a pick gap — moving the cursor over the canvas is what a user does and
- * what fires the captor. `needChildren` filters to a foldable node.
+ * Scans with the real mouse until Cosmos reports a hovered node. `needChildren`
+ * filters through the semantic graph predicate exposed by the narrow seam.
  */
 async function scanForNode(
   page: Page,
   box: { x: number; y: number; width: number; height: number },
   needChildren = false,
 ): Promise<{ id: string; sx: number; sy: number } | null> {
-  await page.evaluate(() => {
-    const w = window as unknown as SigmaWindow;
-    w.__hn = null;
-    if (!w.__armed) {
-      w.__armed = true;
-      w.__hyllaSigma?.on("enterNode", (e: { node: string }) => {
-        (window as unknown as SigmaWindow).__hn = e.node;
-      });
-    }
-  });
   for (let gy = 0.25; gy <= 0.75; gy += 0.05) {
     for (let gx = 0.15; gx <= 0.85; gx += 0.025) {
       const sx = box.x + box.width * gx;
       const sy = box.y + box.height * gy;
       await page.mouse.move(sx, sy);
-      const hn = await page.evaluate(() => (window as unknown as SigmaWindow).__hn ?? null);
+      await awaitHoverPick(page);
+      const hn = await page.evaluate(
+        () =>
+          (window as unknown as CosmosWindow).__hyllaCosmos?.hoveredNodeId ??
+          null,
+      );
       if (!hn) continue;
       if (needChildren) {
         const has = await page.evaluate(
           (id) =>
-            (window as unknown as SigmaWindow).__hyllaSigma?.getGraph().getNodeAttribute(id, "hasChildren"),
+            (window as unknown as CosmosWindow).__hyllaCosmos?.hasChildren(
+              id,
+            ) ?? false,
           hn,
         );
-        if (!has) {
-          await page.evaluate(() => {
-            (window as unknown as SigmaWindow).__hn = null;
-          });
-          continue;
-        }
+        if (!has) continue;
       }
       return { id: hn, sx, sy };
     }
@@ -100,7 +97,7 @@ async function scanForNode(
   return null;
 }
 
-// Serial within each project worker: fetching the 20k-node graph_view
+// Serial within each project worker: fetching the 65,275-declaration hylla@main graph_view
 // concurrently across the nav tests would saturate the single-conn devserver and
 // tip the 30s per-test budget (ENV-2 lineage). Same discipline as
 // graph-canvas.spec.ts.
@@ -111,11 +108,24 @@ test.describe.configure({ mode: "serial" });
 const DESKTOP = "desktop-1280x800";
 
 test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
-  test("click-selects a node and highlights it", async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name === DESKTOP, "desktop owned by graph-canvas.spec.ts");
+  test("click-selects a node through the DOM/HUD", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name === DESKTOP,
+      "desktop owned by graph-canvas.spec.ts",
+    );
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    page.on("pageerror", (error) => pageErrors.push(error.message));
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 30_000 });
-    await page.waitForTimeout(SETTLE_MS);
+    await expect(page.getByTestId("graph-hud")).toBeVisible({
+      timeout: 30_000,
+    });
+    await awaitCosmosReady(page);
 
     const root = page.getByTestId("graph-canvas-root");
     const rootBox = await root.boundingBox();
@@ -127,31 +137,53 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
 
     await page.mouse.click(pick.sx, pick.sy);
 
-    // A node was selected (identity-agnostic: dense hubs overlap, so the exact
-    // node under the cursor may be a neighbor — the wiring, not the pick, is
-    // under test). Read back whatever got selected.
     await expect
-      .poll(async () => (await page.getByTestId("graph-selection").textContent()) ?? "", {
-        timeout: 8_000,
-      })
-      .not.toContain("none");
-    const selId = ((await page.getByTestId("graph-selection").textContent()) ?? "").replace(
-      "selected: ",
-      "",
-    );
-    // Reducer highlighted the selected node (highlight/dim regime engaged).
-    const highlighted = await page.evaluate((id) => {
-      const s = (window as unknown as SigmaWindow).__hyllaSigma;
-      return s?.getNodeDisplayData(id)?.highlighted ?? false;
-    }, selId);
-    expect(highlighted).toBe(true);
+      .poll(
+        async () =>
+          (await page.getByTestId("graph-selection").textContent()) ?? "",
+        {
+          timeout: 8_000,
+        },
+      )
+      .toBe(`selected: ${pick.id}`);
+    const selId = (
+      (await page.getByTestId("graph-selection").textContent()) ?? ""
+    ).replace("selected: ", "");
+    expect(selId).toBe(pick.id);
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            () =>
+              (window as unknown as CosmosWindow).__hyllaCosmos
+                ?.focusedNodeId ?? null,
+          ),
+        { timeout: 8_000 },
+      )
+      .toBe(pick.id);
+    await expect(
+      page.locator('[role="alert"], [data-tone="error"]'),
+    ).toHaveCount(0);
+    expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+    expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
   });
 
   test("zoom + pan operate (camera responds)", async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name === DESKTOP, "desktop owned by graph-canvas.spec.ts");
+    test.skip(
+      testInfo.project.name === DESKTOP,
+      "desktop owned by graph-canvas.spec.ts",
+    );
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    page.on("pageerror", (error) => pageErrors.push(error.message));
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 30_000 });
-    await page.waitForTimeout(SETTLE_MS);
+    await expect(page.getByTestId("graph-hud")).toBeVisible({
+      timeout: 30_000,
+    });
+    await awaitCosmosReady(page);
 
     const root = page.getByTestId("graph-canvas-root");
     const box = await root.boundingBox();
@@ -161,19 +193,22 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
 
     const cam = () =>
       page.evaluate(() => {
-        const s = (window as unknown as SigmaWindow).__hyllaSigma;
-        if (!s) return { ratio: -1, x: -1, y: -1 };
+        const s = (window as unknown as CosmosWindow).__hyllaCosmos;
+        if (!s) return { k: -1, x: -1, y: -1 };
         const c = s.getCamera();
-        return { ratio: c.ratio, x: c.x, y: c.y };
+        return { k: c.k, x: c.x, y: c.y };
       });
 
     const before = await cam();
-    // Zoom: wheel-in shrinks the camera ratio (sigma animates it).
+    // Zoom: wheel-in changes Cosmos's scale transform.
     await page.mouse.move(cx, cy);
     await page.mouse.wheel(0, -500);
-    await expect.poll(async () => (await cam()).ratio, { timeout: 10_000 }).not.toBe(before.ratio);
+    await expect
+      .poll(async () => (await cam()).k, { timeout: 10_000 })
+      .not.toBe(before.k);
 
     // Pan: drag moves the camera center (x/y).
+    const afterWheel = await cam();
     await page.mouse.move(cx, cy);
     await page.mouse.down();
     await page.mouse.move(cx - 200, cy - 120, { steps: 10 });
@@ -182,26 +217,39 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
       .poll(
         async () => {
           const c = await cam();
-          return c.x !== before.x || c.y !== before.y;
+          return c.x !== afterWheel.x || c.y !== afterWheel.y;
         },
         { timeout: 10_000 },
       )
       .toBe(true);
+    await expect(
+      page.locator('[role="alert"], [data-tone="error"]'),
+    ).toHaveCount(0);
+    expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+    expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
   });
 
-  test("folds a subtree and expands it back (counts asserted)", async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name === DESKTOP, "desktop owned by graph-canvas.spec.ts");
+  test("folds a subtree and expands it back (counts asserted)", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name === DESKTOP,
+      "desktop owned by graph-canvas.spec.ts",
+    );
     // Console + error surfaces MUST stay clean across load + select + fold
     // re-renders at the small viewport (acceptance d).
     const consoleErrors: string[] = [];
-    page.on("console", (m) => {
-      if (m.type() === "error") consoleErrors.push(m.text());
+    const pageErrors: string[] = [];
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
     });
-    page.on("pageerror", (e) => consoleErrors.push(e.message));
+    page.on("pageerror", (error) => pageErrors.push(error.message));
 
     await page.goto(GRAPH_URL);
-    await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 30_000 });
-    await page.waitForTimeout(SETTLE_MS);
+    await expect(page.getByTestId("graph-hud")).toBeVisible({
+      timeout: 30_000,
+    });
+    await awaitCosmosReady(page);
 
     const root = page.getByTestId("graph-canvas-root");
     const rootBox = await root.boundingBox();
@@ -209,7 +257,10 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     if (!rootBox) return;
     // Scan for a hoverable node WITH a contains-subtree (hasChildren) to fold.
     const foldable = await scanForNode(page, rootBox, true);
-    expect(foldable, "corpus must contain a foldable (hasChildren) node").not.toBeNull();
+    expect(
+      foldable,
+      "corpus must contain a foldable (hasChildren) node",
+    ).not.toBeNull();
     if (!foldable) return;
 
     const hiddenBefore = await hudCount(page, "graph-hidden-count");
@@ -229,7 +280,10 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     await expect.poll(async () => hudCount(page, "graph-hidden-count")).toBe(0);
 
     // Error surfaces stay empty at the small viewport (acceptance d).
-    await expect(page.locator('[role="alert"], [data-tone="error"]')).toHaveCount(0);
+    await expect(
+      page.locator('[role="alert"], [data-tone="error"]'),
+    ).toHaveCount(0);
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+    expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
   });
 });
