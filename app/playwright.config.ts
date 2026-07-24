@@ -1,5 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
+const isFe3bCanonicalRun = process.env.HYLLA_FE3B_CANONICAL_RUN === "1";
+
 /**
  * Playwright e2e harness (FE0e). Targets the live vite dev server (:1420,
  * strictPort per vite.config.ts) — never a binding-less static build, so a
@@ -18,6 +20,7 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
+  repeatEach: isFe3bCanonicalRun ? 3 : 1,
   reporter: "list",
   use: {
     baseURL: "http://localhost:1420",
