@@ -2046,9 +2046,11 @@ KILL-GATE PASSED: 65,275/65,275 rendered at 375x667/768x1024/1280x800, no crash,
 (fork A vindicated; FE1f/g flip = FE2D + allowCors harness fix routed there). RULING (this
 log): lagom snapshot bounds gate WRITES too — enforce_write_band_ceiling (shared fn) refuses
 bound-spawn writes at band > pin ceiling. Sol HIGH wave-3: 1 BLOCKER (mark_done Wm bypassed
-resolve_authority+check_write) + 4 MAJOR (submit first-wins TOCTOU; migration probe
-partial-shape hole; probe-outside-txn race; port upsert zero id↔scope validation → phantom
-hits) + 3 MINOR — ALL byte-confirmed + class-fixed. Fable recheck then caught the Wm class
+resolve_authority+check_write) + 4 MAJOR (submit summary canonicalization race narrowed,
+but the stronger first-writer-wins guarantee was NOT closed under simultaneous MISS; corrected
+by DL-98/AF32; migration probe partial-shape hole; probe-outside-txn race; port upsert zero
+id↔scope validation → phantom hits) + 3 MINOR — all byte-confirmed; all except the AF32
+residual class-fixed. Fable recheck then caught the Wm class
 STILL OPEN one function up (run_submit_concepts bare) → repo-wide write-class sweep: sub-
 mit_concepts + submit_summary funneled, Wm inventory-lock test added (WgS/Sm analog), then
 its sweep found shadow_diff/shadow_merge shadow_branch leg ungated (cross-branch read leak +
@@ -2155,7 +2157,7 @@ sigma/@react-sigma/forceatlas2). Orch adds @cosmos.gl/graph@3.3.0 to app/ before
 R3 v3 engine young (verify .d.ts never invent), R4 stale-index-after-fold (select falsifier).
 
 ## DL-97 · E4C-0 + FE3a landed, adversarial lenses degraded (orch, 2026-07-23)
-E4C-0 SHIPPED (7d15cc9 logic + a4ac5ad 115-literal sweep): NodeCore.embedding_rejected bool
+E4C-0 SHIPPED (7d15cc9 logic + a4ac5ad 114-added-literal sweep): NodeCore.embedding_rejected bool
 (#[serde(default)], node.rs:257) — §1.1.17 'every node has a vector OR a queryable rejected
 flag'; nodes-table column + idempotent additive migration (schema.rs, legacy-shape test);
 apply.rs INSERT/UPDATE; reads.rs:909 hydration (row.get(12)); traits.rs port-doc corrected
@@ -2175,3 +2177,28 @@ sol HIGH; DO NOT resume RISKY units until BOTH lenses restored (dev re-auth code
 credits). Session STOPPED here for handoff at dev's instruction; docs audited byte-vs-code
 (4 verifiers, all LANDED/PENDING claims confirmed, 4 doc drifts fixed: this DL, §0-NOW STATE,
 DEPENDENCIES 38MiB, HYLLA §9 cosmos pointer).
+
+## DL-98 · Codex-only built-in-agent policy + 2026-07-23 handoff re-audit (dev + orch)
+Supersedes DL-81 and every forward-looking model/tool recipe. Repository work uses only
+Codex built-in collaboration subagents: no headless `codex exec`, Anthropic/Claude/Fable/
+Opus, OpenRouter, or other external model CLI. Sol is the default; LOW|MEDIUM for routine
+bounded work, HIGH for complex planning/build/review, XHIGH only when the actual concurrency,
+authority, storage-invariant, or architectural risk warrants it. Terra is ONLY for simple,
+bounded, low-risk work and cannot plan, build, prove, or falsify a RISKY unit. Every RISKY
+unit needs independent built-in Sol proof + falsification at HIGH minimum plus an executed
+probe, with every finding byte-verified. Builders return plain text. `.claude/agents/ta-*`
+personas are prompt reference material only. Parent/orchestrator remains sole Git mutator.
+For the §0-NOW chain, stop after every green pushed checkpoint; G12 is the mandatory stop +
+major handoff and nothing after it is authorized.
+
+Graphify-first re-audit at baseline 122d887 rebuilt the graph with graphify 0.9.11; the
+prior handoff's 14,526 count was stale extractor output. Source + git + CI byte-checks
+confirmed the LANDED set materially present and the
+pending set absent. Corrections: current code HEAD is 7f93648 under docs-only 122d887; both
+are CI-green (2295 passed / 17 skipped); `214e43e..7f93648` does not contain every attributed
+unit; push-pending labels were stale; a4ac5ad added 114 field literals, not 115; §0-GATE is six
+foreground partitions by current dev ruling. Substantive correction:
+`hylla-concept/src/handlers/submit.rs` admits two simultaneous concept-summary MISSes can
+both blind-write, so DL-92's first-wins/class-fixed statement was false. The converged
+single-node home remains, but first-writer semantics are AF32 and must be resolved or the
+stronger contract removed at the standalone AF32 pre-E7b decision/probe gate.

@@ -1,9 +1,10 @@
 # HYLLA.md — the constitution
 
-> Loaded as agent memory from the workspace root by ANY harness (`CLAUDE.md` / `AGENTS.md` are
-> one-line pointer stubs to this file). Also the project's living architecture doc — read it
-> before making changes. **If anything conflicts, HYLLA.md wins.**
-> Read-first set: `docs/HANDOFF_NEXT_SESSION.md` (ACTIVE sequencing — Groups A–F) ·
+> Loaded as agent memory from the workspace root by ANY harness (`CLAUDE.md` is a pointer;
+> `AGENTS.md` carries the current Codex runtime policy plus a pointer here). Also the project's
+> living architecture doc — read it before making changes. **If anything conflicts, HYLLA.md
+> wins.**
+> Read-first set: `docs/HANDOFF_NEXT_SESSION.md` §0-NOW (ACTIVE pending-chain sequencing) ·
 > `docs/MVP_EXECUTION_PLAN.md` (unit specs/tracks; wave framing superseded by handoff groups) ·
 > `docs/PLATFORM_VISION.md` (ratified rulings) · `docs/DEFERRED.md` (everything postponed +
 > why) · `docs/RUST_REWRITE_LESSONS.md` · `docs/DEPENDENCIES.md` (verified pins).
@@ -188,26 +189,26 @@ Extremely concise; sacrifice grammar for concision. Hyper-technical, maximum inf
 density: `file:line`, symbols, exact commands, verdict tokens. Applies to every spawn prompt AND
 every report/verdict/closing comment. No filler, no restating, no hedging.
 
-## 5. Coordination model — LEAN + Workflow orchestration
+## 5. Coordination model — built-in Codex subagents only
 
-- **Parent session = orchestrator.** All other roles = subagents via the **Workflow tool**
-  (build→adversarial-review pipelines). NEVER direct `Agent(subagent_type:'ta-...')`; wrap even
-  1 task in a 1-item Workflow. Personas = `.claude/agents/ta-*.md` (`tools:` frontmatter = hard
-  allowlist); persona registry loads from session cwd — bare-root sessions use the
-  `.claude/agents` symlink → `main/.claude/agents`; if `agentType:'ta-*'` errors "not found",
-  fall back to `general-purpose` + inline the persona clauses.
+- **Parent session = orchestrator.** All other roles use Codex's built-in collaboration
+  subagents. NEVER invoke headless `codex exec`, Anthropic/Claude, OpenRouter, or another
+  external model CLI for repository work (DL-98).
+- Personas in `.claude/agents/ta-*.md` are reference material only. Adapt useful domain clauses
+  into plain-text built-in-agent prompts; do not invoke Claude workflows or depend on persona
+  output schemas.
 - **Orchestrator NEVER writes production Rust/TS.** Plans, routes, dispatches, audits agent
-  output vs real tool-call stream, transitions state, commits. Writes ONLY governance/docs,
-  config, task records.
-- **Work tracking = built-in Task tools** (TaskCreate/TaskUpdate/TaskList).
-- **Auto-advance**; STOP only for: design fork docs can't resolve · hard blocker ·
-  destructive/outward action (push, PR, remote delete) · QA verdict needing human ruling.
-- Adversarial review = parallel pair (proof ∥ falsification) after EVERY dispatch. Audit the
-  tool-call stream — self-reported "pass" is not authoritative; stream missing required
-  edits/tests = didn't happen → re-dispatch. Read TOON audits (`.claude/agent-audits/*.toon`)
-  before accepting verdicts. Zero graphify-first calls = process violation. **Known subagent
-  failure mode: StructuredOutput stub ("test"/"a"/"b" placeholders) — check every structured
-  result for stub values; stub = re-dispatch with anti-stub clause.**
+  output against real files/diffs/test output, transitions state, commits. Writes ONLY
+  governance/docs, config, task records.
+- **Work tracking = built-in plan/task tools.**
+- For the §0-NOW pending chain, STOP and hand back after every green pushed checkpoint.
+  Also stop for: design fork docs cannot resolve · hard blocker · destructive/outward action
+  outside the approved checkpoint flow · QA verdict needing human ruling. WF-4 G12 is the
+  mandatory stop + major handoff; never auto-advance past it.
+- Adversarial review = parallel pair (proof ∥ falsification) after EVERY dispatch. Self-reported
+  "pass" is not authoritative: parent verifies real bytes, diffs, and named test/probe output;
+  missing required edits/tests = did not happen → re-dispatch. Zero graphify-first calls =
+  process violation. Builders return plain text; do not give them output schemas (K5).
 - Personas/tiers:
 
 ```toon
@@ -217,23 +218,21 @@ personas[5]{role,rs,fe}:
   qa-falsification,ta-rs-qa-falsification,ta-fe-qa-falsification
   builder,ta-rs-builder,ta-fe-builder
   closeout,ta-closeout,ta-closeout
-build_tiers[3]{tier,use}:
-  opus,"DEFAULT (persona floor): builders, proof QA, closeout; falsification on ROUTINE units (+ sol LOW lens)"
-  fable,"planning/decomposition, falsification on RISKY units (storage/GDD/MCP contract, concurrency, invariants) — ALWAYS paired w/ sol HIGH lens; design forks, cross-unit synthesis, milestone review"
-  BANNED,"NEVER sonnet, haiku, or luna — no exceptions (DL-81; supersedes old haiku/sonnet rows)"
-codex_lens[2]{model,use}:
-  sol,"falsification lens (codex exec): reasoning HIGH on RISKY units (MANDATORY — opus-vs-opus blind spot), LOW on routine units"
-  terra,"review/consult lens: reasoning HIGH default; use opus instead when the unit is small"
-hylla_internal_agent_tiers[2]{task,model}:
-  summaries,"terra or opus @ LOW reasoning (enrichment summary passes)"
-  "concepts/dedup/ingest/e2e-testing","terra or opus @ HIGH or XHIGH reasoning by corpus/unit size"
+codex_tiers[2]{model,use}:
+  sol,"DEFAULT built-in subagent: LOW|MEDIUM routine; HIGH complex planning/build/review; RISKY proof+falsification each HIGH minimum; XHIGH only for concurrency/authority/storage invariants or unresolved architecture"
+  terra,"ONLY simple, bounded, low-risk tasks at LOW|MEDIUM; never RISKY planning/build/proof/falsification"
+risky_gate[3]{leg,model,requirement}:
+  proof,sol,"independent built-in subagent, HIGH minimum"
+  falsification,sol,"independent built-in subagent, HIGH minimum; attack the class, not the instance"
+  probe,executed,"real behavior/infra probe; byte-verify every Sol finding before action"
 research_tiers[2]{tier,use}:
-  opus,"DEFAULT + FLOOR (sonnet floor KILLED, DL-81): version checks, doc lookups, multi-source research, comparisons with a rec"
-  fable,"CONSEQUENCE-triggered: output lands in docs/DEPENDENCIES.md, SPEC, or a dev ruling"
+  sol,"default; effort proportional to consequence and source complexity"
+  terra,"simple bounded lookup only; output cannot directly ratify an architectural or dependency ruling"
 ```
 
-Planner RECOMMENDS tier; orch RATIFIES at dispatch; no self-escalation. `effort` orthogonal.
-Research dispatches ALWAYS pass explicit `model:`. Anti-fabrication clauses
+Planner RECOMMENDS effort; orch RATIFIES at dispatch; no self-escalation. Dispatches ALWAYS
+pass explicit `model:` and `reasoning_effort:`; when overriding either, use `fork_turns:
+"none"` or a bounded positive count, never full-history inheritance. Anti-fabrication clauses
 (tool-call-per-claim / quote-actual / verify-existence / block-not-invent / self-audit)
 mandatory in every research spawn at every tier.
 
@@ -241,21 +240,24 @@ mandatory in every research spawn at every tier.
 
 Orchestrator = SOLE actor for history/state-mutating git (commit, push, add/stage, merge,
 rebase, reset, checkout, branch, tag, stash, restore, mv). Subagents: read-only git
-(diff/status/log/show) — unconditional, overrides any spawn instruction. Enforcement:
-`.claude/hooks/subagent_gate.py` + persona allowlists + spawn clauses + orch stream audit.
+(diff/status/log/show) — unconditional, overrides any spawn instruction. For built-in Codex
+subagents this is enforced by explicit spawn clauses + orchestrator stream/diff audit.
+`.claude/hooks/subagent_gate.py` and persona allowlists apply only to the historical Claude
+runtime; they are defense-in-depth for that runtime, not enforcement for Codex collaboration.
 Never push without explicit request. Commit format: conventional `type(scope): message`,
 subject-line ONLY, ≤~72 chars, lowercase except proper nouns/acronyms; doesn't fit = split.
 
 ## 7. Code understanding — GRAPHIFY-FIRST (HARD RULE)
 
-`graphify-out/graph.json` = repo knowledge graph, MANDATORY first stop. Order: (1) graphify MCP
-(`graph_stats` → `query_graph` → walk) to LOCATE, then Read real bytes — graph augments, never
-replaces bytes; (2) live Rust via rust-analyzer LSP + Grep/Glob + Read; (3) external semantics
-via Context7 + docs.rs vs pinned versions; (4) bage node contract = `HYLLA_NODE_CONTRACT.md` in
-bage repo @main. Prefer `rg` (add `--no-ignore` for gitignored targets).
+`graphify-out/graph.json` = repo knowledge graph, MANDATORY first stop. With installed graphify
+0.9.11, use `graphify query "<question>"`, `graphify path`, or `graphify explain` to LOCATE,
+then read real bytes — graph augments, never replaces bytes. Next: live Rust via rust-analyzer
+LSP + `rg`/Read; external semantics via primary pinned-version docs; bage node contract =
+`HYLLA_NODE_CONTRACT.md` in bage repo @main. Prefer `rg` (add `--no-ignore` for ignored targets).
 
-**Freshness:** orch refreshes via `/graphify . --update` (a) after EVERY commit, (b) before
-dispatching any wave when tracked files are newer than graph.json. MCP hot-reloads on mtime.
+**Freshness:** orch runs `graphify update .` (a) after EVERY commit, (b) before dispatching any
+wave when tracked files are newer than graph.json. The graph is file-backed and consumers
+re-read it after update.
 Hylla = the PRODUCT — never the agents' code-understanding tool.
 
 ## 8. Rust development rules
@@ -282,9 +284,10 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   pan/zoom/select/expand nav at real corpus scale (thousands of nodes), never empty/fixture
   states; research real React/WebGL graph stacks FIRST and pick best — right deps > small
   bundle (size-limit bump authorized); never port the old Solid renderer. **Renderer RULED =
-  `@cosmos.gl/graph@3.3.0` GPU (DL-95/96; sigma.js failed the §9 2s-at-65k camera bar — measured,
-  reproduced 3×). Swap in progress: FE3a projection landed; FE3b-d = GraphCanvas rewrite (FE3b
-  MEASURES camera<2s or FINDING+STOP).**
+  `@cosmos.gl/graph@3.3.0` GPU (DL-95/96). The prior session reported sigma.js missing the
+  §9 2s-at-65k camera bar but preserved no raw capture, so FE3b must re-measure against the
+  live devserver. Swap in progress: FE3a projection landed; FE3b→FE3c→FE3d is serial on
+  GraphCanvas (FE3b MEASURES camera<2s or FINDING+STOP; never relax the budget).**
 - Keep terax's JS size-limit budgets enforced in `app/` CI.
 
 ## 10. Architecture map (per-crate; invariants inline)
@@ -301,7 +304,7 @@ crates[24]{crate,role,invariants_gotchas}:
   hylla-concept,"concept extract/refine/cross-artifact, analogy prefilter+verdict","ONE concept node per slug at corpus scope; corpus sentinel single-sourced (U2); per-model thresholds"
   hylla-llm,"Embedder/ChatModel/AnalogyJudge traits + openai-compat adapter; fence + prompt registry (E1)","client MUST set timeouts (Q5); auth = {auth_mode,key_env_var,base_url}; fence_untrusted() clause-before-fence ⟪HYLLA_DATA⟫; per-type templates, NO generic fallback"
   hylla-search,"FTS/vector/community projections, batched-BFS shortest_path, rerank","SearchHit.score adapter-defined; weighted rerank (veracity·trust·activation+UCB) lands here; activation side-table owned here, NEVER via apply()"
-  hylla-findings,"SARIF ingest","serde-typed; validate() before use; fuzz pending (AF1)"
+  hylla-findings,"SARIF ingest","serde-typed; validate() before use; AF1 fuzz harness + named corpus + stable smoke landed; sustained campaign remains future evidence"
   hylla-checks,"graph checks (zizmor fixture = real 1.26.1 capture) + tier-2 pairing checks (S3a)","GraphCheck impls: resource acquire/release pairing, lock balance, spawn hygiene — containment-presence only (CFG = AF9), findings-never-verdicts, RAII FP honesty in reasons[]"
   hylla-deps,"dependency graph surfaces","cross-surface JOIN posture"
   hylla-gdd,"GDD edit leg (whole leg lives here — NO separate hylla-edit crate): two-phase dual-write coordinator, region anchors","xxHash64 anchor contract vs bage; rollback swallow has why-comment; G0 inventory scopes completion; gdd.rs next_version per-edit mint = superseded BUG — Phase A interim until G6/G9: live-graph leg, typed contained-arm error, PROBE4 fixed, PROBE5 un-ignored per F2"
@@ -319,23 +322,17 @@ crates[24]{crate,role,invariants_gotchas}:
   app/,"terax fork (Tauri v2 + React 19), excluded from workspace","hylla crates consumed as path deps from src-tauri; keep LICENSE+attribution; size-limit budgets stay"
 ```
 
-Active sequencing = `docs/HANDOFF_NEXT_SESSION.md` §2; unit specs/tracks =
+Active sequencing = `docs/HANDOFF_NEXT_SESSION.md` §0-NOW; unit specs/tracks =
 `docs/MVP_EXECUTION_PLAN.md`.
 
 ## 11. Known gotchas
 
 - Homebrew `rust` shadows rustup → `xtask ci` fails "llvm-tools-preview not found"; check
   `which rustc` for `(Homebrew)`; workaround `PATH="$HOME/.cargo/bin:$PATH"`.
-- graphify `detect_incremental` reports `deleted=0` even after deletions — pass deleted paths
-  manually as `prune_sources`; shrink guard (#479) on doc consolidation → verify delta then
-  `force=True`.
-- Persona registry loads from session cwd — bare-root sessions need `.claude/agents` symlink
-  (exists); `ta-*` not found → general-purpose + inlined clauses.
-- Subagent StructuredOutput stub failure ("test" placeholders) — verify + re-dispatch.
+- graphify incremental extraction can under-report deletions; after a deletion/refactor,
+  inspect the rebuilt delta and use `graphify update . --force` only when the shrink is
+  expected and byte-verified.
 - React 19 strict-mode double-mounts (terax-inherited FE); SolidJS-era notes are obsolete.
-- codex `--json`+`--output-schema` broken w/ MCP active (#15451); claude isolation =
-  `--bare -p --settings --mcp-config` (needs API key); omp auto-inherits ~/.claude+~/.codex MCP
-  on first run — seed clean profile FIRST.
 - `pkill -f` kills other sessions — track exact PIDs. Single-line Bash only (multi-line params
   trigger prompts; payloads → file + execute). No wall-clock estimates — work-volume metrics
   only.
@@ -352,7 +349,7 @@ Active sequencing = `docs/HANDOFF_NEXT_SESSION.md` §2; unit specs/tracks =
 
 ## 13. Recovery after session restart
 
-1. `git status` + `git log --oneline -20`. 2. `TaskList`. 3. Re-read HYLLA.md +
+1. `git status` + `git log --oneline -20`. 2. Read the current built-in plan state.
+3. Re-read HYLLA.md + `docs/HANDOFF_NEXT_SESSION.md` §0-NOW +
 `docs/MVP_EXECUTION_PLAN.md` + `docs/DEFERRED.md` + `docs/DEPENDENCIES.md`.
-4. `cargo xtask ci` to confirm green. Memory at
-`~/.claude/projects/<encoded-cwd>/memory/MEMORY.md` = standing rules + handoff.
+4. Refresh Graphify, then run the appropriate quiet-tree gate before pushing.

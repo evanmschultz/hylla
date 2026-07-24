@@ -409,3 +409,15 @@ only. Fix lane: C-class corpus-privilege gate rides G14-C (D4); P-class = refuse
 bound binding (ingest is orch/consumer-harness surface by design). Also recorded: Wm write-band
 ceiling enforcement is a shared FN but per-tool INVOCATION (band only known post-resolve) — the Wm
 name-inventory lock is the tripwire; a call-graph lock is not structurally expressible today.
+
+## AF32 · concept summary simultaneous-MISS race is last-committer, not first-writer (re-audit 2026-07-23, DL-98)
+`hylla-concept::handlers::submit::submit_concepts` searches first and converges on one
+canonical summary-home node, but two concurrent callers can both observe MISS and issue
+blind writes; the later apply wins. `crates/hylla-concept/src/handlers/submit.rs` documents
+this residual explicitly. DL-92 incorrectly called the stronger
+first-writer-wins TOCTOU class fixed. The E6 product shape still has one queryable home, so
+this is routed rather than silently redefined. A standalone decision/probe gate before E7b
+must choose and prove either
+(a) atomic create-if-absent/CAS semantics that preserve the first grounded summary, or
+(b) removal of the first-writer guarantee with explicitly accepted last-commit-writer semantics.
+Do not close AF32 with another pre-write read; the decision must survive simultaneous MISS.

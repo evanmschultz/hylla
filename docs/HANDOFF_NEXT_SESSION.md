@@ -1,69 +1,113 @@
 # HANDOFF — next session (2026-07-23 · Group F waves 1-5 landed · resume = §0-NOW)
 
-## 0-NOW. RESUME 2026-07-23 (supersedes §0a below until pushed-sha reconciled)
+## 0-NOW. RESUME 2026-07-23 (permanently supersedes the archived remainder)
 
-**STATE**: main HEAD = `7f93648`, tree CLEAN, **PUSHED** (`git status -sb` = `## main...origin/main`),
-**CI GREEN on the pushed sha** (run 30005867958), workspace `--all-features` last green 2295/2295,
-graphify FRESH (14,526 nodes, doc-audited 2026-07-23). BATCH `214e43e..7f93648` = this session's
-Group-F work (Em4a-e · E4a/b + E4C-0 · E6 · E7a · TOPK-ORD · FE2a-f · Q3 · AF1 · HsWire · MOD1 ·
-FE3a + cosmos dep). Nothing push-pending. Gate discipline (keep): run the §6b 4-partition
+**STATE**: audited baseline `122d887`, latest code commit `7f93648`; main was CLEAN, PUSHED, and
+equal to origin/main before this docs-only reconciliation. CI GREEN at both code HEAD
+(run 30005867958) and audited baseline (run 30064599096): workspace `--all-features` =
+2295 passed / 17 skipped. Graphify refreshed at `122d887` with graphify 0.9.11; the prior
+14,526 count was stale extractor output, and the checkpoint must refresh again after commit.
+The prior
+`214e43e..7f93648` batch attribution was false: several listed units landed before `214e43e`;
+use DL-89..98 plus `git log` for exact unit commits. No implementation changes are pending
+in the working tree. Gate discipline (keep): run the §0-GATE **6-partition**
 `--all-features` gate FOREGROUND on a QUIET tree only — concurrent-builder gates false-timeout
 (DL-80 class, seen 3× this session).
 
-**LANDED since 214e43e (committed, gate+push pending)**: Em4a-e model-settings surface (config
+**LANDED + PUSHED + CI-GREEN (exact commits in DL-89..97 / git log)**: Em4a-e model-settings surface (config
 DTO→MCP orch-only tools w/ AuthorityClass::Sm→tauri+devserver seam→client→panel) · E4a dim-as-
 parameter (capability-activation, EMBEDDING_DIM killed) · E4b WG6 embedding windows + port
-upsert w/ node-existence guard · E6 concept extract-ready feed + summary home + done marker ·
+upsert w/ node-existence guard · E6 concept extract-ready feed + summary home + done marker
+(serialized convergence; AF32 is the simultaneous-MISS residual) ·
 E7a refine core (RefineOp compile→pure plan + ConceptAlias + alias-aware resolve) · TOPK-ORD
 (pre-existing top_k ORDER-BY-distance + real-score bug FIXED) · FE2a-c slim graph_view wire
-projection (97MB→28.6MB) · FE2D allowCors repair · FE2e/f async build + FA2-defer/LOD (mount
-24s→8s) · Q3 size gate @38MiB (DL-90) · AF1 SARIF fuzz · HsWire skill seed seam · MOD1 NodeCore
+projection · FE2D allowCors repair · FE2e/f async build + FA2-defer/LOD (the prior session
+reported material mount improvement but preserved no raw perf capture) · Q3 size gate @38MiB
+(DL-90) · AF1 SARIF fuzz · HsWire skill seed seam · MOD1 NodeCore
 Default. Authority hardening: Wm/WgS/Sm funnels + enforce_write_band_ceiling + shadow-branch gate
-+ inventory locks. Decisions DL-83..96. Residuals AF29-31. Sol HIGH ran every risky batch;
-convergence 3-4 fix rounds each; every finding byte-verified.
+and inventory locks. Decisions DL-83..98. Residuals AF29-32. Before the DL-97 outage, Sol HIGH
+ran every risky batch with byte-verified convergence rounds; E4C-0's documented Opus+probe
+exception is recorded below.
 
 **TWO DEV FORKS RULED (DL-95/96)**:
-- **Renderer = cosmos GPU**: sigma.js CANNOT hit §9 2s camera at 65k (measured 2.0-2.3s wheel,
-  reproduced 3×). SWAP to `@cosmos.gl/graph@3.3.0` (MIT; NOT deprecated @cosmograph/cosmos;
-  @cosmograph/react wrapper CC-BY-NC RULED OUT → imperative). Deck FE3a→FE3d (DL-96). Orch adds
-  the dep to app/ before FE3a. FE3b MEASURES camera<2s or FINDING+STOP.
-- **NodeCore field-growth = Default** (MOD1 landed) + a MECHANICAL 138-literal sweep is still
-  needed for E4C-0's new field (Default doesn't erase exhaustive literals; DL-96 caveat).
+- **Renderer = cosmos GPU**: the prior session reported sigma.js missing §9's 2s camera bar at
+  65k, but preserved no raw capture; FE3b must re-measure against the live devserver. SWAP to
+  `@cosmos.gl/graph@3.3.0` (MIT; not the deprecated `@cosmograph/cosmos`;
+  `@cosmograph/react` wrapper CC-BY-NC RULED OUT → imperative). Deck FE3a→FE3d (DL-96).
+  The dependency and FE3a projection are landed. FE3b MEASURES camera<2s or FINDING+STOP.
+- **NodeCore field-growth = Default** (MOD1 landed). E4C-0's exhaustive-literal sweep also
+  landed; a4ac5ad added 114 field lines. The earlier 138 figure was a planning-time occurrence
+  estimate, not the final diff count.
 
-**LANDED 2026-07-23 (committed, gate+push pending)**: E4C-0 (embedding_rejected field +
-storage plumbing + graft-carryforward defense + 115-literal sweep — 7d15cc9 logic + a4ac5ad
+**LANDED + PUSHED 2026-07-23**: E4C-0 (embedding_rejected field +
+storage plumbing + graft-carryforward defense + 114-added-literal sweep — 7d15cc9 logic + a4ac5ad
 sweep; opus-falsifier PROBE caught the graft gap: stale structural apply_cas reverted a
-concurrently-set true, fixed to graft the flag forward like veracity, 294/294) · FE3a cosmos
+concurrently-set true, fixed to graft the flag forward unconditionally like enrichment,
+294/294) · FE3a cosmos
 projection layer (54f9789 — toCosmos.ts, verified against installed 3.3.0 .d.ts, size-0 fold =
 0 dropped, 7/7 vitest) · @cosmos.gl/graph@3.3.0 dep added (91f4cc8, DEPENDENCIES.md).
 
-**ADVERSARIAL-LENS OUTAGE (2026-07-23 — READ BEFORE RESUMING RISKY UNITS)**: both DL-81-mandated
-RISKY falsifiers went DOWN mid-session — **fable** hit its Fable-5 usage limit; **sol/codex**
-returns 401 (refresh-token-already-used; scratch auth.json re-copy does NOT fix — needs
-`codex login` / fresh ~/.codex/auth.json). Opus falsification also hit the K5 StructuredOutput
-cap (recovered E4C-0's finding manually from the agent transcript). E4C-0 shipped on opus-
-falsifier + EXECUTED PROBE + targeted fix (adequate). BUT the remaining chain is RISKY-heavy —
-E4C-1, E7b/c, and especially FE3b (cosmos camera MEASUREMENT, make-or-break) NEED fable + sol
-HIGH per DL-81. DO NOT push RISKY units through on opus-only — below the ratified bar. Restore
-BOTH lenses (dev re-auths codex; fable credits reset) before resuming the RISKY chain. ROUTINE
-units (FE3a-class) can proceed opus + probe meanwhile.
+**AGENT POLICY RE-RULED (DL-98 — READ BEFORE DISPATCH)**: repository work uses ONLY built-in
+Codex collaboration subagents; headless `codex exec`, Anthropic/Claude/Fable/Opus, OpenRouter,
+and other external model CLIs are forbidden. The prior Fable-credit outage is therefore no
+longer a dispatch gate. Built-in Sol HIGH availability was demonstrated by the independent
+proof and falsification reviewers during this docs checkpoint. RISKY =
+independent built-in Sol proof + falsification agents at HIGH minimum plus an executed probe;
+byte-verify every finding. Vary Sol effort to task complexity. Terra is ONLY for simple,
+bounded, low-risk work and never a RISKY leg. Builders return plain text. Historical model/tool
+recipes below record what prior sessions did; they are NOT executable instructions and DL-98
+with AGENTS.md and HYLLA.md §5 supersedes them prospectively.
 
-**NEXT DISPATCH (once lenses restored)**: E4C-1 (ingest embed stage — the 0-embeddings fix,
-consumes E4C-0's field for reject persistence) · E7b→E7c (refine handler+MCP, conform authority
-+ wm-lock update) · FE3b-d (cosmos — FE3b MEASURES camera<2s at 65k or FINDING+STOP; deck DL-96)
-· EM2B (split op) · Q4 (cli feature matrix) · Em4f (settings playwright lock) · E8 (cross-
-artifact). → **WF-4 G12 dogfood = MANDATORY STOP + MAJOR HANDOFF** (all above green).
-WF-8 Luna capstone = FINAL.
+**NEXT DISPATCH (after this docs checkpoint is green-pushed and handed back)**: E4C-1 (ingest
+embed stage — the 0-embeddings fix, consumes E4C-0's field for reject persistence) ·
+**AF32 standalone decision/probe gate** (before E7b: choose atomic create-if-absent/CAS vs
+explicitly accepted last-commit-writer semantics; do not fold an unbounded race fix into E7b)
+→ E7b→E7c (refine handler+MCP, conform authority and wm-lock update) ·
+FE3b→FE3c→FE3d (serial on GraphCanvas; FE3b MEASURES camera<2s at 65k against the live
+devserver or FINDING+STOP; never relax the budget; deck DL-96) · EM2B (split op) · Q4
+(cli feature matrix) · Em4f (settings playwright lock) · E8 (cross-artifact).
+
+**EXECUTION STRUCTURE**: mostly parallel lanes =
+`E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3b→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`.
+Within-lane arrows are strict serial dependencies. E8 waits for E7c and its cross-artifact
+prerequisites. Serialize only integration collisions discovered during file-real planning
+(known likely fences: E4C-1/Q4 CLI+Cargo; E7c/EM2B MCP registry). Every RISKY unit that adds
+a NodeCore field or touches more than four files splits before builder dispatch.
+Then **WF-4 G12 dogfood = MANDATORY STOP + MAJOR HANDOFF** (all above green).
+Anything after G12, including the historical WF-8/Luna plan, is outside current authorization
+and must be re-ruled under DL-98; do not run Luna or any Anthropic model.
 
 **METHOD LESSONS (2026-07-23, keep)**: (1) NEVER run the workspace gate concurrent with an
 active builder wave — false global-timeout every time; gate only on a quiet tree. (2) RISKY
 units with NodeCore-field-adds or >4 files: SPLIT at PLAN time (E4C/E7 over-scoped → 2 lost
-build cycles; planners' own decks flagged the file counts). (3) sol/fable falsifiers keep
+build cycles; planners' own decks flagged the file counts). (3) adversarial falsifiers keep
 finding the SAME class one function up (Wm bypass, shadow leg, Split self-ref) — force the
 repo-wide sweep + inventory-lock, don't patch the instance. (4) graphify doc-consolidation
-shrink-guard trips on DL-log re-extract → verify delta doc-sourced then force=True.
+shrink-guard trips on DL-log re-extract → verify the shrink against bytes, then use
+`graphify update . --force` only when expected.
+
+## 0-GATE. CURRENT QUIET-TREE PRE-PUSH GATE
+
+Run only after all builders/reviewers are idle and no other Cargo process is active:
+
+1. `cargo xtask env-guard`, `cargo fmt --all -- --check`, and
+   `cargo clippy --all-targets --all-features --workspace -- -D warnings`.
+2. `cargo nextest run --workspace --all-features --no-run`
+3. Foreground, serially for N=1..6:
+   `cargo nextest run --workspace --all-features --partition count:N/6 --test-threads=8 --no-fail-fast`
+4. `cargo xtask coverage` and `cargo xtask size`; a reported SKIP is not a false pass.
+5. Run any affected non-Rust gates. The orchestrator
+   commits, runs `graphify update .` after every commit, refreshes this handoff after every
+   workflow, then pushes and pins CI. Use `git add -N` on exact untracked files before any
+   diff review; subagents never stage.
 
 ---
+
+# ARCHIVE — NON-EXECUTABLE SESSION HISTORY BELOW
+
+> Everything below this marker records earlier sessions. Old START HERE/STANDING DIRECTIVES,
+> model tiers, headless commands, workflow sequencing, and Luna plans MUST NOT be executed.
+> Current authority is AGENTS.md + HYLLA.md + §0-NOW/§0-GATE above + DL-98.
 
 # HANDOFF — next session (2026-07-21c · MAJOR · WF-2/3/5 COMPLETE + WF-6 partial · §0a below = HISTORICAL)
 
