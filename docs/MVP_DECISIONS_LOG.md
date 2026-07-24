@@ -2425,3 +2425,52 @@ JSON/traces/screenshots are fully audited before any affected suite starts. Acce
 captured six-JSON aggregate without retained trace/screenshot audit is the alternative and
 is not recommended. FE3c remains blocked; no retry, green, gate, push, or CI claim is
 authorized without a developer ruling. The strict `<2000ms` contract is unchanged.
+
+## DL-108 · isolated durable FE3b evidence + affected locks = GREEN locally (dev + orch + Sol HIGH, 2026-07-24)
+The developer approved DL-107's recommended canonical-only output directory and one exact
+rerun. Commit `b8d73ce` routes canonical Playwright artifacts to ignored
+`.hylla/fe3b-evidence`, outside the default `app/test-results` clearing path, without
+weakening any runner, fixture, renderer, movement, or strict `<2000ms` guard.
+
+At clean `b8d73ce`, a fresh copy of the ruled 283,066,368-byte schema-30 fixture
+(`c452637f571235357050cb167d71722f5a82fd0e9a0de1ffcbff55c1bb2be4c0`)
+produced three headed hardware-rendered pairs:
+
+- repeat 0: wheel 31.0ms; drag 28.2ms;
+- repeat 1: wheel 33.6ms; drag 37.4ms;
+- repeat 2: wheel 33.8ms; drag 28.4ms.
+
+All six JSONs are complete, user-driven, camera-moving, and strictly below 2s. Raw head is
+179,128 nodes / 72,896 edges; declaration/summary/rendered/HUD/runtime counts are all
+65,275. Hardware is ANGLE Metal on Apple M2 Max; Cosmos is exact 3.3.0 with dist SHA
+`a8c437f67129e758b6fd025a5c64ec9702e7594f977e5d34ada3ac8c4b67cbaf`.
+The live copy retained the exact fixture size/SHA and empty WAL/journal/SHM sidecars.
+
+The durable set contains exactly 28 files: `.last-run.json`; six primary + six attached
+measurement JSONs; six primary + six attached screenshots; three traces. Independent Sol
+HIGH proof and falsification audited the JSON invariants, trace endings, screenshot classes,
+and an independent `.hylla/fe3b-evidence-b8d73ce` snapshot. Both trees have 28 files and
+`diff -qr` is clean. The canonical source fixture remains exact.
+
+Affected locks used a separate canonical copy seeded through the real `--seed-fixture`
+ingest path, never the canonical measurement DB. That invocation exposed and corrected
+mobile artifact-picker interception, mobile single/double-click discrimination, and a stale
+fixed-page pagination assumption. Commit `9c53a28` contains the five-file correction. The
+final headed, one-worker affected command passed 37 and intentionally skipped 23, excluding
+only the already-completed canonical camera test. Typecheck, focused Vitest, and the
+7,126-module production build pass. FE3b is GREEN locally; FE3c is unblocked. The strict
+budget remains unchanged.
+
+Audit also repaired two unrelated gate defects in separate commits: `1d6cdb4` keeps
+CodeMirror out of the eager settings entry by lazy-loading the existing Prompt editor;
+`0da9bbf` appends Playwright E2E to Vitest's exclusions while preserving Vitest defaults.
+Full Vitest is 53 files / 424 passed / 3 skipped; eager-budget is 2/2; live Prompt
+Playwright is 15/15 across three viewports. These repairs do not complete pending Em4f.
+Whole-tree Biome formatting still has pre-existing unrelated drift and remains an explicit
+finding. Nested app CI blockers pass lint (114 configured warnings, exit 0), typecheck,
+Vitest, and build. Total-client size is 1.68MB gzipped, 123.11kB over the pre-Cosmos 1.56MB
+limit; FE3d still owns Sigma removal and the measured rebaseline. Local Node 26.5.0 crashes
+the advisory compiler-health tool inside `yargs` before source analysis; nested CI pins
+Node 24 and marks that step continue-on-error. Advisory knip reports the existing vendored
+inventory including FE3d-pending Sigma packages. No Rust quiet-tree gate, push, or CI-green
+claim is made by this entry.

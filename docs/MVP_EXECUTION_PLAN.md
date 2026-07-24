@@ -23,7 +23,7 @@ active_units[13]{unit,status,dependency_or_gate}:
   E7b,PENDING,"strictly after AF32"
   E7c,PENDING,"strictly after E7b; wm inventory lock + authority funnels"
   FE3a,LANDED,"cosmos projection + verified @cosmos.gl/graph@3.3.0 pin"
-  FE3b,FINDING_STOP,"DL-107: six exact live samples passed at 28.5–49.6ms with all captured JSON invariants green, but a subsequent affected-suite launch erased canonical JSON/trace/screenshot files before complete independent artifact audit; isolated output-path remediation + rerun ruling required"
+  FE3b,LANDED_LOCAL,"DL-108: isolated durable output; six exact live samples 28.2–37.4ms at 65,275; 28/28 evidence files independently audited; headed affected locks 37 passed / 23 intentional skips; awaiting checkpoint gate/push"
   FE3c,PENDING,"strictly after FE3b"
   FE3d,PENDING,"strictly after FE3c; remove Sigma packages + measured size rebaseline (test seam moved to FE3b-B so FE3b can be green)"
   EM2B,PENDING,"atomic branch-pinned split ChangeSet"
@@ -33,7 +33,7 @@ active_units[13]{unit,status,dependency_or_gate}:
 ```
 
 Execution lanes:
-`AF32→E7b→E7c` ∥ `FE3b-A→FE3b-B1→FE3b-B2→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`;
+`E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`;
 E4C-1 reject-capable wiring may proceed; its split-policy integration waits for the
 ChangeSet-producing EM2B structural core;
 E8 starts when E7c and its named cross-artifact prerequisites are green, without waiting for

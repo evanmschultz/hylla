@@ -17,13 +17,13 @@
 > **Active implementation checkpoint (2026-07-24; non-product execution overlay):**
 > `docs/HANDOFF_NEXT_SESSION.md` §0-NOW and `docs/MVP_EXECUTION_PLAN.md` §0-A are the
 > completion/sequencing authorities. Pending lanes are
-> `AF32→E7b→E7c` ∥ `FE3b-A→FE3b-B1→FE3b-B2→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`, with E4C-1
+> `E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`, with E4C-1
 > staged through reject-capable ingest wiring before its split-policy integration waits on the
 > ChangeSet-producing EM2B split core; E8 starts
 > after E7c and its named cross-artifact prerequisites without waiting for unrelated lanes.
-> G12 waits for every lane plus E8 and is the mandatory stop + major handoff. FE3b must measure
-> camera <2s at the live-devserver exact 65,275-declaration view or FINDING+STOP; the budget is never
-> relaxed. Runtime orchestration is intentionally outside this product contract:
+> G12 waits for every lane plus E8 and is the mandatory stop + major handoff. FE3b's required
+> camera `<2s` measurement at the live-devserver exact 65,275-declaration view passed under
+> DL-108; the budget is never relaxed. Runtime orchestration is intentionally outside this product contract:
 > `AGENTS.md` governs Codex and `CLAUDE.md` governs Claude Code.
 > FE3b hit that stop in DL-103 when current devserver startup migrated the legacy fixture.
 > DL-104 now ratifies the audited, versioned post-E4C-0 fixture
@@ -31,10 +31,11 @@
 > schema/data counts, restart idempotence, size, and SHA. DL-105's exact Vite resolver
 > correction selects `gl-bench`'s shipped ESM entry without changing the verified Cosmos
 > 3.3.0 bytes or this measurement contract. DL-106's single config-backed repeat authority
-> landed at `021c960`. DL-107's next run measured six exact live samples at 28.5–49.6ms,
-> all strictly under 2s, but a later Playwright launch erased the canonical output directory
-> before complete independent trace/screenshot audit. The retained-evidence gate remains
-> stopped; another run requires a developer ruling and an isolated canonical output path.
+> landed at `021c960`. DL-107's erased-output stop was resolved by DL-108: canonical output
+> moved outside Playwright's default clearing path; clean `b8d73ce` measured six exact live
+> samples at 28.2–37.4ms and retained 28/28 independently audited artifacts. The subsequent
+> headed affected suite passed 37 with 23 intentional skips. FE3b is green locally and FE3c
+> is unblocked; the checkpoint still requires the quiet-tree gate and push.
 >
 > **Gate evidence scope:** the `20ee7e4` docs checkpoint repeated env-guard/fmt/clippy, six
 > foreground partitions (2295 passed), coverage 94.73%, full-CLI size 36.77/38 MiB, and

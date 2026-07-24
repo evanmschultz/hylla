@@ -85,7 +85,7 @@
 | typescript | 6.0.3 | TS 6.0 line — pinned for the Solid FE; re-verify vs app/ terax toolchain before relying on it |
 | @playwright/test | 1.61.1 | drives a browser, NOT the Tauri WebView (see e2e note) |
 | tauri-driver | 2.0.6 | WebDriver proxy for real Tauri e2e |
-| **@cosmos.gl/graph** | **3.3.0** | **Ruled FE3 renderer; installed and exact-pinned. FE3b performance proof is still mandatory.** |
+| **@cosmos.gl/graph** | **3.3.0** | **Ruled FE3 renderer; installed and exact-pinned. FE3b proof landed locally under DL-108; the strict gate remains mandatory.** |
 | sigma | 3.0.3 | Superseded renderer; still installed only until FE3d removes it |
 | graphology | 0.26.0 | Retained semantic graph authority for `toGraphology`/`useFold`; Cosmos consumes its typed-array projection |
 | ~~@cosmograph/cosmos~~ | ~~1.3.0~~ | Deprecated predecessor; ruled out — do not use |
@@ -177,9 +177,9 @@ gix-commit-capability-check wf_84e072c8-f09).
 - **Pkg:** `@cosmos.gl/graph = "3.3.0"` (npm dist-tag `latest`, released 2026-07-12 per FE3 research, >72h clear; MIT).
 - **Source:** https://registry.npmjs.org/@cosmos.gl/graph · https://github.com/cosmosgl/graph
 - **Advisory status (verified 2026-07-23):** ZERO — OSV npm query returns empty `{}`.
-- **Why:** sigma.js CANNOT hit §9 2s camera budget at 65k nodes (CPU per-frame render ceiling, DL-94 measured); cosmos = GPU force-graph (luma.gl 9.3.6 WebGL2 engine) moving render off CPU. Ruled DL-95/96.
+- **Why:** the prior session reported sigma.js missing §9's 2s camera budget at 65k but retained no raw capture; Cosmos was ruled as the GPU remeasurement path (luma.gl 9.3.6 WebGL2 engine). Ruled DL-95/96.
 - **Deprecation avoided:** `@cosmograph/cosmos` DEPRECATED ("moved to @cosmos.gl/graph"); do NOT use. `@cosmograph/react` wrapper = CC-BY-NC-4.0 (non-commercial) + peer react≤18 → RULED OUT; drive the imperative `Graph` class from React 19 refs directly.
 - **Deps pulled:** @luma.gl/core+engine 9.3.6, d3-zoom/d3-drag, gl-matrix, dompurify. Resolved into app/pnpm-lock.yaml.
 - **Compat:** requires WebGL2. macOS WKWebView OK; Linux WebKitGTK DMABUF flaky on NVIDIA/Wayland → `WEBKIT_DISABLE_DMABUF_RENDERER=1` workaround + fail-loud [role=alert] on init failure.
-- **Size:** ~167KB gz added, ~100-140KB net after sigma removal (FE3d) — size-limit bump pre-authorized (§9, DL-95); re-derive at FE3d w/ measured delta.
-- **PERF UNPROVEN:** vendor claims 100k-1M nodes but no published FPS table — FE3b MEASURES camera<2s at 65k on real hardware; miss = FINDING+STOP, never relax.
+- **Size:** current total client JS is 1.68MB gzipped, 123.11kB over the pre-Cosmos 1.56MB limit while Sigma remains installed. FE3d removes Sigma and owns the measured rebaseline; no estimate is accepted as the final delta.
+- **PERF PROVEN LOCALLY (DL-108):** the exact live 65,275-declaration view measured six headed hardware samples at 28.2–37.4ms; 28/28 durable evidence artifacts and the 37-pass / 23-intentional-skip affected suite were independently audited. The strict `<2s` contract remains unchanged.

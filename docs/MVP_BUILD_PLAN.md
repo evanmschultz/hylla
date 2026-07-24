@@ -8,15 +8,14 @@
 > Codex, `CLAUDE.md` for Claude Code).
 >
 > Current pending execution:
-> `AF32→E7b→E7c` ∥ `FE3b-A→FE3b-B1→FE3b-B2→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`.
+> `E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`.
 > E4C-1 reject-capable wiring may proceed under DL-101; its split-policy integration waits for
 > the ChangeSet-producing EM2B structural core. E8 starts
 > after E7c and named prerequisites; G12 waits for all lanes plus E8 and is the mandatory
-> stop + major handoff. FE3b must measure the live
-> exact 65,275-declaration camera path <2s or FINDING+STOP; never relax the budget. Do not dispatch from the old
-> waves below.
+> stop + major handoff. FE3b's strict live exact-65,275 camera prerequisite is green locally
+> under DL-108; the budget remains immutable. Do not dispatch from the old waves below.
 >
-> **FE3b FINDING+STOP (2026-07-24, DL-103):** local renderer/test commit `a66cd3e`
+> **HISTORICAL FE3b FINDING+STOP (2026-07-24, DL-103; resolved by DL-108):** local renderer/test commit `a66cd3e`
 > is static/adversarial green, but the real devserver migrates the ruled exact DB on startup
 > (adds E4C-0 `embedding_rejected`, schema version 29→30), changing its SHA before any camera
 > sample. **RESOLVED FOR REATTEMPT by DL-104 developer ruling:** the deliberately versioned
@@ -25,10 +24,12 @@
 > `docs/fixtures/FE3B_E4C0_FIXTURE.json`. DL-105 separately resolves Vite 8 choosing
 > `gl-bench`'s non-ESM browser file via an exact alias to its shipped ESM entry, with Cosmos
 > 3.3.0 bytes unchanged. DL-106's developer-approved single config-backed repeat authority
-> landed at `021c960`. **DL-107 FINDING+STOP:** the next exact run measured six live camera
+> landed at `021c960`. **HISTORICAL DL-107 FINDING+STOP:** the next exact run measured six live camera
 > samples at 28.5–49.6ms, all strictly under 2s with every JSON invariant green, but a later
 > affected-suite launch erased the default Playwright output before complete independent
-> trace/screenshot audit. Durable evidence is not green; developer ruling required.
+> trace/screenshot audit. **RESOLVED by DL-108:** isolated canonical output retained 28/28
+> independently audited artifacts; the exact rerun measured 28.2–37.4ms and the headed
+> affected suite passed 37 with 23 intentional skips. FE3b is green locally; gate/push pending.
 
 # Orchestrator rulings (2026-07-07, pre-wave-1; historical)
 

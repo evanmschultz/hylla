@@ -50,11 +50,12 @@ exception is recorded below.
 
 **TWO DEV FORKS RULED (DL-95/96)**:
 - **Renderer = cosmos GPU**: the prior session reported sigma.js missing §9's 2s camera bar at
-  65k, but preserved no raw capture; FE3b must re-measure against the live devserver's exact
-  65,275-declaration view. SWAP to
+  65k, but preserved no raw capture; FE3b therefore re-measured against the live devserver's
+  exact 65,275-declaration view. SWAP to
   `@cosmos.gl/graph@3.3.0` (MIT; not the deprecated `@cosmograph/cosmos`;
   `@cosmograph/react` wrapper CC-BY-NC RULED OUT → imperative). Deck FE3a→FE3d (DL-96).
-  The dependency and FE3a projection are landed. FE3b MEASURES camera<2s or FINDING+STOP.
+  The dependency, FE3a projection, and DL-108 FE3b measurement are locally landed; all six
+  exact samples pass the immutable `<2s` gate.
 - **NodeCore field-growth = Default** (MOD1 landed). E4C-0's exhaustive-literal sweep also
   landed; a4ac5ad added 114 field lines. The earlier 138 figure was a planning-time occurrence
   estimate, not the final diff count.
@@ -78,7 +79,54 @@ never continue on Opus alone. Builders return plain text in both runtimes. Histo
 below remain non-executable except where `CLAUDE.md` deliberately restores them under current
 stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
 
-**CURRENT CHECKPOINT (2026-07-24; EVIDENCE-RETENTION FINDING+STOP; NOT GREEN/PUSHED)**:
+**CURRENT CHECKPOINT (2026-07-24; FE3b GREEN LOCALLY; NOT YET PUSHED)**:
+The developer approved DL-107's isolated evidence-path recommendation. Commit `b8d73ce`
+routes canonical output to ignored `.hylla/fe3b-evidence` while preserving every runner,
+fixture, renderer, movement, and strict `<2000ms` guard. At clean `b8d73ce`, a fresh copy of
+`fe3b-e4c0-schema30-v1` produced three headed hardware-rendered pairs / six camera samples:
+
+- repeat 0: wheel 31.0ms; drag 28.2ms;
+- repeat 1: wheel 33.6ms; drag 37.4ms;
+- repeat 2: wheel 33.8ms; drag 28.4ms.
+
+Every measurement is `phase=complete`, user-driven, camera-moving, and strictly `<2000ms`.
+The raw graph head is 179,128 nodes / 72,896 edges; declaration, summary, rendered, HUD,
+and Cosmos runtime counts are exactly 65,275. Rendering is hardware ANGLE Metal on Apple
+M2 Max; Cosmos is exact 3.3.0 / `a8c437…cbaf`. The isolated DB stayed 283,066,368 bytes at
+SHA `c452637f571235357050cb167d71722f5a82fd0e9a0de1ffcbff55c1bb2be4c0`,
+with stable open device/inode and no WAL/journal/SHM sidecars.
+
+Durable evidence is complete: 28 files = `.last-run.json`, six primary measurement JSONs,
+six attached JSON copies, six primary screenshots, six attached screenshot copies, and
+three traces. Independent Sol HIGH proof and falsification audited the JSON invariants,
+trace endings, screenshot classes, and an independent
+`.hylla/fe3b-evidence-b8d73ce` snapshot; both trees contain 28 files and `diff -qr` is
+clean. The canonical source fixture remains exact at `c452637…be4c0`.
+
+Affected locks ran headed against a separate canonical copy seeded through the real
+`--seed-fixture` ingest path; the canonical measurement evidence and DB were not reused or
+mutated. The audit corrected mobile artifact-picker interception, mobile single/double-click
+discrimination, and a stale fixed-page pagination assertion at `9c53a28`. The final headed
+one-worker affected run passed 37 and intentionally skipped 23, with zero failures; it
+excludes only the completed canonical camera test. Typecheck, focused Vitest, and the
+7,126-module production build pass. FE3b is GREEN locally under DL-108; FE3c is unblocked.
+
+Two unrelated app-gate defects found during the audit were repaired separately: `1d6cdb4`
+lazy-loads the Prompts editor so CodeMirror is not eager in the settings entry; `0da9bbf`
+preserves Vitest's default exclusions while excluding Playwright E2E specs. Full app unit
+results are 53 files / 424 passed / 3 skipped; eager-budget is 2/2; live Prompt settings is
+15/15 across mobile/tablet/desktop. This does not complete pending Em4f. Whole-tree
+`pnpm run format:check` still reports pre-existing Biome drift in unrelated app files; do
+not claim that sub-gate green until reconciled. The actual nested app CI blocking commands
+pass through lint (114 configured warnings, exit 0), typecheck, 53-file Vitest, and build.
+The total-client size check is 1.68MB gzipped, 123.11kB above its pre-Cosmos 1.56MB limit;
+this is the explicit FE3d Sigma-removal + measured-rebaseline gate, not an FE3b waiver.
+The advisory compiler-health command crashes before source analysis only under local
+Node 26.5.0 (`yargs` CJS/ESM); nested CI pins Node 24 and marks it continue-on-error.
+Advisory knip also reports the pre-existing vendored-app inventory, including the
+FE3d-pending Sigma packages. No Rust quiet-tree gate or push has yet run for this stack.
+
+**HISTORICAL DL-103..107 STOP CHAIN (resolved by DL-108; retained for provenance)**:
 FE3b production and test
 bytes are committed locally at `a66cd3e` and static/adversarial checks pass. The original
 exact-fixture stop was resolved by DL-104. DL-106's runner self-fail was then resolved by the
@@ -153,7 +201,7 @@ interrupted/skipped, so it is not an affected-lock result.
 Both backend and orphaned Vite listeners are stopped. The isolated DB remains byte-canonical
 with no WAL/journal/SHM sidecars. Do not call FE3b green from the captured aggregate alone.
 
-**BLOCKED NEXT ACTION**: developer must rule DL-107's evidence-retention remediation and
+**HISTORICAL BLOCKED ACTION (resolved by DL-108)**: developer had to rule DL-107's evidence-retention remediation and
 authorize any new canonical run. Recommended remediation: in canonical mode, configure
 Playwright `outputDir` to an ignored path outside `app/test-results` (for example
 `../.hylla/fe3b-evidence`), retain every existing measurement gate, and complete independent
@@ -161,7 +209,7 @@ JSON/trace/screenshot audit before launching affected locks. Alternative: accept
 six-JSON aggregate without retained trace/screenshot audit; not recommended. Do not edit,
 retry, or dispatch FE3c before the ruling. The `<2000ms` budget is unchanged.
 
-**NEXT DISPATCH AFTER THIS CHECKPOINT IS EVENTUALLY GREEN**: E4C-1 (ingest
+**NEXT DISPATCH AFTER THIS CHECKPOINT IS GREEN-PUSHED**: E4C-1 (ingest
 embed stage — the 0-embeddings fix, consumes E4C-0's field for reject persistence; see the
 plan-time blockers immediately below) ·
 **AF32 standalone atomic decision/probe gate** (before E7b: existing first-grounded-summary
@@ -169,9 +217,8 @@ authority selects atomic create-if-absent/CAS; no product/spec byte accepts last
 so that alternative would require a new developer ruling and contract removal; never add a
 second pre-read)
 → E7b→E7c (refine handler+MCP, conform authority and wm-lock update) ·
-FE3b→FE3c→FE3d (serial on GraphCanvas; FE3b MEASURES camera<2s at the exact 65,275
-declaration view against the live
-devserver or FINDING+STOP; never relax the budget; deck DL-96) · EM2B (split op) · Q4
+FE3c→FE3d (serial on GraphCanvas; FE3b's strict exact-65,275 live prerequisite is green
+under DL-108 and is never relaxed or retroactively reinterpreted) · EM2B (split op) · Q4
 (cli feature matrix) · Em4f (settings playwright lock) · E8 (cross-artifact).
 
 **PLAN-TIME RULINGS (approved 2026-07-24; DL-101)**:
@@ -200,7 +247,7 @@ devserver or FINDING+STOP; never relax the budget; deck DL-96) · EM2B (split op
   owns a seam migration that FE3b requires to be green.
 
 **EXECUTION STRUCTURE**: mostly parallel lanes =
-`AF32→E7b→E7c` ∥ `FE3b-A→FE3b-B1→FE3b-B2→FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`;
+`E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`;
 E4C-1 may land through reject-capable wiring, while its split-policy integration waits for
 the EM2B structural core.
 Within-lane arrows are strict serial dependencies. E8 waits for E7c and its cross-artifact

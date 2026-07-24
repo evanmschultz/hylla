@@ -259,17 +259,17 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   states; research real React/WebGL graph stacks FIRST and pick best — right deps > small
   bundle (size-limit bump authorized); never port the old Solid renderer. **Renderer RULED =
   `@cosmos.gl/graph@3.3.0` GPU (DL-95/96). The prior session reported sigma.js missing the
-  §9 2s-at-65k camera bar but preserved no raw capture, so FE3b must re-measure against the
-  live devserver's exact 65,275-declaration view. Swap in progress: FE3a projection landed;
-  FE3b-A→FE3b-B1→FE3b-B2→FE3c→FE3d is serial on
-  GraphCanvas (FE3b MEASURES camera<2s or FINDING+STOP; never relax the budget). DL-103's
+  §9 2s-at-65k camera bar but preserved no raw capture. FE3b therefore re-measured against
+  the live devserver's exact 65,275-declaration view; the strict budget was never relaxed.
+  FE3a and FE3b are locally landed; FE3c→FE3d remains serial on GraphCanvas. DL-103's
   legacy-fixture migration stop is resolved for reattempt by DL-104's developer-ratified
   versioned post-E4C-0 fixture. DL-105 also resolves Vite 8 selecting `gl-bench`'s UMD
   browser entry by explicitly selecting that dependency's shipped ESM entry. DL-106's
-  config-backed repeat authority landed at `021c960`. DL-107 records six exact live camera
-  samples at 28.5–49.6ms, all strictly under 2s, but a subsequent affected-suite launch
-  erased the default Playwright output before complete independent trace/screenshot audit;
-  FE3b remains FINDING+STOP on durable evidence, not performance.**
+  config-backed repeat authority landed at `021c960`. DL-107's erased-output stop was
+  resolved by DL-108's isolated durable path: clean `b8d73ce` retained 28/28 audited
+  artifacts and measured six exact live camera samples at 28.2–37.4ms, all strictly under
+  2s; the headed affected suite then passed 37 with 23 intentional skips. FE3b is green
+  locally; FE3c→FE3d remains serial on GraphCanvas.**
 - Keep terax's JS size-limit budgets enforced in `app/` CI.
 
 ## 10. Architecture map (per-crate; invariants inline)
