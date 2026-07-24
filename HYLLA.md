@@ -266,7 +266,9 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   legacy-fixture migration stop is resolved for reattempt by DL-104's developer-ratified
   versioned post-E4C-0 fixture. DL-105 also resolves Vite 8 selecting `gl-bench`'s UMD
   browser entry by explicitly selecting that dependency's shipped ESM entry; the camera
-  result remains unmeasured.**
+  result remains unmeasured. DL-106 records that the authorized reattempt self-stopped at
+  runner provenance before navigation/input because Playwright's CLI repeat override is not
+  reflected in worker-visible `testInfo.project.repeatEach`; no retry is authorized.**
 - Keep terax's JS size-limit budgets enforced in `app/` CI.
 
 ## 10. Architecture map (per-crate; invariants inline)

@@ -78,10 +78,11 @@ never continue on Opus alone. Builders return plain text in both runtimes. Histo
 below remain non-executable except where `CLAUDE.md` deliberately restores them under current
 stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
 
-**CURRENT CHECKPOINT (2026-07-24; FIXTURE/PREFLIGHT GREEN; REATTEMPT NOT YET RUN/PUSHED)**:
+**CURRENT CHECKPOINT (2026-07-24; RUNNER FINDING+STOP; NOT GREEN/PUSHED)**:
 FE3b production and test
-bytes are committed locally at `a66cd3e` and static/adversarial checks pass, but the mandatory
-live camera measurement did not start because its exact-fixture precondition failed. The work
+bytes are committed locally at `a66cd3e` and static/adversarial checks pass. The original
+exact-fixture stop was resolved by DL-104, but the single authorized canonical run then
+self-failed at DL-106's repeatEach runner guard before navigation, input, or timing. The work
 was split by file reality into FE3b-A (three production files), FE3b-B1
 (three navigation/scale specs plus the locked package command), and FE3b-B2 (durable
 graph/search specs; its correction round also added only the narrow data-only point-position
@@ -104,18 +105,36 @@ Its ignored local binary is `.hylla/dogfood-fe3b-e4c0.db`; its tracked manifest 
 283,066,368-byte SHA-256
 `c452637f571235357050cb167d71722f5a82fd0e9a0de1ffcbff55c1bb2be4c0`;
 a second normal startup was byte-idempotent, and live API audit returned raw head 179,128
-plus declaration view 65,275/65,275. Do not call FE3b green until the reattempt's six live
-samples and affected live Playwright locks pass. A subsequent fresh Vite 8.0.16 preflight
+plus declaration view 65,275/65,275. Do not call FE3b green until a newly authorized
+canonical run's six live samples and affected live Playwright locks pass. A subsequent fresh
+Vite 8.0.16 preflight
 byte-reproduced another real blocker before measurement: package-field resolution selected
 `gl-bench@1.0.42`'s UMD `browser` file, which has no default ESM export required by Cosmos.
 DL-105's one-file exact alias selects the same package's shipped `gl-bench.module.js`.
 Independent Sol HIGH review passed forced fresh optimization through the real graph module
 chain, TypeScript, and a 7,126-module production build; the verified Cosmos 3.3.0 dist hash
-and all measurement bytes are unchanged.
+and all measurement bytes are unchanged. Those bytes plus the manifest-bound harness/docs
+are locally committed at `a84165c` and `083b497`; Graphify was refreshed after each.
 
-**NEXT ACTION**: Graphify-refresh this checkpoint, then run the exact six-sample camera gate
-once against a fresh copy of `fe3b-e4c0-schema30-v1`. Any precondition miss or duration
-`>=2000ms` remains FINDING+STOP; never relax or retry-to-green.
+The single authorized reattempt then ran the exact package command at clean `083b497`.
+Playwright scheduled three instances with repeat indices 0/1/2, but all three stopped at
+`runner-precondition`: the harness required worker-visible `testInfo.project.repeatEach === 3`,
+while Playwright 1.61.1 applies the CLI `--repeat-each=3` override only later to scheduler
+state and leaves that public project field at its configured default `1`. Every evidence
+record has the correct committed manifest, fixture hash, listener PID/open inode, one worker,
+zero retries, headed browser, and null input/baseline/final/probe fields. Trace audit confirms
+no navigation, exact-view load, wheel, drag, probe arm, or camera timing occurred. This is a
+harness self-fail, not a renderer performance result; FE3b remains unmeasured. The isolated
+DB still hashes
+`c452637f571235357050cb167d71722f5a82fd0e9a0de1ffcbff55c1bb2be4c0`,
+has no WAL/journal/SHM sidecars, and both backend/Vite listeners are stopped.
+
+**BLOCKED NEXT ACTION**: developer must rule the DL-106 remediation and authorize any new
+canonical run. Recommended remediation: make canonical `repeatEach: 3` config-backed under
+`HYLLA_FE3B_CANONICAL_RUN=1`, remove the redundant CLI flag, and retain the existing
+worker-visible guard so scheduling and evidence share one authority. Alternative: keep the
+same config-backed value plus the redundant CLI flag. Do not edit/retry or dispatch FE3c
+before the ruling; the `<2000ms` budget and every other gate remain unchanged.
 
 **NEXT DISPATCH AFTER THIS CHECKPOINT IS EVENTUALLY GREEN**: E4C-1 (ingest
 embed stage — the 0-embeddings fix, consumes E4C-0's field for reject persistence; see the

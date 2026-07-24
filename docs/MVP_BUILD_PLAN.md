@@ -24,7 +24,10 @@
 > produced identical bytes; normal restart is byte-idempotent; tracked manifest:
 > `docs/fixtures/FE3B_E4C0_FIXTURE.json`. DL-105 separately resolves Vite 8 choosing
 > `gl-bench`'s non-ESM browser file via an exact alias to its shipped ESM entry, with Cosmos
-> 3.3.0 bytes unchanged. The camera result itself is still unmeasured.
+> 3.3.0 bytes unchanged. **DL-106 FINDING+STOP:** the authorized run scheduled repeat indices
+> 0/1/2 but a false runner guard expected the CLI repeat override in worker-visible config;
+> all stopped before navigation/input/timing. Camera remains unmeasured; developer ruling
+> required before harness correction or another run.
 
 # Orchestrator rulings (2026-07-07, pre-wave-1; historical)
 

@@ -2352,3 +2352,33 @@ build passed with 7,126 modules. Cosmos remains exactly 3.3.0 and its installed 
 SHA-256 remains
 `a8c437f67129e758b6fd025a5c64ec9702e7594f977e5d34ada3ac8c4b67cbaf`.
 The camera gate and strict `<2000ms` contract are untouched and still unmeasured.
+
+## DL-106 · Playwright CLI-repeat provenance self-fail = FINDING+STOP (orch + Sol HIGH, 2026-07-24)
+After DL-104/105 and the manifest-bound harness were committed at clean `083b497`, the single
+authorized canonical command ran against a fresh copy of `fe3b-e4c0-schema30-v1`. Playwright
+scheduled exactly three test instances: persisted repeat indices are 0, 1, and 2; every retry
+index is 0. All three stopped at `runner-precondition` with
+`non-canonical runner: repeatEach=1`.
+
+This is a byte-proven harness self-fail, not a camera-budget result. Playwright 1.61.1 builds
+worker-visible `testInfo.project.repeatEach` from project/config/default state (1), then
+applies the CLI `--repeat-each=3` override later only to runner scheduling and suite cloning.
+The harness incorrectly required the worker-visible field to reflect that CLI-only override.
+All three JSON records contain the exact committed manifest, canonical fixture hash, correct
+listener PID/argv/open DB device+inode, headed desktop project, one worker, and zero retries,
+but `inputDelta`, `baselineCamera`, `finalCamera`, and `probe` are null. Independent trace
+audit found no navigation, graph-view load, wheel, drag, camera arm, or timed sample. The
+drag context is created only after wheel returns, so it was never created. The three blank
+evidence screenshots are byte-identical.
+
+The backend and Vite servers were stopped. The isolated DB remains 283,066,368 bytes with
+SHA-256
+`c452637f571235357050cb167d71722f5a82fd0e9a0de1ffcbff55c1bb2be4c0`
+and no WAL/journal/SHM sidecars. Recommended correction is one repeat authority:
+`playwright.config.ts` sets `repeatEach: 3` only when
+`HYLLA_FE3B_CANONICAL_RUN=1`, the package script removes redundant `--repeat-each=3`, and the
+existing worker-visible guard remains. The alternative keeps the same config-backed value
+plus the redundant CLI flag. Because DL-104 authorized only one reattempt and every
+unavailable/precondition miss is a stop, neither correction nor another canonical run is
+authorized without a new developer ruling. FE3c remains blocked and the strict `<2000ms`
+contract is unchanged.
