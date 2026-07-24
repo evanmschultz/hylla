@@ -2382,3 +2382,46 @@ plus the redundant CLI flag. Because DL-104 authorized only one reattempt and ev
 unavailable/precondition miss is a stop, neither correction nor another canonical run is
 authorized without a new developer ruling. FE3c remains blocked and the strict `<2000ms`
 contract is unchanged.
+
+## DL-107 · six camera timings pass; canonical artifact retention lost = FINDING+STOP (dev + orch + Sol HIGH, 2026-07-24)
+The developer approved DL-106's recommended single repeat authority and one new canonical
+run. Commit `021c960` sets Playwright `repeatEach: 3` only under
+`HYLLA_FE3B_CANONICAL_RUN=1`, removes the redundant CLI repeat flag, and retains the
+worker-visible guard. Independent Sol HIGH proof and falsification confirmed canonical
+collection is exactly three paired tests, ordinary/CI collection remains one repetition,
+and every other runner pin is unchanged.
+
+At clean `021c960`, a fresh canonical fixture copy and real backend produced graph head
+179,128/72,896. The exact package command exited 0: three paired tests passed in 40.7s,
+yielding six first-camera samples. Captured timings were:
+
+- repeat 0: wheel 49.5999999642ms; drag 37.8000000119ms;
+- repeat 1: wheel 33.6999999881ms; drag 28.5ms;
+- repeat 2: wheel 32.7999999523ms; drag 29.5ms.
+
+All were user-driven, camera-moving, and strictly `<2000ms`. Every captured JSON was complete
+with retry 0, worker 1, configured repeats 3, exact clean HEAD/manifest, raw 179,128,
+declaration/summary/rendered/HUD/runtime 65,275, hardware ANGLE Metal on Apple M2 Max,
+Cosmos 3.3.0 / dist SHA `a8c437…cbaf`, correct loopback origin, listener PID 35711 holding
+the exact DB device+inode, stable pre/post DB SHA `c452637…be4c0`, empty sidecars, and no
+console/page/attachment errors.
+
+The performance result passed; retained-evidence verification did not. Before the two
+independent auditors completed all trace streams and screenshot classes, the orchestrator
+launched the affected non-camera Playwright suite. Playwright startup cleared the shared
+default `app/test-results` directory, deleting all six primary JSONs plus six attached JSON
+copies, all six primary screenshots plus six attached screenshot copies, and three trace
+archives. The auditors had already captured the complete six-JSON aggregate and confirmed
+all files existed, but could not finish trace/screenshot hash and stale-file-separation
+audit. The affected suite was immediately interrupted; its one timed-out test and
+interrupted/skipped remainder are not a valid affected-lock result.
+The backend and orphaned Vite process were stopped. The isolated DB remains canonical and
+has no WAL/journal/SHM sidecars.
+
+This is FINDING+STOP on durable proof, not a camera-budget miss. Recommended remediation is a
+canonical-only Playwright `outputDir` outside `app/test-results`, under ignored `.hylla`
+(for example `../.hylla/fe3b-evidence`), followed by a newly authorized exact run whose
+JSON/traces/screenshots are fully audited before any affected suite starts. Accepting the
+captured six-JSON aggregate without retained trace/screenshot audit is the alternative and
+is not recommended. FE3c remains blocked; no retry, green, gate, push, or CI claim is
+authorized without a developer ruling. The strict `<2000ms` contract is unchanged.

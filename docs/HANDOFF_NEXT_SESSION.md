@@ -78,11 +78,11 @@ never continue on Opus alone. Builders return plain text in both runtimes. Histo
 below remain non-executable except where `CLAUDE.md` deliberately restores them under current
 stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
 
-**CURRENT CHECKPOINT (2026-07-24; RUNNER FINDING+STOP; NOT GREEN/PUSHED)**:
+**CURRENT CHECKPOINT (2026-07-24; EVIDENCE-RETENTION FINDING+STOP; NOT GREEN/PUSHED)**:
 FE3b production and test
 bytes are committed locally at `a66cd3e` and static/adversarial checks pass. The original
-exact-fixture stop was resolved by DL-104, but the single authorized canonical run then
-self-failed at DL-106's repeatEach runner guard before navigation, input, or timing. The work
+exact-fixture stop was resolved by DL-104. DL-106's runner self-fail was then resolved by the
+developer-approved single config-backed repeat authority at `021c960`. The work
 was split by file reality into FE3b-A (three production files), FE3b-B1
 (three navigation/scale specs plus the locked package command), and FE3b-B2 (durable
 graph/search specs; its correction round also added only the narrow data-only point-position
@@ -116,7 +116,7 @@ chain, TypeScript, and a 7,126-module production build; the verified Cosmos 3.3.
 and all measurement bytes are unchanged. Those bytes plus the manifest-bound harness/docs
 are locally committed at `a84165c` and `083b497`; Graphify was refreshed after each.
 
-The single authorized reattempt then ran the exact package command at clean `083b497`.
+The first authorized reattempt ran the exact package command at clean `083b497`.
 Playwright scheduled three instances with repeat indices 0/1/2, but all three stopped at
 `runner-precondition`: the harness required worker-visible `testInfo.project.repeatEach === 3`,
 while Playwright 1.61.1 applies the CLI `--repeat-each=3` override only later to scheduler
@@ -129,12 +129,37 @@ DB still hashes
 `c452637f571235357050cb167d71722f5a82fd0e9a0de1ffcbff55c1bb2be4c0`,
 has no WAL/journal/SHM sidecars, and both backend/Vite listeners are stopped.
 
-**BLOCKED NEXT ACTION**: developer must rule the DL-106 remediation and authorize any new
-canonical run. Recommended remediation: make canonical `repeatEach: 3` config-backed under
-`HYLLA_FE3B_CANONICAL_RUN=1`, remove the redundant CLI flag, and retain the existing
-worker-visible guard so scheduling and evidence share one authority. Alternative: keep the
-same config-backed value plus the redundant CLI flag. Do not edit/retry or dispatch FE3c
-before the ruling; the `<2000ms` budget and every other gate remain unchanged.
+The developer approved that recommendation. `021c960` makes canonical `repeatEach: 3`
+config-backed, removes the redundant CLI flag, and retains the worker-visible guard.
+Independent Sol HIGH proof/falsification passed. A new fresh-copy run at clean `021c960`
+then exited 0 with three paired tests / six camera samples:
+repeat 0 wheel 49.600ms + drag 37.800ms; repeat 1 wheel 33.700ms + drag 28.500ms;
+repeat 2 wheel 32.800ms + drag 29.500ms. Every captured JSON was `phase=complete`,
+user-driven, camera-moving, and strict `<2000ms`; raw head was 179,128 and
+declaration/summary/rendered/HUD/runtime counts were all 65,275; hardware was ANGLE Metal on
+Apple M2 Max; Cosmos was exact 3.3.0 / `a8c437…cbaf`; clean HEAD/manifest, backend origin,
+PID 35711/open device+inode, DB `c452637…be4c0`, sidecars, and pre/post bytes all passed;
+retries/errors/attachment errors were zero.
+
+The performance evidence therefore passed, but durable artifact verification did not. Before
+the two Sol HIGH auditors completed all trace/screenshot inspection, the orchestrator
+launched the affected non-camera Playwright suite. Playwright cleared its default
+`app/test-results` output at startup, deleting all six primary JSONs plus six attached JSON
+copies, all six primary screenshots plus six attached screenshot copies, and three trace
+archives. The auditors had captured all six JSON contents and timings, and had confirmed that
+the trace/screenshot set existed, but could not finish the complete file/trace hash audit.
+The affected suite was stopped immediately; its first test timed out and the remainder was
+interrupted/skipped, so it is not an affected-lock result.
+Both backend and orphaned Vite listeners are stopped. The isolated DB remains byte-canonical
+with no WAL/journal/SHM sidecars. Do not call FE3b green from the captured aggregate alone.
+
+**BLOCKED NEXT ACTION**: developer must rule DL-107's evidence-retention remediation and
+authorize any new canonical run. Recommended remediation: in canonical mode, configure
+Playwright `outputDir` to an ignored path outside `app/test-results` (for example
+`../.hylla/fe3b-evidence`), retain every existing measurement gate, and complete independent
+JSON/trace/screenshot audit before launching affected locks. Alternative: accept the captured
+six-JSON aggregate without retained trace/screenshot audit; not recommended. Do not edit,
+retry, or dispatch FE3c before the ruling. The `<2000ms` budget is unchanged.
 
 **NEXT DISPATCH AFTER THIS CHECKPOINT IS EVENTUALLY GREEN**: E4C-1 (ingest
 embed stage — the 0-embeddings fix, consumes E4C-0's field for reject persistence; see the

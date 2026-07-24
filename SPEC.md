@@ -30,9 +30,11 @@
 > `fe3b-e4c0-schema30-v1` as measurement authority. Its tracked manifest locks generation,
 > schema/data counts, restart idempotence, size, and SHA. DL-105's exact Vite resolver
 > correction selects `gl-bench`'s shipped ESM entry without changing the verified Cosmos
-> 3.3.0 bytes or this measurement contract. DL-106's authorized reattempt stopped at a
-> Playwright runner-provenance self-check before navigation, camera input, or timing; the
-> camera result remains unmeasured and another run requires a developer ruling.
+> 3.3.0 bytes or this measurement contract. DL-106's single config-backed repeat authority
+> landed at `021c960`. DL-107's next run measured six exact live samples at 28.5–49.6ms,
+> all strictly under 2s, but a later Playwright launch erased the canonical output directory
+> before complete independent trace/screenshot audit. The retained-evidence gate remains
+> stopped; another run requires a developer ruling and an isolated canonical output path.
 >
 > **Gate evidence scope:** the `20ee7e4` docs checkpoint repeated env-guard/fmt/clippy, six
 > foreground partitions (2295 passed), coverage 94.73%, full-CLI size 36.77/38 MiB, and

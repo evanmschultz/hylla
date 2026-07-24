@@ -23,7 +23,7 @@ active_units[13]{unit,status,dependency_or_gate}:
   E7b,PENDING,"strictly after AF32"
   E7c,PENDING,"strictly after E7b; wm inventory lock + authority funnels"
   FE3a,LANDED,"cosmos projection + verified @cosmos.gl/graph@3.3.0 pin"
-  FE3b,FINDING_STOP,"DL-106: authorized run scheduled repeat indices 0/1/2 but worker-visible project.repeatEach stayed config-default 1, so false runner guard stopped before navigation/input/timing; camera unmeasured; developer remediation + rerun ruling required"
+  FE3b,FINDING_STOP,"DL-107: six exact live samples passed at 28.5–49.6ms with all captured JSON invariants green, but a subsequent affected-suite launch erased canonical JSON/trace/screenshot files before complete independent artifact audit; isolated output-path remediation + rerun ruling required"
   FE3c,PENDING,"strictly after FE3b"
   FE3d,PENDING,"strictly after FE3c; remove Sigma packages + measured size rebaseline (test seam moved to FE3b-B so FE3b can be green)"
   EM2B,PENDING,"atomic branch-pinned split ChangeSet"

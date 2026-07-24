@@ -24,10 +24,11 @@
 > produced identical bytes; normal restart is byte-idempotent; tracked manifest:
 > `docs/fixtures/FE3B_E4C0_FIXTURE.json`. DL-105 separately resolves Vite 8 choosing
 > `gl-bench`'s non-ESM browser file via an exact alias to its shipped ESM entry, with Cosmos
-> 3.3.0 bytes unchanged. **DL-106 FINDING+STOP:** the authorized run scheduled repeat indices
-> 0/1/2 but a false runner guard expected the CLI repeat override in worker-visible config;
-> all stopped before navigation/input/timing. Camera remains unmeasured; developer ruling
-> required before harness correction or another run.
+> 3.3.0 bytes unchanged. DL-106's developer-approved single config-backed repeat authority
+> landed at `021c960`. **DL-107 FINDING+STOP:** the next exact run measured six live camera
+> samples at 28.5–49.6ms, all strictly under 2s with every JSON invariant green, but a later
+> affected-suite launch erased the default Playwright output before complete independent
+> trace/screenshot audit. Durable evidence is not green; developer ruling required.
 
 # Orchestrator rulings (2026-07-07, pre-wave-1; historical)
 

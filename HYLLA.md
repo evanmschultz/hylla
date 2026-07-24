@@ -265,10 +265,11 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   GraphCanvas (FE3b MEASURES camera<2s or FINDING+STOP; never relax the budget). DL-103's
   legacy-fixture migration stop is resolved for reattempt by DL-104's developer-ratified
   versioned post-E4C-0 fixture. DL-105 also resolves Vite 8 selecting `gl-bench`'s UMD
-  browser entry by explicitly selecting that dependency's shipped ESM entry; the camera
-  result remains unmeasured. DL-106 records that the authorized reattempt self-stopped at
-  runner provenance before navigation/input because Playwright's CLI repeat override is not
-  reflected in worker-visible `testInfo.project.repeatEach`; no retry is authorized.**
+  browser entry by explicitly selecting that dependency's shipped ESM entry. DL-106's
+  config-backed repeat authority landed at `021c960`. DL-107 records six exact live camera
+  samples at 28.5–49.6ms, all strictly under 2s, but a subsequent affected-suite launch
+  erased the default Playwright output before complete independent trace/screenshot audit;
+  FE3b remains FINDING+STOP on durable evidence, not performance.**
 - Keep terax's JS size-limit budgets enforced in `app/` CI.
 
 ## 10. Architecture map (per-crate; invariants inline)
