@@ -7,12 +7,14 @@
 > `docs/MVP_EXECUTION_PLAN.md` §0-A + `HYLLA.md` + the active runtime file (`AGENTS.md` for
 > Codex, `CLAUDE.md` for Claude Code).
 >
-> Current pending execution:
-> `E4C-1` ∥ `(AF32 ∥ CS1)→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
-> `PR1a→PR1b` ∥ `(PR1a ∥ CS1)→PR1c` ∥ `WF5C` ∥ `QJS1`.
+> Current pending execution (AF32 and QJS1 landed local-green under DL-115; checkpoint
+> push/CI pending):
+> `E4C-1` ∥ `CS1→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
+> `PR1a→PR1b` ∥ `(PR1a ∥ CS1)→PR1c` ∥ `WF5C`.
 > E4C-1 reject-capable wiring may proceed under DL-101; its split-policy integration waits for
 > the ChangeSet-producing EM2B structural core. E8 starts
-> after E7c and named prerequisites; QJS1 is a pre-G12 safety prerequisite. CS1's
+> after E7c and named prerequisites; QJS1's crash-band rejection is implemented and remains
+> a pre-G12 invariant. CS1's
 > identity/API/migration contract precedes E7b because E7a's landed refine core is
 > slug-addressed. PR1a implements M0 effective-prompt authority/provenance and non-concept
 > wiring; PR1b adds persisted paper/book/ebook kind plus real PDF/EPUB routing; PR1c waits for

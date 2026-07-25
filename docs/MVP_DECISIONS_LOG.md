@@ -2691,3 +2691,46 @@ forbidden successful mutations, and verifies the complete successful GDD-MCP-onl
 read→edit→commit stream in `audit.db`. G12 remains the mandatory stop + major handoff. This
 supersedes DL-41's Luna-specific quality recipe and old `dogfood.db` naming assumptions;
 Codex runtime policy remains `AGENTS.md`.
+
+## DL-115 · AF32 atomic initialization + QJS1 crash-band guard landed locally (orch, 2026-07-24)
+AF32 is implemented in core commit `09cab6d` plus handler-evidence commit `b7e4876`.
+The existing `apply_cas` intent set now has generic `InitializeContent` with explicit
+`Missing` and `Blank` expected states. The write is exactly one node and rejects edges,
+evictions, unrelated/multiple nodes, blank payload, working/preclosed payload, and expected
+state mismatch without writes. `Missing` requires zero physical history, so a closed concept
+cannot be reopened. `Blank` requires exactly the observed committed open trim-blank lineage
+and heals it in place while grafting enrichment, veracity, and `embedding_rejected`.
+`created=true` is returned only by the successful physical-MISS initializer.
+
+Real embedded-libsql probes use independent `LibsqlStorage::open_local(path)` handles.
+Storage-level simultaneous MISS and blank races each have exactly one winner; stale lineage,
+closed history, expected-state mismatch, and working/preclosed payloads prove zero-write
+rejection. Handler-level one-shot barriers prove both callers completed the same initial MISS
+or blank read before either write: simultaneous MISS yields exactly one actual
+`created=true`, the durable summary matches that winner, and both source artifacts have
+`expresses` edges; simultaneous blank yields zero created callers, one durable grounded
+winner, retained metadata, and both edges. The test-support mirror carries the same contract.
+Two independent Sol HIGH proof/falsification reviews converged after every finding was
+byte-confirmed and corrected.
+
+The review also found a real but future cross-scope invariant: E7b's zero-member prune can
+race a submit that adds `expresses`, allowing stale retirement or submission to a retired
+sense if the operations are not transactionally coordinated. AF32 does not claim that fixed.
+E7b planning must include a real concurrent probe and transactional design preventing both
+stale zero-member prune and submit-to-retired-sense success.
+
+QJS1 is implemented at `73d5b1b`. `HookRuntime::new` rejects the inclusive
+`1_970_000..=2_040_000` quickjs-ng host-crash band with typed
+`UnsafeMemoryLimit { limit, rejected_min, rejected_max }` after the existing 128 KiB floor
+check and before any allocator or runtime construction. Tests pin both endpoints, an
+interior value, both adjacent safe values, and the unchanged default. Two independent Sol
+HIGH reviews confirmed the sole constructor path, pre-allocation ordering, exact pinned
+`rquickjs`/quickjs-ng versions, and absence of exhaustive-match fallout.
+
+Parent evidence: fmt; AF32 storage 7/7, test-support 7/7, and handler 11/11; QJS1 focused
+1/1 and full workflow 211/211 with one intentional skip; and affected all-target/all-feature
+clippy all pass under rustup-first PATH in a separate target. An accidentally launched
+Homebrew/default-target run is excluded: compilation completed but its six `--list` children
+reproduced HK8's macOS `_dyld_start` discovery stall and were stopped before authoritative
+testing. Graphify was refreshed after all three code commits. Quiet workspace gate, docs
+commit, push, and exact-SHA CI remain pending; this entry makes no publication-green claim.

@@ -16,14 +16,16 @@
 
 > **Active implementation checkpoint (2026-07-24; non-product execution overlay):**
 > `docs/HANDOFF_NEXT_SESSION.md` §0-NOW and `docs/MVP_EXECUTION_PLAN.md` §0-A are the
-> completion/sequencing authorities. Pending lanes are
-> `E4C-1` ∥ `(AF32 ∥ CS1)→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
-> `PR1a→PR1b` ∥ `(PR1a ∥ CS1)→PR1c` ∥ `WF5C` ∥ `QJS1`, with E4C-1
+> completion/sequencing authorities. AF32 and QJS1 landed locally under DL-115; their
+> checkpoint quiet gate, push, and exact-SHA CI remain pending. Pending lanes are
+> `E4C-1` ∥ `CS1→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
+> `PR1a→PR1b` ∥ `(PR1a ∥ CS1)→PR1c` ∥ `WF5C`, with E4C-1
 > staged through reject-capable ingest wiring before its split-policy integration waits on the
 > ChangeSet-producing EM2B split core. CS1 establishes the identity/API/migration contract
 > before E7b extends E7a's landed slug-addressed refine core. E8 starts only after E7c and its
-> other named cross-artifact prerequisites without waiting for unrelated lanes. QJS1 is a pre-G12 safety
-> prerequisite. G12 waits for every lane plus E8 and is the mandatory stop + major handoff. FE3b's
+> other named cross-artifact prerequisites without waiting for unrelated lanes. QJS1's
+> landed rejection remains a pre-G12 safety invariant. G12 waits for every lane plus E8 and
+> is the mandatory stop + major handoff. FE3b's
 > camera `<2s` measurement at the live-devserver exact 65,275-declaration view passed under
 > DL-108. DL-110/DL-111 supersede prospective “immutable/never relax” speed and size
 > wording. Functionality, correctness, security, usable/visually sound UX, and useful
@@ -54,8 +56,8 @@
 > code commit `4a482b6`: delete takes the existing artifact/branch guard exclusively while
 > ordinary file legs remain shared. It is locally gate-green at 2,296/2,296 tests and does
 > not claim cross-process, external-writer, path-alias, or crash atomicity (AF34). Its
-> replacement CI run 30140582072 passed at audited handoff `08e7145`. No pending feature lane
-> above was started during this remediation.
+> replacement CI run 30140582072 passed at audited handoff `08e7145`. No then-pending feature
+> lane was started during that remediation; AF32/QJS1 began only afterward.
 > DL-113 reconciles dependency and test policy without weakening acceptance: dependency
 > downgrades require an explicit, evidence-backed, exactly pinned exception and revisit trigger;
 > semantic acceptance uses real adapters/models; faithful contract doubles, deterministic fault
@@ -63,6 +65,10 @@
 > primitives remain production-available. DL-113 also identifies the current one-node-per-slug
 > concept registry as bounded pre-CS1 behavior rather than a sound identity model for polysemy,
 > and promotes UB5's proven QuickJS host-crash band to QJS1 fail-loud validation before G12.
+> DL-115 implements AF32's exact-state `InitializeContent` CAS with real independent-libsql
+> simultaneous-MISS/blank proofs and QJS1's inclusive `1,970,000..=2,040,000` pre-allocation
+> rejection. E7b must still transactionally close the separately discovered
+> submit-vs-zero-member-prune race.
 > DL-114 adds split PR1a/b/c because the compiled prompt registry is not yet sufficient dogfood evidence:
 > current production bytes consume only its analogy-judge path, expose no book/ebook/document
 > prompt kind, and still phrase concept extraction around a stable slug. G12 therefore waits

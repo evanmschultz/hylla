@@ -42,9 +42,12 @@ its current evidence and the subsequent priority ruling are recorded below. Gate
 `--all-features` gate FOREGROUND on a QUIET tree only — concurrent-builder gates false-timeout
 (DL-80 class, seen 3× this session).
 
-The current docs-only authority checkpoint is `b566577..9f52fb7` (five commits, not yet
-pushed at this handoff edit). It reconciles DL-113, establishes DL-114, locks the exact
-legacy-deletion identity, and records 19 active rows including split PR1a/b/c and WF5C.
+The current docs-only authority checkpoint is the six commits from `b566577` through
+`e33a2bf`, pushed to `origin/main`. Exact GitHub Actions run 30145271790 is GREEN
+(lint 3m37s, nextest 9m35s) at full SHA
+`e33a2bfa59290c0eab1038dc4d8f414939c4d183`. It reconciles DL-113, establishes DL-114,
+locks the exact legacy-deletion identity, and records 19 active rows including split
+PR1a/b/c and WF5C.
 Two independent Sol HIGH reviews converged PASS against code and live dogfood bytes.
 Its authoritative quiet gate used rustup-first PATH (`cargo`/`rustc` 1.97.0): env-guard,
 fmt, clean-target all-target/all-feature clippy, a second brand-new-target standalone
@@ -52,6 +55,15 @@ all-feature `--no-run`, and six foreground partitions
 (411 + 398 + 384 + 375 + 368 + 360 = **2,296 passed**, 17 intentional skips). Coverage is
 **94.74% regions / 95.47% lines**; full CLI is **36.77 MiB / 38 MiB goal** and slim sidecar
 is the expected honest Q4-pending SKIP.
+
+The next bounded feature checkpoint is now committed locally: AF32 core `09cab6d`, AF32-B
+handler race evidence `b7e4876`, and QJS1 `73d5b1b`. Parent-focused evidence is GREEN:
+AF32 storage 7/7, storage-double self-test 7/7, real-libsql handler 11/11; QJS1 focused 1/1
+and full `hylla-workflow` 211/211 with one intentional skip; affected all-target/all-feature
+clippy and fmt pass. Graphify was refreshed after every commit and reports 13,826 nodes /
+36,701 edges. The quiet workspace gate, documentation commit, push, and exact-SHA CI are
+still pending and must precede any next feature dispatch. Do not call this checkpoint
+pushed or CI-green yet.
 
 Two local non-results are explicitly excluded. Codex's updated shell placed Homebrew Rust
 1.97.1 before rustup; that run exposed the mismatch when coverage could not see rustup's
@@ -153,17 +165,18 @@ stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
   inventory and read-only enforcement through a deterministic adapter-boundary canary; it
   does not depend on the model attempting nonexistent tools.
 
-**CURRENT CHECKPOINT (2026-07-24; FE3b GREEN; DL-112 CI-GREEN; DL-113/DL-114 DOCS
-CHECKPOINT LOCAL-GREEN, PUSH/CI PENDING)**:
+**CURRENT CHECKPOINT (2026-07-24; AF32 + QJS1 COMMITTED/FOCUSED-GREEN; QUIET GATE,
+PUSH, AND CI PENDING)**:
 Policy publication commit `4bfce56` reached `origin/main`, but its exact run 30138230310
 failed only the GDD delete/edit race named in **STATE** above. Do not call that run flaky:
 the failing `file_present=true node_open=false` state was reachable under the old lock
 topology. Commit `4a482b6` closes the bounded same-instance-and-clones race and is locally
 gate-green. Audited handoff correction `08e7145` and exact replacement run 30140582072 are
-pushed/green. The DL-113/DL-114 documentation checkpoint through `9f52fb7` is locally
-quiet-gate green as recorded above; this handoff-evidence edit must be committed,
-Graphify-refreshed, quiet-gated, pushed, and exact-CI verified before feature dispatch. No
-E4C-1/E7b/E7c/FE3c/EM2B/Q4/Em4f/CS1/PR1a/PR1b/PR1c/WF5C/QJS1/E8 feature unit has started.
+pushed/green. The DL-113/DL-114 documentation checkpoint through `e33a2bf` is pushed,
+Graphify-refreshed, quiet-gate green, and exact-SHA CI-green in run 30145271790 as recorded
+above. AF32 and QJS1 are the only feature units started since that checkpoint, with exact
+local evidence recorded above and in DL-115. No
+E4C-1/E7b/E7c/FE3c/EM2B/Q4/Em4f/CS1/PR1a/PR1b/PR1c/WF5C/E8 feature unit has started.
 
 The developer approved DL-107's isolated evidence-path recommendation. Commit `b8d73ce`
 routes canonical output to ignored `.hylla/fe3b-evidence` while preserving every runner,
@@ -327,23 +340,24 @@ regression telemetry, with future misses governed by DL-111.
 **NEXT DISPATCH AFTER THIS CHECKPOINT IS GREEN-PUSHED**: E4C-1 (ingest
 embed stage — the 0-embeddings fix, consumes E4C-0's field for reject persistence; see the
 plan-time blockers immediately below) ·
-**AF32 standalone atomic decision/probe gate** (before E7b: existing first-grounded-summary
-authority selects atomic create-if-absent/CAS; no product/spec byte accepts last-commit-writer,
-so that alternative would require a new developer ruling and contract removal; never add a
-second pre-read) ∥ **CS1 identity/API/migration gate** (before E7b because E7a is
+**CS1 identity/API/migration gate** (before E7b because E7a is
 slug-addressed; exact physical schema is a plan-time fork; implementation/proof also precedes
 E8's polysemous claim)
 → E7b→E7c (refine handler+MCP over the CS1 contract, conform authority and wm-lock update) ·
 FE3c→FE3d (serial on GraphCanvas; FE3b's exact-65,275 live measurement passed under DL-108;
 DL-110/DL-111 preserve the evidence but supersede prospective immutable speed/size gates) ·
 EM2B (split op) · Q4
-(cli feature matrix) · Em4f (settings playwright lock) · QJS1 (QuickJS crash-band rejection,
-before G12) · PR1a (M0 effective-prompt authority/provenance + non-concept wiring) → PR1b
+(cli feature matrix) · Em4f (settings playwright lock) · PR1a
+(M0 effective-prompt authority/provenance + non-concept wiring) → PR1b
 (persisted paper/book/ebook kind + real PDF/EPUB routing) · PR1c (after PR1a + CS1,
 sense-safe concept wiring); every RISKY slice is ≤4 files before dispatch ·
 WF5C (Codex MCP lifecycle → durable audit + pinned denial inventory + read-only canary;
 RISKY, ≤4 files; before G12) ·
 E8 (cross-artifact; after E7c + other named prerequisites).
+AF32 and QJS1 are complete locally under DL-115 and have left the pending execution lanes;
+their checkpoint publication remains pending until it is quiet-gated, pushed, and exact-SHA
+CI-green. E7b planning must include the
+submit-vs-zero-member-prune transaction race found during AF32 review.
 
 **PLAN-TIME RULINGS (approved 2026-07-24; DL-101)**:
 - **E4C-1 provider + eligibility.** `hylla-config` owns typed
@@ -371,13 +385,14 @@ E8 (cross-artifact; after E7c + other named prerequisites).
   owns a seam migration that FE3b requires to be green.
 
 **EXECUTION STRUCTURE**: mostly parallel lanes =
-`E4C-1` ∥ `(AF32 ∥ CS1)→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
-`PR1a→PR1b` ∥ `(PR1a ∥ CS1)→PR1c` ∥ `WF5C` ∥ `QJS1`;
+`E4C-1` ∥ `CS1→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
+`PR1a→PR1b` ∥ `(PR1a ∥ CS1)→PR1c` ∥ `WF5C`;
 E4C-1 may land through reject-capable wiring, while its split-policy integration waits for
 the EM2B structural core.
-Within-lane arrows are strict serial dependencies. AF32 and CS1 may proceed independently but
-both gate E7b; E8 waits for E7c and its other cross-artifact prerequisites, not unrelated
-lanes; QJS1 is independent but pre-G12; G12 waits
+Within-lane arrows are strict serial dependencies. AF32's local CAS implementation satisfies
+one E7b prerequisite; CS1 remains pending and gates E7b. E8 waits for E7c and its other
+cross-artifact prerequisites, not unrelated lanes; QJS1's local rejection remains a pre-G12
+safety invariant; G12 waits
 for every lane plus E8. Serialize only
 integration collisions discovered during file-real planning
 (known likely fences: E4C-1/Q4 CLI+Cargo; CS1/E7 concept identity/API; E7c/EM2B MCP registry).
@@ -459,7 +474,7 @@ Run only after all builders/reviewers are idle and no other Cargo process is act
 > Everything below this marker records earlier sessions. Old START HERE/STANDING DIRECTIVES,
 > model tiers, headless commands, workflow sequencing, and Luna plans MUST NOT be executed
 > directly. Current authority is HYLLA.md + the active runtime file (`AGENTS.md` or
-> `CLAUDE.md`) + §0-NOW/§0-GATE above + DL-98..114. Every archived numeric speed/size veto
+> `CLAUDE.md`) + §0-NOW/§0-GATE above + DL-98..115. Every archived numeric speed/size veto
 > is superseded by DL-110/DL-111; archived measurements remain evidence.
 
 # HANDOFF — next session (2026-07-21c · MAJOR · WF-2/3/5 COMPLETE + WF-6 partial · §0a below = HISTORICAL)
@@ -703,7 +718,8 @@ journal.jsonl + tree state before rebuilding anything).
 
 ## 4. FULL-DOGFOOD critical path
 
-The current §0-NOW lanes, including PR1a/b/c, WF5C, QJS1, and E8, converge before G12.
+The current §0-NOW pending lanes, including PR1a/b/c, WF5C, and E8, converge before G12;
+landed QJS1 remains a required safety invariant.
 **G12 = THE proof**: pinned generated Codex profile/tool inventory proves forbidden
 write/edit/shell/raw-Git authority absent, the deterministic canary proves read-only
 enforcement, and the agent completes read→edit→commit through GDD MCP alone with the complete

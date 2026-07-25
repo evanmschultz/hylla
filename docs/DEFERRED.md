@@ -68,7 +68,7 @@ upstream[5]{id,what,workaround,fix_signal}:
   UB2,"claude CLAUDE_CONFIG_DIR undocumented + local .claude leak (anthropics/claude-code#3833)","isolation via --bare -p --settings --mcp-config (+API key; bare skips OAuth)","documented config-root override"
   UB3,"omp auto-inherits ~/.claude+~/.codex MCP config on first run","harness wrapper seeds clean profile BEFORE first run; isolation e2e regression test","upstream opt-out flag"
   UB4,"claude CLI + OpenRouter base_url: unsupported/unknown","claude default profile = subscription/Anthropic only; OpenRouter via omp/codex profiles","upstream support"
-  UB5,"quickjs-ng 0.15.1 SIGSEGV during GC-under-OOM in memory_bytes band ~[1,970,000,2,040,000] bytes → host crash (rquickjs in-process) — DL-34/DL-113","QJS1 is pulled into MVP before G12: fail-loud reject the proven band; default 8 MiB remains outside it; full upstream closure stays deferred","audited quickjs-ng GC/OOM fix release"
+  UB5,"quickjs-ng 0.15.1 SIGSEGV during GC-under-OOM in memory_bytes band ~[1,970,000,2,040,000] bytes → host crash (rquickjs in-process) — DL-34/DL-113","QJS1 landed local-green at 73d5b1b: reject inclusive 1,970,000..=2,040,000 before runtime/allocation; default 8 MiB remains outside it; full upstream closure stays deferred","audited quickjs-ng GC/OOM fix release"
 ```
 
 ## Ruled deferrals — additional (DL-25)
@@ -415,18 +415,18 @@ bound binding (ingest is orch/consumer-harness surface by design). Also recorded
 ceiling enforcement is a shared FN but per-tool INVOCATION (band only known post-resolve) — the Wm
 name-inventory lock is the tripwire; a call-graph lock is not structurally expressible today.
 
-## AF32 · concept summary simultaneous-MISS race is last-committer, not first-writer (re-audit 2026-07-23, DL-98)
-`hylla-concept::handlers::submit::submit_concepts` searches first and converges on one
-canonical summary-home node, but two concurrent callers can both observe MISS and issue
-blind writes; the later apply wins. `crates/hylla-concept/src/handlers/submit.rs` documents
-this residual explicitly. DL-92 incorrectly called the stronger
-first-writer-wins TOCTOU class fixed. The E6 product shape still has one queryable home, so
-this is routed rather than silently redefined. The 2026-07-24 byte audit found no product/spec
-authority accepting last-commit-writer while the live handler/tests retain the first-grounded
-summary contract; therefore the standalone pre-E7b gate selects and must prove atomic
-create-if-absent/CAS semantics that preserve the first grounded summary. Accepting
-last-commit-writer would require a new developer ruling plus explicit contract/test removal.
-Do not close AF32 with another pre-write read; the decision must survive simultaneous MISS.
+## AF32 · RESOLVED locally: concept summary initialization is atomic (DL-115, 2026-07-24)
+Commits `09cab6d` and `b7e4876` replace the routed simultaneous-MISS race with the generic
+`apply_cas` `InitializeContent` intent. Physical MISS accepts only zero physical history;
+legacy blank healing pins the exact observed open lineage. Both reject unrelated writes,
+edges, evictions, blank/working/preclosed payloads, and stale expected state without writes.
+Two independent `LibsqlStorage::open_local(path)` handles prove simultaneous MISS and
+simultaneous blank convergence at both storage and handler boundaries. Exactly one MISS
+caller reports `created=true`; the durable summary matches that actual winner, metadata
+grafts survive blank healing, and both source artifacts retain `expresses` edges. This
+checkpoint is focused-test/lint green; quiet workspace gate, push, and exact-SHA CI are
+pending. E7b must separately close the cross-scope submit-vs-zero-member-prune race recorded
+in DL-115; AF32 does not claim that future handler invariant.
 
 ## AF33 · non-graph Playwright CORS rewriting can mask product regressions (FE3b audit, routed 2026-07-24)
 Seven collected suites (`artifacts`, `kanban`, `settings-harness`, `settings-prompts`,
