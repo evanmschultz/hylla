@@ -2839,9 +2839,9 @@ targeting no same-batch retirement. Falsification found three accepted-corruptio
 unpaired old/new alias projections, same-start canonical history rewrite, and aliases to a
 retiring target/two-cycle. All now return typed `CasDrift` with zero physical writes, in
 libsql and the faithful contract mirror. Two-handle submit-vs-prune proves serialization only
-for callers using this intent. Production concept submit still writes `expresses` through
-plain `apply`; E7b-2 must convert it and lower storage-backed refine before end-to-end race
-closure is claimed.
+for callers using this intent. At this DL-118 checkpoint production concept submit still
+wrote `expresses` through plain `apply`; the later DL-119 E7b-2A closes that submit path.
+Storage-backed refine remains pending before full E7b completion is claimed.
 
 FE3c-A projects selected-sense neighborhood styling into Cosmos point/link RGBA arrays:
 selected and immediate neighbors remain legible, unrelated elements dim, incident links
@@ -2887,9 +2887,10 @@ telemetry, not a billing/quota failure or stalled discovery.
 
 The second post-CS1 code checkpoint is locally committed as `d9a007c`, `dd15911`,
 `d6d178e`, `65e3ef6`, `f09b5c4`, plus the one-line storage contract reconciliation
-`bc9dcdd` and MCP fixture correction `4a7820e`. Every RISKY production slice was planned at
-four files or fewer, independently proved and falsified against the final bytes, and
-exercised with focused probes. Graphify was refreshed after every commit.
+`bc9dcdd`, MCP fixture correction `4a7820e`, and settings contention correction `3d67756`.
+Every RISKY production slice was planned at four files or fewer, independently proved and
+falsified against the final bytes, and exercised with focused probes. Graphify was refreshed
+after every commit.
 
 E4C-1 is **IN PROGRESS**, not complete. E4C-1A adds typed, provenance-bearing provider
 authority for validated public base URLs, auth modes, secret-environment-variable names,
@@ -2935,6 +2936,22 @@ model names remain unchanged. Independent proof/falsification passed the origina
 1/1, concepts 29/29, full `hylla-mcp` library 420/420, strict Clippy/fmt, and exact byte
 searches. The failed 423/424 partition is diagnostic evidence only; the full gate restarts.
 
+That restart passed partition 1 at 424/424, then exposed a separate real Em4f defect in
+partition 2: `simultaneous_creates_have_one_exact_durable_winner` twice returned
+`SqliteFailure(5, "database is locked")` for the loser under full scheduler load (407/408),
+although the isolated test passed. SQLite can reject one independent writer before the
+unchanged atomic `INSERT ... ON CONFLICT DO NOTHING` decides the key collision. `3d67756`
+adds a one-file bounded retry around that exact statement: eight executions maximum, seven
+cooperative waits totaling 63 ms of scheduled backoff, and retry classification limited to
+non-negative BUSY/LOCKED primary-code families (including extended codes). Non-lock errors
+return immediately and a persistent lock returns the final error unchanged. A deterministic
+real two-handle lock test holds `BEGIN IMMEDIATE`, inserts the winning row, observes the
+contender's actual BUSY, commits the holder, and proves the retry returns `false` with the
+holder value intact. The retained collision test separately compares the complete
+pre-existing row, including its timestamp. Independent proof/falsification passed the
+focused classifier/bound probes, all 85 settings tests, and bounded concurrent real-lock
+stress.
+
 EM2B planning separately found that `NodeCore` has no persisted split origin/index,
 exhaustion, or token-fact shape. Recommended ruling: an optional typed persisted
 `SplitState`, delivered through separately capped schema/apply/read/literal-migration slices,
@@ -2942,6 +2959,6 @@ so fragment provenance travels with time-travel node reads. The alternative is a
 split-provenance record. This recommendation is **UNRULED and unimplemented**; no NodeCore
 field was added in this checkpoint.
 
-The quiet full gate, push, and exact-SHA GitHub Actions result are still pending at the time
-of this local decision entry and must be recorded before this checkpoint is called
-pushed/CI-green.
+The quiet full gate must restart from env-guard after `3d67756`; push and exact-SHA GitHub
+Actions are still pending at the time of this local decision entry. None may be inferred
+from the diagnostic partial runs, and the checkpoint is not yet pushed/CI-green.

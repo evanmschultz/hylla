@@ -355,7 +355,13 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   FE3c-C→FE3d remains serial on GraphCanvas.**
 - New per-algorithm model-setting rows use atomic create-only storage semantics end-to-end
   (settings DB → Tauri/HTTP → client/UI); edit retains explicit upsert. A stale UI list is
-  only a UX preflight and can never authorize overwrite. Em4f owns a self-built real
+  only a UX preflight and can never authorize overwrite. Independent SQLite writers may
+  receive BUSY/LOCKED before the atomic insert reaches conflict resolution; the storage
+  boundary retries only those non-negative primary-code families within a bounded eight-
+  execution budget, then fails loud. It never retries unrelated errors or converts a lock
+  into overwrite authority. Local correction `3d67756` has focused, 85/85 package, causal
+  real-lock, and bounded-stress evidence; its current checkpoint gate/push remains pending.
+  Em4f owns a self-built real
   devserver, per-worker on-disk DB, restart proof, native CORS, and exact child/port cleanup;
   its full mobile/tablet/desktop matrix is 18/18 green. The combined DL-118
   checkpoint quiet gate is also green at 2,358 tests / 17 intentional skips, 91.10% line

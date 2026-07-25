@@ -424,9 +424,10 @@ Two independent `LibsqlStorage::open_local(path)` handles prove simultaneous MIS
 simultaneous blank convergence at both storage and handler boundaries. Exactly one MISS
 caller reports `created=true`; the durable summary matches that actual winner, metadata
 grafts survive blank healing, and both source artifacts retain `expresses` edges. This
-checkpoint is pushed/CI-green at `0c25dc1`, exact run 30148178750. E7b must separately
-close the cross-scope submit-vs-zero-member-prune race recorded
-in DL-115; AF32 does not claim that future handler invariant.
+checkpoint is pushed/CI-green at `0c25dc1`, exact run 30148178750. AF32 itself does not
+claim the separate cross-scope submit-vs-zero-member-prune invariant recorded in DL-115;
+local E7b-2A commit `d6d178e` now closes that production submit path, while storage-backed
+refine remains pending on DL-119's unrulled multi-scope transaction shape.
 
 ## AF33 · non-graph Playwright CORS rewriting can mask product regressions (FE3b audit, routed 2026-07-24)
 Seven collected suites (`artifacts`, `kanban`, `settings-harness`, `settings-prompts`,

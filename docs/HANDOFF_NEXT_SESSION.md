@@ -2,7 +2,7 @@
 
 ## 0-NOW. RESUME 2026-07-25 (permanently supersedes the archived remainder)
 
-**CURRENT STATE**: second post-CS1 code is locally committed through `4a7820e`; the exact
+**CURRENT STATE**: second post-CS1 code is locally committed through `3d67756`; the exact
 bounded commits and honest residuals are recorded in the dedicated checkpoint block below
 and DL-119. Its documentation reconciliation, quiet full gate, push, and exact-SHA GitHub
 Actions result are still pending. Do not call this checkpoint pushed/CI-green yet.
@@ -462,18 +462,34 @@ regression telemetry, with future misses governed by DL-111.
   threshold-model names remain unchanged. The original partition failure now passes 1/1;
   focused concepts pass 29/29 and full `hylla-mcp` library passes 420/420. No production
   behavior was weakened.
+- `3d67756` closes a real Em4f storage-contention defect exposed only under the full
+  partition load. Two independent settings handles could race before SQLite reached the
+  unchanged atomic `INSERT ... ON CONFLICT DO NOTHING`, and the loser could receive
+  `SQLITE_BUSY` instead of the typed no-write collision result. The one-file correction
+  retries only non-negative SQLite BUSY/LOCKED primary-code families, for at most eight
+  executions and seven bounded cooperative waits; unrelated errors and a persistently held
+  lock still fail loud. A causally forced real-lock test proves that the committed holder's
+  value wins and the retry returns `false`; the retained collision test separately compares
+  the complete pre-existing row, including its timestamp. Focused probes, all 85
+  `hylla-settings` tests, and bounded concurrent stress pass. The previously
+  pushed/CI-green Em4f UI/backend surface remains complete; this local correction still
+  awaits the current checkpoint gate/push.
 
 Every RISKY slice was split at plan time to four production files or fewer and received
 independent proof/falsification plus executable probes. Graphify was refreshed after every
 commit. No E4C-1 production embed stage, E7b storage-backed refine, E7c, FE3c-C, FE3d, EM2B,
 Q4, PR1a/b/c, WF5C, E8, or G12 implementation is claimed.
 
-The first quiet-gate attempt is an explicit non-green diagnostic, not acceptance evidence.
+The quiet-gate attempts so far are explicit non-green diagnostics, not acceptance evidence.
 Default-target Clippy and then default-target partition 1 reproduced HK8 with sleeping 0%-CPU
 compiler children and were stopped without deleting the saturated cache; unchanged fresh-
 target Clippy and standalone all-feature `--no-run` passed. Fresh-target partition 1 then
 found the invalid `embed-model` algorithm fixture above (423/424); `4a7820e` closes it.
-The complete six-partition quiet gate must restart from partition 1 before push.
+After that correction, the restarted partition 1 passed 424/424. Partition 2 then
+reproduced `simultaneous_creates_have_one_exact_durable_winner` failing with a real
+`SqliteFailure(5, "database is locked")` twice under full load (407/408), while its isolated
+run passed. `3d67756` closes that scheduler-dependent defect. The complete gate must now
+restart from env-guard and run all six partitions before push.
 
 **ARCHITECTURE FINDINGS REQUIRING DEVELOPER RULING BEFORE THEIR BUILDERS**:
 

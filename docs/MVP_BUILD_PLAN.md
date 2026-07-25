@@ -25,7 +25,9 @@
 > CAS is locally committed, while storage-backed refine waits for the DL-119 multi-scope
 > transaction ruling. FE3c-A is pushed/CI-green; FE3c-B accessible responsive fold is locally
 > committed, so FE3c-C then FE3d remain serial. Em4f is pushed/CI-green with 18/18 live
-> viewport acceptance. PR1a implements M0 effective-prompt authority/provenance and non-concept
+> viewport acceptance; local `3d67756` additionally closes a full-load SQLite BUSY/LOCKED
+> create race with a bounded retry around the unchanged atomic insert, pending this
+> checkpoint's quiet gate/push. PR1a implements M0 effective-prompt authority/provenance and non-concept
 > wiring; PR1b adds persisted paper/book/ebook kind plus real PDF/EPUB routing; PR1c waits for
 > PR1a and wires sense-safe concepts over landed CS1. Registry enumeration is not acceptance. WF5C must
 > normalize Codex MCP lifecycle into durable audit rows and prove the generated
