@@ -2887,9 +2887,9 @@ telemetry, not a billing/quota failure or stalled discovery.
 
 The second post-CS1 code checkpoint is locally committed as `d9a007c`, `dd15911`,
 `d6d178e`, `65e3ef6`, `f09b5c4`, plus the one-line storage contract reconciliation
-`bc9dcdd`. Every RISKY production slice was planned at four files or fewer, independently
-proved and falsified against the final bytes, and exercised with focused probes. Graphify
-was refreshed after every commit.
+`bc9dcdd` and MCP fixture correction `4a7820e`. Every RISKY production slice was planned at
+four files or fewer, independently proved and falsified against the final bytes, and
+exercised with focused probes. Graphify was refreshed after every commit.
 
 E4C-1 is **IN PROGRESS**, not complete. E4C-1A adds typed, provenance-bearing provider
 authority for validated public base URLs, auth modes, secret-environment-variable names,
@@ -2926,6 +2926,14 @@ HMR-durable and production-build-eliminated. Falsification found a pre-existing 
 `contains` cycle bug that could hide a folded root through its own A→B→A traversal. The
 corrected per-root visited traversal preserves its own origin, retains nested-root semantics,
 terminates on cycles, and has single-/multi-root executable locks.
+
+The first full-gate attempt exposed a stale MCP test fixture rather than a production
+regression: E4C-1A's now-canonical algorithm-id gate correctly rejected `embed-model`, while
+the fixture table and request still used that hyphenated algorithm key. `4a7820e` changes
+only test-module algorithm keys/ids/expected ids to `embed_model`; wire-model and threshold
+model names remain unchanged. Independent proof/falsification passed the original regression
+1/1, concepts 29/29, full `hylla-mcp` library 420/420, strict Clippy/fmt, and exact byte
+searches. The failed 423/424 partition is diagnostic evidence only; the full gate restarts.
 
 EM2B planning separately found that `NodeCore` has no persisted split origin/index,
 exhaustion, or token-fact shape. Recommended ruling: an optional typed persisted

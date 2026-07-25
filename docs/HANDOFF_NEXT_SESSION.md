@@ -2,7 +2,7 @@
 
 ## 0-NOW. RESUME 2026-07-25 (permanently supersedes the archived remainder)
 
-**CURRENT STATE**: second post-CS1 code is locally committed through `bc9dcdd`; the exact
+**CURRENT STATE**: second post-CS1 code is locally committed through `4a7820e`; the exact
 bounded commits and honest residuals are recorded in the dedicated checkpoint block below
 and DL-119. Its documentation reconciliation, quiet full gate, push, and exact-SHA GitHub
 Actions result are still pending. Do not call this checkpoint pushed/CI-green yet.
@@ -457,11 +457,23 @@ regression telemetry, with future misses governed by DL-111.
   The DEV renderer identity is HMR-durable and absent from production output. Falsification
   found and fixed a pre-existing malformed-cycle defect that could hide a root through its
   own A→B→A traversal; single- and multi-root cycle tests now lock the intended behavior.
+- `4a7820e` corrects one MCP test-module fixture family exposed by E4C-1A's canonical
+  algorithm-id gate: algorithm keys/ids are `embed_model`, while hyphenated wire-model and
+  threshold-model names remain unchanged. The original partition failure now passes 1/1;
+  focused concepts pass 29/29 and full `hylla-mcp` library passes 420/420. No production
+  behavior was weakened.
 
 Every RISKY slice was split at plan time to four production files or fewer and received
 independent proof/falsification plus executable probes. Graphify was refreshed after every
 commit. No E4C-1 production embed stage, E7b storage-backed refine, E7c, FE3c-C, FE3d, EM2B,
 Q4, PR1a/b/c, WF5C, E8, or G12 implementation is claimed.
+
+The first quiet-gate attempt is an explicit non-green diagnostic, not acceptance evidence.
+Default-target Clippy and then default-target partition 1 reproduced HK8 with sleeping 0%-CPU
+compiler children and were stopped without deleting the saturated cache; unchanged fresh-
+target Clippy and standalone all-feature `--no-run` passed. Fresh-target partition 1 then
+found the invalid `embed-model` algorithm fixture above (423/424); `4a7820e` closes it.
+The complete six-partition quiet gate must restart from partition 1 before push.
 
 **ARCHITECTURE FINDINGS REQUIRING DEVELOPER RULING BEFORE THEIR BUILDERS**:
 
