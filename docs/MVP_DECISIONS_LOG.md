@@ -2623,3 +2623,71 @@ Execution becomes
 `E4C-1 ∥ (AF32 ∥ CS1)→E7b→E7c ∥ FE3c→FE3d ∥ EM2B ∥ Q4 ∥ Em4f ∥ QJS1`;
 E8 waits for E7c and its other named prerequisites; G12 waits for QJS1, every other lane,
 and E8, then remains the mandatory stop + major handoff.
+
+## DL-114 · G12 rebuilds dogfood from zero; prompt production-wiring gate added (dev + orch, 2026-07-24)
+The developer re-ratified that the final dogfood proof must wipe the old dogfood store and
+start over. G12 acceptance may not clone, migrate, or reuse any old dogfood state or the
+versioned FE3b measurement fixture. A fresh proof uses a newly allocated dedicated
+`HYLLA_DATA_DIR`, with `gdd.wal_dir` explicitly placed beneath it, whose config-resolved
+corpus DB, settings DB, blob store, audit DB, and GDD WAL all begin empty. The evidence
+manifest records every resolved path and provenance, MCP ingest receives that exact blob
+directory rather than its cwd-relative default, and only deterministic manifest-declared
+settings are seeded.
+
+Deletion of the separately named legacy dogfood DB is a distinct preflight, never an inferred
+consequence of an arbitrary `storage.db_path` override. The orchestrator first quiesces every
+Hylla process and connection and matches the reviewed deletion manifest against canonical and
+`lstat` identity, regular-file type, device/inode, link count 1, exact byte size, and SHA-256.
+It rejects every empty, broad, root, home, workspace, tracked, symlinked, hard-linked,
+mismatched, or protected target and compares physical identity against
+`.hylla/dogfood-fe3b-e4c0.db`. Only after every field matches may it remove that exact named
+legacy file and each exact sidecar whose identity was separately verified. A missing or
+mismatched target is a stop, never permission to guess another path. The fresh store is
+created at the current schema from empty bytes. The old DB is not retained as the acceptance
+source; the FE3b fixture remains protected measurement evidence.
+The reviewed exact target/identity lock is
+`docs/fixtures/G12_LEGACY_DOGFOOD_DELETE.json`; any changed observation requires a new audit
+rather than an in-place guess.
+
+The fresh mixed corpus has a versioned manifest. Code comes from a reproducible disposable
+real Git fixture repository. Before generation, its recipe pins file bytes and modes, parent
+topology, Git object format, author/committer identities, timestamps and timezones, branch
+refs, and generator version/seed; generation asserts predetermined hashes. The manifest
+requires an ordered clean checkout and ingest for every tested branch/commit, with expected
+snapshot band, `GitOrdinal`, and raw hash, then pins the GDD successor's parent/hash and
+requires reingest plus version/hash query parity. Papers/books/ebooks are ingested again from
+raw source files, with source SHA-256, DOI/revision or edition label, persisted document kind,
+real format routing, and expected ingest/version facts recorded. No graph rows or
+content-addressed blobs are copied from a prior store.
+
+The current prompt audit is a blocking finding, not a green claim. `hylla-llm` has an
+enumerable v0.1.0 registry for code block kinds, paper levels, concept phases, embed input,
+and analogy judge, but current production call-site bytes consume only the analogy-judge
+lookup; code/paper summary and concept-phase templates are not wired into their production
+paths. There is no book/ebook/document prompt kind, settings prompt CRUD is a separate store
+surface, and concept-extract still asks for a “stable slug,” which is pre-CS1 language.
+M0 already establishes settings-row-over-built-in precedence; PR1 must not reopen it.
+Therefore new RISKY deck `PR1` splits into ≤4-file units at plan time: PR1a implements one
+effective-prompt resolution object carrying body, source, version/body hash and exact
+model/provider provenance, then wires non-concept code/document/paper paths; PR1b adds the
+persisted paper/book/ebook document-kind discriminator and real PDF/EPUB format-routing
+contract; PR1c, strictly after CS1 fixes concept identity, adds sense-safe concept taxonomy
+and wiring. Each slice fails loud on missing kinds and proves the effective override body,
+not merely a registry version. Exact effective prompt and model/provider flow into calls,
+graph provenance, and the G12 manifest. Real configured models are required where semantic
+quality is claimed.
+
+The G12 evidence manifest pins all resolved state paths and provenance, deterministic settings
+seeds, raw-source hashes, the Git recipe/checkouts and asserted commit/branch hashes,
+effective prompt body/source/hash/version, model/provider identities, expected ingest/version
+facts, actual counts, and graph/output provenance. Current Codex JSONL leaves
+`mcp_tool_call` as raw events while promotion persists only normalized tool calls, so
+successful GDD calls cannot yet satisfy durable audit acceptance; nonexistent disabled tools
+also cannot reliably emit failed-call rows. Pending RISKY unit WF5C (≤4 files at plan time)
+must normalize Codex MCP call/result lifecycle into durable audit rows. G12 then pins the
+generated Codex profile/tool inventory, proves shell/exec/raw-Git surfaces absent, uses a
+deterministic adapter-boundary canary to prove read-only sandbox enforcement, requires zero
+forbidden successful mutations, and verifies the complete successful GDD-MCP-only
+read→edit→commit stream in `audit.db`. G12 remains the mandatory stop + major handoff. This
+supersedes DL-41's Luna-specific quality recipe and old `dogfood.db` naming assumptions;
+Codex runtime policy remains `AGENTS.md`.

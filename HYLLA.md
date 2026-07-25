@@ -197,6 +197,31 @@ paragraph.
   shared contract suite, deterministic fault injection, protocol fixture servers, and
   observation-only recorders; none may be the sole evidence for real-adapter/model semantics.
   Env-gated tiers report SKIP, never false PASS.
+- **G12 fresh-dogfood acceptance**: the mandatory G12 milestone allocates a new, dedicated
+  `HYLLA_DATA_DIR` and starts with empty current-schema corpus/settings/audit databases, an
+  empty blob store, and an empty explicitly configured GDD WAL directory — never migrated,
+  copied, or reused prior dogfood/FE3b state. Manifest the resolved root, corpus, settings,
+  blobs, audit, GDD WAL, and provenance; force MCP ingest `blob_root` to that exact blob
+  directory and seed only manifest-declared settings. Deleting the separately named legacy
+  dogfood DB is a distinct preflight: quiesce every process and connection touching Hylla
+  state and require exact canonical/`lstat` identity, regular-file type, device/inode, link
+  count, byte size, and SHA-256 to match a reviewed deletion manifest before removing that
+  file and separately verified sidecars. Never infer a deletion target from a generic corpus
+  override, and never delete the versioned FE3b fixture. The current exact authority is
+  `docs/fixtures/G12_LEGACY_DOGFOOD_DELETE.json`.
+  Rebuild from raw sources using (a) a reproducible disposable real Git fixture whose recipe
+  predetermines file bytes/modes, parent topology, object format, identities,
+  timestamps/timezones, refs, generator version/seed, ordered clean checkouts/ingests, and
+  asserted hashes and (b) raw versioned papers/books/ebooks with source hashes,
+  DOI/edition labels, document-kind/format routing, and expected ingest facts. PR1a/b/c must
+  first prove that every required code/document/paper/book/ebook/concept prompt is current,
+  sense-safe where applicable, and consumed by a production call path; registry presence
+  alone is not acceptance. Persist settings seeds, effective prompt source/body hash/version,
+  model/provider IDs, and output provenance in the G12 evidence manifest. WF5C must first
+  normalize Codex MCP call/result lifecycle into durable audit rows and lock denial evidence:
+  pinned generated profile/tool inventory proves shell/exec/raw-Git surfaces absent, a
+  deterministic canary proves read-only sandbox enforcement, and acceptance requires zero
+  forbidden successful mutations plus the complete successful GDD-MCP call stream.
 - **Performance + parallelism**: bounded concurrency (limiter/JoinSet), cursor-drained reads,
   no unbounded fire-and-forget; pursue responsive behavior and preserve useful parallelism,
   while applying the DL-111 product-priority rule to exact numeric targets.
