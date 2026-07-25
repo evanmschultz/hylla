@@ -37,12 +37,11 @@ export function LocalAgentNotificationsBridge() {
   const prev = useRef<RunStatus>(status);
 
   useEffect(() => {
+    const agentStatus = liveStatus(status);
     useAgentStore
       .getState()
       .setLocalAgent(
-        liveStatus(status)
-          ? { agent: AGENT, status: liveStatus(status)! }
-          : null,
+        agentStatus ? { agent: AGENT, status: agentStatus } : null,
       );
 
     const was = prev.current;

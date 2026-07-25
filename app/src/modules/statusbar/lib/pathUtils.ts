@@ -14,16 +14,15 @@ export function segmentsFromCwd(cwd: string, home: string | null): Segment[] {
   const normCwd = normalize(cwd);
   const normHome = home !== null ? normalize(home) : null;
 
-  const usingHome =
-    normHome !== null &&
-    (normCwd === normHome || normCwd.startsWith(`${normHome}/`));
-
   let rootSegment: Segment;
   let tail: string;
 
-  if (usingHome) {
-    rootSegment = { label: "~", fullPath: normHome!, isHome: true };
-    tail = normCwd.slice(normHome!.length).replace(/^\//, "");
+  if (
+    normHome !== null &&
+    (normCwd === normHome || normCwd.startsWith(`${normHome}/`))
+  ) {
+    rootSegment = { label: "~", fullPath: normHome, isHome: true };
+    tail = normCwd.slice(normHome.length).replace(/^\//, "");
   } else {
     const driveMatch = WINDOWS_DRIVE.exec(normCwd);
     if (driveMatch) {

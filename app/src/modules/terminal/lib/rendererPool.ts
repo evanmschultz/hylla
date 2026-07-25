@@ -367,7 +367,10 @@ function pickSlotFor(leafId: number): PickResult {
       best = s;
     }
   }
-  const chosen = best!;
+  const chosen = best ?? slots[0];
+  if (chosen === undefined) {
+    throw new Error("renderer pool is full but contains no slots");
+  }
   return { slot: chosen, previousLeafId: chosen.currentLeafId };
 }
 
