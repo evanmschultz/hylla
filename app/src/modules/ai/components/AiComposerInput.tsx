@@ -60,6 +60,7 @@ function detectFileTrigger(value: string, caret: number): FileTrigger | null {
 
 export function AiComposerInput() {
   const c = useComposer();
+  const textareaRef = c.textareaRef;
   const snippets = useSnippetsStore((s) => s.snippets);
   const workspaceRoot = useChatStore((s) => s.live.getWorkspaceRoot());
 
@@ -79,9 +80,12 @@ export function AiComposerInput() {
     return () => window.clearTimeout(t);
   }, [fileTrigger]);
 
+  // The controlled value is intentionally the trigger: the measured input is
+  // the textarea's post-commit scrollHeight, not a value read by this effect.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: resize after each controlled-value commit; textareaRef is stable and `.current` is not a reactive dependency.
   useEffect(() => {
-    autoresize(c.textareaRef.current);
-  }, [c.value, c.textareaRef]);
+    autoresize(textareaRef.current);
+  }, [c.value]);
 
   const updateTrigger = () => {
     const el = c.textareaRef.current;
@@ -133,11 +137,23 @@ export function AiComposerInput() {
     return out;
   }, [fileTrigger, fileQuery, workspaceFiles.files]);
 
-  const fileTriggerOpen = fileTrigger !== null;
   const snippetTriggerOpen = trigger !== null;
+  const snippetQuery = trigger?.query ?? null;
+  const fileTriggerOpen = fileTrigger !== null;
+  // These transition scalars intentionally drive the reset. Query and result
+  // count changes must also reset so a narrowed picker cannot retain an index
+  // beyond the available items.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset on picker identity/result transitions; the effect body intentionally does not read the triggers.
   useEffect(() => {
     setActiveIndex(0);
-  }, [snippetTriggerOpen, fileTriggerOpen, fileQuery]);
+  }, [
+    snippetTriggerOpen,
+    snippetQuery,
+    filteredItems.length,
+    fileTriggerOpen,
+    fileQuery,
+    filteredFiles.length,
+  ]);
 
   const pickerOpen = trigger !== null || fileTrigger !== null;
 
@@ -167,29 +183,30 @@ export function AiComposerInput() {
     });
   };
 
-  const onPickFile = async (filePath: string) => {
+  const onPickFile = (filePath: string) => {
     if (!fileTrigger || !workspaceRoot) return;
     const before = c.value.slice(0, fileTrigger.start);
     const after = c.value.slice(fileTrigger.end);
     c.setValue(`${before}${after}`);
     setFileTrigger(null);
     setActiveIndex(0);
+    const el = c.textareaRef.current;
+    if (el) {
+      el.focus();
+      el.setSelectionRange(before.length, before.length);
+    }
     const fullPath = workspaceRoot.endsWith("/")
       ? `${workspaceRoot}${filePath}`
       : `${workspaceRoot}/${filePath}`;
-    await c.attachFileByPath(fullPath);
-    requestAnimationFrame(() => {
-      const el = c.textareaRef.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(before.length, before.length);
-    });
+    // Attachment reads may be slow. Picker focus/caret ownership ends here;
+    // its eventual completion must not steal focus from later user input.
+    void c.attachFileByPath(fullPath, { focusInput: false });
   };
 
   const pickActive = () => {
     if (fileTrigger) {
       const file = filteredFiles[activeIndex];
-      if (file) void onPickFile(file);
+      if (file) onPickFile(file);
       return;
     }
     const it = filteredItems[activeIndex];

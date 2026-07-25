@@ -1,5 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useWhisperRecording } from "../hooks/useWhisperRecording";
 import { expandSnippetTokens, type Snippet } from "../lib/snippets";
 import { tryRunSlashCommand, type SlashCommandMeta } from "./slashCommands";
@@ -36,7 +43,10 @@ type ComposerCtx = {
   files: FileAttachment[];
   addFiles: (list: FileList | null) => Promise<void>;
   /** Attach a file by absolute path — used by the file explorer's "Attach to Agent". */
-  attachFileByPath: (path: string) => Promise<void>;
+  attachFileByPath: (
+    path: string,
+    options?: { focusInput?: boolean },
+  ) => Promise<void>;
   removeFile: (id: string) => void;
   pickedSnippets: Snippet[];
   addSnippet: (s: Snippet) => void;
@@ -97,7 +107,50 @@ export function AiComposerProvider({ children }: ProviderProps) {
       requestAnimationFrame(() => textareaRef.current?.focus());
     }
     prevIsBusyRef.current = isBusy;
-  }, [isBusy, textareaRef]);
+  }, [isBusy]);
+
+  const attachFileByPath = useCallback(
+    async (path: string, options?: { focusInput?: boolean }) => {
+      try {
+        type ReadResult =
+          | { kind: "text"; content: string; size: number }
+          | { kind: "binary"; size: number }
+          | { kind: "toolarge"; size: number; limit: number };
+        const result = await invoke<ReadResult>("fs_read_file", {
+          path,
+          workspace: currentWorkspaceEnv(),
+        });
+        if (result.kind !== "text") {
+          // Binary/oversize files: skip (could surface a toast in future).
+          console.warn("attachFileByPath: skipped non-text file", path, result);
+          return;
+        }
+        const name = path.split("/").pop() || path;
+        const id = `path-${path}`;
+        setFiles((prev) => {
+          if (prev.some((f) => f.id === id)) return prev;
+          const att: FileAttachment = {
+            id,
+            name,
+            kind: "text",
+            mediaType: "text/plain",
+            text: result.content,
+            size: result.size,
+          };
+          return [...prev, att];
+        });
+        // Explorer attachments focus the composer so the new chip is visible.
+        // Picker-origin reads opt out because their async completion no longer
+        // owns focus after the picker action has returned.
+        if (options?.focusInput !== false) {
+          useChatStore.getState().focusInput();
+        }
+      } catch (e) {
+        console.error("attachFileByPath failed:", e);
+      }
+    },
+    [],
+  );
 
   // Listen for explorer's "Attach to Agent" event.
   useEffect(() => {
@@ -109,9 +162,7 @@ export function AiComposerProvider({ children }: ProviderProps) {
     };
     window.addEventListener("terax:ai-attach-file", onAttach);
     return () => window.removeEventListener("terax:ai-attach-file", onAttach);
-    // attachFileByPath is stable for our purposes (closes over setFiles only)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [attachFileByPath]);
 
   useEffect(() => {
     if (pendingSelections.length === 0) return;
@@ -137,11 +188,13 @@ export function AiComposerProvider({ children }: ProviderProps) {
     });
   }, [pendingSelections, consumeSelections]);
 
+  const onTranscriptionResult = useCallback((transcript: string) => {
+    setValue((v) => (v ? `${v} ${transcript}` : transcript));
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }, []);
+
   const voice = useWhisperRecording({
-    onResult: (transcript: string) => {
-      setValue((v) => (v ? `${v} ${transcript}` : transcript));
-      requestAnimationFrame(() => textareaRef.current?.focus());
-    },
+    onResult: onTranscriptionResult,
   });
 
   const addFiles = async (list: FileList | null) => {
@@ -170,42 +223,6 @@ export function AiComposerProvider({ children }: ProviderProps) {
     );
   const removeCommand = (name: string) =>
     setPickedCommands((prev) => prev.filter((c) => c.name !== name));
-
-  const attachFileByPath = async (path: string) => {
-    try {
-      type ReadResult =
-        | { kind: "text"; content: string; size: number }
-        | { kind: "binary"; size: number }
-        | { kind: "toolarge"; size: number; limit: number };
-      const result = await invoke<ReadResult>("fs_read_file", {
-        path,
-        workspace: currentWorkspaceEnv(),
-      });
-      if (result.kind !== "text") {
-        // Binary/oversize files: skip (could surface a toast in future).
-        console.warn("attachFileByPath: skipped non-text file", path, result);
-        return;
-      }
-      const name = path.split("/").pop() || path;
-      const id = `path-${path}`;
-      setFiles((prev) => {
-        if (prev.some((f) => f.id === id)) return prev;
-        const att: FileAttachment = {
-          id,
-          name,
-          kind: "text",
-          mediaType: "text/plain",
-          text: result.content,
-          size: result.size,
-        };
-        return [...prev, att];
-      });
-      // Open the AI panel & focus the input so the user sees the chip.
-      useChatStore.getState().focusInput();
-    } catch (e) {
-      console.error("attachFileByPath failed:", e);
-    }
-  };
 
   const submit = () => {
     if (isBusy) return;

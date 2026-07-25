@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useChatStore } from "../store/chatStore";
 import { usePreferencesStore } from "@/modules/settings/preferences";
@@ -48,6 +48,15 @@ export function useWhisperRecording({
   const recRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
+  // Every mount/replay gets a distinct generation. Async microphone and
+  // transcription continuations may update UI only while their captured
+  // generation is still current.
+  const lifecycleGenerationRef = useRef(0);
+  // `state` cannot guard the permission-await window because React has not
+  // committed "recording" yet. Claim starts synchronously so rapid clicks (or
+  // a freshly-created callback during the await) cannot launch a second flow.
+  const nextStartOperationRef = useRef(0);
+  const pendingStartOperationRef = useRef<number | null>(null);
 
   const needsKey = providerNeedsKey(sttProvider);
   const providerKey = needsKey ? getApiKeyForStt(apiKeys, sttProvider) : null;
@@ -58,17 +67,31 @@ export function useWhisperRecording({
     !!navigator.mediaDevices?.getUserMedia &&
     typeof MediaRecorder !== "undefined";
 
-  const sttOptions: SttOptions = {
-    groqSttModel,
-    whispercppBaseURL,
-  };
+  const sttOptions = useMemo<SttOptions>(
+    () => ({
+      groqSttModel,
+      whispercppBaseURL,
+    }),
+    [groqSttModel, whispercppBaseURL],
+  );
 
-  const teardownStream = () => {
+  const teardownStream = useCallback(() => {
     streamRef.current?.getTracks().forEach((t) => {
       t.stop();
     });
     streamRef.current = null;
-  };
+  }, []);
+
+  const discardRecorder = useCallback(() => {
+    const rec = recRef.current;
+    recRef.current = null;
+    if (rec) {
+      rec.ondataavailable = null;
+      rec.onstop = null;
+      if (rec.state !== "inactive") rec.stop();
+    }
+    chunksRef.current = [];
+  }, []);
 
   const stop = useCallback(() => {
     const rec = recRef.current;
@@ -76,9 +99,36 @@ export function useWhisperRecording({
   }, []);
 
   const start = useCallback(async () => {
-    if (!supported || !hasKey || state !== "idle") return;
+    if (
+      !supported ||
+      !hasKey ||
+      state !== "idle" ||
+      recRef.current !== null ||
+      pendingStartOperationRef.current !== null
+    )
+      return;
+    const operation = nextStartOperationRef.current + 1;
+    nextStartOperationRef.current = operation;
+    pendingStartOperationRef.current = operation;
+    const generation = lifecycleGenerationRef.current;
+    const isCurrentGeneration = () =>
+      generation !== 0 && lifecycleGenerationRef.current === generation;
+    const ownsStart = () =>
+      isCurrentGeneration() && pendingStartOperationRef.current === operation;
+    const releaseStart = () => {
+      if (pendingStartOperationRef.current === operation) {
+        pendingStartOperationRef.current = null;
+      }
+    };
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!ownsStart()) {
+        stream.getTracks().forEach((track) => {
+          track.stop();
+        });
+        releaseStart();
+        return;
+      }
       streamRef.current = stream;
       const mimeType = pickMime();
       const rec = new MediaRecorder(
@@ -90,11 +140,13 @@ export function useWhisperRecording({
         if (e.data.size > 0) chunksRef.current.push(e.data);
       };
       rec.onstop = async () => {
+        if (recRef.current === rec) recRef.current = null;
         const blob = new Blob(chunksRef.current, {
           type: rec.mimeType || "audio/webm",
         });
         chunksRef.current = [];
         teardownStream();
+        if (!isCurrentGeneration()) return;
         if (blob.size === 0) {
           setState("idle");
           return;
@@ -107,31 +159,59 @@ export function useWhisperRecording({
             apiKeys,
             sttOptions,
           );
-          if (text.trim()) onResult(text.trim());
+          if (isCurrentGeneration() && text.trim()) onResult(text.trim());
         } catch (e) {
-          console.error("stt.transcribe", e);
-          toast.error(e instanceof Error ? e.message : "Transcription failed");
+          if (isCurrentGeneration()) {
+            console.error("stt.transcribe", e);
+            toast.error(
+              e instanceof Error ? e.message : "Transcription failed",
+            );
+          }
         } finally {
-          setState("idle");
+          if (isCurrentGeneration()) setState("idle");
         }
       };
       recRef.current = rec;
       rec.start();
       setState("recording");
+      // `recRef` now owns the single-flight guard synchronously, so releasing
+      // the permission claim cannot reopen a duplicate window before the state
+      // update commits.
+      releaseStart();
     } catch (e) {
+      const owned = pendingStartOperationRef.current === operation;
+      if (owned) {
+        discardRecorder();
+        teardownStream();
+      }
+      releaseStart();
+      if (!isCurrentGeneration() || !owned) return;
       console.error("stt.getUserMedia", e);
       toast.error("Microphone access failed");
-      teardownStream();
       setState("idle");
     }
-  }, [apiKeys, sttProvider, sttOptions, onResult, state, supported, hasKey]);
+  }, [
+    apiKeys,
+    sttProvider,
+    sttOptions,
+    onResult,
+    state,
+    supported,
+    hasKey,
+    discardRecorder,
+    teardownStream,
+  ]);
 
   useEffect(() => {
+    lifecycleGenerationRef.current += 1;
     return () => {
-      recRef.current?.stop();
+      // Invalidate every async continuation before releasing resources.
+      lifecycleGenerationRef.current += 1;
+      pendingStartOperationRef.current = null;
+      discardRecorder();
       teardownStream();
     };
-  }, []);
+  }, [discardRecorder, teardownStream]);
 
   return {
     state,

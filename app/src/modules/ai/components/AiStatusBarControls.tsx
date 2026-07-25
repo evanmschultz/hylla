@@ -41,7 +41,7 @@ import {
   Tick01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   compatModelIdForEndpoint,
   getCompatModelInfo,
@@ -127,10 +127,10 @@ export function AiStatusBarControls() {
       {c.voice.supported && (
         <IconBtn
           title={
-            !c.voice.hasKey
-              ? `Voice needs a ${STT_PROVIDER_LABELS[c.voice.sttProvider]} key`
-              : c.voice.recording
-                ? "Stop & transcribe"
+            c.voice.recording
+              ? "Stop & transcribe"
+              : !c.voice.hasKey
+                ? `Voice needs a ${STT_PROVIDER_LABELS[c.voice.sttProvider]} key`
                 : c.voice.transcribing
                   ? "Transcribing…"
                   : "Voice input"
@@ -138,7 +138,10 @@ export function AiStatusBarControls() {
           onClick={() =>
             c.voice.recording ? c.voice.stop() : void c.voice.start()
           }
-          disabled={c.isBusy || c.voice.transcribing || !c.voice.hasKey}
+          disabled={
+            !c.voice.recording &&
+            (c.isBusy || c.voice.transcribing || !c.voice.hasKey)
+          }
           className={cn(
             c.voice.recording &&
               "bg-destructive/10 text-destructive hover:bg-destructive/15",
@@ -227,8 +230,10 @@ function ModelDropdown() {
       ? !!apiKeys[current.provider]
       : true;
 
-  const hasKeyFor = (id: ProviderId) =>
-    providerNeedsKey(id) ? !!apiKeys[id] : true;
+  const hasKeyFor = useCallback(
+    (id: ProviderId) => (providerNeedsKey(id) ? !!apiKeys[id] : true),
+    [apiKeys],
+  );
 
   const epModelInfos = useMemo(() => {
     return customEndpoints.map((ep) =>
@@ -244,8 +249,7 @@ function ModelDropdown() {
       (hasKeyFor(p.id) ? configured : unconfigured).push(p);
     }
     return { configured, unconfigured };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiKeys]);
+  }, [hasKeyFor]);
 
   const allModels = useMemo(() => [...MODELS, ...epModelInfos], [epModelInfos]);
 
