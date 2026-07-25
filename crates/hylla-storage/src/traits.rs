@@ -1460,7 +1460,7 @@ pub trait Storage: Send + Sync {
     ///   Every id in `retirements` must be anchored and have zero live
     ///   `expresses` edges across the entire database, not merely the
     ///   `ChangeSet.scope`. These guarantees apply to callers using this intent;
-    ///   plain `apply` submission call sites are outside this CAS substrate.
+    ///   any caller choosing plain `apply` instead remains outside this CAS substrate.
     ///
     /// KNOWN WINDOWS (AF7 (f)/(g), trait-doc'd this unit per DL-60 fork 5 — NOT
     /// closed here, no live caller hits them): a `Structural` CAS gates the SINGLE
