@@ -1,0 +1,577 @@
+//! Provider authority for provider-prefixed algorithm model identifiers.
+//!
+//! `models.<algo_id>.model = "<provider>/<wire-model>"` selects exactly one
+//! `[providers.<provider>]` table. This module resolves that route and the
+//! provider's public connection metadata without ever reading an API-key
+//! VALUE: `key_env_var` is only a validated environment-variable NAME for a
+//! later adapter boundary to resolve.
+
+use url::Url;
+
+use crate::{Cascade, ConfigError, Provenance, Resolved};
+
+/// Canonical provider key used below `providers.<provider>`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ProviderRef(String);
+
+impl ProviderRef {
+    /// Validates a provider keypath segment.
+    ///
+    /// # Errors
+    /// Returns [`ConfigError::InvalidProviderId`] when `raw` would not survive
+    /// the config/env key projection as one canonical segment.
+    pub fn parse(raw: impl Into<String>) -> Result<Self, ConfigError> {
+        let raw = raw.into();
+        let reason = if raw.is_empty() {
+            Some("empty")
+        } else if raw.contains("__") {
+            Some("contains reserved `__` env nesting delimiter")
+        } else if raw.ends_with('_') {
+            Some("trailing `_` would abut the env field delimiter")
+        } else if !raw
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        {
+            Some("contains characters outside lowercase [a-z0-9_]")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            return Err(ConfigError::InvalidProviderId { reason });
+        }
+        Ok(Self(raw))
+    }
+
+    /// The canonical provider key.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Provider-native model identifier sent on the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WireModel(String);
+
+impl WireModel {
+    /// The validated wire model string, excluding the provider prefix.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Typed authentication mode for one provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderAuthMode {
+    /// Send no credential.
+    None,
+    /// Resolve the configured environment-variable name at the later adapter
+    /// boundary and send its value as an API key.
+    ApiKey,
+}
+
+/// Canonical environment-variable NAME, never its value.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EnvVarName(String);
+
+impl EnvVarName {
+    /// The validated variable name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Validated public OpenAI-compatible HTTP(S) endpoint.
+///
+/// The private field prevents callers from constructing a provider endpoint
+/// that bypasses this module's host/userinfo/query/fragment validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderBaseUrl(Url);
+
+impl ProviderBaseUrl {
+    /// Canonical serialized endpoint for string-taking adapter constructors.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// Parsed endpoint for URL-aware adapter constructors.
+    #[must_use]
+    pub fn as_url(&self) -> &Url {
+        &self.0
+    }
+}
+
+/// Parsed provider/model route plus provenance of the model setting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderModelRoute {
+    /// Provider table selected by the prefix.
+    pub provider: ProviderRef,
+    /// Provider-native identifier sent on the wire.
+    pub wire_model: WireModel,
+    /// Layer that supplied `models.<algo_id>.model`.
+    pub provenance: Provenance,
+}
+
+/// Resolved public provider configuration.
+///
+/// This type cannot contain a secret value: `key_env_var` holds only a
+/// validated NAME and no function in this module reads that variable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderConfig {
+    /// Canonical provider key.
+    pub provider: ProviderRef,
+    /// OpenAI-compatible HTTP(S) endpoint.
+    pub base_url: Resolved<ProviderBaseUrl>,
+    /// Typed authentication mode.
+    pub auth_mode: Resolved<ProviderAuthMode>,
+    /// API-key environment-variable NAME for [`ProviderAuthMode::ApiKey`].
+    pub key_env_var: Option<Resolved<EnvVarName>>,
+}
+
+/// Splits a resolved `<provider>/<wire-model>` identifier, fail-loud.
+///
+/// The first slash separates the canonical provider key. Remaining slashes
+/// are allowed inside provider-native model namespaces, but empty, `.`/`..`,
+/// whitespace/control, and backslash segments are rejected.
+pub fn split_provider_model(model: Resolved<String>) -> Result<ProviderModelRoute, ConfigError> {
+    let rendered = model.value;
+    let Some((provider, wire_model)) = rendered.split_once('/') else {
+        return Err(ConfigError::InvalidProviderModel {
+            reason: "missing `<provider>/` prefix",
+        });
+    };
+    let provider = ProviderRef::parse(provider.to_owned())?;
+    validate_wire_model(wire_model)?;
+    Ok(ProviderModelRoute {
+        provider,
+        wire_model: WireModel(wire_model.to_owned()),
+        provenance: model.provenance,
+    })
+}
+
+/// Resolves one `[providers.<provider>]` table without reading secret values.
+pub fn resolve_provider(
+    cascade: &Cascade,
+    provider: &ProviderRef,
+) -> Result<ProviderConfig, ConfigError> {
+    let root = format!("providers.{}", provider.as_str());
+    let base_url_raw: Resolved<String> = cascade.resolve(&format!("{root}.base_url"))?;
+    let base_url = Resolved {
+        value: parse_base_url(provider, &base_url_raw.value)?,
+        provenance: base_url_raw.provenance,
+    };
+
+    let auth_raw: Resolved<String> = cascade.resolve(&format!("{root}.auth_mode"))?;
+    let auth_mode = match auth_raw.value.as_str() {
+        "none" => ProviderAuthMode::None,
+        "api_key" => ProviderAuthMode::ApiKey,
+        _ => {
+            return Err(ConfigError::UnsupportedProviderAuthMode {
+                provider: provider.as_str().to_owned(),
+            });
+        }
+    };
+    let key_raw: Option<Resolved<String>> =
+        cascade.resolve_optional(&format!("{root}.key_env_var"))?;
+    let key_env_var = match (auth_mode, key_raw) {
+        (ProviderAuthMode::None, Some(_)) => {
+            return Err(ConfigError::ProviderKeyEnvForbidden {
+                provider: provider.as_str().to_owned(),
+            });
+        }
+        (ProviderAuthMode::None, None) => None,
+        (ProviderAuthMode::ApiKey, None) => {
+            return Err(ConfigError::ProviderKeyEnvRequired {
+                provider: provider.as_str().to_owned(),
+            });
+        }
+        (ProviderAuthMode::ApiKey, Some(raw)) => {
+            let value = validate_env_var_name(provider, raw.value)?;
+            Some(Resolved {
+                value,
+                provenance: raw.provenance,
+            })
+        }
+    };
+
+    Ok(ProviderConfig {
+        provider: provider.clone(),
+        base_url,
+        auth_mode: Resolved {
+            value: auth_mode,
+            provenance: auth_raw.provenance,
+        },
+        key_env_var,
+    })
+}
+
+fn validate_wire_model(wire_model: &str) -> Result<(), ConfigError> {
+    let invalid = wire_model.is_empty()
+        || wire_model.trim() != wire_model
+        || wire_model.contains('\\')
+        || wire_model.chars().any(char::is_whitespace)
+        || wire_model.chars().any(char::is_control)
+        || wire_model
+            .split('/')
+            .any(|segment| segment.is_empty() || segment == "." || segment == "..");
+    if invalid {
+        return Err(ConfigError::InvalidProviderModel {
+            reason: "wire model must be non-empty slash-separated segments without whitespace, controls, backslashes, `.` or `..`",
+        });
+    }
+    Ok(())
+}
+
+fn parse_base_url(provider: &ProviderRef, value: &str) -> Result<ProviderBaseUrl, ConfigError> {
+    let authority = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"))
+        .and_then(|rest| rest.split(['/', '?', '#']).next());
+    let parsed = Url::parse(value).ok();
+    let invalid = value.trim() != value
+        || value.chars().any(char::is_whitespace)
+        || value.chars().any(char::is_control)
+        || authority.is_none_or(|authority| authority.is_empty() || authority.contains('@'))
+        || parsed.as_ref().is_none_or(|url| {
+            !matches!(url.scheme(), "http" | "https")
+                || url.host().is_none()
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+        });
+    if invalid {
+        return Err(ConfigError::InvalidProviderBaseUrl {
+            provider: provider.as_str().to_owned(),
+            reason: "expected an absolute http(s) base URL with a non-empty authority and no query, fragment, userinfo, whitespace, or control characters",
+        });
+    }
+    match parsed {
+        Some(url) => Ok(ProviderBaseUrl(url)),
+        None => Err(ConfigError::InvalidProviderBaseUrl {
+            provider: provider.as_str().to_owned(),
+            reason: "expected an absolute http(s) base URL with a non-empty authority and no query, fragment, userinfo, whitespace, or control characters",
+        }),
+    }
+}
+
+fn validate_env_var_name(provider: &ProviderRef, value: String) -> Result<EnvVarName, ConfigError> {
+    let reserved_config_prefix = value.starts_with(crate::layers::ENV_PREFIX);
+    let mut bytes = value.bytes();
+    let valid_start = bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_uppercase() || b == b'_');
+    if reserved_config_prefix
+        || !valid_start
+        || !bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err(ConfigError::InvalidProviderKeyEnvVar {
+            provider: provider.as_str().to_owned(),
+        });
+    }
+    Ok(EnvVarName(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::Layer;
+
+    fn cascade(toml: &str) -> Cascade {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(toml).expect("valid provider fixture"));
+        cascade
+    }
+
+    fn resolve_test_provider_model(
+        cascade: &Cascade,
+        algo_id: &str,
+    ) -> (ProviderModelRoute, ProviderConfig) {
+        let model = cascade
+            .resolve(&format!("models.{algo_id}.model"))
+            .expect("model fixture resolves");
+        let route = split_provider_model(model).expect("model fixture has a valid route");
+        let provider =
+            resolve_provider(cascade, &route.provider).expect("provider fixture resolves");
+        (route, provider)
+    }
+
+    #[test]
+    fn authless_provider_resolves_typed_route_and_provenance() {
+        let config = cascade(
+            r#"
+            [models.embed_content]
+            model = "ollama/nomic-embed-text"
+
+            [providers.ollama]
+            base_url = "http://127.0.0.1:11434/v1"
+            auth_mode = "none"
+            "#,
+        );
+
+        let (route, provider) = resolve_test_provider_model(&config, "embed_content");
+        assert_eq!(route.provider.as_str(), "ollama");
+        assert_eq!(route.wire_model.as_str(), "nomic-embed-text");
+        assert_eq!(route.provenance, Provenance::Default);
+        assert_eq!(provider.auth_mode.value, ProviderAuthMode::None);
+        assert!(provider.key_env_var.is_none());
+    }
+
+    #[test]
+    fn api_key_resolves_only_the_canonical_variable_name() {
+        let config = cascade(
+            r#"
+            [models.embed_content]
+            model = "openai/text-embedding-3-small"
+
+            [providers.openai]
+            base_url = "https://api.openai.com/v1"
+            auth_mode = "api_key"
+            key_env_var = "THIS_KEY_DOES_NOT_NEED_TO_EXIST"
+            "#,
+        );
+
+        let (_, provider) = resolve_test_provider_model(&config, "embed_content");
+        assert_eq!(
+            provider.key_env_var.unwrap().value.as_str(),
+            "THIS_KEY_DOES_NOT_NEED_TO_EXIST"
+        );
+    }
+
+    #[test]
+    fn auth_mode_and_key_name_must_agree() {
+        let none_with_key = cascade(
+            r#"
+            [providers.local]
+            base_url = "http://localhost:11434/v1"
+            auth_mode = "none"
+            key_env_var = "SHOULD_NOT_BE_READ"
+            "#,
+        );
+        let provider = ProviderRef::parse("local").unwrap();
+        assert!(matches!(
+            resolve_provider(&none_with_key, &provider),
+            Err(ConfigError::ProviderKeyEnvForbidden { provider }) if provider == "local"
+        ));
+
+        let api_without_key = cascade(
+            r#"
+            [providers.hosted]
+            base_url = "https://example.test/v1"
+            auth_mode = "api_key"
+            "#,
+        );
+        let provider = ProviderRef::parse("hosted").unwrap();
+        assert!(matches!(
+            resolve_provider(&api_without_key, &provider),
+            Err(ConfigError::ProviderKeyEnvRequired { provider }) if provider == "hosted"
+        ));
+    }
+
+    #[test]
+    fn malformed_identifiers_urls_and_key_names_fail_typed() {
+        for provider in ["OpenAI", "open-ai", "openai_", "open__ai"] {
+            let route = split_provider_model(Resolved {
+                value: format!("{provider}/model"),
+                provenance: Provenance::Default,
+            });
+            assert!(
+                matches!(route, Err(ConfigError::InvalidProviderId { .. })),
+                "provider id `{provider}` must not misroute through env projection"
+            );
+        }
+
+        let route = split_provider_model(Resolved {
+            value: "openai/team//model".to_owned(),
+            provenance: Provenance::Default,
+        });
+        assert!(matches!(
+            route,
+            Err(ConfigError::InvalidProviderModel { .. })
+        ));
+
+        let route = split_provider_model(Resolved {
+            value: "openai/team model".to_owned(),
+            provenance: Provenance::Default,
+        });
+        assert!(matches!(
+            route,
+            Err(ConfigError::InvalidProviderModel { .. })
+        ));
+
+        let invalid_url = cascade(
+            r#"
+            [providers.openai]
+            base_url = "/v1"
+            auth_mode = "none"
+            "#,
+        );
+        let provider = ProviderRef::parse("openai").unwrap();
+        assert!(matches!(
+            resolve_provider(&invalid_url, &provider),
+            Err(ConfigError::InvalidProviderBaseUrl { .. })
+        ));
+
+        for invalid in [
+            "https://:443/v1",
+            "https://example.test:notaport/v1",
+            "https://[::1/v1",
+        ] {
+            let malformed_authority = cascade(&format!(
+                r#"
+                [providers.openai]
+                base_url = "{invalid}"
+                auth_mode = "none"
+                "#,
+            ));
+            assert!(
+                matches!(
+                    resolve_provider(&malformed_authority, &provider),
+                    Err(ConfigError::InvalidProviderBaseUrl { .. })
+                ),
+                "malformed URL authority `{invalid}` must fail at config resolution"
+            );
+        }
+
+        let userinfo_url = cascade(
+            r#"
+            [providers.openai]
+            base_url = "https://secret@api.openai.com/v1"
+            auth_mode = "none"
+            "#,
+        );
+        let err = resolve_provider(&userinfo_url, &provider).unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidProviderBaseUrl { .. }));
+        let rendered = format!("{err:?} {err}");
+        assert!(
+            !rendered.contains("secret"),
+            "rejected userinfo must not survive into Debug/Display"
+        );
+
+        let invalid_key = cascade(
+            r#"
+            [providers.openai]
+            base_url = "https://api.openai.com/v1"
+            auth_mode = "api_key"
+            key_env_var = "openai-key"
+            "#,
+        );
+        assert!(matches!(
+            resolve_provider(&invalid_key, &provider),
+            Err(ConfigError::InvalidProviderKeyEnvVar { .. })
+        ));
+    }
+
+    #[test]
+    fn invalid_key_name_never_survives_into_error_debug_or_display() {
+        let config = cascade(
+            r#"
+            [providers.openai]
+            base_url = "https://api.openai.com/v1"
+            auth_mode = "api_key"
+            key_env_var = "sk-live-secret"
+            "#,
+        );
+        let provider = ProviderRef::parse("openai").unwrap();
+
+        let err = resolve_provider(&config, &provider).unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidProviderKeyEnvVar { .. }));
+        let rendered = format!("{err:?} {err}");
+        assert!(
+            !rendered.contains("sk-live-secret"),
+            "a rejected key value must not survive into Debug or Display"
+        );
+    }
+
+    #[test]
+    fn hylla_prefixed_key_name_is_rejected_without_reading_or_exposing_its_value() {
+        let config = cascade(
+            r#"
+            [providers.openai]
+            base_url = "https://api.openai.com/v1"
+            auth_mode = "api_key"
+            key_env_var = "HYLLA_OPENAI_API_KEY"
+            "#,
+        );
+        let provider = ProviderRef::parse("openai").unwrap();
+
+        let err = resolve_provider(&config, &provider).unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidProviderKeyEnvVar { .. }));
+        let rendered = format!("{err:?} {err}");
+        assert!(
+            !rendered.contains("HYLLA_OPENAI_API_KEY"),
+            "a reserved config-env name must not survive into Debug or Display"
+        );
+    }
+
+    #[test]
+    fn invalid_provider_model_and_auth_text_never_survives_into_errors() {
+        let provider_error = ProviderRef::parse("bad\nprovider").unwrap_err();
+        let rendered = format!("{provider_error:?} {provider_error}");
+        assert!(!rendered.contains("bad\nprovider"));
+
+        let model_error = split_provider_model(Resolved {
+            value: "openai/model\nsecret".to_owned(),
+            provenance: Provenance::Default,
+        })
+        .unwrap_err();
+        let rendered = format!("{model_error:?} {model_error}");
+        assert!(!rendered.contains("model\nsecret"));
+
+        let config = cascade(
+            r#"
+            [providers.openai]
+            base_url = "https://api.openai.com/v1"
+            auth_mode = "api_key\nsecret"
+            "#,
+        );
+        let provider = ProviderRef::parse("openai").unwrap();
+        let auth_error = resolve_provider(&config, &provider).unwrap_err();
+        let rendered = format!("{auth_error:?} {auth_error}");
+        assert!(!rendered.contains("api_key\nsecret"));
+    }
+
+    #[test]
+    fn provider_fields_retain_independent_cascade_provenance() {
+        let mut config = cascade(
+            r#"
+            [providers.openai]
+            base_url = "https://default.example/v1"
+            auth_mode = "api_key"
+            key_env_var = "DEFAULT_KEY"
+            "#,
+        );
+        config.push(Layer::from_typed_pairs(
+            [
+                (
+                    "HYLLA_PROVIDERS__OPENAI__BASE_URL".to_owned(),
+                    crate::PinnedLeaf::Str("https://override.example/v1".to_owned()),
+                ),
+                (
+                    "HYLLA_PROVIDERS__OPENAI__KEY_ENV_VAR".to_owned(),
+                    crate::PinnedLeaf::Str("OVERRIDE_KEY".to_owned()),
+                ),
+            ]
+            .into_iter(),
+        ));
+        let provider = ProviderRef::parse("openai").unwrap();
+
+        let got = resolve_provider(&config, &provider).unwrap();
+        assert_eq!(got.base_url.value.as_str(), "https://override.example/v1");
+        assert_eq!(got.base_url.value.as_url().scheme(), "https");
+        assert_eq!(
+            got.base_url.provenance,
+            Provenance::Env("HYLLA_PROVIDERS__OPENAI__BASE_URL".to_owned())
+        );
+        assert_eq!(
+            got.key_env_var.unwrap().provenance,
+            Provenance::Env("HYLLA_PROVIDERS__OPENAI__KEY_ENV_VAR".to_owned())
+        );
+        assert_eq!(got.auth_mode.provenance, Provenance::Default);
+    }
+}

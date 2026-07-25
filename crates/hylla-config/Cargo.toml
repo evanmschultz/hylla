@@ -16,6 +16,7 @@ thiserror = { workspace = true }
 camino = { workspace = true }
 tracing = { workspace = true }
 dirs = { workspace = true }
+url = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

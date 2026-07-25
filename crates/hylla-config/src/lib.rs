@@ -23,6 +23,7 @@ pub mod layers;
 pub mod models;
 pub mod pdf_gate;
 pub mod provenance;
+pub mod providers;
 pub mod thresholds;
 pub mod weights;
 
@@ -35,6 +36,10 @@ pub use models::{
 };
 pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML, PdfGateCaps, resolve_pdf_gate_caps};
 pub use provenance::{Provenance, Resolved};
+pub use providers::{
+    EnvVarName, ProviderAuthMode, ProviderBaseUrl, ProviderConfig, ProviderModelRoute, ProviderRef,
+    WireModel, resolve_provider, split_provider_model,
+};
 pub use thresholds::{ModelThresholds, ThresholdTable};
 pub use weights::{WEIGHTS_DEFAULTS_TOML, WeightsConfig, resolve_weights_config};
 
@@ -291,4 +296,60 @@ pub enum ConfigError {
         algo_id: String,
         reason: &'static str,
     },
+
+    /// A provider name cannot safely address one `[providers.<provider>]`
+    /// table or survive the env nesting projection as one canonical segment.
+    #[error(
+        "provider id is not a canonical key segment ({reason}); \
+         expected non-empty lowercase [a-z0-9_] with no `__` or trailing `_`"
+    )]
+    InvalidProviderId { reason: &'static str },
+
+    /// A model setting is not a valid `<provider>/<wire-model>` route.
+    #[error("provider-prefixed model is invalid: {reason}")]
+    InvalidProviderModel { reason: &'static str },
+
+    /// A provider base URL is not an absolute HTTP(S) endpoint shape.
+    ///
+    /// The rejected URL is deliberately omitted: malformed input may contain
+    /// userinfo credentials, which must not leak through error `Debug`/`Display`.
+    #[error("provider `{provider}` base_url is invalid: {reason}")]
+    InvalidProviderBaseUrl {
+        provider: String,
+        reason: &'static str,
+    },
+
+    /// `auth_mode` is outside the closed `none|api_key` domain.
+    #[error(
+        "provider `{provider}` auth_mode is not one of none|api_key \
+         (no silent auth default)"
+    )]
+    UnsupportedProviderAuthMode { provider: String },
+
+    /// Authless providers must not name an unused secret source.
+    #[error(
+        "provider `{provider}` uses auth_mode `none` but sets key_env_var; \
+         remove the key name rather than silently ignoring it"
+    )]
+    ProviderKeyEnvForbidden { provider: String },
+
+    /// API-key providers require a secret-source name for the later adapter
+    /// boundary; the value itself is deliberately not resolved here.
+    #[error(
+        "provider `{provider}` uses auth_mode `api_key` but has no key_env_var \
+         (the environment-variable name is required)"
+    )]
+    ProviderKeyEnvRequired { provider: String },
+
+    /// API-key environment-variable names use a canonical uppercase domain so
+    /// later adapter construction cannot ambiguously reinterpret them.
+    ///
+    /// The rejected value is deliberately omitted: an operator may have pasted
+    /// the secret value instead of its environment-variable name, and neither
+    /// typed-error storage nor `Debug`/`Display` may retain it.
+    #[error(
+        "provider `{provider}` key_env_var is not a canonical environment-variable name \
+         (expected [A-Z_][A-Z0-9_]* outside the reserved HYLLA_ config prefix)"
+    )]
+    InvalidProviderKeyEnvVar { provider: String },
 }
