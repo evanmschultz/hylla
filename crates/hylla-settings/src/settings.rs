@@ -4,12 +4,66 @@
 //! `Ok(None)` — a key not yet set has no wrong-default hazard; callers layer
 //! their own defaults via `hylla-config`'s cascade, not a fabricated row here.
 
+use std::{future::Future, time::Duration};
+
 use libsql::{Row, Value};
 use serde_json::Value as Json;
 use time::OffsetDateTime;
 
 use crate::util::{self, Listing};
 use crate::{SettingsDb, SettingsError};
+
+const SETTING_CREATE_SQL: &str = "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+     ON CONFLICT(key) DO NOTHING";
+
+/// Small, bounded retry budget for the one autocommit create statement.
+///
+/// SQLite permits only one file writer. Two independent settings handles can
+/// therefore race before `ON CONFLICT` gets to decide the winner: the loser may
+/// see `SQLITE_BUSY`/`SQLITE_LOCKED` while the winner's autocommit is in flight.
+/// Retrying the same atomic statement lets the loser observe the durable row;
+/// the bound keeps a genuinely stuck lock fail-loud.
+const SETTING_CREATE_LOCK_MAX_ATTEMPTS: u32 = 8;
+
+fn is_retryable_setting_create_lock(error: &libsql::Error) -> bool {
+    matches!(
+        error,
+        libsql::Error::SqliteFailure(code, _)
+            if *code >= 0 && matches!(*code & 0xff, 5 | 6)
+    )
+}
+
+async fn cooperative_setting_create_backoff(retry_number: u32) {
+    tokio::task::yield_now().await;
+    let delay_ms = 1_u64 << retry_number.saturating_sub(1).min(4);
+    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+}
+
+async fn execute_setting_create_with_retry<Execute, ExecuteFuture, OnRetry, RetryFuture>(
+    mut execute: Execute,
+    mut on_retry: OnRetry,
+) -> Result<u64, libsql::Error>
+where
+    Execute: FnMut() -> ExecuteFuture,
+    ExecuteFuture: Future<Output = Result<u64, libsql::Error>>,
+    OnRetry: FnMut(u32) -> RetryFuture,
+    RetryFuture: Future<Output = ()>,
+{
+    for attempt in 1..=SETTING_CREATE_LOCK_MAX_ATTEMPTS {
+        match execute().await {
+            Ok(affected) => return Ok(affected),
+            Err(error)
+                if is_retryable_setting_create_lock(&error)
+                    && attempt < SETTING_CREATE_LOCK_MAX_ATTEMPTS =>
+            {
+                on_retry(attempt).await;
+                cooperative_setting_create_backoff(attempt).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("the bounded setting-create retry loop always returns")
+}
 
 /// One row of the `settings` table.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,20 +86,36 @@ impl SettingsDb {
     /// # Errors
     /// JSON serialization, timestamp formatting, or driver failures.
     pub async fn setting_create(&self, key: &str, value: &Json) -> Result<bool, SettingsError> {
+        self.setting_create_with_retry_observer(key, value, |_| std::future::ready(()))
+            .await
+    }
+
+    async fn setting_create_with_retry_observer<OnRetry, RetryFuture>(
+        &self,
+        key: &str,
+        value: &Json,
+        on_retry: OnRetry,
+    ) -> Result<bool, SettingsError>
+    where
+        OnRetry: FnMut(u32) -> RetryFuture,
+        RetryFuture: Future<Output = ()>,
+    {
         let value_text = serde_json::to_string(value)?;
         let now = util::now_rfc3339()?;
-        let affected = self
-            .conn()
-            .execute(
-                "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(key) DO NOTHING",
-                [
-                    Value::Text(key.to_string()),
-                    Value::Text(value_text),
-                    Value::Text(now),
-                ],
-            )
-            .await?;
+        let affected = execute_setting_create_with_retry(
+            || {
+                self.conn().execute(
+                    SETTING_CREATE_SQL,
+                    [
+                        Value::Text(key.to_string()),
+                        Value::Text(value_text.clone()),
+                        Value::Text(now.clone()),
+                    ],
+                )
+            },
+            on_retry,
+        )
+        .await?;
         Ok(affected > 0)
     }
 
@@ -141,7 +211,10 @@ fn row_to_setting(row: &Row) -> Result<SettingEntry, SettingsError> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::sync::Arc;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
     use tokio::sync::Barrier;
 
     fn settings_path(dir: &tempfile::TempDir) -> camino::Utf8PathBuf {
@@ -199,6 +272,202 @@ mod tests {
             reopened.setting_list(None).await.expect("list").items.len(),
             1
         );
+    }
+
+    /// The retry is proven causally, not by hoping two autocommits overlap:
+    /// an independent file-backed handle holds SQLite's write lock until the
+    /// contender reports that its first real execute returned `SQLITE_BUSY`.
+    /// Only then do we commit the holder's row; the contender's fresh execute
+    /// must observe that winner and return the `ON CONFLICT` no-op.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn setting_create_retries_a_real_locked_winner_as_a_collision() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = settings_path(&dir);
+        let holder = SettingsDb::open(&path).await.expect("open lock holder");
+        let contender = SettingsDb::open(&path).await.expect("open contender");
+        holder
+            .conn()
+            .execute_batch("BEGIN IMMEDIATE")
+            .await
+            .expect("hold independent file write lock");
+        holder
+            .conn()
+            .execute(
+                SETTING_CREATE_SQL,
+                [
+                    Value::Text("locked".to_owned()),
+                    Value::Text(r#"{"owner":"holder"}"#.to_owned()),
+                    Value::Text(util::now_rfc3339().expect("holder timestamp")),
+                ],
+            )
+            .await
+            .expect("insert uncommitted winner");
+
+        let retry_observed = Arc::new(Barrier::new(2));
+        let retry_released = Arc::new(Barrier::new(2));
+        let retry_count = Arc::new(AtomicUsize::new(0));
+        let task_observed = Arc::clone(&retry_observed);
+        let task_released = Arc::clone(&retry_released);
+        let task_retry_count = Arc::clone(&retry_count);
+
+        let contender_task = tokio::spawn(async move {
+            contender
+                .setting_create_with_retry_observer(
+                    "locked",
+                    &json!({"owner": "contender"}),
+                    move |_| {
+                        let observed = Arc::clone(&task_observed);
+                        let released = Arc::clone(&task_released);
+                        let retry_count = Arc::clone(&task_retry_count);
+                        async move {
+                            assert_eq!(
+                                retry_count.fetch_add(1, Ordering::SeqCst),
+                                0,
+                                "the released lock must let the first fresh execute finish"
+                            );
+                            observed.wait().await;
+                            released.wait().await;
+                        }
+                    },
+                )
+                .await
+        });
+
+        retry_observed.wait().await;
+        holder
+            .conn()
+            .execute_batch("COMMIT")
+            .await
+            .expect("commit independent file winner");
+        retry_released.wait().await;
+
+        assert!(
+            !contender_task
+                .await
+                .expect("join contender")
+                .expect("retry collision")
+        );
+        assert_eq!(retry_count.load(Ordering::SeqCst), 1);
+
+        let stored = holder
+            .setting_get("locked")
+            .await
+            .expect("read winner")
+            .expect("winner row");
+        assert_eq!(stored.value, json!({"owner": "holder"}));
+    }
+
+    #[test]
+    fn setting_create_lock_classification_uses_the_non_negative_primary_code() {
+        for code in [5, 6, 261, 262, 517, 518] {
+            assert!(
+                is_retryable_setting_create_lock(&libsql::Error::SqliteFailure(
+                    code,
+                    "retryable lock".to_owned()
+                )),
+                "SQLite lock-family code {code} must retry"
+            );
+        }
+
+        for code in [0, 4, 7, 19, -1, -250, -251] {
+            assert!(
+                !is_retryable_setting_create_lock(&libsql::Error::SqliteFailure(
+                    code,
+                    "not a retryable lock".to_owned()
+                )),
+                "unrelated or negative code {code} must not retry"
+            );
+        }
+        assert!(!is_retryable_setting_create_lock(&libsql::Error::Misuse(
+            "not sqlite failure".to_owned()
+        )));
+    }
+
+    #[tokio::test]
+    async fn setting_create_base_and_extended_locks_retry_once_then_succeed() {
+        for code in [5, 6, 261, 262] {
+            let mut execute_count = 0;
+            let mut retry_count = 0;
+            let affected = execute_setting_create_with_retry(
+                || {
+                    execute_count += 1;
+                    std::future::ready(if execute_count == 1 {
+                        Err(libsql::Error::SqliteFailure(
+                            code,
+                            "retryable lock".to_owned(),
+                        ))
+                    } else {
+                        Ok(0)
+                    })
+                },
+                |_| {
+                    retry_count += 1;
+                    std::future::ready(())
+                },
+            )
+            .await
+            .unwrap_or_else(|error| panic!("code {code} did not retry: {error:?}"));
+
+            assert_eq!(affected, 0);
+            assert_eq!(execute_count, 2, "code {code}");
+            assert_eq!(retry_count, 1, "code {code}");
+        }
+    }
+
+    #[tokio::test]
+    async fn setting_create_does_not_retry_a_non_lock_failure() {
+        let mut execute_count = 0;
+        let mut retry_count = 0;
+        let error = execute_setting_create_with_retry(
+            || {
+                execute_count += 1;
+                std::future::ready(Err(libsql::Error::SqliteFailure(
+                    19,
+                    "constraint failed".to_owned(),
+                )))
+            },
+            |_| {
+                retry_count += 1;
+                std::future::ready(())
+            },
+        )
+        .await
+        .expect_err("a non-lock failure must return immediately");
+
+        assert!(
+            matches!(error, libsql::Error::SqliteFailure(19, _)),
+            "got {error:?}"
+        );
+        assert_eq!(execute_count, 1);
+        assert_eq!(retry_count, 0);
+    }
+
+    #[tokio::test]
+    async fn setting_create_persistent_lock_exhausts_the_exact_bound() {
+        let mut execute_count = 0;
+        let mut retry_count = 0;
+        let error = execute_setting_create_with_retry(
+            || {
+                execute_count += 1;
+                std::future::ready(Err(libsql::Error::SqliteFailure(
+                    5,
+                    "database is locked".to_owned(),
+                )))
+            },
+            |_| {
+                retry_count += 1;
+                std::future::ready(())
+            },
+        )
+        .await
+        .expect_err("a persistent lock must fail loud at the retry bound");
+
+        assert!(
+            matches!(error, libsql::Error::SqliteFailure(5, _)),
+            "got {error:?}"
+        );
+        assert_eq!(execute_count, SETTING_CREATE_LOCK_MAX_ATTEMPTS);
+        assert_eq!(retry_count, SETTING_CREATE_LOCK_MAX_ATTEMPTS - 1);
     }
 
     #[tokio::test]
