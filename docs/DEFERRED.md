@@ -436,3 +436,22 @@ CORS. This can turn a broken product CORS response into a false-green test. Remo
 helpers in separately reviewed units of at most four files, retaining route rewriting only
 where a test intentionally injects a transport fault. FE3b graph, scale, and search paths use
 native CORS and do not depend on this deferred cleanup.
+
+## AF34 · GDD graph/filesystem atomicity beyond one server process (CI race audit, DL-112, 2026-07-24)
+Commit `4a482b6` closes the observed same-process, same-`(artifact_id, branch)`
+DeleteFile/EditRegion divergence by taking the existing artifact GDD RwLock exclusively for
+the entire delete leg. That is intentionally a bounded MVP correctness fix, not a claim of
+general graph/filesystem transactionality. A delete now coarsely blocks all other GDD
+operations for the same artifact/branch during its body; ordinary edits remain shared with
+each other, and distinct artifacts remain parallel.
+
+Deferred redesign scope: canonical path aliases (including symlink and case-folded aliases),
+nonexistent create destinations, two-path move lock ordering, rename identity, lock-map
+lifetime/eviction, independently spawned Hylla servers, non-Hylla external writers, and a
+process crash between graph mutation and filesystem mutation. A canonical path-lock map alone
+does not solve those requirements and still cannot make the graph+filesystem dual write
+crash-atomic. Do not replace the bounded fix with path locks until a design specifies alias
+identity, deterministic multi-path ordering, cross-process ownership/liveness, and a durable
+recovery protocol (journal/WAL or equivalent) with executed crash proofs. This is adjacent to
+AF-GDD-EXTERNAL-WRITER-TOCTOU, AF26, and AF27; no current MVP claim depends on those broader
+properties.

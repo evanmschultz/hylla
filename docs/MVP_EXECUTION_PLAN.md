@@ -10,7 +10,7 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-24; DL-98..111; FE3b pushed/CI-green)
+## 0-A. Active completion/sequencing overlay (2026-07-24; DL-98..112; FE3b pushed/CI-green)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
@@ -31,6 +31,12 @@ active_units[13]{unit,status,dependency_or_gate}:
   Em4f,PENDING,"settings Playwright lock against live backend"
   E8,PENDING,"after E7c and cross-artifact prerequisites"
 ```
+
+Checkpoint publication note: policy commit `4bfce56` is pushed, but its run 30138230310
+failed the real GDD delete/edit race recorded in DL-112. Bounded correction `4a482b6` is
+locally gate-green (2,296/2,296 tests); its replacement push/run is pending at this
+prospective overlay. No active feature unit in the table started during the remediation.
+AF34 retains the unclaimed cross-process/path-alias/crash-atomicity redesign.
 
 Execution lanes:
 `E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`;

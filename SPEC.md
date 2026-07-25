@@ -46,6 +46,13 @@
 > is unblocked. Its quiet-tree gate passed 2,295 tests / 17 intentional skips, 94.73%
 > line coverage, and 36.77/38 MiB full-CLI size. Checkpoint `2463d39` is pushed and
 > fresh-runner CI-green in run 30134865586.
+> The later policy publication run 30138230310 exposed a real same-process GDD
+> DeleteFile/EditRegion race (`file_present=true node_open=false`). DL-112's bounded fix is
+> code commit `4a482b6`: delete takes the existing artifact/branch guard exclusively while
+> ordinary file legs remain shared. It is locally gate-green at 2,296/2,296 tests and does
+> not claim cross-process, external-writer, path-alias, or crash atomicity (AF34). Its
+> publication/replacement CI run must be verified from the active handoff. No pending feature
+> lane above was started during this remediation.
 >
 > **Gate evidence scope:** the `20ee7e4` docs checkpoint repeated env-guard/fmt/clippy, six
 > foreground partitions (2295 passed), coverage 94.73%, full-CLI size 36.77/38 MiB, and

@@ -2,20 +2,37 @@
 
 ## 0-NOW. RESUME 2026-07-24 (permanently supersedes the archived remainder)
 
-**STATE**: published parent `d66cdf2` is CLEAN, PUSHED, equal to the prior `origin/main`,
-Graphify-refreshed, and CI GREEN (run 30135757136; lint + nextest). DL-111 policy checkpoint
-`a929b95` is locally committed and Graphify-refreshed. Its quiet-tree gate passed env-guard,
-fmt, all-target/all-feature clippy, clean-target standalone `--no-run`, all six foreground
-partitions (2,295 passed / 17 intentional skips), coverage 94.73%, and the full-CLI size
-measurement at 36.77 MiB against the current 38 MiB goal; the slim-sidecar measurement
-remains an honest Q4-pending SKIP. The first clippy attempt caught a rustdoc-only
-`doc_lazy_continuation` in the new xtask explanation; the comment was corrected before
-`a929b95`, then the complete gate above passed. Push and fresh-runner CI are pending at this
-prospective handoff. The handoff-publication commit must become repository HEAD; verify
-`HEAD == origin/main`, Graphify freshness, and its pinned CI run rather than trusting the
-document. The prior
+**STATE**: the optimization-priority policy through `4bfce56` is CLEAN, PUSHED, and
+Graphify-refreshed. Its exact GitHub Actions run 30138230310 was **RED**, not green:
+2,294/2,295 tests passed and
+`hylla-mcp::tools::gdd::tests::tools_gdd_delete_racing_edit_never_diverges` failed with
+`file_present=true node_open=false`. There was no later successful run at audit time.
+Byte-level diagnosis found a real same-process race: delete closed the graph before its
+hash-rechecked unlink, while edit could land disk bytes under only the shared file lock and
+then lose its graph CAS, leaving a present file behind a closed node.
+
+The bounded correction is code commit `4a482b6`: `DeleteFile` takes the existing
+per-`(artifact_id, branch)` GDD RwLock exclusively for its whole graph-close→unlink body;
+edit/create/move retain shared guards, so edit↔edit conflict semantics and
+different-artifact parallelism remain. The scope is deliberately one `HyllaServer` process
+and its clones. Canonical path aliases, external/cross-process writers, and crash-atomic
+graph+filesystem dual writes are **not** claimed fixed; they are routed as AF34/DL-112.
+Two independent Sol HIGH byte reviews and an arbitration pass approved this bounded fix.
+The affected package passes 411/411, including a deterministic delete-waits-behind-shared-
+guard test and the retained scheduler race; an authoritative 200-run stress loop of the
+race test also passed before the deterministic test was added.
+
+The post-fix quiet-tree gate is GREEN: env-guard, fmt, workspace all-target/all-feature
+clippy, clean-target standalone `--no-run`, all six foreground partitions
+(411 + 398 + 384 + 375 + 368 + 360 = **2,296 passed**, 17 intentional skips), **95.47%
+line coverage**, and full-CLI **36.77 MiB / 38 MiB goal**; the slim-sidecar measurement
+remains an honest Q4-pending SKIP. A managed-sandbox attempt at partition 1 denied loopback
+binds and was discarded; the unchanged authoritative rerun with local integration-test
+permissions passed 411/411. The handoff-publication commit atop `4a482b6` must become
+repository HEAD; verify `HEAD == origin/main`, Graphify freshness, and its pinned replacement
+CI run rather than trusting this prospective document. The prior
 `214e43e..7f93648` batch attribution was false: several listed units landed before `214e43e`;
-use DL-89..111 plus `git log` for exact unit commits. The FE3b stack through `2463d39`
+use DL-89..112 plus `git log` for exact unit commits. The FE3b stack through `2463d39`
 is CLEAN, PUSHED, Graphify-refreshed, and CI GREEN in run 30134865586 (lint + nextest);
 its current evidence and the subsequent priority ruling are recorded below. Gate discipline
 (keep): run the §0-GATE **6-partition**
@@ -83,7 +100,14 @@ never continue on Opus alone. Builders return plain text in both runtimes. Histo
 below remain non-executable except where `CLAUDE.md` deliberately restores them under current
 stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
 
-**CURRENT CHECKPOINT (2026-07-24; FE3b PUSHED + CI GREEN; DL-111 PRIORITY POLICY RECORDED)**:
+**CURRENT CHECKPOINT (2026-07-24; FE3b GREEN; DL-112 GDD CI-RACE REMEDIATION LOCAL-GREEN)**:
+Policy publication commit `4bfce56` reached `origin/main`, but its exact run 30138230310
+failed only the GDD delete/edit race named in **STATE** above. Do not call that run flaky:
+the failing `file_present=true node_open=false` state was reachable under the old lock
+topology. Commit `4a482b6` closes the bounded same-process race and is locally gate-green.
+The replacement push/run is the remaining checkpoint publication step; no E4C-1/E7/FE3c/
+EM2B/Q4/Em4f/E8 feature unit has started.
+
 The developer approved DL-107's isolated evidence-path recommendation. Commit `b8d73ce`
 routes canonical output to ignored `.hylla/fe3b-evidence` while preserving every runner,
 fixture, renderer, movement, and strict `<2000ms` guard. At clean `b8d73ce`, a fresh copy of
@@ -153,9 +177,10 @@ Putting `/Users/evanschultz/.cargo/bin` first selected the repository toolchain'
 rustc/LLVM pair and the exact coverage gate passed.
 The FE3b stack through `2463d39` is pushed and fresh-runner CI-green in run 30134865586.
 The parent DL-110 reconciliation is pushed at `d66cdf2` and CI-green in run 30135757136.
-This document records the subsequent DL-111 clarification; verify its publication from
-`git status`, `HEAD`, `origin/main`, and the pinned run because a commit cannot
-prospectively name itself.
+DL-111 was published through `4bfce56`, whose run 30138230310 exposed the real GDD race;
+DL-112 and the correction are recorded above. Verify this handoff's own publication from
+`git status`, `HEAD`, `origin/main`, Graphify, and the pinned replacement run because a
+commit cannot prospectively name itself.
 
 **HISTORICAL DL-103..107 STOP CHAIN (resolved by DL-108; retained for provenance; its
 speed/size stop policy is superseded by DL-110/DL-111)**:
@@ -335,7 +360,7 @@ Run only after all builders/reviewers are idle and no other Cargo process is act
 > Everything below this marker records earlier sessions. Old START HERE/STANDING DIRECTIVES,
 > model tiers, headless commands, workflow sequencing, and Luna plans MUST NOT be executed
 > directly. Current authority is HYLLA.md + the active runtime file (`AGENTS.md` or
-> `CLAUDE.md`) + §0-NOW/§0-GATE above + DL-98..111. Every archived numeric speed/size veto
+> `CLAUDE.md`) + §0-NOW/§0-GATE above + DL-98..112. Every archived numeric speed/size veto
 > is superseded by DL-110/DL-111; archived measurements remain evidence.
 
 # HANDOFF — next session (2026-07-21c · MAJOR · WF-2/3/5 COMPLETE + WF-6 partial · §0a below = HISTORICAL)

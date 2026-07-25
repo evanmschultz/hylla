@@ -2543,3 +2543,37 @@ does not currently run the app size command, so a root CI-green claim must not i
 does. The current 1.68MB gzip result versus the pre-Cosmos 1.56MB goal is telemetry, not an
 MVP or merge blocker. FE3d removes Sigma because Cosmos supersedes it, then measures and
 rebaselines honestly.
+
+## DL-112 · GDD delete/edit CI race: bounded artifact-exclusive delete approved (dev + orch, 2026-07-24)
+GitHub Actions run 30138230310 at policy publication `4bfce56` passed 2,294/2,295 tests and
+failed only
+`hylla-mcp::tools::gdd::tests::tools_gdd_delete_racing_edit_never_diverges`, observing
+`file_present=true node_open=false`. Byte audit proved a real race, not a flaky assertion:
+DeleteFile checked the old file hash and closed the graph, while EditRegion could land disk
+bytes under its per-file lock, then lose its graph CAS to the close. Delete's final hash
+recheck rejected the unlink, stranding live bytes behind a closed node.
+
+Developer approved the recommended bounded fix. Commit `4a482b6` makes DeleteFile take the
+existing per-`(artifact_id, branch)` GDD RwLock EXCLUSIVELY before entering its body and hold
+it through graph-close→hash-rechecked-unlink. EditRegion/CreateFile/MoveFile retain SHARED
+guards, preserving edit↔edit conflict detection and useful different-artifact parallelism.
+No read→write upgrade exists. Accepted cost: one delete serializes unrelated GDD operations
+for the same artifact/branch for its whole body; correctness outranks that coarse local
+parallelism at this checkpoint.
+
+The claim boundary is explicit: this fixes one `HyllaServer` process and its clones only.
+Canonical/symlink/case path aliases, independently spawned servers, external writers, and
+crash-atomic graph+filesystem dual writes are not fixed. A canonical path-lock redesign was
+rejected for this checkpoint because nonexistent creates, two-path moves, alias identity,
+map lifetime, cross-process ownership, and durable recovery remain unresolved; AF34 records
+that design lane.
+
+Proof: two independent Sol HIGH current-byte reviews plus arbitration PASS; deterministic
+delete-waits-behind-shared-guard test; scheduler race with exact loser variants and
+disk/open-node equivalence; authoritative 200-repeat race stress before the deterministic
+test; focused edit↔edit invariant; `hylla-mcp --all-features` 411/411; workspace quiet-tree
+env-guard/fmt/clippy/standalone discovery; six foreground partitions
+411+398+384+375+368+360 = 2,296/2,296 with 17 intentional skips; 95.47% line coverage; and
+full CLI 36.77 MiB / current 38 MiB goal with the Q4 slim-sidecar measurement honestly
+skipped. The publication commit must be pushed and its exact replacement CI run pinned
+before this checkpoint is called CI-green.
