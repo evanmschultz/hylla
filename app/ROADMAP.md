@@ -1,14 +1,19 @@
 # Roadmap
 
+This is the vendored upstream Terax roadmap and historical product context. It does not set
+Hylla acceptance policy. Root `HYLLA.md` and the active root runtime file govern; fixed size
+and speed figures below are upstream baselines/aspirations and measured Hylla goals under
+HYLLA.md §3/DL-111, never capability vetoes.
+
 Terax direction, what's shipped, what's coming, and what's deliberately out of scope.
 
 This file is updated as direction evolves. For day-to-day work, see [GitHub Issues](https://github.com/crynta/terax-ai/issues) and the Projects board.
 
 ## What Terax is
 
-Terax is a fast, lightweight, AI-native terminal (ADE - agentic development environment). It pairs a native PTY backend with a modern UI: multi-tab terminals, an integrated code editor, a file explorer, source control, and a first-class AI agent system that works with your own API keys or fully local models. Under 10 MB on disk. No telemetry. Keys stored in the OS keychain.
+Terax is a fast, lightweight, AI-native terminal (ADE - agentic development environment). It pairs a native PTY backend with a modern UI: multi-tab terminals, an integrated code editor, a file explorer, source control, and a first-class AI agent system that works with your own API keys or fully local models. Its upstream aspiration was under 10 MB on disk. No telemetry. Keys stored in the OS keychain.
 
-The product is opinionated: terminal-first, AI as a primitive (not a sidebar), lightweight always, cross-platform without compromise.
+The upstream product is opinionated: terminal-first, AI as a primitive (not a sidebar), lightweight by design, cross-platform without compromise. Hylla applies DL-111 to exact optimization targets.
 
 ## What Terax is not
 
@@ -22,7 +27,8 @@ The product is opinionated: terminal-first, AI as a primitive (not a sidebar), l
 The themes below frame every scope decision.
 
 1. **AI as a native primitive.** Agents, tools, autocomplete, voice - first-class, not a panel bolted onto a regular terminal.
-2. **Lightweight always.** 7-8 MB binary. Every dependency justified. Per-tab memory budget enforced.
+2. **Lightweight by design.** The 7-8 MB figure is an upstream baseline. Every dependency is
+   justified and resource use is measured; Hylla rebaselines exact goals under DL-111.
 3. **Terminal-first.** xterm.js correctness, PTY fidelity, TUI app compatibility are non-negotiable.
 4. **Cross-platform parity.** macOS, Linux, Windows, WSL. No platform-specific exclusives.
 5. **Security by default.** Path guards, SSRF protection, OSC trust, IPC sandboxing. Defaults safe out of the box.

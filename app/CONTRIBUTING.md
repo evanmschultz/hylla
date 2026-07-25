@@ -1,5 +1,9 @@
 # Contributing to Terax
 
+> **Hylla fork overlay:** root `HYLLA.md` and `../CONTRIBUTING.md` govern contributions to
+> this fork. `ROADMAP.md` and `TERAX.md` are vendored upstream references; fixed size/speed
+> language in them is a measured goal, not an acceptance veto, per HYLLA.md §3/DL-111.
+
 Terax is a solo-maintained project with a strong product direction. Contributions are welcome, but **alignment matters more than volume**.
 
 This document helps you decide *whether* and *how* to contribute in a way that's likely to get merged, so neither of us wastes time.
@@ -82,7 +86,9 @@ Terax positions itself as **lightweight, fast, production-grade**. Every PR is r
 - `cargo clippy --all-targets --locked -- -D warnings` clean
 - `cargo nextest run --locked` clean (or `cargo test --locked`)
 - `cargo fmt` applied before pushing
-- No perf regressions in known hot paths: terminal renderer, PTY stream, AI streaming, source control, file explorer
+- Measure and diagnose perf regressions in known hot paths: terminal renderer, PTY stream,
+  AI streaming, source control, file explorer. Correct avoidable regressions; justified
+  tradeoffs follow root HYLLA.md §3/DL-111 review/rebaseline.
 - No new heavy dependencies (>50KB gzip in client bundle, >5MB compiled on Rust side) without justification
 - Platform parity preserved (macOS / Linux / Windows / WSL still work)
 - Security review for changes to AI tool surface, file system access, network paths, IPC commands

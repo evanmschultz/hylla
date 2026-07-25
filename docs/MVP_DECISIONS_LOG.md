@@ -4,6 +4,10 @@
 > unilaterally, LOGS every decision + reasoning HERE, and reviews the whole ledger with dev at
 > MVP-complete. Only serious architectural/concept forks stop the run. Format: one entry per
 > decision, newest last. This file is the audit trail — never prune, only append.
+>
+> **Chronology rule:** DL-110/DL-111 supersede every earlier prospective immutable,
+> “never-relax,” hard acceptance, or automatic `FINDING+STOP` rule based only on speed or
+> artifact size. Historical measurements and the stops that protected evidence remain facts.
 
 ## DL-1 · Trust-boundary surface split codified (dev-ruled, orch-worded)
 Ingestion MAY target untrusted sources (deps/third-party/PDFs): clone + static analysis ONLY,
@@ -2512,3 +2516,30 @@ relax,” and automatic FINDING+STOP policy for speed/size targets.
 Publication evidence before this policy-only reconciliation: FE3b checkpoint `2463d39`
 was pushed to `origin/main`; GitHub Actions run 30134865586 passed both lint
 (env-guard/fmt/clippy) and nextest.
+
+## DL-111 · exact optimization values are goals, not MVP/merge needs (dev, 2026-07-24)
+The developer clarified DL-110's operational meaning and made this the shared single-source
+policy in `HYLLA.md` §3. Make intended functionality work end to end; make it correct,
+data-safe, secure, usable, visually sound, and professionally finished; preserve useful
+bounded parallelism; then optimize exact latency, frame rate, and artifact size. Performance
+remains important and avoidable slowness, waste, unbounded work, and serial designs remain
+findings.
+
+Numeric binary/bundle-size, startup/load, camera/paint, and FPS values are measured goals and
+regression telemetry, not immutable MVP needs, fixed-value merge/capability vetoes, or
+automatic `FINDING+STOP` triggers. Existing tripwire commands may hold a checkpoint red until
+the miss is reviewed and either corrected or explicitly rebaselined; they do not make the old
+number permanent. An honest measured rebaseline is valid when justified by required
+functionality, correctness, security, UX, or useful parallelism. Marginal Cosmos load/render
+misses are acceptable at MVP under that process. Never delete capability, weaken
+correctness/security, degrade UX, or serialize useful work merely to hit an optimization
+number. Only a new, specific developer ruling may make a numeric threshold an immutable
+blocker, and it must name the correctness, safety, or reliability reason.
+
+This ruling also corrects the active enforcement record: `app/.github/workflows/ci.yml`
+contains a blocking `pnpm size` step when that nested workflow is run directly, but GitHub
+Actions loads workflows only from the repository-root `.github/workflows`. Root hosted CI
+does not currently run the app size command, so a root CI-green claim must not imply that it
+does. The current 1.68MB gzip result versus the pre-Cosmos 1.56MB goal is telemetry, not an
+MVP or merge blocker. FE3d removes Sigma because Cosmos supersedes it, then measures and
+rebaselines honestly.

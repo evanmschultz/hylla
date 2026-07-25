@@ -2,6 +2,8 @@
 
 Read `HYLLA.md` first for common architecture, quality, safety, and sequencing. This file is
 authoritative only for Codex runtime/model/tool coordination (DL-98/DL-99).
+Performance and artifact-size priority comes only from HYLLA.md §3 (DL-111); numeric targets
+elsewhere are measured goals unless HYLLA explicitly records a newer developer ruling.
 
 - Use only Codex's built-in collaboration subagents. Never invoke headless `codex exec`,
   Anthropic/Claude/Fable/Opus, OpenRouter, or another external model CLI.

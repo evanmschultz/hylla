@@ -85,7 +85,7 @@
 | typescript | 6.0.3 | TS 6.0 line — pinned for the Solid FE; re-verify vs app/ terax toolchain before relying on it |
 | @playwright/test | 1.61.1 | drives a browser, NOT the Tauri WebView (see e2e note) |
 | tauri-driver | 2.0.6 | WebDriver proxy for real Tauri e2e |
-| **@cosmos.gl/graph** | **3.3.0** | **Ruled FE3 renderer; installed and exact-pinned. FE3b proof is pushed/CI-green under DL-108/109; DL-110 retains the measured target as a regression signal, not an immutable product gate.** |
+| **@cosmos.gl/graph** | **3.3.0** | **Ruled FE3 renderer; installed and exact-pinned. FE3b proof is pushed/CI-green under DL-108/109; DL-110/DL-111 retain exact timing as a measured goal/regression signal, not an MVP, merge, or capability veto.** |
 | sigma | 3.0.3 | Superseded renderer; still installed only until FE3d removes it |
 | graphology | 0.26.0 | Retained semantic graph authority for `toGraphology`/`useFold`; Cosmos consumes its typed-array projection |
 | ~~@cosmograph/cosmos~~ | ~~1.3.0~~ | Deprecated predecessor; ruled out — do not use |
@@ -160,7 +160,7 @@ gix-commit-capability-check wf_84e072c8-f09).
 - **License:** MIT · **MSRV 1.85 / edition 2024** · deps: anyhow/base64/bstr/fancy-regex/lazy_static/regex/rustc-hash (optional async-openai + dhat stay OFF)
 - **Advisory status (verified 2026-07-21):** ZERO — rustsec.org/packages/tiktoken-rs.html 404, OSV crates.io query empty.
 - **Correctness:** vendored upstream tiktoken vocab assets in-crate (`assets/*.tiktoken`) — fully offline at build AND runtime; `cl100k_base` (text-embedding-3-*, the Em1 encoding) + `o200k_base` (GPT-5/o-series, future) singletons.
-- **Size (budget §3):** no per-encoding features, but unreferenced encodings are linker-stripped. Reference ONLY `cl100k_base` in Em1 ≈ +1.7MiB (cl100k_base.tiktoken 1,681,126 B); adding o200k ≈ +3.6MiB more — DEFER until a consumer exists; measure at integration vs 38MiB cap (DL-90).
+- **Size (goal §3):** no per-encoding features, but unreferenced encodings are linker-stripped. Reference ONLY `cl100k_base` in Em1 ≈ +1.7MiB (cl100k_base.tiktoken 1,681,126 B); adding o200k ≈ +3.6MiB more — DEFER until a consumer exists; measure at integration against the current 38MiB regression goal and review/rebaseline under DL-111.
 - **Runner-up:** `bpe-openai 0.3.0` (github/rust-gems, MIT, ~4x faster, tiktoken-exact, limit-aware counting) — rejected as primary: crate release 2025-05-07 (14 mo stale), 34.8k downloads, no features to drop bundled voyage3 dict, embedded-size delta unmeasured. Revisit if fancy-regex or vocab size bites.
 - **Rejected:** HF `tokenizers` — no vendored OpenAI vocabs (external model files) → fails offline/no-network build requirement.
 
@@ -177,9 +177,9 @@ gix-commit-capability-check wf_84e072c8-f09).
 - **Pkg:** `@cosmos.gl/graph = "3.3.0"` (npm dist-tag `latest`, released 2026-07-12 per FE3 research, >72h clear; MIT).
 - **Source:** https://registry.npmjs.org/@cosmos.gl/graph · https://github.com/cosmosgl/graph
 - **Advisory status (verified 2026-07-23):** ZERO — OSV npm query returns empty `{}`.
-- **Why:** the prior session reported sigma.js missing §9's 2s camera budget at 65k but retained no raw capture; Cosmos was ruled as the GPU remeasurement path (luma.gl 9.3.6 WebGL2 engine). Ruled DL-95/96.
+- **Why:** the prior session reported sigma.js missing the then-used §9 2s camera regression target at 65k but retained no raw capture; Cosmos was ruled as the GPU remeasurement path (luma.gl 9.3.6 WebGL2 engine). Ruled DL-95/96.
 - **Deprecation avoided:** `@cosmograph/cosmos` DEPRECATED ("moved to @cosmos.gl/graph"); do NOT use. `@cosmograph/react` wrapper = CC-BY-NC-4.0 (non-commercial) + peer react≤18 → RULED OUT; drive the imperative `Graph` class from React 19 refs directly.
 - **Deps pulled:** @luma.gl/core+engine 9.3.6, d3-zoom/d3-drag, gl-matrix, dompurify. Resolved into app/pnpm-lock.yaml.
 - **Compat:** requires WebGL2. macOS WKWebView OK; Linux WebKitGTK DMABUF flaky on NVIDIA/Wayland → `WEBKIT_DISABLE_DMABUF_RENDERER=1` workaround + fail-loud [role=alert] on init failure.
-- **Size:** current total client JS is 1.68MB gzipped, 123.11kB over the pre-Cosmos 1.56MB limit while Sigma remains installed. FE3d removes Sigma and owns the measured rebaseline; no estimate is accepted as the final delta.
-- **PERF PROVEN (DL-108; policy clarified DL-110):** the exact live 65,275-declaration view measured six headed hardware samples at 28.2–37.4ms; 28/28 durable evidence artifacts and the 37-pass / 23-intentional-skip affected suite were independently audited. `<2s` remains a measured regression target, not an immutable capability veto.
+- **Size:** current total client JS is 1.68MB gzipped, 123.11kB above the pre-Cosmos 1.56MB goal while Sigma remains installed. This is measured telemetry, not an MVP or merge blocker. FE3d removes Sigma because Cosmos supersedes it, then records the actual delta and explicitly rebaselines the goal under DL-111; no estimate is accepted as the final delta.
+- **PERF PROVEN (DL-108; policy clarified DL-110/DL-111):** the exact live 65,275-declaration view measured six headed hardware samples at 28.2–37.4ms; 28/28 durable evidence artifacts and the 37-pass / 23-intentional-skip affected suite were independently audited. `<2s` remains a measured goal/regression signal, not an MVP, merge, or capability veto.

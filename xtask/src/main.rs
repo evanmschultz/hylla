@@ -1,10 +1,12 @@
 //! Hylla gate runner (matklad `xtask` pattern).
 //!
-//! `cargo xtask ci` is the single merge gate: fmt-check + clippy(-D warnings) + tests +
-//! coverage floor. It intentionally shells out to the real cargo subcommands so the gate
-//! is identical locally and in CI. Missing optional tooling (`cargo-nextest`,
-//! `cargo-llvm-cov`) degrades to a *reported SKIP*, never a silent false PASS — per the
-//! project rule that a skipped tier must be visible.
+//! `cargo xtask ci` is the local aggregate merge gate. Its stages are fmt-check, clippy with
+//! denied warnings, tests, the coverage floor, and the size regression tripwire. It intentionally
+//! shells out to the real cargo subcommands. Root hosted CI runs its own lint + nextest workflow
+//! and does NOT invoke this aggregate command, so hosted CI-green does not establish local
+//! coverage/size results.
+//! Missing optional tooling (`cargo-nextest`, `cargo-llvm-cov`) degrades to a *reported SKIP*,
+//! never a silent false PASS — per the project rule that a skipped tier must be visible.
 //!
 //! Subcommands:
 //!   ci         env-guard → fmt --check → clippy -D warnings → test+coverage (floor 70%) → size
@@ -12,7 +14,7 @@
 //!   lint       cargo clippy --all-targets --all-features -- -D warnings
 //!   test       cargo nextest run (fallback: cargo test)
 //!   coverage   cargo llvm-cov ... --fail-under-lines 70
-//!   size       release-build hylla-cli, enforce the full-CLI MiB budget (DL-55)
+//!   size       release-build hylla-cli, run the full-CLI size regression tripwire (DL-111)
 //!   env-guard  deny std::env::var/vars reads outside hylla-config (SPEC §14.3)
 
 mod env_guard;
@@ -49,7 +51,7 @@ fn main() -> Result<()> {
     }
 }
 
-/// The aggregate merge gate.
+/// The local aggregate merge gate; root hosted CI does not invoke this command.
 fn ci() -> Result<()> {
     step("env-guard", || env_guard::check(&workspace_root()))?;
     step("fmt --check", || {
@@ -70,7 +72,7 @@ fn ci() -> Result<()> {
         )
     })?;
     step("test + coverage", coverage)?;
-    step("size budget", || size::size(&workspace_root()))?;
+    step("size regression tripwire", || size::size(&workspace_root()))?;
     println!("\n\x1b[32m✔ cargo xtask ci: all gates green\x1b[0m");
     Ok(())
 }

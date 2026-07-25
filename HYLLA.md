@@ -146,7 +146,7 @@ ONE `hylla-config` crate = sole reader of env/config (fail-loud, provenance-trac
 
 ```bash
 cargo xtask ci      # merge gate: fmt + clippy -D warnings + nextest + 70% coverage floor (hard)
-                    #   + storage contract suite + size budget
+                    #   + storage contract suite + measured size regression tripwire
 cargo check --locked -q          # quick sanity
 cargo nextest run -p <crate>     # focused tests
 ```
@@ -163,26 +163,42 @@ DEPENDENCIES.md; registry resolution alone ≠ verification.
 
 Every change is judged against ALL of these, not just "it works":
 
+**Product-priority and optimization rule (DL-111; shared single source):** make the intended
+functionality work end to end; make it correct, data-safe, and secure; make it usable,
+visually sound, and professionally finished; preserve useful bounded parallelism; then
+optimize exact latency, frame rate, and artifact size. Performance remains a first-class
+engineering concern: this rule does not excuse avoidable slowness, waste, unbounded work, or
+serial designs. Numeric binary/bundle-size, startup/load, camera/paint, and FPS values are
+measured goals and regression telemetry, **not** immutable MVP needs, fixed-value
+merge/capability vetoes, or automatic `FINDING+STOP` triggers. Existing tripwire commands may
+hold a checkpoint red until the miss is reviewed and either corrected or explicitly
+rebaselined; they do not make the old number permanent. An honest measured rebaseline is
+valid when justified by required functionality, correctness, security, UX, or useful
+parallelism. Marginal Cosmos load/render misses are acceptable at MVP under that process.
+Never delete capability, weaken correctness/security, degrade UX, or serialize useful work
+merely to hit an optimization number. Only a new, specific developer ruling may make a
+numeric threshold an immutable blocker, and that ruling must name the correctness, safety,
+or reliability reason. Other files may record targets and evidence but may not override this
+paragraph.
+
 - **Correctness**: invariant-locking tests for core subsystems (storage apply/versioning, GDD
   anchors, MCP contract, enrichment gates, slug registry); no behavioral mocks — real libsql,
   real bage, real-data fixtures; env-gated tiers report SKIP, never false PASS.
 - **Performance + parallelism**: bounded concurrency (limiter/JoinSet), cursor-drained reads,
-  no unbounded fire-and-forget; useful parallelism and correct end-to-end behavior outrank
-  benchmark vanity. Speed thresholds are measured regression signals, not immutable product
-  requirements (DL-110).
+  no unbounded fire-and-forget; pursue responsive behavior and preserve useful parallelism,
+  while applying the DL-111 product-priority rule to exact numeric targets.
 - **Hardening**: reduced attack surface; capability-scoped sandbox for hooks; fenced untrusted
   content; typed input validation at every parse boundary (SARIF/PDF/MCP/config); no secrets in
   config (env overrides); see `SECURITY.md`.
 - **Size**: small-ish fast binary as a CONSEQUENCE of good YAGNI code — never a gate that
-  blocks needed capability (dev-ruled 2026-07-13 and reconfirmed by DL-110:
-  functionality/correctness/security/useful parallelism FIRST, optimize later). Q3 is a
-  fail-loud regression tripwire that forces explicit review/rebaseline, not an immutable
-  product veto. Current measured targets:
+  blocks needed capability (dev-ruled 2026-07-13 and clarified by DL-110/DL-111). Q3 and the
+  client checks are measurement tripwires that may hold a checkpoint red pending explicit
+  review/rebaseline, not immutable MVP or fixed-value merge vetoes. Current measured goals:
   full CLI ≤38 MiB (dev-ruled 2026-07-22, DL-90 — was ≤36 DL-55; measured 36.59 after
   tiktoken + WF-3/wave-1, +headroom for E4/E6-E8/Em2-b), slim sidecar ≤22 MiB (re-baseline
-  at Q4); JS bundle keeps terax size-limit budgets — bumping them for the graph-rendering stack
-  is AUTHORIZED. Honest floor ~20 MiB (libsql-ffi + rustls + tree-sitter — deliberate) — no
-  vanity chasing.
+  at Q4); JS bundle keeps measured size-limit goals — bumping/rebaselining them for justified
+  graph capability is AUTHORIZED. Honest floor ~20 MiB (libsql-ffi + rustls + tree-sitter —
+  deliberate) — no vanity chasing.
 - **Architecture**: smallest concrete design; YAGNI restrains speculation, NOT the spec —
   fully-planned spec'd features get their designed structure completely; traits-as-ports ONLY at
   real seams (≥2 impls existing or SPEC-planned: storage, LLM, parser); fail-loud ALWAYS (no
@@ -264,9 +280,10 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   bundle (size-limit bump authorized); never port the old Solid renderer. **Renderer RULED =
   `@cosmos.gl/graph@3.3.0` GPU (DL-95/96). The prior session reported sigma.js missing the
   §9 2s-at-65k camera bar but preserved no raw capture. FE3b therefore re-measured against
-  the live devserver's exact 65,275-declaration view. It passed the then-required bar; DL-110
-  now makes speed/size thresholds measured regression signals rather than immutable product
-  requirements. FE3a and FE3b are pushed and CI-green; FE3c→FE3d remains serial on
+  the live devserver's exact 65,275-declaration view. It passed the then-required bar;
+  DL-110/DL-111 now make exact speed/size values measured goals/regression telemetry rather
+  than MVP acceptance, merge, or capability vetoes. FE3a and FE3b are pushed and CI-green;
+  FE3c→FE3d remains serial on
   GraphCanvas. DL-103's
   legacy-fixture migration stop is resolved for reattempt by DL-104's developer-ratified
   versioned post-E4C-0 fixture. DL-105 also resolves Vite 8 selecting `gl-bench`'s UMD
@@ -279,7 +296,10 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   94.73% line coverage, and 36.77/38 MiB full-CLI size. Commit `2463d39` is pushed and
   CI-green in run 30134865586;
   FE3c→FE3d remains serial on GraphCanvas.**
-- Keep terax's JS size-limit budgets enforced in `app/` CI.
+- Keep terax's JS size-limit values measured locally as regression tripwires. The nested
+  `app/.github/workflows/ci.yml` is reference/local workflow configuration and is not loaded
+  by root GitHub Actions; root hosted CI currently does not run `pnpm size`. Any miss follows
+  DL-111 review/rebaseline and does not veto justified capability.
 
 ## 10. Architecture map (per-crate; invariants inline)
 
@@ -309,8 +329,8 @@ crates[24]{crate,role,invariants_gotchas}:
   hylla-audit,"audit.db store: agent tool-call streams, per workflow/agent/run query","third db; retention default 30d settable, 'forever' allowed (OQ7); rundir transcript promotes on completion before GC"
   hylla-blob-fs,"content-addressed BlobStore filesystem impl","split out of hylla-doc; lossless doc bytes"
   hylla-skill,"graph-pull/graph-nav primitive (Sk1 rename landed)","wire names hylla_skill_run/hylla_skill_list; types SkillDef/SkillResult, BUILTIN_SKILLS; findings + suggested_next + UNKNOWNS, never verdicts"
-  xtask,"gate runner: ci, size (Q3)","fix broken targets, never bypass"
-  app/,"terax fork (Tauri v2 + React 19), excluded from workspace","hylla crates consumed as path deps from src-tauri; keep LICENSE+attribution; size-limit budgets stay"
+  xtask,"gate runner: ci, size (Q3)","never silently skip measurement/review; explicit measured rebaseline follows DL-111"
+  app/,"terax fork (Tauri v2 + React 19), excluded from workspace","hylla crates consumed as path deps from src-tauri; keep LICENSE+attribution; size-limit regression goals stay subject to DL-111"
 ```
 
 Active sequencing = `docs/HANDOFF_NEXT_SESSION.md` §0-NOW; unit specs/tracks =

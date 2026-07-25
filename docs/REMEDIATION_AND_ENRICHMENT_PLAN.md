@@ -15,9 +15,10 @@
 > when E7c and its named prerequisites are green; G12 waits for every lane plus E8 and is the
 > mandatory stop + major handoff. FE3b's live exact-65,275 camera measurement passed under
 > DL-108 (six samples 28.2–37.4ms; 28/28 durable artifacts), and its quiet Rust gate is
-> green under DL-109. Checkpoint `2463d39` is pushed/CI-green. DL-110 supersedes prospective
-> immutable speed/size wording: these are regression signals subject to explicit
-> review/rebaseline, never a veto over functionality/correctness/security/useful parallelism.
+> green under DL-109. Checkpoint `2463d39` is pushed/CI-green. DL-110/DL-111 supersede
+> prospective immutable speed/size wording: exact values are measured goals and regression
+> telemetry subject to explicit review/rebaseline, never MVP acceptance, merge, or capability
+> vetoes over functionality/correctness/security/UX/useful parallelism.
 
 ## 0. Already DONE this session (no unit needed)
 

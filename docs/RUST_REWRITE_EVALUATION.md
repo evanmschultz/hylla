@@ -13,6 +13,11 @@
 > blobs, provenance) still holds and maps onto the single embedded adapter; the second-backend
 > machinery does not ship. Go-era source paths cited as `internal/adapters/storage/*.go` refer to
 > the retired Go tree (history on `go-legacy`).
+>
+> **PERFORMANCE/SIZE POLICY SUPERSEDED (DL-110/DL-111):** exact latency, FPS, and artifact-size
+> values below are historical design goals and regression telemetry, not current MVP
+> acceptance, merge, or capability vetoes. Measure and diagnose misses, then explicitly
+> rebaseline where justified under `HYLLA.md` §3.
 
 ## Completeness critique (read first)
 
@@ -1308,7 +1313,7 @@ The Go/Wails FE proved the product surface (artifact nav → graph → node deta
   - **v2:** V2 'no silent caps' rule at the API layer: reads are cursor-drained or explicitly windowed; totals come from a count query, not the returned slice; truncation is a first-class response field the FE must render (the window-bar component already exists to receive it).
   - evidence: ui/main.go:191-195 (NodeQuery{ArtifactRef: ref} with no Limit); storage/query.go:42-46 (default 100); ui/types.go:205-210 (TotalNodeCount: len(nodes) computed from the truncated slice); RUST_REWRITE_LESSONS §2 first bullet
 - **Graph view: replace double-grid layout + last-segment labels with decl-level default granularity, block folding, force/cluster layout, and name-not-id labels** — The backend assigns grid x/y (column-major in an 800x500 box), then the FE throws those away and applies its own tiered grid; labels are full Core.ID paths truncated to the last path segment, which renders anonymous blocks as bare numbers and collapses into an unreadable wall at ~100 nodes (visible in corpus-concepts-live.png: labels overflow node boxes and overlap). Everything above file granularity was noise.
-  - **v2:** Layout is purely FE-side (force/cluster in a web worker, WebGL/Canvas renderer); DTO carries no x/y but does carry separate id, displayName, qualifiedPath, and granularity fields; default view is decl-level with anonymous blocks folded into their parent (server-side eligibility mirror of the enrichment 'anonymous blocks are ineligible trivia' policy); concept groups render as visual communities (hulls/colors). Performance budget in v2_design.
+  - **v2:** Layout is purely FE-side (force/cluster in a web worker, WebGL/Canvas renderer); DTO carries no x/y but does carry separate id, displayName, qualifiedPath, and granularity fields; default view is decl-level with anonymous blocks folded into their parent (server-side eligibility mirror of the enrichment 'anonymous blocks are ineligible trivia' policy); concept groups render as visual communities (hulls/colors). Performance goals in v2_design.
   - evidence: ui/types.go:137-179 (server grid), GraphCanvas.tsx:94-185 (layoutTiered REPLACES backend coords — comment at :96-101 admits the wall-of-noise), :128-132 (lastSegment), :598-600 (label render); corpus-concepts-live.png; RUST_REWRITE_LESSONS §2 'FE at real scale'
 - **Fake-storage seeding: eliminate the empty-seed trap** — HYLLA_UI_STORAGE=fake seeds ONLY ReadArtifactResult (ArtifactMeta) — QueryNodes/QueryEdges/search all return zero rows, so every view renders a plausible empty state and Playwright passed vacuously for weeks; e2e-headless.sh and playwright.config.ts both DEFAULT to fake. The lessons doc names this: 'the FE was only ever validated against empty/fixture states until real data hit it.'
   - **v2:** No behavioral fake at all: the dev/e2e storage path is the real store seeded with a small REAL ingested fixture (a tiny repo + a short PDF, checked-in ingest output or a mage-style seed target), consistent with the repo-wide real-data-fixtures-only test policy. If a no-DB dev mode must exist, it fails loud on data routes instead of returning empty.
@@ -1390,7 +1395,7 @@ pub enum FeError { InvalidRef{..}, NotFound{..}, Storage{..}, Unavailable{capabi
 2. Labels = display_name (identifier), never id/qualified path; full path in tooltip + detail panel. Anonymous blocks never label as bare numbers because they never render unfolded by default.
 3. Force-directed/clustered layout in a web worker (or Rust-side layout command); communities/concept-groups rendered as colored clusters or hulls; analogous-to edges keep the distinct dashed-accent treatment.
 4. Renderer: Canvas/WebGL, not SVG DOM — the v1 SVG-with-DOM-event-handlers approach cannot hold 5-10k nodes. Candidate: sigma.js + graphology (WebGL, 10k+ nodes) — UNVERIFIED current-latest; alternatives cosmograph, d3-force+canvas. Picking is a dev/orchestrator design call.
-5. Performance budget (acceptance-test it against the real 7,230-node hylla artifact from the dogfood run): first paint of default decl-level view < 2s; pan/zoom at 60fps at 5k rendered nodes; select/hover via GPU picking or spatial index, not per-node DOM listeners; expansion is incremental layout, not append-right.
+5. Performance goals (measure against the real 7,230-node hylla artifact from the dogfood run): target first paint of default decl-level view < 2s and pan/zoom at 60fps at 5k rendered nodes; retain GPU picking or a spatial index rather than per-node DOM listeners, and incremental layout rather than append-right. Numeric misses follow DL-111 review/rebaseline and are not MVP acceptance vetoes.
 6. Truncation honesty in the UI: the window bar renders whenever truncated=true; it can no longer be lied to because totals come from count queries.
 7. Enrichment dimming, kind legend, keyboard accessibility (roving focus over a virtual list of visible nodes + canvas-adjacent a11y tree) carry over as requirements.
 

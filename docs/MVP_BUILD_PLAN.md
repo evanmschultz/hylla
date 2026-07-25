@@ -13,9 +13,9 @@
 > the ChangeSet-producing EM2B structural core. E8 starts
 > after E7c and named prerequisites; G12 waits for all lanes plus E8 and is the mandatory
 > stop + major handoff. FE3b's live exact-65,275 camera measurement passed under DL-108 and
-> checkpoint `2463d39` is pushed/CI-green. DL-110 makes speed/size targets measured
-> regression signals, not immutable product requirements. Do not dispatch from the old
-> waves below.
+> checkpoint `2463d39` is pushed/CI-green. DL-110/DL-111 make exact speed/size values
+> measured goals and regression telemetry, not MVP acceptance, merge, or capability vetoes.
+> Do not dispatch from the old waves below.
 >
 > **HISTORICAL FE3b FINDING+STOP (2026-07-24, DL-103; resolved by DL-108):** local renderer/test commit `a66cd3e`
 > is static/adversarial green, but the real devserver migrates the ruled exact DB on startup

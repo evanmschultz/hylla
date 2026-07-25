@@ -10,7 +10,7 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-24; DL-98..110; FE3b pushed/CI-green)
+## 0-A. Active completion/sequencing overlay (2026-07-24; DL-98..111; FE3b pushed/CI-green)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
@@ -25,7 +25,7 @@ active_units[13]{unit,status,dependency_or_gate}:
   FE3a,LANDED,"cosmos projection + verified @cosmos.gl/graph@3.3.0 pin"
   FE3b,LANDED_PUSHED_CI_GREEN,"DL-108/109: isolated durable output; six exact live samples 28.2–37.4ms at 65,275; 28/28 evidence files independently audited; headed affected locks 37 passed / 23 intentional skips; quiet Rust gate 2,295 + 94.73% + 36.77/38 MiB; 2463d39/run 30134865586 green"
   FE3c,PENDING,"strictly after FE3b"
-  FE3d,PENDING,"strictly after FE3c; remove Sigma packages + measured size rebaseline (test seam moved to FE3b-B so FE3b can be green)"
+  FE3d,PENDING,"strictly after FE3c; remove Sigma because Cosmos supersedes it, then measure the actual size delta + explicitly rebaseline the goal (test seam moved to FE3b-B so FE3b can be green)"
   EM2B,PENDING,"atomic branch-pinned split ChangeSet"
   Q4,PENDING,"CLI feature matrix + slim-sidecar rebaseline"
   Em4f,PENDING,"settings Playwright lock against live backend"
@@ -179,7 +179,7 @@ blocks/allow(dead_code), no unnecessary shared-mutable-state. Findings are surgi
 q_units[6]{id,unit,wave,detail}:
   Q1,"dead deps removal",0,"cargo remove: petgraph(hylla-search) rayon(hylla-ingest) uuid(hylla-model) camino(test-support); async-trait→[dev-dependencies](test-support); verify xtask ci"
   Q2,"[profile.release] tuning",0,"NONE exists today; bin=41.8MiB stock+unstripped(60k syms,~6MiB free). Add strip=symbols lto=thin codegen-units=1 panic=abort(release only); keep opt-level=3 (fast>small)"
-  Q3,"xtask size regression tripwire",1,"LANDED (DL-90; priority clarified DL-110): build release, fail loud to force explicit review/rebaseline after nextest, never veto required capability; current full CLI target ≤38MiB (checkpoint measured 36.77MiB), slim sidecar target ≤22MiB re-baselined at Q4, pdfium dylib external; honest libsql-ffi+rustls floor, no vanity"
+  Q3,"xtask size regression tripwire",1,"LANDED (DL-90; priority clarified DL-110/DL-111): build release and measure after nextest; a miss forces explicit review/rebaseline but never vetoes required capability or MVP acceptance; current full CLI goal ≤38MiB (checkpoint measured 36.77MiB), slim sidecar goal ≤22MiB re-baselined at Q4, pdfium dylib external; honest libsql-ffi+rustls floor, no vanity"
   Q4,"feature matrix",1,"features llm(reqwest/rustls/aws-lc) doc(image/pdfium-render) serve(rmcp) gdd; default=all; payoff = purpose-built slim Tauri sidecar (storage+fe-api), NOT the CLI; compile-time: reqwest ring provider or llm-gate kills aws-lc-sys cmake hog"
   Q5,"hylla-llm reqwest timeout",1,"openai_compat.rs:33 Client::new() = NO timeout → hung Ollama stalls enrichment/concept forever. builder().timeout+connect_timeout config-driven fail-loud; pair w/ CancellationToken when CLI serve seam lands"
   Q6,"single-impl trait triage",1,"NodeLocatorResolver/EnrichmentStore/ScopeProvider/EligibilityPolicy/GraphCheck all 1-impl-0-doubles; verify vs SPEC seam list; collapse non-seams (prime suspect: EnrichmentStore duplicating Storage); + why-comments mcp/view.rs:45-49 let _ writeln"
@@ -196,7 +196,7 @@ snapshot → DEFERRED.md (tracked, scheduled with gdd-e2e lane).
 g_units[3]{id,unit,wave,detail}:
   GV1,"HYLLA.md full inversion",0,"LANDED then amended DL-98/99: HYLLA.md = shared architecture/quality/safety constitution; AGENTS.md owns Codex runtime policy; CLAUDE.md owns restored Claude Workflow/persona + DL-81 tiers; active runtime file wins only for runtime mechanics"
   GV2,"community files",0,"CONTRIBUTING.md (alignment>volume, discuss-first, one-PR-one-change, invariant-locking test for core changes, AI-code-must-be-read, branch prefixes, heavy-dep justification) + SECURITY.md (contact-address-TBD placeholder, 3-field report, in/out-scope: workspace+src-tauri+MCP, honest can't-promise: agents-run-with-your-perms + providers-see-data) + CODE_OF_CONDUCT.md (short covenant + ladder). KEEP stricter divergences: 70% coverage floor, dense-docstring mandate"
-  GV3,"CI hygiene",1,"cargo-machete advisory job (would've auto-caught Q1); keep terax .size-limit.json and Q3 Rust size checks as fail-loud regression/rebaseline signals, not immutable capability vetoes (DL-110); win+mac platform matrix w/ nextest retries; dependabot + PR/issue templates + CODEOWNERS; SKIP coderabbit (own review machinery). Correctness/security/lint block; audit/dead-code advise"
+  GV3,"CI hygiene",1,"cargo-machete advisory job (would've auto-caught Q1); keep terax .size-limit.json and Q3 Rust size values as measured goals/regression telemetry, not MVP, merge, or capability vetoes (DL-110/DL-111). Root hosted CI does not currently invoke the nested app size workflow; do not claim otherwise. win+mac platform matrix w/ nextest retries; dependabot + PR/issue templates + CODEOWNERS; SKIP coderabbit (own review machinery). Correctness/security/lint block; audit/dead-code advise"
 ```
 - **Wave 1 — BUILT on lanes; close-out remaining:** V1–V7 versioning redesign on
   lane/core-remediation → core recommit clean (660cf68 provisional) → consolidated 4-lane merge

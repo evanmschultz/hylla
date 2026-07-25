@@ -1,16 +1,17 @@
-//! Gate: binary size budget for the full `hylla` CLI (DL-55).
+//! Regression tripwire: measured size goal for the full `hylla` CLI (DL-111).
 //!
 //! `cargo xtask size` release-builds `hylla-cli` (default = full features),
-//! stats the emitted `hylla` binary, and enforces the [`MAX_CLI_MIB`] budget.
-//! Over-budget = loud FAIL with the exact overage + a non-zero exit, so a
-//! regression can never sneak through as a silent green. Runs as the final
-//! `ci` step (after test+coverage) so a red budget is reported against a
-//! known-good build.
+//! stats the emitted `hylla` binary, and compares it with [`MAX_CLI_MIB`].
+//! Over-goal = loud FAIL with the exact overage + a non-zero exit until explicit
+//! review produces a correction or an honest measured rebaseline. The fixed
+//! value is not a permanent capability veto. This runs as the final local `ci`
+//! step (after test+coverage) so a red tripwire is reported against a known-good
+//! build; root hosted CI does not invoke this aggregate command.
 //!
 //! WHY a size gate at all: HYLLA.md §3 ("Size") makes the small-fast binary a
-//! CONSEQUENCE of YAGNI code, not a capability-blocking gate — but a *budget*
-//! (adjustable when capability needs it) keeps accidental bloat visible. The
-//! slim sidecar (≤22 MiB) budget is NOT yet measurable: it depends on the Q4
+//! CONSEQUENCE of YAGNI code, not a capability-blocking gate — but a measured
+//! goal (adjustable when justified capability needs it) keeps accidental bloat
+//! visible. The slim sidecar (≤22 MiB) goal is NOT yet measurable: it depends on the Q4
 //! feature matrix (llm/doc/serve/gdd) that does not exist yet, so it is a
 //! reported SKIP — never a faked measurement (NO SILENT CAPS / never false
 //! PASS).
@@ -24,7 +25,7 @@ use crate::run;
 /// Bytes per mebibyte — the unit every budget is stated in.
 const MIB: u64 = 1024 * 1024;
 
-/// Full-CLI size budget in MiB.
+/// Current full-CLI measured size goal in MiB.
 ///
 /// DL-90 (dev-ruled 2026-07-22): raised from 36 → **38 MiB** (prior DL-55
 /// 2026-07-18 set 36, was 30). Measured 36.59 MiB after tiktoken + WF-3/wave-1
@@ -33,12 +34,12 @@ const MIB: u64 = 1024 * 1024;
 /// functionality cap.
 const MAX_CLI_MIB: u64 = 38;
 
-/// Slim-sidecar budget in MiB (DL-55), reported as SKIP until the Q4 feature
+/// Slim-sidecar measured size goal in MiB (DL-55), reported as SKIP until the Q4 feature
 /// matrix exists to build a slim variant. Named here purely so the SKIP line
 /// states the real target instead of a magic number.
 const SLIM_SIDECAR_MIB: u64 = 22;
 
-/// A binary that is within budget: carries the numbers so the caller can print
+/// A binary that is within the current goal: carries the numbers so the caller can print
 /// the exact measurement + headroom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct WithinBudget {
@@ -46,7 +47,7 @@ struct WithinBudget {
     budget_bytes: u64,
 }
 
-/// A binary that exceeds budget: carries the exact overage for a fail-loud
+/// A binary that exceeds the current goal: carries the exact overage for a fail-loud
 /// message + non-zero exit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OverBudget {
@@ -97,11 +98,12 @@ fn release_binary_path(workspace_root: &Path) -> PathBuf {
     target_dir.join("release").join("hylla")
 }
 
-/// `cargo xtask size`: release-build the full `hylla` CLI, stat it, enforce
-/// [`MAX_CLI_MIB`], and report the slim-sidecar budget as a SKIP.
+/// `cargo xtask size`: release-build the full `hylla` CLI, stat it, apply the
+/// [`MAX_CLI_MIB`] regression tripwire, and report the slim-sidecar goal as a SKIP.
 ///
-/// Fail-loud: an over-budget binary bails (non-zero exit) with the exact
-/// overage; a missing binary bails rather than silently passing.
+/// Fail-loud: an over-goal binary bails (non-zero exit) with the exact overage
+/// pending explicit review/correction/rebaseline; a missing binary bails rather
+/// than silently passing.
 pub fn size(workspace_root: &Path) -> Result<()> {
     // `hylla-cli` gates nothing behind cargo features, so its DEFAULT build IS
     // the full shipped CLI the DL-55 budget (baseline 33.1 MiB) is measured
@@ -128,7 +130,7 @@ pub fn size(workspace_root: &Path) -> Result<()> {
     match check_budget(bytes, budget_bytes) {
         Ok(ok) => {
             println!(
-                "full CLI: \x1b[32mPASS\x1b[0m {} / budget {} MiB ({} headroom)",
+                "full CLI: \x1b[32mPASS\x1b[0m {} / current goal {} MiB ({} headroom)",
                 mib(ok.bytes),
                 MAX_CLI_MIB,
                 mib(ok.budget_bytes - ok.bytes),
@@ -137,14 +139,17 @@ pub fn size(workspace_root: &Path) -> Result<()> {
         }
         Err(over) => {
             eprintln!(
-                "full CLI: \x1b[31mFAIL\x1b[0m {} / budget {} MiB — over by {}",
+                "full CLI: \x1b[31mFAIL\x1b[0m {} / current goal {} MiB — over by {}",
                 mib(over.bytes),
                 MAX_CLI_MIB,
                 mib(over.overage_bytes),
             );
             bail!(
-                "hylla CLI is {} over the {MAX_CLI_MIB} MiB budget (DL-90): shrink the binary or \
-                 raise MAX_CLI_MIB with a dev ruling",
+                "hylla CLI is {} over the current {MAX_CLI_MIB} MiB measured goal \
+                 (DL-90/DL-111): diagnose the regression, correct avoidable bloat, or explicitly \
+                 rebaseline when justified; never remove required functionality, weaken \
+                 correctness/security, degrade UX, or serialize useful parallelism to hit the \
+                 number",
                 mib(over.overage_bytes),
             );
         }

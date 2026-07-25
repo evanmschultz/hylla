@@ -1,6 +1,9 @@
 # TERAX.md
 
-Terax loads `TERAX.md` from the workspace root as agent memory (similar to AGENTS.md / CLAUDE.md). This file is also the project's living architecture doc - read it before making changes.
+This is the vendored Terax architecture reference for Hylla's `app/`, not the Hylla product
+constitution. Read root `HYLLA.md` plus the active root runtime file first; they win on every
+conflict. In particular, HYLLA.md §3/DL-111 makes exact size, startup/load, paint/camera, and
+FPS values measured goals rather than immutable acceptance vetoes.
 
 ## Project
 
@@ -17,7 +20,13 @@ Terax loads `TERAX.md` from the workspace root as agent memory (similar to AGENT
 Production-grade or it does not ship. Every change is judged against all of these, not just "it works":
 
 - **Correctness**: edge cases, failure modes, concurrent access. No "works for now".
-- **Performance**: ultra-lightweight is the product. ~7-8 MB bundle, high-performance terminal. For every change ask: how much RAM it costs, whether it adds IPC round-trips or redundant requests, whether it triggers extra re-renders or wasted work, whether it pulls a heavy dependency. Unused features consume zero resources.
+- **Performance**: responsiveness and efficient resource use remain product goals. The
+  upstream ~7-8 MB figure is a historical Terax baseline, not a Hylla ship criterion. For
+  every change ask how much RAM it costs, whether it adds IPC round-trips or redundant
+  requests, whether it triggers extra re-renders or wasted work, and whether it pulls a heavy
+  dependency. Measure and review regressions, then rebaseline when justified under root
+  HYLLA.md §3/DL-111; do not cut functionality, correctness, security, UX, or useful
+  parallelism to satisfy a fixed number.
 - **Security**: no critical security holes. Validate at every boundary (IPC, fs, network, AI tool surface). The secret-path deny-list applies on both read and write and is never bypassed.
 - **UI/UX**: polished, professional, premium. Every state and detail considered.
 - **Architecture**: new or changed logic lives in pure, dependency-light functions (functional core); tauri commands and React components stay thin (imperative shell). Keeps it testable without a later rewrite.

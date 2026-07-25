@@ -5,6 +5,8 @@
 `HYLLA.md` governs common architecture, quality, safety, and sequencing. This file is
 authoritative for Claude Code workflow/model/tool coordination (DL-81/DL-99). Do not import
 Codex-only dispatch rules from `AGENTS.md`.
+Performance and artifact-size priority comes only from HYLLA.md §3 (DL-111); numeric targets
+elsewhere are measured goals unless HYLLA explicitly records a newer developer ruling.
 
 ## Workflow orchestration
 

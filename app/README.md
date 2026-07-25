@@ -22,7 +22,11 @@
 
 ---
 
-Terax is a lightweight open-source terminal (ADE) built on Tauri 2 + Rust and React 19. A native PTY backend with a WebGL renderer, an agentic AI side-panel that runs against your own keys or fully local models, plus a code editor, file explorer, source control with a git graph, and a web preview pane built in. About 7-8 MB on disk. No telemetry. No account.
+> **Hylla fork note:** this is the vendored upstream Terax README. Root `HYLLA.md` governs
+> Hylla; the upstream size figure below is historical context, not a Hylla acceptance limit.
+> Exact size and speed values are measured goals under HYLLA.md §3/DL-111.
+
+Terax is a lightweight open-source terminal (ADE) built on Tauri 2 + Rust and React 19. A native PTY backend with a WebGL renderer, an agentic AI side-panel that runs against your own keys or fully local models, plus a code editor, file explorer, source control with a git graph, and a web preview pane built in. The upstream v0.8.5 baseline was about 7-8 MB on disk. No telemetry. No account.
 
 ## Screenshots
 

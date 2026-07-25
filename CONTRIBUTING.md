@@ -41,7 +41,10 @@ doesn't fit the roadmap.
 - Commits and PR titles: conventional `type(scope): message`, subject line only, ≤72 chars,
   lowercase except proper nouns/acronyms. The PR title becomes the squash commit.
 - Merge gate: `cargo xtask ci` — fmt, clippy `-D warnings`, nextest, **70% coverage floor
-  (hard fail)**, storage contract suite, size budget. Fix the gate, never bypass it.
+  (hard fail)**, and the storage contract suite are blocking. Size is a measured DL-111
+  regression tripwire: its command may be red until the result is diagnosed and either fixed
+  or explicitly rebaselined. Never silently skip it, and never treat an old numeric goal as a
+  permanent veto on required capability.
 - FE changes: Playwright against a real backend is required evidence; screenshots for anything
   visual.
 - If you changed an MCP tool signature or a `#[tauri::command]`, call it out in the PR body so
