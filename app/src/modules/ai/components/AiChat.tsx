@@ -455,15 +455,16 @@ function buildPartGroups(parts: AnyPart[]): Group[] {
   let run: { parts: AnyPart[]; startIdx: number } | null = null;
   const flushRun = () => {
     if (!run) return;
-    if (run.parts.length >= 2) {
+    const currentRun = run;
+    if (currentRun.parts.length >= 2) {
       out.push({
         kind: "reads",
-        parts: run.parts,
-        key: `reads-${partKey(run.parts[0], run.startIdx)}`,
+        parts: currentRun.parts,
+        key: `reads-${partKey(currentRun.parts[0], currentRun.startIdx)}`,
       });
     } else {
-      run.parts.forEach((p, k) => {
-        const idx = run!.startIdx + k;
+      currentRun.parts.forEach((p, k) => {
+        const idx = currentRun.startIdx + k;
         out.push({ kind: "single", part: p, idx, key: partKey(p, idx) });
       });
     }

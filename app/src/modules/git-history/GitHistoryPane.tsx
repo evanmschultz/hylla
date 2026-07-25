@@ -875,7 +875,7 @@ function CommitDetail({
             <HugeiconsIcon icon={Copy01Icon} size={11} strokeWidth={1.9} />
             {copied ? "Copied" : "Copy SHA"}
           </Button>
-          {webUrl ? (
+          {webUrl && remoteWeb ? (
             <Button
               size="xs"
               variant="ghost"
@@ -887,7 +887,7 @@ function CommitDetail({
                 size={11}
                 strokeWidth={1.9}
               />
-              {hostLabel(remoteWeb!)}
+              {hostLabel(remoteWeb)}
             </Button>
           ) : null}
         </div>

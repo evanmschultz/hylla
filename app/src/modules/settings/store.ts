@@ -841,7 +841,7 @@ export async function setDefaultWorkspaceEnv(value: string): Promise<void> {
 }
 
 export async function setShortcuts(
-  value: Record<ShortcutId, KeyBinding[]> | {},
+  value: Partial<Record<ShortcutId, KeyBinding[]>>,
 ): Promise<void> {
   await writePref(KEY_SHORTCUTS, value);
 }
