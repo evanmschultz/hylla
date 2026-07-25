@@ -18,12 +18,10 @@
  * position survive a transient failure).
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
-
-import { createHyllaClient, type HyllaClient } from "@/lib/hylla";
 import type { WorkflowEvent } from "@/lib/hylla";
-
-import { deriveRuns, foldBoard, type Board, type RunSummary } from "./board";
+import { createHyllaClient, type HyllaClient } from "@/lib/hylla";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { type Board, deriveRuns, foldBoard, type RunSummary } from "./board";
 
 /** Poll cadence (ms). One place to tune + inject in tests. ~1s = live enough for
  * a kanban board, cheap enough against a durable append-only log. */
@@ -193,7 +191,7 @@ export class WorkflowEventPoller {
 }
 
 /** What {@link useWorkflowEvents} returns: the live {@link WorkflowEventsState}
- * spread flat plus the stable {@link WorkflowEventPoller.boardFor} accessor. */
+ * spread flat plus a board accessor bound to that exact React event snapshot. */
 export interface UseWorkflowEvents extends WorkflowEventsState {
   /** The kanban board for one run, folded from the run-scoped event slice. */
   boardFor: (runId: string) => Board;
@@ -232,9 +230,14 @@ export function useWorkflowEvents(
     return () => poller.stop();
   }, [poller]);
 
+  // Fold the React-owned snapshot, not the poller's mutable private buffer.
+  // `state.events` is replaced only when a successful poll appends rows, so the
+  // callback identity is the precise invalidation token for downstream board
+  // memos while idle/error-only renders retain the same callback.
   const boardFor = useCallback(
-    (runId: string) => poller.boardFor(runId),
-    [poller],
+    (runId: string) =>
+      foldBoard(state.events.filter((event) => event.run_id === runId)),
+    [state.events],
   );
 
   return { ...state, boardFor };

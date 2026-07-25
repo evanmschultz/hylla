@@ -17,8 +17,6 @@
  * banner clears itself on the next successful poll without a reload.
  */
 
-import { useEffect, useMemo, useState, type ReactElement } from "react";
-
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -30,8 +28,8 @@ import {
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import type { HyllaClient } from "@/lib/hylla";
-
-import { KANBAN_COLUMNS, type Column, type RunStatus } from "./board";
+import { type ReactElement, useEffect, useMemo, useState } from "react";
+import { type Column, KANBAN_COLUMNS, type RunStatus } from "./board";
 import { useWorkflowEvents } from "./useWorkflowEvents";
 
 /** Short, stable run-id suffix (last 6 chars) — disambiguates duplicate
@@ -155,11 +153,12 @@ export default function KanbanPage({
 
   const selectedRun = sortedRuns.find((r) => r.runId === selectedRunId) ?? null;
 
-  // Fold the SELECTED run's slice only (never cross-run). `events` in deps forces
-  // a recompute each successful poll (the poller hands back a fresh array ref).
+  // Fold the SELECTED run's slice only (never cross-run). `boardFor` closes over
+  // the latest React event snapshot and changes identity when that snapshot
+  // changes, so it is the board memo's single feed invalidation dependency.
   const board = useMemo(
     () => (selectedRun ? boardFor(selectedRun.runId) : null),
-    [selectedRun, boardFor, events],
+    [selectedRun, boardFor],
   );
 
   // step_key → column, regrouped column → step_keys for column rendering.

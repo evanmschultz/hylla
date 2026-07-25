@@ -1,18 +1,126 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
 import type {
   HyllaClient,
   WorkflowEvent,
   WorkflowEventPage,
 } from "@/lib/hylla";
-
 import type { WorkflowEventName } from "@/lib/hylla/types";
-
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   INITIAL_WORKFLOW_EVENTS_STATE,
+  useWorkflowEvents,
   WorkflowEventPoller,
   type WorkflowEventsState,
 } from "./useWorkflowEvents";
+
+/**
+ * Minimal deterministic hook runner for this node-environment unit suite. It
+ * models only the React primitives used by `useWorkflowEvents`, letting the
+ * regression exercise the real hook without adding a DOM-only test dependency.
+ */
+const hookHarness = vi.hoisted(() => {
+  let cursor = 0;
+  let slots: unknown[] = [];
+  let pendingEffects: Array<{
+    slot: { cleanup?: () => void };
+    effect: () => undefined | (() => void);
+  }> = [];
+
+  function sameDeps(
+    left: readonly unknown[] | undefined,
+    right: readonly unknown[] | undefined,
+  ): boolean {
+    return (
+      left !== undefined &&
+      right !== undefined &&
+      left.length === right.length &&
+      left.every((value, index) => Object.is(value, right[index]))
+    );
+  }
+
+  return {
+    beginRender(): void {
+      cursor = 0;
+    },
+    cleanup(): void {
+      for (const value of slots) {
+        const slot = value as { cleanup?: () => void };
+        slot.cleanup?.();
+      }
+      cursor = 0;
+      slots = [];
+      pendingEffects = [];
+    },
+    flushEffects(): void {
+      for (const { slot, effect } of pendingEffects.splice(0)) {
+        slot.cleanup?.();
+        const cleanup = effect();
+        slot.cleanup = typeof cleanup === "function" ? cleanup : undefined;
+      }
+    },
+    useCallback<T>(callback: T, deps: readonly unknown[]): T {
+      const index = cursor++;
+      const prior = slots[index] as
+        | { callback: T; deps: readonly unknown[] }
+        | undefined;
+      if (prior && sameDeps(prior.deps, deps)) return prior.callback;
+      slots[index] = { callback, deps };
+      return callback;
+    },
+    useEffect(
+      effect: () => undefined | (() => void),
+      deps?: readonly unknown[],
+    ): void {
+      const index = cursor++;
+      const prior = slots[index] as
+        | { deps?: readonly unknown[]; cleanup?: () => void }
+        | undefined;
+      if (prior && sameDeps(prior.deps, deps)) return;
+      const slot = prior ?? {};
+      slot.deps = deps;
+      slots[index] = slot;
+      pendingEffects.push({ slot, effect });
+    },
+    useRef<T>(initial: T): { current: T } {
+      const index = cursor++;
+      const prior = slots[index] as { current: T } | undefined;
+      if (prior) return prior;
+      const ref = { current: initial };
+      slots[index] = ref;
+      return ref;
+    },
+    useState<T>(
+      initial: T | (() => T),
+    ): [T, (next: T | ((previous: T) => T)) => void] {
+      const index = cursor++;
+      let slot = slots[index] as { value: T } | undefined;
+      if (!slot) {
+        slot = {
+          value:
+            typeof initial === "function" ? (initial as () => T)() : initial,
+        };
+        slots[index] = slot;
+      }
+      const setState = (next: T | ((previous: T) => T)): void => {
+        slot.value =
+          typeof next === "function"
+            ? (next as (previous: T) => T)(slot.value)
+            : next;
+      };
+      return [slot.value, setState];
+    },
+  };
+});
+
+vi.mock("react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react")>();
+  return {
+    ...actual,
+    useCallback: hookHarness.useCallback,
+    useEffect: hookHarness.useEffect,
+    useRef: hookHarness.useRef,
+    useState: hookHarness.useState,
+  };
+});
 
 /**
  * Locks the framework-free {@link WorkflowEventPoller} core (node env; no DOM) —
@@ -232,5 +340,43 @@ describe("WorkflowEventPoller run-scoped board fold", () => {
     expect(poller.boardFor("a").columns.get("s")).toBe("done");
     expect(poller.boardFor("b").columns.get("s")).toBe("failed");
     expect(last.runs.map((r) => r.runId).sort()).toEqual(["a", "b"]);
+  });
+});
+
+describe("useWorkflowEvents board snapshot invalidation", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    hookHarness.cleanup();
+  });
+  afterEach(() => {
+    hookHarness.cleanup();
+    vi.useRealTimers();
+  });
+
+  it("updates an already-selected run after a later poll without a run-id change", async () => {
+    const { client, resolveNext } = stubClient();
+    const selectedRunId = "r";
+    const render = () => {
+      hookHarness.beginRender();
+      return useWorkflowEvents(client, INTERVAL);
+    };
+
+    let feed = render();
+    hookHarness.flushEffects();
+    resolveNext(pageOf([ev("1", { name: "step_started" })]));
+    await flush();
+
+    feed = render();
+    const firstBoardFor = feed.boardFor;
+    expect(firstBoardFor(selectedRunId).columns.get("s")).toBe("running");
+
+    vi.advanceTimersByTime(INTERVAL);
+    resolveNext(pageOf([ev("2", { name: "step_completed" })]));
+    await flush();
+
+    feed = render();
+    expect(feed.runs.map((run) => run.runId)).toEqual([selectedRunId]);
+    expect(feed.boardFor).not.toBe(firstBoardFor);
+    expect(feed.boardFor(selectedRunId).columns.get("s")).toBe("done");
   });
 });
