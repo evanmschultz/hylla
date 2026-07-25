@@ -19,8 +19,11 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use hylla_concept::analogy::EmbedGuard;
 use hylla_concept::handlers::submit::concept_node_id;
-use hylla_concept::handlers::{SubmitConceptRequest, link_corpus, submit_concepts};
-use hylla_concept::{Concept, ConceptSlug};
+use hylla_concept::handlers::{
+    ResolveSenseError, ResolveSlugResult, SubmitConceptRequest, link_corpus, resolve_exact,
+    resolve_slug, submit_concepts,
+};
+use hylla_concept::{Concept, ConceptSenseId, ConceptSlug};
 use hylla_config::ThresholdTable;
 use hylla_llm::{
     AnalogyJudge, CL100K_BASE, ConceptCard, Embedder, GuardConfig, LlmError, TokenCounter, Verdict,
@@ -42,6 +45,314 @@ struct LibsqlAdapter {
     storage: LibsqlStorage,
     first_get_barrier: Option<Arc<Barrier>>,
     first_get_seen: AtomicBool,
+    injected_nodes: Vec<Node>,
+    injected_edges: Vec<Edge>,
+}
+
+fn sense_id(n: u64) -> ConceptSenseId {
+    let key = uuid::Uuid::parse_str(&format!("00000000-0000-4000-8000-{n:012x}")).unwrap();
+    ConceptSenseId::from_mint_key(key).unwrap()
+}
+
+fn sense_node(id: &ConceptSenseId, slug: &str, summary: &str) -> Node {
+    Node {
+        core: NodeCore {
+            id: id.as_node_id().clone(),
+            scope: Scope::Corpus,
+            kind: SmolStr::from("concept.Concept"),
+            name: SmolStr::from(slug),
+            locator: None,
+            content: Some(summary.to_owned()),
+            veracity: None,
+            embedding_rejected: false,
+        },
+        version: SnapshotWindow::open(Snapshot::new(Snapshot::SCALE)),
+        enrichment: None,
+    }
+}
+
+fn alias_node(id: &ConceptSenseId, slug: &str, content: Option<&str>) -> Node {
+    Node {
+        core: NodeCore {
+            id: id.as_node_id().clone(),
+            scope: Scope::Corpus,
+            kind: SmolStr::from("concept.ConceptAlias"),
+            name: SmolStr::from(slug),
+            locator: None,
+            content: content.map(str::to_owned),
+            veracity: None,
+            embedding_rejected: false,
+        },
+        version: SnapshotWindow::open(Snapshot::new(Snapshot::SCALE)),
+        enrichment: None,
+    }
+}
+
+fn alias_edge(from: &ConceptSenseId, to: &ConceptSenseId) -> Edge {
+    Edge {
+        from: from.as_node_id().clone(),
+        to: to.as_node_id().clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some(SmolStr::from("alias-of")),
+        scope: Scope::Corpus,
+        algo_provenance: SmolStr::from("concept-refine@v1"),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Inferred,
+        veracity: None,
+        version: SnapshotWindow::open(Snapshot::new(Snapshot::SCALE)),
+    }
+}
+
+async fn seed_registry(store: &LibsqlAdapter, nodes: Vec<Node>, edges: Vec<Edge>) {
+    store
+        .apply(ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes,
+            edges,
+        })
+        .await
+        .expect("seed concept registry");
+}
+
+#[tokio::test]
+async fn resolve_slug_unique_ambiguity_exact_and_no_implicit_cap() {
+    let store = store().await;
+    let slug = ConceptSlug::from_raw("closure");
+    let legacy = ConceptSenseId::new(concept_node_id(&slug)).unwrap();
+    seed_registry(
+        &store,
+        vec![sense_node(&legacy, "closure", "legacy closure")],
+        Vec::new(),
+    )
+    .await;
+    assert!(matches!(
+        resolve_slug(&store, &slug).await.unwrap(),
+        ResolveSlugResult::Unique(candidate) if candidate.sense_id == legacy
+    ));
+
+    let mut nodes = Vec::new();
+    for n in 1..=105 {
+        nodes.push(sense_node(&sense_id(n), "homonym", &format!("sense {n}")));
+    }
+    seed_registry(&store, nodes, Vec::new()).await;
+    let result = resolve_slug(&store, &ConceptSlug::from_raw("homonym"))
+        .await
+        .unwrap();
+    let ResolveSlugResult::Ambiguous(candidates) = result else {
+        panic!("105 same-name senses must be ambiguous");
+    };
+    assert_eq!(candidates.as_slice().len(), 105);
+    assert!(
+        candidates
+            .as_slice()
+            .windows(2)
+            .all(|pair| { pair[0].sense_id.as_str() < pair[1].sense_id.as_str() })
+    );
+    let exact = resolve_exact(&store, &sense_id(73)).await.unwrap();
+    assert_eq!(exact.summary.as_str(), "sense 73");
+}
+
+#[tokio::test]
+async fn resolve_rejects_a_second_live_row_for_one_exact_identity() {
+    let store = store().await;
+    let id = sense_id(901);
+    seed_registry(
+        &store,
+        vec![sense_node(&id, "duplicate", "first")],
+        Vec::new(),
+    )
+    .await;
+    let store = store.with_injected_node(sense_node(&id, "duplicate", "second"));
+    assert!(matches!(
+        resolve_slug(&store, &ConceptSlug::from_raw("duplicate"))
+            .await
+            .unwrap_err(),
+        ResolveSenseError::DuplicateLiveNode { node_id } if node_id == *id.as_node_id()
+    ));
+}
+
+#[tokio::test]
+async fn resolve_legacy_alias_uses_its_one_authoritative_exact_edge() {
+    let store = store().await;
+    let alias_slug = ConceptSlug::from_raw("old-name");
+    let alias_id = ConceptSenseId::new(concept_node_id(&alias_slug)).unwrap();
+    let target = sense_id(1);
+    seed_registry(
+        &store,
+        vec![
+            alias_node(&alias_id, "old-name", Some("new-name")),
+            sense_node(&target, "new-name", "canonical summary"),
+        ],
+        vec![alias_edge(&alias_id, &target)],
+    )
+    .await;
+
+    let resolved = resolve_slug(&store, &alias_slug).await.unwrap();
+    assert!(matches!(
+        resolved,
+        ResolveSlugResult::Unique(candidate) if candidate.sense_id == target
+    ));
+    assert_eq!(
+        resolve_exact(&store, &alias_id).await.unwrap().sense_id,
+        target
+    );
+}
+
+#[tokio::test]
+async fn resolve_alias_rejects_zero_multiple_dangling_self_and_alias_targets() {
+    let cases = ["zero", "multiple", "dangling", "self", "alias-target"];
+    for (index, case) in cases.into_iter().enumerate() {
+        let store = store().await;
+        let alias = sense_id(1000 + index as u64);
+        let target = sense_id(2000 + index as u64);
+        let other = sense_id(3000 + index as u64);
+        let mut nodes = vec![alias_node(&alias, case, Some("legacy-target"))];
+        let mut edges = Vec::new();
+        match case {
+            "zero" => {}
+            "multiple" => {
+                nodes.push(sense_node(&target, "target", "one"));
+                nodes.push(sense_node(&other, "other", "two"));
+                edges.push(alias_edge(&alias, &target));
+                edges.push(alias_edge(&alias, &other));
+            }
+            "dangling" => edges.push(alias_edge(&alias, &target)),
+            "self" => edges.push(alias_edge(&alias, &alias)),
+            "alias-target" => {
+                nodes.push(alias_node(&target, "other-alias", Some("x")));
+                edges.push(alias_edge(&alias, &target));
+            }
+            _ => unreachable!(),
+        }
+        seed_registry(&store, nodes, edges).await;
+        let error = resolve_exact(&store, &alias).await.unwrap_err();
+        assert!(
+            matches!(
+                (case, error),
+                (
+                    "zero",
+                    ResolveSenseError::AliasEdgeCardinality { actual: 0, .. }
+                ) | (
+                    "multiple",
+                    ResolveSenseError::AliasEdgeCardinality { actual: 2, .. }
+                ) | ("dangling", ResolveSenseError::AliasDangling { .. })
+                    | ("self", ResolveSenseError::AliasCycle { .. })
+                    | ("alias-target", ResolveSenseError::AliasCycle { .. })
+            ),
+            "unexpected error for {case}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn resolve_alias_rejects_nonconcept_targets_and_exact_content_mismatches() {
+    let nonconcept_store = store().await;
+    let alias = sense_id(4001);
+    let target = sense_id(4002);
+    let mut nonconcept = sense_node(&target, "target", "not a concept");
+    nonconcept.core.kind = SmolStr::from("concept.NotConcept");
+    seed_registry(
+        &nonconcept_store,
+        vec![
+            alias_node(&alias, "nonconcept", Some("legacy-target")),
+            nonconcept,
+        ],
+        vec![alias_edge(&alias, &target)],
+    )
+    .await;
+    assert!(matches!(
+        resolve_exact(&nonconcept_store, &alias).await.unwrap_err(),
+        ResolveSenseError::AliasTargetNotConcept { .. }
+    ));
+
+    let mismatch_store = store().await;
+    let alias = sense_id(4011);
+    let target = sense_id(4012);
+    let content_target = sense_id(4013);
+    seed_registry(
+        &mismatch_store,
+        vec![
+            alias_node(&alias, "mismatch", Some(content_target.as_str())),
+            sense_node(&target, "target", "canonical"),
+        ],
+        vec![alias_edge(&alias, &target)],
+    )
+    .await;
+    assert!(matches!(
+        resolve_exact(&mismatch_store, &alias).await.unwrap_err(),
+        ResolveSenseError::AliasTargetMismatch { .. }
+    ));
+}
+
+#[tokio::test]
+async fn resolve_alias_rejects_wrong_edge_family_and_invalid_legacy_content() {
+    let wrong_family_base = store().await;
+    let alias = sense_id(4101);
+    let target = sense_id(4102);
+    seed_registry(
+        &wrong_family_base,
+        vec![
+            alias_node(&alias, "wrong-family", Some("target")),
+            sense_node(&target, "target", "canonical"),
+        ],
+        Vec::new(),
+    )
+    .await;
+    let mut wrong_family = alias_edge(&alias, &target);
+    wrong_family.edge_family = EdgeFamily::Contains;
+    let wrong_family_store = wrong_family_base.with_injected_edge(wrong_family);
+    assert!(matches!(
+        resolve_exact(&wrong_family_store, &alias)
+            .await
+            .unwrap_err(),
+        ResolveSenseError::AliasWrongFamily {
+            actual: EdgeFamily::Contains,
+            ..
+        }
+    ));
+
+    for (index, content) in ["", "nested/name", "wrong-name"].into_iter().enumerate() {
+        let store = store().await;
+        let alias = sense_id(4200 + index as u64);
+        let target = sense_id(4300 + index as u64);
+        seed_registry(
+            &store,
+            vec![
+                alias_node(&alias, "invalid-legacy", Some(content)),
+                sense_node(&target, "target-name", "canonical"),
+            ],
+            vec![alias_edge(&alias, &target)],
+        )
+        .await;
+        assert!(
+            matches!(
+                resolve_exact(&store, &alias).await.unwrap_err(),
+                ResolveSenseError::AliasLegacyTargetMismatch {
+                    expected_name,
+                    ..
+                } if expected_name == "target-name"
+            ),
+            "unexpected result for legacy content {content:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn resolve_reports_retired_legacy_history_instead_of_missing() {
+    let store = store().await;
+    let slug = ConceptSlug::from_raw("retired");
+    let id = ConceptSenseId::new(concept_node_id(&slug)).unwrap();
+    let mut retired = sense_node(&id, "retired", "historical summary");
+    retired.version = retired
+        .version
+        .close(Snapshot::new(2 * Snapshot::SCALE))
+        .unwrap();
+    seed_registry(&store, vec![retired], Vec::new()).await;
+    assert!(matches!(
+        resolve_slug(&store, &slug).await.unwrap(),
+        ResolveSlugResult::Retired { sense_id, .. } if sense_id == id
+    ));
 }
 
 impl LibsqlAdapter {
@@ -50,6 +361,8 @@ impl LibsqlAdapter {
             storage,
             first_get_barrier: None,
             first_get_seen: AtomicBool::new(false),
+            injected_nodes: Vec::new(),
+            injected_edges: Vec::new(),
         }
     }
 
@@ -60,7 +373,19 @@ impl LibsqlAdapter {
             storage,
             first_get_barrier: Some(barrier),
             first_get_seen: AtomicBool::new(false),
+            injected_nodes: Vec::new(),
+            injected_edges: Vec::new(),
         }
+    }
+
+    fn with_injected_node(mut self, node: Node) -> Self {
+        self.injected_nodes.push(node);
+        self
+    }
+
+    fn with_injected_edge(mut self, edge: Edge) -> Self {
+        self.injected_edges.push(edge);
+        self
     }
 }
 
@@ -128,7 +453,14 @@ impl Storage for LibsqlAdapter {
 
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         use futures::StreamExt;
-        Box::pin(self.storage.nodes(q).map(|r| r.map_err(Into::into)))
+        Box::pin(
+            self.storage
+                .nodes(q)
+                .map(|r| r.map_err(Into::into))
+                .chain(futures::stream::iter(
+                    self.injected_nodes.iter().cloned().map(Ok),
+                )),
+        )
     }
 
     async fn nodes_page(
@@ -145,7 +477,14 @@ impl Storage for LibsqlAdapter {
 
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
         use futures::StreamExt;
-        Box::pin(self.storage.edges(q).map(|r| r.map_err(Into::into)))
+        Box::pin(
+            self.storage
+                .edges(q)
+                .map(|r| r.map_err(Into::into))
+                .chain(futures::stream::iter(
+                    self.injected_edges.iter().cloned().map(Ok),
+                )),
+        )
     }
 
     async fn edges_page(

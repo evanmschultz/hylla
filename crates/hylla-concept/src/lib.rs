@@ -38,6 +38,7 @@ pub use slug::ConceptSlug;
 pub mod handlers {
     pub mod extract_ready;
     pub mod link;
+    pub mod resolve;
     pub mod submit;
 
     pub use extract_ready::{
@@ -45,6 +46,7 @@ pub mod handlers {
         extract_done_marker_id, extract_ready, mark_extract_done,
     };
     pub use link::{LinkCorpusError, LinkCorpusOutcome, link_corpus};
+    pub use resolve::{ResolveSenseError, ResolveSlugResult, resolve_exact, resolve_slug};
     pub use submit::{
         SubmitConceptOutcome, SubmitConceptRequest, SubmitConceptsError, corpus_concept_namespace,
         submit_concepts,
