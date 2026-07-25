@@ -463,14 +463,16 @@ impl AlgoModelSetting {
 
 /// Resolve the `models.<algo_id>` table for one algorithm, fail-loud.
 ///
-/// Order matters: the BARE-SCALAR migrate check runs FIRST so a legacy
-/// `models.<algo_id> = "some/model"` is a loud [`ConfigError::BareScalarModel`]
-/// rather than being silently reinterpreted as the `.model` field. Flattening
-/// (see `layers::flatten`) only ever emits a leaf entry at the exact key
-/// `models.<algo_id>` for the scalar form; the table form emits
-/// `models.<algo_id>.model` etc. — so a hit at the bare key in ANY layer is
-/// unambiguously the old shape.
+/// Order matters: the canonical algorithm-id gate runs before constructing or
+/// looking up any dotted keypath. For a valid id, the BARE-SCALAR migrate check
+/// then runs first so a legacy `models.<algo_id> = "some/model"` is a loud
+/// [`ConfigError::BareScalarModel`] rather than being silently reinterpreted as
+/// the `.model` field. Flattening (see `layers::flatten`) only ever emits a leaf
+/// entry at the exact key `models.<algo_id>` for the scalar form; the table form
+/// emits `models.<algo_id>.model` etc. — so a hit at the bare key in ANY layer
+/// is unambiguously the old shape.
 pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry, ConfigError> {
+    validate_algo_id(algo_id)?;
     let bare = format!("models.{algo_id}");
     // Bare scalar present in any layer → migrate error, never silent coercion.
     if cascade.resolve_raw(&bare).is_ok() {
@@ -689,6 +691,24 @@ mod tests {
         let c = cascade_of("[models.other]\nmodel = \"a/b\"\n");
         let err = resolve_algo_model(&c, "summarization").unwrap_err();
         assert!(matches!(err, ConfigError::MissingKey(k) if k == "models.summarization.model"));
+    }
+
+    #[test]
+    fn invalid_algo_ids_fail_before_any_dotted_lookup() {
+        let c = Cascade::new();
+        for invalid in ["embed.content", "EmbedContent", "embed_content_"] {
+            let err = resolve_algo_model(&c, invalid).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    ConfigError::InvalidAlgoId {
+                        ref algo_id,
+                        reason: _
+                    } if algo_id == invalid
+                ),
+                "invalid algorithm id must fail at the canonical-id gate, got {err:?}"
+            );
+        }
     }
 
     #[test]

@@ -8,6 +8,7 @@
 
 use url::Url;
 
+use crate::models::{ModelEntry, resolve_algo_model};
 use crate::{Cascade, ConfigError, Provenance, Resolved};
 
 /// Canonical provider key used below `providers.<provider>`.
@@ -131,6 +132,21 @@ pub struct ProviderConfig {
     pub key_env_var: Option<Resolved<EnvVarName>>,
 }
 
+/// Complete algorithm-model setting plus its parsed route and provider metadata.
+///
+/// The full [`ModelEntry`] is retained so downstream consumers cannot
+/// accidentally drop caps, dimensions, tokenizer, fallback, margin, or effort
+/// while mapping the provider-native wire model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedProviderModel {
+    /// Full provenance-bearing `models.<algo_id>` entry.
+    pub model: ModelEntry,
+    /// Parsed provider prefix and provider-native wire model.
+    pub route: ProviderModelRoute,
+    /// Resolved public connection/auth metadata for [`Self::route`].
+    pub provider: ProviderConfig,
+}
+
 /// Splits a resolved `<provider>/<wire-model>` identifier, fail-loud.
 ///
 /// The first slash separates the canonical provider key. Remaining slashes
@@ -205,6 +221,25 @@ pub fn resolve_provider(
             provenance: auth_raw.provenance,
         },
         key_env_var,
+    })
+}
+
+/// Resolves one full algorithm model, its typed route, and selected provider.
+///
+/// The algorithm table is resolved exactly once from `cascade`; route parsing
+/// clones only its provenance-bearing model identifier, and provider metadata
+/// is resolved from the same cascade without reading any secret value.
+pub fn resolve_provider_model(
+    cascade: &Cascade,
+    algo_id: &str,
+) -> Result<ResolvedProviderModel, ConfigError> {
+    let model = resolve_algo_model(cascade, algo_id)?;
+    let route = split_provider_model(model.model.clone())?;
+    let provider = resolve_provider(cascade, &route.provider)?;
+    Ok(ResolvedProviderModel {
+        model,
+        route,
+        provider,
     })
 }
 
@@ -573,5 +608,61 @@ mod tests {
             Provenance::Env("HYLLA_PROVIDERS__OPENAI__KEY_ENV_VAR".to_owned())
         );
         assert_eq!(got.auth_mode.provenance, Provenance::Default);
+    }
+
+    #[test]
+    fn combined_resolution_retains_full_model_entry_and_independent_provenance() {
+        let mut config = cascade(
+            r#"
+            [models.embed_content]
+            model = "openai/text-embedding-3-small"
+            reasoning_effort = "high"
+            max_input_tokens = 8192
+            embedding_dim = 1536
+            tokenizer = "cl100k_base"
+            fallback_policy = "split"
+            margin = 64
+
+            [providers.openai]
+            base_url = "https://api.openai.com/v1"
+            auth_mode = "api_key"
+            key_env_var = "OPENAI_API_KEY"
+            "#,
+        );
+        config.push(Layer::from_typed_pairs(
+            [(
+                "HYLLA_MODELS__EMBED_CONTENT__MODEL".to_owned(),
+                crate::PinnedLeaf::Str("openai/text-embedding-3-large".to_owned()),
+            )]
+            .into_iter(),
+        ));
+
+        let got = resolve_provider_model(&config, "embed_content").unwrap();
+        assert_eq!(got.model.model.value, "openai/text-embedding-3-large");
+        assert_eq!(
+            got.model.model.provenance,
+            Provenance::Env("HYLLA_MODELS__EMBED_CONTENT__MODEL".to_owned())
+        );
+        assert_eq!(got.route.provenance, got.model.model.provenance);
+        assert_eq!(got.route.provider.as_str(), "openai");
+        assert_eq!(got.route.wire_model.as_str(), "text-embedding-3-large");
+        assert_eq!(
+            got.model.reasoning_effort.unwrap().value,
+            crate::ReasoningEffort::High
+        );
+        assert_eq!(got.model.max_input_tokens.unwrap().value, 8192);
+        assert_eq!(got.model.embedding_dim.unwrap().value.get(), 1536);
+        assert_eq!(got.model.tokenizer.unwrap().value, "cl100k_base");
+        assert_eq!(
+            got.model.fallback_policy.unwrap().value,
+            crate::FallbackPolicy::Split
+        );
+        assert_eq!(got.model.margin.unwrap().value, 64);
+        assert_eq!(got.provider.base_url.provenance, Provenance::Default);
+        assert_eq!(got.provider.auth_mode.provenance, Provenance::Default);
+        assert_eq!(
+            got.provider.key_env_var.unwrap().provenance,
+            Provenance::Default
+        );
     }
 }

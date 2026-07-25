@@ -38,7 +38,8 @@ pub use pdf_gate::{PDF_GATE_DEFAULTS_TOML, PdfGateCaps, resolve_pdf_gate_caps};
 pub use provenance::{Provenance, Resolved};
 pub use providers::{
     EnvVarName, ProviderAuthMode, ProviderBaseUrl, ProviderConfig, ProviderModelRoute, ProviderRef,
-    WireModel, resolve_provider, split_provider_model,
+    ResolvedProviderModel, WireModel, resolve_provider, resolve_provider_model,
+    split_provider_model,
 };
 pub use thresholds::{ModelThresholds, ThresholdTable};
 pub use weights::{WEIGHTS_DEFAULTS_TOML, WeightsConfig, resolve_weights_config};
