@@ -1,4 +1,4 @@
-# HANDOFF — next session (2026-07-25 · first post-CS1 checkpoint local · resume = §0-NOW)
+# HANDOFF — next session (2026-07-25 · first post-CS1 checkpoint pushed/CI-green · resume = §0-NOW)
 
 ## 0-NOW. RESUME 2026-07-25 (permanently supersedes the archived remainder)
 
@@ -211,7 +211,7 @@ counted above. Checkpoint `8a9c4d9` is pushed to `origin/main`; exact GitHub Act
 30156346487 is GREEN at full SHA `8a9c4d97265bbf0e852fe8fbfa986feac130b97e`
 (lint 3m23s, nextest 11m24s).
 
-**FIRST POST-CS1 CHECKPOINT (LOCAL; QUIET GATE GREEN; PUSH/CI PENDING)**:
+**FIRST POST-CS1 CHECKPOINT (PUSHED; EXACT-SHA CI GREEN)**:
 
 - `de8b732` lands E7b-1's exact `ConceptMutation` CAS substrate in four files. It
   transactionally gates exact live canonical targets/lineage, deterministic alias
@@ -233,7 +233,7 @@ counted above. Checkpoint `8a9c4d9` is pushed to `origin/main`; exact GitHub Act
   assertions and remains explicit load/test telemetry under DL-111, not a hidden pass.
   FE3c-B accessible fold UX and FE3c-C search-origin highlight lock remain serial before
   FE3d.
-- `91f6001` closes a real Em4 race discovered by falsification and completes Em4f locally.
+- `91f6001` closes a real Em4 race discovered by falsification and completes Em4f.
   New model-setting rows use atomic insert-if-absent; edit remains explicit upsert. Tauri and
   HTTP preserve create-only intent and typed 409/no-write conflict; the UI's stale-list check
   is UX-only. Em4f always Cargo-builds current source, owns a per-worker real devserver,
@@ -256,6 +256,13 @@ attempt is excluded: four unchanged Rust children sat at 0% CPU for more than si
 in the already documented saturated cache. The unchanged clean-target rerun completed in
 39.40s. A sandbox-only Vite temp-cache write denial is also excluded; the unchanged
 authorized unit rerun passed. No excluded result contributes to the green claim.
+
+The documentation reconciliation was committed through `9618523`, and the complete
+checkpoint was pushed to `origin/main` at full SHA
+`961852306bf33e5247f9024d51f894eac7a30a8e`. Exact GitHub Actions run 30161306333 is
+GREEN: lint (env-guard · fmt · clippy) completed in 3m47s and nextest completed in 10m01s.
+The fresh runner spent 7m53s compiling the test binaries and 30s executing them; this was
+normal compilation, not a billing/quota failure or stalled discovery.
 
 The developer approved DL-107's isolated evidence-path recommendation. Commit `b8d73ce`
 routes canonical output to ignored `.hylla/fe3b-evidence` while preserving every runner,
@@ -289,14 +296,14 @@ discrimination, and a stale fixed-page pagination assertion at `9c53a28`. The fi
 one-worker affected run passed 37 and intentionally skipped 23, with zero failures; it
 excludes only the completed canonical camera test. Typecheck, focused Vitest, and the
 7,126-module production build pass. FE3b is GREEN, pushed, and CI-green under DL-108/109;
-FE3c was unblocked at that checkpoint; DL-118 now lands FE3c-A locally.
+FE3c was unblocked at that checkpoint; DL-118 now lands FE3c-A pushed/CI-green.
 
 Two unrelated app-gate defects found during the audit were repaired separately: `1d6cdb4`
 lazy-loads the Prompts editor so CodeMirror is not eager in the settings entry; `0da9bbf`
 preserves Vitest's default exclusions while excluding Playwright E2E specs. Full app unit
 results are 53 files / 424 passed / 3 skipped; eager-budget is 2/2; live Prompt settings is
 15/15 across mobile/tablet/desktop. At that earlier checkpoint this did not complete Em4f;
-DL-118 now completes Em4f locally with its own 18/18 live matrix. Whole-tree
+DL-118 now completes Em4f pushed/CI-green with its own 18/18 live matrix. Whole-tree
 `pnpm run format:check` still reports pre-existing Biome drift in unrelated app files; do
 not claim that check green until reconciled. When run locally, the nested app workflow's
 blocking commands pass through lint (114 configured warnings, exit 0), typecheck, 53-file
@@ -417,7 +424,7 @@ six-JSON aggregate without retained trace/screenshot audit; not recommended. Do 
 retry, or dispatch FE3c before the ruling. The then-used `<2000ms` guard is retained as
 regression telemetry, with future misses governed by DL-111.
 
-**NEXT DISPATCH AFTER THIS LOCAL CHECKPOINT IS GREEN-PUSHED**: E4C-1 (ingest
+**NEXT DISPATCH AFTER THIS GREEN-PUSHED CHECKPOINT**: E4C-1 (ingest
 embed stage — the 0-embeddings fix, consumes E4C-0's field for reject persistence; see the
 plan-time blockers immediately below) ·
 E7b-2→E7c (storage-backed refine handler + production submit routing over E7b-1, then MCP;
@@ -435,7 +442,7 @@ dispatch ·
 WF5C (Codex MCP lifecycle → durable audit + pinned denial inventory + read-only canary;
 RISKY, ≤4 files; before G12) ·
 E8 (cross-artifact; after E7c + other named prerequisites).
-AF32 and QJS1 are complete locally under DL-115 and have left the pending execution lanes;
+AF32 and QJS1 are complete under DL-115 and have left the pending execution lanes;
 their checkpoint publication is exact-SHA CI-green at `0c25dc1`/run 30148178750.
 E7b planning must include the
 submit-vs-zero-member-prune transaction race found during AF32 review.
@@ -470,7 +477,7 @@ submit-vs-zero-member-prune transaction race found during AF32 review.
 `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`;
 E4C-1 may land through reject-capable wiring, while its split-policy integration waits for
 the EM2B structural core.
-Within-lane arrows are strict serial dependencies. AF32, pushed/CI-green CS1, and local
+Within-lane arrows are strict serial dependencies. AF32, pushed/CI-green CS1, and pushed
 E7b-1 satisfy E7b-2's implementation prerequisites; E7b-2 must still close the production
 submit-vs-zero-member-prune race. E8 waits for E7c and its other
 cross-artifact prerequisites, not unrelated lanes; QJS1's landed rejection remains a pre-G12

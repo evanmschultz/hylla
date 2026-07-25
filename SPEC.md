@@ -20,12 +20,13 @@
 > checkpoint `0c25dc1`, exact run 30148178750. CS1 A-E2 is locally committed through
 > `e848422` under DL-116/DL-117 and its quiet gate is green at 2,349 tests, 94.81% line
 > coverage, and 36.88/38 MiB full-CLI size. Checkpoint `8a9c4d9` is pushed and exact-SHA
-> CI-green in run 30156346487. The next local checkpoint is committed as `de8b732`
+> CI-green in run 30156346487. The next checkpoint is committed as `de8b732`
 > (E7b-1 exact `ConceptMutation` CAS substrate), `03f53db` (FE3c-A Cosmos
 > selection-neighborhood styling), and `91f6001` (atomic model-setting create semantics +
 > Em4f live lock). Its quiet gate is green at 2,358 tests / 17 intentional skips,
-> 91.10% line coverage, and 36.93/38 MiB full-CLI telemetry; push/exact-SHA CI remain
-> pending. Pending
+> 91.10% line coverage, and 36.93/38 MiB full-CLI telemetry. Checkpoint
+> `961852306bf33e5247f9024d51f894eac7a30a8e` is pushed and exact-SHA CI-green in run
+> 30161306333 (lint 3m47s, nextest 10m01s). Pending
 > lanes are `E4C-1` ∥ `E7b-2→E7c` ∥ `FE3c-B→FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
 > `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`, with E4C-1
 > staged through reject-capable ingest wiring before its split-policy integration waits on the

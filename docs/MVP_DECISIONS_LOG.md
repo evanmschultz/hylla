@@ -2822,9 +2822,9 @@ submit-versus-zero-member-prune exclusion with a real concurrency probe; E7c own
 and inventory/authority conformance; E8 owns the still slug-reconstructing
 analogy/prefilter/verdict/link path; PR1c owns sense-safe production prompts and provenance.
 
-## DL-118 · E7b guarded substrate + FE3c-A + atomic Em4f checkpoint local (orch + Sol HIGH, 2026-07-25)
+## DL-118 · E7b guarded substrate + FE3c-A + atomic Em4f checkpoint pushed/CI-green (orch + Sol HIGH, 2026-07-25)
 
-The first post-CS1 checkpoint is locally committed as `de8b732`, `03f53db`, and `91f6001`.
+The first post-CS1 checkpoint is committed as `de8b732`, `03f53db`, and `91f6001`.
 Every RISKY implementation slice stayed at four files or fewer; Em4's product correction was
 split storage (one file), backend parity (two files), and client/UI/E2E (four files).
 Independent proof and falsification reviewed each risky path, and every finding below was
@@ -2876,5 +2876,9 @@ coverage; full CLI 36.93 MiB / 38 MiB goal; full app unit 435 passed / 3 skipped
 Biome lint exit 0 with 112 configured warnings; 7,126-module production build; and the
 real-backend Em4f viewport matrix 18/18. The saturated-default-target Clippy stall and a
 sandbox-only Vite temp-cache denial are excluded non-results; unchanged authoritative
-reruns passed. Publication is not yet claimed: push and exact-SHA CI are pending and must
-be appended before this checkpoint becomes publication-green.
+reruns passed. The documentation reconciliation through `9618523` and the full checkpoint
+were pushed to `origin/main` at full SHA
+`961852306bf33e5247f9024d51f894eac7a30a8e`. Exact GitHub Actions run 30161306333 is
+GREEN: lint (env-guard · fmt · clippy) completed in 3m47s and nextest completed in 10m01s.
+The fresh runner's 7m53s test-binary build followed by 30s of execution is compilation
+telemetry, not a billing/quota failure or stalled discovery.

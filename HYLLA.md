@@ -334,7 +334,7 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   the live devserver's exact 65,275-declaration view. It passed the then-required bar;
   DL-110/DL-111 now make exact speed/size values measured goals/regression telemetry rather
   than MVP acceptance, merge, or capability vetoes. FE3a and FE3b are pushed and CI-green;
-  FE3c-A's selection-neighborhood styling is locally committed and real-backend
+  FE3c-A's selection-neighborhood styling is pushed/CI-green and real-backend
   functionality-verified; the unchanged 30s cold interaction deadline remains a measured
   miss while longer diagnostic selection/fold proofs pass, governed by DL-111 rather than a
   capability veto. FE3c-B→FE3c-C→FE3d remains serial on GraphCanvas. DL-103's
@@ -353,9 +353,11 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   (settings DB → Tauri/HTTP → client/UI); edit retains explicit upsert. A stale UI list is
   only a UX preflight and can never authorize overwrite. Em4f owns a self-built real
   devserver, per-worker on-disk DB, restart proof, native CORS, and exact child/port cleanup;
-  its full mobile/tablet/desktop matrix is 18/18 locally green. The combined DL-118
+  its full mobile/tablet/desktop matrix is 18/18 green. The combined DL-118
   checkpoint quiet gate is also green at 2,358 tests / 17 intentional skips, 91.10% line
-  coverage, and 36.93/38 MiB full-CLI telemetry; push/exact-SHA CI remain pending.
+  coverage, and 36.93/38 MiB full-CLI telemetry. Checkpoint
+  `961852306bf33e5247f9024d51f894eac7a30a8e` is pushed and exact-SHA CI-green in run
+  30161306333 (lint 3m47s, nextest 10m01s).
 - Keep terax's JS size-limit values measured locally as regression tripwires. The nested
   `app/.github/workflows/ci.yml` is reference/local workflow configuration and is not loaded
   by root GitHub Actions; root hosted CI currently does not run `pnpm size`. Any miss follows
@@ -372,7 +374,7 @@ crates[24]{crate,role,invariants_gotchas}:
   hylla-ingest,"structural ingest: surfaces (gh_actions/dockerfile/lockfile), pipeline/runner, tier-2 emission, cross-file import edges (resolve/ + link_imports), retraction pipeline","whole_file_locator single-sourced (U1); E2 = bounded JoinSet parallelism, single-writer apply; forward-only reject typed; dirty-git-tree ingest = typed reject + allow_dirty; run journal → wipe+redo; XH2 fixed point (DL-54): decl-index candidacy DENY-by-default allowlist, spans conservative-by-default (SpanOnly), Transparent wrappers explicit, member-suffix guard on direct AND re-export-hop paths, whole-module imports = file-edge only — false-Extracted decl binds designed out; known-gaps AF10-AF12"
   hylla-doc,"lossless doc ingestion: BlobStore (content-addressed), pdfium page render + per-page text","pdfium = OnceCell global, separate 6.8MiB dylib; paper chunks (E5) = paragraph-aligned 500-1000 chars per R4 config keys"
   hylla-enrich,"ready-NOW per-node feed, child-completeness gate, eligibility policy","ready.rs per-unit dep-set predicate — level NEVER consulted; ineligible-counts-satisfied deadlock guard; R5: frontier widens to {contains,imports}; per-node durable completion — restart re-emits ONLY incomplete (crash-recovery test)"
-  hylla-concept,"concept extract/refine/cross-artifact, analogy prefilter+verdict","CS1 exact corpus NodeId identity + zero/one/many resolve + exact submit/aliases/expresses/pure refine landed; E7b-1 exact ConceptMutation CAS substrate locally landed, E7b-2 handler/submit lowering + E7c MCP pending; E8 still owns slug-reconstructing analogy/link conversion; corpus sentinel single-sourced (U2); per-model thresholds"
+  hylla-concept,"concept extract/refine/cross-artifact, analogy prefilter+verdict","CS1 exact corpus NodeId identity + zero/one/many resolve + exact submit/aliases/expresses/pure refine landed; E7b-1 exact ConceptMutation CAS substrate pushed/CI-green, E7b-2 handler/submit lowering + E7c MCP pending; E8 still owns slug-reconstructing analogy/link conversion; corpus sentinel single-sourced (U2); per-model thresholds"
   hylla-llm,"Embedder/ChatModel/AnalogyJudge traits + openai-compat adapter; fence + prompt registry (E1)","client MUST set timeouts (Q5); auth = {auth_mode,key_env_var,base_url}; fence_untrusted() clause-before-fence ⟪HYLLA_DATA⟫; per-type templates, NO generic fallback"
   hylla-search,"FTS/vector/community projections, batched-BFS shortest_path, rerank","SearchHit.score adapter-defined; weighted rerank (veracity·trust·activation+UCB) lands here; activation side-table owned here, NEVER via apply()"
   hylla-findings,"SARIF ingest","serde-typed; validate() before use; AF1 fuzz harness + named corpus + stable smoke landed; sustained campaign remains future evidence"
