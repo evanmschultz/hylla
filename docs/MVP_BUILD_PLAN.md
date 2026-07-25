@@ -7,21 +7,25 @@
 > `docs/MVP_EXECUTION_PLAN.md` §0-A + `HYLLA.md` + the active runtime file (`AGENTS.md` for
 > Codex, `CLAUDE.md` for Claude Code).
 >
-> Current pending execution (AF32 and QJS1 pushed/CI-green under DL-115 at
+> Current execution (AF32 and QJS1 pushed/CI-green under DL-115 at
 > `0c25dc1`, run 30148178750; CS1 A-E2 pushed/CI-green at `8a9c4d9`, run 30156346487,
 > after 2,349 local tests, 94.81% line coverage, and 36.88/38 MiB full CLI; E7b-1,
 > FE3c-A, and Em4f committed under DL-118 with the quiet gate green at 2,358
 > tests / 17 intentional skips, 91.10% line coverage, and 36.93/38 MiB full CLI;
-> pushed at `9618523` and exact-SHA CI-green in run 30161306333):
-> `E4C-1` ∥ `E7b-2→E7c` ∥ `FE3c-B→FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
+> pushed at `9618523` and exact-SHA CI-green in run 30161306333; DL-119's second
+> post-CS1 code checkpoint is locally committed):
+> `E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
 > `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`.
-> E4C-1 reject-capable wiring may proceed under DL-101; its split-policy integration waits for
-> the ChangeSet-producing EM2B structural core. E8 starts
+> E4C-1A's typed provider authority/model join is locally committed; reject-capable production
+> wiring remains, and split-policy integration waits for an approved ChangeSet-producing EM2B
+> structural core. E8 starts
 > after E7c and named prerequisites; QJS1's crash-band rejection is implemented and remains
 > a pre-G12 invariant. CS1's exact identity/resolve/submit/pure-refine/MCP prerequisite is
-> complete; E7b-1's guarded storage substrate is pushed/CI-green, while E7b-2 handler/submit
-> lowering remains pending. FE3c-A is pushed/CI-green; accessible fold/search locks and FE3d remain
-> serial. Em4f is pushed/CI-green with 18/18 live viewport acceptance. PR1a implements M0 effective-prompt authority/provenance and non-concept
+> complete; E7b-1's guarded storage substrate is pushed/CI-green and E7b-2A production submit
+> CAS is locally committed, while storage-backed refine waits for the DL-119 multi-scope
+> transaction ruling. FE3c-A is pushed/CI-green; FE3c-B accessible responsive fold is locally
+> committed, so FE3c-C then FE3d remain serial. Em4f is pushed/CI-green with 18/18 live
+> viewport acceptance. PR1a implements M0 effective-prompt authority/provenance and non-concept
 > wiring; PR1b adds persisted paper/book/ebook kind plus real PDF/EPUB routing; PR1c waits for
 > PR1a and wires sense-safe concepts over landed CS1. Registry enumeration is not acceptance. WF5C must
 > normalize Codex MCP lifecycle into durable audit rows and prove the generated

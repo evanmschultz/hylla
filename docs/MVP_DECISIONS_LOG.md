@@ -2882,3 +2882,58 @@ were pushed to `origin/main` at full SHA
 GREEN: lint (env-guard · fmt · clippy) completed in 3m47s and nextest completed in 10m01s.
 The fresh runner's 7m53s test-binary build followed by 30s of execution is compilation
 telemetry, not a billing/quota failure or stalled discovery.
+
+## DL-119 · Provider authority + guarded submit + accessible fold checkpoint (orch + Sol, 2026-07-25)
+
+The second post-CS1 code checkpoint is locally committed as `d9a007c`, `dd15911`,
+`d6d178e`, `65e3ef6`, `f09b5c4`, plus the one-line storage contract reconciliation
+`bc9dcdd`. Every RISKY production slice was planned at four files or fewer, independently
+proved and falsified against the final bytes, and exercised with focused probes. Graphify
+was refreshed after every commit.
+
+E4C-1 is **IN PROGRESS**, not complete. E4C-1A adds typed, provenance-bearing provider
+authority for validated public base URLs, auth modes, secret-environment-variable names,
+provider routes, and the complete algorithm `ModelEntry`. Resolution validates the canonical
+algorithm id before dotted lookup and resolves the full model exactly once. Provider code
+does not read secret values; invalid raw provider/model/auth/key inputs are not echoed.
+Independent proof/falsification passed all 117 `hylla-config` tests plus strict fmt/Clippy.
+Production content eligibility, embed guard, vector upsert, over-cap
+`embedding_rejected` persistence, and the actual 0-embeddings dogfood repair remain pending.
+
+E7b-2A converts non-empty production `expresses` submission from plain `apply` to a fresh
+exact-anchor `ConceptMutation` CAS. It re-observes the live canonical lineage and complete
+cursor-drained corpus `alias-of` source inventory after initialization/convergence and
+immediately before the membership CAS. A real two-handle libsql race forces production
+submit against zero-member prune after the submit anchor is built: exactly one succeeds,
+the loser is typed `CasDrift`, and durable state is only live+one-member or
+retired+zero-member. Empty membership edge batches skip the membership CAS; initialization
+may still write a missing/blank canonical sense.
+
+E7b is still **IN PROGRESS**. Byte review found an architectural blocker in storage-backed
+refine: `RefineIntent` retains exact identities but not the stored artifact scopes/windows
+needed for lowering, and `ChangeSet` is deliberately single-scope. Sequential artifact and
+corpus writes could move memberships and then fail alias/retirement, violating atomic refine.
+Recommended ruling: a typed multi-scope concept transaction intent/shape that validates and
+commits the whole plan atomically. Partial per-scope lowering is rejected. This
+recommendation is **UNRULED and unimplemented**.
+
+FE3c-B locally lands one GraphPage-owned fold state with mutually exclusive native controls:
+the full-screen mobile inspector below `md`, and the canvas at exact-768 tablet and wider.
+The real-backend mobile/tablet/desktop lock proves keyboard Enter/Space collapse/expand,
+focus and selection retention, folded-root visibility, HUD counts, and equality of Cosmos
+renderer generation, semantic index, and live GPU position. The DEV renderer generation is
+HMR-durable and production-build-eliminated. Falsification found a pre-existing malformed
+`contains` cycle bug that could hide a folded root through its own A→B→A traversal. The
+corrected per-root visited traversal preserves its own origin, retains nested-root semantics,
+terminates on cycles, and has single-/multi-root executable locks.
+
+EM2B planning separately found that `NodeCore` has no persisted split origin/index,
+exhaustion, or token-fact shape. Recommended ruling: an optional typed persisted
+`SplitState`, delivered through separately capped schema/apply/read/literal-migration slices,
+so fragment provenance travels with time-travel node reads. The alternative is a relational
+split-provenance record. This recommendation is **UNRULED and unimplemented**; no NodeCore
+field was added in this checkpoint.
+
+The quiet full gate, push, and exact-SHA GitHub Actions result are still pending at the time
+of this local decision entry and must be recorded before this checkpoint is called
+pushed/CI-green.

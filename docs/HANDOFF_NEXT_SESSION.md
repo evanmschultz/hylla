@@ -1,8 +1,13 @@
-# HANDOFF — next session (2026-07-25 · first post-CS1 checkpoint pushed/CI-green · resume = §0-NOW)
+# HANDOFF — next session (2026-07-25 · second post-CS1 checkpoint local · resume = §0-NOW)
 
 ## 0-NOW. RESUME 2026-07-25 (permanently supersedes the archived remainder)
 
-**STATE**: the GDD remediation and audited handoff through `08e7145` are CLEAN, PUSHED,
+**CURRENT STATE**: second post-CS1 code is locally committed through `bc9dcdd`; the exact
+bounded commits and honest residuals are recorded in the dedicated checkpoint block below
+and DL-119. Its documentation reconciliation, quiet full gate, push, and exact-SHA GitHub
+Actions result are still pending. Do not call this checkpoint pushed/CI-green yet.
+
+**HISTORICAL BASELINE**: the GDD remediation and audited handoff through `08e7145` are CLEAN, PUSHED,
 Graphify-refreshed, and exact GitHub Actions run 30140582072 is GREEN (lint 2m32s, test
 10m09s). The preceding optimization-priority policy commit `4bfce56` had exact run
 30138230310 **RED**, not green:
@@ -42,7 +47,7 @@ its current evidence and the subsequent priority ruling are recorded below. Gate
 `--all-features` gate FOREGROUND on a QUIET tree only — concurrent-builder gates false-timeout
 (DL-80 class, seen 3× this session).
 
-The current docs-only authority checkpoint is the six commits from `b566577` through
+The earlier DL-113/DL-114 docs-only checkpoint is the six commits from `b566577` through
 `e33a2bf`, pushed to `origin/main`. Exact GitHub Actions run 30145271790 is GREEN
 (lint 3m37s, nextest 9m35s) at full SHA
 `e33a2bfa59290c0eab1038dc4d8f414939c4d183`. It reconciles DL-113, establishes DL-114,
@@ -56,7 +61,7 @@ all-feature `--no-run`, and six foreground partitions
 **94.74% regions / 95.47% lines**; full CLI is **36.77 MiB / 38 MiB goal** and slim sidecar
 is the expected honest Q4-pending SKIP.
 
-The next bounded feature checkpoint is pushed/CI-green: AF32 core `09cab6d`, AF32-B
+The later AF32/QJS1 bounded checkpoint is pushed/CI-green: AF32 core `09cab6d`, AF32-B
 handler race evidence `b7e4876`, and QJS1 `73d5b1b`. Parent evidence is GREEN:
 AF32 storage 7/7, storage-double self-test 7/7, real-libsql handler 11/11; QJS1 focused 1/1
 and full `hylla-workflow` 211/211 with one intentional skip; affected all-target/all-feature
@@ -180,15 +185,15 @@ stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
   inventory and read-only enforcement through a deterministic adapter-boundary canary; it
   does not depend on the model attempting nonexistent tools.
 
-**CURRENT CHECKPOINT (2026-07-25; CS1 PUSHED + EXACT-SHA CI GREEN)**:
+**HISTORICAL CS1 CHECKPOINT (2026-07-25; PUSHED + EXACT-SHA CI GREEN)**:
 Policy publication commit `4bfce56` reached `origin/main`, but its exact run 30138230310
-failed only the GDD delete/edit race named in **STATE** above. Do not call that run flaky:
+failed only the GDD delete/edit race named in **HISTORICAL BASELINE** above. Do not call that run flaky:
 the failing `file_present=true node_open=false` state was reachable under the old lock
 topology. Commit `4a482b6` closes the bounded same-instance-and-clones race and is locally
 gate-green. Audited handoff correction `08e7145` and exact replacement run 30140582072 are
 pushed/green. The DL-113/DL-114 documentation checkpoint through `e33a2bf` is pushed,
 Graphify-refreshed, quiet-gate green, and exact-SHA CI-green in run 30145271790 as recorded
-above. AF32 and QJS1 are pushed/CI-green under DL-115. CS1 A0/A1/B/C/D/E2 is now locally
+above. AF32 and QJS1 are pushed/CI-green under DL-115. CS1 A0/A1/B/C/D/E2 was
 committed as `4450953`, `ae489cf`, `5ad22d3`, `e261710`, `b388c45`, `f443161`, and
 `e848422`. It implements exact graph-native sense identity, cursor-drained zero/one/many
 resolution, batch-preflighted exact submit retaining AF32 CAS, exact aliases/`expresses`,
@@ -219,9 +224,9 @@ counted above. Checkpoint `8a9c4d9` is pushed to `origin/main`; exact GitHub Act
   retirement targets, and typed zero-write drift. Independent proof/falsification found and
   closed unpaired alias retarget, same-start history rewrite, and same-mutation alias-cycle
   holes. Real-libsql full unit is 292/292; contract/self-test/lifecycle suites pass.
-  **E7b is not complete:** `handlers/submit.rs` still uses plain `apply` for production
-  `expresses`. E7b-2 must route both submit and storage-backed refine lowering through the
-  guard and repeat the real concurrent submit-vs-prune proof before end-to-end closure.
+  At this checkpoint E7b was not complete: `handlers/submit.rs` still used plain `apply` for
+  production `expresses`; the later second checkpoint below closes that submit path, but not
+  storage-backed refine.
 - `03f53db` lands FE3c-A selection-neighborhood styling: selected + immediate neighbors stay
   legible, unrelated points/links dim, incident links emphasize, hidden wins over selection,
   hidden focus clears, and style/fold refresh never uploads seed positions. The DEV seam uses
@@ -231,8 +236,8 @@ counted above. Checkpoint `8a9c4d9` is pushed to `origin/main`; exact GitHub Act
   65,275-node selection and same-node fold/expand functionality pass with diagnostic
   `--timeout=90000` (50.7s and ~1.1m). The unchanged 30s cold interaction run misses before
   assertions and remains explicit load/test telemetry under DL-111, not a hidden pass.
-  FE3c-B accessible fold UX and FE3c-C search-origin highlight lock remain serial before
-  FE3d.
+  At this checkpoint FE3c-B accessible fold UX and FE3c-C search-origin highlight lock
+  remained serial before FE3d; the second checkpoint below closes FE3c-B only.
 - `91f6001` closes a real Em4 race discovered by falsification and completes Em4f.
   New model-setting rows use atomic insert-if-absent; edit remains explicit upsert. Tauri and
   HTTP preserve create-only intent and typed 409/no-write conflict; the UI's stale-list check
@@ -241,8 +246,9 @@ counted above. Checkpoint `8a9c4d9` is pushed to `origin/main`; exact GitHub Act
   stale-list conflict, keyboard/responsive behavior, actual backend loss, exact child stop,
   port absence, and cleanup. The full mobile/tablet/desktop matrix is **18/18** live.
 
-Graphify was explicitly refreshed after all three code commits. No E4C-1/E7b-2/E7c/
-FE3c-B/FE3c-C/FE3d/EM2B/Q4/PR1a/PR1b/PR1c/WF5C/E8 unit has started.
+Graphify was explicitly refreshed after all three code commits. At that first post-CS1
+checkpoint, no E4C-1/E7b-2/E7c/FE3c-B/FE3c-C/FE3d/EM2B/Q4/PR1a/PR1b/PR1c/WF5C/E8
+unit had started.
 
 The exact combined quiet gate at `9a955ab` is GREEN under rustup-first PATH: env-guard;
 fmt; workspace all-target/all-feature Clippy; brand-new-target standalone all-feature
@@ -424,13 +430,58 @@ six-JSON aggregate without retained trace/screenshot audit; not recommended. Do 
 retry, or dispatch FE3c before the ruling. The then-used `<2000ms` guard is retained as
 regression telemetry, with future misses governed by DL-111.
 
-**NEXT DISPATCH AFTER THIS GREEN-PUSHED CHECKPOINT**: E4C-1 (ingest
+**SECOND POST-CS1 CHECKPOINT (LOCAL CODE COMMITTED; QUIET GATE/PUSH PENDING)**:
+
+- `d9a007c` + `dd15911` land E4C-1A's typed provider authority and one-pass full
+  algorithm-model/provider resolution. URLs are parsed/typed; provider, wire-model, auth, and
+  environment-variable names are validated; `HYLLA_*` key names are rejected; secret values
+  are not read, serialized, or echoed. The complete provenance-bearing `ModelEntry` survives
+  the join. This is **not E4C-1 completion**: production content eligibility, embed guard,
+  vector upsert, over-cap `embedding_rejected` persistence, and the 0-embeddings dogfood fix
+  remain.
+- `d6d178e` lands E7b-2A. Production non-empty `expresses` writes now re-read exact live
+  lineage plus the cursor-drained corpus alias inventory immediately before
+  `ConceptMutation` CAS. A real two-handle libsql race proves exactly one submit/prune winner,
+  typed `CasDrift` for the loser, and only live+member or retired+zero-member durable states.
+  Empty membership edge batches skip the membership CAS; initialization may still write a
+  missing/blank canonical sense. This is **not E7b completion**: pure `RefineIntent` drops
+  stored artifact scope/window material, while `ChangeSet` is single-scope. Partial per-scope
+  lowering could move memberships and then fail corpus retirement.
+- `bc9dcdd` reconciles the `Storage` trait contract so it no longer falsely describes
+  production concept submission as a plain-`apply` caller; it makes no refine-completion
+  claim.
+- `65e3ef6` + `f09b5c4` land FE3c-B. `GraphPage` owns one fold state, with mutually exclusive
+  native keyboard controls in the mobile inspector and `md`+ canvas. Mobile, exact-768
+  tablet, and desktop real-backend locks passed; selection, folded-root visibility, Cosmos
+  renderer identity/index/GPU position, and HUD counts remain stable through collapse/expand.
+  The DEV renderer identity is HMR-durable and absent from production output. Falsification
+  found and fixed a pre-existing malformed-cycle defect that could hide a root through its
+  own A→B→A traversal; single- and multi-root cycle tests now lock the intended behavior.
+
+Every RISKY slice was split at plan time to four production files or fewer and received
+independent proof/falsification plus executable probes. Graphify was refreshed after every
+commit. No E4C-1 production embed stage, E7b storage-backed refine, E7c, FE3c-C, FE3d, EM2B,
+Q4, PR1a/b/c, WF5C, E8, or G12 implementation is claimed.
+
+**ARCHITECTURE FINDINGS REQUIRING DEVELOPER RULING BEFORE THEIR BUILDERS**:
+
+- **EM2B/E4 split provenance.** `NodeCore` has no lawful persisted split origin/index,
+  exhaustion, or token-fact shape. Recommended ruling: add an optional typed persisted
+  `SplitState` so fragment provenance travels with time-travel node reads, delivered in
+  separate ≤4-file migration slices. Alternative: a relational split-provenance record.
+  This recommendation is **not yet approved or implemented**.
+- **E7b refine atomicity.** One current `ChangeSet` cannot mix artifact memberships and
+  corpus alias/retirement writes. Recommended ruling: add a typed multi-scope concept
+  transaction intent/shape that validates and commits the whole refine plan atomically.
+  Do not ship partial per-scope lowering. This recommendation is **not yet approved or
+  implemented**.
+
+**NEXT DISPATCH AFTER THIS CHECKPOINT IS GREEN-PUSHED**: E4C-1B (ingest
 embed stage — the 0-embeddings fix, consumes E4C-0's field for reject persistence; see the
 plan-time blockers immediately below) ·
-E7b-2→E7c (storage-backed refine handler + production submit routing over E7b-1, then MCP;
-must close the end-to-end submit-vs-zero-member-prune transaction/concurrency proof,
+E7b-2B→E7c (after the multi-scope ruling: atomic storage-backed refine handler, then MCP,
 authority funnels, and wm-lock update) ·
-FE3c-B→FE3c-C→FE3d (accessible fold UX, search-origin highlight lock, then serial Sigma
+FE3c-C→FE3d (search-origin highlight lock, then serial Sigma
 retirement on GraphCanvas; FE3b's exact-65,275 live measurement passed under DL-108;
 DL-110/DL-111 preserve the evidence but supersede prospective immutable speed/size gates) ·
 EM2B (split op) · Q4
@@ -444,8 +495,8 @@ RISKY, ≤4 files; before G12) ·
 E8 (cross-artifact; after E7c + other named prerequisites).
 AF32 and QJS1 are complete under DL-115 and have left the pending execution lanes;
 their checkpoint publication is exact-SHA CI-green at `0c25dc1`/run 30148178750.
-E7b planning must include the
-submit-vs-zero-member-prune transaction race found during AF32 review.
+AF32's submit-vs-zero-member-prune finding is now closed by E7b-2A's retained real
+two-handle race lock; storage-backed refine remains separate.
 
 **PLAN-TIME RULINGS (approved 2026-07-24; DL-101)**:
 - **E4C-1 provider + eligibility.** `hylla-config` owns typed
@@ -458,7 +509,7 @@ submit-vs-zero-member-prune transaction race found during AF32 review.
   for minting ordered sibling graph nodes, not temporary HTTP request chunking; the vector
   port has no fragment-vector reduction contract. The `split` policy therefore waits for the
   ChangeSet-producing EM2B structural core. EM2B planning must name that ≤4-file core before
-  either builder starts.
+  either split-policy builder starts.
 - **AF32 CAS surface.** Extend the existing `apply_cas` intent set with generic
   `InitializeContent` covering physical MISS and legacy trim-blank content. Do not add a
   fourth write primitive or concept-local SQL bypass; simultaneous-MISS + simultaneous-blank
@@ -473,13 +524,12 @@ submit-vs-zero-member-prune transaction race found during AF32 review.
   owns a seam migration that FE3b requires to be green.
 
 **EXECUTION STRUCTURE**: mostly parallel lanes =
-`E4C-1` ∥ `E7b-2→E7c` ∥ `FE3c-B→FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
+`E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
 `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`;
-E4C-1 may land through reject-capable wiring, while its split-policy integration waits for
-the EM2B structural core.
-Within-lane arrows are strict serial dependencies. AF32, pushed/CI-green CS1, and pushed
-E7b-1 satisfy E7b-2's implementation prerequisites; E7b-2 must still close the production
-submit-vs-zero-member-prune race. E8 waits for E7c and its other
+E4C-1B may land through reject-capable wiring, while its split-policy integration waits for
+the approved EM2B structural core.
+Within-lane arrows are strict serial dependencies. E7b-2A's production submit race is closed;
+E7b-2B waits for the atomic multi-scope refine ruling. E8 waits for E7c and its other
 cross-artifact prerequisites, not unrelated lanes; QJS1's landed rejection remains a pre-G12
 safety invariant; G12 waits
 for every lane plus E8. Serialize only
@@ -819,9 +869,9 @@ MCP stream durable in `audit.db`. G12 is the mandatory stop + major handoff.
 - Full-repo structural self-ingest WORKS (DL-80: 179k nodes / 73k edges). Still missing: G12
   (Group D) · engine-literal live e2e (WG10) indirect · FE Playwright not at corpus scale
   (Group F) · B5 funnel residual (WG8) · AF1 fuzz unrun · no graph-op benchmarks.
-- The locked legacy `.hylla/dogfood.db` has zero embeddings. E4C-1 is still pending and owns
-  the 0-embeddings fix; do not mutate that legacy file before its identity-verified G12
-  deletion.
+- The locked legacy `.hylla/dogfood.db` has zero embeddings. E4C-1 is in progress: provider
+  authority is local, but the production embed/reject stage still owns the 0-embeddings fix.
+  Do not mutate that legacy file before its identity-verified G12 deletion.
 - XH2 py/ts/go golden POSITIVE rows SKIP-reported (module normalization partial — AF10);
   cfg-conditional imports emit Extracted pending bage ImportFact.conditional (AF11).
 - Coverage at the FE3b quiet-tree checkpoint is 94.73%; the six foreground partitions are
