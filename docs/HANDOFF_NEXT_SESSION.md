@@ -42,6 +42,25 @@ its current evidence and the subsequent priority ruling are recorded below. Gate
 `--all-features` gate FOREGROUND on a QUIET tree only — concurrent-builder gates false-timeout
 (DL-80 class, seen 3× this session).
 
+The current docs-only authority checkpoint is `b566577..9f52fb7` (five commits, not yet
+pushed at this handoff edit). It reconciles DL-113, establishes DL-114, locks the exact
+legacy-deletion identity, and records 19 active rows including split PR1a/b/c and WF5C.
+Two independent Sol HIGH reviews converged PASS against code and live dogfood bytes.
+Its authoritative quiet gate used rustup-first PATH (`cargo`/`rustc` 1.97.0): env-guard,
+fmt, clean-target all-target/all-feature clippy, a second brand-new-target standalone
+all-feature `--no-run`, and six foreground partitions
+(411 + 398 + 384 + 375 + 368 + 360 = **2,296 passed**, 17 intentional skips). Coverage is
+**94.74% regions / 95.47% lines**; full CLI is **36.77 MiB / 38 MiB goal** and slim sidecar
+is the expected honest Q4-pending SKIP.
+
+Two local non-results are explicitly excluded. Codex's updated shell placed Homebrew Rust
+1.97.1 before rustup; that run exposed the mismatch when coverage could not see rustup's
+installed `llvm-tools-preview`, so the full compiler/test gate was repeated under the
+documented rustup-first PATH. Separately, default-target clippy slept at 0% CPU in the known
+saturated `target/debug/deps` cache; it was cancelled and passed from a new target. A
+mistakenly overlapped first discovery compile was also cancelled and discarded before the
+authoritative sequential clean-target run. No excluded result contributes to the green claim.
+
 **LOCAL GATE FINDING HK8/DL-100 (NOT PAPERED OVER)**: standalone
 `cargo nextest run --workspace --all-features --no-run` compiled successfully, then its
 `target/debug/deps/hylla-* --list --format terse` discovery children did not exit. A live
@@ -134,16 +153,17 @@ stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
   inventory and read-only enforcement through a deterministic adapter-boundary canary; it
   does not depend on the model attempting nonexistent tools.
 
-**CURRENT CHECKPOINT (2026-07-24; FE3b GREEN; DL-112 GDD CI-RACE REMEDIATION CI-GREEN;
-DL-113 POLICY RECONCILIATION IN PUBLICATION)**:
+**CURRENT CHECKPOINT (2026-07-24; FE3b GREEN; DL-112 CI-GREEN; DL-113/DL-114 DOCS
+CHECKPOINT LOCAL-GREEN, PUSH/CI PENDING)**:
 Policy publication commit `4bfce56` reached `origin/main`, but its exact run 30138230310
 failed only the GDD delete/edit race named in **STATE** above. Do not call that run flaky:
 the failing `file_present=true node_open=false` state was reachable under the old lock
 topology. Commit `4a482b6` closes the bounded same-instance-and-clones race and is locally
 gate-green. Audited handoff correction `08e7145` and exact replacement run 30140582072 are
-pushed/green. The DL-113 documentation checkpoint must be quiet-gated, pushed, and verified
-before feature dispatch; no E4C-1/E7b/E7c/FE3c/EM2B/Q4/Em4f/CS1/PR1a/PR1b/PR1c/WF5C/QJS1/E8
-feature unit has started.
+pushed/green. The DL-113/DL-114 documentation checkpoint through `9f52fb7` is locally
+quiet-gate green as recorded above; this handoff-evidence edit must be committed,
+Graphify-refreshed, quiet-gated, pushed, and exact-CI verified before feature dispatch. No
+E4C-1/E7b/E7c/FE3c/EM2B/Q4/Em4f/CS1/PR1a/PR1b/PR1c/WF5C/QJS1/E8 feature unit has started.
 
 The developer approved DL-107's isolated evidence-path recommendation. Commit `b8d73ce`
 routes canonical output to ignored `.hylla/fe3b-evidence` while preserving every runner,
