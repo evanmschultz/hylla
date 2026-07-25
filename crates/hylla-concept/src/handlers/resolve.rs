@@ -384,7 +384,7 @@ fn candidate(node: &Node, reference: ConceptSenseRef) -> ConceptSenseCandidate {
     }
 }
 
-async fn has_physical_history(
+pub(crate) async fn has_physical_history(
     store: &dyn Storage,
     legacy_id: &NodeId,
 ) -> Result<bool, StorageError> {

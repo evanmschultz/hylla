@@ -1,27 +1,34 @@
 //! Store-backed `hylla_submit_concepts`: converts caller-submitted concept
-//! candidates into the storage writes the one-physical-node-per-slug
-//! contract requires (SPEC §1.1.18, §4.10) — a corpus-scope `concept.Concept`
-//! node upsert plus artifact-scoped `expresses` edges from the submitting
-//! artifact's nodes to it.
+//! candidates into exact concept-sense writes: grandfathered Auto ids, selected
+//! live ids, or caller-stable opaque New ids, plus artifact-scoped `expresses`
+//! edges from the submitting artifact's live nodes to the canonical sense.
 //!
 //! This is the storage-backed half `hylla-concept`'s crate doc promises on
 //! top of the pure [`crate::mint`]/[`crate::candidate`] primitives: those
 //! modules decide WHAT to do (create vs. converge), this module does the
 //! actual `Storage::get_node`/`Storage::apply_cas` IO.
 
+use std::collections::{HashMap, HashSet};
+
 use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId,
-    NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
+    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, NodeId, NodeIdBuilder, Scope,
+    Snapshot, SnapshotWindow,
 };
 use hylla_storage::traits::InitializeContentExpected;
 use hylla_storage::{CasExpectation, CasIntent, Storage, StorageError};
 use smol_str::SmolStr;
 use thiserror::Error;
 
-use crate::Concept;
 use crate::candidate::ConceptCandidate;
-use crate::mint::{HUMAN_CURATED_PROVENANCE, MintError, upsert};
+use crate::handlers::resolve::{
+    ResolveSenseError, ResolveSlugResult, has_physical_history, resolve_exact, resolve_slug,
+};
+use crate::mint::{HUMAN_CURATED_PROVENANCE, MintDecision, MintError, concept_sense_node, upsert};
 use crate::slug::ConceptSlug;
+use crate::{
+    AmbiguousConceptSenses, Concept, ConceptSenseId, ConceptSenseIdError, ConceptSenseRef,
+    ConceptSenseRefError, SenseSelection,
+};
 
 /// The default corpus-scope version for fresh concept nodes — COMMITTED band 1
 /// (`1 * SCALE`), the band-encoded equivalent of the old raw `version 1`.
@@ -62,9 +69,8 @@ pub(crate) const CONCEPT_VERSION: Snapshot = Snapshot(Snapshot::SCALE);
 /// pairing now lives in the leaf crate the whole workspace already depends on.
 pub use hylla_model::corpus_concept_namespace;
 
-/// Builds the deterministic corpus-scope [`NodeId`] for a concept slug — the
-/// same slug always derives the same id, which is what makes
-/// [`submit_concepts`]'s `get_node` convergence lookup work.
+/// Builds the deterministic grandfathered Auto identity for a concept slug.
+/// Additional same-name senses use caller-stable opaque ids.
 pub fn concept_node_id(slug: &ConceptSlug) -> NodeId {
     NodeIdBuilder::new(&corpus_concept_namespace())
         .segment(slug.as_str())
@@ -86,11 +92,41 @@ pub struct SubmitConceptRequest {
     pub node_ids: Vec<NodeId>,
 }
 
+/// One submission proposal with explicit concept-sense selection intent.
+#[derive(Debug, Clone)]
+pub struct SelectedSubmitConceptRequest {
+    /// Display name from which the immutable candidate slug is derived.
+    pub name: SmolStr,
+    /// Required grounded summary.
+    pub summary: SmolStr,
+    /// Extraction domain.
+    pub domain: SmolStr,
+    /// Artifact nodes that express this concept.
+    pub node_ids: Vec<NodeId>,
+    /// Whether to auto-resolve, select an exact live sense, or mint a
+    /// caller-stable new opaque sense.
+    pub selection: SenseSelection,
+}
+
+impl From<SubmitConceptRequest> for SelectedSubmitConceptRequest {
+    fn from(request: SubmitConceptRequest) -> Self {
+        Self {
+            name: request.name,
+            summary: request.summary,
+            domain: request.domain,
+            node_ids: request.node_ids,
+            selection: SenseSelection::Auto,
+        }
+    }
+}
+
 /// Per-concept result of [`submit_concepts`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubmitConceptOutcome {
     /// The concept's stable identity.
     pub slug: ConceptSlug,
+    /// The authoritative canonical exact sense identity.
+    pub sense_id: ConceptSenseId,
     /// `true` if this submission minted a brand-new physical concept node;
     /// `false` if it converged onto an already-existing one.
     pub created: bool,
@@ -105,14 +141,104 @@ pub enum SubmitConceptsError {
     /// [`crate::mint::upsert`]).
     #[error(transparent)]
     Mint(#[from] MintError),
+    /// Exact identity construction failed.
+    #[error(transparent)]
+    SenseId(#[from] ConceptSenseIdError),
+    /// A persisted live concept failed exact sense validation.
+    #[error(transparent)]
+    SenseRef(#[from] ConceptSenseRefError),
+    /// Storage-backed sense resolution failed.
+    #[error(transparent)]
+    Resolve(#[from] ResolveSenseError),
+    /// Auto selection found multiple live canonical senses.
+    #[error("concept slug {slug} is ambiguous across multiple exact senses")]
+    Ambiguous {
+        /// Candidate slug.
+        slug: ConceptSlug,
+        /// Complete deterministic candidate set.
+        candidates: AmbiguousConceptSenses,
+    },
+    /// Auto selection found retired grandfathered history and must not reopen it.
+    #[error("concept slug {slug} has retired exact sense {sense_id}")]
+    Retired {
+        /// Candidate slug.
+        slug: ConceptSlug,
+        /// Retired legacy exact identity.
+        sense_id: ConceptSenseId,
+    },
+    /// An explicit exact selection is not included by the candidate slug.
+    #[error(
+        "candidate slug {slug} does not resolve to requested exact sense {requested} \
+         (canonical {canonical})"
+    )]
+    ExactSlugMismatch {
+        /// Candidate slug.
+        slug: ConceptSlug,
+        /// Caller-requested exact identity, possibly an alias.
+        requested: ConceptSenseId,
+        /// Canonical identity reached from `requested`.
+        canonical: ConceptSenseId,
+    },
+    /// A stable mint key was retried under a different slug.
+    #[error(
+        "opaque sense id {sense_id} already resolves to canonical {canonical}, \
+         which candidate slug {slug} does not include"
+    )]
+    MintKeySlugMismatch {
+        /// Opaque identity derived from the caller's stable key.
+        sense_id: ConceptSenseId,
+        /// Existing canonical identity, possibly reached through an alias.
+        canonical: ConceptSenseId,
+        /// Conflicting candidate slug.
+        slug: ConceptSlug,
+    },
+    /// A selected canonical row changed identity or immutable name during
+    /// submission preflight.
+    #[error("selected exact sense {sense_id} has persisted slug {persisted}, expected {expected}")]
+    SelectedNodeMismatch {
+        /// Selected canonical identity.
+        sense_id: ConceptSenseId,
+        /// Persisted immutable name.
+        persisted: ConceptSlug,
+        /// Name expected by the selection plan.
+        expected: ConceptSlug,
+    },
+    /// Two requests attempted to use one exact id with incompatible names.
+    #[error(
+        "batch plans exact sense {sense_id} under incompatible slugs {first_slug} and {second_slug}"
+    )]
+    BatchSenseSlugConflict {
+        /// Duplicated exact identity.
+        sense_id: ConceptSenseId,
+        /// First planned immutable name.
+        first_slug: ConceptSlug,
+        /// Conflicting later immutable name.
+        second_slug: ConceptSlug,
+    },
+    /// A caller-stable opaque id has closed history and cannot be reopened.
+    #[error("opaque sense id {sense_id} for slug {slug} has retired physical history")]
+    RetiredMintKey {
+        /// Retired opaque exact identity.
+        sense_id: ConceptSenseId,
+        /// Candidate slug.
+        slug: ConceptSlug,
+    },
+    /// An `expresses` source must be live in the submitting artifact.
+    #[error("source node {node_id} is not live in submitting artifact {artifact}")]
+    InvalidSourceNode {
+        /// Missing or foreign caller-supplied source identity.
+        node_id: NodeId,
+        /// Artifact under which the source must be live.
+        artifact: ArtifactRef,
+    },
     /// A storage read or write failed.
     #[error(transparent)]
     Storage(#[from] StorageError),
 }
 
-/// Submits `requests` from `artifact`: for each, converges/mints the
-/// corpus-scope concept node (SPEC §1.1.18 one-physical-node-per-slug) and
-/// writes artifact-scoped `expresses` edges from `node_ids` to it.
+/// Backward-compatible Auto submission: resolves or initializes the
+/// grandfathered exact identity and writes artifact-scoped `expresses` edges
+/// from live `node_ids` to the selected canonical sense.
 ///
 /// A missing/blank concept node is initialized through one corpus-scope
 /// `Storage::apply_cas`; `expresses` edges use a separate artifact-scope
@@ -128,177 +254,374 @@ pub async fn submit_concepts(
     edge_version: Snapshot,
     requests: Vec<SubmitConceptRequest>,
 ) -> Result<Vec<SubmitConceptOutcome>, SubmitConceptsError> {
-    let mut outcomes = Vec::with_capacity(requests.len());
+    submit_selected_concepts(
+        store,
+        artifact,
+        edge_version,
+        requests.into_iter().map(Into::into).collect(),
+    )
+    .await
+}
 
-    for req in requests {
-        let candidate = ConceptCandidate {
-            name: req.name,
-            summary: req.summary,
-            domain: req.domain,
-        };
-        let slug = candidate.slug();
-        let concept_id = concept_node_id(&slug);
-
-        // Capture the (already gate-checked non-empty) candidate summary BEFORE
-        // `upsert` consumes the candidate — the durable summary home (E6/DL-89,
-        // R6 closed) is `NodeCore.content`.
-        let candidate_summary = candidate.summary.clone();
-        // The sole caller pre-read chooses convergence vs InitializeContent.
-        // `upsert` still runs the pure gate (including trim-nonblank summary)
-        // plus the one-node-per-slug slug-match invariant before any write.
-        let before = lookup_existing(store, &slug, &concept_id).await?;
-        upsert(before.as_ref().map(|existing| &existing.concept), candidate)?;
-        let initialize_expected = match before.as_ref() {
-            None => Some(InitializeContentExpected::Missing),
-            Some(existing) if existing.concept.summary.trim().is_empty() => {
-                Some(InitializeContentExpected::Blank)
-            }
-            Some(_) => None,
-        };
-        let expected_version_start = before
-            .as_ref()
-            .map_or(CONCEPT_VERSION, |existing| existing.version_start);
-
-        let concept_node = Node {
-            core: NodeCore {
-                id: concept_id.clone(),
-                scope: Scope::Corpus,
-                kind: SmolStr::from("concept.Concept"),
-                name: SmolStr::from(slug.as_str()),
-                locator: None,
-                content: Some(candidate_summary.to_string()),
-                veracity: None,
-                embedding_rejected: false,
-            },
-            // Missing mints at the fixed concept band; Blank heals in place at
-            // the exact open lineage observed by the sole caller lookup.
-            version: SnapshotWindow::open(expected_version_start),
-            enrichment: None,
-        };
-        // AF32: the one caller pre-read above selects convergence, expected
-        // physical absence, or expected legacy trim-blank content. The adapter
-        // rechecks that exact state inside BEGIN IMMEDIATE; no concept-local SQL
-        // or second caller pre-read exists.
-        let mut created = false;
-        if let Some(expected) = initialize_expected {
-            let write = store
-                .apply_cas(
-                    ChangeSet {
-                        scope: Scope::Corpus,
-                        evict_file_paths: Vec::new(),
-                        nodes: vec![concept_node],
-                        edges: Vec::new(),
-                    },
-                    CasExpectation {
-                        node_id: concept_id.clone(),
-                        // Blank healing anchors the exact open lineage observed
-                        // by the sole caller pre-read. Missing ignores this field.
-                        expected_version_start,
-                        intent: CasIntent::InitializeContent { expected },
-                    },
-                )
-                .await;
-            match write {
-                Ok(_) => {
-                    // Because the transaction matched the explicit expected
-                    // state, only a successful Missing CAS physically created.
-                    created = expected == InitializeContentExpected::Missing;
-                }
-                Err(err @ StorageError::CasDrift { .. }) => {
-                    // A competing initializer may have won after our one pre-read.
-                    // Converge only when a post-drift truth read proves a grounded
-                    // non-blank summary; a still-missing/blank target propagates
-                    // the original typed drift.
-                    let converged = matches!(
-                        lookup_existing(store, &slug, &concept_id).await,
-                        Ok(Some(existing)) if !existing.concept.summary.trim().is_empty()
-                    );
-                    if !converged {
-                        return Err(err.into());
-                    }
-                }
-                Err(err) => return Err(err.into()),
-            }
-        }
-
-        let edges: Vec<Edge> = req
-            .node_ids
-            .iter()
-            .map(|from| Edge {
-                from: from.clone(),
-                to: concept_id.clone(),
-                edge_family: EdgeFamily::DependsOn,
-                relation_kind: Some(SmolStr::from("expresses")),
-                scope: Scope::Artifact(artifact.clone()),
-                algo_provenance: SmolStr::from(HUMAN_CURATED_PROVENANCE),
-                confidence: 1.0,
-                confidence_tier: ConfidenceTier::Extracted,
-                veracity: None,
-                version: SnapshotWindow::open(edge_version),
-            })
-            .collect();
-        let expresses_written = edges.len() as u64;
-        if !edges.is_empty() {
-            store
-                .apply(ChangeSet {
-                    scope: Scope::Artifact(artifact.clone()),
-                    evict_file_paths: Vec::new(),
-                    nodes: Vec::new(),
-                    edges,
-                })
-                .await?;
-        }
-
-        outcomes.push(SubmitConceptOutcome {
-            slug,
-            created,
-            expresses_written,
-        });
+/// Submits a batch with explicit sense-selection intent.
+///
+/// Every candidate gate and every storage-backed selection is completed before
+/// the first mutation. Therefore a later ambiguity, retired legacy id, or
+/// selection mismatch cannot leave writes from an earlier batch item.
+pub async fn submit_selected_concepts(
+    store: &dyn Storage,
+    artifact: &ArtifactRef,
+    edge_version: Snapshot,
+    requests: Vec<SelectedSubmitConceptRequest>,
+) -> Result<Vec<SubmitConceptOutcome>, SubmitConceptsError> {
+    let gated = requests
+        .into_iter()
+        .map(gate_request)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut plans = Vec::with_capacity(gated.len());
+    for request in gated {
+        plans.push(plan_request(store, request).await?);
     }
+    reconcile_batch_plans(&plans)?;
+    preflight_sources(store, artifact, &plans).await?;
 
+    let mut outcomes = Vec::with_capacity(plans.len());
+    for plan in plans {
+        outcomes.push(execute_plan(store, artifact, edge_version, plan).await?);
+    }
     Ok(outcomes)
 }
 
-/// A concept reconstructed from storage plus the exact open lineage observed by
-/// the caller's sole lookup. The version anchor is required when
-/// `InitializeContentExpected::Blank` is selected.
-struct ExistingConcept {
+struct GatedRequest {
     concept: Concept,
+    node_ids: Vec<NodeId>,
+    selection: SenseSelection,
+}
+
+struct SubmissionPlan {
+    outcome_slug: ConceptSlug,
+    sense_id: ConceptSenseId,
+    node_slug: ConceptSlug,
+    summary: SmolStr,
+    domain: SmolStr,
+    node_ids: Vec<NodeId>,
+    before: Option<ExistingConcept>,
+}
+
+fn gate_request(
+    request: SelectedSubmitConceptRequest,
+) -> Result<GatedRequest, SubmitConceptsError> {
+    let candidate = ConceptCandidate {
+        name: request.name,
+        summary: request.summary,
+        domain: request.domain,
+    };
+    let concept = match upsert(None, candidate)? {
+        MintDecision::Created(concept) => concept,
+        MintDecision::Expressed { .. } => unreachable!("no existing concept was supplied"),
+    };
+    Ok(GatedRequest {
+        concept,
+        node_ids: request.node_ids,
+        selection: request.selection,
+    })
+}
+
+async fn plan_request(
+    store: &dyn Storage,
+    request: GatedRequest,
+) -> Result<SubmissionPlan, SubmitConceptsError> {
+    let outcome_slug = request.concept.slug.clone();
+    let (sense_id, expected_node_slug) = match request.selection {
+        SenseSelection::Auto => match resolve_slug(store, &outcome_slug).await? {
+            ResolveSlugResult::Missing { legacy_id, .. } => (legacy_id, outcome_slug.clone()),
+            ResolveSlugResult::Unique(candidate) => (candidate.sense_id, candidate.slug),
+            ResolveSlugResult::Ambiguous(candidates) => {
+                return Err(SubmitConceptsError::Ambiguous {
+                    slug: outcome_slug,
+                    candidates,
+                });
+            }
+            ResolveSlugResult::Retired { sense_id, .. } => {
+                return Err(SubmitConceptsError::Retired {
+                    slug: outcome_slug,
+                    sense_id,
+                });
+            }
+        },
+        SenseSelection::Exact(requested) => {
+            let canonical = resolve_exact(store, &requested).await?;
+            if !slug_includes(store, &outcome_slug, &canonical.sense_id).await? {
+                return Err(SubmitConceptsError::ExactSlugMismatch {
+                    slug: outcome_slug,
+                    requested,
+                    canonical: canonical.sense_id,
+                });
+            }
+            (canonical.sense_id, canonical.slug)
+        }
+        SenseSelection::New(mint_key) => {
+            let opaque_id = ConceptSenseId::from_mint_key(mint_key.into_uuid())?;
+            match resolve_exact(store, &opaque_id).await {
+                Ok(canonical) => {
+                    if !source_name_matches(store, &opaque_id, &outcome_slug).await?
+                        || !slug_includes(store, &outcome_slug, &canonical.sense_id).await?
+                    {
+                        return Err(SubmitConceptsError::MintKeySlugMismatch {
+                            sense_id: opaque_id,
+                            canonical: canonical.sense_id,
+                            slug: outcome_slug,
+                        });
+                    }
+                    (canonical.sense_id, canonical.slug)
+                }
+                Err(ResolveSenseError::ExactNotLive { .. }) => {
+                    if has_physical_history(store, opaque_id.as_node_id()).await? {
+                        return Err(SubmitConceptsError::RetiredMintKey {
+                            sense_id: opaque_id,
+                            slug: outcome_slug,
+                        });
+                    }
+                    (opaque_id, outcome_slug.clone())
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    };
+
+    // This direct exact pre-read retains AF32 Missing/Blank CAS semantics and
+    // validates persisted kind/scope/name/id from the node itself. It never
+    // fabricates a Concept from caller slug data or interprets alias content as
+    // a summary.
+    let before = lookup_existing(store, &sense_id).await?;
+    if let Some(existing) = &before
+        && existing.reference.slug() != &expected_node_slug
+    {
+        return Err(SubmitConceptsError::SelectedNodeMismatch {
+            sense_id,
+            persisted: existing.reference.slug().clone(),
+            expected: expected_node_slug,
+        });
+    }
+    let node_slug = before.as_ref().map_or(expected_node_slug, |existing| {
+        existing.reference.slug().clone()
+    });
+
+    Ok(SubmissionPlan {
+        outcome_slug,
+        sense_id,
+        node_slug,
+        summary: request.concept.summary,
+        domain: request.concept.domain,
+        node_ids: request.node_ids,
+        before,
+    })
+}
+
+async fn slug_includes(
+    store: &dyn Storage,
+    slug: &ConceptSlug,
+    canonical_id: &ConceptSenseId,
+) -> Result<bool, SubmitConceptsError> {
+    Ok(match resolve_slug(store, slug).await? {
+        ResolveSlugResult::Unique(candidate) => candidate.sense_id == *canonical_id,
+        ResolveSlugResult::Ambiguous(candidates) => candidates
+            .as_slice()
+            .iter()
+            .any(|candidate| candidate.sense_id == *canonical_id),
+        ResolveSlugResult::Missing { .. } | ResolveSlugResult::Retired { .. } => false,
+    })
+}
+
+fn reconcile_batch_plans(plans: &[SubmissionPlan]) -> Result<(), SubmitConceptsError> {
+    let mut slugs = HashMap::<&ConceptSenseId, &ConceptSlug>::new();
+    for plan in plans {
+        if let Some(first_slug) = slugs.insert(&plan.sense_id, &plan.node_slug)
+            && first_slug != &plan.node_slug
+        {
+            return Err(SubmitConceptsError::BatchSenseSlugConflict {
+                sense_id: plan.sense_id.clone(),
+                first_slug: first_slug.clone(),
+                second_slug: plan.node_slug.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+async fn preflight_sources(
+    store: &dyn Storage,
+    artifact: &ArtifactRef,
+    plans: &[SubmissionPlan],
+) -> Result<(), SubmitConceptsError> {
+    let mut distinct = HashSet::new();
+    for source_id in plans
+        .iter()
+        .flat_map(|plan| plan.node_ids.iter())
+        .filter(|source_id| distinct.insert((*source_id).clone()))
+    {
+        let required_scope = Scope::Artifact(artifact.clone());
+        match store.get_node(&required_scope, source_id).await {
+            Ok(node) if node.core.scope == required_scope => {}
+            Ok(_) | Err(StorageError::NodeNotFound { .. }) => {
+                return Err(SubmitConceptsError::InvalidSourceNode {
+                    node_id: source_id.clone(),
+                    artifact: artifact.clone(),
+                });
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+async fn source_name_matches(
+    store: &dyn Storage,
+    source_id: &ConceptSenseId,
+    slug: &ConceptSlug,
+) -> Result<bool, SubmitConceptsError> {
+    match store.get_node(&Scope::Corpus, source_id.as_node_id()).await {
+        Ok(node) => Ok(node.core.name.as_str() == slug.as_str()),
+        Err(StorageError::NodeNotFound { .. }) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn execute_plan(
+    store: &dyn Storage,
+    artifact: &ArtifactRef,
+    edge_version: Snapshot,
+    plan: SubmissionPlan,
+) -> Result<SubmitConceptOutcome, SubmitConceptsError> {
+    let initialize_expected = match plan.before.as_ref() {
+        None => Some(InitializeContentExpected::Missing),
+        Some(existing) if existing.summary.trim().is_empty() => {
+            Some(InitializeContentExpected::Blank)
+        }
+        Some(_) => None,
+    };
+    let expected_version_start = plan
+        .before
+        .as_ref()
+        .map_or(CONCEPT_VERSION, |existing| existing.version_start);
+    let concept = Concept {
+        slug: plan.node_slug.clone(),
+        summary: plan.summary,
+        domain: plan.domain,
+    };
+    let mut created = false;
+    if let Some(expected) = initialize_expected {
+        let write = store
+            .apply_cas(
+                ChangeSet {
+                    scope: Scope::Corpus,
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![concept_sense_node(
+                        &plan.sense_id,
+                        &concept,
+                        expected_version_start,
+                    )],
+                    edges: Vec::new(),
+                },
+                CasExpectation {
+                    node_id: plan.sense_id.as_node_id().clone(),
+                    expected_version_start,
+                    intent: CasIntent::InitializeContent { expected },
+                },
+            )
+            .await;
+        match write {
+            Ok(_) => {
+                created = expected == InitializeContentExpected::Missing;
+            }
+            Err(err @ StorageError::CasDrift { .. }) => {
+                if !converged_after_drift(store, &plan.sense_id, &plan.node_slug).await? {
+                    return Err(err.into());
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+
+    let edges: Vec<Edge> = plan
+        .node_ids
+        .iter()
+        .map(|from| Edge {
+            from: from.clone(),
+            to: plan.sense_id.as_node_id().clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some(SmolStr::from("expresses")),
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: SmolStr::from(HUMAN_CURATED_PROVENANCE),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(edge_version),
+        })
+        .collect();
+    let expresses_written = edges.len() as u64;
+    if !edges.is_empty() {
+        store
+            .apply(ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges,
+            })
+            .await?;
+    }
+
+    Ok(SubmitConceptOutcome {
+        slug: plan.outcome_slug,
+        sense_id: plan.sense_id,
+        created,
+        expresses_written,
+    })
+}
+
+/// A validated live concept plus the exact open lineage observed by preflight.
+struct ExistingConcept {
+    reference: ConceptSenseRef,
+    summary: SmolStr,
     version_start: Snapshot,
 }
 
-/// Looks up whether an OPEN concept node exists at `concept_id`, preserving its
-/// `version_start` and reconstructing its REAL grounded summary from the durable
-/// home (E6/DL-89, R6 closed: `NodeCore.content`).
-///
-/// `slug` is authoritative (it derived `concept_id`, so it is always correct);
-/// `summary` is the stored `content` — the whole point of the durable home is
-/// that a re-read returns the actual grounded prose, never a placeholder. A
-/// legacy pre-E6 concept row (written with `content: None` or trim-blank
-/// content) reconstructs to a blank summary; `submit_concepts` selects the
-/// explicit `Blank` CAS state and passes this lookup's exact `version_start`.
-/// The adapter heals only if that lineage is still the one open blank row.
-/// `domain` is NOT persisted on the
-/// node (only `summary` has a durable home per the R6 ruling), so it
-/// reconstructs empty — [`crate::mint::upsert`] inspects only `existing.slug`,
-/// and `submit_concepts` reads back only `existing.concept.summary`, so the empty
-/// `domain` is never consulted.
 async fn lookup_existing(
     store: &dyn Storage,
-    slug: &ConceptSlug,
-    concept_id: &NodeId,
-) -> Result<Option<ExistingConcept>, StorageError> {
-    match store.get_node(&Scope::Corpus, concept_id).await {
-        Ok(node) => Ok(Some(ExistingConcept {
-            concept: Concept {
-                slug: slug.clone(),
+    sense_id: &ConceptSenseId,
+) -> Result<Option<ExistingConcept>, SubmitConceptsError> {
+    match store.get_node(&Scope::Corpus, sense_id.as_node_id()).await {
+        Ok(node) => {
+            let reference = ConceptSenseRef::from_node(&node)?;
+            if reference.sense_id() != sense_id {
+                return Err(SubmitConceptsError::SelectedNodeMismatch {
+                    sense_id: sense_id.clone(),
+                    persisted: reference.slug().clone(),
+                    expected: reference.slug().clone(),
+                });
+            }
+            Ok(Some(ExistingConcept {
+                reference,
                 summary: node.core.content.map(SmolStr::from).unwrap_or_default(),
-                domain: SmolStr::default(),
-            },
-            version_start: node.version.version_start,
-        })),
+                version_start: node.version.version_start,
+            }))
+        }
         Err(StorageError::NodeNotFound { .. }) => Ok(None),
-        Err(e) => Err(e),
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn converged_after_drift(
+    store: &dyn Storage,
+    sense_id: &ConceptSenseId,
+    expected_slug: &ConceptSlug,
+) -> Result<bool, SubmitConceptsError> {
+    match resolve_exact(store, sense_id).await {
+        Ok(candidate) => Ok(candidate.sense_id == *sense_id
+            && candidate.slug == *expected_slug
+            && !candidate.summary.trim().is_empty()),
+        Err(ResolveSenseError::ExactNotLive { .. }) => Ok(false),
+        Err(error) => Err(error.into()),
     }
 }
 

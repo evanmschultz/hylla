@@ -18,12 +18,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use hylla_concept::analogy::EmbedGuard;
-use hylla_concept::handlers::submit::concept_node_id;
-use hylla_concept::handlers::{
-    ResolveSenseError, ResolveSlugResult, SubmitConceptRequest, link_corpus, resolve_exact,
-    resolve_slug, submit_concepts,
+use hylla_concept::handlers::submit::{
+    SelectedSubmitConceptRequest, concept_node_id, submit_selected_concepts,
 };
-use hylla_concept::{Concept, ConceptSenseId, ConceptSlug};
+use hylla_concept::handlers::{
+    ResolveSenseError, ResolveSlugResult, SubmitConceptRequest, SubmitConceptsError, link_corpus,
+    resolve_exact, resolve_slug, submit_concepts,
+};
+use hylla_concept::{Concept, ConceptSenseId, ConceptSlug, SenseSelection};
 use hylla_config::ThresholdTable;
 use hylla_llm::{
     AnalogyJudge, CL100K_BASE, ConceptCard, Embedder, GuardConfig, LlmError, TokenCounter, Verdict,
@@ -113,6 +115,34 @@ async fn seed_registry(store: &LibsqlAdapter, nodes: Vec<Node>, edges: Vec<Edge>
         })
         .await
         .expect("seed concept registry");
+}
+
+async fn seed_sources(store: &dyn Storage, artifact: &ArtifactRef, ids: &[NodeId]) {
+    store
+        .apply(ChangeSet {
+            scope: Scope::Artifact(artifact.clone()),
+            evict_file_paths: Vec::new(),
+            nodes: ids
+                .iter()
+                .map(|id| Node {
+                    core: NodeCore {
+                        id: id.clone(),
+                        scope: Scope::Artifact(artifact.clone()),
+                        kind: SmolStr::from("code.Symbol"),
+                        name: SmolStr::from("source"),
+                        locator: None,
+                        content: None,
+                        veracity: None,
+                        embedding_rejected: false,
+                    },
+                    version: SnapshotWindow::open(Snapshot::new(Snapshot::SCALE)),
+                    enrichment: None,
+                })
+                .collect(),
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed live artifact sources");
 }
 
 #[tokio::test]
@@ -550,6 +580,22 @@ fn request(name: &str, summary: &str, domain: &str, node_ids: Vec<NodeId>) -> Su
     }
 }
 
+fn selected_request(
+    name: &str,
+    summary: &str,
+    domain: &str,
+    node_ids: Vec<NodeId>,
+    selection: SenseSelection,
+) -> SelectedSubmitConceptRequest {
+    SelectedSubmitConceptRequest {
+        name: SmolStr::from(name),
+        summary: SmolStr::from(summary),
+        domain: SmolStr::from(domain),
+        node_ids,
+        selection,
+    }
+}
+
 async fn assert_two_expresses_edges(
     store: &LibsqlAdapter,
     concept_id: &NodeId,
@@ -571,6 +617,615 @@ async fn assert_two_expresses_edges(
     assert!(edges.iter().all(|edge| edge.to == *concept_id));
 }
 
+#[tokio::test]
+async fn submit_auto_retains_the_legacy_identity_for_an_unambiguous_slug() {
+    let store = store().await;
+    let artifact = artifact("github.com/me/auto-legacy");
+    let source = node_id_in(&artifact, "source.rs");
+    seed_sources(&store, &artifact, std::slice::from_ref(&source)).await;
+    let outcome = submit_concepts(
+        &store,
+        &artifact,
+        Snapshot::new(Snapshot::SCALE),
+        vec![request(
+            "Binary Search",
+            "Searches a sorted collection by halving the range.",
+            "rust-source",
+            vec![source],
+        )],
+    )
+    .await
+    .unwrap();
+    let slug = ConceptSlug::derive("Binary Search");
+    assert_eq!(outcome[0].sense_id.as_node_id(), &concept_node_id(&slug));
+    assert!(outcome[0].created);
+}
+
+#[tokio::test]
+async fn submit_same_new_key_with_two_slugs_rejects_before_any_write() {
+    let store = store().await;
+    let artifact = artifact("github.com/me/duplicate-key-batch");
+    let key = uuid::Uuid::parse_str("00000000-0000-4000-8000-000000005601").unwrap();
+    let error = submit_selected_concepts(
+        &store,
+        &artifact,
+        Snapshot::new(Snapshot::SCALE),
+        vec![
+            selected_request(
+                "first slug",
+                "First grounded meaning.",
+                "docs",
+                Vec::new(),
+                SenseSelection::new(key).unwrap(),
+            ),
+            selected_request(
+                "second slug",
+                "Second grounded meaning.",
+                "docs",
+                Vec::new(),
+                SenseSelection::new(key).unwrap(),
+            ),
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        SubmitConceptsError::BatchSenseSlugConflict { .. }
+    ));
+    let nodes = futures::StreamExt::collect::<Vec<_>>(store.nodes(NodeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("concept.Concept")],
+        ..Default::default()
+    }))
+    .await;
+    assert!(nodes.is_empty());
+    let edges = futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
+        kinds: vec![SmolStr::from("expresses")],
+        ..Default::default()
+    }))
+    .await;
+    assert!(edges.is_empty());
+}
+
+#[tokio::test]
+async fn submit_same_new_key_and_slug_twice_in_one_batch_converges_exactly() {
+    let store = store().await;
+    let artifact = artifact("github.com/me/same-key-same-slug");
+    let first_source = node_id_in(&artifact, "first.rs");
+    let second_source = node_id_in(&artifact, "second.rs");
+    seed_sources(
+        &store,
+        &artifact,
+        &[first_source.clone(), second_source.clone()],
+    )
+    .await;
+    let key = uuid::Uuid::parse_str("00000000-0000-4000-8000-000000005602").unwrap();
+    let outcomes = submit_selected_concepts(
+        &store,
+        &artifact,
+        Snapshot::new(Snapshot::SCALE),
+        vec![
+            selected_request(
+                "same slug",
+                "First grounded meaning.",
+                "docs",
+                vec![first_source.clone()],
+                SenseSelection::new(key).unwrap(),
+            ),
+            selected_request(
+                "same slug",
+                "Second grounded meaning.",
+                "docs",
+                vec![second_source.clone()],
+                SenseSelection::new(key).unwrap(),
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcomes.len(), 2);
+    assert_eq!(outcomes[0].sense_id, outcomes[1].sense_id);
+    assert_eq!([outcomes[0].created, outcomes[1].created], [true, false]);
+    let exact_id = outcomes[0].sense_id.as_node_id().clone();
+
+    let nodes = futures::StreamExt::collect::<Vec<_>>(store.nodes(NodeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("concept.Concept")],
+        ..Default::default()
+    }))
+    .await
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()
+    .unwrap();
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].core.id, exact_id);
+
+    let edges = futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
+        scope: Some(Scope::Artifact(artifact)),
+        kinds: vec![SmolStr::from("expresses")],
+        ..Default::default()
+    }))
+    .await
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()
+    .unwrap();
+    assert_eq!(edges.len(), 2);
+    assert!(edges.iter().all(|edge| edge.to == exact_id));
+    assert!(edges.iter().any(|edge| edge.from == first_source));
+    assert!(edges.iter().any(|edge| edge.from == second_source));
+}
+
+#[tokio::test]
+async fn submit_later_retired_new_key_prevents_earlier_batch_write() {
+    let store = store().await;
+    let artifact = artifact("github.com/me/retired-new-key");
+    let key = uuid::Uuid::parse_str("00000000-0000-4000-8000-000000005701").unwrap();
+    let id = ConceptSenseId::from_mint_key(key).unwrap();
+    let mut retired = sense_node(&id, "retired-key", "historical");
+    retired.version = retired
+        .version
+        .close(Snapshot::new(2 * Snapshot::SCALE))
+        .unwrap();
+    seed_registry(&store, vec![retired], Vec::new()).await;
+
+    let fresh_slug = ConceptSlug::from_raw("fresh-before-retired");
+    let error = submit_selected_concepts(
+        &store,
+        &artifact,
+        Snapshot::new(Snapshot::SCALE),
+        vec![
+            selected_request(
+                "fresh before retired",
+                "A grounded earlier batch item.",
+                "docs",
+                Vec::new(),
+                SenseSelection::Auto,
+            ),
+            selected_request(
+                "retired key",
+                "A grounded attempted resurrection.",
+                "docs",
+                Vec::new(),
+                SenseSelection::new(key).unwrap(),
+            ),
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        SubmitConceptsError::RetiredMintKey { sense_id, .. } if sense_id == id
+    ));
+    assert!(matches!(
+        store
+            .get_node(&Scope::Corpus, &concept_node_id(&fresh_slug))
+            .await,
+        Err(StorageError::NodeNotFound { .. })
+    ));
+}
+
+#[tokio::test]
+async fn submit_later_foreign_source_prevents_all_concept_and_edge_writes() {
+    let store = store().await;
+    let owner_artifact = artifact("github.com/me/source-owner");
+    let foreign_artifact = artifact("github.com/me/foreign-source");
+    let valid_source = node_id_in(&owner_artifact, "valid.rs");
+    let foreign_source = node_id_in(&foreign_artifact, "foreign.rs");
+    seed_sources(&store, &owner_artifact, std::slice::from_ref(&valid_source)).await;
+    seed_sources(
+        &store,
+        &foreign_artifact,
+        std::slice::from_ref(&foreign_source),
+    )
+    .await;
+
+    let error = submit_concepts(
+        &store,
+        &owner_artifact,
+        Snapshot::new(Snapshot::SCALE),
+        vec![
+            request(
+                "valid source concept",
+                "A grounded earlier batch item.",
+                "docs",
+                vec![valid_source],
+            ),
+            request(
+                "foreign source concept",
+                "A grounded later batch item.",
+                "docs",
+                vec![foreign_source.clone()],
+            ),
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        SubmitConceptsError::InvalidSourceNode { node_id, .. } if node_id == foreign_source
+    ));
+    let nodes = futures::StreamExt::collect::<Vec<_>>(store.nodes(NodeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("concept.Concept")],
+        ..Default::default()
+    }))
+    .await;
+    assert!(nodes.is_empty());
+    let edges = futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
+        kinds: vec![SmolStr::from("expresses")],
+        ..Default::default()
+    }))
+    .await;
+    assert!(edges.is_empty());
+}
+
+#[tokio::test]
+async fn submit_later_auto_ambiguity_preflights_the_whole_batch_before_writes() {
+    let store = store().await;
+    seed_registry(
+        &store,
+        vec![
+            sense_node(&sense_id(5001), "shared", "first"),
+            sense_node(&sense_id(5002), "shared", "second"),
+        ],
+        Vec::new(),
+    )
+    .await;
+    let artifact = artifact("github.com/me/ambiguous-batch");
+    let fresh_slug = ConceptSlug::from_raw("fresh");
+    let error = submit_concepts(
+        &store,
+        &artifact,
+        Snapshot::new(Snapshot::SCALE),
+        vec![
+            request("fresh", "A grounded fresh summary.", "docs", Vec::new()),
+            request("shared", "A grounded shared summary.", "docs", Vec::new()),
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        SubmitConceptsError::Ambiguous { candidates, .. }
+            if candidates.as_slice().len() == 2
+    ));
+    assert!(matches!(
+        store
+            .get_node(&Scope::Corpus, &concept_node_id(&fresh_slug))
+            .await,
+        Err(StorageError::NodeNotFound { .. })
+    ));
+}
+
+#[tokio::test]
+async fn submit_exact_selects_each_homonym_and_targets_only_that_exact_id() {
+    let store = store().await;
+    let first = sense_id(5101);
+    let second = sense_id(5102);
+    seed_registry(
+        &store,
+        vec![
+            sense_node(&first, "shared", "first meaning"),
+            sense_node(&second, "shared", "second meaning"),
+        ],
+        Vec::new(),
+    )
+    .await;
+    let artifact = artifact("github.com/me/exact-homonyms");
+    let first_source = node_id_in(&artifact, "first.rs");
+    let second_source = node_id_in(&artifact, "second.rs");
+    seed_sources(
+        &store,
+        &artifact,
+        &[first_source.clone(), second_source.clone()],
+    )
+    .await;
+    let outcomes = submit_selected_concepts(
+        &store,
+        &artifact,
+        Snapshot::new(Snapshot::SCALE),
+        vec![
+            selected_request(
+                "shared",
+                "First submitted summary.",
+                "rust",
+                vec![first_source],
+                SenseSelection::Exact(first.clone()),
+            ),
+            selected_request(
+                "shared",
+                "Second submitted summary.",
+                "rust",
+                vec![second_source],
+                SenseSelection::Exact(second.clone()),
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcomes[0].sense_id, first);
+    assert_eq!(outcomes[1].sense_id, second);
+
+    let edges = futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
+        scope: Some(Scope::Artifact(artifact)),
+        kinds: vec![SmolStr::from("expresses")],
+        ..Default::default()
+    }))
+    .await
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()
+    .unwrap();
+    assert_eq!(edges.len(), 2);
+    assert!(edges.iter().any(|edge| edge.to == *first.as_node_id()));
+    assert!(edges.iter().any(|edge| edge.to == *second.as_node_id()));
+}
+
+#[tokio::test]
+async fn submit_same_new_key_on_independent_handles_converges_on_one_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("same-new-key.db");
+    let first_storage = LibsqlStorage::open_local(&path).await.unwrap();
+    first_storage.ensure_schema().await.unwrap();
+    let second_storage = LibsqlStorage::open_local(&path).await.unwrap();
+    let barrier = Arc::new(Barrier::new(2));
+    let first = LibsqlAdapter::with_first_get_barrier(first_storage, Arc::clone(&barrier));
+    let second = LibsqlAdapter::with_first_get_barrier(second_storage, barrier);
+    let artifact = artifact("github.com/me/stable-key");
+    let key = uuid::Uuid::parse_str("00000000-0000-4000-8000-000000005201").unwrap();
+    let selection = SenseSelection::new(key).unwrap();
+    let first_submit = submit_selected_concepts(
+        &first,
+        &artifact,
+        Snapshot::new(Snapshot::SCALE),
+        vec![selected_request(
+            "stable",
+            "Stable grounded summary.",
+            "docs",
+            Vec::new(),
+            selection.clone(),
+        )],
+    );
+    let second_submit = submit_selected_concepts(
+        &second,
+        &artifact,
+        Snapshot::new(Snapshot::SCALE),
+        vec![selected_request(
+            "stable",
+            "Stable competing summary.",
+            "docs",
+            Vec::new(),
+            selection,
+        )],
+    );
+    let (first_outcome, second_outcome) = tokio::join!(first_submit, second_submit);
+    let first_outcome = first_outcome.unwrap();
+    let second_outcome = second_outcome.unwrap();
+    assert_eq!(first_outcome[0].sense_id, second_outcome[0].sense_id);
+    assert_eq!(
+        [first_outcome[0].created, second_outcome[0].created]
+            .into_iter()
+            .filter(|created| *created)
+            .count(),
+        1
+    );
+    let retry = submit_selected_concepts(
+        &first,
+        &artifact,
+        Snapshot::new(Snapshot::SCALE),
+        vec![selected_request(
+            "stable",
+            "Stable retry summary.",
+            "docs",
+            Vec::new(),
+            SenseSelection::new(key).unwrap(),
+        )],
+    )
+    .await
+    .unwrap();
+    assert_eq!(retry[0].sense_id, first_outcome[0].sense_id);
+    assert!(!retry[0].created);
+    let nodes = futures::StreamExt::collect::<Vec<_>>(first.nodes(NodeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("concept.Concept")],
+        ..Default::default()
+    }))
+    .await
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()
+    .unwrap();
+    assert_eq!(nodes.len(), 1);
+}
+
+#[tokio::test]
+async fn submit_different_new_keys_create_distinct_same_name_senses() {
+    let store = store().await;
+    let artifact = artifact("github.com/me/distinct-new-keys");
+    let first_key = uuid::Uuid::parse_str("00000000-0000-4000-8000-000000005301").unwrap();
+    let second_key = uuid::Uuid::parse_str("00000000-0000-4000-8000-000000005302").unwrap();
+    let outcomes = submit_selected_concepts(
+        &store,
+        &artifact,
+        Snapshot::new(Snapshot::SCALE),
+        vec![
+            selected_request(
+                "shared",
+                "First distinct grounded meaning.",
+                "docs",
+                Vec::new(),
+                SenseSelection::new(first_key).unwrap(),
+            ),
+            selected_request(
+                "shared",
+                "Second distinct grounded meaning.",
+                "docs",
+                Vec::new(),
+                SenseSelection::new(second_key).unwrap(),
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_ne!(outcomes[0].sense_id, outcomes[1].sense_id);
+    assert!(outcomes.iter().all(|outcome| outcome.created));
+    let ResolveSlugResult::Ambiguous(candidates) =
+        resolve_slug(&store, &ConceptSlug::from_raw("shared"))
+            .await
+            .unwrap()
+    else {
+        panic!("different mint keys must create same-name homonyms");
+    };
+    assert_eq!(candidates.as_slice().len(), 2);
+}
+
+#[tokio::test]
+async fn submit_reused_new_key_with_different_slug_rejects_whole_batch() {
+    let store = store().await;
+    let artifact = artifact("github.com/me/reused-key");
+    let key = uuid::Uuid::parse_str("00000000-0000-4000-8000-000000005401").unwrap();
+    submit_selected_concepts(
+        &store,
+        &artifact,
+        Snapshot::new(Snapshot::SCALE),
+        vec![selected_request(
+            "original",
+            "Original grounded meaning.",
+            "docs",
+            Vec::new(),
+            SenseSelection::new(key).unwrap(),
+        )],
+    )
+    .await
+    .unwrap();
+
+    let fresh_slug = ConceptSlug::from_raw("must-not-write");
+    let source = node_id_in(&artifact, "source.rs");
+    seed_sources(&store, &artifact, std::slice::from_ref(&source)).await;
+    let error = submit_selected_concepts(
+        &store,
+        &artifact,
+        Snapshot::new(Snapshot::SCALE),
+        vec![
+            selected_request(
+                "must-not-write",
+                "A grounded batch-leading meaning.",
+                "docs",
+                vec![source.clone()],
+                SenseSelection::Auto,
+            ),
+            selected_request(
+                "different",
+                "A conflicting grounded meaning.",
+                "docs",
+                vec![source],
+                SenseSelection::new(key).unwrap(),
+            ),
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        SubmitConceptsError::MintKeySlugMismatch { .. }
+    ));
+    assert!(matches!(
+        store
+            .get_node(&Scope::Corpus, &concept_node_id(&fresh_slug))
+            .await,
+        Err(StorageError::NodeNotFound { .. })
+    ));
+    let edges = futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
+        scope: Some(Scope::Artifact(artifact)),
+        kinds: vec![SmolStr::from("expresses")],
+        ..Default::default()
+    }))
+    .await
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()
+    .unwrap();
+    assert!(edges.is_empty());
+}
+
+#[tokio::test]
+async fn submit_auto_through_merged_legacy_alias_targets_canonical_exact_id() {
+    let store = store().await;
+    let alias_slug = ConceptSlug::from_raw("old-name");
+    let alias = ConceptSenseId::new(concept_node_id(&alias_slug)).unwrap();
+    let canonical = sense_id(5501);
+    seed_registry(
+        &store,
+        vec![
+            alias_node(&alias, "old-name", Some("new-name")),
+            sense_node(&canonical, "new-name", "canonical summary"),
+        ],
+        vec![alias_edge(&alias, &canonical)],
+    )
+    .await;
+    let artifact = artifact("github.com/me/merged-alias");
+    let source = node_id_in(&artifact, "source.rs");
+    seed_sources(&store, &artifact, std::slice::from_ref(&source)).await;
+    let outcome = submit_concepts(
+        &store,
+        &artifact,
+        Snapshot::new(Snapshot::SCALE),
+        vec![request(
+            "old name",
+            "A resubmitted grounded summary.",
+            "docs",
+            vec![source],
+        )],
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome[0].sense_id, canonical);
+    assert!(!outcome[0].created);
+    let edges = futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
+        scope: Some(Scope::Artifact(artifact)),
+        kinds: vec![SmolStr::from("expresses")],
+        ..Default::default()
+    }))
+    .await
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()
+    .unwrap();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].to, *canonical.as_node_id());
+}
+
+#[tokio::test]
+async fn submit_auto_retired_legacy_id_is_not_reopened() {
+    let store = store().await;
+    let slug = ConceptSlug::from_raw("retired-submit");
+    let id = ConceptSenseId::new(concept_node_id(&slug)).unwrap();
+    let mut retired = sense_node(&id, slug.as_str(), "historical");
+    retired.version = retired
+        .version
+        .close(Snapshot::new(2 * Snapshot::SCALE))
+        .unwrap();
+    seed_registry(&store, vec![retired], Vec::new()).await;
+    let error = submit_concepts(
+        &store,
+        &artifact("github.com/me/retired-submit"),
+        Snapshot::new(Snapshot::SCALE),
+        vec![request(
+            "retired submit",
+            "A grounded attempted resurrection.",
+            "docs",
+            Vec::new(),
+        )],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        SubmitConceptsError::Retired { sense_id, .. } if sense_id == id
+    ));
+    assert!(matches!(
+        store.get_node(&Scope::Corpus, id.as_node_id()).await,
+        Err(StorageError::NodeNotFound { .. })
+    ));
+}
+
 /// AF32-B handler acceptance: independent libsql handles both observe physical
 /// MISS before either can initialize. Exactly one Missing CAS creates; the
 /// loser post-drift reads the winner without re-entering the one-shot barrier.
@@ -589,6 +1244,13 @@ async fn simultaneous_missing_submissions_have_one_actual_created_winner() {
     let second_artifact = artifact("github.com/me/race-miss-b");
     let first_source = node_id_in(&first_artifact, "search.rs");
     let second_source = node_id_in(&second_artifact, "bisect.rs");
+    seed_sources(&first, &first_artifact, std::slice::from_ref(&first_source)).await;
+    seed_sources(
+        &second,
+        &second_artifact,
+        std::slice::from_ref(&second_source),
+    )
+    .await;
     const FIRST: &str = "First distinct grounded summary.";
     const SECOND: &str = "Second distinct grounded summary.";
 
@@ -699,6 +1361,13 @@ async fn simultaneous_blank_submissions_converge_on_one_grounded_winner() {
     let second_artifact = artifact("github.com/me/race-blank-b");
     let first_source = node_id_in(&first_artifact, "search.rs");
     let second_source = node_id_in(&second_artifact, "bisect.rs");
+    seed_sources(&first, &first_artifact, std::slice::from_ref(&first_source)).await;
+    seed_sources(
+        &second,
+        &second_artifact,
+        std::slice::from_ref(&second_source),
+    )
+    .await;
     const FIRST: &str = "First grounded blank-heal summary.";
     const SECOND: &str = "Second grounded blank-heal summary.";
 
@@ -764,6 +1433,8 @@ async fn submit_from_two_artifacts_converges_on_one_corpus_node() {
     let artifact_b = artifact("github.com/me/b");
     let a_node = node_id_in(&artifact_a, "search.rs");
     let b_node = node_id_in(&artifact_b, "bisect.rs");
+    seed_sources(&store, &artifact_a, std::slice::from_ref(&a_node)).await;
+    seed_sources(&store, &artifact_b, std::slice::from_ref(&b_node)).await;
 
     let first = submit_concepts(
         &store,
@@ -856,6 +1527,7 @@ async fn resubmitting_the_same_concept_is_idempotent() {
     let store = store().await;
     let artifact = artifact("github.com/me/repo");
     let node = node_id_in(&artifact, "search.rs");
+    seed_sources(&store, &artifact, std::slice::from_ref(&node)).await;
     let req = || {
         request(
             "Binary Search",
@@ -909,6 +1581,8 @@ async fn submitted_concept_persists_its_summary_and_preserves_it_on_converge() {
     let artifact_b = artifact("github.com/me/b");
     let a_node = node_id_in(&artifact_a, "search.rs");
     let b_node = node_id_in(&artifact_b, "bisect.rs");
+    seed_sources(&store, &artifact_a, std::slice::from_ref(&a_node)).await;
+    seed_sources(&store, &artifact_b, std::slice::from_ref(&b_node)).await;
     const FIRST_SUMMARY: &str = "A search algorithm over sorted collections in O(log n).";
 
     submit_concepts(
@@ -981,6 +1655,7 @@ async fn legacy_empty_content_concept_is_healed_on_resubmit() {
     let store = store().await;
     let artifact_a = artifact("github.com/me/a");
     let a_node = node_id_in(&artifact_a, "search.rs");
+    seed_sources(&store, &artifact_a, std::slice::from_ref(&a_node)).await;
 
     // First submit mints the node; read back its id + committed-band version.
     submit_concepts(
@@ -1074,6 +1749,7 @@ async fn first_grounded_summary_wins_a_different_second_submit_does_not_clobber(
     let artifact_a = artifact("github.com/me/a");
     let a_node = node_id_in(&artifact_a, "search.rs");
     let b_node = node_id_in(&artifact_a, "bisect.rs");
+    seed_sources(&store, &artifact_a, &[a_node.clone(), b_node.clone()]).await;
 
     const FIRST: &str = "A search algorithm over sorted collections in O(log n).";
     let first = submit_concepts(
@@ -1130,6 +1806,7 @@ async fn legacy_whitespace_only_content_concept_is_healed_on_resubmit() {
     let store = store().await;
     let artifact_a = artifact("github.com/me/a");
     let a_node = node_id_in(&artifact_a, "search.rs");
+    seed_sources(&store, &artifact_a, std::slice::from_ref(&a_node)).await;
 
     submit_concepts(
         &store,

@@ -77,25 +77,22 @@ pub enum MintError {
     },
 }
 
-/// The outcome of [`upsert`]: either a brand-new physical concept node, or a
-/// decision to link to the one that already exists.
+/// The outcome of the transitional legacy-slug [`upsert`]: either a brand-new
+/// grandfathered concept node, or a decision to link to that exact node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MintDecision {
-    /// No concept existed at this slug yet — mint the new physical node.
+    /// No grandfathered concept existed at this slug — mint its exact node.
     Created(Concept),
-    /// A concept already exists at this slug (SPEC §1.1.18: ONE global
-    /// physical node per slug at corpus scope) — the caller must emit an
-    /// `expresses` edge to the existing node, never create a duplicate.
+    /// The grandfathered exact node already exists at this slug.
     Expressed {
         /// The slug of the existing node this candidate should link to.
         slug: ConceptSlug,
     },
 }
 
-/// Decides whether a gated candidate creates a new physical concept node or
-/// converges onto an existing one (SPEC §1.1.18/§4.10: "a second artifact
-/// encountering an existing slug emits a concept-edge to the EXISTING node,
-/// never a duplicate").
+/// Transitional legacy-id decision used by compatibility callers. Exact
+/// selection and opaque homonym minting are planned by the storage-backed
+/// submission handler.
 ///
 /// `existing` is the caller's storage lookup result for the candidate's
 /// derived slug — this function makes no IO call itself, it only decides
@@ -126,6 +123,33 @@ pub(crate) fn upsert(
             existing: existing.slug.clone(),
             candidate: candidate_slug,
         }),
+    }
+}
+
+/// Builds one live corpus concept node at an already-validated exact sense id.
+///
+/// The caller chooses the exact identity and open lineage. The immutable name
+/// and grounded summary come from the gated [`Concept`] rather than being
+/// reconstructed from the id, which is essential for opaque homonym senses.
+#[must_use]
+pub(crate) fn concept_sense_node(
+    sense_id: &ConceptSenseId,
+    concept: &Concept,
+    version_start: Snapshot,
+) -> Node {
+    Node {
+        core: NodeCore {
+            id: sense_id.as_node_id().clone(),
+            scope: Scope::Corpus,
+            kind: SmolStr::from("concept.Concept"),
+            name: SmolStr::from(concept.slug.as_str()),
+            locator: None,
+            content: Some(concept.summary.to_string()),
+            veracity: None,
+            embedding_rejected: false,
+        },
+        version: SnapshotWindow::open(version_start),
+        enrichment: None,
     }
 }
 
@@ -389,7 +413,7 @@ mod tests {
 
     #[test]
     fn second_artifact_at_same_slug_expresses_to_existing_never_duplicates() {
-        // SPEC §1.1.18: the exact "one physical node per slug" contract.
+        // Transitional grandfathered-id convergence for compatibility callers.
         let decision = upsert(Some(&existing_concept()), candidate()).unwrap();
         assert_eq!(
             decision,
