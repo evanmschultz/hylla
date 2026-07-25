@@ -8,13 +8,14 @@
 //! modules decide WHAT to do (create vs. converge), this module does the
 //! actual `Storage::get_node`/`Storage::apply_cas` IO.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use futures::TryStreamExt;
 use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, NodeId, NodeIdBuilder, Scope,
-    Snapshot, SnapshotWindow,
+    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, NodeId, NodeIdBuilder,
+    Scope, Snapshot, SnapshotWindow,
 };
-use hylla_storage::traits::InitializeContentExpected;
+use hylla_storage::traits::{ConceptMutationAnchor, InitializeContentExpected};
 use hylla_storage::{CasExpectation, CasIntent, Storage, StorageError};
 use smol_str::SmolStr;
 use thiserror::Error;
@@ -242,7 +243,7 @@ pub enum SubmitConceptsError {
 ///
 /// A missing/blank concept node is initialized through one corpus-scope
 /// `Storage::apply_cas`; `expresses` edges use a separate artifact-scope
-/// `Storage::apply` because a single [`ChangeSet`] never mixes scopes.
+/// `ConceptMutation` CAS because a single [`ChangeSet`] never mixes scopes.
 ///
 /// # Errors
 /// - [`SubmitConceptsError::Mint`] if a candidate fails
@@ -561,13 +562,30 @@ async fn execute_plan(
         .collect();
     let expresses_written = edges.len() as u64;
     if !edges.is_empty() {
+        // Re-observe exact canonical state after initialization/convergence and
+        // immediately before the membership CAS. `plan.before` predates the
+        // possible corpus write and cannot authorize a later artifact write.
+        let anchor =
+            observe_concept_mutation_anchor(store, &plan.sense_id, &plan.node_slug).await?;
+        let expected_version_start = anchor.expected_version_start;
+        let anchors = BTreeMap::from([(plan.sense_id.as_node_id().clone(), anchor)]);
         store
-            .apply(ChangeSet {
-                scope: Scope::Artifact(artifact.clone()),
-                evict_file_paths: Vec::new(),
-                nodes: Vec::new(),
-                edges,
-            })
+            .apply_cas(
+                ChangeSet {
+                    scope: Scope::Artifact(artifact.clone()),
+                    evict_file_paths: Vec::new(),
+                    nodes: Vec::new(),
+                    edges,
+                },
+                CasExpectation {
+                    node_id: plan.sense_id.as_node_id().clone(),
+                    expected_version_start,
+                    intent: CasIntent::ConceptMutation {
+                        anchors,
+                        retirements: BTreeSet::new(),
+                    },
+                },
+            )
             .await?;
     }
 
@@ -576,6 +594,43 @@ async fn execute_plan(
         sense_id: plan.sense_id,
         created,
         expresses_written,
+    })
+}
+
+/// Re-reads one exact live canonical sense and its complete live alias-source
+/// inventory for an immediately-following `ConceptMutation` membership CAS.
+async fn observe_concept_mutation_anchor(
+    store: &dyn Storage,
+    sense_id: &ConceptSenseId,
+    expected_slug: &ConceptSlug,
+) -> Result<ConceptMutationAnchor, SubmitConceptsError> {
+    let Some(existing) = lookup_existing(store, sense_id).await? else {
+        return Err(ResolveSenseError::ExactNotLive {
+            sense_id: sense_id.clone(),
+        }
+        .into());
+    };
+    if existing.reference.slug() != expected_slug {
+        return Err(SubmitConceptsError::SelectedNodeMismatch {
+            sense_id: sense_id.clone(),
+            persisted: existing.reference.slug().clone(),
+            expected: expected_slug.clone(),
+        });
+    }
+
+    let expected_aliases = store
+        .edges(EdgeQuery {
+            scope: Some(Scope::Corpus),
+            kinds: vec![SmolStr::from("alias-of")],
+            to: Some(sense_id.as_node_id().clone()),
+            ..Default::default()
+        })
+        .map_ok(|edge| edge.from)
+        .try_collect::<BTreeSet<_>>()
+        .await?;
+    Ok(ConceptMutationAnchor {
+        expected_version_start: existing.version_start,
+        expected_aliases,
     })
 }
 

@@ -1,21 +1,24 @@
 //! Fast (no-Docker, in-process libsql) integration tier for
 //! `hylla-concept`'s storage-backed handlers (`hylla_submit_concepts`,
-//! `link_corpus`).
+//! `link_corpus`), including production membership-vs-retirement exclusion.
 //!
 //! `LibsqlStorage` implements `hylla_storage::Storage`. [`LibsqlAdapter`]
 //! remains as a test-local delegating wrapper so these tests can inject the
-//! one-shot post-read barrier required by real independent-connection race
-//! probes while retaining explicit visibility into every delegated method.
+//! one-shot post-read and pre-concept-CAS barriers required by real
+//! independent-connection race probes while retaining explicit visibility
+//! into every delegated method.
 //! Only `search` and `dep_drift` remain `unimplemented!()` in this narrow
 //! wrapper; the handlers exercised here never call them. `vector()` truthfully
 //! returns `None` because these test stores are opened without vector dimension
 //! configuration, while production `LibsqlStorage` does support vectors.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
+use futures::TryStreamExt;
 use futures::stream::BoxStream;
 use hylla_concept::analogy::EmbedGuard;
 use hylla_concept::handlers::submit::{
@@ -35,8 +38,8 @@ use hylla_model::{
     Enrichment, EnrichmentStatus, Node, NodeCore, NodeId, NodeQuery, Page, Scope, SearchHit,
     SearchQuery, Snapshot, SnapshotWindow,
 };
-use hylla_storage::{ArtifactMeta, Storage, StorageError, VectorIndex};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage::{ArtifactMeta, CasExpectation, CasIntent, Storage, StorageError, VectorIndex};
+use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
 use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
 use tokio::sync::Barrier;
@@ -47,6 +50,8 @@ struct LibsqlAdapter {
     storage: LibsqlStorage,
     first_get_barrier: Option<Arc<Barrier>>,
     first_get_seen: AtomicBool,
+    first_concept_cas_barrier: Option<Arc<Barrier>>,
+    first_concept_cas_seen: AtomicBool,
     injected_nodes: Vec<Node>,
     injected_edges: Vec<Edge>,
 }
@@ -391,6 +396,8 @@ impl LibsqlAdapter {
             storage,
             first_get_barrier: None,
             first_get_seen: AtomicBool::new(false),
+            first_concept_cas_barrier: None,
+            first_concept_cas_seen: AtomicBool::new(false),
             injected_nodes: Vec::new(),
             injected_edges: Vec::new(),
         }
@@ -403,6 +410,22 @@ impl LibsqlAdapter {
             storage,
             first_get_barrier: Some(barrier),
             first_get_seen: AtomicBool::new(false),
+            first_concept_cas_barrier: None,
+            first_concept_cas_seen: AtomicBool::new(false),
+            injected_nodes: Vec::new(),
+            injected_edges: Vec::new(),
+        }
+    }
+
+    /// Test-only seam: pause once immediately before delegating the first
+    /// exact concept mutation, after the production handler built its anchor.
+    fn with_first_concept_cas_barrier(storage: LibsqlStorage, barrier: Arc<Barrier>) -> Self {
+        Self {
+            storage,
+            first_get_barrier: None,
+            first_get_seen: AtomicBool::new(false),
+            first_concept_cas_barrier: Some(barrier),
+            first_concept_cas_seen: AtomicBool::new(false),
             injected_nodes: Vec::new(),
             injected_edges: Vec::new(),
         }
@@ -468,6 +491,12 @@ impl Storage for LibsqlAdapter {
         cs: ChangeSet,
         expect: hylla_storage::CasExpectation,
     ) -> Result<hylla_model::ApplyReport, StorageError> {
+        if matches!(&expect.intent, CasIntent::ConceptMutation { .. })
+            && let Some(barrier) = &self.first_concept_cas_barrier
+            && !self.first_concept_cas_seen.swap(true, Ordering::AcqRel)
+        {
+            barrier.wait().await;
+        }
         self.storage.apply_cas(cs, expect).await.map_err(Into::into)
     }
 
@@ -1035,6 +1064,157 @@ async fn submit_same_new_key_on_independent_handles_converges_on_one_node() {
     .collect::<Result<Vec<_>, _>>()
     .unwrap();
     assert_eq!(nodes.len(), 1);
+}
+
+/// The production submit handler and a zero-member retirement start after the
+/// submit side has observed its exact CAS anchor. Independent libsql handles
+/// must serialize to one winner without producing retired+member state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn production_submit_vs_zero_member_prune_has_one_consistent_winner() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("production-submit-prune.db");
+    let submit_storage = LibsqlStorage::open_local(&path)
+        .await
+        .expect("open submit handle");
+    submit_storage.ensure_schema().await.expect("ensure schema");
+    let prune_storage = LibsqlStorage::open_local(&path)
+        .await
+        .expect("open prune handle");
+
+    let c1 = Snapshot::committed(1).expect("c1");
+    let c2 = Snapshot::committed(2).expect("c2");
+    let sense = sense_id(5251);
+    let concept = sense_node(&sense, "submit-prune", "grounded race summary");
+    submit_storage
+        .apply(ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: vec![concept.clone()],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed exact concept");
+    let artifact = artifact("github.com/me/submit-prune");
+    let source_id = node_id_in(&artifact, "source.rs");
+    let source = Node {
+        core: NodeCore {
+            id: source_id.clone(),
+            scope: Scope::Artifact(artifact.clone()),
+            kind: SmolStr::from("code.Symbol"),
+            name: SmolStr::from("source"),
+            locator: None,
+            content: None,
+            veracity: None,
+            embedding_rejected: false,
+        },
+        version: SnapshotWindow::open(c1),
+        enrichment: None,
+    };
+    submit_storage
+        .apply(ChangeSet {
+            scope: Scope::Artifact(artifact.clone()),
+            evict_file_paths: Vec::new(),
+            nodes: vec![source],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed artifact source");
+
+    let mut retired = concept;
+    retired.version = SnapshotWindow::open(c1).close(c2).expect("close concept");
+    let prune_changes = ChangeSet {
+        scope: Scope::Corpus,
+        evict_file_paths: Vec::new(),
+        nodes: vec![retired],
+        edges: Vec::new(),
+    };
+    let anchor = hylla_storage::traits::ConceptMutationAnchor {
+        expected_version_start: c1,
+        expected_aliases: BTreeSet::new(),
+    };
+    let prune_expectation = CasExpectation {
+        node_id: sense.as_node_id().clone(),
+        expected_version_start: c1,
+        intent: CasIntent::ConceptMutation {
+            anchors: BTreeMap::from([(sense.as_node_id().clone(), anchor)]),
+            retirements: BTreeSet::from([sense.as_node_id().clone()]),
+        },
+    };
+
+    let barrier = Arc::new(Barrier::new(2));
+    let submit = Arc::new(LibsqlAdapter::with_first_concept_cas_barrier(
+        submit_storage,
+        Arc::clone(&barrier),
+    ));
+    let submit_task = {
+        let submit = Arc::clone(&submit);
+        let artifact = artifact.clone();
+        let sense = sense.clone();
+        tokio::spawn(async move {
+            submit_selected_concepts(
+                submit.as_ref(),
+                &artifact,
+                c1,
+                vec![selected_request(
+                    "Submit Prune",
+                    "grounded race summary",
+                    "rust",
+                    vec![source_id],
+                    SenseSelection::Exact(sense),
+                )],
+            )
+            .await
+        })
+    };
+    let prune_task = tokio::spawn(async move {
+        barrier.wait().await;
+        prune_storage
+            .apply_cas(prune_changes, prune_expectation)
+            .await
+    });
+    let (submit_result, prune_result) =
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(submit_task, prune_task)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "submit/prune race timed out; submit reached CAS barrier={}",
+                submit.first_concept_cas_seen.load(Ordering::Acquire)
+            )
+        });
+    let submit_result = submit_result.expect("submit task joins");
+    let prune_result = prune_result.expect("prune task joins");
+    let submit_won = match (&submit_result, &prune_result) {
+        (Ok(outcomes), Err(LibsqlError::CasDrift { .. })) => {
+            assert_eq!(outcomes.len(), 1);
+            assert_eq!(outcomes[0].sense_id, sense);
+            assert_eq!(outcomes[0].expresses_written, 1);
+            true
+        }
+        (Err(SubmitConceptsError::Storage(StorageError::CasDrift { .. })), Ok(_)) => false,
+        pair => panic!("expected one success and one typed CasDrift, got {pair:?}"),
+    };
+
+    let concept_live = match submit.get_node(&Scope::Corpus, sense.as_node_id()).await {
+        Ok(_) => true,
+        Err(StorageError::NodeNotFound { .. }) => false,
+        Err(error) => panic!("unexpected concept read failure: {error:?}"),
+    };
+    let memberships = submit
+        .edges(EdgeQuery {
+            kinds: vec![SmolStr::from("expresses")],
+            to: Some(sense.as_node_id().clone()),
+            ..Default::default()
+        })
+        .try_collect::<Vec<_>>()
+        .await
+        .expect("read live membership");
+    assert_eq!(
+        (concept_live, memberships.len()),
+        if submit_won { (true, 1) } else { (false, 0) },
+        "durable state must be live+one member or retired+zero members"
+    );
 }
 
 #[tokio::test]
