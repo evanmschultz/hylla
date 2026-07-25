@@ -16,15 +16,16 @@
 > E8 PENDING after E7c and its
 > cross-artifact prerequisites. Parallel peers and final order are
 > `E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
-> `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`. QJS1 is also pushed/CI-green under DL-115
+> `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `FEQ1`. QJS1 is also pushed/CI-green under DL-115
 > at `0c25dc1`, run 30148178750. E1's registry/fence landed, but registry
 > presence is not production wiring: PR1a adds effective-prompt authority/provenance and
 > non-concept paths; PR1b adds persisted paper/book/ebook kind plus real PDF/EPUB routing;
 > PR1c now waits only for PR1a and adds sense-safe concept prompt paths over landed CS1. All
 > must precede fresh G12 model calls.
 > E4C-1 reject-capable wiring may proceed under DL-101; its split-policy integration waits for
-> an approved ChangeSet-producing EM2B structural core. DL-119 records the still-unruled
-> persisted split-provenance and atomic multi-scope refine forks. E8 starts
+> the approved ChangeSet-producing EM2B structural core. DL-120 approves optional typed
+> persisted `SplitState` for split provenance and a typed atomic multi-scope concept transaction
+> for refine; both implementations remain pending and partial per-scope refine is forbidden. E8 starts
 > when E7c and its named prerequisites are green; G12 waits for every lane plus E8 and is the
 > mandatory stop + major handoff. FE3b's live exact-65,275 camera measurement passed under
 > DL-108 (six samples 28.2–37.4ms; 28/28 durable artifacts), and its quiet Rust gate is
@@ -38,7 +39,9 @@
 > that same atomic insert; its 85/85 settings suite and causal real-lock stress evidence pass,
 > and the current checkpoint quiet gate is green at 2,374 tests / 17 intentional skips,
 > 91.19% line coverage, and 36.94/38 MiB full-CLI telemetry. Checkpoint `8641299` is pushed
-> and exact-SHA CI-green in run 30171933212 (lint 3m34s, nextest 10m00s).
+> and exact-SHA CI-green in run 30171933212 (lint 3m34s, nextest 10m00s). The audited
+> publication is pushed through `d84660b8d8d9f62a0a64f7a5812d0209a4a2f432`; exact-SHA
+> run 30172616201 is GREEN (lint 2m44s, nextest 10m09s).
 > The combined quiet gate is green at 2,358 tests / 17 intentional skips,
 > 91.10% line coverage, and 36.93/38 MiB full-CLI telemetry; checkpoint `9618523` is
 > pushed and exact-SHA CI-green in run 30161306333 (lint 3m47s, nextest 10m01s).

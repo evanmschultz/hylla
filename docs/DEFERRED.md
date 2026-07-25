@@ -427,7 +427,7 @@ grafts survive blank healing, and both source artifacts retain `expresses` edges
 checkpoint is pushed/CI-green at `0c25dc1`, exact run 30148178750. AF32 itself does not
 claim the separate cross-scope submit-vs-zero-member-prune invariant recorded in DL-115;
 local E7b-2A commit `d6d178e` now closes that production submit path, while storage-backed
-refine remains pending on DL-119's unrulled multi-scope transaction shape.
+refine remains pending on implementing DL-120's approved typed atomic multi-scope transaction.
 
 ## AF33 · non-graph Playwright CORS rewriting can mask product regressions (FE3b audit, routed 2026-07-24)
 Seven collected suites (`artifacts`, `kanban`, `settings-harness`, `settings-prompts`,

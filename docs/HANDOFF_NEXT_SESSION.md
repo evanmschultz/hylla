@@ -2,11 +2,12 @@
 
 ## 0-NOW. RESUME 2026-07-25 (permanently supersedes the archived remainder)
 
-**CURRENT STATE**: the second post-CS1 checkpoint is pushed/CI-green through full SHA
-`8641299dd1c4f593a7e06ea065b19ddb2b094a0f`; the exact bounded commits and honest residuals
-are recorded in the dedicated checkpoint block below and DL-119. Its quiet full gate is
-GREEN, and exact-SHA GitHub Actions run 30171933212 is GREEN (lint 3m34s, nextest 10m00s).
-No later feature lane has started.
+**CURRENT STATE**: the second post-CS1 checkpoint and its audited publication are pushed and
+CI-green through full SHA `d84660b8d8d9f62a0a64f7a5812d0209a4a2f432`; the exact bounded
+commits and honest residuals are recorded in the dedicated checkpoint block below and DL-119.
+Its repeated quiet full gate is GREEN, and exact-SHA GitHub Actions run 30172616201 is GREEN
+(lint 2m44s, nextest 10m09s). `HEAD == origin/main` and the worktree was clean at publication
+verification. No later feature lane has started.
 
 **HISTORICAL BASELINE**: the GDD remediation and audited handoff through `08e7145` are CLEAN, PUSHED,
 Graphify-refreshed, and exact GitHub Actions run 30140582072 is GREEN (lint 2m32s, test
@@ -499,30 +500,28 @@ standalone all-feature `--no-run` with terminal discovery; six serial foreground
 region / 91.19% line coverage**; and full CLI **36.94 MiB / 38 MiB goal** with the
 slim-sidecar measurement still an honest Q4-pending SKIP. App typecheck passes; full Vitest
 is 53 files / 438 passed / 3 skipped; configured Biome lint exits 0 with 109 warnings; and
-the production build transforms 7,126 modules. Whole-tree app `format:check` remains the
+the production build transforms 7,126 modules. Current src-scoped app `format:check` remains the
 documented pre-existing non-green drift and is not claimed. The final gate-evidence
 documentation commit received the same quiet gate before push.
 
 Checkpoint `8641299dd1c4f593a7e06ea065b19ddb2b094a0f` is pushed to `origin/main`.
 Exact GitHub Actions run 30171933212 is GREEN: lint completed in 3m34s and nextest in
-10m00s. This handoff-publication commit cannot prospectively name its own SHA/run; verify
-that publication from `git status`, `HEAD`, `origin/main`, Graphify, and the exact replacement
-run before calling the documentation publication green.
+10m00s. The later handoff-publication commit could not prospectively name itself; DL-120 now
+records its external verification at `d84660b8d8d9f62a0a64f7a5812d0209a4a2f432` and exact
+GREEN run 30172616201.
 
-**ARCHITECTURE FINDINGS REQUIRING DEVELOPER RULING BEFORE THEIR BUILDERS**:
+**ARCHITECTURE RULINGS APPROVED 2026-07-25 (DL-120; BUILD STILL PENDING)**:
 
-- **EM2B/E4 split provenance.** `NodeCore` has no lawful persisted split origin/index,
-  exhaustion, or token-fact shape. Recommended ruling: add an optional typed persisted
-  `SplitState` so fragment provenance travels with time-travel node reads, delivered in
-  separate ≤4-file migration slices. Alternative: a relational split-provenance record.
-  This recommendation is **not yet approved or implemented**.
+- **EM2B/E4 split provenance.** Add an optional typed persisted `SplitState` so split
+  origin/index, exhaustion, and token facts travel with time-travel node reads. Deliver the
+  NodeCore/schema/apply/read/literal migration as separate ≤4-file slices; no relational
+  side-record substitute. This architecture is approved but **not implemented**.
 - **E7b refine atomicity.** One current `ChangeSet` cannot mix artifact memberships and
-  corpus alias/retirement writes. Recommended ruling: add a typed multi-scope concept
-  transaction intent/shape that validates and commits the whole refine plan atomically.
-  Do not ship partial per-scope lowering. This recommendation is **not yet approved or
-  implemented**.
+  corpus alias/retirement writes. Add a typed multi-scope concept transaction intent/shape
+  that validates and commits the whole refine plan atomically. Partial per-scope lowering is
+  forbidden. This architecture is approved but **not implemented**.
 
-**NEXT DISPATCH AFTER THIS CHECKPOINT IS GREEN-PUSHED**: E4C-1B (ingest
+**NEXT DISPATCH AUTHORIZED AFTER DL-120**: E4C-1B (ingest
 embed stage — the 0-embeddings fix, consumes E4C-0's field for reject persistence; see the
 plan-time blockers immediately below) ·
 E7b-2B→E7c (after the multi-scope ruling: atomic storage-backed refine handler, then MCP,
@@ -538,6 +537,9 @@ EM2B (split op) · Q4
 dispatch ·
 WF5C (Codex MCP lifecycle → durable audit + pinned denial inventory + read-only canary;
 RISKY, ≤4 files; before G12) ·
+FEQ1 (eliminate all configured frontend lint warnings and app-root Biome format drift;
+split behavior-sensitive hook/a11y repairs from mechanical format-only batches; no blanket
+suppression or unsafe bulk fix) ·
 E8 (cross-artifact; after E7c + other named prerequisites).
 AF32 and QJS1 are complete under DL-115 and have left the pending execution lanes;
 their checkpoint publication is exact-SHA CI-green at `0c25dc1`/run 30148178750.
@@ -571,11 +573,11 @@ two-handle race lock; storage-backed refine remains separate.
 
 **EXECUTION STRUCTURE**: mostly parallel lanes =
 `E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
-`PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`;
+`PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `FEQ1`;
 E4C-1B may land through reject-capable wiring, while its split-policy integration waits for
 the approved EM2B structural core.
 Within-lane arrows are strict serial dependencies. E7b-2A's production submit race is closed;
-E7b-2B waits for the atomic multi-scope refine ruling. E8 waits for E7c and its other
+E7b-2B implements the approved atomic multi-scope refine shape before E7c. E8 waits for E7c and its other
 cross-artifact prerequisites, not unrelated lanes; QJS1's landed rejection remains a pre-G12
 safety invariant; G12 waits
 for every lane plus E8. Serialize only
@@ -696,7 +698,8 @@ every batch; every finding byte-verified; convergence loops closed (DL-87, DL-88
      deps config; caller resolves from Em3); libsql vector/schema; ingest batch-embed at
      structural-exit through the guard; WG6 version cols. Live test env-gated OpenAI.
    - Em2-b: atomic branch-pinned split ChangeSet over split_prose (original closes,
-     fragments = siblings, metadata.split_from, split_exhausted ONCE); FE+orch surface
+     fragments = siblings with typed persisted `SplitState` origin/index/exhaustion/token facts
+     recorded ONCE); FE+orch surface
      only (DL-41 — reserved from gated agent MCP).
    - HsWire (ruling = data-passing): spawn-orchestration caller renders skills_content +
      hands opaque seed file to hylla-harness (extra_seed_files seam; harness NEVER deps

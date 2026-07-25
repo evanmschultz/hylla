@@ -33,16 +33,20 @@
 > insert-if-absent. Its full quiet gate is green at 2,374 tests / 17 intentional skips,
 > 91.19% line coverage, and 36.94/38 MiB full-CLI telemetry. Checkpoint full SHA
 > `8641299dd1c4f593a7e06ea065b19ddb2b094a0f` is pushed and exact-SHA CI-green in run
-> 30171933212 (lint 3m34s, nextest 10m00s). Pending
+> 30171933212 (lint 3m34s, nextest 10m00s). Its audited publication is pushed through
+> `d84660b8d8d9f62a0a64f7a5812d0209a4a2f432`; exact-SHA run 30172616201 is GREEN
+> (lint 2m44s, nextest 10m09s). Pending
 > lanes are `E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
-> `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`, with E4C-1
+> `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `FEQ1`, with E4C-1
 > staged through reject-capable ingest wiring before its split-policy integration waits on the
 > ChangeSet-producing EM2B split core. CS1 has established the graph-native identity,
 > resolve, submit, pure-refine, and MCP compatibility prerequisite. E7b-1 now provides the
 > guarded storage substrate, and E7b-2A now routes production `expresses` submission through
 > a fresh exact-state CAS with a real two-handle submit-versus-prune exclusion proof.
-> E7b-2B storage-backed refine remains blocked on the unruled atomic multi-scope transaction
-> shape. E8 starts only after E7c and its
+> DL-120 approves a typed atomic multi-scope concept transaction for E7b-2B storage-backed
+> refine; partial per-scope lowering is forbidden and implementation remains. DL-120 also
+> approves optional typed persisted `SplitState` on NodeCore for EM2B/E4 split provenance,
+> delivered through separately capped migrations. E8 starts only after E7c and its
 > other named cross-artifact prerequisites without waiting for unrelated lanes. QJS1's
 > landed rejection remains a pre-G12 safety invariant. G12 waits for every lane plus E8 and
 > is the mandatory stop + major handoff. FE3b's
@@ -1081,7 +1085,7 @@ Concept construction runs in three ordered phases. Phases 1–2 fire per-artifac
 
 1. **Extract (per-artifact, SEARCH-FIRST).** Each node is examined by the LLM (§4.11 6-step flow) → the general concepts it expresses. For each candidate concept, **SEARCH the corpus concept registry FIRST** for an existing concept sense that already contains it (search-first invariant — search before minting). `hylla_submit_concepts` accepts per-candidate `selection`: omitted or `{mode:"auto"}` uses zero/one/many slug compatibility; `{mode:"exact",sense_id}` targets a live exact Concept or valid single-hop alias; `{mode:"new",mint_key}` uses the caller's stable RFC4122 UUIDv4. Success returns `{slug,sense_id,created,expresses_written}` with canonical exact `sense_id`. Ambiguous Auto is atomic JSON-RPC `INVALID_PARAMS` with `data={hylla_error:"concept-sense-ambiguous",slug,candidates:[{sense_id,slug,summary}]}` in deterministic order. Authority, kind, committed-band/ceiling, selection/source shape, and complete domain preflight all precede mutation; sources must be live in the resolved artifact. E7b/E7c remain the storage-backed refine/MCP phases, and E8 still owns exact-ID analogy/link (§1.1.18, §4.10).
 
-2. **Refinement (per-artifact, self-correcting — prune / dedup / split / repoint).** After the artifact's extract pass, each concept node is re-examined WITH all member nodes edged through it. Actions: MERGE concepts that are really one; SPLIT a concept that is really several; **REPOINT** member `expresses` edges to the corrected/existing concept node; PRUNE spurious concepts. Concept→concept edges (§4.9 `analogous-to` / hierarchy) are created here. Refinement is PURE self-correction over existing membership — it extracts NO new members.
+2. **Refinement (per-artifact, self-correcting — prune / dedup / split / repoint).** After the artifact's extract pass, each concept node is re-examined WITH all member nodes edged through it. Actions: MERGE concepts that are really one; SPLIT a concept that is really several; **REPOINT** member `expresses` edges to the corrected/existing concept node; PRUNE spurious concepts. Concept→concept edges (§4.9 `analogous-to` / hierarchy) are created here. Refinement is PURE self-correction over existing membership — it extracts NO new members. Because one refine plan may move artifact-scoped memberships and mutate corpus-scoped aliases/canonical senses, storage lowering MUST use one typed multi-scope concept transaction that prevalidates and commits the complete plan atomically; sequential or partially successful per-scope `ChangeSet` lowering is forbidden (DL-120).
 
 3. **Cross-artifact (corpus-scoped, scheduled AND/OR post-ingest, self-improving).** Links concept nodes ACROSS artifacts/graphs via embeddings PREFILTER + LLM pairwise VERDICT with per-model thresholds (§4.3.2 / §4.10 — unchanged). **For code, the system MUST auto-find cross-graph nodes for shared third-party deps** — concept nodes for shared third-party dependencies are created IN this phase. Trigger is CONFIGURABLE: (a) end of ingestion, (b) a schedule, or both. Intent: the graph constantly self-improves — cross-artifact is a STANDING background pass, not a one-shot.
 
@@ -1925,17 +1929,17 @@ Large paragraph-tier nodes may exceed consumer-configured token budgets. The spl
 **Splitting cascade**:
 1. If paragraph content exceeds N tokens → attempt split at sentence boundary (`. ` / `? ` / `! ` followed by whitespace).
 2. If resulting fragments still exceed N tokens → attempt split at clause boundary (`, ` / `; `).
-3. If still too large after clause-boundary split → **KEEP THE PARAGRAPH INTACT**: do NOT introduce a new kind. Instead, set `metadata.split_exhausted=true` + `metadata.split_token_count=<N>` on the existing `Paragraph` node. The over-budget case is queryable for consumer review without catalog noise.
+3. If still too large after clause-boundary split → **KEEP THE PARAGRAPH INTACT**: do NOT introduce a new kind. Instead, persist terminal exhaustion and observed token facts in the node's optional typed `SplitState`. The over-budget case is queryable for consumer review without catalog noise.
 
 **Split siblings**: when a split succeeds, the resulting fragments are sibling nodes under the parent `Section`, indexed (`paragraph-0`, `paragraph-0-split-1`, `paragraph-0-split-2`, etc.).
 
 **Tokenizer**: rebuild-drop decision (likely `tiktoken-go` or equivalent; named-but-not-locked in this SPEC). The token-count logic is pluggable per the adapter contract.
 
-**Rationale**: word-boundary splits would destroy semantic units (mid-word breaks, broken qualified identifiers, truncated code spans). The cascade stops at clause-boundary and emits a queryable flag when even clause-boundary splitting is insufficient. Consumers can discover oversized nodes via `metadata.split_exhausted=true` and apply their own post-processing.
+**Rationale**: word-boundary splits would destroy semantic units (mid-word breaks, broken qualified identifiers, truncated code spans). The cascade stops at clause-boundary and emits queryable typed exhaustion state when even clause-boundary splitting is insufficient. Consumers can discover oversized nodes through `SplitState` and apply their own post-processing.
 
-**Embedding-cap-driven split (AMENDED 2026-07-14, DL-41; sol-QA'd same day).** The cascade extends beyond doc `Paragraph` nodes to ANY embeddable prose-tier node whose `content`/`summary` exceeds `effective_limit = min(per-kind token budget, embedding effective_cap per §6.3.2)`: the §6.3.2 guard's `split` fallback invokes this cascade so nodes stay meaningfully vector-searchable (oracle: node token count ≤ `effective_limit`, or terminal flag). Split boundaries stay semantic (sentence → clause for prose); **code nodes never split mid-syntax** — the §6.2 tier catalog bounds code granularity, so over-cap code node summaries fall back to `resummarize` and over-cap code `content` to `reject` (per the §6.3.2 phase matrix). Split exhaustion routes ONCE to the terminal `split_exhausted` flag above — no loops.
+**Embedding-cap-driven split (AMENDED 2026-07-14, DL-41; sol-QA'd same day).** The cascade extends beyond doc `Paragraph` nodes to ANY embeddable prose-tier node whose `content`/`summary` exceeds `effective_limit = min(per-kind token budget, embedding effective_cap per §6.3.2)`: the §6.3.2 guard's `split` fallback invokes this cascade so nodes stay meaningfully vector-searchable (oracle: node token count ≤ `effective_limit`, or terminal state). Split boundaries stay semantic (sentence → clause for prose); **code nodes never split mid-syntax** — the §6.2 tier catalog bounds code granularity, so over-cap code node summaries fall back to `resummarize` and over-cap code `content` to `reject` (per the §6.3.2 phase matrix). Split exhaustion persists ONCE through typed `SplitState` — no loops.
 
-**Split transformation (defined, one shape):** a split is ONE atomic branch-pinned `ChangeSet` through `apply()`: the original node's version window CLOSES (standard window-closing; its committed history persists), fragments are minted as NEW sibling nodes under the original's PARENT (existing sibling indexing above), each fragment carrying `metadata.split_from = <original node_id>` + fragment index as provenance — no new edge kind, containment direction unchanged. Fragments re-embed on creation (§6.3.2); concurrent-edit conflicts surface as standard CAS failures; rollback = the ChangeSet never applied (validate-all-before-any-write).
+**Split transformation (defined, one shape; DL-120):** a split is ONE atomic branch-pinned `ChangeSet` through `apply()`: the original node's version window CLOSES (standard window-closing; its committed history persists), fragments are minted as NEW sibling nodes under the original's PARENT (existing sibling indexing above), and each fragment carries optional typed persisted `SplitState` identifying its exact origin and ordered fragment index. Terminal exhaustion and observed token facts use that same typed state rather than stringly metadata. `SplitState` travels with every time-travel node read; it must be added through separately bounded NodeCore/schema/apply/read/literal migrations. No new edge kind is introduced and containment direction is unchanged. Fragments re-embed on creation (§6.3.2); concurrent-edit conflicts surface as standard CAS failures; rollback = the ChangeSet never applied (validate-all-before-any-write).
 
 **Decision surface:** whether and HOW to split is **user+orch-decidable, not automatic-only** — per-kind split policy lives in the config cascade, and an explicit split-node operation is exposed on the FE (node inspector) and the trusted orch surface (§7.7 amendment). Split-node is deliberately RESERVED from the gated agent MCP by DL-41 ruling (a corpus-shape decision for the user/orch, not the agent) — this is a capability-class reservation, distinct from §5.4 (which governs config mutation) and from the scoped `hylla.graph_edit.*` agent write surface (§1.1.3/§1.1.16), which is unaffected.
 

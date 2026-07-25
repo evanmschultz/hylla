@@ -41,8 +41,9 @@ Decided, load-bearing every wave:
   `ConceptMutation` CAS substrate, including global membership/alias inventory and
   same-transaction retirement guards. E7b-2A now routes production submit membership through
   a fresh-anchor CAS and proves the real two-handle submit-vs-prune exclusion. E7b-2B still
-  owns atomic storage-backed refine lowering after the unrulled multi-scope transaction
-  decision; E7c still owns MCP. E8 still owns the
+  owns atomic storage-backed refine lowering through the developer-approved typed multi-scope
+  concept transaction; partial per-scope lowering is forbidden. E7c still owns MCP. E8 still
+  owns the
   currently slug-reconstructing analogy prefilter/verdict/link path before cross-artifact
   polysemous correctness may be claimed.
   Per-model thresholds, never universal constants.
@@ -385,7 +386,7 @@ crates[24]{crate,role,invariants_gotchas}:
   hylla-ingest,"structural ingest: surfaces (gh_actions/dockerfile/lockfile), pipeline/runner, tier-2 emission, cross-file import edges (resolve/ + link_imports), retraction pipeline","whole_file_locator single-sourced (U1); E2 = bounded JoinSet parallelism, single-writer apply; forward-only reject typed; dirty-git-tree ingest = typed reject + allow_dirty; run journal → wipe+redo; XH2 fixed point (DL-54): decl-index candidacy DENY-by-default allowlist, spans conservative-by-default (SpanOnly), Transparent wrappers explicit, member-suffix guard on direct AND re-export-hop paths, whole-module imports = file-edge only — false-Extracted decl binds designed out; known-gaps AF10-AF12"
   hylla-doc,"lossless doc ingestion: BlobStore (content-addressed), pdfium page render + per-page text","pdfium = OnceCell global, separate 6.8MiB dylib; paper chunks (E5) = paragraph-aligned 500-1000 chars per R4 config keys"
   hylla-enrich,"ready-NOW per-node feed, child-completeness gate, eligibility policy","ready.rs per-unit dep-set predicate — level NEVER consulted; ineligible-counts-satisfied deadlock guard; R5: frontier widens to {contains,imports}; per-node durable completion — restart re-emits ONLY incomplete (crash-recovery test)"
-  hylla-concept,"concept extract/refine/cross-artifact, analogy prefilter+verdict","CS1 exact corpus NodeId identity + zero/one/many resolve + exact submit/aliases/expresses/pure refine landed; E7b-1 exact ConceptMutation CAS substrate pushed/CI-green; E7b-2A production submit CAS pushed/CI-green; atomic storage-backed refine waits for the multi-scope ruling, then E7c MCP; E8 still owns slug-reconstructing analogy/link conversion; corpus sentinel single-sourced (U2); per-model thresholds"
+  hylla-concept,"concept extract/refine/cross-artifact, analogy prefilter+verdict","CS1 exact corpus NodeId identity + zero/one/many resolve + exact submit/aliases/expresses/pure refine landed; E7b-1 exact ConceptMutation CAS substrate pushed/CI-green; E7b-2A production submit CAS pushed/CI-green; E7b-2B will implement the approved typed atomic multi-scope concept transaction before E7c MCP; implementation remains pending; E8 still owns slug-reconstructing analogy/link conversion; corpus sentinel single-sourced (U2); per-model thresholds"
   hylla-llm,"Embedder/ChatModel/AnalogyJudge traits + openai-compat adapter; fence + prompt registry (E1)","client MUST set timeouts (Q5); auth = {auth_mode,key_env_var,base_url}; fence_untrusted() clause-before-fence ⟪HYLLA_DATA⟫; per-type templates, NO generic fallback"
   hylla-search,"FTS/vector/community projections, batched-BFS shortest_path, rerank","SearchHit.score adapter-defined; weighted rerank (veracity·trust·activation+UCB) lands here; activation side-table owned here, NEVER via apply()"
   hylla-findings,"SARIF ingest","serde-typed; validate() before use; AF1 fuzz harness + named corpus + stable smoke landed; sustained campaign remains future evidence"

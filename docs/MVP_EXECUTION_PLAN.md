@@ -10,18 +10,18 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-25; DL-98..119; second post-CS1 checkpoint pushed/CI-green)
+## 0-A. Active completion/sequencing overlay (2026-07-25; DL-98..120; second post-CS1 checkpoint pushed/CI-green)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
 
 ```toon
-active_units[19]{unit,status,dependency_or_gate}:
-  E4C-1,IN_PROGRESS,"d9a007c+dd15911 land typed provider authority + one-pass full model/provider resolution with provenance and no secret read; production eligibility/guard/reject persistence/vector upsert remain; split integration waits for an approved EM2B structural core"
+active_units[20]{unit,status,dependency_or_gate}:
+  E4C-1,IN_PROGRESS,"d9a007c+dd15911 land typed provider authority + one-pass full model/provider resolution with provenance and no secret read; production eligibility/guard/reject persistence/vector upsert remain; split integration waits for the now-approved EM2B SplitState structural core"
   AF32,LANDED_PUSHED_CI_GREEN,"09cab6d+b7e4876: InitializeContent CAS + independent-libsql simultaneous MISS/blank handler proof; 0c25dc1/run 30148178750 green"
   CS1,LANDED_PUSHED_CI_GREEN,"4450953..e848422 / DL-116..117: exact corpus NodeId identity; immutable NodeCore.name slug; grandfathered legacy IDs; caller-stable UUIDv4 opaque homonyms; typed zero/one/many resolver; batch-preflighted exact submit; exact alias/expresses and pure refine; strict MCP Auto/Exact/New + canonical sense_id + structured atomic ambiguity; no DDL/row rewrite; exact-ID analogy/link remains E8; quiet gate green at 2,349 tests + 94.81% line coverage + 36.88/38 MiB; 8a9c4d9/run 30156346487 green"
   E7a,LANDED,"pure refine core + ConceptAlias + alias-aware resolve, converted by CS1-D to exact-ID typed inputs/plans; storage lowering remains E7b"
-  E7b,IN_PROGRESS,"E7b-1 de8b732 lands exact ConceptMutation CAS substrate; d6d178e routes production expresses through fresh-anchor CAS and proves real two-handle submit-vs-prune exclusion; storage-backed refine lowering remains blocked on an unrulled atomic multi-scope transaction shape"
+  E7b,IN_PROGRESS,"E7b-1 de8b732 lands exact ConceptMutation CAS substrate; d6d178e routes production expresses through fresh-anchor CAS and proves real two-handle submit-vs-prune exclusion; DL-120 approves a typed atomic multi-scope concept transaction for storage-backed refine; implementation remains"
   E7c,PENDING,"strictly after E7b; wm inventory lock + authority funnels"
   FE3a,LANDED,"cosmos projection + verified @cosmos.gl/graph@3.3.0 pin"
   FE3b,LANDED_PUSHED_CI_GREEN,"DL-108/109: isolated durable output; six exact live samples 28.2–37.4ms at 65,275; 28/28 evidence files independently audited; headed affected locks 37 passed / 23 intentional skips; quiet Rust gate 2,295 + 94.73% + 36.77/38 MiB; 2463d39/run 30134865586 green"
@@ -34,6 +34,7 @@ active_units[19]{unit,status,dependency_or_gate}:
   PR1b,PENDING,"strictly after PR1a: persisted paper/book/ebook kind + real PDF/EPUB routing and prompt selection; RISKY, <=4 files"
   PR1c,PENDING,"strictly after PR1a; CS1 prerequisite satisfied: sense-safe concept taxonomy/wiring/provenance; RISKY, <=4 files"
   WF5C,PENDING,"Codex MCP lifecycle -> durable audit rows + pinned forbidden-tool inventory + deterministic read-only canary; RISKY, <=4 files; before G12"
+  FEQ1,PENDING,"zero configured Biome lint warnings + zero app-root format drift; expand format:check from ./src to . so config drift cannot false-pass; split semantic hook/a11y repairs from mechanical formatting; no blanket suppression/unsafe bulk fix"
   QJS1,LANDED_PUSHED_CI_GREEN,"73d5b1b: fail-loud rejects inclusive 1,970,000..=2,040,000 before runtime/allocation; 0c25dc1/run 30148178750 green; retain until audited upstream closure"
   E8,PENDING,"after E7c and other named cross-artifact prerequisites; still owns exact-ID analogy/prefilter/verdict/link conversion"
 ```
@@ -55,17 +56,17 @@ intentional skips, 91.10% line coverage, 36.93/38 MiB full-CLI telemetry, full a
 unit/type/lint/build, and the 18/18 real-backend Em4f viewport matrix.
 AF34 retains the unclaimed cross-process/path-alias/crash-atomicity redesign.
 
-Current execution lanes after this checkpoint:
+Current execution lanes after DL-120:
 `E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
-`PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`;
+`PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `FEQ1`;
 E4C-1B reject-capable production wiring may proceed; its split-policy integration waits for
-an approved ChangeSet-producing EM2B structural core. The current recommendation is a typed
-optional persisted `SplitState` carried with node time-travel reads, but that is an
-**UNRULED architecture fork**, not completion authority.
+the approved ChangeSet-producing EM2B structural core: a typed optional persisted
+`SplitState` carried with node time-travel reads. The architecture is ruled; implementation
+still requires separately capped NodeCore/schema/apply/read/literal migrations.
 E8 starts when E7c and its other named cross-artifact prerequisites are green, without
 waiting for unrelated lanes. E7b-2A's production submit guard is pushed/CI-green; E7b-2B
-must not lower partial per-scope refine writes. Its recommended typed multi-scope concept
-transaction shape is also **UNRULED**.
+must not lower partial per-scope refine writes. DL-120 approves the typed multi-scope concept
+transaction shape; its bounded implementation and proof remain.
 QJS1's pushed implementation satisfies its pre-G12 safety
 prerequisite. Known
 integration fences are E4C-1/Q4 (CLI+Cargo) and E7c/EM2B
@@ -168,7 +169,7 @@ sk_units[1]{id,unit,detail,status}:
 ```toon
 em_units[5]{id,unit,detail}:
   Em1,"embedding input-cap guard (GATES E4)","per-model max_input_tokens + tokenizer config keys (per-model-thresholds pattern, fail-loud unset/unknown model); effective_cap = cap − configurable margin; Embedder port → index-preserving per-item result (typed InputTooLong slot, siblings embed); provider-error classification: item-attributable → offending slot, aggregate/batch-limit → deterministic chunking + sibling retry; phase matrix per SPEC §6.3.2 (summary: resummarize target effective_cap, bounded attempts default 2, terminal reject; content: split|reject only, resummarize INVALID); typed fallback event (node, field, model, tokens, cap, policy, outcome, run id) in run report; embedding_rejected queryable flag = terminal per run; acceptance: tokenizer-mismatch, stale-cap, whole-batch-reject, aggregate-limit, every fallback × both vector fields covered by always-on tests + env-gated OpenAI integration test"
-  Em2,"node-split operation (§6.10 extended)","effective_limit = min(per-kind budget, effective_cap); prose-tier only, semantic boundaries sentence→clause; code NEVER mid-syntax (summary→resummarize, content→reject); split = ONE atomic branch-pinned ChangeSet via apply(): original window closes, fragments = new siblings under original's parent, metadata.split_from + index provenance, no new edge kind; fragments re-embed on creation; CAS conflicts standard; split exhaustion → split_exhausted terminal flag ONCE; explicit split-node op on FE node inspector + trusted orch surface — RESERVED from gated agent MCP by DL-41 capability ruling (graph_edit agent surface unaffected)"
+  Em2,"node-split operation (§6.10 extended)","effective_limit = min(per-kind budget, effective_cap); prose-tier only, semantic boundaries sentence→clause; code NEVER mid-syntax (summary→resummarize, content→reject); split = ONE atomic branch-pinned ChangeSet via apply(): original window closes, fragments = new siblings under original's parent with typed persisted SplitState origin/index provenance, no new edge kind; fragments re-embed on creation; CAS conflicts standard; split exhaustion + observed token facts persist through SplitState ONCE; explicit split-node op on FE node inspector + trusted orch surface — RESERVED from gated agent MCP by DL-41 capability ruling (graph_edit agent surface unaffected)"
   Em3,"tiering + effort config family","models.<algo_id> scalar→TABLE migration: .model/.reasoning_effort(low|medium|high|xhigh normalized, adapter-mapped, typed unsupported-effort error)/.max_input_tokens/.tokenizer/.fallback_policy; bare scalar = structured migrate error, no silent coercion; settings-change invalidation: model/cap/policy edits invalidate affected vectors + schedule re-embed/re-split, mixed-dimension index = defect"
   Em4,"FE + orch-surface customization","settings UI panes for Em3 keys (model, effort, caps, split policy per algo); SPEC §5 amendment unit: define trusted orch surface (transport + authn, non-agent-reachable, §5.4 agent exclusion intact) then orch tools for these keys + prompt templates; until it lands FE = only mutation surface; negative test: gated agent MCP cannot mutate any Em3 key; Playwright vs live backend per FE rules"
   Em5,"Ollama-default supersession sweep","SPEC §4.3/§6.3/§6.3.1 Go-era 'Ollama default' wording → 'supported openai-compat option, no implicit default, §7.7 fail-loud'; docs-only, pairs with Em3"

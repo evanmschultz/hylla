@@ -2966,9 +2966,31 @@ all-feature `--no-run`, and six serial foreground partitions
 **90.12% regions / 91.19% lines**; full CLI telemetry is **36.94 MiB / 38 MiB goal**, and
 the slim sidecar is the honest Q4-pending SKIP. App typecheck, 53-file Vitest
 (438 passed / 3 skipped), configured Biome lint (109 warnings, exit 0), and the
-7,126-module production build pass. Whole-tree app format drift remains explicitly
+7,126-module production build pass. Current src-scoped app format drift remains explicitly
 non-green. The gate-evidence docs commit received the same quiet gate before push.
 Checkpoint full SHA `8641299dd1c4f593a7e06ea065b19ddb2b094a0f` is pushed to
 `origin/main`; exact GitHub Actions run 30171933212 is GREEN (lint 3m34s, nextest 10m00s).
 The handoff-publication commit cannot prospectively name its own SHA/run and must be verified
 separately before its publication is called green.
+
+## DL-120 · Split/refine architecture rulings + frontend hygiene (developer, 2026-07-25)
+
+The audited second post-CS1 publication is pushed at full SHA
+`d84660b8d8d9f62a0a64f7a5812d0209a4a2f432`. Exact GitHub Actions run 30172616201 is
+GREEN at that SHA (lint 2m44s, nextest 10m09s); local `HEAD == origin/main` and the
+worktree was clean at verification.
+
+The developer approves DL-119's two recommendations. EM2B/E4 uses optional typed persisted
+`SplitState` carried by NodeCore and time-travel reads for exact origin/index plus exhaustion
+and token facts; deliver NodeCore/schema/apply/read/literal work as separately capped slices.
+E7b-2B uses one typed multi-scope concept transaction that prevalidates and atomically commits
+artifact membership moves together with corpus alias/canonical retirement. Partial per-scope
+lowering is forbidden. Neither architecture is claimed implemented by this ruling.
+
+Frontend hygiene is promoted into the active chain as FEQ1. Baseline at clean `d84660b` is
+Biome lint exit 0 with 109 warnings + 1 info across 45 files. The current `format:check`
+script scans only `./src` and reports 128 diagnostics across 128 distinct files; an app-root
+`biome format .` probe reports 129 because `biome.json` also drifts. FEQ1 expands the script
+to app-root coverage and must reach zero configured warnings and zero format drift without
+blanket suppressions or unsafe bulk fixes. Behavior-sensitive hook/a11y repairs are split
+from mechanical formatting and retain focused tests plus the full frontend gate.
