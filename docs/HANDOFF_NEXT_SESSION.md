@@ -2,14 +2,18 @@
 
 ## 0-NOW. RESUME 2026-07-24 (permanently supersedes the archived remainder)
 
-**STATE**: published parent `d66cdf2` is CLEAN, PUSHED, equal to `origin/main`,
-Graphify-refreshed, and CI GREEN (run 30135757136; lint + nextest). Its quiet-tree gate passed
-env-guard, fmt, all-target/all-feature clippy, clean-target standalone `--no-run`, all six
-foreground partitions (2,295 passed / 17 intentional skips), coverage 94.73%, and the
-full-CLI size measurement at 36.77 MiB against the current 38 MiB goal; the slim-sidecar
-measurement remains an honest Q4-pending SKIP. The current docs-only DL-111 reconciliation
-must be the repository HEAD after publication; verify `HEAD == origin/main`, Graphify
-freshness, and its pinned CI run rather than trusting this prospective handoff. The prior
+**STATE**: published parent `d66cdf2` is CLEAN, PUSHED, equal to the prior `origin/main`,
+Graphify-refreshed, and CI GREEN (run 30135757136; lint + nextest). DL-111 policy checkpoint
+`a929b95` is locally committed and Graphify-refreshed. Its quiet-tree gate passed env-guard,
+fmt, all-target/all-feature clippy, clean-target standalone `--no-run`, all six foreground
+partitions (2,295 passed / 17 intentional skips), coverage 94.73%, and the full-CLI size
+measurement at 36.77 MiB against the current 38 MiB goal; the slim-sidecar measurement
+remains an honest Q4-pending SKIP. The first clippy attempt caught a rustdoc-only
+`doc_lazy_continuation` in the new xtask explanation; the comment was corrected before
+`a929b95`, then the complete gate above passed. Push and fresh-runner CI are pending at this
+prospective handoff. The handoff-publication commit must become repository HEAD; verify
+`HEAD == origin/main`, Graphify freshness, and its pinned CI run rather than trusting the
+document. The prior
 `214e43e..7f93648` batch attribution was false: several listed units landed before `214e43e`;
 use DL-89..111 plus `git log` for exact unit commits. The FE3b stack through `2463d39`
 is CLEAN, PUSHED, Graphify-refreshed, and CI GREEN in run 30134865586 (lint + nextest);
