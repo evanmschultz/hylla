@@ -7,11 +7,11 @@ import { EditorView } from "@codemirror/view";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  commitDiffKey,
+  commitDiffContentKey,
   fetchCommitDiff,
   fetchWorkingDiff,
   getCachedDiff,
-  workingDiffKey,
+  workingDiffContentKey,
 } from "./lib/diffCache";
 import {
   buildSharedExtensions,
@@ -103,10 +103,11 @@ function countDiffLines(patch: string): { added: number; removed: number } {
 }
 
 type LoadState =
-  | { kind: "idle" }
-  | { kind: "loading" }
+  | { kind: "idle"; requestKey: string }
+  | { kind: "loading"; requestKey: string }
   | {
       kind: "loaded";
+      requestKey: string;
       originalContent: string;
       modifiedContent: string;
       isBinary: boolean;
@@ -115,64 +116,71 @@ type LoadState =
        * the merge view's deleted-chunk widgets unhighlighted. */
       langExt: Extension | null;
     }
-  | { kind: "error"; message: string };
+  | { kind: "error"; requestKey: string; message: string };
 
-function cacheKey(source: WorkingSource | CommitSource): string {
+function contentKey(source: WorkingSource | CommitSource): string {
   return source.kind === "working"
-    ? workingDiffKey(source.repoRoot, source.path, source.mode)
-    : commitDiffKey(source.repoRoot, source.sha, source.path);
+    ? workingDiffContentKey(
+        source.repoRoot,
+        source.path,
+        source.mode,
+        source.originalPath,
+      )
+    : commitDiffContentKey(
+        source.repoRoot,
+        source.sha,
+        source.path,
+        source.originalPath,
+      );
 }
 
-function loadStateFromCache(source: WorkingSource | CommitSource): LoadState {
-  const hit = getCachedDiff(cacheKey(source));
-  if (!hit) return { kind: "idle" };
+function loadStateFromCache(key: string, path: string): LoadState {
+  const hit = getCachedDiff(key);
+  if (!hit) return { kind: "idle", requestKey: key };
   return {
     kind: "loaded",
+    requestKey: key,
     originalContent: hit.originalContent,
     modifiedContent: hit.modifiedContent,
     isBinary: hit.isBinary,
     fallbackPatch: hit.fallbackPatch,
-    langExt: resolveLanguageSync(source.path)?.ext ?? null,
+    langExt: resolveLanguageSync(path)?.ext ?? null,
   };
 }
 
 export function GitDiffPane({ source, chipLabel, active }: Props) {
   const cmRef = useRef<ReactCodeMirrorRef>(null);
   const themeExt = useEditorThemeExt();
+  const sourceKind = source.kind;
+  const { repoRoot, path, originalPath } = source;
+  const mode = source.kind === "working" ? source.mode : "+";
+  const sha = source.kind === "commit" ? source.sha : "";
+  const requestKey = contentKey(source);
   const [state, setState] = useState<LoadState>(() =>
-    active ? loadStateFromCache(source) : { kind: "idle" },
+    active
+      ? loadStateFromCache(requestKey, path)
+      : { kind: "idle", requestKey },
   );
-
-  const key = cacheKey(source);
 
   useEffect(() => {
     if (!active) return;
-    const cached = loadStateFromCache(source);
+    const cached = loadStateFromCache(requestKey, path);
     if (cached.kind === "loaded") {
       setState(cached);
       return;
     }
     let cancelled = false;
-    setState({ kind: "loading" });
+    setState({ kind: "loading", requestKey });
     const promise =
-      source.kind === "working"
-        ? fetchWorkingDiff(
-            source.repoRoot,
-            source.path,
-            source.mode,
-            source.originalPath,
-          )
-        : fetchCommitDiff(
-            source.repoRoot,
-            source.sha,
-            source.path,
-            source.originalPath,
-          );
-    Promise.all([promise, resolveLanguage(source.path).catch(() => null)])
+      sourceKind === "working"
+        ? fetchWorkingDiff(repoRoot, path, mode, originalPath)
+        : fetchCommitDiff(repoRoot, sha, path, originalPath);
+    Promise.all([promise, resolveLanguage(path).catch(() => null)])
       .then(([res, lang]) => {
         if (cancelled) return;
         setState({
           kind: "loaded",
+          requestKey,
           originalContent: res.originalContent,
           modifiedContent: res.modifiedContent,
           isBinary: res.isBinary,
@@ -184,6 +192,7 @@ export function GitDiffPane({ source, chipLabel, active }: Props) {
         if (cancelled) return;
         setState({
           kind: "error",
+          requestKey,
           message:
             err && typeof err === "object" && "message" in err
               ? String((err as { message: unknown }).message)
@@ -193,12 +202,14 @@ export function GitDiffPane({ source, chipLabel, active }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [active, key, source]);
+  }, [active, requestKey, sourceKind, repoRoot, path, originalPath, mode, sha]);
 
-  const path = source.path;
-  const repoRoot = source.repoRoot;
-  const mode = source.kind === "working" ? source.mode : "+";
-  const loaded = state.kind === "loaded" ? state : null;
+  // State updates happen in passive effects. Fence render output by identity so
+  // a source prop change can never display the previous request's contents for
+  // the intervening commit.
+  const currentState: LoadState =
+    state.requestKey === requestKey ? state : { kind: "idle", requestKey };
+  const loaded = currentState.kind === "loaded" ? currentState : null;
   const originalContent = loaded?.originalContent ?? "";
   const modifiedContent = loaded?.modifiedContent ?? "";
   const isBinary = loaded?.isBinary ?? false;
@@ -232,7 +243,13 @@ export function GitDiffPane({ source, chipLabel, active }: Props) {
   // Cache-hit path only: the diff came from the cache before the language
   // pack was imported. Resolve and reconfigure once the view exists.
   useEffect(() => {
-    if (useFallback || state.kind !== "loaded" || state.langExt) return;
+    if (
+      state.requestKey !== requestKey ||
+      useFallback ||
+      state.kind !== "loaded" ||
+      state.langExt
+    )
+      return;
     let cancelled = false;
     resolveLanguage(path).then((res) => {
       if (cancelled || !res) return;
@@ -241,7 +258,7 @@ export function GitDiffPane({ source, chipLabel, active }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [useFallback, path, state]);
+  }, [useFallback, path, requestKey, state]);
 
   const stats = useMemo(
     () =>
@@ -291,14 +308,14 @@ export function GitDiffPane({ source, chipLabel, active }: Props) {
       </div>
 
       <div className="min-h-0 flex-1 overflow-hidden">
-        {state.kind === "loading" || state.kind === "idle" ? (
+        {currentState.kind === "loading" || currentState.kind === "idle" ? (
           <div className="flex h-full items-center justify-center gap-2 text-[11px] text-muted-foreground">
             <Spinner className="size-3" />
             Loading diff…
           </div>
-        ) : state.kind === "error" ? (
+        ) : currentState.kind === "error" ? (
           <div className="flex h-full items-center justify-center px-6 text-center text-[11.5px] text-destructive">
-            {state.message}
+            {currentState.message}
           </div>
         ) : useFallback ? (
           <ScrollArea className="h-full">

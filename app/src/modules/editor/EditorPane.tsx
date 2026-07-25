@@ -242,6 +242,7 @@ export const EditorPane = memo(
     const pendingLineRef = useRef<number | null>(null);
     const statusRef = useRef(doc.status);
     statusRef.current = doc.status;
+    const readyDocSize = doc.status === "ready" ? doc.size : null;
 
     const applyPendingGoto = useCallback(() => {
       const view = cmRef.current?.view;
@@ -397,7 +398,7 @@ export const EditorPane = memo(
         overrideLanguage || (path.split(".").pop()?.toLowerCase() ?? null);
       languageRef.current = ext;
       if (doc.status !== "ready") return;
-      if (doc.size > SYNTAX_MAX_BYTES) {
+      if (readyDocSize !== null && readyDocSize > SYNTAX_MAX_BYTES) {
         setLangId(null);
         const view = cmRef.current?.view;
         view?.dispatch({ effects: languageCompartment.reconfigure([]) });
@@ -425,7 +426,7 @@ export const EditorPane = memo(
       return () => {
         cancelled = true;
       };
-    }, [path, doc.status, overrideLanguage]);
+    }, [path, doc.status, readyDocSize, overrideLanguage]);
 
     useImperativeHandle(
       ref,
