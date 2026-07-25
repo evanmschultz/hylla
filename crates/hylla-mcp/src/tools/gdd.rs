@@ -1939,9 +1939,10 @@ impl HyllaServer {
     /// - a probe DRIVER failure propagates untouched (nothing was claimed yet).
     ///
     /// Called by every mutating EDIT leg (AFTER [`Self::enforce_write_session`],
-    /// under the SHARED edit guard); NOT by commit/abandon/resume — the
-    /// band-RESOLVING ops, which are exactly the remedies a stale band needs (they
-    /// CLEAR the band's claim so a later re-stranding of the same band re-probes).
+    /// under the operation's GDD guard: SHARED for ordinary legs, EXCLUSIVE for
+    /// delete); NOT by commit/abandon/resume — the band-RESOLVING ops, which are
+    /// exactly the remedies a stale band needs (they CLEAR the band's claim so a
+    /// later re-stranding of the same band re-probes).
     ///
     /// LIMITATION (documented, not silent): the check→claim pair is not atomic
     /// across two CONCURRENT first edits on the SAME already-stranded band — the one
@@ -2052,7 +2053,7 @@ impl HyllaServer {
         // and the `session_clear` below, clearing a pin that no longer protects the
         // band the read saw (leaving a live band registry-unprotected for a rival
         // rebind). The exclusive guard drains + excludes concurrent edits too.
-        let _commit_guard = self.gdd_commit_guard(&artifact).await;
+        let _exclusive_guard = self.gdd_exclusive_guard(&artifact).await;
 
         let state = self
             .storage()
@@ -2139,26 +2140,38 @@ impl HyllaServer {
         let artifact = ArtifactRef::new(&params.artifact_id, &params.branch)?;
         let scope = Scope::Artifact(artifact.clone());
 
-        // SHARED edit guard: excluded during a commit's scan->promote window
-        // (band-race close), but concurrent edits still race each other's CAS.
-        let _edit_guard = self.gdd_edit_guard(&artifact).await;
-
         match params.leg {
-            GraphEditLeg::EditRegion { node_id, new_text } => {
-                self.run_edit_region(scope, node_id, new_text).await
-            }
-            GraphEditLeg::CreateFile { path, content } => {
-                self.run_create_file(scope, artifact, path, content).await
-            }
+            // Delete's graph-first ordering is deliberately asymmetric with the
+            // disk-first edit/create/move legs. It must drain those SHARED legs
+            // before reading/closing rows and hold the EXCLUSIVE guard through
+            // the final hash-rechecked unlink. Otherwise an edit can land bytes
+            // between delete's precheck and close, lose its graph CAS, and leave
+            // file-present/node-closed divergence. Acquire EXCLUSIVE directly;
+            // never take SHARED and attempt an RwLock upgrade.
             GraphEditLeg::DeleteFile {
                 path,
                 expected_raw_hash,
-            } => self.run_delete_file(scope, path, expected_raw_hash).await,
+            } => {
+                let _delete_guard = self.gdd_exclusive_guard(&artifact).await;
+                self.run_delete_file(scope, path, expected_raw_hash).await
+            }
+            // Ordinary file legs retain the SHARED guard: commits/remedies and a
+            // delete exclude them, while edit<->edit concurrency still reaches
+            // bage's region-hash and storage working-band conflict detection.
+            GraphEditLeg::EditRegion { node_id, new_text } => {
+                let _edit_guard = self.gdd_edit_guard(&artifact).await;
+                self.run_edit_region(scope, node_id, new_text).await
+            }
+            GraphEditLeg::CreateFile { path, content } => {
+                let _edit_guard = self.gdd_edit_guard(&artifact).await;
+                self.run_create_file(scope, artifact, path, content).await
+            }
             GraphEditLeg::MoveFile {
                 from,
                 to,
                 expected_raw_hash,
             } => {
+                let _edit_guard = self.gdd_edit_guard(&artifact).await;
                 self.run_move_file(scope, artifact, from, to, expected_raw_hash)
                     .await
             }
@@ -3970,7 +3983,7 @@ impl HyllaServer {
         outcome
     }
 
-    /// The per-`(artifact_id, branch)` edit-vs-commit RwLock
+    /// The per-`(artifact_id, branch)` edit-vs-exclusive-operation RwLock
     /// ([`crate::HyllaServer::gdd_write_locks`]), lazily created. The outer map
     /// lock is a tiny sync section (entry lookup only); a poisoned map recovers
     /// its inner value (map ops never panic, so poison carries no broken
@@ -3984,9 +3997,10 @@ impl HyllaServer {
         map.entry(key).or_default().clone()
     }
 
-    /// SHARED edit guard: a mutating GDD leg holds this for its whole body.
-    /// Concurrent edits share it (still racing each other's region_hash/
-    /// working-band CAS), but a commit's EXCLUSIVE guard drains + excludes them.
+    /// SHARED edit guard: ordinary mutating GDD legs hold this for their whole
+    /// bodies. Concurrent edits share it (still racing each other's region_hash /
+    /// working-band CAS), but delete, commit, resume, and abandon take the
+    /// EXCLUSIVE side and drain + exclude them.
     async fn gdd_edit_guard(
         &self,
         artifact: &ArtifactRef,
@@ -3994,10 +4008,11 @@ impl HyllaServer {
         self.gdd_write_lock(artifact).read_owned().await
     }
 
-    /// EXCLUSIVE commit guard: `run_gdd_commit` holds this across its
-    /// scan->git->promote critical section, so no edit lands an open working row
-    /// in the band between the path scan and `promote_working` (band-race close).
-    async fn gdd_commit_guard(
+    /// EXCLUSIVE operation guard: delete holds it across graph-close -> unlink;
+    /// `run_gdd_commit` across scan -> git -> promote; and resume/abandon across
+    /// their band-resolving critical sections. No ordinary shared edit can land
+    /// inside any of those asymmetric windows.
+    async fn gdd_exclusive_guard(
         &self,
         artifact: &ArtifactRef,
     ) -> tokio::sync::OwnedRwLockWriteGuard<()> {
@@ -4045,12 +4060,13 @@ impl HyllaServer {
         // arms on a degenerate first-write commit, whose failure it then clears.
         let session_pin = self.enforce_write_session(&artifact).await?;
 
-        // Band-race close (sol MAJOR): hold the EXCLUSIVE commit guard for the
+        // Band-race close (sol MAJOR): hold the EXCLUSIVE operation guard for the
         // WHOLE scan->git->promote critical section, so no concurrent edit can
         // land an open working row in this band between the path scan and
-        // `promote_working` (which re-stamps ALL open band rows). Mutating edit
-        // legs take the SHARED side, so they drain out and stay excluded here.
-        let _commit_guard = self.gdd_commit_guard(&artifact).await;
+        // `promote_working` (which re-stamps ALL open band rows). Ordinary
+        // non-delete edit legs take the SHARED side, so they drain out and stay
+        // excluded here; delete queues on this same EXCLUSIVE side.
+        let _exclusive_guard = self.gdd_exclusive_guard(&artifact).await;
 
         // Fail-loud: an EXPLICIT signature is mandatory (commit_as, never
         // commit()), so an unset identity rejects rather than stamping a default.
@@ -4333,7 +4349,7 @@ impl HyllaServer {
     ///
     /// Gate order mirrors every write leg: [`Self::enforce_write_session`]
     /// (authority + session-identity registry — a rival identity cannot discard
-    /// another session's band) FIRST, then the EXCLUSIVE commit guard held over
+    /// another session's band) FIRST, then the EXCLUSIVE operation guard held over
     /// the WHOLE restore->abandon window (band-race close: no concurrent edit
     /// lands an open row between the scan and the band wipe), then
     /// [`Self::trust_gate`] (decision only — abandon DISCARDS, never TOFU-binds a
@@ -4374,10 +4390,10 @@ impl HyllaServer {
         // for a degenerate first-write abandon aborted mid-flight.
         let _session_pin = self.enforce_write_session(&artifact).await?;
 
-        // Hold the EXCLUSIVE commit guard across the whole restore->abandon window
+        // Hold the EXCLUSIVE operation guard across the whole restore->abandon window
         // (band-race close, mirroring `run_gdd_commit`): no concurrent edit lands
         // an open working row in the band between the path scan and the wipe.
-        let _commit_guard = self.gdd_commit_guard(&artifact).await;
+        let _exclusive_guard = self.gdd_exclusive_guard(&artifact).await;
 
         // Trust DECISION on the repo root (fail-closed on untrusted). Abandon takes
         // NO reserve/TOFU bind — it discards, never establishes a first-write pin —
@@ -4398,8 +4414,9 @@ impl HyllaServer {
         // with ZERO restore/abandon. HEAD-aware, so the retry after such a crash is
         // truly RESUMABLE (U4 findings 3+4). REMOVE paths are checked too.
         //
-        // F7 (residual, AF-note): this is a check-then-use pair — the `_commit_guard`
-        // is PROCESS-LOCAL and cannot bind a NON-Hylla writer, so a foreign write
+        // F7 (residual, AF-note): this is a check-then-use pair — the
+        // `_exclusive_guard` is PROCESS-LOCAL and cannot bind a NON-Hylla writer,
+        // so a foreign write
         // landing in the verify->restore window is still clobbered despite this
         // gate. That is the ratified external-writer residual (GDD targets
         // TRUSTED, dev-owned repos ONLY; external-commit detection is the roadmap
@@ -10063,12 +10080,11 @@ mod tests {
     /// Divergence invariant under a delete racing a same-file edit: whatever the
     /// outcome, the file's on-disk presence EQUALS the node's open-at-HEAD state —
     /// never a stranded unlink with an orphaned open node, and never a closed node
-    /// with the bytes still on disk. The graph close runs BEFORE the disk unlink,
-    /// so a rejected delete graph-write (the edit won the working-band CAS, or the
-    /// edit changed the bytes so the drift gate rejects) leaves the file PRESENT
-    /// and the node OPEN; a winning delete closes the node THEN unlinks. The
-    /// invariant holds regardless of which leg wins, so the assertion is
-    /// race-outcome-independent.
+    /// with the bytes still on disk. Delete takes the artifact's EXCLUSIVE GDD
+    /// guard while edit takes the SHARED side, so their whole dual-write legs are
+    /// linearly ordered. Edit-first means delete sees drift and leaves file+node
+    /// present/open; delete-first means edit reads only after close+unlink and
+    /// rejects. The assertion is therefore race-outcome-independent.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn tools_gdd_delete_racing_edit_never_diverges() {
         let dir = tempfile::tempdir().unwrap();
@@ -10115,7 +10131,27 @@ mod tests {
                     .await
             })
         };
-        let (_d, _e) = tokio::join!(del, edt);
+        let (d, e) = tokio::join!(del, edt);
+        let d = d.expect("delete task joins");
+        let e = e.expect("edit task joins");
+        let wins = [d.is_ok(), e.is_ok()].into_iter().filter(|ok| *ok).count();
+        assert_eq!(
+            wins, 1,
+            "exclusive delete vs shared edit has exactly one successful leg: delete={d:?} edit={e:?}"
+        );
+        let loser = d
+            .as_ref()
+            .err()
+            .or_else(|| e.as_ref().err())
+            .expect("exactly one leg loses");
+        assert!(
+            matches!(
+                loser,
+                GddToolError::Drift { .. }
+                    | GddToolError::Storage(StorageError::NodeNotFound { .. })
+            ),
+            "loser is the expected linearized drift/not-found reject, got {loser}"
+        );
 
         // The anti-divergence invariant: bytes-present iff node-open. No stranded
         // state on either the winning or the rejected path.
@@ -10125,6 +10161,69 @@ mod tests {
             file_present, node_open,
             "delete/edit race left divergence: file_present={file_present} node_open={node_open}"
         );
+    }
+
+    /// The dispatch-level lock contract is deterministic, not merely inferred
+    /// from a scheduler-dependent race: while an ordinary same-artifact edit guard
+    /// is held, delete cannot enter its graph/disk body. Releasing the shared guard
+    /// lets the queued delete close+unlink normally.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tools_gdd_delete_waits_for_same_artifact_shared_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.go");
+        let path_str = path.to_str().unwrap().to_string();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact)
+            .segment(path_str.as_str())
+            .build();
+        let server = empty_server(ScopeBinding::unrestricted()).await;
+
+        create(&server, &artifact, &path_str, SRC).await;
+        let held_shared = server.gdd_edit_guard(&artifact).await;
+        let started = Arc::new(tokio::sync::Barrier::new(2));
+        let mut delete = {
+            let server = server.clone();
+            let artifact = artifact.clone();
+            let path_str = path_str.clone();
+            let started = started.clone();
+            tokio::spawn(async move {
+                started.wait().await;
+                server
+                    .run_graph_edit(params(
+                        &artifact,
+                        GraphEditLeg::DeleteFile {
+                            path: path_str,
+                            expected_raw_hash: RAW_HASH.to_string(),
+                        },
+                    ))
+                    .await
+            })
+        };
+        started.wait().await;
+
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(25), &mut delete)
+                .await
+                .is_err(),
+            "delete must remain queued behind the held same-artifact shared guard"
+        );
+        assert!(path.exists(), "queued delete has not touched disk");
+        assert!(
+            server.storage().get_node(&scope, &id).await.is_ok(),
+            "queued delete has not closed the graph node"
+        );
+
+        drop(held_shared);
+        delete
+            .await
+            .expect("delete task joins")
+            .expect("delete succeeds after shared guard releases");
+        assert!(!path.exists(), "released delete unlinks the file");
+        assert!(matches!(
+            server.storage().get_node(&scope, &id).await,
+            Err(StorageError::NodeNotFound { .. })
+        ));
     }
 
     /// `delete_file` with the matching raw_hash unlinks the file AND closes its

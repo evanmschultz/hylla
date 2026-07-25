@@ -324,19 +324,26 @@ pub struct HyllaServer {
     /// config-resolved `gdd.commit_*` keys when set; read-only / non-committing
     /// servers (and a serve with the keys unset) leave it `None`.
     commit_identity: Option<CommitIdentity>,
-    /// Per-`(artifact_id, branch)` GDD edit-vs-commit gate. Every mutating GDD
-    /// leg (`run_graph_edit`, `run_add_node`/`_edge`/`_remove_edge`/
-    /// `_update_metadata`) takes the SHARED (read) side; `run_gdd_commit`'s
-    /// scan->git->promote critical section takes the EXCLUSIVE (write) side. WHY
-    /// a RwLock, not a plain Mutex: `promote_working` re-stamps ALL open band-N
-    /// rows in one txn, but the commit scans the staged path set + builds the git
-    /// tree BEFORE that txn — a concurrent edit landing an open working row in
-    /// band N inside that window would be promoted under a git tree lacking its
-    /// bytes (graph<->git desync, sol band-race MAJOR). The exclusive commit side
-    /// drains + excludes edits, closing the window; the SHARED edit side keeps
-    /// concurrent edits racing each other so their region_hash/working-band CAS
-    /// still surfaces same-region conflicts (a plain Mutex would serialize edits
-    /// too, silently turning a would-be conflict-reject into last-writer-wins).
+    /// Per-`(artifact_id, branch)` GDD edit-vs-exclusive-operation gate. Ordinary
+    /// mutating legs (`edit_region`, `create_file`, `move_file`,
+    /// `run_add_node`/`_edge`/`_remove_edge`/`_update_metadata`) take the SHARED
+    /// (read) side. `delete_file` takes the EXCLUSIVE (write) side for its entire
+    /// graph-close -> disk-unlink leg: without draining concurrent disk-first
+    /// edits, an edit can land bytes after delete's hash precheck, lose its graph
+    /// CAS to the delete close, and leave a present file behind a closed node.
+    /// `run_gdd_commit` and the band-resolving remedies also take the EXCLUSIVE
+    /// side across their critical sections.
+    ///
+    /// WHY a RwLock, not a plain Mutex: `promote_working` re-stamps ALL open
+    /// band-N rows in one txn, but the commit scans the staged path set + builds
+    /// the git tree BEFORE that txn — a concurrent edit landing an open working
+    /// row in band N inside that window would be promoted under a git tree lacking
+    /// its bytes (graph<->git desync, sol band-race MAJOR). The exclusive side
+    /// drains + excludes edits, closing both that window and delete's asymmetric
+    /// graph/disk window; the SHARED edit side keeps non-delete edits racing each
+    /// other so their region_hash/working-band CAS still surfaces same-region
+    /// conflicts (a plain Mutex would serialize edits too, silently turning a
+    /// would-be conflict-reject into last-writer-wins).
     /// Keyed so distinct artifacts stay parallel; `Arc` so every per-connection
     /// `Clone` shares ONE lock map. INVARIANT (SCOPE: this `HyllaServer` process
     /// and its per-connection clones — the ratified deployment is ONE stdio
