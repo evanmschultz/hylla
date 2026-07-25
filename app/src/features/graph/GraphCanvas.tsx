@@ -11,7 +11,7 @@ import { Graph } from "@cosmos.gl/graph";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SearchPane } from "./SearchPane";
 import { useGraphStore } from "./store";
-import { type CosmosInput, toCosmos } from "./toCosmos";
+import { type CosmosInput, toCosmos, visiblePointIndex } from "./toCosmos";
 import type { HyllaGraph } from "./toGraphology";
 import { useFold } from "./useFold";
 
@@ -22,6 +22,8 @@ const FOCUS_SCALE = 3;
  * a browser-recognized second click can reach the canvas and fold the node. */
 const CLICK_DISCRIMINATION_MS = 500;
 const MOBILE_DETAIL_QUERY = "(max-width: 767px)";
+/** Bounds real-mouse verification after Cosmos GPU-samples visible/topmost points. */
+const DEV_PICK_CANDIDATE_LIMIT = 12;
 
 interface CameraState {
   x: number;
@@ -40,6 +42,30 @@ interface CameraProbe {
   userDriven: boolean;
 }
 
+type Rgba = [number, number, number, number];
+
+interface PointStyleSample {
+  id: string;
+  index: number;
+  color: Rgba;
+}
+
+interface LinkStyleSample {
+  index: number;
+  color: Rgba;
+}
+
+interface SelectionStyleProbe {
+  pointColorCount: number;
+  linkCount: number;
+  linkColorCount: number;
+  selected: PointStyleSample;
+  neighbor: PointStyleSample | null;
+  unrelated: PointStyleSample | null;
+  incidentLink: LinkStyleSample | null;
+  unrelatedLink: LinkStyleSample | null;
+}
+
 interface HyllaCosmosSeam {
   readonly ready: boolean;
   readonly nodeCount: number;
@@ -47,8 +73,15 @@ interface HyllaCosmosSeam {
   /** Semantic ID whose index Cosmos most recently accepted as focused. */
   readonly focusedNodeId: string | null;
   hasChildren(id: string): boolean;
+  hasVisibleNeighbor(id: string): boolean;
+  getVisiblePointCandidates(
+    requirement: "connected" | "foldable",
+  ): readonly { id: string; x: number; y: number }[];
   getCamera(): CameraState;
+  getPointIndex(id: string): number | null;
+  getPointPosition(id: string): { x: number; y: number } | null;
   getPointScreenPosition(id: string): { x: number; y: number } | null;
+  readSelectionStyle(id: string): SelectionStyleProbe | null;
   armCameraProbe(action: string): void;
   readCameraProbe(): CameraProbe | null;
 }
@@ -65,15 +98,46 @@ function loadProjection(cosmos: Graph, input: CosmosInput): void {
   cosmos.setPointColors(input.pointColors);
   cosmos.setPointSizes(input.pointSizes);
   cosmos.setLinks(input.links);
+  cosmos.setLinkColors(input.linkColors);
   cosmos.render(undefined, 0);
 }
 
 /** Fold/style refresh that deliberately preserves Cosmos's live GPU positions. */
-function updateProjection(cosmos: Graph, input: CosmosInput): void {
+export function updateProjection(
+  cosmos: Pick<
+    Graph,
+    "setPointColors" | "setPointSizes" | "setLinks" | "setLinkColors" | "render"
+  >,
+  input: CosmosInput,
+): void {
   cosmos.setPointColors(input.pointColors);
   cosmos.setPointSizes(input.pointSizes);
   cosmos.setLinks(input.links);
+  cosmos.setLinkColors(input.linkColors);
   cosmos.render(undefined, 0);
+}
+
+/** Applies visible-only Cosmos focus and returns the semantic id it accepted. */
+export function applySelectionFocus(
+  cosmos: Pick<Graph, "setConfigPartial">,
+  input: CosmosInput,
+  selection: string | null,
+): string | null {
+  const focusedPointIndex = visiblePointIndex(input, selection);
+  cosmos.setConfigPartial({ focusedPointIndex });
+  return focusedPointIndex === undefined ? null : selection;
+}
+
+/** Copies one renderer RGBA tuple into the data-only DEV probe. */
+function colorAt(colors: Float32Array, index: number): Rgba | null {
+  const offset = index * 4;
+  if (offset + 3 >= colors.length) return null;
+  return [
+    colors[offset],
+    colors[offset + 1],
+    colors[offset + 2],
+    colors[offset + 3],
+  ];
 }
 
 export function GraphCanvas({
@@ -100,8 +164,8 @@ export function GraphCanvas({
   const selection = useGraphStore((state) => state.selection);
   const fold = useFold(graph);
   const input = useMemo(
-    () => toCosmos(graph, fold.hidden),
-    [graph, fold.hidden],
+    () => toCosmos(graph, fold.hidden, selection),
+    [graph, fold.hidden, selection],
   );
   inputRef.current = input;
 
@@ -346,15 +410,14 @@ export function GraphCanvas({
       readyGeneration === 0
     )
       return;
-    const focusedPointIndex =
-      selection === null ? undefined : input.idToIndex.get(selection);
-    cosmos.setConfigPartial({ focusedPointIndex });
-    focusedNodeRef.current = focusedPointIndex === undefined ? null : selection;
+    focusedNodeRef.current = applySelectionFocus(cosmos, input, selection);
   }, [input, readyGeneration, selection]);
 
   const focusNode = useCallback((id: string): boolean => {
     const cosmos = cosmosRef.current;
-    const index = inputRef.current?.idToIndex.get(id);
+    const currentInput = inputRef.current;
+    const index =
+      currentInput === null ? undefined : visiblePointIndex(currentInput, id);
     if (!cosmos?.isReady || !projectionReadyRef.current || index === undefined)
       return false;
     cosmos.zoomToPointByIndex(
@@ -440,8 +503,86 @@ export function GraphCanvas({
       hasChildren(id) {
         return graph.hasNode(id) && graph.getNodeAttribute(id, "hasChildren");
       },
+      hasVisibleNeighbor(id) {
+        const currentInput = inputRef.current;
+        return (
+          currentInput !== null &&
+          graph.hasNode(id) &&
+          graph
+            .neighbors(id)
+            .some(
+              (neighbor) =>
+                visiblePointIndex(currentInput, neighbor) !== undefined,
+            )
+        );
+      },
+      getVisiblePointCandidates(requirement) {
+        const cosmos = cosmosRef.current;
+        const currentInput = inputRef.current;
+        const host = hostRef.current;
+        if (
+          !cosmos?.isReady ||
+          !projectionReadyRef.current ||
+          currentInput === null ||
+          host === null
+        )
+          return [];
+        const bounds = host.getBoundingClientRect();
+        const candidates: { id: string; x: number; y: number }[] = [];
+        // Cosmos resolves one currently visible point per screen-space sampling
+        // cell on the GPU. Unlike scanning every CPU position, these entries
+        // reflect the live camera and the renderer's draw-order winner.
+        const sampledPoints = cosmos.getSampledPointPositionsMap();
+        for (const [index, position] of sampledPoints) {
+          if (candidates.length >= DEV_PICK_CANDIDATE_LIMIT) break;
+          const id = currentInput.indexToId[index];
+          if (
+            id === undefined ||
+            visiblePointIndex(currentInput, id) !== index ||
+            !graph.hasNode(id)
+          )
+            continue;
+          const matches =
+            requirement === "foldable"
+              ? graph.getNodeAttribute(id, "hasChildren")
+              : graph
+                  .neighbors(id)
+                  .some(
+                    (neighbor) =>
+                      visiblePointIndex(currentInput, neighbor) !== undefined,
+                  );
+          if (!matches) continue;
+          const [x, y] = cosmos.spaceToScreenPosition(position);
+          if (
+            x >= bounds.width * 0.18 &&
+            x <= bounds.width * 0.72 &&
+            y >= bounds.height * 0.25 &&
+            y <= bounds.height * 0.78
+          ) {
+            candidates.push({ id, x: bounds.x + x, y: bounds.y + y });
+          }
+        }
+        return candidates;
+      },
       getCamera() {
         return { ...cameraRef.current };
+      },
+      getPointIndex(id) {
+        return inputRef.current?.idToIndex.get(id) ?? null;
+      },
+      getPointPosition(id) {
+        const cosmos = cosmosRef.current;
+        const index = inputRef.current?.idToIndex.get(id);
+        if (
+          !cosmos?.isReady ||
+          !projectionReadyRef.current ||
+          index === undefined
+        )
+          return null;
+        const positions = cosmos.getPointPositions();
+        const x = positions[index * 2];
+        const y = positions[index * 2 + 1];
+        return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
       },
       getPointScreenPosition(id) {
         const cosmos = cosmosRef.current;
@@ -459,6 +600,83 @@ export function GraphCanvas({
         const [screenX, screenY] = cosmos.spaceToScreenPosition([x, y]);
         if (!Number.isFinite(screenX) || !Number.isFinite(screenY)) return null;
         return { x: screenX, y: screenY };
+      },
+      readSelectionStyle(id) {
+        const cosmos = cosmosRef.current;
+        const currentInput = inputRef.current;
+        if (
+          !cosmos?.isReady ||
+          !projectionReadyRef.current ||
+          currentInput === null ||
+          !graph.hasNode(id)
+        )
+          return null;
+        const selectedIndex = visiblePointIndex(currentInput, id);
+        if (selectedIndex === undefined) return null;
+        const pointColors = cosmos.getPointColors();
+        const linkColors = cosmos.getLinkColors();
+        const selectedColor = colorAt(pointColors, selectedIndex);
+        if (selectedColor === null) return null;
+
+        const neighbors = new Set(graph.neighbors(id));
+        let neighborId: string | null = null;
+        for (const candidate of neighbors) {
+          if (visiblePointIndex(currentInput, candidate) !== undefined) {
+            neighborId = candidate;
+            break;
+          }
+        }
+        let unrelatedId: string | null = null;
+        graph.forEachNode((candidate) => {
+          if (
+            unrelatedId === null &&
+            candidate !== id &&
+            !neighbors.has(candidate) &&
+            visiblePointIndex(currentInput, candidate) !== undefined
+          ) {
+            unrelatedId = candidate;
+          }
+        });
+
+        const pointSample = (
+          sampleId: string | null,
+        ): PointStyleSample | null => {
+          if (sampleId === null) return null;
+          const index = visiblePointIndex(currentInput, sampleId);
+          if (index === undefined) return null;
+          const color = colorAt(pointColors, index);
+          return color === null ? null : { id: sampleId, index, color };
+        };
+
+        let incidentLink: LinkStyleSample | null = null;
+        let unrelatedLink: LinkStyleSample | null = null;
+        for (
+          let linkIndex = 0;
+          linkIndex < currentInput.linkCount;
+          linkIndex += 1
+        ) {
+          const source = currentInput.links[linkIndex * 2];
+          const target = currentInput.links[linkIndex * 2 + 1];
+          const color = colorAt(linkColors, linkIndex);
+          if (color === null) continue;
+          if (source === selectedIndex || target === selectedIndex) {
+            incidentLink ??= { index: linkIndex, color };
+          } else {
+            unrelatedLink ??= { index: linkIndex, color };
+          }
+          if (incidentLink !== null && unrelatedLink !== null) break;
+        }
+
+        return {
+          pointColorCount: pointColors.length,
+          linkCount: currentInput.linkCount,
+          linkColorCount: linkColors.length,
+          selected: { id, index: selectedIndex, color: selectedColor },
+          neighbor: pointSample(neighborId),
+          unrelated: pointSample(unrelatedId),
+          incidentLink,
+          unrelatedLink,
+        };
       },
       armCameraProbe(action) {
         cancelCameraProbeFrames();

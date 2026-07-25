@@ -32,7 +32,23 @@ interface CosmosSeam {
   readonly hoveredNodeId: string | null;
   readonly focusedNodeId: string | null;
   hasChildren(id: string): boolean;
+  hasVisibleNeighbor(id: string): boolean;
+  getVisiblePointCandidates(
+    requirement: "connected" | "foldable",
+  ): readonly { id: string; x: number; y: number }[];
   getCamera(): { x: number; y: number; k: number };
+  getPointIndex(id: string): number | null;
+  getPointPosition(id: string): { x: number; y: number } | null;
+  readSelectionStyle(id: string): {
+    pointColorCount: number;
+    linkCount: number;
+    linkColorCount: number;
+    selected: { id: string; index: number; color: number[] };
+    neighbor: { id: string; index: number; color: number[] } | null;
+    unrelated: { id: string; index: number; color: number[] } | null;
+    incidentLink: { index: number; color: number[] } | null;
+    unrelatedLink: { index: number; color: number[] } | null;
+  } | null;
 }
 type CosmosWindow = Window & { __hyllaCosmos?: CosmosSeam };
 
@@ -49,6 +65,25 @@ async function awaitCosmosReady(page: Page): Promise<void> {
 async function hudCount(page: Page, testid: string): Promise<number> {
   const t = (await page.getByTestId(testid).textContent()) ?? "";
   return Number(/:\s*(\d+)/.exec(t)?.[1] ?? "NaN");
+}
+
+/** Snapshots live renderer identity/layout invariants for one semantic id. */
+async function livePointInvariant(
+  page: Page,
+  id: string,
+): Promise<{
+  nodeCount: number;
+  index: number | null;
+  position: { x: number; y: number } | null;
+}> {
+  return page.evaluate((nodeId) => {
+    const seam = (window as unknown as CosmosWindow).__hyllaCosmos;
+    return {
+      nodeCount: seam?.nodeCount ?? -1,
+      index: seam?.getPointIndex(nodeId) ?? null,
+      position: seam?.getPointPosition(nodeId) ?? null,
+    };
+  }, id);
 }
 
 /** Cosmos hover picking is throttled four frames; five binds id to this point. */
@@ -71,6 +106,7 @@ async function scanForNode(
   page: Page,
   box: { x: number; y: number; width: number; height: number },
   needChildren = false,
+  needVisibleNeighbor = false,
 ): Promise<{ id: string; sx: number; sy: number } | null> {
   for (let gy = 0.25; gy <= 0.75; gy += 0.05) {
     for (let gx = 0.15; gx <= 0.85; gx += 0.025) {
@@ -94,8 +130,53 @@ async function scanForNode(
         );
         if (!has) continue;
       }
+      if (needVisibleNeighbor) {
+        const has = await page.evaluate(
+          (id) =>
+            (window as unknown as CosmosWindow).__hyllaCosmos?.hasVisibleNeighbor(
+              id,
+            ) ?? false,
+          hn,
+        );
+        if (!has) continue;
+      }
       return { id: hn, sx, sy };
     }
+  }
+  return null;
+}
+
+/** Uses the live renderer's public coordinate transform for one connected pick. */
+async function pickSeamNode(
+  page: Page,
+  requirement: "connected" | "foldable",
+): Promise<{ id: string; sx: number; sy: number } | null> {
+  const candidates = await page.evaluate(
+    (needed) =>
+      (window as unknown as CosmosWindow).__hyllaCosmos?.getVisiblePointCandidates(
+        needed,
+      ) ?? [],
+    requirement,
+  );
+  for (const target of candidates) {
+    await page.mouse.move(target.x, target.y);
+    await awaitHoverPick(page);
+    const hovered = await page.evaluate(
+      () =>
+        (window as unknown as CosmosWindow).__hyllaCosmos?.hoveredNodeId ??
+        null,
+    );
+    if (hovered === null) continue;
+    const matches = await page.evaluate(
+      ({ id, needed }) => {
+        const seam = (window as unknown as CosmosWindow).__hyllaCosmos;
+        return needed === "foldable"
+          ? (seam?.hasChildren(id) ?? false)
+          : (seam?.hasVisibleNeighbor(id) ?? false);
+      },
+      { id: hovered, needed: requirement },
+    );
+    if (matches) return { id: hovered, sx: target.x, sy: target.y };
   }
   return null;
 }
@@ -169,9 +250,29 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     const rootBox = await root.boundingBox();
     expect(rootBox).not.toBeNull();
     if (!rootBox) return;
-    const pick = await scanForNode(page, rootBox);
-    expect(pick, "a hoverable node must be found on the canvas").not.toBeNull();
+    const pick = await pickSeamNode(page, "connected");
+    expect(
+      pick,
+      "a hoverable node with an immediate neighbor must be found",
+    ).not.toBeNull();
     if (!pick) return;
+
+    const invariantBefore = await livePointInvariant(page, pick.id);
+    const initialNeutralStyle = await page.evaluate(
+      (id) =>
+        (window as unknown as CosmosWindow).__hyllaCosmos?.readSelectionStyle(
+          id,
+        ) ?? null,
+      pick.id,
+    );
+    expect(initialNeutralStyle).not.toBeNull();
+    expect(initialNeutralStyle?.linkColorCount).toBe(
+      (initialNeutralStyle?.linkCount ?? 0) * 4,
+    );
+    expect(initialNeutralStyle?.incidentLink).not.toBeNull();
+    expect(initialNeutralStyle?.unrelatedLink).not.toBeNull();
+    expect(initialNeutralStyle?.incidentLink?.color[3]).toBeCloseTo(0.42);
+    expect(initialNeutralStyle?.unrelatedLink?.color[3]).toBeCloseTo(0.42);
 
     await page.mouse.click(pick.sx, pick.sy);
 
@@ -199,6 +300,41 @@ test.describe("graph canvas render + nav (live devserver)", () => {
         { timeout: 8_000 },
       )
       .toBe(pick.id);
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            (id) =>
+              (window as unknown as CosmosWindow).__hyllaCosmos
+                ?.readSelectionStyle(id)?.unrelated?.color[3] ?? -1,
+            pick.id,
+          ),
+        { timeout: 8_000 },
+      )
+      .toBeCloseTo(0.12);
+    const selectedStyle = await page.evaluate(
+      (id) =>
+        (window as unknown as CosmosWindow).__hyllaCosmos?.readSelectionStyle(
+          id,
+        ) ?? null,
+      pick.id,
+    );
+    expect(selectedStyle).not.toBeNull();
+    expect(selectedStyle?.pointColorCount).toBe(
+      invariantBefore.nodeCount * 4,
+    );
+    expect(selectedStyle?.linkColorCount).toBe(
+      (selectedStyle?.linkCount ?? 0) * 4,
+    );
+    expect(selectedStyle?.selected.color[3]).toBe(1);
+    expect(selectedStyle?.neighbor?.color[3]).toBe(1);
+    expect(selectedStyle?.unrelated?.color[3]).toBeCloseTo(0.12);
+    expect(selectedStyle?.incidentLink).not.toBeNull();
+    expect(selectedStyle?.unrelatedLink).not.toBeNull();
+    expect(selectedStyle?.incidentLink?.color[3] ?? 0).toBeGreaterThan(
+      selectedStyle?.unrelatedLink?.color[3] ?? 1,
+    );
+    expect(await livePointInvariant(page, pick.id)).toEqual(invariantBefore);
 
     // Click empty stage → selection clears. Target the TOP-CENTER edge: with a
     // selection active the FE1d detail panel overlays the RIGHT edge (DL-29 FC2
@@ -223,6 +359,31 @@ test.describe("graph canvas render + nav (live devserver)", () => {
         { timeout: 8_000 },
       )
       .toBeNull();
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            (id) =>
+              (window as unknown as CosmosWindow).__hyllaCosmos
+                ?.readSelectionStyle(id)?.unrelated?.color[3] ?? -1,
+            pick.id,
+          ),
+        { timeout: 8_000 },
+      )
+      .toBe(1);
+    const neutralStyle = await page.evaluate(
+      (id) =>
+        (window as unknown as CosmosWindow).__hyllaCosmos?.readSelectionStyle(
+          id,
+        ) ?? null,
+      pick.id,
+    );
+    expect(neutralStyle?.selected.color[3]).toBe(1);
+    expect(neutralStyle?.neighbor?.color[3]).toBe(1);
+    expect(neutralStyle?.unrelated?.color[3]).toBe(1);
+    expect(neutralStyle?.incidentLink?.color[3]).toBeCloseTo(0.42);
+    expect(neutralStyle?.unrelatedLink?.color[3]).toBeCloseTo(0.42);
+    expect(await livePointInvariant(page, pick.id)).toEqual(invariantBefore);
     await expect(
       page.locator('[role="alert"], [data-tone="error"]'),
     ).toHaveCount(0);
@@ -371,16 +532,14 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     const rootBox = await root.boundingBox();
     expect(rootBox).not.toBeNull();
     if (!rootBox) return;
-    // Scan the LEFT ~70% only: the overlay panel covers the right edge post-
-    // select, so a node there could be occluded — the fix keeps LEFT nodes put.
-    const leftBox = { ...rootBox, width: rootBox.width * 0.72 };
-    const foldable = await scanForNode(page, leftBox, true);
+    const foldable = await pickSeamNode(page, "foldable");
     expect(
       foldable,
       "corpus must expose a foldable node in the left canvas",
     ).not.toBeNull();
     if (!foldable) return;
 
+    const invariantBefore = await livePointInvariant(page, foldable.id);
     // Single-click selects → the panel opens as an OVERLAY (canvas unchanged).
     await page.mouse.click(foldable.sx, foldable.sy);
     await expect
@@ -396,14 +555,23 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     // Canvas width is UNCHANGED by the select (the whole point — node coords stable).
     const afterBox = await root.boundingBox();
     expect(afterBox?.width).toBeCloseTo(rootBox.width, 0);
+    expect(await livePointInvariant(page, foldable.id)).toEqual(
+      invariantBefore,
+    );
 
     // Fold the SAME pixel, then expand the SAME pixel — both must land the node.
     await page.mouse.dblclick(foldable.sx, foldable.sy);
     await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(1);
     expect(await hudCount(page, "graph-hidden-count")).toBeGreaterThan(0);
+    expect(await livePointInvariant(page, foldable.id)).toEqual(
+      invariantBefore,
+    );
     await page.mouse.dblclick(foldable.sx, foldable.sy);
     await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(0);
     await expect.poll(async () => hudCount(page, "graph-hidden-count")).toBe(0);
+    expect(await livePointInvariant(page, foldable.id)).toEqual(
+      invariantBefore,
+    );
 
     await expect(
       page.locator('[role="alert"], [data-tone="error"]'),

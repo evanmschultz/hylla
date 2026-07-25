@@ -14,6 +14,8 @@
  *   - `setPointColors(pointColors: Float32Array)` — "[r1, g1, b1, a1, …]", RGBA
  *     channels each 0–1.
  *   - `setPointSizes(pointSizes: Float32Array)` — "[size1, size2, …, sizen]".
+ *   - `setLinkColors(linkColors: Float32Array)` — one RGBA tuple per emitted
+ *     link, in the exact same order as `setLinks`.
  * (dist/config.d.ts: `pointDefaultSize` default `4`, `pointDefaultColor`
  * '#b3b3b3'; layout determinism seed = `randomSeed?: number | string`.)
  *
@@ -38,10 +40,30 @@ import type { HyllaGraph } from "./toGraphology";
 
 /** RGBA (0–1 per channel) for a normal point — mirrors cosmos.gl's
  * `pointDefaultColor` '#b3b3b3' (0xb3/0xff ≈ 0.702) so unstyled == default. */
-const COLOR_BASE: readonly [number, number, number, number] = [0.702, 0.702, 0.702, 1];
+const COLOR_BASE: readonly [number, number, number, number] = [
+  0.702, 0.702, 0.702, 1,
+];
 /** RGBA for an enriched point (a grounded summary exists) — green tint so the
  * enrichment frontier reads at a glance without a per-frame reducer. */
-const COLOR_ENRICHED: readonly [number, number, number, number] = [0.4, 0.8, 0.55, 1];
+const COLOR_ENRICHED: readonly [number, number, number, number] = [
+  0.4, 0.8, 0.55, 1,
+];
+/** Selected point accent. Immediate neighbors retain their semantic base tint. */
+const COLOR_SELECTED: readonly [number, number, number, number] = [
+  0.35, 0.72, 1, 1,
+];
+/** Alpha for visible points outside the selected node's immediate neighborhood. */
+const UNRELATED_POINT_ALPHA = 0.12;
+/** Neutral, selected-incident, and unrelated link RGBA values. */
+const COLOR_LINK_BASE: readonly [number, number, number, number] = [
+  0.4, 0.4, 0.4, 0.42,
+];
+const COLOR_LINK_INCIDENT: readonly [number, number, number, number] = [
+  0.35, 0.72, 1, 0.95,
+];
+const COLOR_LINK_UNRELATED: readonly [number, number, number, number] = [
+  0.4, 0.4, 0.4, 0.07,
+];
 
 /**
  * Cosmos.gl render inputs projected from a {@link HyllaGraph}, plus the
@@ -58,6 +80,9 @@ export interface CosmosInput {
   /** `setLinks` payload — flat index pairs `[src0,tgt0,src1,tgt1,…]`, length
    * `2*linkCount`; links touching a hidden endpoint are excluded. */
   readonly links: Float32Array;
+  /** `setLinkColors` payload - one RGBA tuple per emitted link, length
+   * `4*linkCount`, index-aligned with {@link links}. */
+  readonly linkColors: Float32Array;
   /** id → point index (the index into every point array above). */
   readonly idToIndex: ReadonlyMap<string, number>;
   /** point index → id (inverse of {@link idToIndex}); `indexToId[i]` is the id
@@ -96,14 +121,28 @@ function seedPosition(i: number, total: number): [number, number] {
  * @param graph  the semantic model (from `toGraphology`/`buildGraphChunked`).
  * @param hidden folded-subtree ids to render size-0 (from `useFold`); ids not in
  *   `graph` are ignored so `hiddenCount` stays a faithful visible-count input.
+ * @param selection visible selected id whose immediate neighborhood stays
+ *   legible while unrelated points and links dim; hidden/absent ids are neutral.
  */
-export function toCosmos(graph: HyllaGraph, hidden: ReadonlySet<string> = new Set()): CosmosInput {
+export function toCosmos(
+  graph: HyllaGraph,
+  hidden: ReadonlySet<string> = new Set(),
+  selection: string | null = null,
+): CosmosInput {
   const total = graph.order;
   const pointPositions = new Float32Array(total * 2);
   const pointColors = new Float32Array(total * 4);
   const pointSizes = new Float32Array(total);
   const idToIndex = new Map<string, number>();
   const indexToId: string[] = new Array<string>(total);
+  const effectiveSelection =
+    selection !== null && graph.hasNode(selection) && !hidden.has(selection)
+      ? selection
+      : null;
+  const neighborhood =
+    effectiveSelection === null
+      ? null
+      : new Set([effectiveSelection, ...graph.neighbors(effectiveSelection)]);
 
   let i = 0;
   let hiddenCount = 0;
@@ -120,14 +159,22 @@ export function toCosmos(graph: HyllaGraph, hidden: ReadonlySet<string> = new Se
 
     // Size-by-degree (hubs read bigger) mirroring seedLayout; hidden ⇒ 0 so the
     // point stays indexed but is not drawn — no node dropped (SPEC §1.1.22).
-    pointSizes[i] = isHidden ? 0 : 2 + Math.min(Math.sqrt(graph.degree(node)), 8);
+    pointSizes[i] = isHidden
+      ? 0
+      : 2 + Math.min(Math.sqrt(graph.degree(node)), 8);
 
-    const [r, g, b, a] = attrs.enriched ? COLOR_ENRICHED : COLOR_BASE;
+    const semanticColor = attrs.enriched ? COLOR_ENRICHED : COLOR_BASE;
+    const [r, g, b, a] =
+      node === effectiveSelection ? COLOR_SELECTED : semanticColor;
     pointColors[i * 4] = r;
     pointColors[i * 4 + 1] = g;
     pointColors[i * 4 + 2] = b;
     // Hidden points also go transparent so a size-0 point never flickers a pixel.
-    pointColors[i * 4 + 3] = isHidden ? 0 : a;
+    pointColors[i * 4 + 3] = isHidden
+      ? 0
+      : neighborhood !== null && !neighborhood.has(node)
+        ? UNRELATED_POINT_ALPHA
+        : a;
 
     i += 1;
   });
@@ -135,20 +182,30 @@ export function toCosmos(graph: HyllaGraph, hidden: ReadonlySet<string> = new Se
   // Links reference POINT INDICES; drop any with a hidden endpoint (would draw
   // to an invisible point) — drops EDGES only, never nodes.
   const linkIndices: number[] = [];
+  const linkColorValues: number[] = [];
   graph.forEachEdge((_edge, _attrs, source, target) => {
     if (hidden.has(source) || hidden.has(target)) return;
     const s = idToIndex.get(source);
     const t = idToIndex.get(target);
     if (s === undefined || t === undefined) return; // unreachable: endpoints are graph nodes
     linkIndices.push(s, t);
+    const color =
+      effectiveSelection === null
+        ? COLOR_LINK_BASE
+        : source === effectiveSelection || target === effectiveSelection
+          ? COLOR_LINK_INCIDENT
+          : COLOR_LINK_UNRELATED;
+    linkColorValues.push(...color);
   });
   const links = Float32Array.from(linkIndices);
+  const linkColors = Float32Array.from(linkColorValues);
 
   return {
     pointPositions,
     pointColors,
     pointSizes,
     links,
+    linkColors,
     idToIndex,
     indexToId,
     total,
@@ -156,4 +213,17 @@ export function toCosmos(graph: HyllaGraph, hidden: ReadonlySet<string> = new Se
     hiddenCount,
     linkCount: links.length / 2,
   };
+}
+
+/**
+ * Resolves an id only when its projected point is visible. Hidden size-0 points
+ * keep their stable index but may not receive Cosmos focus or camera navigation.
+ */
+export function visiblePointIndex(
+  input: CosmosInput,
+  id: string | null,
+): number | undefined {
+  if (id === null) return undefined;
+  const index = input.idToIndex.get(id);
+  return index !== undefined && input.pointSizes[index] > 0 ? index : undefined;
 }
