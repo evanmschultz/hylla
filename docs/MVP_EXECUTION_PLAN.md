@@ -10,7 +10,7 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-24; DL-98..115; AF32/QJS1 pushed/CI-green)
+## 0-A. Active completion/sequencing overlay (2026-07-25; DL-98..117; CS1 locally committed)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
@@ -19,9 +19,9 @@ is retained as design history and must not be used to infer current completion.
 active_units[19]{unit,status,dependency_or_gate}:
   E4C-1,PENDING,"provider/auth + content eligibility ruled DL-101; reject-capable wiring may land before split integration waits for EM2B structural core"
   AF32,LANDED_PUSHED_CI_GREEN,"09cab6d+b7e4876: InitializeContent CAS + independent-libsql simultaneous MISS/blank handler proof; 0c25dc1/run 30148178750 green"
-  CS1,PLAN-APPROVED,"DL-116: graph-native exact corpus NodeId identity; immutable slug remains NodeCore.name; legacy slug-derived IDs grandfathered; caller-stable UUIDv4 mint keys make opaque homonym creation retry-safe; zero/one/many slug resolution is typed and never guesses; no DDL/row rewrite; serial <=4-file A/B/C/D/E2 implementation pending; exact-ID analogy/link remains E8"
-  E7a,LANDED,"refine core + ConceptAlias + alias-aware resolve"
-  E7b,PENDING,"strictly after both AF32 and CS1; DL-115 requires transactional submit-vs-zero-member-prune exclusion + real concurrent probe"
+  CS1,LANDED_LOCAL_COMMITTED,"4450953..e848422 / DL-116..117: exact corpus NodeId identity; immutable NodeCore.name slug; grandfathered legacy IDs; caller-stable UUIDv4 opaque homonyms; typed zero/one/many resolver; batch-preflighted exact submit; exact alias/expresses and pure refine; strict MCP Auto/Exact/New + canonical sense_id + structured atomic ambiguity; no DDL/row rewrite; exact-ID analogy/link remains E8; quiet gate/push/CI pending"
+  E7a,LANDED,"pure refine core + ConceptAlias + alias-aware resolve, converted by CS1-D to exact-ID typed inputs/plans; storage lowering remains E7b"
+  E7b,PENDING,"AF32+CS1 prerequisites now satisfied; DL-115 still requires storage-backed lowering with transactional submit-vs-zero-member-prune exclusion + real concurrent probe"
   E7c,PENDING,"strictly after E7b; wm inventory lock + authority funnels"
   FE3a,LANDED,"cosmos projection + verified @cosmos.gl/graph@3.3.0 pin"
   FE3b,LANDED_PUSHED_CI_GREEN,"DL-108/109: isolated durable output; six exact live samples 28.2–37.4ms at 65,275; 28/28 evidence files independently audited; headed affected locks 37 passed / 23 intentional skips; quiet Rust gate 2,295 + 94.73% + 36.77/38 MiB; 2463d39/run 30134865586 green"
@@ -32,10 +32,10 @@ active_units[19]{unit,status,dependency_or_gate}:
   Em4f,PENDING,"settings Playwright lock against live backend"
   PR1a,PENDING,"DL-114: M0 effective-prompt authority/provenance + non-concept code/document/paper production wiring; RISKY, <=4 files"
   PR1b,PENDING,"strictly after PR1a: persisted paper/book/ebook kind + real PDF/EPUB routing and prompt selection; RISKY, <=4 files"
-  PR1c,PENDING,"strictly after both PR1a and CS1: sense-safe concept taxonomy/wiring/provenance; RISKY, <=4 files"
+  PR1c,PENDING,"strictly after PR1a; CS1 prerequisite satisfied: sense-safe concept taxonomy/wiring/provenance; RISKY, <=4 files"
   WF5C,PENDING,"Codex MCP lifecycle -> durable audit rows + pinned forbidden-tool inventory + deterministic read-only canary; RISKY, <=4 files; before G12"
   QJS1,LANDED_PUSHED_CI_GREEN,"73d5b1b: fail-loud rejects inclusive 1,970,000..=2,040,000 before runtime/allocation; 0c25dc1/run 30148178750 green; retain until audited upstream closure"
-  E8,PENDING,"after E7c, CS1, and other named cross-artifact prerequisites"
+  E8,PENDING,"after E7c and other named cross-artifact prerequisites; still owns exact-ID analogy/prefilter/verdict/link conversion"
 ```
 
 Checkpoint publication note: policy commit `4bfce56` is pushed, but its run 30138230310
@@ -46,18 +46,18 @@ exact run 30148178750 passed lint in 3m06s and nextest in 9m36s.
 AF34 retains the unclaimed cross-process/path-alias/crash-atomicity redesign.
 
 Execution lanes:
-`E4C-1` ∥ `CS1→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
-`PR1a→PR1b` ∥ `(PR1a ∥ CS1)→PR1c` ∥ `WF5C`;
+`E4C-1` ∥ `E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
+`PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`;
 E4C-1 reject-capable wiring may proceed; its split-policy integration waits for the
 ChangeSet-producing EM2B structural core;
 E8 starts when E7c and its other named cross-artifact prerequisites are green, without
-waiting for unrelated lanes. AF32's completed CAS now satisfies one E7b prerequisite;
-CS1's DL-116 architecture is approved, but its implementation remains the unresolved gate.
+waiting for unrelated lanes. AF32's completed CAS and CS1's locally committed A-E2
+implementation satisfy E7b's entry prerequisites; E7b remains pending.
 QJS1's pushed implementation satisfies its pre-G12 safety
 prerequisite. Known
-integration fences are E4C-1/Q4 (CLI+Cargo), CS1/E7 (concept identity/API), and E7c/EM2B
-(MCP registry); PR1a/PR1b share prompt/document surfaces and are serial, while PR1c waits for
-CS1 and shares concept surfaces with E7. Every slice requires file-real planning before
+integration fences are E4C-1/Q4 (CLI+Cargo) and E7c/EM2B
+(MCP registry); PR1a precedes both PR1b and PR1c, while PR1c shares concept surfaces with E7.
+Every slice requires file-real planning before
 concurrent dispatch.
 Every RISKY NodeCore-field unit or unit touching more than four files splits at plan time.
 After all pending lanes, PR1a/b/c, WF5C, and E8 are green—and landed QJS1 remains enforced—

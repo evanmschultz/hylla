@@ -2775,3 +2775,42 @@ sense-safe submit retaining AF32 CAS; D exact-ID E7a refine core; E2 MCP selecti
 structured ambiguity compatibility. Exact-ID prefilter/verdict/link conversion is E8 work,
 not a hidden CS1 claim. Storage-backed refine lowering plus transactional
 submit-versus-zero-member-prune exclusion and its real concurrency probe remain E7b.
+
+## DL-117 · CS1 exact-sense chain A-E2 locally complete (orch + Sol HIGH, 2026-07-25)
+
+CS1 is locally committed as `4450953` (ruling), `ae489cf` (UUID dependency), `5ad22d3`
+(identity primitives), `e261710` (cursor-drained resolver), `b388c45` (batch-preflighted
+exact submit), `f443161` (exact-ID pure refine), and `e848422` (MCP compatibility). The
+implementation is graph-native: exact corpus `NodeId` is authoritative; immutable
+`NodeCore.name` remains the slug; legacy slug-derived IDs are grandfathered; explicit
+homonyms use caller-stable UUIDv4-keyed opaque IDs; no DDL, NodeCore field, concept table, or
+eager rewrite was added.
+
+The MCP wire accepts a non-null per-candidate selection whose omission defaults to Auto:
+`{mode:"auto"}`, `{mode:"exact",sense_id}`, or `{mode:"new",mint_key}`. Unknown, mixed,
+null, and extra fields fail loud. New keys are caller-supplied RFC4122 UUIDv4 values; the
+server never generates retry identity. Success adds canonical exact `sense_id`. Auto
+ambiguity is an atomic JSON-RPC `INVALID_PARAMS` with stable
+`data.hylla_error=concept-sense-ambiguous`, slug, and complete deterministically ordered
+`{sense_id,slug,summary}` candidates. Caller errors carry stable tags; storage, corruption,
+and race failures remain generic internal errors.
+
+The load-bearing tool order is tool → authority → concept-kind → committed-band derivation
+and bound ceiling → selection/source conversion → domain whole-batch preflight → mutation.
+The first independent proof/falsification round found conversion incorrectly preceding the
+band gates. The finding was byte-verified and corrected before commit; collision probes now
+prove negative/overflowing and above-ceiling bands beat malformed selection plus foreign
+sources with zero concept or `expresses` writes. Stale MCP success fixtures were repaired by
+seeding real live artifact sources; production source validation was not weakened.
+
+Evidence is green: concept unit 84/84, real-libsql handler 30/30, MCP concepts 29/29,
+registry 19/19, affected strict clippy/fmt/check, and independent Sol HIGH proof +
+falsification with executed real-libsql whole-batch and gate-precedence probes. Graphify was
+refreshed after each commit; live counts are not frozen because subsequent required
+documentation refreshes change the indexed graph.
+Quiet-tree §0-GATE, push, and exact-SHA CI remain pending and are not claimed here.
+
+Exclusions remain explicit: E7b owns storage-backed refine lowering and transactional
+submit-versus-zero-member-prune exclusion with a real concurrency probe; E7c owns refine MCP
+and inventory/authority conformance; E8 owns the still slug-reconstructing
+analogy/prefilter/verdict/link path; PR1c owns sense-safe production prompts and provenance.

@@ -151,21 +151,24 @@ stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
   evidence only. Required product primitives are production-available, never test-only.
   Explicit developer/CI harnesses may exercise them; product ingest/merge/edit still never
   runs consumer tests.
-- Current one-node-per-slug behavior is bounded pre-CS1. Slug remains immutable, but CS1 must
-  establish stable sense identity, sense-targeted aliases/edges, ambiguity behavior, and
-  migration before E7b/E7c extend E7a's landed slug-addressed refine core; implementation
-  proof precedes E8's polysemous-corpus claim. **DL-116 now resolves the plan-time fork:**
+- The former one-node-per-slug behavior was bounded pre-CS1. **CS1 is now locally committed
+  through E2 under DL-116/DL-117:** it establishes stable sense identity, exact aliases and
+  `expresses`, deterministic ambiguity, exact-ID pure refine, and the MCP selection/output
+  contract before E7b/E7c. Exact-ID analogy/link conversion remains E8 and still gates that
+  cross-artifact polysemous claim. The landed contract is:
   exact corpus `NodeId` is authoritative; `NodeCore.name` remains the immutable slug; existing
   `__corpus__@concepts/<slug>` IDs are grandfathered; explicit additional homonyms use opaque
   IDs derived from caller-stable UUIDv4 mint keys; zero/one/many slug lookup returns typed,
-  deterministically ordered candidates and never guesses; aliases/edges target exact IDs;
+  deterministically ordered candidates and never guesses; landed aliases, `expresses`, and
+  pure refine operations target exact IDs;
   no DDL, duplicate identity field, concept table, or eager row rewrite is added.
 - QJS1 must fail-loud reject UB5's proven quickjs-ng `memory_bytes` host-crash band before
   G12 until an audited upstream fix closes it. BYO-LSP remains unchanged.
 - DL-114 makes fresh-from-zero dogfood mandatory. PR1 is split now, not at dispatch:
   PR1a owns M0 effective-prompt authority/provenance and non-concept production wiring; PR1b
-  owns persisted paper/book/ebook kind plus real PDF/EPUB routing; PR1c waits for CS1 and owns
-  sense-safe concept prompts. Immediately before G12, identity-verify deletion of the
+  owns persisted paper/book/ebook kind plus real PDF/EPUB routing; PR1c waits for PR1a
+  (its CS1 prerequisite is now satisfied) and owns sense-safe concept prompts. Immediately
+  before G12, identity-verify deletion of the
   separately named legacy dogfood file against a reviewed manifest, protect FE3b, and
   allocate a dedicated `HYLLA_DATA_DIR` whose corpus/settings/blobs/audit/GDD-WAL state is
   empty. Force MCP ingest to the fresh resolved blob root. Never clone/migrate any old state.
@@ -176,7 +179,7 @@ stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
   inventory and read-only enforcement through a deterministic adapter-boundary canary; it
   does not depend on the model attempting nonexistent tools.
 
-**CURRENT CHECKPOINT (2026-07-24; AF32 + QJS1 PUSHED/CI-GREEN)**:
+**CURRENT CHECKPOINT (2026-07-25; CS1 LOCALLY COMMITTED, NOT YET PUSHED)**:
 Policy publication commit `4bfce56` reached `origin/main`, but its exact run 30138230310
 failed only the GDD delete/edit race named in **STATE** above. Do not call that run flaky:
 the failing `file_present=true node_open=false` state was reachable under the old lock
@@ -184,10 +187,21 @@ topology. Commit `4a482b6` closes the bounded same-instance-and-clones race and 
 gate-green. Audited handoff correction `08e7145` and exact replacement run 30140582072 are
 pushed/green. The DL-113/DL-114 documentation checkpoint through `e33a2bf` is pushed,
 Graphify-refreshed, quiet-gate green, and exact-SHA CI-green in run 30145271790 as recorded
-above. AF32 and QJS1 are the only feature units started since that checkpoint, with exact
-local evidence recorded above and in DL-115. CS1 architecture/planning is approved under
-DL-116; its production implementation has not started. No
-E4C-1/E7b/E7c/FE3c/EM2B/Q4/Em4f/PR1a/PR1b/PR1c/WF5C/E8 feature unit has started.
+above. AF32 and QJS1 are pushed/CI-green under DL-115. CS1 A0/A1/B/C/D/E2 is now locally
+committed as `4450953`, `ae489cf`, `5ad22d3`, `e261710`, `b388c45`, `f443161`, and
+`e848422`. It implements exact graph-native sense identity, cursor-drained zero/one/many
+resolution, batch-preflighted exact submit retaining AF32 CAS, exact aliases/`expresses`,
+exact-ID pure refine, and strict MCP Auto/Exact/New selection with canonical `sense_id`
+outcomes. Focused evidence is green: concept unit 84/84, real-libsql handler 30/30, MCP
+concepts 29/29, registry 19/19, strict affected clippy, and independent Sol HIGH proof +
+falsification including executed precedence and whole-batch probes. The E2 review found and
+closed one real gate-order defect: band derivation/ceiling now precedes selection/source
+conversion, with collision tests proving zero writes. Graphify was refreshed after every
+commit; exact live counts are intentionally not frozen here because the required documentation
+refresh itself changes the indexed graph. This CS1 checkpoint
+has not yet run the quiet §0-GATE, been pushed, or received exact-SHA CI; do not claim any of
+those until the evidence below is updated. No E4C-1/E7b/E7c/FE3c/EM2B/Q4/Em4f/PR1a/PR1b/
+PR1c/WF5C/E8 feature unit has started.
 
 The developer approved DL-107's isolated evidence-path recommendation. Commit `b8d73ce`
 routes canonical output to ignored `.hylla/fe3b-evidence` while preserving every runner,
@@ -348,22 +362,20 @@ six-JSON aggregate without retained trace/screenshot audit; not recommended. Do 
 retry, or dispatch FE3c before the ruling. The then-used `<2000ms` guard is retained as
 regression telemetry, with future misses governed by DL-111.
 
-**NEXT DISPATCH AFTER THIS CHECKPOINT IS GREEN-PUSHED**: E4C-1 (ingest
+**NEXT DISPATCH AFTER THIS CS1 CHECKPOINT IS GREEN-PUSHED**: E4C-1 (ingest
 embed stage — the 0-embeddings fix, consumes E4C-0's field for reject persistence; see the
 plan-time blockers immediately below) ·
-**CS1 identity/API/migration gate** (DL-116 graph-native contract approved: exact corpus
-`NodeId`, immutable slug label, grandfathered legacy IDs, retry-safe caller UUIDv4 mint keys,
-typed zero/one/many resolution, no DDL/rewrite; serial A identity → B resolver → C submit →
-D refine core → E2 MCP wire, every dispatch ≤4 files; implementation/proof precedes E7b and
-E8's polysemous claim; E8 owns exact-ID analogy/link)
-→ E7b→E7c (refine handler+MCP over the CS1 contract, conform authority and wm-lock update) ·
+E7b→E7c (storage-backed refine handler then MCP over the landed CS1 contract, including the
+submit-vs-zero-member-prune transaction/concurrency proof, authority funnels, and wm-lock
+update) ·
 FE3c→FE3d (serial on GraphCanvas; FE3b's exact-65,275 live measurement passed under DL-108;
 DL-110/DL-111 preserve the evidence but supersede prospective immutable speed/size gates) ·
 EM2B (split op) · Q4
 (cli feature matrix) · Em4f (settings playwright lock) · PR1a
-(M0 effective-prompt authority/provenance + non-concept wiring) → PR1b
-(persisted paper/book/ebook kind + real PDF/EPUB routing) · PR1c (after PR1a + CS1,
-sense-safe concept wiring); every RISKY slice is ≤4 files before dispatch ·
+(M0 effective-prompt authority/provenance + non-concept wiring) → (PR1b
+(persisted paper/book/ebook kind + real PDF/EPUB routing) ∥ PR1c
+(sense-safe concept prompt/wiring over landed CS1)); every RISKY slice is ≤4 files before
+dispatch ·
 WF5C (Codex MCP lifecycle → durable audit + pinned denial inventory + read-only canary;
 RISKY, ≤4 files; before G12) ·
 E8 (cross-artifact; after E7c + other named prerequisites).
@@ -398,18 +410,18 @@ submit-vs-zero-member-prune transaction race found during AF32 review.
   owns a seam migration that FE3b requires to be green.
 
 **EXECUTION STRUCTURE**: mostly parallel lanes =
-`E4C-1` ∥ `CS1→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
-`PR1a→PR1b` ∥ `(PR1a ∥ CS1)→PR1c` ∥ `WF5C`;
+`E4C-1` ∥ `E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
+`PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`;
 E4C-1 may land through reject-capable wiring, while its split-policy integration waits for
 the EM2B structural core.
-Within-lane arrows are strict serial dependencies. AF32's local CAS implementation satisfies
-one E7b prerequisite; CS1 implementation remains pending under its approved DL-116 contract
-and gates E7b. E8 waits for E7c and its other
+Within-lane arrows are strict serial dependencies. AF32 and locally committed CS1 satisfy
+E7b's implementation prerequisites; E7b itself remains pending and must close the
+submit-vs-zero-member-prune race. E8 waits for E7c and its other
 cross-artifact prerequisites, not unrelated lanes; QJS1's local rejection remains a pre-G12
 safety invariant; G12 waits
 for every lane plus E8. Serialize only
 integration collisions discovered during file-real planning
-(known likely fences: E4C-1/Q4 CLI+Cargo; CS1/E7 concept identity/API; E7c/EM2B MCP registry).
+(known likely fences: E4C-1/Q4 CLI+Cargo; E7c/EM2B MCP registry).
 Every RISKY unit that adds
 a NodeCore field or touches more than four files splits before builder dispatch.
 Then **WF-4 G12 dogfood = MANDATORY STOP + MAJOR HANDOFF** (all above green).
